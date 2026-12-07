@@ -1,0 +1,210 @@
+#include "text/diff.h"
+
+// The middle snake search gives up after this many edits from each end, which
+// bounds the work on unrelated inputs and the size of the two V arrays.
+#define DIFF_MAX_HALF_EDITS 10000
+
+// No furthest point known on a diagonal.
+#define NONE (-1)
+
+typedef Array(Str) Lines;
+
+static void split_lines(Str text, Lines *out) {
+    usize pos = 0;
+    while (pos < text.len) {
+        const char *nl = memchr(text.ptr + pos, '\n', text.len - pos);
+        usize end = nl ? (usize)(nl - text.ptr) : text.len;
+        array_push(out, ((Str){text.ptr + pos, end - pos}));
+        pos = end + 1;
+    }
+}
+
+// Maps each distinct line to a small integer, so the diff itself compares
+// integers. Lines are told apart by hash first and by content on a hash match.
+typedef struct Interner {
+    u32 *slots; // index + 1 into lines, 0 = empty
+    usize mask;
+    Array(Str) lines;
+    Array(u64) hashes;
+} Interner;
+
+static u32 intern(Interner *in, Str line) {
+    u64 hash = str_hash(line);
+    for (usize i = hash & in->mask;; i = (i + 1) & in->mask) {
+        u32 slot = in->slots[i];
+        if (!slot) {
+            array_push(&in->lines, line);
+            array_push(&in->hashes, hash);
+            in->slots[i] = (u32)in->lines.len;
+            return (u32)in->lines.len - 1;
+        }
+        if (in->hashes.items[slot - 1] == hash && str_eq(in->lines.items[slot - 1], line))
+            return slot - 1;
+    }
+}
+
+typedef struct Differ {
+    const u32 *a, *b;          // interned lines of both sides
+    u8 *a_changed, *b_changed; // one flag per line
+    // Furthest x per diagonal for the forward and the backward search,
+    // indexed by diagonal, valid for [-(max_d + 1), max_d + 1].
+    i32 *vf, *vb;
+} Differ;
+
+// Furthest point on diagonal k after one more edit, given the neighbouring
+// diagonals of the previous round. Points outside the n x m box do not exist:
+// following them would report overlaps that are not there.
+static i32 step(const i32 *v, i64 k, i64 n, i64 m) {
+    i32 best = NONE;
+    i32 right = v[k - 1]; // one step in x from diagonal k - 1
+    if (right != NONE && right + 1 <= n) best = right + 1;
+    i32 down = v[k + 1]; // one step in y from diagonal k + 1, x unchanged
+    if (down != NONE && down - k <= m && down > best) best = down;
+    return best;
+}
+
+// Finds a point (*sx, *sy), relative to the box, that lies on a shortest edit
+// path and splits it roughly in half, by searching from both corners until
+// the two searches meet (Myers, section 4b). Needs only O(D) memory. The box
+// must have no common prefix or suffix. Returns false when the search was
+// cut off.
+static bool middle_point(Differ *df, u32 a0, u32 a1, u32 b0, u32 b1, u32 *sx, u32 *sy) {
+    const u32 *a = df->a + a0, *b = df->b + b0;
+    i64 n = a1 - a0, m = b1 - b0, delta = n - m;
+    bool odd = delta & 1;
+    i64 max_d = MIN((n + m + 1) / 2, DIFF_MAX_HALF_EDITS);
+    i32 *vf = df->vf, *vb = df->vb;
+    vf[0] = vb[0] = 0; // nothing to slide along: the ends were trimmed
+    for (i64 d = 1; d <= max_d; d++) {
+        // Diagonals just outside the previous round were never reached.
+        vf[-d - 1] = vf[d + 1] = vb[-d - 1] = vb[d + 1] = NONE;
+        for (i64 k = -d; k <= d; k += 2) {
+            i32 x = step(vf, k, n, m);
+            if (x != NONE) {
+                i64 y = x - k;
+                while (x < n && y < m && a[x] == b[y]) x++, y++;
+            }
+            vf[k] = x;
+            // The backward search is one round behind and on diagonals of the
+            // other parity, so the two can only meet here when delta is odd.
+            i64 kb = delta - k;
+            if (odd && x != NONE && kb > -d && kb < d && vb[kb] != NONE && x + vb[kb] >= n) {
+                *sx = (u32)x;
+                *sy = (u32)(x - k);
+                return true;
+            }
+        }
+        // Same search from the far corner; x and y count lines from the end.
+        for (i64 k = -d; k <= d; k += 2) {
+            i32 x = step(vb, k, n, m);
+            if (x != NONE) {
+                i64 y = x - k;
+                while (x < n && y < m && a[n - 1 - x] == b[m - 1 - y]) x++, y++;
+            }
+            vb[k] = x;
+            i64 kf = delta - k;
+            if (!odd && x != NONE && kf >= -d && kf <= d && vf[kf] != NONE && x + vf[kf] >= n) {
+                *sx = (u32)(n - x);
+                *sy = (u32)(m - (x - k));
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Flags the changed lines of a[a0, a1) against b[b0, b1). Each split halves
+// the number of edits, so the recursion is only about log2(edits) deep.
+static void diff_box(Differ *df, u32 a0, u32 a1, u32 b0, u32 b1) {
+    while (a0 < a1 && b0 < b1 && df->a[a0] == df->b[b0]) a0++, b0++;
+    while (a0 < a1 && b0 < b1 && df->a[a1 - 1] == df->b[b1 - 1]) a1--, b1--;
+    u32 x = 0, y = 0;
+    bool split = a0 < a1 && b0 < b1 && middle_point(df, a0, a1, b0, b1, &x, &y);
+    // A split at a corner would recurse on the same box. It cannot happen
+    // with two or more edits, which trimming guarantees, but a coarse answer
+    // beats a hang if that reasoning is ever broken.
+    if (split && ((x == 0 && y == 0) || (x == a1 - a0 && y == b1 - b0))) split = false;
+    if (!split) {
+        // One side is empty, or the search gave up: everything left differs.
+        if (a1 > a0) memset(df->a_changed + a0, 1, a1 - a0);
+        if (b1 > b0) memset(df->b_changed + b0, 1, b1 - b0);
+        return;
+    }
+    diff_box(df, a0, a0 + x, b0, b0 + y);
+    diff_box(df, a0 + x, a1, b0 + y, b1);
+}
+
+void diff_lines(Str old_text, Str new_text, DiffHunks *out) {
+    Lines old_lines = {0}, new_lines = {0};
+    split_lines(old_text, &old_lines);
+    split_lines(new_text, &new_lines);
+    // Line numbers are u32 and the search keeps them in i32.
+    ASSERT(old_lines.len < INT32_MAX && new_lines.len < INT32_MAX);
+
+    // Edits are usually local, so most lines drop out here and never get
+    // hashed.
+    usize prefix = 0, shorter = MIN(old_lines.len, new_lines.len);
+    while (prefix < shorter && str_eq(old_lines.items[prefix], new_lines.items[prefix])) prefix++;
+    usize suffix = 0;
+    while (suffix < shorter - prefix && str_eq(old_lines.items[old_lines.len - 1 - suffix],
+                                               new_lines.items[new_lines.len - 1 - suffix]))
+        suffix++;
+    u32 n = (u32)(old_lines.len - prefix - suffix), m = (u32)(new_lines.len - prefix - suffix);
+
+    if (n == 0 || m == 0) {
+        if (n || m) array_push(out, ((DiffHunk){(u32)prefix, n, (u32)prefix, m}));
+        array_free(&old_lines);
+        array_free(&new_lines);
+        return;
+    }
+
+    Interner in = {0};
+    usize slot_count = 16;
+    while (slot_count < 2 * ((usize)n + m)) slot_count *= 2;
+    in.slots = calloc(slot_count, sizeof *in.slots);
+    ASSERT(in.slots);
+    in.mask = slot_count - 1;
+    u32 *ids = malloc(((usize)n + m) * sizeof *ids);
+    u8 *changed = calloc((usize)n + m, 1);
+    ASSERT(ids && changed);
+    for (u32 i = 0; i < n; i++) ids[i] = intern(&in, old_lines.items[prefix + i]);
+    for (u32 j = 0; j < m; j++) ids[n + j] = intern(&in, new_lines.items[prefix + j]);
+
+    usize max_d = MIN(((usize)n + m + 1) / 2, DIFF_MAX_HALF_EDITS);
+    usize v_len = 2 * (max_d + 1) + 1;
+    i32 *v = malloc(2 * v_len * sizeof *v);
+    ASSERT(v);
+    Differ df = {
+        .a = ids,
+        .b = ids + n,
+        .a_changed = changed,
+        .b_changed = changed + n,
+        .vf = v + max_d + 1,
+        .vb = v + v_len + max_d + 1,
+    };
+    diff_box(&df, 0, n, 0, m);
+
+    // Unchanged lines pair up in order, so walking both sides together turns
+    // the flags into hunks.
+    u32 i = 0, j = 0;
+    while (i < n || j < m) {
+        if (i < n && j < m && !df.a_changed[i] && !df.b_changed[j]) {
+            i++, j++;
+            continue;
+        }
+        u32 i0 = i, j0 = j;
+        while (i < n && df.a_changed[i]) i++;
+        while (j < m && df.b_changed[j]) j++;
+        ASSERT(i > i0 || j > j0);
+        array_push(out, ((DiffHunk){(u32)prefix + i0, i - i0, (u32)prefix + j0, j - j0}));
+    }
+
+    free(v);
+    free(changed);
+    free(ids);
+    free(in.slots);
+    array_free(&in.lines);
+    array_free(&in.hashes);
+    array_free(&old_lines);
+    array_free(&new_lines);
+}

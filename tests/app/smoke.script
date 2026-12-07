@@ -1,0 +1,79 @@
+# Drives the application through its main features with synthetic input.
+# Run with `make smoke`: it must exit cleanly under ASan and UBSan.
+wait 400
+# file finder, typing, undo
+key cmd-p
+text alpha
+key enter
+text hello 日本 🙂 (
+key enter
+key cmd-z
+key cmd-shift-z
+# find and replace
+key cmd-f
+text line
+key enter
+key shift-enter
+key tab
+text LINE
+key cmd-enter
+key escape
+# multiple cursors, word and line motions, selection
+key alt-cmd-down
+key alt-cmd-down
+text x
+key escape
+key cmd-shift-right
+key alt-shift-left
+key cmd-c
+key cmd-down
+key cmd-v
+# panes: split, another view of the same file, second file, cycle tabs
+key cmd-\
+key cmd-p
+text beta
+key enter
+key cmd-shift-\
+key cmd-k
+key cmd-k
+key cmd-shift-]
+key cmd-shift-[
+# mouse: click, double click, drag, wheel, tab bar, file tree
+click 400 80
+click 420 100 2
+drag 380 60 520 140
+scroll 500 300 240
+click 300 12
+click 60 60
+click 60 80
+# file tree with the keyboard
+key cmd-shift-e
+key down
+key right
+key down
+key enter
+key cmd-b
+key cmd-b
+# palette, go to line, wrap, fold, bracket
+key cmd-shift-p
+text toggle wrap
+key enter
+key ctrl-g
+text 3
+key enter
+action toggle-fold
+action toggle-fold
+action jump-to-bracket
+# save everything, new file, save as, close, quit
+key alt-cmd-s
+key cmd-n
+text scratch text
+key cmd-shift-s
+text gamma.txt
+key enter
+key cmd-w
+key cmd-w
+key cmd-w
+key cmd-w
+wait 300
+quit

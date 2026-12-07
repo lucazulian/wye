@@ -1,0 +1,61 @@
+// gfx: the GPU renderer.
+//
+// Everything on screen is one of two primitives, each drawn with instancing
+// by its own shader:
+//   - rectangles: filled, optionally rounded and bordered (signed distance field)
+//   - glyphs: quads sampling the glyph atlas
+// Draw calls are batched in submission order, so painter's order is kept.
+// Coordinates are framebuffer pixels with the origin at the top left.
+#ifndef WYE_GFX_H
+#define WYE_GFX_H
+
+#include "base/base.h"
+#include "base/geom.h"
+
+typedef struct Color {
+    f32 r, g, b, a; // straight (non-premultiplied) alpha
+} Color;
+
+static inline Color color_rgb(u32 hex) {
+    return (Color){(f32)((hex >> 16) & 0xFF) / 255.0f, (f32)((hex >> 8) & 0xFF) / 255.0f,
+                   (f32)(hex & 0xFF) / 255.0f, 1.0f};
+}
+static inline Color color_alpha(Color c, f32 a) {
+    c.a *= a;
+    return c;
+}
+
+typedef struct GfxStats {
+    u32 draw_calls;
+    u32 rects;
+    u32 glyphs;
+} GfxStats;
+
+typedef struct Renderer Renderer;
+
+// Needs a current OpenGL 3.3 context. Returns NULL if the shaders fail to build.
+Renderer *gfx_new(void);
+void gfx_free(Renderer *r);
+
+void gfx_begin(Renderer *r, int width, int height, Color clear);
+void gfx_rect(Renderer *r, RectF rect, Color fill);
+void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border_width,
+                     Color border);
+// Draws a w x h region of the atlas whose top-left texel is (u, v) at (x, y).
+// Mask glyphs are tinted; color glyphs (emoji) keep their own colors.
+void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color);
+// Restricts drawing to a rectangle; NULL removes the restriction.
+void gfx_clip(Renderer *r, const RectF *rect);
+// Uploads rows [y0, y1) of the RGBA atlas image (premultiplied alpha).
+void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1);
+// Submits everything queued since gfx_begin.
+void gfx_end(Renderer *r);
+
+// Blocks until the GPU has finished everything submitted (for honest timings).
+void gfx_finish(void);
+
+GfxStats gfx_stats(const Renderer *r);
+// Reads back the framebuffer as RGBA, top row first. out holds width*height*4 bytes.
+void gfx_read_pixels(Renderer *r, u8 *out);
+
+#endif

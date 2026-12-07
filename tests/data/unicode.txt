@@ -1,0 +1,8 @@
+ASCII:      The quick brown fox jumps over the lazy dog. 0123456789 {}[]()<>
+Accents:    café naïve Ångström e̊ (e + combining ring) ñ ü ő
+CJK:        日本語のテキスト 中文文本 한국어 텍스트
+Emoji:      🙂 🚀 👍🏽 👨‍👩‍👧‍👦 🇮🇹 ❤️ 1️⃣
+Symbols:    → ← ↑ ↓ ≠ ≤ ≥ ∑ √ ∞ ✓ ★
+Tabs:	one	two	three
+Greek:      αβγδε ΑΒΓΔΕ   Cyrillic: привет мир
+Box:        ┌─┬─┐ │ │ │ └─┴─┘

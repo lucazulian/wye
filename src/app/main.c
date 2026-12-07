@@ -1,0 +1,634 @@
+// wye: the editor.
+//
+//   wye [options] [file or folder]
+//     --size PT          font size in points (overrides the settings)
+//     --wrap             start with soft wrap on
+//     --line N           open the file with the cursor on line N
+//     --no-session       neither restore nor save the session
+//     --demo-peer        simulate a second replica typing in the first file
+//     --continuous       redraw every refresh even when nothing changes
+//     --no-vsync         do not wait for the display (benchmarking)
+//     --bench SECONDS    auto-scroll for SECONDS, print frame statistics, exit
+//     --screenshot PATH  draw a frame, save it as a BMP, exit
+//     --script FILE      feed input events from a file (see "scripted input" below)
+//     --hidden           do not show the window (scripts and screenshots)
+#include "app/app.h"
+
+#include "app/icon.h"
+#include "base/arena.h"
+#include "base/utf8.h"
+#include "platform/os.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static const char *const k_font_candidates[] = {
+#ifdef __APPLE__
+    "/System/Library/Fonts/Menlo.ttc",
+    "/System/Library/Fonts/Monaco.ttf",
+    "/System/Library/Fonts/Apple Color Emoji.ttc",
+    "/System/Library/Fonts/Hiragino Sans GB.ttc",
+    "/System/Library/Fonts/Apple Symbols.ttf",
+    "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+#else
+    "/usr/share/fonts/truetype/dejavu/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/liberation/LiberationMono-Regular.ttf",
+    "/usr/share/fonts/TTF/DejaVuSansMono.ttf",
+    "/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf",
+    "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+#endif
+};
+
+static void wake_main(void *user) {
+    window_wake(user);
+}
+
+static void sync_size(App *app) {
+    f32 scale;
+    window_size(app->window, &app->fb_w, &app->fb_h, &scale);
+    if (scale != app->scale) {
+        if (app->scale > 0) app->sidebar_w *= scale / app->scale;
+        app->scale = scale;
+        if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * scale);
+    }
+    app->dirty = true;
+}
+
+// --- frame ----------------------------------------------------------------------
+
+static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
+    if (p->split) {
+        bool a = update_views(app, p->a, dt, m);
+        bool b = update_views(app, p->b, dt, m);
+        return a || b;
+    }
+    if (!p->tabs.len) return false;
+    return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
+                        app->now_ns);
+}
+
+static void draw_frame(App *app) {
+    fontset_begin_frame(app->fonts);
+    u32 generation = fontset_atlas_generation(app->fonts);
+    gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
+    panels_draw(app);
+    Tab *tab = app_active_tab(app);
+    if (tab && app->focus == FOCUS_EDITOR)
+        window_set_ime_rect(app->window, tab->view.cursor_x, tab->view.cursor_y, 2,
+                            fontset_metrics(app->fonts).line_height);
+    int aw, ah, y0, y1;
+    const u8 *atlas = fontset_atlas(app->fonts, &aw, &ah, &y0, &y1);
+    gfx_atlas_update(app->renderer, atlas, aw, ah, y0, y1);
+    fontset_atlas_clean(app->fonts);
+    gfx_end(app->renderer);
+    // The atlas filled up and was reset mid-frame: glyphs queued earlier
+    // point at stale texels, so draw again.
+    if (fontset_atlas_generation(app->fonts) != generation) app->dirty = true;
+}
+
+// --- input ----------------------------------------------------------------------
+
+static void handle_event(App *app, const Event *ev) {
+    Tab *tab = app_active_tab(app);
+    switch (ev->kind) {
+    case EV_QUIT:
+        app_run_action(app, "quit");
+        break;
+    case EV_RESIZE:
+        sync_size(app);
+        break;
+    case EV_REDRAW:
+        app->dirty = true;
+        break;
+    case EV_SCROLL: {
+        app->dirty = true;
+        Picker *p = &app->picker;
+        if (p->open) {
+            if (ev->scroll_y != 0) picker_move(app, ev->scroll_y > 0 ? 1 : -1);
+            break;
+        }
+        if (app->sidebar_visible && rect_contains(app->sidebar_rect, ev->x, ev->y)) {
+            app->tree.scroll += ev->scroll_y;
+            break;
+        }
+        // The pane under the pointer scrolls, focused or not.
+        Pane *pane = pane_at(app->root_pane, ev->x, ev->y);
+        if (!pane || !pane->tabs.len) break;
+        EditorView *view = &pane->tabs.items[pane->active]->view;
+        // A trackpad already delivers smooth motion; a wheel notch is animated.
+        if (ev->mods & MOD_SHIFT)
+            eview_scroll_by(view, ev->scroll_y, 0, !ev->scroll_precise);
+        else
+            eview_scroll_by(view, ev->scroll_x, ev->scroll_y, !ev->scroll_precise);
+        break;
+    }
+    case EV_KEY_DOWN:
+        // The action may have closed or replaced the tab: look it up again.
+        if (app_dispatch_key(app, ev->mods, ev->key) && (tab = app_active_tab(app)) != NULL)
+            tab->view.composing[0] = 0;
+        break;
+    case EV_TEXT:
+        // Shortcuts arrive as key events; text only when no command key is held.
+        if (ev->mods & (MOD_SUPER | MOD_CTRL)) break;
+        if (tab) tab->view.composing[0] = 0;
+        app_type_text(app, str_from_cstr(ev->text));
+        break;
+    case EV_TEXT_EDITING:
+        if (tab && app->focus == FOCUS_EDITOR)
+            snprintf(tab->view.composing, sizeof tab->view.composing, "%s", ev->text);
+        app->dirty = true;
+        break;
+    case EV_MOUSE_DOWN: {
+        app->dirty = true;
+        if (ev->button != 1 && ev->button != 2) break;
+        if (panels_mouse_down(app, ev)) break;
+        Pane *pane = pane_at(app->root_pane, ev->x, ev->y);
+        if (!pane || !pane->tabs.len || ev->button != 1) break;
+        app_activate(app, pane, pane->active);
+        app->focus = FOCUS_EDITOR;
+        Tab *t = pane->tabs.items[pane->active];
+        editor_set_time(t->ed, app->now_ns / 1000000);
+        eview_mouse_down(&t->view, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0,
+                         (ev->mods & (MOD_ALT | MOD_SUPER)) != 0);
+        app->drag_tab = t;
+        break;
+    }
+    case EV_MOUSE_MOVE:
+        if (app->drag_sidebar) {
+            app->sidebar_w = CLAMP(ev->x, 120 * app->scale, (f32)app->fb_w * 0.6f);
+            app->dirty = true;
+        } else if (app->drag_divider) {
+            Pane *p = app->drag_divider;
+            f32 r = p->dir == UI_ROW ? (ev->x - p->rect.x) / MAX(p->rect.w, 1)
+                                     : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
+            p->ratio = CLAMP(r, 0.1f, 0.9f);
+            app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->view.drag) {
+            eview_mouse_drag(&app->drag_tab->view, ev->x, ev->y);
+            app->dirty = true;
+        }
+        break;
+    case EV_MOUSE_UP:
+        if (app->drag_tab) eview_mouse_up(&app->drag_tab->view);
+        app->drag_tab = NULL;
+        app->drag_divider = NULL;
+        app->drag_sidebar = false;
+        app->dirty = true;
+        break;
+    case EV_FILE_DROP:
+        app_open_path(app, ev->text);
+        app->focus = FOCUS_EDITOR;
+        break;
+    case EV_TIMER:
+    case EV_WAKE:
+    default:
+        break;
+    }
+}
+
+// --- scripted input -------------------------------------------------------------
+// A script is a text file with one command per line. Commands become the same
+// Event values the window system produces, so the whole input path runs:
+//
+//   key cmd-shift-p        a key press (names as in the keymap)
+//   text some words        committed text; \n and \t are understood
+//   click X Y [N] [mods]   a press and release at X,Y (points), N clicks
+//   drag X1 Y1 X2 Y2       press, move, release
+//   scroll X Y DY          scroll by DY points at X,Y
+//   action NAME            run a named action directly
+//   wait MS                let time pass (and frames draw)
+//   shot PATH              save a screenshot (BMP) of the next frame
+//   quit                   exit without asking
+// Lines starting with # are comments.
+
+typedef struct Script {
+    char *text;
+    usize pos;
+    u64 wait_until_ns;
+    char shot[512]; // screenshot to take after the next frame
+    bool active;
+} Script;
+
+static u32 parse_mods(const char *s) {
+    u32 mods = 0;
+    if (strstr(s, "shift")) mods |= MOD_SHIFT;
+    if (strstr(s, "alt")) mods |= MOD_ALT;
+    if (strstr(s, "ctrl")) mods |= MOD_CTRL;
+    if (strstr(s, "cmd")) mods |= MOD_SUPER;
+    return mods;
+}
+
+// Mirrors the key names of the keymap, for synthetic key events.
+static bool script_key(const char *keys, u32 *mods, u32 *key) {
+    static const struct {
+        const char *name;
+        u32 key;
+    } names[] = {{"left", KEY_LEFT},
+                 {"right", KEY_RIGHT},
+                 {"up", KEY_UP},
+                 {"down", KEY_DOWN},
+                 {"home", KEY_HOME},
+                 {"end", KEY_END},
+                 {"pageup", KEY_PAGE_UP},
+                 {"pagedown", KEY_PAGE_DOWN},
+                 {"enter", KEY_ENTER},
+                 {"tab", KEY_TAB},
+                 {"backspace", KEY_BACKSPACE},
+                 {"delete", KEY_DELETE},
+                 {"escape", KEY_ESCAPE},
+                 {"space", ' '}};
+    *mods = 0;
+    const char *p = keys;
+    for (;;) {
+        const char *dash = strchr(p, '-');
+        if (!dash || dash[1] == 0 || dash == p) break;
+        usize n = (usize)(dash - p);
+#ifdef __APPLE__
+        if (n == 3 && !memcmp(p, "cmd", 3)) *mods |= MOD_SUPER;
+#else
+        if (n == 3 && !memcmp(p, "cmd", 3)) *mods |= MOD_CTRL;
+#endif
+        else if (n == 4 && !memcmp(p, "ctrl", 4))
+            *mods |= MOD_CTRL;
+        else if (n == 3 && !memcmp(p, "alt", 3))
+            *mods |= MOD_ALT;
+        else if (n == 5 && !memcmp(p, "shift", 5))
+            *mods |= MOD_SHIFT;
+        else
+            return false;
+        p = dash + 1;
+    }
+    for (usize i = 0; i < ARRAY_LEN(names); i++) {
+        if (!strcmp(p, names[i].name)) {
+            *key = names[i].key;
+            return true;
+        }
+    }
+    if (strlen(p) != 1) return false;
+    *key = (u8)p[0];
+    return true;
+}
+
+static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32 mods) {
+    Event ev = {.kind = kind,
+                .x = x * app->scale,
+                .y = y * app->scale,
+                .button = 1,
+                .clicks = clicks,
+                .mods = mods};
+    handle_event(app, &ev);
+}
+
+// Runs the next command. Returns false when the script is finished.
+static bool script_step(App *app, Script *s) {
+    for (;;) {
+        if (!s->text[s->pos]) return false;
+        char *line = s->text + s->pos;
+        char *end = strchr(line, '\n');
+        usize len = end ? (usize)(end - line) : strlen(line);
+        s->pos += len + (end ? 1 : 0);
+        char buf[1024];
+        snprintf(buf, sizeof buf, "%.*s", (int)MIN(len, sizeof buf - 1), line);
+        char *cmd = buf;
+        while (*cmd == ' ') cmd++;
+        if (!*cmd || *cmd == '#') continue;
+        char *arg = strchr(cmd, ' ');
+        if (arg)
+            *arg++ = 0;
+        else
+            arg = cmd + strlen(cmd);
+
+        if (!strcmp(cmd, "key")) {
+            Event ev = {.kind = EV_KEY_DOWN};
+            if (script_key(arg, &ev.mods, &ev.key))
+                handle_event(app, &ev);
+            else
+                fprintf(stderr, "script: bad key \"%s\"\n", arg);
+        } else if (!strcmp(cmd, "text")) {
+            Event ev = {.kind = EV_TEXT};
+            usize o = 0;
+            for (const char *p = arg; *p && o + 1 < sizeof ev.text; p++) {
+                if (p[0] == '\\' && p[1] == 'n')
+                    ev.text[o++] = '\n', p++;
+                else if (p[0] == '\\' && p[1] == 't')
+                    ev.text[o++] = '\t', p++;
+                else
+                    ev.text[o++] = *p;
+            }
+            // One event per character, as a keyboard would send them.
+            Str all = {ev.text, o};
+            for (usize i = 0; i < all.len;) {
+                usize next = i + 1;
+                while (next < all.len && !utf8_is_boundary((u8)all.ptr[next])) next++;
+                Event one = {.kind = EV_TEXT};
+                memcpy(one.text, all.ptr + i, next - i);
+                if (one.text[0] == '\n') {
+                    Event enter = {.kind = EV_KEY_DOWN, .key = KEY_ENTER};
+                    handle_event(app, &enter);
+                } else if (one.text[0] == '\t') {
+                    Event tab = {.kind = EV_KEY_DOWN, .key = KEY_TAB};
+                    handle_event(app, &tab);
+                } else {
+                    handle_event(app, &one);
+                }
+                i = next;
+            }
+        } else if (!strcmp(cmd, "click")) {
+            f32 x = 0, y = 0;
+            int n = 1;
+            char mods[64] = "";
+            sscanf(arg, "%f %f %d %63s", &x, &y, &n, mods);
+            script_mouse(app, EV_MOUSE_DOWN, x, y, (u32)MAX(n, 1), parse_mods(mods));
+            script_mouse(app, EV_MOUSE_UP, x, y, (u32)MAX(n, 1), 0);
+        } else if (!strcmp(cmd, "drag")) {
+            f32 x1 = 0, y1 = 0, x2 = 0, y2 = 0;
+            sscanf(arg, "%f %f %f %f", &x1, &y1, &x2, &y2);
+            script_mouse(app, EV_MOUSE_DOWN, x1, y1, 1, 0);
+            for (int i = 1; i <= 4; i++)
+                script_mouse(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
+                             y1 + (y2 - y1) * (f32)i / 4, 1, 0);
+            script_mouse(app, EV_MOUSE_UP, x2, y2, 1, 0);
+        } else if (!strcmp(cmd, "scroll")) {
+            f32 x = 0, y = 0, dy = 0;
+            sscanf(arg, "%f %f %f", &x, &y, &dy);
+            Event ev = {.kind = EV_SCROLL,
+                        .x = x * app->scale,
+                        .y = y * app->scale,
+                        .scroll_y = dy * app->scale,
+                        .scroll_precise = true};
+            handle_event(app, &ev);
+        } else if (!strcmp(cmd, "action")) {
+            app_run_action(app, arg);
+        } else if (!strcmp(cmd, "wait")) {
+            s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
+        } else if (!strcmp(cmd, "shot")) {
+            snprintf(s->shot, sizeof s->shot, "%s", arg);
+        } else if (!strcmp(cmd, "quit")) {
+            app->quit = true;
+        } else {
+            fprintf(stderr, "script: unknown command \"%s\"\n", cmd);
+        }
+        app->dirty = true;
+        return true;
+    }
+}
+
+static void save_screenshot(App *app, const char *path) {
+    u8 *pixels = malloc((usize)app->fb_w * (usize)app->fb_h * 4);
+    ASSERT(pixels);
+    gfx_read_pixels(app->renderer, pixels);
+    if (!window_save_bmp(path, pixels, app->fb_w, app->fb_h))
+        fprintf(stderr, "wye: cannot write %s\n", path);
+    free(pixels);
+}
+
+// --- benchmark --------------------------------------------------------------------
+
+typedef Array(f32) Samples;
+
+static int cmp_f32(const void *a, const void *b) {
+    f32 x = *(const f32 *)a, y = *(const f32 *)b;
+    return x < y ? -1 : x > y;
+}
+
+static void report_bench(const App *app, Samples *work, Samples *interval, f32 refresh_hz) {
+    if (work->len == 0) {
+        printf("bench: no frames\n");
+        return;
+    }
+    usize n = work->len;
+    f64 sum = 0, isum = 0;
+    u32 over_budget = 0;
+    for (usize i = 0; i < n; i++) {
+        sum += work->items[i];
+        isum += interval->items[i];
+        over_budget += work->items[i] > FRAME_BUDGET_MS;
+    }
+    qsort(work->items, n, sizeof(f32), cmp_f32);
+    qsort(interval->items, n, sizeof(f32), cmp_f32);
+    FontStats fs = fontset_stats(app->fonts);
+    GfxStats gs = gfx_stats(app->renderer);
+    printf("bench: %zu frames, display %.0f Hz, framebuffer %dx%d\n", n, (double)refresh_hz,
+           app->fb_w, app->fb_h);
+    printf("  frame time  mean %.3f ms  p50 %.3f  p99 %.3f  max %.3f\n", sum / (f64)n,
+           (double)work->items[n / 2], (double)work->items[n * 99 / 100],
+           (double)work->items[n - 1]);
+    printf("  frames over %.0f ms budget: %u\n", (double)FRAME_BUDGET_MS, over_budget);
+    if (!app->opt.no_vsync) {
+        // Swap timing jitters by a few ms, so single intervals say little.
+        // Compare frames presented with the refreshes that went by instead.
+        f64 refreshes = isum / 1000.0 * (f64)refresh_hz;
+        printf("  interval    mean %.3f ms (%.1f fps)  p50 %.3f  p99 %.3f  max %.3f\n"
+               "  presented %zu frames in %.0f display refreshes (%.1f%%)\n",
+               isum / (f64)n, 1000.0 * (f64)n / isum, (double)interval->items[n / 2],
+               (double)interval->items[n * 99 / 100], (double)interval->items[n - 1], n, refreshes,
+               100.0 * (f64)n / refreshes);
+    }
+    printf("  last frame: %u draw calls, %u glyphs, %u rects\n", gs.draw_calls, gs.glyphs,
+           gs.rects);
+    printf("  caches: %u glyphs in atlas, %u shaped lines, %llu hits / %llu misses\n",
+           fs.glyphs_cached, fs.lines_cached, (unsigned long long)fs.shape_hits,
+           (unsigned long long)fs.shape_misses);
+}
+
+// --- main ---------------------------------------------------------------------------
+
+static bool parse_args(int argc, char **argv, Options *opt) {
+    for (int i = 1; i < argc; i++) {
+        const char *a = argv[i];
+        bool has_value = i + 1 < argc;
+        if (!strcmp(a, "--size") && has_value)
+            opt->size_pt = (f32)atof(argv[++i]);
+        else if (!strcmp(a, "--bench") && has_value)
+            opt->bench_seconds = atof(argv[++i]);
+        else if (!strcmp(a, "--screenshot") && has_value)
+            opt->screenshot = argv[++i];
+        else if (!strcmp(a, "--script") && has_value)
+            opt->script = argv[++i];
+        else if (!strcmp(a, "--line") && has_value)
+            opt->start_line = (u32)atoi(argv[++i]);
+        else if (!strcmp(a, "--continuous"))
+            opt->continuous = true;
+        else if (!strcmp(a, "--no-vsync"))
+            opt->no_vsync = true;
+        else if (!strcmp(a, "--wrap"))
+            opt->wrap = true;
+        else if (!strcmp(a, "--demo-peer"))
+            opt->demo_peer = true;
+        else if (!strcmp(a, "--no-session"))
+            opt->no_session = true;
+        else if (!strcmp(a, "--hidden"))
+            opt->hidden = true;
+        else if (a[0] == '-' && a[1] == '-') {
+            fprintf(stderr,
+                    "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
+                    "           [--continuous] [--no-vsync] [--bench SECONDS] [--screenshot PATH]\n"
+                    "           [--script FILE] [file or folder]\n");
+            return false;
+        } else
+            opt->path = a;
+    }
+    if (opt->size_pt != 0) opt->size_pt = CLAMP(opt->size_pt, 6.0f, 72.0f);
+    return true;
+}
+
+int main(int argc, char **argv) {
+    // wye --write-icon PATH SIZE: export the logo as a PNG (used to build Wye.app).
+    if (argc == 4 && !strcmp(argv[1], "--write-icon")) {
+        int size = CLAMP(atoi(argv[3]), 16, 2048);
+        u8 *pixels = malloc((usize)size * (usize)size * 4);
+        icon_render(pixels, size);
+        bool ok = icon_write_png(argv[2], pixels, size, size);
+        free(pixels);
+        return ok ? 0 : 1;
+    }
+    static App app; // large, and zero-initialised
+    if (!parse_args(argc, argv, &app.opt)) return 2;
+    // Benchmarks and screenshots must not depend on, or disturb, a real session.
+    if (app.opt.bench_seconds > 0 || app.opt.screenshot) app.opt.no_session = true;
+
+    app.window = window_open((WindowOptions){.title = "Wye",
+                                             .width = 1200,
+                                             .height = 800,
+                                             .hidden = app.opt.hidden,
+                                             .vsync = !app.opt.no_vsync});
+    if (!app.window) return 1;
+    if (!app.opt.hidden) {
+        enum { ICON = 256 };
+        u8 *icon = malloc(ICON * ICON * 4);
+        icon_render(icon, ICON);
+        window_set_icon(app.window, icon, ICON, ICON);
+        free(icon);
+    }
+    app.renderer = gfx_new();
+    if (!app.renderer) return 1;
+    app.now_ns = os_now_ns();
+    sync_size(&app);
+    app.pool = pool_new(0);
+    pool_set_wake(app.pool, wake_main, app.window);
+    app_init_workspace(&app, app.opt.path);
+
+    const char *paths[ARRAY_LEN(k_font_candidates) + 1];
+    u32 path_count = 0;
+    if (app.settings.font[0]) paths[path_count++] = app.settings.font;
+    for (usize i = 0; i < ARRAY_LEN(k_font_candidates); i++)
+        paths[path_count++] = k_font_candidates[i];
+    app.fonts = fontset_new(paths, path_count, app.settings.font_size * app.scale);
+    if (!app.fonts) {
+        fprintf(stderr, "wye: no usable font found; set \"font\" in settings.json\n");
+        return 1;
+    }
+
+    Script script = {0};
+    if (app.opt.script) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str text;
+        if (os_read_file(scratch.arena, app.opt.script, &text)) {
+            script.text = malloc(text.len + 1);
+            memcpy(script.text, text.ptr, text.len);
+            script.text[text.len] = 0;
+            script.active = true;
+        } else {
+            fprintf(stderr, "wye: cannot read script %s\n", app.opt.script);
+        }
+        scratch_end(scratch);
+    }
+
+    f32 refresh_hz = window_refresh_rate(app.window);
+    bool bench = app.opt.bench_seconds > 0;
+    Samples bench_work = {0}, bench_interval = {0};
+    f64 bench_dir = 1;
+    u64 bench_start = 0;
+    u32 frames = 0;
+    u64 last_frame_start = os_now_ns();
+    bool animating = false;
+
+    while (!app.quit) {
+        // Sleep until something happens, or until the cursor has to blink.
+        Event ev;
+        bool busy = app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
+                    script.active;
+        if (!busy) {
+            if (window_wait(app.window, &ev, app.peer.buf ? 100 : 265)) {
+                app.now_ns = os_now_ns();
+                handle_event(&app, &ev);
+            } else {
+                app.dirty = true; // blink
+            }
+        }
+        app.now_ns = os_now_ns();
+        while (window_poll(app.window, &ev)) handle_event(&app, &ev);
+        pool_run_main(app.pool);
+        if (script.active && !script.shot[0] && app.now_ns >= script.wait_until_ns &&
+            !script_step(&app, &script))
+            script.active = false;
+        app_tick(&app);
+        if (!(app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
+              script.active))
+            continue;
+
+        u64 frame_start = os_now_ns();
+        app.now_ns = frame_start;
+        f64 dt = (f64)(frame_start - last_frame_start) / 1e9;
+        if (dt > 0.1) dt = 0.1; // after sleeping, do not jump
+        FontMetrics m = fontset_metrics(app.fonts);
+
+        app.dirty = false;
+        panels_layout(&app);
+        Tab *tab = app_active_tab(&app);
+        if (bench && tab) {
+            // Sweep through the file at a constant, fast pace, bouncing at the ends.
+            if (bench_start == 0) bench_start = frame_start;
+            f64 max_scroll = eview_max_scroll(&tab->view);
+            f64 y = tab->view.scroll_y + bench_dir * dt * 4000.0 * app.scale;
+            if (y >= max_scroll) y = max_scroll, bench_dir = -1;
+            if (y <= 0) y = 0, bench_dir = 1;
+            tab->view.scroll_y = tab->view.target_y = y;
+            tab->view.seen_revision = editor_revision(tab->ed);
+        }
+        animating = update_views(&app, app.root_pane, dt, m);
+        draw_frame(&app);
+        if (bench) gfx_finish(); // include the GPU's share in the measurement
+        u64 frame_end = os_now_ns();
+        frames++;
+
+        if (script.shot[0] && !animating) {
+            save_screenshot(&app, script.shot);
+            script.shot[0] = 0;
+        }
+        if (app.opt.screenshot && !script.active && !animating && frames >= 6) {
+            save_screenshot(&app, app.opt.screenshot);
+            app.quit = true;
+        }
+        window_swap(app.window);
+
+        f32 work_ms = (f32)((f64)(frame_end - frame_start) / 1e6);
+        f32 interval_ms = (f32)((f64)(frame_start - last_frame_start) / 1e6);
+        meter_push(&app.meter, work_ms, interval_ms);
+        last_frame_start = frame_start;
+
+        if (bench && bench_start) {
+            f64 elapsed = (f64)(frame_start - bench_start) / 1e9;
+            // The first frames fill the glyph and shaping caches; skip them.
+            if (elapsed > 0.5) {
+                array_push(&bench_work, work_ms);
+                array_push(&bench_interval, interval_ms);
+            }
+            if (elapsed > app.opt.bench_seconds + 0.5) app.quit = true;
+        }
+        if (bench && !tab) app.quit = true;
+    }
+
+    if (bench) report_bench(&app, &bench_work, &bench_interval, refresh_hz);
+    array_free(&bench_work);
+    array_free(&bench_interval);
+    free(script.text);
+    app_shutdown_workspace(&app);
+    pool_free(app.pool);
+    fontset_free(app.fonts);
+    gfx_free(app.renderer);
+    window_close(app.window);
+    return 0;
+}
