@@ -1,0 +1,104 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  schedule:
+    # Nightly: the long convergence run.
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  # Headless modules (base, platform/os, text, display, editor) under ASan+UBSan and TSan.
+  linux:
+    name: Linux ${{ matrix.cc }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - cc: clang
+            werror: "ON"
+          - cc: gcc
+            werror: "OFF"
+    env:
+      CC: ${{ matrix.cc }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Lower ASLR entropy (TSan needs it on recent kernels)
+        run: sudo sysctl vm.mmap_rnd_bits=28
+      - name: Build and test (ASan+UBSan, then TSan)
+        run: make test WERROR=${{ matrix.werror }}
+
+  # The full build, including the SDL3 / OpenGL / FreeType / HarfBuzz application.
+  macos:
+    name: macOS
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install dependencies
+        run: brew install ninja pkg-config sdl3 freetype harfbuzz
+      - name: Build and test (ASan+UBSan, then TSan)
+        run: make test WERROR=ON
+      - name: Scripted application smoke test (needs a window server)
+        run: make smoke
+        continue-on-error: true
+      - name: Build the application (release)
+        run: |
+          cmake --preset release -DWYE_APP=ON -DWYE_WERROR=ON
+          cmake --build build/release
+
+  # Coverage-guided fuzzing with libFuzzer, a minute per target.
+  fuzz:
+    name: Fuzz (libFuzzer)
+    runs-on: ubuntu-24.04
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Build
+        run: |
+          cmake --preset fuzz
+          cmake --build build/fuzz
+      - name: Run
+        run: |
+          for target in utf8 rope ops converge editor regex json diff term; do
+            echo "::group::fuzz_$target"
+            mkdir -p corpus/$target
+            build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target
+            echo "::endgroup::"
+          done
+      - name: Upload crashes
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-crashes
+          path: |
+            crash-*
+            timeout-*
+            oom-*
+
+  # Phase 1's exit criterion, kept running: five replicas, random operations,
+  # random delivery order, no divergence and no sanitizer report.
+  convergence:
+    name: Convergence (nightly, 45 min)
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CC: clang
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install tools
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+      - name: Run
+        run: make converge DURATION=2700

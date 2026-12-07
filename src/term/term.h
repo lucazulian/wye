@@ -1,0 +1,85 @@
+// term: the headless core of a terminal emulator. Bytes from the child process
+// go in, a grid of cells with scrollback comes out. No pty and no drawing here.
+#ifndef WYE_TERM_H
+#define WYE_TERM_H
+
+#include "base/array.h"
+#include "base/base.h"
+#include "base/str.h"
+
+// kind: 0 default, 1 palette index (in r, 0..255), 2 RGB.
+typedef struct TermColor {
+    u8 kind;
+    u8 r, g, b;
+} TermColor;
+
+enum {
+    TERM_BOLD = 1,
+    TERM_ITALIC = 2,
+    TERM_UNDERLINE = 4,
+    TERM_INVERSE = 8,
+    TERM_DIM = 16,
+    TERM_STRIKE = 32,
+    TERM_WIDE = 64,       // first cell of a 2-cell char
+    TERM_WIDE_TAIL = 128, // second cell
+};
+
+typedef struct TermCell {
+    u32 cp;           // 0 for empty; base code point
+    u32 combining[2]; // up to two combining marks, 0 if none
+    TermColor fg, bg;
+    u8 attrs;
+} TermCell;
+
+typedef struct Term Term;
+
+// Any callback may be NULL.
+typedef struct TermCallbacks {
+    void *user;
+    // Replies to the application (cursor position reports, DA, etc.).
+    void (*write)(void *user, const u8 *data, usize len);
+    // OSC 0/2. The string is valid UTF-8 and only lives for the call.
+    void (*title)(void *user, Str title);
+    void (*bell)(void *user);
+} TermCallbacks;
+
+// Sizes are clamped to 1..4096 cells, scrollback to about a million lines.
+Term *term_new(u32 cols, u32 rows, u32 scrollback_lines, TermCallbacks callbacks);
+void term_free(Term *t);
+// Output of the child process; sequences and UTF-8 may be split across calls.
+void term_feed(Term *t, const u8 *data, usize len);
+// Keeps content (no reflow) and clamps the cursor. Rows that no longer fit
+// above the cursor move into scrollback and come back when the screen grows.
+void term_resize(Term *t, u32 cols, u32 rows);
+u32 term_cols(const Term *t);
+u32 term_rows(const Term *t);
+// Row 0 is the top of the visible screen; negative rows index scrollback (-1 is
+// the line just above the screen). Returns NULL out of range. The returned row
+// has term_cols() cells and is valid until the next feed or resize.
+const TermCell *term_row(const Term *t, i32 row);
+// True when the row ended by autowrap, so the next row continues the same line.
+bool term_row_wrapped(const Term *t, i32 row);
+// Lines available above the screen (0 on the alternate screen).
+u32 term_scrollback_count(const Term *t);
+void term_cursor(const Term *t, u32 *col, u32 *row, bool *visible);
+// DECSCUSR value: 0/1 blinking block, 2 block, 3/4 underline, 5/6 bar.
+u32 term_cursor_shape(const Term *t);
+
+// Modes the front end needs to know about.
+bool term_alt_screen(const Term *t);
+bool term_app_cursor_keys(const Term *t); // DECCKM
+bool term_bracketed_paste(const Term *t); // mode 2004
+u32 term_mouse_mode(const Term *t);       // 0 none, else 1000/1002/1003
+bool term_mouse_sgr(const Term *t);       // mode 1006
+bool term_focus_events(const Term *t);    // mode 1004
+
+// Monotonic counter bumped whenever visible content or the cursor may have
+// changed (the front end redraws when it changes).
+u64 term_generation(const Term *t);
+
+// Appends the text of a cell range (inclusive, scrollback allowed) as UTF-8 to
+// out, trimming trailing blanks per line and joining lines with '\n' (no
+// newline between rows that were soft-wrapped).
+void term_copy_text(const Term *t, i32 row0, u32 col0, i32 row1, u32 col1, ByteBuf *out);
+
+#endif

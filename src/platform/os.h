@@ -1,0 +1,30 @@
+// platform/os: the headless half of the platform layer (clock, files).
+// Usable from tests and, later, from the collaboration server.
+#ifndef WYE_OS_H
+#define WYE_OS_H
+
+#include "base/arena.h"
+#include "base/base.h"
+#include "base/str.h"
+
+// Monotonic clock.
+u64 os_now_ns(void);
+void os_sleep_ms(u32 ms);
+u32 os_cpu_count(void);
+
+typedef struct FileInfo {
+    bool exists;
+    bool is_dir;
+    u64 size;
+    i64 mtime_ns;
+} FileInfo;
+
+FileInfo os_file_info(const char *path);
+// Reads a whole file into the arena. Returns false on error (see errno).
+bool os_read_file(Arena *arena, const char *path, Str *out);
+// Writes to a temporary file next to `path`, then renames it over the target,
+// so readers never see a half-written file. Keeps the target's permissions.
+bool os_write_file(const char *path, Str data);
+bool os_remove_file(const char *path);
+
+#endif

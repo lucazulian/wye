@@ -1,0 +1,325 @@
+#include "test.h"
+
+#include "base/array.h"
+#include "base/rng.h"
+#include "text/diff.h"
+
+#include <stdlib.h>
+
+typedef Array(Str) Lines;
+
+static void split(Str text, Lines *out) {
+    usize start = 0;
+    for (usize i = 0; i < text.len; i++) {
+        if (text.ptr[i] != '\n') continue;
+        array_push(out, str_sub(text, start, i));
+        start = i + 1;
+    }
+    if (start < text.len) array_push(out, str_sub(text, start, text.len));
+}
+
+// Length of the longest common subsequence, the slow and obvious way.
+static usize lcs(const Lines *a, const Lines *b) {
+    usize *row = calloc(b->len + 1, sizeof *row);
+    for (usize i = 0; i < a->len; i++) {
+        usize diag = 0;
+        for (usize j = 0; j < b->len; j++) {
+            usize up = row[j + 1];
+            row[j + 1] = str_eq(a->items[i], b->items[j]) ? diag + 1 : MAX(up, row[j]);
+            diag = up;
+        }
+    }
+    usize len = row[b->len];
+    free(row);
+    return len;
+}
+
+// Checks that the hunks are well formed and that applying them to the old
+// lines gives the new lines. Returns the number of changed lines, or -1.
+static i64 apply_hunks(Str old_text, Str new_text, const DiffHunks *hunks) {
+    Lines a = {0}, b = {0};
+    split(old_text, &a);
+    split(new_text, &b);
+    bool ok = true;
+    usize i = 0, j = 0, edits = 0;
+    for (usize h = 0; h < hunks->len && ok; h++) {
+        DiffHunk hunk = hunks->items[h];
+        ok = hunk.old_count + hunk.new_count > 0 && hunk.old_start >= i && hunk.new_start >= j &&
+             (usize)hunk.old_start + hunk.old_count <= a.len &&
+             (usize)hunk.new_start + hunk.new_count <= b.len &&
+             hunk.old_start - i == hunk.new_start - j;
+        // Hunks are maximal: at least one unchanged line separates two of them.
+        if (ok && h > 0 && hunk.old_start == i) ok = false;
+        // Unchanged old lines are copied...
+        for (; ok && i < hunk.old_start; i++, j++) ok = str_eq(a.items[i], b.items[j]);
+        // ...and the hunk's old lines are replaced by its new lines.
+        i += hunk.old_count;
+        j += hunk.new_count;
+        edits += hunk.old_count + hunk.new_count;
+    }
+    ok = ok && a.len - i == b.len - j;
+    for (; ok && i < a.len; i++, j++) ok = str_eq(a.items[i], b.items[j]);
+    array_free(&a);
+    array_free(&b);
+    return ok ? (i64)edits : -1;
+}
+
+static usize shortest_edit(Str old_text, Str new_text) {
+    Lines a = {0}, b = {0};
+    split(old_text, &a);
+    split(new_text, &b);
+    usize edits = a.len + b.len - 2 * lcs(&a, &b);
+    array_free(&a);
+    array_free(&b);
+    return edits;
+}
+
+// Diffs, checks the reconstruction property and returns the hunks as text:
+// "old_start,old_count>new_start,new_count" separated by spaces.
+static Str hunks_of(Arena *arena, const char *old_text, const char *new_text) {
+    DiffHunks hunks = {0};
+    Str a = str_from_cstr(old_text), b = str_from_cstr(new_text);
+    diff_lines(a, b, &hunks);
+    CHECK(apply_hunks(a, b, &hunks) >= 0);
+    Str s = S("");
+    for (usize i = 0; i < hunks.len; i++) {
+        DiffHunk h = hunks.items[i];
+        s = str_fmt(arena, "%.*s%s%u,%u>%u,%u", STR_ARG(s), i ? " " : "", h.old_start, h.old_count,
+                    h.new_start, h.new_count);
+    }
+    array_free(&hunks);
+    return s;
+}
+
+TEST(diff_identical) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "", ""), S(""));
+    CHECK_STR(hunks_of(a, "a\n", "a\n"), S(""));
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\nb\nc\n"), S(""));
+    CHECK_STR(hunks_of(a, "\n\n\n", "\n\n\n"), S(""));
+    CHECK_STR(hunks_of(a, "no newline", "no newline"), S(""));
+    arena_free(a);
+}
+
+TEST(diff_pure_insert) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "a\nc\n", "a\nb\nc\n"), S("1,0>1,1"));
+    CHECK_STR(hunks_of(a, "a\nb\n", "x\ny\na\nb\n"), S("0,0>0,2"));
+    CHECK_STR(hunks_of(a, "a\nb\n", "a\nb\nx\ny\nz\n"), S("2,0>2,3"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\n1\nb\n2\nc\n"), S("1,0>1,1 2,0>3,1"));
+    // Inserting a copy of a neighbour is still one line.
+    CHECK_STR(hunks_of(a, "a\na\n", "a\na\na\n"), S("2,0>2,1"));
+    CHECK_STR(hunks_of(a, "a\n", "a\n\n"), S("1,0>1,1"));
+    arena_free(a);
+}
+
+TEST(diff_pure_delete) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\nc\n"), S("1,1>1,0"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "c\n"), S("0,2>0,0"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\n"), S("1,2>1,0"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\nd\ne\n", "a\nc\ne\n"), S("1,1>1,0 3,1>2,0"));
+    arena_free(a);
+}
+
+TEST(diff_change) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\nB\nc\n"), S("1,1>1,1"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\n", "a\nx\ny\nz\nc\n"), S("1,1>1,3"));
+    CHECK_STR(hunks_of(a, "a\nb1\nb2\nb3\nc\n", "a\nx\nc\n"), S("1,3>1,1"));
+    CHECK_STR(hunks_of(a, "a\n", "b\n"), S("0,1>0,1"));
+    CHECK_STR(hunks_of(a, "a\nb\n", "c\nd\n"), S("0,2>0,2"));
+    // Lines that only share a prefix are different lines.
+    CHECK_STR(hunks_of(a, "ab\n", "a\n"), S("0,1>0,1"));
+    // '\r' is part of the line.
+    CHECK_STR(hunks_of(a, "a\r\nb\n", "a\nb\n"), S("0,1>0,1"));
+    arena_free(a);
+}
+
+TEST(diff_multiple_hunks) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "1\n2\n3\n4\n5\n6\n7\n8\n9\n", "1\ntwo\n3\n4\n6\n7\n7.5\n8\nnine\n"),
+              S("1,1>1,1 4,1>4,0 7,0>6,1 8,1>8,1"));
+    CHECK_STR(hunks_of(a, "a\nb\nc\nd\n", "b\nc\nd\ne\n"), S("0,1>0,0 4,0>3,1"));
+    CHECK_STR(hunks_of(a, "x\na\nb\nc\n", "a\nb\nc\ny\n"), S("0,1>0,0 4,0>3,1"));
+    arena_free(a);
+}
+
+TEST(diff_no_trailing_newline) {
+    Arena *a = arena_new(0);
+    // The final newline is a separator, not part of the last line.
+    CHECK_STR(hunks_of(a, "a\nb", "a\nb\n"), S(""));
+    CHECK_STR(hunks_of(a, "a\nb", "a\nc"), S("1,1>1,1"));
+    CHECK_STR(hunks_of(a, "a\nb", "a\nb\nc"), S("2,0>2,1"));
+    CHECK_STR(hunks_of(a, "a\nb\nc", "a\nb"), S("2,1>2,0"));
+    CHECK_STR(hunks_of(a, "a", "b"), S("0,1>0,1"));
+    CHECK_STR(hunks_of(a, "a\n\n", "a\n"), S("1,1>1,0"));
+    arena_free(a);
+}
+
+TEST(diff_empty_sides) {
+    Arena *a = arena_new(0);
+    CHECK_STR(hunks_of(a, "", "a\nb\n"), S("0,0>0,2"));
+    CHECK_STR(hunks_of(a, "a\nb\nc", ""), S("0,3>0,0"));
+    CHECK_STR(hunks_of(a, "", "\n"), S("0,0>0,1"));
+    CHECK_STR(hunks_of(a, "", "x"), S("0,0>0,1"));
+
+    // NULL strings are empty texts, and hunks are appended, not replaced.
+    DiffHunks hunks = {0};
+    diff_lines((Str){0}, (Str){0}, &hunks);
+    CHECK_EQ(hunks.len, 0);
+    diff_lines((Str){0}, S("a\n"), &hunks);
+    diff_lines(S("a\nb\n"), S("b\n"), &hunks);
+    CHECK_EQ(hunks.len, 2);
+    CHECK_EQ(hunks.items[1].old_count, 1);
+    CHECK_EQ(hunks.items[1].new_count, 0);
+    array_free(&hunks);
+    arena_free(a);
+}
+
+TEST(diff_minimal_on_known_cases) {
+    Arena *a = arena_new(0);
+    // The example from Myers' paper: ABCABBA -> CBABAC takes 5 edits.
+    const char *old_text = "A\nB\nC\nA\nB\nB\nA\n", *new_text = "C\nB\nA\nB\nA\nC\n";
+    DiffHunks hunks = {0};
+    diff_lines(str_from_cstr(old_text), str_from_cstr(new_text), &hunks);
+    CHECK_EQ(apply_hunks(str_from_cstr(old_text), str_from_cstr(new_text), &hunks), 5);
+    array_clear(&hunks);
+
+    // A moved block costs the block twice, not everything around it.
+    old_text = "h1\nh2\na\nb\nm1\nm2\nm3\nc\nd\nt1\n";
+    new_text = "h1\nh2\nm1\na\nb\nm2\nm3\nc\nd\nt1\n";
+    diff_lines(str_from_cstr(old_text), str_from_cstr(new_text), &hunks);
+    CHECK_EQ(apply_hunks(str_from_cstr(old_text), str_from_cstr(new_text), &hunks), 2);
+    array_clear(&hunks);
+
+    // Repeated lines must not confuse the matching.
+    old_text = "{\n}\n{\n}\n{\n}\n";
+    new_text = "{\n}\n{\nx\n}\n{\n}\n";
+    diff_lines(str_from_cstr(old_text), str_from_cstr(new_text), &hunks);
+    CHECK_EQ(apply_hunks(str_from_cstr(old_text), str_from_cstr(new_text), &hunks), 1);
+    CHECK_EQ(hunks.len, 1);
+    array_free(&hunks);
+
+    CHECK_STR(hunks_of(a, "a\nb\nc\na\nb\nc\n", "a\nb\nc\n"), S("3,3>3,0"));
+    CHECK_STR(hunks_of(a, "a\nx\nb\ny\nc\n", "a\nb\nc\n"), S("1,1>1,0 3,1>2,0"));
+    arena_free(a);
+}
+
+static void put_line(ByteBuf *out, Rng *rng, u32 vocabulary) {
+    char line[16];
+    int len = snprintf(line, sizeof line, "w%u\n", rng_below(rng, vocabulary));
+    array_append(out, (const u8 *)line, (usize)len);
+}
+
+TEST(diff_random_edits_reconstruct) {
+    Rng rng = rng_seed(2024);
+    ByteBuf old_buf = {0}, new_buf = {0};
+    DiffHunks hunks = {0};
+    for (u32 round = 0; round < 3000; round++) {
+        array_clear(&old_buf);
+        array_clear(&new_buf);
+        array_clear(&hunks);
+        // A small vocabulary gives many repeated lines, the hard case.
+        u32 vocabulary = 1 + rng_below(&rng, round % 3 ? 4 : 40);
+        u32 count = rng_below(&rng, 60);
+        u32 edit_rate = 1 + rng_below(&rng, 12);
+        for (u32 i = 0; i < count; i++) {
+            usize start = old_buf.len;
+            put_line(&old_buf, &rng, vocabulary);
+            u32 action = rng_below(&rng, edit_rate * 4);
+            if (action == 0) continue;                             // delete
+            if (action == 1) put_line(&new_buf, &rng, vocabulary); // insert before
+            if (action == 2) {
+                put_line(&new_buf, &rng, vocabulary); // replace
+                continue;
+            }
+            array_append(&new_buf, old_buf.items + start, old_buf.len - start);
+        }
+        if (rng_below(&rng, 8) == 0) put_line(&new_buf, &rng, vocabulary);
+        // Sometimes drop the final newline on either side.
+        if (old_buf.len && rng_below(&rng, 4) == 0) old_buf.len--;
+        if (new_buf.len && rng_below(&rng, 4) == 0) new_buf.len--;
+
+        Str a = {(const char *)old_buf.items, old_buf.len};
+        Str b = {(const char *)new_buf.items, new_buf.len};
+        diff_lines(a, b, &hunks);
+        i64 edits = apply_hunks(a, b, &hunks);
+        if (edits < 0 || (usize)edits != shortest_edit(a, b)) {
+            test_fail(__FILE__, __LINE__, "round %u: %lld edits, shortest is %llu", round,
+                      (long long)edits, (unsigned long long)shortest_edit(a, b));
+            break;
+        }
+    }
+    array_free(&old_buf);
+    array_free(&new_buf);
+    array_free(&hunks);
+}
+
+TEST(diff_large_with_scattered_edits) {
+    Rng rng = rng_seed(7);
+    ByteBuf old_buf = {0}, new_buf = {0};
+    u32 expected_hunks = 0;
+    for (u32 i = 0; i < 60000; i++) {
+        char line[32];
+        // Every tenth line is a common one ("}"), the rest are unique.
+        int len = i % 10 ? snprintf(line, sizeof line, "line %u\n", i)
+                         : snprintf(line, sizeof line, "}\n");
+        array_append(&old_buf, (const u8 *)line, (usize)len);
+        if (i % 1000 == 500) {
+            expected_hunks++;
+            u32 kind = rng_below(&rng, 3);
+            if (kind == 0) continue; // delete
+            if (kind == 1) array_append(&new_buf, (const u8 *)"added\n", 6);
+            if (kind == 2) {
+                array_append(&new_buf, (const u8 *)"changed\n", 8);
+                continue;
+            }
+        }
+        array_append(&new_buf, (const u8 *)line, (usize)len);
+    }
+    Str a = {(const char *)old_buf.items, old_buf.len};
+    Str b = {(const char *)new_buf.items, new_buf.len};
+    DiffHunks hunks = {0};
+    diff_lines(a, b, &hunks);
+    CHECK(apply_hunks(a, b, &hunks) >= 0);
+    CHECK_EQ(hunks.len, expected_hunks);
+    for (usize i = 0; i < hunks.len; i++)
+        CHECK(hunks.items[i].old_count <= 1 && hunks.items[i].new_count <= 1);
+    array_free(&hunks);
+    array_free(&old_buf);
+    array_free(&new_buf);
+}
+
+TEST(diff_unrelated_texts_stay_bounded) {
+    // More differing lines than the search is willing to follow: the result
+    // is coarse but still a correct diff, and the common ends are kept.
+    ByteBuf old_buf = {0}, new_buf = {0};
+    array_append(&old_buf, (const u8 *)"head\n", 5);
+    array_append(&new_buf, (const u8 *)"head\n", 5);
+    for (u32 i = 0; i < 12000; i++) {
+        char line[32];
+        int len = snprintf(line, sizeof line, "old %u\n", i);
+        array_append(&old_buf, (const u8 *)line, (usize)len);
+        len = snprintf(line, sizeof line, "new %u\n", i);
+        array_append(&new_buf, (const u8 *)line, (usize)len);
+        if (i == 6000) array_append(&new_buf, (const u8 *)"extra\n", 6);
+    }
+    array_append(&old_buf, (const u8 *)"tail\n", 5);
+    array_append(&new_buf, (const u8 *)"tail\n", 5);
+    Str a = {(const char *)old_buf.items, old_buf.len};
+    Str b = {(const char *)new_buf.items, new_buf.len};
+    DiffHunks hunks = {0};
+    diff_lines(a, b, &hunks);
+    CHECK_EQ(apply_hunks(a, b, &hunks), 24001);
+    CHECK_EQ(hunks.len, 1);
+    if (hunks.len == 1) {
+        CHECK_EQ(hunks.items[0].old_start, 1);
+        CHECK_EQ(hunks.items[0].old_count, 12000);
+        CHECK_EQ(hunks.items[0].new_start, 1);
+        CHECK_EQ(hunks.items[0].new_count, 12001);
+    }
+    array_free(&hunks);
+    array_free(&old_buf);
+    array_free(&new_buf);
+}

@@ -1,0 +1,58 @@
+{
+  "version": 3,
+  "configurePresets": [
+    {
+      "name": "debug",
+      "displayName": "Debug + ASan + UBSan",
+      "generator": "Ninja",
+      "binaryDir": "build/debug",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "WYE_SANITIZE": "address,undefined"
+      }
+    },
+    {
+      "name": "tsan",
+      "displayName": "Debug + TSan (headless)",
+      "generator": "Ninja",
+      "binaryDir": "build/tsan",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "WYE_SANITIZE": "thread",
+        "WYE_APP": "OFF"
+      }
+    },
+    {
+      "name": "sanopt",
+      "displayName": "Optimised + ASan + UBSan, for long fuzz runs (headless)",
+      "generator": "Ninja",
+      "binaryDir": "build/sanopt",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "WYE_SANITIZE": "address,undefined",
+        "WYE_APP": "OFF"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Optimised, no sanitizers",
+      "generator": "Ninja",
+      "binaryDir": "build/release",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "fuzz",
+      "displayName": "libFuzzer + ASan + UBSan (upstream clang)",
+      "generator": "Ninja",
+      "binaryDir": "build/fuzz",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo",
+        "WYE_SANITIZE": "address,undefined",
+        "WYE_LIBFUZZER": "ON",
+        "WYE_APP": "OFF"
+      }
+    }
+  ]
+}
