@@ -1,0 +1,1445 @@
+// Tests of the HTTP client, the model providers, the agent loop, MCP and
+// external agents. The other side is always a scripted fake run as a real
+// child process: tests/fake_model.c on a loopback socket, fake_mcp.c and
+// fake_acp.c on pipes. Nothing here reaches a network.
+#include "test.h"
+
+#include "ai/acp.h"
+#include "ai/agent.h"
+#include "ai/http.h"
+#include "ai/mcp.h"
+#include "ai/provider.h"
+#include "ai/tools.h"
+#include "platform/os.h"
+#include "platform/process.h"
+
+#include <stdlib.h>
+#include <unistd.h>
+
+// --- the parser ------------------------------------------------------------------------
+
+static void collect(void *user, Str bytes) {
+    array_append((ByteBuf *)user, (const u8 *)bytes.ptr, bytes.len);
+}
+
+static void put(ByteBuf *b, const char *text) {
+    array_append(b, (const u8 *)text, strlen(text));
+}
+
+static Str buf_str(const ByteBuf *b) {
+    return (Str){(const char *)b->items, b->len};
+}
+
+// Parses a response fed in pieces of `piece` bytes. Returns the status, or -1.
+static int parse(Str response, usize piece, ByteBuf *body, u64 limit) {
+    HttpParser p;
+    array_clear(body);
+    http_parser_init(&p, limit, collect, body);
+    bool ok = true;
+    for (usize at = 0; at < response.len && ok; at += piece)
+        ok = http_parser_feed(&p, str_sub(response, at, at + piece));
+    ok = ok && http_parser_finish(&p);
+    int status = ok ? p.status : -1;
+    http_parser_free(&p);
+    return status;
+}
+
+TEST(ai_http_url) {
+    HttpUrl u;
+    CHECK(http_parse_url(S("https://api.anthropic.com/v1/messages"), &u));
+    CHECK(u.https && u.port == 443);
+    CHECK_STR(str_from_cstr(u.host), S("api.anthropic.com"));
+    CHECK_STR(str_from_cstr(u.path), S("/v1/messages"));
+    CHECK(http_parse_url(S("http://localhost:11434"), &u));
+    CHECK(!u.https && u.port == 11434);
+    CHECK_STR(str_from_cstr(u.path), S("/"));
+    CHECK(http_parse_url(S("http://[::1]:8080/x?y=1"), &u));
+    CHECK_STR(str_from_cstr(u.host), S("::1"));
+    CHECK_STR(str_from_cstr(u.path), S("/x?y=1"));
+    CHECK(http_parse_url(S("http://h?q"), &u));
+    CHECK_STR(str_from_cstr(u.path), S("/?q"));
+    static const char *const bad[] = {"ftp://x",         "http://",          "http://user:pw@host/",
+                                      "http://h:0/",     "http://h:99999/",  "http://h:12x/",
+                                      "http://a b/",     "http://h/\r\nX: y", "file:///etc/passwd",
+                                      "http://h:/",      "http://[::1/",     "",
+                                      "http://h/\"quote"};
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) CHECK(!http_parse_url(str_from_cstr(bad[i]), &u));
+}
+
+TEST(ai_http_parser_every_split) {
+    static const struct {
+        const char *response, *body;
+        int status;
+    } cases[] = {
+        {"HTTP/1.1 200 OK\r\nContent-Length: 5\r\nX-A: b\r\n\r\nhello", "hello", 200},
+        {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6;ext=1\r\nhello \r\n5\r\nworld\r\n"
+         "0\r\nTrailer: x\r\n\r\n",
+         "hello world", 200},
+        {"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nA\r\n0123456789\r\n0\r\n\r\n",
+         "0123456789", 200},
+        {"HTTP/1.0 404 Not Found\r\nConnection: close\r\n\r\nuntil the end", "until the end", 404},
+        {"HTTP/1.1 100 Continue\r\n\r\nHTTP/1.1 200 OK\r\ncontent-length: 2\r\n\r\nok", "ok", 200},
+        {"HTTP/1.1 204 No Content\r\n\r\n", "", 204},
+        {"HTTP/1.1 200 OK\nContent-Length: 3\n\nabc", "abc", 200},
+        {"HTTP/1.1 500 \r\nContent-Length: 0\r\n\r\n", "", 500},
+    };
+    ByteBuf body = {0};
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        Str response = str_from_cstr(cases[i].response);
+        // Every way to cut it in two, and every size of piece.
+        for (usize piece = 1; piece <= response.len; piece++) {
+            CHECK_EQ(parse(response, piece, &body, 0), cases[i].status);
+            CHECK_STR(buf_str(&body), str_from_cstr(cases[i].body));
+        }
+        for (usize cut = 0; cut <= response.len; cut++) {
+            HttpParser p;
+            array_clear(&body);
+            http_parser_init(&p, 0, collect, &body);
+            CHECK(http_parser_feed(&p, str_sub(response, 0, cut)));
+            CHECK(http_parser_feed(&p, str_sub(response, cut, response.len)));
+            CHECK(http_parser_finish(&p));
+            CHECK_STR(buf_str(&body), str_from_cstr(cases[i].body));
+            http_parser_free(&p);
+        }
+    }
+    array_free(&body);
+}
+
+TEST(ai_http_parser_headers) {
+    HttpParser p;
+    http_parser_init(&p, 0, NULL, NULL);
+    CHECK(http_parser_feed(
+        &p, S("HTTP/1.1 429 Too Many\r\nRetry-After:  12 \r\ncontent-TYPE: a/b\r\n"
+              "Content-Length: 0\r\n\r\n")));
+    Str v = S("");
+    CHECK(http_parser_header(&p, "retry-after", &v));
+    CHECK_STR(v, S("12"));
+    CHECK(http_parser_header(&p, "Content-Type", &v));
+    CHECK_STR(v, S("a/b"));
+    CHECK(!http_parser_header(&p, "x-missing", &v));
+    CHECK_EQ(p.status, 429);
+    http_parser_free(&p);
+}
+
+TEST(ai_http_parser_refuses) {
+    ByteBuf body = {0};
+    static const char *const bad[] = {
+        "SSH-2.0-OpenSSH\r\n\r\n",
+        "HTTP/2 200\r\n\r\n",
+        "HTTP/1.1 20x OK\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nno colon here\r\n\r\n",
+        "HTTP/1.1 200 OK\r\n continued: line\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 12abc\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: -1\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 3\r\nContent-Length: 4\r\n\r\nabcd",
+        "HTTP/1.1 200 OK\r\nContent-Length: 99999999999999999999\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: gzip\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nzz\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 5\r\nhello\r\n0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n",
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffff\r\n",
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",        // cut short
+        "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel", // cut short
+        "HTTP/1.1 200 OK\r\nContent-Le",                                 // cut short
+        "\n",
+        "",
+    };
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
+        Str response = str_from_cstr(bad[i]);
+        for (usize piece = 1; piece <= MAX(response.len, 1); piece += 3)
+            CHECK_EQ(parse(response, piece, &body, 0), -1);
+    }
+    // Limits: the head, the body by its length and by its chunks, a chunk's line, trailers.
+    ByteBuf big = {0};
+    put(&big, "HTTP/1.1 200 OK\r\nX: ");
+    for (usize i = 0; i < HTTP_MAX_HEAD; i++) array_push(&big, 'a');
+    put(&big, "\r\n\r\n");
+    CHECK_EQ(parse(buf_str(&big), 4096, &body, 0), -1);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"), 5, &body, 10), -1);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhelloworld"), 5, &body, 10), 200);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nhello \r\n5\r\n"
+                     "world\r\n0\r\n\r\n"),
+                   5, &body, 10),
+             -1);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\n\r\nhello world"), 5, &body, 10), -1);
+    array_clear(&big);
+    put(&big, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5;");
+    for (usize i = 0; i < HTTP_MAX_CHUNK_LINE; i++) array_push(&big, 'e');
+    put(&big, "\r\nhello\r\n0\r\n\r\n");
+    CHECK_EQ(parse(buf_str(&big), 100, &body, 0), -1);
+    array_clear(&big);
+    put(&big, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n0\r\n");
+    for (usize i = 0; i < HTTP_MAX_TRAILERS; i++) array_push(&big, i % 80 == 79 ? '\n' : 't');
+    CHECK_EQ(parse(buf_str(&big), 100, &body, 0), -1);
+    array_free(&big);
+    array_free(&body);
+}
+
+typedef struct Events {
+    ByteBuf log; // "event|data;" for each
+    u32 count;
+} Events;
+
+static void on_sse(void *user, Str event, Str data) {
+    Events *e = user;
+    array_append(&e->log, (const u8 *)event.ptr, event.len);
+    array_push(&e->log, '|');
+    array_append(&e->log, (const u8 *)data.ptr, data.len);
+    array_push(&e->log, ';');
+    e->count++;
+}
+
+TEST(ai_sse) {
+    Str stream = S(": a comment\n"
+                   "event: one\ndata: {\"a\":1}\n\n"
+                   "data: first\r\ndata: second\r\n\r\n"
+                   "event: three\rdata:no space\r\r"
+                   "id: 7\nretry: 10\nunknown\n\n" // no data: not an event
+                   "data\n\n"                       // a data field with nothing in it
+                   "event: last\ndata: x\n\n"
+                   "data: never finished");
+    const Str expected = S("one|{\"a\":1};|first\nsecond;three|no space;|;last|x;");
+    for (usize piece = 1; piece <= stream.len; piece++) {
+        SseParser s;
+        Events e = {0};
+        sse_init(&s, 0);
+        for (usize at = 0; at < stream.len; at += piece)
+            CHECK(sse_feed(&s, str_sub(stream, at, at + piece), on_sse, &e));
+        CHECK_STR(buf_str(&e.log), expected);
+        CHECK_EQ(e.count, 5);
+        sse_free(&s);
+        array_free(&e.log);
+    }
+    // An event larger than the limit ends the stream.
+    SseParser s;
+    Events e = {0};
+    sse_init(&s, 64);
+    bool ok = true;
+    for (int i = 0; i < 20 && ok; i++) ok = sse_feed(&s, S("data: 0123456789\n"), on_sse, &e);
+    CHECK(!ok);
+    CHECK_EQ(e.count, 0);
+    sse_free(&s);
+    array_free(&e.log);
+}
+
+TEST(ai_http_request_text) {
+    HttpUrl url;
+    ByteBuf out = {0};
+    HttpHeader headers[] = {{S("x-api-key"), S("secret value")}, {S("X-Odd"), S("a\"b\\c")}};
+    HttpRequest req = {.method = "POST",
+                       .url = S("http://example.test:8080/v1/x?y=1"),
+                       .headers = headers,
+                       .header_count = 2,
+                       .body = S("{\"a\":1}")};
+    CHECK(http_parse_url(req.url, &url));
+    CHECK(http_build_request(&req, &url, &out));
+    CHECK_STR(buf_str(&out), S("POST /v1/x?y=1 HTTP/1.1\r\nHost: example.test:8080\r\n"
+                               "x-api-key: secret value\r\nX-Odd: a\"b\\c\r\nContent-Length: 7\r\n"
+                               "Accept-Encoding: identity\r\nConnection: close\r\n\r\n{\"a\":1}"));
+    array_clear(&out);
+    CHECK(http_build_curl_config(&req, &out));
+    // Quoted for curl; the body is not in it, and nothing of it is on a command line.
+    CHECK(str_find(buf_str(&out), S("url = \"http://example.test:8080/v1/x?y=1\"\n")) != STR_NPOS);
+    CHECK(str_find(buf_str(&out), S("header = \"x-api-key: secret value\"\n")) != STR_NPOS);
+    CHECK(str_find(buf_str(&out), S("header = \"X-Odd: a\\\"b\\\\c\"\n")) != STR_NPOS);
+    CHECK(str_find(buf_str(&out), S("data-binary = \"@/dev/fd/3\"\n")) != STR_NPOS);
+    CHECK(str_find(buf_str(&out), S("{\"a\":1}")) == STR_NPOS);
+    // A value with a line break would add a header of its own, or an option for curl.
+    static const char *const evil[] = {"a\r\nX-Injected: 1", "a\nurl = \"file:///etc/passwd\"",
+                                       "a\rb"};
+    for (usize i = 0; i < ARRAY_LEN(evil); i++) {
+        headers[0].value = str_from_cstr(evil[i]);
+        array_clear(&out);
+        CHECK(!http_build_request(&req, &url, &out));
+        CHECK(!http_build_curl_config(&req, &out));
+    }
+    headers[0] = (HttpHeader){S("bad name"), S("v")};
+    CHECK(!http_build_request(&req, &url, &out));
+    array_free(&out);
+}
+
+// --- the fake model -------------------------------------------------------------------------
+
+typedef struct Fake {
+    Process *process;
+    int port;
+    char base[64];
+} Fake;
+
+static Fake fake_start(void) {
+    Fake f = {0};
+    char *argv[] = {WYE_FAKE_MODEL, NULL};
+    f.process = process_start(argv, NULL, NULL, NULL, NULL);
+    CHECK(f.process != NULL);
+    ByteBuf out = {0};
+    for (int i = 0; f.process && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len);
+         i++) {
+        channel_receive(process_channel(f.process), &out);
+        os_sleep_ms(1);
+    }
+    array_push(&out, 0);
+    if (out.len > 5) f.port = atoi((const char *)out.items + 5);
+    CHECK(f.port > 0);
+    snprintf(f.base, sizeof f.base, "http://127.0.0.1:%d", f.port);
+    array_free(&out);
+    return f;
+}
+
+static void fake_stop(Fake *f) {
+    process_stop(f->process, 500);
+}
+
+typedef struct Got {
+    int status;
+    ByteBuf body;
+    char error[256];
+    u64 ms;
+} Got;
+
+static Got fetch(const Fake *f, const char *path, const HttpRequest *base) {
+    Got g = {0};
+    ArenaMark scratch = scratch_begin(NULL);
+    HttpRequest req = base ? *base : (HttpRequest){.method = "GET"};
+    req.url = str_fmt(scratch.arena, "%s%s", f->base, path);
+    u64 start = os_now_ns();
+    HttpCall *c = http_start(&req, NULL, NULL);
+    while (http_poll(c, collect, &g.body) && os_now_ns() - start < 20000000000ull) os_sleep_ms(1);
+    g.status = http_status(c);
+    if (http_error(c)) snprintf(g.error, sizeof g.error, "%s", http_error(c));
+    g.ms = (os_now_ns() - start) / 1000000;
+    http_free(c);
+    scratch_end(scratch);
+    return g;
+}
+
+TEST(ai_http_client) {
+    Fake f = fake_start();
+    for (int curl = 0; curl < 2; curl++) {
+        // The same pages over a socket and through curl.
+        HttpRequest base = {.method = "GET", .via_curl = curl != 0};
+        Got g = fetch(&f, "/plain", &base);
+        CHECK_EQ(g.status, 200);
+        CHECK_STR(buf_str(&g.body), S("hello"));
+        CHECK_STR(str_from_cstr(g.error), S(""));
+        array_free(&g.body);
+        g = fetch(&f, "/chunked", &base);
+        CHECK_STR(buf_str(&g.body), S("hello world"));
+        CHECK_STR(str_from_cstr(g.error), S(""));
+        array_free(&g.body);
+        g = fetch(&f, "/close", &base);
+        CHECK_STR(buf_str(&g.body), S("until the end"));
+        array_free(&g.body);
+        g = fetch(&f, "/slow", &base);
+        CHECK_STR(buf_str(&g.body), S("slowly does it"));
+        array_free(&g.body);
+        g = fetch(&f, "/nowhere", &base);
+        CHECK_EQ(g.status, 404);
+        CHECK_STR(buf_str(&g.body), S("no such page"));
+        CHECK_STR(str_from_cstr(g.error), S("")); // a refusal is an answer, not a failure
+        array_free(&g.body);
+        g = fetch(&f, "/cut", &base);
+        CHECK(g.error[0] != 0);
+        array_free(&g.body);
+        g = fetch(&f, "/garbage", &base);
+        CHECK(g.error[0] != 0);
+        array_free(&g.body);
+        // More than the caller allows.
+        base.body_limit = MB(1);
+        g = fetch(&f, "/big", &base);
+        CHECK_STR(str_from_cstr(g.error), S("the response is too large"));
+        CHECK(g.body.len <= MB(1));
+        array_free(&g.body);
+        base.body_limit = 0;
+        g = fetch(&f, "/big", &base);
+        CHECK_EQ(g.body.len, MB(3));
+        CHECK_STR(str_from_cstr(g.error), S(""));
+        array_free(&g.body);
+        // What is sent: the headers, and a body with every kind of byte in it.
+        ByteBuf sent = {0};
+        for (int i = 0; i < 70000; i++) array_push(&sent, (u8)("ab\"\\\n\t{}\xC3\xA9"[i % 10]));
+        HttpHeader headers[] = {{S("X-Test"), S("va\"lue \\ with: odd bytes")},
+                                {S("Content-Type"), S("text/plain")}};
+        HttpRequest post = {.method = "POST",
+                            .headers = headers,
+                            .header_count = 2,
+                            .body = buf_str(&sent),
+                            .via_curl = curl != 0};
+        g = fetch(&f, "/echo", &post);
+        CHECK_EQ(g.status, 200);
+        ArenaMark scratch = scratch_begin(NULL);
+        const JsonValue *echo = json_parse(scratch.arena, buf_str(&g.body), NULL);
+        CHECK_STR(json_str(json_get(echo, "method"), S("")), S("POST"));
+        CHECK(str_eq(json_str(json_get(echo, "body"), S("")), buf_str(&sent)));
+        Str head = json_str(json_get(echo, "head"), S(""));
+        CHECK(str_find(head, S("X-Test: va\"lue \\ with: odd bytes\r\n")) != STR_NPOS);
+        CHECK(str_find(head, S("Content-Length: 70000\r\n")) != STR_NPOS);
+        CHECK(str_find(head, S("Expect")) == STR_NPOS);
+        scratch_end(scratch);
+        array_free(&g.body);
+        array_free(&sent);
+    }
+    Got g = fetch(&f, "/continue", NULL);
+    CHECK_EQ(g.status, 200);
+    CHECK_STR(buf_str(&g.body), S("ok"));
+    array_free(&g.body);
+    fake_stop(&f);
+}
+
+TEST(ai_http_cancel_and_failures) {
+    Fake f = fake_start();
+    for (int curl = 0; curl < 2; curl++) {
+        // A response that never ends is given up without waiting for it.
+        ArenaMark scratch = scratch_begin(NULL);
+        HttpRequest req = {.method = "GET",
+                           .url = str_fmt(scratch.arena, "%s/hang", f.base),
+                           .via_curl = curl != 0};
+        ByteBuf body = {0};
+        HttpCall *c = http_start(&req, NULL, NULL);
+        u64 start = os_now_ns();
+        while (body.len < 4 && os_now_ns() - start < 10000000000ull) {
+            CHECK(http_poll(c, collect, &body));
+            os_sleep_ms(1);
+        }
+        CHECK_STR(buf_str(&body), S("wait"));
+        CHECK_EQ(http_status(c), 200);
+        start = os_now_ns();
+        http_free(c);
+        CHECK(os_now_ns() - start < 2000000000ull);
+        // And one that stalls is given up by itself.
+        req.idle_timeout_ms = 200;
+        array_clear(&body);
+        c = http_start(&req, NULL, NULL);
+        start = os_now_ns();
+        while (http_poll(c, collect, &body) && os_now_ns() - start < 10000000000ull) os_sleep_ms(1);
+        CHECK(http_error(c) != NULL);
+        http_free(c);
+        array_free(&body);
+        scratch_end(scratch);
+    }
+    fake_stop(&f);
+    // Nobody listens there any more.
+    Got g = fetch(&f, "/plain", NULL);
+    CHECK(g.error[0] != 0);
+    CHECK_EQ(g.status, 0);
+    array_free(&g.body);
+    HttpRequest bad = {.method = "GET", .url = S("gopher://x/")};
+    HttpCall *c = http_start(&bad, NULL, NULL);
+    CHECK(!http_poll(c, NULL, NULL));
+    CHECK(http_error(c) != NULL);
+    http_free(c);
+}
+
+// --- providers ----------------------------------------------------------------------------------
+
+static const JsonValue *body_of(const AiRequest *r, Arena *arena, Str *raw) {
+    ByteBuf out = {0};
+    ai_build_body(r, &out);
+    *raw = str_dup(arena, buf_str(&out));
+    array_free(&out);
+    return json_parse(arena, *raw, NULL);
+}
+
+TEST(ai_request_bodies) {
+    ArenaMark scratch = scratch_begin(NULL);
+    AiConfig c = {0};
+    setenv("WYE_TEST_KEY", "sk-test-do-not-print", 1);
+    const JsonValue *settings = json_parse(
+        scratch.arena,
+        S("{\"api_key_env\":\"WYE_TEST_KEY\",\"api_key\":\"from-the-file\",\"effort\":\"high\"}"),
+        NULL);
+    ai_config_load(&c, settings);
+    // The defaults, and the key from the environment only.
+    CHECK_STR(str_from_cstr(c.model), S("claude-fable-5-2"));
+    CHECK_STR(str_from_cstr(c.completion_model), S("claude-haiku-5-5"));
+    CHECK_STR(str_from_cstr(c.base_url), S("https://api.anthropic.com"));
+    CHECK_STR(str_from_cstr(c.api_key), S("sk-test-do-not-print"));
+    CHECK(ai_config_usable(&c));
+
+    AiConversation conv = {0};
+    AiMessage *m = ai_add_message(&conv, false);
+    ai_add_block(m, AI_TEXT, S("hi"), S(""), S(""), false);
+    m = ai_add_message(&conv, true);
+    ai_add_block(m, AI_OPAQUE, S("{\"type\":\"thinking\",\"thinking\":\"\",\"signature\":\"s\"}"),
+                 S(""), S("thinking"), false);
+    ai_add_block(m, AI_TOOL_USE, S("{\"path\":\"a\"}"), S("toolu_1"), S("read_file"), false);
+    ai_add_block(m, AI_TOOL_USE, S("not json"), S("toolu_2"), S("read_file"), false);
+    m = ai_add_message(&conv, false);
+    ai_add_block(m, AI_TOOL_RESULT, S("text"), S("toolu_1"), S(""), false);
+    ai_add_block(m, AI_TOOL_RESULT, S("bad"), S("toolu_2"), S(""), true);
+    u32 tool_count;
+    const AiTool *tools = tools_builtin(&tool_count);
+    AiRequest r = {.config = &c,
+                   .model = c.model,
+                   .system = S("sys"),
+                   .conversation = &conv,
+                   .tools = tools,
+                   .tool_count = tool_count,
+                   .max_tokens = 1000};
+    Str raw;
+    const JsonValue *v = body_of(&r, scratch.arena, &raw);
+    CHECK(v != NULL);
+    CHECK(str_find(raw, S("sk-test")) == STR_NPOS); // the key goes in a header, nowhere else
+    CHECK_STR(json_str(json_get(v, "model"), S("")), S("claude-fable-5-2"));
+    CHECK(json_bool(json_get(v, "stream"), false));
+    CHECK_EQ(json_int(json_get(v, "max_tokens"), 0), 1000);
+    CHECK_STR(json_str(json_get(v, "fallbacks"), S("")), S("default"));
+    CHECK_STR(json_str(json_path(v, "output_config.effort"), S("")), S("high"));
+    CHECK_STR(json_str(json_path(v, "cache_control.type"), S("")), S("ephemeral"));
+    // What this version of the API refuses is not sent.
+    CHECK(!json_get(v, "temperature") && !json_get(v, "thinking") && !json_get(v, "tool_choice"));
+    const JsonValue *t0 = json_at(json_get(v, "tools"), 0);
+    CHECK_EQ(json_get(v, "tools")->item_count, tool_count);
+    CHECK(json_get(t0, "input_schema")->type == JSON_OBJECT);
+    CHECK(json_bool(json_get(t0, "eager_input_streaming"), false));
+    const JsonValue *answer = json_get(json_at(json_get(v, "messages"), 1), "content");
+    CHECK_STR(json_str(json_get(json_at(answer, 0), "signature"), S("")), S("s"));
+    CHECK_STR(json_str(json_path(json_at(answer, 1), "input.path"), S("")), S("a"));
+    CHECK(json_get(json_at(answer, 2), "input")->type == JSON_OBJECT); // never a broken input
+    const JsonValue *results = json_get(json_at(json_get(v, "messages"), 2), "content");
+    CHECK_STR(json_str(json_get(json_at(results, 0), "tool_use_id"), S("")), S("toolu_1"));
+    CHECK(json_bool(json_get(json_at(results, 1), "is_error"), false));
+    HttpHeader headers[8];
+    u32 n = ai_request_headers(&c, c.model, false, scratch.arena, headers, 8);
+    bool key = false, version = false, beta = false;
+    for (u32 i = 0; i < n; i++) {
+        key |= str_eq(headers[i].name, S("x-api-key")) &&
+               str_eq(headers[i].value, S("sk-test-do-not-print"));
+        version |= str_eq(headers[i].name, S("anthropic-version")) &&
+                   str_eq(headers[i].value, S("2026-10-21"));
+        beta |= str_eq(headers[i].name, S("anthropic-beta"));
+    }
+    CHECK(key && version && beta);
+    CHECK_STR(ai_request_url(&c, scratch.arena), S("https://api.anthropic.com/v1/messages"));
+
+    // A completion: quick, no tools, no fallbacks.
+    r.completion = true;
+    r.model = c.completion_model;
+    r.tool_count = 0;
+    v = body_of(&r, scratch.arena, &raw);
+    CHECK_STR(json_str(json_path(v, "thinking.type"), S("")), S("disabled"));
+    CHECK_STR(json_str(json_path(v, "output_config.effort"), S("")), S("low"));
+    CHECK(!json_get(v, "fallbacks") && !json_get(v, "tools"));
+
+    // A local server: the other format, and no key needed.
+    unsetenv("WYE_TEST_KEY");
+    settings = json_parse(scratch.arena,
+                          S("{\"provider\":\"openai\",\"model\":\"qwen\",\"api_key_env\":"
+                            "\"WYE_TEST_KEY\",\"base_url\":\"http://localhost:11434/v1/\"}"),
+                          NULL);
+    ai_config_load(&c, settings);
+    CHECK(c.api_key == NULL && ai_config_usable(&c));
+    CHECK_STR(ai_request_url(&c, scratch.arena), S("http://localhost:11434/v1/chat/completions"));
+    r = (AiRequest){.config = &c,
+                    .model = c.model,
+                    .system = S("sys"),
+                    .conversation = &conv,
+                    .tools = tools,
+                    .tool_count = tool_count,
+                    .max_tokens = 500};
+    v = body_of(&r, scratch.arena, &raw);
+    const JsonValue *msgs = json_get(v, "messages");
+    CHECK_EQ(msgs->item_count, 5); // system, user, assistant, two tool results
+    CHECK_STR(json_str(json_get(json_at(msgs, 0), "role"), S("")), S("system"));
+    const JsonValue *call = json_at(json_get(json_at(msgs, 2), "tool_calls"), 0);
+    CHECK_STR(json_str(json_path(call, "function.arguments"), S("")), S("{\"path\":\"a\"}"));
+    CHECK_STR(json_str(json_get(json_at(msgs, 3), "role"), S("")), S("tool"));
+    CHECK_STR(json_str(json_get(json_at(msgs, 3), "tool_call_id"), S("")), S("toolu_1"));
+    CHECK_STR(json_str(json_path(json_at(json_get(v, "tools"), 0), "function.name"), S("")),
+              S("list_files"));
+    CHECK(str_find(raw, S("thinking")) == STR_NPOS); // another provider's blocks stay home
+
+    // Without a key the hosted service is not usable, and nothing pretends otherwise.
+    ai_config_load(&c, NULL);
+    if (!getenv("ANTHROPIC_API_KEY")) CHECK(!ai_config_usable(&c));
+    ai_config_free(&c);
+    ai_conversation_free(&conv);
+    scratch_end(scratch);
+}
+
+static void feed_events(ModelStream *s, const char *const *events, usize count) {
+    for (usize i = 0; i < count; i++) model_stream_event(s, S(""), str_from_cstr(events[i]));
+}
+
+TEST(ai_stream_anthropic) {
+    static const char *const events[] = {
+        "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":25}}}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\","
+        "\"thinking\":\"\",\"signature\":\"\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"thinking_delta\","
+        "\"thinking\":\"hm\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"signature_delta\","
+        "\"signature\":\"abc\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":0}",
+        "{\"type\":\"ping\"}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\","
+        "\"text\":\"\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\","
+        "\"text\":\"Hel\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\","
+        "\"text\":\"lo\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":1}",
+        "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"tool_use\","
+        "\"id\":\"toolu_9\",\"name\":\"read_file\",\"input\":{}}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\","
+        "\"partial_json\":\"{\\\"path\\\": \\\"a\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\","
+        "\"partial_json\":\".txt\\\"}\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":2}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"from_the_future\","
+        "\"x\":[1,2]}}",
+        "{\"type\":\"content_block_stop\",\"index\":3}",
+        "{\"type\":\"some_new_event\"}",
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"tool_use\"},\"usage\":"
+        "{\"output_tokens\":40}}",
+        "{\"type\":\"message_stop\"}",
+        "{\"type\":\"content_block_start\",\"index\":4,\"content_block\":{\"type\":\"text\"}}",
+    };
+    ModelStream s;
+    model_stream_init(&s, AI_ANTHROPIC);
+    feed_events(&s, events, ARRAY_LEN(events));
+    CHECK(s.done && !s.error[0]);
+    CHECK_STR(str_from_cstr(s.stop_reason), S("tool_use"));
+    CHECK_EQ(s.input_tokens, 25);
+    CHECK_EQ(s.output_tokens, 40);
+    CHECK_EQ(s.message.blocks.len, 4);
+    if (s.message.blocks.len == 4) {
+        AiBlock *b = s.message.blocks.items;
+        CHECK(b[0].kind == AI_OPAQUE);
+        CHECK_STR(str_from_cstr(b[0].text),
+                  S("{\"type\":\"thinking\",\"thinking\":\"hm\",\"signature\":\"abc\"}"));
+        CHECK(b[1].kind == AI_TEXT);
+        CHECK_STR(str_from_cstr(b[1].text), S("Hello"));
+        CHECK(b[2].kind == AI_TOOL_USE);
+        CHECK_STR(str_from_cstr(b[2].id), S("toolu_9"));
+        CHECK_STR(str_from_cstr(b[2].text), S("{\"path\": \"a.txt\"}"));
+        CHECK_STR(str_from_cstr(b[3].text), S("{\"type\":\"from_the_future\",\"x\":[1,2]}"));
+    }
+    model_stream_free(&s);
+
+    // An error in the middle; then things out of place.
+    static const char *const failing[] = {
+        "{\"type\":\"message_start\",\"message\":{}}",
+        "{\"type\":\"error\",\"error\":{\"type\":\"overloaded_error\",\"message\":\"Overloaded\"}}",
+    };
+    model_stream_init(&s, AI_ANTHROPIC);
+    feed_events(&s, failing, 2);
+    CHECK(s.done);
+    CHECK_STR(str_from_cstr(s.error), S("overloaded_error: Overloaded"));
+    model_stream_free(&s);
+    static const char *const odd[] = {
+        "{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}",
+        "not json at all",
+        "[1,2,3]",
+        "{\"type\":\"content_block_start\",\"index\":99999,\"content_block\":{\"type\":\"text\"}}",
+        "{\"type\":\"content_block_start\",\"index\":-1,\"content_block\":{\"type\":\"text\"}}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":7}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(odd); i++) {
+        model_stream_init(&s, AI_ANTHROPIC);
+        model_stream_event(&s, S(""), str_from_cstr(odd[i]));
+        CHECK(s.done && s.error[0]);
+        model_stream_free(&s);
+    }
+    // After another model took over, what the first one thought and asked for is dropped.
+    static const char *const switched[] = {
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"thinking\","
+        "\"thinking\":\"\",\"signature\":\"old\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":0}",
+        "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"text\","
+        "\"text\":\"kept\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":1}",
+        "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"fallback\","
+        "\"from\":{\"model\":\"a\"},\"to\":{\"model\":\"b\"}}}",
+        "{\"type\":\"content_block_stop\",\"index\":2}",
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"thinking\","
+        "\"thinking\":\"\",\"signature\":\"new\"}}",
+        "{\"type\":\"content_block_stop\",\"index\":3}",
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"}}",
+        "{\"type\":\"message_stop\"}",
+    };
+    model_stream_init(&s, AI_ANTHROPIC);
+    feed_events(&s, switched, ARRAY_LEN(switched));
+    CHECK_EQ(s.message.blocks.len, 3);
+    if (s.message.blocks.len == 3) {
+        CHECK_STR(str_from_cstr(s.message.blocks.items[0].text), S("kept"));
+        CHECK_STR(str_from_cstr(s.message.blocks.items[1].name), S("fallback"));
+        CHECK(str_find(str_from_cstr(s.message.blocks.items[2].text), S("new")) != STR_NPOS);
+    }
+    model_stream_free(&s);
+}
+
+TEST(ai_stream_openai) {
+    static const char *const events[] = {
+        "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}",
+        "{\"choices\":[{\"delta\":{\"content\":\"Let me \"}}]}",
+        "{\"choices\":[{\"delta\":{\"content\":\"look.\"}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":"
+        "{\"name\":\"read_file\",\"arguments\":\"{\\\"pa\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":1,\"function\":{\"name\":\"search\","
+        "\"arguments\":\"{}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":"
+        "\"th\\\":\\\"x\\\"}\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"usage\":{\"prompt_tokens\":3,"
+        "\"completion_tokens\":9}}",
+        "{\"choices\":[]}",
+        " [DONE] ",
+    };
+    ModelStream s;
+    model_stream_init(&s, AI_OPENAI);
+    feed_events(&s, events, ARRAY_LEN(events));
+    CHECK(s.done && !s.error[0]);
+    // "stop" after tool calls still means the tools are to run.
+    CHECK_STR(str_from_cstr(s.stop_reason), S("tool_use"));
+    CHECK_EQ(s.output_tokens, 9);
+    CHECK_EQ(s.message.blocks.len, 3);
+    if (s.message.blocks.len == 3) {
+        AiBlock *b = s.message.blocks.items;
+        CHECK_STR(str_from_cstr(b[0].text), S("Let me look."));
+        CHECK_STR(str_from_cstr(b[1].id), S("call_a"));
+        CHECK_STR(str_from_cstr(b[1].text), S("{\"path\":\"x\"}"));
+        CHECK_STR(str_from_cstr(b[2].name), S("search"));
+        CHECK(b[2].id[0] != 0); // made up when the server gives none
+    }
+    model_stream_free(&s);
+    model_stream_init(&s, AI_OPENAI);
+    model_stream_event(&s, S(""), S("{\"error\":{\"message\":\"model not found\"}}"));
+    CHECK_STR(str_from_cstr(s.error), S("model not found"));
+    model_stream_free(&s);
+}
+
+// --- a project for the tools ------------------------------------------------------------------
+
+typedef struct Proposed {
+    char *path, *text;
+} Proposed;
+
+typedef struct World {
+    char root[256], outside[256];
+    ThreadPool *pool;
+    ProjectSnapshot *project;
+    ToolEnv env;
+    Array(Proposed) proposed;
+    AiConfig config;
+    Fake fake;
+} World;
+
+static bool world_open_text(void *user, const char *abs, Arena *arena, Str *out) {
+    World *w = user;
+    for (usize i = 0; i < w->proposed.len; i++) {
+        if (strcmp(w->proposed.items[i].path, abs) != 0) continue;
+        *out = str_dup(arena, str_from_cstr(w->proposed.items[i].text));
+        return true;
+    }
+    return false;
+}
+
+static const char *world_propose(void *user, const char *abs, Str text) {
+    World *w = user;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *copy = strdup(str_cstr(scratch.arena, text));
+    scratch_end(scratch);
+    for (usize i = 0; i < w->proposed.len; i++) {
+        if (strcmp(w->proposed.items[i].path, abs) != 0) continue;
+        free(w->proposed.items[i].text);
+        w->proposed.items[i].text = copy;
+        return NULL;
+    }
+    Proposed p = {strdup(abs), copy};
+    array_push(&w->proposed, p);
+    return NULL;
+}
+
+static Str world_proposed(World *w, const char *rel) {
+    for (usize i = 0; i < w->proposed.len; i++)
+        if (str_ends_with(str_from_cstr(w->proposed.items[i].path), str_from_cstr(rel)))
+            return str_from_cstr(w->proposed.items[i].text);
+    return S("(nothing proposed)");
+}
+
+static void write_file(const char *dir, const char *name, Str text) {
+    char path[512];
+    snprintf(path, sizeof path, "%s/%s", dir, name);
+    CHECK(os_write_file(path, text));
+}
+
+static World *world_new(bool with_model) {
+    World *w = calloc(1, sizeof *w);
+    char root[] = "/tmp/wye-ai-test-XXXXXX", outside[] = "/tmp/wye-ai-out-XXXXXX";
+    char resolved[512], path[600];
+    CHECK(mkdtemp(root) && mkdtemp(outside));
+    // The real names: /tmp is a link on some systems.
+    CHECK(realpath(root, resolved) != NULL);
+    snprintf(w->root, sizeof w->root, "%s", resolved);
+    CHECK(realpath(outside, resolved) != NULL);
+    snprintf(w->outside, sizeof w->outside, "%s", resolved);
+    ByteBuf a = {0};
+    for (int i = 1; i <= 20; i++) {
+        char line[32];
+        snprintf(line, sizeof line, "line %02d\n", i);
+        array_append(&a, (const u8 *)line, strlen(line));
+    }
+    write_file(w->root, "a.txt", buf_str(&a));
+    array_free(&a);
+    snprintf(path, sizeof path, "%s/sub", w->root);
+    CHECK(os_make_dir(path));
+    write_file(w->root, "sub/b.txt", S("alpha\nbeta\ngamma\n"));
+    write_file(w->root, ".gitignore", S("ignored.txt\n"));
+    write_file(w->root, "ignored.txt", S("API_KEY=not for the model\n"));
+    write_file(w->outside, "secret.txt", S("outside the project\n"));
+    write_file(w->outside, "outside.txt", S("outside the project\n"));
+    snprintf(path, sizeof path, "%s/link", w->root);
+    CHECK_EQ(symlink(w->outside, path), 0);
+    w->pool = pool_new(2);
+    w->project = project_scan(w->root);
+    CHECK(w->project != NULL);
+    w->env = (ToolEnv){.root = w->root,
+                       .pool = w->pool,
+                       .project = w->project,
+                       .user = w,
+                       .open_text = world_open_text,
+                       .propose = world_propose};
+    ai_config_default(&w->config);
+    if (with_model) {
+        w->fake = fake_start();
+        snprintf(w->config.base_url, sizeof w->config.base_url, "%s", w->fake.base);
+        w->config.api_key = strdup("test-key");
+    }
+    return w;
+}
+
+static void world_free(World *w) {
+    ArenaMark scratch = scratch_begin(NULL);
+    static const char *const files[] = {"a.txt", "sub/b.txt", ".gitignore", "ignored.txt", "link"};
+    for (usize i = 0; i < ARRAY_LEN(files); i++)
+        unlink(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", w->root, files[i])));
+    rmdir(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/sub", w->root)));
+    rmdir(w->root);
+    unlink(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/secret.txt", w->outside)));
+    unlink(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/outside.txt", w->outside)));
+    rmdir(w->outside);
+    scratch_end(scratch);
+    if (w->fake.process) fake_stop(&w->fake);
+    for (usize i = 0; i < w->proposed.len; i++) {
+        free(w->proposed.items[i].path);
+        free(w->proposed.items[i].text);
+    }
+    array_free(&w->proposed);
+    project_snapshot_free(w->project);
+    pool_free(w->pool);
+    ai_config_free(&w->config);
+    free(w);
+}
+
+// Runs one tool to its end. The result is valid until the next call.
+static Str run_tool(World *w, const char *name, const char *input, bool *is_error) {
+    static ByteBuf kept;
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *v = json_parse(scratch.arena, str_from_cstr(input), NULL);
+    ToolRun *run = tool_start(&w->env, str_from_cstr(name), v);
+    Str result = S("");
+    u64 start = os_now_ns();
+    while (!tool_poll(run, &result, is_error) && os_now_ns() - start < 20000000000ull) {
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    array_clear(&kept);
+    array_append(&kept, (const u8 *)result.ptr, result.len);
+    tool_free(run);
+    scratch_end(scratch);
+    return buf_str(&kept);
+}
+
+TEST(ai_path_confinement) {
+    World *w = world_new(false);
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *why;
+    char *abs = tool_resolve(w->root, S("sub/b.txt"), scratch.arena, &why);
+    CHECK(abs != NULL);
+    if (abs) CHECK_STR(str_from_cstr(abs), str_fmt(scratch.arena, "%s/sub/b.txt", w->root));
+    // A file that does not exist yet, in a folder that does not either.
+    CHECK(tool_resolve(w->root, S("new/deep/file.c"), scratch.arena, &why) != NULL);
+    CHECK(tool_resolve(w->root, S("./sub//b.txt"), scratch.arena, &why) != NULL);
+    // Its absolute name is fine too.
+    CHECK(tool_resolve(w->root, str_fmt(scratch.arena, "%s/a.txt", w->root), scratch.arena, &why) !=
+          NULL);
+    const char *const bad[] = {
+        "../outside.txt",
+        "sub/../../outside.txt",
+        "sub/..",
+        "..",
+        "/etc/passwd",
+        "/",
+        "link/secret.txt",  // a link that leaves the project
+        "link/new-file.txt", // and a new file behind it
+        "link",
+        ".git/config",
+        "sub/.git/hooks/pre-commit",
+        "",
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/secret.txt", w->outside)),
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%s-other/a.txt", w->root)),
+    };
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
+        why = NULL;
+        CHECK(tool_resolve(w->root, str_from_cstr(bad[i]), scratch.arena, &why) == NULL);
+        CHECK(why != NULL);
+    }
+    CHECK(tool_resolve(w->root, (Str){"a\0b", 3}, scratch.arena, &why) == NULL);
+    scratch_end(scratch);
+
+    // The same through the tools, and nothing of what is refused comes back.
+    bool err = false;
+    static const char *const reads[] = {
+        "{\"path\":\"../outside.txt\"}", "{\"path\":\"link/secret.txt\"}",
+        "{\"path\":\"/etc/passwd\"}",    "{\"path\":\"ignored.txt\"}",
+        "{\"path\":\"sub\"}",            "{\"path\":\"missing.txt\"}",
+        "{\"path\":7}",                  "{}",
+        "[]"};
+    for (usize i = 0; i < ARRAY_LEN(reads); i++) {
+        Str r = run_tool(w, "read_file", reads[i], &err);
+        CHECK(err);
+        CHECK(str_find(r, S("outside the project\n")) == STR_NPOS);
+        CHECK(str_find(r, S("not for the model")) == STR_NPOS);
+    }
+    run_tool(w, "write_file", "{\"path\":\"link/x.txt\",\"content\":\"x\"}", &err);
+    CHECK(err);
+    run_tool(w, "write_file", "{\"path\":\".git/hooks/pre-commit\",\"content\":\"x\"}", &err);
+    CHECK(err);
+    run_tool(w, "edit_file", "{\"path\":\"../outside.txt\",\"old_text\":\"o\",\"new_text\":\"x\"}",
+             &err);
+    CHECK(err);
+    CHECK_EQ(w->proposed.len, 0);
+    world_free(w);
+}
+
+TEST(ai_tools) {
+    World *w = world_new(false);
+    bool err = true;
+    Str r = run_tool(w, "list_files", "{}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("sub/b.txt\n.gitignore\na.txt\n")); // not the ignored one, not behind the link
+    r = run_tool(w, "list_files", "{\"folder\":\"sub/\"}", &err);
+    CHECK_STR(r, S("sub/b.txt\n"));
+    r = run_tool(w, "read_file", "{\"path\":\"sub/b.txt\"}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("alpha\nbeta\ngamma\n"));
+    r = run_tool(w, "read_file", "{\"path\":\"a.txt\",\"first_line\":19,\"line_count\":5}", &err);
+    CHECK_STR(r, S("line 19\nline 20\n"));
+    r = run_tool(w, "read_file", "{\"path\":\"a.txt\",\"first_line\":2,\"line_count\":1}", &err);
+    CHECK_STR(r, S("line 02\n"));
+    r = run_tool(w, "search", "{\"query\":\"line 1[89]\",\"regex\":true}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("a.txt:18: line 18\na.txt:19: line 19\n"));
+    r = run_tool(w, "search", "{\"query\":\"BETA\"}", &err);
+    CHECK_STR(r, S("sub/b.txt:2: beta\n"));
+    r = run_tool(w, "search", "{\"query\":\"BETA\",\"case_sensitive\":true}", &err);
+    CHECK_STR(r, S("no matches"));
+    r = run_tool(w, "search", "{\"query\":\"not for the model\"}", &err);
+    CHECK_STR(r, S("no matches")); // ignored files are not searched either
+    r = run_tool(w, "search", "{\"query\":\"(\",\"regex\":true}", &err);
+    CHECK(err);
+    r = run_tool(w, "search", "{\"query\":\"\"}", &err);
+    CHECK(err);
+
+    // Edits are proposals: the disk does not change, and later calls see them.
+    r = run_tool(w, "edit_file",
+                 "{\"path\":\"sub/b.txt\",\"old_text\":\"beta\\n\",\"new_text\":\"BETA\\n\"}", &err);
+    CHECK(!err);
+    CHECK_STR(world_proposed(w, "sub/b.txt"), S("alpha\nBETA\ngamma\n"));
+    r = run_tool(w, "read_file", "{\"path\":\"sub/b.txt\"}", &err);
+    CHECK_STR(r, S("alpha\nBETA\ngamma\n"));
+    ArenaMark scratch = scratch_begin(NULL);
+    Str disk;
+    CHECK(os_read_file(scratch.arena,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/sub/b.txt", w->root)),
+                       &disk));
+    CHECK_STR(disk, S("alpha\nbeta\ngamma\n"));
+    scratch_end(scratch);
+    r = run_tool(w, "edit_file",
+                 "{\"path\":\"sub/b.txt\",\"old_text\":\"beta\",\"new_text\":\"x\"}", &err);
+    CHECK(err); // it is BETA now
+    r = run_tool(w, "edit_file", "{\"path\":\"a.txt\",\"old_text\":\"line 1\",\"new_text\":\"x\"}",
+                 &err);
+    CHECK(err); // eleven of them
+    r = run_tool(w, "edit_file",
+                 "{\"path\":\"a.txt\",\"old_text\":\"line 1\",\"new_text\":\"L1\",\"replace_all\":true}",
+                 &err);
+    CHECK(!err);
+    CHECK(str_find(world_proposed(w, "a.txt"), S("L19\nline 20\n")) != STR_NPOS);
+    r = run_tool(w, "edit_file", "{\"path\":\"a.txt\",\"old_text\":\"\",\"new_text\":\"x\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "edit_file", "{\"path\":\"nope.txt\",\"old_text\":\"a\",\"new_text\":\"x\"}",
+                 &err);
+    CHECK(err);
+    r = run_tool(w, "write_file", "{\"path\":\"new/c.txt\",\"content\":\"fresh\\n\"}", &err);
+    CHECK(!err);
+    CHECK_STR(world_proposed(w, "new/c.txt"), S("fresh\n"));
+    r = run_tool(w, "read_file", "{\"path\":\"new/c.txt\"}", &err);
+    CHECK_STR(r, S("fresh\n"));
+    r = run_tool(w, "write_file", "{\"path\":\"new/c.txt\",\"content\":7}", &err);
+    CHECK(err);
+    r = run_tool(w, "write_file", "{\"path\":\"ignored.txt\",\"content\":\"x\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "run_command", "{\"command\":\"rm -rf /\"}", &err);
+    CHECK(err); // there is no such tool, and there will not be
+    world_free(w);
+
+    Str out = S("");
+    scratch = scratch_begin(NULL);
+    CHECK(tool_replace(scratch.arena, S("a b a"), S("a"), S("xx"), true, &out) == NULL);
+    CHECK_STR(out, S("xx b xx"));
+    CHECK(tool_replace(scratch.arena, S("a b a"), S("b"), S(""), false, &out) == NULL);
+    CHECK_STR(out, S("a  a"));
+    CHECK(tool_replace(scratch.arena, S("aaa"), S("aa"), S("b"), false, &out) == NULL);
+    CHECK_STR(out, S("ba"));
+    CHECK(tool_replace(scratch.arena, S("abc"), S("abcd"), S("x"), false, &out) != NULL);
+    scratch_end(scratch);
+}
+
+// --- the agent loop -----------------------------------------------------------------------------
+
+static Str last_note(AiAgent *a, NoteKind kind) {
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = t->notes.len; i-- > 0;)
+        if (t->notes.items[i].kind == kind) return buf_str(&t->notes.items[i].text);
+    return S("(none)");
+}
+
+static void run_agent(World *w, AiAgent *a, const char *say) {
+    CHECK(ai_agent_send(a, str_from_cstr(say), S("")));
+    u64 start = os_now_ns();
+    while (ai_agent_busy(a) && os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    CHECK(!ai_agent_busy(a));
+}
+
+TEST(ai_agent_conversation) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+    CHECK_STR(last_note(a, NOTE_USER), S("say hello"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 2);
+    u64 in, out;
+    ai_agent_usage(a, &in, &out);
+    CHECK_EQ(in, 11);
+    CHECK_EQ(out, 7);
+    // Every byte of the stream in a chunk of its own.
+    run_agent(w, a, "slow");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("slowly does it"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 4);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_edits_three_files) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    // List, read, then four edits asked for at once after a thinking block,
+    // which the fake insists on getting back unchanged.
+    run_agent(w, a, "edit three");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Done: three files changed."));
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    CHECK_EQ(w->proposed.len, 3);
+    Str text = world_proposed(w, "a.txt");
+    CHECK(str_find(text, S("line 01\nline 02 changed by the agent\nline 03\n")) != STR_NPOS);
+    CHECK(str_find(text, S("line 18 changed by the agent\nand a line more\nline 19\n")) !=
+          STR_NPOS);
+    CHECK_STR(world_proposed(w, "sub/b.txt"), S("alpha\nbeta, improved\ngamma\n"));
+    CHECK_STR(world_proposed(w, "c.txt"), S("a new file\nby the agent\n"));
+    // user, (assistant, results) x3, assistant
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 8);
+    if (c->messages.len == 8) CHECK_EQ(c->messages.items[6].blocks.len, 4);
+    Transcript *t = ai_agent_transcript(a);
+    u32 tools = 0;
+    for (usize i = 0; i < t->notes.len; i++)
+        if (t->notes.items[i].kind == NOTE_TOOL) {
+            CHECK(t->notes.items[i].status == NOTE_DONE);
+            tools++;
+        }
+    CHECK_EQ(tools, 6);
+    // The conversation goes on from there.
+    run_agent(w, a, "edit again");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Second round done."));
+    CHECK_STR(world_proposed(w, "sub/b.txt"), S("alpha\nbeta, improved twice\ngamma\n"));
+    run_agent(w, a, "search");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("found: a.txt:18: line 18\n"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_refuses_and_recovers) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    // Paths that leave the project, each refused; the fake checks that they were.
+    run_agent(w, a, "bad path");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("all refused"));
+    CHECK_EQ(w->proposed.len, 0);
+    const AiConversation *c = ai_agent_conversation(a);
+    for (usize i = 0; i < c->messages.len; i++)
+        for (usize k = 0; k < c->messages.items[i].blocks.len; k++) {
+            const AiBlock *b = &c->messages.items[i].blocks.items[k];
+            if (b->kind != AI_TOOL_RESULT) continue;
+            CHECK(b->is_error);
+            CHECK(!strstr(b->text, "outside the project\n") && !strstr(b->text, "root:") &&
+                  !strstr(b->text, "not for the model"));
+        }
+    // A tool input that is not JSON does not run; the model is told and tries again.
+    run_agent(w, a, "bad json");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("recovered"));
+    ai_agent_free(a);
+
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    // An answer cut off inside a call: the call must not run.
+    run_agent(w, a, "max tokens");
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("cut off")) != STR_NPOS);
+    CHECK_EQ(w->proposed.len, 0);
+    c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 3); // and the conversation is still one that can go on
+    run_agent(w, a, "say hello");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+    run_agent(w, a, "refuse");
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("declined")) != STR_NPOS);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_errors) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "status 400");
+    CHECK_STR(last_note(a, NOTE_ERROR),
+              S("the service answered 400: the fake was asked to refuse this"));
+    run_agent(w, a, "overloaded");
+    CHECK_STR(last_note(a, NOTE_ERROR), S("overloaded_error: Overloaded"));
+    // Busy once: tried again after the wait it asked for.
+    u64 start = os_now_ns();
+    run_agent(w, a, "busy once");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("after a retry"));
+    CHECK(os_now_ns() - start >= 900000000ull);
+    ai_agent_free(a);
+
+    // A wrong key: said plainly, and the key itself is nowhere in what is shown.
+    free(w->config.api_key);
+    w->config.api_key = strdup("sk-wrong-key-123456");
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK_STR(last_note(a, NOTE_ERROR), S("the service answered 401: invalid x-api-key"));
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = 0; i < t->notes.len; i++)
+        CHECK(str_find(buf_str(&t->notes.items[i].text), S("sk-wrong")) == STR_NPOS);
+    ai_agent_free(a);
+
+    // Nobody there: a few tries, then the reason.
+    snprintf(w->config.base_url, sizeof w->config.base_url, "http://127.0.0.1:1");
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    CHECK(ai_agent_send(a, S("say hello"), S("")));
+    start = os_now_ns();
+    while (ai_agent_busy(a) && os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("cannot connect")) != STR_NPOS);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_stop) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    CHECK(ai_agent_send(a, S("hang"), S("")));
+    u64 start = os_now_ns();
+    // Wait until the answer has begun, then give it up.
+    while (!str_eq(last_note(a, NOTE_ASSISTANT), S("waiting")) &&
+           os_now_ns() - start < 20000000000ull) {
+        ai_agent_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK(ai_agent_busy(a));
+    CHECK(!ai_agent_send(a, S("too early"), S("")));
+    start = os_now_ns();
+    ai_agent_stop(a);
+    CHECK(os_now_ns() - start < 2000000000ull);
+    CHECK(!ai_agent_busy(a));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("(none)")); // half an answer is not kept
+    CHECK_STR(last_note(a, NOTE_INFO), S("Stopped."));
+    run_agent(w, a, "say hello");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_local_model) {
+    World *w = world_new(true);
+    // The same loop over the other format, without a key.
+    free(w->config.api_key);
+    w->config.api_key = NULL;
+    w->config.provider = AI_OPENAI;
+    snprintf(w->config.base_url, sizeof w->config.base_url, "%s/v1", w->fake.base);
+    snprintf(w->config.model, sizeof w->config.model, "local");
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello from a local model"));
+    run_agent(w, a, "use tool");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("the file starts with: line 01"));
+    CHECK_STR(last_note(a, NOTE_TOOL), S("read_file a.txt"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// --- MCP ----------------------------------------------------------------------------------------
+
+static void mcp_wait(McpServer *s) {
+    u64 start = os_now_ns();
+    while (mcp_state(s) == MCP_STARTING && os_now_ns() - start < 20000000000ull) {
+        mcp_poll(s);
+        os_sleep_ms(1);
+    }
+}
+
+static Str mcp_run(McpServer *s, const char *tool, const char *args, bool *is_error, Arena *arena) {
+    u64 call = mcp_call(s, str_from_cstr(tool), str_from_cstr(args));
+    Str text = S("(no answer)");
+    u64 start = os_now_ns();
+    for (;;) {
+        mcp_poll(s);
+        if (mcp_result(s, call, arena, &text, is_error)) break;
+        if (os_now_ns() - start > 20000000000ull) break;
+        os_sleep_ms(1);
+    }
+    return text;
+}
+
+TEST(ai_mcp) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *argv[] = {WYE_FAKE_MCP, "--noise", NULL};
+    // The variable reaches the server through its environment, not its command line.
+    char *env[] = {"FAKE_TOKEN=token-for-the-server", NULL};
+    McpServer *s = mcp_start("fake", argv, env, NULL, NULL, NULL, NULL);
+    CHECK(mcp_state(s) == MCP_STARTING);
+    CHECK_EQ(mcp_tool_count(s), 0);
+    mcp_wait(s);
+    CHECK(mcp_state(s) == MCP_READY);
+    // Two pages; the tool without a name is left out, the one with a schema
+    // that is no object gets an empty one.
+    CHECK_EQ(mcp_tool_count(s), 6);
+    if (mcp_tool_count(s) == 6) {
+        CHECK_STR(str_from_cstr(mcp_tool(s, 0)->name), S("echo"));
+        CHECK_STR(str_from_cstr(mcp_tool(s, 0)->description), S("Says it back."));
+        CHECK(strstr(mcp_tool(s, 0)->schema, "\"required\":[\"text\"]") != NULL);
+        CHECK_STR(str_from_cstr(mcp_tool(s, 5)->schema), S("{\"type\":\"object\"}"));
+    }
+    bool err = true;
+    CHECK_STR(mcp_run(s, "echo", "{\"text\":\"hi\"}", &err, scratch.arena), S("echo: hi"));
+    CHECK(!err);
+    CHECK_STR(mcp_run(s, "env", "{}", &err, scratch.arena), S("token-for-the-server"));
+    CHECK_STR(mcp_run(s, "fail", "{}", &err, scratch.arena), S("it did not work"));
+    CHECK(err);
+    err = false;
+    CHECK_STR(mcp_run(s, "no such tool", "{}", &err, scratch.arena), S("unknown tool"));
+    CHECK(err);
+    // The server dies in the middle of a call.
+    CHECK_STR(mcp_run(s, "crash", "{}", &err, scratch.arena),
+              S("the server stopped before it answered"));
+    CHECK(err);
+    CHECK(mcp_state(s) == MCP_FAILED);
+    CHECK_STR(mcp_run(s, "echo", "{}", &err, scratch.arena), S("the server is not running"));
+    mcp_stop(s);
+
+    char *missing[] = {"/nonexistent/wye-mcp-server", NULL};
+    s = mcp_start("gone", missing, NULL, NULL, NULL, NULL, NULL);
+    CHECK(mcp_state(s) == MCP_FAILED);
+    CHECK(mcp_error(s)[0] != 0);
+    mcp_stop(s);
+    // A program that is no MCP server at all.
+    char *chatty[] = {"/bin/sh", "-c", "echo hello; echo '[1,2]'; echo '{\"jsonrpc\":1}'", NULL};
+    s = mcp_start("chatty", chatty, NULL, NULL, NULL, NULL, NULL);
+    mcp_wait(s);
+    CHECK(mcp_state(s) == MCP_FAILED);
+    mcp_stop(s);
+
+    // Lines: cut anywhere, and one that is too long.
+    ByteBuf in = {0};
+    usize pos = 0;
+    Str line;
+    array_append(&in, (const u8 *)"{\"a\":1}\r\n\n  {\"b\"", 16);
+    CHECK_EQ(jsonl_next(&in, &pos, 64, &line), 1);
+    CHECK_STR(line, S("{\"a\":1}"));
+    CHECK_EQ(jsonl_next(&in, &pos, 64, &line), 1);
+    CHECK_STR(line, S(""));
+    CHECK_EQ(jsonl_next(&in, &pos, 64, &line), 0);
+    for (int i = 0; i < 100; i++) array_push(&in, 'x');
+    CHECK_EQ(jsonl_next(&in, &pos, 64, &line), -1);
+    array_free(&in);
+    scratch_end(scratch);
+}
+
+TEST(ai_agent_uses_mcp) {
+    World *w = world_new(true);
+    char *argv[] = {WYE_FAKE_MCP, NULL};
+    McpServer *s = mcp_start("fake", argv, NULL, NULL, NULL, NULL, NULL);
+    mcp_wait(s);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    // The model asks for "fake__echo"; the fake model refuses a request whose
+    // tool names it would not accept, so the odd one was renamed.
+    run_agent(w, a, "use mcp");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("mcp said: echo: ping"));
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+// --- an external agent --------------------------------------------------------------------------
+
+static void acp_run(AcpAgent *a, AcpState until, bool or_question) {
+    u64 start = os_now_ns();
+    while (os_now_ns() - start < 20000000000ull) {
+        acp_poll(a);
+        if (acp_state(a) == until || acp_state(a) == ACP_FAILED) break;
+        if (or_question && acp_question(a)->request) break;
+        os_sleep_ms(1);
+    }
+}
+
+static Str acp_last(AcpAgent *a, NoteKind kind) {
+    Transcript *t = acp_transcript(a);
+    for (usize i = t->notes.len; i-- > 0;)
+        if (t->notes.items[i].kind == kind) return buf_str(&t->notes.items[i].text);
+    return S("(none)");
+}
+
+// An image dragged into the message goes as an image block, before the text.
+TEST(ai_external_agent_image) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_takes_images(a));
+    AcpImage image = {"image/png", S("iVBORw0KGgo=")};
+    CHECK(acp_prompt_with(a, S("what is it?"), S("what is it?\n[shot.png]"), &image, 1));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("an image/png of 12 base64 bytes, then: what is it?"));
+    CHECK_STR(acp_last(a, NOTE_USER), S("what is it?\n[shot.png]"));
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    // Said before the session is open: sent once it is.
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    CHECK_STR(acp_last(a, NOTE_THOUGHT), S("thinking"));
+    CHECK_STR(acp_last(a, NOTE_USER), S("hello"));
+
+    // Usage as the agent reports it.
+    AiUsage u;
+    acp_stats(a, &u);
+    CHECK_EQ(u.context, 1200);
+    CHECK_EQ(u.window, 200000);
+    CHECK(u.cost > 0.24 && u.cost < 0.26);
+    CHECK_STR(str_from_cstr(u.currency), S("USD"));
+    CHECK_EQ(u.input, 9);
+    CHECK_EQ(u.output, 4);
+    CHECK_EQ(u.cache_read, 3);
+    CHECK(u.estimated);
+
+    // Its models, one of them in a group, and choosing another.
+    const AcpModels *m = acp_models(a);
+    CHECK_EQ(m->count, 2);
+    CHECK_STR(str_from_cstr(m->items[0].name), S("Default"));
+    CHECK_STR(str_from_cstr(m->items[0].description), S("The usual one"));
+    CHECK_STR(str_from_cstr(m->items[1].value), S("fast"));
+    CHECK_EQ(m->current, 0);
+    CHECK(!acp_set_model(a, "nonexistent"));
+    CHECK(acp_set_model(a, "fast"));
+    u64 start_set = os_now_ns();
+    while (acp_models(a)->current != 1 && os_now_ns() - start_set < 10000000000ull) {
+        acp_poll(a);
+        os_sleep_ms(5);
+    }
+    CHECK_EQ(acp_models(a)->current, 1);
+
+    // The other choices: a mode.
+    u32 noptions;
+    const AcpOption *opts = acp_options(a, &noptions);
+    CHECK_EQ(noptions, 1);
+    CHECK_STR(str_from_cstr(opts[0].name), S("Mode"));
+    CHECK_EQ(opts[0].choices.count, 2);
+    CHECK_EQ(opts[0].choices.current, 0);
+    CHECK(!acp_set_option(a, "mode", "loud"));
+    CHECK(acp_set_option(a, "mode", "auto"));
+    start_set = os_now_ns();
+    while (acp_options(a, &noptions)[0].choices.current != 1 && os_now_ns() - start_set < 10000000000ull) {
+        acp_poll(a);
+        os_sleep_ms(5);
+    }
+    CHECK_EQ(acp_options(a, &noptions)[0].choices.current, 1);
+
+    // It reads a file, asks, and writes: the write is a proposal, the write
+    // outside the project and the read of an ignored file are refused.
+    CHECK(acp_prompt(a, S("edit the file"), S("")));
+    acp_run(a, ACP_READY, true);
+    const AcpQuestion *q = acp_question(a);
+    CHECK(q->request != 0);
+    CHECK_STR(str_from_cstr(q->title), S("Edit a.txt"));
+    CHECK_EQ(q->count, 2);
+    CHECK_STR(str_from_cstr(q->options[0].name), S("Allow once"));
+    CHECK_STR(str_from_cstr(q->options[1].kind), S("reject_once"));
+    CHECK_STR(acp_last(a, NOTE_TOOL), S("Reading a.txt"));
+    CHECK_EQ(w->proposed.len, 0);
+    acp_answer(a, "allow-once");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("wrote: yes, outside: refused, ignored: refused"));
+    CHECK_EQ(w->proposed.len, 1);
+    CHECK(str_starts_with(world_proposed(w, "a.txt"),
+                          S("line 01 (by the external agent)\nline 02\n")));
+    CHECK(!os_file_info("/tmp/wye-outside-the-project.txt").exists);
+
+    // Refused this time.
+    CHECK(acp_prompt(a, S("edit again"), S("")));
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_question(a)->request != 0);
+    acp_answer(a, "reject-once");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("not allowed"));
+
+    // A turn that would never end, stopped.
+    CHECK(acp_prompt(a, S("wait"), S("")));
+    u64 start = os_now_ns();
+    while (!str_eq(acp_last(a, NOTE_TOOL), S("A long job")) && os_now_ns() - start < 10000000000ull) {
+        acp_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK(acp_state(a) == ACP_WORKING);
+    CHECK(!acp_prompt(a, S("too early"), S("")));
+    acp_cancel(a);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(acp_last(a, NOTE_INFO), S("Stopped."));
+    acp_stop(a);
+
+    char *missing[] = {"/nonexistent/wye-agent", NULL};
+    a = acp_start("gone", missing, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_state(a) == ACP_FAILED);
+    CHECK(!acp_prompt(a, S("hello"), S("")));
+    acp_stop(a);
+    // A program that leaves at once.
+    char *quits[] = {"/bin/sh", "-c", "exit 0", NULL};
+    a = acp_start("quits", quits, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_FAILED);
+    acp_stop(a);
+    world_free(w);
+}

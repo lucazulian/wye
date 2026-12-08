@@ -1,0 +1,70 @@
+# Phase 12: a scripted model changes three files through its tools; the changes
+# are reviewed, one accepted, one rejected, the rest accepted; a second round is
+# rejected whole; then a completion shown as ghost text is taken with Tab.
+# Run with `make smoke-agent`; @DIR@ is the folder of the run.
+wait 600
+key cmd-p
+text a.txt
+key enter
+wait 400
+action agent-panel
+wait 300
+shot @DIR@/empty.bmp
+wait 50
+text edit three
+key enter
+wait-for line 18 changed by the agent
+wait 1500
+shot @DIR@/panel.bmp
+wait 50
+# every changed hunk in one tab; the cursor starts on the first
+action agent-review-changes
+wait 600
+shot @DIR@/review.bmp
+wait 50
+# line 02: accepted. line 18: rejected. The other files: accepted together.
+action agent-accept-change
+wait 400
+action agent-reject-change
+wait 400
+shot @DIR@/partly.bmp
+wait 50
+action agent-accept-all
+wait 400
+# a second round on top of what was accepted, rejected whole: only it goes away
+action agent-panel
+wait 200
+text edit again
+key enter
+wait 3000
+action agent-review-changes
+wait-for line 05, second round
+wait 300
+action agent-reject-all
+wait 400
+action save-all
+wait 800
+# a completion after a pause in typing, taken with Tab
+key cmd-p
+text code.c
+key enter
+wait 400
+key cmd-down
+text int x = 1
+wait 1800
+shot @DIR@/ghost.bmp
+wait 50
+key tab
+wait 300
+# one that is typed over instead, and one dismissed
+text \nint z = 2
+wait 1800
+text  +
+wait 300
+key escape
+wait 200
+key cmd-s
+wait 600
+shot @DIR@/end.bmp
+wait 50
+quit

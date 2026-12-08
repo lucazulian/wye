@@ -1,0 +1,130 @@
+// ext/extension: what an extension is, on disk and in memory. Headless.
+//
+// An extension is a folder with a manifest, extension.json (JSON with
+// comments), and the files the manifest names:
+//
+//   { "id": "example", "name": "Example", "version": "1.0.0",
+//     "description": "...",
+//     "languages": [ { "name": "quill", "extensions": ["ql"], "filenames": [],
+//                      "grammar": "grammar/quill",   // + .dylib or .so
+//                      "queries": "queries",         // highlights.scm, ...
+//                      "tab_width": 4, "indent_width": 4, "use_tabs": false,
+//                      "lsp": { "command": ["quill-ls"] } } ],
+//     "themes": [ { "name": "dusk", "path": "themes/dusk.json" } ],
+//     "module": "example.wasm",
+//     "commands": [ { "id": "shout", "title": "Shout", "function": "shout",
+//                     "keys": "ctrl-alt-u", "menu": "Edit" } ] }
+//
+// A grammar and a language server command are native code, asked about at
+// installation; the rest is data, or WebAssembly run by
+// ext/wasm with the few functions of the command API as its only way out
+// (see extensions/wye.h for the side an extension's author sees). Every path
+// of a manifest stays inside the extension's folder.
+#ifndef WYE_EXTENSION_H
+#define WYE_EXTENSION_H
+
+#include "base/arena.h"
+#include "base/base.h"
+#include "base/json.h"
+#include "base/str.h"
+#include "ext/wasm.h"
+#include "language/language.h"
+#include "text/buffer.h"
+
+typedef struct ExtLanguage {
+    Str name;
+    Str *extensions, *filenames;
+    u32 extension_count, filename_count;
+    Str grammar; // relative, without the suffix of shared libraries; empty for none
+    Str symbol;  // the grammar's entry point; empty for tree_sitter_<name>
+    Str queries; // relative folder; empty for none
+    LanguageSettings settings;
+    const JsonValue *lsp; // as lsp_configure takes it for one language, or NULL
+} ExtLanguage;
+
+typedef struct ExtTheme {
+    Str name, path;
+} ExtTheme;
+
+typedef struct ExtCommand {
+    Str id, title;
+    Str function; // the module's export
+    Str keys;     // default shortcut, "ctrl-alt-u"; may be empty
+    Str menu;     // a menu of the bar, "Extensions" for the application menu's; may be empty
+} ExtCommand;
+
+typedef struct Extension {
+    Arena *arena;
+    Str dir; // absolute; empty for a manifest that was only parsed
+    Str id, name, version, description;
+    Str module_path; // relative; empty when it has no commands
+    ExtLanguage *languages;
+    ExtTheme *themes;
+    ExtCommand *commands;
+    u32 language_count, theme_count, command_count;
+    bool native; // it brings a grammar or a language server: code that runs unconfined
+    WasmModule *module;
+} Extension;
+
+// Reads a manifest and checks all of it: names, lengths, paths. NULL with the
+// reason in `error`. Files are not looked at.
+Extension *extension_parse(Str manifest, char *error, usize error_cap);
+// The same for a folder, and then the files: they must exist inside the
+// folder, and the module must be valid, link against the command API and
+// export every command's function.
+Extension *extension_load(const char *dir, char *error, usize error_cap);
+void extension_free(Extension *ext);
+
+// "a-z", digits and "-", starting with a letter or a digit, at most 24 long.
+bool extension_id_ok(Str id);
+// A relative path that cannot leave the folder it starts from.
+bool extension_path_ok(Str path);
+// The absolute path of one of the extension's files, in the extension's
+// arena; an empty string when it does not resolve to a place inside the folder.
+Str extension_file(Extension *ext, Str relative, const char *suffix);
+#ifdef __APPLE__
+#define EXT_LIBRARY_SUFFIX ".dylib"
+#else
+#define EXT_LIBRARY_SUFFIX ".so"
+#endif
+
+// Copies a valid extension from `from` into <extensions_dir>/<id>, made
+// whole or not at all. Fails when that folder exists (remove it first), when
+// the source holds links or more than an extension should (64 MiB, 2000
+// files), and when it brings native code and allow_native is false: `native`
+// then tells the caller that this is what to ask the person about.
+bool extension_install(const char *from, const char *extensions_dir, bool allow_native, char *id,
+                       usize id_cap, bool *native, char *error, usize error_cap);
+
+// --- commands ---------------------------------------------------------------------
+
+typedef struct ExtRange {
+    u32 start, end;
+} ExtRange;
+
+// The document a command sees: the text as it was when the command started.
+typedef struct ExtDocument {
+    Str text, path, language;
+    const ExtRange *selections; // the primary one first
+    u32 selection_count;
+} ExtDocument;
+
+// What the editor offers to a running command.
+typedef struct ExtHost {
+    void *user;
+    // The active document, valid until the command returns. False for none.
+    bool (*document)(void *user, Arena *arena, ExtDocument *out);
+    // Everything the command changed, once it has returned: sorted, apart from
+    // each other, as offsets into the text `document` gave. One undo step.
+    bool (*apply)(void *user, const Replacement *edits, u32 count);
+    void (*message)(void *user, Str text); // for the status bar; one line
+    void (*log)(void *user, Str text);
+} ExtHost;
+
+// Runs a command in a fresh instance of the module. False with the reason in
+// `error` when it trapped, ran out of fuel, or asked for edits that overlap;
+// then nothing was changed. `limits` may be NULL.
+bool extension_run(Extension *ext, Str command, const ExtHost *host, const WasmLimits *limits,
+                   char *error, usize error_cap);
+
+#endif

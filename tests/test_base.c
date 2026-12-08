@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "base/arena.h"
+#include "base/base64.h"
 #include "base/array.h"
 #include "base/map.h"
 #include "base/rng.h"
@@ -137,4 +138,15 @@ TEST(strmap_basics) {
     CHECK(!strmap_get(&m, S("key-8"), &v));
     CHECK(strmap_get(&m, S("key-499"), &v) && v == 499);
     strmap_free(&m);
+}
+
+// RFC 4648, section 10.
+TEST(base64_vectors) {
+    Arena *a = arena_new(0);
+    const char *in[] = {"", "f", "fo", "foo", "foob", "fooba", "foobar"};
+    const char *out[] = {"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"};
+    for (int i = 0; i < 7; i++) CHECK_STR(base64_encode(a, str_from_cstr(in[i])), str_from_cstr(out[i]));
+    u8 bytes[] = {0xff, 0x00, 0xfe};
+    CHECK_STR(base64_encode(a, (Str){(const char *)bytes, 3}), S("/wD+"));
+    arena_free(a);
 }

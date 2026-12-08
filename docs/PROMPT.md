@@ -5,7 +5,8 @@ Wye is a code editor written from scratch in C, with real-time collaboration pla
 **Language and dependencies**
 
 - C11, a single executable, sanitizers on during development. One exception: the macOS menu bar needs Cocoa, so one Objective-C file lives in the platform layer.
-- Allowed libraries: windowing and events (SDL or GLFW), a graphics API, FreeType and HarfBuzz for fonts, tree-sitter, a JSON library.
+- Allowed libraries: windowing and events (SDL or GLFW), a graphics API, FreeType and HarfBuzz for fonts, tree-sitter, a JSON library, and OpenSSL 3 for TLS.
+- OpenSSL is used only through `src/platform/tls.{c,h}`: no other file includes its headers, and nothing but TLS is taken from it (the hashes and ciphers Wye needs stay its own). It was added for the database connections of [DATA_SOURCE_PROMPT.md](DATA_SOURCE_PROMPT.md), whose protocol negotiates TLS inside its own connection. HTTPS keeps going through `curl` until there is a reason to move it.
 - Everything else is written by hand: buffer, text rendering, UI, LSP client, network protocol.
 
 **What including collaboration changes**

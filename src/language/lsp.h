@@ -180,6 +180,7 @@ u32 lsp_parse_locations(const LspDoc *doc, const JsonValue *v, Arena *arena, Lsp
 typedef struct LspCompletionItem {
     Str label, detail, filter, sort, insert;
     Str documentation;
+    bool doc_markdown; // the documentation is Markdown, to be laid out as such
     u32 kind;
     bool snippet, has_range, deprecated;
     u32 start, end;              // what to replace, in the snapshot of the request
@@ -190,6 +191,9 @@ u32 lsp_parse_completion(const LspReply *reply, Arena *arena, LspCompletionItem 
                          bool *incomplete);
 // Plain text of a hover or a documentation field (strings, marked strings, markup).
 Str lsp_parse_markup(const JsonValue *v, Arena *arena);
+// The same as the server wrote it: *markdown says whether it is Markdown
+// (code fences kept) or plain text.
+Str lsp_parse_markup_rich(const JsonValue *v, Arena *arena, bool *markdown);
 
 typedef struct LspSignature {
     Str label, documentation;

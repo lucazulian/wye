@@ -1,0 +1,25 @@
+# Phase 10, with a real debugger: a program that writes through NULL is run
+# from the editor, and the crash is looked at. Run with `make dap`; @DIR@ is
+# the folder of the run.
+wait 600
+key f5
+wait 300
+key enter
+wait-debug state: stopped: exception
+wait-debug p = 0x0000000000000000
+debug-state @DIR@/crash.txt
+shot @DIR@/crash.bmp
+wait 50
+# the caller's frame, from the panel
+action debugger-panel
+key down
+key down
+key enter
+wait-debug total = 3
+debug-state @DIR@/caller.txt
+action debug-console
+text count + 40\n
+wait-for 43
+action debug-stop
+wait-debug state: ended
+quit

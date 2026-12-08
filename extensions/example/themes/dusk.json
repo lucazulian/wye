@@ -1,0 +1,23 @@
+// What a theme leaves out comes from wye-dark.
+{
+    "name": "example-dusk",
+    "colors": {
+        "background": "#1d1a26",
+        "sidebar": "#191622",
+        "panel": "#221e2e",
+        "tab_active": "#1d1a26",
+        "tab_inactive": "#191622",
+        "text": "#d8d2e6",
+        "dim": "#7d7694",
+        "accent": "#c792ea",
+        "cursor": "#ffcb6b",
+        "selection": "#3b3354",
+        "line_highlight": "#231f30",
+        "syn_keyword": "#c792ea",
+        "syn_string": "#c3e88d",
+        "syn_comment": "#6b6485",
+        "syn_number": "#f78c6c",
+        "syn_function": "#82aaff",
+        "syn_type": "#ffcb6b"
+    }
+}

@@ -157,7 +157,9 @@ on macOS only). `make smoke-preview` and `fuzz_preview` test both.
 ## File icons
 
 The file tree and the file finder show an icon for each file, by name or extension, and for open
-and closed folders, in one color like Zed's. `"file_icons": false` brings the arrows back;
+and closed folders. Each kind has a color of its own, and so have folders with a known role
+(`src`, `tests`, `docs`, `build`...); `"file_icon_colors": false` draws them all in one color.
+`"file_icons": false` brings the arrows back;
 `"tab_icons": true` adds the icons to the tabs. Language logos are from Simple Icons (CC0, in
 `third_party/simple-icons`), the others are in `icons/`. They are drawn at the size of the font
 by `src/base/svg.c`. To add one: put the SVG in either folder and a rule in
@@ -197,12 +199,31 @@ reports the line and column in the status bar.
     "indent_width": 4,
     "use_tabs": false,
     "soft_wrap": false,
+    "show_whitespace": "none", // "selection", "boundary", "trailing" or "all" (true is "all")
     "show_sidebar": true,
     "sidebar_width": 240,
+    "sidebar_position": "left", // or "right": where the panels go unless placed one by one
+    "panel_positions": {        // each panel on a side: "left", "right", "top" or "bottom"
+        "files": "left", "git": "left", "debug": "left", "collab": "left",
+        "agent": "right", "extensions": "left", "terminal": "bottom"
+    },
     "restore_session": true,
+    "scroll": { "invert_vertical": false, "invert_horizontal": false }, // "invert": true for both
     "theme": "wye-dark"      // or "wye-light", or the name of a file in themes/
 }
 ```
+
+`show_whitespace` marks blank characters in a faint color: `·` for a space, `→` for a tab,
+`¬` where a line ends. `"all"` marks every one; `"selection"` only those inside a selection;
+`"boundary"` all but single spaces between words; `"trailing"` only those after the last
+character of a line. Line ends are marked with `"all"` and `"selection"` only.
+
+`panel_positions` puts each panel on a side of the window. Panels on the same side share a
+dock, which shows one of them at a time; each dock is shown, hidden and resized on its own.
+Docks at the left and the right take the whole height, those at the top and the bottom go
+between them. The terminal goes on a side of the editors instead. A panel left out goes where
+`sidebar_position` says, the terminal at the bottom. The sidebar toggle shows and hides the
+dock of the files.
 
 A theme is `themes/<name>.json`: `{ "name": "...", "colors": { "background": "#1e2127", ... } }`
 with colors as `#rgb`, `#rrggbb` or `#rrggbbaa`. It starts from the dark theme and overrides

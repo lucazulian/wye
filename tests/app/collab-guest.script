@@ -1,0 +1,91 @@
+# Phase 11, the guest: joins with the invitation the host wrote, opens the
+# host's file from the tree's list and types at its top. Then a second file,
+# saved on the host; at the end its copy of the first is kept for comparison.
+wait 600
+action collab-join
+text-file @DIR@/invitation
+key enter
+# the list of files comes with the welcome
+wait 2500
+key cmd-p
+text shared.txt
+key enter
+wait-for shared start
+key cmd-up
+text guest line 01\n
+wait 350
+text guest line 02\n
+wait 350
+text guest line 03\n
+wait 350
+text guest line 04\n
+wait 350
+text guest line 05\n
+wait 350
+text guest line 06\n
+wait 350
+text guest line 07\n
+wait 350
+text guest line 08\n
+wait 350
+text guest line 09\n
+wait 350
+text guest line 10\n
+wait 350
+text guest line 11\n
+wait 350
+text guest line 12\n
+wait 350
+text guest line 13\n
+wait 350
+text guest line 14\n
+wait 350
+text guest line 15\n
+wait 350
+text guest line 16\n
+wait 350
+text guest line 17\n
+wait 350
+text guest line 18\n
+wait 350
+text guest line 19\n
+wait 350
+text guest line 20\n
+wait 350
+text guest line 21\n
+wait 350
+text guest line 22\n
+wait 350
+text guest line 23\n
+wait 350
+text guest line 24\n
+wait 350
+wait-for host line 24
+shot @DIR@/guest-panel.bmp
+wait 50
+# a second file, never opened on the host, saved there
+key cmd-p
+text notes.txt
+key enter
+wait-for notes of the host
+key cmd-down
+text the guest was here\n
+key cmd-s
+wait 1500
+# back to the first: the host writes it, and this side keeps a copy
+key cmd-p
+text shared.txt
+key enter
+wait 300
+key cmd-up
+text guest done\n
+wait 1500
+key cmd-s
+wait 1500
+action collab-leave
+wait 300
+key cmd-shift-s
+text guest-copy.txt
+key enter
+wait 400
+quit

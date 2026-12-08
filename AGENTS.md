@@ -1,0 +1,407 @@
+# AGENTS.md
+
+Instructions for coding agents working on Wye. People should start from
+[README.md](README.md); this file is the short, operational version of it plus the rules that
+are otherwise spread over `docs/`.
+
+## What Wye is
+
+A code editor written from scratch in C11, with real-time collaboration designed in from the
+first line: the text buffer is a CRDT, positions are anchors, every edit is a serializable
+operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-host`).
+
+- The plan is [docs/PROMPT.md](docs/PROMPT.md): 13 phases in four stages, each with an exit
+  criterion. Read its "Ground rules" before any non-trivial change.
+- Each phase has a document, `docs/phase-N-*.md`, describing what was built, how it is verified
+  and what it does not do. Read the one for the area you are about to touch.
+- Two further plans exist and are **not implemented**: [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md)
+  (application test suite, T1-T10) and [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent
+  workspace, A0-A13). [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is a design note,
+  also not implemented. Do not assume anything described only there exists in the code
+  (for example `expect`, `app_query` and named click targets do not exist yet).
+- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 13 (debugger, collaboration,
+  AI, extensions) are in the tree with their documents; the README's phase table and layout
+  section may lag behind them. When the two disagree, the code and `CMakeLists.txt` are right.
+
+## Commands
+
+Everything goes through the Makefile, a thin wrapper around CMake presets.
+
+| Command | What it does |
+| --- | --- |
+| `make` | Debug build with ASan + UBSan in `build/debug`; refreshes `compile_commands.json` |
+| `make test` | Unit tests + 3-second fuzz smoke tests under ASan/UBSan, then again under TSan |
+| `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
+| `cmake --build build/debug --target wye_tests` | Build one target |
+| `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
+| `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
+| `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
+| `make app` | macOS: `build/Wye.app` |
+| `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz` |
+| `make clean` | Removes the whole `build/` folder and `compile_commands.json` |
+
+Application checks, each driving the real editor hidden, with a scripted input file from
+`tests/app/` and a throwaway project and configuration folder under `build/`:
+
+| Command | Covers |
+| --- | --- |
+| `make smoke` | A tour of the editor and workspace features |
+| `make smoke-lsp` | Language server features, against `tests/fake_lsp.c` |
+| `make smoke-menus` | Menu bar, context menus, file commands, switching project |
+| `make smoke-preview` | Image viewer and Markdown preview |
+| `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
+| `make smoke-terminal` | A shell, vi and a task (phase 8) |
+| `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
+| `make smoke-share` | Two instances editing one file over a Unix socket |
+| `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
+| `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
+| `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
+| `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
+
+Checks that need something outside the repository:
+
+| Command | Needs |
+| --- | --- |
+| `make lsp` | `clangd`; runs the client on Wye's own sources |
+| `make dap` | `lldb-dap` (Xcode, or LLVM 18+) |
+| `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
+| `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
+
+Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
+ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
+Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`).
+`make ... WERROR=ON` turns warnings into errors, as CI does.
+
+Dependencies: a C11 compiler, CMake 3.20+, Ninja. The graphical application also needs SDL3,
+FreeType, HarfBuzz and OpenGL (`brew install cmake ninja pkg-config sdl3 freetype harfbuzz`);
+without them only the headless modules and tests are built, silently. tree-sitter and the
+grammars are vendored. `clang-format` is a separate install.
+
+### What to run before calling a change done
+
+1. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
+   warning is a failure there: check with `make WERROR=ON` when in doubt.
+2. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
+3. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
+   shows. These need a window server (macOS desktop session); they cannot run on a headless
+   Linux box.
+4. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
+   for example `cmake --build build/sanopt --target fuzz_json && build/sanopt/fuzz_json --seconds 30`
+   (`make sanopt` first if `build/sanopt` does not exist).
+5. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
+   at the very least.
+
+Report what you ran and what you could not run. A smoke target that was skipped because there
+is no display is a fact to state, not to hide.
+
+## Layout
+
+```
+src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
+               fuzzy matching, JSON, SHA-256, PNG, SVG
+src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless)
+               window_sdl.c: the only file that includes SDL
+               cocoa.m: the only Objective-C file (macOS menu bar, Trash)
+src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
+               multibuffer, search, Markdown parsing
+src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
+               language server download (install.c)
+src/display    display map: folds, inlays, tabs, soft wrap
+src/editor     selections, movement, editing commands, find and replace
+src/ui         flexbox-style layout
+src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
+               tasks, git
+src/term       terminal core: escape sequences, cell grid, scrollback, keys
+src/debug      DAP client and launch configurations                       (phase 10)
+src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
+               relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
+src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase 12)
+src/ext        WebAssembly interpreter, extension loader                  (phase 13)
+src/gfx        OpenGL 3.3 renderer (only renderer.c talks to GL), fonts, shaping, glyph atlas
+src/app        the executable; the map of its files is the comment at the top of app.h
+tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
+tests/app      input scripts and expected files for the smoke targets
+tests/data     test fixtures
+fuzz           one file per fuzz target, fuzz_main.c is the bundled driver
+queries        Wye's own tree-sitter queries, one folder per language
+extensions     wye.h (the extension API for C compiled to WASM) and an example
+icons          Wye's own SVG icons, embedded at build time
+tools          fetch_grammars.py, gen_unicode.py (generators)
+third_party    vendored tree-sitter, grammars and simple-icons, at pinned commits
+cmake          embed.cmake (files into C arrays), version.cmake
+packaging      macOS Info.plist
+docs           the plans and one document per phase
+.wye           this project's own tasks.json, as Wye reads it
+```
+
+### Dependency rule
+
+Modules are stacked; a module may only include modules below it. The CMake targets state the
+exact graph:
+
+```
+wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
+wye_text <- wye_workspace (also holds src/ui/layout.c)
+wye_base <- wye_term
+wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
+wye_language <- wye_debug
+wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/GL <- wye_gfx
+everything <- wye (src/app)
+```
+
+Everything except `wye_window`, `wye_gfx` and `src/app` is headless and must stay so: it is
+what the tests, the fuzzers, `wye-relay` and `wye-host` link. Never include `gfx/`, `platform/window.h`
+or `app/` from a headless module. If a feature needs both, the logic goes in the headless
+module with tests, and only what is drawn goes in `src/app`.
+
+## Rules that hold everywhere
+
+From `docs/PROMPT.md`; breaking one of these is a design error, not a style issue.
+
+- **Positions that outlive an edit are `Anchor`s, never offsets.** Diagnostics, breakpoints,
+  excerpts, selections, remote cursors: all anchors. A numeric offset is valid only against the
+  snapshot it was computed from.
+- **Every edit is an `Operation`**, local or remote, and is serializable (`op_encode` /
+  `op_decode`). Undo is itself an operation and only reverts the local replica's edits.
+- **Background work gets an immutable `BufferSnapshot`**, never the live buffer. Results come
+  back to the main thread through a channel.
+- **Every command is a named action**, callable from the keymap, the palette, menus, scripts,
+  extensions and agents. No behaviour reachable only from a key handler.
+- **Commands a user should find are in the menus too** (`src/app/menus.c`): the menu bar, and
+  the context menu of what they act on.
+- **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL, FreeType,
+  HarfBuzz, tree-sitter. Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the
+  WASM interpreter and the LSP/DAP/MCP/ACP clients are in this repository on purpose.
+- **Input from outside is hostile**: files, sockets, language servers, debug adapters, models,
+  extensions. Decoders return failure on malformed input, never assert on it, and each has a
+  fuzz target.
+- **Nothing in a project runs before the person has trusted the folder** (`config_is_trusted`):
+  project-defined servers, downloaded programs, extensions with native code.
+
+## C conventions
+
+Formatting is `.clang-format` (LLVM base, 4 spaces, 100 columns, includes not sorted). Format
+the files you touched (`clang-format -i path...`) rather than the whole tree, so the diff stays
+yours.
+
+- **Standard**: C11, `CMAKE_C_EXTENSIONS OFF`, with `_POSIX_C_SOURCE=200809L`, `_DARWIN_C_SOURCE`
+  and `_DEFAULT_SOURCE` defined globally. Must build with clang and gcc, on macOS and Linux.
+- **Warnings**: `-Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes`. In practice:
+  every function used in one file is `static`; functions without parameters are declared
+  `(void)`; no shadowed locals.
+- **Types** from `base/base.h`: `u8 u16 u32 u64 i8 i16 i32 i64 usize f32 f64`. Macros there:
+  `ARRAY_LEN MIN MAX CLAMP ALIGN_UP KB MB UNUSED`.
+- **Assertions**: `ASSERT` is on in every build, including release, so fuzzers turn a broken
+  invariant into a crash. Use it for invariants of our own code only. `DASSERT` is for checks
+  too hot for release.
+- **Strings** are `Str` (pointer + length, not NUL-terminated, never owning). `S("literal")`,
+  `STR_ARG(s)` with `"%.*s"`, `str_fmt(arena, ...)`, `str_cstr(arena, s)` when a C API needs a
+  terminator.
+- **Memory**: lifetimes are grouped in arenas (`base/arena.h`). Temporaries use the per-thread
+  scratch arena:
+  ```c
+  ArenaMark scratch = scratch_begin(NULL); // or the arena results are returned in
+  ...
+  scratch_end(scratch);
+  ```
+  Pass the arena the caller will receive results in to `scratch_begin`, so the two never alias.
+  Growable arrays are `Array(T)` from `base/array.h` (malloc-backed, `array_push`, `array_free`).
+  Tree and rope nodes are immutable and reference counted; a missed release shows up as an
+  ASan leak, a double one as a use-after-free.
+- **Names**: `snake_case` functions prefixed by their module (`buf_`, `rope_`, `str_`, `os_`,
+  `lsp_`, `app_`...), `PascalCase` types declared as `typedef struct Name { ... } Name;`,
+  `UPPER_CASE` enum values and macros, `k_` for static constant tables, `g_` for the few globals.
+- **Headers**: `#ifndef WYE_NAME_H` guards, includes relative to `src/` (`#include "text/buffer.h"`),
+  the module's own headers first and system headers after a blank line. Each header opens with
+  a comment saying what the module is and how it is meant to be used.
+- **Errors**: functions return `bool` (or `NULL`) and, where a message helps, fill a `Str *error`
+  allocated in the caller's arena. No `errno`-style globals, no `exit` outside `main`.
+- **Tables over code**: actions, default keys, menus, languages, servers, file icons and theme
+  colors are static tables or X-macros (`THEME_COLORS(X)`, `FILE_ICONS(X)`). Extend the table.
+- **Comments** say why, or what the reader cannot see from the code, in plain sentences. No
+  banners, no restating the line below, no names of people, tickets or dates.
+- **Platform code** stays in `src/platform`. `#ifdef __APPLE__` elsewhere is a smell; SDL only
+  in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Objective-C only in `cocoa.m`.
+
+## Tests
+
+`tests/test.h` is the whole framework:
+
+```c
+#include "test.h"
+
+TEST(rope_insert_at_end) {
+    ...
+    CHECK(cond);
+    CHECK_EQ(a, b);          // integers
+    CHECK_STR(str_a, str_b); // Str
+}
+```
+
+- A test registers itself; the name is what the runner's filter matches, so start it with the
+  area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
+- One runner, `wye_tests`, capped at 512 tests (`g_tests` in `tests/test_main.c`).
+- Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
+  person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
+  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`), which run as real child
+  processes; their paths reach the tests as compile definitions (`WYE_FAKE_LSP`...).
+- Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
+- **A bug fixed is a test added**, written first and seen to fail.
+
+### Application scripts (`tests/app/*.script`)
+
+Run with `wye --hidden --script FILE PROJECT`. One command per line, `#` starts a comment.
+The interpreter is `script_step` in `src/app/main.c`; these are all the commands:
+
+| Command | Effect |
+| --- | --- |
+| `key cmd-shift-p` | A key press with modifiers |
+| `text some text` | Typed text, one event per character; `\n` is Enter, `\t` is Tab |
+| `text-file PATH` | Types the first line of a file |
+| `click X Y [N] [mods]`, `rclick X Y`, `drag X1 Y1 X2 Y2`, `move X Y`, `scroll X Y DY [DX]` | Mouse, in points |
+| `menu Edit > Uppercase` | Chooses a menu item by its titles |
+| `action NAME` | Runs a named action |
+| `wait MS` | Waits real time |
+| `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed |
+| `wait-debug TEXT` | The same on the debugger's state text |
+| `debug-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `shot PATH` | Screenshot (BMP) |
+| `quit` | Ends the run |
+
+Scripts cannot assert; the Makefile target checks the files left behind (`cmp`, `grep`), and
+several targets also require stderr to be empty. Prefer `wait-for` to `wait`. `@DIR@` and
+`@EXT@` in a script are replaced by the Makefile with `sed`.
+
+Rules for running the application from an agent:
+
+- **Always `--hidden`.** A visible test window receives the person's real keystrokes.
+- **Always a throwaway `WYE_CONFIG_DIR`** (and `WYE_TRASH_DIR` if files are trashed), so the
+  person's settings, sessions and Trash are never touched. Usually also `--no-session`, and
+  `--no-lsp` unless servers are the point.
+- Never point a run at `~/.config/wye` or at this repository as a project to be modified.
+
+Useful flags: `--script`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
+`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--host SOCK`, `--join SOCK`,
+`--demo-peer`, `--version`.
+
+Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
+`WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
+`WYE_RELAY_PASSWORD`, and the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`).
+
+### Fuzzing
+
+Each `fuzz/fuzz_NAME.c` defines `LLVMFuzzerTestOneInput`. With the `fuzz` preset they are
+libFuzzer binaries (CI); otherwise `fuzz/fuzz_main.c` drives them with random input:
+
+```sh
+build/sanopt/fuzz_rope --seconds 60
+build/sanopt/fuzz_rope --seed 12345 --iters 1   # reproduce: a failure prints this line
+```
+
+Other driver flags: `--max-len`, `--replicas` (convergence). `fuzz_converge.c` is also compiled
+into `wye_tests`.
+
+## Recipes
+
+Source files are listed by hand in `CMakeLists.txt` (no globs, except the icons). A new `.c`
+file that is not added there is not built.
+
+**A source file.** Add it to its module's `add_library` (or to `add_executable(wye ...)` for
+`src/app`), and to the file map at the top of `src/app/app.h` if it is an app file.
+
+**A test file.** Add `tests/test_x.c` to `add_executable(wye_tests ...)`.
+
+**A fuzz target.** Add `fuzz/fuzz_x.c`, then add `x` to three lists that must stay equal: the
+`foreach(target ...)` in `CMakeLists.txt`, the loop of `fuzz:` in the `Makefile`, and the loop
+of the `fuzz` job in `.github/workflows/ci.yml`.
+
+**A smoke target.** Script in `tests/app/`, target in the `Makefile` (also in `.PHONY` and in
+the comment at the top), its name in the macOS job of `ci.yml`, a line in the README.
+
+**An action.** Write `static void act_x(App *app, int a, int b)` and add a row to `k_actions`
+in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
+the same file if it deserves one, and an entry to `k_bar` or a context menu in
+`src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
+handled at the top of `app_run_action`. Document the key in the phase document's "Using it".
+
+**A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
+parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, and
+an entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key.
+Unknown keys are ignored and a file that does not parse keeps the previous values.
+
+**A theme color.** Add it to `THEME_COLORS` in `config.h`; the `Theme` struct, the names and
+the parser follow from the X-macro. Give it a value in every built-in theme.
+
+**A built-in language.**
+1. Add the grammar and its pinned commit to `GRAMMARS` in `tools/fetch_grammars.py`, run
+   `python3 tools/fetch_grammars.py tree-sitter-x`, add a row to `third_party/README.md`.
+2. Write `queries/x/folds.scm`, `indents.scm`, `outline.scm` (and `highlights.scm` or
+   `injections.scm` only if upstream's will not do).
+3. `CMakeLists.txt`: parser and scanner in `wye_grammars`, the queries in `embed_text(...)` as
+   `k_query_x_KIND`; a scanner that includes its own headers needs `INCLUDE_DIRECTORIES`.
+4. `src/language/language.c`: `GRAMMAR(x)`, `QUERIES(x)`, a row in `k_builtin`.
+5. If it has a language server: `k_default_servers` in `src/language/lsp.c` and a `Recipe` in
+   `src/language/install.c`, modelled on the existing ones; then `make servers`.
+6. An icon rule in `src/app/file_icons.c`, a test in `tests/test_language.c`, the language in
+   the README's list.
+
+A language that does not need to be built in is an extension: see
+[docs/phase-13-extensions.md](docs/phase-13-extensions.md) and `extensions/example/`.
+
+**An icon.** Drop an SVG in `icons/`; the build embeds every `icons/*.svg` and generates
+`file_icons.h`. Re-run CMake if it does not notice.
+
+## Do not edit
+
+- `third_party/`: vendored at pinned commits (each folder has a `COMMIT` file), about 230 MB of
+  generated C. Refresh with `tools/fetch_grammars.py`; never patch by hand. Exclude it from
+  searches (`grep -r ... src tests fuzz`), it will drown every result.
+- `src/base/grapheme_table.inc`, `src/base/width_table.inc`, `tests/data/grapheme_cases.txt`:
+  generated by `tools/gen_unicode.py` (needs Python 3.15+).
+- Anything under `build/`: generated (`embedded_queries.c`, `embedded_icons.c`,
+  `generated/version.h`, `generated/file_icons.h`), git-ignored, and also used as scratch space
+  by earlier work. `compile_commands.json` at the root is a symlink into it.
+- `extensions/example/example.wasm` is built from `example.c` by `extensions/example/build.sh`;
+  change the source and rebuild, and remember the build copies it into the test extension.
+
+## Documentation
+
+- A change in behaviour updates the phase document that describes it, in the same change.
+  The sections are fixed: what it is and the exit criterion, **Using it** (keys and menus),
+  **Design**, **Verification**, **Limits**.
+- Exit criteria are reported honestly: "Met", or what was shown by a machine and what still
+  needs a person. Do not upgrade a claim you did not verify; "Limits" lists what is not done.
+- A new make target, flag, setting or language also goes in the README.
+- Prose is plain English in short sentences, wrapped at 100 columns, tables for keys and
+  commands. No marketing words, no emoji.
+- Do not create planning or summary documents unless asked.
+
+## Secrets
+
+Never write a key into a file, a script, a test or a log. The only real secret Wye reads is the
+model key, from the environment variable named by `ai.api_key_env`. Run with the 1Password CLI:
+
+```sh
+op run --env-file=.env.tpl -- build/release/wye .
+```
+
+where `.env.tpl` holds a reference such as `ANTHROPIC_API_KEY=op://Company/Anthropic/api-key`.
+Tests never need a real key: `make smoke-agent` and `tests/test_ai.c` use `tests/fake_model.c`
+with a placeholder. Do not make a request to a real model service from a test.
+
+## Git and CI
+
+- The repository uses **SHA-256 object names**. Tools that assume SHA-1 fail on it;
+  `actions/checkout` must be v6.0.3 or later.
+- Commit only when asked. Subject in the imperative, capitalised, no trailing period ("Add
+  Elixir and Erlang"); body in prose paragraphs saying what changed for the user, wrapped at
+  about 72 columns.
+- Never commit `build/`, `compile_commands.json`, `.cache/`, `fuzz/corpus/`, `crash-*`.
+- Push with the upstream named as the local branch (`git push -u origin <branch>`); no force
+  push without being asked.
+- CI (`.github/workflows/ci.yml`): Linux clang (`-Werror`) and gcc run `make test` on the
+  headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
+  (allowed to fail: they need a window server) and a release build; a libFuzzer job runs every
+  target for a minute; the convergence run is nightly. Code in headless modules must therefore
+  compile on Linux with both compilers even though development happens on macOS.
+- gcc's ASan runs the tests with `detect_stack_use_after_return=0`; do not "fix" that.

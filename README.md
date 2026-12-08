@@ -122,5 +122,3 @@ The plan lists open decisions; these were settled while building phases 0-2.
 | Regular expressions | Hand-written engine (`base/regex.c`) | Linear time by construction, no dependency. |
 | UI | Immediate mode | Layout, drawing and hit-testing every frame from the application's own state. |
 | Settings format | JSON with comments | One hand-written parser serves settings, keymap, themes, sessions and later JSON-RPC. |
-
-No decision of the plan is still open.

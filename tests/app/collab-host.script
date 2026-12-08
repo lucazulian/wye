@@ -1,0 +1,70 @@
+# Phase 11, the host: shares its folder, then types at the end of a file while
+# the guest types at its top and the relay hangs up on both. Run with
+# `make smoke-collab`; @DIR@ is the folder of the run.
+wait 600
+action collab-share-project
+wait 300
+key cmd-p
+text shared.txt
+key enter
+wait-for guest line 01
+shot @DIR@/host-panel.bmp
+wait 50
+key cmd-down
+text host line 01\n
+wait 350
+text host line 02\n
+wait 350
+text host line 03\n
+wait 350
+text host line 04\n
+wait 350
+text host line 05\n
+wait 350
+text host line 06\n
+wait 350
+text host line 07\n
+wait 350
+text host line 08\n
+wait 350
+text host line 09\n
+wait 350
+text host line 10\n
+wait 350
+text host line 11\n
+wait 350
+text host line 12\n
+wait 350
+text host line 13\n
+wait 350
+text host line 14\n
+wait 350
+text host line 15\n
+wait 350
+text host line 16\n
+wait 350
+text host line 17\n
+wait 350
+text host line 18\n
+wait 350
+text host line 19\n
+wait 350
+text host line 20\n
+wait 350
+text host line 21\n
+wait 350
+text host line 22\n
+wait 350
+text host line 23\n
+wait 350
+text host line 24\n
+wait 350
+wait-for guest line 24
+# the guest saves, here, and says so
+wait-for guest done
+wait 4000
+shot @DIR@/host-end.bmp
+wait 50
+action collab-leave
+wait 300
+quit

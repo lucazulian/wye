@@ -1,0 +1,275 @@
+// settings.example.jsonc: every key Wye reads from settings.json, with example values.
+//
+// Copy it to the configuration folder as settings.json:
+//   $WYE_CONFIG_DIR/settings.json, else $XDG_CONFIG_HOME/wye/settings.json,
+//   else ~/.config/wye/settings.json
+//
+// Comments and trailing commas are allowed. Every key is optional: a missing
+// key keeps the default, an unknown key is ignored, and a file that does not
+// parse leaves the previous values in place (the status bar says why).
+// The file is reloaded when it changes.
+//
+// "default:" in a comment is the value used when the key is absent.
+{
+    // --- Fonts ---------------------------------------------------------------------
+
+    "font_size": 14,                    // points, 6..72; default: 13
+    "font": "JetBrains Mono",           // a family name or a path to a font file; default: built-in
+    "font_fallbacks": [                 // tried in order after "font" (at most 4)
+        "Symbols Nerd Font Mono",
+        "Noto Color Emoji",
+    ],
+    // OpenType features: an object { tag: bool | number } or a string "calt=0,ss01".
+    "font_features": { "ss01": true, "cv05": 2 },
+    "ligatures": true,                  // false adds calt=0,liga=0,dlig=0 to the features
+    // A multiple of the size, 1.0..3.0, or "comfortable" (default) or "compact" (1.25).
+    "line_height": 1.4,
+
+    "ui_font": "Inter",                 // everything around the text; default: the same as "font"
+    "ui_font_size": 13,                 // points, 6..48; default: the same as "font_size"
+    "ui_font_features": "tnum=1",       // like "font_features"
+
+    // --- Cursor --------------------------------------------------------------------
+
+    // A shape ("bar", "block", "underline", "hollow"), or an object:
+    "cursor": {
+        "shape": "bar",                 // default: "bar"
+        "blink": true,                  // default: true
+        "width": 2,                     // points, of the bar, 1..8; default: 1.5
+    },
+    // "cursor_blink": false,           // also accepted at the top level; wins over cursor.blink
+
+    // --- Editor --------------------------------------------------------------------
+
+    "tab_width": 4,                     // 1..16; default: 4
+    "indent_width": 4,                  // 1..16; default: 4
+    "use_tabs": false,                  // default: false
+    "soft_wrap": false,                 // default: false (also: --wrap on the command line)
+    "line_numbers": true,               // default: true
+    "highlight_current_line": true,     // default: true
+    // "none" (default), "selection", "boundary", "trailing" or "all"; true means "all".
+    "show_whitespace": "boundary",
+    "format_on_save": true,             // default: false
+    "inlay_hints": true,                // default: false
+    "semantic_highlighting": true,      // default: true
+    "inline_blame": true,               // who wrote the cursor's line; default: true
+
+    // Per language; these win over the general values above.
+    // Keys: tab_width, indent_width, use_tabs, format_on_save.
+    "languages": {
+        "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false },
+        "go": { "tab_width": 4, "use_tabs": true, "format_on_save": true },
+        "makefile": { "use_tabs": true },
+        "python": { "indent_width": 4, "format_on_save": false },
+    },
+
+    // --- Layout --------------------------------------------------------------------
+
+    "show_sidebar": true,               // default: true
+    "sidebar_width": 260,               // points, 120..800; default: 240
+    "sidebar_position": "left",         // "left" (default) or "right"
+    // Where each panel goes: "left", "right", "top" or "bottom" ("up"/"down" too).
+    // Panels: files, git, debug, collab, agent, extensions, terminal.
+    // Absent: side panels follow "sidebar_position", the terminal goes below.
+    "panel_positions": {
+        "files": "left",
+        "git": "left",
+        "debug": "right",
+        "collab": "right",
+        "agent": "right",
+        "extensions": "left",
+        "terminal": "bottom",
+    },
+    "show_tab_bar": true,               // default: true
+    "show_status_bar": true,            // default: true
+    "ui": {
+        "row_padding": 4,               // points added to rows of lists, tabs, bars, 0..24; default: 4
+        "radius": 4,                    // rounded corners, points, 0..16; default: 4
+        "scrollbar_width": 10,          // points, 0..24; default: 0 (the built-in width)
+    },
+    "scroll": {
+        // "invert": true,              // both directions at once
+        "invert_vertical": false,       // default: false
+        "invert_horizontal": false,     // default: false
+    },
+
+    // --- Files ---------------------------------------------------------------------
+
+    "file_icons": true,                 // in the file tree and the file finder; default: true
+    "file_icon_colors": true,           // each kind in its own color; default: true
+    "tab_icons": true,                  // icons in the tabs as well; default: false
+    "tree_indent_guides": true,         // a line under each open folder; default: true
+    "restore_session": true,            // reopen the project's tabs; default: true
+
+    // --- Theme ---------------------------------------------------------------------
+
+    // "wye-dark" (default), "wye-light", a file themes/<name>.json in the
+    // configuration folder, or a theme from an installed extension.
+    "theme": "wye-dark",
+
+    // Applied on top of the theme. Same shape as a theme file; every part is optional.
+    // Colors: "#rgb", "#rrggbb" or "#rrggbbaa".
+    "theme_overrides": {
+        "colors": {
+            // Interface
+            "background": "#1e2127",
+            "text": "#d7dae0",
+            "dim": "#5c6370",
+            "gutter_line": "#ffffff0f",
+            "scrollbar": "#ffffff38",
+            "panel": "#14171cf5",
+            "panel_border": "#ffffff24",
+            "good": "#66cc78",
+            "warn": "#e6bf59",
+            "bad": "#eb6161",
+            "selection": "#436bb38c",
+            "cursor": "#549eff",
+            "line_highlight": "#ffffff09",
+            "find_match": "#e6bf5947",
+            "find_current": "#f29933a6",
+            "bracket": "#ffffff29",
+            "inlay": "#738094",
+            "sidebar": "#191c21",
+            "tab_active": "#1e2127",
+            "tab_inactive": "#15181d",
+            "accent": "#549eff",
+            // Collaborators' cursors
+            "remote0": "#ed7399",
+            "remote1": "#73d199",
+            "remote2": "#f2b859",
+            "remote3": "#b38cf2",
+            "remote4": "#66ccd9",
+            "remote5": "#e6e673",
+            // Syntax
+            "syn_keyword": "#c678dd",
+            "syn_string": "#98c379",
+            "syn_comment": "#6b7280",
+            "syn_number": "#d19a66",
+            "syn_function": "#61afef",
+            "syn_type": "#e5c07b",
+            "syn_constant": "#d19a66",
+            "syn_property": "#e06c75",
+            "syn_operator": "#56b6c2",
+            "syn_punctuation": "#abb2bf",
+            "syn_escape": "#56b6c2",
+            "syn_label": "#e06c75",
+            "syn_tag": "#e06c75",
+            "syn_attribute": "#d19a66",
+            "syn_title": "#61afef",
+            "syn_emphasis": "#c678dd",
+            "syn_strong": "#e5c07b",
+            "syn_link": "#56b6c2",
+            "syn_literal": "#98c379",
+        },
+        // Only syn_* colors: "normal", "bold", "italic" or "bold italic".
+        "styles": {
+            "syn_keyword": "bold",
+            "syn_comment": "italic",
+            "syn_strong": "bold",
+            "syn_emphasis": "italic",
+        },
+        // File icon colors, by kind ("rust", "folder", "markdown"...) or folder name.
+        "icons": {
+            "rust": "#dea584",
+            "folder": "#7aa2f7",
+            "markdown": "#519aba",
+            "src": "#61afef",
+            "tests": "#98c379",
+        },
+    },
+
+    // --- Language servers ----------------------------------------------------------
+
+    // Download missing language servers into the data folder
+    // ($WYE_DATA_DIR, else ~/.local/share/wye). Default: true.
+    "download_language_servers": true,
+
+    // Per language. Built-in servers exist for: c, cpp, rust, python, typescript,
+    // javascript, bash, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean,
+    // clojure, gleam, r, roc, ruby, zig, go, gomod, dockerfile, cmake, css, json, jsonc.
+    // A language not in the list gets a server only if "command" is given.
+    "lsp": {
+        "c": {
+            "enabled": true,                                    // default: true
+            "command": ["clangd", "--background-index", "--clang-tidy"],
+        },
+        "rust": {
+            "settings": {                                       // sent as workspace/configuration
+                "rust-analyzer": { "check": { "command": "clippy" } },
+            },
+        },
+        "python": {
+            "command": ["pyright-langserver", "--stdio"],
+            "initialization_options": {},                       // sent with initialize
+        },
+        "typescript": { "enabled": false },
+    },
+
+    // --- Collaboration -------------------------------------------------------------
+
+    "collab": {
+        "relay": "relay.example.com:7443",  // relay server; default: none
+        "name": "Luca",                     // shown to the others; default: $USER
+        "read_only": false,                 // guests can only read; default: false
+        "listen_port": 7443,                // host directly on this port, 1..65535; default: off
+    },
+
+    // --- AI ------------------------------------------------------------------------
+
+    "ai": {
+        // "anthropic" (default), or "openai" / "openai-compatible" / "ollama"
+        // for a chat-completions server (default base_url http://localhost:11434/v1).
+        "provider": "anthropic",
+        "model": "claude-fable-5-2",            // the agent; default for anthropic: claude-fable-5-2
+        "completion_model": "claude-haiku-5-5", // inline completions; default: claude-haiku-5-5
+        "base_url": "https://api.anthropic.com",
+        // The key is read ONLY from this environment variable, never from this file.
+        // Default: ANTHROPIC_API_KEY (OPENAI_API_KEY for the other providers).
+        // Example: op run --env-file=.env.tpl -- wye   with .env.tpl containing
+        //   ANTHROPIC_API_KEY=op://Private/Anthropic/api-key
+        "api_key_env": "ANTHROPIC_API_KEY",
+        "effort": "high",                       // "", low, medium, high, xhigh, max; default: ""
+        "refusal_fallback": true,               // default: true
+        "max_tokens": 64000,                    // 256..128000; default: 64000 (8192 for openai)
+    },
+    "inline_completions": true,                 // ghost-text completions; default: true
+
+    // MCP servers the agent can use. "command" is a list of words; "env" values
+    // starting with "$" are read from Wye's own environment.
+    "mcp_servers": {
+        "github": {
+            "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
+            "env": { "GITHUB_PERSONAL_ACCESS_TOKEN": "$GITHUB_TOKEN" },
+        },
+        "filesystem": {
+            "command": ["npx", "-y", "@modelcontextprotocol/server-filesystem", "/Users/me/notes"],
+        },
+    },
+
+    // External agents (Agent Client Protocol), chosen in the agent panel.
+    // "Claude Agent" is always available unless an entry of that name replaces it.
+    "agents": {
+        "Gemini CLI": {
+            "command": ["gemini", "--experimental-acp"],
+            "env": { "GEMINI_API_KEY": "$GEMINI_API_KEY" },
+        },
+    },
+}
+
+// -----------------------------------------------------------------------------------
+// Other files in the configuration folder (not part of settings.json):
+//
+// keymap.json: an array of groups; your bindings win over the defaults, null unbinds.
+//   Contexts: "" (anywhere), "editor", "terminal", "excerpts", "debug",
+//   "debug-console", "agent", "ghost"...
+//   [
+//     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
+//     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },
+//   ]
+//
+// themes/<name>.json: { "name": "...", "colors": {...}, "styles": {...}, "icons": {...} },
+//   the same shape as "theme_overrides"; it starts from wye-dark.
+//
+// tasks.json and debug.json: also read per project from <project>/.wye/.
+// trusted.json: folders allowed to run their code (written by Wye).
+// -----------------------------------------------------------------------------------

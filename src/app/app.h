@@ -12,6 +12,10 @@
 //   preview.c      image files; markdown_view.c  Markdown as it reads
 //   about.c        the About panel
 //   assist.c       what language servers offer: completion, hover, navigation...
+//   debug.c        the debugger: breakpoints, stack, variables, console
+//   collab.c       sharing a project with other people, and joining one
+//   agent.c        inline completions and the agent panel
+//   extensions.c   extensions: languages, themes and commands added at run time
 //   ui.c           theme, text drawing, frame-time meter
 #ifndef WYE_APP_H
 #define WYE_APP_H
@@ -47,7 +51,21 @@ typedef struct Theme {
 } Theme;
 
 extern Theme g_theme;
+extern ThemeSpec g_theme_spec; // as loaded: styles and icon colors too
 void theme_apply(const ThemeSpec *spec);
+
+// What the settings say about how things are drawn, for code that has no App.
+typedef struct Look {
+    u8 cursor_shape; // CursorShape
+    bool cursor_blink;
+    f32 cursor_width;   // points
+    bool line_numbers;
+    bool highlight_current_line;
+    u8 show_whitespace; // ShowWhitespace
+    f32 row_padding;    // points
+    f32 scrollbar_width; // points; 0 for the default
+} Look;
+extern Look g_look;
 static inline Color theme_remote(u32 replica) {
     return (&g_theme.remote0)[replica % 6];
 }
@@ -69,7 +87,18 @@ Color theme_syntax(u8 style);
 
 typedef struct OpenDoc OpenDoc;
 
+// A row of the view that can be run, with its command filled in.
+typedef struct ViewRun {
+    u32 row; // in the buffer
+    char name[96], command[512];
+} ViewRun;
+
 typedef struct EditorView {
+    // The ▶ of the gutter, as of syntax generation run_gen of run_syntax.
+    ViewRun *runs;
+    u32 run_count;
+    u64 run_gen;
+    const void *run_syntax;
     OpenDoc *od;            // not owned; NULL for text that is no document
     Editor *ed;             // not owned
     Syntax *syntax;         // not owned; NULL for plain text
@@ -78,6 +107,11 @@ typedef struct EditorView {
     u32 token_count;
     f64 scroll_x, scroll_y; // current, pixels
     f64 target_x, target_y; // where smooth scrolling is heading
+    // Cells of the longest line, which is how far the text goes sideways;
+    // looked for again when the text changes (wide_key 0: never looked for).
+    usize wide_key;
+    const Editor *wide_ed;
+    u32 wide_tab, wide_cols;
     u64 seen_revision;
     u64 blink_epoch_ns;
     bool plain;     // no line numbers: the commit message
@@ -103,6 +137,8 @@ typedef struct EditorView {
 } EditorView;
 
 void eview_init(EditorView *view, Editor *ed);
+// The runnable row whose ▶ is at x, y in the window, or NULL.
+const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale);
 // Lays out, follows the cursor and advances animations. True while moving.
 bool eview_update(EditorView *view, f64 dt, FontMetrics metrics, RectF area, f32 scale, u64 now_ns);
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns);
@@ -227,6 +263,7 @@ struct Pane {
     RectF rect, tabbar, content, divider;
     RectF header;         // the fields of a project search
     RectF preview_button; // empty when the active tab has no preview
+    RectF new_button;     // the dock's: a new terminal; empty elsewhere
     Rects tab_rects;
 };
 
@@ -237,9 +274,40 @@ typedef enum Focus {
     FOCUS_PICKER,
     FOCUS_TREE,
     FOCUS_PROJECT_FIND,
-    FOCUS_GIT,   // the list of changed files
-    FOCUS_COMMIT // the message
+    FOCUS_GIT,    // the list of changed files
+    FOCUS_COMMIT, // the message
+    // The side panels of phases 10 to 13. Each keeps track by itself of which
+    // of its parts has the keyboard.
+    FOCUS_DEBUG,
+    FOCUS_COLLAB,
+    FOCUS_AGENT,
+    FOCUS_EXTENSIONS,
 } Focus;
+
+// What the sidebar shows.
+typedef enum SidePanel {
+    SIDE_FILES,
+    SIDE_GIT,
+    SIDE_DEBUG,
+    SIDE_COLLAB,
+    SIDE_AGENT,
+    SIDE_EXTENSIONS,
+    SIDE_COUNT
+} SidePanel;
+
+// A side of the window that holds side panels ("panel_positions" in the
+// settings): it shows one of them at a time, with tabs for the others.
+// app->docks is indexed by DockSide - 1.
+#define SIDE_DOCKS 4
+typedef struct SideDock {
+    bool visible;
+    SidePanel side; // what it shows
+    f32 size;       // pixels: the width at the left and the right, the height above and below
+    RectF rect;     // of the last layout; empty when hidden
+    RectF tabs[SIDE_COUNT];
+    SidePanel tab_panel[SIDE_COUNT]; // where each tab of the header leads
+    u32 tab_count;
+} SideDock;
 
 typedef struct FindBar {
     bool open;
@@ -328,6 +396,7 @@ typedef struct Picker {
     Array(PickItem) items;
     Array(PickItem) all; // PICK_LIST: what `items` is filtered from
     u32 selected, first_visible;
+    u32 preselect; // PICK_LIST: the item selected while nothing is typed
     PickAccept accept;
     bool free_text; // a list where what is typed can be an answer too
     Focus return_focus;
@@ -366,7 +435,7 @@ typedef struct Image {
     u64 used_ns;
 } Image;
 
-#define STATUS_ITEMS 16
+#define STATUS_ITEMS 24
 typedef struct StatusItem {
     RectF rect;
     const char *action, *tip;
@@ -430,6 +499,10 @@ typedef struct Popup {
     u64 request;
     char *text;
     u32 strong_start, strong_end; // part drawn in the accent color
+    bool markdown;                // what follows that part is Markdown
+    RectF box;                    // where it was drawn; empty while it is not
+    f32 word_y, word_h;           // the row of the word it is about
+    f64 scroll, max_scroll;       // pixels; text longer than the box scrolls
     Anchor at;
     u32 start, end; // hover: the word it is about
     u64 seen_revision;
@@ -472,7 +545,8 @@ struct App {
     Options opt;
     Window *window;
     Renderer *renderer;
-    FontSet *fonts;
+    FontSet *fonts;    // the text's
+    FontSet *ui_fonts; // lists, tabs, bars and menus; the same set unless the settings differ
     ThreadPool *pool;
     UiLayout layout;
 
@@ -493,7 +567,7 @@ struct App {
     Pane *last_pane; // the editor pane used last, while the dock has the focus
     Pane *dock;      // terminals; outside the tree of panes
     bool dock_visible;
-    f32 dock_h; // pixels
+    f32 dock_h; // pixels: its height below or above the editors, its width beside them
     char last_task[256];
     Focus focus;
     FindBar find;
@@ -512,22 +586,32 @@ struct App {
     Share *share;     // a buffer shared with another Wye on this machine
     OpenDoc *share_od;
     ShareState share_state;
+    struct Debug *debug;     // debug.c
+    struct Collab *collab;   // collab.c
+    struct Agent *agent;     // agent.c
+    struct Extensions *ext;  // extensions.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
 
     Array(char *) recent;  // project folders, the latest first
     char *pending_project; // a folder to switch to at the next tick
     bool switch_confirmed; // unsaved changes were already asked about
 
-    bool sidebar_visible;
-    bool sidebar_git; // it shows the git panel, not the files
-    RectF sidebar_tabs[2];
-    f32 sidebar_w; // pixels
-    RectF sidebar_rect, panes_rect, status_rect;
+    SideDock docks[SIDE_DOCKS];
+    RectF panes_rect, status_rect;
     StatusItem status_items[STATUS_ITEMS]; // of the last frame
     u32 status_count;
     bool status_hover;
+    // A trackpad gesture keeps to the axis it began on: 1 vertical, 2
+    // horizontal, 0 free. scroll_ns is when its last event arrived. Until
+    // scroll_begun the axis follows the distance covered so far, in scroll_sum.
+    u8 scroll_axis;
+    bool scroll_begun;
+    f32 scroll_sum_x, scroll_sum_y;
+    u64 scroll_ns;
+    u32 tree_press; // row + 1 of the file the button went down on in the tree; 0 for none
     Pane *drag_divider;
-    bool drag_sidebar, drag_dock;
+    u8 drag_side; // the DockSide whose edge is being dragged; 0 for none
+    bool drag_dock;
     Tab *drag_tab; // the tab whose view is being dragged in
 
     char status[256];
@@ -564,6 +648,10 @@ void picker_accept(App *app);
 void picker_move(App *app, int delta);
 void tree_rows(App *app);
 void tree_activate(App *app, u32 row);
+bool tree_row_is_file(App *app, u32 row);
+// The button went down on the file of a row and comes up at x, y: on the row
+// it opens the file, on the agent panel it adds the file to the message.
+void tree_release(App *app, u32 row, f32 x, f32 y);
 const char *app_binding_for(App *app, const char *action);
 u32 app_action_count(void);
 const char *app_action_name(u32 index);
@@ -620,6 +708,10 @@ void picker_open_list(App *app, const char *title, PickAccept accept);
 void app_open_preview(App *app, Tab *source);
 // Fonts in order of preference (main.c). Returns how many there are.
 u32 app_font_paths(App *app, const char **out, u32 max);
+// Builds the font sets from the settings, or brings them up to date: a family
+// changed rebuilds them, a size or line height only resizes. False when no
+// font at all could be loaded.
+bool app_update_fonts(App *app);
 
 // status_bar.c
 void status_bar_draw(App *app);
@@ -627,6 +719,21 @@ void status_bar_draw_tip(App *app);
 void status_bar_click(App *app, f32 x, f32 y);
 void status_bar_mouse_move(App *app, f32 x, f32 y);
 enum { STATUS_FILES, STATUS_GIT, STATUS_SERVERS };
+// Shows a side panel and gives it the keyboard; when it has it already, the
+// keyboard goes back to the editor. The panels' own "…-panel" actions use it.
+void app_toggle_side(App *app, SidePanel panel, Focus focus);
+// Where a panel (PANEL_*) goes, never DOCK_DEFAULT.
+DockSide app_panel_dock(const App *app, u32 panel);
+SideDock *app_side_dock(App *app, SidePanel panel);
+// Makes the dock of a panel show it.
+void app_show_side(App *app, SidePanel panel);
+// Hides the dock that holds a panel, taking the keyboard back from it.
+void app_hide_side(App *app, SidePanel panel);
+// The visible dock under a point, or NULL.
+SideDock *app_dock_at(App *app, f32 x, f32 y);
+// Sets up the docks from the settings, all hidden but the one of the files.
+void app_docks_init(App *app);
+bool app_side_shown(const App *app, SidePanel panel);
 void act_status(App *app, int what, int b);
 
 // file_icons.c: the interface's own icons, centred in a box.
@@ -639,7 +746,11 @@ typedef enum UiIcon {
     UI_ERROR,
     UI_WARNING,
     UI_CHECK,
-    UI_TERMINAL
+    UI_TERMINAL,
+    UI_BUG,
+    UI_PEOPLE,
+    UI_SPARK,
+    UI_PUZZLE
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 
@@ -669,6 +780,12 @@ bool git_peek_click(App *app, Tab *t, f32 x, f32 y);
 void git_panel_draw(App *app, RectF area);
 void git_panel_click(App *app, f32 x, f32 y, u32 clicks);
 Color git_tree_color(App *app, Str path, bool is_dir, Color normal);
+// Adds what changed in a document to a tab of excerpts: around each hunk a few
+// lines as they are, the lines of `old` it replaces, and the new ones. `rows`
+// is where the lines of the document end. Returns the number of hunks. The
+// agent's review uses it too.
+u32 git_add_changes(MultiBuffer *m, OpenDoc *od, Str old, const GitHunk *hunks, usize count,
+                    u32 rows);
 // Nothing new is started from here on.
 void git_closing(App *app);
 void git_shutdown(App *app);
@@ -718,6 +835,7 @@ enum {
     TERMINAL_COPY,
     TERMINAL_PASTE,
     TERMINAL_CLEAR,
+    TERMINAL_RENAME,
     TERMINAL_PAGE_UP,
     TERMINAL_PAGE_DOWN,
     TASK_SPAWN,
@@ -825,6 +943,11 @@ void menus_draw(App *app);
 void menus_close(App *app);
 void menus_shutdown(App *app);
 void act_menu(App *app, int what, int b); // 1 next, -1 previous, 0 confirm
+// Opens a context menu made by the caller: "-" as a label is a separator.
+typedef struct MenuRowDef {
+    const char *label, *action;
+} MenuRowDef;
+void menus_open_rows(App *app, f32 x, f32 y, const MenuRowDef *rows, usize count);
 
 // files.c
 enum {
@@ -865,6 +988,8 @@ void assist_tab_closed(App *app, Tab *tab);
 void assist_typed(App *app, Str text);
 void assist_close(App *app); // the menu and the popups
 bool assist_mouse_down(App *app, const Event *ev);
+// The wheel over a box of documentation scrolls it. False when it is elsewhere.
+bool assist_scroll(App *app, const Event *ev);
 // Starts formatting before a save. False when there is nothing to wait for.
 bool assist_format_then_save(App *app, OpenDoc *od);
 // Undo or redo of a change that spans several files. False when the next
@@ -901,11 +1026,211 @@ enum {
     LSP_PROJECT_SYMBOLS,
 };
 
+// The side panels of phases 10 to 13 share one shape. Each file keeps its
+// state behind the pointer of its name in App, and offers:
+//
+//   X_init, X_shutdown    with the workspace (a project switch runs both)
+//   X_configure           the settings file was read; NULL when there is none
+//   X_tick                once per loop
+//   X_panel_draw          the sidebar shows the panel: draw it in `area`
+//   X_panel_click         a press of the left or middle button inside it
+//   X_panel_scroll        the wheel, in pixels
+//   X_panel_context       the right button: open a menu with menus_open_rows
+//   X_editor              the field that receives typing while the panel has
+//                         the focus, or NULL
+//   X_enabled             whether one of its actions can do something now
+//   act_X                 its actions, by the numbers below
+
+// debug.c: the debugger (phase 10).
+void debug_init(App *app);
+void debug_shutdown(App *app);
+void debug_configure(App *app, const JsonValue *settings);
+void debug_tick(App *app);
+void debug_panel_draw(App *app, RectF area);
+void debug_panel_click(App *app, const Event *ev);
+void debug_panel_scroll(App *app, f64 dy);
+void debug_panel_context(App *app, const Event *ev);
+Editor *debug_editor(App *app);
+bool debug_enabled(App *app, const char *action);
+enum {
+    DEBUG_PANEL,
+    DEBUG_START,
+    DEBUG_CONTINUE,
+    DEBUG_PAUSE,
+    DEBUG_STOP,
+    DEBUG_RESTART,
+    DEBUG_STEP_OVER,
+    DEBUG_STEP_IN,
+    DEBUG_STEP_OUT,
+    DEBUG_TOGGLE_BREAKPOINT,
+    DEBUG_CLEAR_BREAKPOINTS,
+    DEBUG_RUN_TO_CURSOR,
+    DEBUG_ADD_WATCH,
+    DEBUG_CONSOLE,
+    DEBUG_EDIT_CONFIGURATIONS,
+    DEBUG_PANEL_UP,
+    DEBUG_PANEL_DOWN,
+    DEBUG_PANEL_EXPAND,
+    DEBUG_PANEL_COLLAPSE,
+    DEBUG_PANEL_ACTIVATE,
+    DEBUG_PANEL_REMOVE,
+    DEBUG_EVALUATE,
+};
+void act_debug(App *app, int what, int b);
+// The console's document: Enter evaluates there.
+bool debug_is_console(App *app, const OpenDoc *od);
+// A click beside the line numbers sets or removes a breakpoint.
+bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y);
+// What the gutter shows on a row of a file, and the drawing of it.
+enum {
+    DEBUG_MARK_BREAK = 1,   // a breakpoint
+    DEBUG_MARK_PENDING = 2, // one the adapter could not place
+    DEBUG_MARK_HERE = 4,    // the program stands here
+    DEBUG_MARK_FRAME = 8,   // a caller's frame, chosen in the panel, is here
+};
+u32 debug_row_marks(const OpenDoc *od, u32 row);
+void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scale);
+// The bug in the status bar says whether a program is running or stopped.
+Color debug_icon_color(App *app, Color normal);
+// Everything the debugger shows, as text (scripted tests).
+Str debug_state_text(App *app, Arena *arena);
+
+// collab.c: sharing a project over the network (phase 11).
+void collab_init(App *app);
+void collab_shutdown(App *app);
+void collab_configure(App *app, const JsonValue *settings);
+void collab_tick(App *app);
+void collab_panel_draw(App *app, RectF area);
+void collab_panel_click(App *app, const Event *ev);
+void collab_panel_scroll(App *app, f64 dy);
+void collab_panel_context(App *app, const Event *ev);
+Editor *collab_editor(App *app);
+bool collab_enabled(App *app, const char *action);
+enum {
+    COLLAB_PANEL,
+    COLLAB_SHARE,
+    COLLAB_JOIN,
+    COLLAB_LEAVE,
+    COLLAB_FOLLOW,
+    COLLAB_COPY_INVITE,
+    COLLAB_TOGGLE_READ_ONLY,
+    COLLAB_SELECT, // b: 1 the next person, -1 the previous
+};
+void act_collab(App *app, int what, int b);
+// A guest's documents are the host's files: these are where the rest of the
+// application asks. All are harmless when nothing is shared.
+bool collab_is_guest(const App *app);
+bool collab_is_remote(const OpenDoc *od);
+bool collab_remote_dirty(const OpenDoc *od, bool *dirty);
+bool collab_read_only(App *app, const OpenDoc *od);
+// True when the path is a file of the host: *tab is its tab, or NULL while it loads.
+bool collab_open_path(App *app, const char *path, Tab **tab);
+void collab_doc_dropped(App *app, OpenDoc *od);
+bool collab_save(App *app, OpenDoc *od);
+// True when it took the snapshot: a guest's tree shows the host's files.
+bool collab_keep_scan(App *app, ProjectSnapshot *snap);
+void collab_input(App *app, const Event *ev);
+// kind is a SessionLspKind. 0 when the document is not the host's.
+u64 collab_lsp_request(App *app, Tab *t, int kind, u32 offset, char trigger);
+void collab_definition(App *app, Tab *t, u32 offset);
+u32 collab_diagnostics(const OpenDoc *od, Arena *arena, LspDiagnostic **out);
+struct SessionCompletion;
+void assist_remote_hover(App *app, u64 request, Str text);
+void assist_remote_completion(App *app, u64 request, const struct SessionCompletion *items,
+                              u32 count, bool incomplete);
+
+// agent.c: inline completions and the agent panel (phase 12).
+void agent_init(App *app);
+void agent_shutdown(App *app);
+void agent_configure(App *app, const JsonValue *settings);
+void agent_tick(App *app);
+void agent_panel_draw(App *app, RectF area);
+void agent_panel_click(App *app, const Event *ev);
+bool agent_panel_hover(App *app, f32 x, f32 y);
+// Adds a text file to what the next message carries. False (and the status
+// bar says why) for a folder, a file that is not text, or one too large.
+bool agent_add_file(App *app, const char *path);
+void agent_drop_hover(App *app, bool over);
+void agent_panel_scroll(App *app, f64 dy);
+void agent_panel_context(App *app, const Event *ev);
+Editor *agent_editor(App *app);
+bool agent_enabled(App *app, const char *action);
+enum {
+    AGENT_PANEL,
+    AGENT_NEW_THREAD,
+    AGENT_CLOSE_THREAD,
+    AGENT_NEXT_THREAD,
+    AGENT_RENAME_THREAD,
+    AGENT_SEND,
+    AGENT_STOP,
+    AGENT_ADD_SELECTION,
+    AGENT_REVIEW,
+    AGENT_ACCEPT_HUNK,
+    AGENT_REJECT_HUNK,
+    AGENT_ACCEPT_ALL,
+    AGENT_REJECT_ALL,
+    AGENT_ACCEPT_COMPLETION,
+    AGENT_TOGGLE_COMPLETIONS,
+    AGENT_DISMISS_COMPLETION,
+    AGENT_CHOOSE,
+};
+void act_agent(App *app, int what, int b);
+// A completion is shown as ghost text: Tab and Escape are its keys.
+bool agent_ghost_shown(App *app);
+// Something else set the inlays of a view; the ghost text is put back.
+void agent_inlays_replaced(App *app, Tab *t);
+
+// extensions.c: extensions (phase 13).
+void ext_init(App *app);
+void ext_shutdown(App *app);
+void ext_configure(App *app, const JsonValue *settings);
+void ext_tick(App *app);
+void ext_panel_draw(App *app, RectF area);
+void ext_panel_click(App *app, const Event *ev);
+void ext_panel_scroll(App *app, f64 dy);
+void ext_panel_context(App *app, const Event *ev);
+Editor *ext_editor(App *app);
+bool ext_enabled(App *app, const char *action);
+enum {
+    EXT_PANEL,
+    EXT_INSTALL,
+    EXT_RELOAD,
+    EXT_REMOVE,
+    EXT_MOVE, // the panel's selection, by b
+};
+void act_ext(App *app, int what, int b);
+// An extension's command, "ext:<extension>.<command>" without the prefix.
+bool ext_action_exists(App *app, const char *name);
+bool ext_run_action(App *app, const char *name);
+// The commands of every extension, for the palette, the keymap and the menus.
+typedef struct ExtCommandInfo {
+    const char *action; // "ext:<extension>.<command>"
+    char title[64], owner[64];
+    char keys[40]; // the shortcut it asks for; may be empty
+    char menu[32]; // the menu it asks to be in; may be empty
+} ExtCommandInfo;
+u32 ext_command_count(App *app);
+bool ext_command_at(App *app, u32 index, ExtCommandInfo *out);
+// The "lsp" settings with the servers of extensions' languages put before
+// what the person wrote, which is applied on top.
+const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena);
+// The file of a theme an extension brings. False when none has that name.
+bool ext_theme_path(App *app, Str name, char *out, usize cap);
+// A folder chosen in the dialog of "install-extension": true when it was
+// taken as the extension to install.
+bool ext_take_folder(App *app, const char *path);
+// "install-extension:<folder>": the same without a dialog.
+void ext_install_folder(App *app, const char *path);
+// workspace.c: reads settings, keymap and theme again now (extensions add to them).
+void app_reload_config(App *app);
+
 // panels.c
 void panels_layout(App *app);
 void panels_draw(App *app);
 // Mouse press outside the text views. True when a panel took it.
 bool panels_mouse_down(App *app, const Event *ev);
+// The pointer's shape at x, y: an arrow, or what says that an edge drags.
+MouseCursor panels_cursor_at(App *app, f32 x, f32 y);
 Pane *pane_at(Pane *pane, f32 x, f32 y);
 // The pane under a point, the dock included.
 Pane *app_pane_at(App *app, f32 x, f32 y);

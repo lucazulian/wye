@@ -1,0 +1,251 @@
+// A small external agent for the tests: the Agent Client Protocol on stdin and
+// stdout. What it does depends on the prompt:
+//   "hello"  thinks aloud, then answers in two pieces
+//   "edit"   reads a.txt through the client, asks for permission, writes a.txt
+//            back changed, and tries to write outside the project
+//   "wait"   starts a tool and waits to be cancelled
+#include "base/arena.h"
+#include "base/array.h"
+#include "base/json.h"
+#include "base/str.h"
+
+#include <stdio.h>
+#include <stdlib.h>
+
+static Arena *g_arena;
+static char g_cwd[4096];
+
+static void say(Str json) {
+    fwrite(json.ptr, 1, json.len, stdout);
+    fputc('\n', stdout);
+    fflush(stdout);
+}
+
+static JsonWriter begin(ByteBuf *out) {
+    JsonWriter w = json_writer(out);
+    json_begin_object(&w);
+    json_key(&w, "jsonrpc");
+    json_write_str(&w, S("2.0"));
+    return w;
+}
+
+static void finish(JsonWriter *w, ByteBuf *out) {
+    json_end_object(w);
+    say((Str){(const char *)out->items, out->len});
+    array_free(out);
+}
+
+static void respond(const JsonValue *id, const char *result) {
+    ByteBuf out = {0};
+    JsonWriter w = begin(&out);
+    json_key(&w, "id");
+    json_write_value(&w, id);
+    json_key(&w, "result");
+    json_write_raw(&w, str_from_cstr(result));
+    finish(&w, &out);
+}
+
+static void respond_error(const JsonValue *id, const char *message) {
+    ByteBuf out = {0};
+    JsonWriter w = begin(&out);
+    json_key(&w, "id");
+    json_write_value(&w, id);
+    json_key(&w, "error");
+    json_begin_object(&w);
+    json_key(&w, "code");
+    json_write_int(&w, -32602);
+    json_key(&w, "message");
+    json_write_str(&w, str_from_cstr(message));
+    json_end_object(&w);
+    finish(&w, &out);
+}
+
+static void request(i64 id, const char *method, Str params) {
+    ByteBuf out = {0};
+    JsonWriter w = begin(&out);
+    json_key(&w, "id");
+    json_write_int(&w, id);
+    json_key(&w, "method");
+    json_write_str(&w, str_from_cstr(method));
+    json_key(&w, "params");
+    json_write_raw(&w, params);
+    finish(&w, &out);
+}
+
+static void update(const char *json) {
+    say(str_fmt(g_arena,
+                "{\"jsonrpc\":\"2.0\",\"method\":\"session/update\",\"params\":{\"sessionId\":"
+                "\"sess_1\",\"update\":%s}}",
+                json));
+}
+
+static const JsonValue *next_message(void) {
+    static char *line;
+    static size_t cap;
+    for (;;) {
+        ssize_t n = getline(&line, &cap, stdin);
+        if (n <= 0) exit(0);
+        const JsonValue *msg = json_parse(g_arena, (Str){line, (usize)n}, NULL);
+        if (msg) return msg;
+    }
+}
+
+// Waits for the answer to a request of ours; *cancelled when told to stop meanwhile.
+static const JsonValue *wait_reply(i64 id, bool *cancelled) {
+    for (;;) {
+        const JsonValue *msg = next_message();
+        if (str_eq(json_str(json_get(msg, "method"), S("")), S("session/cancel"))) {
+            *cancelled = true;
+            if (id < 0) return NULL;
+        } else if (!json_get(msg, "method") && json_int(json_get(msg, "id"), -1) == id) {
+            return msg;
+        }
+    }
+}
+
+static Str file_params(const char *name, Str content, bool with_content) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    json_key(&w, "sessionId");
+    json_write_str(&w, S("sess_1"));
+    json_key(&w, "path");
+    json_write_str(&w, name[0] == '/' ? str_from_cstr(name)
+                                      : str_fmt(g_arena, "%s/%s", g_cwd, name));
+    if (with_content) {
+        json_key(&w, "content");
+        json_write_str(&w, content);
+    }
+    json_end_object(&w);
+    Str s = str_dup(g_arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return s;
+}
+
+static void prompt(const JsonValue *id, Str text) {
+    bool cancelled = false;
+    if (str_find(text, S("wait")) != STR_NPOS) {
+        update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t9\",\"title\":\"A long job\","
+               "\"kind\":\"other\",\"status\":\"in_progress\"}");
+        wait_reply(-1, &cancelled);
+        respond(id, "{\"stopReason\":\"cancelled\"}");
+        return;
+    }
+    if (str_find(text, S("edit")) == STR_NPOS) {
+        update("{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"thinking\"}}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"Hello \"}}");
+        update("{\"sessionUpdate\":\"plan\",\"entries\":[]}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"from the agent\"}}");
+        update("{\"sessionUpdate\":\"usage_update\",\"used\":1200,\"size\":200000,"
+               "\"cost\":{\"amount\":0.25,\"currency\":\"USD\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\",\"usage\":{\"inputTokens\":9,"
+                    "\"outputTokens\":4,\"cachedReadTokens\":3,\"totalTokens\":16}}");
+        return;
+    }
+    update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t1\",\"title\":\"Reading a.txt\","
+           "\"kind\":\"read\",\"status\":\"pending\"}");
+    request(100, "fs/read_text_file", file_params("a.txt", S(""), false));
+    Str content = json_str(json_path(wait_reply(100, &cancelled), "result.content"), S(""));
+    update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}");
+    request(101, "session/request_permission",
+            S("{\"sessionId\":\"sess_1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":"
+              "\"Edit a.txt\"},\"options\":[{\"optionId\":\"allow-once\",\"name\":\"Allow once\","
+              "\"kind\":\"allow_once\"},{\"optionId\":\"reject-once\",\"name\":\"Reject\","
+              "\"kind\":\"reject_once\"}]}"));
+    const JsonValue *answer = wait_reply(101, &cancelled);
+    Str chosen = json_str(json_path(answer, "result.outcome.optionId"), S(""));
+    if (!str_eq(chosen, S("allow-once"))) {
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"not allowed\"}}");
+        respond(id, cancelled ? "{\"stopReason\":\"cancelled\"}" : "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
+    // The first line gets a word more.
+    usize nl = MIN(str_find_char(content, '\n'), content.len);
+    Str changed = str_fmt(g_arena, "%.*s (by the external agent)%.*s", (int)nl, content.ptr,
+                          (int)(content.len - nl), content.ptr + nl);
+    request(102, "fs/write_text_file", file_params("a.txt", changed, true));
+    bool wrote = json_get(wait_reply(102, &cancelled), "result") != NULL;
+    request(103, "fs/write_text_file", file_params("/tmp/wye-outside-the-project.txt", S("x"), true));
+    bool outside = json_get(wait_reply(103, &cancelled), "result") != NULL;
+    request(104, "fs/read_text_file", file_params("ignored.txt", S(""), false));
+    bool ignored = json_get(wait_reply(104, &cancelled), "result") != NULL;
+    update(str_cstr(g_arena,
+                    str_fmt(g_arena,
+                            "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":"
+                            "\"text\",\"text\":\"wrote: %s, outside: %s, ignored: %s\"}}",
+                            wrote ? "yes" : "no", outside ? "ALLOWED" : "refused",
+                            ignored ? "READ" : "refused")));
+    respond(id, "{\"stopReason\":\"end_turn\"}");
+}
+
+// Two models, the second in a group, as the protocol's configOptions.
+static char g_model[32] = "default";
+static char g_mode[32] = "ask";
+
+static const char *config_options(void) {
+    return str_cstr(g_arena, str_fmt(g_arena, "[" "{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"%s\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"The usual one\"},{\"group\":\"more\",\"name\":\"More\",\"options\":[{\"value\":\"fast\",\"name\":\"Fast\"}]}]}" ",{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\","
+                                                "\"currentValue\":\"%s\",\"options\":[{\"value\":\"ask\",\"name\":\"Ask\"},"
+                                                "{\"value\":\"auto\",\"name\":\"Auto\"}]}]", g_model, g_mode));
+}
+
+int main(void) {
+    g_arena = arena_new(0);
+    for (;;) {
+        arena_clear(g_arena);
+        const JsonValue *msg = next_message();
+        const JsonValue *id = json_get(msg, "id"), *params = json_get(msg, "params");
+        Str method = json_str(json_get(msg, "method"), S(""));
+        if (str_eq(method, S("initialize"))) {
+            if (json_int(json_get(params, "protocolVersion"), 0) != 1) exit(3);
+            respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
+                        "{\"image\":true}},\"authMethods\":[]}");
+        } else if (str_eq(method, S("session/new"))) {
+            Str cwd = json_str(json_get(params, "cwd"), S(""));
+            const JsonValue *servers = json_get(params, "mcpServers");
+            if (!cwd.len || cwd.len >= sizeof g_cwd || !servers || servers->type != JSON_ARRAY)
+                exit(4);
+            memcpy(g_cwd, cwd.ptr, cwd.len);
+            g_cwd[cwd.len] = 0;
+            respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"sessionId\":\"sess_1\",\"configOptions\":%s}",
+                                                  config_options())));
+        } else if (str_eq(method, S("session/set_config_option"))) {
+            Str value = json_str(json_get(params, "value"), S(""));
+            if (str_eq(json_str(json_get(params, "configId"), S("")), S("mode")) &&
+                (str_eq(value, S("ask")) || str_eq(value, S("auto")))) {
+                memcpy(g_mode, value.ptr, value.len);
+                g_mode[value.len] = 0;
+                respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
+                continue;
+            }
+            if (!str_eq(json_str(json_get(params, "configId"), S("")), S("model")) ||
+                !(str_eq(value, S("default")) || str_eq(value, S("fast")))) {
+                respond_error(id, "no such model");
+                continue;
+            }
+            memcpy(g_model, value.ptr, value.len);
+            g_model[value.len] = 0;
+            respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
+        } else if (str_eq(method, S("session/prompt"))) {
+            if (!str_eq(json_str(json_get(params, "sessionId"), S("")), S("sess_1"))) exit(5);
+            // Images come first: say what came, and the text after them.
+            const JsonValue *blocks = json_get(params, "prompt"), *first = json_at(blocks, 0);
+            if (str_eq(json_str(json_get(first, "type"), S("")), S("image"))) {
+                Str said = str_fmt(g_arena,
+                                   "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":"
+                                   "{\"type\":\"text\",\"text\":\"an %.*s of %u base64 bytes, "
+                                   "then: %.*s\"}}",
+                                   STR_ARG(json_str(json_get(first, "mimeType"), S(""))),
+                                   (u32)json_str(json_get(first, "data"), S("")).len,
+                                   STR_ARG(json_str(json_get(json_at(blocks, 1), "text"), S(""))));
+                update(str_cstr(g_arena, said));
+                respond(id, "{\"stopReason\":\"end_turn\"}");
+                continue;
+            }
+            prompt(id, json_str(json_get(first, "text"), S("")));
+        }
+    }
+}

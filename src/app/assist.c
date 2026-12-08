@@ -6,7 +6,9 @@
 #include "base/fuzzy.h"
 #include "base/json.h"
 #include "base/utf8.h"
+#include "collab/session.h"
 #include "platform/os.h"
+#include "text/markdown.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -16,6 +18,8 @@
 #define NO_EXTRA ((LspExtra){0})
 #define MENU_ROWS 10
 #define POPUP_ROWS 14
+#define RICH_ROWS 18  // rows of Markdown shown at once; the rest scrolls
+#define RICH_LINES 600 // and how much of it is laid out at all
 #define MOUSE_REST_NS 400000000ull
 #define EDIT_REST_NS 250000000ull       // quiet time before asking for hints and colors
 #define FORMAT_TIMEOUT_NS 2000000000ull // a save never waits longer for the formatter
@@ -255,9 +259,11 @@ static void on_symbols(void *user, u64 tag, LspReply *reply) {
 
 Str assist_cursor_message(App *app, Arena *arena) {
     Tab *t = app_text_tab(app);
-    if (!t || !t->od->lsp) return S("");
+    if (!t || (!t->od->lsp && !collab_is_remote(t->od))) return S("");
     LspDiagnostic *d;
-    u32 n = lsp_diagnostics(t->od->lsp, arena, &d), head = head_of(t);
+    u32 n = t->od->lsp ? lsp_diagnostics(t->od->lsp, arena, &d)
+                       : collab_diagnostics(t->od, arena, &d); // the host's server found them
+    u32 head = head_of(t);
     const Rope *rope = buf_text(t->od->doc->buf);
     u32 row = rope_offset_to_point(rope, head).row;
     u32 start = rope_line_start(rope, row), end = rope_line_end(rope, row);
@@ -351,7 +357,9 @@ static void next_problem(App *app, bool backward) {
     if (!t) return;
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d;
-    u32 n = lsp_diagnostics(t->od->lsp, scratch.arena, &d), head = head_of(t), target = UINT32_MAX;
+    u32 n = t->od->lsp ? lsp_diagnostics(t->od->lsp, scratch.arena, &d)
+                       : collab_diagnostics(t->od, scratch.arena, &d);
+    u32 head = head_of(t), target = UINT32_MAX;
     u32 wrap = n ? (backward ? 0 : UINT32_MAX) : 0;
     for (u32 i = 0; i < n; i++) {
         u32 at = d[i].start;
@@ -775,10 +783,46 @@ static void on_completion(void *user, u64 tag, LspReply *reply) {
     if (m->open && incomplete && !reply->doc_unchanged) request_completion(app, '_');
 }
 
+// The same list when it comes from the host of a shared project: its items
+// say how much around the place asked about they replace.
+void assist_remote_completion(App *app, u64 request, const struct SessionCompletion *in, u32 count,
+                              bool incomplete) {
+    Completion *m = &app->assist.menu;
+    if (!m->tab || m->request != request || !collab_is_remote(m->tab->od)) return;
+    m->request = 0;
+    m->at = m->next_at;
+    m->at_offset = m->next_offset;
+    Arena *arena = arena_new(0);
+    LspCompletionItem *items = arena_alloc_n(arena, LspCompletionItem, MAX(count, 1));
+    for (u32 i = 0; i < count; i++)
+        items[i] = (LspCompletionItem){.label = str_dup(arena, in[i].label),
+                                       .detail = str_dup(arena, in[i].detail),
+                                       .filter = str_dup(arena, in[i].filter),
+                                       .sort = str_dup(arena, in[i].sort),
+                                       .insert = str_dup(arena, in[i].insert),
+                                       .kind = in[i].kind,
+                                       .snippet = in[i].snippet,
+                                       .has_range = true,
+                                       .start = m->at_offset - MIN(in[i].before, m->at_offset),
+                                       .end = m->at_offset + in[i].after};
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    m->arena = arena;
+    m->reply_arena = NULL;
+    m->items = items;
+    m->count = count;
+    m->incomplete = incomplete;
+    m->resolved = 0;
+    m->open = true;
+    menu_filter(app);
+    if (m->open && incomplete && head_of(m->tab) != m->at_offset) request_completion(app, '_');
+}
+
 static void request_completion(App *app, char trigger) {
     Completion *m = &app->assist.menu;
     Tab *t = app_text_tab(app);
-    if (!t || !lsp_doc_can(t->od->lsp, "completionProvider")) {
+    bool remote = t && collab_is_remote(t->od);
+    if (!t || (!remote && !lsp_doc_can(t->od->lsp, "completionProvider"))) {
         if (!trigger) app_set_status(app, "no language server to ask");
         return;
     }
@@ -790,9 +834,10 @@ static void request_completion(App *app, char trigger) {
         snprintf(context, sizeof context, "{\"triggerKind\":2,\"triggerCharacter\":\"%s%c\"}",
                  trigger == '"' || trigger == '\\' ? "\\" : "", trigger);
     u32 head = head_of(t);
-    u64 id = lsp_request_at(t->od->lsp, "textDocument/completion", head,
-                            (LspExtra){"context", str_from_cstr(context)}, on_completion, app,
-                            tag_of(t));
+    u64 id = remote ? collab_lsp_request(app, t, SLSP_COMPLETION, head, trigger)
+                    : lsp_request_at(t->od->lsp, "textDocument/completion", head,
+                                     (LspExtra){"context", str_from_cstr(context)}, on_completion,
+                                     app, tag_of(t));
     if (!id) return;
     m->tab = t;
     m->request = id;
@@ -885,7 +930,8 @@ static void on_resolved(void *user, u64 tag, LspReply *reply) {
     m->resolve_request = 0;
     if (!m->open || m->resolved != tag || tag > m->count || !reply->result) return;
     LspCompletionItem *it = &m->items[tag - 1];
-    Str doc = lsp_parse_markup(json_get(reply->result, "documentation"), m->arena);
+    Str doc =
+        lsp_parse_markup_rich(json_get(reply->result, "documentation"), m->arena, &it->doc_markdown);
     it->documentation = str_dup(m->arena, doc);
     it->detail = str_dup(m->arena, json_str(json_get(reply->result, "detail"), it->detail));
     app->dirty = true;
@@ -910,28 +956,26 @@ static void popup_close(App *app, Popup *p) {
     if (p->tab) lsp_cancel(p->tab->od->lsp, p->request);
     if (p->open) app->dirty = true;
     p->open = false;
+    p->box = (RectF){0};
+    p->scroll = 0;
     p->tab = NULL;
     p->request = 0;
 }
 
-static void on_hover(void *user, u64 tag, LspReply *reply) {
-    App *app = user;
+// Problems under the pointer first, then what the server knows.
+static void show_hover(App *app, const LspDiagnostic *d, u32 n, Str info, bool markdown) {
     Popup *p = &app->assist.hover;
-    if (!p->tab || tag_of(p->tab) != tag) return;
     p->request = 0;
     ArenaMark scratch = scratch_begin(NULL);
-    // Problems under the pointer first, then what the server knows.
     Str text = S("");
-    LspDiagnostic *d;
-    u32 n = lsp_diagnostics(reply->doc, scratch.arena, &d);
     for (u32 i = 0; i < n; i++)
         if (d[i].start <= p->end && d[i].end >= p->start)
             text = str_fmt(scratch.arena, "%.*s%.*s\n\n", STR_ARG(text), STR_ARG(d[i].message));
     u32 problems = (u32)str_trim(text).len;
-    Str info = lsp_parse_markup(json_get(reply->result, "contents"), scratch.arena);
     text = str_trim(str_concat(scratch.arena, text, info));
     if (text.len) {
         set_text(&p->text, text);
+        p->markdown = markdown;
         p->strong_start = 0;
         p->strong_end = MIN(problems, (u32)text.len);
         p->open = true;
@@ -944,14 +988,39 @@ static void on_hover(void *user, u64 tag, LspReply *reply) {
     scratch_end(scratch);
 }
 
+static void on_hover(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Popup *p = &app->assist.hover;
+    if (!p->tab || tag_of(p->tab) != tag) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspDiagnostic *d;
+    u32 n = lsp_diagnostics(reply->doc, scratch.arena, &d);
+    bool markdown;
+    Str info = lsp_parse_markup_rich(json_get(reply->result, "contents"), scratch.arena, &markdown);
+    show_hover(app, d, n, info, markdown);
+    scratch_end(scratch);
+}
+
+// The answer of the host's language server, for a file of a shared project.
+void assist_remote_hover(App *app, u64 request, Str text) {
+    Popup *p = &app->assist.hover;
+    if (!p->tab || p->request != request || !collab_is_remote(p->tab->od)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspDiagnostic *d;
+    u32 n = collab_diagnostics(p->tab->od, scratch.arena, &d);
+    show_hover(app, d, n, text, false); // the host sends plain text
+    scratch_end(scratch);
+}
+
 static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
     Popup *p = &app->assist.hover;
     const Rope *rope = buf_text(t->od->doc->buf);
     u32 start = editor_word_start(t->ed, offset), end = word_end(rope, offset);
     if (p->tab == t && p->start == start && p->end == end) return; // already there
     popup_close(app, p);
-    u64 id = lsp_request_at(t->od->lsp, "textDocument/hover", offset, NO_EXTRA, on_hover, app,
-                            tag_of(t));
+    u64 id = collab_is_remote(t->od) ? collab_lsp_request(app, t, SLSP_HOVER, offset, 0)
+                                     : lsp_request_at(t->od->lsp, "textDocument/hover", offset,
+                                                      NO_EXTRA, on_hover, app, tag_of(t));
     if (!id) return;
     *p = (Popup){.tab = t,
                  .request = id,
@@ -992,11 +1061,21 @@ static void hover_tick(App *app) {
     Tab *t;
     u32 at;
     bool over = word_under_mouse(app, &t, &at);
+    // The pointer may leave the word for the box, to read on or to scroll it:
+    // the box, a margin around it, and the way there along the word's row.
+    f32 mx = as->mouse_x, my = as->mouse_y, slack = roundf(8 * app->scale);
+    RectF grown = {p->box.x - slack, p->box.y - slack, p->box.w + 2 * slack, p->box.h + 2 * slack};
+    bool on_box = p->open && p->box.w > 0 &&
+                  (rect_contains(grown, mx, my) ||
+                   (mx >= grown.x && mx <= grown.x + grown.w && my >= p->word_y - slack &&
+                    my <= p->word_y + p->word_h + slack));
+    if (on_box) return;
     if (p->tab && p->by_mouse && (!over || t != p->tab || at < p->start || at > p->end))
         popup_close(app, p);
     if (app->now_ns - as->mouse_ns < MOUSE_REST_NS) return;
     as->mouse_ns = 0; // once per rest
-    if (over && !as->menu.open && lsp_doc_can(t->od->lsp, "hoverProvider"))
+    if (over && !as->menu.open &&
+        (lsp_doc_can(t->od->lsp, "hoverProvider") || collab_is_remote(t->od)))
         request_hover(app, t, at, true);
 }
 
@@ -1044,9 +1123,13 @@ void assist_typed(App *app, Str text) {
     Completion *m = &as->menu;
     Tab *t = app_text_tab(app);
     popup_close(app, &as->hover);
-    if (!t || !t->od->lsp || text.len == 0) return;
+    // Which characters ask the host's server is not known here: these do.
+    bool remote = t && collab_is_remote(t->od) && text.len;
+    if (!t || (!t->od->lsp && !remote) || text.len == 0) return;
     char c = text.ptr[0];
-    if (text.len == 1 && lsp_doc_trigger(t->od->lsp, "completionProvider", c)) {
+    bool trigger = remote ? c == '.' || c == ':' || c == '>'
+                          : lsp_doc_trigger(t->od->lsp, "completionProvider", c);
+    if (text.len == 1 && trigger) {
         menu_close(app);
         request_completion(app, c);
     } else if (is_word_byte((u8)c)) {
@@ -1060,7 +1143,7 @@ void assist_typed(App *app, Str text) {
     } else {
         menu_close(app);
     }
-    if (text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
+    if (!remote && text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
         request_signature(app);
 }
 
@@ -1080,8 +1163,19 @@ bool assist_mouse_down(App *app, const Event *ev) {
         }
         return true;
     }
+    // A click on the documentation leaves it open.
+    Popup *h = &app->assist.hover;
+    if (h->open && rect_contains(h->box, ev->x, ev->y)) return true;
     assist_close(app);
     return false;
+}
+
+bool assist_scroll(App *app, const Event *ev) {
+    Popup *h = &app->assist.hover;
+    if (!h->open || !rect_contains(h->box, ev->x, ev->y)) return false;
+    h->scroll = CLAMP(h->scroll + ev->scroll_y, 0, h->max_scroll);
+    app->dirty = true;
+    return true;
 }
 
 // --- hints and colors ---------------------------------------------------------------
@@ -1101,6 +1195,7 @@ static void on_hints(void *user, u64 tag, LspReply *reply) {
         inlays[i] = (InlaySpec){buf_anchor_offset(editor_buffer(t->ed), a), hints[i].text};
     }
     dmap_set_inlays(editor_display(t->ed), inlays, n);
+    agent_inlays_replaced(app, t);
     scratch_end(scratch);
     app->dirty = true;
 }
@@ -1329,7 +1424,12 @@ void assist_configure(App *app, const JsonValue *settings) {
                           app->settings.download_language_servers);
         scratch_end(scratch);
     }
-    if (app->lsp && lsp_configure(app->lsp, json_get(settings, "lsp"))) {
+    // The servers of extensions' languages count as settings the person can override.
+    ArenaMark merge = scratch_begin(NULL);
+    bool changed = app->lsp && lsp_configure(app->lsp, ext_lsp_config(app, json_get(settings, "lsp"),
+                                                                      merge.arena));
+    scratch_end(merge);
+    if (changed) {
         for (usize i = 0; i < app->docs.len; i++) {
             assist_detach(app, app->docs.items[i]);
             assist_attach(app, app->docs.items[i]);
@@ -1407,6 +1507,27 @@ void act_lsp(App *app, int what, int b) {
         return;
     default:
         break;
+    }
+    // A file of a shared project: the host's server is asked, for what the
+    // session carries.
+    Tab *guest = app_text_tab(app);
+    if (guest && collab_is_remote(guest->od) && what != LSP_RESTART && what != LSP_TRUST &&
+        what != LSP_PROBLEMS && what != LSP_PROJECT_SYMBOLS) {
+        if (what == LSP_PROBLEM_NEXT) {
+            next_problem(app, b != 0);
+        } else if (what == LSP_HOVER) {
+            popup_close(app, &app->assist.hover);
+            request_hover(app, guest, head_of(guest), false);
+        } else if (what == LSP_COMPLETE) {
+            menu_close(app);
+            request_completion(app, 0);
+        } else if (what == LSP_DEFINITION) {
+            collab_definition(app, guest, head_of(guest));
+        } else {
+            app_set_status(app, "the host's language server is asked only for hover, "
+                                "completion and definitions");
+        }
+        return;
     }
     if (!app->lsp) {
         app_set_status(app, "language servers are off");
@@ -1580,10 +1701,241 @@ static void draw_lines(App *app, const TextLine *lines, u32 n, f32 x, f32 y, f32
     }
 }
 
+// --- Markdown in a box ------------------------------------------------------------
+// Hovers and documentation come as Markdown. It is laid out for a small box
+// of monospace text: headings in bold, code set apart, lists with their
+// marks, links by their text.
+
+typedef struct RichRun {
+    Str text;
+    Color color;
+    u8 style;
+} RichRun;
+
+typedef struct RichLine {
+    u32 first, count;
+    bool code; // a line of a code block: it gets a background
+} RichLine;
+
+typedef struct Rich {
+    Arena *arena;
+    Array(RichRun) runs;
+    Array(RichLine) lines;
+    u32 cols, max_lines;
+    u32 col, indent; // cells used on the last line, and those every line starts with
+    bool cut;        // there was more than fits
+} Rich;
+
+static bool rich_line(Rich *r, bool code) {
+    if (r->lines.len >= r->max_lines) {
+        r->cut = true;
+        return false;
+    }
+    RichLine line = {(u32)r->runs.len, 0, code};
+    array_push(&r->lines, line);
+    r->col = 0;
+    return true;
+}
+
+static void rich_put(Rich *r, Str text, Color color, u8 style) {
+    if (!r->lines.len || r->cut || !text.len) return;
+    RichRun run = {text, color, style};
+    array_push(&r->runs, run);
+    array_last(&r->lines).count++;
+    r->col += (u32)utf8_count(text);
+}
+
+static void rich_indent(Rich *r) {
+    static const char spaces[] = "                                ";
+    rich_put(r, (Str){spaces, MIN(r->indent, sizeof spaces - 1)}, g_theme.text, 0);
+}
+
+// Text that wraps between words.
+static void rich_flow(Rich *r, Str text, Color color, u8 style) {
+    usize i = 0;
+    while (i < text.len && !r->cut) {
+        usize j = i;
+        bool space = text.ptr[i] == ' ';
+        while (j < text.len && (text.ptr[j] == ' ') == space) j++;
+        Str part = str_sub(text, i, j);
+        i = j;
+        if (space) {
+            if (r->col > r->indent) rich_put(r, S(" "), color, style);
+            continue;
+        }
+        if (r->col > r->indent && r->col + utf8_count(part) > r->cols) {
+            if (!rich_line(r, false)) return;
+            rich_indent(r);
+        }
+        rich_put(r, part, color, style);
+    }
+}
+
+static void rich_spans(Rich *r, MdSpans spans, Color color, u8 style) {
+    for (u32 i = 0; i < spans.count && !r->cut; i++) {
+        const MdSpan *sp = &spans.items[i];
+        if (sp->line_break) {
+            if (rich_line(r, false)) rich_indent(r);
+            continue;
+        }
+        u8 st = style;
+        if (sp->flags & MD_BOLD) st |= FONT_BOLD;
+        if (sp->flags & MD_ITALIC) st |= FONT_ITALIC;
+        Color c = sp->flags & MD_CODE ? g_theme.syn_string : sp->href.len ? g_theme.accent : color;
+        rich_flow(r, sp->text, c, st);
+    }
+}
+
+// Plain text, wrapped: the lines of wrap_lines as runs.
+static void rich_plain(Rich *r, Str text, Color color) {
+    TextLine lines[POPUP_ROWS];
+    u32 n = wrap_lines(text, r->cols, lines, POPUP_ROWS);
+    for (u32 i = 0; i < n && rich_line(r, false); i++) rich_put(r, lines[i].text, color, 0);
+}
+
+static void rich_markdown(Rich *r, Str text) {
+    MdBlocks blocks = {0};
+    markdown_parse(r->arena, text, &blocks);
+    for (usize i = 0; i < blocks.len && !r->cut; i++) {
+        const MdBlock *b = &blocks.items[i];
+        // A blank line between blocks, except inside a compact list.
+        if (r->lines.len && !b->tight && !rich_line(r, false)) break;
+        r->indent = MIN((u32)b->quote * 2 + (u32)b->indent * 2, r->cols / 2);
+        if (b->kind == MD_CODE_BLOCK) {
+            Str code = b->code;
+            while (code.len && code.ptr[code.len - 1] == '\n') code.len--;
+            TextLine lines[RICH_ROWS];
+            u32 n = wrap_lines(code, r->cols - r->indent, lines, RICH_ROWS);
+            for (u32 k = 0; k < n && rich_line(r, true); k++) {
+                rich_indent(r);
+                rich_put(r, lines[k].text, g_theme.text, 0);
+            }
+            continue;
+        }
+        if (!rich_line(r, false)) break;
+        if (b->kind == MD_RULE) {
+            Str dashes = S("────────────────────────────────────────");
+            rich_put(r, str_sub(dashes, 0, MIN(r->cols, 40) * 3), g_theme.dim, 0);
+            continue;
+        }
+        if (b->marker.len) {
+            // The mark hangs in the indentation of its item.
+            u32 back = MIN(r->indent, 2);
+            r->indent -= back;
+            rich_indent(r);
+            r->indent += back;
+            rich_put(r, b->task > 0 ? S("☑") : b->task == 0 ? S("☐") : b->marker, g_theme.dim, 0);
+            rich_put(r, S(" "), g_theme.dim, 0);
+            r->indent = MAX(r->indent, r->col);
+        } else {
+            rich_indent(r);
+        }
+        if (b->kind == MD_TABLE) {
+            for (u32 row = 0; row < b->rows && !r->cut; row++) {
+                if (row && !rich_line(r, false)) break;
+                for (u32 c = 0; c < b->columns; c++) {
+                    if (c) rich_put(r, S("  │  "), g_theme.dim, 0);
+                    rich_spans(r, b->cells[row * b->columns + c], g_theme.text,
+                               row ? 0 : FONT_BOLD);
+                }
+            }
+            continue;
+        }
+        rich_spans(r, b->text, b->quote ? g_theme.inlay : g_theme.text,
+                   b->kind == MD_HEADING ? FONT_BOLD : 0);
+    }
+    array_free(&blocks);
+    r->indent = 0;
+}
+
+static void rich_free(Rich *r) {
+    array_free(&r->runs);
+    array_free(&r->lines);
+    arena_free(r->arena);
+}
+
+static f32 rich_width(App *app, const Rich *r) {
+    f32 w = 0;
+    for (usize i = 0; i < r->lines.len; i++) {
+        f32 lw = 0;
+        const RichLine *line = &r->lines.items[i];
+        for (u32 k = 0; k < line->count; k++)
+            lw += text_width(app->fonts, r->runs.items[line->first + k].text);
+        w = MAX(w, lw);
+    }
+    return w;
+}
+
+// Draws the lines from `scroll` pixels down; `inner` is what shows of them.
+static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    f32 y = inner.y - (f32)floor(scroll), right = inner.x + inner.w;
+    RectF clip = {inner.x - px(app, 4), inner.y, inner.w + px(app, 8), inner.h};
+    gfx_clip(app->renderer, &clip);
+    for (usize i = 0; i < r->lines.len; i++, y += m.line_height) {
+        const RichLine *line = &r->lines.items[i];
+        if (y + m.line_height < inner.y || y > inner.y + inner.h) continue;
+        if (line->code)
+            gfx_rect(app->renderer,
+                     (RectF){inner.x - px(app, 3), y, inner.w + px(app, 6), m.line_height},
+                     g_theme.line_highlight);
+        f32 x = inner.x;
+        for (u32 k = 0; k < line->count; k++) {
+            const RichRun *run = &r->runs.items[line->first + k];
+            x = draw_text_styled(app->renderer, app->fonts, run->text, x, y + m.baseline,
+                                 run->color, inner.x, right, run->style);
+        }
+    }
+    gfx_clip(app->renderer, NULL);
+}
+
+// A hover whose text is Markdown: the problems first, as they are, then the
+// documentation laid out.
+static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    Rich r = {.arena = arena_new(0),
+              .cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10),
+              .max_lines = RICH_LINES};
+    Str text = str_from_cstr(p->text);
+    u32 split = MIN(p->strong_end, (u32)text.len);
+    if (split) {
+        rich_plain(&r, str_trim(str_sub(text, 0, split)), strong);
+        rich_line(&r, false);
+    }
+    rich_markdown(&r, str_sub(text, split, text.len));
+    f32 w = ceilf(MIN(rich_width(app, &r), max_w - 2 * pad)) + 2 * pad;
+    f32 full = (f32)r.lines.len * m.line_height;
+    f32 shown = MIN(full, (f32)RICH_ROWS * m.line_height), h = shown + pad;
+    x = MAX(MIN(x, app->panes_rect.x + app->panes_rect.w - w - pad), app->panes_rect.x);
+    f32 above = y - h - px(app, 3);
+    RectF box = {x, above >= 0 ? above : y + m.line_height + px(app, 3), w, h};
+    p->box = box;
+    p->word_y = y;
+    p->word_h = m.line_height;
+    p->max_scroll = full - shown;
+    p->scroll = CLAMP(p->scroll, 0, p->max_scroll);
+    draw_box(app, box);
+    rich_draw(app, &r, (RectF){x + pad, box.y + pad * 0.5f, w - 2 * pad, shown}, p->scroll);
+    if (p->max_scroll > 0) {
+        // How far down, on the right edge.
+        f32 track = h - px(app, 8), bar = MAX(track * shown / full, px(app, 16));
+        f32 at = (f32)(p->scroll / p->max_scroll) * (track - bar);
+        gfx_rect_styled(app->renderer,
+                        (RectF){box.x + w - px(app, 6), box.y + px(app, 4) + at, px(app, 3), bar},
+                        g_theme.scrollbar, px(app, 1.5f), 0, g_theme.scrollbar);
+    }
+    rich_free(&r);
+}
+
 // Above its line when there is room, so it does not hide what comes next.
 static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
     f32 x, y;
     if (!p->open || p->tab != app_text_tab(app) || !place_on_screen(p->tab, offset, &x, &y)) return;
+    if (p->markdown) {
+        draw_rich_popup(app, p, x, y, strong);
+        return;
+    }
     FontMetrics m = fontset_metrics(app->fonts);
     f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
     TextLine lines[POPUP_ROWS];
@@ -1596,6 +1948,10 @@ static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
     x = MAX(MIN(x, app->panes_rect.x + app->panes_rect.w - w - pad), app->panes_rect.x);
     f32 above = y - h - px(app, 3);
     RectF box = {x, above >= 0 ? above : y + m.line_height + px(app, 3), w, h};
+    p->box = box;
+    p->word_y = y;
+    p->word_h = m.line_height;
+    p->max_scroll = 0;
     draw_box(app, box);
     draw_lines(app, lines, n, x + pad, box.y + pad * 0.5f, x + w - pad * 0.5f, g_theme.text,
                p->strong_start, p->strong_end, strong);
@@ -1654,6 +2010,18 @@ static void draw_menu(App *app) {
     f32 dw = px(app, 360), dx = x + w + px(app, 4);
     if (dx + dw > right) dx = x - dw - px(app, 4);
     if (dx < app->panes_rect.x) return;
+    if (it->doc_markdown) {
+        Rich rich = {.arena = arena_new(0),
+                     .cols = (u32)MAX((dw - 2 * pad) / m.space_width, 10),
+                     .max_lines = RICH_ROWS};
+        rich_markdown(&rich, it->documentation);
+        RectF side = {dx, box.y, dw, (f32)rich.lines.len * m.line_height + pad};
+        draw_box(app, side);
+        rich_draw(app, &rich, (RectF){dx + pad, side.y + pad * 0.5f, dw - 2 * pad, side.h - pad},
+                  0);
+        rich_free(&rich);
+        return;
+    }
     TextLine lines[POPUP_ROWS];
     u32 n = wrap_lines(it->documentation, (u32)((dw - 2 * pad) / m.space_width), lines, POPUP_ROWS);
     RectF side = {dx, box.y, dw, (f32)n * m.line_height + pad};

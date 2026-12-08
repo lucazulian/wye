@@ -316,6 +316,11 @@ void act_file(App *app, int what, int b) {
     UNUSED(b);
     Pane *pane = app->active_pane;
     Tab *tab = app_active_tab(app);
+    if (what <= FILE_TRASH && collab_is_guest(app)) {
+        // The tree shows the host's files; the folder on this disk is another.
+        app_set_status(app, "files of a shared project are created, renamed and removed by the host");
+        return;
+    }
     switch (what) {
     case FILE_NEW:
     case FILE_NEW_FOLDER:
@@ -362,7 +367,7 @@ void act_file(App *app, int what, int b) {
         } else {
             app->tree.selected = row;
             app->tree.at_root = false;
-            app->sidebar_visible = true;
+            app_show_side(app, SIDE_FILES);
             app->focus = FOCUS_TREE;
         }
     } else if (!files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {

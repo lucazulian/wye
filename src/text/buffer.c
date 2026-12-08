@@ -263,6 +263,10 @@ struct Buffer {
     u32 replica;
     u32 lamport;
     BufferSnapshot cur; // visible text, fragments, index, version
+    // The version without selections: what operations are stamped with.
+    // Selections are not logged, so one lost with a connection is never sent
+    // again, and nothing may wait for it.
+    Version edits;
     Rope deleted;       // hidden text, in fragment order
 
     Array(DelNode) dels; // persistent lists; index 0 is the empty list
@@ -556,10 +560,10 @@ static void apply_edit(Buffer *b, const Operation *op) {
 
     const Version *v = &op->version;
     VersionSeek seek = {.version = v, .threshold = UINT32_MAX};
-    seek.all = version_includes(v, &b->cur.version);
-    for (u32 r = 0; r < b->cur.version.len; r++) {
+    seek.all = version_includes(v, &b->edits);
+    for (u32 r = 0; r < b->edits.len; r++) {
         u32 seen = version_get(v, r);
-        if (seen < b->cur.version.values[r]) seek.threshold = MIN(seek.threshold, seen);
+        if (seen < b->edits.values[r]) seek.threshold = MIN(seek.threshold, seen);
     }
 #define OBSERVED(f) (seek.all || version_observed(v, (f)->ins))
 
@@ -754,6 +758,7 @@ static void apply_op(Buffer *b, Operation *op) {
     }
     b->lamport = MAX(b->lamport, op->id.value);
     version_observe(&b->cur.version, op->id);
+    if (op->kind != OP_SELECTIONS) version_observe(&b->edits, op->id);
     if (op->kind == OP_SELECTIONS) {
         // Cursor movement is frequent and only the latest matters: keep the
         // replica's own last one (to hand to the network) and nothing else.
@@ -789,9 +794,20 @@ static bool op_valid(const Operation *op) {
     return false;
 }
 
+// Whether the operation was applied before. Selections wait for no other
+// selection, so a later edit of their author may come first: they are known
+// by what the author's set holds, not by the version.
+static bool seen_before(const Buffer *b, const Operation *op) {
+    if (op->kind != OP_SELECTIONS) return version_observed(&b->edits, op->id);
+    for (usize i = 0; i < b->selections.len; i++)
+        if (b->selections.items[i].replica == op->id.replica)
+            return opid_key(op->id) <= opid_key(b->selections.items[i].stamp);
+    return false;
+}
+
 ApplyResult buf_apply(Buffer *b, const Operation *op) {
     if (!op_valid(op)) return APPLY_INVALID;
-    if (version_observed(&b->cur.version, op->id)) return APPLY_DUPLICATE;
+    if (seen_before(b, op)) return APPLY_DUPLICATE;
     if (!version_includes(&b->cur.version, &op->version)) {
         array_push(&b->deferred, op_clone(op));
         return APPLY_DEFERRED;
@@ -803,7 +819,7 @@ ApplyResult buf_apply(Buffer *b, const Operation *op) {
         progress = false;
         for (usize i = 0; i < b->deferred.len;) {
             Operation *d = b->deferred.items[i];
-            if (version_observed(&b->cur.version, d->id)) {
+            if (seen_before(b, d)) {
                 op_free(d);
                 array_remove(&b->deferred, i);
             } else if (version_includes(&b->cur.version, &d->version)) {
@@ -861,7 +877,7 @@ static Operation *op_new(Buffer *b, OpKind kind) {
     Operation *op = calloc(1, sizeof *op);
     ASSERT(op);
     op->kind = kind;
-    op->version = version_clone(&b->cur.version);
+    op->version = version_clone(&b->edits);
     op->id = (OpId){b->replica, b->lamport + 1};
     return op;
 }
@@ -1106,6 +1122,7 @@ void snapshot_free(BufferSnapshot *snap) {
 void buf_free(Buffer *b) {
     if (!b) return;
     snapshot_free(&b->cur);
+    version_free(&b->edits);
     rope_free(&b->deleted);
     array_free(&b->dels);
     map_free(&b->edit_ranges);

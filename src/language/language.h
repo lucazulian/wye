@@ -56,6 +56,25 @@ void registry_free(LanguageRegistry *reg);
 // "tab_width", "indent_width", "use_tabs"}), the shared library and a
 // queries/ folder. Returns how many were loaded; problems go to stderr.
 u32 registry_load_dir(LanguageRegistry *reg, const char *dir);
+// A language described by the caller (an extension) rather than by a
+// language.json. `library` is the grammar's shared library, NULL for a
+// language that only has file names and settings; `symbol` its entry point,
+// empty for tree_sitter_<name>; `queries_dir` holds highlights.scm,
+// injections.scm, folds.scm, indents.scm and outline.scm, each optional.
+typedef struct LanguageSpec {
+    Str name;
+    const char *library, *queries_dir;
+    Str symbol;
+    const Str *extensions, *filenames;
+    u32 extension_count, filename_count;
+    LanguageSettings settings;
+} LanguageSpec;
+// NULL with the reason in *error (in arena) when the grammar cannot be loaded.
+const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Arena *arena,
+                             Str *error);
+// Takes a language added at run time out of the lookups. Syntax trees made
+// with it keep working: the grammar stays loaded until registry_free.
+void registry_retire(LanguageRegistry *reg, const Language *lang);
 const Language *registry_find(const LanguageRegistry *reg, Str name);
 // By file name or extension; NULL for a file of no known language.
 const Language *registry_for_path(const LanguageRegistry *reg, Str path);
@@ -125,6 +144,17 @@ BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 
 // The smallest syntax node strictly larger than [start, end).
 bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u32 *node_end);
 void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);
+
+// A row that can be run, from the language's runnables.scm: @item is where,
+// @name what, and (#set! run.command "...") how, with {name} in it.
+typedef struct Runnable {
+    Str name, command; // arena-owned; the command is the template, not yet filled
+    u32 row;
+} Runnable;
+typedef Array(Runnable) Runnables;
+
+// One per row at most (the first), in order of rows.
+void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out);
 // Number of injected-language layers (for tests).
 u32 syntax_layer_count(const Syntax *syn);
 // How many injected layers have been parsed so far, as opposed to reused

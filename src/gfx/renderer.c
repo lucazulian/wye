@@ -42,6 +42,7 @@ struct Renderer {
     bool clipped;
     RectF clip;
     GLuint texture; // for the next instance
+    f32 radius_scale; // 0 until set: 1
     GfxStats stats;
 };
 
@@ -238,12 +239,17 @@ static void push_instance(Renderer *r, BatchKind kind, Instance inst) {
 void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border_width,
                      Color border) {
     if (rect.w <= 0 || rect.h <= 0) return;
+    if (r->radius_scale > 0) radius *= r->radius_scale - 1;
     Instance inst = {{rect.x, rect.y, rect.w, rect.h},
                      {fill.r, fill.g, fill.b, fill.a},
                      {border.r, border.g, border.b, border.a},
                      {radius, border_width, 0, 0}};
     push_instance(r, BATCH_RECT, inst);
     r->stats.rects++;
+}
+
+void gfx_set_radius_scale(Renderer *r, f32 scale) {
+    r->radius_scale = MAX(scale, 0) + 1; // stored plus one, so that zero means unset
 }
 
 void gfx_rect(Renderer *r, RectF rect, Color fill) {

@@ -12,7 +12,13 @@
 #   make smoke-terminal  a shell, vi and a task in the dock
 #   make smoke-git  staging, commits and branches on a temporary repository
 #   make smoke-share  two instances editing one file over a socket
+#   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
+#   make smoke-collab  a project shared through a relay, a disconnection in the middle
+#   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
+#   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
+#   make smoke-ext  an extension brings a language and a command
 #   make lsp        check the language server client against a real clangd, on Wye's sources
+#   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make servers    download every language server Wye knows and try it
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
@@ -26,7 +32,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git lsp servers app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-ext lsp dap servers app run format clean
 
 all: debug
 
@@ -51,7 +57,8 @@ test: debug tsan
 	ctest --test-dir build/tsan --output-on-failure
 
 fuzz: sanopt
-	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi; do \
+	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
+			dap net http wasm; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -180,9 +187,133 @@ smoke-git: debug
 	@cd $(GIT_RUN)/project && test "$$(git branch --show-current)" = topic
 	@cd $(GIT_RUN)/project && test -z "$$(git status --porcelain)" && echo "smoke-git: ok"
 
+# Phase 10: a scripted debug adapter, so the outcome is always the same.
+smoke-debug: debug
+	$(eval DEBUG_RUN := $(CURDIR)/build/smoke-debug/$(shell date +%s))
+	@mkdir -p $(DEBUG_RUN)/project/.wye $(DEBUG_RUN)/config
+	@seq -f 'int line%g;' 1 10 > $(DEBUG_RUN)/project/prog.c
+	@printf '// What to debug.\n[{ "label": "fake", "command": ["%s"], "program": "prog.c" }]\n' \
+		$(CURDIR)/build/debug/fake_dap > $(DEBUG_RUN)/project/.wye/debug.json
+	@sed "s|@DIR@|$(DEBUG_RUN)|" tests/app/debug.script > $(DEBUG_RUN)/script
+	WYE_CONFIG_DIR=$(DEBUG_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(DEBUG_RUN)/script $(DEBUG_RUN)/project 2> $(DEBUG_RUN)/errors.txt; \
+		cat $(DEBUG_RUN)/errors.txt; test ! -s $(DEBUG_RUN)/errors.txt
+	@grep -q '^break: prog.c:3$$' $(DEBUG_RUN)/before.txt && grep -q '^break: prog.c:8$$' $(DEBUG_RUN)/before.txt
+	@grep -q '^state: stopped: breakpoint' $(DEBUG_RUN)/stop1.txt
+	@grep -q '^frame: \* main prog.c:3$$' $(DEBUG_RUN)/stop1.txt && grep -q '^mark: prog.c:3$$' $(DEBUG_RUN)/stop1.txt
+	@grep -q '^var:   counter = 3$$' $(DEBUG_RUN)/stop1.txt && grep -q '^break: prog.c:3 placed$$' $(DEBUG_RUN)/stop1.txt
+	@grep -q '^state: stopped: step' $(DEBUG_RUN)/stop2.txt && grep -q '^mark: prog.c:4$$' $(DEBUG_RUN)/stop2.txt
+	@grep -q '^watch: counter \* 2 = 8$$' $(DEBUG_RUN)/stop2.txt && grep -q '^var:     x = 40$$' $(DEBUG_RUN)/stop2.txt
+	@grep -q '^break: prog.c:9 placed$$' $(DEBUG_RUN)/stop2.txt && ! grep -q 'prog.c:8' $(DEBUG_RUN)/stop2.txt
+	@grep -q '^mark: prog.c:9$$' $(DEBUG_RUN)/stop3.txt && grep -q '^var:   counter = 9$$' $(DEBUG_RUN)/stop3.txt
+	@grep -q '^state: exited with code 3$$' $(DEBUG_RUN)/end.txt && ! grep -q '^frame' $(DEBUG_RUN)/end.txt
+	@printf 'hello from the program\ncounter\n4\nnonsense\nerror: no such thing\nthe program is done\n' > $(DEBUG_RUN)/console.expected
+	@sed -n '/^console:/,$$p' $(DEBUG_RUN)/end.txt | grep -E '^(hello|counter$$|4$$|nonsense|error|the program)' | cmp - $(DEBUG_RUN)/console.expected
+	@grep -q '"rows":\[2,8\]' $(DEBUG_RUN)/config/debug/*.json && echo "smoke-debug: ok"
+
+# Phase 11: host, guest and relay on this machine.
+# Three processes: the relay, the host's window and the guest's. Both type in
+# one file while the relay hangs up on them four times; the guest then edits a
+# second file, and the host writes both. What the host has on disk and what
+# the guest was looking at must be the same bytes.
+smoke-collab: debug
+	$(eval COLLAB_RUN := $(CURDIR)/build/smoke-collab/$(shell date +%s))
+	@mkdir -p $(COLLAB_RUN)/host $(COLLAB_RUN)/guest $(COLLAB_RUN)/config-host $(COLLAB_RUN)/config-guest
+	@printf 'shared start\n' > $(COLLAB_RUN)/host/shared.txt
+	@printf 'notes of the host\n' > $(COLLAB_RUN)/host/notes.txt
+	@printf '{"collab": {"name": "Grace"}}\n' > $(COLLAB_RUN)/config-guest/settings.json
+	@sed "s|@DIR@|$(COLLAB_RUN)|" tests/app/collab-host.script > $(COLLAB_RUN)/host.script
+	@sed "s|@DIR@|$(COLLAB_RUN)|" tests/app/collab-guest.script > $(COLLAB_RUN)/guest.script
+	@build/debug/wye-relay --bind 127.0.0.1 --port 0 --port-file $(COLLAB_RUN)/port > $(COLLAB_RUN)/relay.log 2>&1 & RELAY=$$!; \
+	trap 'kill $$RELAY 2> /dev/null' EXIT; \
+	for i in $$(seq 100); do test -s $(COLLAB_RUN)/port && break; sleep 0.1; done; \
+	printf '{"collab": {"relay": "127.0.0.1:%s", "name": "Ada"}}\n' $$(cat $(COLLAB_RUN)/port) > $(COLLAB_RUN)/config-host/settings.json; \
+	WYE_CONFIG_DIR=$(COLLAB_RUN)/config-host WYE_COLLAB_INVITE_FILE=$(COLLAB_RUN)/invitation build/debug/wye --hidden --no-lsp \
+		--no-session --script $(COLLAB_RUN)/host.script $(COLLAB_RUN)/host 2> $(COLLAB_RUN)/host.err & HOST=$$!; \
+	for i in $$(seq 200); do test -s $(COLLAB_RUN)/invitation && break; sleep 0.1; done; \
+	WYE_CONFIG_DIR=$(COLLAB_RUN)/config-guest build/debug/wye --hidden --no-lsp \
+		--no-session --script $(COLLAB_RUN)/guest.script $(COLLAB_RUN)/guest 2> $(COLLAB_RUN)/guest.err & GUEST=$$!; \
+	sleep 4; for i in 1 2 3 4; do kill -USR1 $$RELAY; sleep 2; done; \
+	wait $$GUEST; wait $$HOST; \
+	cat $(COLLAB_RUN)/host.err $(COLLAB_RUN)/guest.err; test ! -s $(COLLAB_RUN)/host.err && test ! -s $(COLLAB_RUN)/guest.err
+	@test $$(grep -c 'hanging up on 2 connections' $(COLLAB_RUN)/relay.log) -ge 3
+	@test $$(grep -c 'host line' $(COLLAB_RUN)/host/shared.txt) -eq 24 && test $$(grep -c 'guest line' $(COLLAB_RUN)/host/shared.txt) -eq 24
+	@grep -q 'the guest was here' $(COLLAB_RUN)/host/notes.txt && test ! -e $(COLLAB_RUN)/guest/shared.txt
+	@cmp $(COLLAB_RUN)/host/shared.txt $(COLLAB_RUN)/guest/guest-copy.txt && echo "smoke-collab: ok"
+
+# The long version without windows: a relay, a host and three guests as five
+# processes, random edits, undo and redo on three files, the relay and the
+# guests themselves cutting connections all along. Texts are compared at the end.
+collab-soak: debug
+	build/debug/collab_soak $(DURATION)
+
+# Phase 12: a scripted model, no network.
+# The key is the one the scripted model asks for; nothing here is a secret.
+smoke-agent: debug
+	$(eval AGENT_RUN := $(CURDIR)/build/smoke-agent/$(shell date +%s))
+	@mkdir -p $(AGENT_RUN)/project/sub $(AGENT_RUN)/config
+	@seq -f 'line %02g' 1 20 > $(AGENT_RUN)/project/a.txt
+	@printf 'alpha\nbeta\ngamma\n' > $(AGENT_RUN)/project/sub/b.txt
+	@printf 'int y = 0;\n' > $(AGENT_RUN)/project/code.c
+	@sed "s|@DIR@|$(AGENT_RUN)|" tests/app/agent.script > $(AGENT_RUN)/script
+	@build/debug/fake_model --stay --port-file $(AGENT_RUN)/port > /dev/null & model=$$!; \
+	trap "kill $$model" EXIT; \
+	for i in $$(seq 100); do test -s $(AGENT_RUN)/port && break; sleep 0.1; done; \
+	printf '{ "ai": { "base_url": "http://127.0.0.1:%s" }, "inline_blame": false }\n' \
+		"$$(cat $(AGENT_RUN)/port)" > $(AGENT_RUN)/config/settings.json; \
+	ANTHROPIC_API_KEY=test-key WYE_CONFIG_DIR=$(AGENT_RUN)/config build/debug/wye --hidden \
+		--no-lsp --no-session --script $(AGENT_RUN)/script $(AGENT_RUN)/project \
+		2> $(AGENT_RUN)/errors.txt; cat $(AGENT_RUN)/errors.txt; test ! -s $(AGENT_RUN)/errors.txt
+	@seq -f 'line %02g' 1 20 | sed 's/^line 02$$/line 02 changed by the agent/' \
+		| cmp - $(AGENT_RUN)/project/a.txt
+	@printf 'alpha\nbeta, improved\ngamma\n' | cmp - $(AGENT_RUN)/project/sub/b.txt
+	@printf 'a new file\nby the agent\n' | cmp - $(AGENT_RUN)/project/c.txt
+	@printf 'int y = 0;\nint x = 1 + 42;\nint z = 2 +' | cmp - $(AGENT_RUN)/project/code.c \
+		&& echo "smoke-agent: ok"
+
+# Phase 13: an extension installed from a folder of the test.
+# Its exit criterion: a language Wye does not know, added without recompiling.
+smoke-ext: debug
+	$(eval EXT_RUN := $(CURDIR)/build/smoke-ext/$(shell date +%s))
+	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash
+	@printf '{"b": [1, true, "text"],   \n"a": null}\n' > $(EXT_RUN)/project/notes.quill
+	@printf '{ "theme": "quill-night", "format_on_save": true }\n' > $(EXT_RUN)/config/settings.json
+	@sed "s|@DIR@|$(EXT_RUN)|; s|@EXT@|$(CURDIR)/build/debug/test-extension/quill|" \
+		tests/app/ext.script > $(EXT_RUN)/script
+	WYE_TRASH_DIR=$(EXT_RUN)/trash WYE_CONFIG_DIR=$(EXT_RUN)/config build/debug/wye --hidden \
+		--no-session --script $(EXT_RUN)/script $(EXT_RUN)/project \
+		2> $(EXT_RUN)/errors.txt; cat $(EXT_RUN)/errors.txt; test ! -s $(EXT_RUN)/errors.txt
+	@printf 'language plain text\nspans 0\nbackground #1e2127\n' | cmp - $(EXT_RUN)/before.txt
+	@printf 'language quill\nspans 6\nbackground #101a2c\n' | cmp - $(EXT_RUN)/installed.txt
+	@printf '"a": null}\n{"b": [1, true, "text"],\n' | cmp - $(EXT_RUN)/project/notes.quill
+	@cmp $(EXT_RUN)/before.txt $(EXT_RUN)/removed.txt
+	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json \
+		&& echo "smoke-ext: ok"
+
 # Phase 6's exit criterion. Needs clangd; writes nothing but clangd's index in .cache.
 lsp: debug
 	build/debug/lsp_check $(CURDIR)
+
+# Phase 10's exit criterion. Needs lldb-dap (Xcode, or LLVM 18 and later): a
+# program made to crash, then Wye's own tests, both under the debugger.
+dap: debug
+	@mkdir -p build/dap
+	$(CC) -g -O0 -o build/dap/crash tests/dap_crash.c
+	build/debug/dap_check $(CURDIR) build/dap/crash
+	$(eval DAP_RUN := $(CURDIR)/build/dap/$(shell date +%s))
+	@mkdir -p $(DAP_RUN)/project/.wye $(DAP_RUN)/config
+	@printf '[{ "label": "crash", "adapter": "lldb-dap", "program": "%s" }]\n' \
+		$(CURDIR)/build/dap/crash > $(DAP_RUN)/project/.wye/debug.json
+	@sed "s|@DIR@|$(DAP_RUN)|" tests/app/debug-real.script > $(DAP_RUN)/script
+	WYE_CONFIG_DIR=$(DAP_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(DAP_RUN)/script $(DAP_RUN)/project 2> $(DAP_RUN)/errors.txt; \
+		cat $(DAP_RUN)/errors.txt; test ! -s $(DAP_RUN)/errors.txt
+	@grep -q '^state: stopped: exception (EXC_BAD_ACCESS' $(DAP_RUN)/crash.txt
+	@grep -q '^frame: \* poke .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt
+	@grep -q '^frame:   fill .*tests/dap_crash.c:17$$' $(DAP_RUN)/crash.txt
+	@grep -q '^mark: .*tests/dap_crash.c:10$$' $(DAP_RUN)/crash.txt
+	@grep -q '^frame: \* fill ' $(DAP_RUN)/caller.txt && grep -q '^mark: .*tests/dap_crash.c:17$$' $(DAP_RUN)/caller.txt \
+		&& echo "dap: the crash was investigated in the editor"
 
 # Downloads every language server into build/servers (about 600 MB) and checks
 # that each one starts and finds a mistake. Copies in PATH are not used.

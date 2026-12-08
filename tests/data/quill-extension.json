@@ -1,0 +1,29 @@
+// The extension `make smoke-ext` installs: a language with a grammar and a
+// language server (tests/fake_lsp.c), a theme and commands (the example's
+// module). Assembled by CMake in the build folder, which fills in the server.
+{
+    "id": "quill",
+    "name": "Quill",
+    "version": "0.1.0",
+    "description": "A made-up language, to show one added without recompiling Wye.",
+    "languages": [
+        {
+            "name": "quill",
+            "extensions": ["quill"],
+            "filenames": ["Quillfile"],
+            "grammar": "grammar/quill",
+            "queries": "queries",
+            "indent_width": 2,
+            "lsp": { "command": ["@WYE_FAKE_LSP@"] }
+        }
+    ],
+    "themes": [
+        { "name": "quill-night", "path": "themes/night.json" }
+    ],
+    "module": "commands.wasm",
+    "commands": [
+        { "id": "uppercase", "title": "Uppercase", "keys": "ctrl-alt-u", "menu": "Edit" },
+        { "id": "sort-lines", "title": "Sort Lines", "menu": "Quill" },
+        { "id": "count", "title": "Count Words", "function": "count_words", "menu": "Extensions" }
+    ]
+}

@@ -1,0 +1,53 @@
+# Phase 13's exit criterion: an extension brings a language Wye does not know.
+# Run with `make smoke-ext`, which checks the files this writes.
+wait 400
+key cmd-p
+text notes.quill
+key enter
+wait 300
+# nothing knows .quill yet, and the theme the settings name is not there
+dump-syntax @DIR@/before.txt
+# install from a folder; it brings native code, so Wye asks: Install is the first answer
+action install-extension:@EXT@
+wait 200
+key enter
+wait 400
+# its language server is not one Wye knows: trusting the folder is the second answer
+key down
+key enter
+wait 400
+# the open file is recognised and colored, with the extension's theme
+dump-syntax @DIR@/installed.txt
+shot @DIR@/panel.bmp
+# a command from the palette: the whole text, then undone in one step
+click 700 300
+key cmd-shift-p
+text quill upper
+key enter
+wait-for "A": NULL
+key cmd-z
+wait-for "a": null
+# a command the extension put in a menu of its own
+menu Quill > Sort Lines
+wait-for null}\n{
+# its shortcut, and the item it added to the Edit menu
+key ctrl-alt-u
+wait-for TRUE
+key cmd-z
+wait-for true
+menu Edit > Uppercase
+wait-for TRUE
+key cmd-z
+wait-for true
+menu Wye > Extensions > Count Words
+# saved through the extension's language server, which strips the spaces at line ends
+key cmd-s
+wait 800
+# remove it from the panel: its folder goes to the Trash, the language with it
+action extensions
+action remove-extension
+wait 200
+key enter
+wait 300
+dump-syntax @DIR@/removed.txt
+quit

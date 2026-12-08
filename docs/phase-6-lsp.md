@@ -193,6 +193,6 @@ margin around them.
 - There is no command to update servers at once: delete their folder.
 - Changes that create, rename or delete files are refused.
 - Semantic colors stop at 400 KB, language servers at 16 MB.
-- Hover and documentation are shown as plain text; long ones are cut at 14 lines.
+- Hover and completion documentation are laid out from Markdown (headings, emphasis, code, lists, tables, links by their text); the pointer can move onto a hover and the wheel scrolls it. Links cannot be followed and code is not highlighted. Signature help stays plain text.
 - One server per language, and one project folder per server.
 - Snippet transformations are ignored, and tab stops only work with a single cursor.

@@ -1,0 +1,72 @@
+# Phase 10: breakpoints, a stop, a step, variables, a watch, the console.
+# Run with `make smoke-debug`; @DIR@ is the folder of the run. The adapter is
+# tests/fake_dap.c: the "program" is prog.c, run one line after the other.
+wait 600
+key cmd-p
+text prog.c
+key enter
+wait 500
+# a breakpoint on line 3 with its key, one on line 8 with a click in the gutter
+key cmd-up
+key down
+key down
+key f9
+click 262 169
+wait 100
+debug-state @DIR@/before.txt
+# the project's configuration is shown before it runs; Enter chooses it
+key f5
+wait 300
+key enter
+wait-debug mark: prog.c:3
+wait-debug counter = 3
+debug-state @DIR@/stop1.txt
+# the panel from the keyboard: down to `point`, and open it
+action debugger-panel
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key right
+wait-debug x = 30
+action debug-add-watch
+text counter * 2
+key enter
+wait-debug counter * 2 = 6
+shot @DIR@/panel.bmp
+wait 50
+# a step; what was open stays open
+key f10
+wait-debug mark: prog.c:4
+wait-debug x = 40
+# a line typed above the second breakpoint moves it, and the adapter is told
+action debugger-panel
+key cmd-up
+key down
+key down
+key down
+key down
+key down
+text // added\n
+wait-debug prog.c:9 placed
+# the console
+action debug-console
+text counter\n
+wait-for 4
+text nonsense\n
+wait-for error: no such thing
+debug-state @DIR@/stop2.txt
+shot @DIR@/console.bmp
+wait 50
+# on to the breakpoint that moved, then to the end
+key f5
+wait-debug mark: prog.c:9
+wait-debug counter = 9
+debug-state @DIR@/stop3.txt
+key f5
+wait-debug state: exited with code 3
+debug-state @DIR@/end.txt
+quit

@@ -41,6 +41,9 @@ void gfx_begin(Renderer *r, int width, int height, Color clear);
 void gfx_rect(Renderer *r, RectF rect, Color fill);
 void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border_width,
                      Color border);
+// Every radius given to gfx_rect_styled is multiplied by this (1 at first):
+// 0 makes all corners square.
+void gfx_set_radius_scale(Renderer *r, f32 scale);
 // Draws a w x h region of the atlas whose top-left texel is (u, v) at (x, y).
 // Mask glyphs are tinted; color glyphs (emoji) keep their own colors.
 void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color);

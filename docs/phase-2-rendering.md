@@ -86,7 +86,10 @@ editable view in `src/app/editor_view.c`, which keeps the same approach.
   rope, shaped and drawn until the bottom of the window. Cost does not depend on file size.
 - **Smooth scrolling.** Keys and wheel notches set a target and the view eases towards it
   with an exponential curve that does not depend on the frame rate. Trackpad motion is applied
-  as is, since the system already smooths it.
+  as is, since the system already smooths it, and the glide after the fingers leave is the
+  system's too: on macOS SDL is asked for it (`SDL_HINT_MAC_SCROLL_MOMENTUM`), since it is off
+  by default. A gesture keeps to one axis, chosen from its first 8 points of travel, until it
+  clearly turns.
 - Line numbers, a scrollbar thumb, tabs to the next multiple of four spaces.
 - The event loop redraws only while something moves, then sleeps.
 

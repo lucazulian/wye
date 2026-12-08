@@ -139,6 +139,11 @@ GRAMMARS = {
         "tree-sitter/tree-sitter-css", "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
+    # v0.7.2. Wye's queries are its own, in queries/awk/.
+    "tree-sitter-awk": (
+        "Beaglefoot/tree-sitter-awk", "34bbdc7cce8e803096f47b625979e34c1be38127",
+        ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
 }
 
 

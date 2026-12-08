@@ -1,0 +1,464 @@
+#include "ai/tools.h"
+
+#include "base/utf8.h"
+#include "platform/os.h"
+
+#include <limits.h>
+#include <stdarg.h>
+#include <sys/stat.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static const AiTool k_tools[] = {
+    {S("list_files"),
+     S("Lists the project's files, as paths relative to the project folder. Call it to find "
+       "out what exists before reading or editing. Files left out by .gitignore are not "
+       "listed."),
+     S("{\"type\":\"object\",\"properties\":{\"folder\":{\"type\":\"string\",\"description\":"
+       "\"Only files below this folder, for example src/app. Leave out for the whole project."
+       "\"}},\"additionalProperties\":false}")},
+    {S("read_file"),
+     S("Returns the text of a file of the project, as it is in the editor right now (unsaved "
+       "changes included). Read a file before editing it. For a long file, read a range of "
+       "lines."),
+     S("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+       "\"Path relative to the project folder.\"},\"first_line\":{\"type\":\"integer\","
+       "\"description\":\"First line to return, counting from 1.\"},\"line_count\":{\"type\":"
+       "\"integer\",\"description\":\"How many lines to return.\"}},\"required\":[\"path\"],"
+       "\"additionalProperties\":false}")},
+    {S("search"),
+     S("Searches the text of every file of the project and returns the matching lines as "
+       "path:line: text. Call it to find where a name is defined or used."),
+     S("{\"type\":\"object\",\"properties\":{\"query\":{\"type\":\"string\",\"description\":"
+       "\"Text to look for, or a regular expression when regex is true.\"},\"regex\":{\"type\":"
+       "\"boolean\"},\"case_sensitive\":{\"type\":\"boolean\"},\"files\":{\"type\":\"string\","
+       "\"description\":\"Globs separated by commas that limit the search, for example "
+       "src, *.c, !tests\"}},\"required\":[\"query\"],\"additionalProperties\":false}")},
+    {S("edit_file"),
+     S("Replaces text in an existing file. old_text must match the file exactly, whitespace "
+       "included, and occur once (or set replace_all). The change is proposed to the person, "
+       "who reviews it: it is not written to disk."),
+     S("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+       "\"Path relative to the project folder.\"},\"old_text\":{\"type\":\"string\","
+       "\"description\":\"The exact text to replace.\"},\"new_text\":{\"type\":\"string\","
+       "\"description\":\"What replaces it.\"},\"replace_all\":{\"type\":\"boolean\"}},"
+       "\"required\":[\"path\",\"old_text\",\"new_text\"],\"additionalProperties\":false}")},
+    {S("write_file"),
+     S("Proposes the whole text of a file: use it for a new file, or to rewrite a short one. "
+       "For a change to part of an existing file use edit_file. The change is proposed to the "
+       "person, who reviews it: it is not written to disk."),
+     S("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+       "\"Path relative to the project folder.\"},\"content\":{\"type\":\"string\","
+       "\"description\":\"The whole text of the file.\"}},\"required\":[\"path\",\"content\"],"
+       "\"additionalProperties\":false}")},
+};
+
+const AiTool *tools_builtin(u32 *count) {
+    *count = ARRAY_LEN(k_tools);
+    return k_tools;
+}
+
+bool tools_is_builtin(Str name) {
+    for (usize i = 0; i < ARRAY_LEN(k_tools); i++)
+        if (str_eq(k_tools[i].name, name)) return true;
+    return false;
+}
+
+// --- paths ------------------------------------------------------------------------------
+
+static bool inside(const char *path, const char *root) {
+    usize n = strlen(root);
+    return !strncmp(path, root, n) && (path[n] == 0 || path[n] == '/');
+}
+
+char *tool_resolve(const char *root, Str path, Arena *arena, const char **error) {
+    char real_root[PATH_MAX], real[PATH_MAX];
+    *error = NULL;
+    if (!path.len || path.len > 2000 || memchr(path.ptr, 0, path.len)) {
+        *error = "not a usable path";
+        return NULL;
+    }
+    if (!realpath(root, real_root)) {
+        *error = "the project folder cannot be read";
+        return NULL;
+    }
+    // An absolute path is fine when it names something in the project.
+    Str r = str_from_cstr(root), rr = str_from_cstr(real_root);
+    if (path.ptr[0] == '/') {
+        Str base = str_starts_with(path, rr) ? rr : r;
+        if (!str_starts_with(path, base) || (path.len > base.len && path.ptr[base.len] != '/')) {
+            *error = "this path is outside the project";
+            return NULL;
+        }
+        path = str_sub(path, base.len, path.len);
+    }
+    ByteBuf out = {0};
+    array_append(&out, (const u8 *)real_root, rr.len);
+    while (path.len) {
+        usize slash = MIN(str_find_char(path, '/'), path.len);
+        Str part = str_sub(path, 0, slash);
+        path = str_sub(path, slash + 1, path.len);
+        if (!part.len || str_eq(part, S("."))) continue;
+        if (str_eq(part, S(".."))) {
+            *error = "a path cannot go up with ..";
+        } else if (str_eq(part, S(".git"))) {
+            *error = "the repository's own files are not available";
+        }
+        if (*error) {
+            array_free(&out);
+            return NULL;
+        }
+        array_push(&out, '/');
+        array_append(&out, (const u8 *)part.ptr, part.len);
+    }
+    char *abs = str_cstr(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    // A link may lead anywhere: where the path really ends up is what counts.
+    // For a file that does not exist yet, the folders that do are checked.
+    char *probe = str_cstr(arena, str_from_cstr(abs));
+    for (;;) {
+        if (realpath(probe, real)) {
+            if (inside(real, real_root)) return abs;
+            *error = "this path leaves the project through a link";
+            return NULL;
+        }
+        char *slash = strrchr(probe, '/');
+        if (!slash || slash == probe) break;
+        *slash = 0;
+    }
+    *error = "this path cannot be checked";
+    return NULL;
+}
+
+const char *tool_replace(Arena *arena, Str text, Str old, Str new_text, bool all, Str *out) {
+    if (!old.len) return "old_text is empty: to write a whole file use write_file";
+    usize count = 0;
+    for (usize at = 0; at + old.len <= text.len;) {
+        usize hit = str_find(str_sub(text, at, text.len), old);
+        if (hit == STR_NPOS) break;
+        count++;
+        at += hit + old.len;
+    }
+    if (!count)
+        return "old_text was not found: it has to match the file exactly, spaces and line "
+               "breaks included. Read the file again.";
+    if (count > 1 && !all)
+        return "old_text occurs more than once: include more of the lines around it, or set "
+               "replace_all";
+    ByteBuf b = {0};
+    for (usize at = 0;;) {
+        usize hit = at + old.len <= text.len ? str_find(str_sub(text, at, text.len), old)
+                                             : STR_NPOS;
+        if (hit == STR_NPOS) {
+            array_append(&b, (const u8 *)text.ptr + at, text.len - at);
+            break;
+        }
+        array_append(&b, (const u8 *)text.ptr + at, hit);
+        array_append(&b, (const u8 *)new_text.ptr, new_text.len);
+        at += hit + old.len;
+    }
+    *out = str_dup(arena, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return NULL;
+}
+
+// --- calls --------------------------------------------------------------------------------
+
+struct ToolRun {
+    const ToolEnv *env;
+    bool done, is_error;
+    ByteBuf result;
+    ProjectSearch *search;
+    u32 hits, files;
+};
+
+static void say(ToolRun *run, const char *fmt, ...) WYE_PRINTF(2, 3);
+static void say(ToolRun *run, const char *fmt, ...) {
+    char buf[4600];
+    va_list ap;
+    va_start(ap, fmt);
+    int n = vsnprintf(buf, sizeof buf, fmt, ap);
+    va_end(ap);
+    if (n > 0) array_append(&run->result, (const u8 *)buf, MIN((usize)n, sizeof buf - 1));
+}
+
+static void fail_with(ToolRun *run, const char *why) {
+    array_clear(&run->result);
+    say(run, "%s", why);
+    run->is_error = run->done = true;
+}
+
+// Paths of the project relative to its folder, whatever way the root is written.
+static Str relative(const ToolEnv *env, const char *abs, Arena *arena) {
+    char real_root[PATH_MAX];
+    Str path = str_from_cstr(abs);
+    const char *roots[] = {realpath(env->root, real_root) ? real_root : env->root, env->root};
+    for (int i = 0; i < 2; i++) {
+        Str root = str_from_cstr(roots[i]);
+        if (str_starts_with(path, root) && path.len > root.len && path.ptr[root.len] == '/')
+            return str_dup(arena, str_sub(path, root.len + 1, path.len));
+    }
+    return str_dup(arena, path);
+}
+
+static bool in_project(const ToolEnv *env, Str rel) {
+    for (u32 i = 0; env->project && i < env->project->count; i++)
+        if (!env->project->entries[i].is_dir && str_eq(env->project->entries[i].path, rel))
+            return true;
+    return false;
+}
+
+const char *tool_file_text(const ToolEnv *env, const char *abs, Arena *arena, Str *out,
+                           bool *exists) {
+    FileInfo info = os_file_info(abs);
+    *exists = info.exists;
+    if (info.exists && info.is_dir) return "this is a folder";
+    // What the ignore rules leave out stays here: it would go to the provider.
+    if (info.exists && !in_project(env, relative(env, abs, arena)))
+        return "this file is left out by the project's ignore rules and is not read";
+    if (env->open_text && env->open_text(env->user, abs, arena, out)) {
+        *exists = true; // a file proposed earlier is there for the model, if not on disk
+        return NULL;
+    }
+    if (!info.exists) return "there is no such file";
+    if (info.size > TOOL_MAX_WRITE) return "this file is too large";
+    if (!os_read_file(arena, abs, out)) return "this file cannot be read";
+    if (!utf8_valid(*out) || memchr(out->ptr, 0, out->len)) return "this is not a text file";
+    return NULL;
+}
+
+static void list_files(ToolRun *run, const JsonValue *input) {
+    Str folder = json_str(json_get(input, "folder"), S(""));
+    while (folder.len && folder.ptr[folder.len - 1] == '/') folder.len--;
+    if (str_starts_with(folder, S("./"))) folder = str_sub(folder, 2, folder.len);
+    if (str_eq(folder, S("."))) folder = S("");
+    u32 shown = 0, more = 0;
+    for (u32 i = 0; run->env->project && i < run->env->project->count; i++) {
+        ProjectEntry e = run->env->project->entries[i];
+        if (e.is_dir) continue;
+        if (folder.len && !(str_starts_with(e.path, folder) && e.path.len > folder.len &&
+                            e.path.ptr[folder.len] == '/'))
+            continue;
+        if (shown >= TOOL_MAX_LISTED || run->result.len + e.path.len + 1 > TOOL_MAX_RESULT) {
+            more++;
+            continue;
+        }
+        // A link is listed only when what it names is inside the project.
+        ArenaMark scratch = scratch_begin(NULL);
+        const char *why = NULL;
+        struct stat st;
+        char *abs = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", run->env->root,
+                                                    (int)e.path.len, e.path.ptr));
+        bool leaves = lstat(abs, &st) == 0 && S_ISLNK(st.st_mode) &&
+                      !tool_resolve(run->env->root, e.path, scratch.arena, &why);
+        scratch_end(scratch);
+        if (leaves) continue;
+        say(run, "%.*s\n", (int)MIN(e.path.len, 4000), e.path.ptr);
+        shown++;
+    }
+    if (more) say(run, "... and %u more: list a folder to see them\n", more);
+    if (!shown) say(run, "no files%s\n", folder.len ? " below that folder" : "");
+    run->done = true;
+}
+
+static void read_file(ToolRun *run, const JsonValue *input, const char *abs) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text;
+    bool exists;
+    const char *why = tool_file_text(run->env, abs, scratch.arena, &text, &exists);
+    if (why) {
+        fail_with(run, why);
+        scratch_end(scratch);
+        return;
+    }
+    i64 first = json_int(json_get(input, "first_line"), 1);
+    i64 count = json_int(json_get(input, "line_count"), 0);
+    bool ranged = json_get(input, "first_line") || json_get(input, "line_count");
+    if (ranged) {
+        usize start = 0, lines = 1;
+        for (; lines < (usize)MAX(first, 1) && start < text.len; lines++) {
+            usize nl = str_find_char(str_sub(text, start, text.len), '\n');
+            start = nl == STR_NPOS ? text.len : start + nl + 1;
+        }
+        usize end = count > 0 ? start : text.len;
+        for (i64 k = 0; k < count && end < text.len; k++) {
+            usize nl = str_find_char(str_sub(text, end, text.len), '\n');
+            end = nl == STR_NPOS ? text.len : end + nl + 1;
+        }
+        text = str_sub(text, start, end);
+    }
+    if (text.len > TOOL_MAX_RESULT) {
+        usize lines = 1;
+        for (usize i = 0; i < text.len; i++) lines += text.ptr[i] == '\n';
+        char why_not[160];
+        snprintf(why_not, sizeof why_not,
+                 "that is %zu lines (%zu bytes), too much at once: read a part of it with "
+                 "first_line and line_count",
+                 lines, text.len);
+        fail_with(run, why_not);
+    } else {
+        array_append(&run->result, (const u8 *)text.ptr, text.len);
+        if (!text.len) say(run, ranged ? "(no lines there)" : "(the file is empty)");
+        run->done = true;
+    }
+    scratch_end(scratch);
+}
+
+static void write_or_edit(ToolRun *run, bool edit, const JsonValue *input, const char *abs) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *a = json_get(input, edit ? "old_text" : "content");
+    const JsonValue *b = json_get(input, "new_text");
+    Str text = S(""), next = S("");
+    bool exists = false;
+    const char *why = NULL;
+    if (!a || a->type != JSON_STRING || (edit && (!b || b->type != JSON_STRING))) {
+        why = edit ? "old_text and new_text have to be strings" : "content has to be a string";
+    } else if (edit) {
+        why = tool_file_text(run->env, abs, scratch.arena, &text, &exists);
+        if (!why)
+            why = tool_replace(scratch.arena, text, a->string, b->string,
+                               json_bool(json_get(input, "replace_all"), false), &next);
+    } else {
+        // An existing file that cannot be read as text is not to be replaced.
+        why = tool_file_text(run->env, abs, scratch.arena, &text, &exists);
+        if (!exists) why = NULL;
+        next = a->string;
+    }
+    if (!why && next.len > TOOL_MAX_WRITE) why = "that is too much text for one file";
+    if (!why && str_eq(next, text) && exists) why = "that changes nothing";
+    if (!why) why = run->env->propose(run->env->user, abs, next);
+    if (why) {
+        fail_with(run, why);
+    } else {
+        say(run, "%s. The person reviews the change before it is saved.",
+            exists ? "Proposed" : "Proposed as a new file");
+        run->done = true;
+    }
+    scratch_end(scratch);
+}
+
+static void start_search(ToolRun *run, const JsonValue *input) {
+    const ToolEnv *env = run->env;
+    Str query = json_str(json_get(input, "query"), S(""));
+    u32 flags = (json_bool(json_get(input, "regex"), false) ? FIND_REGEX : 0) |
+                (json_bool(json_get(input, "case_sensitive"), false) ? FIND_CASE : 0);
+    const char *error = NULL;
+    Search *search = query.len ? search_new(query, flags, &error) : NULL;
+    if (!search || !env->project || !env->pool) {
+        fail_with(run, error          ? error
+                       : !query.len   ? "query is empty"
+                       : !env->project ? "the project has not been read yet: try again"
+                                       : "search is not available");
+        search_free(search);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    OpenText *open = NULL;
+    u32 n = env->open_texts ? env->open_texts(env->user, scratch.arena, &open) : 0;
+    run->search = psearch_start(env->pool, env->project, search,
+                                json_str(json_get(input, "files"), S("")), open, n);
+    scratch_end(scratch);
+}
+
+static void search_step(ToolRun *run) {
+    FileHits r;
+    while (!run->done && psearch_next(run->search, &r)) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str text = S("");
+        bool have = true;
+        if (r.doc)
+            text = rope_to_str(buf_text(r.doc->buf), scratch.arena);
+        else
+            have = run->env->open_text &&
+                   run->env->open_text(run->env->user, r.path.ptr, scratch.arena, &text);
+        Str rel = relative(run->env, r.path.ptr, scratch.arena);
+        u32 line = 1, last_line = 0;
+        usize pos = 0;
+        run->files += have && r.hits.len > 0;
+        for (usize i = 0; have && i < r.hits.len; i++) {
+            usize at = MIN(r.hits.items[i].start, text.len);
+            for (; pos < at; pos++) line += text.ptr[pos] == '\n';
+            if (line == last_line) continue; // one line, said once
+            last_line = line;
+            usize start = at, end = at;
+            while (start > 0 && text.ptr[start - 1] != '\n') start--;
+            while (end < text.len && text.ptr[end] != '\n') end++;
+            if (run->hits >= TOOL_MAX_HITS) {
+                run->hits++;
+                continue;
+            }
+            Str shown = str_sub(text, start, MIN(end, start + 300));
+            shown.len = utf8_valid_prefix(shown);
+            say(run, "%.*s:%u: %.*s\n", (int)MIN(rel.len, 1000), rel.ptr, line, STR_ARG(shown));
+            run->hits++;
+        }
+        doc_free(r.doc);
+        array_free(&r.hits);
+        scratch_end(scratch);
+    }
+    if (run->done || !psearch_done(run->search)) return;
+    if (run->hits > TOOL_MAX_HITS)
+        say(run, "... and %u more lines: narrow the search\n", run->hits - TOOL_MAX_HITS);
+    if (!run->hits) say(run, "no matches");
+    psearch_free(run->search);
+    run->search = NULL;
+    run->done = true;
+}
+
+ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
+    ToolRun *run = calloc(1, sizeof *run);
+    ASSERT(run);
+    run->env = env;
+    ArenaMark scratch = scratch_begin(NULL);
+    if (!input || input->type != JSON_OBJECT) {
+        fail_with(run, "the input has to be a JSON object");
+    } else if (str_eq(name, S("list_files"))) {
+        list_files(run, input);
+    } else if (str_eq(name, S("search"))) {
+        start_search(run, input);
+    } else if (str_eq(name, S("read_file")) || str_eq(name, S("edit_file")) ||
+               str_eq(name, S("write_file"))) {
+        const JsonValue *path = json_get(input, "path");
+        const char *why = "path has to be a string";
+        char *abs = path && path->type == JSON_STRING
+                        ? tool_resolve(env->root, path->string, scratch.arena, &why)
+                        : NULL;
+        if (!abs)
+            fail_with(run, why);
+        else if (str_eq(name, S("read_file")))
+            read_file(run, input, abs);
+        else
+            write_or_edit(run, str_eq(name, S("edit_file")), input, abs);
+    } else {
+        fail_with(run, "there is no such tool");
+    }
+    scratch_end(scratch);
+    return run;
+}
+
+bool tool_poll(ToolRun *run, Str *result, bool *is_error) {
+    if (run->search) search_step(run);
+    if (!run->done) return false;
+    *result = (Str){(const char *)run->result.items, run->result.len};
+    *is_error = run->is_error;
+    return true;
+}
+
+void tool_free(ToolRun *run) {
+    if (!run) return;
+    psearch_free(run->search);
+    array_free(&run->result);
+    free(run);
+}
+
+Str tool_summary(Arena *arena, Str name, const JsonValue *input) {
+    static const char *const keys[] = {"path", "query", "folder"};
+    Str what = S("");
+    for (usize i = 0; i < ARRAY_LEN(keys) && !what.len; i++)
+        what = json_str(json_get(input, keys[i]), S(""));
+    usize nl = MIN(str_find_char(what, '\n'), what.len);
+    what = str_sub(what, 0, MIN(nl, 200));
+    what.len = utf8_valid_prefix(what);
+    return str_fmt(arena, "%.*s%s%.*s", (int)MIN(name.len, 100), name.ptr, what.len ? " " : "",
+                   STR_ARG(what));
+}

@@ -31,6 +31,11 @@ static const MenuDef k_bar[] = {
     {1, "Settings", NULL},
     {2, "Open Settings", "open-settings"},
     {2, "Open Keymap", "open-keymap"},
+    {1, "Extensions", NULL},
+    {2, "Show Extensions", "extensions"},
+    {2, "Install Extension from Folder…", "install-extension"},
+    {2, "Reload Extensions", "reload-extensions"},
+    {2, "@extensions", NULL},
     {1, "-", NULL},
     {1, "Hide Wye", "native:hide"},
     {1, "Hide Others", "native:hide-others"},
@@ -49,6 +54,11 @@ static const MenuDef k_bar[] = {
     {1, "Save", "save"},
     {1, "Save As…", "save-as"},
     {1, "Save All", "save-all"},
+    {1, "-", NULL},
+    {1, "Share Project…", "collab-share-project"},
+    {1, "Join…", "collab-join"},
+    {1, "Copy Invitation", "collab-copy-invitation"},
+    {1, "Stop Sharing or Leave", "collab-leave"},
     {1, "-", NULL},
     {1, "Close Tab", "close-tab"},
     {1, "Close Other Tabs", "close-other-tabs"},
@@ -103,6 +113,9 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Terminal Panel", "toggle-terminal"},
     {1, "Git Panel", "git-panel"},
+    {1, "Debugger Panel", "debugger-panel"},
+    {1, "Collab Panel", "collab-panel"},
+    {1, "Agent Panel", "agent-panel"},
     {1, "Project Diff", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
@@ -154,6 +167,22 @@ static const MenuDef k_bar[] = {
     {1, "Run Last Task Again", "run-last-task"},
     {1, "Edit Project Tasks", "edit-tasks"},
     {1, "-", NULL},
+    {1, "Start Debugging", "debug-start"},
+    {1, "Continue", "debug-continue"},
+    {1, "Pause", "debug-pause"},
+    {1, "Stop Debugging", "debug-stop"},
+    {1, "Restart Debugging", "debug-restart"},
+    {1, "-", NULL},
+    {1, "Step Over", "debug-step-over"},
+    {1, "Step Into", "debug-step-into"},
+    {1, "Step Out", "debug-step-out"},
+    {1, "Run to Cursor", "debug-run-to-cursor"},
+    {1, "-", NULL},
+    {1, "Toggle Breakpoint", "debug-toggle-breakpoint"},
+    {1, "Clear All Breakpoints", "debug-clear-breakpoints"},
+    {1, "Add Watch…", "debug-add-watch"},
+    {1, "Edit Debug Configurations", "debug-edit-configurations"},
+    {1, "-", NULL},
     {1, "New Terminal", "new-terminal"},
     {1, "Open in Terminal", "open-in-terminal"},
 
@@ -189,6 +218,11 @@ static const RowDef k_editor_menu[] = {
     {"Stage Change", "git-stage-hunk"},
     {"Revert Change", "git-revert-hunk"},
     {"-", NULL},
+    {"Toggle Breakpoint", "debug-toggle-breakpoint"},
+    {"Run to Cursor", "debug-run-to-cursor"},
+    {"-", NULL},
+    {"Add to Agent Thread", "agent-add-selection"},
+    {"-", NULL},
     {"Cut", "cut"},
     {"Copy", "copy"},
     {"Paste", "paste"},
@@ -203,7 +237,8 @@ static const RowDef k_editor_menu[] = {
 static const RowDef k_terminal_menu[] = {
     {"Copy", "terminal-copy"},        {"Paste", "terminal-paste"},
     {"Clear", "terminal-clear"},      {"-", NULL},
-    {"New Terminal", "new-terminal"}, {"Close", "close-tab"},
+    {"New Terminal", "new-terminal"}, {"Rename…", "terminal-rename"},
+    {"Close", "close-tab"},
 };
 
 static const RowDef k_preview_menu[] = {
@@ -251,6 +286,7 @@ static const RowDef k_tree_menu[] = {
     {"Find in Folder…", "find-in-folder"},
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
+    {"Add to Agent Thread", "agent-add-tree-file"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {"Copy Relative Path", "copy-relative-path"},
@@ -316,6 +352,13 @@ bool menus_enabled(App *app, const char *action) {
     Pane *pane = app->active_pane;
     Editor *ed = app_focused_editor(app);
     if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
+    // The later phases answer for their own actions.
+    if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
+        return debug_enabled(app, action);
+    if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
+    if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
+        return agent_enabled(app, action);
+    if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
     for (usize i = 0; i < ARRAY_LEN(lsp); i++)
         if (!strcmp(action, lsp[i].action))
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
@@ -374,6 +417,71 @@ static Str home_relative(Arena *arena, const char *path) {
     return str_from_cstr(path);
 }
 
+typedef Array(MenuItem) MenuItems;
+
+// Where a command of an extension asked to be: "Extensions" (and the
+// application menu itself) is the submenu under Wye > Extensions.
+static const char *ext_menu_name(const ExtCommandInfo *c) {
+    return !strcmp(c->menu, "Wye") ? "Extensions" : c->menu;
+}
+
+static bool is_bar_menu(const char *name) {
+    for (usize i = 0; i < ARRAY_LEN(k_bar); i++)
+        if (k_bar[i].level == 0 && !strcmp(k_bar[i].title, name)) return true;
+    return false;
+}
+
+// Appends the commands extensions placed in `menu`, after a separator.
+static void ext_menu_items(App *app, Arena *arena, const char *menu, u8 level, bool separator,
+                           MenuItems *items) {
+    ExtCommandInfo c;
+    for (u32 i = 0; ext_command_at(app, i, &c); i++) {
+        if (!c.menu[0] || strcmp(ext_menu_name(&c), menu) != 0) continue;
+        if (separator) {
+            MenuItem line = {.level = level, .separator = true, .title = "-"};
+            array_push(items, line);
+            separator = false;
+        }
+        MenuItem it = {.level = level,
+                       .title = str_cstr(arena, str_from_cstr(c.title)),
+                       .action = str_cstr(arena, str_from_cstr(c.action))};
+        app_binding_keys(app, c.action, &it.mods, &it.key);
+        array_push(items, it);
+    }
+}
+
+// The menus extensions asked for that the bar does not have, each once.
+static void ext_new_menus(App *app, Arena *arena, MenuItems *items) {
+    ExtCommandInfo c, earlier;
+    for (u32 i = 0; ext_command_at(app, i, &c); i++) {
+        const char *menu = ext_menu_name(&c);
+        if (!menu[0] || !strcmp(menu, "Extensions") || is_bar_menu(menu)) continue;
+        bool seen = false;
+        for (u32 k = 0; k < i && ext_command_at(app, k, &earlier); k++)
+            seen |= !strcmp(ext_menu_name(&earlier), menu);
+        if (seen) continue;
+        MenuItem top = {.level = 0, .title = str_cstr(arena, str_from_cstr(menu))};
+        array_push(items, top);
+        ext_menu_items(app, arena, menu, 1, false, items);
+    }
+}
+
+// The action of an extension's command, by its path in the menu bar.
+static const char *ext_menu_action(App *app, const char *path) {
+    ExtCommandInfo c;
+    for (u32 i = 0; ext_command_at(app, i, &c); i++) {
+        const char *menu = ext_menu_name(&c);
+        char full[160];
+        if (!menu[0]) continue;
+        if (!strcmp(menu, "Extensions"))
+            snprintf(full, sizeof full, "Wye > Extensions > %s", c.title);
+        else
+            snprintf(full, sizeof full, "%s > %s", menu, c.title);
+        if (!strcmp(full, path)) return c.action;
+    }
+    return NULL;
+}
+
 void menus_build(App *app) {
     // System shortcuts, shown unless the keymap uses the keys for something.
     static const struct {
@@ -383,9 +491,17 @@ void menus_build(App *app) {
                        {"native:hide-others", MOD_SUPER | MOD_ALT, 'h'},
                        {"native:fullscreen", MOD_SUPER | MOD_CTRL, 'f'}};
     Arena *arena = arena_new(0);
-    Array(MenuItem) items = {0};
+    MenuItems items = {0};
+    const char *filling = NULL; // the menu of the bar that items are going to
     for (usize i = 0; i < ARRAY_LEN(k_bar); i++) {
         const MenuDef *d = &k_bar[i];
+        if (d->level == 0) {
+            // The end of a menu: what extensions add to it; their own menus
+            // go before Window, as an application's do.
+            if (filling) ext_menu_items(app, arena, filling, 1, true, &items);
+            if (!strcmp(d->title, "Window")) ext_new_menus(app, arena, &items);
+            filling = d->title;
+        }
         if (!strcmp(d->title, "@recent")) {
             for (usize r = 0; r < app->recent.len; r++) {
                 const char *path = app->recent.items[r];
@@ -398,6 +514,11 @@ void menus_build(App *app) {
                 MenuItem none = {.level = d->level, .title = "No Recent Folders"};
                 array_push(&items, none);
             }
+            continue;
+        }
+        // The commands extensions place in the menu: extensions.c lists them.
+        if (!strcmp(d->title, "@extensions")) {
+            ext_menu_items(app, arena, "Extensions", d->level, true, &items);
             continue;
         }
         MenuItem it = {.level = d->level,
@@ -415,6 +536,7 @@ void menus_build(App *app) {
         }
         array_push(&items, it);
     }
+    if (filling) ext_menu_items(app, arena, filling, 1, true, &items);
     window_set_menus(app->window, items.items, (u32)items.len, enabled_cb, app);
     array_free(&items);
     arena_free(arena);
@@ -436,6 +558,11 @@ void menus_click(App *app, const char *path) {
             rest += n + 3;
             level++;
         }
+    }
+    if (!action || *rest) {
+        // Not an item of the table: one an extension added?
+        const char *ext = ext_menu_action(app, path);
+        if (ext) action = ext, rest = "";
     }
     if (!action || *rest || !strncmp(action, "native:", 7)) {
         fprintf(stderr, "script: no menu item \"%s\"\n", path);
@@ -513,7 +640,7 @@ static f32 row_height(const App *app, const MenuRow *row) {
 
 static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
     ContextMenu *m = &app->ctx;
-    FontMetrics fm = fontset_metrics(app->fonts);
+    FontMetrics fm = fontset_metrics(app->ui_fonts);
     array_clear(&m->rows);
     m->row_h = fm.line_height + px(app, 6);
     m->keys_w = 0;
@@ -526,8 +653,8 @@ static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
             row.enabled = menus_enabled(app, row.action);
             const char *keys = app_binding_for(app, row.action);
             if (keys) keys_label(keys, row.keys, sizeof row.keys);
-            label_w = MAX(label_w, text_width(app->fonts, str_from_cstr(row.label)));
-            m->keys_w = MAX(m->keys_w, text_width(app->fonts, str_from_cstr(row.keys)));
+            label_w = MAX(label_w, text_width(app->ui_fonts, str_from_cstr(row.label)));
+            m->keys_w = MAX(m->keys_w, text_width(app->ui_fonts, str_from_cstr(row.keys)));
         }
         h += row_height(app, &row);
         array_push(&m->rows, row);
@@ -540,6 +667,14 @@ static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
     m->selected = -1;
     m->open = true;
     app->dirty = true;
+}
+
+void menus_open_rows(App *app, f32 x, f32 y, const MenuRowDef *rows, usize count) {
+    ArenaMark scratch = scratch_begin(NULL);
+    RowDef *defs = arena_alloc_n(scratch.arena, RowDef, count + 1);
+    for (usize i = 0; i < count; i++) defs[i] = (RowDef){rows[i].label, rows[i].action};
+    ctx_open(app, x, y, defs, count);
+    scratch_end(scratch);
 }
 
 void menus_keys(App *app, const char *action, char *out, usize cap) {
@@ -638,7 +773,24 @@ void menus_context(App *app, const Event *ev) {
     f32 x = ev->x, y = ev->y;
     if (app->picker.open) return;
     assist_close(app);
-    if (app->sidebar_visible && rect_contains(app->sidebar_rect, x, y)) {
+    SideDock *dock = app_dock_at(app, x, y);
+    if (dock && dock->side > SIDE_GIT) {
+        switch (dock->side) {
+        case SIDE_DEBUG:
+            debug_panel_context(app, ev);
+            break;
+        case SIDE_COLLAB:
+            collab_panel_context(app, ev);
+            break;
+        case SIDE_AGENT:
+            agent_panel_context(app, ev);
+            break;
+        default:
+            ext_panel_context(app, ev);
+        }
+        return;
+    }
+    if (dock) {
         FileTree *t = &app->tree;
         if (app->no_project) return;
         tree_rows(app);
@@ -659,7 +811,10 @@ void menus_context(App *app, const Event *ev) {
             if (!rect_contains(pane->tab_rects.items[i], x, y)) continue;
             app_activate(app, pane, (u32)i);
             app->focus = FOCUS_EDITOR;
-            ctx_open(app, x, y, k_tab_menu, ARRAY_LEN(k_tab_menu));
+            if (pane == app->dock && pane->tabs.items[i]->kind == TAB_TERMINAL)
+                ctx_open(app, x, y, k_terminal_menu, ARRAY_LEN(k_terminal_menu));
+            else
+                ctx_open(app, x, y, k_tab_menu, ARRAY_LEN(k_tab_menu));
             return;
         }
         return;
@@ -696,7 +851,7 @@ void menus_draw(App *app) {
     ContextMenu *m = &app->ctx;
     if (!m->open) return;
     Renderer *r = app->renderer;
-    FontMetrics fm = fontset_metrics(app->fonts);
+    FontMetrics fm = fontset_metrics(app->ui_fonts);
     Color fill = g_theme.panel;
     fill.a = 1;
     gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.panel_border);
@@ -715,10 +870,10 @@ void menus_draw(App *app) {
                 gfx_rect_styled(r, (RectF){left + px(app, 4), y, m->rect.w - px(app, 8), h},
                                 g_theme.selection, px(app, 4), 0, g_theme.selection);
             f32 baseline = y + roundf((h - fm.line_height) * 0.5f) + fm.baseline;
-            draw_text(r, app->fonts, str_from_cstr(row->label), left + pad, baseline,
+            draw_text(r, app->ui_fonts, str_from_cstr(row->label), left + pad, baseline,
                       row->enabled ? g_theme.text : g_theme.dim, left, right - pad);
             Str keys = str_from_cstr(row->keys);
-            draw_text(r, app->fonts, keys, right - pad - ceilf(text_width(app->fonts, keys)),
+            draw_text(r, app->ui_fonts, keys, right - pad - ceilf(text_width(app->ui_fonts, keys)),
                       baseline, row->enabled ? g_theme.inlay : g_theme.dim, left, right);
         }
         y += h;

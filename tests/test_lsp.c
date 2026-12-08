@@ -511,3 +511,22 @@ TEST(install_picks_a_settled_release) {
 #undef U
     arena_free(a);
 }
+
+// Hovers say whether they are Markdown; code given with its language becomes a block.
+TEST(lsp_markup_kinds) {
+    Arena *a = arena_new(0);
+    bool md = false;
+    JsonValue *v = json_parse(a, S("{\"kind\":\"markdown\",\"value\":\"```c\\nint x;\\n```\\n**b**\"}"), NULL);
+    CHECK_STR(lsp_parse_markup_rich(v, a, &md), S("```c\nint x;\n```\n**b**"));
+    CHECK(md);
+    CHECK_STR(lsp_parse_markup(v, a), S("int x;\n**b**"));
+    v = json_parse(a, S("{\"kind\":\"plaintext\",\"value\":\"a * b * c\"}"), NULL);
+    CHECK_STR(lsp_parse_markup_rich(v, a, &md), S("a * b * c"));
+    CHECK(!md);
+    v = json_parse(a, S("[{\"language\":\"c\",\"value\":\"int x;\"},\"text\"]"), NULL);
+    CHECK_STR(lsp_parse_markup_rich(v, a, &md), S("```c\nint x;\n```\n\ntext"));
+    CHECK(md);
+    CHECK_STR(lsp_parse_markup_rich(NULL, a, &md), S(""));
+    CHECK(!md);
+    arena_free(a);
+}

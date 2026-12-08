@@ -1178,3 +1178,38 @@ char *language_sexp(const Language *lang, Str text) {
     rope_free(&rope);
     return s;
 }
+
+static int runnable_cmp(const void *a, const void *b) {
+    u32 x = ((const Runnable *)a)->row, y = ((const Runnable *)b)->row;
+    return x < y ? -1 : x > y;
+}
+
+void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out) {
+    if (!syn->lang || !syn->has_tree || !syn->lang->runnables.q) return;
+    const Query *query = &syn->lang->runnables;
+    const Rope *rope = buf_text(syn->buf);
+    ts_query_cursor_set_byte_range(syn->cursor, 0, UINT32_MAX);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(syn->cur.root));
+    TSQueryMatch m;
+    usize first = out->len;
+    while (out->len - first < 5000 && ts_query_cursor_next_match(syn->cursor, &m)) {
+        TSNode item, name;
+        if (!capture_node(&m, query->cap_item, &item) || !capture_node(&m, query->cap_name, &name))
+            continue;
+        Str command = query->patterns[m.pattern_index].run_command;
+        if (!command.len || !match_passes(query, &m, rope)) continue;
+        char buf[NODE_TEXT_MAX];
+        Str text = str_trim(node_text(rope, name, buf));
+        if (!text.len || text.len > 200 || str_find_char(text, '\n') != STR_NPOS) continue;
+        Runnable r = {str_dup(arena, text), command, ts_node_start_point(item).row};
+        array_push(out, r);
+    }
+    usize count = out->len - first;
+    if (count > 1) qsort(out->items + first, count, sizeof(Runnable), runnable_cmp);
+    // The first of a row stays: `a b: c` runs a.
+    usize kept = first;
+    for (usize i = first; i < out->len; i++)
+        if (kept == first || out->items[kept - 1].row != out->items[i].row)
+            out->items[kept++] = out->items[i];
+    out->len = kept;
+}
