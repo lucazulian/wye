@@ -5,6 +5,9 @@
 #   make fuzz       run every fuzz target for FUZZ_SECONDS (default 30)
 #   make converge   long convergence run: make converge DURATION=3600
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
+#   make smoke-lsp  the same for language server features, with a scripted server
+#   make smoke-share  two instances editing one file over a socket
+#   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
 #   make release    optimised build
@@ -17,7 +20,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share lsp app run format clean
 
 all: debug
 
@@ -42,7 +45,7 @@ test: debug tsan
 	ctest --test-dir build/tsan --output-on-failure
 
 fuzz: sanopt
-	@for t in utf8 rope ops converge editor regex json diff term syntax; do \
+	@for t in utf8 rope ops converge editor regex json diff term syntax lsp; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -62,6 +65,38 @@ smoke: debug
 	@test -f build/smoke/project/gamma.txt && grep -q LINE build/smoke/project/alpha.txt \
 		&& grep -q '^    return 7;' build/smoke/project/code.c \
 		&& test -f build/smoke/config/sessions/*.json && echo "smoke: ok"
+
+# A scripted language server, so the outcome is always the same.
+SMOKE_LSP := build/smoke-lsp
+smoke-lsp: debug
+	@mkdir -p $(SMOKE_LSP)/project $(SMOKE_LSP)/config
+	@printf '{ "format_on_save": true, "inlay_hints": true,\n  "lsp": { "c": { "command": ["%s"] } } }\n' \
+		$(CURDIR)/build/debug/fake_lsp > $(SMOKE_LSP)/config/settings.json
+	@printf 'int helper(int a);   \n\nint main(void) {\n    return helper(1);\n}\n' > $(SMOKE_LSP)/project/one.c
+	@printf 'int helper(int a) {\n    return a;\n}\n' > $(SMOKE_LSP)/project/two.c
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_LSP)/config build/debug/wye --hidden --no-session \
+		--script tests/app/lsp.script $(SMOKE_LSP)/project
+	@cmp $(SMOKE_LSP)/project/one.c tests/app/lsp-one.expected \
+		&& cmp $(SMOKE_LSP)/project/two.c tests/app/lsp-two.expected && echo "smoke-lsp: ok"
+
+# Both instances type at the same time; their copies must end up the same.
+SMOKE_SHARE := build/smoke-share
+smoke-share: debug
+	@mkdir -p $(SMOKE_SHARE)/project $(SMOKE_SHARE)/config
+	@printf 'shared line\n' > $(SMOKE_SHARE)/project/host.txt
+	@printf '' > $(SMOKE_SHARE)/project/guest.txt
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_SHARE)/config build/debug/wye --hidden --no-session \
+		--host $(SMOKE_SHARE)/sock --script tests/app/share-host.script $(SMOKE_SHARE)/project/host.txt & \
+	for i in $$(seq 100); do test -S $(SMOKE_SHARE)/sock && break; sleep 0.1; done; \
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_SHARE)/config build/debug/wye --hidden --no-session \
+		--join $(SMOKE_SHARE)/sock --script tests/app/share-guest.script $(SMOKE_SHARE)/project && wait
+	@cmp $(SMOKE_SHARE)/project/host.txt $(SMOKE_SHARE)/project/guest.txt \
+		&& grep -q 'from the host' $(SMOKE_SHARE)/project/guest.txt \
+		&& grep -q 'from the guest' $(SMOKE_SHARE)/project/host.txt && echo "smoke-share: ok"
+
+# Phase 6's exit criterion. Needs clangd; writes nothing but clangd's index in .cache.
+lsp: debug
+	build/debug/lsp_check $(CURDIR)
 
 # macOS: the bundle gives the application its name and icon in the Dock and
 # the Finder. The icon is drawn by the program itself (src/app/icon.c), at

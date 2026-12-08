@@ -139,6 +139,9 @@ u32 buf_replica(const Buffer *buf);
 const Rope *buf_text(const Buffer *buf);
 u32 buf_len(const Buffer *buf);
 const Version *buf_version(const Buffer *buf);
+// The text the buffer was created with: base text plus every operation (below)
+// rebuilds the buffer anywhere.
+Str buf_base_text(const Buffer *buf);
 BufferSnapshot buf_snapshot(const Buffer *buf);
 
 // Replaces the visible range [start, end) with text. Offsets are clamped and
@@ -159,6 +162,11 @@ const Operation *buf_redo(Buffer *buf);
 void buf_merge_next_transaction(Buffer *buf, bool merge);
 bool buf_can_undo(const Buffer *buf);
 bool buf_can_redo(const Buffer *buf);
+// Identifies the transaction that undo (or redo) would revert next; 0 when
+// there is none. It stays the same while the transaction goes from one stack
+// to the other.
+u64 buf_undo_id(const Buffer *buf);
+u64 buf_redo_id(const Buffer *buf);
 
 // One elementary change to the visible text, in the coordinates of the text
 // at the moment it happened. Everything that mirrors the text (display map,
@@ -174,6 +182,12 @@ typedef struct TextEdit {
 // Number of entries ever logged, and the entries from index `from` on.
 usize buf_text_edit_count(const Buffer *buf);
 const TextEdit *buf_text_edits(const Buffer *buf, usize from, usize *count);
+
+// A replacement of [start, end), for callers that prepare several at once.
+typedef struct Replacement {
+    u32 start, end;
+    Str text;
+} Replacement;
 
 // Called with every operation this replica creates (edits, undos, selection
 // changes), right after it was applied locally: the hook for the network.

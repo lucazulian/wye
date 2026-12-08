@@ -151,6 +151,9 @@ static void draw_pane(App *app, Pane *p) {
         return;
     }
     Tab *t = p->tabs.items[p->active];
+    t->view.lsp = t->od->lsp;
+    t->view.tokens = t->od->tokens;
+    t->view.token_count = t->od->token_count;
     t->view.focused = p == app->active_pane && app->focus == FOCUS_EDITOR;
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
@@ -341,9 +344,22 @@ static void draw_status(App *app) {
         Str path = app_display_path(app, tab->od, scratch.arena);
         const Language *lang = syntax_language(tab->od->syntax);
         Str lang_name = lang ? language_name(lang) : S("plain text");
-        snprintf(left, sizeof left, "%.*s%s   Ln %u, Col %u%s   %.*s  %s%s", STR_ARG(path),
+        // The language server: what it is doing, and what it found.
+        char server[160] = "";
+        if (tab->od->lsp) {
+            u32 errors, warnings;
+            lsp_diagnostic_counts(tab->od->lsp, &errors, &warnings);
+            Str state = lsp_doc_status(tab->od->lsp, scratch.arena);
+            int n =
+                snprintf(server, sizeof server, "[%.*s]  ", (int)MIN(state.len, 120), state.ptr);
+            if (errors || warnings)
+                snprintf(server + n, sizeof server - (usize)n, "%uE %uW  ", errors, warnings);
+        }
+        Str note =
+            app->status[0] ? str_from_cstr(app->status) : assist_cursor_message(app, scratch.arena);
+        snprintf(left, sizeof left, "%.*s%s   Ln %u, Col %u%s   %.*s  %s%s%.*s", STR_ARG(path),
                  doc_is_dirty(tab->od->doc) ? " *" : "", p.row + 1, p.col + 1, cursors,
-                 STR_ARG(lang_name), tab->view.wrap ? "wrap  " : "", app->status);
+                 STR_ARG(lang_name), tab->view.wrap ? "wrap  " : "", server, STR_ARG(note));
     } else {
         snprintf(left, sizeof left, "%s", app->status);
     }
@@ -360,6 +376,7 @@ void panels_draw(App *app) {
     draw_sidebar(app);
     draw_find_bar(app);
     draw_status(app);
+    assist_draw(app);
     draw_picker(app);
 }
 

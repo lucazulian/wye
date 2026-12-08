@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <unistd.h>
 
 static char *dup_cstr(const char *s) {
     usize n = strlen(s) + 1;
@@ -45,6 +46,7 @@ Editor *app_focused_editor(App *app) {
 }
 
 Str app_display_path(App *app, const OpenDoc *od, Arena *arena) {
+    if (!od->path && od->shared_name) return str_dup(arena, str_from_cstr(od->shared_name));
     if (!od->path) return S("untitled");
     Str path = str_from_cstr(od->path), root = str_from_cstr(app->root);
     if (str_starts_with(path, root) && path.len > root.len && path.ptr[root.len] == '/')
@@ -68,6 +70,12 @@ typedef struct DefaultBinding {
 // Bindings for a context come before the general ones: first match wins.
 // "cmd" is Command on macOS and Control elsewhere.
 static const DefaultBinding k_default_keymap[] = {
+    {"up", "completion", "completion-previous"},
+    {"down", "completion", "completion-next"},
+    {"ctrl-p", "completion", "completion-previous"},
+    {"ctrl-n", "completion", "completion-next"},
+    {"enter", "completion", "completion-confirm"},
+    {"tab", "completion", "completion-accept"},
     {"up", "picker", "picker-previous"},
     {"down", "picker", "picker-next"},
     {"ctrl-p", "picker", "picker-previous"},
@@ -94,12 +102,31 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-[", "editor", "toggle-fold"},
     {"cmd-m", "editor", "jump-to-bracket"},
     {"alt-z", "editor", "toggle-wrap"},
+#ifdef __APPLE__ // elsewhere "cmd" is Control, and these would hide its bindings
     {"ctrl-up", "editor", "scroll-up"},
     {"ctrl-down", "editor", "scroll-down"},
+    {"ctrl--", NULL, "go-back"},
+    {"ctrl-shift--", NULL, "go-forward"},
+#else
+    {"ctrl-alt--", NULL, "go-back"},
+    {"ctrl-shift--", NULL, "go-forward"},
+#endif
     {"ctrl-g", "editor", "go-to-line"},
     {"cmd-shift-o", "editor", "go-to-symbol"},
     {"alt-up", "editor", "select-larger-syntax-node"},
     {"alt-down", "editor", "select-smaller-syntax-node"},
+    {"ctrl-space", "editor", "complete"},
+    {"cmd-i", "editor", "hover"},
+    {"cmd-shift-space", "editor", "signature-help"},
+    {"f12", "editor", "go-to-definition"},
+    {"cmd-f12", "editor", "go-to-implementation"},
+    {"shift-f12", "editor", "find-references"},
+    {"f2", "editor", "rename"},
+    {"cmd-.", "editor", "code-actions"},
+    {"alt-shift-f", "editor", "format-document"},
+    {"f8", NULL, "next-problem"},
+    {"shift-f8", NULL, "previous-problem"},
+    {"cmd-shift-m", NULL, "problems"},
     {"left", NULL, "move-left"},
     {"right", NULL, "move-right"},
     {"up", NULL, "move-up"},
@@ -312,7 +339,8 @@ static void load_settings(App *app) {
         if (!settings_load(&app->settings, json, scratch.arena, &err))
             app_set_status(app, "settings.json: %.*s", STR_ARG(err));
         // "languages": { "c": { "tab_width": 8, "use_tabs": true } }
-        const JsonValue *langs = json_get(json_parse(scratch.arena, json, NULL), "languages");
+        const JsonValue *root = json_parse(scratch.arena, json, NULL);
+        const JsonValue *langs = json_get(root, "languages");
         for (u32 i = 0; langs && langs->type == JSON_OBJECT && i < langs->member_count; i++) {
             const JsonValue *opts = langs->members[i].value;
             for (u32 k = 0; opts->type == JSON_OBJECT && k < opts->member_count; k++) {
@@ -322,6 +350,9 @@ static void load_settings(App *app) {
                                     value);
             }
         }
+        if (root) assist_configure(app, root);
+    } else {
+        assist_configure(app, NULL);
     }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
@@ -350,16 +381,20 @@ static void tab_apply_settings(App *app, Tab *t) {
 static void doc_attach_syntax(App *app, OpenDoc *od) {
     syntax_free(od->syntax);
     const Language *lang =
-        od->path ? registry_for_path(app->languages, str_from_cstr(od->path)) : NULL;
+        registry_for_path(app->languages, str_from_cstr(od->path          ? od->path
+                                                        : od->shared_name ? od->shared_name
+                                                                          : ""));
     od->syntax = syntax_new(od->doc->buf, app->languages, lang, app->pool);
     od->syntax_seen = 0;
+    assist_detach(app, od);
+    assist_attach(app, od);
 }
 
-static void each_tab(App *app, Pane *p, void (*fn)(App *, Tab *)) {
+void app_each_tab(App *app, Pane *p, void (*fn)(App *, Tab *)) {
     if (!p) return;
     if (p->split) {
-        each_tab(app, p->a, fn);
-        each_tab(app, p->b, fn);
+        app_each_tab(app, p->a, fn);
+        app_each_tab(app, p->b, fn);
         return;
     }
     for (usize i = 0; i < p->tabs.len; i++) fn(app, p->tabs.items[i]);
@@ -373,8 +408,8 @@ static void tab_reveal(App *app, Tab *t) {
 void app_apply_settings(App *app) {
     load_theme(app);
     if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * app->scale);
-    each_tab(app, app->root_pane, tab_apply_settings);
-    each_tab(app, app->root_pane, tab_reveal);
+    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_tab(app, app->root_pane, tab_reveal);
     app->dirty = true;
 }
 
@@ -447,9 +482,21 @@ static void peer_stop(App *app) {
     memset(&app->peer, 0, sizeof app->peer);
 }
 
-static void doc_release(App *app, OpenDoc *od) {
-    if (--od->views > 0) return;
+static void share_stop(App *app) {
+    share_free(app->share);
+    app->share = NULL;
+    app->share_od = NULL;
+}
+
+// A guest's copy belongs to the host, who saves it.
+static bool needs_saving(const OpenDoc *od) {
+    return doc_is_dirty(od->doc) && !(od->shared_name && !od->path);
+}
+
+void app_drop_doc(App *app, OpenDoc *od) {
     if (app->peer.od == od) peer_stop(app);
+    if (app->share_od == od) share_stop(app);
+    assist_detach(app, od);
     for (usize i = 0; i < app->docs.len; i++) {
         if (app->docs.items[i] == od) {
             array_remove(&app->docs, i);
@@ -459,11 +506,17 @@ static void doc_release(App *app, OpenDoc *od) {
     syntax_free(od->syntax);
     doc_free(od->doc);
     free(od->path);
+    free(od->shared_name);
     free(od);
+}
+
+static void doc_release(App *app, OpenDoc *od) {
+    if (--od->views == 0) app_drop_doc(app, od);
 }
 
 static void tab_free(App *app, Tab *t) {
     if (app->drag_tab == t) app->drag_tab = NULL;
+    assist_tab_closed(app, t);
     editor_free(t->ed);
     doc_release(app, t->od);
     free(t);
@@ -492,6 +545,7 @@ void app_activate(App *app, Pane *pane, u32 tab_index) {
     if (pane->tabs.len) pane->active = MIN(tab_index, (u32)pane->tabs.len - 1);
     Tab *now = app_active_tab(app);
     if (before != now) {
+        assist_close(app);
         if (before) editor_find_set(before->ed, S(""), 0, NULL);
         find_reset(app);
     }
@@ -520,6 +574,42 @@ static char *absolute_path(App *app, const char *path) {
         out = dup_cstr(str_cstr(scratch.arena, full));
     scratch_end(scratch);
     return out;
+}
+
+static OpenDoc *doc_add(App *app, Document *doc, char *path) {
+    OpenDoc *od = calloc(1, sizeof *od);
+    ASSERT(od);
+    od->doc = doc;
+    od->path = path;
+    doc_attach_syntax(app, od);
+    array_push(&app->docs, od);
+    return od;
+}
+
+OpenDoc *app_load_doc(App *app, const char *path) {
+    char *abs = absolute_path(app, path);
+    OpenDoc *od = doc_find(app, abs);
+    Document *doc = od ? NULL : doc_open(1, abs);
+    if (doc) return doc_add(app, doc, abs);
+    free(abs);
+    return od;
+}
+
+static Tab *g_found_view;
+static OpenDoc *g_find_od;
+static void match_view(App *app, Tab *t) {
+    if (t->od == g_find_od && (!g_found_view || t == app_active_tab(app))) g_found_view = t;
+}
+
+Tab *app_view_of(App *app, OpenDoc *od) {
+    g_found_view = NULL;
+    g_find_od = od;
+    app_each_tab(app, app->root_pane, match_view);
+    if (!g_found_view) {
+        g_found_view = tab_new(app, od);
+        array_push(&app->active_pane->tabs, g_found_view);
+    }
+    return g_found_view;
 }
 
 Tab *app_open_path(App *app, const char *path) {
@@ -554,12 +644,7 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
-        od = calloc(1, sizeof *od);
-        ASSERT(od);
-        od->doc = doc;
-        od->path = abs;
-        doc_attach_syntax(app, od);
-        array_push(&app->docs, od);
+        od = doc_add(app, doc, abs);
     } else {
         free(abs);
     }
@@ -579,11 +664,7 @@ Tab *app_open_path(App *app, const char *path) {
 }
 
 static Tab *new_untitled(App *app) {
-    OpenDoc *od = calloc(1, sizeof *od);
-    ASSERT(od);
-    od->doc = doc_new(1);
-    doc_attach_syntax(app, od);
-    array_push(&app->docs, od);
+    OpenDoc *od = doc_add(app, doc_new(1), NULL);
     app->untitled_count++;
     Tab *t = tab_new(app, od);
     array_push(&app->active_pane->tabs, t);
@@ -627,7 +708,7 @@ static void close_answer(App *app, const PickItem *item, Str text) {
     if (!pane || g_close_index >= pane->tabs.len) return;
     Tab *t = pane->tabs.items[g_close_index];
     if (item->ref == 0) {
-        if (!t->od->path || !doc_save(t->od->doc, NULL)) {
+        if (!t->od->path || !app_save_now(app, t->od)) {
             app_set_status(app, "not saved: use Save As first");
             return;
         }
@@ -640,7 +721,9 @@ static void close_answer(App *app, const PickItem *item, Str text) {
 void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     if (index >= pane->tabs.len) return;
     Tab *t = pane->tabs.items[index];
-    if (!force && t->od->views == 1 && doc_is_dirty(t->od->doc)) {
+    // A save still waiting for the formatter must not be lost.
+    if (t->od->format_deadline_ns) app_save_now(app, t->od);
+    if (!force && t->od->views == 1 && needs_saving(t->od)) {
         static const char *const choices[] = {"Save and close", "Discard changes", "Cancel"};
         g_close_pane = pane;
         g_close_index = index;
@@ -725,13 +808,14 @@ static void picker_init(App *app) {
     p->query = editor_new(p->buf);
 }
 
-static void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept) {
+void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept) {
     picker_init(app);
     Picker *p = &app->picker;
     if (!p->open) p->return_focus = app->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->focus;
     p->open = true;
     p->kind = kind;
     p->accept = accept;
+    array_clear(&p->items);
     p->selected = p->first_visible = 0;
     snprintf(p->title, sizeof p->title, "%s", title);
     editor_select_all(p->query);
@@ -767,7 +851,13 @@ static void picker_refresh(App *app) {
     Str query = rope_to_str(buf_text(p->buf), scratch.arena);
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
-    if (p->kind == PICK_SYMBOLS) {
+    if (p->kind == PICK_LIST) {
+        for (usize i = 0; i < p->all.len; i++) {
+            PickItem item = p->all.items[i];
+            if (fuzzy_match(query, str_from_cstr(item.label), &item.score, NULL))
+                array_push(&p->items, item);
+        }
+    } else if (p->kind == PICK_SYMBOLS) {
         Tab *tab = app_active_tab(app);
         Outline outline = {0};
         if (tab) {
@@ -838,6 +928,10 @@ void picker_accept(App *app) {
     picker_close(app);
     if (accept && (has_item || kind == PICK_INPUT)) accept(app, &item, text);
     scratch_end(scratch);
+}
+
+void picker_open_list(App *app, const char *title, PickAccept accept) {
+    picker_open(app, PICK_LIST, title, accept);
 }
 
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
@@ -1100,6 +1194,7 @@ static void act_newline(App *app, int a, int b) {
 }
 static void act_tab(App *app, int outdent, int b) {
     NEED_TAB();
+    if (editor_snippet_next(tab->ed, outdent != 0)) return;
     if (outdent)
         editor_indent_lines(tab->ed, true);
     else
@@ -1107,6 +1202,8 @@ static void act_tab(App *app, int outdent, int b) {
 }
 static void act_undo(App *app, int redo, int b) {
     NEED_EDITOR();
+    if (app->focus == FOCUS_EDITOR && assist_undo_group(app, app_active_tab(app)->od, redo != 0))
+        return;
     if (redo)
         editor_redo(ed);
     else
@@ -1207,7 +1304,13 @@ static void act_escape(App *app, int a, int b) {
         app->focus = FOCUS_EDITOR;
     } else {
         Tab *tab = app_active_tab(app);
-        if (tab) editor_collapse(tab->ed);
+        Assist *as = &app->assist;
+        if (as->menu.open || as->hover.open || as->signature.open)
+            assist_close(app);
+        else if (tab) {
+            editor_snippet_end(tab->ed);
+            editor_collapse(tab->ed);
+        }
     }
 }
 static void act_find(App *app, int replace, int b) {
@@ -1276,16 +1379,24 @@ static void config_changed(App *app, const char *path) {
     scratch_end(scratch);
 }
 
-static bool save_doc(App *app, OpenDoc *od) {
+bool app_save_now(App *app, OpenDoc *od) {
+    lsp_cancel(od->lsp, od->format_request);
+    od->format_request = od->format_deadline_ns = 0;
     if (!doc_save(od->doc, NULL)) {
         app_set_status(app, "cannot save: %s", strerror(errno));
         return false;
     }
     od->conflict = od->missing = false;
     app_set_status(app, "saved %s", od->path);
+    lsp_doc_saved(od->lsp);
     config_changed(app, od->path);
     start_scan(app);
     return true;
+}
+
+// With format on save, the file is written when the formatter has answered.
+static bool save_doc(App *app, OpenDoc *od) {
+    return assist_format_then_save(app, od) || app_save_now(app, od);
 }
 
 static void save_as_answer(App *app, const PickItem *item, Str text) {
@@ -1311,7 +1422,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
     tab->od->conflict = tab->od->missing = false;
     // The new name may mean another language.
     doc_attach_syntax(app, tab->od);
-    each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_tab(app, app->root_pane, tab_apply_settings);
     app_set_status(app, "saved %s", abs);
     start_scan(app);
 }
@@ -1356,14 +1467,14 @@ static void act_save(App *app, int a, int b) {
     save_doc(app, tab->od);
 }
 
-static void act_save_all(App *app, int a, int b) {
+static void act_save_all(App *app, int now, int b) {
     u32 saved = 0, skipped = 0;
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
-        if (!doc_is_dirty(od->doc)) continue;
+        if (!needs_saving(od)) continue;
         if (!od->path || doc_disk_state(od->doc) == DISK_MODIFIED)
             skipped++;
-        else if (save_doc(app, od))
+        else if (now ? app_save_now(app, od) : save_doc(app, od))
             saved++;
     }
     if (skipped)
@@ -1449,6 +1560,7 @@ static void act_palette(App *app, int a, int b) {
 }
 static void file_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
+    assist_push_place(app);
     app_open_path(app, item->label);
     app->focus = FOCUS_EDITOR;
 }
@@ -1463,6 +1575,7 @@ static void line_answer(App *app, const PickItem *item, Str text) {
     scratch_end(scratch);
     if (line < 1) return;
     const Rope *rope = buf_text(tab->od->doc->buf);
+    assist_push_place(app);
     editor_set_cursor(tab->ed, rope_line_start(rope, (u32)MIN(line - 1, 0x7fffffff)));
 }
 static void act_go_to_line(App *app, int a, int b) {
@@ -1471,11 +1584,18 @@ static void act_go_to_line(App *app, int a, int b) {
 static void symbol_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     NEED_TAB();
+    assist_push_place(app);
     editor_set_cursor(tab->ed, item->ref);
     app->focus = FOCUS_EDITOR;
 }
 static void act_go_to_symbol(App *app, int a, int b) {
     NEED_TAB();
+    // Without a grammar the language server's outline has to do.
+    const Language *lang = syntax_language(tab->od->syntax);
+    if ((!lang || !language_has_grammar(lang)) && tab->od->lsp) {
+        act_lsp(app, LSP_SYMBOLS, 0);
+        return;
+    }
     picker_open(app, PICK_SYMBOLS, "Go to symbol", symbol_answer);
 }
 static void act_select_node(App *app, int smaller, int b) {
@@ -1529,6 +1649,9 @@ static void act_open_config(App *app, int which, int b) {
         "    \"font_size\": 13,\n    \"tab_width\": 4,\n    \"indent_width\": 4,\n"
         "    \"use_tabs\": false,\n    \"soft_wrap\": false,\n    \"show_sidebar\": true,\n"
         "    \"restore_session\": true,\n"
+        "    // From language servers (clangd, rust-analyzer, ...):\n"
+        "    \"format_on_save\": false,\n    \"inlay_hints\": false,\n"
+        "    \"semantic_highlighting\": true,\n"
         "    // \"wye-dark\", \"wye-light\", or the name of a file in themes/\n"
         "    \"theme\": \"wye-dark\"\n}\n",
         "// Wye keymap. Bindings here win over the defaults; null unbinds.\n"
@@ -1550,15 +1673,15 @@ static void act_font(App *app, int delta, int b) {
     app->settings.font_size =
         CLAMP(delta == 0 ? 13 : app->settings.font_size + (f32)delta, 6.0f, 72.0f);
     fontset_set_size(app->fonts, app->settings.font_size * app->scale);
-    each_tab(app, app->root_pane, tab_reveal);
+    app_each_tab(app, app->root_pane, tab_reveal);
 }
 
 static void quit_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref == 0) {
-        act_save_all(app, 0, 0);
+        act_save_all(app, 1, 0);
         bool clean = true;
-        for (usize i = 0; i < app->docs.len; i++) clean &= !doc_is_dirty(app->docs.items[i]->doc);
+        for (usize i = 0; i < app->docs.len; i++) clean &= !needs_saving(app->docs.items[i]);
         if (clean) app->quit = true;
     } else if (item->ref == 1) {
         app->quit = true;
@@ -1567,7 +1690,11 @@ static void quit_answer(App *app, const PickItem *item, Str text) {
 
 static void act_quit(App *app, int a, int b) {
     u32 unsaved = 0;
-    for (usize i = 0; i < app->docs.len; i++) unsaved += doc_is_dirty(app->docs.items[i]->doc);
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (od->format_deadline_ns) app_save_now(app, od);
+        unsaved += needs_saving(od);
+    }
     if (unsaved == 0 || app->peer.buf) {
         app->quit = true;
         return;
@@ -1669,6 +1796,28 @@ static const Action k_actions[] = {
     {"font-bigger", act_font, 1, 0},
     {"font-smaller", act_font, -1, 0},
     {"font-reset", act_font, 0, 0},
+    {"complete", act_lsp, LSP_COMPLETE, 0},
+    {"completion-next", act_completion, 1, 0},
+    {"completion-previous", act_completion, -1, 0},
+    {"completion-accept", act_lsp, LSP_ACCEPT, 0},
+    {"completion-confirm", act_lsp, LSP_ACCEPT, 1}, // a new line when the word is complete
+    {"hover", act_lsp, LSP_HOVER, 0},
+    {"signature-help", act_lsp, LSP_SIGNATURE, 0},
+    {"go-to-definition", act_lsp, LSP_DEFINITION, 0},
+    {"go-to-type-definition", act_lsp, LSP_TYPE_DEFINITION, 0},
+    {"go-to-implementation", act_lsp, LSP_IMPLEMENTATION, 0},
+    {"find-references", act_lsp, LSP_REFERENCES, 0},
+    {"language-server-symbols", act_lsp, LSP_SYMBOLS, 0},
+    {"rename", act_lsp, LSP_RENAME, 0},
+    {"code-actions", act_lsp, LSP_CODE_ACTION, 0},
+    {"format-document", act_lsp, LSP_FORMAT, 0},
+    {"problems", act_lsp, LSP_PROBLEMS, 0},
+    {"next-problem", act_lsp, LSP_PROBLEM_NEXT, 0},
+    {"previous-problem", act_lsp, LSP_PROBLEM_NEXT, 1},
+    {"go-back", act_lsp, LSP_BACK, 0},
+    {"go-forward", act_lsp, LSP_FORWARD, 0},
+    {"toggle-inlay-hints", act_lsp, LSP_TOGGLE_HINTS, 0},
+    {"restart-language-servers", act_lsp, LSP_RESTART, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -1721,16 +1870,23 @@ static const char *focus_context(const App *app) {
     }
 }
 
-bool app_dispatch_key(App *app, u32 mods, u32 key) {
-    const char *context = focus_context(app);
+static bool dispatch_in(App *app, const char *context, bool only, u32 mods, u32 key) {
     for (usize i = 0; i < app->keymap.len; i++) {
         const Binding *b = &app->keymap.items[i];
         if (b->key != key || b->mods != mods) continue;
-        if (b->context[0] && strcmp(b->context, context) != 0) continue;
+        if ((b->context[0] || only) && strcmp(b->context, context) != 0) continue;
         if (!b->action[0]) return false; // unbound by the user
         return app_run_action(app, b->action);
     }
     return false;
+}
+
+bool app_dispatch_key(App *app, u32 mods, u32 key) {
+    // The completion menu takes a few keys and leaves the rest to the editor.
+    if (app->assist.menu.open && app->focus == FOCUS_EDITOR &&
+        dispatch_in(app, "completion", true, mods, key))
+        return true;
+    return dispatch_in(app, focus_context(app), false, mods, key);
 }
 
 void app_type_text(App *app, Str s) {
@@ -1738,9 +1894,10 @@ void app_type_text(App *app, Str s) {
     if (!ed || s.len == 0 || !utf8_valid(s) || app->focus == FOCUS_TREE) return;
     if (app->focus == FOCUS_PICKER && app->picker.kind == PICK_CHOICE) return;
     editor_set_time(ed, app->now_ns / 1000000);
-    if (app->focus == FOCUS_EDITOR)
+    if (app->focus == FOCUS_EDITOR) {
         editor_type(ed, s);
-    else
+        assist_typed(app, s);
+    } else
         editor_insert(ed, s);
     app->dirty = true;
 }
@@ -1789,6 +1946,34 @@ static void check_config_files(App *app) {
     scratch_end(scratch);
 }
 
+static void share_tick(App *app) {
+    if (!app->share) return;
+    u64 received = share_received(app->share);
+    ShareState state = share_poll(app->share);
+    if (share_received(app->share) != received) app->dirty = true;
+    if (state == app->share_state) return;
+    app->share_state = state;
+    if (state == SHARE_CONNECTED && !app->share_od) {
+        // The host's file has arrived: show it.
+        Document *doc = doc_new(1);
+        buf_free(doc->buf);
+        doc->buf = share_buffer(app->share);
+        OpenDoc *od = doc_add(app, doc, NULL);
+        ArenaMark scratch = scratch_begin(NULL);
+        od->shared_name = dup_cstr(str_cstr(scratch.arena, share_name(app->share)));
+        scratch_end(scratch);
+        doc_attach_syntax(app, od);
+        app->share_od = od;
+        Tab *t = tab_new(app, od);
+        array_push(&app->active_pane->tabs, t);
+        app_activate(app, app->active_pane, (u32)app->active_pane->tabs.len - 1);
+    }
+    if (state == SHARE_CONNECTED)
+        editor_set_publish_selections(app_view_of(app, app->share_od)->ed, true);
+    app_set_status(app, state == SHARE_CONNECTED ? "sharing: connected"
+                                                 : "sharing: the other side left");
+}
+
 void app_tick(App *app) {
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
@@ -1808,6 +1993,7 @@ void app_tick(App *app) {
         app->peer.next_ms = app->now_ns / 1000000 + 350;
         app->dirty = true;
     }
+    share_tick(app);
     // Syntax trees follow their buffers; a newly installed tree means new colors.
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
@@ -1817,6 +2003,7 @@ void app_tick(App *app) {
             app->dirty = true;
         }
     }
+    assist_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
         find_refresh(app, true);
@@ -1828,6 +2015,10 @@ void app_tick(App *app) {
     }
 }
 
+static void wake_window(void *user) {
+    window_wake(((App *)user)->window);
+}
+
 void app_init_workspace(App *app, const char *path) {
     ArenaMark scratch = scratch_begin(NULL);
     // Built-in grammars, then any the user installed as shared libraries.
@@ -1835,9 +2026,6 @@ void app_init_workspace(App *app, const char *path) {
     registry_load_dir(app->languages,
                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/grammars",
                                                       STR_ARG(config_dir(scratch.arena)))));
-    load_settings(app);
-    load_keymap(app);
-    load_theme(app);
     const char *start = path ? path : ".";
     app->root = dup_cstr(str_cstr(scratch.arena, project_find_root(scratch.arena, start)));
     // Launched from the Dock or the Finder the working folder is "/": that is
@@ -1848,6 +2036,10 @@ void app_init_workspace(App *app, const char *path) {
         app->root = dup_cstr(home && *home ? home : "/");
         app->no_project = true;
     }
+    assist_init(app);
+    load_settings(app);
+    load_keymap(app);
+    load_theme(app);
     app->sidebar_visible = app->settings.show_sidebar && !app->no_project;
     app->sidebar_w = app->settings.sidebar_width * app->scale;
     app->root_pane = pane_new(NULL);
@@ -1858,7 +2050,13 @@ void app_init_workspace(App *app, const char *path) {
     if (!is_file && app->settings.restore_session && !app->opt.no_session)
         restored = restore_session(app);
     if (is_file) {
-        Tab *t = app_open_path(app, path);
+        // On the command line a path is relative to the working folder, which
+        // need not be the project's root.
+        char cwd[PATH_MAX];
+        const char *full = path;
+        if (path[0] != '/' && getcwd(cwd, sizeof cwd))
+            full = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", cwd, path));
+        Tab *t = app_open_path(app, full);
         if (t && app->opt.start_line > 1)
             editor_set_cursor(t->ed,
                               rope_line_start(buf_text(t->od->doc->buf), app->opt.start_line - 1));
@@ -1866,6 +2064,17 @@ void app_init_workspace(App *app, const char *path) {
     if (!app_active_tab(app) && !restored) new_untitled(app);
     Tab *t = app_active_tab(app);
     if (t && app->opt.demo_peer) peer_start(app, t);
+    if (t && app->opt.host) {
+        Str name = base_name(app_display_path(app, t->od, scratch.arena));
+        app->share = share_host(app->opt.host, t->od->doc->buf, name, wake_window, app);
+        app->share_od = app->share ? t->od : NULL;
+    } else if (app->opt.join) {
+        app->share = share_join(app->opt.join, wake_window, app);
+    }
+    if ((app->opt.host || app->opt.join) && !app->share) {
+        fprintf(stderr, "wye: sharing: %s\n", strerror(errno));
+        app_set_status(app, "sharing: %s", strerror(errno));
+    }
     app->focus = FOCUS_EDITOR;
 
     start_scan(app);
@@ -1896,6 +2105,8 @@ void app_shutdown_workspace(App *app) {
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     peer_stop(app);
     pane_free(app, app->root_pane);
+    share_stop(app);
+    assist_shutdown(app);
     array_free(&app->docs);
     project_snapshot_free(app->project);
     FindBar *f = &app->find;
@@ -1906,6 +2117,7 @@ void app_shutdown_workspace(App *app) {
     editor_free(app->picker.query);
     buf_free(app->picker.buf);
     array_free(&app->picker.items);
+    array_free(&app->picker.all);
     map_free(&app->tree.expanded);
     array_free(&app->tree.rows);
     array_free(&app->keymap);

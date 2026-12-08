@@ -69,8 +69,8 @@ which editor receives typing and which keymap context applies.
 
 ## Actions, keymap, palette
 
-Every command is a named action (87 of them). Nothing is bound to a key in code: the keymap
-is a list of bindings, each with a context (`editor`, `find`, `picker`, `tree`, or none for
+Every command is a named action (112 of them). Nothing is bound to a key in code: the keymap
+is a list of bindings, each with a context (`editor`, `completion`, `find`, `picker`, `tree`, or none for
 anywhere), and the first binding that matches the key and the focus wins.
 
 - Defaults are compiled in. `keymap.json` in the configuration folder is read first, so its
@@ -189,7 +189,9 @@ panes left empty by that are folded away. Unsaved, untitled buffers are not rest
 
 Two bugs found by the scripted runs and fixed: a use-after-free when an action replaced the
 tab that received the key, and the project root resolving to an enclosing repository when a
-folder was named explicitly.
+folder was named explicitly. A third was found in phase 6: a relative path on the command line
+was taken from the project's root instead of the working folder, so `wye main.c` inside `src/`
+opened a new, empty file.
 
 ## Limits
 
@@ -198,8 +200,8 @@ folder was named explicitly.
 - Files load on the main thread: a very large file blocks the window while it opens.
 - Only `.gitignore` files inside the project are read, not `.git/info/exclude` or the global
   ignore file.
-- File watching on Linux is the polling fallback, and the Linux application has still never
-  been run.
+- File watching on Linux is the polling fallback. The Linux application has only run in a
+  container with a virtual display.
 - `soft_wrap` in the settings applies to tabs opened afterwards.
 - One window per process.
 - The layout engine handles the window frame; panels position their own contents by hand.

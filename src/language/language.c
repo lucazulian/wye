@@ -247,8 +247,9 @@ static void language_free(Language *lang) {
 #define GRAMMAR(name) const TSLanguage *tree_sitter_##name(void);
 GRAMMAR(c)
 GRAMMAR(cpp)
-GRAMMAR(rust) GRAMMAR(javascript) GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json)
-    GRAMMAR(yaml) GRAMMAR(toml) GRAMMAR(markdown) GRAMMAR(markdown_inline)
+GRAMMAR(rust)
+GRAMMAR(javascript) GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json) GRAMMAR(yaml)
+    GRAMMAR(toml) GRAMMAR(markdown) GRAMMAR(markdown_inline)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
@@ -274,7 +275,7 @@ GRAMMAR(rust) GRAMMAR(javascript) GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(ba
 } Builtin;
 
 #define STD(lang) k_query_##lang##_folds, k_query_##lang##_indents, k_query_##lang##_outline
-#define UNSET {0, 0, -1}
+#define UNSET {0, 0, -1, 0}
 
 static const Builtin k_builtin[] = {
     {"c", tree_sitter_c, "c h", "", "", k_query_c_highlights, "", STD(c), UNSET},
@@ -288,7 +289,7 @@ static const Builtin k_builtin[] = {
      k_query_rust_highlights,
      k_query_rust_injections,
      STD(rust),
-     {0, 4, 0}},
+     {0, 4, 0, 0}},
     {"javascript",
      tree_sitter_javascript,
      "js mjs cjs jsx",
@@ -297,7 +298,7 @@ static const Builtin k_builtin[] = {
      k_query_javascript_highlights,
      k_query_javascript_injections,
      STD(javascript),
-     {0, 2, 0}},
+     {0, 2, 0, 0}},
     {"typescript",
      tree_sitter_typescript,
      "ts mts cts",
@@ -306,7 +307,7 @@ static const Builtin k_builtin[] = {
      k_query_typescript_highlights,
      k_query_javascript_injections,
      STD(typescript),
-     {0, 2, 0}},
+     {0, 2, 0, 0}},
     {"python",
      tree_sitter_python,
      "py pyi",
@@ -315,7 +316,7 @@ static const Builtin k_builtin[] = {
      k_query_python_highlights,
      "",
      STD(python),
-     {0, 4, 0}},
+     {0, 4, 0, 0}},
     {"bash", tree_sitter_bash, "sh bash zsh", ".bashrc .bash_profile .zshrc .profile", "",
      k_query_bash_highlights, "", STD(bash), UNSET},
     {"json", tree_sitter_json, "json", "", "", k_query_json_highlights, "", STD(json), UNSET},
@@ -327,7 +328,7 @@ static const Builtin k_builtin[] = {
      k_query_yaml_highlights,
      "",
      STD(yaml),
-     {0, 2, 0}},
+     {0, 2, 0, 0}},
     {"toml", tree_sitter_toml, "toml", "Cargo.lock", "", k_query_toml_highlights, "", STD(toml),
      UNSET},
     {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
@@ -335,7 +336,7 @@ static const Builtin k_builtin[] = {
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
      "", "", "", "", UNSET},
     // No grammar, only conventions: make requires tabs.
-    {"makefile", NULL, "mk", "Makefile makefile GNUmakefile", "", "", "", "", "", "", {8, 8, 1}},
+    {"makefile", NULL, "mk", "Makefile makefile GNUmakefile", "", "", "", "", "", "", {8, 8, 1, 0}},
 };
 
 static void add_words(Words *out, const char *words) {
@@ -462,6 +463,8 @@ bool registry_set_option(LanguageRegistry *reg, Str language, Str key, i64 value
         lang->settings.indent_width = (u32)CLAMP(value, 1, 16);
     else if (str_eq(key, S("use_tabs")))
         lang->settings.use_tabs = value ? 1 : 0;
+    else if (str_eq(key, S("format_on_save")))
+        lang->settings.format_on_save = value ? 1 : -1;
     else
         return false;
     return true;

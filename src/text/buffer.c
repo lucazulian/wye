@@ -926,6 +926,12 @@ bool buf_can_undo(const Buffer *b) {
 bool buf_can_redo(const Buffer *b) {
     return b->redo_stack.len > 0;
 }
+u64 buf_undo_id(const Buffer *b) {
+    return b->undo_stack.len ? opid_key(array_last(&b->undo_stack).edits[0]) : 0;
+}
+u64 buf_redo_id(const Buffer *b) {
+    return b->redo_stack.len ? opid_key(array_last(&b->redo_stack).edits[0]) : 0;
+}
 usize buf_text_edit_count(const Buffer *b) {
     return b->text_edits.len;
 }
@@ -1119,6 +1125,9 @@ const Rope *buf_text(const Buffer *b) {
 }
 u32 buf_len(const Buffer *b) {
     return rope_len(&b->cur.text);
+}
+Str buf_base_text(const Buffer *b) {
+    return (Str){b->base, b->base_len};
 }
 const Version *buf_version(const Buffer *b) {
     return &b->cur.version;

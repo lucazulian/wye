@@ -23,6 +23,12 @@ typedef struct SelState {
     u32 primary_before, primary_after;
 } SelState;
 
+// A snippet's tab stop. The anchors lean outwards, so typing fills it.
+typedef struct Stop {
+    u32 number;
+    Anchor start, end;
+} Stop;
+
 typedef enum EditKind { EDIT_OTHER, EDIT_TYPE, EDIT_DELETE } EditKind;
 
 #define FIND_MAX_MATCHES 200000
@@ -58,6 +64,9 @@ struct Editor {
     bool matches_valid;
 
     SelRange drag_origin;
+
+    Array(Stop) stops; // of the snippet being filled in, in visiting order
+    usize stop;        // the first one of the group being edited
 
     Syntax *syntax;
     Ranges grow_stack; // selections to return to when shrinking
@@ -271,6 +280,7 @@ void editor_free(Editor *ed) {
     regex_free(ed->regex);
     array_free(&ed->matches);
     array_free(&ed->grow_stack);
+    array_free(&ed->stops);
     free(ed);
 }
 
@@ -696,6 +706,112 @@ void editor_newline(Editor *ed) {
 }
 
 // Rows touched by the selections, each once, highest first.
+void editor_apply(Editor *ed, const Replacement *edits, u32 count) {
+    begin_edit(ed, EDIT_OTHER);
+    for (u32 i = count; i-- > 0;) buf_edit(ed->buf, edits[i].start, edits[i].end, edits[i].text);
+    end_edit(ed, EDIT_OTHER);
+}
+
+// --- completion and snippets ----------------------------------------------------
+
+u32 editor_word_start(const Editor *ed, u32 offset) {
+    while (offset > 0 && class_of((u8)byte_at(ed, offset - 1)) == CLASS_WORD) offset--;
+    return offset;
+}
+
+Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source) {
+    u32 start;
+    Str line = line_at(ed, arena, sel_head(editor_primary(ed)), &start);
+    return snippet_parse(arena, source, str_sub(line, 0, leading_space(line)),
+                         indent_unit(ed, arena));
+}
+
+// Selects every range of the group the current stop belongs to.
+static void select_stop(Editor *ed) {
+    u32 number = ed->stops.items[ed->stop].number;
+    Ranges r = {0};
+    for (usize i = ed->stop; i < ed->stops.len && ed->stops.items[i].number == number; i++) {
+        SelRange s = {buf_anchor_offset(ed->buf, ed->stops.items[i].start),
+                      buf_anchor_offset(ed->buf, ed->stops.items[i].end), false};
+        s.end = MAX(s.end, s.start);
+        array_push(&r, s);
+    }
+    set_ranges(ed, r.items, (u32)r.len, 0);
+    array_free(&r);
+    if (number == 0) editor_snippet_end(ed); // the last stop: nothing left to visit
+}
+
+void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *sn) {
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 head = sel_head(editor_primary(ed));
+    before = MIN(before, head);
+    Str typed = read_range(ed, scratch.arena, head - before, head);
+    bool single = ed->sels.len == 1;
+    u32 end_stop = (u32)sn->text.len;
+    for (u32 i = 0; i < sn->count; i++)
+        if (sn->stops[i].number == 0) end_stop = sn->stops[i].start;
+    u32 base = 0;
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 start = r.start, end = r.end;
+        if (i == ed->primary) {
+            start = MIN(start, head - before);
+            end = MIN(MAX(end, head) + after, rope_len(text(ed)));
+        } else if (start == end && start >= before &&
+                   str_eq(read_range(ed, scratch.arena, start - before, start), typed)) {
+            start -= before;
+        }
+        base = start;
+        edit_at(ed, i, start, end, sn->text, end_stop, 0);
+    }
+    end_edit(ed, EDIT_OTHER);
+    scratch_end(scratch);
+    editor_snippet_end(ed);
+    if (!single || !sn->count || sn->stops[0].number == 0) return;
+    for (u32 i = 0; i < sn->count; i++) {
+        Stop s = {sn->stops[i].number, buf_anchor_at(ed->buf, base + sn->stops[i].start, BIAS_LEFT),
+                  buf_anchor_at(ed->buf, base + sn->stops[i].end, BIAS_RIGHT)};
+        array_push(&ed->stops, s);
+    }
+    ed->stop = 0;
+    select_stop(ed);
+}
+
+void editor_snippet_end(Editor *ed) {
+    array_clear(&ed->stops);
+}
+
+bool editor_snippet_next(Editor *ed, bool backward) {
+    if (!ed->stops.len) return false;
+    // Leaving the snippet with the cursor abandons it.
+    u32 head = sel_head(editor_primary(ed)), lo = UINT32_MAX, hi = 0;
+    for (usize i = 0; i < ed->stops.len; i++) {
+        lo = MIN(lo, buf_anchor_offset(ed->buf, ed->stops.items[i].start));
+        hi = MAX(hi, buf_anchor_offset(ed->buf, ed->stops.items[i].end));
+    }
+    if (head < lo || head > hi) {
+        editor_snippet_end(ed);
+        return false;
+    }
+    u32 number = ed->stops.items[ed->stop].number;
+    usize i = ed->stop;
+    if (backward) {
+        if (i == 0) return true;
+        number = ed->stops.items[--i].number;
+        while (i > 0 && ed->stops.items[i - 1].number == number) i--;
+    } else {
+        while (i < ed->stops.len && ed->stops.items[i].number == number) i++;
+        if (i == ed->stops.len) {
+            editor_snippet_end(ed);
+            return false;
+        }
+    }
+    ed->stop = i;
+    select_stop(ed);
+    return true;
+}
+
 static void selected_rows(Editor *ed, U32Array *rows) {
     for (usize i = ed->sels.len; i-- > 0;) {
         SelRange r = resolve(ed, &ed->sels.items[i]);

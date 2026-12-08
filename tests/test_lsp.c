@@ -1,0 +1,412 @@
+// The LSP client against tests/fake_lsp.c, run as a real child process.
+#include "test.h"
+
+#include "base/rng.h"
+#include "editor/editor.h"
+#include "language/lsp.h"
+#include "language/rpc.h"
+#include "platform/os.h"
+#include "text/patch.h"
+
+#include <stdlib.h>
+
+typedef struct Fixture {
+    LspManager *mgr;
+    ThreadPool *pool;
+    Arena *arena;
+    Buffer *buf, *buf2;
+    LspDoc *doc, *doc2;
+    // The last reply, kept alive by `kept`.
+    LspReply reply;
+    Arena *kept;
+    u32 replies, messages;
+} Fixture;
+
+static void on_message(void *user, Str text) {
+    UNUSED(text);
+    ((Fixture *)user)->messages++;
+}
+
+static bool on_apply(void *user, const LspWorkspaceEdit *edit) {
+    Fixture *f = user;
+    for (u32 i = 0; i < edit->count; i++) {
+        Replacement *r;
+        if (!lsp_resolve_edits(buf_text(f->buf), edit->files[i].edits, edit->files[i].count,
+                               f->arena, &r))
+            return false;
+        for (u32 k = edit->files[i].count; k-- > 0;)
+            buf_edit(f->buf, r[k].start, r[k].end, r[k].text);
+    }
+    return true;
+}
+
+static void on_reply(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    Fixture *f = user;
+    f->replies++;
+    if (f->kept) arena_free(f->kept);
+    f->reply = *reply;
+    f->reply.error = str_dup(f->arena, reply->error);
+    f->kept = lsp_reply_keep(reply);
+}
+
+static Fixture *setup(const char *flag, Str text) {
+    Fixture *f = calloc(1, sizeof *f);
+    f->arena = arena_new(0);
+    f->pool = pool_new(1);
+    f->mgr = lsp_new((LspHost){.user = f, .message = on_message, .apply_edit = on_apply}, "/tmp",
+                     NULL, f->pool);
+    Str config = str_fmt(f->arena, "{\"c\":{\"command\":[\"%s\",\"%s\"]}}", WYE_FAKE_LSP, flag);
+    CHECK(lsp_configure(f->mgr, json_parse(f->arena, config, NULL)));
+    CHECK(!lsp_configure(f->mgr, json_parse(f->arena, config, NULL))); // unchanged
+    f->buf = buf_new(1, text);
+    f->doc = lsp_doc_open(f->mgr, S("c"), "/tmp/a b.c", f->buf);
+    CHECK(f->doc != NULL);
+    return f;
+}
+
+static void teardown(Fixture *f) {
+    lsp_doc_close(f->doc);
+    lsp_doc_close(f->doc2);
+    lsp_free(f->mgr);
+    pool_free(f->pool);
+    buf_free(f->buf);
+    buf_free(f->buf2);
+    if (f->kept) arena_free(f->kept);
+    arena_free(f->arena);
+    free(f);
+}
+
+#define WAIT_FOR(f, cond)                                                                          \
+    do {                                                                                           \
+        for (int i_ = 0; i_ < 5000 && !(cond); i_++) {                                             \
+            lsp_poll((f)->mgr);                                                                    \
+            os_sleep_ms(1);                                                                        \
+        }                                                                                          \
+        CHECK(cond);                                                                               \
+    } while (0)
+
+// Sends a request with `call` and waits for its reply.
+#define ASK(f, call)                                                                               \
+    do {                                                                                           \
+        u32 before_ = (f)->replies;                                                                \
+        CHECK((call) != 0);                                                                        \
+        WAIT_FOR(f, (f)->replies > before_);                                                       \
+    } while (0)
+
+#define NO_EXTRA ((LspExtra){0})
+
+static Str server_text(Fixture *f) {
+    ASK(f, lsp_request_doc(f->doc, "fake/text", NO_EXTRA, on_reply, f, 0));
+    return json_str(json_get(f->reply.result, "text"), S("?"));
+}
+
+static void check_sync(const char *flag) {
+    Fixture *f = setup(flag, S("int main() {\n  // 日本🙂\n}\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    CHECK(lsp_doc_utf8(f->doc) == (strcmp(flag, "--utf16") != 0));
+    Rng rng = rng_seed(5);
+    static const char *words[] = {"x", "", "日", "🙂🙂", "\n", "two words", "é\n\n"};
+    for (int round = 0; round < 60; round++) {
+        for (u32 n = rng_below(&rng, 12); n > 0; n--) {
+            u32 len = buf_len(f->buf), start = rng_below(&rng, len + 1);
+            buf_edit(f->buf, start, MIN(len, start + rng_below(&rng, 9)),
+                     str_from_cstr(words[rng_below(&rng, ARRAY_LEN(words))]));
+            if (rng_below(&rng, 8) == 0) buf_undo(f->buf);
+            if (rng_below(&rng, 8) == 0) lsp_poll(f->mgr);
+        }
+        CHECK_STR(server_text(f), rope_to_str(buf_text(f->buf), f->arena));
+    }
+    // More separate changes than are worth describing one by one, and a
+    // message large enough to be parsed on the pool.
+    char *big = arena_push(f->arena, 120001, 1);
+    memset(big, 'a', 120000);
+    for (int i = 99; i < 120000; i += 100) big[i] = '\n';
+    buf_edit(f->buf, 0, buf_len(f->buf), (Str){big, 120000});
+    CHECK_EQ(server_text(f).len, 120000);
+    for (u32 i = 1200; i-- > 0;) buf_edit(f->buf, i * 100, i * 100, S("日"));
+    CHECK_STR(server_text(f), rope_to_str(buf_text(f->buf), f->arena));
+    teardown(f);
+}
+
+TEST(lsp_sync_utf8) {
+    check_sync("--utf8");
+}
+TEST(lsp_sync_utf16) {
+    check_sync("--utf16");
+}
+TEST(lsp_sync_full) {
+    check_sync("--full");
+}
+
+TEST(lsp_diagnostics_follow_text) {
+    Fixture *f = setup("--utf16", S("日 ok\n🙂 BAD\n"));
+    u32 errors, warnings;
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 1));
+    LspDiagnostic *d;
+    u32 bad = (u32)str_find(rope_to_str(buf_text(f->buf), f->arena), S("BAD"));
+    CHECK_EQ(lsp_diagnostics(f->doc, f->arena, &d), 1);
+    CHECK_EQ(d[0].start, bad);
+    CHECK_EQ(d[0].end, bad + 3);
+    CHECK_STR(d[0].message, S("this is bad"));
+    // Without another word from the server, it moves with its text.
+    buf_edit(f->buf, 0, 0, S("new line 🙂\n"));
+    CHECK_EQ(lsp_diagnostics(f->doc, f->arena, &d), 1);
+    CHECK_EQ(d[0].start, bad + 14);
+    LspProblem *p;
+    CHECK_EQ(lsp_problems(f->mgr, f->arena, &p), 1);
+    CHECK_EQ(p[0].pos.row, 2);
+    CHECK_STR(p[0].path, S("/tmp/a b.c"));
+    // Fixing the text clears it.
+    buf_edit(f->buf, bad + 14, bad + 17, S("fine"));
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 0));
+    teardown(f);
+}
+
+TEST(lsp_requests) {
+    Fixture *f = setup("--utf16", S("日 alpha(BAD) MACRO\n🙂 alpha MACRO\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    CHECK(lsp_doc_can(f->doc, "hoverProvider"));
+    CHECK(!lsp_doc_can(f->doc, "codeLensProvider"));
+    CHECK(lsp_doc_trigger(f->doc, "completionProvider", '.'));
+    CHECK(!lsp_doc_trigger(f->doc, "completionProvider", 'x'));
+
+    ASK(f, lsp_request_at(f->doc, "textDocument/hover", 5, NO_EXTRA, on_reply, f, 0));
+    CHECK_STR(lsp_parse_markup(json_get(f->reply.result, "contents"), f->arena), S("word alpha"));
+
+    LspLocation *loc;
+    ASK(f, lsp_request_at(f->doc, "textDocument/references", 5, NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_locations(f->doc, f->reply.result, f->arena, &loc), 2);
+    CHECK_STR(loc[1].path, S("/tmp/a b.c"));
+    Str text = rope_to_str(buf_text(f->buf), f->arena);
+    u32 second = lsp_pos_offset(buf_text(f->buf), loc[1].start);
+    CHECK(str_starts_with(str_sub(text, second, text.len), S("alpha MACRO\n")));
+
+    LspSymbol *sym;
+    ASK(f, lsp_request_doc(f->doc, "textDocument/documentSymbol", NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_symbols(f->doc, f->reply.result, f->arena, &sym), 2);
+    CHECK_STR(sym[1].name, S("inner"));
+    CHECK_EQ(sym[1].depth, 1);
+
+    LspSignature sig;
+    ASK(f, lsp_request_at(f->doc, "textDocument/signatureHelp", 5, NO_EXTRA, on_reply, f, 0));
+    CHECK(lsp_parse_signature(f->reply.result, f->arena, &sig));
+    CHECK_STR(str_sub(sig.label, sig.param_start, sig.param_end), S("int b"));
+
+    // Code actions carry the diagnostics they are about.
+    u32 errors, warnings;
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 1));
+    u32 bad = (u32)str_find(text, S("BAD"));
+    ASK(f, lsp_request_code_actions(f->doc, bad, bad, on_reply, f, 0));
+    CHECK_STR(json_str(json_get(json_at(f->reply.result, 0), "title"), S("")), S("Fix 1"));
+    LspWorkspaceEdit we;
+    CHECK(lsp_parse_workspace_edit(json_get(json_at(f->reply.result, 0), "edit"), false, f->arena,
+                                   &we));
+    CHECK_EQ(we.count, 1);
+    // A command's effect comes back as an edit request from the server.
+    JsonValue *command = json_at(f->reply.result, 1);
+    Arena *keep = f->kept;
+    f->kept = NULL;
+    ASK(f, lsp_request_value(f->doc, "workspace/executeCommand", command, on_reply, f, 0));
+    arena_free(keep);
+    CHECK(str_starts_with(rope_to_str(buf_text(f->buf), f->arena), S("LOUD ")));
+
+    // A reply knows whether the text moved on since the question.
+    CHECK(f->reply.error.len == 0);
+    u32 before = f->replies;
+    lsp_request_doc(f->doc, "textDocument/formatting", NO_EXTRA, on_reply, f, 0);
+    buf_edit(f->buf, 0, 0, S("x"));
+    WAIT_FOR(f, f->replies > before);
+    CHECK(!f->reply.doc_unchanged && !f->reply.all_unchanged);
+    ASK(f, lsp_request_doc(f->doc, "textDocument/formatting", NO_EXTRA, on_reply, f, 0));
+    CHECK(f->reply.doc_unchanged && f->reply.all_unchanged);
+
+    // A cancelled request never answers.
+    before = f->replies;
+    lsp_cancel(f->doc, lsp_request_at(f->doc, "textDocument/hover", 5, NO_EXTRA, on_reply, f, 0));
+    server_text(f);
+    CHECK_EQ(f->replies, before + 1);
+    teardown(f);
+}
+
+typedef struct TokenResult {
+    u32 count, start;
+    u8 style;
+    bool done;
+} TokenResult;
+
+static void on_tokens(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    TokenResult *r = user;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspToken *tok;
+    r->count = lsp_parse_tokens(reply, scratch.arena, &tok);
+    if (r->count > 1) r->start = tok[1].start, r->style = tok[1].style;
+    r->done = true;
+    scratch_end(scratch);
+}
+
+TEST(lsp_semantic_tokens) {
+    Fixture *f = setup("--utf16", S("日 MACRO\n\n🙂é MACRO\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    TokenResult r = {0};
+    lsp_request_doc(f->doc, "textDocument/semanticTokens/full", NO_EXTRA, on_tokens, &r, 0);
+    WAIT_FOR(f, r.done);
+    CHECK_EQ(r.count, 2);
+    CHECK_EQ(r.start, 18);
+    CHECK_EQ(r.style, SYN_constant);
+    teardown(f);
+}
+
+TEST(lsp_rename_across_documents) {
+    Fixture *f = setup("--utf8", S("int alpha = 1;\nalpha++;\n"));
+    f->buf2 = buf_new(1, S("extern int alpha;\n"));
+    f->doc2 = lsp_doc_open(f->mgr, S("c"), "/tmp/b.c", f->buf2);
+    WAIT_FOR(f, lsp_doc_ready(f->doc) && lsp_doc_ready(f->doc2));
+    ASK(f, lsp_request_at(f->doc, "textDocument/rename", 5, (LspExtra){"newName", S("\"beta\"")},
+                          on_reply, f, 0));
+    LspWorkspaceEdit we;
+    CHECK(lsp_parse_workspace_edit(f->reply.result, true, f->arena, &we));
+    CHECK_EQ(we.count, 2);
+    Buffer *bufs[] = {f->buf, f->buf2};
+    for (u32 i = 0; i < we.count && i < 2; i++) {
+        Replacement *r;
+        CHECK(lsp_resolve_edits(buf_text(bufs[i]), we.files[i].edits, we.files[i].count, f->arena,
+                                &r));
+        Editor *ed = editor_new(bufs[i]);
+        editor_apply(ed, r, we.files[i].count);
+        editor_free(ed);
+    }
+    CHECK_STR(rope_to_str(buf_text(f->buf), f->arena), S("int beta = 1;\nbeta++;\n"));
+    CHECK_STR(rope_to_str(buf_text(f->buf2), f->arena), S("extern int beta;\n"));
+    // One undo step per buffer, recognisable on both stacks.
+    u64 id = buf_undo_id(f->buf);
+    CHECK(id != 0 && buf_redo_id(f->buf) == 0);
+    buf_undo(f->buf);
+    CHECK_EQ(buf_redo_id(f->buf), id);
+    CHECK_EQ(buf_undo_id(f->buf), 0);
+    CHECK_STR(rope_to_str(buf_text(f->buf), f->arena), S("int alpha = 1;\nalpha++;\n"));
+    teardown(f);
+}
+
+TEST(lsp_restarts_after_crash) {
+    Fixture *f = setup("--utf8", S("one BAD\n"));
+    u32 errors, warnings;
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 1));
+    ASK(f, lsp_request_doc(f->doc, "fake/crash", NO_EXTRA, on_reply, f, 0));
+    CHECK(f->reply.error.len > 0); // pending requests are answered with an error
+    CHECK(!lsp_doc_ready(f->doc));
+    lsp_diagnostic_counts(f->doc, &errors, &warnings);
+    CHECK_EQ(errors, 0);
+    buf_edit(f->buf, 0, 0, S("while it was away 日\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    CHECK_STR(server_text(f), rope_to_str(buf_text(f->buf), f->arena));
+    CHECK(f->messages >= 1);
+    lsp_restart(f->mgr);
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    CHECK_STR(server_text(f), rope_to_str(buf_text(f->buf), f->arena));
+    teardown(f);
+}
+
+TEST(lsp_unknown_server) {
+    Arena *a = arena_new(0);
+    LspManager *mgr = lsp_new((LspHost){0}, "/tmp", NULL, NULL);
+    lsp_configure(mgr, json_parse(a,
+                                  S("{\"c\":{\"command\":[\"no-such-server\"]},"
+                                    "\"rust\":{\"enabled\":false},"
+                                    "\"zig\":{\"command\":[\"/bin/cat\"]}}"),
+                                  NULL));
+    Buffer *buf = buf_new(1, S(""));
+    CHECK(lsp_doc_open(mgr, S("c"), "/tmp/x.c", buf) == NULL);
+    CHECK(lsp_doc_open(mgr, S("rust"), "/tmp/x.rs", buf) == NULL);
+    CHECK(lsp_doc_open(mgr, S("cobol"), "/tmp/x.cob", buf) == NULL);
+    // Something that is no language server at all: it only echoes.
+    LspDoc *doc = lsp_doc_open(mgr, S("zig"), "/tmp/x.zig", buf);
+    CHECK(doc != NULL);
+    for (int i = 0; i < 50; i++) lsp_poll(mgr), os_sleep_ms(1);
+    CHECK(!lsp_doc_ready(doc));
+    lsp_doc_close(doc);
+    lsp_free(mgr);
+    buf_free(buf);
+    arena_free(a);
+}
+
+TEST(lsp_uris) {
+    Arena *a = arena_new(0);
+    CHECK_STR(lsp_path_to_uri(a, S("/tmp/a b/é+.c")), S("file:///tmp/a%20b/%C3%A9%2B.c"));
+    CHECK_STR(lsp_uri_to_path(a, S("file:///tmp/a%20b/%c3%a9%2B.c")), S("/tmp/a b/é+.c"));
+    CHECK_STR(lsp_uri_to_path(a, S("file://localhost/x%")), S("/x%"));
+    CHECK_EQ(lsp_uri_to_path(a, S("untitled:x")).len, 0);
+    CHECK_EQ(lsp_uri_to_path(a, S("file:///a%00b")).len, 0);
+    arena_free(a);
+}
+
+TEST(lsp_edits_are_sorted_and_checked) {
+    Arena *a = arena_new(0);
+    Rope text = rope_from_str(S("abc\ndef\n"));
+    LspTextEdit edits[] = {{{1, 0, true}, {1, 3, true}, S("X")},
+                           {{0, 1, true}, {0, 1, true}, S("1")},
+                           {{0, 1, true}, {0, 1, true}, S("2")},
+                           {{0, 1, true}, {0, 2, true}, S("3")}};
+    Replacement *r;
+    CHECK(lsp_resolve_edits(&text, edits, 4, a, &r));
+    CHECK_STR(r[0].text, S("1"));
+    CHECK_STR(r[1].text, S("2"));
+    CHECK_STR(r[2].text, S("3"));
+    CHECK_EQ(r[3].start, 4);
+    edits[0] = (LspTextEdit){{0, 0, true}, {0, 3, true}, S("overlap")};
+    CHECK(!lsp_resolve_edits(&text, edits, 4, a, &r));
+    rope_free(&text);
+    arena_free(a);
+}
+
+TEST(snippets) {
+    Arena *a = arena_new(0);
+    Snippet s =
+        snippet_parse(a, S("for (${1:i} = 0; $1 < ${2:n}; $1++) {\n\t$0\n}"), S("  "), S("    "));
+    CHECK_STR(s.text, S("for (i = 0; i < n; i++) {\n      \n  }"));
+    CHECK_EQ(s.count, 5);
+    CHECK_EQ(s.stops[2].number, 1);
+    CHECK_EQ(s.stops[3].number, 2);
+    CHECK_EQ(s.stops[4].number, 0);
+    s = snippet_parse(a, S("\\$x $ ${ a\\\\ ${1|one,two|} ${VAR:def} $VAR ${3:a${4:b}}"), S(""),
+                      S("\t"));
+    CHECK_STR(s.text, S("$x $ ${ a\\ one def  ab"));
+    CHECK_EQ(s.count, 4);
+    arena_free(a);
+}
+
+TEST(editor_completion) {
+    Arena *a = arena_new(0);
+    Buffer *b = buf_new(1, S("  comXX\n  com\n"));
+    Editor *ed = editor_new(b);
+    editor_set_cursor(ed, 5);
+    Snippet s = editor_expand_snippet(ed, a, S("call(${1:int a}, ${2:b}) {\n\t$0\n}"));
+    editor_complete(ed, 3, 2, &s);
+    CHECK_STR(rope_to_str(buf_text(b), a), S("  call(int a, b) {\n      \n  }\n  com\n"));
+    // The first placeholder is selected; typing replaces it, Tab goes on.
+    editor_type(ed, S("1"));
+    editor_type(ed, S("2"));
+    CHECK(editor_snippet_next(ed, false));
+    CHECK(editor_snippet_next(ed, true));
+    CHECK_EQ(editor_primary(ed).end - editor_primary(ed).start, 2); // "12"
+    CHECK(editor_snippet_next(ed, false));
+    editor_type(ed, S("y"));
+    CHECK(editor_snippet_next(ed, false));
+    editor_type(ed, S("z"));
+    CHECK(!editor_snippet_next(ed, false));
+    CHECK_STR(rope_to_str(buf_text(b), a), S("  call(12, y) {\n      z\n  }\n  com\n"));
+    // The whole completion is one undo step.
+    for (int i = 0; i < 4; i++) editor_undo(ed);
+    CHECK_STR(rope_to_str(buf_text(b), a), S("  comXX\n  com\n"));
+    // Several cursors: the same word is completed at each.
+    editor_set_cursor(ed, 13);
+    editor_add_selection(ed, 5, 5);
+    s = editor_expand_snippet(ed, a, S("done($1)"));
+    editor_complete(ed, 3, 0, &s);
+    CHECK_STR(rope_to_str(buf_text(b), a), S("  done()XX\n  done()\n"));
+    CHECK(!editor_snippet_next(ed, false));
+    editor_free(ed);
+    buf_free(b);
+    arena_free(a);
+}

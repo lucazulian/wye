@@ -1,0 +1,3 @@
+int assist(int a) {
+    return a;
+}

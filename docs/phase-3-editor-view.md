@@ -97,7 +97,7 @@ returns the original document.
 - **Text input and IME**: committed text goes through `editor_type`. Text being composed is
   drawn at the cursor, underlined, and the window system is told where the cursor is so the
   candidate window appears next to it.
-- **Mouse**: click places the cursor, shift-click extends, alt- or cmd-click adds a cursor,
+- **Mouse**: click places the cursor, shift-click extends, alt-click adds a cursor (cmd-click goes to the definition since phase 6),
   double click selects a word and triple click a line, dragging extends by the same unit and
   scrolls when it leaves the view; the gutter selects lines.
 - **Autoscroll** keeps the primary cursor in view with a three-line margin.

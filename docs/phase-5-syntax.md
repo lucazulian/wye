@@ -185,6 +185,8 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
 - Comments are not set in italic; only Markdown emphasis, strong text and titles use the
   font variants. A font given in `settings.json` gets variants only if its files are named
   the usual way.
-- No semantic highlighting: that comes from a language server, in phase 6.
-- On Linux only the headless modules have been built and tested (Ubuntu 24.04, arm64, clang
-  and gcc, in a container). The graphical application has never run there.
+- Colors that need the meaning of a name come from a language server, since
+  [phase 6](phase-6-lsp.md).
+- On Linux the headless modules are tested on Ubuntu 24.04 (arm64, clang and gcc). The
+  application was first run there in phase 6, on Debian 13 in a container with a virtual
+  display and software rendering; never yet on a real desktop.

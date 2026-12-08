@@ -1,0 +1,213 @@
+// language/lsp: the Language Server Protocol client.
+//
+//   LspManager  starts one server per command, restarts it when it crashes,
+//               and keeps the diagnostics of every file
+//   LspDoc      one open file, kept in step with its buffer
+//
+// Headless, and driven from the main thread: lsp_poll sends what changed and
+// runs the callbacks of the replies that arrived. Offsets given to requests
+// and taken from replies are byte offsets; the protocol's row and column
+// positions stay inside this module and LspPos.
+#ifndef WYE_LSP_H
+#define WYE_LSP_H
+
+#include "base/arena.h"
+#include "base/base.h"
+#include "base/json.h"
+#include "base/pool.h"
+#include "base/str.h"
+#include "text/buffer.h"
+
+typedef struct LspManager LspManager;
+typedef struct LspDoc LspDoc;
+
+// A protocol position. col counts bytes or UTF-16 units, as the server chose.
+typedef struct LspPos {
+    u32 row, col;
+    bool utf8;
+} LspPos;
+
+u32 lsp_pos_offset(const Rope *text, LspPos pos);
+
+typedef struct LspTextEdit {
+    LspPos start, end;
+    Str text; // '\n' line endings
+} LspTextEdit;
+
+typedef struct LspFileEdit {
+    Str path;
+    i64 version; // of the document the edit was made for; -1 when not given
+    LspTextEdit *edits;
+    u32 count;
+} LspFileEdit;
+
+typedef struct LspWorkspaceEdit {
+    LspFileEdit *files; // one entry per file
+    u32 count;
+    bool unsupported; // also asks to create, rename or delete files
+} LspWorkspaceEdit;
+
+typedef struct LspHost {
+    void *user;
+    // From another thread: something arrived, call lsp_poll.
+    void (*wake)(void *user);
+    // A message for the person, from or about a server.
+    void (*message)(void *user, Str text);
+    // A server asks for an edit (the effect of a code action's command).
+    bool (*apply_edit)(void *user, const LspWorkspaceEdit *edit);
+} LspHost;
+
+// log_dir (may be NULL) gets each server's stderr. Large messages are parsed
+// on the pool when there is one.
+LspManager *lsp_new(LspHost host, const char *root, const char *log_dir, ThreadPool *pool);
+void lsp_free(LspManager *mgr);
+// Replaces the configuration: the built-in servers, overridden by
+//   { "c": { "command": ["clangd", "--log=error"], "enabled": true,
+//            "initialization_options": {}, "settings": {} } }
+// `config` may be NULL. True when it changed: documents must then be closed
+// and opened again to reach their new servers, and lsp_restart called.
+bool lsp_configure(LspManager *mgr, const JsonValue *config);
+void lsp_restart(LspManager *mgr);
+// Once per loop. True when something worth a redraw happened.
+bool lsp_poll(LspManager *mgr);
+
+// Starts following a buffer. NULL when no server is configured or installed
+// for the language.
+LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *buf);
+void lsp_doc_close(LspDoc *doc);
+void lsp_doc_saved(LspDoc *doc);
+// The server has the document and answers requests.
+bool lsp_doc_ready(const LspDoc *doc);
+// "clangd", "clangd: starting", "clangd: indexing 40%", "clangd: stopped".
+Str lsp_doc_status(const LspDoc *doc, Arena *arena);
+// Whether the server offers something: "hoverProvider", "renameProvider.prepareProvider".
+bool lsp_doc_can(const LspDoc *doc, const char *capability);
+// Whether typing c asks for completion or signature help (by provider name).
+bool lsp_doc_trigger(const LspDoc *doc, const char *provider, char c);
+bool lsp_doc_utf8(const LspDoc *doc);
+
+// --- diagnostics ---
+
+typedef enum LspSeverity { LSP_ERROR = 1, LSP_WARNING, LSP_INFO, LSP_HINT } LspSeverity;
+
+typedef struct LspDiagnostic {
+    u32 start, end;
+    LspSeverity severity;
+    Str message;
+} LspDiagnostic;
+
+// Diagnostics of an open document, where its text is now, in text order.
+u32 lsp_diagnostics(const LspDoc *doc, Arena *arena, LspDiagnostic **out);
+void lsp_diagnostic_counts(const LspDoc *doc, u32 *errors, u32 *warnings);
+
+typedef struct LspProblem {
+    Str path; // absolute
+    LspPos pos;
+    LspSeverity severity;
+    Str message;
+} LspProblem;
+// Every diagnostic the servers have reported, open files or not.
+u32 lsp_problems(const LspManager *mgr, Arena *arena, LspProblem **out);
+
+// --- requests ---
+
+typedef struct LspReply {
+    LspDoc *doc;
+    const JsonValue *result; // NULL for an error or a null result
+    Str error;               // empty when the request succeeded
+    BufferSnapshot at;       // the document when the request was sent
+    bool doc_unchanged;      // its text is still that
+    bool all_unchanged;      // and so is the text of every other open document
+    Arena *arena;            // holds result: see lsp_reply_keep
+} LspReply;
+
+typedef void (*LspCallback)(void *user, u64 tag, LspReply *reply);
+// Takes over the memory of the result, so it outlives the callback.
+Arena *lsp_reply_keep(LspReply *reply);
+
+// An extra member of the request's parameters, its value already encoded.
+typedef struct LspExtra {
+    const char *key;
+    Str json;
+} LspExtra;
+
+// Requests return an id, or 0 when the server cannot take them now. The
+// callback runs exactly once, unless the request is cancelled or the document
+// is closed first. Callbacks must not close documents.
+u64 lsp_request_doc(LspDoc *doc, const char *method, LspExtra extra, LspCallback fn, void *user,
+                    u64 tag);
+u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
+                   void *user, u64 tag);
+u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
+                      LspCallback fn, void *user, u64 tag);
+// With a value taken from an earlier reply as parameters (".../resolve").
+u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
+                      void *user, u64 tag);
+// Code actions for a range, with the diagnostics it touches as context.
+u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag);
+void lsp_cancel(LspDoc *doc, u64 id);
+
+// --- reading replies (lsp_parse.c) ---
+// Strings point into the reply or the arena.
+
+typedef struct LspLocation {
+    Str path;
+    LspPos start, end;
+} LspLocation;
+u32 lsp_parse_locations(const LspDoc *doc, const JsonValue *v, Arena *arena, LspLocation **out);
+
+typedef struct LspCompletionItem {
+    Str label, detail, filter, sort, insert;
+    Str documentation;
+    u32 kind;
+    bool snippet, has_range, deprecated;
+    u32 start, end;              // what to replace, in the snapshot of the request
+    const JsonValue *additional; // additionalTextEdits, or NULL
+    const JsonValue *raw;        // for completionItem/resolve
+} LspCompletionItem;
+u32 lsp_parse_completion(const LspReply *reply, Arena *arena, LspCompletionItem **out,
+                         bool *incomplete);
+// Plain text of a hover or a documentation field (strings, marked strings, markup).
+Str lsp_parse_markup(const JsonValue *v, Arena *arena);
+
+typedef struct LspSignature {
+    Str label, documentation;
+    u32 param_start, param_end; // the active parameter, in label; equal when none
+    u32 index, count;           // which overload this is
+} LspSignature;
+bool lsp_parse_signature(const JsonValue *v, Arena *arena, LspSignature *out);
+
+typedef struct LspSymbol {
+    Str name, detail;
+    LspPos pos;
+    u32 depth;
+} LspSymbol;
+u32 lsp_parse_symbols(const LspDoc *doc, const JsonValue *v, Arena *arena, LspSymbol **out);
+
+typedef struct LspHint {
+    u32 offset; // in the snapshot of the request
+    Str text;
+} LspHint;
+u32 lsp_parse_hints(const LspReply *reply, Arena *arena, LspHint **out);
+
+typedef struct LspToken {
+    u32 start, end; // in the snapshot of the request
+    u8 style;       // SyntaxStyle
+} LspToken;
+u32 lsp_parse_tokens(const LspReply *reply, Arena *arena, LspToken **out);
+
+bool lsp_parse_workspace_edit(const JsonValue *v, bool utf8, Arena *arena, LspWorkspaceEdit *out);
+// A TextEdit[]; false when it is malformed.
+bool lsp_parse_text_edits(const JsonValue *v, bool utf8, Arena *arena, LspTextEdit **out,
+                          u32 *count);
+// Turns edits into replacements for `text`, sorted by position. False when
+// they overlap or are malformed.
+bool lsp_resolve_edits(const Rope *text, const LspTextEdit *edits, u32 count, Arena *arena,
+                       Replacement **out);
+
+Str lsp_path_to_uri(Arena *arena, Str path);
+// Empty for anything but a file:// URI.
+Str lsp_uri_to_path(Arena *arena, Str uri);
+bool lsp_parse_pos(const JsonValue *v, bool utf8, LspPos *out);
+
+#endif

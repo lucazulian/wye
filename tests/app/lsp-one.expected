@@ -1,0 +1,7 @@
+// added
+int assist(int a);
+int v = compute(1, 2);
+GOOD
+int main(void) {
+    return assist(1);
+}

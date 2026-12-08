@@ -1,0 +1,11 @@
+# The guest: types at the end, then saves its own copy for comparison.
+wait-for shared line
+key cmd-down
+text guest ready\n
+text from the guest, done
+wait-for from the host, done
+key cmd-shift-s
+text guest.txt
+key enter
+wait 300
+quit

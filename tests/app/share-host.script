@@ -1,0 +1,8 @@
+# The host of the two-instance test: types at the top while the guest types below.
+wait-for guest ready
+key cmd-up
+text from the host, done\n
+wait-for from the guest, done
+key cmd-s
+wait 300
+quit

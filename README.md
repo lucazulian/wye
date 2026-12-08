@@ -8,7 +8,8 @@ operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
 [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
 agent workspace features of Delta.
 
-Phases 0 to 5 are implemented. Today Wye is a code editor with a project workspace: syntax
+Phases 0 to 6 are implemented. Today Wye is a code editor with a project workspace: completion,
+diagnostics, navigation, rename and formatting from language servers (clangd and others), syntax
 highlighting, folding, outline and indentation from tree-sitter (C, C++, Rust, JavaScript,
 TypeScript, Python, Bash, JSON, YAML, TOML, Markdown),
 file tree, fuzzy file finder, command palette, panes and tabs, multiple cursors, find and
@@ -22,8 +23,10 @@ collaborative one.
 | 2 | [Rendering](docs/phase-2-rendering.md) | done |
 | 3 | [Editor view](docs/phase-3-editor-view.md) | done, needs hands-on use |
 | 4 | [UI and workspace](docs/phase-4-ui-workspace.md) | done, needs a week of real use |
+| 4+ | [Early collaboration test](docs/early-collaboration.md) | done |
 | 5 | [Syntax](docs/phase-5-syntax.md) | done; exit criterion met in part |
-| 6+ | [Plan](docs/PROMPT.md) | not started |
+| 6 | [Language servers](docs/phase-6-lsp.md) | done |
+| 7+ | [Plan](docs/PROMPT.md) | not started |
 
 ## Building
 
@@ -38,6 +41,9 @@ make                 # build with ASan + UBSan             -> build/debug
 make test            # unit tests + fuzz smoke tests under ASan/UBSan, then under TSan
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
+make smoke-lsp       # the same for language server features, with a scripted server
+make smoke-share     # two instances editing one file over a socket
+make lsp             # check the language server client with the installed clangd
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
@@ -49,6 +55,7 @@ make converge        # the long CRDT convergence run (DURATION=seconds, default 
 build/release/wye .                             # open a folder as a project
 build/release/wye src/text/buffer.c             # open one file
 build/release/wye --demo-peer file              # a simulated second replica types along
+build/release/wye --host /tmp/s file            # share a file with a second wye (--join /tmp/s)
 build/release/wye --bench 10 big-file.c         # auto-scroll, print frame statistics
 build/release/wye --hidden --script s.txt .     # feed scripted input (for checks)
 ```
@@ -64,9 +71,11 @@ always on.
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
                regular expressions, fuzzy matching, JSON
-src/platform   os.c: clock and files (headless) / window_sdl.c: window, events, timers, clipboard
+src/platform   headless: clock, files, child processes, streams, file watching
+               window_sdl.c: window, events, timers, clipboard
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff
-src/language   tree-sitter: language registry, syntax trees, highlighting, outline
+src/language   tree-sitter (registry, syntax trees, highlighting, outline), LSP client, snippets
+src/collab     one buffer shared between two processes over a socket
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout

@@ -6,10 +6,14 @@
 //     --line N           open the file with the cursor on line N
 //     --no-session       neither restore nor save the session
 //     --demo-peer        simulate a second replica typing in the first file
+//     --host SOCKET      share the file with another wye on this machine
+//     --join SOCKET      edit the file another wye is sharing
+//     --no-lsp           do not start language servers
 //     --continuous       redraw every refresh even when nothing changes
 //     --no-vsync         do not wait for the display (benchmarking)
 //     --bench SECONDS    auto-scroll for SECONDS, print frame statistics, exit
 //     --bench-type       with --bench: type in the middle of the file instead of scrolling
+//     --bench-lsp        with --bench: keep language servers running
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
 //     --script FILE      feed input events from a file (see "scripted input" below)
 //     --hidden           do not show the window (scripts and screenshots)
@@ -105,6 +109,7 @@ static void handle_event(App *app, const Event *ev) {
         break;
     case EV_SCROLL: {
         app->dirty = true;
+        assist_close(app);
         Picker *p = &app->picker;
         if (p->open) {
             if (ev->scroll_y != 0) picker_move(app, ev->scroll_y > 0 ? 1 : -1);
@@ -144,6 +149,7 @@ static void handle_event(App *app, const Event *ev) {
     case EV_MOUSE_DOWN: {
         app->dirty = true;
         if (ev->button != 1 && ev->button != 2) break;
+        if (assist_mouse_down(app, ev)) break;
         if (panels_mouse_down(app, ev)) break;
         Pane *pane = pane_at(app->root_pane, ev->x, ev->y);
         if (!pane || !pane->tabs.len || ev->button != 1) break;
@@ -151,12 +157,25 @@ static void handle_event(App *app, const Event *ev) {
         app->focus = FOCUS_EDITOR;
         Tab *t = pane->tabs.items[pane->active];
         editor_set_time(t->ed, app->now_ns / 1000000);
+#ifdef __APPLE__
+        const u32 cmd = MOD_SUPER;
+#else
+        const u32 cmd = MOD_CTRL;
+#endif
+        if ((ev->mods & cmd) && rect_contains(pane->content, ev->x, ev->y)) {
+            editor_set_cursor(t->ed, eview_hit(&t->view, ev->x, ev->y));
+            app_run_action(app, "go-to-definition");
+            break;
+        }
         eview_mouse_down(&t->view, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0,
-                         (ev->mods & (MOD_ALT | MOD_SUPER)) != 0);
+                         (ev->mods & MOD_ALT) != 0);
         app->drag_tab = t;
         break;
     }
     case EV_MOUSE_MOVE:
+        app->assist.mouse_x = ev->x;
+        app->assist.mouse_y = ev->y;
+        app->assist.mouse_ns = app->now_ns;
         if (app->drag_sidebar) {
             app->sidebar_w = CLAMP(ev->x, 120 * app->scale, (f32)app->fb_w * 0.6f);
             app->dirty = true;
@@ -197,9 +216,11 @@ static void handle_event(App *app, const Event *ev) {
 //   text some words        committed text; \n and \t are understood
 //   click X Y [N] [mods]   a press and release at X,Y (points), N clicks
 //   drag X1 Y1 X2 Y2       press, move, release
+//   move X Y               move the pointer
 //   scroll X Y DY          scroll by DY points at X,Y
 //   action NAME            run a named action directly
 //   wait MS                let time pass (and frames draw)
+//   wait-for TEXT          wait until the active file contains TEXT (20 s at most)
 //   shot PATH              save a screenshot (BMP) of the next frame
 //   quit                   exit without asking
 // Lines starting with # are comments.
@@ -208,7 +229,8 @@ typedef struct Script {
     char *text;
     usize pos;
     u64 wait_until_ns;
-    char shot[512]; // screenshot to take after the next frame
+    char expect[128]; // text waited for, until wait_until_ns
+    char shot[512];   // screenshot to take after the next frame
     bool active;
 } Script;
 
@@ -239,7 +261,10 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
                  {"backspace", KEY_BACKSPACE},
                  {"delete", KEY_DELETE},
                  {"escape", KEY_ESCAPE},
-                 {"space", ' '}};
+                 {"space", ' '},
+                 {"f2", KEY_F2},
+                 {"f8", KEY_F8},
+                 {"f12", KEY_F12}};
     *mods = 0;
     const char *p = keys;
     for (;;) {
@@ -280,6 +305,23 @@ static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32
                 .clicks = clicks,
                 .mods = mods};
     handle_event(app, &ev);
+}
+
+// Whether the script has to wait before its next command.
+static bool script_waits(App *app, Script *s) {
+    if (s->shot[0]) return true;
+    if (s->expect[0]) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Tab *t = app_active_tab(app);
+        Str text = t ? rope_to_str(buf_text(t->od->doc->buf), scratch.arena) : S("");
+        bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
+        scratch_end(scratch);
+        if (!found && app->now_ns < s->wait_until_ns) return true;
+        if (!found) fprintf(stderr, "script: \"%s\" never appeared\n", s->expect);
+        s->expect[0] = 0;
+        s->wait_until_ns = 0;
+    }
+    return app->now_ns < s->wait_until_ns;
 }
 
 // Runs the next command. Returns false when the script is finished.
@@ -351,6 +393,10 @@ static bool script_step(App *app, Script *s) {
                 script_mouse(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
                              y1 + (y2 - y1) * (f32)i / 4, 1, 0);
             script_mouse(app, EV_MOUSE_UP, x2, y2, 1, 0);
+        } else if (!strcmp(cmd, "move")) {
+            f32 x = 0, y = 0;
+            sscanf(arg, "%f %f", &x, &y);
+            script_mouse(app, EV_MOUSE_MOVE, x, y, 0, 0);
         } else if (!strcmp(cmd, "scroll")) {
             f32 x = 0, y = 0, dy = 0;
             sscanf(arg, "%f %f %f", &x, &y, &dy);
@@ -364,6 +410,9 @@ static bool script_step(App *app, Script *s) {
             app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
             s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
+        } else if (!strcmp(cmd, "wait-for")) {
+            snprintf(s->expect, sizeof s->expect, "%s", arg);
+            s->wait_until_ns = app->now_ns + 20000000000ull;
         } else if (!strcmp(cmd, "shot")) {
             snprintf(s->shot, sizeof s->shot, "%s", arg);
         } else if (!strcmp(cmd, "quit")) {
@@ -448,6 +497,14 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->screenshot = argv[++i];
         else if (!strcmp(a, "--script") && has_value)
             opt->script = argv[++i];
+        else if (!strcmp(a, "--host") && has_value)
+            opt->host = argv[++i];
+        else if (!strcmp(a, "--join") && has_value)
+            opt->join = argv[++i];
+        else if (!strcmp(a, "--bench-lsp"))
+            opt->bench_lsp = true;
+        else if (!strcmp(a, "--no-lsp"))
+            opt->no_lsp = true;
         else if (!strcmp(a, "--line") && has_value)
             opt->start_line = (u32)atoi(argv[++i]);
         else if (!strcmp(a, "--continuous"))
@@ -468,7 +525,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
                     "           [--continuous] [--no-vsync] [--bench SECONDS] [--screenshot PATH]\n"
-                    "           [--script FILE] [file or folder]\n");
+                    "           [--script FILE] [--host SOCKET] [--join SOCKET] [--no-lsp] [file "
+                    "or folder]\n");
             return false;
         } else
             opt->path = a;
@@ -491,6 +549,7 @@ int main(int argc, char **argv) {
     if (!parse_args(argc, argv, &app.opt)) return 2;
     // Benchmarks and screenshots must not depend on, or disturb, a real session.
     if (app.opt.bench_seconds > 0 || app.opt.screenshot) app.opt.no_session = true;
+    if (app.opt.bench_seconds > 0 && !app.opt.bench_lsp) app.opt.no_lsp = true;
 
     app.window = window_open((WindowOptions){.title = "Wye",
                                              .width = 1200,
@@ -567,8 +626,7 @@ int main(int argc, char **argv) {
         app.now_ns = os_now_ns();
         while (window_poll(app.window, &ev)) handle_event(&app, &ev);
         pool_run_main(app.pool);
-        if (script.active && !script.shot[0] && app.now_ns >= script.wait_until_ns &&
-            !script_step(&app, &script))
+        if (script.active && !script_waits(&app, &script) && !script_step(&app, &script))
             script.active = false;
         // In the typing benchmark the tick runs after the keystroke, inside the
         // timed frame, as it does after a real key event.
