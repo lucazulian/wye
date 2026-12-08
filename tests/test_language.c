@@ -180,6 +180,102 @@ TEST(syntax_python_json) {
     arena_free(a);
 }
 
+// The targets a ▶ runs: not special targets, pattern rules or recipe lines;
+// and the commands of a recipe are shell.
+TEST(syntax_makefile_runnables) {
+    Buffer *b = buf_new(1, S(".PHONY: all clean\nall: app lib\n\n%.o: %.c\n\tcc -c $<\n\n"
+                             "clean:\n\trm -f app\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("dir/Makefile")), NULL);
+    Arena *a = arena_new(0);
+    Runnables runs = {0};
+    syntax_runnables(syn, a, &runs);
+    CHECK_EQ(runs.len, 2);
+    if (runs.len == 2) {
+        CHECK_STR(runs.items[0].name, S("all")); // the first target of its row
+        CHECK_EQ(runs.items[0].row, 1);
+        CHECK_STR(runs.items[1].name, S("clean"));
+        CHECK_EQ(runs.items[1].row, 6);
+        CHECK_STR(runs.items[1].command, S("make -f {file} {name}"));
+    }
+    CHECK(syntax_layer_count(syn) >= 1); // bash in the recipes
+    array_free(&runs);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+}
+
+TEST(syntax_cmake) {
+    Buffer *b = buf_new(1, S("# build\nproject(demo C)\nfunction(helper name)\n  if(WIN32)\n"
+                             "    message(STATUS \"hi\")\n  endif()\nendfunction()\n"
+                             "add_executable(app main.c)\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("x/CMakeLists.txt")), NULL);
+    CHECK_EQ(style_of(syn, b, "# build"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "message"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "\"hi\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "if"), SYN_keyword);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 2, &end) && end == 6); // the function, to endfunction()
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 3); // project, the function, the executable
+    if (outline.len == 3) CHECK_STR(outline.items[1].name, S("helper"));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    CHECK(registry_for_path(reg(), S("cmake/embed.cmake")) != NULL);
+}
+
+TEST(syntax_awk) {
+    Buffer *b = buf_new(1, S("# totals\nBEGIN { FS = \",\" }\n/^#/ { next }\n"
+                             "$3 > 10 {\n    sum += $3\n    n = length($1)\n}\n"
+                             "function avg(total, count) {\n    return total / count\n}\n"
+                             "END { printf \"%d\\n\", avg(sum, NR) }\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("tools/sum.awk")), NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "# totals"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "BEGIN"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "FS"), SYN_constant); // a built-in variable
+    CHECK_EQ(style_of(syn, b, "\",\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "/^#/"), SYN_string); // a regular expression
+    CHECK_EQ(style_of(syn, b, "next"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "length"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "avg"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "sum"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "10"), SYN_number);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 3, &end) && end == 5); // the rule $3 > 10; its brace stays shown
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 5); // BEGIN, /^#/, $3 > 10, avg, END
+    if (outline.len == 5) CHECK_STR(outline.items[3].name, S("avg"));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    CHECK(registry_for_path(reg(), S("x.gawk")) != NULL);
+}
+
+// Zig's colors hang on regular expressions over names (#match?, from the
+// grammar's #lua-match?): names in capitals are constants, capitalised ones
+// types, and the rest neither.
+TEST(syntax_zig_name_patterns) {
+    Buffer *b = buf_new(1, S("const std = @import(\"std\");\nconst MAX_LEN = 4;\n"
+                             "fn f(p: Point) void {\n    const y = p;\n    _ = y;\n}\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("main.zig")), NULL);
+    CHECK_EQ(style_of(syn, b, "MAX_LEN"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "Point"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "std"), SYN_type); // a module, through @import: as a type
+    CHECK(style_of(syn, b, "y") != SYN_type && style_of(syn, b, "y") != SYN_constant);
+    CHECK(style_of(syn, b, "p:") != SYN_type && style_of(syn, b, "p:") != SYN_constant);
+    syntax_free(syn);
+    buf_free(b);
+}
+
 TEST(syntax_markdown_injections) {
     Buffer *b = buf_new(1, S("# Title\n\nSome *emphasis* and `code`.\n\n```c\nint main(void) "
                              "{ return 0; }\n```\n\n```python\ndef f(): pass\n```\n\n```nope\n"

@@ -16,6 +16,9 @@ int cocoa_menu_click(const char *path);
 bool cocoa_trash(const char *path);
 u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height);
 void cocoa_reveal(const char *path);
+// Whether the event being handled is a scroll with exact distances: a
+// trackpad or a Magic Mouse, as opposed to a wheel that turns in notches.
+bool cocoa_scroll_is_precise(void);
 #endif
 
 #endif

@@ -13,6 +13,113 @@
 #define CURSOR_BLINK_NS 530000000ull
 #define SCROLL_MARGIN_ROWS 3
 
+// Words of the shell pass as they are; anything else is quoted.
+static void shell_word(char *out, usize cap, Str s) {
+    bool plain = s.len > 0;
+    for (usize i = 0; i < s.len; i++) {
+        char c = s.ptr[i];
+        plain &= (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                 c == '.' || c == '_' || c == '-' || c == '/' || c == '+' || c == '@' || c == ':';
+    }
+    usize n = 0;
+    if (!plain && n + 1 < cap) out[n++] = '\'';
+    for (usize i = 0; i < s.len && n + 5 < cap; i++) {
+        if (!plain && s.ptr[i] == '\'') {
+            memcpy(out + n, "'\\''", 4);
+            n += 4;
+        } else {
+            out[n++] = s.ptr[i];
+        }
+    }
+    if (!plain && n + 1 < cap) out[n++] = '\'';
+    out[n] = 0;
+}
+
+// Brings view->runs up to date with the syntax tree.
+static void refresh_runs(EditorView *view) {
+    Syntax *syn = view->syntax;
+    if (!syn || view->plain || !view->od || !view->od->path || view->od->multi) {
+        view->run_count = 0;
+        return;
+    }
+    u64 gen = syntax_generation(syn);
+    if (view->run_syntax == syn && view->run_gen == gen) return;
+    view->run_syntax = syn;
+    view->run_gen = gen;
+    ArenaMark scratch = scratch_begin(NULL);
+    Runnables found = {0};
+    syntax_runnables(syn, scratch.arena, &found);
+    view->runs = realloc(view->runs, MAX(found.len, 1) * sizeof *view->runs);
+    ASSERT(view->runs);
+    const char *path = view->od->path, *slash = strrchr(path, '/');
+    char file[400];
+    shell_word(file, sizeof file, str_from_cstr(slash ? slash + 1 : path));
+    for (usize i = 0; i < found.len; i++) {
+        ViewRun *v = &view->runs[i];
+        Runnable *f = &found.items[i];
+        v->row = f->row;
+        snprintf(v->name, sizeof v->name, "%.*s", (int)MIN(f->name.len, 95), f->name.ptr);
+        char name[300];
+        shell_word(name, sizeof name, f->name);
+        // {name} and {file} in the template.
+        usize n = 0;
+        for (usize k = 0; k < f->command.len && n + 1 < sizeof v->command;) {
+            Str rest = str_sub(f->command, k, f->command.len);
+            const char *put = NULL;
+            if (str_starts_with(rest, S("{name}"))) put = name, k += 6;
+            else if (str_starts_with(rest, S("{file}"))) put = file, k += 6;
+            if (put) {
+                n += (usize)snprintf(v->command + n, sizeof v->command - n, "%s", put);
+                n = MIN(n, sizeof v->command - 1);
+            } else {
+                v->command[n++] = f->command.ptr[k++];
+            }
+        }
+        v->command[n] = 0;
+        // The file make reads anyway needs no -f.
+        static const char *const usual[] = {"make -f GNUmakefile ", "make -f makefile ",
+                                            "make -f Makefile "};
+        for (usize u = 0; u < ARRAY_LEN(usual); u++)
+            if (!strncmp(v->command, usual[u], strlen(usual[u])))
+                memmove(v->command + 5, v->command + strlen(usual[u]),
+                        strlen(v->command + strlen(usual[u])) + 1);
+    }
+    view->run_count = (u32)found.len;
+    array_free(&found);
+    scratch_end(scratch);
+}
+
+static const ViewRun *run_of_row(const EditorView *view, u32 row) {
+    u32 lo = 0, hi = view->run_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (view->runs[mid].row < row) lo = mid + 1;
+        else hi = mid;
+    }
+    return lo < view->run_count && view->runs[lo].row == row ? &view->runs[lo] : NULL;
+}
+
+// The ▶: where it is drawn on a line box, and where it can be clicked.
+static RectF run_button(RectF line, f32 scale) {
+    f32 side = roundf(MIN(14 * scale, line.h));
+    return (RectF){line.x + roundf(5 * scale), line.y + roundf((line.h - side) * 0.5f), side, side};
+}
+
+const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale) {
+    if (!view->run_count || !rect_contains(view->area, x, y) ||
+        x >= view->area.x + view->gutter_w)
+        return NULL;
+    bool in_gap;
+    u32 drow = eview_row_at(view, (f64)(y - view->area.y) + view->scroll_y, &in_gap);
+    if (in_gap || drow >= dmap_row_count(editor_display(view->ed))) return NULL;
+    u32 offset = dmap_point_to_offset(editor_display(view->ed), (DisplayPoint){drow, 0});
+    u32 row = rope_offset_to_point(buf_text(editor_buffer(view->ed)), offset).row;
+    const ViewRun *run = run_of_row(view, row);
+    // The button and a little around it.
+    if (!run || x > view->area.x + roundf(24 * scale)) return NULL;
+    return run;
+}
+
 void eview_init(EditorView *view, Editor *ed) {
     memset(view, 0, sizeof *view);
     view->ed = ed;
@@ -40,9 +147,55 @@ u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
     return gap ? view->gap_at : row > view->gap_at ? row - view->gap_rows : row;
 }
 
+// Text that fits in the view has nowhere to go. Longer text scrolls until its
+// last line is at the top.
 f64 eview_max_scroll(EditorView *view) {
     u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows;
-    return rows > 0 ? (f64)(rows - 1) * view->line_h : 0;
+    if (rows == 0 || (f64)rows * view->line_h <= view->area.h) return 0;
+    return (f64)(rows - 1) * view->line_h;
+}
+
+// Cells of the widest line, for lines that do not wrap. The whole text is
+// read, so the answer is kept until the text changes.
+static u32 widest_cols(EditorView *view) {
+    const Buffer *buf = editor_buffer(view->ed);
+    usize key = buf_text_edit_count(buf) + 1;
+    u32 tab = MAX(view->tab_width, 1);
+    if (view->wide_key == key && view->wide_ed == view->ed && view->wide_tab == tab)
+        return view->wide_cols;
+    // The line that is longest counting a tab at its widest; its exact width
+    // is then the display map's to say.
+    const Rope *rope = buf_text(buf);
+    RopeIter it;
+    rope_iter_init(&it, rope, 0, rope_len(rope));
+    Str chunk;
+    u32 row = 0, len = 0, best = 0, best_row = 0;
+    while (rope_iter_next(&it, &chunk)) {
+        for (usize i = 0; i < chunk.len; i++) {
+            char c = chunk.ptr[i];
+            if (c == '\n') {
+                if (len > best) best = len, best_row = row;
+                row++;
+                len = 0;
+            } else {
+                len += c == '\t' ? tab : 1;
+            }
+        }
+    }
+    if (len > best) best = len, best_row = row;
+    ArenaMark scratch = scratch_begin(NULL);
+    DisplayMap *dm = editor_display(view->ed);
+    DisplayRow r;
+    u32 cols = MIN(best, DMAP_MAX_LINE);
+    if (!dmap_is_hidden(dm, best_row) &&
+        dmap_row(dm, dmap_buffer_row_to_display(dm, best_row), scratch.arena, &r))
+        cols = r.width;
+    scratch_end(scratch);
+    view->wide_key = key;
+    view->wide_ed = view->ed;
+    view->wide_tab = tab;
+    view->wide_cols = cols;
+    return cols;
 }
 
 static f64 clampd(f64 v, f64 lo, f64 hi) {
@@ -109,6 +262,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
             lines = MAX(lines, rope_line_count(buf_text(view->od->sources.items[i]->doc->buf)));
     view->gutter_w =
         roundf((f32)MAX(digits_of(lines), 3) * m.space_width + 2 * pad + m.space_width);
+    if (!g_look.line_numbers) view->gutter_w = roundf(pad * 1.6f); // room for the change marks
     if (view->plain) view->gutter_w = 0;
     view->text_x = area.x + view->gutter_w + pad;
 
@@ -138,7 +292,16 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
     }
 
     f64 max_y = eview_max_scroll(view);
-    f64 max_x = view->wrap ? 0 : (f64)DMAP_MAX_LINE * view->cell_w;
+    // Sideways only as far as the longest line needs, and the cursor: an
+    // inlay can put it past the end of what was measured.
+    f64 max_x = 0;
+    if (!view->wrap) {
+        DisplayMap *dm = editor_display(ed);
+        u32 wide = widest_cols(view);
+        wide = MAX(wide, dmap_offset_to_point(dm, sel_head(editor_primary(ed)), BIAS_RIGHT).col);
+        f64 room = (f64)(area.x + area.w - view->text_x);
+        max_x = MAX(0, (f64)(wide + 8) * view->cell_w - room);
+    }
     view->target_y = clampd(view->target_y, 0, max_y);
     view->target_x = clampd(view->target_x, 0, max_x);
     view->scroll_y = clampd(view->scroll_y, 0, max_y);
@@ -233,6 +396,61 @@ static void draw_row_text(Renderer *r, FontSet *fonts, const DisplayRow *row, co
                              theme_font_style(style));
         i = j;
     }
+}
+
+static bool is_blank(const DisplayCluster *c) {
+    return c->kind == CLUSTER_TAB ||
+           (c->kind == CLUSTER_TEXT && c->text.len == 1 && c->text.ptr[0] == ' ');
+}
+
+static bool in_ranges(const SelRange *ranges, u32 n, u32 offset) {
+    for (u32 i = 0; i < n; i++)
+        if (offset >= ranges[i].start && offset < ranges[i].end) return true;
+    return false;
+}
+
+// Marks for the blank characters of a row, as g_look.show_whitespace asks: a
+// dot for a space, an arrow for a tab, ¬ where a line ends. `sels` are the
+// selections, for WHITESPACE_SELECTION; `text_len` keeps the last line, which
+// has no newline, from getting a mark.
+static void draw_whitespace(Renderer *r, FontSet *fonts, const DisplayRow *row,
+                            const RowGeometry *g, const SelRange *sels, u32 nsels, u32 text_len) {
+    u8 mode = g_look.show_whitespace;
+    Color color = color_alpha(g_theme.dim, 0.75f);
+    // What lies before the first character of a line leads, after the last trails.
+    i32 first = -1, last = -1;
+    for (u32 i = 0; i < row->count; i++) {
+        if (row->clusters[i].kind == CLUSTER_INLAY || is_blank(&row->clusters[i])) continue;
+        if (first < 0) first = (i32)i;
+        last = (i32)i;
+    }
+    for (u32 i = 0; i < row->count; i++) {
+        const DisplayCluster *c = &row->clusters[i];
+        if (!is_blank(c)) continue;
+        f32 x = col_x(g, c->col);
+        if (x > g->clip_r) break;
+        if (x + g->cell_w * c->width < g->clip_l) continue;
+        bool tab = c->kind == CLUSTER_TAB, show = true;
+        bool trailing = row->line_end && (i32)i > last;
+        if (mode == WHITESPACE_SELECTION) {
+            show = in_ranges(sels, nsels, c->offset);
+        } else if (mode == WHITESPACE_TRAILING) {
+            show = trailing;
+        } else if (mode == WHITESPACE_BOUNDARY) {
+            bool leading = row->segment == 0 && (first < 0 || (i32)i < first);
+            bool run = (i > 0 && is_blank(&row->clusters[i - 1])) ||
+                       (i + 1 < row->count && is_blank(&row->clusters[i + 1]));
+            show = tab || leading || trailing || run;
+        }
+        if (show)
+            draw_text(r, fonts, tab ? S("→") : S("·"), x, g->baseline, color, g->clip_l,
+                      g->clip_r);
+    }
+    if (row->line_end && row->end < text_len &&
+        (mode == WHITESPACE_ALL ||
+         (mode == WHITESPACE_SELECTION && in_ranges(sels, nsels, row->end))))
+        draw_text(r, fonts, S("¬"), col_x(g, row->width), g->baseline, color, g->clip_l,
+                  g->clip_r);
 }
 
 typedef struct Span {
@@ -353,22 +571,57 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
     FontMetrics m = fontset_metrics(fonts);
     RectF area = view->area;
     f32 lh = m.line_height, right = area.x + area.w;
-    gfx_rect(r, (RectF){area.x, y, area.w, lh}, g_theme.panel);
-    Str labels[3] = {p->hunk.staged ? S("Unstage") : S("Stage"), S("Revert"), S("Close")};
-    f32 x = view->text_x;
-    for (int i = 0; i < 3; i++) {
-        f32 w = (f32)(labels[i].len + 2) * m.space_width;
-        view->peek_buttons[i] = (RectF){x, y, w, lh};
-        gfx_rect_styled(r, (RectF){x, y + roundf(2 * scale), w, lh - roundf(4 * scale)},
-                        g_theme.bracket, roundf(4 * scale), 0, g_theme.bracket);
-        draw_text(r, fonts, labels[i], x + m.space_width, y + m.baseline, g_theme.text, area.x,
+    // The editor's own background with a hairline above, what changed
+    // at the left in red and green, light buttons at the right.
+    f32 one = MAX(1, roundf(scale));
+    gfx_rect(r, (RectF){area.x, y, area.w, lh}, g_theme.background);
+    gfx_rect(r, (RectF){area.x, y, area.w, one}, g_theme.panel_border);
+    char removed[16], added[16];
+    snprintf(removed, sizeof removed, "-%u", p->hunk.old_count);
+    snprintf(added, sizeof added, "+%u", p->hunk.count);
+    f32 x = draw_text(r, fonts, str_from_cstr(removed), view->text_x, y + m.baseline, g_theme.bad,
+                      area.x, right);
+    x = draw_text(r, fonts, str_from_cstr(added), x + m.space_width, y + m.baseline, g_theme.good,
+                  area.x, right);
+    f32 bh = lh - roundf(6 * scale), by = y + roundf((lh - bh) * 0.5f), radius = roundf(5 * scale);
+    if (p->hunk.staged) {
+        // A small badge.
+        f32 w = 8 * m.space_width;
+        x += m.space_width * 1.5f;
+        gfx_rect_styled(r, (RectF){x, by, w, bh}, color_alpha(g_theme.good, 0.12f), radius, 0,
+                        g_theme.good);
+        draw_text(r, fonts, S("staged"), x + m.space_width, y + m.baseline, g_theme.good, area.x,
                   right);
-        x += w + m.space_width;
     }
-    char info[64];
-    snprintf(info, sizeof info, "-%u +%u%s", p->hunk.old_count, p->hunk.count,
-             p->hunk.staged ? "  staged" : "");
-    draw_text(r, fonts, str_from_cstr(info), x, y + m.baseline, g_theme.dim, area.x, right);
+    // Right to left: close, revert, stage.
+    f32 bx = right - roundf(14 * scale);
+    view->peek_buttons[2] = (RectF){bx - bh, y, bh, lh};
+    bx -= bh + roundf(6 * scale);
+    {
+        // The cross, drawn: the same at every size, whatever the font.
+        RectF c = view->peek_buttons[2];
+        f32 cx = roundf(c.x + c.w * 0.5f), cy = roundf(c.y + c.h * 0.5f), d = roundf(4 * scale);
+        for (i32 i = -4; i <= 4; i++) {
+            f32 o = d * (f32)i / 4.0f;
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy + o), one, one}, g_theme.dim);
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), one, one}, g_theme.dim);
+        }
+    }
+    Str labels[2] = {p->hunk.staged ? S("Unstage") : S("Stage"), S("Revert")};
+    for (int i = 1; i >= 0; i--) {
+        f32 w = ceilf(text_width(fonts, labels[i])) + 2 * m.space_width;
+        RectF b = {bx - w, by, w, bh};
+        view->peek_buttons[i] = (RectF){b.x, y, b.w, lh};
+        bool primary = i == 0 && !p->hunk.staged;
+        if (primary)
+            gfx_rect_styled(r, b, color_alpha(g_theme.accent, 0.18f), radius, 0, g_theme.accent);
+        else
+            gfx_rect_styled(r, b, color_alpha(g_theme.background, 0.0f), radius, one,
+                            g_theme.panel_border);
+        draw_text(r, fonts, labels[i], b.x + m.space_width, y + m.baseline,
+                  primary ? g_theme.accent : g_theme.text, area.x, right);
+        bx -= w + roundf(6 * scale);
+    }
     gfx_rect(r, (RectF){area.x, y + lh, area.w, lh * (f32)(view->gap_rows - 1)},
              color_alpha(g_theme.bad, 0.14f));
     Str rest = p->old;
@@ -463,7 +716,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         Span sp = {s, e, g_theme.find_match};
         array_push(&spans, sp);
     }
-    bool blink_on = ((now_ns - view->blink_epoch_ns) / CURSOR_BLINK_NS) % 2 == 0;
+    bool blink_on =
+        !g_look.cursor_blink || ((now_ns - view->blink_epoch_ns) / CURSOR_BLINK_NS) % 2 == 0;
     for (u32 i = 0; i < editor_sel_count(ed); i++) {
         SelRange s = editor_sel(ed, i);
         if (s.end > s.start) {
@@ -500,7 +754,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (peek && row->buffer_row >= change.hunk.row &&
             row->buffer_row < change.hunk.row + change.hunk.count)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
-        if (view->focused && primary.start == primary.end && row->buffer_row == primary_row)
+        if (view->focused && g_look.highlight_current_line && primary.start == primary.end &&
+            row->buffer_row == primary_row)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.line_highlight);
         for (usize i = 0; i < spans.len; i++) {
             u32 c0, c1;
@@ -521,6 +776,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         styles.bytes = bytes;
     } else {
         ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
+        // A file of a shared project: what the host's server found.
+        if (!view->lsp && view->od) ndiags = collab_diagnostics(view->od, scratch.arena, &diags);
         if (view->syntax && styles.end > styles.start) {
             syntax_highlight(view->syntax, styles.start, styles.end, bytes);
             paint_tokens(view, styles.start, styles.end, bytes);
@@ -533,6 +790,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     if (!view->plain)
         gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
                  g_theme.gutter_line);
+    refresh_runs(view);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
         if (row->segment != 0 || view->plain) continue;
@@ -561,6 +819,25 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             else
                 gfx_rect(r, (RectF){area.x, y, w, m.line_height}, c);
         }
+        u32 debug_marks = debug_row_marks(od, line);
+        // A target that can be run, unless a breakpoint sits there.
+        if (!(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) && !row->fold_marker &&
+            od == view->od && run_of_row(view, line)) {
+            RectF b = run_button((RectF){area.x, y, area.w, m.line_height}, scale);
+            Color c = g_theme.dim;
+            // A triangle made of bars that get shorter, like the debugger's arrow.
+            f32 h = roundf(b.h * 0.72f), w = roundf(h * 0.8f);
+            f32 x0 = b.x + roundf((b.w - w) * 0.5f), y0 = b.y + roundf((b.h - h) * 0.5f);
+            u32 steps = (u32)MAX(w, 3);
+            for (u32 i = 0; i < steps; i++) {
+                f32 t = (f32)i / (f32)steps, bar = h * (1 - t);
+                gfx_rect(r, (RectF){x0 + (f32)i * w / (f32)steps, y0 + (h - bar) * 0.5f,
+                                    ceilf(w / (f32)steps), bar}, c);
+            }
+        }
+        if (debug_marks)
+            debug_draw_marks(r, debug_marks, (RectF){area.x, y, area.w, m.line_height},
+                             view->gutter_w, scale);
         char number[16];
         int n = snprintf(number, sizeof number, "%u", line + 1);
         f32 number_w = (f32)n * m.space_width;
@@ -571,20 +848,37 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 diags[i].start <= rope_line_end(buf_text(buf), row->buffer_row))
                 worst = diags[i].severity;
         if (worst < LSP_INFO) color = severity_color(worst);
-        draw_text(r, fonts, (Str){number, (usize)n}, area.x + view->gutter_w - pad - number_w,
-                  y + m.baseline, color, area.x, area.x + view->gutter_w);
+        if (g_look.line_numbers)
+            draw_text(r, fonts, (Str){number, (usize)n}, area.x + view->gutter_w - pad - number_w,
+                      y + m.baseline, color, area.x, area.x + view->gutter_w);
         if (row->fold_marker)
             draw_text(r, fonts, S("+"), area.x + roundf(4 * scale), y + m.baseline, g_theme.warn,
                       area.x, area.x + view->gutter_w);
     }
 
     // Pass 3: text, then carets on top.
+    // The selections on screen, for marks of blank characters inside them.
+    SelRange *ws_sels = NULL;
+    u32 ws_nsels = 0;
+    if (g_look.show_whitespace == WHITESPACE_SELECTION) {
+        ws_sels = arena_alloc_n(scratch.arena, SelRange, editor_sel_count(ed) + 1);
+        for (u32 i = 0; i < editor_sel_count(ed); i++) {
+            SelRange s = editor_sel(ed, i);
+            if (s.end > s.start && s.end > vis_start && s.start < vis_end) ws_sels[ws_nsels++] = s;
+        }
+    }
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
         g.y = ROW_Y(k);
         g.baseline = g.y + m.baseline;
         draw_row_text(r, fonts, row, &g, &styles);
+        OpenDoc *ws_od;
+        u32 ws_line;
+        ExcerptKind ws_kind;
+        if (g_look.show_whitespace != WHITESPACE_NONE &&
+            (!excerpts || row_source(view, row, &ws_od, &ws_line, &ws_kind)))
+            draw_whitespace(r, fonts, row, &g, ws_sels, ws_nsels, buf_len(buf));
         if (view->note[0] && view->focused && row->buffer_row == view->note_row && row->line_end)
             draw_text(r, fonts, str_from_cstr(view->note), col_x(&g, row->width + 4), g.baseline,
                       g_theme.dim, g.clip_l, g.clip_r);
@@ -611,7 +905,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                          severity_color(diags[i].severity));
         }
     }
-    f32 caret_w = MAX(2, roundf(1.5f * scale));
+    f32 caret_w = MAX(1, roundf(g_look.cursor_width * scale));
     for (usize i = 0; i < carets.len; i++) {
         u32 offset = carets.items[i].offset;
         for (u32 k = 0; k < nrows; k++) {
@@ -622,8 +916,24 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             if (!here) continue;
             f32 x = col_x(&g, col_of(row, offset));
             f32 y = ROW_Y(k);
-            gfx_rect(r, (RectF){x - caret_w * 0.5f, y, caret_w, m.line_height},
-                     carets.items[i].color);
+            Color cc = carets.items[i].color;
+            bool own = cc.r == g_theme.cursor.r && cc.g == g_theme.cursor.g;
+            f32 cell = MAX(g.cell_w, 1);
+            switch (own ? g_look.cursor_shape : CURSOR_BAR) {
+            case CURSOR_BLOCK:
+                gfx_rect(r, (RectF){x, y, cell, m.line_height}, color_alpha(cc, 0.55f));
+                break;
+            case CURSOR_UNDERLINE:
+                gfx_rect(r, (RectF){x, y + m.line_height - MAX(2, caret_w), cell, MAX(2, caret_w)},
+                         cc);
+                break;
+            case CURSOR_HOLLOW:
+                gfx_rect_styled(r, (RectF){x, y, cell, m.line_height}, color_alpha(cc, 0),
+                                0, MAX(1, roundf(scale)), cc);
+                break;
+            default:
+                gfx_rect(r, (RectF){x - caret_w * 0.5f, y, caret_w, m.line_height}, cc);
+            }
             if (offset == sel_head(primary) && carets.items[i].color.r == g_theme.cursor.r) {
                 view->cursor_x = x;
                 view->cursor_y = y;
@@ -656,7 +966,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     if (max_scroll > 0) {
         f32 thumb_h = MAX(roundf(24 * scale), area.h * area.h / (f32)(max_scroll + area.h));
         f32 thumb_y = area.y + (area.h - thumb_h) * (f32)(view->scroll_y / max_scroll);
-        f32 w = roundf(8 * scale);
+        f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
         gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h},
                         g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
     }

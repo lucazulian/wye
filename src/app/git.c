@@ -770,6 +770,40 @@ static bool diff_docs(App *app, Tab *t, DocList *out, Arena *arena) {
     return ready;
 }
 
+u32 git_add_changes(MultiBuffer *m, OpenDoc *od, Str old, const GitHunk *hunks, usize count,
+                    u32 rows) {
+    Buffer *b = od->doc->buf;
+    Rope head = rope_from_str(old);
+    ExcerptGap gap = GAP_FILE;
+    u32 shown = 0; // rows before this one are done
+    for (usize k = 0; k < count; k++) {
+        GitHunk h = hunks[k];
+        u32 from = MAX(h.row > DIFF_CONTEXT ? h.row - DIFF_CONTEXT : 0, shown);
+        if (k && from == shown) gap = GAP_JOINED;
+        if (h.row > from) {
+            multi_add(m, b, od, from, h.row - 1, gap, EXCERPT_TEXT);
+            gap = GAP_JOINED;
+        }
+        if (h.old_count) {
+            u32 x = rope_line_start(&head, h.old_row),
+                y = rope_line_end(&head, h.old_row + h.old_count - 1);
+            multi_add_deleted(m, b, od, h.row, str_sub(old, x, y), gap);
+            gap = GAP_JOINED;
+        }
+        if (h.count) {
+            multi_add(m, b, od, h.row, h.row + h.count - 1, gap, EXCERPT_ADDED);
+            gap = GAP_JOINED;
+        }
+        u32 next = k + 1 < count ? hunks[k + 1].row : rows;
+        u32 to = MIN(h.row + h.count + DIFF_CONTEXT, next);
+        if (to > h.row + h.count) multi_add(m, b, od, h.row + h.count, to - 1, gap, EXCERPT_TEXT);
+        shown = to;
+        gap = GAP_PART;
+    }
+    rope_free(&head);
+    return (u32)count;
+}
+
 static void build_diff(App *app, Tab *t) {
     ArenaMark scratch = scratch_begin(NULL);
     DocList docs = {0};
@@ -802,39 +836,10 @@ static void build_diff(App *app, Tab *t) {
             array_push(&whole, all);
             hs = &whole;
         }
-        Rope head = rope_from_str(od->git->head);
-        ExcerptGap gap = GAP_FILE;
-        u32 shown = 0; // rows before this one are done
-        for (usize k = 0; k < hs->len; k++) {
-            GitHunk h = hs->items[k];
-            u32 from = MAX(h.row > DIFF_CONTEXT ? h.row - DIFF_CONTEXT : 0, shown);
-            if (k && from == shown) gap = GAP_JOINED;
-            if (h.row > from) {
-                multi_add(t->od->multi, b, od, from, h.row - 1, gap, EXCERPT_TEXT);
-                gap = GAP_JOINED;
-            }
-            if (h.old_count) {
-                u32 x = rope_line_start(&head, h.old_row),
-                    y = rope_line_end(&head, h.old_row + h.old_count - 1);
-                multi_add_deleted(t->od->multi, b, od, h.row, str_sub(od->git->head, x, y), gap);
-                gap = GAP_JOINED;
-            }
-            if (h.count) {
-                multi_add(t->od->multi, b, od, h.row, h.row + h.count - 1, gap, EXCERPT_ADDED);
-                gap = GAP_JOINED;
-            }
-            u32 next = k + 1 < hs->len ? hs->items[k + 1].row
-                       : hs == &whole  ? h.row + h.count
-                                       : rows;
-            u32 to = MIN(h.row + h.count + DIFF_CONTEXT, next);
-            if (to > h.row + h.count)
-                multi_add(t->od->multi, b, od, h.row + h.count, to - 1, gap, EXCERPT_TEXT);
-            shown = to;
-            gap = GAP_PART;
-            hunks++;
-        }
+        // A whole new file ends with its last line, not with the row after it.
+        hunks += git_add_changes(t->od->multi, od, od->git->head, hs->items, hs->len,
+                                 hs == &whole ? whole.items[0].count : rows);
         files += hs->len > 0;
-        rope_free(&head);
         array_free(&whole);
     }
     u32 back;
@@ -970,11 +975,11 @@ static void commit(App *app) {
 void git_panel_draw(App *app, RectF area) {
     Git *g = &app->git;
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->ui_fonts);
     f32 pad = px(app, 10), rh = m.line_height + px(app, 4);
     need_message(app);
     if (!g->repo) {
-        draw_text(r, app->fonts, g->checked ? S("not a git repository") : S("..."), area.x + pad,
+        draw_text(r, app->ui_fonts, g->checked ? S("not a git repository") : S("..."), area.x + pad,
                   area.y + m.baseline, g_theme.dim, area.x, area.x + area.w);
         return;
     }
@@ -1013,19 +1018,19 @@ void git_panel_draw(App *app, RectF area) {
                   : what == 'M'              ? g_theme.warn
                                              : g_theme.good;
         f32 x = bx + side + px(app, 8), base = y + px(app, 2) + m.baseline;
-        draw_text(r, app->fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
+        draw_text(r, app->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
         x += m.space_width * 2;
         // The name first: the folders are the less interesting part.
         usize slash = f.path.len;
         while (slash > 0 && f.path.ptr[slash - 1] != '/') slash--;
-        x = draw_text(r, app->fonts, str_sub(f.path, slash, f.path.len), x, base, g_theme.text,
+        x = draw_text(r, app->ui_fonts, str_sub(f.path, slash, f.path.len), x, base, g_theme.text,
                       area.x, area.x + area.w - pad);
-        draw_text(r, app->fonts, str_sub(f.path, 0, slash), x + m.space_width, base, g_theme.dim,
+        draw_text(r, app->ui_fonts, str_sub(f.path, 0, slash), x + m.space_width, base, g_theme.dim,
                   area.x, area.x + area.w - pad);
     }
     gfx_clip(r, NULL);
     if (!g->status.count)
-        draw_text(r, app->fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
+        draw_text(r, app->ui_fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
                   g_theme.dim, area.x, area.x + area.w);
     bool typing = app->focus == FOCUS_COMMIT;
     gfx_rect_styled(r, g->box, g_theme.background, px(app, 4), MAX(1, px(app, 1)),
@@ -1036,15 +1041,15 @@ void git_panel_draw(App *app, RectF area) {
     g->message_view.focused = typing;
     eview_draw(&g->message_view, r, app->fonts, app->scale, app->now_ns);
     if (!buf_len(g->message_buf))
-        draw_text(r, app->fonts, S("Commit message"), inner.x + px(app, 10), inner.y + m.baseline,
+        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10), inner.y + m.baseline,
                   g_theme.dim, inner.x, inner.x + inner.w);
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
              (int)MIN(g->status.branch.len, 40), g->status.branch.ptr);
     gfx_rect_styled(r, g->button, staged ? g_theme.selection : g_theme.bracket, px(app, 4), 0,
                     g_theme.bracket);
-    f32 w = text_width(app->fonts, str_from_cstr(label));
-    draw_text(r, app->fonts, str_from_cstr(label),
+    f32 w = text_width(app->ui_fonts, str_from_cstr(label));
+    draw_text(r, app->ui_fonts, str_from_cstr(label),
               MAX(roundf(g->button.x + (g->button.w - w) * 0.5f), g->button.x),
               g->button.y + px(app, 5) + m.baseline, staged ? g_theme.text : g_theme.dim,
               g->button.x, g->button.x + g->button.w);
@@ -1166,10 +1171,15 @@ void act_git(App *app, int what, int b) {
     Git *g = &app->git;
     if (what == GIT_PANEL) {
         need_message(app);
-        bool here = app->sidebar_visible && app->sidebar_git &&
+        bool here = app_side_shown(app, SIDE_GIT) &&
                     (app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT);
-        app->sidebar_visible = true;
-        app->sidebar_git = !here;
+        // Again: back to the files when they share the dock, else the dock hides.
+        if (!here)
+            app_show_side(app, SIDE_GIT);
+        else if (app_side_dock(app, SIDE_FILES) == app_side_dock(app, SIDE_GIT))
+            app_show_side(app, SIDE_FILES);
+        else
+            app_hide_side(app, SIDE_GIT);
         app->focus = here ? FOCUS_EDITOR : FOCUS_GIT;
         refresh(app);
         return;

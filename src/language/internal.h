@@ -32,6 +32,7 @@ typedef struct PatternInfo {
     u32 pred_count;
     Str injection_language;  // from (#set! injection.language "...")
     bool injection_combined; // (#set! injection.combined): one tree for all matches
+    Str run_command;         // runnables: (#set! run.command "make {name}")
 } PatternInfo;
 
 #define STYLE_IGNORED 0xFF
@@ -50,7 +51,7 @@ typedef Array(char *) Words;
 struct Language {
     char name[32];
     const TSLanguage *ts; // NULL: settings only
-    Query highlights, injections, folds, indents, outline;
+    Query highlights, injections, folds, indents, outline, runnables;
     LanguageSettings settings;
     Words extensions;
     Words filenames;

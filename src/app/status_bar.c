@@ -36,24 +36,24 @@ static f32 icon_item(App *app, f32 x, UiIcon icon, Color color, const char *acti
 // Text that ends at `right`; returns where it starts.
 static f32 text_item(App *app, f32 right, f32 min_x, Str text, const char *action,
                      const char *tip) {
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 6), w = ceilf(text_width(app->fonts, text)) + 2 * pad, x = right - w;
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    f32 pad = px(app, 6), w = ceilf(text_width(app->ui_fonts, text)) + 2 * pad, x = right - w;
     if (x < min_x) return right; // no room in a narrow window
     if (action) add_item(app, x, w, action, tip);
-    draw_text(app->renderer, app->fonts, text, x + pad,
+    draw_text(app->renderer, app->ui_fonts, text, x + pad,
               app->status_rect.y + px(app, 4) + m.baseline, g_theme.inlay, x, right);
     return x;
 }
 
 // How many problems of a kind, after its icon.
 static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->ui_fonts);
     char text[16];
     snprintf(text, sizeof text, "%u", count);
     ui_icon_draw(app, icon,
                  (RectF){x, app->status_rect.y, px(app, 20), app->status_rect.h},
                  color);
-    return draw_text(app->renderer, app->fonts, str_from_cstr(text), x + px(app, 21),
+    return draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), x + px(app, 21),
                      app->status_rect.y + px(app, 4) + m.baseline, g_theme.text, 0,
                      (f32)app->fb_w) +
            px(app, 6);
@@ -61,7 +61,7 @@ static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
 
 void status_bar_draw(App *app) {
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->ui_fonts);
     RectF s = app->status_rect;
     app->status_count = 0;
     gfx_rect(r, s, g_theme.panel);
@@ -74,11 +74,17 @@ void status_bar_draw(App *app) {
     f32 x = s.x + px(app, 6);
     x = icon_item(app, x, UI_SIDEBAR, plain, "toggle-sidebar", "Toggle Sidebar");
     if (!app->no_project) {
-        bool side = app->sidebar_visible;
-        x = icon_item(app, x, UI_TREE, side && !app->sidebar_git ? on : plain, "toggle-file-tree",
-                      "File Tree");
-        x = icon_item(app, x, UI_BRANCH, side && app->sidebar_git ? on : plain, "toggle-git-panel",
-                      "Git Panel");
+        x = icon_item(app, x, UI_TREE, app_side_shown(app, SIDE_FILES) ? on : plain,
+                      "toggle-file-tree", "File Tree");
+        x = icon_item(app, x, UI_BRANCH, app_side_shown(app, SIDE_GIT) ? on : plain,
+                      "toggle-git-panel", "Git Panel");
+        x = icon_item(app, x, UI_BUG,
+                      debug_icon_color(app, app_side_shown(app, SIDE_DEBUG) ? on : plain),
+                      "debugger-panel", "Debugger Panel");
+        x = icon_item(app, x, UI_PEOPLE, app_side_shown(app, SIDE_COLLAB) ? on : plain,
+                      "collab-panel", "Collab Panel");
+        x = icon_item(app, x, UI_SPARK, app_side_shown(app, SIDE_AGENT) ? on : plain,
+                      "agent-panel", "Agent Panel");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
                       "find-in-project", "Find in Project");
     }
@@ -114,7 +120,7 @@ void status_bar_draw(App *app) {
     }
 
     // Right, from the edge inwards.
-    f32 right = meter_draw(&app->meter, r, app->fonts, s.x + s.w - px(app, 8), s.y + px(app, 2),
+    f32 right = meter_draw(&app->meter, r, app->ui_fonts, s.x + s.w - px(app, 8), s.y + px(app, 2),
                            app->scale, FRAME_BUDGET_MS) -
                 px(app, 6);
     f32 min_x = x + px(app, 40);
@@ -165,10 +171,10 @@ void status_bar_draw(App *app) {
     f32 pad = px(app, 6), room = right - px(app, 10) - x;
     if (note.len && room > px(app, 20)) {
         if (problem.len) {
-            f32 w = MIN(ceilf(text_width(app->fonts, note)) + 2 * pad, room);
+            f32 w = MIN(ceilf(text_width(app->ui_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
-        draw_text(r, app->fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x, x + room);
+        draw_text(r, app->ui_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x, x + room);
     }
     scratch_end(scratch);
 }
@@ -189,15 +195,15 @@ void status_bar_draw_tip(App *app) {
                                                                : it->action;
     menus_keys(app, of, keys, sizeof keys);
     snprintf(text, sizeof text, "%s%s%s", it->tip, keys[0] ? "  " : "", keys);
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 8), w = ceilf(text_width(app->fonts, str_from_cstr(text))) + 2 * pad;
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 8);
     f32 x = CLAMP(it->rect.x, px(app, 4), MAX((f32)app->fb_w - w - px(app, 4), px(app, 4)));
     RectF box = {roundf(x), app->status_rect.y - h - px(app, 4), w, h};
     Color fill = g_theme.panel;
     fill.a = 1;
     gfx_rect_styled(app->renderer, box, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.panel_border);
-    draw_text(app->renderer, app->fonts, str_from_cstr(text), box.x + pad,
+    draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), box.x + pad,
               box.y + px(app, 4) + m.baseline, g_theme.text, box.x, box.x + w);
 }
 
@@ -226,11 +232,9 @@ void act_status(App *app, int what, int b) {
     }
     // A panel's button hides the panel it shows.
     bool git = what == STATUS_GIT;
-    bool shown = app->sidebar_visible && app->sidebar_git == git;
+    bool shown = app_side_shown(app, git ? SIDE_GIT : SIDE_FILES);
     if (shown) {
-        app->sidebar_visible = false;
-        if (app->focus == FOCUS_TREE || app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT)
-            app->focus = FOCUS_EDITOR;
+        app_hide_side(app, git ? SIDE_GIT : SIDE_FILES);
     } else {
         app->focus = FOCUS_EDITOR; // so that these open rather than close
         app_run_action(app, git ? "git-panel" : "focus-file-tree");

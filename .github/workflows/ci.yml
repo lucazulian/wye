@@ -50,7 +50,7 @@ jobs:
       - name: Build and test (ASan+UBSan, then TSan)
         run: make test WERROR=ON
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git
+        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab smoke-agent smoke-ext
         continue-on-error: true
       - name: Build the application (release)
         run: |
@@ -73,7 +73,7 @@ jobs:
           cmake --build build/fuzz
       - name: Run
         run: |
-          for target in utf8 rope ops converge editor regex json diff term syntax lsp preview multi; do
+          for target in utf8 rope ops converge editor regex json diff term syntax lsp preview multi dap net http wasm; do
             echo "::group::fuzz_$target"
             mkdir -p corpus/$target
             build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target

@@ -1,0 +1,804 @@
+#include "ai/provider.h"
+
+#include "platform/os.h"
+
+#include "base/arena.h"
+
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// The version of the Messages API these requests are written for.
+#define ANTHROPIC_VERSION "2026-10-21"
+// Lets the service answer with another model when its safeguards decline one.
+#define ANTHROPIC_FALLBACK_BETA "server-side-fallback-2026-07-01"
+
+// --- configuration ---------------------------------------------------------------------
+
+static void copy(char *out, usize cap, Str s) {
+    usize n = MIN(s.len, cap - 1);
+    memcpy(out, s.ptr, n);
+    out[n] = 0;
+}
+
+void ai_config_default(AiConfig *c) {
+    char *key = c->api_key;
+    *c = (AiConfig){.provider = AI_ANTHROPIC, .refusal_fallback = true, .max_tokens = 64000};
+    c->api_key = key;
+    snprintf(c->model, sizeof c->model, "claude-fable-5-2");
+    snprintf(c->completion_model, sizeof c->completion_model, "claude-haiku-5-5");
+    snprintf(c->base_url, sizeof c->base_url, "https://api.anthropic.com");
+    snprintf(c->api_key_env, sizeof c->api_key_env, "ANTHROPIC_API_KEY");
+}
+
+static bool env_name_ok(const char *s) {
+    if (!*s) return false;
+    for (; *s; s++)
+        if (!(*s == '_' || (*s >= 'A' && *s <= 'Z') || (*s >= 'a' && *s <= 'z') ||
+              (*s >= '0' && *s <= '9')))
+            return false;
+    return true;
+}
+
+void ai_config_load(AiConfig *c, const JsonValue *ai) {
+    ai_config_default(c);
+    Str provider = json_str(json_get(ai, "provider"), S("anthropic"));
+    if (str_eq(provider, S("openai")) || str_eq(provider, S("openai-compatible")) ||
+        str_eq(provider, S("ollama"))) {
+        c->provider = AI_OPENAI;
+        snprintf(c->base_url, sizeof c->base_url, "http://localhost:11434/v1");
+        snprintf(c->api_key_env, sizeof c->api_key_env, "OPENAI_API_KEY");
+        c->model[0] = c->completion_model[0] = 0; // a local server has its own names
+        c->max_tokens = 8192;
+    }
+    Str s;
+    if ((s = json_str(json_get(ai, "model"), S(""))).len) copy(c->model, sizeof c->model, s);
+    if ((s = json_str(json_get(ai, "completion_model"), S(""))).len)
+        copy(c->completion_model, sizeof c->completion_model, s);
+    else if (c->provider == AI_OPENAI)
+        snprintf(c->completion_model, sizeof c->completion_model, "%s", c->model);
+    if ((s = json_str(json_get(ai, "base_url"), S(""))).len) {
+        while (s.len && s.ptr[s.len - 1] == '/') s.len--;
+        copy(c->base_url, sizeof c->base_url, s);
+    }
+    if ((s = json_str(json_get(ai, "api_key_env"), S(""))).len)
+        copy(c->api_key_env, sizeof c->api_key_env, s);
+    if ((s = json_str(json_get(ai, "effort"), S(""))).len) copy(c->effort, sizeof c->effort, s);
+    c->refusal_fallback = json_bool(json_get(ai, "refusal_fallback"), true);
+    i64 max = json_int(json_get(ai, "max_tokens"), 0);
+    if (max >= 256 && max <= 128000) c->max_tokens = (u32)max;
+    // The key: from the environment, and from nowhere else.
+    free(c->api_key);
+    c->api_key = NULL;
+    const char *key = env_name_ok(c->api_key_env) ? getenv(c->api_key_env) : NULL;
+    if (key && *key) {
+        c->api_key = strdup(key);
+        ASSERT(c->api_key);
+    }
+}
+
+void ai_config_free(AiConfig *c) {
+    if (c->api_key) memset(c->api_key, 0, strlen(c->api_key));
+    free(c->api_key);
+    c->api_key = NULL;
+}
+
+bool ai_config_usable(const AiConfig *c) {
+    HttpUrl url;
+    if (!c->model[0] || !http_parse_url(str_from_cstr(c->base_url), &url)) return false;
+    return c->provider == AI_OPENAI || c->api_key != NULL;
+}
+
+// --- conversations -----------------------------------------------------------------------
+
+static char *dup_str(Str s) {
+    char *out = malloc(s.len + 1);
+    ASSERT(out);
+    if (s.len) memcpy(out, s.ptr, s.len);
+    out[s.len] = 0;
+    return out;
+}
+
+AiMessage *ai_add_message(AiConversation *c, bool assistant) {
+    AiMessage m = {.assistant = assistant};
+    array_push(&c->messages, m);
+    return &array_last(&c->messages);
+}
+
+void ai_add_block(AiMessage *m, AiBlockKind kind, Str text, Str id, Str name, bool is_error) {
+    AiBlock b = {kind, dup_str(text), dup_str(id), dup_str(name), is_error};
+    array_push(&m->blocks, b);
+}
+
+static void block_free(AiBlock *b) {
+    free(b->text);
+    free(b->id);
+    free(b->name);
+}
+
+void ai_message_free(AiMessage *m) {
+    for (usize i = 0; i < m->blocks.len; i++) block_free(&m->blocks.items[i]);
+    array_free(&m->blocks);
+}
+
+void ai_conversation_free(AiConversation *c) {
+    for (usize i = 0; i < c->messages.len; i++) ai_message_free(&c->messages.items[i]);
+    array_free(&c->messages);
+}
+
+// --- requests ------------------------------------------------------------------------------
+
+static bool starts(const char *s, const char *prefix) {
+    return !strncmp(s, prefix, strlen(prefix));
+}
+
+// Models whose safeguards may decline a request and that the service can
+// stand in for with another.
+static bool wants_fallback(const AiConfig *c, const char *model) {
+    return c->refusal_fallback && starts(c->base_url, "https://api.anthropic.com") &&
+           (starts(model, "claude-fable-5-") || starts(model, "claude-opus-5") ||
+            starts(model, "claude-sonnet-5-5"));
+}
+
+// A tool's input as an object, whatever was kept of it.
+static void write_object(JsonWriter *w, const char *json) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *v = json_parse(scratch.arena, str_from_cstr(json), NULL);
+    if (v && v->type == JSON_OBJECT) {
+        json_write_value(w, v);
+    } else {
+        json_begin_object(w);
+        json_end_object(w);
+    }
+    scratch_end(scratch);
+}
+
+static void anthropic_body(const AiRequest *r, JsonWriter *w) {
+    const AiConfig *c = r->config;
+    json_begin_object(w);
+    json_key(w, "model");
+    json_write_str(w, str_from_cstr(r->model));
+    json_key(w, "max_tokens");
+    json_write_int(w, r->max_tokens);
+    json_key(w, "stream");
+    json_write_bool(w, true);
+    if (r->completion) {
+        // A completion has to be there before the next key: no thinking where
+        // the model lets it be turned off, and little of it elsewhere.
+        if (starts(r->model, "claude-haiku-5")) {
+            json_key(w, "thinking");
+            json_write_raw(w, S("{\"type\":\"disabled\"}"));
+            json_key(w, "output_config");
+            json_write_raw(w, S("{\"effort\":\"low\"}"));
+        }
+    } else {
+        // The conversation only grows: what was sent before is read from the cache.
+        json_key(w, "cache_control");
+        json_write_raw(w, S("{\"type\":\"ephemeral\"}"));
+        if (c->effort[0]) {
+            json_key(w, "output_config");
+            json_begin_object(w);
+            json_key(w, "effort");
+            json_write_str(w, str_from_cstr(c->effort));
+            json_end_object(w);
+        }
+        if (wants_fallback(c, r->model)) {
+            json_key(w, "fallbacks");
+            json_write_str(w, S("default"));
+        }
+    }
+    if (r->system.len) {
+        json_key(w, "system");
+        json_write_str(w, r->system);
+    }
+    if (r->tool_count) {
+        json_key(w, "tools");
+        json_begin_array(w);
+        for (u32 i = 0; i < r->tool_count; i++) {
+            json_begin_object(w);
+            json_key(w, "name");
+            json_write_str(w, r->tools[i].name);
+            json_key(w, "description");
+            json_write_str(w, r->tools[i].description);
+            // Inputs stream as they are written; they are validated here.
+            json_key(w, "eager_input_streaming");
+            json_write_bool(w, true);
+            json_key(w, "input_schema");
+            json_write_raw(w, r->tools[i].schema);
+            json_end_object(w);
+        }
+        json_end_array(w);
+    }
+    json_key(w, "messages");
+    json_begin_array(w);
+    for (usize i = 0; i < r->conversation->messages.len; i++) {
+        const AiMessage *m = &r->conversation->messages.items[i];
+        json_begin_object(w);
+        json_key(w, "role");
+        json_write_str(w, m->assistant ? S("assistant") : S("user"));
+        json_key(w, "content");
+        json_begin_array(w);
+        for (usize k = 0; k < m->blocks.len; k++) {
+            const AiBlock *b = &m->blocks.items[k];
+            if (b->kind == AI_OPAQUE) {
+                json_write_raw(w, str_from_cstr(b->text));
+                continue;
+            }
+            json_begin_object(w);
+            json_key(w, "type");
+            if (b->kind == AI_TEXT) {
+                json_write_str(w, S("text"));
+                json_key(w, "text");
+                json_write_str(w, str_from_cstr(b->text));
+            } else if (b->kind == AI_TOOL_USE) {
+                json_write_str(w, S("tool_use"));
+                json_key(w, "id");
+                json_write_str(w, str_from_cstr(b->id));
+                json_key(w, "name");
+                json_write_str(w, str_from_cstr(b->name));
+                json_key(w, "input");
+                write_object(w, b->text);
+            } else {
+                json_write_str(w, S("tool_result"));
+                json_key(w, "tool_use_id");
+                json_write_str(w, str_from_cstr(b->id));
+                json_key(w, "content");
+                json_write_str(w, str_from_cstr(b->text));
+                if (b->is_error) {
+                    json_key(w, "is_error");
+                    json_write_bool(w, true);
+                }
+            }
+            json_end_object(w);
+        }
+        json_end_array(w);
+        json_end_object(w);
+    }
+    json_end_array(w);
+    json_end_object(w);
+}
+
+static void openai_message(JsonWriter *w, const char *role, Str content) {
+    json_begin_object(w);
+    json_key(w, "role");
+    json_write_str(w, str_from_cstr(role));
+    json_key(w, "content");
+    json_write_str(w, content);
+    json_end_object(w);
+}
+
+static void openai_body(const AiRequest *r, JsonWriter *w) {
+    json_begin_object(w);
+    json_key(w, "model");
+    json_write_str(w, str_from_cstr(r->model));
+    json_key(w, "stream");
+    json_write_bool(w, true);
+    // Without it a stream says nothing of the tokens it used.
+    json_key(w, "stream_options");
+    json_write_raw(w, S("{\"include_usage\":true}"));
+    json_key(w, "max_tokens");
+    json_write_int(w, r->max_tokens);
+    if (r->tool_count) {
+        json_key(w, "tools");
+        json_begin_array(w);
+        for (u32 i = 0; i < r->tool_count; i++) {
+            json_begin_object(w);
+            json_key(w, "type");
+            json_write_str(w, S("function"));
+            json_key(w, "function");
+            json_begin_object(w);
+            json_key(w, "name");
+            json_write_str(w, r->tools[i].name);
+            json_key(w, "description");
+            json_write_str(w, r->tools[i].description);
+            json_key(w, "parameters");
+            json_write_raw(w, r->tools[i].schema);
+            json_end_object(w);
+            json_end_object(w);
+        }
+        json_end_array(w);
+    }
+    json_key(w, "messages");
+    json_begin_array(w);
+    if (r->system.len) openai_message(w, "system", r->system);
+    for (usize i = 0; i < r->conversation->messages.len; i++) {
+        const AiMessage *m = &r->conversation->messages.items[i];
+        ByteBuf text = {0};
+        u32 calls = 0;
+        for (usize k = 0; k < m->blocks.len; k++) {
+            const AiBlock *b = &m->blocks.items[k];
+            if (b->kind == AI_TEXT) array_append(&text, (const u8 *)b->text, strlen(b->text));
+            calls += b->kind == AI_TOOL_USE;
+        }
+        Str said = {(const char *)text.items, text.len};
+        if (m->assistant) {
+            json_begin_object(w);
+            json_key(w, "role");
+            json_write_str(w, S("assistant"));
+            json_key(w, "content");
+            json_write_str(w, said);
+            if (calls) {
+                json_key(w, "tool_calls");
+                json_begin_array(w);
+                for (usize k = 0; k < m->blocks.len; k++) {
+                    const AiBlock *b = &m->blocks.items[k];
+                    if (b->kind != AI_TOOL_USE) continue;
+                    json_begin_object(w);
+                    json_key(w, "id");
+                    json_write_str(w, str_from_cstr(b->id));
+                    json_key(w, "type");
+                    json_write_str(w, S("function"));
+                    json_key(w, "function");
+                    json_begin_object(w);
+                    json_key(w, "name");
+                    json_write_str(w, str_from_cstr(b->name));
+                    json_key(w, "arguments"); // a string that holds JSON
+                    json_write_str(w, str_from_cstr(b->text));
+                    json_end_object(w);
+                    json_end_object(w);
+                }
+                json_end_array(w);
+            }
+            json_end_object(w);
+        } else {
+            // Results first, each a message of its own, then what the person wrote.
+            for (usize k = 0; k < m->blocks.len; k++) {
+                const AiBlock *b = &m->blocks.items[k];
+                if (b->kind != AI_TOOL_RESULT) continue;
+                json_begin_object(w);
+                json_key(w, "role");
+                json_write_str(w, S("tool"));
+                json_key(w, "tool_call_id");
+                json_write_str(w, str_from_cstr(b->id));
+                json_key(w, "content");
+                json_write_str(w, str_from_cstr(b->text));
+                json_end_object(w);
+            }
+            if (said.len) openai_message(w, "user", said);
+        }
+        array_free(&text);
+    }
+    json_end_array(w);
+    json_end_object(w);
+}
+
+void ai_build_body(const AiRequest *r, ByteBuf *out) {
+    JsonWriter w = json_writer(out);
+    if (r->config->provider == AI_ANTHROPIC)
+        anthropic_body(r, &w);
+    else
+        openai_body(r, &w);
+}
+
+Str ai_request_url(const AiConfig *c, Arena *arena) {
+    return str_fmt(arena, "%s%s", c->base_url,
+                   c->provider == AI_ANTHROPIC ? "/v1/messages" : "/chat/completions");
+}
+
+u32 ai_request_headers(const AiConfig *c, const char *model, bool completion, Arena *arena,
+                       HttpHeader *out, u32 max) {
+    u32 n = 0;
+    ASSERT(max >= 5);
+    out[n++] = (HttpHeader){S("Content-Type"), S("application/json")};
+    out[n++] = (HttpHeader){S("Accept"), S("text/event-stream")};
+    if (c->provider == AI_ANTHROPIC) {
+        out[n++] = (HttpHeader){S("anthropic-version"), S(ANTHROPIC_VERSION)};
+        if (c->api_key) out[n++] = (HttpHeader){S("x-api-key"), str_from_cstr(c->api_key)};
+        if (!completion && wants_fallback(c, model))
+            out[n++] = (HttpHeader){S("anthropic-beta"), S(ANTHROPIC_FALLBACK_BETA)};
+    } else if (c->api_key) {
+        out[n++] = (HttpHeader){S("Authorization"), str_fmt(arena, "Bearer %s", c->api_key)};
+    }
+    return n;
+}
+
+// --- the answer ------------------------------------------------------------------------------
+
+void model_stream_init(ModelStream *s, AiProvider provider) {
+    *s = (ModelStream){.provider = provider};
+    s->message.assistant = true;
+}
+
+static void partial_free(AiPartial *p) {
+    array_free(&p->text);
+    array_free(&p->extra);
+    free(p->id);
+    free(p->name);
+}
+
+void model_stream_free(ModelStream *s) {
+    for (usize i = 0; i < s->partials.len; i++) partial_free(&s->partials.items[i]);
+    array_free(&s->partials);
+    ai_message_free(&s->message);
+}
+
+static void stream_error(ModelStream *s, Str why) {
+    if (!s->error[0])
+        snprintf(s->error, sizeof s->error, "%.*s", (int)MIN(why.len, sizeof s->error - 1),
+                 why.ptr);
+    if (!s->error[0]) snprintf(s->error, sizeof s->error, "the model reported an error");
+    s->done = true;
+}
+
+// The partial block with this index, made on first use.
+static AiPartial *partial_at(ModelStream *s, i64 index) {
+    if (index < 0 || index >= AI_MAX_BLOCKS) return NULL;
+    while (s->partials.len <= (usize)index) {
+        AiPartial p = {0};
+        array_push(&s->partials, p);
+    }
+    return &s->partials.items[index];
+}
+
+static void append(ByteBuf *out, Str s) {
+    array_append(out, (const u8 *)s.ptr, s.len);
+}
+
+static Str buf_str(const ByteBuf *b) {
+    return (Str){(const char *)b->items, b->len};
+}
+
+static void set_name(char **slot, Str s, usize max) {
+    free(*slot);
+    *slot = dup_str(str_sub(s, 0, max));
+}
+
+#define RATE_PAUSE_NS 1500000000ull // longer gaps are not streaming
+
+void rate_text(RateMeter *m, Str text, u64 now_ns) {
+    if (!m->first_ns) {
+        m->first_ns = m->last_ns = now_ns;
+    } else if (now_ns > m->last_ns) {
+        m->active_ns += MIN(now_ns - m->last_ns, RATE_PAUSE_NS);
+        m->last_ns = now_ns;
+    }
+    for (usize i = 0; i < text.len; i++) m->chars += ((u8)text.ptr[i] & 0xc0) != 0x80;
+}
+
+f64 rate_value(const RateMeter *m, u64 tokens, bool *estimated) {
+    f64 seconds = (f64)m->active_ns / 1e9;
+    *estimated = tokens == 0;
+    if (seconds < 0.25) return 0;
+    // About four characters a token, for English and code.
+    f64 n = tokens ? (f64)tokens : (f64)m->chars / 4.0;
+    return n / seconds;
+}
+
+static void anthropic_event(ModelStream *s, const JsonValue *v) {
+    Str type = json_str(json_get(v, "type"), S(""));
+    if (str_eq(type, S("message_start"))) {
+        s->input_tokens = (u64)MAX(json_int(json_path(v, "message.usage.input_tokens"), 0), 0);
+        s->cache_read =
+            (u64)MAX(json_int(json_path(v, "message.usage.cache_read_input_tokens"), 0), 0);
+        s->cache_write =
+            (u64)MAX(json_int(json_path(v, "message.usage.cache_creation_input_tokens"), 0), 0);
+    } else if (str_eq(type, S("content_block_start"))) {
+        AiPartial *p = partial_at(s, json_int(json_get(v, "index"), -1));
+        const JsonValue *block = json_get(v, "content_block");
+        if (!p || p->used || !block || block->type != JSON_OBJECT) {
+            stream_error(s, S("malformed answer: a content block out of place"));
+            return;
+        }
+        Str kind = json_str(json_get(block, "type"), S(""));
+        partial_free(p);
+        *p = (AiPartial){.open = true, .used = true};
+        if (str_eq(kind, S("text"))) {
+            p->kind = AI_TEXT;
+            append(&p->text, json_str(json_get(block, "text"), S("")));
+        } else if (str_eq(kind, S("tool_use"))) {
+            p->kind = AI_TOOL_USE;
+            set_name(&p->id, json_str(json_get(block, "id"), S("")), 256);
+            set_name(&p->name, json_str(json_get(block, "name"), S("")), 128);
+            if (s->on_tool) s->on_tool(s->user, str_from_cstr(p->name));
+        } else if (str_eq(kind, S("thinking"))) {
+            p->kind = AI_OPAQUE;
+            p->thinking = true;
+            set_name(&p->name, kind, 64);
+            append(&p->text, json_str(json_get(block, "thinking"), S("")));
+            append(&p->extra, json_str(json_get(block, "signature"), S("")));
+        } else {
+            // Something newer than this code: kept as it came.
+            p->kind = AI_OPAQUE;
+            set_name(&p->name, kind, 64);
+            JsonWriter w = json_writer(&p->text);
+            json_write_value(&w, block);
+        }
+    } else if (str_eq(type, S("content_block_delta"))) {
+        i64 index = json_int(json_get(v, "index"), -1);
+        AiPartial *p = index >= 0 && (usize)index < s->partials.len ? &s->partials.items[index]
+                                                                     : NULL;
+        const JsonValue *delta = json_get(v, "delta");
+        Str kind = json_str(json_get(delta, "type"), S(""));
+        // Every kind of delta is output: text, a tool's input, thinking.
+        Str piece = json_str(json_get(delta, "text"), S(""));
+        if (!piece.len) piece = json_str(json_get(delta, "partial_json"), S(""));
+        if (!piece.len) piece = json_str(json_get(delta, "thinking"), S(""));
+        rate_text(&s->meter, piece, os_now_ns());
+        if (!p || !p->open) {
+            stream_error(s, S("malformed answer: a delta without its block"));
+        } else if (str_eq(kind, S("text_delta")) && p->kind == AI_TEXT) {
+            Str text = json_str(json_get(delta, "text"), S(""));
+            append(&p->text, text);
+            if (s->on_text && text.len) s->on_text(s->user, text);
+        } else if (str_eq(kind, S("input_json_delta")) && p->kind == AI_TOOL_USE) {
+            append(&p->text, json_str(json_get(delta, "partial_json"), S("")));
+        } else if (str_eq(kind, S("thinking_delta")) && p->thinking) {
+            append(&p->text, json_str(json_get(delta, "thinking"), S("")));
+        } else if (str_eq(kind, S("signature_delta")) && p->thinking) {
+            append(&p->extra, json_str(json_get(delta, "signature"), S("")));
+        }
+    } else if (str_eq(type, S("content_block_stop"))) {
+        i64 index = json_int(json_get(v, "index"), -1);
+        if (index >= 0 && (usize)index < s->partials.len) s->partials.items[index].open = false;
+    } else if (str_eq(type, S("message_delta"))) {
+        Str reason = json_str(json_path(v, "delta.stop_reason"), S(""));
+        if (reason.len) copy(s->stop_reason, sizeof s->stop_reason, reason);
+        s->output_tokens = (u64)MAX(json_int(json_path(v, "usage.output_tokens"), 0), 0);
+        // Later versions repeat the input here, final; take it when it is there.
+        i64 input = json_int(json_path(v, "usage.input_tokens"), -1);
+        if (input > 0) s->input_tokens = (u64)input;
+    } else if (str_eq(type, S("message_stop"))) {
+        s->done = true;
+    } else if (str_eq(type, S("error"))) {
+        ArenaMark scratch = scratch_begin(NULL);
+        stream_error(s, str_fmt(scratch.arena, "%.*s: %.*s",
+                                STR_ARG(json_str(json_path(v, "error.type"), S("error"))),
+                                STR_ARG(json_str(json_path(v, "error.message"), S("")))));
+        scratch_end(scratch);
+    }
+    // "ping" and kinds not known here mean nothing to us.
+}
+
+static void openai_event(ModelStream *s, const JsonValue *v) {
+    const JsonValue *err = json_get(v, "error");
+    if (err) {
+        stream_error(s, json_str(json_get(err, "message"), json_str(err, S(""))));
+        return;
+    }
+    const JsonValue *choice = json_at(json_get(v, "choices"), 0);
+    const JsonValue *delta = json_get(choice, "delta");
+    Str text = json_str(json_get(delta, "content"), S(""));
+    if (delta) {
+        Str thought = json_str(json_get(delta, "reasoning"), S(""));
+        rate_text(&s->meter, text.len ? text : thought.len ? thought : S(" "), os_now_ns());
+    }
+    if (text.len) {
+        // Slot 0 is the text; the tool calls follow by their own numbers.
+        AiPartial *p = partial_at(s, 0);
+        p->kind = AI_TEXT;
+        append(&p->text, text);
+        if (s->on_text) s->on_text(s->user, text);
+    }
+    const JsonValue *calls = json_get(delta, "tool_calls");
+    for (u32 i = 0; calls && calls->type == JSON_ARRAY && i < calls->item_count; i++) {
+        const JsonValue *call = calls->items[i];
+        i64 index = json_int(json_get(call, "index"), i);
+        AiPartial *p = index >= 0 ? partial_at(s, index + 1) : NULL;
+        if (!p) {
+            stream_error(s, S("malformed answer: too many tool calls"));
+            return;
+        }
+        bool fresh = p->kind != AI_TOOL_USE;
+        p->kind = AI_TOOL_USE;
+        Str id = json_str(json_get(call, "id"), S(""));
+        Str name = json_str(json_path(call, "function.name"), S(""));
+        if (id.len) set_name(&p->id, id, 256);
+        if (name.len) {
+            set_name(&p->name, name, 128);
+            if (fresh && s->on_tool) s->on_tool(s->user, name);
+        }
+        append(&p->text, json_str(json_path(call, "function.arguments"), S("")));
+    }
+    Str reason = json_str(json_get(choice, "finish_reason"), S(""));
+    if (reason.len)
+        snprintf(s->stop_reason, sizeof s->stop_reason, "%s",
+                 str_eq(reason, S("length"))       ? "max_tokens"
+                 : str_eq(reason, S("tool_calls")) ? "tool_use"
+                                                   : "end_turn");
+    const JsonValue *usage = json_get(v, "usage");
+    if (usage && usage->type == JSON_OBJECT) {
+        s->input_tokens = (u64)MAX(json_int(json_get(usage, "prompt_tokens"), 0), 0);
+        s->output_tokens = (u64)MAX(json_int(json_get(usage, "completion_tokens"), 0), 0);
+        s->cache_read =
+            (u64)MAX(json_int(json_path(usage, "prompt_tokens_details.cached_tokens"), 0), 0);
+    }
+}
+
+// Turns what was gathered into the message.
+static void finish(ModelStream *s) {
+    u32 calls = 0;
+    for (usize i = 0; i < s->partials.len; i++) {
+        AiPartial *p = &s->partials.items[i];
+        Str text = buf_str(&p->text);
+        if (p->kind == AI_TEXT) {
+            if (text.len) ai_add_block(&s->message, AI_TEXT, text, S(""), S(""), false);
+        } else if (p->kind == AI_TOOL_USE) {
+            char made[32];
+            snprintf(made, sizeof made, "call_%zu", i);
+            if (!p->name) continue; // a slot nothing was put in
+            ai_add_block(&s->message, AI_TOOL_USE, text.len ? text : S("{}"),
+                         p->id && *p->id ? str_from_cstr(p->id) : str_from_cstr(made),
+                         str_from_cstr(p->name), false);
+            calls++;
+        } else if (p->thinking) {
+            ByteBuf raw = {0};
+            JsonWriter w = json_writer(&raw);
+            json_begin_object(&w);
+            json_key(&w, "type");
+            json_write_str(&w, S("thinking"));
+            json_key(&w, "thinking");
+            json_write_str(&w, text);
+            json_key(&w, "signature");
+            json_write_str(&w, buf_str(&p->extra));
+            json_end_object(&w);
+            ai_add_block(&s->message, AI_OPAQUE, buf_str(&raw), S(""), S("thinking"), false);
+            array_free(&raw);
+        } else if (p->name) {
+            ai_add_block(&s->message, AI_OPAQUE, text, S(""), str_from_cstr(p->name), false);
+        }
+    }
+    // Where another model took over, what the first one thought and asked for
+    // is not to be sent back; its text and the mark of the switch are.
+    i64 boundary = -1;
+    for (usize i = 0; i < s->message.blocks.len; i++) {
+        const AiBlock *b = &s->message.blocks.items[i];
+        if (b->kind == AI_OPAQUE && !strcmp(b->name, "fallback")) boundary = (i64)i;
+    }
+    for (i64 i = boundary - 1; i >= 0; i--) {
+        AiBlock *b = &s->message.blocks.items[i];
+        if (b->kind == AI_TEXT || (b->kind == AI_OPAQUE && !strcmp(b->name, "fallback"))) continue;
+        calls -= b->kind == AI_TOOL_USE;
+        block_free(b);
+        array_remove(&s->message.blocks, (usize)i);
+    }
+    // Some local servers say "stop" after asking for a tool.
+    if (s->provider == AI_OPENAI && calls && strcmp(s->stop_reason, "max_tokens") != 0)
+        snprintf(s->stop_reason, sizeof s->stop_reason, "tool_use");
+    if (!s->stop_reason[0]) snprintf(s->stop_reason, sizeof s->stop_reason, "end_turn");
+}
+
+void model_stream_event(ModelStream *s, Str event, Str data) {
+    UNUSED(event); // every event names its kind in its data as well
+    if (s->done) return;
+    if (s->provider == AI_OPENAI && str_eq(str_trim(data), S("[DONE]"))) {
+        s->done = true;
+    } else {
+        ArenaMark scratch = scratch_begin(NULL);
+        const JsonValue *v = json_parse(scratch.arena, data, NULL);
+        if (!v || v->type != JSON_OBJECT)
+            stream_error(s, S("malformed answer: an event that is not JSON"));
+        else if (s->provider == AI_ANTHROPIC)
+            anthropic_event(s, v);
+        else
+            openai_event(s, v);
+        scratch_end(scratch);
+    }
+    if (s->done && !s->error[0]) finish(s);
+}
+
+// --- a request under way ---------------------------------------------------------------------
+
+struct ModelCall {
+    HttpCall *http;
+    SseParser sse;
+    ModelStream stream;
+    ByteBuf refused; // the body of an answer that is not a stream
+    char *secret;    // never to appear in a message
+    char error[600];
+    bool over;
+    u32 retry_after;
+};
+
+ModelCall *model_call_start(const AiRequest *r, void (*wake)(void *user), void *user) {
+    ModelCall *c = calloc(1, sizeof *c);
+    ASSERT(c);
+    ArenaMark scratch = scratch_begin(NULL);
+    ByteBuf body = {0};
+    ai_build_body(r, &body);
+    HttpHeader headers[8];
+    HttpRequest req = {.method = "POST",
+                       .url = ai_request_url(r->config, scratch.arena),
+                       .headers = headers,
+                       .body = buf_str(&body)};
+    req.header_count = ai_request_headers(r->config, r->model, r->completion, scratch.arena,
+                                          headers, ARRAY_LEN(headers));
+    c->http = http_start(&req, wake, user);
+    sse_init(&c->sse, 0);
+    model_stream_init(&c->stream, r->config->provider);
+    if (r->config->api_key) c->secret = strdup(r->config->api_key);
+    array_free(&body);
+    scratch_end(scratch);
+    return c;
+}
+
+static void on_event(void *user, Str event, Str data) {
+    ModelCall *c = user;
+    model_stream_event(&c->stream, event, data);
+}
+
+static void on_body(void *user, Str bytes) {
+    ModelCall *c = user;
+    if (http_status(c->http) == 200) {
+        sse_feed(&c->sse, bytes, on_event, c);
+    } else if (c->refused.len < AI_MAX_ERROR_BODY) {
+        array_append(&c->refused, (const u8 *)bytes.ptr,
+                     MIN(bytes.len, AI_MAX_ERROR_BODY - c->refused.len));
+    }
+}
+
+static void set_error(ModelCall *c, const char *fmt, ...) WYE_PRINTF(2, 3);
+static void set_error(ModelCall *c, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(c->error, sizeof c->error, fmt, ap);
+    va_end(ap);
+    // Whatever the other side echoes, the key is not repeated.
+    usize n = c->secret ? strlen(c->secret) : 0;
+    for (char *at = n >= 4 ? strstr(c->error, c->secret) : NULL; at;
+         at = strstr(at, c->secret))
+        memset(at, '*', n);
+    for (char *p = c->error; *p; p++)
+        if ((u8)*p < ' ') *p = ' ';
+    if (!c->error[0]) snprintf(c->error, sizeof c->error, "the request failed");
+}
+
+bool model_call_poll(ModelCall *c) {
+    if (c->over) return false;
+    bool running = http_poll(c->http, on_body, c);
+    int status = http_status(c->http);
+    if (c->stream.done) {
+        // The answer is whole; whatever else is on the wire does not matter.
+        if (c->stream.error[0]) set_error(c, "%s", c->stream.error);
+        c->over = true;
+    } else if (c->sse.failed) {
+        set_error(c, "the answer holds an event that is too large");
+        c->over = true;
+    } else if (!running) {
+        c->over = true;
+        Str after;
+        if (http_header(c->http, "retry-after", &after)) {
+            for (usize i = 0; i < after.len && after.ptr[i] >= '0' && after.ptr[i] <= '9'; i++)
+                c->retry_after = MIN(c->retry_after * 10 + (u32)(after.ptr[i] - '0'), 3600u);
+        }
+        if (http_error(c->http)) {
+            set_error(c, "%s", http_error(c->http));
+        } else if (status != 200) {
+            ArenaMark scratch = scratch_begin(NULL);
+            const JsonValue *v = json_parse(scratch.arena, buf_str(&c->refused), NULL);
+            Str why = json_str(json_path(v, "error.message"), json_str(json_get(v, "error"), S("")));
+            set_error(c, "the service answered %d%s%.*s", status, why.len ? ": " : "",
+                      (int)MIN(why.len, 400), why.ptr);
+            scratch_end(scratch);
+        } else {
+            set_error(c, "the answer stopped before its end");
+        }
+    }
+    return !c->over;
+}
+
+ModelStream *model_call_stream(ModelCall *c) {
+    return &c->stream;
+}
+
+const char *model_call_error(const ModelCall *c) {
+    return c->error[0] ? c->error : NULL;
+}
+
+int model_call_status(const ModelCall *c) {
+    return http_status(c->http);
+}
+
+u32 model_call_retry_after(const ModelCall *c) {
+    return c->retry_after;
+}
+
+void model_call_free(ModelCall *c) {
+    if (!c) return;
+    http_free(c->http);
+    sse_free(&c->sse);
+    model_stream_free(&c->stream);
+    array_free(&c->refused);
+    if (c->secret) memset(c->secret, 0, strlen(c->secret));
+    free(c->secret);
+    free(c);
+}

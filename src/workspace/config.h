@@ -13,9 +13,60 @@
 #include "base/base.h"
 #include "base/str.h"
 
+typedef enum CursorShape { CURSOR_BAR, CURSOR_BLOCK, CURSOR_UNDERLINE, CURSOR_HOLLOW } CursorShape;
+
+// Which blank characters get a mark: a dot for a space, an arrow for a tab,
+// ¬ for the end of a line (that one only with "all" and "selection").
+typedef enum ShowWhitespace {
+    WHITESPACE_NONE,
+    WHITESPACE_SELECTION, // inside the selections
+    WHITESPACE_BOUNDARY,  // all but single spaces between words
+    WHITESPACE_TRAILING,  // after the last character of a line
+    WHITESPACE_ALL,
+} ShowWhitespace;
+
+// Where a panel goes, from "panel_positions". DOCK_DEFAULT: the side panels
+// go where "sidebar_position" says, the terminal below the editors.
+typedef enum DockSide { DOCK_DEFAULT, DOCK_LEFT, DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM } DockSide;
+
+// The panels that can be placed: the side panels in the order of the app's
+// SidePanel, then the terminal.
+enum {
+    PANEL_FILES,
+    PANEL_GIT,
+    PANEL_DEBUG,
+    PANEL_COLLAB,
+    PANEL_AGENT,
+    PANEL_EXTENSIONS,
+    PANEL_TERMINAL,
+    PANEL_COUNT
+};
+extern const char *const k_panel_names[PANEL_COUNT]; // the keys of "panel_positions"
+
 typedef struct Settings {
     f32 font_size;  // points
-    char font[512]; // path of the primary font; empty for the built-in choice
+    char font[512]; // the primary font: a family name or a path; empty for the built-in choice
+    char font_fallbacks[4][256]; // tried after it, before the built-in ones
+    char font_features[256];     // OpenType features, "calt=0,liga=0"; see fontset_set_features
+    f32 line_height;             // times the size; 0 for the default
+    char ui_font[512];           // for everything around the text; empty: the same as the text
+    f32 ui_font_size;            // points; 0: the same as the text
+    char ui_font_features[256];
+    u8 cursor_shape;             // CursorShape
+    bool cursor_blink;
+    f32 cursor_width;            // points, of the bar
+    bool sidebar_right;
+    u8 panel_dock[PANEL_COUNT];  // DockSide of each panel
+    f32 ui_row_padding;          // points added to a line of text in lists, tabs and bars
+    f32 ui_radius;               // points, of rounded corners
+    bool line_numbers;
+    bool highlight_current_line;
+    u8 show_whitespace;          // ShowWhitespace
+    bool show_tab_bar;
+    bool show_status_bar;
+    f32 scrollbar_width;         // points
+    bool scroll_invert_vertical;   // the wheel and the trackpad move the other way
+    bool scroll_invert_horizontal;
     u32 tab_width;
     u32 indent_width;
     bool use_tabs;
@@ -28,8 +79,10 @@ typedef struct Settings {
     bool semantic_highlighting;
     bool download_language_servers;
     bool file_icons; // in the file tree and the file finder
+    bool file_icon_colors; // each kind in a color of its own
     bool inline_blame; // who wrote the line of the cursor
     bool tab_icons;  // in the tabs as well
+    bool tree_indent_guides; // a vertical line under each open folder of the file tree
     char theme[64];
 } Settings;
 
@@ -72,15 +125,31 @@ enum {
         THEME_COLOR_COUNT
 };
 
+// Font styles a theme can give a color's text (only the syn_* colors use them).
+enum { THEME_STYLE_SET = 0x80, THEME_STYLE_BOLD = 1, THEME_STYLE_ITALIC = 2 };
+
+#define THEME_MAX_ICONS 64
+
 typedef struct ThemeSpec {
     char name[64];
     u32 colors[THEME_COLOR_COUNT]; // 0xRRGGBBAA
+    u8 styles[THEME_COLOR_COUNT];  // THEME_STYLE_*; 0 keeps the built-in style
+    // Colors of file icons by kind ("rust", "folder", "markdown"...) or by the
+    // name of a folder ("src", "tests").
+    struct {
+        char name[32];
+        u32 color;
+    } icons[THEME_MAX_ICONS];
+    u32 icon_count;
 } ThemeSpec;
 
 // Built-in themes: "wye-dark" and "wye-light". False for an unknown name.
 bool theme_builtin(ThemeSpec *t, Str name);
-// Applies { "name": "...", "colors": { "background": "#1e2127", ... } } on
-// top of *t. Colors are "#rgb", "#rrggbb" or "#rrggbbaa".
+// Applies { "name": "...", "colors": { "background": "#1e2127", ... },
+// "styles": { "syn_keyword": "bold", "syn_comment": "italic" },
+// "icons": { "rust": "#dea584", "src": "#..." } } on top of *t.
+// Colors are "#rgb", "#rrggbb" or "#rrggbbaa"; styles "normal", "bold",
+// "italic" or "bold italic". Every part is optional.
 bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error);
 const char *theme_color_name(u32 index);
 

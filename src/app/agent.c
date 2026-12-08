@@ -1,0 +1,2391 @@
+// Inline completions and the agent panel (phase 12).
+//
+// The thinking is in src/ai, which knows nothing of windows: this file gives
+// it the project (a ToolEnv over the open documents), shows the conversation,
+// and keeps what an agent proposes apart from what the person has accepted.
+//
+// A proposed edit is applied to the file's buffer, never to the disk. For
+// every file an agent touched, the text from before is kept as its baseline:
+// the changes to review are the difference between the two. Accepting a change
+// moves it into the baseline, rejecting it puts the baseline's lines back.
+#include "app/app.h"
+
+#include "language/install.h"
+
+#include "ai/acp.h"
+#include "ai/agent.h"
+#include "base/base64.h"
+#include "base/utf8.h"
+#include "platform/os.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define MAX_SERVERS 8
+#define MAX_EXTERNALS 8
+#define GHOST_REST_NS 350000000ull     // typing pauses this long before a completion is asked for
+#define GHOST_QUIET_NS 60000000000ull  // after a failure, nothing is asked for this long
+#define GHOST_BEFORE KB(6)             // text sent from before the cursor
+#define GHOST_AFTER KB(1)              // and from after it
+#define GHOST_MAX 400                  // bytes of a completion
+#define MAX_ATTACHED KB(64)
+#define MAX_IMAGE MB(5)  // Anthropic's limit for one image
+#define MAX_IMAGES 8
+#define MAX_THREADS 8
+#define REVIEW_TITLE "Agent Changes"
+
+// A file an agent changed, and its text from before.
+typedef struct Change {
+    char *path, *base;
+    bool created; // it did not exist
+} Change;
+
+typedef struct External {
+    char name[64];
+    char **argv, **env;
+    // Claude Agent, which Wye downloads the first time it is chosen.
+    bool builtin;
+    Installer *installer;
+    char progress[96];
+} External;
+
+#define BUILTIN_CLAUDE "Claude Agent"
+
+typedef struct Row {
+    Str text;
+    u8 kind, status;
+    bool first, blank;
+} Row;
+
+enum { ROW_HINT = 100, ROW_BUSY };
+
+typedef struct Ghost {
+    // Typing in the active tab, watched for a pause.
+    Tab *watch;
+    usize edits;
+    u32 head;
+    u64 since;
+    bool armed;
+    // The request under way.
+    ModelCall *call;
+    Tab *call_tab;
+    usize call_edits;
+    u32 call_head;
+    // What is shown: `text` begins at `start`; what was typed of it since is skipped.
+    char *text;
+    Tab *tab;
+    Buffer *buf;
+    Anchor start;
+    u32 shown_at;
+    bool stale; // something else set the inlays of the view
+    u64 quiet_until_ns;
+} Ghost;
+
+// A thread kept aside while another is shown; it goes on working.
+typedef struct Slot {
+    int chosen;
+    char model[128], config_model[128];
+    char name[64]; // given by the person; empty: from its first message
+    AiAgent *thread;
+    AiConfig *thread_config;
+    AcpAgent *acp;
+    f64 scroll;
+    bool follow;
+    u64 seen_revision;
+} Slot;
+
+// A file or a selection that goes with the next message, shown as a chip in
+// the field.
+typedef struct Attachment {
+    char *name;  // as the transcript shows it: path, or path:first-last
+    char *block; // the text it adds in front of the message; "" for an image
+    char *image; // an image's bytes in base64, or NULL
+    const char *mime;
+    RectF chip, close;
+} Attachment;
+
+typedef struct Agent Agent;
+struct Agent {
+    AiConfig config;
+    char model[128]; // chosen in the panel for this run; empty: the settings'
+    bool completions;
+    ToolEnv env;
+    McpServer *servers[MAX_SERVERS];
+    u32 server_count;
+    char *server_config; // the settings they were started from
+    External externals[MAX_EXTERNALS];
+    u32 external_count;
+    char *external_config;
+    int chosen; // -1: the model; else an external agent
+    AiAgent *thread;
+    AiConfig *thread_config; // what `thread` was made with: its own, as each thread keeps its model
+    AcpAgent *acp;
+    u64 asked; // the agent's question that is on screen
+    bool asking;
+    u64 seen_revision;
+    const Transcript *seen;
+    // What is typed, and what goes with it.
+    Buffer *input_buf;
+    Editor *input;
+    EditorView input_view;
+    Array(Attachment) attached;
+    usize attached_bytes;
+    bool drop_lit; // a file is being dragged over the panel
+    // The panel.
+    Array(Row) rows;
+    const Transcript *rows_of;
+    u64 rows_revision;
+    u32 rows_cols;
+    int rows_hint;
+    bool rows_busy;
+    f64 scroll;
+    bool follow;
+    RectF list, box, chooser, top_button, review, accept_all, reject_all;
+    RectF option_buttons[ACP_MAX_OPTIONS]; // the agent's other choices, under the field
+    RectF model_button;                    // the model, at the right of them
+    RectF stop_button, attach_button;
+    u32 option_shown;
+    int hovered; // the control under the pointer, to light it up
+    // The threads. The one shown lives in the fields above; slots[current] is
+    // only filled while another one is shown.
+    Slot slots[MAX_THREADS];
+    u32 slot_count, current;
+    char thread_name[64]; // of the thread shown
+    RectF slot_tabs[MAX_THREADS];
+    u32 tabs_shown;
+    // Proposed changes.
+    Array(Change) changes;
+    bool review_stale;
+    bool jump; // after the next build, to the first change at or after:
+    u32 jump_index, jump_row;
+    Ghost ghost;
+};
+
+static f32 px(const App *app, f32 points) {
+    return roundf(points * app->scale);
+}
+
+static void wake(void *user) {
+    window_wake(((App *)user)->window);
+}
+
+// --- the project, as the tools see it ------------------------------------------------------
+
+static bool open_text(void *user, const char *abs, Arena *arena, Str *out) {
+    OpenDoc *od = app_find_doc(user, abs);
+    if (!od || od->multi || od->title) return false;
+    *out = rope_to_str(buf_text(od->doc->buf), arena);
+    return true;
+}
+
+static u32 open_texts(void *user, Arena *arena, OpenText **out) {
+    App *app = user;
+    Str root = str_from_cstr(app->root);
+    OpenText *open = arena_alloc_n(arena, OpenText, app->docs.len + 1);
+    u32 n = 0;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        Str path = str_from_cstr(od->path ? od->path : "");
+        if (od->multi || od->title || !str_starts_with(path, root) || path.len <= root.len + 1 ||
+            path.ptr[root.len] != '/')
+            continue;
+        open[n++] = (OpenText){str_sub(path, root.len + 1, path.len), *buf_text(od->doc->buf)};
+    }
+    *out = open;
+    return n;
+}
+
+static Change *change_for(Agent *a, const char *path) {
+    for (usize i = 0; i < a->changes.len; i++)
+        if (!strcmp(a->changes.items[i].path, path)) return &a->changes.items[i];
+    return NULL;
+}
+
+static void change_remove(Agent *a, usize index) {
+    free(a->changes.items[index].path);
+    free(a->changes.items[index].base);
+    array_remove(&a->changes, index);
+    a->review_stale = true;
+}
+
+// Replaces the whole text of a document as one undo step that touches only
+// what differs.
+static void set_text(App *app, OpenDoc *od, Str text) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str now = rope_to_str(buf_text(od->doc->buf), scratch.arena);
+    usize a = 0, z = 0;
+    while (a < now.len && a < text.len && now.ptr[a] == text.ptr[a]) a++;
+    while (a > 0 && ((a < now.len && !utf8_is_boundary((u8)now.ptr[a])) ||
+                     (a < text.len && !utf8_is_boundary((u8)text.ptr[a]))))
+        a--;
+    while (z < now.len - a && z < text.len - a &&
+           now.ptr[now.len - 1 - z] == text.ptr[text.len - 1 - z])
+        z++;
+    while (z > 0 && !utf8_is_boundary((u8)now.ptr[now.len - z])) z--;
+    if (a != now.len || a != text.len) {
+        Replacement r = {(u32)a, (u32)(now.len - z), str_sub(text, a, text.len - z)};
+        app_edit_doc(app, od, &r, 1);
+    }
+    scratch_end(scratch);
+}
+
+// The file gets a tab, so that it can be seen, saved and closed like any
+// other; in the background, and never among the terminals.
+static void show_in_background(App *app, OpenDoc *od) {
+    Pane *keep = app->active_pane;
+    if (keep == app->dock && app->last_pane) app->active_pane = app->last_pane;
+    if (app->active_pane != app->dock) app_view_of(app, od);
+    app->active_pane = keep;
+}
+
+static const char *propose(void *user, const char *abs, Str text) {
+    App *app = user;
+    Agent *a = app->agent;
+    if (!utf8_valid(text) || memchr(text.ptr ? text.ptr : "", 0, text.len))
+        return "the new text is not valid UTF-8";
+    OpenDoc *od = app_find_doc(app, abs);
+    bool created = false;
+    if (!od && os_file_info(abs).exists) {
+        od = app_load_doc(app, abs);
+    } else if (!od) {
+        Document *doc = doc_new(1);
+        doc->path = strdup(abs);
+        od = app_adopt_doc(app, doc);
+        od->missing = true; // not on disk until it is saved
+        created = true;
+    }
+    if (!od) return "this file cannot be opened as text";
+    if (od->doc->lossy || od->multi || od->title) return "this file is not UTF-8 text";
+    ArenaMark scratch = scratch_begin(NULL);
+    if (!change_for(a, abs)) {
+        Change c = {strdup(abs),
+                    strdup(str_cstr(scratch.arena, rope_to_str(buf_text(od->doc->buf), scratch.arena))),
+                    created};
+        array_push(&a->changes, c);
+    }
+    show_in_background(app, od);
+    set_text(app, od, text_normalize_newlines(scratch.arena, text));
+    scratch_end(scratch);
+    a->review_stale = true;
+    app->dirty = true;
+    return NULL;
+}
+
+// --- settings --------------------------------------------------------------------------------
+
+static void free_words(char **words) {
+    for (char **w = words; w && *w; w++) free(*w);
+    free(words);
+}
+
+// ["program", "argument"...] as an argv; NULL when it is not one.
+static char **words_of(const JsonValue *v) {
+    if (!v || v->type != JSON_ARRAY || !v->item_count || v->item_count > 64) return NULL;
+    char **out = calloc(v->item_count + 1, sizeof *out);
+    ASSERT(out);
+    for (u32 i = 0; i < v->item_count; i++) {
+        Str s = json_str(v->items[i], S(""));
+        if (v->items[i]->type != JSON_STRING || memchr(s.ptr ? s.ptr : "", 0, s.len) ||
+            (i == 0 && !s.len)) {
+            free_words(out);
+            return NULL;
+        }
+        out[i] = strndup(s.ptr ? s.ptr : "", s.len);
+    }
+    return out;
+}
+
+// { "NAME": "value" } as NAME=value. A value "$OTHER" is taken from Wye's own
+// environment, so that a secret need not be written in the settings.
+static char **env_of(const JsonValue *v) {
+    u32 count = v && v->type == JSON_OBJECT ? MIN(v->member_count, 64) : 0;
+    char **out = calloc(count + 1, sizeof *out);
+    ASSERT(out);
+    u32 n = 0;
+    for (u32 i = 0; i < count; i++) {
+        Str key = v->members[i].key, value = json_str(v->members[i].value, S(""));
+        if (!key.len || memchr(key.ptr, '=', key.len) || memchr(key.ptr, 0, key.len) ||
+            memchr(value.ptr ? value.ptr : "", 0, value.len))
+            continue;
+        ArenaMark scratch = scratch_begin(NULL);
+        const char *text = str_cstr(scratch.arena, value);
+        if (text[0] == '$') text = getenv(text + 1);
+        if (text) {
+            Str line = str_fmt(scratch.arena, "%.*s=%s", STR_ARG(key), text);
+            out[n++] = strndup(line.ptr, line.len);
+        }
+        scratch_end(scratch);
+    }
+    return out;
+}
+
+static char *written(const JsonValue *v) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    if (v)
+        json_write_value(&w, v);
+    else
+        json_write_null(&w);
+    array_push(&out, 0);
+    return (char *)out.items;
+}
+
+static void end_thread(App *app) {
+    Agent *a = app->agent;
+    ai_agent_free(a->thread);
+    a->thread = NULL;
+    if (a->thread_config) {
+        ai_config_free(a->thread_config);
+        free(a->thread_config);
+        a->thread_config = NULL;
+    }
+    acp_stop(a->acp);
+    a->acp = NULL;
+    a->asked = 0;
+    if (a->asking && app->picker.open) picker_close(app);
+    a->asking = false;
+    a->scroll = 0;
+    a->follow = true;
+    a->rows_of = NULL;
+    array_clear(&a->rows);
+}
+
+static void slot_free(Slot *s) {
+    ai_agent_free(s->thread);
+    s->thread = NULL;
+    if (s->thread_config) {
+        ai_config_free(s->thread_config);
+        free(s->thread_config);
+        s->thread_config = NULL;
+    }
+    acp_stop(s->acp);
+    s->acp = NULL;
+}
+
+static void stop_servers(App *app) {
+    Agent *a = app->agent;
+    if (a->thread) ai_agent_stop(a->thread); // a call of theirs may be under way
+    if (a->thread) ai_agent_set_mcp(a->thread, a->servers, 0);
+    for (u32 i = 0; i < a->slot_count; i++) {
+        if (i == a->current || !a->slots[i].thread) continue;
+        ai_agent_stop(a->slots[i].thread);
+        ai_agent_set_mcp(a->slots[i].thread, a->servers, 0);
+    }
+    for (u32 i = 0; i < a->server_count; i++) mcp_stop(a->servers[i]);
+    a->server_count = 0;
+}
+
+static void free_externals(Agent *a) {
+    for (u32 i = 0; i < a->external_count; i++) {
+        free_words(a->externals[i].argv);
+        free_words(a->externals[i].env);
+        if (a->externals[i].installer) install_free(a->externals[i].installer);
+    }
+    a->external_count = 0;
+}
+
+void agent_configure(App *app, const JsonValue *settings) {
+    Agent *a = app->agent;
+    ai_config_load(&a->config, json_get(settings, "ai"));
+    if (a->model[0]) snprintf(a->config.model, sizeof a->config.model, "%s", a->model);
+    a->completions = json_bool(json_get(settings, "inline_completions"), true);
+
+    // MCP servers: programs of the person's choosing, from their own settings.
+    const JsonValue *servers = json_get(settings, "mcp_servers");
+    char *config = written(servers);
+    if (!a->server_config || strcmp(config, a->server_config) != 0) {
+        stop_servers(app);
+        for (u32 i = 0; servers && servers->type == JSON_OBJECT && i < servers->member_count &&
+                        a->server_count < MAX_SERVERS;
+             i++) {
+            const JsonValue *v = servers->members[i].value;
+            char **argv = words_of(json_get(v, "command")), **env = env_of(json_get(v, "env"));
+            ArenaMark scratch = scratch_begin(NULL);
+            const char *name = str_cstr(scratch.arena, servers->members[i].key);
+            if (argv)
+                a->servers[a->server_count++] =
+                    mcp_start(name, argv, env, app->no_project ? NULL : app->root, NULL, wake, app);
+            else
+                app_set_status(app, "mcp_servers.%s: \"command\" must be a list of words", name);
+            scratch_end(scratch);
+            free_words(argv);
+            free_words(env);
+        }
+        if (a->thread) ai_agent_set_mcp(a->thread, a->servers, a->server_count);
+        for (u32 i = 0; i < a->slot_count; i++)
+            if (i != a->current && a->slots[i].thread)
+                ai_agent_set_mcp(a->slots[i].thread, a->servers, a->server_count);
+    }
+    free(a->server_config);
+    a->server_config = config;
+
+    // External agents.
+    const JsonValue *agents = json_get(settings, "agents");
+    config = written(agents);
+    if (!a->external_config || strcmp(config, a->external_config) != 0) {
+        if (a->chosen >= 0) {
+            end_thread(app);
+            a->chosen = -1;
+        }
+        for (u32 i = 0; i < a->slot_count; i++) {
+            Slot *s = &a->slots[i];
+            if (i == a->current || s->chosen < 0) continue;
+            acp_stop(s->acp);
+            s->acp = NULL;
+            s->chosen = -1;
+        }
+        free_externals(a);
+        for (u32 i = 0; agents && agents->type == JSON_OBJECT && i < agents->member_count &&
+                        a->external_count < MAX_EXTERNALS;
+             i++) {
+            const JsonValue *v = agents->members[i].value;
+            External e = {.argv = words_of(json_get(v, "command"))};
+            Str name = agents->members[i].key;
+            if (!e.argv || !name.len) {
+                free_words(e.argv);
+                continue;
+            }
+            e.env = env_of(json_get(v, "env"));
+            snprintf(e.name, sizeof e.name, "%.*s", (int)MIN(name.len, sizeof e.name - 1), name.ptr);
+            // The adapter published under that name is frozen with the models of its day.
+            for (char **w = e.argv; *w; w++)
+                if (strstr(*w, "@zed-industries/claude-code-acp"))
+                    app_set_status(app, "agents.%s runs the old @zed-industries/claude-code-acp, "
+                                        "whose models are out of date: remove it and choose "
+                                        "Claude Agent",
+                                   e.name);
+            a->externals[a->external_count++] = e;
+        }
+        // Claude Agent, unless the settings define one of that name.
+        bool named = false;
+        for (u32 i = 0; i < a->external_count; i++)
+            named |= !strcmp(a->externals[i].name, BUILTIN_CLAUDE);
+        if (!named && a->external_count < MAX_EXTERNALS) {
+            External e = {.builtin = true};
+            snprintf(e.name, sizeof e.name, "%s", BUILTIN_CLAUDE);
+            a->externals[a->external_count++] = e;
+        }
+    }
+    free(a->external_config);
+    a->external_config = config;
+    app->dirty = true;
+}
+
+void agent_init(App *app) {
+    Agent *a = calloc(1, sizeof *a);
+    ASSERT(a);
+    a->hovered = -1;
+    app->agent = a;
+    ai_config_load(&a->config, NULL);
+    a->completions = true;
+    a->chosen = -1;
+    a->follow = true;
+    a->slot_count = 1;
+    a->env = (ToolEnv){.root = app->root,
+                       .pool = app->pool,
+                       .project = app->project,
+                       .user = app,
+                       .open_text = open_text,
+                       .propose = propose,
+                       .open_texts = open_texts};
+    a->input_buf = buf_new(1, S(""));
+    a->input = editor_new(a->input_buf);
+    eview_init(&a->input_view, a->input);
+    a->input_view.plain = a->input_view.wrap = true;
+}
+static void attached_remove(Agent *a, usize index) {
+    Attachment *at = &a->attached.items[index];
+    a->attached_bytes -= strlen(at->block);
+    free(at->name);
+    free(at->block);
+    free(at->image);
+    array_remove(&a->attached, index);
+}
+
+static void clear_attached(Agent *a) {
+    while (a->attached.len) attached_remove(a, a->attached.len - 1);
+}
+
+static void attached_add(Agent *a, Str name, Str block) {
+    Attachment at = {strndup(name.ptr, name.len), strndup(block.ptr, block.len), NULL, NULL,
+                     {0}, {0}};
+    ASSERT(at.name && at.block);
+    array_push(&a->attached, at);
+    a->attached_bytes += block.len;
+}
+
+
+void agent_shutdown(App *app) {
+    Agent *a = app->agent;
+    if (!a) return;
+    if (a->ghost.call) model_call_free(a->ghost.call);
+    free(a->ghost.text);
+    end_thread(app);
+    for (u32 i = 0; i < a->slot_count; i++)
+        if (i != a->current) slot_free(&a->slots[i]);
+    stop_servers(app);
+    free_externals(a);
+    free(a->server_config);
+    free(a->external_config);
+    while (a->changes.len) change_remove(a, a->changes.len - 1);
+    array_free(&a->changes);
+    array_free(&a->rows);
+    clear_attached(a);
+    array_free(&a->attached);
+    editor_free(a->input);
+    buf_free(a->input_buf);
+    ai_config_free(&a->config);
+    free(a);
+    app->agent = NULL;
+}
+
+// --- the conversation -----------------------------------------------------------------------
+
+static Transcript *transcript(Agent *a) {
+    if (a->chosen >= 0) return a->acp ? acp_transcript(a->acp) : NULL;
+    return a->thread ? ai_agent_transcript(a->thread) : NULL;
+}
+
+static bool busy(const Agent *a) {
+    if (a->chosen >= 0) return a->acp && acp_state(a->acp) == ACP_WORKING;
+    return a->thread && ai_agent_busy(a->thread);
+}
+
+static const char *agent_name(const Agent *a) {
+    return a->chosen >= 0 ? a->externals[a->chosen].name
+           : a->config.model[0] ? a->config.model
+                                : "no model";
+}
+
+static const char *installing(const Agent *a);
+
+// --- threads -----------------------------------------------------------------------------------
+
+// The thread shown, as a slot.
+static Slot live(const Agent *a) {
+    Slot s = {.chosen = a->chosen, .thread = a->thread, .thread_config = a->thread_config,
+              .acp = a->acp, .scroll = a->scroll, .follow = a->follow};
+    snprintf(s.model, sizeof s.model, "%s", a->model);
+    snprintf(s.config_model, sizeof s.config_model, "%s", a->config.model);
+    snprintf(s.name, sizeof s.name, "%s", a->thread_name);
+    return s;
+}
+
+static Slot slot_at(const Agent *a, u32 k) {
+    return k == a->current ? live(a) : a->slots[k];
+}
+
+static const Transcript *slot_transcript(const Slot *s) {
+    if (s->chosen >= 0) return s->acp ? acp_transcript(s->acp) : NULL;
+    return s->thread ? ai_agent_transcript(s->thread) : NULL;
+}
+
+static bool slot_busy(const Slot *s) {
+    if (s->chosen >= 0) return s->acp && acp_state(s->acp) == ACP_WORKING;
+    return s->thread && ai_agent_busy(s->thread);
+}
+
+static bool slot_asking(const Slot *s) {
+    const AcpQuestion *q = s->chosen >= 0 && s->acp ? acp_question(s->acp) : NULL;
+    return q && q->request;
+}
+
+// What a thread is called: the start of its first message, or what it talks to.
+static void slot_title(const Agent *a, const Slot *s, char *out, usize cap) {
+    if (s->name[0]) {
+        snprintf(out, cap, "%s", s->name);
+        return;
+    }
+    const Transcript *t = slot_transcript(s);
+    for (usize i = 0; t && i < t->notes.len; i++) {
+        const Note *n = &t->notes.items[i];
+        if (n->kind != NOTE_USER || !n->text.len) continue;
+        usize len = 0, max = MIN(cap - 1, 28);
+        while (len < n->text.len && len < max && n->text.items[len] != '\n') len++;
+        while (len < n->text.len && len > 0 && !utf8_is_boundary(n->text.items[len])) len--;
+        snprintf(out, cap, "%.*s%s", (int)len, (const char *)n->text.items,
+                 len < n->text.len && n->text.items[len] != '\n' ? "\xe2\x80\xa6" : "");
+        return;
+    }
+    snprintf(out, cap, "New Thread");
+}
+
+static void slot_load(App *app, u32 k) {
+    Agent *a = app->agent;
+    Slot s = a->slots[k];
+    a->slots[k] = (Slot){0};
+    a->current = k;
+    a->chosen = s.chosen;
+    a->thread = s.thread;
+    a->thread_config = s.thread_config;
+    a->acp = s.acp;
+    a->scroll = s.scroll;
+    a->follow = s.follow;
+    snprintf(a->model, sizeof a->model, "%s", s.model);
+    snprintf(a->config.model, sizeof a->config.model, "%s", s.config_model);
+    snprintf(a->thread_name, sizeof a->thread_name, "%s", s.name);
+    a->asked = 0;
+    a->asking = false;
+    a->rows_of = NULL;
+    a->seen = NULL;
+    array_clear(&a->rows);
+    app->dirty = true;
+}
+
+static void slot_switch(App *app, u32 k) {
+    Agent *a = app->agent;
+    if (k >= a->slot_count || k == a->current) return;
+    if (a->asking && app->picker.open) picker_close(app);
+    a->slots[a->current] = live(a);
+    slot_load(app, k);
+}
+
+static void start_external(App *app);
+static void clear_input(Agent *a);
+
+// A new thread with what the one shown talks to; the others go on.
+static void slot_new(App *app) {
+    Agent *a = app->agent;
+    if (a->slot_count >= MAX_THREADS) {
+        app_set_status(app, "at most %d threads: close one first", MAX_THREADS);
+        return;
+    }
+    Slot s = live(a);
+    a->slots[a->current] = s;
+    u32 k = a->slot_count++;
+    a->slots[k] = (Slot){.chosen = s.chosen, .follow = true};
+    snprintf(a->slots[k].model, sizeof a->slots[k].model, "%s", s.model);
+    snprintf(a->slots[k].config_model, sizeof a->slots[k].config_model, "%s", s.config_model);
+    slot_load(app, k);
+    if (a->chosen >= 0) start_external(app);
+}
+
+static void slot_close(App *app, u32 k) {
+    Agent *a = app->agent;
+    if (k >= a->slot_count) return;
+    if (k == a->current) end_thread(app);
+    else slot_free(&a->slots[k]);
+    if (a->slot_count == 1) { // the last one stays, empty
+        a->thread_name[0] = 0;
+        return;
+    }
+    Slot keep = live(a);
+    bool was_current = k == a->current;
+    memmove(&a->slots[k], &a->slots[k + 1], (a->slot_count - k - 1) * sizeof(Slot));
+    a->slot_count--;
+    a->slots[a->slot_count] = (Slot){0};
+    if (was_current) {
+        slot_load(app, MIN(k, a->slot_count - 1));
+    } else {
+        if (k < a->current) a->current--;
+        a->slots[a->current] = (Slot){0};
+        (void)keep;
+    }
+    app->dirty = true;
+}
+
+static void renamed(App *app, const PickItem *item, Str text) {
+    Agent *a = app->agent;
+    text = str_trim(text);
+    snprintf(a->thread_name, sizeof a->thread_name, "%.*s",
+             (int)MIN(text.len, sizeof a->thread_name - 1), text.ptr);
+    while (a->thread_name[0] && !utf8_valid(str_from_cstr(a->thread_name)))
+        a->thread_name[strlen(a->thread_name) - 1] = 0;
+    app->dirty = true;
+}
+
+// A name for the thread shown; empty gives back the one from its first message.
+static void slot_rename(App *app) {
+    Agent *a = app->agent;
+    Slot s = live(a);
+    char title[96];
+    slot_title(a, &s, title, sizeof title);
+    picker_open(app, PICK_INPUT, "Rename thread (empty: from its first message)", renamed);
+    if (a->thread_name[0]) editor_insert(app->picker.query, str_from_cstr(title));
+}
+
+// The threads not shown go on: their answers come in, their tools run.
+static void slots_tick(App *app) {
+    Agent *a = app->agent;
+    for (u32 i = 0; i < a->slot_count; i++) {
+        Slot *s = &a->slots[i];
+        if (i == a->current) continue;
+        if (s->thread) ai_agent_poll(s->thread);
+        if (s->acp) acp_poll(s->acp);
+        const Transcript *t = slot_transcript(s);
+        u64 rev = t ? t->revision : 0;
+        if (rev != s->seen_revision) {
+            s->seen_revision = rev;
+            app->dirty = true;
+        }
+        if (s->thread && ai_agent_waiting(s->thread)) app->dirty = true;
+    }
+}
+
+static void start_external(App *app) {
+    Agent *a = app->agent;
+    if (a->acp || a->chosen < 0) return;
+    External *e = &a->externals[a->chosen];
+    if (e->builtin && !e->argv) {
+        // Found in PATH, downloaded before, or fetched now from its releases,
+        // checked against their SHA-256.
+        if (!e->installer) {
+            ArenaMark scratch = scratch_begin(NULL);
+            e->installer =
+                install_start("claude-agent-acp",
+                              str_cstr(scratch.arena, config_data_dir(scratch.arena)), NULL,
+                              app->settings.download_language_servers, wake, app);
+            scratch_end(scratch);
+        }
+        InstallState state = install_poll(e->installer, e->progress, sizeof e->progress);
+        if (state != INSTALL_READY) return;
+        u32 n = 0;
+        char *const *cmd = install_command(e->installer);
+        while (cmd[n]) n++;
+        e->argv = calloc(n + 1, sizeof *e->argv);
+        ASSERT(e->argv);
+        for (u32 i = 0; i < n; i++) { e->argv[i] = strdup(cmd[i]); ASSERT(e->argv[i]); }
+        e->progress[0] = 0;
+    }
+    a->acp = acp_start(e->name, e->argv, e->env, &a->env, NULL, wake, app);
+}
+
+// Claude Agent being fetched: what is going on, or NULL.
+static const char *installing(const Agent *a) {
+    if (a->chosen < 0 || a->acp) return NULL;
+    const External *e = &a->externals[a->chosen];
+    return e->builtin && e->installer && e->progress[0] ? e->progress : NULL;
+}
+
+// Why nothing can be asked, or NULL.
+static const char *unusable(const Agent *a) {
+    static char why[200];
+    if (a->chosen >= 0 || ai_config_usable(&a->config)) return NULL;
+    if (!a->config.model[0])
+        snprintf(why, sizeof why, "no model: set \"ai\": { \"model\": ... } in the settings");
+    else
+        snprintf(why, sizeof why, "no key: start Wye with %s in its environment",
+                 a->config.api_key_env);
+    return why;
+}
+
+static void clear_input(Agent *a) {
+    editor_select_all(a->input);
+    editor_insert(a->input, S(""));
+    clear_attached(a);
+}
+
+static void send(App *app) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str typed = str_trim(rope_to_str(buf_text(a->input_buf), scratch.arena));
+    // The attached text in front, in the order it was added; their names under
+    // what was typed, as the transcript shows the message.
+    Str attached = {0}, names = {0};
+    for (usize i = 0; i < a->attached.len; i++) {
+        const Attachment *at = &a->attached.items[i];
+        attached = str_fmt(scratch.arena, "%.*s%s", STR_ARG(attached), at->block);
+        names = str_fmt(scratch.arena, "%.*s%s%s", STR_ARG(names), i ? ", " : "", at->name);
+    }
+    // The images go as images, before the text.
+    AcpImage acp_images[MAX_IMAGES];
+    AiImage ai_images[MAX_IMAGES];
+    u32 images = 0;
+    for (usize i = 0; i < a->attached.len && images < MAX_IMAGES; i++) {
+        const Attachment *at = &a->attached.items[i];
+        if (!at->image) continue;
+        acp_images[images] = (AcpImage){at->mime, str_from_cstr(at->image)};
+        ai_images[images++] = (AiImage){at->mime, str_from_cstr(at->image)};
+    }
+    const char *why = unusable(a);
+    if (!typed.len && !a->attached.len) {
+        app_set_status(app, "write something to send first");
+    } else if (busy(a)) {
+        app_set_status(app, "the agent is still working; Stop ends its turn");
+    } else if (why) {
+        app_set_status(app, "%s", why);
+    } else {
+        Str text = str_fmt(scratch.arena, "%.*s%.*s", STR_ARG(attached), STR_ARG(typed));
+        Str shown = names.len ? str_fmt(scratch.arena, "%.*s%s[%.*s]", STR_ARG(typed),
+                                        typed.len ? "\n" : "", STR_ARG(names))
+                              : typed;
+        bool sent;
+        if (a->chosen >= 0) {
+            start_external(app);
+            if (!a->acp) {
+                app_set_status(app, "%s is not ready yet: %s", agent_name(a),
+                               installing(a) ? installing(a) : "starting");
+                scratch_end(scratch);
+                return;
+            }
+            if (images && !acp_takes_images(a->acp)) {
+                app_set_status(app, "%s takes no images: take them out to send", agent_name(a));
+                scratch_end(scratch);
+                return;
+            }
+            sent = acp_prompt_with(a->acp, text, shown, acp_images, images);
+            if (!sent) app_set_status(app, "%s: %s", agent_name(a), acp_error(a->acp));
+        } else {
+            if (!a->thread) {
+                // Its own copy: another thread may use another model.
+                a->thread_config = malloc(sizeof *a->thread_config);
+                ASSERT(a->thread_config);
+                *a->thread_config = a->config;
+                a->thread_config->api_key = a->config.api_key ? strdup(a->config.api_key) : NULL;
+                a->thread = ai_agent_new(a->thread_config, &a->env, wake, app);
+                ai_agent_set_mcp(a->thread, a->servers, a->server_count);
+            }
+            if (images && a->thread_config->provider != AI_ANTHROPIC) {
+                app_set_status(app, "local models get no images: take them out to send");
+                scratch_end(scratch);
+                return;
+            }
+            sent = ai_agent_send_with(a->thread, text, shown, ai_images, images);
+        }
+        if (sent) {
+            clear_input(a);
+            a->follow = true;
+        }
+    }
+    scratch_end(scratch);
+}
+
+static void stop(App *app) {
+    Agent *a = app->agent;
+    if (a->chosen >= 0 && a->acp)
+        acp_cancel(a->acp);
+    else if (a->thread)
+        ai_agent_stop(a->thread);
+}
+
+// The selection, or the line of the cursor, with its file and lines.
+static void add_selection(App *app) {
+    Agent *a = app->agent;
+    Tab *t = app_text_tab(app);
+    if (!t) {
+        app_set_status(app, "no text to add");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    SelRange sel = editor_primary(t->ed);
+    const Rope *rope = buf_text(editor_buffer(t->ed));
+    u32 start = sel.start, end = sel.end;
+    if (start == end) {
+        u32 row = rope_offset_to_point(rope, start).row;
+        start = rope_line_start(rope, row);
+        end = rope_line_end(rope, row);
+    }
+    // Where that is in its file, when the tab shows excerpts of several.
+    u32 from = start, to = end;
+    OpenDoc *od = multi_source_at(app, t, start, &from);
+    OpenDoc *last = multi_source_at(app, t, end, &to);
+    Str text = editor_text(t->ed, scratch.arena, start, end);
+    if (!od || last != od || !text.len) {
+        app_set_status(app, "select text of one file first");
+    } else if (a->attached_bytes + text.len > MAX_ATTACHED) {
+        app_set_status(app, "that is too much to add to one message");
+    } else {
+        const Rope *source = buf_text(od->doc->buf);
+        u32 first_row = rope_offset_to_point(source, from).row + 1;
+        u32 last_row = rope_offset_to_point(source, MAX(to, from + 1) - 1).row + 1;
+        Str path = app_display_path(app, od, scratch.arena);
+        Str block = str_fmt(scratch.arena, "From %.*s, lines %u to %u:\n```\n%.*s%s```\n\n",
+                            STR_ARG(path), first_row, last_row, STR_ARG(text),
+                            text.ptr[text.len - 1] == '\n' ? "" : "\n");
+        attached_add(a, str_fmt(scratch.arena, "%.*s:%u-%u", STR_ARG(path), first_row, last_row),
+                     block);
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+    }
+    scratch_end(scratch);
+}
+
+// --- the model or agent to talk to ---------------------------------------------------------------
+
+static void chosen(App *app, const PickItem *item, Str text) {
+    Agent *a = app->agent;
+    text = str_trim(text);
+    if (item->label[0] && item->ref >= 3000) {
+        u32 count, which = (u32)(item->ref - 3000) / 100, k = (u32)(item->ref - 3000) % 100;
+        const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+        if (!opts || which >= count || k >= opts[which].choices.count) return;
+        if (!acp_set_option(a->acp, opts[which].id, opts[which].choices.items[k].value))
+            app_set_status(app, "%s cannot change that now", agent_name(a));
+        return;
+    }
+    if (item->label[0] && item->ref >= 2000) {
+        // Another model of the agent in use: the agent keeps the conversation.
+        const AcpModels *m = a->acp ? acp_models(a->acp) : NULL;
+        u32 k = (u32)(item->ref - 2000);
+        if (!m || k >= m->count || (i32)k == m->current) return;
+        if (acp_set_model(a->acp, m->items[k].value))
+            app_set_status(app, "%s will use %s", agent_name(a), m->items[k].name);
+        else
+            app_set_status(app, "%s cannot change its model now", agent_name(a));
+        return;
+    }
+    int external = item->label[0] && item->ref >= 1000 ? (int)item->ref - 1000 : -1;
+    char model[128] = "";
+    if (external < 0 && item->label[0]) {
+        snprintf(model, sizeof model, "%s", item->label);
+        char *mark = strstr(model, "  \xe2\x9c\x93");
+        if (mark) *mark = 0;
+    }
+    else if (external < 0)
+        snprintf(model, sizeof model, "%.*s", (int)MIN(text.len, sizeof model - 1), text.ptr);
+    if (external < 0 && !model[0]) return;
+    if (external >= (int)a->external_count) return;
+    if (external == a->chosen && (external >= 0 || !strcmp(model, a->config.model))) return;
+    // Another model cannot continue a conversation: what the first one thought
+    // is kept in a form only it reads.
+    end_thread(app);
+    a->chosen = external;
+    if (external >= 0) {
+        start_external(app);
+        if (installing(a)) app->dirty = true;
+    } else {
+        snprintf(a->model, sizeof a->model, "%s", model);
+        snprintf(a->config.model, sizeof a->config.model, "%s", model);
+    }
+    app_set_status(app, "a new thread with %s", agent_name(a));
+}
+
+// One of the agent's other choices, as a list: a mark on the one in use.
+static void choose_option(App *app, u32 which) {
+    Agent *a = app->agent;
+    u32 count;
+    const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+    if (!opts || which >= count) return;
+    const AcpOption *o = &opts[which];
+    array_clear(&app->picker.all);
+    for (u32 k = 0; k < o->choices.count; k++) {
+        PickItem item = {.ref = 3000 + which * 100 + k};
+        snprintf(item.label, sizeof item.label, "%s", o->choices.items[k].name);
+        snprintf(item.detail, sizeof item.detail, "%s%s",
+                 (i32)k == o->choices.current ? "\xe2\x9c\x93 " : "",
+                 o->choices.items[k].description);
+        array_push(&app->picker.all, item);
+    }
+    char title[96];
+    snprintf(title, sizeof title, "%s of %s", o->name, agent_name(a));
+    picker_open_list(app, title, chosen);
+}
+
+// What = CHOOSE_ALL: the agent's models, Wye's, the other agents. CHOOSE_MODEL: the
+// models of what is in use only, for the selector under the field.
+// CHOOSE_AGENT: what to talk to, for the menu at the top of the panel.
+enum { CHOOSE_ALL, CHOOSE_MODEL, CHOOSE_AGENT };
+
+static void choose_what(App *app, int what) {
+    Agent *a = app->agent;
+    array_clear(&app->picker.all);
+    u32 current = 0;
+    // The models of the agent in use first, a mark on the one in use.
+    // Changing one keeps the thread.
+    const AcpModels *m =
+        a->chosen >= 0 && a->acp && what != CHOOSE_AGENT ? acp_models(a->acp) : NULL;
+    if (what == CHOOSE_MODEL && a->chosen >= 0 && !(m && m->count)) what = CHOOSE_AGENT;
+    for (u32 k = 0; m && k < m->count; k++) {
+        PickItem item = {.ref = 2000 + k};
+        bool now = (i32)k == m->current;
+        snprintf(item.label, sizeof item.label, "%s%s", m->items[k].name, now ? "  \xe2\x9c\x93" : "");
+        snprintf(item.detail, sizeof item.detail, "%s", m->items[k].description);
+        if (now) current = (u32)app->picker.all.len;
+        array_push(&app->picker.all, item);
+    }
+    // Then Wye's own models, and the other agents: either starts a new thread.
+    const char *models[] = {a->config.model, a->config.completion_model};
+    for (u32 i = 0; i < 2 && !(what == CHOOSE_MODEL && a->chosen >= 0); i++) {
+        if (!models[i][0] || (i && !strcmp(models[0], models[1]))) continue;
+        PickItem item = {.ref = i};
+        bool now = a->chosen < 0 && !strcmp(models[i], a->config.model);
+        snprintf(item.label, sizeof item.label, "%s%s", models[i], now ? "  \xe2\x9c\x93" : "");
+        snprintf(item.detail, sizeof item.detail, "%s, new thread",
+                 a->config.provider == AI_ANTHROPIC ? "Anthropic API" : "local model");
+        if (now) current = (u32)app->picker.all.len;
+        array_push(&app->picker.all, item);
+    }
+    for (u32 i = 0; i < a->external_count && what != CHOOSE_MODEL; i++) {
+        if ((int)i == a->chosen && m && m->count) continue; // its models are above
+        PickItem item = {.ref = 1000 + i};
+        bool now = (int)i == a->chosen;
+        snprintf(item.label, sizeof item.label, "%s%s", a->externals[i].name, now ? "  \xe2\x9c\x93" : "");
+        snprintf(item.detail, sizeof item.detail, "%s",
+                 a->externals[i].builtin ? "Claude Code, with your subscription" : "external agent");
+        if (now) current = (u32)app->picker.all.len;
+        array_push(&app->picker.all, item);
+    }
+    picker_open_list(app,
+                     what == CHOOSE_MODEL || (m && m->count) ? "Select a model..."
+                                                             : "Select a model or an agent...",
+                     chosen);
+    app->picker.free_text = true;
+    app->picker.preselect = current;
+}
+
+static void choose(App *app) {
+    choose_what(app, CHOOSE_ALL);
+}
+
+// An external agent asks before it does something.
+static void permission_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    const AcpQuestion *q = a->acp ? acp_question(a->acp) : NULL;
+    a->asking = false;
+    if (!q || q->request != a->asked || item->ref >= q->count) return;
+    acp_answer(a->acp, q->options[item->ref].id);
+}
+
+static void permission_tick(App *app) {
+    Agent *a = app->agent;
+    const AcpQuestion *q = a->acp ? acp_question(a->acp) : NULL;
+    if (!q || !q->request) {
+        a->asking = false;
+        return;
+    }
+    if (a->asking && !app->picker.open && q->request == a->asked) {
+        // The question was closed without an answer.
+        a->asking = false;
+        acp_answer(a->acp, NULL);
+    } else if (q->request != a->asked && !app->picker.open && q->count) {
+        const char *choices[ACP_MAX_OPTIONS];
+        char title[240];
+        for (u32 i = 0; i < q->count; i++) choices[i] = q->options[i].name;
+        snprintf(title, sizeof title, "%s: %s", agent_name(a), q->title);
+        a->asked = q->request;
+        a->asking = true;
+        app_ask(app, title, choices, q->count, permission_answer);
+    }
+}
+
+// --- proposed changes ----------------------------------------------------------------------
+
+static void hunks_of(const Change *c, OpenDoc *od, Arena *arena, GitHunks *out, Str *text) {
+    *text = rope_to_str(buf_text(od->doc->buf), arena);
+    Str base = str_from_cstr(c->base);
+    git_hunks(base, base, *text, out);
+}
+
+// Records whose file is gone, or is again as it was, are done with.
+static void settle(App *app) {
+    Agent *a = app->agent;
+    for (usize i = a->changes.len; i-- > 0;) {
+        Change *c = &a->changes.items[i];
+        OpenDoc *od = app_find_doc(app, c->path);
+        bool same = false;
+        if (od) {
+            ArenaMark scratch = scratch_begin(NULL);
+            same = str_eq(rope_to_str(buf_text(od->doc->buf), scratch.arena), str_from_cstr(c->base));
+            scratch_end(scratch);
+        }
+        if (!od || same) change_remove(a, i);
+    }
+}
+
+// A new file in a new folder can only be saved once the folder is there.
+static void make_folders(App *app, const char *path) {
+    usize root = strlen(app->root);
+    if (strncmp(path, app->root, root) != 0 || path[root] != '/') return;
+    char *copy = strdup(path);
+    for (char *slash = strchr(copy + root + 1, '/'); slash; slash = strchr(slash + 1, '/')) {
+        *slash = 0;
+        if (!os_file_info(copy).exists) os_make_dir(copy);
+        *slash = '/';
+    }
+    free(copy);
+}
+
+static Tab *g_review;
+static void match_review(App *app, Tab *t) {
+    UNUSED(app);
+    if (t->kind == TAB_TEXT && t->od->multi && t->od->title && !strcmp(t->od->title, REVIEW_TITLE))
+        g_review = t;
+}
+static Tab *review_tab(App *app) {
+    g_review = NULL;
+    app_each_tab(app, app->root_pane, match_review);
+    return g_review;
+}
+
+static void review_build(App *app, Tab *t) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 at = 0;
+    OpenDoc *was = multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at);
+    Buffer *was_buf = was ? was->doc->buf : NULL;
+    f64 scroll = t->view.target_y;
+    multi_clear(t->od->multi);
+    u32 hunks = 0, files = 0;
+    Buffer *jump_buf = NULL, *first_buf = NULL;
+    u32 jump_row = 0, first_row = 0;
+    for (usize i = 0; i < a->changes.len; i++) {
+        Change *c = &a->changes.items[i];
+        OpenDoc *od = app_find_doc(app, c->path);
+        if (!od) continue;
+        multi_hold(t->od, od);
+        GitHunks hs = {0};
+        Str text;
+        hunks_of(c, od, scratch.arena, &hs, &text);
+        u32 rows = rope_line_count(buf_text(od->doc->buf));
+        // A file that is all new ends with its last line, not with the row after it.
+        if (hs.len == 1 && !c->base[0]) rows = MIN(rows, hs.items[0].row + hs.items[0].count);
+        hunks += git_add_changes(t->od->multi, od, str_from_cstr(c->base), hs.items, hs.len, rows);
+        files += hs.len > 0;
+        for (usize k = 0; k < hs.len; k++) {
+            u32 row = hs.items[k].row;
+            if (!first_buf) first_buf = od->doc->buf, first_row = row;
+            if (jump_buf || i < a->jump_index || (i == a->jump_index && row < a->jump_row)) continue;
+            jump_buf = od->doc->buf;
+            jump_row = row;
+        }
+        array_free(&hs);
+    }
+    u32 back;
+    if (a->jump && !jump_buf) jump_buf = first_buf, jump_row = first_row;
+    if (a->jump && jump_buf) {
+        const Rope *rope = buf_text(jump_buf);
+        u32 offset = rope_line_start(rope, MIN(jump_row, rope_line_count(rope) - 1));
+        if (multi_from_source(t->od->multi, jump_buf, offset, &back))
+            editor_set_cursor(t->ed, back);
+    } else if (was_buf && multi_from_source(t->od->multi, was_buf, at, &back)) {
+        editor_set_cursor(t->ed, back);
+        t->view.target_y = t->view.scroll_y = scroll;
+    } else if (multi_count(t->od->multi)) {
+        editor_set_cursor(t->ed, multi_excerpt(t->od->multi, 0).start);
+    }
+    a->jump = false;
+    app_set_status(app, hunks ? "%u proposed change%s in %u file%s" : "no proposed changes left",
+                   hunks, hunks == 1 ? "" : "s", files, files == 1 ? "" : "s");
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+static void review_open(App *app) {
+    Agent *a = app->agent;
+    settle(app);
+    if (!a->changes.len) {
+        app_set_status(app, "no proposed changes to review");
+        return;
+    }
+    Tab *t = review_tab(app);
+    if (t)
+        app_reveal_tab(app, t);
+    else
+        multi_tab_new(app, REVIEW_TITLE);
+    a->review_stale = a->jump = true;
+    a->jump_index = a->jump_row = 0;
+    app->focus = FOCUS_EDITOR;
+}
+
+// The proposed change the cursor is in: in the review, or in the file itself.
+static void resolve_here(App *app, bool accept) {
+    Agent *a = app->agent;
+    Tab *t = app_text_tab(app);
+    u32 at = 0;
+    OpenDoc *od = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
+    Change *c = od && od->path ? change_for(a, od->path) : NULL;
+    if (!c) {
+        app_set_status(app, "no proposed change here");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    const Rope *now = buf_text(od->doc->buf);
+    u32 row = rope_offset_to_point(now, at).row;
+    GitHunks hs = {0};
+    Str text;
+    hunks_of(c, od, scratch.arena, &hs, &text);
+    const GitHunk *h = NULL;
+    for (usize i = 0; i < hs.len && !h; i++)
+        if (row >= hs.items[i].row && row < hs.items[i].row + MAX(hs.items[i].count, 1))
+            h = &hs.items[i];
+    if (!h) {
+        app_set_status(app, "no proposed change here");
+    } else {
+        Str base = str_from_cstr(c->base);
+        a->jump = true;
+        a->jump_index = (u32)(c - a->changes.items);
+        a->jump_row = h->row;
+        if (accept) {
+            char *next = strdup(str_cstr(scratch.arena, git_stage_hunk(scratch.arena, base, base,
+                                                                       text, *h, true)));
+            free(c->base);
+            c->base = next;
+            if (c->created) make_folders(app, c->path);
+            app_set_status(app, "accepted; the file is saved when you save it");
+        } else {
+            Rope old = rope_from_str(base);
+            u32 x = rope_line_start(&old, h->old_row),
+                y = rope_line_start(&old, h->old_row + h->old_count);
+            Replacement r = {rope_line_start(now, h->row), rope_line_start(now, h->row + h->count),
+                             str_sub(base, x, y)};
+            app_edit_doc(app, od, &r, 1);
+            rope_free(&old);
+            app_set_status(app, "rejected; Cmd+Z in the file brings the change back");
+        }
+        // When the file is done with, the next one takes its place in the list.
+        usize before = a->changes.len;
+        settle(app);
+        if (a->changes.len < before) a->jump_row = 0;
+        a->review_stale = true;
+    }
+    array_free(&hs);
+    scratch_end(scratch);
+}
+
+static void resolve_all(App *app, bool accept) {
+    Agent *a = app->agent;
+    settle(app);
+    u32 files = (u32)a->changes.len;
+    for (usize i = 0; i < a->changes.len; i++) {
+        Change *c = &a->changes.items[i];
+        OpenDoc *od = app_find_doc(app, c->path);
+        if (!od) continue;
+        if (accept && c->created) make_folders(app, c->path);
+        if (!accept) set_text(app, od, str_from_cstr(c->base));
+    }
+    while (a->changes.len) change_remove(a, a->changes.len - 1);
+    a->review_stale = true;
+    if (!files)
+        app_set_status(app, "no proposed changes");
+    else
+        app_set_status(app, accept ? "accepted the changes in %u file%s; save to write them"
+                                   : "rejected the changes in %u file%s",
+                       files, files == 1 ? "" : "s");
+}
+
+// --- inline completions --------------------------------------------------------------------
+
+static Tab *g_seek;
+static bool g_alive;
+static void match_tab(App *app, Tab *t) {
+    UNUSED(app);
+    if (t == g_seek) g_alive = true;
+}
+static bool tab_alive(App *app, Tab *t) {
+    g_seek = t;
+    g_alive = false;
+    app_each_tab(app, app->root_pane, match_tab);
+    return g_alive;
+}
+
+bool agent_ghost_shown(App *app) {
+    return app->agent && app->agent->ghost.text != NULL;
+}
+
+void agent_inlays_replaced(App *app, Tab *t) {
+    if (app->agent && app->agent->ghost.tab == t) app->agent->ghost.stale = true;
+}
+
+static void ghost_drop(App *app) {
+    Ghost *g = &app->agent->ghost;
+    if (!g->text) return;
+    if (tab_alive(app, g->tab) && editor_buffer(g->tab->ed) == g->buf) {
+        dmap_set_inlays(editor_display(g->tab->ed), NULL, 0);
+        g->tab->hint_last = 0; // the language server's hints are asked for again
+    }
+    free(g->text);
+    g->text = NULL;
+    g->tab = NULL;
+    app->dirty = true;
+}
+
+static void ghost_cancel(Ghost *g) {
+    if (g->call) model_call_free(g->call);
+    g->call = NULL;
+}
+
+// What is left of the suggestion after what was typed of it, or NULL when
+// the text no longer leads to it.
+static const char *ghost_rest(App *app, Tab *t, u32 *at) {
+    Ghost *g = &app->agent->ghost;
+    if (t != g->tab || editor_buffer(t->ed) != g->buf) return NULL;
+    u32 start = buf_anchor_offset(g->buf, g->start), head = sel_head(editor_primary(t->ed));
+    usize len = strlen(g->text);
+    if (head < start || head - start >= len) return NULL;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str typed = editor_text(t->ed, scratch.arena, start, head);
+    bool leads = typed.len == head - start && !memcmp(typed.ptr, g->text, typed.len);
+    scratch_end(scratch);
+    *at = head;
+    return leads ? g->text + (head - start) : NULL;
+}
+
+static void ghost_show(App *app, Tab *t, const char *rest, u32 at) {
+    Ghost *g = &app->agent->ghost;
+    InlaySpec in = {at, str_from_cstr(rest)};
+    dmap_set_inlays(editor_display(t->ed), &in, 1);
+    g->shown_at = at;
+    g->stale = false;
+    app->dirty = true;
+}
+
+// Whether the file's text may go to the provider: a file of the project that
+// its ignore rules do not leave out.
+static bool ghost_allowed(App *app, Tab *t) {
+    Agent *a = app->agent;
+    if (!t->od->path || app->no_project) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *why = NULL;
+    Str rel = str_from_cstr(t->od->path), text;
+    bool exists, ok = tool_resolve(app->root, rel, scratch.arena, &why) != NULL &&
+                      tool_file_text(&a->env, t->od->path, scratch.arena, &text, &exists) == NULL;
+    scratch_end(scratch);
+    return ok;
+}
+
+static void ghost_ask(App *app, Tab *t) {
+    Agent *a = app->agent;
+    Ghost *g = &a->ghost;
+    if (!ghost_allowed(app, t)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    const Rope *rope = buf_text(editor_buffer(t->ed));
+    u32 len = rope_len(rope), head = sel_head(editor_primary(t->ed));
+    // Whole lines before, and nothing after the end of a line the cursor is not at.
+    u32 from = head > GHOST_BEFORE ? head - GHOST_BEFORE : 0;
+    if (from) from = rope_line_start(rope, rope_offset_to_point(rope, from).row + 1);
+    from = MIN(from, head);
+    u32 to = MIN(len, head + GHOST_AFTER);
+    if (to < len) to = MAX(head, rope_line_start(rope, rope_offset_to_point(rope, to).row));
+    Str before = editor_text(t->ed, scratch.arena, from, head);
+    Str after = editor_text(t->ed, scratch.arena, head, to);
+    Str path = app_display_path(app, t->od, scratch.arena);
+    Str system = S("You complete text in an editor. The message is a part of a file, with the "
+                   "marker <|cursor|> where the cursor is. Answer with only the text to insert at "
+                   "the cursor, at most the rest of that line: no explanation, no code fence, and "
+                   "nothing that is already before the cursor. Answer with nothing at all when "
+                   "nothing fits.");
+    AiConversation conv = {0};
+    AiMessage *m = ai_add_message(&conv, false);
+    ai_add_block(m, AI_TEXT,
+                 str_fmt(scratch.arena, "File: %.*s\n\n%.*s<|cursor|>%.*s", STR_ARG(path),
+                         STR_ARG(before), STR_ARG(after)),
+                 S(""), S(""), false);
+    AiRequest r = {.config = &a->config,
+                   .model = a->config.completion_model,
+                   .system = system,
+                   .conversation = &conv,
+                   .max_tokens = 256,
+                   .completion = true};
+    g->call = model_call_start(&r, wake, app);
+    g->call_tab = t;
+    g->call_edits = buf_text_edit_count(editor_buffer(t->ed));
+    g->call_head = head;
+    ai_conversation_free(&conv);
+    scratch_end(scratch);
+}
+
+// The answer, made into one line that can be shown and inserted.
+static void ghost_answer(App *app, Tab *t) {
+    Agent *a = app->agent;
+    Ghost *g = &a->ghost;
+    ModelStream *s = model_call_stream(g->call);
+    const char *error = model_call_error(g->call);
+    if (error) {
+        g->quiet_until_ns = app->now_ns + GHOST_QUIET_NS;
+        app_set_status(app, "inline completions paused for a minute: %s", error);
+        ghost_cancel(g);
+        return;
+    }
+    ByteBuf out = {0};
+    for (usize i = 0; i < s->message.blocks.len; i++) {
+        const AiBlock *b = &s->message.blocks.items[i];
+        if (b->kind == AI_TEXT) array_append(&out, (const u8 *)b->text, strlen(b->text));
+    }
+    Str text = {(const char *)out.items, out.len};
+    if (str_starts_with(text, S("```"))) { // a fence in spite of what was asked
+        usize eol = MIN(str_find_char(text, '\n'), text.len);
+        text = str_sub(text, MIN(eol + 1, text.len), text.len);
+    }
+    text = str_sub(text, 0, MIN(str_find_char(text, '\n'), text.len));
+    while (text.len && (text.ptr[text.len - 1] == ' ' || text.ptr[text.len - 1] == '\r')) text.len--;
+    bool fine = text.len > 0 && text.len <= GHOST_MAX && utf8_valid(text) &&
+                str_find(text, S("<|cursor|>")) == STR_NPOS;
+    for (usize i = 0; fine && i < text.len; i++)
+        if ((u8)text.ptr[i] < 0x20 || text.ptr[i] == 0x7f) fine = text.ptr[i] == '\t';
+    ghost_cancel(g);
+    if (fine) {
+        ghost_drop(app);
+        g->text = strndup(text.ptr, text.len);
+        for (char *c = g->text; *c; c++)
+            if (*c == '\t') *c = ' ';
+        g->tab = t;
+        g->buf = editor_buffer(t->ed);
+        g->start = buf_anchor_at(g->buf, sel_head(editor_primary(t->ed)), BIAS_LEFT);
+        ghost_show(app, t, g->text, sel_head(editor_primary(t->ed)));
+    }
+    array_free(&out);
+}
+
+static bool completions_usable(const Agent *a) {
+    return a->completions && a->config.completion_model[0] && ai_config_usable(&a->config);
+}
+
+static void ghost_tick(App *app) {
+    Agent *a = app->agent;
+    Ghost *g = &a->ghost;
+    Tab *t = app->focus == FOCUS_EDITOR && !app->picker.open && !app->ctx.open ? app_text_tab(app)
+                                                                              : NULL;
+    if (t && (t->od->multi || t->od->title || editor_sel_count(t->ed) != 1 ||
+              editor_primary(t->ed).start != editor_primary(t->ed).end ||
+              app->assist.menu.open || !completions_usable(a)))
+        t = NULL;
+    if (g->text) {
+        u32 at = 0;
+        const char *rest = t ? ghost_rest(app, t, &at) : NULL;
+        if (!rest)
+            ghost_drop(app);
+        else if (g->stale || at != g->shown_at)
+            ghost_show(app, t, rest, at);
+    }
+    usize edits = t ? buf_text_edit_count(editor_buffer(t->ed)) : 0;
+    u32 head = t ? sel_head(editor_primary(t->ed)) : 0;
+    if (g->call) {
+        if (t != g->call_tab || edits != g->call_edits || head != g->call_head)
+            ghost_cancel(g);
+        else if (!model_call_poll(g->call))
+            ghost_answer(app, t);
+    }
+    if (!t || t != g->watch) {
+        g->watch = t;
+        g->edits = edits;
+        g->head = head;
+        g->armed = false;
+        return;
+    }
+    if (edits != g->edits) {
+        // Typing, as long as it is not the suggestion being typed out.
+        g->armed = !g->text;
+        g->since = app->now_ns;
+    } else if (head != g->head) {
+        g->armed = false;
+    }
+    g->edits = edits;
+    g->head = head;
+    if (g->armed && !g->call && !g->text && app->now_ns - g->since >= GHOST_REST_NS &&
+        app->now_ns >= g->quiet_until_ns) {
+        g->armed = false;
+        ghost_ask(app, t);
+    }
+}
+
+static void ghost_accept(App *app) {
+    Ghost *g = &app->agent->ghost;
+    Tab *t = app_text_tab(app);
+    u32 at = 0;
+    const char *rest = g->text && t ? ghost_rest(app, t, &at) : NULL;
+    if (!rest) {
+        ghost_drop(app);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = str_dup(scratch.arena, str_from_cstr(rest));
+    ghost_drop(app);
+    editor_insert(t->ed, text);
+    scratch_end(scratch);
+    // Not the start of another one: the next comes after the next typing.
+    g->watch = t;
+    g->edits = buf_text_edit_count(editor_buffer(t->ed));
+    g->head = sel_head(editor_primary(t->ed));
+    g->armed = false;
+}
+
+// --- once per loop ---------------------------------------------------------------------------
+
+void agent_tick(App *app) {
+    Agent *a = app->agent;
+    a->env.root = app->root;
+    a->env.project = app->project;
+    for (u32 i = 0; i < a->server_count; i++) mcp_poll(a->servers[i]);
+    if (a->thread) ai_agent_poll(a->thread);
+    if (a->chosen >= 0 && !a->acp && a->externals[a->chosen].installer) {
+        char before[96];
+        snprintf(before, sizeof before, "%s", a->externals[a->chosen].progress);
+        start_external(app);
+        if (a->acp || strcmp(before, a->externals[a->chosen].progress) != 0) app->dirty = true;
+    }
+    if (a->acp) acp_poll(a->acp);
+    slots_tick(app);
+    permission_tick(app);
+    const Transcript *t = transcript(a);
+    if (t != a->seen || (t && t->revision != a->seen_revision)) {
+        a->seen = t;
+        a->seen_revision = t ? t->revision : 0;
+        app->dirty = true;
+    }
+    // Waiting to try again is not something anything wakes the loop for.
+    if (a->thread && ai_agent_waiting(a->thread)) app->dirty = true;
+    if (a->review_stale) {
+        Tab *review = review_tab(app);
+        a->review_stale = false;
+        settle(app);
+        if (review) review_build(app, review);
+        a->review_stale = false;
+        app->dirty = true;
+    }
+    ghost_tick(app);
+}
+
+// --- the panel -------------------------------------------------------------------------------
+
+static u32 cell_width(u32 cp) {
+    if (cp < 0x1100) return 1;
+    return (cp <= 0x115f || (cp >= 0x2e80 && cp <= 0xa4cf) || (cp >= 0xac00 && cp <= 0xd7a3) ||
+            (cp >= 0xf900 && cp <= 0xfaff) || (cp >= 0xfe30 && cp <= 0xfe4f) ||
+            (cp >= 0xff00 && cp <= 0xff60) || (cp >= 0x1f300 && cp <= 0x1faff) ||
+            (cp >= 0x20000 && cp <= 0x3fffd))
+               ? 2
+               : 1;
+}
+
+// Breaks text into rows of at most `cols` cells, at spaces where there are any.
+static void wrap(Agent *a, Str text, u32 cols, u8 kind, u8 status) {
+    while (text.len && (text.ptr[text.len - 1] == '\n' || text.ptr[text.len - 1] == ' ')) text.len--;
+    bool first = true;
+    usize at = 0;
+    do {
+        usize eol = at;
+        while (eol < text.len && text.ptr[eol] != '\n') eol++;
+        usize p = at;
+        do {
+            usize q = p, space = 0;
+            u32 col = 0;
+            while (q < eol) {
+                u32 cp;
+                bool valid;
+                u32 n = utf8_decode((const u8 *)text.ptr + q, eol - q, &cp, &valid);
+                u32 w = cell_width(cp);
+                if (col + w > cols && q > p) break;
+                if (cp == ' ') space = q + 1;
+                col += w;
+                q += MAX(n, 1);
+            }
+            if (q < eol && space > p) q = space;
+            Row row = {str_sub(text, p, q), kind, status, first, false};
+            array_push(&a->rows, row);
+            first = false;
+            p = q;
+        } while (p < eol);
+        at = eol + 1;
+    } while (at <= text.len && text.len);
+}
+
+static Str hint_text(const Agent *a, Arena *arena, int *which) {
+    const char *why = unusable(a);
+    if (why) {
+        *which = 1;
+        return str_fmt(arena,
+                       "%s.\n\nKeys are never written in the settings. With the 1Password "
+                       "CLI:\n\nop run --env-file=.env.tpl -- wye .\n\nwhere .env.tpl holds a "
+                       "reference such as\n%s=op://Company/Anthropic/api-key\n\nSee "
+                       "docs/phase-12-ai.md.",
+                       why, a->config.api_key_env);
+    }
+    *which = a->chosen >= 0 ? 2 : 3;
+    if (a->chosen >= 0)
+        return S("Ask the agent for something. It is a program of its own: what it reads of the "
+                 "project, and where it sends it, is up to it. What it writes becomes proposed "
+                 "changes to review.");
+    HttpUrl url = {0};
+    http_parse_url(str_from_cstr(a->config.base_url), &url);
+    return str_fmt(arena,
+                   "Ask about this project, or for a change to it.\n\nThe agent lists, reads and "
+                   "searches the project's files (not the ignored ones); what it reads is sent "
+                   "to %s. It runs no commands. Its edits are proposals: review them, then save.",
+                   url.host[0] ? url.host : "the provider");
+}
+
+static void layout_rows(App *app, u32 cols) {
+    Agent *a = app->agent;
+    const Transcript *t = transcript(a);
+    bool is_busy = busy(a), empty = !t || !t->notes.len;
+    int hint = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    static char hint_buf[1200];
+    Str hint_str = S("");
+    if (empty) {
+        hint_str = hint_text(a, scratch.arena, &hint);
+        snprintf(hint_buf, sizeof hint_buf, "%.*s", STR_ARG(hint_str));
+    }
+    scratch_end(scratch);
+    if (t == a->rows_of && (!t || t->revision == a->rows_revision) && cols == a->rows_cols &&
+        hint == a->rows_hint && is_busy == a->rows_busy && a->rows.len)
+        return;
+    a->rows_of = t;
+    a->rows_revision = t ? t->revision : 0;
+    a->rows_cols = cols;
+    a->rows_hint = hint;
+    a->rows_busy = is_busy;
+    array_clear(&a->rows);
+    if (empty) wrap(a, str_from_cstr(hint_buf), cols, ROW_HINT, 0);
+    for (usize i = 0; t && i < t->notes.len; i++) {
+        const Note *n = &t->notes.items[i];
+        bool tool = n->kind == NOTE_TOOL;
+        // Calls follow each other closely; everything else gets some air.
+        if (i && !(tool && t->notes.items[i - 1].kind == NOTE_TOOL)) {
+            Row blank = {.blank = true};
+            array_push(&a->rows, blank);
+        }
+        Str text = {(const char *)n->text.items, n->text.len};
+        wrap(a, text, tool && cols > 6 ? cols - 3 : cols, (u8)n->kind, (u8)n->status);
+    }
+    if (is_busy) {
+        Row blank = {.blank = true};
+        array_push(&a->rows, blank);
+        wrap(a, S("Working..."), cols, ROW_BUSY, 0);
+    }
+}
+
+// 950, 12.3k, 1.2M
+static void count_text(char *out, usize cap, u64 n) {
+    if (n < 1000)
+        snprintf(out, cap, "%llu", (unsigned long long)n);
+    else if (n < 1000000)
+        snprintf(out, cap, "%.*fk", n < 10000 ? 1 : 0, (f64)n / 1e3);
+    else
+        snprintf(out, cap, "%.1fM", (f64)n / 1e6);
+}
+
+// The tokens of the thread and the speed of the answers, or "" while there are none.
+static void usage_text(const Agent *a, char *out, usize cap) {
+    AiUsage u = {0};
+    out[0] = 0;
+    if (a->chosen >= 0 && a->acp)
+        acp_stats(a->acp, &u);
+    else if (a->chosen < 0 && a->thread)
+        ai_agent_stats(a->thread, &u);
+    else
+        return;
+    char n[32];
+    usize len = 0;
+#define PUT(...) len += (usize)snprintf(out + len, len < cap ? cap - len : 0, __VA_ARGS__)
+    if (u.input || u.cache_read || u.cache_write) {
+        count_text(n, sizeof n, u.input + u.cache_read + u.cache_write);
+        PUT("in %s", n);
+        if (u.cache_read) {
+            count_text(n, sizeof n, u.cache_read);
+            PUT(" (%s cached)", n);
+        }
+    }
+    if (u.output) {
+        count_text(n, sizeof n, u.output);
+        PUT("%sout %s%s", len ? " \xc2\xb7 " : "", u.output_estimated ? "~" : "", n);
+    }
+    if (u.rate > 0) PUT("%s%s%.0f tok/s", len ? " \xc2\xb7 " : "", u.estimated ? "~" : "", u.rate);
+    if (u.context && u.window) {
+        char w[32];
+        count_text(n, sizeof n, u.context);
+        count_text(w, sizeof w, u.window);
+        PUT("%sctx %s/%s", len ? " \xc2\xb7 " : "", n, w);
+    }
+    if (u.cost > 0)
+        PUT("%s%s%.2f", len ? " \xc2\xb7 " : "",
+            !strcmp(u.currency, "USD") || !u.currency[0] ? "$" : u.currency, u.cost);
+#undef PUT
+    if (len >= cap) out[cap - 1] = 0;
+}
+
+static void button(App *app, RectF box, const char *label, bool strong) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    gfx_rect_styled(app->renderer, box, strong ? g_theme.selection : g_theme.bracket, px(app, 4), 0,
+                    g_theme.bracket);
+    f32 w = text_width(app->fonts, str_from_cstr(label));
+    draw_text(app->renderer, app->fonts, str_from_cstr(label),
+              MAX(roundf(box.x + (box.w - w) * 0.5f), box.x + px(app, 2)),
+              box.y + roundf((box.h - m.line_height) * 0.5f) + m.baseline,
+              strong ? g_theme.text : g_theme.dim, box.x, box.x + box.w);
+}
+
+// An option of two choices, On and Off: which one is "on", or -1 when it is another kind.
+static int toggle_on(const AcpOption *o) {
+    if (o->choices.count != 2) return -1;
+    const char *a0 = o->choices.items[0].name, *a1 = o->choices.items[1].name;
+    if (!strcasecmp(a0, "on") && !strcasecmp(a1, "off")) return 0;
+    if (!strcasecmp(a0, "off") && !strcasecmp(a1, "on")) return 1;
+    return -1;
+}
+
+// A control without a frame: its text, a light fill under the mouse.
+static f32 flat_width(App *app, const char *label) {
+    return text_width(app->fonts, str_from_cstr(label)) + 2 * px(app, 6);
+}
+
+static void flat_button(App *app, RectF box, const char *label, Color color) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    if (rect_contains(box, app->assist.mouse_x, app->assist.mouse_y))
+        gfx_rect_styled(app->renderer, box, g_theme.line_highlight, px(app, 4), 0,
+                        g_theme.line_highlight);
+    draw_text(app->renderer, app->fonts, str_from_cstr(label), box.x + px(app, 6),
+              box.y + roundf((box.h - m.line_height) * 0.5f) + m.baseline, color, box.x,
+              box.x + box.w - px(app, 2));
+}
+
+// The height of the text in the field, above its row of controls.
+static f32 field_height(App *app, RectF area) {
+    return roundf(MIN(px(app, 58), area.h * 0.25f));
+}
+
+static f32 a_box_left(RectF area, f32 pad, App *app) {
+    return area.x + pad + px(app, 4);
+}
+
+void agent_panel_draw(App *app, RectF area) {
+    Agent *a = app->agent;
+    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->fonts);
+    f32 pad = px(app, 10), lh = m.line_height, bh = lh + px(app, 8), gap = px(app, 6);
+    bool is_busy = busy(a);
+
+    // The threads as tabs, as the dock's terminals: the one shown lit, a dot on
+    // those at work, a ? on those waiting for an answer. + at the right for
+    // another, Stop beside it while this one works.
+    FontMetrics um = fontset_metrics(app->ui_fonts);
+    f32 head_h = bh + px(app, 4), small_h = lh + px(app, 6), hair = MAX(1, px(app, 1));
+    gfx_rect(r, (RectF){area.x, area.y, area.w, head_h}, g_theme.tab_inactive);
+    f32 plus = px(app, 30);
+    a->top_button = (RectF){area.x + area.w - plus, area.y, plus, head_h};
+    {
+        bool hover = rect_contains(a->top_button, app->assist.mouse_x, app->assist.mouse_y);
+        if (hover)
+            gfx_rect_styled(r, (RectF){a->top_button.x + px(app, 3), area.y + px(app, 4),
+                                       plus - px(app, 6), head_h - px(app, 8)},
+                            g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+        f32 len = px(app, 10), thick = MAX(1, roundf(px(app, 1.5f)));
+        f32 cx = roundf(a->top_button.x + plus * 0.5f), cy = roundf(area.y + head_h * 0.5f);
+        Color c = hover ? g_theme.text : g_theme.dim;
+        gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
+        gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
+    }
+    f32 right_edge = a->top_button.x;
+    a->stop_button = (RectF){0};
+    if (is_busy) {
+        f32 w = flat_width(app, "Stop");
+        a->stop_button = (RectF){right_edge - w, area.y + roundf((head_h - small_h) * 0.5f), w,
+                                 small_h};
+        flat_button(app, a->stop_button, "Stop", g_theme.bad);
+        right_edge -= w + px(app, 2);
+    }
+    RectF room = {area.x, area.y, right_edge - area.x, head_h};
+    gfx_clip(r, &room);
+    f32 tx = area.x, close_w = px(app, 18), tpad = px(app, 10);
+    f32 base = area.y + roundf((head_h - um.line_height) * 0.5f) + um.baseline;
+    a->tabs_shown = 0;
+    for (u32 k = 0; k < a->slot_count; k++) {
+        Slot s = slot_at(a, k);
+        char title[96], label[120];
+        slot_title(a, &s, title, sizeof title);
+        snprintf(label, sizeof label, "%s%s",
+                 slot_asking(&s) ? "? " : slot_busy(&s) ? "\xe2\x80\xa2 " : "", title);
+        // As wide as its title, but all of them fit: they narrow as there are more.
+        f32 w = MIN(tpad + ceilf(text_width(app->ui_fonts, str_from_cstr(label))) + px(app, 8) +
+                        close_w + px(app, 4),
+                    MAX(floorf(room.w / (f32)a->slot_count), px(app, 64)));
+        RectF b = {tx, area.y, w, head_h};
+        a->slot_tabs[k] = b;
+        a->tabs_shown = k + 1;
+        bool now = k == a->current;
+        if (now) {
+            gfx_rect(r, b, g_theme.tab_active);
+            if (app->focus == FOCUS_AGENT)
+                gfx_rect(r, (RectF){b.x, b.y, b.w, MAX(2, px(app, 2))}, g_theme.accent);
+        }
+        Color c = slot_asking(&s) ? g_theme.warn : now ? g_theme.text : g_theme.dim;
+        f32 text_r = b.x + b.w - close_w - px(app, 4);
+        gfx_clip(r, &(RectF){b.x, b.y, MIN(text_r, room.x + room.w) - b.x, b.h});
+        draw_text(r, app->ui_fonts, str_from_cstr(label), b.x + tpad, base, c, b.x, text_r);
+        gfx_clip(r, &room);
+        // The cross that closes it.
+        f32 cx = roundf(b.x + b.w - close_w * 0.5f - px(app, 4)), cy = roundf(area.y + head_h * 0.5f);
+        f32 d = px(app, 3.5f);
+        for (int i = -3; i <= 3; i++) {
+            f32 o = d * (f32)i / 3.0f;
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy + o), hair, hair}, g_theme.dim);
+            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), hair, hair}, g_theme.dim);
+        }
+        gfx_rect(r, (RectF){b.x + b.w - hair, b.y, hair, b.h}, g_theme.gutter_line);
+        tx += w;
+        if (tx > room.x + room.w) break;
+    }
+    gfx_clip(r, NULL);
+    gfx_rect(r, (RectF){area.x, area.y + head_h - hair, area.w, hair}, g_theme.gutter_line);
+    const char *busy_installing = installing(a);
+
+    // Bottom: one frame with the field and, under the text, a row of
+    // controls without frames: the agent's other choices at the left, its mode
+    // and the model at the right. They go onto more rows when they do not fit.
+    u32 option_count = 0;
+    const AcpOption *opts = a->chosen >= 0 && a->acp ? acp_options(a->acp, &option_count) : NULL;
+    const AcpModels *models = a->chosen >= 0 && a->acp ? acp_models(a->acp) : NULL;
+    option_count = MIN(option_count, ACP_MAX_OPTIONS);
+    a->option_shown = 0;
+    a->model_button = (RectF){0};
+    char labels[ACP_MAX_OPTIONS + 3][200];
+    f32 widths[ACP_MAX_OPTIONS + 3], xs[ACP_MAX_OPTIONS + 3];
+    u32 rowof[ACP_MAX_OPTIONS + 3];
+    bool right[ACP_MAX_OPTIONS + 3];
+    u32 count = 0;
+    for (; count < option_count; count++) {
+        const AcpOption *o = &opts[count];
+        const char *now =
+            o->choices.current >= 0 ? o->choices.items[o->choices.current].name : "?";
+        right[count] = !strcmp(o->category, "mode");
+        // A toggle shows its name alone, lit when it is on.
+        if (right[count])
+            snprintf(labels[count], sizeof labels[count], "%s \xe2\x8c\x84", now);
+        else if (toggle_on(o) >= 0)
+            snprintf(labels[count], sizeof labels[count], "%s", o->name);
+        else
+            snprintf(labels[count], sizeof labels[count], "%s: %s", o->name, now);
+    }
+    // The model: the agent's, or Wye's own.
+    const char *model = NULL;
+    if (models && models->current >= 0 && (u32)models->current < models->count)
+        model = models->items[models->current].name;
+    else if (a->chosen < 0)
+        model = a->config.model[0] ? a->config.model : "Select a model";
+    u32 model_index = count;
+    if (model) {
+        snprintf(labels[count], sizeof labels[count], "%s \xe2\x8c\x84", model);
+        right[count++] = true;
+    }
+    // A file to send with the message, with @.
+    u32 attach_index = count;
+    snprintf(labels[count], sizeof labels[count], "@");
+    right[count++] = false;
+    a->attach_button = (RectF){0};
+    // What is talked to: Claude Agent, another agent, or Wye's own models.
+    u32 chooser_index = count;
+    snprintf(labels[count], sizeof labels[count], "%s%s%s \xe2\x8c\x84",
+             a->chosen < 0 ? "Wye Agent" : agent_name(a), busy_installing ? " \xc2\xb7 " : "",
+             busy_installing ? busy_installing : "");
+    right[count++] = false;
+    a->chooser = (RectF){0};
+    f32 inner_l = a_box_left(area, pad, app);
+    f32 avail = MAX(area.w - 2 * pad - px(app, 8), px(app, 20)), sep = px(app, 2);
+    // The left ones first, then the right ones; each row as full as it can be, and
+    // the right ones pushed to the end of their row.
+    u32 order[ACP_MAX_OPTIONS + 3], n = 0, rows = 1;
+    order[n++] = attach_index;
+    order[n++] = chooser_index;
+    for (u32 i = 0; i < count; i++)
+        if (!right[i] && i != attach_index && i != chooser_index) order[n++] = i;
+    for (u32 i = 0; i < count; i++)
+        if (right[i]) order[n++] = i;
+    f32 lx = 0;
+    for (u32 k = 0; k < count; k++) {
+        u32 i = order[k];
+        widths[i] = MIN(flat_width(app, labels[i]), avail);
+        if (lx > 0 && lx + widths[i] > avail) {
+            rows++;
+            lx = 0;
+        }
+        xs[i] = lx;
+        rowof[i] = rows - 1;
+        lx += widths[i] + sep;
+    }
+    for (u32 row = 0; row < rows; row++) {
+        f32 end = 0, shift;
+        for (u32 i = 0; i < count; i++)
+            if (rowof[i] == row) end = MAX(end, xs[i] + widths[i]);
+        shift = avail - end;
+        for (u32 i = 0; i < count; i++)
+            if (rowof[i] == row && right[i]) xs[i] += shift;
+    }
+    f32 bar_h = count ? rows * small_h : 0;
+    f32 text_h = field_height(app, area);
+    // What goes with the message, as chips over the text: the file's name and a
+    // cross that takes it out. They go onto more rows when they do not fit.
+    f32 chip_h = small_h, chip_gap = px(app, 4), cross = px(app, 16);
+    f32 chips_h = 0, cx0 = 0;
+    u32 chip_rows = 0;
+    for (usize i = 0; i < a->attached.len; i++) {
+        Attachment *at = &a->attached.items[i];
+        const char *slash = strrchr(at->name, '/');
+        f32 icon_w = app->settings.file_icons ? file_icon_width(app) : 0;
+        f32 w = MIN(px(app, 8) + icon_w +
+                        ceilf(text_width(app->ui_fonts,
+                                         str_from_cstr(slash ? slash + 1 : at->name))) +
+                        px(app, 4) + cross,
+                    avail);
+        if (!chip_rows || (cx0 > 0 && cx0 + w > avail)) {
+            chip_rows++;
+            cx0 = 0;
+        }
+        at->chip = (RectF){cx0, (f32)(chip_rows - 1) * (chip_h + chip_gap), w, chip_h};
+        cx0 += w + chip_gap;
+    }
+    if (chip_rows) chips_h = chip_rows * (chip_h + chip_gap) + px(app, 2);
+    f32 box_h = chips_h + text_h + bar_h + px(app, 6);
+    a->box = (RectF){area.x + pad, area.y + area.h - pad - box_h, area.w - 2 * pad, box_h};
+    gfx_rect_styled(r, a->box, g_theme.background, px(app, 6), MAX(1, px(app, 1)),
+                    app->focus == FOCUS_AGENT || a->drop_lit ? g_theme.accent
+                                                             : g_theme.panel_border);
+    gfx_clip(r, &a->box);
+    for (usize i = 0; i < a->attached.len; i++) {
+        Attachment *at = &a->attached.items[i];
+        at->chip.x += inner_l;
+        at->chip.y += a->box.y + px(app, 6);
+        RectF c = at->chip;
+        at->close = (RectF){c.x + c.w - cross, c.y, cross, c.h};
+        gfx_rect_styled(r, c, color_alpha(g_theme.accent, 0.14f), px(app, 4), MAX(1, px(app, 1)),
+                        color_alpha(g_theme.accent, 0.5f));
+        const char *slash = strrchr(at->name, '/');
+        // The file's icon, as in the tree: an image looks like one.
+        f32 icon_w = app->settings.file_icons
+                         ? file_icon_draw(app, str_from_cstr(at->name), false, false,
+                                          c.x + px(app, 6), c.y, c.h, g_theme.text)
+                         : 0;
+        draw_text(r, app->ui_fonts, str_from_cstr(slash ? slash + 1 : at->name),
+                  c.x + px(app, 8) + icon_w,
+                  c.y + roundf((c.h - um.line_height) * 0.5f) + um.baseline, g_theme.text, c.x,
+                  at->close.x);
+        bool hot = rect_contains(at->close, app->assist.mouse_x, app->assist.mouse_y);
+        f32 mx = roundf(at->close.x + cross * 0.5f - px(app, 2)), my = roundf(c.y + c.h * 0.5f);
+        f32 d = px(app, 3);
+        for (int k = -3; k <= 3; k++) {
+            f32 o = d * (f32)k / 3.0f;
+            Color col = hot ? g_theme.text : g_theme.dim;
+            gfx_rect(r, (RectF){roundf(mx + o), roundf(my + o), hair, hair}, col);
+            gfx_rect(r, (RectF){roundf(mx + o), roundf(my - o), hair, hair}, col);
+        }
+    }
+    gfx_clip(r, NULL);
+    f32 bar_y = a->box.y + chips_h + text_h + px(app, 2);
+    gfx_clip(r, &a->box);
+    for (u32 i = 0; i < count; i++) {
+        RectF b = {inner_l + xs[i], bar_y + rowof[i] * small_h, widths[i], small_h};
+        if (model && i == model_index) {
+            a->model_button = b;
+            flat_button(app, b, labels[i], g_theme.text);
+        } else if (i == attach_index) {
+            a->attach_button = b;
+            flat_button(app, b, labels[i], g_theme.dim);
+        } else if (i == chooser_index) {
+            a->chooser = b;
+            flat_button(app, b, labels[i], g_theme.text);
+        } else {
+            a->option_buttons[i] = b;
+            bool lit = toggle_on(&opts[i]) >= 0 && opts[i].choices.current == toggle_on(&opts[i]);
+            flat_button(app, b, labels[i], lit ? g_theme.accent : g_theme.dim);
+        }
+    }
+    gfx_clip(r, NULL);
+    a->option_shown = option_count;
+
+    // Over the frame: the tokens, what goes with the message, the changes to review.
+    f32 y = a->box.y - gap;
+    char usage[200];
+    usage_text(a, usage, sizeof usage);
+    if (usage[0]) {
+        y -= lh;
+        f32 w = text_width(app->fonts, str_from_cstr(usage));
+        draw_text(r, app->fonts, str_from_cstr(usage), MAX(area.x + area.w - pad - w, area.x + pad),
+                  y + m.baseline, g_theme.dim, area.x, area.x + area.w - pad);
+        y -= gap;
+    }
+    a->review = a->accept_all = a->reject_all = (RectF){0};
+    if (a->changes.len) {
+        f32 w = roundf((area.w - 2 * pad - gap) / 2);
+        y -= bh;
+        a->accept_all = (RectF){area.x + pad, y, w, bh};
+        a->reject_all = (RectF){area.x + pad + w + gap, y, w, bh};
+        y -= bh + gap;
+        a->review = (RectF){area.x + pad, y, area.w - 2 * pad, bh};
+        button(app, a->review, "Review Changes", true);
+        button(app, a->accept_all, "Accept All", true);
+        button(app, a->reject_all, "Reject All", true);
+        y -= lh + px(app, 2);
+        char label[80];
+        snprintf(label, sizeof label, "Proposed changes in %u file%s", (u32)a->changes.len,
+                 a->changes.len == 1 ? "" : "s");
+        draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.warn,
+                  area.x, area.x + area.w - pad);
+        y -= gap;
+    }
+    f32 list_top = area.y + head_h + gap;
+    a->list = (RectF){area.x, list_top, area.w, MAX(y - list_top, 0)};
+
+    // The conversation.
+    u32 cols = (u32)MAX((a->list.w - 2 * pad) / MAX(m.space_width, 1), 8);
+    layout_rows(app, cols);
+    f64 max = MAX((f64)a->rows.len * lh + px(app, 4) - a->list.h, 0);
+    if (a->follow || a->scroll >= max) {
+        a->scroll = max;
+        a->follow = true;
+    }
+    a->scroll = CLAMP(a->scroll, 0, max);
+    gfx_clip(r, &a->list);
+    ArenaMark scratch = scratch_begin(NULL);
+    for (usize i = 0; i < a->rows.len; i++) {
+        const Row *row = &a->rows.items[i];
+        f32 ry = a->list.y + (f32)i * lh - (f32)floor(a->scroll);
+        if (row->blank || ry + lh < a->list.y || ry > a->list.y + a->list.h) continue;
+        f32 x = area.x + pad;
+        Color color = g_theme.text;
+        u32 style = 0;
+        switch (row->kind) {
+        case NOTE_USER:
+            gfx_rect(r, (RectF){area.x + px(app, 4), ry, area.w - px(app, 8), lh},
+                     g_theme.line_highlight);
+            break;
+        case NOTE_THOUGHT:
+            color = g_theme.dim;
+            style = FONT_ITALIC;
+            break;
+        case NOTE_TOOL: {
+            if (row->first) {
+                UiIcon icon = row->status == NOTE_FAILED ? UI_ERROR
+                              : row->status == NOTE_DONE ? UI_CHECK
+                                                         : UI_BOLT;
+                Color c = row->status == NOTE_FAILED ? g_theme.bad
+                          : row->status == NOTE_DONE ? g_theme.good
+                                                     : g_theme.warn;
+                ui_icon_draw(app, icon, (RectF){x, ry, lh, lh}, c);
+            }
+            x += m.space_width * 3;
+            color = g_theme.dim;
+            break;
+        }
+        case NOTE_ERROR:
+            color = g_theme.bad;
+            break;
+        case NOTE_INFO:
+        case ROW_HINT:
+        case ROW_BUSY:
+            color = g_theme.dim;
+            break;
+        default:
+            break;
+        }
+        // Tabs have no width of their own here.
+        char *line = str_cstr(scratch.arena, row->text);
+        for (char *c = line; *c; c++)
+            if (*c == '\t') *c = ' ';
+        draw_text_styled(r, app->fonts, str_from_cstr(line), x, ry + m.baseline, color, area.x,
+                         area.x + area.w - px(app, 4), style);
+    }
+    scratch_end(scratch);
+    gfx_clip(r, NULL);
+
+    bool typing = app->focus == FOCUS_AGENT;
+    RectF inner = {a->box.x + px(app, 2), a->box.y + chips_h + px(app, 4), a->box.w - px(app, 4),
+                   field_height(app, area) - px(app, 4)};
+    eview_update(&a->input_view, 1, m, inner, app->scale, app->now_ns);
+    a->input_view.focused = typing;
+    eview_draw(&a->input_view, r, app->fonts, app->scale, app->now_ns);
+    if (!buf_len(a->input_buf)) {
+        gfx_clip(r, &inner);
+        draw_text(r, app->fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
+                  inner.x + px(app, 10), inner.y + m.baseline, g_theme.dim, inner.x,
+                  inner.x + inner.w);
+        gfx_clip(r, NULL);
+    }
+    // A file on its way here, from the tree or from another application.
+    if (a->drop_lit) {
+        RectF lit = {area.x + px(app, 3), area.y + head_h + px(app, 3), area.w - px(app, 6),
+                     area.h - head_h - px(app, 6)};
+        gfx_rect_styled(r, lit, color_alpha(g_theme.accent, 0.10f), px(app, 6),
+                        MAX(2, px(app, 2)), g_theme.accent);
+        Str hint = S("Drop to add to the message");
+        f32 w = text_width(app->ui_fonts, hint);
+        draw_text(r, app->ui_fonts, hint, MAX(lit.x + (lit.w - w) * 0.5f, lit.x + pad),
+                  roundf(lit.y + lit.h * 0.4f) + um.baseline, g_theme.accent, lit.x,
+                  lit.x + lit.w - pad);
+    }
+}
+
+// Lights the panel up while a file is dragged over it.
+void agent_drop_hover(App *app, bool over) {
+    Agent *a = app->agent;
+    if (!a || a->drop_lit == over) return;
+    a->drop_lit = over;
+    app->dirty = true;
+}
+
+static int chip_close_at(const Agent *a, f32 x, f32 y) {
+    for (usize i = 0; i < a->attached.len; i++)
+        if (rect_contains(a->attached.items[i].close, x, y)) return (int)i;
+    return -1;
+}
+
+static int option_at(const Agent *a, f32 x, f32 y) {
+    for (u32 i = 0; i < a->option_shown; i++)
+        if (rect_contains(a->option_buttons[i], x, y)) return (int)i;
+    return -1;
+}
+
+// Whether the pointer went onto another of the controls without frames.
+bool agent_panel_hover(App *app, f32 x, f32 y) {
+    Agent *a = app->agent;
+    if (!a) return false;
+    int now = rect_contains(a->chooser, x, y)        ? 100
+              : rect_contains(a->top_button, x, y)   ? 101
+              : rect_contains(a->model_button, x, y) ? 102
+              : chip_close_at(a, x, y) >= 0          ? 200 + chip_close_at(a, x, y)
+                                                     : option_at(a, x, y);
+    bool changed = now != a->hovered;
+    a->hovered = now;
+    return changed;
+}
+
+void agent_panel_click(App *app, const Event *ev) {
+    Agent *a = app->agent;
+    f32 x = ev->x, y = ev->y;
+    app->focus = FOCUS_AGENT;
+    int tab = -1;
+    for (u32 k = 0; k < a->tabs_shown; k++)
+        if (rect_contains(a->slot_tabs[k], x, y)) tab = (int)k;
+    if (tab >= 0) {
+        RectF b = a->slot_tabs[tab];
+        if (x > b.x + b.w - px(app, 24) || ev->button == 2) {
+            slot_close(app, (u32)tab);
+        } else {
+            slot_switch(app, (u32)tab);
+            if (ev->clicks == 2) act_agent(app, AGENT_RENAME_THREAD, 0);
+        }
+    } else if (rect_contains(a->top_button, x, y)) {
+        act_agent(app, AGENT_NEW_THREAD, 0);
+    } else if (rect_contains(a->stop_button, x, y)) {
+        act_agent(app, AGENT_STOP, 0);
+    } else if (chip_close_at(a, x, y) >= 0) {
+        attached_remove(a, (usize)chip_close_at(a, x, y));
+    } else if (rect_contains(a->attach_button, x, y)) {
+        app_run_action(app, "agent-add-file");
+    } else if (rect_contains(a->chooser, x, y)) {
+        choose_what(app, CHOOSE_AGENT);
+    } else if (rect_contains(a->model_button, x, y)) {
+        choose_what(app, CHOOSE_MODEL);
+    } else if (option_at(a, x, y) >= 0) {
+        u32 which = (u32)option_at(a, x, y), count = 0;
+        const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+        int on = opts && which < count ? toggle_on(&opts[which]) : -1;
+        if (on >= 0) {
+            // Flipped at once, as Zed's toggles.
+            const AcpOption *o = &opts[which];
+            u32 to = o->choices.current == on ? 1 - (u32)on : (u32)on;
+            if (!acp_set_option(a->acp, o->id, o->choices.items[to].value))
+                app_set_status(app, "%s cannot change that now", agent_name(a));
+        } else {
+            choose_option(app, which);
+        }
+    } else if (rect_contains(a->review, x, y)) {
+        review_open(app);
+    } else if (rect_contains(a->accept_all, x, y)) {
+        resolve_all(app, true);
+    } else if (rect_contains(a->reject_all, x, y)) {
+        resolve_all(app, false);
+    } else if (rect_contains(a->box, x, y)) {
+        eview_mouse_down(&a->input_view, x, y, ev->clicks, false, false);
+        eview_mouse_up(&a->input_view);
+    }
+    app->dirty = true;
+}
+
+void agent_panel_scroll(App *app, f64 dy) {
+    Agent *a = app->agent;
+    a->scroll += dy;
+    a->follow = false; // drawing turns it on again at the end
+}
+
+void agent_panel_context(App *app, const Event *ev) {
+    static const MenuRowDef rows[] = {
+        {"New Thread", "agent-new-thread"},
+        {"Next Thread", "agent-next-thread"},
+        {"Rename Thread...", "agent-rename-thread"},
+        {"Close Thread", "agent-close-thread"},
+        {"Stop", "agent-stop"},
+        {"Choose Model or Agent...", "agent-choose-model"},
+        {"-", ""},
+        {"Review Changes", "agent-review-changes"},
+        {"Accept All Changes", "agent-accept-all"},
+        {"Reject All Changes", "agent-reject-all"},
+        {"-", ""},
+        {"Inline Completions On/Off", "toggle-inline-completions"},
+    };
+    menus_open_rows(app, ev->x, ev->y, rows, ARRAY_LEN(rows));
+}
+
+Editor *agent_editor(App *app) {
+    return app->agent->input;
+}
+
+bool agent_enabled(App *app, const char *action) {
+    Agent *a = app->agent;
+    if (!strcmp(action, "agent-send")) return buf_len(a->input_buf) > 0 || a->attached.len > 0;
+    if (!strcmp(action, "agent-stop")) return busy(a);
+    if (!strcmp(action, "agent-add-selection")) return app_text_tab(app) != NULL;
+    if (!strcmp(action, "agent-review-changes") || !strcmp(action, "agent-accept-all") ||
+        !strcmp(action, "agent-reject-all") || !strcmp(action, "agent-accept-change") ||
+        !strcmp(action, "agent-reject-change"))
+        return a->changes.len > 0;
+    if (!strcmp(action, "accept-inline-completion") || !strcmp(action, "dismiss-inline-completion"))
+        return a->ghost.text != NULL;
+    return true;
+}
+
+void act_agent(App *app, int what, int b) {
+    UNUSED(b);
+    Agent *a = app->agent;
+    switch (what) {
+    case AGENT_PANEL:
+        app_toggle_side(app, SIDE_AGENT, FOCUS_AGENT);
+        break;
+    case AGENT_NEW_THREAD:
+        // Another tab, as for the terminals; the thread shown goes on in the background.
+        slot_new(app);
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+        app_set_status(app, a->changes.len ? "a new thread; the proposed changes stay to review"
+                                           : "a new thread");
+        break;
+    case AGENT_CLOSE_THREAD:
+        slot_close(app, a->current);
+        break;
+    case AGENT_NEXT_THREAD:
+        slot_switch(app, (a->current + 1) % a->slot_count);
+        break;
+    case AGENT_RENAME_THREAD:
+        app_show_side(app, SIDE_AGENT);
+        slot_rename(app);
+        break;
+    case AGENT_SEND:
+        send(app);
+        break;
+    case AGENT_STOP:
+        stop(app);
+        break;
+    case AGENT_ADD_SELECTION:
+        add_selection(app);
+        break;
+    case AGENT_REVIEW:
+        review_open(app);
+        break;
+    case AGENT_ACCEPT_HUNK:
+    case AGENT_REJECT_HUNK:
+        resolve_here(app, what == AGENT_ACCEPT_HUNK);
+        break;
+    case AGENT_ACCEPT_ALL:
+    case AGENT_REJECT_ALL:
+        resolve_all(app, what == AGENT_ACCEPT_ALL);
+        break;
+    case AGENT_ACCEPT_COMPLETION:
+        ghost_accept(app);
+        break;
+    case AGENT_DISMISS_COMPLETION:
+        ghost_drop(app);
+        break;
+    case AGENT_TOGGLE_COMPLETIONS:
+        a->completions = !a->completions;
+        if (!a->completions) {
+            ghost_cancel(&a->ghost);
+            ghost_drop(app);
+        }
+        app_set_status(app, "inline completions %s%s", a->completions ? "on" : "off",
+                       a->completions && !completions_usable(a) ? ", but no model can be asked" : "");
+        break;
+    case AGENT_CHOOSE:
+        choose(app);
+        break;
+    default:
+        break;
+    }
+    app->dirty = true;
+}
+
+// A whole file joins what the next message carries, as a selection does
+// (add_selection): dropped on the panel, dragged there from the file tree, or
+// chosen from the list of files. Text only: a picture has no place in the
+// message yet.
+// PNG, JPEG, GIF or WebP, told by their first bytes, as the models take them; or NULL.
+static const char *image_type(Str d) {
+    const u8 *b = (const u8 *)d.ptr;
+    if (d.len >= 8 && !memcmp(b, "\x89PNG\r\n\x1a\n", 8)) return "image/png";
+    if (d.len >= 3 && b[0] == 0xff && b[1] == 0xd8 && b[2] == 0xff) return "image/jpeg";
+    if (d.len >= 6 && (!memcmp(b, "GIF87a", 6) || !memcmp(b, "GIF89a", 6))) return "image/gif";
+    if (d.len >= 12 && !memcmp(b, "RIFF", 4) && !memcmp(b + 8, "WEBP", 4)) return "image/webp";
+    return NULL;
+}
+
+static bool add_image(App *app, Str shown, Str bytes) {
+    Agent *a = app->agent;
+    u32 images = 0;
+    for (usize i = 0; i < a->attached.len; i++) images += a->attached.items[i].image != NULL;
+    if (a->chosen >= 0 && a->acp && !acp_takes_images(a->acp)) {
+        app_set_status(app, "%s takes no images", agent_name(a));
+    } else if (a->chosen < 0 && a->config.provider != AI_ANTHROPIC) {
+        app_set_status(app, "local models get no images: choose Claude Agent or an Anthropic model");
+    } else if (bytes.len > MAX_IMAGE) {
+        app_set_status(app, "%.*s is over 5 MB, more than a model takes", STR_ARG(shown));
+    } else if (images >= MAX_IMAGES) {
+        app_set_status(app, "at most %d images in one message", MAX_IMAGES);
+    } else {
+        ArenaMark scratch = scratch_begin(NULL);
+        attached_add(a, shown, S(""));
+        Attachment *at = &a->attached.items[a->attached.len - 1];
+        at->image = strdup(base64_encode(scratch.arena, bytes).ptr);
+        ASSERT(at->image);
+        at->mime = image_type(bytes);
+        scratch_end(scratch);
+        return true;
+    }
+    return false;
+}
+
+bool agent_add_file(App *app, const char *path) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str shown = str_from_cstr(path);
+    usize root_len = app->root ? strlen(app->root) : 0;
+    if (root_len && shown.len > root_len + 1 && !strncmp(path, app->root, root_len) &&
+        path[root_len] == '/')
+        shown = str_sub(shown, root_len + 1, shown.len);
+    // The tree and the list of files name a file from the project's folder.
+    bool in_project = shown.ptr != path || (path[0] != '/' && app->root);
+    if (path[0] != '/' && app->root)
+        path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", app->root, path));
+    FileInfo info = os_file_info(path);
+    Str text = {0};
+    bool added = false;
+    if (!info.exists) {
+        app_set_status(app, "%.*s is not there", STR_ARG(shown));
+    } else if (info.is_dir) {
+        app_set_status(app, "%.*s is a folder: add the files in it", STR_ARG(shown));
+    } else if (!os_read_file(scratch.arena, path, &text)) {
+        app_set_status(app, "cannot read %.*s", STR_ARG(shown));
+    } else if (image_type(text)) {
+        added = add_image(app, shown, text);
+    } else if (!utf8_valid(text) || str_find_char(text, 0) != STR_NPOS) {
+        app_set_status(app, "%.*s is not text: only text can be added to a message",
+                       STR_ARG(shown));
+    } else if (a->attached_bytes + text.len <= MAX_ATTACHED) {
+        Str block = str_fmt(scratch.arena, "From %.*s:\n```\n%.*s%s```\n\n", STR_ARG(shown),
+                            STR_ARG(text), !text.len || text.ptr[text.len - 1] == '\n' ? "" : "\n");
+        attached_add(a, shown, block);
+        added = true;
+    } else if (in_project || a->chosen >= 0) {
+        // Too long to go in the message: both Wye's agent and external ones can
+        // read the project's files, and an external agent others too, so the
+        // message names it instead.
+        u32 lines = text.len && text.ptr[text.len - 1] != '\n';
+        for (usize i = 0; i < text.len; i++) lines += text.ptr[i] == '\n';
+        Str block = str_fmt(scratch.arena,
+                            "The file %.*s (%u lines) goes with this message: it "
+                            "is too long to include, read it with your tools.\n\n",
+                            STR_ARG(shown), lines);
+        attached_add(a, str_fmt(scratch.arena, "%.*s (by path)", STR_ARG(shown)), block);
+        added = true;
+    } else {
+        app_set_status(app,
+                       "%.*s is more than 64 KB and outside the project: Wye Agent cannot "
+                       "read it",
+                       STR_ARG(shown));
+    }
+    if (added) {
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+    return added;
+}

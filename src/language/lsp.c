@@ -54,6 +54,7 @@ static const struct {
     {"typescript", "typescript", false, NULL, NULL},
     {"javascript", "typescript", false, NULL, NULL},
     {"bash", "bash-language-server", false, NULL, NULL},
+    {"awk", "awk-language-server", false, NULL, NULL},
     {"elixir", "elixir-ls", true, NULL, NULL},
     {"erlang", "elp", true, NULL, NULL},
     {"lua", "lua-language-server", false, NULL, NULL},
@@ -70,6 +71,7 @@ static const struct {
     {"go", "gopls", true, NULL, NULL},
     {"gomod", "gopls", true, NULL, NULL},
     {"dockerfile", "dockerfile-language-server", false, NULL, NULL},
+    {"cmake", "neocmakelsp", false, NULL, NULL},
     {"css", "css-language-server", false,
      "{\"css\":{\"validate\":true,\"lint\":{\"unknownAtRules\":\"ignore\"}}}", NULL}, // Tailwind's
     {"json", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
@@ -718,10 +720,10 @@ static const char k_client_capabilities[] =
     "\"synchronization\":{\"didSave\":true},"
     "\"publishDiagnostics\":{\"versionSupport\":true},"
     "\"completion\":{\"contextSupport\":true,\"completionItem\":{\"snippetSupport\":true,"
-    "\"deprecatedSupport\":true,\"documentationFormat\":[\"plaintext\"],"
+    "\"deprecatedSupport\":true,\"documentationFormat\":[\"markdown\",\"plaintext\"],"
     "\"resolveSupport\":{\"properties\":[\"documentation\",\"detail\",\"additionalTextEdits\"]}},"
     "\"completionList\":{\"itemDefaults\":[\"editRange\",\"insertTextFormat\"]}},"
-    "\"hover\":{\"contentFormat\":[\"plaintext\"]},"
+    "\"hover\":{\"contentFormat\":[\"markdown\",\"plaintext\"]},"
     "\"signatureHelp\":{\"signatureInformation\":{\"documentationFormat\":[\"plaintext\"],"
     "\"parameterInformation\":{\"labelOffsetSupport\":true},\"activeParameterSupport\":true}},"
     "\"definition\":{\"linkSupport\":true},\"implementation\":{\"linkSupport\":true},"

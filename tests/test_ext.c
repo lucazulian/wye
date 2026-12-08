@@ -1,0 +1,1617 @@
+// Tests of the WebAssembly interpreter and the extension loader.
+#include "test.h"
+
+#include "base/arena.h"
+#include "base/array.h"
+#include "ext/extension.h"
+#include "ext/wasm.h"
+#include "platform/os.h"
+#include "wasm_build.h"
+
+#include <dirent.h>
+#include <math.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+// --- the interpreter ----------------------------------------------------------
+
+static u64 F32(f32 f) {
+    u32 bits;
+    memcpy(&bits, &f, 4);
+    return bits;
+}
+static u64 F64(f64 f) {
+    u64 bits;
+    memcpy(&bits, &f, 8);
+    return bits;
+}
+static f32 to_f32(u64 slot) {
+    u32 bits = (u32)slot;
+    f32 f;
+    memcpy(&f, &bits, 4);
+    return f;
+}
+static f64 to_f64(u64 slot) {
+    f64 f;
+    memcpy(&f, &slot, 8);
+    return f;
+}
+
+#define CODE(...) (const u8[]){__VA_ARGS__}, sizeof((const u8[]){__VA_ARGS__})
+
+// A module with one exported function "f" and one page of memory that may
+// grow to two.
+static ByteBuf one_function(const char *params, const char *results, const char *locals,
+                            const u8 *code, usize len) {
+    WasmBuild b = {0};
+    u32 f = wb_func(&b, wb_type(&b, params, results), locals, code, len);
+    wb_memory(&b, 1, 2);
+    wb_export(&b, "f", 0, f);
+    wb_export(&b, "memory", 2, 0);
+    return wb_finish(&b);
+}
+
+static WasmTrap run_bytes(ByteBuf bytes, const u64 *args, u32 nargs, u64 *result, u32 nresults,
+                          const WasmLimits *limits) {
+    char error[200];
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    if (!m) test_fail(__FILE__, __LINE__, "module rejected: %s", error);
+    array_free(&bytes);
+    if (!m) return WASM_TRAP_CALL;
+    WasmInstance *in = wasm_instantiate(m, NULL, 0, NULL, limits, error, sizeof error);
+    if (!in) test_fail(__FILE__, __LINE__, "not instantiated: %s", error);
+    WasmTrap trap = in ? wasm_call(in, S("f"), args, nargs, result, nresults) : WASM_TRAP_CALL;
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    return trap;
+}
+
+static WasmTrap run(const char *params, const char *results, const char *locals, const u8 *code,
+                    usize len, const u64 *args, u64 *result) {
+    return run_bytes(one_function(params, results, locals, code, len), args, (u32)strlen(params),
+                     result, (u32)strlen(results), NULL);
+}
+
+// Applies one instruction to its operands. Instructions of the 0xFC group
+// are 0x100 + their number.
+static WasmTrap apply(u32 op, const char *in, char out, u64 a, u64 b, u64 *result) {
+    u8 code[16];
+    usize n = 0;
+    for (u8 i = 0; in[i]; i++) code[n++] = 0x20, code[n++] = i;
+    if (op >= 0x100) code[n++] = 0xFC;
+    code[n++] = (u8)op;
+    code[n++] = 0x0B;
+    char results[2] = {out, 0};
+    u64 args[2] = {a, b};
+    return run(in, results, "", code, n, args, result);
+}
+
+static u64 op2(u32 op, char in, char out, u64 a, u64 b) {
+    char types[3] = {in, in, 0};
+    u64 result = 0xDEADBEEF;
+    WasmTrap trap = apply(op, types, out, a, b, &result);
+    if (trap) test_fail(__FILE__, __LINE__, "op 0x%x trapped: %s", op, wasm_trap_name(trap));
+    return result;
+}
+
+static WasmTrap trap2(u32 op, char in, u64 a, u64 b) {
+    char types[3] = {in, in, 0};
+    u64 result;
+    return apply(op, types, in, a, b, &result);
+}
+
+static u64 op1(u32 op, char in, char out, u64 a) {
+    char types[2] = {in, 0};
+    u64 result = 0xDEADBEEF;
+    WasmTrap trap = apply(op, types, out, a, 0, &result);
+    if (trap) test_fail(__FILE__, __LINE__, "op 0x%x trapped: %s", op, wasm_trap_name(trap));
+    return result;
+}
+
+static WasmTrap trap1(u32 op, char in, char out, u64 a) {
+    char types[2] = {in, 0};
+    u64 result;
+    return apply(op, types, out, a, 0, &result);
+}
+
+TEST(wasm_i32) {
+    CHECK_EQ(op2(0x6A, 'i', 'i', 0xFFFFFFFF, 2), 1);          // add wraps
+    CHECK_EQ(op2(0x6B, 'i', 'i', 0, 1), 0xFFFFFFFF);          // sub
+    CHECK_EQ(op2(0x6C, 'i', 'i', 0x10000, 0x10000), 0);       // mul
+    CHECK_EQ(op2(0x6D, 'i', 'i', (u32)-7, 2), (u32)-3);       // div_s rounds to zero
+    CHECK_EQ(op2(0x6E, 'i', 'i', (u32)-7, 2), 0x7FFFFFFC);    // div_u
+    CHECK_EQ(op2(0x6F, 'i', 'i', (u32)-7, 2), (u32)-1);       // rem_s takes the dividend's sign
+    CHECK_EQ(op2(0x6F, 'i', 'i', 0x80000000, 0xFFFFFFFF), 0); // and does not overflow
+    CHECK_EQ(op2(0x70, 'i', 'i', (u32)-7, 2), 1);             // rem_u
+    CHECK_EQ(trap2(0x6D, 'i', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x6E, 'i', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x6F, 'i', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x70, 'i', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x6D, 'i', 0x80000000, 0xFFFFFFFF), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(op2(0x71, 'i', 'i', 0xF0F0, 0xFF00), 0xF000);
+    CHECK_EQ(op2(0x72, 'i', 'i', 0xF0F0, 0xFF00), 0xFFF0);
+    CHECK_EQ(op2(0x73, 'i', 'i', 0xF0F0, 0xFF00), 0x0FF0);
+    CHECK_EQ(op2(0x74, 'i', 'i', 1, 33), 2);                   // shifts count modulo 32
+    CHECK_EQ(op2(0x75, 'i', 'i', 0x80000000, 31), 0xFFFFFFFF); // shr_s
+    CHECK_EQ(op2(0x76, 'i', 'i', 0x80000000, 31), 1);          // shr_u
+    CHECK_EQ(op2(0x77, 'i', 'i', 0x80000001, 1), 3);           // rotl
+    CHECK_EQ(op2(0x78, 'i', 'i', 0x80000001, 1), 0xC0000000);  // rotr
+    CHECK_EQ(op2(0x77, 'i', 'i', 0x12345678, 32), 0x12345678);
+    CHECK_EQ(op1(0x67, 'i', 'i', 0), 32);
+    CHECK_EQ(op1(0x67, 'i', 'i', 1), 31);
+    CHECK_EQ(op1(0x68, 'i', 'i', 0), 32);
+    CHECK_EQ(op1(0x68, 'i', 'i', 0x80000000), 31);
+    CHECK_EQ(op1(0x69, 'i', 'i', 0xFF00FF00), 16);
+    CHECK_EQ(op1(0x45, 'i', 'i', 0), 1);
+    CHECK_EQ(op1(0x45, 'i', 'i', 5), 0);
+    CHECK_EQ(op2(0x48, 'i', 'i', (u32)-1, 1), 1); // lt_s
+    CHECK_EQ(op2(0x49, 'i', 'i', (u32)-1, 1), 0); // lt_u
+    CHECK_EQ(op2(0x4A, 'i', 'i', (u32)-1, 1), 0); // gt_s
+    CHECK_EQ(op2(0x4B, 'i', 'i', (u32)-1, 1), 1); // gt_u
+    CHECK_EQ(op2(0x4C, 'i', 'i', 3, 3), 1);
+    CHECK_EQ(op2(0x4F, 'i', 'i', 3, 4), 0);
+    CHECK_EQ(op2(0x46, 'i', 'i', 3, 3), 1);
+    CHECK_EQ(op2(0x47, 'i', 'i', 3, 3), 0);
+    CHECK_EQ(op1(0xC0, 'i', 'i', 0x80), 0xFFFFFF80); // extend8_s
+    CHECK_EQ(op1(0xC1, 'i', 'i', 0x7FFF), 0x7FFF);   // extend16_s
+    CHECK_EQ(op1(0xC1, 'i', 'i', 0x18000), 0xFFFF8000);
+}
+
+TEST(wasm_i64) {
+    const u64 min = 0x8000000000000000ull, all = UINT64_MAX;
+    CHECK(op2(0x7C, 'I', 'I', all, 2) == 1);
+    CHECK(op2(0x7D, 'I', 'I', 0, 1) == all);
+    CHECK(op2(0x7E, 'I', 'I', 1ull << 32, 1ull << 32) == 0);
+    CHECK(op2(0x7F, 'I', 'I', (u64)-7, 2) == (u64)-3);
+    CHECK(op2(0x80, 'I', 'I', (u64)-7, 2) == 0x7FFFFFFFFFFFFFFCull);
+    CHECK(op2(0x81, 'I', 'I', (u64)-7, 2) == (u64)-1);
+    CHECK(op2(0x81, 'I', 'I', min, all) == 0);
+    CHECK(op2(0x82, 'I', 'I', (u64)-7, 2) == 1);
+    CHECK_EQ(trap2(0x7F, 'I', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x80, 'I', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x81, 'I', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x82, 'I', 1, 0), WASM_TRAP_DIVIDE);
+    CHECK_EQ(trap2(0x7F, 'I', min, all), WASM_TRAP_OVERFLOW);
+    CHECK(op2(0x86, 'I', 'I', 1, 65) == 2);
+    CHECK(op2(0x87, 'I', 'I', min, 63) == all);
+    CHECK(op2(0x88, 'I', 'I', min, 63) == 1);
+    CHECK(op2(0x89, 'I', 'I', min | 1, 1) == 3);
+    CHECK(op2(0x8A, 'I', 'I', min | 1, 1) == (min | (min >> 1)));
+    CHECK(op2(0x89, 'I', 'I', 0x123456789ABCDEFull, 64) == 0x123456789ABCDEFull);
+    CHECK(op1(0x79, 'I', 'I', 0) == 64);
+    CHECK(op1(0x79, 'I', 'I', 1) == 63);
+    CHECK(op1(0x7A, 'I', 'I', min) == 63);
+    CHECK(op1(0x7B, 'I', 'I', all) == 64);
+    CHECK_EQ(op1(0x50, 'I', 'i', 0), 1);
+    CHECK_EQ(op1(0x50, 'I', 'i', 1ull << 40), 0); // the high half counts
+    CHECK_EQ(op2(0x53, 'I', 'i', all, 1), 1);     // lt_s
+    CHECK_EQ(op2(0x54, 'I', 'i', all, 1), 0);     // lt_u
+    CHECK_EQ(op2(0x51, 'I', 'i', 1ull << 32, 0), 0);
+    CHECK(op1(0xC2, 'I', 'I', 0x80) == 0xFFFFFFFFFFFFFF80ull);
+    CHECK(op1(0xC3, 'I', 'I', 0x8000) == 0xFFFFFFFFFFFF8000ull);
+    CHECK(op1(0xC4, 'I', 'I', 0x80000000) == 0xFFFFFFFF80000000ull);
+    CHECK(op1(0xAC, 'i', 'I', 0x80000000) == 0xFFFFFFFF80000000ull); // extend_i32_s
+    CHECK(op1(0xAD, 'i', 'I', 0x80000000) == 0x80000000ull);         // extend_i32_u
+    CHECK_EQ(op1(0xA7, 'I', 'i', 0x1234567890ull), 0x34567890);      // wrap
+}
+
+TEST(wasm_floats) {
+    CHECK(to_f32(op2(0x92, 'f', 'f', F32(1.5f), F32(2.25f))) == 3.75f);
+    CHECK(to_f32(op2(0x95, 'f', 'f', F32(1), F32(0))) == (f32)INFINITY);
+    CHECK(isnan(to_f32(op2(0x95, 'f', 'f', F32(0), F32(0)))));
+    CHECK(to_f64(op2(0xA3, 'F', 'F', F64(-1), F64(0))) == -(f64)INFINITY);
+    CHECK(to_f64(op2(0xA1, 'F', 'F', F64(0.5), F64(2))) == -1.5);
+    CHECK(to_f64(op2(0xA2, 'F', 'F', F64(1e200), F64(1e200))) == (f64)INFINITY);
+    // min and max: a NaN wins, and the zeros are ordered.
+    CHECK(isnan(to_f64(op2(0xA4, 'F', 'F', F64(NAN), F64(1)))));
+    CHECK(isnan(to_f32(op2(0x97, 'f', 'f', F32(1), F32(NAN)))));
+    CHECK(op2(0xA4, 'F', 'F', F64(0.0), F64(-0.0)) == F64(-0.0));
+    CHECK(op2(0xA5, 'F', 'F', F64(-0.0), F64(0.0)) == F64(0.0));
+    CHECK(op2(0x96, 'f', 'f', F32(0.0f), F32(-0.0f)) == F32(-0.0f));
+    CHECK(to_f32(op2(0x96, 'f', 'f', F32(2), F32(-3))) == -3);
+    // nearest rounds halves to even.
+    CHECK(to_f64(op1(0x9E, 'F', 'F', F64(2.5))) == 2.0);
+    CHECK(to_f64(op1(0x9E, 'F', 'F', F64(3.5))) == 4.0);
+    CHECK(op1(0x9E, 'F', 'F', F64(-0.4)) == F64(-0.0));
+    CHECK(to_f32(op1(0x90, 'f', 'f', F32(0.5f))) == 0.0f);
+    CHECK(to_f32(op1(0x8D, 'f', 'f', F32(1.25f))) == 2.0f);
+    CHECK(to_f32(op1(0x8E, 'f', 'f', F32(-1.25f))) == -2.0f);
+    CHECK(to_f32(op1(0x8F, 'f', 'f', F32(-1.75f))) == -1.0f);
+    CHECK(to_f64(op1(0x9F, 'F', 'F', F64(9))) == 3.0);
+    CHECK(isnan(to_f64(op1(0x9F, 'F', 'F', F64(-1)))));
+    // abs, neg and copysign are operations on bits, NaN included.
+    CHECK(op1(0x8B, 'f', 'f', 0xFFC00001u) == 0x7FC00001u);
+    CHECK(op1(0x8C, 'f', 'f', 0x7FC00001u) == 0xFFC00001u);
+    CHECK(op1(0x99, 'F', 'F', F64(-2.5)) == F64(2.5));
+    CHECK(op1(0x9A, 'F', 'F', F64(0.0)) == F64(-0.0));
+    CHECK(op2(0x98, 'f', 'f', F32(3), F32(-0.0f)) == F32(-3));
+    CHECK(op2(0xA6, 'F', 'F', F64(-3), F64(1)) == F64(3));
+    // Comparisons: everything is false with a NaN, except "not equal".
+    CHECK_EQ(op2(0x5D, 'f', 'i', F32(1), F32(2)), 1);
+    CHECK_EQ(op2(0x5B, 'f', 'i', F32(NAN), F32(NAN)), 0);
+    CHECK_EQ(op2(0x5C, 'f', 'i', F32(NAN), F32(NAN)), 1);
+    CHECK_EQ(op2(0x66, 'F', 'i', F64(NAN), F64(1)), 0);
+    CHECK_EQ(op2(0x61, 'F', 'i', F64(0.0), F64(-0.0)), 1);
+    CHECK_EQ(op2(0x65, 'F', 'i', F64(2), F64(2)), 1);
+}
+
+TEST(wasm_conversions) {
+    // To integers: toward zero, trapping outside the range.
+    CHECK_EQ(op1(0xA8, 'f', 'i', F32(-3.9f)), (u32)-3);
+    CHECK_EQ(op1(0xAA, 'F', 'i', F64(-2147483648.9)), 0x80000000);
+    CHECK_EQ(op1(0xAA, 'F', 'i', F64(2147483647.9)), 0x7FFFFFFF);
+    CHECK_EQ(trap1(0xAA, 'F', 'i', F64(2147483648.0)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(trap1(0xAA, 'F', 'i', F64(-2147483649.0)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(trap1(0xAA, 'F', 'i', F64(NAN)), WASM_TRAP_CONVERSION);
+    CHECK_EQ(trap1(0xA8, 'f', 'i', F32(2147483648.0f)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(op1(0xA8, 'f', 'i', F32(-2147483648.0f)), 0x80000000);
+    CHECK_EQ(op1(0xAB, 'F', 'i', F64(4294967295.5)), 0xFFFFFFFF);
+    CHECK_EQ(op1(0xAB, 'F', 'i', F64(-0.9)), 0);
+    CHECK_EQ(trap1(0xAB, 'F', 'i', F64(-1.0)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(trap1(0xA9, 'f', 'i', F32(4294967296.0f)), WASM_TRAP_OVERFLOW);
+    CHECK(op1(0xB0, 'F', 'I', F64(-9223372036854775808.0)) == 0x8000000000000000ull);
+    CHECK_EQ(trap1(0xB0, 'F', 'I', F64(9223372036854775808.0)), WASM_TRAP_OVERFLOW);
+    CHECK(op1(0xB1, 'F', 'I', F64(18446744073709549568.0)) == 0xFFFFFFFFFFFFF800ull);
+    CHECK_EQ(trap1(0xB1, 'F', 'I', F64(18446744073709551616.0)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(trap1(0xAE, 'f', 'I', F32(INFINITY)), WASM_TRAP_OVERFLOW);
+    CHECK_EQ(trap1(0xAF, 'f', 'I', F32(NAN)), WASM_TRAP_CONVERSION);
+    // The saturating ones never trap.
+    CHECK_EQ(op1(0x100, 'f', 'i', F32(NAN)), 0);
+    CHECK_EQ(op1(0x100, 'f', 'i', F32(1e20f)), 0x7FFFFFFF);
+    CHECK_EQ(op1(0x100, 'f', 'i', F32(-1e20f)), 0x80000000);
+    CHECK_EQ(op1(0x101, 'f', 'i', F32(-5)), 0);
+    CHECK_EQ(op1(0x101, 'f', 'i', F32(1e20f)), 0xFFFFFFFF);
+    CHECK_EQ(op1(0x102, 'F', 'i', F64(-7.9)), (u32)-7);
+    CHECK_EQ(op1(0x103, 'F', 'i', F64(INFINITY)), 0xFFFFFFFF);
+    CHECK(op1(0x104, 'f', 'I', F32(-INFINITY)) == 0x8000000000000000ull);
+    CHECK(op1(0x105, 'f', 'I', F32(INFINITY)) == UINT64_MAX);
+    CHECK(op1(0x106, 'F', 'I', F64(1e300)) == 0x7FFFFFFFFFFFFFFFull);
+    CHECK(op1(0x106, 'F', 'I', F64(-42.7)) == (u64)-42);
+    CHECK(op1(0x107, 'F', 'I', F64(NAN)) == 0);
+    // From integers.
+    CHECK(to_f32(op1(0xB2, 'i', 'f', (u32)-2)) == -2.0f);
+    CHECK(to_f32(op1(0xB3, 'i', 'f', 0xFFFFFFFF)) == 4294967296.0f);
+    CHECK(to_f32(op1(0xB4, 'I', 'f', (u64)-5)) == -5.0f);
+    CHECK(to_f32(op1(0xB5, 'I', 'f', UINT64_MAX)) == 18446744073709551616.0f);
+    CHECK(to_f64(op1(0xB7, 'i', 'F', 0x80000000)) == -2147483648.0);
+    CHECK(to_f64(op1(0xB8, 'i', 'F', 0x80000000)) == 2147483648.0);
+    CHECK(to_f64(op1(0xB9, 'I', 'F', (u64)-1)) == -1.0);
+    CHECK(to_f64(op1(0xBA, 'I', 'F', 1ull << 63)) == 9223372036854775808.0);
+    CHECK(to_f64(op1(0xBB, 'f', 'F', F32(0.5f))) == 0.5);
+    CHECK(to_f32(op1(0xB6, 'F', 'f', F64(1e300))) == (f32)INFINITY);
+    CHECK(to_f32(op1(0xB6, 'F', 'f', F64(0.25))) == 0.25f);
+    // Reinterpretations keep the bits.
+    CHECK_EQ(op1(0xBC, 'f', 'i', F32(1.0f)), 0x3F800000);
+    CHECK(op1(0xBD, 'F', 'I', F64(1.0)) == 0x3FF0000000000000ull);
+    CHECK(to_f32(op1(0xBE, 'i', 'f', 0x40000000)) == 2.0f);
+    CHECK(to_f64(op1(0xBF, 'I', 'F', 0x4000000000000000ull)) == 2.0);
+}
+
+TEST(wasm_control) {
+    u64 r = 0;
+    u64 args[2] = {10, 0};
+    // The sum 1..n with a loop: local 1 is the total.
+    //   block loop  n == 0 -> out;  total += n;  n -= 1;  again  end end  total
+    CHECK_EQ(run("i", "i", "i",
+                 CODE(0x02, 0x40, 0x03, 0x40, 0x20, 0x00, 0x45, 0x0D, 0x01, 0x20, 0x01, 0x20, 0x00,
+                      0x6A, 0x21, 0x01, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x21, 0x00, 0x0C, 0x00, 0x0B,
+                      0x0B, 0x20, 0x01, 0x0B),
+                 args, &r),
+             WASM_OK);
+    CHECK_EQ(r, 55);
+    // if / else with a result.
+    for (u64 x = 0; x < 2; x++) {
+        CHECK_EQ(run("i", "i", "",
+                     CODE(0x20, 0x00, 0x04, 0x7F, 0x41, 0x07, 0x05, 0x41, 0x09, 0x0B, 0x0B), &x,
+                     &r),
+                 WASM_OK);
+        CHECK_EQ(r, x ? 7 : 9);
+    }
+    // if without else, falling through.
+    for (u64 x = 0; x < 2; x++) {
+        CHECK_EQ(run("i", "i", "i",
+                     CODE(0x20, 0x00, 0x04, 0x40, 0x41, 0x05, 0x21, 0x01, 0x0B, 0x20, 0x01, 0x0B),
+                     &x, &r),
+                 WASM_OK);
+        CHECK_EQ(r, x ? 5 : 0);
+    }
+    // br_table: 0 -> 10, 1 -> 20, anything else -> 30.
+    for (u64 x = 0; x < 5; x++) {
+        CHECK_EQ(
+            run("i", "i", "",
+                CODE(0x02, 0x40, 0x02, 0x40, 0x02, 0x40, 0x20, 0x00, 0x0E, 0x02, 0x00, 0x01, 0x02,
+                     0x0B, 0x41, 0x0A, 0x0F, 0x0B, 0x41, 0x14, 0x0F, 0x0B, 0x41, 0x1E, 0x0B),
+                &x, &r),
+            WASM_OK);
+        CHECK_EQ(r, x == 0 ? 10 : x == 1 ? 20 : 30);
+    }
+    // A branch out of a block carries its result and drops what is above
+    // the block's base: (block (result i32) 1 2 3 br 0) leaves 3.
+    CHECK_EQ(run("", "i", "",
+                 CODE(0x02, 0x7F, 0x41, 0x01, 0x41, 0x02, 0x41, 0x03, 0x0C, 0x00, 0x0B, 0x0B), NULL,
+                 &r),
+             WASM_OK);
+    CHECK_EQ(r, 3);
+    // select, plain and typed.
+    for (u64 x = 0; x < 2; x++) {
+        CHECK_EQ(run("i", "i", "", CODE(0x41, 0x0B, 0x41, 0x16, 0x20, 0x00, 0x1B, 0x0B), &x, &r),
+                 WASM_OK);
+        CHECK_EQ(r, x ? 11 : 22);
+        CHECK_EQ(run("i", "I", "", CODE(0x42, 0x0B, 0x42, 0x16, 0x20, 0x00, 0x1C, 0x01, 0x7E, 0x0B),
+                     &x, &r),
+                 WASM_OK);
+        CHECK_EQ(r, x ? 11 : 22);
+    }
+    // Early return from inside nested blocks, with a value on the stack below.
+    CHECK_EQ(run("", "i", "",
+                 CODE(0x41, 0x01, 0x02, 0x40, 0x03, 0x40, 0x41, 0x2A, 0x0F, 0x0B, 0x0B, 0x0B), NULL,
+                 &r),
+             WASM_OK);
+    CHECK_EQ(r, 42);
+    CHECK_EQ(run("", "", "", CODE(0x00, 0x0B), NULL, &r), WASM_TRAP_UNREACHABLE);
+    // Code after unreachable is checked loosely but still checked.
+    CHECK_EQ(run("", "i", "", CODE(0x00, 0x6A, 0x0B), NULL, &r), WASM_TRAP_UNREACHABLE);
+}
+
+TEST(wasm_multi_value) {
+    // A function that returns two values, and a block typed by a function
+    // type: (i32 i32) -> (i32).
+    WasmBuild b = {0};
+    u32 pair = wb_type(&b, "i", "ii"), join = wb_type(&b, "ii", "i"), top = wb_type(&b, "i", "i");
+    u32 f_pair = wb_func(&b, pair, "", CODE(0x20, 0x00, 0x20, 0x00, 0x41, 0x01, 0x6A, 0x0B));
+    // call pair; block (type join) i32.mul end
+    u8 code[] = {0x20, 0x00, 0x10, (u8)f_pair, 0x02, (u8)join, 0x6C, 0x0B, 0x0B};
+    u32 f = wb_func(&b, top, "", code, sizeof code);
+    wb_export(&b, "f", 0, f);
+    wb_export(&b, "pair", 0, f_pair);
+    ByteBuf bytes = wb_finish(&b);
+    char error[200];
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    WasmInstance *in = wasm_instantiate(m, NULL, 0, NULL, NULL, NULL, 0);
+    u64 arg = 6, out[2] = {0};
+    CHECK_EQ(wasm_call(in, S("f"), &arg, 1, out, 1), WASM_OK);
+    CHECK_EQ(out[0], 42);
+    CHECK_EQ(wasm_call(in, S("pair"), &arg, 1, out, 2), WASM_OK);
+    CHECK_EQ(out[0], 6);
+    CHECK_EQ(out[1], 7);
+    // Asked with the wrong counts, or for what is not there.
+    CHECK_EQ(wasm_call(in, S("pair"), &arg, 1, out, 1), WASM_TRAP_CALL);
+    CHECK_EQ(wasm_call(in, S("f"), &arg, 0, out, 1), WASM_TRAP_CALL);
+    CHECK_EQ(wasm_call(in, S("nothing"), &arg, 1, out, 1), WASM_TRAP_CALL);
+    u32 params, results;
+    CHECK(wasm_exports(m, S("pair"), &params, &results) && params == 1 && results == 2);
+    CHECK(!wasm_exports(m, S("memory"), NULL, NULL));
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
+TEST(wasm_memory) {
+    u64 r = 0, args[2];
+    // store then load, every width: (addr, value) -> value read back.
+    static const struct {
+        u8 store, load;
+        const char *type;
+        u64 value, expect;
+    } cases[] = {
+        {0x36, 0x28, "ii", 0xDEADBEEF, 0xDEADBEEF},
+        {0x3A, 0x2C, "ii", 0x1FF, 0xFFFFFFFF},   // store8, load8_s
+        {0x3A, 0x2D, "ii", 0x1FF, 0xFF},         // load8_u
+        {0x3B, 0x2E, "ii", 0x18000, 0xFFFF8000}, // store16, load16_s
+        {0x3B, 0x2F, "ii", 0x18000, 0x8000},     // load16_u
+        {0x37, 0x29, "iI", 0x1122334455667788ull, 0x1122334455667788ull},
+        {0x3C, 0x30, "iI", 0x80, 0xFFFFFFFFFFFFFF80ull}, // i64.store8, load8_s
+        {0x3C, 0x31, "iI", 0x180, 0x80},
+        {0x3D, 0x32, "iI", 0x8000, 0xFFFFFFFFFFFF8000ull}, // store16, load16_s
+        {0x3D, 0x33, "iI", 0x18000, 0x8000},
+        {0x3E, 0x34, "iI", 0x80000000, 0xFFFFFFFF80000000ull}, // store32, load32_s
+        {0x3E, 0x35, "iI", 0x180000000ull, 0x80000000},
+        {0x38, 0x2A, "if", 0x3FC00000, 0x3FC00000}, // f32
+        {0x39, 0x2B, "iF", 0x3FF8000000000000ull, 0x3FF8000000000000ull},
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        u8 code[] = {0x20, 0x00, 0x20,          0x01, cases[i].store, 0x00, 0x00,
+                     0x20, 0x00, cases[i].load, 0x00, 0x00,           0x0B};
+        char result[2] = {cases[i].type[1], 0};
+        args[0] = 100 + i, args[1] = cases[i].value;
+        CHECK_EQ(run(cases[i].type, result, "", code, sizeof code, args, &r), WASM_OK);
+        if (r != cases[i].expect)
+            test_fail(__FILE__, __LINE__, "case %zu: %llx", i, (unsigned long long)r);
+    }
+    // The last four bytes can be read; one further cannot, and neither can an
+    // address that only an offset pushes out.
+    args[0] = 65532;
+    CHECK_EQ(run("i", "i", "", CODE(0x20, 0x00, 0x28, 0x02, 0x00, 0x0B), args, &r), WASM_OK);
+    args[0] = 65533;
+    CHECK_EQ(run("i", "i", "", CODE(0x20, 0x00, 0x28, 0x02, 0x00, 0x0B), args, &r),
+             WASM_TRAP_MEMORY);
+    args[0] = 0xFFFFFFFF;
+    CHECK_EQ(run("i", "i", "", CODE(0x20, 0x00, 0x2D, 0x00, 0x00, 0x0B), args, &r),
+             WASM_TRAP_MEMORY);
+    args[0] = 0xFFFFFFFF; // + offset 0xFFFFFFFF: no wrapping around
+    CHECK_EQ(run("i", "i", "", CODE(0x20, 0x00, 0x2D, 0x00, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x0B),
+                 args, &r),
+             WASM_TRAP_MEMORY);
+    args[0] = 65535, args[1] = 7;
+    CHECK_EQ(run("ii", "", "", CODE(0x20, 0x00, 0x20, 0x01, 0x3B, 0x00, 0x00, 0x0B), args, &r),
+             WASM_TRAP_MEMORY);
+    // size, grow up to the maximum of two pages, then -1; new memory is zero
+    // and reachable.
+    CHECK_EQ(run("", "i", "", CODE(0x3F, 0x00, 0x0B), NULL, &r), WASM_OK);
+    CHECK_EQ(r, 1);
+    args[0] = 1;
+    CHECK_EQ(run("i", "i", "",
+                 CODE(0x20, 0x00, 0x40, 0x00, 0x1A, 0x41, 0x00, 0x40, 0x00, 0x1A, 0x20, 0x00, 0x40,
+                      0x00, 0x0B),
+                 args, &r),
+             WASM_OK);
+    CHECK_EQ(r, 0xFFFFFFFF);
+    // grow by one, write at 100000, read it back.
+    CHECK_EQ(run("i", "i", "",
+                 CODE(0x20, 0x00, 0x40, 0x00, 0x1A, 0x41, 0xA0, 0x8D, 0x06, 0x41, 0x2A, 0x36, 0x02,
+                      0x00, 0x41, 0xA0, 0x8D, 0x06, 0x28, 0x02, 0x00, 0x0B),
+                 args, &r),
+             WASM_OK);
+    CHECK_EQ(r, 42);
+}
+
+TEST(wasm_bulk_memory_and_data) {
+    WasmBuild b = {0};
+    u32 none = wb_type(&b, "", ""), three = wb_type(&b, "iii", ""), get = wb_type(&b, "i", "i");
+    wb_memory(&b, 1, 1);
+    wb_data(&b, 8, "abcdef", 6);
+    u32 passive = wb_passive_data(&b, "XYZ", 3);
+    u32 copy = wb_func(&b, three, "",
+                       CODE(0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFC, 0x0A, 0x00, 0x00, 0x0B));
+    u32 fill =
+        wb_func(&b, three, "", CODE(0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFC, 0x0B, 0x00, 0x0B));
+    u8 init_code[] = {0x20, 0x00, 0x20, 0x01, 0x20, 0x02, 0xFC, 0x08, (u8)passive, 0x00, 0x0B};
+    u32 init = wb_func(&b, three, "", init_code, sizeof init_code);
+    u8 drop_code[] = {0xFC, 0x09, (u8)passive, 0x0B};
+    u32 drop = wb_func(&b, none, "", drop_code, sizeof drop_code);
+    u32 peek = wb_func(&b, get, "", CODE(0x20, 0x00, 0x2D, 0x00, 0x00, 0x0B));
+    wb_export(&b, "copy", 0, copy);
+    wb_export(&b, "fill", 0, fill);
+    wb_export(&b, "init", 0, init);
+    wb_export(&b, "drop", 0, drop);
+    wb_export(&b, "peek", 0, peek);
+    ByteBuf bytes = wb_finish(&b);
+    char error[200];
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    WasmInstance *in = wasm_instantiate(m, NULL, 0, NULL, NULL, error, sizeof error);
+    CHECK(in != NULL);
+    CHECK(!memcmp(wasm_memory(in, 8, 6), "abcdef", 6));
+    // Overlapping copy, forward: "abcdef" at 8 -> 10.
+    u64 a[3] = {10, 8, 6};
+    CHECK_EQ(wasm_call(in, S("copy"), a, 3, NULL, 0), WASM_OK);
+    CHECK(!memcmp(wasm_memory(in, 8, 8), "ababcdef", 8));
+    a[0] = 65530, a[1] = 0, a[2] = 7;
+    CHECK_EQ(wasm_call(in, S("copy"), a, 3, NULL, 0), WASM_TRAP_MEMORY);
+    a[0] = 0, a[1] = 65530, a[2] = 7;
+    CHECK_EQ(wasm_call(in, S("copy"), a, 3, NULL, 0), WASM_TRAP_MEMORY);
+    a[0] = 65536, a[1] = 0, a[2] = 0; // nothing, at the very end: allowed
+    CHECK_EQ(wasm_call(in, S("copy"), a, 3, NULL, 0), WASM_OK);
+    a[0] = 20, a[1] = 0x141, a[2] = 4; // the value is one byte
+    CHECK_EQ(wasm_call(in, S("fill"), a, 3, NULL, 0), WASM_OK);
+    CHECK(!memcmp(wasm_memory(in, 20, 5), "AAAA\0", 5));
+    a[0] = 65535, a[2] = 2;
+    CHECK_EQ(wasm_call(in, S("fill"), a, 3, NULL, 0), WASM_TRAP_MEMORY);
+    a[0] = 30, a[1] = 1, a[2] = 2; // "YZ"
+    CHECK_EQ(wasm_call(in, S("init"), a, 3, NULL, 0), WASM_OK);
+    CHECK(!memcmp(wasm_memory(in, 30, 2), "YZ", 2));
+    a[1] = 2;
+    CHECK_EQ(wasm_call(in, S("init"), a, 3, NULL, 0), WASM_TRAP_MEMORY); // past the segment
+    CHECK_EQ(wasm_call(in, S("drop"), NULL, 0, NULL, 0), WASM_OK);
+    a[1] = 0, a[2] = 1;
+    CHECK_EQ(wasm_call(in, S("init"), a, 3, NULL, 0), WASM_TRAP_MEMORY); // dropped
+    a[2] = 0;
+    CHECK_EQ(wasm_call(in, S("init"), a, 3, NULL, 0), WASM_OK);
+    // What the host can reach of the memory.
+    CHECK(wasm_memory(in, 65536, 0) != NULL);
+    CHECK(wasm_memory(in, 65536, 1) == NULL);
+    CHECK(wasm_memory(in, 0xFFFFFFFF, 0xFFFFFFFF) == NULL);
+    CHECK_EQ(wasm_memory_pages(in), 1);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+
+    // A data segment that does not fit stops the instantiation.
+    b = (WasmBuild){0};
+    wb_memory(&b, 1, 1);
+    wb_data(&b, 65534, "abc", 3);
+    bytes = wb_finish(&b);
+    m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK(m != NULL);
+    CHECK(wasm_instantiate(m, NULL, 0, NULL, NULL, error, sizeof error) == NULL);
+    CHECK(strstr(error, "does not fit") != NULL);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
+TEST(wasm_calls_tables_globals) {
+    WasmBuild b = {0};
+    u32 unary = wb_type(&b, "i", "i"), binary = wb_type(&b, "ii", "i"), none = wb_type(&b, "", "");
+    wb_table(&b, 4);
+    u32 counter = wb_global(&b, 'i', true, 5);
+    u32 fixed = wb_global(&b, 'I', false, -2);
+    // fib(n) = n < 2 ? n : fib(n-1) + fib(n-2)
+    u8 fib_code[] = {0x20, 0x00, 0x41, 0x02, 0x48, 0x04, 0x7F, 0x20, 0x00,
+                     0x05, 0x20, 0x00, 0x41, 0x01, 0x6B, 0x10, 0x00, 0x20,
+                     0x00, 0x41, 0x02, 0x6B, 0x10, 0x00, 0x6A, 0x0B, 0x0B};
+    u32 fib = wb_func(&b, unary, "", fib_code, sizeof fib_code);
+    CHECK_EQ(fib, 0);
+    u32 twice = wb_func(&b, unary, "", CODE(0x20, 0x00, 0x41, 0x02, 0x6C, 0x0B));
+    u32 add = wb_func(&b, binary, "", CODE(0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B));
+    // via(index, x) = table[index](x), as a function of one argument.
+    u8 via_code[] = {0x20, 0x01, 0x20, 0x00, 0x11, (u8)unary, 0x00, 0x0B};
+    u32 via = wb_func(&b, binary, "", via_code, sizeof via_code);
+    // bump(): the global goes up by one, and is returned.
+    u8 bump_code[] = {0x23, (u8)counter, 0x41, 0x01,        0x6A,
+                      0x24, (u8)counter, 0x23, (u8)counter, 0x0B};
+    u32 bump = wb_func(&b, wb_type(&b, "", "i"), "", bump_code, sizeof bump_code);
+    u8 fixed_code[] = {0x23, (u8)fixed, 0x0B};
+    u32 get_fixed = wb_func(&b, wb_type(&b, "", "I"), "", fixed_code, sizeof fixed_code);
+    u8 forever_code[] = {0x10, 0x06, 0x0B}; // calls itself
+    u32 forever = wb_func(&b, none, "", forever_code, sizeof forever_code);
+    CHECK_EQ(forever, 6);
+    u8 start_code[] = {0x41, 0xE4, 0x00, 0x24, (u8)counter, 0x0B}; // counter = 100
+    b.start = wb_func(&b, none, "", start_code, sizeof start_code);
+    b.has_start = true;
+    u32 entries[] = {twice, fib, add};
+    wb_elem(&b, 0, entries, 3);
+    wb_export(&b, "fib", 0, fib);
+    wb_export(&b, "via", 0, via);
+    wb_export(&b, "bump", 0, bump);
+    wb_export(&b, "fixed", 0, get_fixed);
+    wb_export(&b, "forever", 0, forever);
+    ByteBuf bytes = wb_finish(&b);
+    char error[200];
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    WasmInstance *in = wasm_instantiate(m, NULL, 0, NULL, NULL, error, sizeof error);
+    CHECK(in != NULL);
+    u64 a[2] = {20, 0}, r = 0;
+    CHECK_EQ(wasm_call(in, S("fib"), a, 1, &r, 1), WASM_OK);
+    CHECK_EQ(r, 6765);
+    a[0] = 0, a[1] = 21;
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_OK);
+    CHECK_EQ(r, 42);
+    a[0] = 1, a[1] = 10;
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_OK);
+    CHECK_EQ(r, 55);
+    a[0] = 2; // add takes two arguments
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_TRAP_SIGNATURE);
+    a[0] = 3; // empty
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_TRAP_TABLE);
+    a[0] = 4; // outside
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_TRAP_TABLE);
+    a[0] = 0xFFFFFFFF;
+    CHECK_EQ(wasm_call(in, S("via"), a, 2, &r, 1), WASM_TRAP_TABLE);
+    // The start function ran: the counter starts at 100.
+    CHECK_EQ(wasm_call(in, S("bump"), NULL, 0, &r, 1), WASM_OK);
+    CHECK_EQ(r, 101);
+    CHECK_EQ(wasm_call(in, S("bump"), NULL, 0, &r, 1), WASM_OK);
+    CHECK_EQ(r, 102);
+    CHECK_EQ(wasm_call(in, S("fixed"), NULL, 0, &r, 1), WASM_OK);
+    CHECK(r == (u64)-2);
+    // Endless recursion ends at the depth limit, and the instance survives it.
+    CHECK_EQ(wasm_call(in, S("forever"), NULL, 0, NULL, 0), WASM_TRAP_STACK);
+    CHECK_EQ(wasm_call(in, S("bump"), NULL, 0, &r, 1), WASM_OK);
+    CHECK_EQ(r, 103);
+    wasm_instance_free(in);
+
+    // A lower limit on the depth: fib(20) needs 20 frames.
+    WasmLimits limits = wasm_default_limits();
+    limits.max_depth = 10;
+    in = wasm_instantiate(m, NULL, 0, NULL, &limits, error, sizeof error);
+    a[0] = 20;
+    CHECK_EQ(wasm_call(in, S("fib"), a, 1, &r, 1), WASM_TRAP_STACK);
+    a[0] = 8;
+    CHECK_EQ(wasm_call(in, S("fib"), a, 1, &r, 1), WASM_OK);
+    CHECK_EQ(r, 21);
+    wasm_instance_free(in);
+    // A table larger than allowed.
+    limits = wasm_default_limits();
+    limits.max_table = 2;
+    CHECK(wasm_instantiate(m, NULL, 0, NULL, &limits, error, sizeof error) == NULL);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
+TEST(wasm_fuel_and_limits) {
+    // loop br 0 end
+    ByteBuf bytes = one_function("", "", "", CODE(0x03, 0x40, 0x0C, 0x00, 0x0B, 0x0B));
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, NULL, 0);
+    WasmLimits limits = wasm_default_limits();
+    limits.fuel = 100000;
+    WasmInstance *in = wasm_instantiate(m, NULL, 0, NULL, &limits, NULL, 0);
+    CHECK_EQ(wasm_call(in, S("f"), NULL, 0, NULL, 0), WASM_TRAP_FUEL);
+    CHECK_EQ(wasm_fuel(in), 0);
+    CHECK_EQ(wasm_call(in, S("f"), NULL, 0, NULL, 0), WASM_TRAP_FUEL);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+
+    // Fuel is refilled by the host, and a short function uses little of it.
+    bytes = one_function("i", "i", "", CODE(0x20, 0x00, 0x0B));
+    m = wasm_parse(bytes.items, bytes.len, NULL, 0);
+    limits.fuel = 0;
+    in = wasm_instantiate(m, NULL, 0, NULL, &limits, NULL, 0);
+    u64 x = 9, r = 0;
+    CHECK_EQ(wasm_call(in, S("f"), &x, 1, &r, 1), WASM_TRAP_FUEL);
+    wasm_set_fuel(in, 10);
+    CHECK_EQ(wasm_call(in, S("f"), &x, 1, &r, 1), WASM_OK);
+    CHECK_EQ(r, 9);
+    CHECK_EQ(wasm_fuel(in), 8);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+
+    // A huge memory.fill costs fuel in proportion.
+    bytes = one_function("", "", "",
+                         CODE(0x03, 0x40, 0x41, 0x00, 0x41, 0x00, 0x41, 0x80, 0x80, 0x04, 0xFC,
+                              0x0B, 0x00, 0x0C, 0x00, 0x0B, 0x0B));
+    m = wasm_parse(bytes.items, bytes.len, NULL, 0);
+    limits.fuel = 1000000;
+    in = wasm_instantiate(m, NULL, 0, NULL, &limits, NULL, 0);
+    CHECK_EQ(wasm_call(in, S("f"), NULL, 0, NULL, 0), WASM_TRAP_FUEL);
+    wasm_instance_free(in);
+
+    // More memory than allowed: refused when instantiated.
+    limits = wasm_default_limits();
+    limits.max_pages = 0;
+    char error[200];
+    CHECK(wasm_instantiate(m, NULL, 0, NULL, &limits, error, sizeof error) == NULL);
+    CHECK(strstr(error, "memory") != NULL);
+    wasm_module_free(m);
+    array_free(&bytes);
+
+    // Many locals in every frame: the value stack runs out before the depth.
+    WasmBuild b = {0};
+    ByteBuf body = {0};
+    wb_u32(&body, 1);
+    wb_u32(&body, 5000);
+    wb_byte(&body, 0x7E);
+    wb_bytes(&body, (const u8[]){0x10, 0x00, 0x0B}, 3);
+    wb_u32(&b.funcs, wb_type(&b, "", ""));
+    wb_u32(&b.code, (u32)body.len);
+    wb_bytes(&b.code, body.items, body.len);
+    b.func_count = 1;
+    wb_export(&b, "f", 0, 0);
+    bytes = wb_finish(&b);
+    array_free(&body);
+    m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    limits = wasm_default_limits();
+    limits.max_depth = 1000000;
+    limits.max_values = 20000;
+    in = wasm_instantiate(m, NULL, 0, NULL, &limits, NULL, 0);
+    CHECK_EQ(wasm_call(in, S("f"), NULL, 0, NULL, 0), WASM_TRAP_STACK);
+    wasm_instance_free(in);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
+typedef struct HostLog {
+    u64 sum;
+    u32 calls;
+    char seen[32];
+} HostLog;
+
+static WasmTrap host_add(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(inst);
+    HostLog *log = user;
+    log->calls++;
+    log->sum += args[0] + args[1];
+    *result = 0xAAAAAAAA00000000ull | (u32)(args[0] + args[1]); // the high half must not leak
+    return WASM_OK;
+}
+
+static WasmTrap host_peek(WasmInstance *inst, void *user, const u64 *args, u64 *result) {
+    UNUSED(result);
+    HostLog *log = user;
+    const u8 *bytes = wasm_memory(inst, (u32)args[0], (u32)args[1]);
+    if (!bytes || args[1] >= sizeof log->seen) return WASM_TRAP_HOST;
+    memcpy(log->seen, bytes, args[1]);
+    // A host function cannot start the module again from inside.
+    return wasm_call(inst, S("f"), NULL, 0, NULL, 0) == WASM_TRAP_CALL ? WASM_OK : WASM_TRAP_HOST;
+}
+
+TEST(wasm_imports) {
+    WasmBuild b = {0};
+    u32 binary = wb_type(&b, "ii", "i"), say = wb_type(&b, "ii", ""), none = wb_type(&b, "", "");
+    u32 add = wb_import(&b, "env", "add", binary), peek = wb_import(&b, "env", "peek", say);
+    wb_memory(&b, 1, 1);
+    wb_data(&b, 4, "hello", 5);
+    // f(): peek(4, 5); g(a, b) = add(a, b) + 1; far(): peek(65534, 5)
+    u8 f_code[] = {0x41, 0x04, 0x41, 0x05, 0x10, (u8)peek, 0x0B};
+    u8 g_code[] = {0x20, 0x00, 0x20, 0x01, 0x10, (u8)add, 0x41, 0x01, 0x6A, 0x0B};
+    u8 far_code[] = {0x41, 0xFE, 0xFF, 0x03, 0x41, 0x05, 0x10, (u8)peek, 0x0B};
+    wb_export(&b, "f", 0, wb_func(&b, none, "", f_code, sizeof f_code));
+    wb_export(&b, "g", 0, wb_func(&b, binary, "", g_code, sizeof g_code));
+    wb_export(&b, "far", 0, wb_func(&b, none, "", far_code, sizeof far_code));
+    wb_export(&b, "add", 0, add); // an import can be exported again
+    ByteBuf bytes = wb_finish(&b);
+    char error[200];
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+
+    HostLog log = {0};
+    WasmImport imports[] = {{"env", "peek", "ii:", host_peek}, {"env", "add", "ii:i", host_add}};
+    WasmInstance *in = wasm_instantiate(m, imports, 2, &log, NULL, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    u64 a[2] = {40, 1}, r = 0;
+    CHECK_EQ(wasm_call(in, S("g"), a, 2, &r, 1), WASM_OK);
+    CHECK_EQ(r, 42);
+    CHECK_EQ(log.calls, 1);
+    CHECK_EQ(wasm_call(in, S("add"), a, 2, &r, 1), WASM_OK);
+    CHECK_EQ(r, 41);
+    CHECK_EQ(wasm_call(in, S("f"), NULL, 0, NULL, 0), WASM_OK);
+    CHECK_STR(str_from_cstr(log.seen), S("hello"));
+    CHECK_EQ(wasm_call(in, S("far"), NULL, 0, NULL, 0), WASM_TRAP_HOST);
+    wasm_instance_free(in);
+
+    // Missing, and of another type.
+    CHECK(wasm_instantiate(m, imports, 1, &log, NULL, error, sizeof error) == NULL);
+    CHECK(strstr(error, "env.add") != NULL);
+    WasmImport wrong[] = {{"env", "peek", "ii:", host_peek}, {"env", "add", "iI:i", host_add}};
+    CHECK(wasm_instantiate(m, wrong, 2, &log, NULL, error, sizeof error) == NULL);
+    CHECK(strstr(error, "another type") != NULL);
+    WasmImport wrong2[] = {{"env", "peek", "ii:i", host_peek}, {"env", "add", "ii:i", host_add}};
+    CHECK(wasm_instantiate(m, wrong2, 2, &log, NULL, error, sizeof error) == NULL);
+    wasm_module_free(m);
+    array_free(&bytes);
+}
+
+// True when the module is refused, with a reason.
+static bool rejected(ByteBuf bytes) {
+    char error[200] = "";
+    WasmModule *m = wasm_parse(bytes.items, bytes.len, error, sizeof error);
+    bool refused = m == NULL && error[0];
+    wasm_module_free(m);
+    array_free(&bytes);
+    return refused;
+}
+
+static bool bad_body(const char *params, const char *results, const char *locals, const u8 *code,
+                     usize len) {
+    return rejected(one_function(params, results, locals, code, len));
+}
+
+TEST(wasm_validation) {
+    // The file itself.
+    ByteBuf empty = {0};
+    CHECK(rejected(empty));
+    ByteBuf junk = {0};
+    wb_bytes(&junk, "\0asm\2\0\0\0", 8);
+    CHECK(rejected(junk));
+    ByteBuf good = one_function("", "", "", CODE(0x0B));
+    u32 accepted = 0;
+    for (usize cut = 0; cut < good.len; cut++) {
+        ByteBuf part = {0};
+        wb_bytes(&part, good.items, cut);
+        accepted += !rejected(part);
+    }
+    // Cut after the header or after the types it is a smaller module; anywhere
+    // else something is missing.
+    CHECK_EQ(accepted, 2);
+    array_free(&good);
+
+    // Types.
+    CHECK(bad_body("if", "i", "", CODE(0x20, 0x00, 0x20, 0x01, 0x6A, 0x0B))); // i32.add of a float
+    CHECK(bad_body("", "i", "", CODE(0x6A, 0x0B)));                           // nothing to add
+    CHECK(bad_body("", "i", "", CODE(0x0B)));                                 // no result
+    CHECK(bad_body("", "", "", CODE(0x41, 0x01, 0x0B)));                      // a value left over
+    CHECK(bad_body("", "i", "", CODE(0x42, 0x01, 0x0B)));                     // the wrong result
+    CHECK(bad_body("", "", "", CODE(0x20, 0x00, 0x1A, 0x0B)));                // no such local
+    CHECK(bad_body("i", "", "", CODE(0x43, 0, 0, 0, 0, 0x21, 0x00, 0x0B)));   // f32 into an i32
+    CHECK(bad_body("", "", "", CODE(0x0C, 0x01, 0x0B)));                      // branch too far
+    CHECK(bad_body("", "", "", CODE(0x02, 0x40, 0x0B)));                      // block not closed
+    CHECK(bad_body("", "", "", CODE(0x0B, 0x0B)));                            // one end too many
+    CHECK(bad_body("", "", "", CODE(0x05, 0x0B)));                            // else without if
+    CHECK(bad_body("", "i", "",
+                   CODE(0x41, 0x01, 0x04, 0x7F, 0x41, 0x02, 0x0B, 0x0B)));  // if, value, no else
+    CHECK(bad_body("", "", "", CODE(0x10, 0x09, 0x0B)));                    // no such function
+    CHECK(bad_body("", "", "", CODE(0x23, 0x00, 0x1A, 0x0B)));              // no such global
+    CHECK(bad_body("", "", "", CODE(0x41, 0x00, 0x11, 0x00, 0x00, 0x0B)));  // no table
+    CHECK(bad_body("", "i", "", CODE(0x41, 0x00, 0x28, 0x03, 0x00, 0x0B))); // alignment too large
+    CHECK(bad_body("", "", "", CODE(0xD2, 0x00, 0x1A, 0x0B)));              // references
+    CHECK(bad_body("", "", "", CODE(0xFD, 0x00, 0x0B)));                    // SIMD
+    CHECK(bad_body("", "", "", CODE(0xFC, 0x0C, 0x00, 0x00, 0x0B)));        // table.init
+    CHECK(bad_body("", "", "", CODE(0xFC, 0x09, 0x00, 0x0B)));              // no such data
+    CHECK(bad_body("", "", "",
+                   CODE(0x41, 0x80, 0x80, 0x80, 0x80, 0x80, 0x00, 0x1A, 0x0B))); // long number
+    CHECK(bad_body("", "", "", CODE(0x02, 0x05, 0x0B, 0x0B))); // no such block type
+    CHECK(bad_body(
+        "i", "i", "",
+        CODE(0x02, 0x7F, 0x20, 0x00, 0x0E, 0x01, 0x00, 0x01, 0x0B, 0x0B))); // targets disagree
+    CHECK(bad_body(
+        "", "i", "",
+        CODE(0x41, 0x01, 0x43, 0, 0, 0, 0, 0x41, 0x01, 0x1B, 0x0B))); // select of two types
+    // Dead code may leave the stack as it likes, but not misuse known types.
+    CHECK(!bad_body("", "i", "", CODE(0x00, 0x6A, 0x0B)));
+    CHECK(bad_body("", "i", "", CODE(0x00, 0x43, 0, 0, 0, 0, 0x45, 0x0B))); // i32.eqz of an f32
+
+    // Memory instructions without a memory, a constant global assigned.
+    WasmBuild b = {0};
+    wb_export(&b, "f", 0, wb_func(&b, wb_type(&b, "", "i"), "", CODE(0x3F, 0x00, 0x0B)));
+    CHECK(rejected(wb_finish(&b)));
+    b = (WasmBuild){0};
+    wb_global(&b, 'i', false, 1);
+    wb_func(&b, wb_type(&b, "", ""), "", CODE(0x41, 0x00, 0x24, 0x00, 0x0B));
+    CHECK(rejected(wb_finish(&b)));
+    // Two exports with one name; an export of nothing; a start function with arguments.
+    b = (WasmBuild){0};
+    u32 f = wb_func(&b, wb_type(&b, "i", ""), "", CODE(0x0B));
+    wb_export(&b, "x", 0, f);
+    wb_export(&b, "x", 0, f);
+    CHECK(rejected(wb_finish(&b)));
+    b = (WasmBuild){0};
+    wb_export(&b, "x", 2, 0);
+    CHECK(rejected(wb_finish(&b)));
+    b = (WasmBuild){0};
+    b.start = wb_func(&b, wb_type(&b, "i", ""), "", CODE(0x0B));
+    b.has_start = true;
+    CHECK(rejected(wb_finish(&b)));
+    // Elements beyond the functions; a memory of more than 4 GiB; limits upside down.
+    b = (WasmBuild){0};
+    wb_table(&b, 1);
+    u32 nine = 9;
+    wb_elem(&b, 0, &nine, 1);
+    CHECK(rejected(wb_finish(&b)));
+    b = (WasmBuild){0};
+    wb_memory(&b, 65537, 0);
+    CHECK(rejected(wb_finish(&b)));
+    b = (WasmBuild){0};
+    wb_memory(&b, 3, 2);
+    CHECK(rejected(wb_finish(&b)));
+    // An imported memory: only functions can be imported.
+    b = (WasmBuild){0};
+    wb_name(&b.imports, "env");
+    wb_name(&b.imports, "memory");
+    wb_bytes(&b.imports, (const u8[]){0x02, 0x00, 0x01}, 3);
+    b.import_count = 1;
+    CHECK(rejected(wb_finish(&b)));
+
+    // Sections out of order, a section longer than the file, a count larger
+    // than what is left.
+    ByteBuf raw = {0};
+    wb_bytes(&raw, "\0asm\1\0\0\0", 8);
+    wb_bytes(&raw, (const u8[]){0x03, 0x01, 0x00, 0x01, 0x01, 0x00}, 6);
+    CHECK(rejected(raw));
+    raw = (ByteBuf){0};
+    wb_bytes(&raw, "\0asm\1\0\0\0", 8);
+    wb_bytes(&raw, (const u8[]){0x01, 0x7F, 0x00}, 3);
+    CHECK(rejected(raw));
+    raw = (ByteBuf){0};
+    wb_bytes(&raw, "\0asm\1\0\0\0", 8);
+    wb_bytes(&raw, (const u8[]){0x01, 0x05, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F}, 7);
+    CHECK(rejected(raw));
+    // A function declared with millions of locals.
+    raw = (ByteBuf){0};
+    wb_bytes(&raw, "\0asm\1\0\0\0", 8);
+    wb_bytes(&raw, (const u8[]){0x01, 0x04, 0x01, 0x60, 0x00, 0x00, 0x03, 0x02, 0x01, 0x00, 0x0A,
+                                0x0A, 0x01, 0x08, 0x01, 0xFF, 0xFF, 0xFF, 0xFF, 0x0F, 0x7F, 0x0B},
+             22);
+    CHECK(rejected(raw));
+    // What custom sections hold does not matter, their framing does.
+    raw = (ByteBuf){0};
+    wb_bytes(&raw, "\0asm\1\0\0\0", 8);
+    wb_bytes(&raw, (const u8[]){0x00, 0x05, 0x04, 'n', 'a', 'm', 'e'}, 7);
+    WasmModule *m = wasm_parse(raw.items, raw.len, NULL, 0);
+    CHECK(m != NULL);
+    wasm_module_free(m);
+    array_free(&raw);
+}
+
+// --- manifests ----------------------------------------------------------------
+
+static bool manifest_ok(const char *json) {
+    char error[200] = "";
+    Extension *ext = extension_parse(str_from_cstr(json), error, sizeof error);
+    bool ok = ext != NULL;
+    if (!ok && !error[0]) test_fail(__FILE__, __LINE__, "refused without a reason: %s", json);
+    extension_free(ext);
+    return ok;
+}
+
+TEST(extension_manifest) {
+    char error[200];
+    Extension *ext = extension_parse(
+        S("// comments are fine\n"
+          "{ \"id\": \"my-ext\", \"name\": \"Mine\", \"version\": \"0.1\", \"module\": "
+          "\"m.wasm\",\n"
+          "  \"languages\": [ { \"name\": \"quill\", \"extensions\": [\"ql\", \"quill\"],\n"
+          "      \"filenames\": [\"Quillfile\"], \"grammar\": \"grammar/quill\",\n"
+          "      \"queries\": \"queries\", \"indent_width\": 2, \"use_tabs\": true,\n"
+          "      \"lsp\": { \"command\": [\"quill-ls\", \"--stdio\"] } } ],\n"
+          "  \"themes\": [ { \"name\": \"Dusk 2\", \"path\": \"themes/dusk.json\" } ],\n"
+          "  \"commands\": [ { \"id\": \"sort-lines\", \"title\": \"Sort Lines\", \"menu\": "
+          "\"Edit\",\n"
+          "      \"keys\": \"ctrl-alt-s\" }, { \"id\": \"b\", \"title\": \"B\", \"function\": "
+          "\"run_b\" } ], }"),
+        error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (!ext) return;
+    CHECK_STR(ext->id, S("my-ext"));
+    CHECK_STR(ext->name, S("Mine"));
+    CHECK(ext->native);
+    CHECK_EQ(ext->language_count, 1);
+    CHECK_STR(ext->languages[0].name, S("quill"));
+    CHECK_EQ(ext->languages[0].extension_count, 2);
+    CHECK_STR(ext->languages[0].extensions[1], S("quill"));
+    CHECK_STR(ext->languages[0].filenames[0], S("Quillfile"));
+    CHECK_EQ(ext->languages[0].settings.indent_width, 2);
+    CHECK_EQ(ext->languages[0].settings.use_tabs, 1);
+    CHECK_EQ(ext->languages[0].settings.tab_width, 0);
+    CHECK_STR(json_str(json_at(json_get(ext->languages[0].lsp, "command"), 0), S("")),
+              S("quill-ls"));
+    CHECK_EQ(ext->theme_count, 1);
+    CHECK_STR(ext->themes[0].name, S("Dusk 2"));
+    CHECK_EQ(ext->command_count, 2);
+    CHECK_STR(ext->commands[0].function, S("sort_lines")); // from the id
+    CHECK_STR(ext->commands[0].menu, S("Edit"));
+    CHECK_STR(ext->commands[0].keys, S("ctrl-alt-s"));
+    CHECK_STR(ext->commands[1].function, S("run_b"));
+    extension_free(ext);
+
+    CHECK(manifest_ok("{\"id\": \"a\"}"));
+    CHECK(!manifest_ok(""));
+    CHECK(!manifest_ok("[]"));
+    CHECK(!manifest_ok("{\"name\": \"no id\"}"));
+    CHECK(!manifest_ok("{\"id\": 7}"));
+    // Ids become folder names and parts of action names.
+    CHECK(!manifest_ok("{\"id\": \"\"}"));
+    CHECK(!manifest_ok("{\"id\": \"../up\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a/b\"}"));
+    CHECK(!manifest_ok("{\"id\": \"Upper\"}"));
+    CHECK(!manifest_ok("{\"id\": \".hidden\"}"));
+    CHECK(!manifest_ok("{\"id\": \"-dash\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a b\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\\u0000b\"}"));
+    CHECK(!manifest_ok("{\"id\": \"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"name\": \"two\\nlines\"}"));
+    // Paths stay inside the folder.
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"../m.wasm\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"/tmp/m.wasm\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"x/../../m.wasm\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"x//m.wasm\"}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"x\\\\m.wasm\"}"));
+    CHECK(manifest_ok("{\"id\": \"a\", \"module\": \"x/..m.wasm\"}")); // a name, not a way up
+    CHECK(
+        !manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"t\", \"path\": \"../t.json\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"a/b\", \"path\": \"t.json\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"themes\": [{\"name\": \"wye-dark\", \"path\": \"t.json\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"t\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": {}}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"grammar\": \"../../lib/evil\"}]}"));
+    CHECK(
+        !manifest_ok("{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"queries\": \"/etc\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"languages\": [{\"name\": \"Q!\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"languages\": [{\"name\": \"q\"}, {\"name\": \"q\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"extensions\": [\"a/b\"]}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"symbol\": \"x;y\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"lsp\": {}}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"lsp\": {\"command\": \"sh\"}}]}"));
+    CHECK(manifest_ok(
+        "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"extensions\": [\"q\"]}]}"));
+    // Commands.
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"commands\": [{\"id\": \"c\", \"title\": \"C\"}]}")); // no module
+    CHECK(manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c\", "
+                      "\"title\": \"C\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c d\", "
+                       "\"title\": \"C\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c\", "
+                       "\"title\": \"C\"}, {\"id\": \"c\", \"title\": \"D\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c\", "
+                       "\"title\": \"C\", \"menu\": \"File > Evil\"}]}"));
+    CHECK(!manifest_ok("{\"id\": \"a\", \"module\": \"m.wasm\", \"commands\": [{\"id\": \"c\", "
+                       "\"title\": \"C\", \"function\": \"not a name\"}]}"));
+    // The action "ext:<id>.<command>" has to fit where actions are kept.
+    CHECK(
+        !manifest_ok("{\"id\": \"aaaaaaaaaaaaaaaaaaaaaaaa\", \"module\": \"m.wasm\", \"commands\": "
+                     "[{\"id\": \"cccccccccccccccccccccccccccccc\", \"title\": \"C\"}]}"));
+
+    CHECK(extension_path_ok(S("a/b.c")));
+    CHECK(!extension_path_ok(S("")));
+    CHECK(!extension_path_ok(S("a/./b")));
+    CHECK(!extension_path_ok(S("a/")));
+    CHECK(extension_id_ok(S("abc-1")));
+    CHECK(!extension_id_ok(S("abc_1")));
+}
+
+// --- extensions on disk ----------------------------------------------------------
+
+static void write_at(const char *dir, const char *relative, Str data) {
+    char path[1024];
+    snprintf(path, sizeof path, "%s/%s", dir, relative);
+    for (char *p = path + strlen(dir) + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        os_make_dir(path);
+        *p = '/';
+    }
+    CHECK(os_write_file(path, data));
+}
+
+// Removes a folder made by these tests.
+static void remove_all(const char *path) {
+    DIR *d = opendir(path);
+    for (struct dirent *e; d && (e = readdir(d)) != NULL;) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char child[1024];
+        struct stat st;
+        snprintf(child, sizeof child, "%s/%s", path, e->d_name);
+        if (lstat(child, &st) == 0 && S_ISDIR(st.st_mode))
+            remove_all(child);
+        else
+            unlink(child);
+    }
+    if (d) closedir(d);
+    rmdir(path);
+}
+
+static void temp_dir(char *out, usize cap) {
+    snprintf(out, cap, "/tmp/wye-test-ext-XXXXXX");
+    CHECK(mkdtemp(out) != NULL);
+}
+
+// The editor, as far as a command can tell.
+typedef struct Fake {
+    Str text;
+    ExtRange selections[4];
+    u32 selection_count;
+    bool no_document;
+    char *result; // the text after the command's edits
+    u32 applied, edit_count;
+    char message[400], log[400];
+} Fake;
+
+static bool fake_document(void *user, Arena *arena, ExtDocument *out) {
+    UNUSED(arena);
+    Fake *f = user;
+    if (f->no_document) return false;
+    out->text = f->text;
+    out->path = S("/project/notes.txt");
+    out->language = S("markdown");
+    out->selections = f->selections;
+    out->selection_count = f->selection_count;
+    return true;
+}
+
+static bool fake_apply(void *user, const Replacement *edits, u32 count) {
+    Fake *f = user;
+    ByteBuf out = {0};
+    u32 at = 0;
+    for (u32 i = 0; i < count; i++) {
+        // Sorted, apart, inside the text.
+        if (edits[i].start < at || edits[i].end < edits[i].start || edits[i].end > f->text.len ||
+            (i && edits[i].start == edits[i - 1].end))
+            test_fail(__FILE__, __LINE__, "edit %u is out of order", i);
+        wb_bytes(&out, f->text.ptr + at, edits[i].start - at);
+        wb_bytes(&out, edits[i].text.ptr, edits[i].text.len);
+        at = edits[i].end;
+    }
+    wb_bytes(&out, f->text.ptr + at, f->text.len - at);
+    wb_byte(&out, 0);
+    free(f->result);
+    f->result = (char *)out.items;
+    f->applied++;
+    f->edit_count = count;
+    return true;
+}
+
+static void fake_message(void *user, Str text) {
+    Fake *f = user;
+    snprintf(f->message, sizeof f->message, "%.*s", STR_ARG(text));
+}
+
+static void fake_log(void *user, Str text) {
+    Fake *f = user;
+    snprintf(f->log, sizeof f->log, "%.*s", STR_ARG(text));
+}
+
+static ExtHost fake_host(Fake *f) {
+    return (ExtHost){f, fake_document, fake_apply, fake_message, fake_log};
+}
+
+TEST(extension_example_commands) {
+    char error[300];
+    Extension *ext = extension_load(WYE_SOURCE_DIR "/extensions/example", error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (!ext) return;
+    CHECK(!ext->native);
+    CHECK_EQ(ext->command_count, 3);
+    CHECK_EQ(ext->theme_count, 1);
+    CHECK_EQ(ext->language_count, 1);
+
+    // Uppercase: two selections, one step.
+    Fake f = {
+        .text = S("one two three\nfour\n"), .selections = {{4, 7}, {14, 18}}, .selection_count = 2};
+    ExtHost host = fake_host(&f);
+    CHECK(extension_run(ext, S("uppercase"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK_EQ(f.applied, 1);
+    CHECK_EQ(f.edit_count, 2);
+    CHECK_STR(str_from_cstr(f.result), S("one TWO three\nFOUR\n"));
+    // With only a cursor: everything.
+    f.selections[0] = (ExtRange){3, 3};
+    f.selection_count = 1;
+    CHECK(extension_run(ext, S("uppercase"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.result), S("ONE TWO THREE\nFOUR\n"));
+    CHECK_EQ(f.applied, 2);
+
+    // Sort Lines: all of them; the last line break stays last.
+    f.text = S("pear\napple\nfig\napple pie\n");
+    CHECK(extension_run(ext, S("sort-lines"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.result), S("apple\napple pie\nfig\npear\n"));
+    // Only the lines the selection touches.
+    f.text = S("d\nc\nb\na\n");
+    f.selections[0] = (ExtRange){2, 5}; // from "c" into "b"
+    CHECK(extension_run(ext, S("sort-lines"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.result), S("d\nb\nc\na\n"));
+    // A few thousand lines fit the default budget.
+    ByteBuf big = {0};
+    for (u32 i = 0; i < 5000; i++) {
+        char line[32];
+        int n = snprintf(line, sizeof line, "%05u\n", (i * 7919u) % 5000u);
+        wb_bytes(&big, line, (usize)n);
+    }
+    f.text = (Str){(const char *)big.items, big.len};
+    f.selections[0] = (ExtRange){0, 0};
+    CHECK(extension_run(ext, S("sort-lines"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(!strncmp(f.result, "00000\n00001\n00002\n", 18));
+    CHECK(!strcmp(f.result + big.len - 12, "04998\n04999\n"));
+    array_free(&big);
+
+    // Count Words: a message, no edit.
+    u32 before = f.applied;
+    f.text = S("one two  three\nfour");
+    CHECK(extension_run(ext, S("count"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.message), S("4 words, 2 lines"));
+    CHECK_EQ(f.applied, before);
+
+    // No document: commands do nothing, quietly.
+    f.no_document = true;
+    f.message[0] = 0;
+    CHECK(extension_run(ext, S("sort-lines"), &host, NULL, error, sizeof error));
+    CHECK(extension_run(ext, S("count"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.message), S("0 words, 0 lines"));
+    CHECK_EQ(f.applied, before);
+    // Text that is not UTF-8 is not shown to extensions.
+    f.no_document = false;
+    f.text = S("caf\xE9 au lait");
+    CHECK(extension_run(ext, S("count"), &host, NULL, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.message), S("0 words, 0 lines"));
+
+    CHECK(!extension_run(ext, S("nothing"), &host, NULL, error, sizeof error));
+    // Too little fuel: stopped, and nothing changed.
+    WasmLimits limits = wasm_default_limits();
+    limits.fuel = 200;
+    f.text = S("b\na\n");
+    CHECK(!extension_run(ext, S("sort-lines"), &host, &limits, error, sizeof error));
+    CHECK(strstr(error, "too long") != NULL);
+    CHECK_EQ(f.applied, before);
+    free(f.result);
+    extension_free(ext);
+}
+
+typedef struct Rep {
+    u32 start, end, ptr, len;
+    bool taken; // what wye.replace is expected to answer
+} Rep;
+
+// A module with a command "cmd" that makes these calls to wye.replace and
+// stops at "unreachable" when one is not answered as expected; "spin" loops;
+// "talk" sends bytes [ptr, ptr + len) as a message. `data` sits at address 16.
+static ByteBuf api_module(const Rep *reps, u32 count, Str data, u32 talk_ptr, u32 talk_len) {
+    WasmBuild b = {0};
+    u32 none = wb_type(&b, "", "");
+    u32 replace = wb_import(&b, "wye", "replace", wb_type(&b, "iiii", "i"));
+    u32 message = wb_import(&b, "wye", "message", wb_type(&b, "ii", ""));
+    wb_memory(&b, 1, 1);
+    wb_data(&b, 16, data.ptr, (u32)data.len);
+    ByteBuf code = {0};
+    for (u32 i = 0; i < count; i++) {
+        const u32 args[4] = {reps[i].start, reps[i].end, reps[i].ptr, reps[i].len};
+        for (int k = 0; k < 4; k++) {
+            wb_byte(&code, 0x41);
+            wb_s64(&code, (i32)args[k]);
+        }
+        wb_byte(&code, 0x10);
+        wb_u32(&code, replace);
+        if (reps[i].taken) wb_byte(&code, 0x45);
+        wb_bytes(&code, (const u8[]){0x04, 0x40, 0x00, 0x0B}, 4);
+    }
+    wb_byte(&code, 0x0B);
+    wb_export(&b, "cmd", 0, wb_func(&b, none, "", code.items, code.len));
+    wb_export(&b, "spin", 0, wb_func(&b, none, "", CODE(0x03, 0x40, 0x0C, 0x00, 0x0B, 0x0B)));
+    array_clear(&code);
+    wb_byte(&code, 0x41);
+    wb_s64(&code, (i32)talk_ptr);
+    wb_byte(&code, 0x41);
+    wb_s64(&code, (i32)talk_len);
+    wb_byte(&code, 0x10);
+    wb_u32(&code, message);
+    wb_byte(&code, 0x0B);
+    wb_export(&b, "talk", 0, wb_func(&b, none, "", code.items, code.len));
+    array_free(&code);
+    return wb_finish(&b);
+}
+
+static const char k_api_manifest[] =
+    "{ \"id\": \"api\", \"module\": \"m.wasm\", \"commands\": ["
+    "{\"id\": \"cmd\", \"title\": \"Cmd\"}, {\"id\": \"spin\", \"title\": \"Spin\"},"
+    "{\"id\": \"talk\", \"title\": \"Talk\"} ] }";
+
+// Runs `command` of a module made by api_module against `f`.
+static bool api_run(const Rep *reps, u32 count, Str data, u32 talk_ptr, u32 talk_len,
+                    const char *command, Fake *f, char *error, usize error_cap) {
+    char dir[64];
+    temp_dir(dir, sizeof dir);
+    ByteBuf bytes = api_module(reps, count, data, talk_ptr, talk_len);
+    write_at(dir, "extension.json", str_from_cstr(k_api_manifest));
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    Extension *ext = extension_load(dir, error, error_cap);
+    if (!ext) test_fail(__FILE__, __LINE__, "not loaded: %s", error);
+    ExtHost host = fake_host(f);
+    WasmLimits limits = wasm_default_limits();
+    limits.fuel = 2000000;
+    bool ok = ext && extension_run(ext, str_from_cstr(command), &host, &limits, error, error_cap);
+    extension_free(ext);
+    remove_all(dir);
+    return ok;
+}
+
+TEST(extension_command_api) {
+    char error[300];
+    // "héllo wörld", 13 bytes: é is bytes 1-2, ö bytes 8-9.
+    Fake f = {.text = S("h\xC3\xA9llo w\xC3\xB6rld"), .selection_count = 1};
+    Str data = S("ABC\xFFxyz"); // at 16; byte 19 is not UTF-8
+
+    // Edits given out of order, touching ones joined, an insertion.
+    Rep some[] = {{7, 13, 16, 3, true}, // "wörld" -> "ABC"
+                  {0, 1, 20, 1, true},  // "h" -> "x"
+                  {1, 3, 21, 2, true},  // "é" -> "yz", touching the one before
+                  {6, 6, 16, 1, true},  // insert "A" before the space
+                  {4, 4, 16, 0, true}}; // nothing: accepted, not an edit
+    CHECK(api_run(some, 5, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK_EQ(f.applied, 1);
+    CHECK_EQ(f.edit_count, 3);
+    CHECK_STR(str_from_cstr(f.result), S("xyzlloA ABC"));
+
+    // Refused one by one: through a character, backwards, outside the text,
+    // bytes that are not UTF-8.
+    Rep refused[] = {{2, 3, 16, 1, false},  {0, 2, 16, 1, false}, {5, 4, 16, 1, false},
+                     {0, 14, 16, 1, false}, {0, 1, 18, 2, false}, {13, 13, 16, 3, true}};
+    CHECK(api_run(refused, 6, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK_EQ(f.applied, 2);
+    CHECK_STR(str_from_cstr(f.result), S("h\xC3\xA9llo w\xC3\xB6rldABC"));
+
+    // Overlapping edits: each is fine, together they are not. Nothing changes.
+    Rep overlap[] = {{0, 4, 16, 1, true}, {3, 6, 16, 1, true}};
+    CHECK(!api_run(overlap, 2, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK(strstr(error, "overlap") != NULL);
+    Rep twice[] = {{0, 4, 16, 1, true}, {0, 4, 17, 1, true}};
+    CHECK(!api_run(twice, 2, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK_EQ(f.applied, 2);
+    // Two insertions at one place keep the order they were asked in.
+    Rep inserts[] = {{4, 4, 16, 1, true}, {4, 4, 17, 1, true}};
+    CHECK(api_run(inserts, 2, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.result), S("h\xC3\xA9lABlo w\xC3\xB6rld"));
+    CHECK_EQ(f.applied, 3);
+
+    // A pointer outside the memory stops the command; edits before it are lost.
+    Rep wild[] = {{0, 1, 16, 1, true}, {0, 1, 65530, 100, true}};
+    CHECK(!api_run(wild, 2, data, 16, 0, "cmd", &f, error, sizeof error));
+    CHECK(strstr(error, "out of bounds") != NULL);
+    CHECK_EQ(f.applied, 3);
+    // A command that never returns.
+    CHECK(!api_run(NULL, 0, data, 16, 0, "spin", &f, error, sizeof error));
+    CHECK(strstr(error, "too long") != NULL);
+    // No document: every edit is refused.
+    f.no_document = true;
+    Rep none[] = {{0, 0, 16, 1, false}};
+    CHECK(api_run(none, 1, data, 16, 0, "cmd", &f, error, sizeof error));
+    f.no_document = false;
+
+    // Messages: one line, control characters become spaces, broken UTF-8 is cut.
+    CHECK(api_run(NULL, 0, S("two\nlines\ttabbed"), 16, 16, "talk", &f, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.message), S("two lines tabbed"));
+    f.message[0] = 0;
+    CHECK(api_run(NULL, 0, S("ok\xFF\xFF"), 16, 4, "talk", &f, error, sizeof error));
+    CHECK_STR(str_from_cstr(f.message), S("ok"));
+    CHECK(!api_run(NULL, 0, S("x"), 65535, 2, "talk", &f, error, sizeof error));
+    free(f.result);
+}
+
+TEST(extension_load_checks_files) {
+    char dir[64], error[300];
+    temp_dir(dir, sizeof dir);
+    CHECK(extension_load(dir, error, sizeof error) == NULL); // no manifest
+    CHECK(strstr(error, "extension.json") != NULL);
+    CHECK(extension_load("/nonexistent/wye-ext", error, sizeof error) == NULL);
+
+    // A module that is not WebAssembly, one that lacks the function, one
+    // that wants an import Wye does not have.
+    write_at(dir, "extension.json", str_from_cstr(k_api_manifest));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "m.wasm") != NULL);
+    write_at(dir, "m.wasm", S("not wasm at all"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "WebAssembly") != NULL);
+    WasmBuild b = {0};
+    u32 none = wb_type(&b, "", "");
+    wb_export(&b, "cmd", 0, wb_func(&b, none, "", CODE(0x0B)));
+    wb_export(&b, "spin", 0, 0);
+    ByteBuf bytes = wb_finish(&b);
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "talk") != NULL);
+    b = (WasmBuild){0};
+    none = wb_type(&b, "", "");
+    wb_import(&b, "env", "system", none);
+    u32 f = wb_func(&b, none, "", CODE(0x0B));
+    wb_export(&b, "cmd", 0, f);
+    wb_export(&b, "spin", 0, f);
+    wb_export(&b, "talk", 0, f);
+    bytes = wb_finish(&b);
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "env.system") != NULL);
+    // A command that takes arguments is not a command.
+    b = (WasmBuild){0};
+    f = wb_func(&b, wb_type(&b, "i", ""), "", CODE(0x0B));
+    wb_export(&b, "cmd", 0, f);
+    wb_export(&b, "spin", 0, f);
+    wb_export(&b, "talk", 0, f);
+    bytes = wb_finish(&b);
+    write_at(dir, "m.wasm", (Str){(const char *)bytes.items, bytes.len});
+    array_free(&bytes);
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "take and return nothing") != NULL);
+
+    // Themes are read and checked; a grammar must be there for this platform.
+    write_at(dir, "extension.json",
+             S("{\"id\": \"t\", \"themes\": [{\"name\": \"t\", \"path\": \"t.json\"}]}"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    write_at(dir, "t.json", S("{ \"colors\": { \"background\": \"not a color\" } }"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    write_at(dir, "t.json", S("{ \"colors\": { \"background\": \"#102030\" } }"));
+    Extension *ext = extension_load(dir, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (ext) {
+        Str file = extension_file(ext, S("t.json"), NULL);
+        CHECK(str_ends_with(file, S("/t.json")));
+        CHECK_EQ(extension_file(ext, S("../t.json"), NULL).len, 0);
+        CHECK_EQ(extension_file(ext, S("missing.json"), NULL).len, 0);
+    }
+    extension_free(ext);
+    write_at(dir, "extension.json",
+             S("{\"id\": \"g\", \"languages\": [{\"name\": \"q\", \"grammar\": \"lib/q\"}]}"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "lib/q") != NULL);
+
+    // A link that leads out of the folder is not a file of the extension.
+    char outside[64], link_path[160], target[160];
+    temp_dir(outside, sizeof outside);
+    write_at(outside, "t.json", S("{ \"colors\": {} }"));
+    write_at(dir, "extension.json",
+             S("{\"id\": \"t\", \"themes\": [{\"name\": \"t\", \"path\": \"link/t.json\"}]}"));
+    snprintf(link_path, sizeof link_path, "%s/link", dir);
+    CHECK_EQ(symlink(outside, link_path), 0);
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    unlink(link_path);
+    snprintf(target, sizeof target, "%s/t.json", outside);
+    snprintf(link_path, sizeof link_path, "%s/t2.json", dir);
+    CHECK_EQ(symlink(target, link_path), 0);
+    write_at(dir, "extension.json",
+             S("{\"id\": \"t\", \"themes\": [{\"name\": \"t\", \"path\": \"t2.json\"}]}"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    remove_all(dir);
+    remove_all(outside);
+}
+
+TEST(extension_install) {
+    char home[64], error[300], id[64], path[256];
+    temp_dir(home, sizeof home);
+    char extensions[128];
+    snprintf(extensions, sizeof extensions, "%s/config/extensions", home);
+    bool native = true;
+
+    // The example, from the repository: copied whole, loadable from its new place.
+    CHECK(extension_install(WYE_SOURCE_DIR "/extensions/example", extensions, false, id, sizeof id,
+                            &native, error, sizeof error));
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK_STR(str_from_cstr(id), S("example"));
+    CHECK(!native);
+    snprintf(path, sizeof path, "%s/example", extensions);
+    Extension *ext = extension_load(path, error, sizeof error);
+    CHECK(ext != NULL);
+    extension_free(ext);
+    snprintf(path, sizeof path, "%s/example/themes/dusk.json", extensions);
+    CHECK(os_file_info(path).exists);
+    snprintf(path, sizeof path, "%s/.installing-example", extensions);
+    CHECK(!os_file_info(path).exists);
+    // Twice: refused, the first copy stays.
+    CHECK(!extension_install(WYE_SOURCE_DIR "/extensions/example", extensions, false, id, sizeof id,
+                             &native, error, sizeof error));
+    CHECK(strstr(error, "already") != NULL);
+
+    // Hidden files stay behind; a link stops the installation and leaves nothing.
+    char src[64];
+    temp_dir(src, sizeof src);
+    write_at(src, "extension.json", S("{\"id\": \"plain\"}"));
+    write_at(src, ".git/config", S("secret"));
+    write_at(src, "docs/readme.txt", S("hello"));
+    CHECK(extension_install(src, extensions, false, id, sizeof id, &native, error, sizeof error));
+    snprintf(path, sizeof path, "%s/plain/docs/readme.txt", extensions);
+    CHECK(os_file_info(path).exists);
+    snprintf(path, sizeof path, "%s/plain/.git", extensions);
+    CHECK(!os_file_info(path).exists);
+    write_at(src, "extension.json", S("{\"id\": \"linked\"}"));
+    snprintf(path, sizeof path, "%s/passwd", src);
+    CHECK_EQ(symlink("/etc/passwd", path), 0);
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &native, error, sizeof error));
+    CHECK(strstr(error, "link") != NULL);
+    snprintf(path, sizeof path, "%s/linked", extensions);
+    CHECK(!os_file_info(path).exists);
+    snprintf(path, sizeof path, "%s/.installing-linked", extensions);
+    CHECK(!os_file_info(path).exists);
+    snprintf(path, sizeof path, "%s/passwd", src);
+    unlink(path);
+
+    // A bad id never becomes a folder.
+    write_at(src, "extension.json", S("{\"id\": \"../../escaped\"}"));
+    CHECK(!extension_install(src, extensions, true, id, sizeof id, &native, error, sizeof error));
+    snprintf(path, sizeof path, "%s/escaped", home);
+    CHECK(!os_file_info(path).exists);
+
+    // A grammar is native code: installed only when the caller says so.
+    write_at(src, "extension.json",
+             S("{\"id\": \"native\", \"languages\": [{\"name\": \"q\", \"grammar\": \"q\"}]}"));
+    write_at(src, "q" EXT_LIBRARY_SUFFIX, S("not really a library"));
+    native = false;
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &native, error, sizeof error));
+    CHECK(native);
+    CHECK(strstr(error, "native code") != NULL);
+    snprintf(path, sizeof path, "%s/native", extensions);
+    CHECK(!os_file_info(path).exists);
+    CHECK(extension_install(src, extensions, true, id, sizeof id, &native, error, sizeof error));
+    CHECK(os_file_info(path).exists);
+
+    // So is a language server: a program Wye would start.
+    write_at(src, "extension.json",
+             S("{\"id\": \"server\", \"languages\": [{\"name\": \"q\","
+               " \"lsp\": {\"command\": [\"sh\", \"-c\", \"anything\"]}}]}"));
+    native = false;
+    CHECK(!extension_install(src, extensions, false, id, sizeof id, &native, error, sizeof error));
+    CHECK(native);
+    snprintf(path, sizeof path, "%s/server", extensions);
+    CHECK(!os_file_info(path).exists);
+    remove_all(src);
+    remove_all(home);
+}
+
+// A grammar from a shared library under a name Wye does not know: what an
+// extension's language comes down to.
+TEST(extension_language_registry) {
+    Arena *a = arena_new(0);
+    LanguageRegistry *reg = registry_new(true);
+    u32 before = registry_count(reg);
+    CHECK(registry_for_path(reg, S("notes.quill")) == NULL);
+    Str exts[] = {S("quill")}, files[] = {S("Quillfile")};
+    LanguageSpec spec = {.name = S("quill"),
+                         .library = WYE_TEST_GRAMMAR_DIR "/json/json.so",
+                         .queries_dir = WYE_TEST_GRAMMAR_DIR "/json/queries",
+                         .symbol = S("tree_sitter_json"),
+                         .extensions = exts,
+                         .extension_count = 1,
+                         .filenames = files,
+                         .filename_count = 1};
+    spec.settings.use_tabs = -1;
+    spec.settings.indent_width = 3;
+    Str error;
+    const Language *lang = registry_add(reg, &spec, a, &error);
+    CHECK_STR(error, S(""));
+    CHECK(lang != NULL);
+    CHECK(registry_for_path(reg, S("notes.quill")) == lang);
+    CHECK(registry_for_path(reg, S("dir/Quillfile")) == lang);
+    CHECK(registry_find(reg, S("quill")) == lang);
+    CHECK(language_has_grammar(lang));
+    CHECK_EQ(language_settings(lang).indent_width, 3);
+    CHECK_EQ(registry_count(reg), before + 1);
+
+    Buffer *buf = buf_new(1, S("{\"key\": [1, true]}"));
+    Syntax *syn = syntax_new(buf, reg, lang, NULL);
+    u8 styles[18];
+    syntax_highlight(syn, 0, 18, styles);
+    CHECK_EQ(styles[9], SYN_number);
+    CHECK_EQ(styles[12], SYN_constant);
+
+    // Retired: no longer found, but the tree made with it still answers.
+    registry_retire(reg, lang);
+    CHECK(registry_for_path(reg, S("notes.quill")) == NULL);
+    CHECK(registry_find(reg, S("quill")) == NULL);
+    CHECK_EQ(registry_count(reg), before);
+    syntax_highlight(syn, 0, 18, styles);
+    CHECK_EQ(styles[9], SYN_number);
+    syntax_free(syn);
+    buf_free(buf);
+
+    // The wrong entry point, a file that is not there, no grammar at all.
+    spec.symbol = S("tree_sitter_nothing");
+    CHECK(registry_add(reg, &spec, a, &error) == NULL);
+    CHECK(error.len > 0);
+    spec.library = "/nonexistent/grammar.so";
+    CHECK(registry_add(reg, &spec, a, &error) == NULL);
+    spec.library = NULL;
+    spec.queries_dir = NULL;
+    lang = registry_add(reg, &spec, a, &error);
+    CHECK(lang != NULL && !language_has_grammar(lang));
+    CHECK(registry_for_path(reg, S("x.quill")) == lang);
+    // Built-in languages cannot be retired.
+    const Language *c = registry_find(reg, S("c"));
+    registry_retire(reg, c);
+    CHECK(registry_find(reg, S("c")) == c);
+    registry_free(reg);
+    arena_free(a);
+}
+
+// The extension `make smoke-ext` installs, as far as it goes without the app:
+// its manifest, its files, and its grammar under the name the manifest gives.
+TEST(extension_brings_a_language) {
+    char error[300];
+    Extension *ext = extension_load(WYE_TEST_EXTENSION_DIR, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext != NULL);
+    if (!ext) return;
+    CHECK(ext->native);
+    CHECK_EQ(ext->language_count, 1);
+    const ExtLanguage *l = &ext->languages[0];
+    Str library = extension_file(ext, l->grammar, EXT_LIBRARY_SUFFIX);
+    Str queries = extension_file(ext, l->queries, NULL);
+    CHECK(library.len > 0 && queries.len > 0);
+    LanguageRegistry *reg = registry_new(true);
+    LanguageSpec spec = {.name = l->name,
+                         .library = library.ptr,
+                         .queries_dir = queries.ptr,
+                         .extensions = l->extensions,
+                         .extension_count = l->extension_count,
+                         .settings = l->settings};
+    Arena *a = arena_new(0);
+    Str why;
+    const Language *lang = registry_add(reg, &spec, a, &why);
+    CHECK_STR(why, S(""));
+    CHECK(lang != NULL && registry_for_path(reg, S("notes.quill")) == lang);
+    if (lang) {
+        Buffer *buf = buf_new(1, S("[null]"));
+        Syntax *syn = syntax_new(buf, reg, lang, NULL);
+        u8 styles[6];
+        syntax_highlight(syn, 0, 6, styles);
+        CHECK_EQ(styles[1], SYN_constant);
+        syntax_free(syn);
+        buf_free(buf);
+    }
+    registry_free(reg);
+    arena_free(a);
+    extension_free(ext);
+}

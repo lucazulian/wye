@@ -209,6 +209,11 @@ void cocoa_reveal(const char *path) {
     }
 }
 
+bool cocoa_scroll_is_precise(void) {
+    NSEvent *event = [NSApp currentEvent];
+    return event && event.type == NSEventTypeScrollWheel && event.hasPreciseScrollingDeltas;
+}
+
 u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height) {
     @autoreleasepool {
         NSData *bytes = [NSData dataWithBytesNoCopy:(void *)data length:len freeWhenDone:NO];

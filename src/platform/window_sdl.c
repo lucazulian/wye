@@ -17,9 +17,24 @@ struct Window {
     u32 timer_event;
     u32 action_event, open_event; // data1: a string to free
     f32 scale;
+    SDL_Cursor *cursors[MOUSE_CURSOR_COUNT]; // made when first asked for
+    MouseCursor cursor;
 };
 
 static u32 g_action_event;
+
+#ifdef __APPLE__
+// SDL does not say which device a wheel event came from, and the distance
+// alone cannot tell: a trackpad moving exactly ten points looks like one notch
+// of a wheel. The system knows, and is asked while the event is being queued.
+static bool g_wheel_precise;
+
+static bool SDLCALL wheel_watch(void *userdata, SDL_Event *e) {
+    UNUSED(userdata);
+    if (e->type == SDL_EVENT_MOUSE_WHEEL) g_wheel_precise = cocoa_scroll_is_precise();
+    return true;
+}
+#endif
 
 static u32 translate_mods(SDL_Keymod m) {
     u32 mods = 0;
@@ -67,6 +82,10 @@ static u32 translate_key(SDL_Keycode k) {
 }
 
 Window *window_open(WindowOptions opt) {
+    // The glide after the fingers leave a trackpad is the system's, and comes
+    // as more wheel events. SDL asks macOS not to send it unless told otherwise,
+    // and reads this only while it starts.
+    SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
     if (!SDL_Init(SDL_INIT_VIDEO)) {
         fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
         return NULL;
@@ -106,11 +125,19 @@ Window *window_open(WindowOptions opt) {
     w->action_event = g_action_event = base + 2;
     w->open_event = base + 3;
     SDL_StartTextInput(w->sdl);
+#ifdef __APPLE__
+    SDL_AddEventWatch(wheel_watch, NULL);
+#endif
     return w;
 }
 
 void window_close(Window *w) {
     if (!w) return;
+#ifdef __APPLE__
+    SDL_RemoveEventWatch(wheel_watch, NULL);
+#endif
+    for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
+        if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
     SDL_GL_DestroyContext(w->gl);
     SDL_DestroyWindow(w->sdl);
     free(w);
@@ -187,8 +214,13 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         if (e->wheel.direction == SDL_MOUSEWHEEL_FLIPPED) dx = -dx, dy = -dy;
         // SDL reports trackpad motion as fractions of a "line" (one tenth of a
         // point on macOS) and wheel notches as whole numbers. Give notches a
-        // useful distance and pass trackpad motion through one to one.
+        // useful distance and pass trackpad motion through one to one: the
+        // glide after the fingers leave is the system's, and arrives as more
+        // of the same events.
         bool notch = dx == (f32)(int)dx && dy == (f32)(int)dy;
+#ifdef __APPLE__
+        if (g_wheel_precise) notch = false;
+#endif
         f32 unit = (notch ? 48.0f : 10.0f) * scale;
         ev->scroll_x = dx * unit;
         ev->scroll_y = -dy * unit;
@@ -199,7 +231,17 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     }
     case SDL_EVENT_DROP_FILE:
         ev->kind = EV_FILE_DROP;
+        ev->x = e->drop.x * scale;
+        ev->y = e->drop.y * scale;
         copy_text(ev, e->drop.data);
+        return true;
+    case SDL_EVENT_DROP_POSITION:
+        ev->kind = EV_FILE_DRAG;
+        ev->x = e->drop.x * scale;
+        ev->y = e->drop.y * scale;
+        return true;
+    case SDL_EVENT_DROP_COMPLETE: // also sent when the drag leaves the window
+        ev->kind = EV_FILE_DRAG_END;
         return true;
     default:
         break;
@@ -210,6 +252,7 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     }
     if (e->type == w->action_event || e->type == w->open_event) {
         ev->kind = e->type == w->action_event ? EV_ACTION : EV_FILE_DROP;
+        ev->x = ev->y = -1;
         copy_text(ev, e->user.data1);
         SDL_free(e->user.data1);
         return true;
@@ -286,6 +329,15 @@ void window_set_icon(Window *w, const u8 *rgba, int width, int height) {
     if (!surface) return;
     SDL_SetWindowIcon(w->sdl, surface);
     SDL_DestroySurface(surface);
+}
+
+void window_set_cursor(Window *w, MouseCursor cursor) {
+    static const SDL_SystemCursor k_shapes[MOUSE_CURSOR_COUNT] = {
+        SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE};
+    if (cursor == w->cursor || cursor >= MOUSE_CURSOR_COUNT) return;
+    if (!w->cursors[cursor]) w->cursors[cursor] = SDL_CreateSystemCursor(k_shapes[cursor]);
+    if (!w->cursors[cursor] || !SDL_SetCursor(w->cursors[cursor])) return;
+    w->cursor = cursor;
 }
 
 void window_set_ime_rect(Window *w, f32 x, f32 y, f32 width, f32 height) {

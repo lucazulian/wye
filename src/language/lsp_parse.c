@@ -144,6 +144,37 @@ static Str strip_fences(Str s, Arena *arena) {
     return str_trim((Str){out, n});
 }
 
+Str lsp_parse_markup_rich(const JsonValue *v, Arena *arena, bool *markdown) {
+    *markdown = false;
+    if (!v) return S("");
+    if (v->type == JSON_STRING) {
+        *markdown = true; // a MarkedString
+        return str_trim(v->string);
+    }
+    if (v->type == JSON_OBJECT) {
+        Str s = str_trim(json_str(json_get(v, "value"), S("")));
+        const JsonValue *language = json_get(v, "language");
+        if (language) {
+            // { language, value }: a piece of code.
+            *markdown = true;
+            return str_fmt(arena, "```%.*s\n%.*s\n```", STR_ARG(json_str(language, S(""))),
+                           STR_ARG(s));
+        }
+        *markdown = !str_eq(json_str(json_get(v, "kind"), S("markdown")), S("plaintext"));
+        return s;
+    }
+    Str out = S("");
+    for (u32 i = 0; as_array(v) && i < v->item_count; i++) {
+        if (v->items[i]->type == JSON_ARRAY) continue;
+        bool md;
+        Str part = lsp_parse_markup_rich(v->items[i], arena, &md);
+        if (part.len && out.len) out = str_concat(arena, out, S("\n\n"));
+        out = str_concat(arena, out, part);
+        *markdown = true;
+    }
+    return out;
+}
+
 Str lsp_parse_markup(const JsonValue *v, Arena *arena) {
     if (!v) return S("");
     if (v->type == JSON_STRING) return strip_fences(v->string, arena);
@@ -315,7 +346,8 @@ u32 lsp_parse_completion(const LspReply *reply, Arena *arena, LspCompletionItem 
         item.filter = json_str(json_get(it, "filterText"), item.label);
         item.sort = json_str(json_get(it, "sortText"), item.label);
         item.insert = json_str(json_get(it, "insertText"), str_trim(item.label));
-        item.documentation = lsp_parse_markup(json_get(it, "documentation"), arena);
+        item.documentation =
+            lsp_parse_markup_rich(json_get(it, "documentation"), arena, &item.doc_markdown);
         item.kind = to_u32(json_get(it, "kind"));
         const JsonValue *format = json_get(it, "insertTextFormat");
         item.snippet = json_int(format ? format : json_get(def, "insertTextFormat"), 1) == 2;

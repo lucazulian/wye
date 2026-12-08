@@ -49,6 +49,10 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_REPLACE) return app->find.replace;
     if (app->focus == FOCUS_COMMIT) return app->git.message;
     if (app->focus == FOCUS_GIT) return NULL;
+    if (app->focus == FOCUS_DEBUG) return debug_editor(app);
+    if (app->focus == FOCUS_COLLAB) return collab_editor(app);
+    if (app->focus == FOCUS_AGENT) return agent_editor(app);
+    if (app->focus == FOCUS_EXTENSIONS) return ext_editor(app);
     if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
     Tab *t = app_text_tab(app);
     return t ? t->ed : NULL;
@@ -80,6 +84,38 @@ typedef struct DefaultBinding {
 // Bindings for a context come before the general ones: first match wins.
 // "cmd" is Command on macOS and Control elsewhere.
 static const DefaultBinding k_default_keymap[] = {
+    // The debugger (phase 10).
+    {"up", "debug", "debug-panel-up"},
+    {"down", "debug", "debug-panel-down"},
+    {"left", "debug", "debug-panel-collapse"},
+    {"right", "debug", "debug-panel-expand"},
+    {"enter", "debug", "debug-panel-activate"},
+    {"backspace", "debug", "debug-panel-remove"},
+    {"delete", "debug", "debug-panel-remove"},
+    {"enter", "debug-console", "debug-evaluate"},
+    {"f5", NULL, "debug-start"},
+    {"shift-f5", NULL, "debug-stop"},
+    {"f9", NULL, "debug-toggle-breakpoint"},
+    {"f10", NULL, "debug-step-over"},
+    {"f11", NULL, "debug-step-into"},
+    {"shift-f11", NULL, "debug-step-out"},
+    // Phase 12: the agent's field, a completion shown as ghost text, proposed changes.
+    {"enter", "agent", "agent-send"},
+    {"shift-enter", "agent", "newline"},
+    {"ctrl-c", "agent", "agent-stop"},
+    {"tab", "ghost", "accept-inline-completion"},
+    {"escape", "ghost", "dismiss-inline-completion"},
+    {"cmd-shift-a", NULL, "agent-panel"},
+    {"alt-cmd-y", "editor", "agent-accept-change"},
+    {"alt-cmd-n", "editor", "agent-reject-change"},
+    // Phase 13: the extensions panel.
+    {"up", "extensions", "extension-previous"},
+    {"down", "extensions", "extension-next"},
+    {"cmd-backspace", "extensions", "remove-extension"},
+    // Phase 11: the collaboration panel.
+    {"up", "collab", "collab-previous-person"},
+    {"down", "collab", "collab-next-person"},
+    {"enter", "collab", "collab-follow"},
     {"up", "menu", "menu-previous"},
     {"down", "menu", "menu-next"},
     {"ctrl-p", "menu", "menu-previous"},
@@ -402,6 +438,14 @@ static void load_keymap(App *app) {
     for (usize i = 0; i < ARRAY_LEN(k_default_keymap); i++)
         keymap_add(app, k_default_keymap[i].keys, k_default_keymap[i].context,
                    k_default_keymap[i].action);
+    // The keys extensions ask for come last and never take a key in use.
+    ExtCommandInfo ext_cmd;
+    for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
+        u32 mods, key;
+        if (ext_cmd.keys[0] && parse_keys(ext_cmd.keys, &mods, &key) &&
+            !app_key_bound(app, mods, key))
+            keymap_add(app, ext_cmd.keys, "editor", ext_cmd.action);
+    }
     scratch_end(scratch);
     menus_build(app); // it shows the shortcuts
 }
@@ -426,6 +470,17 @@ bool app_key_bound(App *app, u32 mods, u32 key) {
 }
 
 static void load_theme(App *app) {
+    // What the settings say about drawing, beside the colors.
+    const Settings *s = &app->settings;
+    g_look = (Look){.cursor_shape = s->cursor_shape,
+                    .cursor_blink = s->cursor_blink,
+                    .cursor_width = s->cursor_width,
+                    .line_numbers = s->line_numbers,
+                    .highlight_current_line = s->highlight_current_line,
+                    .show_whitespace = s->show_whitespace,
+                    .row_padding = s->ui_row_padding,
+                    .scrollbar_width = s->scrollbar_width};
+    if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
     ThemeSpec spec;
     Str name = str_from_cstr(app->settings.theme);
     ArenaMark scratch = scratch_begin(NULL);
@@ -437,11 +492,32 @@ static void load_theme(App *app) {
             str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/themes/%.*s.json",
                                             STR_ARG(config_dir(scratch.arena)), STR_ARG(name)));
         app->theme_mtime = file_mtime(path);
+        // A theme of an extension, unless the person has a file of that name.
+        char from_ext[4096];
+        if (!app->theme_mtime && ext_theme_path(app, name, from_ext, sizeof from_ext))
+            path = from_ext;
         Str json, err = {0};
         if (!os_read_file(scratch.arena, path, &json))
             app_set_status(app, "theme \"%.*s\" not found", STR_ARG(name));
         else if (!theme_load(&spec, json, scratch.arena, &err))
             app_set_status(app, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
+    }
+    // "theme_overrides": { "colors": {...}, "styles": {...}, "icons": {...} } in the settings.
+    char *settings_path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
+                                                          STR_ARG(config_dir(scratch.arena))));
+    Str settings_json;
+    const JsonValue *root = os_read_file(scratch.arena, settings_path, &settings_json)
+                                ? json_parse(scratch.arena, settings_json, NULL)
+                                : NULL;
+    const JsonValue *over = json_get(root, "theme_overrides");
+    if (over && over->type == JSON_OBJECT) {
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_write_value(&w, over);
+        Str err = {0};
+        if (!theme_load(&spec, (Str){(const char *)out.items, out.len}, scratch.arena, &err))
+            app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
+        array_free(&out);
     }
     theme_apply(&spec);
     scratch_end(scratch);
@@ -471,8 +547,16 @@ static void load_settings(App *app) {
             }
         }
         if (root) assist_configure(app, root);
+        debug_configure(app, root);
+        collab_configure(app, root);
+        agent_configure(app, root);
+        ext_configure(app, root);
     } else {
         assist_configure(app, NULL);
+        debug_configure(app, NULL);
+        collab_configure(app, NULL);
+        agent_configure(app, NULL);
+        ext_configure(app, NULL);
     }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
@@ -547,7 +631,7 @@ static void tab_reveal(App *app, Tab *t) {
 
 void app_apply_settings(App *app) {
     load_theme(app);
-    if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * app->scale);
+    if (app->fonts) app_update_fonts(app);
     app_each_tab(app, app->root_pane, tab_apply_settings);
     app_each_tab(app, app->root_pane, tab_reveal);
     app->dirty = true;
@@ -565,6 +649,8 @@ static void scan_done(void *arg) {
     ScanJob *job = arg;
     App *app = job->app;
     app->scanning = false;
+    // A guest's tree shows the host's files; its own are kept for later.
+    if (job->snap && collab_keep_scan(app, job->snap)) job->snap = NULL;
     if (job->snap && (!app->project || app->project->fingerprint != job->snap->fingerprint)) {
         project_snapshot_free(app->project);
         app->project = job->snap;
@@ -639,12 +725,15 @@ static bool needs_saving(const OpenDoc *od) {
 
 // For the mark on a tab: excerpts are unsaved when one of their files is.
 bool app_is_dirty(const OpenDoc *od) {
+    bool on_host;
+    if (collab_remote_dirty(od, &on_host)) return on_host;
     for (usize i = 0; i < od->sources.len; i++)
         if (needs_saving(od->sources.items[i])) return true;
     return !od->title && doc_is_dirty(od->doc);
 }
 
 void app_drop_doc(App *app, OpenDoc *od) {
+    collab_doc_dropped(app, od);
     if (app->peer.od == od) peer_stop(app);
     if (app->share_od == od) share_stop(app);
     assist_detach(app, od);
@@ -673,6 +762,7 @@ static void tab_free(App *app, Tab *t) {
     assist_tab_closed(app, t);
     markdown_view_free(t);
     terminal_free(t);
+    free(t->view.runs);
     editor_free(t->ed);
     doc_release(app, t->od);
     free(t);
@@ -886,6 +976,8 @@ void app_keep_dirty(App *app, OpenDoc *od) {
 
 Tab *app_open_path(App *app, const char *path) {
     app_leave_dock(app);
+    Tab *shared;
+    if (collab_open_path(app, path, &shared)) return shared; // a file of the host
     char *abs = absolute_path(app, path);
     Pane *pane = app->active_pane;
     // Already shown in this pane: switch to it.
@@ -1129,6 +1221,7 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->kind = kind;
     p->accept = accept;
     p->free_text = false;
+    p->preselect = 0;
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
     snprintf(p->title, sizeof p->title, "%s", title);
@@ -1203,6 +1296,16 @@ static void picker_refresh(App *app) {
             snprintf(item.detail, sizeof item.detail, "%s", keys ? keys : "");
             array_push(&p->items, item);
         }
+        // The commands of extensions, by their titles, after the built-in ones.
+        ExtCommandInfo ext_cmd;
+        for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
+            PickItem item = {.ref = app_action_count() + i};
+            snprintf(item.label, sizeof item.label, "%s: %s", ext_cmd.owner, ext_cmd.title);
+            if (!fuzzy_match(query, str_from_cstr(item.label), &item.score, NULL)) continue;
+            const char *keys = app_binding_for(app, ext_cmd.action);
+            snprintf(item.detail, sizeof item.detail, "%s", keys ? keys : "");
+            array_push(&p->items, item);
+        }
     } else if (app->project) {
         // Keep only the best matches: sorting a whole large project on every
         // keystroke would be wasted work.
@@ -1220,6 +1323,7 @@ static void picker_refresh(App *app) {
     }
     if (query.len) qsort(p->items.items, p->items.len, sizeof(PickItem), item_cmp);
     if (p->items.len > 500) p->items.len = 500;
+    if (!query.len && p->kind == PICK_LIST && p->preselect < p->items.len) p->selected = p->preselect;
     scratch_end(scratch);
     app->dirty = true;
 }
@@ -1325,6 +1429,26 @@ void tree_activate(App *app, u32 row) {
     app->focus = FOCUS_EDITOR;
 }
 
+bool tree_row_is_file(App *app, u32 row) {
+    const ProjectEntry *e = tree_entry(app, row);
+    return e && !e->is_dir;
+}
+
+void tree_release(App *app, u32 row, f32 x, f32 y) {
+    const ProjectEntry *e = tree_entry(app, row);
+    if (!e || e->is_dir) return;
+    FileTree *t = &app->tree;
+    SideDock *onto = app_dock_at(app, x, y);
+    if (onto && onto->side == SIDE_AGENT) {
+        ArenaMark scratch = scratch_begin(NULL);
+        agent_add_file(app, str_cstr(scratch.arena, e->path));
+        scratch_end(scratch);
+    } else if (onto && onto->side == SIDE_FILES && rect_contains(t->rect, x, y) &&
+               (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h) == row) {
+        tree_activate(app, row);
+    }
+}
+
 // --- session ------------------------------------------------------------------
 
 static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
@@ -1376,10 +1500,22 @@ void app_save_session(App *app) {
     json_begin_object(&w);
     json_key(&w, "root");
     json_write_str(&w, str_from_cstr(app->root));
+    // Each dock by its side; "sidebar" too, for an older Wye.
     json_key(&w, "sidebar");
-    json_write_bool(&w, app->sidebar_visible);
-    json_key(&w, "sidebar_width");
-    json_write_num(&w, app->sidebar_w / MAX(app->scale, 1));
+    json_write_bool(&w, app_side_dock(app, SIDE_FILES)->visible);
+    json_key(&w, "docks");
+    json_begin_object(&w);
+    for (u32 i = 0; i < SIDE_DOCKS; i++) {
+        static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
+        json_key(&w, names[i]);
+        json_begin_object(&w);
+        json_key(&w, "visible");
+        json_write_bool(&w, app->docks[i].visible);
+        json_key(&w, "size");
+        json_write_num(&w, app->docks[i].size / MAX(app->scale, 1));
+        json_end_object(&w);
+    }
+    json_end_object(&w);
     json_key(&w, "expanded");
     json_begin_array(&w);
     if (app->project) {
@@ -1464,11 +1600,26 @@ static bool restore_session(App *app) {
         JsonValue *root = json_parse(scratch.arena, json, NULL);
         const JsonValue *panes = json_get(root, "panes");
         if (panes) {
-            app->sidebar_visible = json_bool(json_get(root, "sidebar"), app->sidebar_visible);
-            app->sidebar_w =
-                (f32)CLAMP(json_num(json_get(root, "sidebar_width"), app->settings.sidebar_width),
-                           120, 800) *
-                app->scale;
+            const JsonValue *docks = json_get(root, "docks");
+            if (docks && docks->type == JSON_OBJECT) {
+                static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
+                for (u32 i = 0; i < SIDE_DOCKS; i++) {
+                    const JsonValue *d = json_get(docks, names[i]);
+                    if (!d) continue;
+                    SideDock *sd = &app->docks[i];
+                    sd->visible = json_bool(json_get(d, "visible"), sd->visible);
+                    sd->size = (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale),
+                                          80, 2000) *
+                               app->scale;
+                }
+            } else { // from before the docks: the sidebar was the dock of the files
+                SideDock *d = app_side_dock(app, SIDE_FILES);
+                d->visible = json_bool(json_get(root, "sidebar"), d->visible);
+                d->size = (f32)CLAMP(json_num(json_get(root, "sidebar_width"),
+                                              app->settings.sidebar_width),
+                                     120, 800) *
+                          app->scale;
+            }
             const JsonValue *expanded = json_get(root, "expanded");
             for (u32 i = 0; expanded && i < expanded->item_count; i++)
                 map_put(&app->tree.expanded, str_hash(json_str(expanded->items[i], S(""))), 1);
@@ -1544,6 +1695,10 @@ static void act_undo(App *app, int redo, int b) {
     NEED_EDITOR();
     if (app->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
         multi_undo_tab(app, app_active_tab(app), redo != 0);
+        return;
+    }
+    if (app->focus == FOCUS_EDITOR && collab_read_only(app, app_active_tab(app)->od)) {
+        app_set_status(app, "the host lets you read this project, not edit it");
         return;
     }
     if (app->focus == FOCUS_EDITOR && assist_undo_group(app, app_active_tab(app)->od, redo != 0))
@@ -1647,7 +1802,8 @@ static void act_escape(App *app, int a, int b) {
         if (tab) editor_find_set(tab->ed, S(""), 0, NULL);
         find_reset(app);
     } else if (app->focus == FOCUS_TREE || app->focus == FOCUS_PROJECT_FIND ||
-               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT) {
+               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT ||
+               app->focus >= FOCUS_DEBUG) {
         app->focus = FOCUS_EDITOR;
     } else {
         Tab *tab = app_active_tab(app);
@@ -1826,6 +1982,7 @@ static void act_save(App *app, int a, int b) {
                        skipped);
         return;
     }
+    if (collab_save(app, tab->od)) return; // the host writes its own files
     if (!tab->od->path) {
         act_save_as(app, 0, 0);
         return;
@@ -1945,14 +2102,87 @@ static void act_next_pane(App *app, int a, int b) {
         }
     }
 }
+// The side panel that has the keyboard, or SIDE_COUNT.
+static SidePanel focused_side(const App *app) {
+    switch (app->focus) {
+    case FOCUS_TREE: return SIDE_FILES;
+    case FOCUS_GIT:
+    case FOCUS_COMMIT: return SIDE_GIT;
+    case FOCUS_DEBUG: return SIDE_DEBUG;
+    case FOCUS_COLLAB: return SIDE_COLLAB;
+    case FOCUS_AGENT: return SIDE_AGENT;
+    case FOCUS_EXTENSIONS: return SIDE_EXTENSIONS;
+    default: return SIDE_COUNT;
+    }
+}
+DockSide app_panel_dock(const App *app, u32 panel) {
+    u8 d = app->settings.panel_dock[panel];
+    if (d != DOCK_DEFAULT) return (DockSide)d;
+    if (panel == PANEL_TERMINAL) return DOCK_BOTTOM;
+    return app->settings.sidebar_right ? DOCK_RIGHT : DOCK_LEFT;
+}
+SideDock *app_side_dock(App *app, SidePanel panel) {
+    return &app->docks[app_panel_dock(app, panel) - 1];
+}
+SideDock *app_dock_at(App *app, f32 x, f32 y) {
+    for (u32 i = 0; i < SIDE_DOCKS; i++)
+        if (app->docks[i].visible && rect_contains(app->docks[i].rect, x, y)) return &app->docks[i];
+    return NULL;
+}
+// Takes the keyboard back from a panel in a dock that is no longer visible.
+static void focus_out_of_hidden(App *app) {
+    SidePanel f = focused_side(app);
+    if (f != SIDE_COUNT && !app_side_shown(app, f)) app->focus = FOCUS_EDITOR;
+}
+void app_show_side(App *app, SidePanel panel) {
+    SideDock *d = app_side_dock(app, panel);
+    d->visible = true;
+    d->side = panel;
+    focus_out_of_hidden(app); // another panel of that dock may have had the keyboard
+    app->dirty = true;
+}
+void app_hide_side(App *app, SidePanel panel) {
+    app_side_dock(app, panel)->visible = false;
+    focus_out_of_hidden(app);
+    app->dirty = true;
+}
+void app_docks_init(App *app) {
+    for (u32 i = 0; i < SIDE_DOCKS; i++) {
+        SideDock *d = &app->docks[i];
+        *d = (SideDock){0};
+        bool across = i + 1 == DOCK_TOP || i + 1 == DOCK_BOTTOM;
+        d->size = (across ? 240 : app->settings.sidebar_width) * app->scale;
+        d->side = SIDE_COUNT;
+        for (u32 p = 0; p < SIDE_COUNT && d->side == SIDE_COUNT; p++)
+            if (app_panel_dock(app, p) == i + 1) d->side = (SidePanel)p;
+        if (d->side == SIDE_COUNT) d->side = SIDE_FILES; // holds no panel: never shown
+    }
+    app_side_dock(app, SIDE_FILES)->visible = app->settings.show_sidebar && !app->no_project;
+}
+// The sidebar is the dock of the files.
 static void act_sidebar(App *app, int a, int b) {
-    app->sidebar_visible = !app->sidebar_visible;
-    if (!app->sidebar_visible && app->focus == FOCUS_TREE) app->focus = FOCUS_EDITOR;
+    SideDock *d = app_side_dock(app, SIDE_FILES);
+    if (d->visible) {
+        app_hide_side(app, SIDE_FILES);
+    } else {
+        if (app_side_dock(app, d->side) != d) d->side = SIDE_FILES; // moved elsewhere since
+        d->visible = true;
+        app->dirty = true;
+    }
 }
 static void act_focus_tree(App *app, int a, int b) {
-    app->sidebar_visible = true;
+    app_show_side(app, SIDE_FILES);
     app->focus = app->focus == FOCUS_TREE ? FOCUS_EDITOR : FOCUS_TREE;
-    app->sidebar_git = false;
+}
+bool app_side_shown(const App *app, SidePanel panel) {
+    const SideDock *d = &app->docks[app_panel_dock(app, panel) - 1];
+    return d->visible && d->side == panel;
+}
+void app_toggle_side(App *app, SidePanel panel, Focus focus) {
+    bool here = app_side_shown(app, panel) && app->focus == focus;
+    app_show_side(app, panel);
+    app->focus = here ? FOCUS_EDITOR : focus;
+    app->dirty = true;
 }
 
 // The language of a file whose name does not tell.
@@ -1989,6 +2219,12 @@ static void act_choose_language(App *app, int a, int b) {
 // Pickers.
 static void command_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
+    ExtCommandInfo ext_cmd;
+    if (item->ref >= app_action_count()) {
+        if (ext_command_at(app, item->ref - app_action_count(), &ext_cmd))
+            app_run_action(app, ext_cmd.action);
+        return;
+    }
     app_run_action(app, app_action_name(item->ref));
 }
 static void act_palette(App *app, int a, int b) {
@@ -1999,6 +2235,26 @@ static void file_answer(App *app, const PickItem *item, Str text) {
     assist_push_place(app);
     app_open_path(app, item->label);
     app->focus = FOCUS_EDITOR;
+}
+// The agent is given a file: the one selected in the tree, or one chosen
+// from the list of the project's files.
+static void agent_file_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    agent_add_file(app, item->label);
+}
+static void act_agent_add_file(App *app, int from_tree, int b) {
+    if (!from_tree) {
+        picker_open(app, PICK_FILES, "Add a file to the agent thread", agent_file_answer);
+        return;
+    }
+    const ProjectEntry *e = app->tree.at_root ? NULL : tree_entry(app, app->tree.selected);
+    if (!e) {
+        app_set_status(app, "select a file in the tree first");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    agent_add_file(app, str_cstr(scratch.arena, e->path));
+    scratch_end(scratch);
 }
 static void act_find_file(App *app, int a, int b) {
     picker_open(app, PICK_FILES, "Open a file", file_answer);
@@ -2111,7 +2367,7 @@ static void act_open_config(App *app, int which, int b) {
 static void act_font(App *app, int delta, int b) {
     app->settings.font_size =
         CLAMP(delta == 0 ? 13 : app->settings.font_size + (f32)delta, 6.0f, 72.0f);
-    fontset_set_size(app->fonts, app->settings.font_size * app->scale);
+    app_update_fonts(app);
     app_each_tab(app, app->root_pane, tab_reveal);
 }
 
@@ -2292,6 +2548,7 @@ static const Action k_actions[] = {
     {"terminal-copy", act_terminal, TERMINAL_COPY, 0},
     {"terminal-paste", act_terminal, TERMINAL_PASTE, 0},
     {"terminal-clear", act_terminal, TERMINAL_CLEAR, 0},
+    {"terminal-rename", act_terminal, TERMINAL_RENAME, 0},
     {"terminal-page-up", act_terminal, TERMINAL_PAGE_UP, 0},
     {"terminal-page-down", act_terminal, TERMINAL_PAGE_DOWN, 0},
     {"spawn-task", act_terminal, TASK_SPAWN, 0},
@@ -2339,13 +2596,75 @@ static const Action k_actions[] = {
     {"copy-relative-path", act_file, FILE_COPY_RELATIVE_PATH, 0},
     {"reveal-in-file-manager", act_file, FILE_REVEAL, 0},
     {"reveal-in-file-tree", act_file, FILE_REVEAL_IN_TREE, 0},
+    // The debugger (phase 10).
+    {"debugger-panel", act_debug, DEBUG_PANEL, 0},
+    {"debug-start", act_debug, DEBUG_START, 0},
+    {"debug-continue", act_debug, DEBUG_CONTINUE, 0},
+    {"debug-pause", act_debug, DEBUG_PAUSE, 0},
+    {"debug-stop", act_debug, DEBUG_STOP, 0},
+    {"debug-restart", act_debug, DEBUG_RESTART, 0},
+    {"debug-step-over", act_debug, DEBUG_STEP_OVER, 0},
+    {"debug-step-into", act_debug, DEBUG_STEP_IN, 0},
+    {"debug-step-out", act_debug, DEBUG_STEP_OUT, 0},
+    {"debug-toggle-breakpoint", act_debug, DEBUG_TOGGLE_BREAKPOINT, 0},
+    {"debug-clear-breakpoints", act_debug, DEBUG_CLEAR_BREAKPOINTS, 0},
+    {"debug-run-to-cursor", act_debug, DEBUG_RUN_TO_CURSOR, 0},
+    {"debug-add-watch", act_debug, DEBUG_ADD_WATCH, 0},
+    {"debug-console", act_debug, DEBUG_CONSOLE, 0},
+    {"debug-edit-configurations", act_debug, DEBUG_EDIT_CONFIGURATIONS, 0},
+    {"debug-panel-up", act_debug, DEBUG_PANEL_UP, 0},
+    {"debug-panel-down", act_debug, DEBUG_PANEL_DOWN, 0},
+    {"debug-panel-expand", act_debug, DEBUG_PANEL_EXPAND, 0},
+    {"debug-panel-collapse", act_debug, DEBUG_PANEL_COLLAPSE, 0},
+    {"debug-panel-activate", act_debug, DEBUG_PANEL_ACTIVATE, 0},
+    {"debug-panel-remove", act_debug, DEBUG_PANEL_REMOVE, 0},
+    {"debug-evaluate", act_debug, DEBUG_EVALUATE, 0},
+    // Collaboration over the network (phase 11).
+    {"collab-panel", act_collab, COLLAB_PANEL, 0},
+    {"collab-share-project", act_collab, COLLAB_SHARE, 0},
+    {"collab-join", act_collab, COLLAB_JOIN, 0},
+    {"collab-leave", act_collab, COLLAB_LEAVE, 0},
+    {"collab-follow", act_collab, COLLAB_FOLLOW, 0},
+    {"collab-copy-invitation", act_collab, COLLAB_COPY_INVITE, 0},
+    {"collab-toggle-read-only", act_collab, COLLAB_TOGGLE_READ_ONLY, 0},
+    {"collab-next-person", act_collab, COLLAB_SELECT, 1},
+    {"collab-previous-person", act_collab, COLLAB_SELECT, -1},
+    // Inline completions and the agent (phase 12).
+    {"agent-panel", act_agent, AGENT_PANEL, 0},
+    {"agent-new-thread", act_agent, AGENT_NEW_THREAD, 0},
+    {"agent-close-thread", act_agent, AGENT_CLOSE_THREAD, 0},
+    {"agent-next-thread", act_agent, AGENT_NEXT_THREAD, 0},
+    {"agent-rename-thread", act_agent, AGENT_RENAME_THREAD, 0},
+    {"agent-send", act_agent, AGENT_SEND, 0},
+    {"agent-stop", act_agent, AGENT_STOP, 0},
+    {"agent-add-selection", act_agent, AGENT_ADD_SELECTION, 0},
+    {"agent-add-file", act_agent_add_file, 0, 0},
+    {"agent-add-tree-file", act_agent_add_file, 1, 0},
+    {"agent-review-changes", act_agent, AGENT_REVIEW, 0},
+    {"agent-accept-change", act_agent, AGENT_ACCEPT_HUNK, 0},
+    {"agent-reject-change", act_agent, AGENT_REJECT_HUNK, 0},
+    {"agent-accept-all", act_agent, AGENT_ACCEPT_ALL, 0},
+    {"agent-reject-all", act_agent, AGENT_REJECT_ALL, 0},
+    {"accept-inline-completion", act_agent, AGENT_ACCEPT_COMPLETION, 0},
+    {"toggle-inline-completions", act_agent, AGENT_TOGGLE_COMPLETIONS, 0},
+    {"dismiss-inline-completion", act_agent, AGENT_DISMISS_COMPLETION, 0},
+    {"agent-choose-model", act_agent, AGENT_CHOOSE, 0},
+    // Extensions (phase 13).
+    {"extensions", act_ext, EXT_PANEL, 0},
+    {"install-extension", act_ext, EXT_INSTALL, 0},
+    {"reload-extensions", act_ext, EXT_RELOAD, 0},
+    {"remove-extension", act_ext, EXT_REMOVE, 0},
+    {"extension-next", act_ext, EXT_MOVE, 1},
+    {"extension-previous", act_ext, EXT_MOVE, -1},
     {"quit", act_quit, 0, 0},
 };
 
 bool app_action_exists(const char *name) {
     for (usize i = 0; i < ARRAY_LEN(k_actions); i++)
         if (!strcmp(k_actions[i].name, name)) return true;
-    return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11);
+    // "ext:" is a command of an extension; which ones exist is only known at run time.
+    return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
+           !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18);
 }
 
 u32 app_action_count(void) {
@@ -2389,6 +2708,17 @@ bool app_run_action(App *app, const char *name) {
         app_request_project(app, name + 13);
         return true;
     }
+    if (!strncmp(name, "install-extension:", 18)) {
+        ext_install_folder(app, name + 18);
+        app->dirty = true;
+        return true;
+    }
+    if (!strncmp(name, "ext:", 4)) {
+        app->dirty = true;
+        if (ext_run_action(app, name + 4)) return true;
+        app_set_status(app, "no extension offers \"%s\"", name + 4);
+        return false;
+    }
     for (usize i = 0; i < ARRAY_LEN(k_actions); i++) {
         if (strcmp(k_actions[i].name, name) != 0) continue;
         Editor *ed = app_focused_editor(app);
@@ -2416,10 +2746,19 @@ static const char *focus_context(const App *app) {
         return "git";
     case FOCUS_COMMIT:
         return "commit";
+    case FOCUS_DEBUG:
+        return "debug";
+    case FOCUS_COLLAB:
+        return "collab";
+    case FOCUS_AGENT:
+        return "agent";
+    case FOCUS_EXTENSIONS:
+        return "extensions";
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
+        if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
         return !t || t->kind == TAB_TEXT ? "editor" : t->kind == TAB_IMAGE ? "image" : "preview";
     }
     }
@@ -2446,6 +2785,10 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (app->assist.menu.open && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "completion", true, mods, key))
         return true;
+    // So does a completion shown as ghost text: Tab takes it, Escape drops it.
+    if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
+        dispatch_in(app, "ghost", true, mods, key))
+        return true;
     const char *context = focus_context(app);
     if (!strcmp(context, "terminal")) {
         // What the terminal does not keep for itself goes to the program.
@@ -2455,6 +2798,11 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     }
     // Excerpts are an editor with a few keys of their own.
     if (!strcmp(context, "excerpts")) {
+        if (dispatch_in(app, context, true, mods, key)) return true;
+        context = "editor";
+    }
+    // So is the debug console.
+    if (!strcmp(context, "debug-console")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
@@ -2510,6 +2858,12 @@ static void check_disk(App *app) {
     }
 }
 
+void app_reload_config(App *app) {
+    load_settings(app);
+    load_keymap(app);
+    app_apply_settings(app);
+}
+
 static void check_config_files(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     Str dir = config_dir(scratch.arena);
@@ -2563,14 +2917,14 @@ static void switch_project(App *app, const char *path) {
     memset((char *)app + from, 0, to - from);
     app->drag_divider = NULL;
     app->drag_tab = NULL;
-    app->drag_sidebar = false;
+    app->drag_side = 0;
     app->untitled_count = 0;
     // What the command line asked for belonged to the first project.
     app->opt.host = app->opt.join = NULL;
     app->opt.demo_peer = false;
     app->opt.start_line = 0;
     app_init_workspace(app, path);
-    if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * app->scale);
+    if (app->fonts) app_update_fonts(app);
     app_set_status(app, "opened %s", app->root);
 }
 
@@ -2689,6 +3043,10 @@ void app_tick(App *app) {
     multi_tick(app);
     project_find_tick(app);
     assist_tick(app);
+    debug_tick(app);
+    collab_tick(app);
+    agent_tick(app);
+    ext_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
@@ -2723,11 +3081,15 @@ void app_init_workspace(App *app, const char *path) {
         app->no_project = true;
     }
     assist_init(app);
+    // Extensions first: they bring languages and themes the rest may ask for.
+    ext_init(app);
+    debug_init(app);
+    collab_init(app);
+    agent_init(app);
     load_settings(app);
     load_keymap(app);
     load_theme(app);
-    app->sidebar_visible = app->settings.show_sidebar && !app->no_project;
-    app->sidebar_w = app->settings.sidebar_width * app->scale;
+    app_docks_init(app);
     app->root_pane = pane_new(NULL);
     app->active_pane = app->last_pane = app->root_pane;
     app->dock = pane_new(NULL);
@@ -2795,6 +3157,10 @@ void app_shutdown_workspace(App *app) {
     pool_wait_idle(app->pool);
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     peer_stop(app);
+    // While the tabs and documents they point into still exist.
+    agent_shutdown(app);
+    collab_shutdown(app);
+    debug_shutdown(app);
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
@@ -2818,6 +3184,7 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->tree.rows);
     array_free(&app->keymap);
     ui_layout_free(&app->layout);
+    ext_shutdown(app); // after everything that may use a language it brought
     registry_free(app->languages);
     free(app->root);
 }

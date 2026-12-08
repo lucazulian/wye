@@ -1,0 +1,90 @@
+// ai/acp: an external agent, a program that speaks the Agent Client Protocol
+// (JSON-RPC over its stdin and stdout). It does its own thinking and brings
+// its own tools; Wye shows what it says, lends it the files of the project,
+// and turns what it writes into proposed changes. Headless.
+#ifndef WYE_AI_ACP_H
+#define WYE_AI_ACP_H
+
+#include "ai/agent.h"
+
+#define ACP_MAX_OPTIONS 8
+
+typedef enum AcpState {
+    ACP_STARTING, // the program is being started and a session opened
+    ACP_READY,
+    ACP_WORKING, // a prompt is being answered
+    ACP_FAILED,
+} AcpState;
+
+// The agent asks before doing something; `request` goes back with the answer.
+typedef struct AcpQuestion {
+    u64 request; // 0: nothing is being asked
+    char title[200];
+    u32 count;
+    struct {
+        char id[64], name[80], kind[24];
+    } options[ACP_MAX_OPTIONS];
+} AcpQuestion;
+
+#define ACP_MAX_MODELS 48
+
+// The models an agent offers, when it offers a choice.
+typedef struct AcpModels {
+    u32 count;
+    i32 current; // index of the one in use; -1 when unknown
+    struct {
+        char value[96], name[96], description[120];
+    } items[ACP_MAX_MODELS];
+} AcpModels;
+
+#define ACP_MAX_OPTIONS 8
+
+// Another choice the agent offers beside the model: a mode, an effort...
+typedef struct AcpOption {
+    char id[64], name[64], category[32];
+    AcpModels choices;
+} AcpOption;
+
+typedef struct AcpAgent AcpAgent;
+
+// env gives the project folder and the files; it outlives the agent. Never
+// NULL: a program that cannot be started is an agent that has failed.
+AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[],
+                    const ToolEnv *env, const char *log, void (*wake)(void *user), void *user);
+void acp_stop(AcpAgent *a);
+// Main thread: reads what arrived, answers the agent's requests.
+void acp_poll(AcpAgent *a);
+AcpState acp_state(const AcpAgent *a);
+const char *acp_error(const AcpAgent *a);
+Transcript *acp_transcript(AcpAgent *a);
+// Sends what the person says; held back until the session is open.
+bool acp_prompt(AcpAgent *a, Str text, Str shown);
+// An image that goes with a prompt: its type ("image/png") and its bytes in base64.
+typedef struct AcpImage {
+    const char *mime;
+    Str data;
+} AcpImage;
+// The same, with images before the text. False also when the agent said it takes none.
+bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count);
+// Whether the agent said it takes images; true until it has said (its answer comes first).
+bool acp_takes_images(const AcpAgent *a);
+// Asks the agent to stop the turn under way.
+void acp_cancel(AcpAgent *a);
+// What the agent is waiting to be told, if anything.
+const AcpQuestion *acp_question(const AcpAgent *a);
+// The chosen option of the question, or NULL to refuse by cancelling.
+void acp_answer(AcpAgent *a, const char *option_id);
+// What the agent offers to choose from; count is 0 while it offers nothing.
+const AcpModels *acp_models(const AcpAgent *a);
+// Asks the agent to use another of its models, by value. False when it
+// offers no choice or that is not one of them.
+bool acp_set_model(AcpAgent *a, const char *value);
+// The agent's other choices, in its order; *count is 0 while it offers none.
+const AcpOption *acp_options(const AcpAgent *a, u32 *count);
+// Asks the agent to change one, by ids. False when it is not one it offers.
+bool acp_set_option(AcpAgent *a, const char *id, const char *value);
+// Tokens and cost as the agent reports them, and the speed of its answers
+// (always estimated: agents do not say how many tokens they wrote).
+void acp_stats(const AcpAgent *a, AiUsage *out);
+
+#endif

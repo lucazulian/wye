@@ -5,6 +5,9 @@
 #include <stdio.h>
 
 Theme g_theme;
+ThemeSpec g_theme_spec;
+Look g_look = {.cursor_blink = true, .cursor_width = 1.5f, .line_numbers = true,
+               .highlight_current_line = true, .row_padding = 4};
 
 static Color color_from_rgba(u32 v) {
     return (Color){(f32)(v >> 24) / 255.0f, (f32)((v >> 16) & 0xFF) / 255.0f,
@@ -14,51 +17,57 @@ static Color color_from_rgba(u32 v) {
 void theme_apply(const ThemeSpec *spec) {
     Color *colors = (Color *)&g_theme;
     for (u32 i = 0; i < THEME_COLOR_COUNT; i++) colors[i] = color_from_rgba(spec->colors[i]);
+    if (spec != &g_theme_spec) g_theme_spec = *spec;
+}
+
+// The theme's slot of a syntax style.
+static const Color *syntax_slot(u8 style) {
+    switch (style) {
+    case SYN_keyword:
+        return &g_theme.syn_keyword;
+    case SYN_string:
+        return &g_theme.syn_string;
+    case SYN_comment:
+        return &g_theme.syn_comment;
+    case SYN_number:
+        return &g_theme.syn_number;
+    case SYN_function:
+        return &g_theme.syn_function;
+    case SYN_type:
+        return &g_theme.syn_type;
+    case SYN_constant:
+        return &g_theme.syn_constant;
+    case SYN_property:
+        return &g_theme.syn_property;
+    case SYN_operator:
+        return &g_theme.syn_operator;
+    case SYN_punctuation:
+        return &g_theme.syn_punctuation;
+    case SYN_escape:
+        return &g_theme.syn_escape;
+    case SYN_label:
+        return &g_theme.syn_label;
+    case SYN_tag:
+        return &g_theme.syn_tag;
+    case SYN_attribute:
+        return &g_theme.syn_attribute;
+    case SYN_title:
+        return &g_theme.syn_title;
+    case SYN_emphasis:
+        return &g_theme.syn_emphasis;
+    case SYN_strong:
+        return &g_theme.syn_strong;
+    case SYN_link:
+        return &g_theme.syn_link;
+    case SYN_literal:
+        return &g_theme.syn_literal;
+    default:
+        return &g_theme.text;
+    }
 }
 
 Color theme_syntax(u8 style) {
-    switch (style) {
-    case SYN_keyword:
-        return g_theme.syn_keyword;
-    case SYN_string:
-        return g_theme.syn_string;
-    case SYN_comment:
-        return g_theme.syn_comment;
-    case SYN_number:
-        return g_theme.syn_number;
-    case SYN_function:
-        return g_theme.syn_function;
-    case SYN_type:
-        return g_theme.syn_type;
-    case SYN_constant:
-        return g_theme.syn_constant;
-    case SYN_property:
-        return g_theme.syn_property;
-    case SYN_operator:
-        return g_theme.syn_operator;
-    case SYN_punctuation:
-        return g_theme.syn_punctuation;
-    case SYN_escape:
-        return g_theme.syn_escape;
-    case SYN_label:
-        return g_theme.syn_label;
-    case SYN_tag:
-        return g_theme.syn_tag;
-    case SYN_attribute:
-        return g_theme.syn_attribute;
-    case SYN_title:
-        return g_theme.syn_title;
-    case SYN_emphasis:
-        return g_theme.syn_emphasis;
-    case SYN_strong:
-        return g_theme.syn_strong;
-    case SYN_link:
-        return g_theme.syn_link;
-    case SYN_literal:
-        return g_theme.syn_literal;
-    default:
-        return g_theme.text;
-    }
+    return *syntax_slot(style);
 }
 
 f32 text_width(FontSet *fonts, Str text) {
@@ -72,6 +81,11 @@ f32 draw_text(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color 
 }
 
 u32 theme_font_style(u8 style) {
+    // A style the theme gives this color wins.
+    u32 slot = (u32)(syntax_slot(style) - (const Color *)&g_theme);
+    u8 own = slot < THEME_COLOR_COUNT ? g_theme_spec.styles[slot] : 0;
+    if (own & THEME_STYLE_SET)
+        return ((own & THEME_STYLE_BOLD) ? FONT_BOLD : 0) | ((own & THEME_STYLE_ITALIC) ? FONT_ITALIC : 0);
     switch (style) {
     case SYN_emphasis:
         return FONT_ITALIC;

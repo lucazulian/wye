@@ -55,6 +55,19 @@ FontSet *fontset_new_shared(FontSet *other, const char *const *paths, u32 count,
 void fontset_free(FontSet *fs);
 // Changes the size and drops every cache.
 void fontset_set_size(FontSet *fs, f32 size_px);
+// Distance between baselines as a multiple of the size (0: the default, 1.45);
+// takes effect at once.
+void fontset_set_line_height(FontSet *fs, f32 factor);
+// OpenType features for shaping, HarfBuzz's syntax separated by commas:
+// "calt=0,liga=0" turns ligatures off, "ss01" turns a stylistic set on.
+// Unknown names are skipped. "" restores the font's defaults.
+void fontset_set_features(FontSet *fs, const char *features);
+
+// Finds an installed font by family name ("JetBrains Mono"), in its regular
+// style when there is one, among the usual font folders of the system and the
+// person's. A name with a '/' is a path and is returned as it is. False when
+// nothing matches.
+bool font_find(const char *name, char *out, usize cap);
 FontMetrics fontset_metrics(const FontSet *fs);
 u32 fontset_font_count(const FontSet *fs);
 

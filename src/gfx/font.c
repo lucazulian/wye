@@ -10,11 +10,15 @@
 #include FT_OUTLINE_H
 #include <hb-ft.h>
 #include <hb.h>
+#include <dirent.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <strings.h>
+#include <sys/stat.h>
 
 #define ATLAS_SIZE 2048
+#define MAX_FEATURES 16
 #define ATLAS_PAD 1
 #define MAX_FONTS 16
 #define CACHE_MAX_AGE 240 // frames a shaped line survives without being used
@@ -50,6 +54,9 @@ struct FontSet {
     u32 face_count;
     u32 variant[4]; // face index of each style of the primary font, 0 when missing
     FontMetrics metrics;
+    f32 line_factor; // 0: the default
+    hb_feature_t features[MAX_FEATURES];
+    u32 feature_count;
     hb_buffer_t *hb_buf;
 
     Map lines; // hash of the text -> CachedLine *
@@ -101,7 +108,7 @@ static void compute_metrics(FontSet *fs, f32 size_px) {
     f32 descent = -(f32)ft->size->metrics.descender / 64.0f;
     FontMetrics m;
     m.size = size_px;
-    m.line_height = roundf(size_px * 1.45f);
+    m.line_height = roundf(size_px * (fs->line_factor > 0 ? fs->line_factor : 1.45f));
     if (m.line_height < ceilf(ascent + descent)) m.line_height = ceilf(ascent + descent);
     m.baseline = roundf((m.line_height - (ascent + descent)) * 0.5f + ascent);
     m.space_width = size_px * 0.6f;
@@ -169,7 +176,8 @@ static void atlas_reset(FontSet *fs) {
     fs->atlas->shelf_h = 0;
     fs->atlas->dirty_y0 = 0;
     fs->atlas->dirty_y1 = ATLAS_SIZE;
-    fs->generation = ++fs->atlas->generation;
+    static u32 generations;
+    fs->generation = fs->atlas->generation = ++generations;
 }
 
 // Another font set sharing the atlas reset it: the cached glyphs are gone.
@@ -258,6 +266,29 @@ void fontset_set_size(FontSet *fs, f32 size_px) {
     atlas_reset(fs);
 }
 
+void fontset_set_line_height(FontSet *fs, f32 factor) {
+    factor = factor > 0 ? CLAMP(factor, 1.0f, 3.0f) : 0;
+    if (factor == fs->line_factor) return;
+    fs->line_factor = factor;
+    compute_metrics(fs, fs->metrics.size);
+}
+
+void fontset_set_features(FontSet *fs, const char *features) {
+    hb_feature_t next[MAX_FEATURES];
+    u32 count = 0;
+    for (const char *p = features ? features : ""; *p && count < MAX_FEATURES;) {
+        while (*p == ',' || *p == ' ') p++;
+        const char *end = p;
+        while (*end && *end != ',') end++;
+        if (end > p && hb_feature_from_string(p, (int)(end - p), &next[count])) count++;
+        p = end;
+    }
+    if (count == fs->feature_count && !memcmp(next, fs->features, count * sizeof next[0])) return;
+    memcpy(fs->features, next, count * sizeof next[0]);
+    fs->feature_count = count;
+    lines_clear(fs);
+}
+
 FontMetrics fontset_metrics(const FontSet *fs) {
     return fs->metrics;
 }
@@ -337,7 +368,7 @@ static void shape_run(FontSet *fs, u32 font, Str text, usize start, usize end, G
     hb_buffer_reset(fs->hb_buf);
     hb_buffer_add_utf8(fs->hb_buf, text.ptr, (int)text.len, (unsigned)start, (int)(end - start));
     hb_buffer_guess_segment_properties(fs->hb_buf);
-    hb_shape(f->hb, fs->hb_buf, NULL, 0);
+    hb_shape(f->hb, fs->hb_buf, fs->feature_count ? fs->features : NULL, fs->feature_count);
     unsigned count = 0;
     hb_glyph_info_t *info = hb_buffer_get_glyph_infos(fs->hb_buf, &count);
     hb_glyph_position_t *pos = hb_buffer_get_glyph_positions(fs->hb_buf, &count);
@@ -581,4 +612,136 @@ u32 fontset_atlas_generation(const FontSet *fs) {
 
 FontStats fontset_stats(const FontSet *fs) {
     return (FontStats){(u32)fs->glyphs.len, (u32)fs->lines.len, fs->shape_hits, fs->shape_misses};
+}
+
+// --- finding a font by name ----------------------------------------------------
+
+// Lower case, letters and digits only: "JetBrains Mono" and "JetBrainsMono-Regular" meet.
+static void squash(const char *in, usize len, char *out, usize cap) {
+    usize n = 0;
+    for (usize i = 0; i < len && in[i] && n + 1 < cap; i++) {
+        char c = in[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) out[n++] = c;
+    }
+    out[n] = 0;
+}
+
+static bool is_font_file(const char *name) {
+    const char *dot = strrchr(name, '.');
+    return dot && (!strcasecmp(dot, ".ttf") || !strcasecmp(dot, ".otf") ||
+                   !strcasecmp(dot, ".ttc") || !strcasecmp(dot, ".otc"));
+}
+
+typedef struct FontSearch {
+    char want[128];
+    char best[1024];
+    int best_rank; // lower is better; 0 when nothing yet
+    FT_Library lib;
+    bool by_family; // second pass: open the files and read their family
+    u32 visited;
+} FontSearch;
+
+// How well a file's stem matches: 1 exact, 2 "-Regular", 3 another style of the family.
+static int stem_rank(const char *want, const char *stem) {
+    usize n = strlen(want);
+    if (strncmp(stem, want, n) != 0) return 0;
+    const char *rest = stem + n;
+    if (!*rest) return 1;
+    if (!strcmp(rest, "regular") || !strcmp(rest, "book") || !strcmp(rest, "normal")) return 2;
+    if (!strcmp(rest, "medium") || !strcmp(rest, "nerdfont") || !strcmp(rest, "nerdfontregular") ||
+        !strcmp(rest, "nerdfontmonoregular") || !strcmp(rest, "nfmregular"))
+        return 3;
+    // A longer family that only starts the same ("Mono" in "JetBrainsMonoNL"):
+    // styles are words like bold or italic; anything else is a weaker match.
+    if (strstr(rest, "bold") || strstr(rest, "italic") || strstr(rest, "light") ||
+        strstr(rest, "thin") || strstr(rest, "black") || strstr(rest, "oblique") ||
+        strstr(rest, "semi") || strstr(rest, "extra"))
+        return 0;
+    return 5;
+}
+
+static void consider(FontSearch *s, const char *path, int rank) {
+    if (rank && (!s->best_rank || rank < s->best_rank)) {
+        s->best_rank = rank;
+        snprintf(s->best, sizeof s->best, "%s", path);
+    }
+}
+
+static void search_dir(FontSearch *s, const char *dir, int depth) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL && s->visited < 20000 && s->best_rank != 1) {
+        if (e->d_name[0] == '.') continue;
+        char path[1024];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        s->visited++;
+        if (S_ISDIR(st.st_mode)) {
+            if (depth < 4) search_dir(s, path, depth + 1);
+            continue;
+        }
+        if (!is_font_file(e->d_name)) continue;
+        if (!s->by_family) {
+            char stem[256];
+            const char *dot = strrchr(e->d_name, '.');
+            squash(e->d_name, (usize)(dot - e->d_name), stem, sizeof stem);
+            consider(s, path, stem_rank(s->want, stem));
+            continue;
+        }
+        FT_Face face;
+        if (FT_New_Face(s->lib, path, 0, &face) != 0) continue;
+        char family[256];
+        squash(face->family_name ? face->family_name : "", 255, family, sizeof family);
+        bool regular = !(face->style_flags & (FT_STYLE_FLAG_BOLD | FT_STYLE_FLAG_ITALIC));
+        if (!strcmp(family, s->want)) consider(s, path, regular ? 2 : 4);
+        FT_Done_Face(face);
+    }
+    closedir(d);
+}
+
+bool font_find(const char *name, char *out, usize cap) {
+    if (!name || !*name) return false;
+    if (strchr(name, '/')) {
+        snprintf(out, cap, "%s", name);
+        return true;
+    }
+    FontSearch *s = calloc(1, sizeof *s);
+    ASSERT(s);
+    squash(name, strlen(name), s->want, sizeof s->want);
+    if (!s->want[0]) {
+        free(s);
+        return false;
+    }
+    const char *home = getenv("HOME");
+    char dirs[8][512];
+    u32 n = 0;
+#ifdef __APPLE__
+    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/Library/Fonts", home);
+    snprintf(dirs[n++], sizeof dirs[0], "/Library/Fonts");
+    snprintf(dirs[n++], sizeof dirs[0], "/System/Library/Fonts");
+#else
+    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/.local/share/fonts", home);
+    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/.fonts", home);
+    snprintf(dirs[n++], sizeof dirs[0], "/usr/local/share/fonts");
+    snprintf(dirs[n++], sizeof dirs[0], "/usr/share/fonts");
+#endif
+    // By file name first, which is quick; then by the family the files declare.
+    for (u32 i = 0; i < n && s->best_rank != 1; i++) search_dir(s, dirs[i], 0);
+    if (!s->best_rank || s->best_rank > 3) {
+        if (FT_Init_FreeType(&s->lib) == 0) {
+            int before = s->best_rank;
+            s->by_family = true;
+            s->visited = 0;
+            for (u32 i = 0; i < n && s->best_rank != 2; i++) search_dir(s, dirs[i], 0);
+            FT_Done_FreeType(s->lib);
+            UNUSED(before);
+        }
+    }
+    bool found = s->best_rank != 0;
+    if (found) snprintf(out, cap, "%s", s->best);
+    free(s);
+    return found;
 }

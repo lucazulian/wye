@@ -26,6 +26,8 @@ typedef enum EventKind {
     EV_TIMER,
     EV_WAKE,      // window_wake was called from another thread
     EV_FILE_DROP, // a path dropped on the window, or chosen in an open dialog
+    EV_FILE_DRAG, // something being dragged over the window, at x, y; no path yet
+    EV_FILE_DRAG_END, // the drag was dropped or left the window
     EV_ACTION,    // chosen from the menu bar: text is the action's name
 } EventKind;
 
@@ -69,7 +71,8 @@ typedef struct Event {
     bool repeat;
     // EV_TEXT, EV_FILE_DROP (path)
     char text[1024];
-    // EV_MOUSE_* and EV_SCROLL: position in framebuffer pixels
+    // EV_MOUSE_*, EV_SCROLL and EV_FILE_DRAG: position in framebuffer pixels.
+    // EV_FILE_DROP: where the file was dropped, or -1, -1 for a file chosen in a dialog
     f32 x, y;
     u32 button; // 1 left, 2 middle, 3 right
     u32 clicks;
@@ -114,6 +117,15 @@ void window_set_icon(Window *window, const u8 *rgba, int width, int height);
 // Tells the input method where the text cursor is (framebuffer pixels), so
 // its candidate window appears next to it.
 void window_set_ime_rect(Window *window, f32 x, f32 y, f32 w, f32 h);
+
+// The shape of the pointer, for what is under it.
+typedef enum MouseCursor {
+    MOUSE_ARROW,
+    MOUSE_RESIZE_COLUMNS, // a vertical edge, dragged left and right
+    MOUSE_RESIZE_ROWS,    // a horizontal edge, dragged up and down
+    MOUSE_CURSOR_COUNT
+} MouseCursor;
+void window_set_cursor(Window *window, MouseCursor cursor);
 
 // Fires EV_TIMER events with the returned id every interval_ms until removed.
 u32 window_timer_add(Window *window, u32 interval_ms);

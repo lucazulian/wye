@@ -39,12 +39,12 @@ include_directories(src)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/base64.c
   src/base/png.c src/base/svg.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
-  src/platform/process.c src/platform/pty.c)
+  src/platform/process.c src/platform/pty.c src/platform/socket.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
@@ -97,6 +97,8 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-go-mod/src/parser.c
   third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
   third_party/tree-sitter-make/src/parser.c
+  third_party/tree-sitter-cmake/src/parser.c third_party/tree-sitter-cmake/src/scanner.c
+  third_party/tree-sitter-awk/src/parser.c third_party/tree-sitter-awk/src/scanner.c
   third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's, Gleam's and OCaml's two.
@@ -224,6 +226,16 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_dockerfile_indents ${Q}/dockerfile/indents.scm
   k_query_dockerfile_outline ${Q}/dockerfile/outline.scm
   k_query_makefile_highlights ${TP}/tree-sitter-make/queries/highlights.scm
+  k_query_cmake_highlights ${TP}/tree-sitter-cmake/queries/highlights.scm
+  k_query_cmake_folds ${Q}/cmake/folds.scm
+  k_query_cmake_indents ${Q}/cmake/indents.scm
+  k_query_cmake_outline ${Q}/cmake/outline.scm
+  k_query_awk_highlights ${Q}/awk/highlights.scm
+  k_query_awk_folds ${Q}/awk/folds.scm
+  k_query_awk_indents ${Q}/awk/indents.scm
+  k_query_awk_outline ${Q}/awk/outline.scm
+  k_query_makefile_injections ${Q}/makefile/injections.scm
+  k_query_makefile_runnables ${Q}/makefile/runnables.scm
   k_query_makefile_folds ${Q}/makefile/folds.scm
   k_query_makefile_indents ${Q}/makefile/indents.scm
   k_query_makefile_outline ${Q}/makefile/outline.scm
@@ -252,7 +264,7 @@ target_link_libraries(wye_editor PUBLIC wye_display)
 
 # A grammar built as a shared library, to test loading grammars at run time.
 add_library(test_grammar_json MODULE third_party/tree-sitter-json/src/parser.c)
-target_compile_options(test_grammar_json PRIVATE -w)
+target_compile_options(test_grammar_json PRIVATE -w -fno-sanitize=all) # see test_grammar_quill
 set(GRAMMAR_DIR ${CMAKE_BINARY_DIR}/test-grammars/json)
 set_target_properties(test_grammar_json PROPERTIES PREFIX "" OUTPUT_NAME "json"
                       LIBRARY_OUTPUT_DIRECTORY ${GRAMMAR_DIR})
@@ -272,15 +284,72 @@ file(WRITE ${INJECT_DIR}/language.json
 file(WRITE ${GRAMMAR_DIR}/language.json
      "{ \"name\": \"json\", \"extensions\": [\"json\", \"jsonc\"], \"library\": \"json${CMAKE_SHARED_MODULE_SUFFIX}\", \"indent_width\": 2 }\n")
 
+# An extension for `make smoke-ext` and the tests: the JSON grammar again,
+# under the name of a language Wye does not know, with the example's commands.
+if(APPLE)
+  set(EXT_LIBRARY_SUFFIX ".dylib")
+else()
+  set(EXT_LIBRARY_SUFFIX ".so")
+endif()
+set(TEST_EXT_DIR ${CMAKE_BINARY_DIR}/test-extension/quill)
+add_library(test_grammar_quill MODULE third_party/tree-sitter-json/src/parser.c)
+# Not instrumented, as the grammars built into Wye are not: the tests load and
+# close these libraries more than once, and ASan loses track of the globals of
+# an instrumented library that is closed and opened again.
+target_compile_options(test_grammar_quill PRIVATE -w -fno-sanitize=all)
+target_compile_definitions(test_grammar_quill PRIVATE tree_sitter_json=tree_sitter_quill)
+set_target_properties(test_grammar_quill PROPERTIES PREFIX "" OUTPUT_NAME "quill"
+                      SUFFIX "${EXT_LIBRARY_SUFFIX}"
+                      LIBRARY_OUTPUT_DIRECTORY ${TEST_EXT_DIR}/grammar)
+file(MAKE_DIRECTORY ${TEST_EXT_DIR}/queries ${TEST_EXT_DIR}/themes)
+configure_file(queries/json/highlights.scm ${TEST_EXT_DIR}/queries/highlights.scm COPYONLY)
+configure_file(queries/json/outline.scm ${TEST_EXT_DIR}/queries/outline.scm COPYONLY)
+configure_file(extensions/example/example.wasm ${TEST_EXT_DIR}/commands.wasm COPYONLY)
+set(WYE_FAKE_LSP ${CMAKE_BINARY_DIR}/fake_lsp)
+configure_file(tests/data/quill-extension.json ${TEST_EXT_DIR}/extension.json @ONLY)
+configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COPYONLY)
+
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
-# A buffer shared between two processes over a socket (phase 11 grows from it).
-add_library(wye_collab STATIC src/collab/share.c)
-target_link_libraries(wye_collab PUBLIC wye_text)
+# Collaboration (phase 11): a buffer shared over a socket, and what the
+# network needs around it.
+add_library(wye_collab STATIC src/collab/share.c
+  src/collab/net.c src/collab/crypto.c src/collab/relay.c src/collab/session.c
+  src/collab/hosting.c)
+target_link_libraries(wye_collab PUBLIC wye_language wye_workspace)
+# The relay, and a host without a window (remote development). Headless: they
+# build on a server that has neither a display nor the graphics libraries.
+add_executable(wye-relay src/collab/relay_main.c)
+target_link_libraries(wye-relay PRIVATE wye_collab)
+add_executable(wye-host src/collab/host_main.c)
+target_link_libraries(wye-host PRIVATE wye_collab)
+# Relay, host and guests as real processes typing at each other: make collab-soak.
+add_executable(collab_soak tests/collab_soak.c)
+target_link_libraries(collab_soak PRIVATE wye_collab)
+
+# The debug adapter client (phase 10).
+add_library(wye_debug STATIC
+  src/debug/dap.c src/debug/dap_config.c)
+target_link_libraries(wye_debug PUBLIC wye_language)
+
+# HTTP, model providers and MCP (phase 12).
+add_library(wye_ai STATIC
+  src/ai/http.c src/ai/spawn.c src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c
+  src/ai/acp.c)
+target_link_libraries(wye_ai PUBLIC wye_language wye_workspace)
+
+# The WebAssembly interpreter and the extension loader (phase 13).
+add_library(wye_ext STATIC
+  src/ext/wasm.c src/ext/extension.c)
+target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
+
+# Everything of phases 10 to 13 that runs without a window.
+add_library(wye_later INTERFACE)
+target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -291,6 +360,22 @@ enable_testing()
 # A scripted language server the tests talk to as a real child process.
 add_executable(fake_lsp tests/fake_lsp.c)
 target_link_libraries(fake_lsp PRIVATE wye_language)
+
+# A scripted debug adapter, likewise.
+add_executable(fake_dap tests/fake_dap.c)
+target_link_libraries(fake_dap PRIVATE wye_language)
+
+# The debugger against a real lldb-dap: make dap.
+add_executable(dap_check tests/dap_check.c)
+target_link_libraries(dap_check PRIVATE wye_debug)
+
+# The same for phase 12: a scripted model, MCP server and external agent.
+add_executable(fake_model tests/fake_model.c)
+target_link_libraries(fake_model PRIVATE wye_base)
+add_executable(fake_mcp tests/fake_mcp.c)
+target_link_libraries(fake_mcp PRIVATE wye_base)
+add_executable(fake_acp tests/fake_acp.c)
+target_link_libraries(fake_acp PRIVATE wye_base)
 
 # The client against a real clangd, on Wye's own sources: make lsp.
 add_executable(lsp_check tests/lsp_check.c)
@@ -307,6 +392,10 @@ add_executable(wye_tests
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c
+  tests/test_dap.c
+  tests/test_net.c
+  tests/test_ai.c
+  tests/test_ext.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -314,19 +403,27 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_GRAMMAR_DIR="${CMAKE_BINARY_DIR}/test-grammars"
   WYE_TEST_INJECT_DIR="${CMAKE_BINARY_DIR}/test-grammars-inject"
   WYE_FAKE_LSP="$<TARGET_FILE:fake_lsp>"
+  WYE_FAKE_DAP="$<TARGET_FILE:fake_dap>"
+  WYE_FAKE_MODEL="$<TARGET_FILE:fake_model>"
+  WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
+  WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
+  WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-add_dependencies(wye_tests test_grammar_json fake_lsp)
-target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term wye_collab)
+add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
+add_dependencies(wye_tests fake_dap)
+add_dependencies(wye_tests fake_model fake_mcp fake_acp)
+target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term wye_later)
 add_test(NAME unit COMMAND wye_tests)
 
 # --- Fuzz targets -------------------------------------------------------------
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi)
+foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
+        dap net http wasm)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
-  target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term)
+  target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
   if(WYE_LIBFUZZER)
     target_compile_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
     target_link_options(fuzz_${target} PRIVATE -fsanitize=fuzzer)
@@ -403,6 +500,10 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
                  src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/multi.c
                  src/app/terminal.c src/app/git.c src/app/status_bar.c
+                 src/app/debug.c
+                 src/app/collab.c
+                 src/app/agent.c
+                 src/app/extensions.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)
@@ -418,6 +519,6 @@ if(WYE_BUILD_APP)
     COMMENT "Looking up the commit" VERBATIM)
   add_dependencies(wye wye_version)
   target_include_directories(wye PRIVATE ${CMAKE_BINARY_DIR}/generated)
-  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_term wye_collab wye_window
+  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_term wye_later wye_window
                         wye_gfx)
 endif()

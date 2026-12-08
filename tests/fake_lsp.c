@@ -167,6 +167,16 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
     if (str_eq(method, S("fake/crash"))) exit(9);
     if (str_eq(method, S("textDocument/diagnostic")))
         return str_fmt(a, "{\"kind\":\"full\",\"items\":[%.*s]}", STR_ARG(problems(a, d)));
+    // What elixir-ls says about a module, to see Markdown laid out.
+    if (str_eq(method, S("textDocument/hover")) && str_eq(word_at(a, &d->text, at), S("Jason")))
+        return S("{\"contents\":{\"kind\":\"markdown\",\"value\":\"```elixir\\nJason\\n```\\n\\n"
+                 "*module* [View on hexdocs](https://hexdocs.pm/jason/1.4.5/Jason.html)\\n\\n"
+                 "**Application** jason\\n\\n### Documentation\\n\\n"
+                 "A blazing fast JSON parser and generator in pure Elixir.\\n\\n"
+                 "- `decode/2` reads\\n- `encode/2` writes\\n\\n"
+                 "1. one\\n2. two\\n3. three\\n4. four\\n5. five\\n6. six\\n7. seven\\n"
+                 "8. eight\\n9. nine\\n10. ten\\n11. eleven\\n12. twelve\\n13. thirteen\\n"
+                 "14. fourteen\\n15. fifteen\\n16. the last line\"}}");
     if (str_eq(method, S("textDocument/hover")))
         return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"word %.*s\"}}",
                        STR_ARG(word_at(a, &d->text, at)));

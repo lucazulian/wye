@@ -46,12 +46,77 @@ static const char *const k_font_candidates[] = {
 #endif
 };
 
+// What the settings' font names were found as: the text's font and its fallbacks.
+static char g_text_paths[5][1024];
+static u32 g_text_count;
+
 u32 app_font_paths(App *app, const char **out, u32 max) {
+    UNUSED(app);
     u32 n = 0;
-    if (app->settings.font[0]) out[n++] = app->settings.font;
+    for (u32 i = 0; i < g_text_count && n < max; i++) out[n++] = g_text_paths[i];
     for (usize i = 0; i < ARRAY_LEN(k_font_candidates) && n < max; i++)
         out[n++] = k_font_candidates[i];
     return n;
+}
+
+// Finds a font of the settings, saying so when it is not there.
+static bool resolve_font(App *app, const char *name, char *out, usize cap) {
+    if (!name[0]) return false;
+    if (font_find(name, out, cap) && os_file_info(out).exists) return true;
+    app_set_status(app, "font \"%s\" not found; using the built-in one", name);
+    return false;
+}
+
+static void free_fonts(App *app) {
+    markdown_shutdown(); // its sets draw into the atlas of these
+    if (app->ui_fonts != app->fonts) fontset_free(app->ui_fonts);
+    fontset_free(app->fonts);
+    app->fonts = app->ui_fonts = NULL;
+}
+
+bool app_update_fonts(App *app) {
+    static char key[2048];
+    const Settings *s = &app->settings;
+    char now[2048];
+    snprintf(now, sizeof now, "%s|%s|%s|%s|%s|%s|%d", s->font, s->font_fallbacks[0],
+             s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3], s->ui_font,
+             s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0]);
+    f32 size = s->font_size * app->scale;
+    f32 ui_size = (s->ui_font_size > 0 ? s->ui_font_size : s->font_size) * app->scale;
+    if (!app->fonts || strcmp(now, key) != 0) {
+        snprintf(key, sizeof key, "%s", now);
+        g_text_count = 0;
+        if (resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
+        for (u32 i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
+            if (resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
+                             sizeof g_text_paths[0]))
+                g_text_count++;
+        const char *paths[ARRAY_LEN(g_text_paths) + ARRAY_LEN(k_font_candidates)];
+        u32 count = app_font_paths(app, paths, ARRAY_LEN(paths));
+        FontSet *fonts = fontset_new(paths, count, size);
+        if (!fonts) return app->fonts != NULL;
+        free_fonts(app);
+        app->fonts = app->ui_fonts = fonts;
+        bool own_ui = s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0];
+        if (own_ui) {
+            char ui_path[1024];
+            const char *ui_paths[1 + ARRAY_LEN(paths)];
+            u32 n = 0;
+            if (resolve_font(app, s->ui_font, ui_path, sizeof ui_path)) ui_paths[n++] = ui_path;
+            for (u32 i = 0; i < count; i++) ui_paths[n++] = paths[i];
+            FontSet *ui = fontset_new_shared(fonts, ui_paths, n, ui_size);
+            if (ui) app->ui_fonts = ui;
+        }
+    }
+    if (fontset_metrics(app->fonts).size != size) fontset_set_size(app->fonts, size);
+    fontset_set_line_height(app->fonts, s->line_height);
+    fontset_set_features(app->fonts, s->font_features);
+    if (app->ui_fonts != app->fonts) {
+        if (fontset_metrics(app->ui_fonts).size != ui_size) fontset_set_size(app->ui_fonts, ui_size);
+        fontset_set_features(app->ui_fonts, s->ui_font_features);
+    }
+    app->dirty = true;
+    return true;
 }
 
 static void wake_main(void *user) {
@@ -62,9 +127,10 @@ static void sync_size(App *app) {
     f32 scale;
     window_size(app->window, &app->fb_w, &app->fb_h, &scale);
     if (scale != app->scale) {
-        if (app->scale > 0) app->sidebar_w *= scale / app->scale;
+        for (u32 i = 0; i < SIDE_DOCKS && app->scale > 0; i++)
+            app->docks[i].size *= scale / app->scale;
         app->scale = scale;
-        if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * scale);
+        if (app->fonts) app_update_fonts(app);
     }
     app->dirty = true;
 }
@@ -90,6 +156,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
 
 static void draw_frame(App *app) {
     fontset_begin_frame(app->fonts);
+    if (app->ui_fonts != app->fonts) fontset_begin_frame(app->ui_fonts);
     u32 generation = fontset_atlas_generation(app->fonts);
     gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
     panels_draw(app);
@@ -109,8 +176,47 @@ static void draw_frame(App *app) {
 
 // --- input ----------------------------------------------------------------------
 
+// Fingers on a trackpad never move along one axis only, and text that slides
+// sideways while it is read down is a nuisance. A gesture keeps to
+// the axis it began on until it clearly turns; from then on it is free.
+static void scroll_keep_axis(App *app, f32 *dx, f32 *dy) {
+    f32 x = fabsf(*dx), y = fabsf(*dy);
+    if (x == 0 && y == 0) return; // the system's "about to scroll"
+    u64 now = os_now_ns();
+    if (now - app->scroll_ns > 28000000ull) {
+        app->scroll_axis = 0;
+        app->scroll_begun = false;
+        app->scroll_sum_x = app->scroll_sum_y = 0;
+    }
+    if (!app->scroll_begun) {
+        // The first events of a gesture are a pixel or less and say little:
+        // the axis is the one most of the distance so far went along, and is
+        // settled once the fingers have moved enough to tell.
+        app->scroll_sum_x += x;
+        app->scroll_sum_y += y;
+        app->scroll_axis = app->scroll_sum_x > app->scroll_sum_y ? 2 : 1;
+        app->scroll_begun = app->scroll_sum_x + app->scroll_sum_y >= 8 * app->scale;
+    } else if (MAX(x, y) >= 6 * app->scale) {
+        if (app->scroll_axis == 1 && x >= y * 1.9f) app->scroll_axis = 0;
+        if (app->scroll_axis == 2 && y >= x * 1.9f) app->scroll_axis = 0;
+    }
+    app->scroll_ns = now;
+    if (app->scroll_axis == 1) *dx = 0;
+    if (app->scroll_axis == 2) *dy = 0;
+}
+
 static void handle_event(App *app, const Event *ev) {
+    // The settings may turn the direction of scrolling around, for everything at once.
+    Event flipped;
+    if (ev->kind == EV_SCROLL &&
+        (app->settings.scroll_invert_vertical || app->settings.scroll_invert_horizontal)) {
+        flipped = *ev;
+        if (app->settings.scroll_invert_vertical) flipped.scroll_y = -flipped.scroll_y;
+        if (app->settings.scroll_invert_horizontal) flipped.scroll_x = -flipped.scroll_x;
+        ev = &flipped;
+    }
     if (about_event(app, ev)) return;
+    collab_input(app, ev); // doing something ends following somebody
     Tab *tab = app_active_tab(app);
     switch (ev->kind) {
     case EV_QUIT:
@@ -124,6 +230,7 @@ static void handle_event(App *app, const Event *ev) {
         break;
     case EV_SCROLL: {
         app->dirty = true;
+        if (assist_scroll(app, ev)) break;
         assist_close(app);
         menus_close(app);
         Picker *p = &app->picker;
@@ -131,11 +238,27 @@ static void handle_event(App *app, const Event *ev) {
             if (ev->scroll_y != 0) picker_move(app, ev->scroll_y > 0 ? 1 : -1);
             break;
         }
-        if (app->sidebar_visible && rect_contains(app->sidebar_rect, ev->x, ev->y)) {
-            if (app->sidebar_git)
+        SideDock *under = app_dock_at(app, ev->x, ev->y);
+        if (under) {
+            switch (under->side) {
+            case SIDE_GIT:
                 app->git.scroll += ev->scroll_y;
-            else
+                break;
+            case SIDE_DEBUG:
+                debug_panel_scroll(app, ev->scroll_y);
+                break;
+            case SIDE_COLLAB:
+                collab_panel_scroll(app, ev->scroll_y);
+                break;
+            case SIDE_AGENT:
+                agent_panel_scroll(app, ev->scroll_y);
+                break;
+            case SIDE_EXTENSIONS:
+                ext_panel_scroll(app, ev->scroll_y);
+                break;
+            default:
                 app->tree.scroll += ev->scroll_y;
+            }
             break;
         }
         // The pane under the pointer scrolls, focused or not.
@@ -151,10 +274,13 @@ static void handle_event(App *app, const Event *ev) {
         }
         EditorView *view = &pane->tabs.items[pane->active]->view;
         // A trackpad already delivers smooth motion; a wheel notch is animated.
-        if (ev->mods & MOD_SHIFT)
+        if (ev->mods & MOD_SHIFT) {
             eview_scroll_by(view, ev->scroll_y, 0, !ev->scroll_precise);
-        else
-            eview_scroll_by(view, ev->scroll_x, ev->scroll_y, !ev->scroll_precise);
+        } else {
+            f32 dx = ev->scroll_x, dy = ev->scroll_y;
+            if (ev->scroll_precise) scroll_keep_axis(app, &dx, &dy);
+            eview_scroll_by(view, dx, dy, !ev->scroll_precise);
+        }
         break;
     }
     case EV_KEY_DOWN:
@@ -224,14 +350,36 @@ static void handle_event(App *app, const Event *ev) {
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
+        if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
+        if (app->tree_press) {
+            // A file of the tree on its way to the agent panel.
+            SideDock *under = app_dock_at(app, ev->x, ev->y);
+            agent_drop_hover(app, under && under->side == SIDE_AGENT);
+        }
         if (app->drag_dock) {
-            app->dock_h = app->panes_rect.y + app->panes_rect.h - ev->y;
+            RectF all = app->panes_rect;
+            switch (app_panel_dock(app, PANEL_TERMINAL)) {
+            case DOCK_TOP: app->dock_h = ev->y - all.y; break;
+            case DOCK_LEFT: app->dock_h = ev->x - all.x; break;
+            case DOCK_RIGHT: app->dock_h = all.x + all.w - ev->x; break;
+            default: app->dock_h = all.y + all.h - ev->y;
+            }
             app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL) {
             terminal_mouse(app, app->drag_tab, ev);
             app->dirty = true;
-        } else if (app->drag_sidebar) {
-            app->sidebar_w = CLAMP(ev->x, 120 * app->scale, (f32)app->fb_w * 0.6f);
+        } else if (app->drag_side) {
+            SideDock *d = &app->docks[app->drag_side - 1];
+            RectF r = d->rect;
+            switch (app->drag_side) {
+            case DOCK_LEFT: d->size = ev->x - r.x; break;
+            case DOCK_RIGHT: d->size = r.x + r.w - ev->x; break;
+            case DOCK_TOP: d->size = ev->y - r.y; break;
+            default: d->size = r.y + r.h - ev->y;
+            }
+            bool across = app->drag_side == DOCK_TOP || app->drag_side == DOCK_BOTTOM;
+            d->size = across ? CLAMP(d->size, 80 * app->scale, (f32)app->fb_h * 0.6f)
+                             : CLAMP(d->size, 120 * app->scale, (f32)app->fb_w * 0.6f);
             app->dirty = true;
         } else if (app->drag_divider) {
             Pane *p = app->drag_divider;
@@ -246,6 +394,7 @@ static void handle_event(App *app, const Event *ev) {
             eview_mouse_drag(&app->drag_tab->view, ev->x, ev->y);
             app->dirty = true;
         }
+        window_set_cursor(app->window, panels_cursor_at(app, ev->x, ev->y));
         break;
     }
     case EV_MOUSE_UP:
@@ -258,12 +407,32 @@ static void handle_event(App *app, const Event *ev) {
         }
         app->drag_tab = NULL;
         app->drag_divider = NULL;
-        app->drag_sidebar = false;
+        app->drag_side = 0;
+        agent_drop_hover(app, false);
+        if (app->tree_press) {
+            u32 row = app->tree_press - 1;
+            app->tree_press = 0;
+            tree_release(app, row, ev->x, ev->y);
+        }
         app->dirty = true;
+        window_set_cursor(app->window, panels_cursor_at(app, ev->x, ev->y));
+        break;
+    case EV_FILE_DRAG: {
+        SideDock *under = app_dock_at(app, ev->x, ev->y);
+        agent_drop_hover(app, under && under->side == SIDE_AGENT);
+        break;
+    }
+    case EV_FILE_DRAG_END:
+        agent_drop_hover(app, false);
         break;
     case EV_FILE_DROP:
         // A folder becomes the project; a file opens in the current one.
-        if (os_file_info(ev->text).is_dir) {
+        if (os_file_info(ev->text).is_dir && ext_take_folder(app, ev->text)) break;
+        SideDock *onto = app_dock_at(app, ev->x, ev->y);
+        if (onto && onto->side == SIDE_AGENT) {
+            // On the agent panel a file is for the agent to read.
+            agent_add_file(app, ev->text);
+        } else if (os_file_info(ev->text).is_dir) {
             app_request_project(app, ev->text);
         } else {
             app_open_path(app, ev->text);
@@ -287,6 +456,7 @@ static void handle_event(App *app, const Event *ev) {
 //
 //   key cmd-shift-p        a key press (names as in the keymap)
 //   text some words        committed text; \n and \t are understood
+//   text-file PATH         the same, with the first line of a file (an invitation)
 //   click X Y [N] [mods]   a press and release at X,Y (points), N clicks
 //   drag X1 Y1 X2 Y2       press, move, release
 //   rclick X Y             a press of the right button
@@ -295,8 +465,13 @@ static void handle_event(App *app, const Event *ev) {
 //   scroll X Y DY          scroll by DY points at X,Y
 //   action NAME            run a named action directly
 //   wait MS                let time pass (and frames draw)
-//   wait-for TEXT          wait until the active file contains TEXT (20 s at most)
+//   wait-for TEXT          wait until the active file contains TEXT (20 s at most);
+//                          \n is understood
+//   wait-debug TEXT        wait until the debugger's state, as text, contains TEXT
+//   debug-state PATH       write that text to a file
 //   shot PATH              save a screenshot (BMP) of the next frame
+//   dump-syntax PATH       write the active file's language, how many colored
+//                          spans its text has, and the theme's background
 //   quit                   exit without asking
 // Lines starting with # are comments.
 
@@ -305,6 +480,7 @@ typedef struct Script {
     usize pos;
     u64 wait_until_ns;
     char expect[128]; // text waited for, until wait_until_ns
+    bool expect_debug; // in the debugger's state rather than in the active file
     char shot[512];   // screenshot to take after the next frame
     bool active;
 } Script;
@@ -338,6 +514,10 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
                  {"escape", KEY_ESCAPE},
                  {"space", ' '},
                  {"f2", KEY_F2},
+                 {"f5", KEY_F5},
+                 {"f9", KEY_F9},
+                 {"f10", KEY_F10},
+                 {"f11", KEY_F11},
                  {"f7", KEY_F7},
                  {"f8", KEY_F8},
                  {"f12", KEY_F12}};
@@ -390,6 +570,7 @@ static bool script_waits(App *app, Script *s) {
         ArenaMark scratch = scratch_begin(NULL);
         Tab *t = app_active_tab(app);
         Str text = t ? rope_to_str(buf_text(t->od->doc->buf), scratch.arena) : S("");
+        if (s->expect_debug) text = debug_state_text(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
         if (!found && app->now_ns < s->wait_until_ns) return true;
@@ -398,6 +579,32 @@ static bool script_waits(App *app, Script *s) {
         s->wait_until_ns = 0;
     }
     return app->now_ns < s->wait_until_ns;
+}
+
+// What a person would see of the syntax, as something a test can compare.
+static void script_dump_syntax(App *app, const char *path) {
+    Tab *t = app_text_tab(app);
+    FILE *f = fopen(path, "w");
+    if (!f || !t) {
+        fprintf(stderr, "script: cannot dump the syntax to \"%s\"\n", path);
+        if (f) fclose(f);
+        return;
+    }
+    const Language *lang = app_doc_language(app, t->od);
+    u32 len = buf_len(t->od->doc->buf), spans = 0;
+    u8 *styles = calloc(len + 1, 1);
+    if (t->od->syntax && styles) {
+        syntax_parse_now(t->od->syntax);
+        syntax_highlight(t->od->syntax, 0, len, styles);
+    }
+    for (u32 i = 0; styles && i < len; i++)
+        spans += styles[i] != SYN_none && (i == 0 || styles[i] != styles[i - 1]);
+    free(styles);
+    fprintf(f, "language %.*s\nspans %u\nbackground #%02x%02x%02x\n",
+            STR_ARG(lang ? language_name(lang) : S("plain text")), spans,
+            (int)lroundf(g_theme.background.r * 255), (int)lroundf(g_theme.background.g * 255),
+            (int)lroundf(g_theme.background.b * 255));
+    fclose(f);
 }
 
 // Runs the next command. Returns false when the script is finished.
@@ -425,8 +632,18 @@ static bool script_step(App *app, Script *s) {
                 handle_event(app, &ev);
             else
                 fprintf(stderr, "script: bad key \"%s\"\n", arg);
-        } else if (!strcmp(cmd, "text")) {
+        } else if (!strcmp(cmd, "text") || !strcmp(cmd, "text-file")) {
             Event ev = {.kind = EV_TEXT};
+            char line_of_file[sizeof ev.text] = "";
+            if (cmd[4]) {
+                FILE *f = fopen(arg, "r");
+                if (f && fgets(line_of_file, sizeof line_of_file, f))
+                    line_of_file[strcspn(line_of_file, "\n")] = 0;
+                else
+                    fprintf(stderr, "script: cannot read %s\n", arg);
+                if (f) fclose(f);
+                arg = line_of_file;
+            }
             usize o = 0;
             for (const char *p = arg; *p && o + 1 < sizeof ev.text; p++) {
                 if (p[0] == '\\' && p[1] == 'n')
@@ -484,11 +701,12 @@ static bool script_step(App *app, Script *s) {
             sscanf(arg, "%f %f", &x, &y);
             script_mouse(app, EV_MOUSE_MOVE, x, y, 0, 0);
         } else if (!strcmp(cmd, "scroll")) {
-            f32 x = 0, y = 0, dy = 0;
-            sscanf(arg, "%f %f %f", &x, &y, &dy);
+            f32 x = 0, y = 0, dy = 0, dx = 0; // sideways when a fourth number is given
+            sscanf(arg, "%f %f %f %f", &x, &y, &dy, &dx);
             Event ev = {.kind = EV_SCROLL,
                         .x = x * app->scale,
                         .y = y * app->scale,
+                        .scroll_x = dx * app->scale,
                         .scroll_y = dy * app->scale,
                         .scroll_precise = true};
             handle_event(app, &ev);
@@ -496,9 +714,21 @@ static bool script_step(App *app, Script *s) {
             app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
             s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
-        } else if (!strcmp(cmd, "wait-for")) {
+        } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
+            s->expect_debug = cmd[5] == 'd';
+            // "\n" is a line break here too, as in `text`.
+            for (char *p = s->expect; (p = strstr(p, "\\n")) != NULL; p++) {
+                *p = '\n';
+                memmove(p + 1, p + 2, strlen(p + 2) + 1);
+            }
             s->wait_until_ns = app->now_ns + 20000000000ull;
+        } else if (!strcmp(cmd, "debug-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, debug_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "dump-syntax")) {
+            script_dump_syntax(app, arg);
         } else if (!strcmp(cmd, "shot")) {
             snprintf(s->shot, sizeof s->shot, "%s", arg);
         } else if (!strcmp(cmd, "quit")) {
@@ -664,10 +894,7 @@ int main(int argc, char **argv) {
     pool_set_wake(app.pool, wake_main, app.window);
     app_init_workspace(&app, app.opt.path);
 
-    const char *paths[ARRAY_LEN(k_font_candidates) + 1];
-    u32 path_count = app_font_paths(&app, paths, ARRAY_LEN(paths));
-    app.fonts = fontset_new(paths, path_count, app.settings.font_size * app.scale);
-    if (!app.fonts) {
+    if (!app_update_fonts(&app)) {
         fprintf(stderr, "wye: no usable font found; set \"font\" in settings.json\n");
         return 1;
     }

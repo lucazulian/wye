@@ -11,6 +11,7 @@
 
 struct LanguageRegistry {
     Array(Language *) langs;
+    Array(Language *) retired; // taken out, but trees may still use them
     u32 query_errors;
     pthread_mutex_t mutex; // guards the first-use compilation of queries
 };
@@ -194,6 +195,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
                     const char *v = ts_query_string_value_for_id(q, steps[s + 2].value_id, &vl);
                     if (str_eq((Str){k, kl}, S("injection.language")))
                         info->injection_language = (Str){v, vl};
+                    if (str_eq((Str){k, kl}, S("run.command"))) info->run_command = (Str){v, vl};
                 }
                 if (str_eq(name, S("set!")) && argc == 2 && ARG_STR(1)) {
                     u32 kl;
@@ -238,6 +240,7 @@ static void language_free(Language *lang) {
     query_free(&lang->folds);
     query_free(&lang->indents);
     query_free(&lang->outline);
+    query_free(&lang->runnables);
     for (usize i = 0; i < lang->extensions.len; i++) free(lang->extensions.items[i]);
     for (usize i = 0; i < lang->filenames.len; i++) free(lang->filenames.items[i]);
     array_free(&lang->extensions);
@@ -262,7 +265,7 @@ GRAMMAR(toml)
 GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua)
     GRAMMAR(haskell) GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure)
         GRAMMAR(gleam) GRAMMAR(r) GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod)
-            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css)
+            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
@@ -272,7 +275,7 @@ GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMM
                             Q(ocaml_interface, outline) QUERIES(lean) QUERIES(clojure)
                                 QUERIES(gleam) QUERIES(r) QUERIES(roc) QUERIES(ruby) QUERIES(zig)
                                     QUERIES(go) QUERIES(gomod) QUERIES(dockerfile)
-                                        Q(dockerfile, injections) QUERIES(makefile) QUERIES(css)
+                                        Q(dockerfile, injections) QUERIES(makefile) Q(makefile, injections) QUERIES(cmake) QUERIES(awk) QUERIES(css)
                                             Q(elixir, injections) Q(cpp, injections)
                                                 Q(rust, injections) Q(javascript, injections)
                                                     Q(markdown, highlights) Q(markdown, injections)
@@ -295,6 +298,13 @@ GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMM
 } Builtin;
 
 #define STD(lang) k_query_##lang##_folds, k_query_##lang##_indents, k_query_##lang##_outline
+
+// What can be run from the gutter, for the languages that say.
+extern const char k_query_makefile_runnables[];
+static const char *builtin_runnables(const char *name) {
+    if (!strcmp(name, "makefile")) return k_query_makefile_runnables;
+    return "";
+}
 #define UNSET {0, 0, -1, 0}
 
 static const Builtin k_builtin[] = {
@@ -467,6 +477,10 @@ static const Builtin k_builtin[] = {
     {"dockerfile", tree_sitter_dockerfile, "dockerfile docker", "Dockerfile Containerfile", "",
      k_query_dockerfile_highlights, k_query_dockerfile_injections, STD(dockerfile), UNSET},
     {"css", tree_sitter_css, "css", "", "", k_query_css_highlights, "", STD(css), {0, 2, 0, 0}},
+    {"cmake", tree_sitter_cmake, "cmake", "CMakeLists.txt", "", k_query_cmake_highlights, "",
+     STD(cmake), {0, 2, 0, 0}},
+    {"awk", tree_sitter_awk, "awk gawk mawk nawk", "", "", k_query_awk_highlights, "", STD(awk),
+     {0, 4, 0, 0}},
     // make requires tabs.
     {"makefile",
      tree_sitter_make,
@@ -474,7 +488,7 @@ static const Builtin k_builtin[] = {
      "Makefile makefile GNUmakefile",
      "",
      k_query_makefile_highlights,
-     "",
+     k_query_makefile_injections,
      STD(makefile),
      {8, 8, 1, 0}},
 };
@@ -513,6 +527,8 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
         ok &= query_compile(lang, &lang->folds, str_from_cstr(b->folds), "folds");
         ok &= query_compile(lang, &lang->indents, str_from_cstr(b->indents), "indents");
         ok &= query_compile(lang, &lang->outline, str_from_cstr(b->outline), "outline");
+        ok &= query_compile(lang, &lang->runnables, str_from_cstr(builtin_runnables(b->name)),
+                            "runnables");
         reg->query_errors += !ok;
         lang->ready = true;
     }
@@ -540,7 +556,9 @@ LanguageRegistry *registry_new(bool builtin) {
 void registry_free(LanguageRegistry *reg) {
     if (!reg) return;
     for (usize i = 0; i < reg->langs.len; i++) language_free(reg->langs.items[i]);
+    for (usize i = 0; i < reg->retired.len; i++) language_free(reg->retired.items[i]);
     array_free(&reg->langs);
+    array_free(&reg->retired);
     pthread_mutex_destroy(&reg->mutex);
     free(reg);
 }
@@ -551,8 +569,19 @@ static Language *find_mut(const LanguageRegistry *reg, Str name) {
     return NULL;
 }
 
+// Languages come and go at run time (extensions) while background parses
+// look them up: the list is read and changed under the mutex.
+static void list_lock(const LanguageRegistry *reg) {
+    pthread_mutex_lock(&((LanguageRegistry *)reg)->mutex);
+}
+static void list_unlock(const LanguageRegistry *reg) {
+    pthread_mutex_unlock(&((LanguageRegistry *)reg)->mutex);
+}
+
 const Language *registry_find(const LanguageRegistry *reg, Str name) {
+    list_lock(reg);
     const Language *lang = find_mut(reg, name);
+    list_unlock(reg);
     language_prepare(reg, lang);
     return lang;
 }
@@ -569,7 +598,7 @@ static bool allows_comments(Str path, Str file) {
     return str_starts_with(file, S("tsconfig."));
 }
 
-const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
+static const Language *for_path(const LanguageRegistry *reg, Str path) {
     usize slash = STR_NPOS, dot = STR_NPOS;
     for (usize i = 0; i < path.len; i++) {
         if (path.ptr[i] == '/')
@@ -590,7 +619,6 @@ const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
         if (match) {
             if (!strcmp(lang->name, "json") && allows_comments(path, file))
                 lang = find_mut(reg, S("jsonc")) ? find_mut(reg, S("jsonc")) : lang;
-            language_prepare(reg, lang);
             return lang;
         }
     }
@@ -600,11 +628,18 @@ const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
         const Language *lang = reg->langs.items[i];
         for (usize k = 0; k < lang->filenames.len; k++) {
             if (!str_eq(str_sub(file, 0, first), str_from_cstr(lang->filenames.items[k]))) continue;
-            language_prepare(reg, lang);
             return lang;
         }
     }
     return NULL;
+}
+
+const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
+    list_lock(reg);
+    const Language *lang = for_path(reg, path);
+    list_unlock(reg);
+    language_prepare(reg, lang);
+    return lang;
 }
 
 void registry_reset_options(LanguageRegistry *reg) {
@@ -619,7 +654,9 @@ bool registry_set_option(LanguageRegistry *reg, Str language, Str key, i64 value
         lang = language_new(language);
         lang->defaults = lang->settings;
         array_push(&lang->extensions, dup_str(language));
+        pthread_mutex_lock(&reg->mutex);
         array_push(&reg->langs, lang);
+        pthread_mutex_unlock(&reg->mutex);
     }
     if (str_eq(key, S("tab_width")))
         lang->settings.tab_width = (u32)CLAMP(value, 1, 16);
@@ -659,8 +696,72 @@ bool language_has_grammar(const Language *lang) {
 
 static Str read_query(Arena *arena, const char *dir, const char *name) {
     Str text = {0};
-    os_read_file(arena, str_cstr(arena, str_fmt(arena, "%s/queries/%s.scm", dir, name)), &text);
+    if (dir) os_read_file(arena, str_cstr(arena, str_fmt(arena, "%s/%s.scm", dir, name)), &text);
     return text;
+}
+
+const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Arena *arena,
+                             Str *error) {
+    Str unused;
+    if (!error) error = &unused;
+    *error = (Str){0};
+    if (!spec->name.len || spec->name.len >= 32) {
+        *error = S("missing \"name\"");
+        return NULL;
+    }
+    void *handle = NULL;
+    const TSLanguage *ts = NULL;
+    if (spec->library) {
+        handle = dlopen(spec->library, RTLD_NOW | RTLD_LOCAL);
+        if (!handle) {
+            *error = str_fmt(arena, "cannot load grammar %s: %s", spec->library, dlerror());
+            return NULL;
+        }
+        char *symbol = str_cstr(arena, spec->symbol.len
+                                           ? spec->symbol
+                                           : str_fmt(arena, "tree_sitter_%.*s", STR_ARG(spec->name)));
+        const TSLanguage *(*entry)(void) = (const TSLanguage *(*)(void))dlsym(handle, symbol);
+        ts = entry ? entry() : NULL;
+        u32 abi = ts ? ts_language_abi_version(ts) : 0;
+        if (!ts || abi < TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION ||
+            abi > TREE_SITTER_LANGUAGE_VERSION) {
+            *error = str_fmt(arena, "grammar %s: %s", spec->library,
+                             ts ? "incompatible tree-sitter ABI version" : "entry point not found");
+            dlclose(handle);
+            return NULL;
+        }
+    }
+    Language *lang = language_new(spec->name);
+    lang->ts = ts;
+    lang->library = handle;
+    lang->settings = spec->settings;
+    lang->defaults = lang->settings;
+    for (u32 i = 0; i < spec->extension_count; i++)
+        array_push(&lang->extensions, dup_str(spec->extensions[i]));
+    for (u32 i = 0; i < spec->filename_count; i++)
+        array_push(&lang->filenames, dup_str(spec->filenames[i]));
+    const char *q = spec->queries_dir;
+    query_compile(lang, &lang->highlights, read_query(arena, q, "highlights"), "highlights");
+    query_compile(lang, &lang->injections, read_query(arena, q, "injections"), "injections");
+    query_compile(lang, &lang->folds, read_query(arena, q, "folds"), "folds");
+    query_compile(lang, &lang->indents, read_query(arena, q, "indents"), "indents");
+    query_compile(lang, &lang->outline, read_query(arena, q, "outline"), "outline");
+    query_compile(lang, &lang->runnables, read_query(arena, q, "runnables"), "runnables");
+    pthread_mutex_lock(&reg->mutex);
+    array_push(&reg->langs, lang);
+    pthread_mutex_unlock(&reg->mutex);
+    return lang;
+}
+
+void registry_retire(LanguageRegistry *reg, const Language *lang) {
+    pthread_mutex_lock(&reg->mutex);
+    for (usize i = 0; i < reg->langs.len; i++) {
+        if (reg->langs.items[i] != lang || lang->builtin >= 0) continue;
+        array_push(&reg->retired, reg->langs.items[i]);
+        array_remove(&reg->langs, i);
+        break;
+    }
+    pthread_mutex_unlock(&reg->mutex);
 }
 
 static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
@@ -681,42 +782,27 @@ static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
     const char *suffix = "so";
 #endif
     Str lib = json_str(json_get(root, "library"), str_fmt(arena, "%.*s.%s", STR_ARG(name), suffix));
-    char *lib_path = str_cstr(arena, str_fmt(arena, "%s/%.*s", dir, STR_ARG(lib)));
-    void *handle = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
-    if (!handle) {
-        fprintf(stderr, "wye: cannot load grammar %s: %s\n", lib_path, dlerror());
-        return false;
-    }
-    char *symbol = str_cstr(arena, str_fmt(arena, "tree_sitter_%.*s", STR_ARG(name)));
-    const TSLanguage *(*entry)(void) = (const TSLanguage *(*)(void))dlsym(handle, symbol);
-    const TSLanguage *ts = entry ? entry() : NULL;
-    u32 abi = ts ? ts_language_abi_version(ts) : 0;
-    if (!ts || abi < TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION ||
-        abi > TREE_SITTER_LANGUAGE_VERSION) {
-        fprintf(stderr, "wye: grammar %s: %s\n", lib_path,
-                ts ? "incompatible tree-sitter ABI version" : "entry point not found");
-        dlclose(handle);
-        return false;
-    }
-    Language *lang = language_new(name);
-    lang->ts = ts;
-    lang->library = handle;
-    lang->settings.tab_width = (u32)json_int(json_get(root, "tab_width"), 0);
-    lang->settings.indent_width = (u32)json_int(json_get(root, "indent_width"), 0);
+    LanguageSpec spec = {.name = name};
+    spec.library = str_cstr(arena, str_fmt(arena, "%s/%.*s", dir, STR_ARG(lib)));
+    spec.queries_dir = str_cstr(arena, str_fmt(arena, "%s/queries", dir));
+    spec.settings.use_tabs = -1;
+    spec.settings.tab_width = (u32)json_int(json_get(root, "tab_width"), 0);
+    spec.settings.indent_width = (u32)json_int(json_get(root, "indent_width"), 0);
     const JsonValue *tabs = json_get(root, "use_tabs");
-    if (tabs && tabs->type == JSON_BOOL) lang->settings.use_tabs = tabs->boolean ? 1 : 0;
-    lang->defaults = lang->settings;
+    if (tabs && tabs->type == JSON_BOOL) spec.settings.use_tabs = tabs->boolean ? 1 : 0;
     const JsonValue *exts = json_get(root, "extensions"), *files = json_get(root, "filenames");
-    for (u32 i = 0; exts && i < exts->item_count; i++)
-        array_push(&lang->extensions, dup_str(json_str(exts->items[i], S(""))));
-    for (u32 i = 0; files && i < files->item_count; i++)
-        array_push(&lang->filenames, dup_str(json_str(files->items[i], S(""))));
-    query_compile(lang, &lang->highlights, read_query(arena, dir, "highlights"), "highlights");
-    query_compile(lang, &lang->injections, read_query(arena, dir, "injections"), "injections");
-    query_compile(lang, &lang->folds, read_query(arena, dir, "folds"), "folds");
-    query_compile(lang, &lang->indents, read_query(arena, dir, "indents"), "indents");
-    query_compile(lang, &lang->outline, read_query(arena, dir, "outline"), "outline");
-    array_push(&reg->langs, lang);
+    u32 ext_count = exts ? exts->item_count : 0, file_count = files ? files->item_count : 0;
+    Str *words = arena_alloc_n(arena, Str, ext_count + file_count + 1);
+    for (u32 i = 0; i < ext_count; i++) words[i] = json_str(exts->items[i], S(""));
+    for (u32 i = 0; i < file_count; i++) words[ext_count + i] = json_str(files->items[i], S(""));
+    spec.extensions = words;
+    spec.extension_count = ext_count;
+    spec.filenames = words + ext_count;
+    spec.filename_count = file_count;
+    if (!registry_add(reg, &spec, arena, &error)) {
+        fprintf(stderr, "wye: %.*s\n", STR_ARG(error));
+        return false;
+    }
     return true;
 }
 

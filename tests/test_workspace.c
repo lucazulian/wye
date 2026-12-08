@@ -181,6 +181,63 @@ TEST(config_settings_keymap_theme) {
     ThemeSpec keep = t;
     CHECK(!theme_load(&t, S("{\"colors\": {\"text\": \"red\"}}"), a, &err));
     CHECK(memcmp(&keep, &t, sizeof t) == 0);
+    // Styles and icon colors, without colors.
+    CHECK(theme_load(&t,
+                     S("{\"styles\": {\"syn_keyword\": \"bold italic\", \"syn_title\": "
+                       "\"normal\"}, \"icons\": {\"rust\": \"#123456\"}}"),
+                     a, &err));
+    CHECK_EQ(t.styles[THEME_syn_keyword], THEME_STYLE_SET | THEME_STYLE_BOLD | THEME_STYLE_ITALIC);
+    CHECK_EQ(t.styles[THEME_syn_title], THEME_STYLE_SET);
+    CHECK_EQ(t.icon_count, 1);
+    CHECK_EQ(t.icons[0].color, 0x123456ffu);
+    CHECK(!theme_load(&t, S("{\"styles\": {\"syn_keyword\": \"loud\"}}"), a, &err));
+    CHECK(!theme_load(&t, S("{\"name\": \"x\"}"), a, &err));
+
+    // The look: fonts, cursor, sidebar, metrics.
+    Settings look;
+    settings_default(&look);
+    CHECK(settings_load(&look,
+                        S("{\"font\": \"JetBrains Mono\", \"font_fallbacks\": [\"Noto Sans\"],"
+                          " \"ligatures\": false, \"font_features\": {\"ss01\": true},"
+                          " \"line_height\": 1.6, \"ui_font\": \"Inter\", \"ui_font_size\": 12,"
+                          " \"cursor\": {\"shape\": \"block\", \"blink\": false},"
+                          " \"sidebar_position\": \"right\", \"line_numbers\": false,"
+                          " \"ui\": {\"row_padding\": 8, \"radius\": 0}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(look.font), S("JetBrains Mono"));
+    CHECK_STR(str_from_cstr(look.font_fallbacks[0]), S("Noto Sans"));
+    CHECK_STR(str_from_cstr(look.font_features), S("ss01=1,calt=0,liga=0,dlig=0"));
+    CHECK(look.line_height == 1.6f && look.ui_font_size == 12);
+    CHECK_STR(str_from_cstr(look.ui_font), S("Inter"));
+    CHECK(look.cursor_shape == CURSOR_BLOCK && !look.cursor_blink);
+    CHECK(look.sidebar_right && !look.line_numbers);
+    // Where each panel goes; unknown sides and panels leave the default.
+    CHECK(look.panel_dock[PANEL_GIT] == DOCK_DEFAULT && look.panel_dock[PANEL_TERMINAL] == DOCK_DEFAULT);
+    CHECK(settings_load(&look,
+                        S("{\"panel_positions\": {\"git\": \"right\", \"agent\": \"top\","
+                          " \"terminal\": \"left\", \"debug\": \"down\", \"files\": \"middle\","
+                          " \"nope\": \"left\"}}"),
+                        a, &err));
+    CHECK(look.panel_dock[PANEL_GIT] == DOCK_RIGHT && look.panel_dock[PANEL_AGENT] == DOCK_TOP);
+    CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT && look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
+    CHECK(look.panel_dock[PANEL_FILES] == DOCK_DEFAULT);
+    // The direction of scrolling: both at once, then one turned back.
+    CHECK(!look.scroll_invert_vertical && !look.scroll_invert_horizontal);
+    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true}}"), a, &err));
+    CHECK(look.scroll_invert_vertical && look.scroll_invert_horizontal);
+    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true, \"invert_horizontal\": false}}"), a, &err));
+    CHECK(look.scroll_invert_vertical && !look.scroll_invert_horizontal);
+    CHECK(look.ui_row_padding == 8 && look.ui_radius == 0);
+    // Marks for blank characters: off by default, a mode by name, true for all.
+    CHECK(look.show_whitespace == WHITESPACE_NONE);
+    CHECK(settings_load(&look, S("{\"show_whitespace\": \"trailing\"}"), a, &err));
+    CHECK(look.show_whitespace == WHITESPACE_TRAILING);
+    CHECK(settings_load(&look, S("{\"show_whitespace\": \"sideways\"}"), a, &err));
+    CHECK(look.show_whitespace == WHITESPACE_TRAILING);
+    CHECK(settings_load(&look, S("{\"show_whitespace\": true}"), a, &err));
+    CHECK(look.show_whitespace == WHITESPACE_ALL);
+    CHECK(settings_load(&look, S("{\"show_whitespace\": false}"), a, &err));
+    CHECK(look.show_whitespace == WHITESPACE_NONE);
     CHECK_STR(str_from_cstr(theme_color_name(THEME_background)), S("background"));
 
     setenv("WYE_CONFIG_DIR", "/tmp/wye-cfg", 1);

@@ -58,13 +58,22 @@ void sha256_update(Sha256 *s, const void *data, usize len) {
     }
 }
 
-void sha256_finish(Sha256 *s, char hex[65]) {
+static void sha256_pad(Sha256 *s) {
     u64 bits = s->length * 8;
     u8 one = 0x80, zero = 0, size[8];
     for (int i = 0; i < 8; i++) size[i] = (u8)(bits >> (56 - i * 8));
     sha256_update(s, &one, 1);
     while (s->length % 64 != 56) sha256_update(s, &zero, 1);
     sha256_update(s, size, 8);
+}
+
+void sha256_final(Sha256 *s, u8 out[32]) {
+    sha256_pad(s);
+    for (int i = 0; i < 32; i++) out[i] = (u8)(s->state[i / 4] >> (24 - i % 4 * 8));
+}
+
+void sha256_finish(Sha256 *s, char hex[65]) {
+    sha256_pad(s);
     for (int i = 0; i < 64; i++)
         hex[i] = "0123456789abcdef"[s->state[i / 8] >> (28 - i % 8 * 4) & 15];
     hex[64] = 0;

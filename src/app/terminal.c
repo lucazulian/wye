@@ -30,6 +30,7 @@ struct TermView {
     usize fed;
     char *label; // the task it runs; NULL for a shell
     char title[64];
+    char name[64]; // given by the person: wins over every other title
     char cwd[1024];
     bool ended;
     i32 scroll; // lines up from the end
@@ -157,7 +158,10 @@ void terminal_tick(App *app) {
             v->generation = term_generation(v->term);
             app->dirty = true;
         }
-        if (!v->label && v->title[0]) set_title(t, v->title);
+        if (v->name[0])
+            set_title(t, v->name);
+        else if (!v->label && v->title[0])
+            set_title(t, v->title);
         if (open) continue;
         v->ended = true;
         app->dirty = true;
@@ -686,6 +690,23 @@ static void pick_task(App *app) {
     app->picker.free_text = true;
 }
 
+// A name for the terminal shown; empty gives back the one its program sets.
+static void renamed(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Pane *d = app->dock;
+    Tab *t = d && d->tabs.len ? d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)] : NULL;
+    if (!t || t->kind != TAB_TERMINAL) return;
+    TermView *v = t->term;
+    text = str_trim(text);
+    snprintf(v->name, sizeof v->name, "%.*s", (int)MIN(text.len, sizeof v->name - 1), text.ptr);
+    while (v->name[0] && !utf8_valid(str_from_cstr(v->name))) v->name[strlen(v->name) - 1] = 0;
+    if (v->name[0])
+        set_title(t, v->name);
+    else if (v->title[0])
+        set_title(t, v->title);
+    app->dirty = true;
+}
+
 void act_terminal(App *app, int what, int b) {
     UNUSED(b);
     Tab *t = app_active_tab(app);
@@ -731,6 +752,14 @@ void act_terminal(App *app, int what, int b) {
             v->scroll = 0;
             v->last_scrollback = 0;
             if (!term_alt_screen(v->term)) send(v, "\x0c", 1);
+        }
+        break;
+    case TERMINAL_RENAME:
+        if (d->tabs.len && d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)]->kind == TAB_TERMINAL) {
+            Tab *shown = d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)];
+            picker_open(app, PICK_INPUT, "Rename terminal (empty: the name its program sets)",
+                        renamed);
+            editor_insert(app->picker.query, str_from_cstr(shown->od->title));
         }
         break;
     case TERMINAL_PAGE_UP:

@@ -54,6 +54,14 @@ typedef enum Source {
     FROM_TOOLCHAIN, // comes with the language's own tools: only looked for
 } Source;
 
+// Claude Agent, the ACP adapter of Claude Code: one archive per system, named
+// exactly, so that the musl builds are never taken for the usual ones.
+#ifdef __APPLE__
+#define CLAUDE_ACP_ASSET "claude-agent-acp-darwin-" ARCH_NODE ".zip"
+#else
+#define CLAUDE_ACP_ASSET "claude-agent-acp-linux-" ARCH_NODE ".tar.gz"
+#endif
+
 typedef struct Recipe {
     const char *name;    // what Wye calls it, and the folder it is kept in
     const char *program; // looked up in PATH
@@ -74,6 +82,13 @@ typedef struct Recipe {
 } Recipe;
 
 static const Recipe k_recipes[] = {
+    {.name = "claude-agent-acp",
+     .program = "claude-agent-acp",
+     .args = "",
+     .repo = "agentclientprotocol/claude-agent-acp",
+     .prefix = CLAUDE_ACP_ASSET,
+     .suffix = "",
+     .entry = "claude-agent-acp"},
     {.name = "clangd",
      .program = "clangd",
      .args = "--log=error",
@@ -113,6 +128,18 @@ static const Recipe k_recipes[] = {
      .entry = "elp",
      .needs = "erl",
      .needs_name = "Erlang"},
+    {.name = "neocmakelsp",
+     .program = "neocmakelsp",
+     .args = "stdio",
+     .check = "--version",
+     .repo = "neocmakelsp/neocmakelsp",
+#ifdef __APPLE__
+     .prefix = "neocmakelsp-universal-apple-darwin",
+#else
+     .prefix = "neocmakelsp-" ARCH "-unknown-linux-gnu",
+#endif
+     .suffix = ".tar.gz",
+     .entry = "neocmakelsp"},
     {.name = "lua-language-server",
      .program = "lua-language-server",
      .args = "",
@@ -199,6 +226,11 @@ static const Recipe k_recipes[] = {
      .source = FROM_NPM,
      .package = "bash-language-server",
      .entry = "node_modules/bash-language-server/out/cli.js"},
+    {.name = "awk-language-server",
+     .program = "awk-language-server",
+     .source = FROM_NPM,
+     .package = "awk-language-server",
+     .entry = "node_modules/awk-language-server/out/cli.js"},
     {.name = "dockerfile-language-server",
      .program = "docker-langserver",
      .args = "--stdio",

@@ -1,0 +1,23 @@
+// An extension to read and copy from: three commands, a theme, and a
+// language that needs no grammar (file names and indentation only).
+{
+    "id": "example",
+    "name": "Example",
+    "version": "1.0.0",
+    "description": "Uppercase, sort lines, count words; the Dusk theme; .todo files.",
+    "module": "example.wasm",
+    "commands": [
+        // In the Edit menu, with a shortcut.
+        { "id": "uppercase", "title": "Uppercase", "keys": "ctrl-alt-u", "menu": "Edit" },
+        // In a menu of its own.
+        { "id": "sort-lines", "title": "Sort Lines", "menu": "Example" },
+        // Under Wye > Extensions; "function" names the export when it is not the id.
+        { "id": "count", "title": "Count Words", "function": "count_words", "menu": "Extensions" }
+    ],
+    "themes": [
+        { "name": "example-dusk", "path": "themes/dusk.json" }
+    ],
+    "languages": [
+        { "name": "todo", "extensions": ["todo"], "filenames": ["TODO"], "indent_width": 2, "use_tabs": false }
+    ]
+}
