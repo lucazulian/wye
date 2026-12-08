@@ -41,6 +41,8 @@ static const struct {
     {"typescript", "typescript-language-server --stdio"},
     {"javascript", "typescript-language-server --stdio"},
     {"bash", "bash-language-server start"},
+    {"elixir", "elixir-ls"},
+    {"erlang", "elp server"},
 };
 
 typedef enum ServerState {

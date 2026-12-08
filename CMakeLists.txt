@@ -75,7 +75,9 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-typescript/typescript/src/scanner.c
   third_party/tree-sitter-bash/src/parser.c third_party/tree-sitter-bash/src/scanner.c
   third_party/tree-sitter-yaml/src/parser.c third_party/tree-sitter-yaml/src/scanner.c
-  third_party/tree-sitter-toml/src/parser.c third_party/tree-sitter-toml/src/scanner.c)
+  third_party/tree-sitter-toml/src/parser.c third_party/tree-sitter-toml/src/scanner.c
+  third_party/tree-sitter-elixir/src/parser.c third_party/tree-sitter-elixir/src/scanner.c
+  third_party/tree-sitter-erlang/src/parser.c third_party/tree-sitter-erlang/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # TypeScript's scanner lives in a shared header that expects this on the path.
 set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
@@ -131,6 +133,15 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_toml_folds ${Q}/toml/folds.scm
   k_query_toml_indents ${Q}/toml/indents.scm
   k_query_toml_outline ${Q}/toml/outline.scm
+  k_query_elixir_highlights ${TP}/tree-sitter-elixir/queries/highlights.scm
+  k_query_elixir_injections ${Q}/elixir/injections.scm
+  k_query_elixir_folds ${Q}/elixir/folds.scm
+  k_query_elixir_indents ${Q}/elixir/indents.scm
+  k_query_elixir_outline ${Q}/elixir/outline.scm
+  k_query_erlang_highlights ${TP}/tree-sitter-erlang/queries/highlights.scm
+  k_query_erlang_folds ${Q}/erlang/folds.scm
+  k_query_erlang_indents ${Q}/erlang/indents.scm
+  k_query_erlang_outline ${Q}/erlang/outline.scm
   k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
   k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
   k_query_markdown_folds ${Q}/markdown/folds.scm
@@ -261,6 +272,13 @@ endif()
 if(WYE_BUILD_APP)
   add_library(wye_window STATIC src/platform/window_sdl.c)
   target_link_libraries(wye_window PUBLIC wye_os PkgConfig::SDL3)
+  if(APPLE)
+    # The menu bar, the Trash and the Finder need Cocoa: one Objective-C file.
+    enable_language(OBJC)
+    target_sources(wye_window PRIVATE src/platform/cocoa.m)
+    set_source_files_properties(src/platform/cocoa.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(wye_window PUBLIC "-framework Cocoa")
+  endif()
 
   add_library(wye_gfx STATIC src/gfx/renderer.c src/gfx/font.c)
   target_link_libraries(wye_gfx PUBLIC wye_base PkgConfig::FREETYPE PkgConfig::HARFBUZZ
@@ -268,7 +286,8 @@ if(WYE_BUILD_APP)
   target_compile_definitions(wye_gfx PUBLIC GL_SILENCE_DEPRECATION)
 
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
-                 src/app/panels.c src/app/assist.c src/app/icon.c)
+                 src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
+                 src/app/icon.c)
   target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_collab wye_window
                         wye_gfx)
 endif()

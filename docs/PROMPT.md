@@ -4,7 +4,7 @@ Wye is a code editor written from scratch in C, with real-time collaboration pla
 
 **Language and dependencies**
 
-- C11, a single executable, sanitizers on during development.
+- C11, a single executable, sanitizers on during development. One exception: the macOS menu bar needs Cocoa, so one Objective-C file lives in the platform layer.
 - Allowed libraries: windowing and events (SDL or GLFW), a graphics API, FreeType and HarfBuzz for fonts, tree-sitter, a JSON library.
 - Everything else is written by hand: buffer, text rendering, UI, LSP client, network protocol.
 
@@ -20,6 +20,7 @@ Wye is a code editor written from scratch in C, with real-time collaboration pla
 - Text and language modules do not depend on graphics or UI, so they can be tested without a window.
 - Background work receives immutable snapshots of the buffer, never the live buffer.
 - Every command is a named action, callable from the keymap, the palette, extensions and agents.
+- Commands a user should find are also in the menus. A phase that adds such commands adds them to the menu bar, and to the context menu of what they act on (editor, tab, file tree, and the panels that come later). The tables are in `src/app/menus.c`.
 
 ## Architecture
 
@@ -101,6 +102,9 @@ The test that matters is convergence. N in-memory replicas receive random operat
 - Panes, splits, tabs. One buffer per file, multiple views on the same buffer.
 - Background project scan, .gitignore rules, file watching.
 - File tree and fuzzy finder.
+- Menu bar (native on macOS) and context menus, built from the named actions.
+- Open file and open folder dialogs, recent folders, switching project in the same window.
+- Creating, renaming and trashing files from the file tree.
 - Saving, conflicts with the file on disk, session restore.
 
 **Done when** Wye has been developed inside Wye for a full week.
@@ -143,6 +147,7 @@ The stage ends when a project-wide rename or find-and-replace can be done from a
 - Multibuffer: a view made of excerpts from several buffers, delimited by anchors. An edit in an excerpt changes the source buffer.
 - Search results, project diagnostics and references shown in a multibuffer.
 - Project-wide replace, workspace symbol search.
+- Menus: Find in Project and Replace in Project under Edit, Go to Symbol in Project under Go, Find in Folder in the file tree's menu.
 
 **Done when** a replacement across 20 files can be reviewed and corrected from a single multibuffer.
 
@@ -156,6 +161,7 @@ The stage ends when a full working session, from writing to committing and debug
 - Escape sequence parser and a cell grid with scrollback.
 - Drawing through the editor's glyph pipeline, selection and copy.
 - Tasks defined in a configuration file, run in a terminal pane.
+- Menus: Terminal Panel under View, a Run menu with Spawn Task, Open in Terminal in the menus of the editor, the tabs and the file tree, and a context menu for the terminal (copy, paste, clear).
 
 **Done when** the Wye build and a full-screen program such as htop run flawlessly in the integrated terminal.
 
@@ -165,6 +171,7 @@ The stage ends when a full working session, from writing to committing and debug
 - Stage and revert per hunk.
 - Inline blame, branch switching.
 - Git panel with commit, and a diff view built on the multibuffer.
+- Menus: Git Panel under View, stage and revert in the editor's menu on a changed hunk, and the git entries of the file tree's menu (restore, add to .gitignore, history).
 
 **Done when** Wye's commits are staged and made from the git panel.
 
@@ -174,12 +181,13 @@ The stage ends when a full working session, from writing to committing and debug
 - Breakpoints stored as anchors.
 - Launch configurations, panels for stack, variables and watches.
 - Stepping and a debug console.
+- Menus: the debugger's entries in the Run menu (start, continue, step, breakpoints), Debugger Panel under View, Run to Cursor and Toggle Breakpoint in the editor's menu.
 
 **Done when** a Wye crash is investigated with Wye's own debugger.
 
 ### Vim mode (optional)
 
-It can be built at any point after phase 4. For daily Vim users it goes right after, otherwise self-hosting will not hold.
+It can be built at any point after phase 4. For daily Vim users it goes right after, otherwise self-hosting will not hold. It adds nothing to the menus, which keep working and show the keys of the active mode.
 
 ## Stage 4: collaboration, AI, extensions (phases 11-13)
 
@@ -196,6 +204,7 @@ The buffer has been a CRDT since phase 1, so this phase only adds what surrounds
 5. **LSP through the host.** A guest's requests are forwarded to the language servers on the sharing machine.
 6. **Reconnection.** After an interruption, replicas resynchronize by comparing version vectors.
 7. **Permissions.** Read-only or read-write guests.
+8. **Menus.** Share Project and Join under File, Collab Panel under View, Follow in the participant list's context menu.
 
 The same architecture gives remote development: a headless instance on the server acts as host, the local one as guest.
 
@@ -207,6 +216,7 @@ The same architecture gives remote development: a headless instance on the serve
 - Inline completion shown as ghost text, through the display map's inlay layer.
 - Agent panel: conversation, tool calls, proposed edits as reviewable diffs in a multibuffer.
 - MCP client and support for external agents.
+- Menus: Agent Panel under View, Add to Agent Thread in the editor's menu when text is selected.
 
 **Done when** an agent proposes a multi-file change and it can be accepted hunk by hunk.
 
@@ -215,6 +225,7 @@ The same architecture gives remote development: a headless instance on the serve
 - Embedded WASM runtime.
 - Extension API: languages (grammar, queries, LSP configuration), themes, commands.
 - Installation from a local folder; a public registry only if needed.
+- Menus: Extensions under the application menu; an extension's commands can be placed in a menu by the extension itself.
 
 **Done when** support for a new language can be added without recompiling Wye.
 

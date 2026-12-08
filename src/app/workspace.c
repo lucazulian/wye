@@ -70,6 +70,15 @@ typedef struct DefaultBinding {
 // Bindings for a context come before the general ones: first match wins.
 // "cmd" is Command on macOS and Control elsewhere.
 static const DefaultBinding k_default_keymap[] = {
+    {"up", "menu", "menu-previous"},
+    {"down", "menu", "menu-next"},
+    {"ctrl-p", "menu", "menu-previous"},
+    {"ctrl-n", "menu", "menu-next"},
+    {"enter", "menu", "menu-confirm"},
+    {"f2", "tree", "tree-rename"},
+    {"cmd-backspace", "tree", "tree-trash"},
+    {"cmd-n", "tree", "tree-new-file"},
+    {"alt-cmd-n", "tree", "tree-new-folder"},
     {"up", "completion", "completion-previous"},
     {"down", "completion", "completion-next"},
     {"ctrl-p", "completion", "completion-previous"},
@@ -177,6 +186,10 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-s", NULL, "save-as"},
     {"alt-cmd-s", NULL, "save-all"},
     {"cmd-n", NULL, "new-file"},
+    {"cmd-o", NULL, "open-file"},
+    {"alt-cmd-o", NULL, "open-folder"},
+    {"ctrl-r", NULL, "open-recent"},
+    {"alt-cmd-c", NULL, "copy-path"},
     {"cmd-p", NULL, "find-file"},
     {"cmd-shift-p", NULL, "command-palette"},
     {"cmd-w", NULL, "close-tab"},
@@ -303,6 +316,26 @@ static void load_keymap(App *app) {
         keymap_add(app, k_default_keymap[i].keys, k_default_keymap[i].context,
                    k_default_keymap[i].action);
     scratch_end(scratch);
+    menus_build(app); // it shows the shortcuts
+}
+
+bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
+    for (usize i = 0; i < app->keymap.len; i++) {
+        const Binding *b = &app->keymap.items[i];
+        if (strcmp(b->action, action) != 0) continue;
+        *mods = b->mods;
+        *key = b->key;
+        return true;
+    }
+    return false;
+}
+
+bool app_key_bound(App *app, u32 mods, u32 key) {
+    for (usize i = 0; i < app->keymap.len; i++)
+        if (app->keymap.items[i].mods == mods && app->keymap.items[i].key == key &&
+            app->keymap.items[i].action[0])
+            return true;
+    return false;
 }
 
 static void load_theme(App *app) {
@@ -457,6 +490,10 @@ static void start_scan(App *app) {
     app->scanning = true;
     app->rescan_wanted = false;
     pool_submit(app->pool, scan_work, job);
+}
+
+void app_rescan(App *app) {
+    start_scan(app);
 }
 
 static void on_fs_change(void *user) {
@@ -934,6 +971,11 @@ void picker_open_list(App *app, const char *title, PickAccept accept) {
     picker_open(app, PICK_LIST, title, accept);
 }
 
+void app_ask(App *app, const char *title, const char *const *choices, u32 count,
+             PickAccept accept) {
+    picker_choice(app, title, choices, count, accept);
+}
+
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
                           PickAccept accept) {
     picker_open(app, PICK_CHOICE, title, accept);
@@ -989,6 +1031,7 @@ void tree_activate(App *app, u32 row) {
     const ProjectEntry *e = tree_entry(app, row);
     if (!e) return;
     app->tree.selected = row;
+    app->tree.at_root = false;
     if (e->is_dir) {
         tree_set_expanded(app, e, !map_get(&app->tree.expanded, str_hash(e->path), NULL));
         return;
@@ -1294,7 +1337,9 @@ static void find_open(App *app, Focus focus) {
 }
 
 static void act_escape(App *app, int a, int b) {
-    if (app->picker.open) {
+    if (app->ctx.open) {
+        menus_close(app);
+    } else if (app->picker.open) {
         picker_close(app);
     } else if (app->find.open) {
         Tab *tab = app_active_tab(app);
@@ -1617,6 +1662,7 @@ static void act_tree_move(App *app, int delta, int b) {
     tree_rows(app);
     FileTree *t = &app->tree;
     if (!t->rows.len) return;
+    t->at_root = false;
     i64 next = CLAMP((i64)t->selected + delta, 0, (i64)t->rows.len - 1);
     t->selected = (u32)next;
 }
@@ -1818,8 +1864,31 @@ static const Action k_actions[] = {
     {"go-forward", act_lsp, LSP_FORWARD, 0},
     {"toggle-inlay-hints", act_lsp, LSP_TOGGLE_HINTS, 0},
     {"restart-language-servers", act_lsp, LSP_RESTART, 0},
+    {"menu-next", act_menu, 1, 0},
+    {"menu-previous", act_menu, -1, 0},
+    {"menu-confirm", act_menu, 0, 0},
+    {"open-file", act_file, FILE_OPEN_DIALOG, 0},
+    {"open-folder", act_file, FILE_OPEN_FOLDER_DIALOG, 0},
+    {"open-recent", act_file, FILE_OPEN_RECENT, 0},
+    {"close-other-tabs", act_file, FILE_CLOSE_OTHERS, 0},
+    {"close-tabs-to-the-right", act_file, FILE_CLOSE_RIGHT, 0},
+    {"close-all-tabs", act_file, FILE_CLOSE_ALL, 0},
+    {"tree-new-file", act_file, FILE_NEW, 0},
+    {"tree-new-folder", act_file, FILE_NEW_FOLDER, 0},
+    {"tree-rename", act_file, FILE_RENAME, 0},
+    {"tree-trash", act_file, FILE_TRASH, 0},
+    {"copy-path", act_file, FILE_COPY_PATH, 0},
+    {"copy-relative-path", act_file, FILE_COPY_RELATIVE_PATH, 0},
+    {"reveal-in-file-manager", act_file, FILE_REVEAL, 0},
+    {"reveal-in-file-tree", act_file, FILE_REVEAL_IN_TREE, 0},
     {"quit", act_quit, 0, 0},
 };
+
+bool app_action_exists(const char *name) {
+    for (usize i = 0; i < ARRAY_LEN(k_actions); i++)
+        if (!strcmp(k_actions[i].name, name)) return true;
+    return !strncmp(name, "open-project:", 13);
+}
 
 u32 app_action_count(void) {
     return ARRAY_LEN(k_actions);
@@ -1844,6 +1913,11 @@ const char *app_binding_for(App *app, const char *action) {
 }
 
 bool app_run_action(App *app, const char *name) {
+    // The one action with an argument: "open-project:/path/to/folder".
+    if (!strncmp(name, "open-project:", 13)) {
+        app_request_project(app, name + 13);
+        return true;
+    }
     for (usize i = 0; i < ARRAY_LEN(k_actions); i++) {
         if (strcmp(k_actions[i].name, name) != 0) continue;
         Editor *ed = app_focused_editor(app);
@@ -1882,6 +1956,11 @@ static bool dispatch_in(App *app, const char *context, bool only, u32 mods, u32 
 }
 
 bool app_dispatch_key(App *app, u32 mods, u32 key) {
+    // An open context menu takes the keyboard; any other key dismisses it.
+    if (app->ctx.open) {
+        if (!dispatch_in(app, "menu", true, mods, key)) menus_close(app);
+        return true;
+    }
     // The completion menu takes a few keys and leaves the rest to the editor.
     if (app->assist.menu.open && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "completion", true, mods, key))
@@ -1893,6 +1972,10 @@ void app_type_text(App *app, Str s) {
     Editor *ed = app_focused_editor(app);
     if (!ed || s.len == 0 || !utf8_valid(s) || app->focus == FOCUS_TREE) return;
     if (app->focus == FOCUS_PICKER && app->picker.kind == PICK_CHOICE) return;
+    if (app->ctx.open) {
+        menus_close(app);
+        return;
+    }
     editor_set_time(ed, app->now_ns / 1000000);
     if (app->focus == FOCUS_EDITOR) {
         editor_type(ed, s);
@@ -1974,7 +2057,103 @@ static void share_tick(App *app) {
                                                  : "sharing: the other side left");
 }
 
+// --- switching project ----------------------------------------------------------
+
+static void switch_project(App *app, const char *path) {
+    app_shutdown_workspace(app);
+    usize from = offsetof(App, settings), to = offsetof(App, meter);
+    memset((char *)app + from, 0, to - from);
+    app->drag_divider = NULL;
+    app->drag_tab = NULL;
+    app->drag_sidebar = false;
+    app->untitled_count = 0;
+    // What the command line asked for belonged to the first project.
+    app->opt.host = app->opt.join = NULL;
+    app->opt.demo_peer = false;
+    app->opt.start_line = 0;
+    app_init_workspace(app, path);
+    if (app->fonts) fontset_set_size(app->fonts, app->settings.font_size * app->scale);
+    app_set_status(app, "opened %s", app->root);
+}
+
+void app_request_project(App *app, const char *path) {
+    free(app->pending_project);
+    app->pending_project = dup_cstr(path);
+    app->switch_confirmed = false;
+    app->dirty = true;
+}
+
+static char *g_switch_to;
+
+static void switch_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (!g_switch_to || item->ref == 2) return;
+    if (item->ref == 0) {
+        act_save_all(app, 1, 0);
+        for (usize i = 0; i < app->docs.len; i++)
+            if (needs_saving(app->docs.items[i])) return; // save-all said what is in the way
+    }
+    app_request_project(app, g_switch_to);
+    app->switch_confirmed = true;
+}
+
+static void project_tick(App *app) {
+    if (!app->pending_project) return;
+    char *path = app->pending_project;
+    bool confirmed = app->switch_confirmed;
+    app->pending_project = NULL;
+    app->switch_confirmed = false;
+    char resolved[PATH_MAX];
+    bool ok = realpath(path, resolved) && os_file_info(resolved).is_dir;
+    if (!ok) app_set_status(app, "%s is not a folder", path);
+    free(path);
+    if (!ok) return;
+    if (!app->no_project && !strcmp(resolved, app->root)) {
+        app_set_status(app, "%s is already open", resolved);
+        return;
+    }
+    u32 unsaved = 0;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (od->format_deadline_ns) app_save_now(app, od);
+        unsaved += needs_saving(od);
+    }
+    if (unsaved && !confirmed) {
+        static const char *const choices[] = {"Save all and open the folder",
+                                              "Open the folder without saving", "Cancel"};
+        free(g_switch_to);
+        g_switch_to = dup_cstr(resolved);
+        char title[96];
+        snprintf(title, sizeof title, "%u file%s unsaved changes", unsaved,
+                 unsaved == 1 ? " has" : "s have");
+        picker_choice(app, title, choices, 3, switch_answer);
+        return;
+    }
+    switch_project(app, resolved);
+}
+
+void app_path_renamed(App *app, const char *from, const char *to) {
+    usize n = strlen(from);
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (!od->path || strncmp(od->path, from, n) != 0 || (od->path[n] && od->path[n] != '/'))
+            continue;
+        ArenaMark scratch = scratch_begin(NULL);
+        char *moved =
+            dup_cstr(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s%s", to, od->path + n)));
+        scratch_end(scratch);
+        free(od->path);
+        od->path = moved;
+        free(od->doc->path);
+        od->doc->path = dup_cstr(moved);
+        doc_attach_syntax(app, od); // the new name may mean another language
+    }
+    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app->dirty = true;
+}
+
 void app_tick(App *app) {
+    project_tick(app);
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
     if (fs || app->now_ns - last_check_ns > 1000000000ull) {
@@ -2083,6 +2262,7 @@ void app_init_workspace(App *app, const char *path) {
     char title[512];
     snprintf(title, sizeof title, "%s - Wye", name && name[1] ? name + 1 : app->root);
     window_set_title(app->window, app->no_project ? "Wye" : title);
+    files_recent_add(app);
     scratch_end(scratch);
 }
 
@@ -2107,6 +2287,7 @@ void app_shutdown_workspace(App *app) {
     pane_free(app, app->root_pane);
     share_stop(app);
     assist_shutdown(app);
+    menus_shutdown(app);
     array_free(&app->docs);
     project_snapshot_free(app->project);
     FindBar *f = &app->find;

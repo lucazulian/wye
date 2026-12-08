@@ -6,6 +6,7 @@
 #   make converge   long convergence run: make converge DURATION=3600
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
+#   make smoke-menus  the menu bar, context menus, file commands, switching project
 #   make smoke-share  two instances editing one file over a socket
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make run        build the optimised editor and open FILE
@@ -20,7 +21,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share lsp app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus lsp app run format clean
 
 all: debug
 
@@ -93,6 +94,26 @@ smoke-share: debug
 	@cmp $(SMOKE_SHARE)/project/host.txt $(SMOKE_SHARE)/project/guest.txt \
 		&& grep -q 'from the host' $(SMOKE_SHARE)/project/guest.txt \
 		&& grep -q 'from the guest' $(SMOKE_SHARE)/project/host.txt && echo "smoke-share: ok"
+
+# Menus, file commands and switching project. Trashed files go to a folder of
+# the test, not to the real Trash.
+SMOKE_MENUS := build/smoke-menus
+smoke-menus: debug
+	@rm -rf build/smoke-menus
+	@mkdir -p $(SMOKE_MENUS)/first/sub $(SMOKE_MENUS)/second $(SMOKE_MENUS)/config $(SMOKE_MENUS)/trash
+	@printf 'alpha\n' > $(SMOKE_MENUS)/first/a.txt
+	@printf 'beta\n' > $(SMOKE_MENUS)/first/b.txt
+	@printf 'int c;\n' > $(SMOKE_MENUS)/first/sub/c.c
+	@printf 'other\n' > $(SMOKE_MENUS)/second/other.txt
+	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_MENUS)/config WYE_TRASH_DIR=$(CURDIR)/$(SMOKE_MENUS)/trash \
+		build/debug/wye --hidden --no-lsp --script tests/app/menus.script $(SMOKE_MENUS)/first \
+		2> $(SMOKE_MENUS)/errors.txt; cat $(SMOKE_MENUS)/errors.txt; test ! -s $(SMOKE_MENUS)/errors.txt
+	@printf 'alpha\nalpha\nback again' | cmp - $(SMOKE_MENUS)/first/a.txt
+	@printf 'created from the tree!' | cmp - $(SMOKE_MENUS)/first/made/renamed.txt
+	@printf 'a.txtother\n' | cmp - $(SMOKE_MENUS)/second/other.txt
+	@test ! -e $(SMOKE_MENUS)/first/made/new.txt && test ! -e $(SMOKE_MENUS)/first/b.txt \
+		&& test -f $(SMOKE_MENUS)/trash/b.txt && grep -q second $(SMOKE_MENUS)/config/recent.json \
+		&& echo "smoke-menus: ok"
 
 # Phase 6's exit criterion. Needs clangd; writes nothing but clangd's index in .cache.
 lsp: debug

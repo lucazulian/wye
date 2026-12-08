@@ -27,6 +27,7 @@ static const struct {
     {"repeat", SYN_keyword},
     {"string.escape", SYN_escape},
     {"string.special.key", SYN_property},
+    {"string.special.symbol", SYN_constant}, // atoms
     {"string", SYN_string},
     {"character", SYN_string},
     {"escape", SYN_escape},
@@ -248,16 +249,17 @@ static void language_free(Language *lang) {
 GRAMMAR(c)
 GRAMMAR(cpp)
 GRAMMAR(rust)
-GRAMMAR(javascript) GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json) GRAMMAR(yaml)
-    GRAMMAR(toml) GRAMMAR(markdown) GRAMMAR(markdown_inline)
+GRAMMAR(javascript)
+GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json) GRAMMAR(yaml) GRAMMAR(toml)
+    GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
         QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
-            QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml)
-                Q(cpp, injections) Q(rust, injections) Q(javascript, injections)
-                    Q(markdown, highlights) Q(markdown, injections) Q(markdown, folds)
-                        Q(markdown, outline) Q(markdown_inline, highlights)
+            QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml) QUERIES(elixir)
+                QUERIES(erlang) Q(elixir, injections) Q(cpp, injections) Q(rust, injections)
+                    Q(javascript, injections) Q(markdown, highlights) Q(markdown, injections)
+                        Q(markdown, folds) Q(markdown, outline) Q(markdown_inline, highlights)
 #undef QUERIES
 #undef Q
 
@@ -331,6 +333,24 @@ static const Builtin k_builtin[] = {
      {0, 2, 0, 0}},
     {"toml", tree_sitter_toml, "toml", "Cargo.lock", "", k_query_toml_highlights, "", STD(toml),
      UNSET},
+    {"elixir",
+     tree_sitter_elixir,
+     "ex exs",
+     "mix.lock",
+     "",
+     k_query_elixir_highlights,
+     k_query_elixir_injections,
+     STD(elixir),
+     {0, 2, 0, 0}},
+    {"erlang",
+     tree_sitter_erlang,
+     "erl hrl escript",
+     "",
+     "",
+     k_query_erlang_highlights,
+     "",
+     STD(erlang),
+     {0, 4, 0, 0}},
     {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
      k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,

@@ -4,7 +4,8 @@
 The generated parsers and their queries are vendored under third_party/ so the
 build needs no network. Re-run after changing a commit below:
 
-    python3 tools/fetch_grammars.py
+    python3 tools/fetch_grammars.py                      # all of them
+    python3 tools/fetch_grammars.py tree-sitter-elixir   # only the ones named
 """
 import sys
 import urllib.request
@@ -66,12 +67,24 @@ GRAMMARS = {
         "tree-sitter-grammars/tree-sitter-toml", "64b56832c2cffe41758f28e05c756a3a98d16f41",
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
+    "tree-sitter-elixir": (
+        "elixir-lang/tree-sitter-elixir", "549a016863d32733e3ec0e6d47a05d8f8076d2d6",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm",
+         "queries/injections.scm"] + HEADERS,
+    ),
+    "tree-sitter-erlang": (
+        "WhatsApp/tree-sitter-erlang", "050f27b277519c217b370b25e1977f1fa5da3027",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
 }
 
 
 def main():
     failed = 0
+    only = sys.argv[1:]  # folder names; none means all of them
     for name, (repo, commit, files) in GRAMMARS.items():
+        if only and name not in only:
+            continue
         for rel in files:
             url = f"https://raw.githubusercontent.com/{repo}/{commit}/{rel}"
             dest = ROOT / name / rel

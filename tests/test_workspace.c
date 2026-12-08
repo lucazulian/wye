@@ -121,6 +121,12 @@ TEST(project_scan_honours_gitignore) {
     CHECK_STR(found, str_from_cstr(real));
     CHECK_STR(not_yet, str_from_cstr(real));
     CHECK(project_scan(str_cstr(a, str_fmt(a, "%s/missing", root))) == NULL);
+    // An empty folder is a project with nothing in it.
+    char *hollow = str_cstr(a, str_fmt(a, "%s/hollow", root));
+    mkdir(hollow, 0755);
+    snap = project_scan(hollow);
+    CHECK(snap && snap->count == 0);
+    project_snapshot_free(snap);
 
     char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", root));
     CHECK_EQ(system(cmd), 0);

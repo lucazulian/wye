@@ -1,0 +1,593 @@
+// The menu bar and the context menus. Both only name actions: what an item
+// does, and its shortcut, come from the action table and the keymap.
+//
+// When a phase adds actions a user should find, add them to k_bar and, where
+// they apply to what is under the pointer, to a context menu below.
+#include "app/app.h"
+
+#include "base/arena.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#ifdef __APPLE__
+#define REVEAL "Reveal in Finder"
+#else
+#define REVEAL "Reveal in File Manager"
+#endif
+
+typedef struct MenuDef {
+    u8 level;
+    const char *title; // "-" is a separator
+    const char *action;
+} MenuDef;
+
+// The menu bar, modelled on Zed's. "@recent" stands for the recent folders.
+static const MenuDef k_bar[] = {
+    {0, "Wye", NULL},
+    {1, "About Wye", "native:about"},
+    {1, "-", NULL},
+    {1, "Settings", NULL},
+    {2, "Open Settings", "open-settings"},
+    {2, "Open Keymap", "open-keymap"},
+    {1, "-", NULL},
+    {1, "Hide Wye", "native:hide"},
+    {1, "Hide Others", "native:hide-others"},
+    {1, "Show All", "native:show-all"},
+    {1, "-", NULL},
+    {1, "Quit Wye", "quit"},
+
+    {0, "File", NULL},
+    {1, "New File", "new-file"},
+    {1, "-", NULL},
+    {1, "Open File…", "open-file"},
+    {1, "Open Folder…", "open-folder"},
+    {1, "Open Recent", NULL},
+    {2, "@recent", NULL},
+    {1, "-", NULL},
+    {1, "Save", "save"},
+    {1, "Save As…", "save-as"},
+    {1, "Save All", "save-all"},
+    {1, "-", NULL},
+    {1, "Close Tab", "close-tab"},
+    {1, "Close Other Tabs", "close-other-tabs"},
+    {1, "Close All Tabs", "close-all-tabs"},
+
+    {0, "Edit", NULL},
+    {1, "Undo", "undo"},
+    {1, "Redo", "redo"},
+    {1, "-", NULL},
+    {1, "Cut", "cut"},
+    {1, "Copy", "copy"},
+    {1, "Paste", "paste"},
+    {1, "-", NULL},
+    {1, "Find", "find"},
+    {1, "Replace", "replace"},
+    {1, "Find Next", "find-next"},
+    {1, "Find Previous", "find-previous"},
+    {1, "-", NULL},
+    {1, "Rename Symbol…", "rename"},
+    {1, "Format Document", "format-document"},
+    {1, "Code Actions…", "code-actions"},
+
+    {0, "Selection", NULL},
+    {1, "Select All", "select-all"},
+    {1, "Expand Selection", "select-larger-syntax-node"},
+    {1, "Shrink Selection", "select-smaller-syntax-node"},
+    {1, "-", NULL},
+    {1, "Add Cursor Above", "add-cursor-above"},
+    {1, "Add Cursor Below", "add-cursor-below"},
+    {1, "Select Next Occurrence", "select-next-occurrence"},
+
+    {0, "View", NULL},
+    {1, "Zoom In", "font-bigger"},
+    {1, "Zoom Out", "font-smaller"},
+    {1, "Reset Zoom", "font-reset"},
+    {1, "-", NULL},
+    {1, "Toggle Sidebar", "toggle-sidebar"},
+    {1, "File Tree", "focus-file-tree"},
+    {1, "Editor Layout", NULL},
+    {2, "Split Right", "split-right"},
+    {2, "Split Down", "split-down"},
+    {2, "Focus Next Pane", "focus-next-pane"},
+    {1, "-", NULL},
+    {1, "Toggle Soft Wrap", "toggle-wrap"},
+    {1, "Toggle Fold", "toggle-fold"},
+    {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
+    {1, "-", NULL},
+    {1, "Problems", "problems"},
+    {1, "-", NULL},
+    {1, "Enter Full Screen", "native:fullscreen"},
+
+    {0, "Go", NULL},
+    {1, "Back", "go-back"},
+    {1, "Forward", "go-forward"},
+    {1, "-", NULL},
+    {1, "Command Palette…", "command-palette"},
+    {1, "-", NULL},
+    {1, "Go to File…", "find-file"},
+    {1, "Go to Symbol in Editor…", "go-to-symbol"},
+    {1, "Go to Line…", "go-to-line"},
+    {1, "-", NULL},
+    {1, "Go to Definition", "go-to-definition"},
+    {1, "Go to Type Definition", "go-to-type-definition"},
+    {1, "Go to Implementation", "go-to-implementation"},
+    {1, "Find All References", "find-references"},
+    {1, "-", NULL},
+    {1, "Next Problem", "next-problem"},
+    {1, "Previous Problem", "previous-problem"},
+    {1, "-", NULL},
+    {1, "Go to Matching Bracket", "jump-to-bracket"},
+    {1, "Next Tab", "next-tab"},
+    {1, "Previous Tab", "previous-tab"},
+
+    {0, "Window", NULL},
+    {1, "Minimize", "native:minimize"},
+    {1, "Zoom", "native:zoom"},
+    {1, "-", NULL},
+    {1, "Bring All to Front", "native:front"},
+
+    {0, "Help", NULL},
+    {1, "Show All Commands…", "command-palette"},
+    {1, "Restart Language Servers", "restart-language-servers"},
+};
+
+// Context menus: a label and an action per row.
+typedef struct RowDef {
+    const char *label, *action;
+} RowDef;
+
+static const RowDef k_editor_menu[] = {
+    {"Go to Definition", "go-to-definition"},
+    {"Go to Type Definition", "go-to-type-definition"},
+    {"Go to Implementation", "go-to-implementation"},
+    {"Find All References", "find-references"},
+    {"-", NULL},
+    {"Rename Symbol…", "rename"},
+    {"Format Document", "format-document"},
+    {"Code Actions…", "code-actions"},
+    {"-", NULL},
+    {"Cut", "cut"},
+    {"Copy", "copy"},
+    {"Paste", "paste"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+static const RowDef k_tab_menu[] = {
+    {"Close", "close-tab"},
+    {"Close Others", "close-other-tabs"},
+    {"Close to the Right", "close-tabs-to-the-right"},
+    {"Close All", "close-all-tabs"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {"Copy Relative Path", "copy-relative-path"},
+    {"-", NULL},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+    {"-", NULL},
+    {"Split Right", "split-right"},
+    {"Split Down", "split-down"},
+};
+
+static const RowDef k_tree_menu[] = {
+    {"New File…", "tree-new-file"},
+    {"New Folder…", "tree-new-folder"},
+    {"-", NULL},
+    {REVEAL, "reveal-in-file-manager"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {"Copy Relative Path", "copy-relative-path"},
+    {"-", NULL},
+    {"Rename…", "tree-rename"},
+    {"Move to Trash", "tree-trash"},
+};
+
+// --- what can be done right now -------------------------------------------------
+
+static bool one_of(const char *name, const char *const *list, usize n) {
+    for (usize i = 0; i < n; i++)
+        if (!strcmp(name, list[i])) return true;
+    return false;
+}
+
+bool menus_enabled(App *app, const char *action) {
+    static const struct {
+        const char *action, *capability;
+    } lsp[] = {{"go-to-definition", "definitionProvider"},
+               {"go-to-type-definition", "typeDefinitionProvider"},
+               {"go-to-implementation", "implementationProvider"},
+               {"find-references", "referencesProvider"},
+               {"rename", "renameProvider"},
+               {"format-document", "documentFormattingProvider"},
+               {"code-actions", "codeActionProvider"},
+               {"hover", "hoverProvider"},
+               {"signature-help", "signatureHelpProvider"},
+               {"complete", "completionProvider"},
+               {"language-server-symbols", "documentSymbolProvider"}};
+    static const char *const needs_tab[] = {"save",
+                                            "save-as",
+                                            "close-tab",
+                                            "close-all-tabs",
+                                            "find",
+                                            "replace",
+                                            "find-next",
+                                            "find-previous",
+                                            "split-right",
+                                            "split-down",
+                                            "toggle-wrap",
+                                            "toggle-fold",
+                                            "go-to-line",
+                                            "go-to-symbol",
+                                            "jump-to-bracket",
+                                            "add-cursor-above",
+                                            "add-cursor-below",
+                                            "select-next-occurrence",
+                                            "select-larger-syntax-node",
+                                            "select-smaller-syntax-node",
+                                            "next-problem",
+                                            "previous-problem"};
+    static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
+    static const char *const needs_file[] = {"copy-path", "copy-relative-path",
+                                             "reveal-in-file-manager"};
+    Tab *tab = app_active_tab(app);
+    Pane *pane = app->active_pane;
+    Editor *ed = app_focused_editor(app);
+    if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
+    for (usize i = 0; i < ARRAY_LEN(lsp); i++)
+        if (!strcmp(action, lsp[i].action))
+            return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
+    if (one_of(action, needs_tab, ARRAY_LEN(needs_tab))) return tab != NULL;
+    if (one_of(action, needs_editor, ARRAY_LEN(needs_editor))) return ed != NULL;
+    if (!strcmp(action, "undo")) return ed && buf_can_undo(editor_buffer(ed));
+    if (!strcmp(action, "redo")) return ed && buf_can_redo(editor_buffer(ed));
+    if (!strcmp(action, "close-other-tabs") || !strcmp(action, "next-tab") ||
+        !strcmp(action, "previous-tab"))
+        return pane && pane->tabs.len > 1;
+    if (!strcmp(action, "close-tabs-to-the-right"))
+        return pane && pane->active + 1 < pane->tabs.len;
+    if (!strcmp(action, "focus-next-pane")) return app->root_pane && app->root_pane->split;
+    if (!strcmp(action, "go-back")) return app->assist.back.len > 0;
+    if (!strcmp(action, "go-forward")) return app->assist.forward.len > 0;
+    if (!strcmp(action, "problems") || !strcmp(action, "restart-language-servers"))
+        return app->lsp != NULL;
+    if (!strcmp(action, "reveal-in-file-tree")) return tab && tab->od->path && app->project != NULL;
+    if (!strcmp(action, "tree-new-file") || !strcmp(action, "tree-new-folder") ||
+        !strcmp(action, "toggle-sidebar") || !strcmp(action, "focus-file-tree"))
+        return !app->no_project;
+    bool file = one_of(action, needs_file, ARRAY_LEN(needs_file));
+    if (file || !strcmp(action, "tree-rename") || !strcmp(action, "tree-trash")) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str abs;
+        bool is_dir, is_root;
+        bool ok = files_target(app, scratch.arena, &abs, &is_dir, &is_root);
+        scratch_end(scratch);
+        return ok && (file || (app->focus == FOCUS_TREE && !is_root));
+    }
+    return true;
+}
+
+// --- the menu bar ---------------------------------------------------------------
+
+static bool enabled_cb(void *user, const char *action) {
+    return menus_enabled(user, action);
+}
+
+static Str home_relative(Arena *arena, const char *path) {
+    const char *home = getenv("HOME");
+    usize n = home ? strlen(home) : 0;
+    if (n > 1 && !strncmp(path, home, n) && path[n] == '/') return str_fmt(arena, "~%s", path + n);
+    return str_from_cstr(path);
+}
+
+void menus_build(App *app) {
+    // System shortcuts, shown unless the keymap uses the keys for something.
+    static const struct {
+        const char *action;
+        u32 mods, key;
+    } native_keys[] = {{"native:hide", MOD_SUPER, 'h'},
+                       {"native:hide-others", MOD_SUPER | MOD_ALT, 'h'},
+                       {"native:fullscreen", MOD_SUPER | MOD_CTRL, 'f'}};
+    Arena *arena = arena_new(0);
+    Array(MenuItem) items = {0};
+    for (usize i = 0; i < ARRAY_LEN(k_bar); i++) {
+        const MenuDef *d = &k_bar[i];
+        if (!strcmp(d->title, "@recent")) {
+            for (usize r = 0; r < app->recent.len; r++) {
+                const char *path = app->recent.items[r];
+                MenuItem it = {.level = d->level,
+                               .title = str_cstr(arena, home_relative(arena, path)),
+                               .action = str_cstr(arena, str_fmt(arena, "open-project:%s", path))};
+                array_push(&items, it);
+            }
+            if (!app->recent.len) {
+                MenuItem none = {.level = d->level, .title = "No Recent Folders"};
+                array_push(&items, none);
+            }
+            continue;
+        }
+        MenuItem it = {.level = d->level,
+                       .separator = !strcmp(d->title, "-"),
+                       .title = d->title,
+                       .action = d->action};
+        if (d->action && !strncmp(d->action, "native:", 7)) {
+            for (usize k = 0; k < ARRAY_LEN(native_keys); k++)
+                if (!strcmp(d->action, native_keys[k].action) &&
+                    !app_key_bound(app, native_keys[k].mods, native_keys[k].key))
+                    it.mods = native_keys[k].mods, it.key = native_keys[k].key;
+        } else if (d->action) {
+            ASSERT(app_action_exists(d->action)); // a menu item that would do nothing
+            app_binding_keys(app, d->action, &it.mods, &it.key);
+        }
+        array_push(&items, it);
+    }
+    window_set_menus(app->window, items.items, (u32)items.len, enabled_cb, app);
+    array_free(&items);
+    arena_free(arena);
+}
+
+void menus_click(App *app, const char *path) {
+    // Find it in the table first, so a script fails the same way everywhere.
+    const char *action = NULL, *rest = path;
+    u8 level = 0;
+    for (usize i = 0; i < ARRAY_LEN(k_bar) && *rest; i++) {
+        const MenuDef *d = &k_bar[i];
+        usize n = strlen(d->title);
+        if (d->level < level) break; // left the menu being searched
+        if (d->level != level || strncmp(rest, d->title, n) != 0) continue;
+        if (!rest[n]) {
+            action = d->action;
+            rest += n;
+        } else if (!strncmp(rest + n, " > ", 3)) {
+            rest += n + 3;
+            level++;
+        }
+    }
+    if (!action || *rest || !strncmp(action, "native:", 7)) {
+        fprintf(stderr, "script: no menu item \"%s\"\n", path);
+        return;
+    }
+    int result = window_menu_click(app->window, path);
+    if (result == 2 || (result == 0 && !menus_enabled(app, action)))
+        fprintf(stderr, "script: menu item \"%s\" is disabled\n", path);
+    else if (result == 0)
+        app_run_action(app, action); // no menu bar on this platform
+}
+
+// --- context menus --------------------------------------------------------------
+
+static f32 px(const App *app, f32 points) {
+    return roundf(points * app->scale);
+}
+
+// "alt-cmd-left" as the platform writes shortcuts.
+static void keys_label(const char *keys, char *out, usize cap) {
+#ifdef __APPLE__
+    static const char *const mods[] = {"ctrl", "⌃", "alt", "⌥", "shift", "⇧", "cmd", "⌘"};
+    static const char *const names[] = {
+        "enter", "↩", "tab",   "⇥", "backspace", "⌫", "delete", "⌦", "escape", "⎋",
+        "left",  "←", "right", "→", "up",        "↑", "down",   "↓", "space",  "Space"};
+#else
+    static const char *const mods[] = {"cmd", "Ctrl+", "ctrl",  "Ctrl+",
+                                       "alt", "Alt+",  "shift", "Shift+"};
+    static const char *const names[] = {"enter",     "Enter",     "tab",    "Tab",
+                                        "backspace", "Backspace", "delete", "Del",
+                                        "escape",    "Esc",       "space",  "Space"};
+#endif
+    // The last part is the key, and the key may be "-" itself.
+    const char *key = keys;
+    for (const char *dash; (dash = strchr(key, '-')) != NULL && dash != key && dash[1];)
+        key = dash + 1;
+    usize o = 0;
+    out[0] = 0;
+    // Modifiers in the order the platform writes them, whatever the keymap's.
+    for (usize m = 0; m < ARRAY_LEN(mods) && o < cap; m += 2) {
+        usize n = strlen(mods[m]);
+        for (const char *p = keys; p < key; p = strchr(p, '-') + 1) {
+            if (strncmp(p, mods[m], n) != 0 || p[n] != '-') continue;
+            if (!strstr(out, mods[m + 1]))
+                o += (usize)snprintf(out + o, cap - o, "%s", mods[m + 1]);
+            break;
+        }
+    }
+    const char *text = NULL;
+    for (usize i = 0; i < ARRAY_LEN(names) && !text; i += 2)
+        if (!strcmp(key, names[i])) text = names[i + 1];
+    char upper[16];
+    if (!text) {
+        snprintf(upper, sizeof upper, "%s", key);
+        for (char *c = upper; *c; c++)
+            if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 32);
+        text = upper;
+    }
+    if (o < cap) snprintf(out + o, cap - o, "%s", text);
+}
+
+void menus_close(App *app) {
+    if (app->ctx.open) app->dirty = true;
+    app->ctx.open = false;
+}
+
+void menus_shutdown(App *app) {
+    array_free(&app->ctx.rows);
+    app->ctx.open = false;
+}
+
+static f32 row_height(const App *app, const MenuRow *row) {
+    return row->separator ? px(app, 9) : app->ctx.row_h;
+}
+
+static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
+    ContextMenu *m = &app->ctx;
+    FontMetrics fm = fontset_metrics(app->fonts);
+    array_clear(&m->rows);
+    m->row_h = fm.line_height + px(app, 6);
+    m->keys_w = 0;
+    f32 label_w = 0, h = px(app, 8);
+    for (usize i = 0; i < count; i++) {
+        MenuRow row = {.separator = !strcmp(defs[i].label, "-")};
+        if (!row.separator) {
+            snprintf(row.label, sizeof row.label, "%s", defs[i].label);
+            snprintf(row.action, sizeof row.action, "%s", defs[i].action);
+            row.enabled = menus_enabled(app, row.action);
+            const char *keys = app_binding_for(app, row.action);
+            if (keys) keys_label(keys, row.keys, sizeof row.keys);
+            label_w = MAX(label_w, text_width(app->fonts, str_from_cstr(row.label)));
+            m->keys_w = MAX(m->keys_w, text_width(app->fonts, str_from_cstr(row.keys)));
+        }
+        h += row_height(app, &row);
+        array_push(&m->rows, row);
+    }
+    f32 w = ceilf(label_w + m->keys_w) + px(app, m->keys_w > 0 ? 56 : 28);
+    // Kept inside the window, opening upwards near the bottom edge.
+    x = MAX(MIN(x, (f32)app->fb_w - w - px(app, 4)), 0);
+    if (y + h > (f32)app->fb_h - px(app, 4)) y = MAX(y - h, 0);
+    m->rect = (RectF){roundf(x), roundf(y), w, h};
+    m->selected = -1;
+    m->open = true;
+    app->dirty = true;
+}
+
+static i32 row_at(const App *app, f32 x, f32 y) {
+    const ContextMenu *m = &app->ctx;
+    if (!rect_contains(m->rect, x, y)) return -1;
+    f32 top = m->rect.y + px(app, 4);
+    for (usize i = 0; i < m->rows.len; i++) {
+        f32 h = row_height(app, &m->rows.items[i]);
+        if (y >= top && y < top + h)
+            return m->rows.items[i].separator || !m->rows.items[i].enabled ? -1 : (i32)i;
+        top += h;
+    }
+    return -1;
+}
+
+static void ctx_run(App *app, i32 index) {
+    ContextMenu *m = &app->ctx;
+    if (index < 0 || (usize)index >= m->rows.len) return;
+    char action[sizeof m->rows.items[0].action];
+    memcpy(action, m->rows.items[index].action, sizeof action);
+    menus_close(app);
+    app_run_action(app, action);
+}
+
+void act_menu(App *app, int what, int b) {
+    UNUSED(b);
+    ContextMenu *m = &app->ctx;
+    if (!m->open) return;
+    if (what == 0) {
+        ctx_run(app, m->selected);
+        return;
+    }
+    i32 n = (i32)m->rows.len, at = m->selected;
+    for (i32 step = 0; step < n; step++) {
+        at = at < 0 ? (what > 0 ? 0 : n - 1) : (at + what + n) % n;
+        if (!m->rows.items[at].separator && m->rows.items[at].enabled) {
+            m->selected = at;
+            return;
+        }
+    }
+}
+
+void menus_mouse_move(App *app, f32 x, f32 y) {
+    ContextMenu *m = &app->ctx;
+    if (!m->open) return;
+    i32 row = row_at(app, x, y);
+    if (row != m->selected && (row >= 0 || rect_contains(m->rect, x, y))) {
+        m->selected = row;
+        app->dirty = true;
+    }
+}
+
+bool menus_mouse_down(App *app, const Event *ev) {
+    ContextMenu *m = &app->ctx;
+    if (!m->open) return false;
+    if (rect_contains(m->rect, ev->x, ev->y)) {
+        if (ev->button == 1) ctx_run(app, row_at(app, ev->x, ev->y));
+        return true;
+    }
+    menus_close(app);
+    // A click outside only dismisses the menu; the right button opens another.
+    return ev->button != 3;
+}
+
+void menus_context(App *app, const Event *ev) {
+    f32 x = ev->x, y = ev->y;
+    if (app->picker.open) return;
+    assist_close(app);
+    if (app->sidebar_visible && rect_contains(app->sidebar_rect, x, y)) {
+        FileTree *t = &app->tree;
+        if (app->no_project) return;
+        tree_rows(app);
+        u32 row = rect_contains(t->rect, x, y) && t->row_h > 0
+                      ? (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h)
+                      : UINT32_MAX;
+        // Below the last row the menu is about the project folder.
+        t->at_root = row >= t->rows.len;
+        if (!t->at_root) t->selected = row;
+        app->focus = FOCUS_TREE;
+        ctx_open(app, x, y, k_tree_menu, ARRAY_LEN(k_tree_menu));
+        return;
+    }
+    Pane *pane = pane_at(app->root_pane, x, y);
+    if (!pane || !pane->tabs.len) return;
+    if (rect_contains(pane->tabbar, x, y)) {
+        for (usize i = 0; i < pane->tab_rects.len; i++) {
+            if (!rect_contains(pane->tab_rects.items[i], x, y)) continue;
+            app_activate(app, pane, (u32)i);
+            app->focus = FOCUS_EDITOR;
+            ctx_open(app, x, y, k_tab_menu, ARRAY_LEN(k_tab_menu));
+            return;
+        }
+        return;
+    }
+    if (!rect_contains(pane->content, x, y)) return;
+    app_activate(app, pane, pane->active);
+    app->focus = FOCUS_EDITOR;
+    Tab *t = pane->tabs.items[pane->active];
+    // Outside the selections the cursor moves there, so that the commands are
+    // about what was clicked.
+    u32 offset = eview_hit(&t->view, x, y);
+    bool inside = false;
+    for (u32 i = 0; i < editor_sel_count(t->ed); i++) {
+        SelRange s = editor_sel(t->ed, i);
+        inside |= s.end > s.start && offset >= s.start && offset <= s.end;
+    }
+    if (!inside) editor_set_cursor(t->ed, offset);
+    ctx_open(app, x, y, k_editor_menu, ARRAY_LEN(k_editor_menu));
+}
+
+void menus_draw(App *app) {
+    ContextMenu *m = &app->ctx;
+    if (!m->open) return;
+    Renderer *r = app->renderer;
+    FontMetrics fm = fontset_metrics(app->fonts);
+    Color fill = g_theme.panel;
+    fill.a = 1;
+    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.panel_border);
+    f32 pad = px(app, 12), y = m->rect.y + px(app, 4);
+    f32 left = m->rect.x, right = m->rect.x + m->rect.w;
+    for (usize i = 0; i < m->rows.len; i++) {
+        const MenuRow *row = &m->rows.items[i];
+        f32 h = row_height(app, row);
+        if (row->separator) {
+            gfx_rect(r,
+                     (RectF){left + px(app, 8), roundf(y + h * 0.5f), m->rect.w - px(app, 16),
+                             MAX(1, px(app, 1))},
+                     g_theme.panel_border);
+        } else {
+            if ((i32)i == m->selected)
+                gfx_rect_styled(r, (RectF){left + px(app, 4), y, m->rect.w - px(app, 8), h},
+                                g_theme.selection, px(app, 4), 0, g_theme.selection);
+            f32 baseline = y + roundf((h - fm.line_height) * 0.5f) + fm.baseline;
+            draw_text(r, app->fonts, str_from_cstr(row->label), left + pad, baseline,
+                      row->enabled ? g_theme.text : g_theme.dim, left, right - pad);
+            Str keys = str_from_cstr(row->keys);
+            draw_text(r, app->fonts, keys, right - pad - ceilf(text_width(app->fonts, keys)),
+                      baseline, row->enabled ? g_theme.inlay : g_theme.dim, left, right);
+        }
+        y += h;
+    }
+}

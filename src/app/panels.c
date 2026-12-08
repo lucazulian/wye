@@ -206,7 +206,7 @@ static void draw_sidebar(App *app) {
         if (y > t->rect.y + t->rect.h) break;
         const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
         bool open_file = !e->is_dir && str_eq(e->path, active_path);
-        if (row == t->selected && app->focus == FOCUS_TREE)
+        if (row == t->selected && app->focus == FOCUS_TREE && !t->at_root)
             gfx_rect(r, (RectF){rect.x, y, rect.w - 1, rh}, g_theme.selection);
         else if (open_file)
             gfx_rect(r, (RectF){rect.x, y, rect.w - 1, rh}, g_theme.line_highlight);
@@ -377,6 +377,7 @@ void panels_draw(App *app) {
     draw_find_bar(app);
     draw_status(app);
     assist_draw(app);
+    menus_draw(app);
     draw_picker(app);
 }
 

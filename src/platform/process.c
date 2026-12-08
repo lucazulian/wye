@@ -21,8 +21,10 @@ const char *process_search_path(Arena *arena) {
     Str out = str_from_cstr(path && *path ? path : "/usr/bin:/bin");
     out = str_concat(arena, out, S(":/opt/homebrew/bin:/usr/local/bin"));
     if (home && *home)
-        out = str_fmt(arena, "%.*s:%s/.cargo/bin:%s/.local/bin:%s/go/bin", STR_ARG(out), home, home,
-                      home);
+        out = str_fmt(
+            arena,
+            "%.*s:%s/.cargo/bin:%s/.local/bin:%s/go/bin:%s/.asdf/shims:%s/.local/share/mise/shims",
+            STR_ARG(out), home, home, home, home, home);
     return str_cstr(arena, out);
 }
 

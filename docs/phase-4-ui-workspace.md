@@ -40,8 +40,8 @@ panes and the edge of the sidebar (drag to resize), and the wheel scrolls whatev
 
 **As a macOS application.** `make app` builds `build/Wye.app`: a bundle with the name and the
 icon the Dock and the Finder show. Drag it to `/Applications` or to the Dock. Started that
-way there is no folder open; drop a file or folder on the window, or use Cmd+P after opening
-one from a terminal. The logo is drawn by code (`src/app/icon.c`), so there is no image file
+way there is no folder open: use File > Open Folder… (or Open Recent), or drop a folder on
+the window. The logo is drawn by code (`src/app/icon.c`), so there is no image file
 to keep; the running application also sets it as its Dock icon when started from a terminal.
 
 ## Architecture
@@ -69,8 +69,8 @@ which editor receives typing and which keymap context applies.
 
 ## Actions, keymap, palette
 
-Every command is a named action (112 of them). Nothing is bound to a key in code: the keymap
-is a list of bindings, each with a context (`editor`, `completion`, `find`, `picker`, `tree`, or none for
+Every command is a named action (129 of them). Nothing is bound to a key in code: the keymap
+is a list of bindings, each with a context (`editor`, `completion`, `menu`, `find`, `picker`, `tree`, or none for
 anywhere), and the first binding that matches the key and the focus wins.
 
 - Defaults are compiled in. `keymap.json` in the configuration folder is read first, so its
@@ -87,6 +87,50 @@ anywhere), and the first binding that matches the key and the focus wins.
     { "bindings": { "cmd-q": null } }
 ]
 ```
+
+## Menus
+
+Added after phase 6, when the lack of them made the application started from the Dock nearly
+unusable. Menus only name actions: what an item does, its shortcut and whether it is greyed
+out come from the action table, the keymap and one function (`menus_enabled`). The tables are
+in `src/app/menus.c`, and a menu item naming an action that does not exist stops the
+application at start-up.
+
+- **Menu bar** (macOS, native): Wye, File, Edit, Selection, View, Go, Window, Help, laid out
+  like Zed's. Entries of Zed for things Wye does not have yet (project search, terminal,
+  git, debugger, agent) are left to the phases that bring them. Help has the system's search
+  over all items. There is no menu bar on Linux: the palette lists every command.
+- **Shortcuts in the menu are for reading.** A key press goes to the keymap, which knows the
+  context; the menu ignores it. So a binding changed in `keymap.json` shows up in the menu,
+  and never runs twice.
+- **Context menus** (right mouse button, drawn by Wye, the same on every platform):
+
+| Where | Items |
+| --- | --- |
+| Editor | Go to definition, type definition, implementation, references; rename, format, code actions; cut, copy, paste; copy path, reveal in Finder, reveal in file tree |
+| Tab | Close, close others, close to the right, close all; copy path, copy relative path; reveal in Finder, in file tree; split right, split down |
+| File tree | New file, new folder; reveal in Finder; copy path, copy relative path; rename, move to Trash |
+
+  Up, Down and Enter work in an open menu; any other key or a click outside closes it. A
+  right click outside the selection moves the cursor there first.
+
+## Files and folders
+
+| Keys | Action |
+| --- | --- |
+| Cmd+O, Alt+Cmd+O | Open files, open a folder, with the system's dialog |
+| Ctrl+R | Open a recent folder (also File > Open Recent) |
+| Cmd+N, Alt+Cmd+N in the file tree | New file, new folder: a name, or a path whose folders are created |
+| F2 in the file tree | Rename; tabs showing the file follow it |
+| Cmd+Backspace in the file tree | Move to the Trash, after a question |
+| Alt+Cmd+C | Copy the path of the file |
+
+- **Opening a folder replaces the project in the same window.** The session of the old one is
+  saved and that of the new one restored; unsaved changes are asked about first. A folder
+  dropped on the window does the same. `<config>/recent.json` keeps the last twelve.
+- Files are never deleted, only moved to the Trash (the system's on macOS, the freedesktop
+  one on Linux), so a mistake can be undone from there.
+- The action `open-project:/path` is the one action that takes an argument.
 
 ## Settings and themes
 
@@ -172,6 +216,10 @@ panes left empty by that are folded away. Unsaved, untitled buffers are not rest
   and every panel run for real. `--hidden` keeps the window off screen. This also closes the
   gap left in phase 3, where input was only tested below the event layer. What it still does
   not cover is the translation of real SDL events, a real input method, and how it feels.
+- **`make smoke-menus`** chooses items of the menu bar (on macOS through the real menu
+  objects), opens the three context menus with the right button, creates, renames and
+  trashes files from the tree, switches to a second folder and back through the recent ones,
+  and compares what is on disk. Trashed files go to a folder of the test.
 - **`make smoke`** runs `tests/app/smoke.script` on a throwaway project under ASan and UBSan:
   file finder, typing with CJK and emoji, undo, find and replace, multiple cursors,
   clipboard, splits, tab switching, clicks, double click, drag selection, wheel, file tree by
@@ -195,7 +243,10 @@ opened a new, empty file.
 
 ## Limits
 
-- The file tree only opens files: no create, rename, delete or drag.
+- The file tree cannot move, copy or duplicate entries, and has no drag and drop.
+- The native menu bar has been exercised through the real menu objects in scripted runs, but
+  not yet clicked by hand. The open dialogs cannot be scripted at all.
+- No "Close Project", no second window: opening a folder always replaces the current one.
 - Tabs cannot be reordered or dragged between panes.
 - Files load on the main thread: a very large file blocks the window while it opens.
 - Only `.gitignore` files inside the project are read, not `.git/info/exclude` or the global

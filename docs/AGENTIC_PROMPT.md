@@ -32,6 +32,7 @@ These add to the rules of PROMPT.md.
 - **The store is local first.** Every feature works on one machine with no server. Sync is an addition, as networking was for the buffer.
 - **Everything shared is a delta.** File edits, file-tree changes, messages, drafts, comments, highlights and verdicts are operations in the same history, with the same ids, ordering and convergence test.
 - **Agents never touch live state.** An agent reads and writes a worktree through the same operations as a person. Background work still receives immutable snapshots.
+- **Menus follow the actions.** As PROMPT.md asks, a phase that adds commands a user should find adds them to the menu bar and to the context menus of what they act on (threads, changes, comments, terminals).
 - **Every agent action is a named action** with a permission class, callable from the UI, the CLI and other agents.
 - **The core runs headless.** Store, worktrees, threads, the agent loop and the runner are modules that never link graphics: they must run in the CLI, in a runner and on the sync server.
 - **Nothing in a repository runs or instructs an agent before the user has trusted that repository.**

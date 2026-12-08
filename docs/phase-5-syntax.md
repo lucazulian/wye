@@ -39,7 +39,7 @@ it, at 120 Hz, on a machine that was not idle (load average about 15 on 10 cores
 
 | Plan item | State |
 | --- | --- |
-| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Bash, JSON, YAML, TOML, Markdown |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Bash, JSON, YAML, TOML, Markdown |
 | Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
 | Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
 | Incremental reparse on every edit | Yes, from the buffer's text-edit log |
@@ -136,13 +136,13 @@ Per-language settings, in `settings.json`:
 
 ## Third-party code
 
-`third_party/` holds the tree-sitter runtime (v0.27.2) and eleven grammars, each at a pinned
-commit with its licence (all MIT). They are vendored so the headless build needs no network
+`third_party/` holds the tree-sitter runtime (v0.27.2) and thirteen grammars, each at a pinned
+commit with its licence (MIT; Apache 2.0 for Elixir and Erlang, added after phase 6). They are vendored so the headless build needs no network
 and no system tree-sitter, whose version on Linux distributions is too old for these grammars.
 They are compiled without Wye's warning flags.
 
-The price is size: 66 MB of generated C in the repository (C++ alone is 25 MB, Bash 10, TypeScript
-9, Rust 6), a 12.7 MB executable, and a first build that takes noticeably longer. If that is
+The price is size: 81 MB of generated C in the repository (C++ alone is 25 MB, Elixir 12,
+Bash 10, TypeScript 9, Rust 6), a 15 MB executable, and a first build that takes noticeably longer. If that is
 too much, any grammar can be dropped from `CMakeLists.txt` and the `k_builtin` table and
 installed as a shared library instead.
 
@@ -181,6 +181,10 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
 - TSX is not included (the grammar is another 9 MB); `.tsx` files open as plain text.
 - Languages that the injection queries name but Wye does not have (regular expressions,
   JSDoc, HTML, LaTeX) are left in the colors of the language around them.
+- Elixir: HEEx templates (`~H`, `.heex`) and regular expressions inside sigils are shown as
+  strings. A new line after the last one-line clause of a `case` is indented one level too
+  deep. Erlang: each clause of a function is an outline entry, and after the final `.` a new
+  line keeps the indentation of the line above.
 - The `#offset!` directive and `injection.include-children` are ignored.
 - Comments are not set in italic; only Markdown emphasis, strong text and titles use the
   font variants. A font given in `settings.json` gets variants only if its files are named

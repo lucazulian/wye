@@ -401,12 +401,14 @@ TEST(syntax_parses_wye_sources) {
 TEST(language_all_queries_compile) {
     LanguageRegistry *r = registry_new(true);
     CHECK_EQ(registry_query_errors(r), 0);
-    CHECK(registry_count(r) >= 13);
+    CHECK(registry_count(r) >= 15);
     static const char *paths[][2] = {
         {"a.cpp", "cpp"},         {"a.hpp", "cpp"},          {"lib.rs", "rust"},
         {"app.js", "javascript"}, {"app.jsx", "javascript"}, {"app.ts", "typescript"},
         {"run.sh", "bash"},       {".zshrc", "bash"},        {"ci.yml", "yaml"},
-        {"Cargo.toml", "toml"},   {"Cargo.lock", "toml"}};
+        {"Cargo.toml", "toml"},   {"Cargo.lock", "toml"},    {"lib/app.ex", "elixir"},
+        {"mix.exs", "elixir"},    {"mix.lock", "elixir"},    {"src/app.erl", "erlang"},
+        {"app.hrl", "erlang"}};
     for (usize i = 0; i < ARRAY_LEN(paths); i++) {
         const Language *lang = registry_for_path(r, str_from_cstr(paths[i][0]));
         CHECK(lang != NULL);
@@ -464,6 +466,20 @@ TEST(syntax_more_languages) {
          {"# config", "\"wye\"", "4", "true"},
          {SYN_comment, SYN_string, SYN_number, SYN_constant},
          "package"},
+        {"elixir",
+         "defmodule App.Math do\n  @limit 10\n\n  # Adds.\n  def add(a, b) when is_integer(a) do\n"
+         "    case a do\n      0 -> b\n      _ -> \"sum: #{a + b}\"\n    end\n  end\n\n"
+         "  defp helper(x), do: {:ok, x}\nend\n",
+         {"defmodule", "def add", "10", "# Adds", "\"sum: ", ":ok"},
+         {SYN_keyword, SYN_keyword, SYN_number, SYN_comment, SYN_string, SYN_constant},
+         "App.Math"},
+        {"erlang",
+         "-module(math).\n-export([add/2]).\n-record(point, {x, y = 0}).\n\n%% Adds.\n"
+         "add(0, B) ->\n    B;\nadd(A, B) when is_integer(A) ->\n    case A of\n"
+         "        1 -> \"one\";\n        _ -> A + B\n    end.\n",
+         {"module", "%% Adds", "\"one\"", "case", "0, B"},
+         {SYN_keyword, SYN_comment, SYN_string, SYN_keyword, SYN_number},
+         "math"},
     };
     Arena *a = arena_new(0);
     for (usize i = 0; i < ARRAY_LEN(cases); i++) {

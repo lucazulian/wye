@@ -1,0 +1,74 @@
+# The menu bar, the context menus, file commands and switching project.
+# Run with `make smoke-menus`. On macOS `menu` goes through the real menu bar.
+wait 400
+key cmd-p
+text a.txt
+key enter
+# the menu bar: Selection > Select All, Edit > Copy and Paste, File > Save
+menu Selection > Select All
+menu Edit > Copy
+wait 100
+key cmd-down
+menu Edit > Paste
+wait 100
+menu File > Save
+wait 100
+# the file tree's menu, below the last row: New File, with a folder to make
+rclick 100 600
+key down
+key enter
+text made/new.txt
+key enter
+wait 300
+text created from the tree
+menu File > Save
+wait 100
+# rename it from the tree; the open tab follows the file
+action reveal-in-file-tree
+key f2
+text renamed.txt
+key enter
+wait 300
+key escape
+text !
+key cmd-s
+# move another file to the Trash
+key cmd-p
+text b.txt
+key enter
+action reveal-in-file-tree
+key cmd-backspace
+wait 100
+key enter
+wait 300
+# a tab's menu: Close Others; the editor's menu, dismissed; paths
+rclick 300 12
+key down
+key down
+key enter
+rclick 500 200
+key escape
+action copy-relative-path
+menu View > Editor Layout > Split Right
+menu File > Close Tab
+# another folder in the same window, a change there, and back through the recent ones
+action open-project:build/smoke-menus/second
+wait 600
+key cmd-p
+text other
+key enter
+menu Edit > Paste
+key cmd-s
+wait 100
+action open-recent
+text first
+key enter
+wait 600
+key cmd-p
+text a.txt
+key enter
+key cmd-down
+text back again
+key cmd-s
+wait 100
+quit

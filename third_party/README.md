@@ -18,8 +18,10 @@ naming the repository and the exact commit.
 | `tree-sitter-bash/` | Generated Bash parser, scanner and highlight query | MIT |
 | `tree-sitter-yaml/` | Generated YAML parser, scanner and highlight query | MIT |
 | `tree-sitter-toml/` | Generated TOML parser, scanner and highlight query | MIT |
+| `tree-sitter-elixir/` | Generated Elixir parser, scanner and queries (12 MB) | Apache 2.0 |
+| `tree-sitter-erlang/` | Generated Erlang parser, scanner and highlight query | Apache 2.0 |
 
 The grammars are refreshed with `python3 tools/fetch_grammars.py`, which pins
 the commits. Nothing here is edited by hand; Wye's own queries (folds,
 indentation, outline, and a few highlight and injection queries) live in
-`queries/`. In all this is about 66 MB of generated C.
+`queries/`. In all this is about 81 MB of generated C.

@@ -21,7 +21,7 @@ clangd then renames only what it knows; the status bar shows the indexing progre
 ## Using it
 
 Nothing to set up when the server is installed and found in `PATH`, or in the usual folders
-(Homebrew, `~/.cargo/bin`, `~/.local/bin`, `~/go/bin`). clangd needs a `compile_commands.json`.
+(Homebrew, `~/.cargo/bin`, `~/.local/bin`, `~/go/bin`, the asdf and mise shims). clangd needs a `compile_commands.json`.
 
 | Keys | Action |
 | --- | --- |
@@ -55,7 +55,8 @@ restart language servers.
 ```
 
 Known by default: clangd (C, C++), rust-analyzer, pyright, typescript-language-server (also for
-JavaScript) and bash-language-server. Only clangd has been tried. `initialization_options` and
+JavaScript), bash-language-server, elixir-ls and ELP (`elp server`, for Erlang). Only clangd
+has been tried. `initialization_options` and
 `settings` are passed to the server as they are. A server's error output goes to
 `<config>/logs/<server>.log`.
 

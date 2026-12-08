@@ -110,6 +110,7 @@ static void handle_event(App *app, const Event *ev) {
     case EV_SCROLL: {
         app->dirty = true;
         assist_close(app);
+        menus_close(app);
         Picker *p = &app->picker;
         if (p->open) {
             if (ev->scroll_y != 0) picker_move(app, ev->scroll_y > 0 ? 1 : -1);
@@ -148,6 +149,11 @@ static void handle_event(App *app, const Event *ev) {
         break;
     case EV_MOUSE_DOWN: {
         app->dirty = true;
+        if (menus_mouse_down(app, ev)) break;
+        if (ev->button == 3) {
+            menus_context(app, ev);
+            break;
+        }
         if (ev->button != 1 && ev->button != 2) break;
         if (assist_mouse_down(app, ev)) break;
         if (panels_mouse_down(app, ev)) break;
@@ -176,6 +182,7 @@ static void handle_event(App *app, const Event *ev) {
         app->assist.mouse_x = ev->x;
         app->assist.mouse_y = ev->y;
         app->assist.mouse_ns = app->now_ns;
+        menus_mouse_move(app, ev->x, ev->y);
         if (app->drag_sidebar) {
             app->sidebar_w = CLAMP(ev->x, 120 * app->scale, (f32)app->fb_w * 0.6f);
             app->dirty = true;
@@ -198,8 +205,17 @@ static void handle_event(App *app, const Event *ev) {
         app->dirty = true;
         break;
     case EV_FILE_DROP:
-        app_open_path(app, ev->text);
-        app->focus = FOCUS_EDITOR;
+        // A folder becomes the project; a file opens in the current one.
+        if (os_file_info(ev->text).is_dir) {
+            app_request_project(app, ev->text);
+        } else {
+            app_open_path(app, ev->text);
+            app->focus = FOCUS_EDITOR;
+        }
+        break;
+    case EV_ACTION:
+        menus_close(app);
+        app_run_action(app, ev->text);
         break;
     case EV_TIMER:
     case EV_WAKE:
@@ -216,7 +232,9 @@ static void handle_event(App *app, const Event *ev) {
 //   text some words        committed text; \n and \t are understood
 //   click X Y [N] [mods]   a press and release at X,Y (points), N clicks
 //   drag X1 Y1 X2 Y2       press, move, release
+//   rclick X Y             a press of the right button
 //   move X Y               move the pointer
+//   menu File > Save       choose an item of the menu bar
 //   scroll X Y DY          scroll by DY points at X,Y
 //   action NAME            run a named action directly
 //   wait MS                let time pass (and frames draw)
@@ -393,6 +411,16 @@ static bool script_step(App *app, Script *s) {
                 script_mouse(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
                              y1 + (y2 - y1) * (f32)i / 4, 1, 0);
             script_mouse(app, EV_MOUSE_UP, x2, y2, 1, 0);
+        } else if (!strcmp(cmd, "rclick")) {
+            f32 x = 0, y = 0;
+            sscanf(arg, "%f %f", &x, &y);
+            Event ev = {
+                .kind = EV_MOUSE_DOWN, .x = x * app->scale, .y = y * app->scale, .button = 3};
+            handle_event(app, &ev);
+            ev.kind = EV_MOUSE_UP;
+            handle_event(app, &ev);
+        } else if (!strcmp(cmd, "menu")) {
+            menus_click(app, arg);
         } else if (!strcmp(cmd, "move")) {
             f32 x = 0, y = 0;
             sscanf(arg, "%f %f", &x, &y);
@@ -712,6 +740,7 @@ int main(int argc, char **argv) {
     array_free(&bench_interval);
     free(script.text);
     app_shutdown_workspace(&app);
+    files_shutdown(&app);
     pool_free(app.pool);
     fontset_free(app.fonts);
     gfx_free(app.renderer);
