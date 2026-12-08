@@ -13,6 +13,8 @@ concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
 
+# actions/checkout must be v6.0.3 or later: this repository uses SHA-256 object
+# names, which older versions cannot fetch.
 jobs:
   # Headless modules (base, platform/os, text, display, editor) under ASan+UBSan and TSan.
   linux:
@@ -29,7 +31,7 @@ jobs:
     env:
       CC: ${{ matrix.cc }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
       - name: Lower ASLR entropy (TSan needs it on recent kernels)
@@ -42,7 +44,7 @@ jobs:
     name: macOS
     runs-on: macos-14
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install dependencies
         run: brew install ninja pkg-config sdl3 freetype harfbuzz
       - name: Build and test (ASan+UBSan, then TSan)
@@ -62,7 +64,7 @@ jobs:
     env:
       CC: clang
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
       - name: Build
@@ -97,7 +99,7 @@ jobs:
     env:
       CC: clang
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install tools
         run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
       - name: Run

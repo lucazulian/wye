@@ -932,7 +932,7 @@ usize buf_text_edit_count(const Buffer *b) {
 const TextEdit *buf_text_edits(const Buffer *b, usize from, usize *count) {
     from = MIN(from, b->text_edits.len);
     *count = b->text_edits.len - from;
-    return b->text_edits.items + from;
+    return *count ? b->text_edits.items + from : NULL; // NULL + 0 is undefined in C11
 }
 
 void buf_transaction_begin(Buffer *b) {
