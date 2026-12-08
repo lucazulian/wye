@@ -1,3 +1,5 @@
+<img src="docs/logo/05-fiume.svg" alt="Wye logo" width="96">
+
 # Wye
 
 A code editor written from scratch in C11, with real-time collaboration designed in from the
@@ -6,10 +8,12 @@ operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
 [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
 agent workspace features of Delta.
 
-Phases 0 to 4 are implemented. Today Wye is a text editor with a project workspace: file tree,
-fuzzy file finder, command palette, panes and tabs, multiple cursors, find and replace,
-settings, keymap and themes in files. There is no syntax highlighting yet. The buffer
-underneath is already the collaborative one.
+Phases 0 to 5 are implemented. Today Wye is a code editor with a project workspace: syntax
+highlighting, folding, outline and indentation from tree-sitter (C, C++, Rust, JavaScript,
+TypeScript, Python, Bash, JSON, YAML, TOML, Markdown),
+file tree, fuzzy file finder, command palette, panes and tabs, multiple cursors, find and
+replace, settings, keymap and themes in files. The buffer underneath is already the
+collaborative one.
 
 | Phase | Document | State |
 | --- | --- | --- |
@@ -18,12 +22,14 @@ underneath is already the collaborative one.
 | 2 | [Rendering](docs/phase-2-rendering.md) | done |
 | 3 | [Editor view](docs/phase-3-editor-view.md) | done, needs hands-on use |
 | 4 | [UI and workspace](docs/phase-4-ui-workspace.md) | done, needs a week of real use |
-| 5+ | [Plan](docs/PROMPT.md) | not started |
+| 5 | [Syntax](docs/phase-5-syntax.md) | done; exit criterion met in part |
+| 6+ | [Plan](docs/PROMPT.md) | not started |
 
 ## Building
 
 Needs a C11 compiler (clang or gcc), CMake 3.20+ and Ninja. The graphical application also
 needs SDL3, FreeType and HarfBuzz; without them only the headless modules and tests are built.
+tree-sitter and its grammars are vendored in `third_party/`.
 
 ```sh
 brew install cmake ninja pkg-config sdl3 freetype harfbuzz   # macOS
@@ -60,6 +66,7 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
                regular expressions, fuzzy matching, JSON
 src/platform   os.c: clock and files (headless) / window_sdl.c: window, events, timers, clipboard
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff
+src/language   tree-sitter: language registry, syntax trees, highlighting, outline
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
@@ -70,11 +77,13 @@ src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`)
 fuzz           fuzz targets, usable with libFuzzer or the bundled driver
 tools          generators (Unicode tables)
+queries        Wye's own tree-sitter queries (folds, indentation, outline)
+third_party    vendored tree-sitter runtime and grammars, at pinned commits
 docs           the plan and one document per phase
 ```
 
 Modules only depend on the ones listed before them, and `base`, `platform/os`, `text`,
-`display` and `editor` never link graphics: they are what the tests, the fuzzers and one day
+`language`, `display` and `editor` never link graphics: they are what the tests, the fuzzers and one day
 the collaboration server use.
 
 Two building blocks of later phases are already in the tree, built and tested but not yet

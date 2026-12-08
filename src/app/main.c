@@ -9,6 +9,7 @@
 //     --continuous       redraw every refresh even when nothing changes
 //     --no-vsync         do not wait for the display (benchmarking)
 //     --bench SECONDS    auto-scroll for SECONDS, print frame statistics, exit
+//     --bench-type       with --bench: type in the middle of the file instead of scrolling
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
 //     --script FILE      feed input events from a file (see "scripted input" below)
 //     --hidden           do not show the window (scripts and screenshots)
@@ -461,6 +462,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->no_session = true;
         else if (!strcmp(a, "--hidden"))
             opt->hidden = true;
+        else if (!strcmp(a, "--bench-type"))
+            opt->bench_type = true;
         else if (a[0] == '-' && a[1] == '-') {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
@@ -540,6 +543,9 @@ int main(int argc, char **argv) {
     bool bench = app.opt.bench_seconds > 0;
     Samples bench_work = {0}, bench_interval = {0};
     f64 bench_dir = 1;
+    // Typing benchmark: one character per frame, and how far highlighting lags.
+    static const char bench_text[] = "    int value = compute(alpha, beta) + 3; // note\n";
+    u32 bench_typed = 0, stale_frames = 0, stale_run = 0, stale_longest = 0;
     u64 bench_start = 0;
     u32 frames = 0;
     u64 last_frame_start = os_now_ns();
@@ -564,7 +570,9 @@ int main(int argc, char **argv) {
         if (script.active && !script.shot[0] && app.now_ns >= script.wait_until_ns &&
             !script_step(&app, &script))
             script.active = false;
-        app_tick(&app);
+        // In the typing benchmark the tick runs after the keystroke, inside the
+        // timed frame, as it does after a real key event.
+        if (!(bench && app.opt.bench_type)) app_tick(&app);
         if (!(app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
               script.active))
             continue;
@@ -578,7 +586,23 @@ int main(int argc, char **argv) {
         app.dirty = false;
         panels_layout(&app);
         Tab *tab = app_active_tab(&app);
-        if (bench && tab) {
+        if (bench && tab && app.opt.bench_type) {
+            if (bench_start == 0) {
+                bench_start = frame_start;
+                const Rope *rope = buf_text(tab->od->doc->buf);
+                editor_set_cursor(tab->ed, rope_line_start(rope, rope_line_count(rope) / 2));
+            }
+            char c = bench_text[bench_typed++ % (sizeof bench_text - 1)];
+            editor_set_time(tab->ed, app.now_ns / 1000000);
+            editor_insert(tab->ed, (Str){&c, 1});
+            app_tick(&app);
+            // Is the tree already that of the new text? If not, this frame
+            // draws the character with colors one keystroke old.
+            bool stale = syntax_is_stale(tab->od->syntax);
+            stale_frames += stale;
+            stale_run = stale ? stale_run + 1 : 0;
+            stale_longest = MAX(stale_longest, stale_run);
+        } else if (bench && tab) {
             // Sweep through the file at a constant, fast pace, bouncing at the ends.
             if (bench_start == 0) bench_start = frame_start;
             f64 max_scroll = eview_max_scroll(&tab->view);
@@ -622,6 +646,10 @@ int main(int argc, char **argv) {
     }
 
     if (bench) report_bench(&app, &bench_work, &bench_interval, refresh_hz);
+    if (bench && app.opt.bench_type)
+        printf("  typed %u characters; frames drawn with highlighting one keystroke behind: %u, "
+               "longest run %u\n",
+               bench_typed, stale_frames, stale_longest);
     array_free(&bench_work);
     array_free(&bench_interval);
     free(script.text);

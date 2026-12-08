@@ -224,11 +224,14 @@ Five decisions are still open, the first to be made before phase 0, and four ris
 
 **Decisions**
 
-- [ ] Primary platform: macOS or Linux. It determines the graphics API and the platform layer.
-- [ ] Windowing library: SDL or GLFW.
-- [ ] Immediate-mode or retained UI. To be decided before phase 4, but it already influences the renderer.
-- [ ] Format for settings and keymap.
-- [ ] Regular expressions: hand-written engine or a library.
+All five are settled; the reasons are in the README and in the document of the phase that
+made each choice.
+
+- [x] Primary platform: macOS, kept portable to Linux. Graphics API: OpenGL 3.3 core.
+- [x] Windowing library: SDL3.
+- [x] Immediate-mode or retained UI: immediate mode.
+- [x] Format for settings and keymap: JSON with comments.
+- [x] Regular expressions: a hand-written engine (`src/base/regex.c`).
 
 **Risks**
 

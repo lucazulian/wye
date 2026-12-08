@@ -1,0 +1,72 @@
+// Random edits to C and Markdown buffers: the incrementally maintained tree
+// must equal a fresh parse, and highlighting must stay inside its buffer.
+#include "language/language.h"
+
+#include <stdlib.h>
+
+static const char *k_bits[] = {"int x;\n",
+                               "{",
+                               "}",
+                               "(",
+                               ")",
+                               "\"",
+                               "/*",
+                               "*/",
+                               "\n",
+                               " ",
+                               "```c\n",
+                               "```\n",
+                               "# ",
+                               "*a*",
+                               "`c`",
+                               "return 1;",
+                               "\xE2\x82\xAC",
+                               "- item\n",
+                               "if (x) {\n}\n",
+                               "[l](u)"};
+
+int LLVMFuzzerTestOneInput(const u8 *data, usize size);
+int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
+    static LanguageRegistry *reg;
+    if (!reg) reg = registry_new(true);
+    if (size < 2) return 0;
+    const Language *lang = registry_find(reg, data[0] & 1 ? S("c") : S("markdown"));
+    Buffer *buf = buf_new(1, S("int main(void) {\n    return 0;\n}\n"));
+    Syntax *syn = syntax_new(buf, reg, lang, NULL);
+    for (usize i = 1; i + 2 < size; i += 3) {
+        u32 len = buf_len(buf);
+        u32 start = (u32)data[i] * (len + 1) / 256;
+        u32 end = MIN(len, start + (data[i + 1] & 1 ? data[i + 1] % 12 : 0));
+        buf_edit(buf, start, end, str_from_cstr(k_bits[data[i + 2] % ARRAY_LEN(k_bits)]));
+        if (data[i + 2] > 240) buf_undo(buf);
+        if (data[i + 1] > 200) continue; // let edits pile up
+        syntax_update(syn);
+    }
+    syntax_parse_now(syn);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(buf_text(buf), scratch.arena);
+    char *incremental = syntax_sexp(syn), *full = language_sexp(lang, text);
+    ASSERT(incremental && full);
+    // Error recovery may differ between an incremental and a fresh parse, so
+    // equality is required only when the text has no syntax errors.
+    if (!strstr(full, "ERROR") && !strstr(full, "MISSING")) ASSERT(strcmp(incremental, full) == 0);
+    free(incremental);
+    free(full);
+    // Guard bytes around the style buffer catch any write outside the range.
+    u8 *styles = arena_push(scratch.arena, text.len + 2, 1);
+    styles[0] = styles[text.len + 1] = 0xAB;
+    syntax_highlight(syn, 0, (u32)text.len, styles + 1);
+    ASSERT(styles[0] == 0xAB && styles[text.len + 1] == 0xAB);
+    for (usize i = 0; i < text.len; i++) ASSERT(styles[1 + i] < SYN_COUNT);
+    u32 a, b;
+    for (u32 row = 0; row < 8; row++) syntax_fold_at(syn, row, &a);
+    syntax_indent_parent(syn, (u32)text.len / 2, &a);
+    syntax_enclosing(syn, 0, 0, &a, &b);
+    Outline outline = {0};
+    syntax_outline(syn, scratch.arena, &outline);
+    array_free(&outline);
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(buf);
+    return 0;
+}

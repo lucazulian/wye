@@ -47,10 +47,15 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(background)                                                                                  \
     X(text)                                                                                        \
     X(dim)                                                                                         \
-    X(gutter_line) X(scrollbar) X(panel) X(panel_border) X(good) X(warn) X(bad) X(selection)       \
-        X(cursor) X(line_highlight) X(find_match) X(find_current) X(bracket) X(inlay) X(sidebar)   \
-            X(tab_active) X(tab_inactive) X(accent) X(remote0) X(remote1) X(remote2) X(remote3)    \
-                X(remote4) X(remote5)
+    X(gutter_line)                                                                                 \
+    X(scrollbar)                                                                                   \
+    X(panel) X(panel_border) X(good) X(warn) X(bad) X(selection) X(cursor) X(line_highlight)       \
+        X(find_match) X(find_current) X(bracket) X(inlay) X(sidebar) X(tab_active) X(tab_inactive) \
+            X(accent) X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5)            \
+                X(syn_keyword) X(syn_string) X(syn_comment) X(syn_number) X(syn_function)          \
+                    X(syn_type) X(syn_constant) X(syn_property) X(syn_operator) X(syn_punctuation) \
+                        X(syn_escape) X(syn_label) X(syn_tag) X(syn_attribute) X(syn_title)        \
+                            X(syn_emphasis) X(syn_strong) X(syn_link) X(syn_literal)
 
 enum {
 #define X(name) THEME_##name,

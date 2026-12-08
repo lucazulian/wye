@@ -343,3 +343,80 @@ TEST(editor_follows_remote_edits) {
     buf_free(b);
     buf_free(peer);
 }
+
+TEST(editor_uses_syntax) {
+    LanguageRegistry *reg = registry_new(true);
+    Buffer *b =
+        buf_new(1, S("int main(void) {\n    int x = call(1,\n             2);\n    if (x) {\n"
+                     "        go();\n    }\n    return x;\n}\n"));
+    Editor *ed = editor_new(b);
+    Syntax *syn = syntax_new(b, reg, registry_find(reg, S("c")), NULL);
+    editor_set_syntax(ed, syn);
+    // After a wrapped call the next line returns to the block's indentation,
+    // which the text of the current line alone could not tell.
+    editor_set_cursor(ed, rope_line_end(buf_text(b), 2));
+    editor_newline(ed);
+    type(ed, "y();");
+    ArenaMark scratch = scratch_begin(NULL);
+    Str line = rope_to_str(buf_text(b), scratch.arena);
+    CHECK(str_find(line, S("             2);\n    y();\n")) != STR_NPOS);
+    scratch_end(scratch);
+    // Folding follows the syntax block: the if, up to the line before its brace.
+    editor_set_cursor(ed, rope_line_start(buf_text(b), 4));
+    editor_toggle_fold(ed);
+    DisplayMap *dm = editor_display(ed);
+    CHECK(dmap_is_fold_start(dm, 4) && dmap_is_hidden(dm, 5) && !dmap_is_hidden(dm, 6));
+    editor_toggle_fold(ed);
+    // Grow the selection by syntax node and come back the same way.
+    u32 at = rope_line_start(buf_text(b), 5) + 8; // "go"
+    editor_set_cursor(ed, at);
+    editor_select_larger_node(ed);
+    CHECK(sel_is(ed, 0, at, at + 2)); // go
+    editor_select_larger_node(ed);
+    CHECK(sel_is(ed, 0, at, at + 4)); // go()
+    editor_select_larger_node(ed);
+    CHECK(sel_is(ed, 0, at, at + 5)); // go();
+    editor_select_smaller_node(ed);
+    CHECK(sel_is(ed, 0, at, at + 4));
+    editor_select_smaller_node(ed);
+    editor_select_smaller_node(ed);
+    CHECK(CURSOR_AT(ed, at));
+    editor_select_smaller_node(ed); // nothing left to shrink to
+    CHECK(CURSOR_AT(ed, at));
+    // Moving the cursor forgets the way back.
+    editor_select_larger_node(ed);
+    editor_move(ed, MOVE_RIGHT, false);
+    editor_select_smaller_node(ed);
+    CHECK(CURSOR_AT(ed, at + 2));
+    syntax_free(syn);
+    editor_free(ed);
+    buf_free(b);
+    registry_free(reg);
+}
+
+TEST(editor_brackets_ignore_strings_with_syntax) {
+    LanguageRegistry *reg = registry_new(true);
+    const char *src = "void f(void) {\n    puts(\"} not a brace {\");\n}\n";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Editor *ed = editor_new(b);
+    u32 open, close;
+    u32 first = (u32)str_find(str_from_cstr(src), S("{"));
+    u32 last = (u32)strlen(src) - 2;
+    // Counting brackets in the text pairs the function's brace with the one
+    // inside the string.
+    editor_set_cursor(ed, first);
+    CHECK(editor_matching_bracket(ed, &open, &close) && close != last);
+    // With the syntax tree it finds the real one, and a brace inside the
+    // string has no partner at all.
+    Syntax *syn = syntax_new(b, reg, registry_find(reg, S("c")), NULL);
+    editor_set_syntax(ed, syn);
+    CHECK(editor_matching_bracket(ed, &open, &close) && open == first && close == last);
+    editor_jump_to_bracket(ed);
+    CHECK(CURSOR_AT(ed, last));
+    editor_set_cursor(ed, (u32)str_find(str_from_cstr(src), S("} not")));
+    CHECK(!editor_matching_bracket(ed, &open, &close));
+    syntax_free(syn);
+    editor_free(ed);
+    buf_free(b);
+    registry_free(reg);
+}

@@ -53,11 +53,121 @@ add_library(wye_text STATIC
   src/text/document.c src/text/diff.c)
 target_link_libraries(wye_text PUBLIC wye_os)
 
+# Third-party code (see third_party/README.md) is built without Wye's warning
+# flags: it is not ours to fix.
+add_library(tree_sitter STATIC third_party/tree-sitter/src/lib.c)
+target_include_directories(tree_sitter PRIVATE third_party/tree-sitter/src
+                           PUBLIC third_party/tree-sitter/include)
+target_compile_options(tree_sitter PRIVATE -w)
+
+set(MD third_party/tree-sitter-markdown)
+add_library(wye_grammars STATIC
+  third_party/tree-sitter-c/src/parser.c
+  third_party/tree-sitter-json/src/parser.c
+  third_party/tree-sitter-python/src/parser.c third_party/tree-sitter-python/src/scanner.c
+  ${MD}/tree-sitter-markdown/src/parser.c ${MD}/tree-sitter-markdown/src/scanner.c
+  ${MD}/tree-sitter-markdown-inline/src/parser.c ${MD}/tree-sitter-markdown-inline/src/scanner.c
+  third_party/tree-sitter-cpp/src/parser.c third_party/tree-sitter-cpp/src/scanner.c
+  third_party/tree-sitter-rust/src/parser.c third_party/tree-sitter-rust/src/scanner.c
+  third_party/tree-sitter-javascript/src/parser.c third_party/tree-sitter-javascript/src/scanner.c
+  third_party/tree-sitter-typescript/typescript/src/parser.c
+  third_party/tree-sitter-typescript/typescript/src/scanner.c
+  third_party/tree-sitter-bash/src/parser.c third_party/tree-sitter-bash/src/scanner.c
+  third_party/tree-sitter-yaml/src/parser.c third_party/tree-sitter-yaml/src/scanner.c
+  third_party/tree-sitter-toml/src/parser.c third_party/tree-sitter-toml/src/scanner.c)
+target_compile_options(wye_grammars PRIVATE -w)
+# TypeScript's scanner lives in a shared header that expects this on the path.
+set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
+  PROPERTIES INCLUDE_DIRECTORIES
+  ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-typescript/typescript/src)
+# The generated parsers are large tables: sanitizing them only slows the tests.
+target_compile_options(wye_grammars PRIVATE -fno-sanitize=all)
+
+include(cmake/embed.cmake)
+set(Q ${CMAKE_SOURCE_DIR}/queries)
+set(TP ${CMAKE_SOURCE_DIR}/third_party)
+embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
+  k_query_c_highlights ${TP}/tree-sitter-c/queries/highlights.scm
+  k_query_c_folds ${Q}/c/folds.scm
+  k_query_c_indents ${Q}/c/indents.scm
+  k_query_c_outline ${Q}/c/outline.scm
+  k_query_json_highlights ${Q}/json/highlights.scm
+  k_query_json_folds ${Q}/json/folds.scm
+  k_query_json_indents ${Q}/json/indents.scm
+  k_query_json_outline ${Q}/json/outline.scm
+  k_query_python_highlights ${TP}/tree-sitter-python/queries/highlights.scm
+  k_query_python_folds ${Q}/python/folds.scm
+  k_query_python_indents ${Q}/python/indents.scm
+  k_query_python_outline ${Q}/python/outline.scm
+  k_query_cpp_highlights ${TP}/tree-sitter-cpp/queries/highlights.scm
+  k_query_cpp_injections ${TP}/tree-sitter-cpp/queries/injections.scm
+  k_query_cpp_folds ${Q}/cpp/folds.scm
+  k_query_cpp_indents ${Q}/cpp/indents.scm
+  k_query_cpp_outline ${Q}/cpp/outline.scm
+  k_query_rust_highlights ${TP}/tree-sitter-rust/queries/highlights.scm
+  k_query_rust_injections ${TP}/tree-sitter-rust/queries/injections.scm
+  k_query_rust_folds ${Q}/rust/folds.scm
+  k_query_rust_indents ${Q}/rust/indents.scm
+  k_query_rust_outline ${Q}/rust/outline.scm
+  k_query_javascript_highlights ${TP}/tree-sitter-javascript/queries/highlights.scm
+  k_query_javascript_injections ${Q}/javascript/injections.scm
+  k_query_javascript_folds ${Q}/javascript/folds.scm
+  k_query_javascript_indents ${Q}/javascript/indents.scm
+  k_query_javascript_outline ${Q}/javascript/outline.scm
+  k_query_typescript_highlights ${TP}/tree-sitter-typescript/queries/highlights.scm
+  k_query_typescript_folds ${Q}/typescript/folds.scm
+  k_query_typescript_indents ${Q}/typescript/indents.scm
+  k_query_typescript_outline ${Q}/typescript/outline.scm
+  k_query_bash_highlights ${TP}/tree-sitter-bash/queries/highlights.scm
+  k_query_bash_folds ${Q}/bash/folds.scm
+  k_query_bash_indents ${Q}/bash/indents.scm
+  k_query_bash_outline ${Q}/bash/outline.scm
+  k_query_yaml_highlights ${TP}/tree-sitter-yaml/queries/highlights.scm
+  k_query_yaml_folds ${Q}/yaml/folds.scm
+  k_query_yaml_indents ${Q}/yaml/indents.scm
+  k_query_yaml_outline ${Q}/yaml/outline.scm
+  k_query_toml_highlights ${TP}/tree-sitter-toml/queries/highlights.scm
+  k_query_toml_folds ${Q}/toml/folds.scm
+  k_query_toml_indents ${Q}/toml/indents.scm
+  k_query_toml_outline ${Q}/toml/outline.scm
+  k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
+  k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
+  k_query_markdown_folds ${Q}/markdown/folds.scm
+  k_query_markdown_outline ${Q}/markdown/outline.scm
+  k_query_markdown_inline_highlights
+    ${TP}/tree-sitter-markdown/tree-sitter-markdown-inline/queries/highlights.scm)
+
+add_library(wye_language STATIC src/language/language.c src/language/syntax.c
+  ${CMAKE_BINARY_DIR}/embedded_queries.c)
+target_link_libraries(wye_language PUBLIC wye_text PRIVATE tree_sitter wye_grammars ${CMAKE_DL_LIBS})
+
 add_library(wye_display STATIC src/display/display_map.c)
-target_link_libraries(wye_display PUBLIC wye_text)
+target_link_libraries(wye_display PUBLIC wye_language)
 
 add_library(wye_editor STATIC src/editor/editor.c)
 target_link_libraries(wye_editor PUBLIC wye_display)
+
+# A grammar built as a shared library, to test loading grammars at run time.
+add_library(test_grammar_json MODULE third_party/tree-sitter-json/src/parser.c)
+target_compile_options(test_grammar_json PRIVATE -w)
+set(GRAMMAR_DIR ${CMAKE_BINARY_DIR}/test-grammars/json)
+set_target_properties(test_grammar_json PROPERTIES PREFIX "" OUTPUT_NAME "json"
+                      LIBRARY_OUTPUT_DIRECTORY ${GRAMMAR_DIR})
+file(MAKE_DIRECTORY ${GRAMMAR_DIR}/queries)
+configure_file(queries/json/highlights.scm
+               ${GRAMMAR_DIR}/queries/highlights.scm COPYONLY)
+configure_file(queries/json/outline.scm ${GRAMMAR_DIR}/queries/outline.scm COPYONLY)
+# The same grammar again with an injection query of its own, to test combined
+# injections: every string's content parsed together as one JSON document.
+set(INJECT_DIR ${CMAKE_BINARY_DIR}/test-grammars-inject/json)
+file(MAKE_DIRECTORY ${INJECT_DIR}/queries)
+configure_file(queries/json/highlights.scm ${INJECT_DIR}/queries/highlights.scm COPYONLY)
+file(WRITE ${INJECT_DIR}/queries/injections.scm
+     "((string (string_content) @injection.content) (#set! injection.language \"json\") (#set! injection.combined))\n")
+file(WRITE ${INJECT_DIR}/language.json
+     "{ \"name\": \"json\", \"extensions\": [\"json\"], \"library\": \"../../test-grammars/json/json${CMAKE_SHARED_MODULE_SUFFIX}\" }\n")
+file(WRITE ${GRAMMAR_DIR}/language.json
+     "{ \"name\": \"json\", \"extensions\": [\"json\", \"jsonc\"], \"library\": \"json${CMAKE_SHARED_MODULE_SUFFIX}\", \"indent_width\": 2 }\n")
 
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
@@ -76,11 +186,15 @@ add_executable(wye_tests
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
-  tests/test_ignore.c tests/test_term.c tests/test_workspace.c
+  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
-  WYE_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data")
+  WYE_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data"
+  WYE_TEST_GRAMMAR_DIR="${CMAKE_BINARY_DIR}/test-grammars"
+  WYE_TEST_INJECT_DIR="${CMAKE_BINARY_DIR}/test-grammars-inject"
+  WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
+add_dependencies(wye_tests test_grammar_json)
 target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term)
 add_test(NAME unit COMMAND wye_tests)
 
@@ -88,7 +202,7 @@ add_test(NAME unit COMMAND wye_tests)
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term)
+foreach(target utf8 rope ops converge editor regex json diff term syntax)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term)

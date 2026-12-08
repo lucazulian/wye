@@ -1,0 +1,569 @@
+#include "language/internal.h"
+
+#include "base/json.h"
+#include "platform/os.h"
+
+#include <dirent.h>
+#include <dlfcn.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+struct LanguageRegistry {
+    Array(Language *) langs;
+    u32 query_errors;
+    pthread_mutex_t mutex; // guards the first-use compilation of queries
+};
+
+// --- queries ------------------------------------------------------------------
+
+static const struct {
+    const char *prefix;
+    SyntaxStyle style;
+} k_capture_styles[] = {
+    {"keyword", SYN_keyword},
+    {"include", SYN_keyword},
+    {"conditional", SYN_keyword},
+    {"repeat", SYN_keyword},
+    {"string.escape", SYN_escape},
+    {"string.special.key", SYN_property},
+    {"string", SYN_string},
+    {"character", SYN_string},
+    {"escape", SYN_escape},
+    {"comment", SYN_comment},
+    {"number", SYN_number},
+    {"float", SYN_number},
+    {"boolean", SYN_constant},
+    {"module", SYN_type},
+    {"namespace", SYN_type},
+    {"function", SYN_function},
+    {"method", SYN_function},
+    {"constructor", SYN_type},
+    {"type", SYN_type},
+    {"constant", SYN_constant},
+    {"variable.builtin", SYN_constant},
+    {"variable.parameter", SYN_variable},
+    {"variable", SYN_variable},
+    {"property", SYN_property},
+    {"field", SYN_property},
+    {"operator", SYN_operator},
+    {"punctuation.special", SYN_operator},
+    {"punctuation", SYN_punctuation},
+    {"delimiter", SYN_punctuation},
+    {"label", SYN_label},
+    {"tag", SYN_tag},
+    {"attribute", SYN_attribute},
+    {"text.title", SYN_title},
+    {"text.emphasis", SYN_emphasis},
+    {"text.strong", SYN_strong},
+    {"text.uri", SYN_link},
+    {"text.reference", SYN_link},
+    {"text.literal", SYN_literal},
+    {"embedded", SYN_none},
+    {"none", SYN_none},
+};
+
+static SyntaxStyle style_for_capture(Str name) {
+    // The longest prefix that ends at a dot (or at the end of the name) wins.
+    SyntaxStyle best = SYN_none;
+    usize best_len = 0;
+    for (usize i = 0; i < ARRAY_LEN(k_capture_styles); i++) {
+        Str prefix = str_from_cstr(k_capture_styles[i].prefix);
+        if (!str_starts_with(name, prefix)) continue;
+        if (name.len > prefix.len && name.ptr[prefix.len] != '.') continue;
+        if (prefix.len > best_len) best = k_capture_styles[i].style, best_len = prefix.len;
+    }
+    return best;
+}
+
+static u32 capture_id(const TSQuery *q, const char *name) {
+    u32 count = ts_query_capture_count(q);
+    for (u32 i = 0; i < count; i++) {
+        u32 len;
+        const char *n = ts_query_capture_name_for_id(q, i, &len);
+        if (len == strlen(name) && !memcmp(n, name, len)) return i;
+    }
+    return UINT32_MAX;
+}
+
+static void query_free(Query *query) {
+    for (u32 i = 0; i < query->pattern_count; i++) {
+        for (u32 k = 0; k < query->patterns[i].pred_count; k++) {
+            regex_free(query->patterns[i].preds[k].regex);
+            free(query->patterns[i].preds[k].strings);
+        }
+        free(query->patterns[i].preds);
+    }
+    free(query->patterns);
+    free(query->capture_style);
+    if (query->q) ts_query_delete(query->q);
+    *query = (Query){0};
+}
+
+// Compiles a query and its predicates. Leaves query->q NULL on error.
+static bool query_compile(const Language *lang, Query *query, Str source, const char *what) {
+    *query = (Query){0};
+    if (source.len == 0 || !lang->ts) return true;
+    u32 error_offset;
+    TSQueryError error;
+    TSQuery *q = ts_query_new(lang->ts, source.ptr, (u32)source.len, &error_offset, &error);
+    if (!q) {
+        fprintf(stderr, "wye: %s query of %s: error %d at byte %u\n", what, lang->name, (int)error,
+                error_offset);
+        return false;
+    }
+    query->q = q;
+    query->pattern_count = ts_query_pattern_count(q);
+    query->patterns = calloc(MAX(query->pattern_count, 1), sizeof(PatternInfo));
+    u32 captures = ts_query_capture_count(q);
+    query->capture_style = calloc(MAX(captures, 1), 1);
+    ASSERT(query->patterns && query->capture_style);
+    for (u32 i = 0; i < captures; i++) {
+        u32 len;
+        const char *name = ts_query_capture_name_for_id(q, i, &len);
+        query->capture_style[i] = (u8)style_for_capture((Str){name, len});
+    }
+    query->cap_fold = capture_id(q, "fold");
+    query->cap_indent = capture_id(q, "indent");
+    query->cap_item = capture_id(q, "item");
+    query->cap_name = capture_id(q, "name");
+    query->cap_content = capture_id(q, "injection.content");
+    query->cap_language = capture_id(q, "injection.language");
+
+    for (u32 p = 0; p < query->pattern_count; p++) {
+        PatternInfo *info = &query->patterns[p];
+        u32 step_count;
+        const TSQueryPredicateStep *steps = ts_query_predicates_for_pattern(q, p, &step_count);
+        Array(Pred) preds = {0};
+        for (u32 s = 0; s < step_count;) {
+            // A predicate is: name, arguments..., Done.
+            u32 end = s;
+            while (end < step_count && steps[end].type != TSQueryPredicateStepTypeDone) end++;
+            u32 argc = end - s;
+            if (argc >= 1 && steps[s].type == TSQueryPredicateStepTypeString) {
+                u32 len;
+                const char *n = ts_query_string_value_for_id(q, steps[s].value_id, &len);
+                Str name = {n, len};
+#define ARG_STR(i) (steps[s + (i)].type == TSQueryPredicateStepTypeString)
+#define ARG_CAP(i) (steps[s + (i)].type == TSQueryPredicateStepTypeCapture)
+                Str values[32];
+                u32 nvalues = 0;
+                for (u32 a = 2; a < argc && nvalues < 32; a++) {
+                    if (!ARG_STR(a)) continue;
+                    u32 vl;
+                    const char *v = ts_query_string_value_for_id(q, steps[s + a].value_id, &vl);
+                    values[nvalues++] = (Str){v, vl};
+                }
+                // tree-sitter gives the name without its leading '#'.
+                bool negate = str_starts_with(name, S("not-"));
+                Str base = negate ? str_sub(name, 4, name.len) : name;
+                Pred pred = {0};
+                bool ok = false;
+                if (argc >= 3 && ARG_CAP(1)) {
+                    pred.capture = steps[s + 1].value_id;
+                    if (str_eq(base, S("eq?"))) {
+                        pred.kind = negate ? PRED_NOT_EQ : PRED_EQ;
+                        if (ARG_CAP(2))
+                            pred.with_capture = true, pred.other = steps[s + 2].value_id;
+                        ok = true;
+                    } else if (str_eq(base, S("match?")) && nvalues >= 1) {
+                        pred.kind = negate ? PRED_NOT_MATCH : PRED_MATCH;
+                        pred.regex = regex_compile(values[0], 0, NULL);
+                        ok = pred.regex != NULL;
+                    } else if (str_eq(base, S("any-of?"))) {
+                        pred.kind = negate ? PRED_NOT_ANY_OF : PRED_ANY_OF;
+                        ok = true;
+                    }
+                    if (ok && !pred.with_capture && pred.kind != PRED_MATCH &&
+                        pred.kind != PRED_NOT_MATCH) {
+                        pred.strings = malloc(MAX(nvalues, 1) * sizeof(Str));
+                        ASSERT(pred.strings);
+                        memcpy(pred.strings, values, nvalues * sizeof(Str));
+                        pred.string_count = nvalues;
+                    }
+                    if (ok) array_push(&preds, pred);
+                }
+                // (#set! injection.language "name")
+                if (str_eq(name, S("set!")) && argc == 3 && ARG_STR(1) && ARG_STR(2)) {
+                    u32 kl, vl;
+                    const char *k = ts_query_string_value_for_id(q, steps[s + 1].value_id, &kl);
+                    const char *v = ts_query_string_value_for_id(q, steps[s + 2].value_id, &vl);
+                    if (str_eq((Str){k, kl}, S("injection.language")))
+                        info->injection_language = (Str){v, vl};
+                }
+                if (str_eq(name, S("set!")) && argc == 2 && ARG_STR(1)) {
+                    u32 kl;
+                    const char *k = ts_query_string_value_for_id(q, steps[s + 1].value_id, &kl);
+                    if (str_eq((Str){k, kl}, S("injection.combined")))
+                        info->injection_combined = true;
+                }
+#undef ARG_STR
+#undef ARG_CAP
+            }
+            s = end + 1;
+        }
+        info->preds = preds.items;
+        info->pred_count = (u32)preds.len;
+    }
+    return true;
+}
+
+// --- registry -----------------------------------------------------------------
+
+static char *dup_str(Str s) {
+    char *p = malloc(s.len + 1);
+    ASSERT(p);
+    if (s.len) memcpy(p, s.ptr, s.len);
+    p[s.len] = 0;
+    return p;
+}
+
+static Language *language_new(Str name) {
+    Language *lang = calloc(1, sizeof *lang);
+    ASSERT(lang);
+    snprintf(lang->name, sizeof lang->name, "%.*s", STR_ARG(name));
+    lang->settings.use_tabs = -1;
+    lang->builtin = -1;
+    lang->ready = true;
+    return lang;
+}
+
+static void language_free(Language *lang) {
+    query_free(&lang->highlights);
+    query_free(&lang->injections);
+    query_free(&lang->folds);
+    query_free(&lang->indents);
+    query_free(&lang->outline);
+    for (usize i = 0; i < lang->extensions.len; i++) free(lang->extensions.items[i]);
+    for (usize i = 0; i < lang->filenames.len; i++) free(lang->filenames.items[i]);
+    array_free(&lang->extensions);
+    array_free(&lang->filenames);
+    if (lang->library) dlclose(lang->library);
+    free(lang);
+}
+
+// The grammars compiled into the executable and their queries, which CMake
+// embeds from third_party/ and queries/ (see cmake/embed.cmake).
+#define GRAMMAR(name) const TSLanguage *tree_sitter_##name(void);
+GRAMMAR(c)
+GRAMMAR(cpp)
+GRAMMAR(rust) GRAMMAR(javascript) GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json)
+    GRAMMAR(yaml) GRAMMAR(toml) GRAMMAR(markdown) GRAMMAR(markdown_inline)
+#undef GRAMMAR
+#define Q(lang, kind) extern const char k_query_##lang##_##kind[];
+#define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
+        QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
+            QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml)
+                Q(cpp, injections) Q(rust, injections) Q(javascript, injections)
+                    Q(markdown, highlights) Q(markdown, injections) Q(markdown, folds)
+                        Q(markdown, outline) Q(markdown_inline, highlights)
+#undef QUERIES
+#undef Q
+
+                            typedef struct Builtin {
+    const char *name;
+    const TSLanguage *(*grammar)(void);
+    const char *extensions; // space separated
+    const char *filenames;
+    // Some highlight queries build on another language's: C++ on C,
+    // TypeScript on JavaScript. The base comes first, so the language's own
+    // patterns win.
+    const char *highlights_base, *highlights;
+    const char *injections, *folds, *indents, *outline;
+    LanguageSettings settings;
+} Builtin;
+
+#define STD(lang) k_query_##lang##_folds, k_query_##lang##_indents, k_query_##lang##_outline
+#define UNSET {0, 0, -1}
+
+static const Builtin k_builtin[] = {
+    {"c", tree_sitter_c, "c h", "", "", k_query_c_highlights, "", STD(c), UNSET},
+    {"cpp", tree_sitter_cpp, "cc cpp cxx hpp hh hxx", "", k_query_c_highlights,
+     k_query_cpp_highlights, k_query_cpp_injections, STD(cpp), UNSET},
+    {"rust",
+     tree_sitter_rust,
+     "rs",
+     "",
+     "",
+     k_query_rust_highlights,
+     k_query_rust_injections,
+     STD(rust),
+     {0, 4, 0}},
+    {"javascript",
+     tree_sitter_javascript,
+     "js mjs cjs jsx",
+     "",
+     "",
+     k_query_javascript_highlights,
+     k_query_javascript_injections,
+     STD(javascript),
+     {0, 2, 0}},
+    {"typescript",
+     tree_sitter_typescript,
+     "ts mts cts",
+     "",
+     k_query_javascript_highlights,
+     k_query_typescript_highlights,
+     k_query_javascript_injections,
+     STD(typescript),
+     {0, 2, 0}},
+    {"python",
+     tree_sitter_python,
+     "py pyi",
+     "",
+     "",
+     k_query_python_highlights,
+     "",
+     STD(python),
+     {0, 4, 0}},
+    {"bash", tree_sitter_bash, "sh bash zsh", ".bashrc .bash_profile .zshrc .profile", "",
+     k_query_bash_highlights, "", STD(bash), UNSET},
+    {"json", tree_sitter_json, "json", "", "", k_query_json_highlights, "", STD(json), UNSET},
+    {"yaml",
+     tree_sitter_yaml,
+     "yml yaml",
+     "",
+     "",
+     k_query_yaml_highlights,
+     "",
+     STD(yaml),
+     {0, 2, 0}},
+    {"toml", tree_sitter_toml, "toml", "Cargo.lock", "", k_query_toml_highlights, "", STD(toml),
+     UNSET},
+    {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
+     k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
+    {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
+     "", "", "", "", UNSET},
+    // No grammar, only conventions: make requires tabs.
+    {"makefile", NULL, "mk", "Makefile makefile GNUmakefile", "", "", "", "", "", "", {8, 8, 1}},
+};
+
+static void add_words(Words *out, const char *words) {
+    Str rest = str_from_cstr(words);
+    while (rest.len) {
+        usize sp = str_find_char(rest, ' ');
+        Str word = str_sub(rest, 0, sp == STR_NPOS ? rest.len : sp);
+        if (word.len) array_push(out, dup_str(word));
+        rest = sp == STR_NPOS ? (Str){0} : str_sub(rest, sp + 1, rest.len);
+    }
+}
+
+// Compiles a built-in language's queries the first time it is asked for:
+// doing all of them at start-up would cost a noticeable fraction of a second.
+// May be called from a parse job (for an injected language), hence the lock.
+static void language_prepare(const LanguageRegistry *reg_, const Language *lang_) {
+    LanguageRegistry *reg = (LanguageRegistry *)reg_;
+    Language *lang = (Language *)lang_;
+    if (!lang) return;
+    pthread_mutex_lock(&reg->mutex);
+    if (!lang->ready) {
+        const Builtin *b = &k_builtin[lang->builtin];
+        // Base and own highlights are one query: base patterns first.
+        usize base_len = strlen(b->highlights_base), own_len = strlen(b->highlights);
+        char *joined = malloc(base_len + own_len + 2);
+        ASSERT(joined);
+        memcpy(joined, b->highlights_base, base_len);
+        joined[base_len] = '\n';
+        memcpy(joined + base_len + 1, b->highlights, own_len + 1);
+        bool ok = query_compile(lang, &lang->highlights, (Str){joined, base_len + own_len + 1},
+                                "highlights");
+        free(joined);
+        ok &= query_compile(lang, &lang->injections, str_from_cstr(b->injections), "injections");
+        ok &= query_compile(lang, &lang->folds, str_from_cstr(b->folds), "folds");
+        ok &= query_compile(lang, &lang->indents, str_from_cstr(b->indents), "indents");
+        ok &= query_compile(lang, &lang->outline, str_from_cstr(b->outline), "outline");
+        reg->query_errors += !ok;
+        lang->ready = true;
+    }
+    pthread_mutex_unlock(&reg->mutex);
+}
+
+LanguageRegistry *registry_new(bool builtin) {
+    LanguageRegistry *reg = calloc(1, sizeof *reg);
+    ASSERT(reg);
+    pthread_mutex_init(&reg->mutex, NULL);
+    for (usize i = 0; builtin && i < ARRAY_LEN(k_builtin); i++) {
+        const Builtin *b = &k_builtin[i];
+        Language *lang = language_new(str_from_cstr(b->name));
+        lang->ts = b->grammar ? b->grammar() : NULL;
+        lang->settings = lang->defaults = b->settings;
+        add_words(&lang->extensions, b->extensions);
+        add_words(&lang->filenames, b->filenames);
+        lang->builtin = (int)i;
+        lang->ready = false;
+        array_push(&reg->langs, lang);
+    }
+    return reg;
+}
+
+void registry_free(LanguageRegistry *reg) {
+    if (!reg) return;
+    for (usize i = 0; i < reg->langs.len; i++) language_free(reg->langs.items[i]);
+    array_free(&reg->langs);
+    pthread_mutex_destroy(&reg->mutex);
+    free(reg);
+}
+
+static Language *find_mut(const LanguageRegistry *reg, Str name) {
+    for (usize i = 0; i < reg->langs.len; i++)
+        if (str_eq(str_from_cstr(reg->langs.items[i]->name), name)) return reg->langs.items[i];
+    return NULL;
+}
+
+const Language *registry_find(const LanguageRegistry *reg, Str name) {
+    const Language *lang = find_mut(reg, name);
+    language_prepare(reg, lang);
+    return lang;
+}
+
+const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
+    usize slash = STR_NPOS, dot = STR_NPOS;
+    for (usize i = 0; i < path.len; i++) {
+        if (path.ptr[i] == '/')
+            slash = i, dot = STR_NPOS;
+        else if (path.ptr[i] == '.')
+            dot = i;
+    }
+    Str file = slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
+    Str ext = dot == STR_NPOS ? (Str){0} : str_sub(path, dot + 1, path.len);
+    // Later registrations win, so a loaded grammar can replace a built-in one.
+    for (usize i = reg->langs.len; i-- > 0;) {
+        const Language *lang = reg->langs.items[i];
+        bool match = false;
+        for (usize k = 0; k < lang->filenames.len; k++)
+            match |= str_eq(file, str_from_cstr(lang->filenames.items[k]));
+        for (usize k = 0; ext.len && k < lang->extensions.len; k++)
+            match |= str_eq(ext, str_from_cstr(lang->extensions.items[k]));
+        if (match) {
+            language_prepare(reg, lang);
+            return lang;
+        }
+    }
+    return NULL;
+}
+
+void registry_reset_options(LanguageRegistry *reg) {
+    for (usize i = 0; i < reg->langs.len; i++)
+        reg->langs.items[i]->settings = reg->langs.items[i]->defaults;
+}
+
+bool registry_set_option(LanguageRegistry *reg, Str language, Str key, i64 value) {
+    Language *lang = find_mut(reg, language);
+    if (!lang) {
+        // Settings for a language without a grammar still apply by name.
+        lang = language_new(language);
+        lang->defaults = lang->settings;
+        array_push(&lang->extensions, dup_str(language));
+        array_push(&reg->langs, lang);
+    }
+    if (str_eq(key, S("tab_width")))
+        lang->settings.tab_width = (u32)CLAMP(value, 1, 16);
+    else if (str_eq(key, S("indent_width")))
+        lang->settings.indent_width = (u32)CLAMP(value, 1, 16);
+    else if (str_eq(key, S("use_tabs")))
+        lang->settings.use_tabs = value ? 1 : 0;
+    else
+        return false;
+    return true;
+}
+
+u32 registry_query_errors(const LanguageRegistry *reg) {
+    for (usize i = 0; i < reg->langs.len; i++) language_prepare(reg, reg->langs.items[i]);
+    return reg->query_errors;
+}
+
+u32 registry_count(const LanguageRegistry *reg) {
+    return (u32)reg->langs.len;
+}
+const Language *registry_at(const LanguageRegistry *reg, u32 index) {
+    return reg->langs.items[index];
+}
+Str language_name(const Language *lang) {
+    return str_from_cstr(lang->name);
+}
+LanguageSettings language_settings(const Language *lang) {
+    return lang->settings;
+}
+bool language_has_grammar(const Language *lang) {
+    return lang->ts != NULL;
+}
+
+// --- grammars loaded at run time ----------------------------------------------
+
+static Str read_query(Arena *arena, const char *dir, const char *name) {
+    Str text = {0};
+    os_read_file(arena, str_cstr(arena, str_fmt(arena, "%s/queries/%s.scm", dir, name)), &text);
+    return text;
+}
+
+static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
+    Str json;
+    if (!os_read_file(arena, str_cstr(arena, str_fmt(arena, "%s/language.json", dir)), &json))
+        return false;
+    Str error = {0};
+    JsonValue *root = json_parse(arena, json, &error);
+    Str name = json_str(json_get(root, "name"), S(""));
+    if (!root || !name.len || name.len >= 32) {
+        fprintf(stderr, "wye: %s/language.json: %.*s\n", dir,
+                STR_ARG(root ? S("missing \"name\"") : error));
+        return false;
+    }
+#ifdef __APPLE__
+    const char *suffix = "dylib";
+#else
+    const char *suffix = "so";
+#endif
+    Str lib = json_str(json_get(root, "library"), str_fmt(arena, "%.*s.%s", STR_ARG(name), suffix));
+    char *lib_path = str_cstr(arena, str_fmt(arena, "%s/%.*s", dir, STR_ARG(lib)));
+    void *handle = dlopen(lib_path, RTLD_NOW | RTLD_LOCAL);
+    if (!handle) {
+        fprintf(stderr, "wye: cannot load grammar %s: %s\n", lib_path, dlerror());
+        return false;
+    }
+    char *symbol = str_cstr(arena, str_fmt(arena, "tree_sitter_%.*s", STR_ARG(name)));
+    const TSLanguage *(*entry)(void) = (const TSLanguage *(*)(void))dlsym(handle, symbol);
+    const TSLanguage *ts = entry ? entry() : NULL;
+    u32 abi = ts ? ts_language_abi_version(ts) : 0;
+    if (!ts || abi < TREE_SITTER_MIN_COMPATIBLE_LANGUAGE_VERSION ||
+        abi > TREE_SITTER_LANGUAGE_VERSION) {
+        fprintf(stderr, "wye: grammar %s: %s\n", lib_path,
+                ts ? "incompatible tree-sitter ABI version" : "entry point not found");
+        dlclose(handle);
+        return false;
+    }
+    Language *lang = language_new(name);
+    lang->ts = ts;
+    lang->library = handle;
+    lang->settings.tab_width = (u32)json_int(json_get(root, "tab_width"), 0);
+    lang->settings.indent_width = (u32)json_int(json_get(root, "indent_width"), 0);
+    const JsonValue *tabs = json_get(root, "use_tabs");
+    if (tabs && tabs->type == JSON_BOOL) lang->settings.use_tabs = tabs->boolean ? 1 : 0;
+    lang->defaults = lang->settings;
+    const JsonValue *exts = json_get(root, "extensions"), *files = json_get(root, "filenames");
+    for (u32 i = 0; exts && i < exts->item_count; i++)
+        array_push(&lang->extensions, dup_str(json_str(exts->items[i], S(""))));
+    for (u32 i = 0; files && i < files->item_count; i++)
+        array_push(&lang->filenames, dup_str(json_str(files->items[i], S(""))));
+    query_compile(lang, &lang->highlights, read_query(arena, dir, "highlights"), "highlights");
+    query_compile(lang, &lang->injections, read_query(arena, dir, "injections"), "injections");
+    query_compile(lang, &lang->folds, read_query(arena, dir, "folds"), "folds");
+    query_compile(lang, &lang->indents, read_query(arena, dir, "indents"), "indents");
+    query_compile(lang, &lang->outline, read_query(arena, dir, "outline"), "outline");
+    array_push(&reg->langs, lang);
+    return true;
+}
+
+u32 registry_load_dir(LanguageRegistry *reg, const char *dir) {
+    DIR *d = opendir(dir);
+    if (!d) return 0;
+    u32 loaded = 0;
+    Arena *arena = arena_new(0);
+    for (struct dirent *e; (e = readdir(d)) != NULL;) {
+        if (e->d_name[0] == '.') continue;
+        char *sub = str_cstr(arena, str_fmt(arena, "%s/%s", dir, e->d_name));
+        if (os_file_info(sub).is_dir && load_one(reg, sub, arena)) loaded++;
+    }
+    closedir(d);
+    arena_free(arena);
+    return loaded;
+}

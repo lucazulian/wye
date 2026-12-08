@@ -1,0 +1,190 @@
+# Phase 5: syntax
+
+Wye understands the structure of what it edits: syntax trees built with tree-sitter, kept
+current as the text changes, and used for colors, folding, indentation, the outline and
+selection by syntax node. Code lives in `src/language`, with queries in `queries/` and vendored
+grammars in `third_party/`.
+
+**Exit criterion** (from [PROMPT.md](PROMPT.md)): highlighting stays correct while typing in a
+50,000-line file, with no dropped frames.
+
+Measured with `build/release/wye --bench 8 --bench-type FILE` on a generated 50,000-line C file
+(1.7 MB, about 11,000 top-level declarations), typing one character per frame in the middle of
+it, at 120 Hz, on a machine that was not idle (load average about 15 on 10 cores):
+
+| | |
+| --- | --- |
+| Frame time | mean 2.4 ms, p99 5.8 ms, max 6.9 ms |
+| Frames over the 8 ms budget | none, in three runs of about 960 frames |
+| Frames presented | 99.2% to 99.7% of display refreshes |
+| Keystrokes drawn with the tree of the new text | about 30% |
+| The rest | drawn with colors one keystroke old, corrected in the next frame or two |
+| The tree after every edit | equal to a fresh parse (tests and fuzzing) |
+
+- So the criterion is **met in part**: no frame is dropped for highlighting, and the colors
+  always settle on the right tree within a frame or two, but most keystrokes are not colored
+  from the new tree in the very frame they appear.
+- The reason is tree-sitter's own cost on this file. Reusing 11,000 top-level nodes takes
+  about 2.7 ms when the text is valid, and several times that while a statement is half typed
+  and the parser recovers from the error, which is most of the time one is typing. Feeding
+  tree-sitter a flat string instead of the rope was measured slower (4.5 ms), so the reader is
+  not the bottleneck.
+- The choice made: frames first. A reparse runs on the main thread only while reparses have
+  been quick; otherwise it runs in the background and the frame is drawn at once with the
+  previous tree shifted to the new text, which is right everywhere except in the token being
+  typed.
+- Scrolling the same file with highlighting: mean 1.8 ms, max 5.6 ms.
+
+## What is in
+
+| Plan item | State |
+| --- | --- |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Bash, JSON, YAML, TOML, Markdown |
+| Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
+| Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
+| Incremental reparse on every edit | Yes, from the buffer's text-edit log |
+| Query-based highlighting mapped to theme colors | 20 styles, 19 theme colors, bold and italic faces |
+| Language injections | Nested up to three levels, single or combined ranges |
+| Indentation and folding from queries | `indents.scm`, `folds.scm` |
+| File outline | `outline.scm`, shown in a picker (Cmd+Shift+O) |
+| Syntax-aware selection | Alt+Up grows, Alt+Down shrinks |
+| Language registry with per-language settings | By extension or file name; `"languages"` in settings.json |
+
+## Design
+
+**Registry** (`language.c`). A `Language` is a name, the extensions and file names it claims,
+a tree-sitter grammar, five compiled queries (highlights, injections, folds, indents, outline)
+and its settings. A language may have no grammar and only settings: `Makefile` is one, so that
+it gets tabs. Later registrations win, so a loaded grammar can replace a built-in one.
+Queries are compiled the first time a language is used: compiling all eleven at start-up
+would take about 170 ms. Two languages build on another's highlight query, C++ on C and
+TypeScript on JavaScript.
+
+**Queries are the only language-specific part.** Colors, folds, indentation, outline and
+injections are all tree-sitter queries; no C code knows about C. Predicates are compiled once:
+`#eq?`, `#match?` (with Wye's own regular expression engine), `#any-of?`, their `not-` forms,
+and `#set! injection.language`. Highlight queries come from the grammar repositories; where
+several patterns capture the same node the later one wins, as those queries are written.
+JSON's upstream query assumes the opposite, so Wye carries its own
+(`queries/json/highlights.scm`). Folds, indents and outlines are Wye's.
+
+**Syntax** (`syntax.c`) is the tree of one buffer, shared by all its views.
+
+1. *Following edits.* The buffer logs every elementary text change (extended in this phase
+   with the columns tree-sitter wants). `syntax_update` replays the entries it has not seen as
+   `ts_tree_edit` calls. That alone keeps every node at the right place in the text, so colors
+   move with the characters before any parsing happens. Local edits, remote edits and undo all
+   arrive this way.
+2. *Reparsing.* While recent reparses have been quick (under 3.2 ms), the next one runs on
+   the spot with a 3.6 ms budget, through tree-sitter's progress callback. If it fits, the
+   frame that shows the character has the right colors. If it does not, the work goes to the
+   thread pool with a rope snapshot and copies of the trees; the result is shifted by the
+   edits made meanwhile and installed, and reparses stay in the background until they are
+   quick again, so no frame pays for an attempt that fails. The first parse of a file always
+   runs in the background, so opening is never blocked by it.
+3. *Injections.* After the root tree, the injections query finds ranges written in another
+   language; each becomes a layer with its own tree. A layer can hold layers in turn, three
+   deep: Markdown, a JavaScript code block in it, JSON in a tagged template in that. A
+   pattern marked `injection.combined` puts all its matches into one tree with several
+   ranges, and painting is clipped to those ranges so the text between them keeps the colors
+   of the language around it.
+4. *Layers are incremental.* An edit marks the layers it touches. On reparse a layer nobody
+   touched is reused as it is, and a touched one is reparsed from its old tree. In a Markdown
+   file with 120 layers, typing in one code block parses one layer per keystroke.
+5. *Reading.* tree-sitter reads the rope chunk by chunk through `rope_chunk_at`; the text is
+   never flattened.
+
+**Highlighting** returns one style per byte for a range. The view asks only for the bytes on
+screen (about 8 KB, 0.8 ms). Captures are painted outer nodes first, then inner, and on one
+node earlier patterns first; layers paint over the document.
+
+**Fonts.** Markdown emphasis is drawn in italic, strong text and titles in bold. The font
+module looks for the bold and italic faces of the primary font in the same collection file
+(Menlo.ttc holds all four) or in sibling files named the usual way, and falls back to the
+regular face when there are none.
+
+**Brackets.** The matching bracket comes from the tree: the partner is the matching token of
+the same node, and a bracket inside a string or a comment is not a bracket. Where the tree is
+stale or has an error around the bracket, the editor counts brackets in the text as before.
+
+**Editor integration.** A new line inside a block is indented one level deeper than the line
+where the innermost `@indent` node around the cursor starts, which is right where the current
+line's own indentation is not (after a wrapped call, for instance). Folding uses the `@fold`
+node that starts on the cursor's line and leaves a closing bracket visible. Both fall back to
+the indentation heuristics of phase 3 when there is no tree.
+
+## Adding a language
+
+Compiled in: add the generated `parser.c` (and `scanner.c`) under `third_party/` through
+`tools/fetch_grammars.py`, the sources and queries to `CMakeLists.txt`, and one line to the
+`k_builtin` table in `language.c`.
+
+Without recompiling: put a folder in `<config>/grammars/`:
+
+```
+grammars/zig/
+  language.json      { "name": "zig", "extensions": ["zig"], "indent_width": 4 }
+  zig.dylib          exports tree_sitter_zig()   (zig.so on Linux)
+  queries/highlights.scm, folds.scm, indents.scm, outline.scm, injections.scm
+```
+
+Per-language settings, in `settings.json`:
+
+```jsonc
+{ "languages": { "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false } } }
+```
+
+## Third-party code
+
+`third_party/` holds the tree-sitter runtime (v0.27.2) and eleven grammars, each at a pinned
+commit with its licence (all MIT). They are vendored so the headless build needs no network
+and no system tree-sitter, whose version on Linux distributions is too old for these grammars.
+They are compiled without Wye's warning flags.
+
+The price is size: 66 MB of generated C in the repository (C++ alone is 25 MB, Bash 10, TypeScript
+9, Rust 6), a 12.7 MB executable, and a first build that takes noticeably longer. If that is
+too much, any grammar can be dropped from `CMakeLists.txt` and the `k_builtin` table and
+installed as a shared library instead.
+
+## Verification
+
+- `make test`: 150 tests under ASan + UBSan and TSan. For this phase: highlighting checked
+  style by style in all eleven languages, with a sample of each that must parse without
+  errors, fold, indent and produce an outline; every built-in query compiles; Markdown with
+  C and Python code blocks; folds, indentation parents, outline with nesting, selection
+  growing to the whole file; a grammar loaded from a shared library built by the test build;
+  Wye's own sources parsed without errors.
+- **Incremental equals full.** After random valid edits, local and remote, with undo and
+  redo and edits piling up between parses, the maintained tree must print the same as a
+  fresh parse of the text. Also after typing a statement one character at a time, and after
+  background parses overtaken by new edits.
+- **Layers.** Reuse is counted: ten keystrokes in one of 120 layers parse at most ten layers.
+  Combined injections are tested with a grammar loaded with its own injection query (the gap
+  between two ranges keeps its color), nesting with Markdown, JavaScript and JSON.
+- **Brackets.** Pairs across a string that contains brackets; brackets inside strings and
+  comments report no partner; a stale tree gives no answer rather than a wrong one.
+- `fuzz_syntax`: random edits to C and Markdown; equality with a fresh parse whenever the
+  text has no syntax errors, and highlighting checked against guard bytes. 60 s, no failures.
+- `make smoke` opens a C file, uses the outline, grows the selection and types a line inside
+  a block.
+- Screenshots were inspected: C, and a Markdown file with italic and bold text and code
+  blocks in JavaScript (with JSON inside a template), Rust and C++.
+
+One caveat about the equality tests: with syntax errors in the text, tree-sitter's error
+recovery can give a different tree incrementally than from scratch. That is its documented
+behaviour, not a defect of the edit plumbing, so equality is only required of valid text.
+
+## Limits
+
+- Most keystrokes in a very large file are colored from the previous tree for a frame or two
+  (see the exit criterion).
+- TSX is not included (the grammar is another 9 MB); `.tsx` files open as plain text.
+- Languages that the injection queries name but Wye does not have (regular expressions,
+  JSDoc, HTML, LaTeX) are left in the colors of the language around them.
+- The `#offset!` directive and `injection.include-children` are ignored.
+- Comments are not set in italic; only Markdown emphasis, strong text and titles use the
+  font variants. A font given in `settings.json` gets variants only if its files are named
+  the usual way.
+- No semantic highlighting: that comes from a language server, in phase 6.
+- The Linux build of this phase is untested: an attempt to build in a container failed for
+  lack of network access to the image registry.

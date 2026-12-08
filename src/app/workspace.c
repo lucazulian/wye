@@ -97,6 +97,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-up", "editor", "scroll-up"},
     {"ctrl-down", "editor", "scroll-down"},
     {"ctrl-g", "editor", "go-to-line"},
+    {"cmd-shift-o", "editor", "go-to-symbol"},
+    {"alt-up", "editor", "select-larger-syntax-node"},
+    {"alt-down", "editor", "select-smaller-syntax-node"},
     {"left", NULL, "move-left"},
     {"right", NULL, "move-right"},
     {"up", NULL, "move-up"},
@@ -299,22 +302,57 @@ static void load_theme(App *app) {
 
 static void load_settings(App *app) {
     settings_default(&app->settings);
+    registry_reset_options(app->languages); // overrides removed from the file must not linger
     ArenaMark scratch = scratch_begin(NULL);
     char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
                                                  STR_ARG(config_dir(scratch.arena))));
     app->settings_mtime = file_mtime(path);
     Str json, err = {0};
-    if (os_read_file(scratch.arena, path, &json) &&
-        !settings_load(&app->settings, json, scratch.arena, &err))
-        app_set_status(app, "settings.json: %.*s", STR_ARG(err));
+    if (os_read_file(scratch.arena, path, &json)) {
+        if (!settings_load(&app->settings, json, scratch.arena, &err))
+            app_set_status(app, "settings.json: %.*s", STR_ARG(err));
+        // "languages": { "c": { "tab_width": 8, "use_tabs": true } }
+        const JsonValue *langs = json_get(json_parse(scratch.arena, json, NULL), "languages");
+        for (u32 i = 0; langs && langs->type == JSON_OBJECT && i < langs->member_count; i++) {
+            const JsonValue *opts = langs->members[i].value;
+            for (u32 k = 0; opts->type == JSON_OBJECT && k < opts->member_count; k++) {
+                const JsonValue *v = opts->members[k].value;
+                i64 value = v->type == JSON_BOOL ? v->boolean : json_int(v, 0);
+                registry_set_option(app->languages, langs->members[i].key, opts->members[k].key,
+                                    value);
+            }
+        }
+    }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
     if (app->opt.wrap) app->settings.soft_wrap = true;
 }
 
 static void tab_apply_settings(App *app, Tab *t) {
-    editor_set_indent(t->ed, app->settings.indent_width, app->settings.use_tabs);
-    dmap_set_tab_width(editor_display(t->ed), app->settings.tab_width);
+    // The language's conventions win over the general settings.
+    u32 indent = app->settings.indent_width, tab = app->settings.tab_width;
+    bool use_tabs = app->settings.use_tabs;
+    const Language *lang =
+        t->od->path ? registry_for_path(app->languages, str_from_cstr(t->od->path)) : NULL;
+    if (lang) {
+        LanguageSettings ls = language_settings(lang);
+        if (ls.indent_width) indent = ls.indent_width;
+        if (ls.tab_width) tab = ls.tab_width;
+        if (ls.use_tabs >= 0) use_tabs = ls.use_tabs != 0;
+    }
+    editor_set_indent(t->ed, indent, use_tabs);
+    dmap_set_tab_width(editor_display(t->ed), tab);
+    t->view.syntax = t->od->syntax;
+    editor_set_syntax(t->ed, t->od->syntax);
+}
+
+// (Re)creates a document's syntax tree for the language its path names.
+static void doc_attach_syntax(App *app, OpenDoc *od) {
+    syntax_free(od->syntax);
+    const Language *lang =
+        od->path ? registry_for_path(app->languages, str_from_cstr(od->path)) : NULL;
+    od->syntax = syntax_new(od->doc->buf, app->languages, lang, app->pool);
+    od->syntax_seen = 0;
 }
 
 static void each_tab(App *app, Pane *p, void (*fn)(App *, Tab *)) {
@@ -418,6 +456,7 @@ static void doc_release(App *app, OpenDoc *od) {
             break;
         }
     }
+    syntax_free(od->syntax);
     doc_free(od->doc);
     free(od->path);
     free(od);
@@ -519,6 +558,7 @@ Tab *app_open_path(App *app, const char *path) {
         ASSERT(od);
         od->doc = doc;
         od->path = abs;
+        doc_attach_syntax(app, od);
         array_push(&app->docs, od);
     } else {
         free(abs);
@@ -542,6 +582,7 @@ static Tab *new_untitled(App *app) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
     od->doc = doc_new(1);
+    doc_attach_syntax(app, od);
     array_push(&app->docs, od);
     app->untitled_count++;
     Tab *t = tab_new(app, od);
@@ -726,7 +767,25 @@ static void picker_refresh(App *app) {
     Str query = rope_to_str(buf_text(p->buf), scratch.arena);
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
-    if (p->kind == PICK_COMMANDS) {
+    if (p->kind == PICK_SYMBOLS) {
+        Tab *tab = app_active_tab(app);
+        Outline outline = {0};
+        if (tab) {
+            syntax_update(tab->od->syntax);
+            syntax_outline(tab->od->syntax, scratch.arena, &outline);
+        }
+        for (usize i = 0; i < outline.len; i++) {
+            const OutlineItem *it = &outline.items[i];
+            PickItem item = {.ref = it->offset};
+            if (!fuzzy_match(query, it->name, &item.score, NULL)) continue;
+            // Nesting shows as indentation while the list is in document order.
+            snprintf(item.label, sizeof item.label, "%*s%.*s", query.len ? 0 : (int)it->depth * 2,
+                     "", STR_ARG(it->name));
+            snprintf(item.detail, sizeof item.detail, "%u", it->row + 1);
+            array_push(&p->items, item);
+        }
+        array_free(&outline);
+    } else if (p->kind == PICK_COMMANDS) {
         for (u32 i = 0; i < app_action_count(); i++) {
             PickItem item = {.ref = i};
             action_title(app_action_name(i), item.label, sizeof item.label);
@@ -1250,6 +1309,9 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
     free(tab->od->path);
     tab->od->path = abs;
     tab->od->conflict = tab->od->missing = false;
+    // The new name may mean another language.
+    doc_attach_syntax(app, tab->od);
+    each_tab(app, app->root_pane, tab_apply_settings);
     app_set_status(app, "saved %s", abs);
     start_scan(app);
 }
@@ -1406,6 +1468,23 @@ static void line_answer(App *app, const PickItem *item, Str text) {
 static void act_go_to_line(App *app, int a, int b) {
     picker_open(app, PICK_INPUT, "Go to line", line_answer);
 }
+static void symbol_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    NEED_TAB();
+    editor_set_cursor(tab->ed, item->ref);
+    app->focus = FOCUS_EDITOR;
+}
+static void act_go_to_symbol(App *app, int a, int b) {
+    NEED_TAB();
+    picker_open(app, PICK_SYMBOLS, "Go to symbol", symbol_answer);
+}
+static void act_select_node(App *app, int smaller, int b) {
+    NEED_TAB();
+    if (smaller)
+        editor_select_smaller_node(tab->ed);
+    else
+        editor_select_larger_node(tab->ed);
+}
 static void act_picker_move(App *app, int delta, int b) {
     picker_move(app, delta);
 }
@@ -1560,6 +1639,9 @@ static const Action k_actions[] = {
     {"scroll-up", act_scroll, -1, 0},
     {"scroll-down", act_scroll, 1, 0},
     {"go-to-line", act_go_to_line, 0, 0},
+    {"go-to-symbol", act_go_to_symbol, 0, 0},
+    {"select-larger-syntax-node", act_select_node, 0, 0},
+    {"select-smaller-syntax-node", act_select_node, 1, 0},
     {"save", act_save, 0, 0},
     {"save-as", act_save_as, 0, 0},
     {"save-all", act_save_all, 0, 0},
@@ -1726,6 +1808,15 @@ void app_tick(App *app) {
         app->peer.next_ms = app->now_ns / 1000000 + 350;
         app->dirty = true;
     }
+    // Syntax trees follow their buffers; a newly installed tree means new colors.
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        syntax_update(od->syntax);
+        if (syntax_generation(od->syntax) != od->syntax_seen) {
+            od->syntax_seen = syntax_generation(od->syntax);
+            app->dirty = true;
+        }
+    }
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
         find_refresh(app, true);
@@ -1739,6 +1830,11 @@ void app_tick(App *app) {
 
 void app_init_workspace(App *app, const char *path) {
     ArenaMark scratch = scratch_begin(NULL);
+    // Built-in grammars, then any the user installed as shared libraries.
+    app->languages = registry_new(true);
+    registry_load_dir(app->languages,
+                      str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/grammars",
+                                                      STR_ARG(config_dir(scratch.arena)))));
     load_settings(app);
     load_keymap(app);
     load_theme(app);
@@ -1814,5 +1910,6 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->tree.rows);
     array_free(&app->keymap);
     ui_layout_free(&app->layout);
+    registry_free(app->languages);
     free(app->root);
 }

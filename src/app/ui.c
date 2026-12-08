@@ -16,14 +16,77 @@ void theme_apply(const ThemeSpec *spec) {
     for (u32 i = 0; i < THEME_COLOR_COUNT; i++) colors[i] = color_from_rgba(spec->colors[i]);
 }
 
+Color theme_syntax(u8 style) {
+    switch (style) {
+    case SYN_keyword:
+        return g_theme.syn_keyword;
+    case SYN_string:
+        return g_theme.syn_string;
+    case SYN_comment:
+        return g_theme.syn_comment;
+    case SYN_number:
+        return g_theme.syn_number;
+    case SYN_function:
+        return g_theme.syn_function;
+    case SYN_type:
+        return g_theme.syn_type;
+    case SYN_constant:
+        return g_theme.syn_constant;
+    case SYN_property:
+        return g_theme.syn_property;
+    case SYN_operator:
+        return g_theme.syn_operator;
+    case SYN_punctuation:
+        return g_theme.syn_punctuation;
+    case SYN_escape:
+        return g_theme.syn_escape;
+    case SYN_label:
+        return g_theme.syn_label;
+    case SYN_tag:
+        return g_theme.syn_tag;
+    case SYN_attribute:
+        return g_theme.syn_attribute;
+    case SYN_title:
+        return g_theme.syn_title;
+    case SYN_emphasis:
+        return g_theme.syn_emphasis;
+    case SYN_strong:
+        return g_theme.syn_strong;
+    case SYN_link:
+        return g_theme.syn_link;
+    case SYN_literal:
+        return g_theme.syn_literal;
+    default:
+        return g_theme.text;
+    }
+}
+
 f32 text_width(FontSet *fonts, Str text) {
     return text.len ? fontset_shape(fonts, text)->width : 0;
 }
 
 f32 draw_text(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color color,
               f32 clip_left, f32 clip_right) {
+    return draw_text_styled(r, fonts, text, x, baseline, color, clip_left, clip_right,
+                            FONT_REGULAR);
+}
+
+u32 theme_font_style(u8 style) {
+    switch (style) {
+    case SYN_emphasis:
+        return FONT_ITALIC;
+    case SYN_strong:
+    case SYN_title:
+        return FONT_BOLD;
+    default:
+        return FONT_REGULAR;
+    }
+}
+
+f32 draw_text_styled(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color color,
+                     f32 clip_left, f32 clip_right, u32 font_style) {
     if (text.len == 0) return x;
-    const ShapedLine *line = fontset_shape(fonts, text);
+    const ShapedLine *line = fontset_shape_styled(fonts, text, font_style);
     for (u32 i = 0; i < line->count; i++) {
         const ShapedGlyph *g = &line->glyphs[i];
         f32 gx = x + g->x;

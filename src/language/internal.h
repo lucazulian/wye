@@ -1,0 +1,61 @@
+// Shared between language.c (registry, queries) and syntax.c (trees).
+#ifndef WYE_LANGUAGE_INTERNAL_H
+#define WYE_LANGUAGE_INTERNAL_H
+
+#include "base/regex.h"
+#include "language/language.h"
+
+#include <tree_sitter/api.h>
+
+typedef enum PredKind {
+    PRED_EQ,
+    PRED_NOT_EQ,
+    PRED_MATCH,
+    PRED_NOT_MATCH,
+    PRED_ANY_OF,
+    PRED_NOT_ANY_OF,
+} PredKind;
+
+// One #predicate? of a query pattern, checked against a match.
+typedef struct Pred {
+    PredKind kind;
+    u32 capture;
+    bool with_capture; // compared with another capture rather than a string
+    u32 other;
+    Regex *regex;
+    Str *strings;
+    u32 string_count;
+} Pred;
+
+typedef struct PatternInfo {
+    Pred *preds;
+    u32 pred_count;
+    Str injection_language;  // from (#set! injection.language "...")
+    bool injection_combined; // (#set! injection.combined): one tree for all matches
+} PatternInfo;
+
+typedef struct Query {
+    TSQuery *q; // NULL when the language has no such query
+    PatternInfo *patterns;
+    u32 pattern_count;
+    u8 *capture_style; // SyntaxStyle per capture id
+    // Ids of the captures with a fixed meaning, or UINT32_MAX.
+    u32 cap_fold, cap_indent, cap_item, cap_name, cap_content, cap_language;
+} Query;
+
+typedef Array(char *) Words;
+
+struct Language {
+    char name[32];
+    const TSLanguage *ts; // NULL: settings only
+    Query highlights, injections, folds, indents, outline;
+    LanguageSettings settings;
+    Words extensions;
+    Words filenames;
+    LanguageSettings defaults; // settings before any user override
+    void *library;             // dlopen handle for loaded grammars
+    int builtin;               // index of the built-in description, or -1
+    bool ready;                // queries compiled (they are compiled on first use)
+};
+
+#endif

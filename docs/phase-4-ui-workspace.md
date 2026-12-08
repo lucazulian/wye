@@ -9,8 +9,8 @@ week.
 
 - That is a test only its user can run, and it has not started. What exists is everything
   the phase lists, verified with synthetic input (see [Verification](#verification)).
-- Syntax highlighting is phase 5: until then code is plain text, which is the most likely
-  reason a week of self-hosting would be uncomfortable.
+- Syntax highlighting arrived with phase 5, which removes the most likely reason a week of
+  self-hosting would have been uncomfortable.
 
 ## Using it
 
@@ -193,7 +193,6 @@ folder was named explicitly.
 
 ## Limits
 
-- No syntax highlighting yet (phase 5).
 - The file tree only opens files: no create, rename, delete or drag.
 - Tabs cannot be reordered or dragged between panes.
 - Files load on the main thread: a very large file blocks the window while it opens.

@@ -33,12 +33,14 @@ typedef struct CachedLine {
     char *text;
     usize text_len;
     u32 last_used;
+    u32 style;
 } CachedLine;
 
 struct FontSet {
     FT_Library lib;
     Face faces[MAX_FONTS];
     u32 face_count;
+    u32 variant[4]; // face index of each style of the primary font, 0 when missing
     FontMetrics metrics;
     hb_buffer_t *hb_buf;
 
@@ -77,8 +79,8 @@ static void face_set_size(Face *f, f32 size_px) {
     hb_ft_font_changed(f->hb);
 }
 
-static bool face_load(FontSet *fs, Face *f, const char *path, f32 size_px) {
-    if (FT_New_Face(fs->lib, path, 0, &f->ft) != 0) return false;
+static bool face_load(FontSet *fs, Face *f, const char *path, long index, f32 size_px) {
+    if (FT_New_Face(fs->lib, path, index, &f->ft) != 0) return false;
     f->color = FT_HAS_COLOR(f->ft);
     f->bitmap = f->ft->num_fixed_sizes > 0 && (f->color || !FT_IS_SCALABLE(f->ft));
     f->hb = hb_ft_font_create_referenced(f->ft);
@@ -100,6 +102,55 @@ static void compute_metrics(FontSet *fs, f32 size_px) {
     if (FT_Load_Char(ft, ' ', FT_LOAD_NO_HINTING) == 0)
         m.space_width = (f32)ft->glyph->linearHoriAdvance / 65536.0f;
     fs->metrics = m;
+}
+
+static u32 style_of_face(FT_Face ft) {
+    return ((ft->style_flags & FT_STYLE_FLAG_BOLD) ? FONT_BOLD : 0) |
+           ((ft->style_flags & FT_STYLE_FLAG_ITALIC) ? FONT_ITALIC : 0);
+}
+
+static void add_variant(FontSet *fs, const char *path, long index, f32 size_px) {
+    if (fs->face_count >= MAX_FONTS) return;
+    Face *f = &fs->faces[fs->face_count];
+    if (!face_load(fs, f, path, index, size_px)) return;
+    u32 style = style_of_face(f->ft);
+    // Only a face of the same family, in a style still missing, is kept.
+    bool same_family = f->ft->family_name && fs->faces[0].ft->family_name &&
+                       !strcmp(f->ft->family_name, fs->faces[0].ft->family_name);
+    if (style == FONT_REGULAR || fs->variant[style] || !same_family) {
+        hb_font_destroy(f->hb);
+        FT_Done_Face(f->ft);
+        return;
+    }
+    fs->variant[style] = fs->face_count++;
+}
+
+// Looks for the bold and italic faces of the primary font: in the same
+// collection file (Menlo.ttc holds all four) or in sibling files named the
+// usual way (DejaVuSansMono-Bold.ttf).
+static void load_variants(FontSet *fs, const char *path, f32 size_px) {
+    if (strcmp(path, "") == 0 || fs->face_count == 0) return;
+    long faces = fs->faces[0].ft->num_faces;
+    for (long i = 1; i < faces && i < 16; i++) add_variant(fs, path, i, size_px);
+    static const char *const suffixes[] = {"-Bold", "-Italic", "-Oblique", "-BoldItalic",
+                                           "-BoldOblique"};
+    const char *dot = strrchr(path, '.');
+    if (!dot) return;
+    // Strip a "-Regular" from the stem, if there is one.
+    usize stem = (usize)(dot - path);
+    if (stem > 8 && !memcmp(path + stem - 8, "-Regular", 8)) stem -= 8;
+    for (usize i = 0; i < ARRAY_LEN(suffixes); i++) {
+        char sibling[1024];
+        snprintf(sibling, sizeof sibling, "%.*s%s%s", (int)stem, path, suffixes[i], dot);
+        add_variant(fs, sibling, 0, size_px);
+    }
+}
+
+u32 fontset_variants(const FontSet *fs) {
+    u32 bits = 0;
+    for (u32 i = 1; i < 4; i++)
+        if (fs->variant[i]) bits |= 1u << i;
+    return bits;
 }
 
 // --- caches ------------------------------------------------------------------
@@ -134,14 +185,19 @@ FontSet *fontset_new(const char *const *paths, u32 count, f32 size_px) {
         free(fs);
         return NULL;
     }
+    const char *primary = "";
     for (u32 i = 0; i < count && fs->face_count < MAX_FONTS; i++) {
-        if (face_load(fs, &fs->faces[fs->face_count], paths[i], size_px)) fs->face_count++;
+        if (face_load(fs, &fs->faces[fs->face_count], paths[i], 0, size_px)) {
+            if (fs->face_count == 0) primary = paths[i];
+            fs->face_count++;
+        }
     }
     if (fs->face_count == 0) {
         FT_Done_FreeType(fs->lib);
         free(fs);
         return NULL;
     }
+    load_variants(fs, primary, size_px);
     fs->hb_buf = hb_buffer_create();
     fs->atlas = malloc((usize)ATLAS_SIZE * ATLAS_SIZE * 4);
     ASSERT(fs->atlas);
@@ -221,15 +277,21 @@ static bool face_covers(const Face *f, Str cluster) {
 
 // Picks the font for one grapheme cluster: the first that has every code
 // point, with color fonts first when the cluster asks for emoji presentation.
-static u32 pick_font(const FontSet *fs, Str cluster) {
+static u32 pick_font(const FontSet *fs, Str cluster, u32 style) {
+    // A styled variant of the primary font, when it has the characters.
+    u32 styled = style < 4 ? fs->variant[style] : 0;
+    if (styled && (cluster.len == 1 || face_covers(&fs->faces[styled], cluster))) return styled;
     if (cluster.len == 1) return 0; // ASCII: always the primary font
     bool wants_emoji = str_find(cluster, S("\xEF\xB8\x8F")) != STR_NPOS; // U+FE0F
     if (wants_emoji) {
         for (u32 i = 0; i < fs->face_count; i++)
             if (fs->faces[i].color && face_covers(&fs->faces[i], cluster)) return i;
     }
-    for (u32 i = 0; i < fs->face_count; i++)
+    for (u32 i = 0; i < fs->face_count; i++) {
+        // Variants are only used when asked for.
+        if (i != 0 && (i == fs->variant[1] || i == fs->variant[2] || i == fs->variant[3])) continue;
         if (face_covers(&fs->faces[i], cluster)) return i;
+    }
     // Nobody has the whole cluster: settle for whoever has its first code point.
     u32 first;
     utf8_decode((const u8 *)cluster.ptr, cluster.len, &first, NULL);
@@ -264,7 +326,7 @@ static void shape_run(FontSet *fs, u32 font, Str text, usize start, usize end, G
     }
 }
 
-static void shape_text(FontSet *fs, Str text, ShapedLine *line) {
+static void shape_text(FontSet *fs, Str text, u32 style, ShapedLine *line) {
     GlyphArray glyphs = {0};
     f32 pen = 0;
     usize run_start = 0, off = 0;
@@ -272,7 +334,7 @@ static void shape_text(FontSet *fs, Str text, ShapedLine *line) {
     bool have_run = false;
     while (off < text.len) {
         usize next = grapheme_next(text, off);
-        u32 font = pick_font(fs, str_sub(text, off, next));
+        u32 font = pick_font(fs, str_sub(text, off, next), style);
         if (have_run && font != run_font) {
             shape_run(fs, run_font, text, run_start, off, &glyphs, &pen);
             run_start = off;
@@ -288,12 +350,18 @@ static void shape_text(FontSet *fs, Str text, ShapedLine *line) {
 }
 
 const ShapedLine *fontset_shape(FontSet *fs, Str text) {
-    u64 key = str_hash(text);
+    return fontset_shape_styled(fs, text, FONT_REGULAR);
+}
+
+const ShapedLine *fontset_shape_styled(FontSet *fs, Str text, u32 style) {
+    if (style > 3 || !fs->variant[style]) style = FONT_REGULAR;
+    u64 key = hash_u64(str_hash(text) + style);
     u64 val;
     CachedLine *c = NULL;
     if (map_get(&fs->lines, key, &val)) {
         c = (CachedLine *)(uintptr_t)val;
-        if (c->text_len == text.len && memcmp(c->text, text.ptr, text.len) == 0) {
+        if (c->style == style && c->text_len == text.len &&
+            memcmp(c->text, text.ptr, text.len) == 0) {
             c->last_used = fs->frame;
             fs->shape_hits++;
             return &c->line;
@@ -312,7 +380,8 @@ const ShapedLine *fontset_shape(FontSet *fs, Str text) {
     memcpy(c->text, text.ptr, text.len);
     c->text_len = text.len;
     c->last_used = fs->frame;
-    shape_text(fs, text, &c->line);
+    c->style = style;
+    shape_text(fs, text, style, &c->line);
     return &c->line;
 }
 

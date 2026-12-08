@@ -58,6 +58,10 @@ struct Editor {
     bool matches_valid;
 
     SelRange drag_origin;
+
+    Syntax *syntax;
+    Ranges grow_stack; // selections to return to when shrinking
+    u64 grow_revision; // revision right after the last grow or shrink
 };
 
 // --- small text helpers -------------------------------------------------------
@@ -266,6 +270,7 @@ void editor_free(Editor *ed) {
     free(ed->query);
     regex_free(ed->regex);
     array_free(&ed->matches);
+    array_free(&ed->grow_stack);
     free(ed);
 }
 
@@ -285,6 +290,10 @@ void editor_set_time(Editor *ed, u64 now_ms) {
 void editor_set_indent(Editor *ed, u32 width, bool use_tabs) {
     ed->indent_width = CLAMP(width, 1, 16);
     ed->use_tabs = use_tabs;
+}
+void editor_set_syntax(Editor *ed, Syntax *syntax) {
+    ed->syntax = syntax;
+    array_clear(&ed->grow_stack);
 }
 void editor_set_page_rows(Editor *ed, u32 rows) {
     ed->page_rows = MAX(rows, 1);
@@ -661,11 +670,24 @@ void editor_newline(Editor *ed) {
         int prev = r.start > ls ? (u8)line.ptr[r.start - ls - 1] : -1;
         int next = byte_at(ed, r.end);
         bool opens = prev == '{' || prev == '[' || prev == '(' || prev == ':';
+        // The syntax tree knows better: one level deeper than the line where
+        // the innermost block around the cursor begins.
+        u32 parent_row;
+        if (ed->syntax && r.start == r.end) {
+            syntax_update(ed->syntax);
+            if (syntax_indent_parent(ed->syntax, r.start, &parent_row)) {
+                u32 ps = rope_line_start(text(ed), parent_row);
+                Str pline = read_range(ed, scratch.arena, ps,
+                                       MIN(rope_line_end(text(ed), parent_row), ps + 512));
+                indent = str_sub(pline, 0, leading_space(pline));
+                opens = true;
+            }
+        }
         Str first = str_fmt(scratch.arena, "\n%.*s%.*s", STR_ARG(indent), opens ? (int)unit.len : 0,
                             unit.ptr);
         Str all = first;
         // Between a pair: open a block and put the closer on its own line.
-        if (prev > 0 && prev != ':' && opens && next == closer_of((char)prev))
+        if (prev > 0 && prev != ':' && closer_of((char)prev) && next == closer_of((char)prev))
             all = str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(first), STR_ARG(indent));
         edit_at(ed, i, r.start, r.end, all, (u32)first.len, 0);
     }
@@ -994,6 +1016,31 @@ u32 editor_replace(Editor *ed, Str replacement, bool all) {
     return count;
 }
 
+void editor_select_larger_node(Editor *ed) {
+    if (!ed->syntax) return;
+    normalize(ed);
+    syntax_update(ed->syntax);
+    SelRange p = editor_primary(ed);
+    u32 s, e;
+    if (!syntax_enclosing(ed->syntax, p.start, p.end, &s, &e)) return;
+    // Any other change of selection in between forgets the way back.
+    if (ed->grow_revision != ed->revision) array_clear(&ed->grow_stack);
+    array_push(&ed->grow_stack, p);
+    SelRange grown = {s, e, false};
+    set_ranges(ed, &grown, 1, 0);
+    ed->grow_revision = ed->revision;
+}
+
+void editor_select_smaller_node(Editor *ed) {
+    if (ed->grow_stack.len == 0 || ed->grow_revision != ed->revision) {
+        array_clear(&ed->grow_stack);
+        return;
+    }
+    SelRange back = array_pop(&ed->grow_stack);
+    set_ranges(ed, &back, 1, 0);
+    ed->grow_revision = ed->revision;
+}
+
 void editor_select_next_occurrence(Editor *ed) {
     normalize(ed);
     SelRange p = editor_primary(ed);
@@ -1089,6 +1136,16 @@ bool editor_matching_bracket(Editor *ed, u32 *open, u32 *close) {
         int c = byte_at(ed, at);
         for (int k = 0; k < 6 && c > 0; k++) {
             if (c != pairs[k]) continue;
+            // With a syntax tree, a bracket inside a string or a comment is
+            // not a bracket, and the partner is the one the grammar pairs it
+            // with. Without one (or where the tree has errors), count brackets
+            // in the text.
+            if (ed->syntax) {
+                syntax_update(ed->syntax);
+                BracketResult res = syntax_bracket_pair(ed->syntax, at, open, close);
+                if (res == BRACKET_FOUND) return true;
+                if (res == BRACKET_NONE) break;
+            }
             bool is_open = k % 2 == 0;
             char o = pairs[k & ~1], cl = pairs[k | 1];
             u32 other;
@@ -1137,7 +1194,11 @@ void editor_toggle_fold(Editor *ed) {
     i32 base = indent_of(ed, row, scratch.arena);
     u32 rows = rope_line_count(text(ed));
     u32 last = row;
-    if (base >= 0) {
+    u32 syntax_end;
+    if (ed->syntax) syntax_update(ed->syntax);
+    if (ed->syntax && syntax_fold_at(ed->syntax, row, &syntax_end)) {
+        last = syntax_end;
+    } else if (base >= 0) {
         for (u32 r = row + 1; r < rows; r++) {
             ArenaMark m = arena_mark(scratch.arena);
             i32 ind = indent_of(ed, r, scratch.arena);
