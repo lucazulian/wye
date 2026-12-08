@@ -215,6 +215,14 @@ foreach(target utf8 rope ops converge editor regex json diff term syntax)
   endif()
 endforeach()
 
+# GCC's stack-use-after-return detection makes the tree tests over a hundred
+# times slower. The clang builds keep it on.
+if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
+  get_property(all_tests DIRECTORY PROPERTY TESTS)
+  set_tests_properties(${all_tests} PROPERTIES
+    ENVIRONMENT "ASAN_OPTIONS=detect_stack_use_after_return=0")
+endif()
+
 # --- Graphical application (modules platform/window, gfx, app) --------------
 
 if(NOT WYE_APP STREQUAL "OFF")
