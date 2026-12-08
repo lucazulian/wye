@@ -336,6 +336,12 @@ foreach(target utf8 rope ops converge editor regex json diff term syntax lsp pre
   endif()
 endforeach()
 
+if(WYE_SANITIZE MATCHES "thread")
+  foreach(target wye_tests lsp_check fuzz_editor fuzz_syntax)
+    target_sources(${target} PRIVATE tests/tsan.c)
+  endforeach()
+endif()
+
 # GCC's stack-use-after-return detection makes the tree tests over a hundred
 # times slower. The clang builds keep it on.
 if(CMAKE_C_COMPILER_ID STREQUAL "GNU")
