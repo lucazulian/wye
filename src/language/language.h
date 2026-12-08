@@ -27,8 +27,9 @@
     X(string)                                                                                      \
     X(comment)                                                                                     \
     X(number)                                                                                      \
-    X(function) X(type) X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape)   \
-        X(label) X(tag) X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
+    X(function)                                                                                    \
+    X(type) X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape) X(label)      \
+        X(tag) X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
 
 typedef enum SyntaxStyle {
 #define X(name) SYN_##name,
@@ -40,6 +41,7 @@ typedef enum SyntaxStyle {
 typedef struct LanguageSettings {
     u32 tab_width, indent_width; // 0: not set, use the editor's
     i8 use_tabs;                 // -1: not set
+    i8 format_on_save;           // 0: not set, 1: on, -1: off
 } LanguageSettings;
 
 typedef struct Language Language;
@@ -59,7 +61,8 @@ const Language *registry_for_path(const LanguageRegistry *reg, Str path);
 // Puts every language's settings back to what it started with, before a new
 // set of overrides is applied.
 void registry_reset_options(LanguageRegistry *reg);
-// Overrides one setting of a language ("tab_width", "indent_width", "use_tabs").
+// Overrides one setting of a language ("tab_width", "indent_width", "use_tabs",
+// "format_on_save").
 bool registry_set_option(LanguageRegistry *reg, Str language, Str key, i64 value);
 // Compiles every language's queries and returns how many failed (reported on
 // stderr): 0 when all is well. Normally queries are compiled on first use.

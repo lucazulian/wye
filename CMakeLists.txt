@@ -42,7 +42,8 @@ add_library(wye_base STATIC
   src/base/regex.c src/base/fuzzy.c src/base/json.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
-add_library(wye_os STATIC src/platform/os.c src/platform/watch.c)
+add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
+  src/platform/process.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
@@ -50,7 +51,7 @@ endif()
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/diff.c)
+  src/text/document.c src/text/diff.c src/text/patch.c)
 target_link_libraries(wye_text PUBLIC wye_os)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
@@ -138,6 +139,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
     ${TP}/tree-sitter-markdown/tree-sitter-markdown-inline/queries/highlights.scm)
 
 add_library(wye_language STATIC src/language/language.c src/language/syntax.c
+  src/language/rpc.c src/language/snippet.c src/language/lsp.c src/language/lsp_parse.c
   ${CMAKE_BINARY_DIR}/embedded_queries.c)
 target_link_libraries(wye_language PUBLIC wye_text PRIVATE tree_sitter wye_grammars ${CMAKE_DL_LIBS})
 
@@ -175,34 +177,48 @@ add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_os)
 
+# A buffer shared between two processes over a socket (phase 11 grows from it).
+add_library(wye_collab STATIC src/collab/share.c)
+target_link_libraries(wye_collab PUBLIC wye_text)
+
 add_library(wye_term STATIC src/term/term.c)
 target_link_libraries(wye_term PUBLIC wye_base)
 
 # --- Tests ------------------------------------------------------------------
 
 enable_testing()
+# A scripted language server the tests talk to as a real child process.
+add_executable(fake_lsp tests/fake_lsp.c)
+target_link_libraries(fake_lsp PRIVATE wye_language)
+
+# The client against a real clangd, on Wye's own sources: make lsp.
+add_executable(lsp_check tests/lsp_check.c)
+target_link_libraries(lsp_check PRIVATE wye_editor)
+
 add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
+  tests/test_lsp.c tests/test_collab.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_DATA_DIR="${CMAKE_SOURCE_DIR}/tests/data"
   WYE_TEST_GRAMMAR_DIR="${CMAKE_BINARY_DIR}/test-grammars"
   WYE_TEST_INJECT_DIR="${CMAKE_BINARY_DIR}/test-grammars-inject"
+  WYE_FAKE_LSP="$<TARGET_FILE:fake_lsp>"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
-add_dependencies(wye_tests test_grammar_json)
-target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term)
+add_dependencies(wye_tests test_grammar_json fake_lsp)
+target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term wye_collab)
 add_test(NAME unit COMMAND wye_tests)
 
 # --- Fuzz targets -------------------------------------------------------------
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term syntax)
+foreach(target utf8 rope ops converge editor regex json diff term syntax lsp)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term)
@@ -252,6 +268,7 @@ if(WYE_BUILD_APP)
   target_compile_definitions(wye_gfx PUBLIC GL_SILENCE_DEPRECATION)
 
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
-                 src/app/panels.c src/app/icon.c)
-  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_window wye_gfx)
+                 src/app/panels.c src/app/assist.c src/app/icon.c)
+  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_collab wye_window
+                        wye_gfx)
 endif()

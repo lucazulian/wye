@@ -1,0 +1,155 @@
+// Everything a language server can send, and the patch that keeps it in step.
+//  - framing and snippets never crash on arbitrary bytes;
+//  - any JSON goes through every reply parser without crashing, and edits that
+//    are accepted are sorted and inside the text;
+//  - a patch built from random edits turns the old text into the new one.
+#include "base/arena.h"
+#include "base/json.h"
+#include "base/utf8.h"
+#include "language/lsp.h"
+#include "language/rpc.h"
+#include "language/snippet.h"
+#include "text/patch.h"
+
+static void check_framing(Str s) {
+    ByteBuf in = {0};
+    array_append(&in, (const u8 *)s.ptr, s.len);
+    usize pos = 0;
+    Str body;
+    for (usize last = 0; rpc_next(&in, &pos, &body) > 0; last = pos) ASSERT(pos > last);
+    ASSERT(pos <= in.len);
+    array_clear(&in);
+    rpc_frame(&in, s);
+    pos = 0;
+    ASSERT(rpc_next(&in, &pos, &body) == 1 && str_eq(body, s) && pos == in.len);
+    array_free(&in);
+}
+
+static void check_snippet(Arena *a, Str s) {
+    Snippet sn = snippet_parse(a, s, S("  "), S("    "));
+    ASSERT(sn.count >= 1 && sn.stops[sn.count - 1].number == 0);
+    for (u32 i = 0; i < sn.count; i++)
+        ASSERT(sn.stops[i].start <= sn.stops[i].end && sn.stops[i].end <= sn.text.len);
+    if (utf8_valid(s)) ASSERT(utf8_valid(sn.text));
+}
+
+static void check_parsers(Arena *a, Str s) {
+    const JsonValue *v = json_parse(a, s, NULL);
+    if (!v) return;
+    LspReply reply = {.result = v, .at.text = rope_from_str(S("int main() {\n  日本🙂 x;\n}\n"))};
+    u32 len = rope_len(&reply.at.text), n;
+    LspLocation *locations;
+    lsp_parse_locations(NULL, v, a, &locations);
+    LspSymbol *symbols;
+    lsp_parse_symbols(NULL, v, a, &symbols);
+    LspCompletionItem *items;
+    bool incomplete;
+    n = lsp_parse_completion(&reply, a, &items, &incomplete);
+    for (u32 i = 0; i < n; i++) ASSERT(items[i].end <= len);
+    LspHint *hints;
+    n = lsp_parse_hints(&reply, a, &hints);
+    for (u32 i = 0; i < n; i++) ASSERT(hints[i].offset <= len);
+    LspToken *tokens;
+    lsp_parse_tokens(&reply, a, &tokens);
+    LspSignature sig;
+    if (lsp_parse_signature(v, a, &sig))
+        ASSERT(sig.param_start <= sig.param_end && sig.param_end <= sig.label.len);
+    lsp_parse_markup(v, a);
+    for (int utf8 = 0; utf8 < 2; utf8++) {
+        LspWorkspaceEdit we;
+        lsp_parse_workspace_edit(v, utf8, a, &we);
+        LspTextEdit *edits;
+        u32 count;
+        Replacement *r;
+        if (!lsp_parse_text_edits(v, utf8, a, &edits, &count) ||
+            !lsp_resolve_edits(&reply.at.text, edits, count, a, &r))
+            continue;
+        for (u32 i = 0; i < count; i++) {
+            ASSERT(r[i].start <= r[i].end && r[i].end <= len);
+            ASSERT(i == 0 || r[i - 1].end <= r[i].start);
+        }
+    }
+    rope_free(&reply.at.text);
+}
+
+static void check_patch(const u8 *data, usize size) {
+    Rope old = rope_from_str(S("the quick brown fox jumps over the lazy dog, twice"));
+    Rope now = rope_clone(&old);
+    Patch patch = {0};
+    for (usize i = 0; i + 3 <= size && i < 300; i += 3) {
+        u32 len = rope_len(&now), start = data[i] % (len + 1);
+        u32 end = MIN(len, start + data[i + 1] % 6);
+        Str text = str_sub(S("ABCDEFG"), 0, data[i + 2] % 5);
+        rope_replace(&now, start, end, text);
+        patch_add(&patch, start, end - start, (u32)text.len);
+    }
+    // Applied backwards, the way changes are sent to a server.
+    Rope rebuilt = rope_clone(&old);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(&now, scratch.arena);
+    for (usize i = patch.len; i-- > 0;) {
+        Hunk h = patch.items[i];
+        ASSERT(h.old_start <= h.old_end && h.new_start <= h.new_end);
+        if (i) ASSERT(patch.items[i - 1].new_end < h.new_start);
+        rope_replace(&rebuilt, h.old_start, h.old_end, str_sub(text, h.new_start, h.new_end));
+    }
+    ASSERT(rope_eq(&rebuilt, &now));
+    scratch_end(scratch);
+    array_free(&patch);
+    rope_free(&rebuilt);
+    rope_free(&now);
+    rope_free(&old);
+}
+
+int LLVMFuzzerTestOneInput(const u8 *data, usize size);
+int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
+    Arena *a = arena_new(0);
+    // A copy, so reads past the end are caught.
+    Str s = str_dup(a, (Str){(const char *)data, size});
+    check_framing(s);
+    check_snippet(a, s);
+    check_parsers(a, s);
+    check_patch(data, size);
+    // Random bytes rarely make JSON: also assemble replies from a grammar.
+    static const char *parts[] = {
+        "{",
+        "}",
+        "[",
+        "]",
+        ",",
+        "\"range\":",
+        "\"start\":",
+        "\"end\":",
+        "{\"line\":1,\"character\":3}",
+        "{\"line\":0,\"character\":9}",
+        "\"newText\":\"x\\ny\"",
+        "\"changes\":",
+        "\"items\":",
+        "\"label\":\"ab\"",
+        "\"textEdit\":",
+        "\"data\":",
+        "1,0,4,0,0",
+        "\"signatures\":",
+        "\"parameters\":",
+        "\"label\":[0,2]",
+        "\"uri\":\"file:///a%20b\"",
+        "\"position\":",
+        "\"children\":",
+        "\"name\":\"f\"",
+        "\"selectionRange\":",
+        "\"edits\":",
+        "\"value\":\"v\"",
+        "\"documentChanges\":",
+        "\"textDocument\":",
+        "{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1}},\"label\":\"h\"}",
+        "{\"line\":1,\"character\":1}"};
+    ByteBuf b = {0};
+    for (usize i = 0; i < size && i < 64; i++) {
+        const char *p = parts[data[i] % ARRAY_LEN(parts)];
+        array_append(&b, (const u8 *)p, strlen(p));
+    }
+    check_parsers(a, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    arena_free(a);
+    return 0;
+}

@@ -1,0 +1,71 @@
+# Language server features against tests/fake_lsp.c. Run with `make smoke-lsp`.
+wait 300
+key cmd-p
+text two.c
+key enter
+key cmd-p
+text one.c
+key enter
+wait 800
+# rename across both files, undone and redone as one change
+key ctrl-g
+text 4
+key enter
+key cmd-right
+key left
+key left
+key left
+key left
+key f2
+text assist
+key enter
+wait 400
+key cmd-z
+key cmd-shift-z
+# hover, references, definition, symbols
+key cmd-i
+wait 200
+key escape
+key shift-f12
+wait 200
+key escape
+key f12
+wait 200
+key escape
+action language-server-symbols
+wait 200
+key escape
+# completion: filtered while typing, with placeholders and an added first line
+key ctrl-g
+text 2
+key enter
+text int v = com
+wait 400
+key enter
+wait 200
+text 1
+key tab
+text 2
+key tab
+text ;
+key escape
+# a problem, found and fixed with a code action
+key enter
+text BAD
+wait 300
+key escape
+key cmd-up
+key f8
+key cmd-.
+wait 300
+text fix
+key enter
+wait 200
+action problems
+key escape
+action go-back
+action go-forward
+# both files are formatted and saved
+key alt-cmd-s
+wait 800
+quit

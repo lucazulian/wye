@@ -10,6 +10,7 @@
 #include "base/base.h"
 #include "display/display_map.h"
 #include "language/language.h"
+#include "language/snippet.h"
 #include "text/buffer.h"
 
 typedef enum Motion {
@@ -103,6 +104,22 @@ void editor_indent_lines(Editor *ed, bool outdent);
 void editor_delete(Editor *ed, Motion motion);
 void editor_undo(Editor *ed);
 void editor_redo(Editor *ed);
+
+// Applies replacements prepared elsewhere (sorted, not overlapping) as one
+// undo step. Selections stay on the text they were on.
+void editor_apply(Editor *ed, const Replacement *edits, u32 count);
+
+// Accepts a completion: replaces `before` bytes before the primary cursor and
+// `after` bytes after it with the snippet's text, at every cursor preceded by
+// the same text. With a single cursor the snippet's tab stops become active.
+void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *snippet);
+// Expands source at the indentation of the primary cursor's line.
+Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source);
+// Moves to the next (or previous) tab stop. False when no snippet is active.
+bool editor_snippet_next(Editor *ed, bool backward);
+void editor_snippet_end(Editor *ed);
+// Start of the identifier that ends at offset.
+u32 editor_word_start(const Editor *ed, u32 offset);
 
 // Text of the selections (one per line). With only empty selections, the
 // whole line of each cursor. cut also deletes it.

@@ -1,0 +1,172 @@
+#include "platform/process.h"
+
+#include "platform/os.h"
+
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdlib.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+extern char **environ;
+
+struct Process {
+    pid_t pid;
+    Channel *channel;
+};
+
+const char *process_search_path(Arena *arena) {
+    const char *path = getenv("PATH"), *home = getenv("HOME");
+    Str out = str_from_cstr(path && *path ? path : "/usr/bin:/bin");
+    out = str_concat(arena, out, S(":/opt/homebrew/bin:/usr/local/bin"));
+    if (home && *home)
+        out = str_fmt(arena, "%.*s:%s/.cargo/bin:%s/.local/bin:%s/go/bin", STR_ARG(out), home, home,
+                      home);
+    return str_cstr(arena, out);
+}
+
+static bool is_program(const char *path) {
+    FileInfo info = os_file_info(path);
+    return info.exists && !info.is_dir && access(path, X_OK) == 0;
+}
+
+char *process_find(Arena *arena, const char *name) {
+    if (!*name) return NULL;
+    if (strchr(name, '/')) return is_program(name) ? str_cstr(arena, str_from_cstr(name)) : NULL;
+    Str path = str_from_cstr(process_search_path(arena));
+    while (path.len) {
+        usize colon = str_find_char(path, ':');
+        Str dir = str_sub(path, 0, MIN(colon, path.len));
+        path = colon == STR_NPOS ? (Str){0} : str_sub(path, colon + 1, path.len);
+        // Relative entries would run programs from whatever folder is open.
+        if (!dir.len || dir.ptr[0] != '/') continue;
+        char *full = str_cstr(arena, str_fmt(arena, "%.*s/%s", STR_ARG(dir), name));
+        if (is_program(full)) return full;
+    }
+    return NULL;
+}
+
+// The environment with PATH replaced, so "#!/usr/bin/env node" works too.
+static char **child_environment(Arena *arena) {
+    usize n = 0;
+    while (environ[n]) n++;
+    char **env = arena_alloc_n(arena, char *, n + 2);
+    usize out = 0;
+    for (usize i = 0; i < n; i++)
+        if (strncmp(environ[i], "PATH=", 5) != 0) env[out++] = environ[i];
+    env[out] = str_cstr(arena, str_fmt(arena, "PATH=%s", process_search_path(arena)));
+    return env;
+}
+
+// Pipe whose ends are not inherited, and never one of the standard three.
+static bool make_pipe(int fds[2]) {
+    if (pipe(fds) != 0) return false;
+    for (int i = 0; i < 2; i++) {
+        int moved = fcntl(fds[i], F_DUPFD, 3);
+        close(fds[i]);
+        fds[i] = moved;
+        fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+    }
+    return true;
+}
+
+static void close_pipe(int fds[2]) {
+    close(fds[0]);
+    close(fds[1]);
+}
+
+Process *process_start(char *const argv[], const char *cwd, const char *log_path,
+                       void (*wake)(void *user), void *user) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *program = process_find(scratch.arena, argv[0]);
+    char **env = child_environment(scratch.arena);
+    int in[2], out[2], status[2];
+    if (!program) {
+        scratch_end(scratch);
+        errno = ENOENT;
+        return NULL;
+    }
+    if (!make_pipe(in)) goto fail_in;
+    if (!make_pipe(out)) goto fail_out;
+    if (!make_pipe(status)) goto fail_status;
+    pid_t pid = fork();
+    if (pid == 0) {
+        // Child: only async-signal-safe calls until exec.
+        setpgid(0, 0); // its own group, so its children can be ended with it
+        int log = open(log_path ? log_path : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC, 0600);
+        if (log >= 0) dup2(log, 2);
+        if (log > 2) close(log);
+        struct sigaction dfl = {0};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGPIPE, &dfl, NULL);
+        if (dup2(in[0], 0) >= 0 && dup2(out[1], 1) >= 0 && (!cwd || chdir(cwd) == 0))
+            execve(program, argv, env);
+        int err = errno;
+        ssize_t n = write(status[1], &err, sizeof err);
+        _exit(n == sizeof err ? 127 : 126);
+    }
+    int err = errno;
+    close(status[1]);
+    if (pid > 0) {
+        // The pipe closes by itself when exec succeeds.
+        ssize_t n;
+        do n = read(status[0], &err, sizeof err);
+        while (n < 0 && errno == EINTR);
+        if (n != sizeof err) err = 0;
+        if (err) waitpid(pid, NULL, 0);
+    }
+    close(status[0]);
+    close(in[0]);
+    close(out[1]);
+    scratch_end(scratch);
+    Channel *ch = err || pid < 0 ? NULL : channel_open(out[0], in[1], wake, user);
+    if (!ch) {
+        close(in[1]);
+        close(out[0]);
+        if (pid > 0 && !err) {
+            kill(-pid, SIGKILL);
+            waitpid(pid, NULL, 0);
+        }
+        errno = err;
+        return NULL;
+    }
+    Process *p = calloc(1, sizeof *p);
+    ASSERT(p);
+    p->pid = pid;
+    p->channel = ch;
+    return p;
+
+fail_status:
+    close_pipe(out);
+fail_out:
+    close_pipe(in);
+fail_in:
+    scratch_end(scratch);
+    return NULL;
+}
+
+Channel *process_channel(Process *p) {
+    return p->channel;
+}
+
+static bool wait_exit(pid_t pid, u32 ms) {
+    for (u32 waited = 0;; waited += 5) {
+        pid_t r = waitpid(pid, NULL, WNOHANG);
+        if (r == pid || (r < 0 && errno == ECHILD)) return true;
+        if (waited >= ms) return false;
+        os_sleep_ms(5);
+    }
+}
+
+void process_stop(Process *p, u32 grace_ms) {
+    if (!p) return;
+    channel_close(p->channel, grace_ms);
+    bool gone = wait_exit(p->pid, grace_ms);
+    kill(-p->pid, SIGTERM); // also whatever it left behind
+    if (!gone && !wait_exit(p->pid, 200)) {
+        kill(-p->pid, SIGKILL);
+        waitpid(p->pid, NULL, 0);
+    }
+    free(p);
+}

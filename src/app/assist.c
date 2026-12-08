@@ -1,0 +1,1510 @@
+// What language servers offer, in the editor: completion, hover, signature
+// help, diagnostics, navigation, rename, code actions, formatting, inlay
+// hints and semantic colors. The protocol itself is in language/lsp.c.
+#include "app/app.h"
+
+#include "base/fuzzy.h"
+#include "base/json.h"
+#include "base/utf8.h"
+#include "platform/os.h"
+
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+#define NO_EXTRA ((LspExtra){0})
+#define MENU_ROWS 10
+#define POPUP_ROWS 14
+#define MOUSE_REST_NS 400000000ull
+#define EDIT_REST_NS 250000000ull       // quiet time before asking for hints and colors
+#define FORMAT_TIMEOUT_NS 2000000000ull // a save never waits longer for the formatter
+#define MAX_TOKEN_BYTES KB(400)         // larger files keep the grammar's colors
+#define MAX_PLACES 2000
+#define HINT_MARGIN_ROWS 100
+
+static void set_text(char **slot, Str s) {
+    free(*slot);
+    *slot = malloc(s.len + 1);
+    ASSERT(*slot);
+    if (s.len) memcpy(*slot, s.ptr, s.len);
+    (*slot)[s.len] = 0;
+}
+
+static u32 head_of(const Tab *t) {
+    return sel_head(editor_primary(t->ed));
+}
+
+static bool is_word_byte(u8 c) {
+    return c == '_' || c >= 0x80 || (c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') ||
+           (c >= 'A' && c <= 'Z');
+}
+
+static Str read_text(const Rope *rope, Arena *arena, u32 start, u32 end) {
+    end = MIN(end, rope_len(rope));
+    start = MIN(start, end);
+    char *p = arena_push(arena, (usize)(end - start) + 1, 1);
+    return (Str){p, rope_read(rope, start, end, p)};
+}
+
+static u32 word_end(const Rope *rope, u32 offset) {
+    char c;
+    while (rope_read(rope, offset, MIN(offset + 1, rope_len(rope)), &c) == 1 && is_word_byte((u8)c))
+        offset++;
+    return offset;
+}
+
+// Callbacks get their tab as a number: it may have been closed meanwhile.
+static Tab *g_wanted, *g_present;
+static void find_tab(App *app, Tab *t) {
+    UNUSED(app);
+    if (t == g_wanted) g_present = t;
+}
+static Tab *tab_from(App *app, u64 tag) {
+    g_wanted = (Tab *)(uintptr_t)tag;
+    g_present = NULL;
+    app_each_tab(app, app->root_pane, find_tab);
+    return g_present;
+}
+static u64 tag_of(const Tab *t) {
+    return (u64)(uintptr_t)t;
+}
+
+// A reply without a result: says why when there is a reason.
+static bool failed(App *app, const LspReply *reply, const char *nothing) {
+    if (reply->result) return false;
+    if (reply->error.len)
+        app_set_status(app, "%.*s", (int)MIN(reply->error.len, 200), reply->error.ptr);
+    else
+        app_set_status(app, "%s", nothing);
+    return true;
+}
+
+// --- places -------------------------------------------------------------------
+
+static void clear_places(App *app) {
+    for (usize i = 0; i < app->assist.places.len; i++) free(app->assist.places.items[i].path);
+    array_clear(&app->assist.places);
+}
+
+static bool current_place(App *app, Place *out) {
+    Tab *t = app_active_tab(app);
+    if (!t || !t->od->path) return false;
+    TextPoint p = rope_offset_to_point(buf_text(t->od->doc->buf), head_of(t));
+    *out = (Place){strdup(t->od->path), {p.row, p.col, true}};
+    return true;
+}
+
+void assist_push_place(App *app) {
+    Assist *as = &app->assist;
+    Place here;
+    if (!current_place(app, &here)) return;
+    if (as->back.len >= 200) {
+        free(as->back.items[0].path);
+        array_remove(&as->back, 0);
+    }
+    array_push(&as->back, here);
+    for (usize i = 0; i < as->forward.len; i++) free(as->forward.items[i].path);
+    array_clear(&as->forward);
+}
+
+static void go_to(App *app, const char *path, LspPos pos) {
+    Tab *t = app_open_path(app, path);
+    if (!t) return;
+    editor_set_cursor(t->ed, lsp_pos_offset(buf_text(t->od->doc->buf), pos));
+    t->view.seen_revision = 0; // bring it into view even when the cursor was there already
+    app->focus = FOCUS_EDITOR;
+}
+
+static void go_history(App *app, bool forward) {
+    Assist *as = &app->assist;
+    if (forward ? !as->forward.len : !as->back.len) return;
+    Place to = forward ? array_pop(&as->forward) : array_pop(&as->back), here;
+    if (current_place(app, &here)) {
+        if (forward)
+            array_push(&as->back, here);
+        else
+            array_push(&as->forward, here);
+    }
+    go_to(app, to.path, to.pos);
+    free(to.path);
+}
+
+static void place_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref >= app->assist.places.len) return;
+    assist_push_place(app);
+    go_to(app, app->assist.places.items[item->ref].path, app->assist.places.items[item->ref].pos);
+}
+
+static Str relative(const App *app, Str path) {
+    Str root = str_from_cstr(app->root);
+    return str_starts_with(path, root) && path.len > root.len && path.ptr[root.len] == '/'
+               ? str_sub(path, root.len + 1, path.len)
+               : path;
+}
+
+static void add_place(App *app, Str path, LspPos pos, Str note, const char *detail) {
+    PickItem item = {.ref = (u32)app->assist.places.len};
+    Place place = {strndup(path.ptr, path.len), pos};
+    array_push(&app->assist.places, place);
+    Str shown = relative(app, path);
+    note = str_trim(note);
+    usize eol = str_find_char(note, '\n');
+    if (eol != STR_NPOS) note = str_sub(note, 0, eol);
+    snprintf(item.label, sizeof item.label, "%.*s:%u  %.*s", STR_ARG(shown), pos.row + 1,
+             STR_ARG(note));
+    snprintf(item.detail, sizeof item.detail, "%s", detail);
+    // A cut in the middle of a character would not be valid text.
+    while (*item.label && !utf8_valid(str_from_cstr(item.label)))
+        item.label[strlen(item.label) - 1] = 0;
+    array_push(&app->picker.all, item);
+}
+
+static void show_locations(App *app, const LspReply *reply, const char *title) {
+    ArenaMark scratch = scratch_begin(NULL);
+    LspLocation *loc;
+    u32 n = lsp_parse_locations(reply->doc, reply->result, scratch.arena, &loc);
+    if (n == 0) {
+        app_set_status(app, "nothing found");
+    } else if (n == 1) {
+        assist_push_place(app);
+        go_to(app, str_cstr(scratch.arena, loc[0].path), loc[0].start);
+    } else {
+        clear_places(app);
+        array_clear(&app->picker.all);
+        // The line each location is on, from the open buffer or from disk.
+        Str last = {0};
+        Rope text = rope_new();
+        for (u32 i = 0; i < MIN(n, MAX_PLACES); i++) {
+            if (!str_eq(loc[i].path, last)) {
+                last = loc[i].path;
+                rope_free(&text);
+                OpenDoc *od = NULL;
+                for (usize k = 0; k < app->docs.len; k++)
+                    if (app->docs.items[k]->path &&
+                        str_eq(str_from_cstr(app->docs.items[k]->path), last))
+                        od = app->docs.items[k];
+                ArenaMark inner = scratch_begin(scratch.arena);
+                Str file = S("");
+                if (!od) os_read_file(inner.arena, str_cstr(inner.arena, last), &file);
+                text = od ? rope_clone(buf_text(od->doc->buf))
+                          : rope_from_str(utf8_sanitize(inner.arena, file));
+                scratch_end(inner);
+            }
+            u32 row = MIN(loc[i].start.row, rope_line_count(&text) - 1);
+            Str line = read_text(&text, scratch.arena, rope_line_start(&text, row),
+                                 rope_line_end(&text, row));
+            add_place(app, loc[i].path, loc[i].start, line, "");
+        }
+        rope_free(&text);
+        char full[96];
+        snprintf(full, sizeof full, "%s: %u", title, n);
+        picker_open_list(app, full, place_answer);
+    }
+    scratch_end(scratch);
+}
+
+static void on_definition(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    if (!failed(user, reply, "no definition found")) show_locations(user, reply, "Definitions");
+}
+
+static void on_references(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    if (!failed(user, reply, "no references found")) show_locations(user, reply, "References");
+}
+
+static void on_symbols(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Tab *t = tab_from(app, tag);
+    if (!t || !t->od->path || failed(app, reply, "no symbols")) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspSymbol *sym;
+    u32 n = lsp_parse_symbols(reply->doc, reply->result, scratch.arena, &sym);
+    clear_places(app);
+    array_clear(&app->picker.all);
+    for (u32 i = 0; i < MIN(n, MAX_PLACES); i++) {
+        PickItem item = {.ref = i};
+        Place place = {strdup(t->od->path), sym[i].pos};
+        array_push(&app->assist.places, place);
+        snprintf(item.label, sizeof item.label, "%*s%.*s", (int)MIN(sym[i].depth, 20) * 2, "",
+                 (int)MIN(sym[i].name.len, 200), sym[i].name.ptr);
+        snprintf(item.detail, sizeof item.detail, "%u", sym[i].pos.row + 1);
+        array_push(&app->picker.all, item);
+    }
+    scratch_end(scratch);
+    if (n) picker_open_list(app, "Symbols", place_answer);
+}
+
+// --- diagnostics ----------------------------------------------------------------
+
+Str assist_cursor_message(App *app, Arena *arena) {
+    Tab *t = app_active_tab(app);
+    if (!t || !t->od->lsp) return S("");
+    LspDiagnostic *d;
+    u32 n = lsp_diagnostics(t->od->lsp, arena, &d), head = head_of(t);
+    const Rope *rope = buf_text(t->od->doc->buf);
+    u32 row = rope_offset_to_point(rope, head).row;
+    u32 start = rope_line_start(rope, row), end = rope_line_end(rope, row);
+    const LspDiagnostic *best = NULL;
+    for (u32 i = 0; i < n; i++) {
+        if (d[i].start <= head && head <= d[i].end) {
+            best = &d[i];
+            break;
+        }
+        if (!best && d[i].start >= start && d[i].start <= end) best = &d[i];
+    }
+    if (!best) return S("");
+    usize eol = str_find_char(best->message, '\n');
+    return str_sub(best->message, 0, MIN(eol, best->message.len));
+}
+
+static void show_problems(App *app) {
+    static const char *const names[] = {"", "error", "warning", "info", "hint"};
+    ArenaMark scratch = scratch_begin(NULL);
+    LspProblem *p;
+    u32 n = lsp_problems(app->lsp, scratch.arena, &p);
+    clear_places(app);
+    array_clear(&app->picker.all);
+    // The worst first.
+    for (int severity = LSP_ERROR; severity <= LSP_HINT; severity++)
+        for (u32 i = 0; i < n && app->picker.all.len < MAX_PLACES; i++)
+            if ((int)p[i].severity == severity)
+                add_place(app, p[i].path, p[i].pos, p[i].message, names[severity]);
+    scratch_end(scratch);
+    if (n)
+        picker_open_list(app, "Problems", place_answer);
+    else
+        app_set_status(app, "no problems");
+}
+
+static void next_problem(App *app, bool backward) {
+    Tab *t = app_active_tab(app);
+    if (!t) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspDiagnostic *d;
+    u32 n = lsp_diagnostics(t->od->lsp, scratch.arena, &d), head = head_of(t), target = UINT32_MAX;
+    u32 wrap = n ? (backward ? 0 : UINT32_MAX) : 0;
+    for (u32 i = 0; i < n; i++) {
+        u32 at = d[i].start;
+        if (backward) {
+            wrap = MAX(wrap, at);
+            if (at < head && (target == UINT32_MAX || at > target)) target = at;
+        } else {
+            wrap = MIN(wrap, at);
+            if (at > head) target = MIN(target, at);
+        }
+    }
+    if (n)
+        editor_set_cursor(t->ed, target == UINT32_MAX ? wrap : target);
+    else
+        app_set_status(app, "no problems in this file");
+    if (n) app->status[0] = 0; // the status bar shows the problem's message
+    scratch_end(scratch);
+}
+
+// --- edits over several files -----------------------------------------------------
+
+// All files or none: every edit is checked before the first one is made.
+static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *places) {
+    *places = 0;
+    if (we->unsupported) {
+        app_set_status(app, "this change also creates or moves files, which Wye cannot do yet");
+        return false;
+    }
+    if (!we->count) return true;
+    ArenaMark scratch = scratch_begin(NULL);
+    OpenDoc **ods = arena_alloc_n(scratch.arena, OpenDoc *, we->count);
+    Replacement **edits = arena_alloc_n(scratch.arena, Replacement *, we->count);
+    bool ok = true;
+    for (u32 i = 0; i < we->count && ok; i++) {
+        const LspFileEdit *f = &we->files[i];
+        ods[i] = app_load_doc(app, str_cstr(scratch.arena, f->path));
+        // Two names for one file would apply the edits to moved text.
+        for (u32 k = 0; k < i; k++) ok &= ods[k] != ods[i];
+        ok = ok && ods[i] &&
+             lsp_resolve_edits(buf_text(ods[i]->doc->buf), f->edits, f->count, scratch.arena,
+                               &edits[i]);
+        if (!ok) app_set_status(app, "cannot change %.*s; nothing was changed", STR_ARG(f->path));
+    }
+    if (ok) {
+        EditGroup group = {calloc(we->count, sizeof *group.parts), we->count};
+        ASSERT(group.parts);
+        for (u32 i = 0; i < we->count; i++) {
+            editor_apply(app_view_of(app, ods[i])->ed, edits[i], we->files[i].count);
+            group.parts[i].od = ods[i];
+            group.parts[i].undo_id = buf_undo_id(ods[i]->doc->buf);
+            *places += we->files[i].count;
+        }
+        if (group.count > 1)
+            array_push(&app->assist.groups, group);
+        else
+            free(group.parts);
+    } else {
+        for (u32 i = 0; i < we->count; i++) {
+            bool again = false;
+            for (u32 k = 0; k < i; k++) again |= ods[k] == ods[i];
+            if (ods[i] && !again && ods[i]->views == 0) app_drop_doc(app, ods[i]);
+        }
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+    return ok;
+}
+
+static bool host_apply_edit(void *user, const LspWorkspaceEdit *edit) {
+    u32 places;
+    return apply_workspace_edit(user, edit, &places);
+}
+
+bool assist_undo_group(App *app, OpenDoc *od, bool redo) {
+    u64 id = redo ? buf_redo_id(od->doc->buf) : buf_undo_id(od->doc->buf);
+    EditGroup *group = NULL;
+    for (usize i = 0; id && i < app->assist.groups.len; i++) {
+        EditGroup *g = &app->assist.groups.items[i];
+        for (u32 k = 0; k < g->count; k++)
+            if (g->parts[k].od == od && g->parts[k].undo_id == id) group = g;
+    }
+    if (!group) return false;
+    u32 files = 0;
+    for (u32 k = 0; k < group->count; k++) {
+        OpenDoc *other = group->parts[k].od;
+        if (!other) continue;
+        const Buffer *b = other->doc->buf;
+        if ((redo ? buf_redo_id(b) : buf_undo_id(b)) != group->parts[k].undo_id) {
+            app_set_status(app, "a file changed since then: only this one was %s",
+                           redo ? "redone" : "undone");
+            return false;
+        }
+        files++;
+    }
+    for (u32 k = 0; k < group->count; k++) {
+        if (!group->parts[k].od) continue;
+        Editor *ed = app_view_of(app, group->parts[k].od)->ed;
+        if (redo)
+            editor_redo(ed);
+        else
+            editor_undo(ed);
+    }
+    app_set_status(app, "%s in %u files", redo ? "redone" : "undone", files);
+    return true;
+}
+
+static void on_rename(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    App *app = user;
+    if (failed(app, reply, "cannot rename this")) return;
+    if (!reply->all_unchanged) {
+        app_set_status(app, "the text changed while renaming; try again");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    LspWorkspaceEdit we;
+    u32 places;
+    if (!lsp_parse_workspace_edit(reply->result, lsp_doc_utf8(reply->doc), scratch.arena, &we))
+        app_set_status(app, "the language server sent an invalid edit");
+    else if (apply_workspace_edit(app, &we, &places))
+        app_set_status(app, "renamed in %u places, %u file(s); save all to write them", places,
+                       we.count);
+    scratch_end(scratch);
+}
+
+static void rename_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Tab *t = app_active_tab(app);
+    text = str_trim(text);
+    if (!t || !text.len) return;
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_write_str(&w, text);
+    if (!lsp_request_at(t->od->lsp, "textDocument/rename", head_of(t),
+                        (LspExtra){"newName", {(const char *)b.items, b.len}}, on_rename, app, 0))
+        app_set_status(app, "the language server is not ready");
+    array_free(&b);
+}
+
+// --- code actions -----------------------------------------------------------------
+
+static void ignore_reply(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    if (reply->error.len) failed(user, reply, "");
+}
+
+// Makes the action's edit, then runs its command.
+static void run_code_action(App *app, LspDoc *doc, const JsonValue *action) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *edit = json_get(action, "edit"), *command = json_get(action, "command");
+    LspWorkspaceEdit we;
+    u32 places;
+    bool ok = true;
+    if (edit) {
+        ok = lsp_parse_workspace_edit(edit, lsp_doc_utf8(doc), scratch.arena, &we) &&
+             apply_workspace_edit(app, &we, &places);
+        if (ok && we.count > 1)
+            app_set_status(app, "changed %u places in %u files", places, we.count);
+    }
+    if (ok && command)
+        lsp_request_value(doc, "workspace/executeCommand",
+                          command->type == JSON_STRING ? action : command, ignore_reply, app, 0);
+    scratch_end(scratch);
+}
+
+static void on_action_resolved(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    if (failed(user, reply, "nothing to do")) return;
+    if (reply->all_unchanged)
+        run_code_action(user, reply->doc, reply->result);
+    else
+        app_set_status(user, "the text changed; try again");
+}
+
+static void action_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Assist *as = &app->assist;
+    const JsonValue *action = json_at(as->actions, item->ref);
+    if (!action || !as->actions_od) return;
+    if (buf_text_edit_count(as->actions_od->doc->buf) != as->actions_edits) {
+        app_set_status(app, "the text changed; try again");
+        return;
+    }
+    LspDoc *doc = as->actions_od->lsp;
+    const JsonValue *command = json_get(action, "command");
+    bool complete = json_get(action, "edit") || command;
+    if (!complete && lsp_doc_can(doc, "codeActionProvider.resolveProvider"))
+        lsp_request_value(doc, "codeAction/resolve", action, on_action_resolved, app, 0);
+    else
+        run_code_action(app, doc, action);
+}
+
+static void on_code_actions(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Assist *as = &app->assist;
+    Tab *t = tab_from(app, tag);
+    if (!t || failed(app, reply, "no actions here")) return;
+    if (reply->result->type != JSON_ARRAY || !reply->result->item_count) {
+        app_set_status(app, "no actions here");
+        return;
+    }
+    as->actions = reply->result;
+    as->actions_od = t->od;
+    as->actions_edits = reply->doc_unchanged ? buf_text_edit_count(t->od->doc->buf) : (usize)-1;
+    array_clear(&app->picker.all);
+    for (u32 i = 0; i < reply->result->item_count; i++) {
+        const JsonValue *a = reply->result->items[i];
+        Str title = json_str(json_get(a, "title"), S(""));
+        if (!title.len || json_get(a, "disabled")) continue;
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(title.len, 300), title.ptr);
+        Str kind = json_str(json_get(a, "kind"), S(""));
+        snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(kind.len, 40), kind.ptr);
+        array_push(&app->picker.all, item);
+    }
+    if (as->actions_arena) arena_free(as->actions_arena);
+    as->actions_arena = lsp_reply_keep(reply);
+    picker_open_list(app, "Code actions", action_answer);
+}
+
+// --- formatting -------------------------------------------------------------------
+
+static OpenDoc *od_of(App *app, const LspDoc *doc) {
+    for (usize i = 0; i < app->docs.len; i++)
+        if (app->docs.items[i]->lsp == doc) return app->docs.items[i];
+    return NULL;
+}
+
+// tag: whether the file is to be saved afterwards.
+static void on_formatted(void *user, u64 save, LspReply *reply) {
+    App *app = user;
+    OpenDoc *od = od_of(app, reply->doc);
+    if (!od) return;
+    if (save) od->format_request = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspTextEdit *edits;
+    Replacement *r;
+    u32 n;
+    const char *problem = NULL;
+    if (reply->error.len)
+        problem = "the formatter failed";
+    else if (!reply->doc_unchanged)
+        problem = "not formatted: the text changed meanwhile";
+    else if (reply->result &&
+             (!lsp_parse_text_edits(reply->result, lsp_doc_utf8(reply->doc), scratch.arena, &edits,
+                                    &n) ||
+              !lsp_resolve_edits(buf_text(od->doc->buf), edits, n, scratch.arena, &r)))
+        problem = "the formatter sent an invalid edit";
+    else if (reply->result && n)
+        editor_apply(app_view_of(app, od)->ed, r, n);
+    scratch_end(scratch);
+    if (save) {
+        // Saving may reload the settings and restart servers: not from here.
+        od->format_note = problem ? problem : "";
+        od->format_deadline_ns = 1;
+    } else if (problem) {
+        app_set_status(app, "%s", problem);
+    }
+}
+
+static u64 request_format(App *app, OpenDoc *od, bool save) {
+    if (!lsp_doc_can(od->lsp, "documentFormattingProvider")) return 0;
+    const Language *lang = syntax_language(od->syntax);
+    LanguageSettings ls = lang ? language_settings(lang) : (LanguageSettings){0, 0, -1, 0};
+    bool tabs = ls.use_tabs >= 0 ? ls.use_tabs != 0 : app->settings.use_tabs;
+    char options[96];
+    int n = snprintf(options, sizeof options, "{\"tabSize\":%u,\"insertSpaces\":%s}",
+                     ls.indent_width ? ls.indent_width : app->settings.indent_width,
+                     tabs ? "false" : "true");
+    return lsp_request_doc(od->lsp, "textDocument/formatting",
+                           (LspExtra){"options", {options, (usize)n}}, on_formatted, app, save);
+}
+
+bool assist_format_then_save(App *app, OpenDoc *od) {
+    const Language *lang = syntax_language(od->syntax);
+    i8 own = lang ? language_settings(lang).format_on_save : 0;
+    if (own ? own < 0 : !app->settings.format_on_save) return false;
+    if (od->format_deadline_ns) return true; // already on its way
+    od->format_note = "not formatted: the language server did not answer";
+    od->format_request = request_format(app, od, true);
+    if (od->format_request) od->format_deadline_ns = app->now_ns + FORMAT_TIMEOUT_NS;
+    return od->format_request != 0;
+}
+
+// --- completion -------------------------------------------------------------------
+
+static void menu_close(App *app) {
+    Completion *m = &app->assist.menu;
+    if (m->tab) {
+        lsp_cancel(m->tab->od->lsp, m->request);
+        lsp_cancel(m->tab->od->lsp, m->resolve_request);
+    }
+    m->request = m->resolve_request = m->resolved = 0;
+    if (m->open) app->dirty = true;
+    m->open = false;
+    m->tab = NULL;
+    m->items = NULL;
+    m->count = 0;
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    m->arena = m->reply_arena = NULL;
+}
+
+typedef struct Ranked {
+    u32 index;
+    i32 score;
+} Ranked;
+
+static const LspCompletionItem *g_rank_items;
+static int ranked_cmp(const void *a_, const void *b_) {
+    const Ranked *a = a_, *b = b_;
+    if (a->score != b->score) return a->score > b->score ? -1 : 1;
+    int c = str_cmp(g_rank_items[a->index].sort, g_rank_items[b->index].sort);
+    return c ? c : a->index < b->index ? -1 : 1;
+}
+
+// How much text before the cursor an item replaces now.
+static u32 replaced_before(const Completion *m, const LspCompletionItem *it, u32 head) {
+    u32 at = buf_anchor_offset(editor_buffer(m->tab->ed), m->at);
+    u32 typed = head > at ? head - at : 0;
+    return MIN((it->has_range && it->start <= m->at_offset ? m->at_offset - it->start : 0) + typed,
+               head);
+}
+
+// Narrows the list to what has been typed. Closes the menu when nothing is
+// left, or when the cursor has gone elsewhere.
+static void menu_filter(App *app) {
+    Completion *m = &app->assist.menu;
+    Tab *t = m->tab;
+    m->seen_revision = editor_revision(t->ed);
+    u32 head = head_of(t), at = buf_anchor_offset(editor_buffer(t->ed), m->at);
+    u32 word = editor_word_start(t->ed, head);
+    SelRange sel = editor_primary(t->ed);
+    if (sel.start != sel.end || word > at || editor_word_start(t->ed, at) != word) {
+        menu_close(app);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Ranked *ranked = arena_alloc_n(scratch.arena, Ranked, MAX(m->count, 1));
+    u32 n = 0, last_before = UINT32_MAX;
+    Str typed = {0};
+    for (u32 i = 0; i < m->count; i++) {
+        u32 before = replaced_before(m, &m->items[i], head);
+        if (before != last_before)
+            typed = read_text(buf_text(editor_buffer(t->ed)), scratch.arena, head - before, head);
+        last_before = before;
+        ranked[n].index = i;
+        ranked[n].score = 0;
+        n += fuzzy_match(typed, m->items[i].filter, &ranked[n].score, NULL);
+    }
+    g_rank_items = m->items;
+    qsort(ranked, n, sizeof *ranked, ranked_cmp);
+    array_clear(&m->shown);
+    for (u32 i = 0; i < n; i++) array_push(&m->shown, ranked[i].index);
+    scratch_end(scratch);
+    m->selected = m->first_visible = 0;
+    app->dirty = true;
+    if (!n) menu_close(app);
+}
+
+static void request_completion(App *app, char trigger);
+static void request_signature(App *app);
+
+static void on_completion(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Completion *m = &app->assist.menu;
+    if (!m->tab || tag_of(m->tab) != tag) return;
+    m->request = 0;
+    if (!reply->result) {
+        menu_close(app);
+        return;
+    }
+    m->at = m->next_at;
+    m->at_offset = m->next_offset;
+    Arena *arena = arena_new(0);
+    LspCompletionItem *items;
+    bool incomplete;
+    u32 n = lsp_parse_completion(reply, arena, &items, &incomplete);
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    m->arena = arena;
+    m->reply_arena = lsp_reply_keep(reply);
+    m->items = items;
+    m->count = n;
+    m->incomplete = incomplete;
+    m->resolved = 0;
+    // Items without a range replace the word before the cursor.
+    u32 word = m->at_offset;
+    char c;
+    while (word > 0 && rope_read(&reply->at.text, word - 1, word, &c) == 1 && is_word_byte((u8)c))
+        word--;
+    for (u32 i = 0; i < n; i++) {
+        if (items[i].has_range) continue;
+        items[i].has_range = true;
+        items[i].start = word;
+        items[i].end = m->at_offset;
+    }
+    m->open = true;
+    menu_filter(app);
+    // A partial list for an older word: what is being typed may be missing.
+    if (m->open && incomplete && !reply->doc_unchanged) request_completion(app, '_');
+}
+
+static void request_completion(App *app, char trigger) {
+    Completion *m = &app->assist.menu;
+    Tab *t = app_active_tab(app);
+    if (!t || !lsp_doc_can(t->od->lsp, "completionProvider")) {
+        if (!trigger) app_set_status(app, "no language server to ask");
+        return;
+    }
+    // An open menu stays up, filtered, until the new list arrives.
+    if (m->tab != t) menu_close(app);
+    lsp_cancel(t->od->lsp, m->request);
+    char context[64] = "{\"triggerKind\":1}";
+    if (trigger && !is_word_byte((u8)trigger))
+        snprintf(context, sizeof context, "{\"triggerKind\":2,\"triggerCharacter\":\"%s%c\"}",
+                 trigger == '"' || trigger == '\\' ? "\\" : "", trigger);
+    u32 head = head_of(t);
+    u64 id = lsp_request_at(t->od->lsp, "textDocument/completion", head,
+                            (LspExtra){"context", str_from_cstr(context)}, on_completion, app,
+                            tag_of(t));
+    if (!id) return;
+    m->tab = t;
+    m->request = id;
+    m->next_at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
+    m->next_offset = head;
+}
+
+static LspCompletionItem *selected_item(Completion *m) {
+    return m->open && m->selected < m->shown.len ? &m->items[m->shown.items[m->selected]] : NULL;
+}
+
+// Edits elsewhere in the file that come with an item, such as an #include.
+static void apply_additional(App *app, Tab *t, const JsonValue *v, const BufferSnapshot *at,
+                             bool utf8) {
+    ArenaMark scratch = scratch_begin(NULL);
+    LspTextEdit *edits;
+    Replacement *r;
+    u32 n;
+    if (v && lsp_parse_text_edits(v, utf8, scratch.arena, &edits, &n) && n &&
+        lsp_resolve_edits(&at->text, edits, n, scratch.arena, &r)) {
+        // They were computed for the text before the completion: follow it.
+        Buffer *b = editor_buffer(t->ed);
+        for (u32 i = 0; i < n; i++) {
+            bool insert = r[i].start == r[i].end;
+            Anchor s = snapshot_anchor_at(at, r[i].start, insert ? BIAS_LEFT : BIAS_RIGHT);
+            Anchor e = snapshot_anchor_at(at, r[i].end, BIAS_LEFT);
+            r[i].start = buf_anchor_offset(b, s);
+            r[i].end = MAX(buf_anchor_offset(b, e), r[i].start);
+        }
+        editor_apply(t->ed, r, n);
+        app->dirty = true;
+    }
+    scratch_end(scratch);
+}
+
+static void on_accept_resolved(void *user, u64 tag, LspReply *reply) {
+    Tab *t = tab_from(user, tag);
+    if (t && reply->result)
+        apply_additional(user, t, json_get(reply->result, "additionalTextEdits"), &reply->at,
+                         lsp_doc_utf8(reply->doc));
+}
+
+static void accept_completion(App *app, bool enter) {
+    Completion *m = &app->assist.menu;
+    LspCompletionItem *it = selected_item(m);
+    if (!it) return;
+    Tab *t = m->tab;
+    LspDoc *doc = t->od->lsp;
+    u32 head = head_of(t), before = replaced_before(m, it, head);
+    u32 after = it->end > m->at_offset ? it->end - m->at_offset : 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    // The word is complete already: Enter is just Enter.
+    Str typed = read_text(buf_text(editor_buffer(t->ed)), scratch.arena, head - before, head);
+    if (!it->snippet && !after && str_eq(typed, it->insert) && !it->additional) {
+        menu_close(app);
+        if (enter) editor_newline(t->ed);
+        scratch_end(scratch);
+        return;
+    }
+    // Imports may only come when the item is resolved; ask before the text
+    // changes, so the answer refers to the text the list was made for.
+    if (!it->additional && lsp_doc_can(doc, "completionProvider.resolveProvider"))
+        lsp_request_value(doc, "completionItem/resolve", it->raw, on_accept_resolved, app,
+                          tag_of(t));
+    BufferSnapshot at = buf_snapshot(editor_buffer(t->ed));
+    Snippet sn = {.text = it->insert};
+    if (it->snippet) sn = editor_expand_snippet(t->ed, scratch.arena, it->insert);
+    buf_transaction_begin(editor_buffer(t->ed)); // one undo step with the edits that come along
+    editor_complete(t->ed, before, after, &sn);
+    apply_additional(app, t, it->additional, &at, lsp_doc_utf8(doc));
+    buf_transaction_end(editor_buffer(t->ed));
+    snapshot_free(&at);
+    bool call = sn.count > 1;
+    scratch_end(scratch);
+    menu_close(app);
+    if (call) request_signature(app); // the arguments come next
+}
+
+void act_completion(App *app, int delta, int b) {
+    UNUSED(b);
+    Completion *m = &app->assist.menu;
+    if (!m->open || !m->shown.len) return;
+    u32 n = (u32)m->shown.len;
+    m->selected = (m->selected + n + (u32)delta) % n;
+}
+
+static void on_resolved(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Completion *m = &app->assist.menu;
+    m->resolve_request = 0;
+    if (!m->open || m->resolved != tag || tag > m->count || !reply->result) return;
+    LspCompletionItem *it = &m->items[tag - 1];
+    Str doc = lsp_parse_markup(json_get(reply->result, "documentation"), m->arena);
+    it->documentation = str_dup(m->arena, doc);
+    it->detail = str_dup(m->arena, json_str(json_get(reply->result, "detail"), it->detail));
+    app->dirty = true;
+}
+
+// Documentation of the selected item, when the server sends it on demand.
+static void resolve_selected(App *app) {
+    Completion *m = &app->assist.menu;
+    LspCompletionItem *it = selected_item(m);
+    if (!it || it->documentation.len || m->resolve_request) return;
+    u64 tag = (u64)(it - m->items) + 1;
+    if (m->resolved == tag || !lsp_doc_can(m->tab->od->lsp, "completionProvider.resolveProvider"))
+        return;
+    m->resolved = tag;
+    m->resolve_request = lsp_request_value(m->tab->od->lsp, "completionItem/resolve", it->raw,
+                                           on_resolved, app, tag);
+}
+
+// --- hover and signature help -------------------------------------------------------
+
+static void popup_close(App *app, Popup *p) {
+    if (p->tab) lsp_cancel(p->tab->od->lsp, p->request);
+    if (p->open) app->dirty = true;
+    p->open = false;
+    p->tab = NULL;
+    p->request = 0;
+}
+
+static void on_hover(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Popup *p = &app->assist.hover;
+    if (!p->tab || tag_of(p->tab) != tag) return;
+    p->request = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    // Problems under the pointer first, then what the server knows.
+    Str text = S("");
+    LspDiagnostic *d;
+    u32 n = lsp_diagnostics(reply->doc, scratch.arena, &d);
+    for (u32 i = 0; i < n; i++)
+        if (d[i].start <= p->end && d[i].end >= p->start)
+            text = str_fmt(scratch.arena, "%.*s%.*s\n\n", STR_ARG(text), STR_ARG(d[i].message));
+    u32 problems = (u32)str_trim(text).len;
+    Str info = lsp_parse_markup(json_get(reply->result, "contents"), scratch.arena);
+    text = str_trim(str_concat(scratch.arena, text, info));
+    if (text.len) {
+        set_text(&p->text, text);
+        p->strong_start = 0;
+        p->strong_end = MIN(problems, (u32)text.len);
+        p->open = true;
+        p->seen_revision = editor_revision(p->tab->ed);
+        app->dirty = true;
+    } else {
+        if (!p->by_mouse) app_set_status(app, "nothing known about this");
+        popup_close(app, p);
+    }
+    scratch_end(scratch);
+}
+
+static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
+    Popup *p = &app->assist.hover;
+    const Rope *rope = buf_text(t->od->doc->buf);
+    u32 start = editor_word_start(t->ed, offset), end = word_end(rope, offset);
+    if (p->tab == t && p->start == start && p->end == end) return; // already there
+    popup_close(app, p);
+    u64 id = lsp_request_at(t->od->lsp, "textDocument/hover", offset, NO_EXTRA, on_hover, app,
+                            tag_of(t));
+    if (!id) return;
+    *p = (Popup){.tab = t,
+                 .request = id,
+                 .text = p->text,
+                 .at = buf_anchor_at(editor_buffer(t->ed), start, BIAS_LEFT),
+                 .start = start,
+                 .end = end,
+                 .by_mouse = by_mouse};
+}
+
+// The word under the pointer; false over empty space.
+static bool word_under_mouse(App *app, Tab **tab, u32 *offset) {
+    f32 x = app->assist.mouse_x, y = app->assist.mouse_y;
+    Tab *t = app_active_tab(app);
+    if (!t || app->picker.open || app->drag_tab ||
+        !rect_contains(app->active_pane->content, x, y) || x < t->view.text_x ||
+        t->view.cell_w <= 0)
+        return false;
+    u32 at = eview_hit(&t->view, x - t->view.cell_w * 0.5f, y);
+    DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), at, BIAS_RIGHT);
+    f64 left = t->view.text_x + p.col * (f64)t->view.cell_w - t->view.scroll_x;
+    f64 top = t->view.area.y + p.row * (f64)t->view.line_h - t->view.scroll_y;
+    char c;
+    if (x < left - 1 || x > left + 2 * (f64)t->view.cell_w || y < top || y > top + t->view.line_h ||
+        rope_read(buf_text(t->od->doc->buf), at, MIN(at + 1, buf_len(t->od->doc->buf)), &c) != 1 ||
+        !is_word_byte((u8)c))
+        return false;
+    *tab = t;
+    *offset = at;
+    return true;
+}
+
+static void hover_tick(App *app) {
+    Assist *as = &app->assist;
+    Popup *p = &as->hover;
+    if (p->tab && p->open && editor_revision(p->tab->ed) != p->seen_revision) popup_close(app, p);
+    if (!as->mouse_ns) return;
+    Tab *t;
+    u32 at;
+    bool over = word_under_mouse(app, &t, &at);
+    if (p->tab && p->by_mouse && (!over || t != p->tab || at < p->start || at > p->end))
+        popup_close(app, p);
+    if (app->now_ns - as->mouse_ns < MOUSE_REST_NS) return;
+    as->mouse_ns = 0; // once per rest
+    if (over && !as->menu.open && lsp_doc_can(t->od->lsp, "hoverProvider"))
+        request_hover(app, t, at, true);
+}
+
+static void on_signature(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Popup *p = &app->assist.signature;
+    if (!p->tab || tag_of(p->tab) != tag) return;
+    p->request = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspSignature sig;
+    if (reply->result && lsp_parse_signature(reply->result, scratch.arena, &sig)) {
+        Str text = sig.label;
+        if (sig.count > 1)
+            text = str_fmt(scratch.arena, "%.*s   (%u of %u)", STR_ARG(text), sig.index + 1,
+                           sig.count);
+        set_text(&p->text, text);
+        p->strong_start = sig.param_start;
+        p->strong_end = sig.param_end;
+        p->open = true;
+        app->dirty = true;
+    } else {
+        popup_close(app, p);
+    }
+    scratch_end(scratch);
+}
+
+static void request_signature(App *app) {
+    Popup *p = &app->assist.signature;
+    Tab *t = app_active_tab(app);
+    if (!t || !lsp_doc_can(t->od->lsp, "signatureHelpProvider")) return;
+    if (p->tab != t) popup_close(app, p);
+    lsp_cancel(t->od->lsp, p->request);
+    p->tab = t;
+    p->seen_revision = editor_revision(t->ed);
+    p->at = buf_anchor_at(editor_buffer(t->ed), head_of(t), BIAS_LEFT);
+    p->request = lsp_request_at(t->od->lsp, "textDocument/signatureHelp", head_of(t), NO_EXTRA,
+                                on_signature, app, tag_of(t));
+    if (!p->request) popup_close(app, p);
+}
+
+// --- typing -----------------------------------------------------------------------
+
+void assist_typed(App *app, Str text) {
+    Assist *as = &app->assist;
+    Completion *m = &as->menu;
+    Tab *t = app_active_tab(app);
+    popup_close(app, &as->hover);
+    if (!t || !t->od->lsp || text.len == 0) return;
+    char c = text.ptr[0];
+    if (text.len == 1 && lsp_doc_trigger(t->od->lsp, "completionProvider", c)) {
+        menu_close(app);
+        request_completion(app, c);
+    } else if (is_word_byte((u8)c)) {
+        u32 head = head_of(t), word = editor_word_start(t->ed, head);
+        char first = c;
+        rope_read(buf_text(editor_buffer(t->ed)), word, word + 1, &first);
+        bool number = first >= '0' && first <= '9';
+        // A list on its way, or complete, only needs filtering.
+        bool enough = m->tab == t && (m->request || (m->open && !m->incomplete));
+        if (!number && !enough) request_completion(app, c);
+    } else {
+        menu_close(app);
+    }
+    if (text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
+        request_signature(app);
+}
+
+void assist_close(App *app) {
+    menu_close(app);
+    popup_close(app, &app->assist.hover);
+    popup_close(app, &app->assist.signature);
+}
+
+bool assist_mouse_down(App *app, const Event *ev) {
+    Completion *m = &app->assist.menu;
+    if (m->open && rect_contains(m->list, ev->x, ev->y)) {
+        u32 row = m->first_visible + (u32)((ev->y - m->list.y) / m->row_h);
+        if (row < m->shown.len) {
+            m->selected = row;
+            accept_completion(app, false);
+        }
+        return true;
+    }
+    assist_close(app);
+    return false;
+}
+
+// --- hints and colors ---------------------------------------------------------------
+
+static void on_hints(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    Tab *t = tab_from(app, tag);
+    if (!t) return;
+    t->hint_request = 0;
+    if (reply->error.len || !app->settings.inlay_hints) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspHint *hints;
+    u32 n = lsp_parse_hints(reply, scratch.arena, &hints);
+    InlaySpec *inlays = arena_alloc_n(scratch.arena, InlaySpec, MAX(n, 1));
+    for (u32 i = 0; i < n; i++) {
+        Anchor a = snapshot_anchor_at(&reply->at, hints[i].offset, BIAS_RIGHT);
+        inlays[i] = (InlaySpec){buf_anchor_offset(editor_buffer(t->ed), a), hints[i].text};
+    }
+    dmap_set_inlays(editor_display(t->ed), inlays, n);
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+// Hints for what is on screen and a margin around it, once typing pauses.
+static void hint_tick(App *app, Tab *t) {
+    if (!app->settings.inlay_hints || t->view.line_h <= 0 ||
+        !lsp_doc_can(t->od->lsp, "inlayHintProvider"))
+        return;
+    const Rope *rope = buf_text(t->od->doc->buf);
+    DisplayMap *dm = editor_display(t->ed);
+    u32 top = (u32)(t->view.scroll_y / t->view.line_h);
+    u32 bottom = top + (u32)(t->view.area.h / t->view.line_h) + 1;
+    u32 first = rope_offset_to_point(rope, dmap_point_to_offset(dm, (DisplayPoint){top, 0})).row;
+    u32 last = rope_offset_to_point(rope, dmap_point_to_offset(dm, (DisplayPoint){bottom, 0})).row;
+    usize edits = buf_text_edit_count(t->od->doc->buf);
+    if (edits != t->hint_edits) {
+        t->hint_edits = edits;
+        t->hint_due_ns = app->now_ns + EDIT_REST_NS;
+    }
+    bool covered = t->hint_last && first >= t->hint_first && last <= t->hint_last;
+    if (covered && (!t->hint_due_ns || app->now_ns < t->hint_due_ns)) return;
+    lsp_cancel(t->od->lsp, t->hint_request);
+    t->hint_first = first > HINT_MARGIN_ROWS ? first - HINT_MARGIN_ROWS : 0;
+    t->hint_last = last + HINT_MARGIN_ROWS;
+    t->hint_due_ns = 0;
+    t->hint_request = lsp_request_range(
+        t->od->lsp, "textDocument/inlayHint", rope_line_start(rope, t->hint_first),
+        rope_line_end(rope, MIN(t->hint_last, rope_line_count(rope) - 1)), NO_EXTRA, on_hints, app,
+        tag_of(t));
+}
+
+static void hint_panes(App *app, Pane *p) {
+    if (p->split) {
+        hint_panes(app, p->a);
+        hint_panes(app, p->b);
+    } else if (p->tabs.len) {
+        hint_tick(app, p->tabs.items[p->active]);
+    }
+}
+
+static void hint_clear(App *app, Tab *t) {
+    UNUSED(app);
+    lsp_cancel(t->od->lsp, t->hint_request);
+    t->hint_request = t->hint_due_ns = 0;
+    t->hint_first = t->hint_last = 0;
+    dmap_set_inlays(editor_display(t->ed), NULL, 0);
+}
+
+static void drop_tokens(OpenDoc *od) {
+    if (od->token_arena) arena_free(od->token_arena);
+    od->token_arena = NULL;
+    od->tokens = NULL;
+    od->token_count = 0;
+}
+
+// Moves the tokens along with the edits made since they were computed; a
+// token that was edited loses its color until new ones arrive.
+static void shift_tokens(OpenDoc *od) {
+    usize count;
+    const TextEdit *log = buf_text_edits(od->doc->buf, od->token_edits, &count);
+    od->token_edits += count;
+    if (!od->token_count) return;
+    for (usize e = 0; e < count; e++) {
+        u32 start = log[e].start, end = start + log[e].old_len, lo = 0, hi = od->token_count;
+        while (lo < hi) {
+            u32 mid = (lo + hi) / 2;
+            if (od->tokens[mid].end < start)
+                lo = mid + 1;
+            else
+                hi = mid;
+        }
+        u32 out = lo;
+        for (u32 i = lo; i < od->token_count; i++) {
+            LspToken t = od->tokens[i];
+            if (t.start >= end) {
+                t.start = t.start - log[e].old_len + log[e].new_len;
+                t.end = t.end - log[e].old_len + log[e].new_len;
+            } else if (t.end > start) {
+                continue;
+            }
+            od->tokens[out++] = t;
+        }
+        od->token_count = out;
+    }
+}
+
+// tag: the number of text edits when the tokens were asked for.
+static void on_tokens(void *user, u64 tag, LspReply *reply) {
+    App *app = user;
+    OpenDoc *od = od_of(app, reply->doc);
+    if (!od) return;
+    od->token_request = 0;
+    if (!reply->result) return;
+    drop_tokens(od);
+    od->token_arena = arena_new(0);
+    od->token_count = lsp_parse_tokens(reply, od->token_arena, &od->tokens);
+    od->token_edits = (usize)tag;
+    shift_tokens(od);
+    app->dirty = true;
+}
+
+static void token_tick(App *app, OpenDoc *od) {
+    usize edits = buf_text_edit_count(od->doc->buf);
+    if (edits != od->token_edits) {
+        shift_tokens(od);
+        od->token_due_ns = app->now_ns + EDIT_REST_NS;
+    }
+    if (!od->token_due_ns || app->now_ns < od->token_due_ns || !lsp_doc_ready(od->lsp)) return;
+    od->token_due_ns = 0;
+    if (!app->settings.semantic_highlighting || buf_len(od->doc->buf) > MAX_TOKEN_BYTES ||
+        !lsp_doc_can(od->lsp, "semanticTokensProvider.full")) {
+        drop_tokens(od);
+        return;
+    }
+    lsp_cancel(od->lsp, od->token_request);
+    od->token_request = lsp_request_doc(od->lsp, "textDocument/semanticTokens/full", NO_EXTRA,
+                                        on_tokens, app, (u64)edits);
+}
+
+// --- life -------------------------------------------------------------------------
+
+static void host_wake(void *user) {
+    window_wake(((App *)user)->window);
+}
+
+static void host_message(void *user, Str text) {
+    app_set_status(user, "%.*s", STR_ARG(text));
+}
+
+void assist_init(App *app) {
+    if (app->opt.no_lsp || app->no_project) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *dir = str_cstr(scratch.arena, config_dir(scratch.arena));
+    char *logs = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/logs", dir));
+    mkdir(dir, 0755);
+    mkdir(logs, 0755);
+    LspHost host = {app, host_wake, host_message, host_apply_edit};
+    app->lsp = lsp_new(host, app->root, logs, app->pool);
+    scratch_end(scratch);
+}
+
+void assist_attach(App *app, OpenDoc *od) {
+    const Language *lang = syntax_language(od->syntax);
+    if (!app->lsp || !od->path || !lang) return;
+    od->lsp = lsp_doc_open(app->lsp, language_name(lang), od->path, od->doc->buf);
+    od->token_edits = buf_text_edit_count(od->doc->buf);
+    od->token_due_ns = od->lsp ? 1 : 0; // as soon as the server is ready
+}
+
+void assist_detach(App *app, OpenDoc *od) {
+    Assist *as = &app->assist;
+    if ((as->menu.tab && as->menu.tab->od == od) || (as->hover.tab && as->hover.tab->od == od) ||
+        (as->signature.tab && as->signature.tab->od == od))
+        assist_close(app);
+    if (as->actions_od == od) as->actions_od = NULL;
+    lsp_doc_close(od->lsp);
+    od->lsp = NULL;
+    od->token_request = od->format_request = 0;
+    drop_tokens(od);
+}
+
+static void group_forget(App *app, const OpenDoc *od) {
+    for (usize i = 0; i < app->assist.groups.len; i++)
+        for (u32 k = 0; k < app->assist.groups.items[i].count; k++)
+            if (app->assist.groups.items[i].parts[k].od == od)
+                app->assist.groups.items[i].parts[k].od = NULL;
+}
+
+void assist_tab_closed(App *app, Tab *t) {
+    Assist *as = &app->assist;
+    if (as->menu.tab == t || as->hover.tab == t || as->signature.tab == t) assist_close(app);
+    lsp_cancel(t->od->lsp, t->hint_request);
+    if (t->od->views == 1) group_forget(app, t->od);
+}
+
+void assist_configure(App *app, const JsonValue *settings) {
+    if (app->lsp && lsp_configure(app->lsp, json_get(settings, "lsp"))) {
+        for (usize i = 0; i < app->docs.len; i++) {
+            assist_detach(app, app->docs.items[i]);
+            assist_attach(app, app->docs.items[i]);
+        }
+        lsp_restart(app->lsp);
+    }
+    // Whatever the settings now say about hints and colors takes effect.
+    for (usize i = 0; i < app->docs.len; i++) app->docs.items[i]->token_due_ns = 1;
+    if (app->root_pane && !app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);
+}
+
+void assist_tick(App *app) {
+    if (!app->lsp) return;
+    Assist *as = &app->assist;
+    if (lsp_poll(app->lsp)) app->dirty = true;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (od->lsp) token_tick(app, od);
+        if (od->format_deadline_ns && app->now_ns > od->format_deadline_ns) {
+            const char *note = od->format_note;
+            if (app_save_now(app, od) && *note) app_set_status(app, "saved; %s", note);
+        }
+    }
+    hint_panes(app, app->root_pane);
+    if (app->focus != FOCUS_EDITOR) assist_close(app);
+    if (as->menu.open && editor_revision(as->menu.tab->ed) != as->menu.seen_revision)
+        menu_filter(app);
+    resolve_selected(app);
+    hover_tick(app);
+    // The active parameter follows the cursor.
+    if (as->signature.open && editor_revision(as->signature.tab->ed) != as->signature.seen_revision)
+        request_signature(app);
+}
+
+void assist_shutdown(App *app) {
+    Assist *as = &app->assist;
+    assist_close(app);
+    lsp_free(app->lsp);
+    app->lsp = NULL;
+    clear_places(app);
+    for (usize i = 0; i < as->back.len; i++) free(as->back.items[i].path);
+    for (usize i = 0; i < as->forward.len; i++) free(as->forward.items[i].path);
+    for (usize i = 0; i < as->groups.len; i++) free(as->groups.items[i].parts);
+    array_free(&as->places);
+    array_free(&as->back);
+    array_free(&as->forward);
+    array_free(&as->groups);
+    array_free(&as->menu.shown);
+    free(as->hover.text);
+    free(as->signature.text);
+    if (as->actions_arena) arena_free(as->actions_arena);
+}
+
+// --- actions ----------------------------------------------------------------------
+
+void act_lsp(App *app, int what, int b) {
+    switch (what) { // what works without a server
+    case LSP_BACK:
+        go_history(app, false);
+        return;
+    case LSP_FORWARD:
+        go_history(app, true);
+        return;
+    case LSP_ACCEPT:
+        accept_completion(app, b != 0);
+        return;
+    case LSP_TOGGLE_HINTS:
+        app->settings.inlay_hints = !app->settings.inlay_hints;
+        if (!app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);
+        app_set_status(app, "inlay hints %s", app->settings.inlay_hints ? "on" : "off");
+        return;
+    default:
+        break;
+    }
+    if (!app->lsp) {
+        app_set_status(app, "language servers are off");
+        return;
+    }
+    if (what == LSP_RESTART) {
+        lsp_restart(app->lsp);
+        app_set_status(app, "restarting language servers");
+        return;
+    }
+    if (what == LSP_PROBLEMS) {
+        show_problems(app);
+        return;
+    }
+    Tab *t = app_active_tab(app);
+    if (!t) return;
+    if (what == LSP_PROBLEM_NEXT) {
+        next_problem(app, b != 0);
+        return;
+    }
+    LspDoc *doc = t->od->lsp;
+    if (!lsp_doc_ready(doc)) {
+        app_set_status(app, doc ? "the language server is not ready yet"
+                                : "no language server for this file");
+        return;
+    }
+    static const struct {
+        const char *method, *capability;
+    } jumps[] = {[LSP_DEFINITION] = {"textDocument/definition", "definitionProvider"},
+                 [LSP_TYPE_DEFINITION] = {"textDocument/typeDefinition", "typeDefinitionProvider"},
+                 [LSP_IMPLEMENTATION] = {"textDocument/implementation", "implementationProvider"}};
+    static const char *const needs[] = {[LSP_HOVER] = "hoverProvider",
+                                        [LSP_REFERENCES] = "referencesProvider",
+                                        [LSP_SYMBOLS] = "documentSymbolProvider",
+                                        [LSP_RENAME] = "renameProvider",
+                                        [LSP_CODE_ACTION] = "codeActionProvider",
+                                        [LSP_FORMAT] = "documentFormattingProvider",
+                                        [LSP_SIGNATURE] = "signatureHelpProvider",
+                                        [LSP_COMPLETE] = "completionProvider"};
+    bool jump = (usize)what < ARRAY_LEN(jumps) && jumps[what].method;
+    const char *need = jump                             ? jumps[what].capability
+                       : (usize)what < ARRAY_LEN(needs) ? needs[what]
+                                                        : NULL;
+    if (need && !lsp_doc_can(doc, need)) {
+        app_set_status(app, "the language server does not offer this");
+        return;
+    }
+    SelRange sel = editor_primary(t->ed);
+    u32 head = head_of(t);
+    if (jump) {
+        lsp_request_at(doc, jumps[what].method, head, NO_EXTRA, on_definition, app, 0);
+    } else if (what == LSP_REFERENCES) {
+        lsp_request_at(doc, "textDocument/references", head,
+                       (LspExtra){"context", S("{\"includeDeclaration\":true}")}, on_references,
+                       app, 0);
+    } else if (what == LSP_SYMBOLS) {
+        lsp_request_doc(doc, "textDocument/documentSymbol", NO_EXTRA, on_symbols, app, tag_of(t));
+    } else if (what == LSP_HOVER) {
+        popup_close(app, &app->assist.hover);
+        request_hover(app, t, head, false);
+    } else if (what == LSP_CODE_ACTION) {
+        lsp_request_code_actions(doc, sel.start, sel.end, on_code_actions, app, tag_of(t));
+    } else if (what == LSP_FORMAT) {
+        request_format(app, t->od, false);
+    } else if (what == LSP_SIGNATURE) {
+        request_signature(app);
+    } else if (what == LSP_COMPLETE) {
+        menu_close(app);
+        request_completion(app, 0);
+    } else if (what == LSP_RENAME) {
+        const Rope *rope = buf_text(t->od->doc->buf);
+        ArenaMark scratch = scratch_begin(NULL);
+        Str word =
+            read_text(rope, scratch.arena, editor_word_start(t->ed, head), word_end(rope, head));
+        if (word.len) {
+            picker_open(app, PICK_INPUT, "Rename to", rename_answer);
+            array_clear(&app->picker.items);
+            editor_insert(app->picker.query, word);
+            editor_select_all(app->picker.query);
+        } else {
+            app_set_status(app, "put the cursor on a name to rename it");
+        }
+        scratch_end(scratch);
+    }
+}
+
+// --- drawing ----------------------------------------------------------------------
+
+static f32 px(const App *app, f32 points) {
+    return roundf(points * app->scale);
+}
+
+// Where a buffer offset is on screen: its left edge and the top of its row.
+static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
+    DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), offset, BIAS_RIGHT);
+    *x = roundf((f32)(t->view.text_x + p.col * (f64)t->view.cell_w - t->view.scroll_x));
+    *y = roundf((f32)(t->view.area.y + p.row * (f64)t->view.line_h - t->view.scroll_y));
+    return *y >= t->view.area.y - t->view.line_h && *y < t->view.area.y + t->view.area.h;
+}
+
+static void draw_box(App *app, RectF r) {
+    Color fill = g_theme.panel;
+    fill.a = 1; // the panel color lets a little of what is behind show through
+    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.panel_border);
+}
+
+typedef struct TextLine {
+    Str text;
+    u32 start; // in the whole text
+} TextLine;
+
+// Breaks text into lines of at most `cols` cells (counting bytes, which is
+// exact for code and only breaks other text a little early).
+static u32 wrap_lines(Str text, u32 cols, TextLine *out, u32 max) {
+    u32 n = 0;
+    usize pos = 0;
+    while (pos <= text.len && n < max) {
+        usize eol = str_find_char(str_sub(text, pos, text.len), '\n');
+        usize end = eol == STR_NPOS ? text.len : pos + eol, next = end + 1;
+        if (end - pos > cols) {
+            usize cut = pos + cols;
+            while (cut > pos && !utf8_is_boundary((u8)text.ptr[cut])) cut--;
+            usize space = cut;
+            while (space > pos && text.ptr[space] != ' ') space--;
+            end = space > pos ? space : cut;
+            next = space > pos ? space + 1 : cut;
+        }
+        out[n++] = (TextLine){str_sub(text, pos, end), (u32)pos};
+        pos = next;
+    }
+    return n;
+}
+
+static void draw_lines(App *app, const TextLine *lines, u32 n, f32 x, f32 y, f32 right, Color color,
+                       u32 strong_start, u32 strong_end, Color strong) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    for (u32 i = 0; i < n; i++, y += m.line_height) {
+        Str s = lines[i].text;
+        u32 a = CLAMP(strong_start, lines[i].start, lines[i].start + (u32)s.len) - lines[i].start;
+        u32 b = CLAMP(strong_end, lines[i].start, lines[i].start + (u32)s.len) - lines[i].start;
+        f32 at = draw_text(app->renderer, app->fonts, str_sub(s, 0, a), x, y + m.baseline, color, x,
+                           right);
+        at = draw_text(app->renderer, app->fonts, str_sub(s, a, b), at, y + m.baseline, strong, x,
+                       right);
+        draw_text(app->renderer, app->fonts, str_sub(s, b, s.len), at, y + m.baseline, color, x,
+                  right);
+    }
+}
+
+// Above its line when there is room, so it does not hide what comes next.
+static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
+    f32 x, y;
+    if (!p->open || p->tab != app_active_tab(app) || !place_on_screen(p->tab, offset, &x, &y))
+        return;
+    FontMetrics m = fontset_metrics(app->fonts);
+    f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    TextLine lines[POPUP_ROWS];
+    u32 cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10);
+    u32 n = wrap_lines(str_from_cstr(p->text), cols, lines, POPUP_ROWS);
+    f32 w = 0;
+    for (u32 i = 0; i < n; i++) w = MAX(w, text_width(app->fonts, lines[i].text));
+    w = ceilf(MIN(w, max_w - 2 * pad)) + 2 * pad;
+    f32 h = (f32)n * m.line_height + pad;
+    x = MAX(MIN(x, app->panes_rect.x + app->panes_rect.w - w - pad), app->panes_rect.x);
+    f32 above = y - h - px(app, 3);
+    RectF box = {x, above >= 0 ? above : y + m.line_height + px(app, 3), w, h};
+    draw_box(app, box);
+    draw_lines(app, lines, n, x + pad, box.y + pad * 0.5f, x + w - pad * 0.5f, g_theme.text,
+               p->strong_start, p->strong_end, strong);
+}
+
+static const char *kind_name(u32 kind) {
+    static const char *const names[] = {
+        "",    "text",   "method", "func",  "ctor",   "field", "var",  "class", "iface",
+        "mod", "prop",   "unit",   "value", "enum",   "key",   "snip", "color", "file",
+        "ref", "folder", "enum",   "const", "struct", "event", "op",   "type"};
+    return kind < ARRAY_LEN(names) ? names[kind] : "";
+}
+
+static void draw_menu(App *app) {
+    Completion *c = &app->assist.menu;
+    f32 x, y;
+    if (!c->open || c->tab != app_active_tab(app) || !c->shown.len) return;
+    u32 head = head_of(c->tab);
+    if (!place_on_screen(c->tab, editor_word_start(c->tab->ed, head), &x, &y)) return;
+    FontMetrics m = fontset_metrics(app->fonts);
+    u32 shown = MIN((u32)c->shown.len, MENU_ROWS);
+    if (c->selected < c->first_visible) c->first_visible = c->selected;
+    if (c->selected >= c->first_visible + MENU_ROWS) c->first_visible = c->selected + 1 - MENU_ROWS;
+    f32 pad = px(app, 8), rh = m.line_height + px(app, 2);
+    f32 w = px(app, 440), h = (f32)shown * rh + px(app, 6);
+    f32 right = app->panes_rect.x + app->panes_rect.w;
+    x = MAX(MIN(x - pad, right - w), app->panes_rect.x);
+    f32 below = y + m.line_height + px(app, 2);
+    bool up = below + h > (f32)app->fb_h && y - h > 0;
+    RectF box = {x, up ? y - h - px(app, 2) : below, w, h};
+    draw_box(app, box);
+    c->list = (RectF){box.x, box.y + px(app, 3), w, (f32)shown * rh};
+    c->row_h = rh;
+    f32 kind_w = m.space_width * 7;
+    for (u32 i = 0; i < shown; i++) {
+        u32 idx = c->first_visible + i;
+        if (idx >= c->shown.len) break;
+        const LspCompletionItem *it = &c->items[c->shown.items[idx]];
+        f32 ry = c->list.y + (f32)i * rh, base = ry + px(app, 1) + m.baseline;
+        if (idx == c->selected)
+            gfx_rect_styled(app->renderer, (RectF){x + px(app, 3), ry, w - px(app, 6), rh},
+                            g_theme.selection, px(app, 3), 0, g_theme.selection);
+        draw_text(app->renderer, app->fonts, str_from_cstr(kind_name(it->kind)), x + pad, base,
+                  g_theme.inlay, x, x + w);
+        // The type goes to the right, cut to leave room for the name.
+        Str detail = str_sub(it->detail, 0, MIN(str_find_char(it->detail, '\n'), it->detail.len));
+        f32 dw = MIN(ceilf(text_width(app->fonts, detail)), w * 0.35f);
+        draw_text(app->renderer, app->fonts, str_trim(it->label), x + pad + kind_w, base,
+                  it->deprecated ? g_theme.dim : g_theme.text, x, x + w - dw - 2 * pad);
+        draw_text(app->renderer, app->fonts, detail, x + w - pad - dw, base, g_theme.inlay, x,
+                  x + w - pad);
+    }
+    // Documentation of the selected item, beside the list where it fits.
+    const LspCompletionItem *it = selected_item(c);
+    if (!it || !it->documentation.len) return;
+    f32 dw = px(app, 360), dx = x + w + px(app, 4);
+    if (dx + dw > right) dx = x - dw - px(app, 4);
+    if (dx < app->panes_rect.x) return;
+    TextLine lines[POPUP_ROWS];
+    u32 n = wrap_lines(it->documentation, (u32)((dw - 2 * pad) / m.space_width), lines, POPUP_ROWS);
+    RectF side = {dx, box.y, dw, (f32)n * m.line_height + pad};
+    draw_box(app, side);
+    draw_lines(app, lines, n, dx + pad, side.y + pad * 0.5f, dx + dw - pad * 0.5f, g_theme.text, 0,
+               0, g_theme.text);
+}
+
+void assist_draw(App *app) {
+    Assist *as = &app->assist;
+    if (as->signature.open)
+        draw_popup(app, &as->signature,
+                   buf_anchor_offset(editor_buffer(as->signature.tab->ed), as->signature.at),
+                   g_theme.accent);
+    if (as->hover.open)
+        draw_popup(app, &as->hover,
+                   buf_anchor_offset(editor_buffer(as->hover.tab->ed), as->hover.at), g_theme.bad);
+    draw_menu(app);
+}

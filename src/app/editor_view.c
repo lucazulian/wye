@@ -204,6 +204,27 @@ typedef struct Caret {
 typedef Array(Span) Spans;
 typedef Array(Caret) Carets;
 
+static Color severity_color(LspSeverity s) {
+    return s == LSP_ERROR ? g_theme.bad : s == LSP_WARNING ? g_theme.warn : g_theme.dim;
+}
+
+// Paints the language server's colors over the grammar's.
+static void paint_tokens(const EditorView *view, u32 start, u32 end, u8 *styles) {
+    u32 lo = 0, hi = view->token_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (view->tokens[mid].end <= start)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (; lo < view->token_count && view->tokens[lo].start < end; lo++) {
+        LspToken t = view->tokens[lo];
+        u32 a = MAX(t.start, start), b = MIN(t.end, end);
+        if (b > a) memset(styles + (a - start), t.style, b - a);
+    }
+}
+
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     Buffer *buf = editor_buffer(ed);
@@ -298,7 +319,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         }
     }
 
-    // Pass 2: line numbers.
+    // Pass 2: line numbers, in the color of the worst diagnostic of the line.
+    LspDiagnostic *diags;
+    u32 ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
     gfx_clip(r, NULL);
     gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
              g_theme.gutter_line);
@@ -310,6 +333,12 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         int n = snprintf(number, sizeof number, "%u", row->buffer_row + 1);
         f32 number_w = (f32)n * m.space_width;
         Color color = row->buffer_row == primary_row ? g_theme.text : g_theme.dim;
+        LspSeverity worst = LSP_INFO;
+        for (u32 i = 0; i < ndiags; i++)
+            if (diags[i].start >= row->start && diags[i].severity < worst &&
+                diags[i].start <= rope_line_end(buf_text(buf), row->buffer_row))
+                worst = diags[i].severity;
+        if (worst < LSP_INFO) color = severity_color(worst);
         draw_text(r, fonts, (Str){number, (usize)n}, area.x + view->gutter_w - pad - number_w,
                   y + m.baseline, color, area.x, area.x + view->gutter_w);
         if (row->fold_marker)
@@ -322,6 +351,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     if (view->syntax && styles.end > styles.start) {
         u8 *bytes = arena_push(scratch.arena, styles.end - styles.start, 1);
         syntax_highlight(view->syntax, styles.start, styles.end, bytes);
+        paint_tokens(view, styles.start, styles.end, bytes);
         styles.bytes = bytes;
     } else {
         styles.end = styles.start;
@@ -340,6 +370,21 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 r, (RectF){x, g.y + roundf(3 * scale), 3 * g.cell_w, g.line_h - roundf(6 * scale)},
                 g_theme.bracket, roundf(4 * scale), 0, g_theme.bracket);
             draw_text(r, fonts, S("..."), x, g.baseline, g_theme.dim, g.clip_l, g.clip_r);
+        }
+    }
+    // Diagnostics: a line under the text, at least one cell wide.
+    for (u32 i = ndiags; i-- > 0;) {
+        u32 start = diags[i].start, end = MAX(diags[i].end, start + 1);
+        if (start > vis_end || end < vis_start) continue;
+        for (u32 k = 0; k < nrows; k++) {
+            const DisplayRow *row = &drows[k];
+            u32 c0, c1;
+            if (!row_span(row, start, end, &c0, &c1)) continue;
+            f32 x0 = MAX(col_x(&g, c0), g.clip_l), x1 = MIN(col_x(&g, c1), g.clip_r);
+            f32 thick = MAX(1, roundf(1.5f * scale));
+            if (x1 > x0)
+                gfx_rect(r, (RectF){x0, top + (f32)(k + 1) * m.line_height - thick, x1 - x0, thick},
+                         severity_color(diags[i].severity));
         }
     }
     f32 caret_w = MAX(2, roundf(1.5f * scale));

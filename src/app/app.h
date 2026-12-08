@@ -4,6 +4,7 @@
 //   workspace.c    documents, panes and tabs, project, settings, session, actions
 //   panels.c       tab bars, file tree, picker, find bar, status bar
 //   editor_view.c  the text view
+//   assist.c       what language servers offer: completion, hover, navigation...
 //   ui.c           theme, text drawing, frame-time meter
 #ifndef WYE_APP_H
 #define WYE_APP_H
@@ -13,8 +14,10 @@
 #include "base/map.h"
 #include "base/pool.h"
 #include "editor/editor.h"
+#include "collab/share.h"
 #include "gfx/font.h"
 #include "gfx/gfx.h"
+#include "language/lsp.h"
 #include "platform/watch.h"
 #include "platform/window.h"
 #include "text/document.h"
@@ -58,6 +61,9 @@ Color theme_syntax(u8 style);
 typedef struct EditorView {
     Editor *ed;             // not owned
     Syntax *syntax;         // not owned; NULL for plain text
+    const LspDoc *lsp;      // not owned; its diagnostics are drawn
+    const LspToken *tokens; // semantic colors, painted over the syntax's
+    u32 token_count;
     f64 scroll_x, scroll_y; // current, pixels
     f64 target_x, target_y; // where smooth scrolling is heading
     u64 seen_revision;
@@ -117,12 +123,27 @@ typedef struct OpenDoc {
     u32 views;       // tabs showing this document
     bool conflict;   // changed on disk while it had unsaved changes
     bool missing;    // deleted on disk
+
+    char *shared_name; // guest of another Wye: the name of the host's file
+    LspDoc *lsp;       // NULL when no language server follows this file
+    // Semantic colors, moved along by every edit until the server sends new ones.
+    Arena *token_arena;
+    LspToken *tokens;
+    u32 token_count;
+    usize token_edits; // text edits the tokens account for
+    u64 token_request, token_due_ns;
+    u64 format_request, format_deadline_ns; // a save waiting for the formatter
+    const char *format_note;                // what to say about the formatting once saved
 } OpenDoc;
 
 typedef struct Tab {
     OpenDoc *od;
     Editor *ed;
     EditorView view;
+    // Inlay hints: the rows they were asked for, and when to ask again.
+    u32 hint_first, hint_last;
+    usize hint_edits;
+    u64 hint_request, hint_due_ns;
 } Tab;
 
 typedef Array(Tab *) Tabs;
@@ -160,6 +181,7 @@ typedef enum PickerKind {
     PICK_CHOICE,   // a question with fixed answers
     PICK_SYMBOLS,  // the outline of the current file
     PICK_INPUT,    // free text (a line number, a file name)
+    PICK_LIST,     // a prepared list that typing filters
 } PickerKind;
 
 typedef struct PickItem {
@@ -180,6 +202,7 @@ typedef struct Picker {
     Editor *query;
     usize seen_edits;
     Array(PickItem) items;
+    Array(PickItem) all; // PICK_LIST: what `items` is filtered from
     u32 selected, first_visible;
     PickAccept accept;
     Focus return_focus;
@@ -213,12 +236,76 @@ typedef struct DemoPeer {
     u32 pos;
 } DemoPeer;
 
+// A place in a file: go back, and the targets of a list of locations.
+typedef struct Place {
+    char *path;
+    LspPos pos;
+} Place;
+
+// The menu of completions. Items refer to the text where they were asked
+// for (`at`); what was typed since then narrows the list.
+typedef struct Completion {
+    bool open;
+    Tab *tab;
+    u64 request, resolve_request;
+    Arena *arena, *reply_arena;
+    LspCompletionItem *items;
+    u32 count;
+    bool incomplete;
+    Anchor at;
+    u32 at_offset;  // the same place when it was asked
+    Anchor next_at; // likewise for the request on its way
+    u32 next_offset;
+    U32Array shown;
+    u32 selected, first_visible;
+    u64 seen_revision;
+    u64 resolved; // 1 + the item whose documentation was asked for
+    RectF list;
+    f32 row_h;
+} Completion;
+
+// A box of text next to a place in the active view.
+typedef struct Popup {
+    bool open;
+    Tab *tab;
+    u64 request;
+    char *text;
+    u32 strong_start, strong_end; // part drawn in the accent color
+    Anchor at;
+    u32 start, end; // hover: the word it is about
+    u64 seen_revision;
+    bool by_mouse;
+} Popup;
+
+// Buffers changed by one command (a rename): undone and redone together.
+typedef struct EditGroup {
+    struct {
+        OpenDoc *od; // NULL once closed
+        u64 undo_id;
+    } *parts;
+    u32 count;
+} EditGroup;
+
+typedef struct Assist {
+    Completion menu;
+    Popup hover, signature;
+    f32 mouse_x, mouse_y;
+    u64 mouse_ns;        // when the pointer last moved; 0 once it has been dealt with
+    Array(Place) places; // behind the open list
+    Array(Place) back, forward;
+    Arena *actions_arena;
+    const JsonValue *actions;
+    OpenDoc *actions_od;
+    usize actions_edits;
+    Array(EditGroup) groups;
+} Assist;
+
 typedef struct Options {
-    const char *path, *screenshot, *script;
+    const char *path, *screenshot, *script, *host, *join;
     f32 size_pt; // 0: from settings
     f64 bench_seconds;
     u32 start_line;
-    bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type;
+    bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
 } Options;
 
 struct App {
@@ -248,6 +335,11 @@ struct App {
     Picker picker;
     FileTree tree;
     DemoPeer peer;
+    LspManager *lsp;
+    Assist assist;
+    Share *share; // a buffer shared with another Wye on this machine
+    OpenDoc *share_od;
+    ShareState share_state;
     FrameMeter meter;
 
     bool sidebar_visible;
@@ -293,6 +385,65 @@ const char *app_binding_for(App *app, const char *action);
 u32 app_action_count(void);
 const char *app_action_name(u32 index);
 Str app_display_path(App *app, const OpenDoc *od, Arena *arena);
+
+// The file's document: the open one, or a new one with no views yet (NULL when
+// the file cannot be read). app_drop_doc releases one that got no view.
+OpenDoc *app_load_doc(App *app, const char *path);
+void app_drop_doc(App *app, OpenDoc *od);
+// A view of the document, opened in the background when there is none.
+Tab *app_view_of(App *app, OpenDoc *od);
+void app_each_tab(App *app, Pane *pane, void (*fn)(App *, Tab *));
+// Writes the file, without formatting it first.
+bool app_save_now(App *app, OpenDoc *od);
+void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
+// Opens a list made of picker.all, which the caller has filled.
+void picker_open_list(App *app, const char *title, PickAccept accept);
+
+// assist.c
+void assist_init(App *app);
+void assist_shutdown(App *app);
+void assist_tick(App *app);
+void assist_draw(App *app);
+// Reads "lsp" from the settings file and reconnects the documents if it changed.
+void assist_configure(App *app, const JsonValue *settings);
+void assist_attach(App *app, OpenDoc *od);
+void assist_detach(App *app, OpenDoc *od);
+void assist_tab_closed(App *app, Tab *tab);
+// After typing in the active editor.
+void assist_typed(App *app, Str text);
+void assist_close(App *app); // the menu and the popups
+bool assist_mouse_down(App *app, const Event *ev);
+// Starts formatting before a save. False when there is nothing to wait for.
+bool assist_format_then_save(App *app, OpenDoc *od);
+// Undo or redo of a change that spans several files. False when the next
+// step of this document is an ordinary one.
+bool assist_undo_group(App *app, OpenDoc *od, bool redo);
+// Remembers where the cursor is, before jumping away.
+void assist_push_place(App *app);
+// The diagnostic to show in the status bar, or an empty string.
+Str assist_cursor_message(App *app, Arena *arena);
+void act_lsp(App *app, int what, int b);
+void act_completion(App *app, int delta, int b);
+enum {
+    LSP_HOVER,
+    LSP_DEFINITION,
+    LSP_TYPE_DEFINITION,
+    LSP_IMPLEMENTATION,
+    LSP_REFERENCES,
+    LSP_SYMBOLS,
+    LSP_RENAME,
+    LSP_CODE_ACTION,
+    LSP_FORMAT,
+    LSP_COMPLETE,
+    LSP_ACCEPT,
+    LSP_SIGNATURE,
+    LSP_PROBLEMS,
+    LSP_PROBLEM_NEXT,
+    LSP_BACK,
+    LSP_FORWARD,
+    LSP_TOGGLE_HINTS,
+    LSP_RESTART,
+};
 
 // panels.c
 void panels_layout(App *app);

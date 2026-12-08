@@ -19,6 +19,7 @@ void settings_default(Settings *s) {
     s->show_sidebar = true;
     s->sidebar_width = 240;
     s->restore_session = true;
+    s->semantic_highlighting = true;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
 }
 
@@ -38,6 +39,10 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->sidebar_width =
         (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
+    s->format_on_save = json_bool(json_get(root, "format_on_save"), s->format_on_save);
+    s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
+    s->semantic_highlighting =
+        json_bool(json_get(root, "semantic_highlighting"), s->semantic_highlighting);
     JsonValue *font = json_get(root, "font");
     if (font && font->type == JSON_STRING) copy_str(s->font, sizeof s->font, font->string);
     JsonValue *theme = json_get(root, "theme");
