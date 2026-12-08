@@ -189,6 +189,13 @@ typedef struct Replacement {
     Str text;
 } Replacement;
 
+// Asked before every buf_edit, with the final range: false refuses the edit.
+// Undo, redo and remote operations do not go through it.
+typedef bool (*EditFilter)(void *user, u32 start, u32 end, Str text);
+void buf_set_edit_filter(Buffer *buf, EditFilter filter, void *user);
+// Whether the next edit would join the last undo step instead of starting one.
+bool buf_joins_transaction(const Buffer *buf);
+
 // Called with every operation this replica creates (edits, undos, selection
 // changes), right after it was applied locally: the hook for the network.
 typedef void (*OpListener)(void *user, const Operation *op);

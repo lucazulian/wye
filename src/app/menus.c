@@ -26,7 +26,7 @@ typedef struct MenuDef {
 // The menu bar. "@recent" stands for the recent folders.
 static const MenuDef k_bar[] = {
     {0, "Wye", NULL},
-    {1, "About Wye", "native:about"},
+    {1, "About Wye", "about"},
     {1, "-", NULL},
     {1, "Settings", NULL},
     {2, "Open Settings", "open-settings"},
@@ -64,6 +64,8 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Find", "find"},
     {1, "Replace", "replace"},
+    {1, "Find in Project", "find-in-project"},
+    {1, "Replace in Project", "replace-in-project"},
     {1, "Find Next", "find-next"},
     {1, "Find Previous", "find-previous"},
     {1, "-", NULL},
@@ -92,11 +94,19 @@ static const MenuDef k_bar[] = {
     {2, "Split Down", "split-down"},
     {2, "Focus Next Pane", "focus-next-pane"},
     {1, "-", NULL},
+    {1, "Markdown Preview", "markdown-preview"},
+    {1, "Markdown Preview to the Side", "markdown-preview-to-the-side"},
+    {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "-", NULL},
+    {1, "Terminal Panel", "toggle-terminal"},
+    {1, "Git Panel", "git-panel"},
+    {1, "Project Diff", "git-project-diff"},
     {1, "Problems", "problems"},
+    {1, "Language Servers", "language-servers"},
+    {1, "Change Language…", "choose-language"},
     {1, "-", NULL},
     {1, "Enter Full Screen", "native:fullscreen"},
 
@@ -108,6 +118,7 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Go to File…", "find-file"},
     {1, "Go to Symbol in Editor…", "go-to-symbol"},
+    {1, "Go to Symbol in Project…", "go-to-project-symbol"},
     {1, "Go to Line…", "go-to-line"},
     {1, "-", NULL},
     {1, "Go to Definition", "go-to-definition"},
@@ -122,6 +133,30 @@ static const MenuDef k_bar[] = {
     {1, "Next Tab", "next-tab"},
     {1, "Previous Tab", "previous-tab"},
 
+    {0, "Git", NULL},
+    {1, "Stage Change", "git-stage-hunk"},
+    {1, "Unstage Change", "git-unstage-hunk"},
+    {1, "Revert Change", "git-revert-hunk"},
+    {1, "Show Change", "git-show-change"},
+    {1, "Next Change", "git-next-change"},
+    {1, "Previous Change", "git-previous-change"},
+    {1, "-", NULL},
+    {1, "Stage All", "git-stage-all"},
+    {1, "Commit", "git-commit"},
+    {1, "Switch Branch…", "git-switch-branch"},
+    {1, "-", NULL},
+    {1, "Fetch", "git-fetch"},
+    {1, "Pull", "git-pull"},
+    {1, "Push", "git-push"},
+
+    {0, "Run", NULL},
+    {1, "Spawn Task…", "spawn-task"},
+    {1, "Run Last Task Again", "run-last-task"},
+    {1, "Edit Project Tasks", "edit-tasks"},
+    {1, "-", NULL},
+    {1, "New Terminal", "new-terminal"},
+    {1, "Open in Terminal", "open-in-terminal"},
+
     {0, "Window", NULL},
     {1, "Minimize", "native:minimize"},
     {1, "Zoom", "native:zoom"},
@@ -130,6 +165,7 @@ static const MenuDef k_bar[] = {
 
     {0, "Help", NULL},
     {1, "Show All Commands…", "command-palette"},
+    {1, "Trust This Folder…", "trust-folder"},
     {1, "Restart Language Servers", "restart-language-servers"},
 };
 
@@ -139,6 +175,7 @@ typedef struct RowDef {
 } RowDef;
 
 static const RowDef k_editor_menu[] = {
+    {"Open File at This Line", "open-excerpt"},
     {"Go to Definition", "go-to-definition"},
     {"Go to Type Definition", "go-to-type-definition"},
     {"Go to Implementation", "go-to-implementation"},
@@ -148,12 +185,45 @@ static const RowDef k_editor_menu[] = {
     {"Format Document", "format-document"},
     {"Code Actions…", "code-actions"},
     {"-", NULL},
+    {"Show Change", "git-show-change"},
+    {"Stage Change", "git-stage-hunk"},
+    {"Revert Change", "git-revert-hunk"},
+    {"-", NULL},
     {"Cut", "cut"},
     {"Copy", "copy"},
     {"Paste", "paste"},
     {"-", NULL},
+    {"Markdown Preview", "markdown-preview"},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+static const RowDef k_terminal_menu[] = {
+    {"Copy", "terminal-copy"},        {"Paste", "terminal-paste"},
+    {"Clear", "terminal-clear"},      {"-", NULL},
+    {"New Terminal", "new-terminal"}, {"Close", "close-tab"},
+};
+
+static const RowDef k_preview_menu[] = {
+    {"Edit Markdown", "markdown-preview"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+static const RowDef k_image_menu[] = {
+    {"Zoom In", "image-zoom-in"},
+    {"Zoom Out", "image-zoom-out"},
+    {"Actual Size", "image-actual-size"},
+    {"Fit to View", "image-fit"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
 };
 
@@ -167,6 +237,7 @@ static const RowDef k_tab_menu[] = {
     {"Copy Relative Path", "copy-relative-path"},
     {"-", NULL},
     {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
     {"-", NULL},
     {"Split Right", "split-right"},
@@ -177,10 +248,16 @@ static const RowDef k_tree_menu[] = {
     {"New File…", "tree-new-file"},
     {"New Folder…", "tree-new-folder"},
     {"-", NULL},
+    {"Find in Folder…", "find-in-folder"},
     {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {"Copy Relative Path", "copy-relative-path"},
+    {"-", NULL},
+    {"Restore File", "git-restore-file"},
+    {"Add to .gitignore", "git-ignore-file"},
+    {"View History", "git-file-history"},
     {"-", NULL},
     {"Rename…", "tree-rename"},
     {"Move to Trash", "tree-trash"},
@@ -230,6 +307,8 @@ bool menus_enabled(App *app, const char *action) {
                                             "select-smaller-syntax-node",
                                             "next-problem",
                                             "previous-problem"};
+    static const char *const any_tab[] = {"save",           "save-as",     "close-tab",
+                                          "close-all-tabs", "split-right", "split-down"};
     static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
     static const char *const needs_file[] = {"copy-path", "copy-relative-path",
                                              "reveal-in-file-manager"};
@@ -240,7 +319,9 @@ bool menus_enabled(App *app, const char *action) {
     for (usize i = 0; i < ARRAY_LEN(lsp); i++)
         if (!strcmp(action, lsp[i].action))
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
-    if (one_of(action, needs_tab, ARRAY_LEN(needs_tab))) return tab != NULL;
+    if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
+    if (one_of(action, needs_tab, ARRAY_LEN(needs_tab)))
+        return tab && (tab->kind == TAB_TEXT || one_of(action, any_tab, ARRAY_LEN(any_tab)));
     if (one_of(action, needs_editor, ARRAY_LEN(needs_editor))) return ed != NULL;
     if (!strcmp(action, "undo")) return ed && buf_can_undo(editor_buffer(ed));
     if (!strcmp(action, "redo")) return ed && buf_can_redo(editor_buffer(ed));
@@ -254,9 +335,19 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "go-forward")) return app->assist.forward.len > 0;
     if (!strcmp(action, "problems") || !strcmp(action, "restart-language-servers"))
         return app->lsp != NULL;
+    if (!strcmp(action, "git-stage-hunk") || !strcmp(action, "git-unstage-hunk") ||
+        !strcmp(action, "git-revert-hunk") || !strcmp(action, "git-show-change"))
+        return git_hunk_here(app);
+    if (!strncmp(action, "git-", 4))
+        return !strcmp(action, "git-panel") ? !app->no_project : app->git.repo;
+    if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
+    if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
+    if (!strcmp(action, "trust-folder")) return app->lsp && lsp_wants_trust(app->lsp);
     if (!strcmp(action, "reveal-in-file-tree")) return tab && tab->od->path && app->project != NULL;
     if (!strcmp(action, "tree-new-file") || !strcmp(action, "tree-new-folder") ||
-        !strcmp(action, "toggle-sidebar") || !strcmp(action, "focus-file-tree"))
+        !strcmp(action, "find-in-project") || !strcmp(action, "replace-in-project") ||
+        !strcmp(action, "find-in-folder") || !strcmp(action, "toggle-sidebar") ||
+        !strcmp(action, "focus-file-tree"))
         return !app->no_project;
     bool file = one_of(action, needs_file, ARRAY_LEN(needs_file));
     if (file || !strcmp(action, "tree-rename") || !strcmp(action, "tree-trash")) {
@@ -451,6 +542,36 @@ static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
     app->dirty = true;
 }
 
+void menus_keys(App *app, const char *action, char *out, usize cap) {
+    const char *keys = app_binding_for(app, action);
+    out[0] = 0;
+    if (keys) keys_label(keys, out, cap);
+}
+
+// Each server and what it is doing; choosing one opens its log.
+void menus_open_servers(App *app, f32 x, f32 y) {
+    ArenaMark scratch = scratch_begin(NULL);
+    LspServerInfo *servers = NULL;
+    u32 n = app->lsp ? MIN(lsp_servers(app->lsp, scratch.arena, &servers), 24) : 0, rows = 0;
+    RowDef *defs = arena_alloc_n(scratch.arena, RowDef, n + 6);
+    for (u32 i = 0; i < n; i++) {
+        Str what = servers[i].what.len ? servers[i].what : S("running");
+        // Labels are short: cut between characters.
+        usize len = MIN(what.len, 40);
+        while (len > 0 && len < what.len && ((u8)what.ptr[len] & 0xC0) == 0x80) len--;
+        Str label = str_fmt(scratch.arena, "%.*s: %.*s", (int)MIN(servers[i].name.len, 20),
+                            servers[i].name.ptr, (int)len, what.ptr);
+        Str action = str_fmt(scratch.arena, "server-log:%.*s", STR_ARG(servers[i].name));
+        defs[rows++] = (RowDef){str_cstr(scratch.arena, label), str_cstr(scratch.arena, action)};
+    }
+    if (n) defs[rows++] = (RowDef){"-", NULL};
+    defs[rows++] = (RowDef){"Restart Language Servers", "restart-language-servers"};
+    defs[rows++] = (RowDef){"Trust This Folder", "trust-folder"};
+    defs[rows++] = (RowDef){"Toggle Inlay Hints", "toggle-inlay-hints"};
+    ctx_open(app, x, y, defs, rows);
+    scratch_end(scratch);
+}
+
 static i32 row_at(const App *app, f32 x, f32 y) {
     const ContextMenu *m = &app->ctx;
     if (!rect_contains(m->rect, x, y)) return -1;
@@ -531,7 +652,7 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_tree_menu, ARRAY_LEN(k_tree_menu));
         return;
     }
-    Pane *pane = pane_at(app->root_pane, x, y);
+    Pane *pane = app_pane_at(app, x, y);
     if (!pane || !pane->tabs.len) return;
     if (rect_contains(pane->tabbar, x, y)) {
         for (usize i = 0; i < pane->tab_rects.len; i++) {
@@ -547,6 +668,18 @@ void menus_context(App *app, const Event *ev) {
     app_activate(app, pane, pane->active);
     app->focus = FOCUS_EDITOR;
     Tab *t = pane->tabs.items[pane->active];
+    if (t->kind == TAB_TERMINAL) {
+        ctx_open(app, x, y, k_terminal_menu, ARRAY_LEN(k_terminal_menu));
+        return;
+    }
+    if (t->kind == TAB_MARKDOWN) {
+        ctx_open(app, x, y, k_preview_menu, ARRAY_LEN(k_preview_menu));
+        return;
+    }
+    if (t->kind == TAB_IMAGE) {
+        ctx_open(app, x, y, k_image_menu, ARRAY_LEN(k_image_menu));
+        return;
+    }
     // Outside the selections the cursor moves there, so that the commands are
     // about what was clicked.
     u32 offset = eview_hit(&t->view, x, y);

@@ -125,8 +125,8 @@ void meter_push(FrameMeter *m, f32 work_ms, f32 interval_ms) {
     }
 }
 
-void meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale,
-                f32 budget_ms) {
+f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale,
+               f32 budget_ms) {
     FontMetrics fm = fontset_metrics(fonts);
     f32 pad = roundf(6 * scale);
     f32 bar_w = MAX(1, roundf(scale * 0.5f));
@@ -162,4 +162,5 @@ void meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32
     }
     gfx_rect(r, (RectF){graph_x, base - roundf(graph_h * 0.5f), graph_w, MAX(1, roundf(scale))},
              g_theme.panel_border);
+    return x;
 }

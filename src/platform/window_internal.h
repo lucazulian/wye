@@ -14,6 +14,7 @@ void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabl
 // 0: no such item, 1: chosen, 2: it is disabled.
 int cocoa_menu_click(const char *path);
 bool cocoa_trash(const char *path);
+u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height);
 void cocoa_reveal(const char *path);
 #endif
 

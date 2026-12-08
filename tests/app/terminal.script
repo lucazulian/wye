@@ -1,0 +1,29 @@
+# Phase 8: a shell in the dock, a program using the whole screen, a task.
+# Run with `make smoke-terminal`; @DIR@ is the folder of the run.
+wait 400
+key ctrl-`
+wait 1000
+text echo one-$((40+2)) > typed.txt; echo shown-$((1+1))\n
+wait 500
+shot @DIR@/shell.bmp
+wait 50
+# the alternate screen and back
+text vi vi.txt\n
+wait 1500
+text ifrom vi
+wait 200
+key escape
+wait 1200
+text :wq\n
+wait 700
+text echo size $(stty size) > size.txt\n
+wait 400
+# a task of the project
+key alt-shift-t
+wait 300
+text write
+key enter
+wait 1000
+shot @DIR@/task.bmp
+wait 50
+quit

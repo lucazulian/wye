@@ -283,6 +283,8 @@ struct Buffer {
     Operation *last_selection_op; // selection operations are not logged
     bool merge_next;
     Array(TextEdit) text_edits;
+    EditFilter filter;
+    void *filter_user;
     OpListener listener;
     void *listener_user;
 
@@ -899,6 +901,7 @@ const Operation *buf_edit(Buffer *b, u32 start, u32 end, Str text) {
     if (start == end && text.len == 0) return NULL;
     ASSERT(utf8_valid(text));
     ASSERT(text.len <= UINT32_MAX - len);
+    if (b->filter && !b->filter(b->filter_user, start, end, text)) return NULL;
     if (b->needs_relabel) relabel(b);
 
     Operation *op = op_new(b, OP_EDIT);
@@ -915,6 +918,15 @@ const Operation *buf_edit(Buffer *b, u32 start, u32 end, Str text) {
 void buf_set_op_listener(Buffer *b, OpListener listener, void *user) {
     b->listener = listener;
     b->listener_user = user;
+}
+
+void buf_set_edit_filter(Buffer *b, EditFilter filter, void *user) {
+    b->filter = filter;
+    b->filter_user = user;
+}
+
+bool buf_joins_transaction(const Buffer *b) {
+    return (b->txn_depth > 0 && b->txn_open) || (b->merge_next && b->undo_stack.len > 0);
 }
 
 void buf_merge_next_transaction(Buffer *b, bool merge) {

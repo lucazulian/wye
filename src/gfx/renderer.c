@@ -23,6 +23,7 @@ typedef struct Batch {
     u32 first, count;
     bool clipped;
     RectF clip;
+    GLuint texture; // glyphs: 0 for the atlas
 } Batch;
 
 typedef struct Pipeline {
@@ -40,6 +41,7 @@ struct Renderer {
     int width, height;
     bool clipped;
     RectF clip;
+    GLuint texture; // for the next instance
     GfxStats stats;
 };
 
@@ -224,8 +226,8 @@ static bool same_clip(const Renderer *r, const Batch *b) {
 static void push_instance(Renderer *r, BatchKind kind, Instance inst) {
     Pipeline *p = &r->pipes[kind];
     Batch *last = r->batches.len ? &array_last(&r->batches) : NULL;
-    if (!last || last->kind != kind || !same_clip(r, last)) {
-        Batch b = {kind, (u32)p->instances.len, 0, r->clipped, r->clip};
+    if (!last || last->kind != kind || !same_clip(r, last) || last->texture != r->texture) {
+        Batch b = {kind, (u32)p->instances.len, 0, r->clipped, r->clip, r->texture};
         array_push(&r->batches, b);
         last = &array_last(&r->batches);
     }
@@ -255,6 +257,38 @@ void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint
                      {color ? 1.0f : 0.0f, 0, 0, 0}};
     push_instance(r, BATCH_GLYPH, inst);
     r->stats.glyphs++;
+}
+
+u32 gfx_texture_new(Renderer *r, const u8 *rgba, int width, int height) {
+    UNUSED(r);
+    GLint max = 0;
+    glGetIntegerv(GL_MAX_TEXTURE_SIZE, &max);
+    if (width > max || height > max) return 0;
+    GLuint tex;
+    glGenTextures(1, &tex);
+    glBindTexture(GL_TEXTURE_2D, tex);
+    glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
+    glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+    glGenerateMipmap(GL_TEXTURE_2D);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_LINEAR_MIPMAP_LINEAR);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    return tex;
+}
+
+void gfx_texture_free(Renderer *r, u32 texture) {
+    UNUSED(r);
+    GLuint tex = texture;
+    if (tex) glDeleteTextures(1, &tex);
+}
+
+void gfx_image(Renderer *r, u32 texture, RectF rect) {
+    if (!texture) return;
+    Instance inst = {{rect.x, rect.y, rect.w, rect.h}, {0, 0, 1, 1}, {1, 1, 1, 1}, {1, 0, 0, 0}};
+    r->texture = texture;
+    push_instance(r, BATCH_GLYPH, inst);
+    r->texture = 0;
 }
 
 void gfx_clip(Renderer *r, const RectF *rect) {
@@ -305,7 +339,10 @@ void gfx_end(Renderer *r) {
         glUseProgram(p->program);
         glUniform2f(p->u_viewport, (f32)r->width, (f32)r->height);
         if (b->kind == BATCH_GLYPH) {
-            glUniform2f(p->u_atlas_size, (f32)MAX(r->atlas_w, 1), (f32)MAX(r->atlas_h, 1));
+            // A texture's coordinates run from 0 to 1, the atlas's are texels.
+            glBindTexture(GL_TEXTURE_2D, b->texture ? b->texture : r->atlas_tex);
+            glUniform2f(p->u_atlas_size, b->texture ? 1 : (f32)MAX(r->atlas_w, 1),
+                        b->texture ? 1 : (f32)MAX(r->atlas_h, 1));
             glUniform1i(p->u_atlas, 0);
         }
         glBindVertexArray(p->vao);

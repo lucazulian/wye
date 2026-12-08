@@ -28,7 +28,7 @@ wait 200
 key escape
 key shift-f12
 wait 200
-key escape
+key cmd-w
 key f12
 wait 200
 key escape
@@ -62,7 +62,7 @@ text fix
 key enter
 wait 200
 action problems
-key escape
+key cmd-w
 action go-back
 action go-forward
 # both files are formatted and saved

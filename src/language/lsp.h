@@ -68,17 +68,27 @@ void lsp_free(LspManager *mgr);
 // and opened again to reach their new servers, and lsp_restart called.
 bool lsp_configure(LspManager *mgr, const JsonValue *config);
 void lsp_restart(LspManager *mgr);
+// Where the servers Wye downloads by itself are kept, and whether it may
+// download any (see language/install.h). Without a folder, only servers found
+// in PATH are used.
+void lsp_set_downloads(LspManager *mgr, const char *data_dir, bool allowed);
+// Servers that run a project's own code (build scripts, mix.exs) only start in
+// a trusted project. A new manager trusts its project.
+void lsp_set_trusted(LspManager *mgr, bool trusted);
+// The name of a server waiting for that, or NULL.
+const char *lsp_wants_trust(const LspManager *mgr);
 // Once per loop. True when something worth a redraw happened.
 bool lsp_poll(LspManager *mgr);
 
-// Starts following a buffer. NULL when no server is configured or installed
-// for the language.
+// Starts following a buffer. NULL when no server is configured for the
+// language.
 LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *buf);
 void lsp_doc_close(LspDoc *doc);
 void lsp_doc_saved(LspDoc *doc);
 // The server has the document and answers requests.
 bool lsp_doc_ready(const LspDoc *doc);
-// "clangd", "clangd: starting", "clangd: indexing 40%", "clangd: stopped".
+// "clangd", "clangd: starting", "clangd: indexing 40%",
+// "clangd: downloading 12%", "clangd: stopped".
 Str lsp_doc_status(const LspDoc *doc, Arena *arena);
 // Whether the server offers something: "hoverProvider", "renameProvider.prepareProvider".
 bool lsp_doc_can(const LspDoc *doc, const char *capability);
@@ -99,6 +109,17 @@ typedef struct LspDiagnostic {
 // Diagnostics of an open document, where its text is now, in text order.
 u32 lsp_diagnostics(const LspDoc *doc, Arena *arena, LspDiagnostic **out);
 void lsp_diagnostic_counts(const LspDoc *doc, u32 *errors, u32 *warnings);
+
+// Of the whole project, open files or not.
+void lsp_problem_counts(const LspManager *mgr, u32 *errors, u32 *warnings);
+
+typedef struct LspServerInfo {
+    Str name;
+    Str what; // what it is doing, or why it failed; empty when it is idle
+    bool ready, failed;
+} LspServerInfo;
+// The servers of the files opened so far.
+u32 lsp_servers(const LspManager *mgr, Arena *arena, LspServerInfo **out);
 
 typedef struct LspProblem {
     Str path; // absolute

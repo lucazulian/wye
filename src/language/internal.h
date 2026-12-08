@@ -34,11 +34,13 @@ typedef struct PatternInfo {
     bool injection_combined; // (#set! injection.combined): one tree for all matches
 } PatternInfo;
 
+#define STYLE_IGNORED 0xFF
+
 typedef struct Query {
     TSQuery *q; // NULL when the language has no such query
     PatternInfo *patterns;
     u32 pattern_count;
-    u8 *capture_style; // SyntaxStyle per capture id
+    u8 *capture_style; // SyntaxStyle per capture id, or STYLE_IGNORED
     // Ids of the captures with a fixed meaning, or UINT32_MAX.
     u32 cap_fold, cap_indent, cap_item, cap_name, cap_content, cap_language;
 } Query;

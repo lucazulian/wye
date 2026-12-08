@@ -4,6 +4,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <signal.h>
 #include <stdlib.h>
 #include <sys/wait.h>
@@ -20,11 +21,11 @@ const char *process_search_path(Arena *arena) {
     const char *path = getenv("PATH"), *home = getenv("HOME");
     Str out = str_from_cstr(path && *path ? path : "/usr/bin:/bin");
     out = str_concat(arena, out, S(":/opt/homebrew/bin:/usr/local/bin"));
-    if (home && *home)
-        out = str_fmt(
-            arena,
-            "%.*s:%s/.cargo/bin:%s/.local/bin:%s/go/bin:%s/.asdf/shims:%s/.local/share/mise/shims",
-            STR_ARG(out), home, home, home, home, home);
+    static const char *const below_home[] = {
+        ".cargo/bin", ".local/bin", "go/bin",           ".asdf/shims", ".local/share/mise/shims",
+        ".ghcup/bin", ".elan/bin",  ".opam/default/bin"};
+    for (usize i = 0; home && *home && i < ARRAY_LEN(below_home); i++)
+        out = str_fmt(arena, "%.*s:%s/%s", STR_ARG(out), home, below_home[i]);
     return str_cstr(arena, out);
 }
 
@@ -50,15 +51,32 @@ char *process_find(Arena *arena, const char *name) {
 }
 
 // The environment with PATH replaced, so "#!/usr/bin/env node" works too.
-static char **child_environment(Arena *arena) {
-    usize n = 0;
-    while (environ[n]) n++;
-    char **env = arena_alloc_n(arena, char *, n + 2);
-    usize out = 0;
-    for (usize i = 0; i < n; i++)
-        if (strncmp(environ[i], "PATH=", 5) != 0) env[out++] = environ[i];
-    env[out] = str_cstr(arena, str_fmt(arena, "PATH=%s", process_search_path(arena)));
+char **process_environment(Arena *arena, char *const a[], char *const b[]) {
+    Array(char *) out = {0};
+    array_push(&out, str_cstr(arena, str_fmt(arena, "PATH=%s", process_search_path(arena))));
+    for (; a && *a; a++) array_push(&out, *a);
+    for (; b && *b; b++) array_push(&out, *b);
+    usize own = out.len;
+    for (char **e = environ; *e; e++) {
+        const char *eq = strchr(*e, '=');
+        usize n = eq ? (usize)(eq - *e) + 1 : 0, i = 0;
+        while (n && i < own && strncmp(out.items[i], *e, n) != 0) i++;
+        if (n && i == own) array_push(&out, *e);
+    }
+    char **env = arena_alloc_n(arena, char *, out.len + 1);
+    memcpy(env, out.items, out.len * sizeof(char *));
+    array_free(&out);
     return env;
+}
+
+// Another thread forking between a pipe and its close-on-exec flag would keep
+// that pipe open in its child for good.
+static pthread_mutex_t g_fork_mutex = PTHREAD_MUTEX_INITIALIZER;
+void process_lock(void) {
+    pthread_mutex_lock(&g_fork_mutex);
+}
+void process_unlock(void) {
+    pthread_mutex_unlock(&g_fork_mutex);
 }
 
 // Pipe whose ends are not inherited, and never one of the standard three.
@@ -82,13 +100,14 @@ Process *process_start(char *const argv[], const char *cwd, const char *log_path
                        void (*wake)(void *user), void *user) {
     ArenaMark scratch = scratch_begin(NULL);
     char *program = process_find(scratch.arena, argv[0]);
-    char **env = child_environment(scratch.arena);
+    char **env = process_environment(scratch.arena, NULL, NULL);
     int in[2], out[2], status[2];
     if (!program) {
         scratch_end(scratch);
         errno = ENOENT;
         return NULL;
     }
+    process_lock();
     if (!make_pipe(in)) goto fail_in;
     if (!make_pipe(out)) goto fail_out;
     if (!make_pipe(status)) goto fail_status;
@@ -109,6 +128,7 @@ Process *process_start(char *const argv[], const char *cwd, const char *log_path
         _exit(n == sizeof err ? 127 : 126);
     }
     int err = errno;
+    process_unlock();
     close(status[1]);
     if (pid > 0) {
         // The pipe closes by itself when exec succeeds.
@@ -144,6 +164,7 @@ fail_status:
 fail_out:
     close_pipe(in);
 fail_in:
+    process_unlock();
     scratch_end(scratch);
     return NULL;
 }
@@ -152,23 +173,26 @@ Channel *process_channel(Process *p) {
     return p->channel;
 }
 
-static bool wait_exit(pid_t pid, u32 ms) {
+static bool wait_exit(pid_t pid, u32 ms, int *status) {
     for (u32 waited = 0;; waited += 5) {
-        pid_t r = waitpid(pid, NULL, WNOHANG);
+        pid_t r = waitpid(pid, status, WNOHANG);
         if (r == pid || (r < 0 && errno == ECHILD)) return true;
         if (waited >= ms) return false;
         os_sleep_ms(5);
     }
 }
 
-void process_stop(Process *p, u32 grace_ms) {
-    if (!p) return;
+int process_stop(Process *p, u32 grace_ms) {
+    if (!p) return -1;
+    int status = -1;
     channel_close(p->channel, grace_ms);
-    bool gone = wait_exit(p->pid, grace_ms);
+    bool gone = wait_exit(p->pid, grace_ms, &status);
     kill(-p->pid, SIGTERM); // also whatever it left behind
-    if (!gone && !wait_exit(p->pid, 200)) {
+    int ignored;
+    if (!gone && !wait_exit(p->pid, 200, &ignored)) {
         kill(-p->pid, SIGKILL);
         waitpid(p->pid, NULL, 0);
     }
     free(p);
+    return gone && status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }

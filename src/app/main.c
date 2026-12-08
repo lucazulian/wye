@@ -46,6 +46,14 @@ static const char *const k_font_candidates[] = {
 #endif
 };
 
+u32 app_font_paths(App *app, const char **out, u32 max) {
+    u32 n = 0;
+    if (app->settings.font[0]) out[n++] = app->settings.font;
+    for (usize i = 0; i < ARRAY_LEN(k_font_candidates) && n < max; i++)
+        out[n++] = k_font_candidates[i];
+    return n;
+}
+
 static void wake_main(void *user) {
     window_wake(user);
 }
@@ -70,6 +78,12 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         return a || b;
     }
     if (!p->tabs.len) return false;
+    if (p->tabs.items[p->active]->kind == TAB_TERMINAL) {
+        terminal_layout(app, p->tabs.items[p->active], p->content);
+        return false;
+    }
+    if (p->tabs.items[p->active]->kind != TAB_TEXT)
+        return preview_update(app, p->tabs.items[p->active], dt, p->content);
     return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
                         app->now_ns);
 }
@@ -96,6 +110,7 @@ static void draw_frame(App *app) {
 // --- input ----------------------------------------------------------------------
 
 static void handle_event(App *app, const Event *ev) {
+    if (about_event(app, ev)) return;
     Tab *tab = app_active_tab(app);
     switch (ev->kind) {
     case EV_QUIT:
@@ -117,12 +132,23 @@ static void handle_event(App *app, const Event *ev) {
             break;
         }
         if (app->sidebar_visible && rect_contains(app->sidebar_rect, ev->x, ev->y)) {
-            app->tree.scroll += ev->scroll_y;
+            if (app->sidebar_git)
+                app->git.scroll += ev->scroll_y;
+            else
+                app->tree.scroll += ev->scroll_y;
             break;
         }
         // The pane under the pointer scrolls, focused or not.
-        Pane *pane = pane_at(app->root_pane, ev->x, ev->y);
+        Pane *pane = app_pane_at(app, ev->x, ev->y);
         if (!pane || !pane->tabs.len) break;
+        if (pane->tabs.items[pane->active]->kind == TAB_TERMINAL) {
+            terminal_mouse(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
+        if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
+            preview_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         EditorView *view = &pane->tabs.items[pane->active]->view;
         // A trackpad already delivers smooth motion; a wheel notch is animated.
         if (ev->mods & MOD_SHIFT)
@@ -157,12 +183,23 @@ static void handle_event(App *app, const Event *ev) {
         if (ev->button != 1 && ev->button != 2) break;
         if (assist_mouse_down(app, ev)) break;
         if (panels_mouse_down(app, ev)) break;
-        Pane *pane = pane_at(app->root_pane, ev->x, ev->y);
+        Pane *pane = app_pane_at(app, ev->x, ev->y);
         if (!pane || !pane->tabs.len || ev->button != 1) break;
         app_activate(app, pane, pane->active);
         app->focus = FOCUS_EDITOR;
         Tab *t = pane->tabs.items[pane->active];
+        if (t->kind == TAB_TERMINAL) {
+            app->drag_tab = t; // following a link leaves the dock, not the tab
+            terminal_mouse(app, t, ev);
+            break;
+        }
+        if (t->kind != TAB_TEXT) {
+            app->drag_tab = t; // a click may close it, and then clears this
+            preview_mouse_down(app, t, ev->x, ev->y);
+            break;
+        }
         editor_set_time(t->ed, app->now_ns / 1000000);
+        if (git_peek_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;
 #else
@@ -178,12 +215,22 @@ static void handle_event(App *app, const Event *ev) {
         app->drag_tab = t;
         break;
     }
-    case EV_MOUSE_MOVE:
+    case EV_MOUSE_MOVE: {
         app->assist.mouse_x = ev->x;
         app->assist.mouse_y = ev->y;
         app->assist.mouse_ns = app->now_ns;
         menus_mouse_move(app, ev->x, ev->y);
-        if (app->drag_sidebar) {
+        status_bar_mouse_move(app, ev->x, ev->y);
+        // The preview button lights up under the pointer.
+        Pane *over = app_pane_at(app, ev->x, ev->y);
+        if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
+        if (app->drag_dock) {
+            app->dock_h = app->panes_rect.y + app->panes_rect.h - ev->y;
+            app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL) {
+            terminal_mouse(app, app->drag_tab, ev);
+            app->dirty = true;
+        } else if (app->drag_sidebar) {
             app->sidebar_w = CLAMP(ev->x, 120 * app->scale, (f32)app->fb_w * 0.6f);
             app->dirty = true;
         } else if (app->drag_divider) {
@@ -192,13 +239,23 @@ static void handle_event(App *app, const Event *ev) {
                                      : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
             p->ratio = CLAMP(r, 0.1f, 0.9f);
             app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->panning) {
+            preview_mouse_drag(app->drag_tab, ev->x, ev->y);
+            app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->view.drag) {
             eview_mouse_drag(&app->drag_tab->view, ev->x, ev->y);
             app->dirty = true;
         }
         break;
+    }
     case EV_MOUSE_UP:
-        if (app->drag_tab) eview_mouse_up(&app->drag_tab->view);
+        if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL)
+            terminal_mouse(app, app->drag_tab, ev);
+        app->drag_dock = false;
+        if (app->drag_tab) {
+            eview_mouse_up(&app->drag_tab->view);
+            app->drag_tab->panning = false;
+        }
         app->drag_tab = NULL;
         app->drag_divider = NULL;
         app->drag_sidebar = false;
@@ -281,6 +338,7 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
                  {"escape", KEY_ESCAPE},
                  {"space", ' '},
                  {"f2", KEY_F2},
+                 {"f7", KEY_F7},
                  {"f8", KEY_F8},
                  {"f12", KEY_F12}};
     *mods = 0;
@@ -573,6 +631,12 @@ int main(int argc, char **argv) {
         free(pixels);
         return ok ? 0 : 1;
     }
+    if (argc == 2 && !strcmp(argv[1], "--version")) {
+        char version[160];
+        about_version(version, sizeof version);
+        printf("wye %s\n", version);
+        return 0;
+    }
     static App app; // large, and zero-initialised
     if (!parse_args(argc, argv, &app.opt)) return 2;
     // Benchmarks and screenshots must not depend on, or disturb, a real session.
@@ -601,10 +665,7 @@ int main(int argc, char **argv) {
     app_init_workspace(&app, app.opt.path);
 
     const char *paths[ARRAY_LEN(k_font_candidates) + 1];
-    u32 path_count = 0;
-    if (app.settings.font[0]) paths[path_count++] = app.settings.font;
-    for (usize i = 0; i < ARRAY_LEN(k_font_candidates); i++)
-        paths[path_count++] = k_font_candidates[i];
+    u32 path_count = app_font_paths(&app, paths, ARRAY_LEN(paths));
     app.fonts = fontset_new(paths, path_count, app.settings.font_size * app.scale);
     if (!app.fonts) {
         fprintf(stderr, "wye: no usable font found; set \"font\" in settings.json\n");
@@ -672,7 +733,10 @@ int main(int argc, char **argv) {
         app.dirty = false;
         panels_layout(&app);
         Tab *tab = app_active_tab(&app);
-        if (bench && tab && app.opt.bench_type) {
+        if (bench && tab && app.opt.bench_type && !bench_start &&
+            syntax_is_stale(tab->od->syntax)) {
+            app_tick(&app); // the file has just been opened: wait for its first tree
+        } else if (bench && tab && app.opt.bench_type) {
             if (bench_start == 0) {
                 bench_start = frame_start;
                 const Rope *rope = buf_text(tab->od->doc->buf);
@@ -682,9 +746,9 @@ int main(int argc, char **argv) {
             editor_set_time(tab->ed, app.now_ns / 1000000);
             editor_insert(tab->ed, (Str){&c, 1});
             app_tick(&app);
-            // Is the tree already that of the new text? If not, this frame
-            // draws the character with colors one keystroke old.
-            bool stale = syntax_is_stale(tab->od->syntax);
+            // Has the place just typed in been parsed as it is now? If not,
+            // this frame draws the character with colors one keystroke old.
+            bool stale = !syntax_colors_are_current(tab->od->syntax);
             stale_frames += stale;
             stale_run = stale ? stale_run + 1 : 0;
             stale_longest = MAX(stale_longest, stale_run);
@@ -699,6 +763,7 @@ int main(int argc, char **argv) {
             tab->view.seen_revision = editor_revision(tab->ed);
         }
         animating = update_views(&app, app.root_pane, dt, m);
+        if (app.dock_visible) update_views(&app, app.dock, dt, m);
         draw_frame(&app);
         if (bench) gfx_finish(); // include the GPU's share in the measurement
         u64 frame_end = os_now_ns();
@@ -742,6 +807,7 @@ int main(int argc, char **argv) {
     app_shutdown_workspace(&app);
     files_shutdown(&app);
     pool_free(app.pool);
+    markdown_shutdown();
     fontset_free(app.fonts);
     gfx_free(app.renderer);
     window_close(app.window);

@@ -36,6 +36,14 @@ typedef struct CachedLine {
     u32 style;
 } CachedLine;
 
+typedef struct Atlas {
+    u8 *pixels; // ATLAS_SIZE * ATLAS_SIZE * 4
+    int shelf_x, shelf_y, shelf_h;
+    int dirty_y0, dirty_y1;
+    u32 generation;
+    u32 users; // font sets drawing into it
+} Atlas;
+
 struct FontSet {
     FT_Library lib;
     Face faces[MAX_FONTS];
@@ -50,10 +58,8 @@ struct FontSet {
 
     Map glyph_index; // (font, bin, glyph id) -> index into glyphs
     Array(AtlasGlyph) glyphs;
-    u8 *atlas; // ATLAS_SIZE * ATLAS_SIZE * 4
-    int shelf_x, shelf_y, shelf_h;
-    int dirty_y0, dirty_y1;
-    u32 generation;
+    Atlas *atlas;
+    u32 generation; // of the atlas the cached glyphs are in
 };
 
 // --- faces -------------------------------------------------------------------
@@ -156,14 +162,22 @@ u32 fontset_variants(const FontSet *fs) {
 // --- caches ------------------------------------------------------------------
 
 static void atlas_reset(FontSet *fs) {
-    memset(fs->atlas, 0, (usize)ATLAS_SIZE * ATLAS_SIZE * 4);
+    memset(fs->atlas->pixels, 0, (usize)ATLAS_SIZE * ATLAS_SIZE * 4);
     map_clear(&fs->glyph_index);
     array_clear(&fs->glyphs);
-    fs->shelf_x = fs->shelf_y = ATLAS_PAD;
-    fs->shelf_h = 0;
-    fs->dirty_y0 = 0;
-    fs->dirty_y1 = ATLAS_SIZE;
-    fs->generation++;
+    fs->atlas->shelf_x = fs->atlas->shelf_y = ATLAS_PAD;
+    fs->atlas->shelf_h = 0;
+    fs->atlas->dirty_y0 = 0;
+    fs->atlas->dirty_y1 = ATLAS_SIZE;
+    fs->generation = ++fs->atlas->generation;
+}
+
+// Another font set sharing the atlas reset it: the cached glyphs are gone.
+static void atlas_catch_up(FontSet *fs) {
+    if (fs->generation == fs->atlas->generation) return;
+    map_clear(&fs->glyph_index);
+    array_clear(&fs->glyphs);
+    fs->generation = fs->atlas->generation;
 }
 
 static void lines_clear(FontSet *fs) {
@@ -179,6 +193,10 @@ static void lines_clear(FontSet *fs) {
 }
 
 FontSet *fontset_new(const char *const *paths, u32 count, f32 size_px) {
+    return fontset_new_shared(NULL, paths, count, size_px);
+}
+
+FontSet *fontset_new_shared(FontSet *other, const char *const *paths, u32 count, f32 size_px) {
     FontSet *fs = calloc(1, sizeof *fs);
     ASSERT(fs);
     if (FT_Init_FreeType(&fs->lib) != 0) {
@@ -199,9 +217,17 @@ FontSet *fontset_new(const char *const *paths, u32 count, f32 size_px) {
     }
     load_variants(fs, primary, size_px);
     fs->hb_buf = hb_buffer_create();
-    fs->atlas = malloc((usize)ATLAS_SIZE * ATLAS_SIZE * 4);
-    ASSERT(fs->atlas);
-    atlas_reset(fs);
+    if (other) {
+        fs->atlas = other->atlas;
+        fs->generation = fs->atlas->generation;
+    } else {
+        fs->atlas = calloc(1, sizeof *fs->atlas);
+        ASSERT(fs->atlas);
+        fs->atlas->pixels = malloc((usize)ATLAS_SIZE * ATLAS_SIZE * 4);
+        ASSERT(fs->atlas->pixels);
+        atlas_reset(fs);
+    }
+    fs->atlas->users++;
     compute_metrics(fs, size_px);
     return fs;
 }
@@ -212,7 +238,10 @@ void fontset_free(FontSet *fs) {
     map_free(&fs->lines);
     map_free(&fs->glyph_index);
     array_free(&fs->glyphs);
-    free(fs->atlas);
+    if (--fs->atlas->users == 0) {
+        free(fs->atlas->pixels);
+        free(fs->atlas);
+    }
     hb_buffer_destroy(fs->hb_buf);
     for (u32 i = 0; i < fs->face_count; i++) {
         hb_font_destroy(fs->faces[i].hb);
@@ -390,18 +419,18 @@ const ShapedLine *fontset_shape_styled(FontSet *fs, Str text, u32 style) {
 // Reserves a w x h region; false when the atlas is full.
 static bool atlas_alloc(FontSet *fs, int w, int h, int *x, int *y) {
     if (w + 2 * ATLAS_PAD > ATLAS_SIZE || h + 2 * ATLAS_PAD > ATLAS_SIZE) return false;
-    if (fs->shelf_x + w + ATLAS_PAD > ATLAS_SIZE) {
-        fs->shelf_y += fs->shelf_h + ATLAS_PAD;
-        fs->shelf_x = ATLAS_PAD;
-        fs->shelf_h = 0;
+    if (fs->atlas->shelf_x + w + ATLAS_PAD > ATLAS_SIZE) {
+        fs->atlas->shelf_y += fs->atlas->shelf_h + ATLAS_PAD;
+        fs->atlas->shelf_x = ATLAS_PAD;
+        fs->atlas->shelf_h = 0;
     }
-    if (fs->shelf_y + h + ATLAS_PAD > ATLAS_SIZE) return false;
-    *x = fs->shelf_x;
-    *y = fs->shelf_y;
-    fs->shelf_x += w + ATLAS_PAD;
-    fs->shelf_h = MAX(fs->shelf_h, h);
-    fs->dirty_y0 = MIN(fs->dirty_y0, *y);
-    fs->dirty_y1 = MAX(fs->dirty_y1, *y + h);
+    if (fs->atlas->shelf_y + h + ATLAS_PAD > ATLAS_SIZE) return false;
+    *x = fs->atlas->shelf_x;
+    *y = fs->atlas->shelf_y;
+    fs->atlas->shelf_x += w + ATLAS_PAD;
+    fs->atlas->shelf_h = MAX(fs->atlas->shelf_h, h);
+    fs->atlas->dirty_y0 = MIN(fs->atlas->dirty_y0, *y);
+    fs->atlas->dirty_y1 = MAX(fs->atlas->dirty_y1, *y + h);
     return true;
 }
 
@@ -453,6 +482,7 @@ static u64 glyph_key(u32 font, u32 glyph_id, u32 bin) {
 AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin) {
     AtlasGlyph g = {0};
     if (font >= fs->face_count) return g;
+    atlas_catch_up(fs);
     Face *f = &fs->faces[font];
     if (f->bitmap) bin = 0; // bitmap strikes are not repositioned
     u64 key = glyph_key(font, glyph_id, bin), idx;
@@ -511,7 +541,7 @@ AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin) {
             if (!atlas_alloc(fs, w, h, &x, &y)) w = h = 0;
         }
         for (int row = 0; row < h; row++)
-            memcpy(fs->atlas + ((usize)(y + row) * ATLAS_SIZE + (usize)x) * 4,
+            memcpy(fs->atlas->pixels + ((usize)(y + row) * ATLAS_SIZE + (usize)x) * 4,
                    pixels + (usize)row * (usize)w * 4, (usize)w * 4);
         if (w && h) g.x = (u16)x, g.y = (u16)y, g.w = (u16)w, g.h = (u16)h;
         free(pixels);
@@ -521,20 +551,32 @@ AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin) {
     return g;
 }
 
+AtlasGlyph fontset_add_image(FontSet *fs, const u8 *rgba, int w, int h) {
+    int x = 0, y = 0;
+    if (!atlas_alloc(fs, w, h, &x, &y)) {
+        atlas_reset(fs);
+        if (!atlas_alloc(fs, w, h, &x, &y)) return (AtlasGlyph){0};
+    }
+    for (int row = 0; row < h; row++)
+        memcpy(fs->atlas->pixels + ((usize)(y + row) * ATLAS_SIZE + (usize)x) * 4,
+               rgba + (usize)row * (usize)w * 4, (usize)w * 4);
+    return (AtlasGlyph){.x = (u16)x, .y = (u16)y, .w = (u16)w, .h = (u16)h, .color = true};
+}
+
 const u8 *fontset_atlas(const FontSet *fs, int *width, int *height, int *y0, int *y1) {
     *width = *height = ATLAS_SIZE;
-    *y0 = fs->dirty_y0;
-    *y1 = fs->dirty_y1;
-    return fs->atlas;
+    *y0 = fs->atlas->dirty_y0;
+    *y1 = fs->atlas->dirty_y1;
+    return fs->atlas->pixels;
 }
 
 void fontset_atlas_clean(FontSet *fs) {
-    fs->dirty_y0 = ATLAS_SIZE;
-    fs->dirty_y1 = 0;
+    fs->atlas->dirty_y0 = ATLAS_SIZE;
+    fs->atlas->dirty_y1 = 0;
 }
 
 u32 fontset_atlas_generation(const FontSet *fs) {
-    return fs->generation;
+    return fs->atlas->generation;
 }
 
 FontStats fontset_stats(const FontSet *fs) {

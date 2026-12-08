@@ -113,3 +113,13 @@ bool os_write_file(const char *path, Str data) {
 bool os_remove_file(const char *path) {
     return unlink(path) == 0;
 }
+
+bool os_make_dir(const char *path) {
+    return mkdir(path, 0755) == 0 || (errno == EEXIST && os_file_info(path).is_dir);
+}
+
+bool os_temp_file(char *path) {
+    int fd = mkstemp(path);
+    if (fd >= 0) close(fd);
+    return fd >= 0;
+}

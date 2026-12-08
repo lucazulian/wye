@@ -3,7 +3,6 @@
 #include "base/array.h"
 #include "base/grapheme.h"
 #include "base/map.h"
-#include "base/regex.h"
 #include "base/utf8.h"
 
 #include <stdlib.h>
@@ -55,11 +54,8 @@ struct Editor {
     Sels saved; // selections when the current edit began
     u32 saved_primary;
 
-    char *query;
-    u32 query_len;
-    u32 find_flags;
-    Regex *regex;
-    Ranges matches;
+    Search *search;
+    SearchHits matches;
     usize matches_rev;
     bool matches_valid;
 
@@ -276,8 +272,7 @@ void editor_free(Editor *ed) {
     }
     array_free(&ed->state_list);
     map_free(&ed->states);
-    free(ed->query);
-    regex_free(ed->regex);
+    search_free(ed->search);
     array_free(&ed->matches);
     array_free(&ed->grow_stack);
     array_free(&ed->stops);
@@ -714,6 +709,10 @@ void editor_apply(Editor *ed, const Replacement *edits, u32 count) {
 
 // --- completion and snippets ----------------------------------------------------
 
+Str editor_text(const Editor *ed, Arena *arena, u32 start, u32 end) {
+    return read_range(ed, arena, start, end);
+}
+
 u32 editor_word_start(const Editor *ed, u32 offset) {
     while (offset > 0 && class_of((u8)byte_at(ed, offset - 1)) == CLASS_WORD) offset--;
     return offset;
@@ -968,62 +967,14 @@ void editor_paste(Editor *ed, Str s) {
 
 // --- find ---------------------------------------------------------------------
 
-static u8 fold(u8 c) {
-    return (c >= 'A' && c <= 'Z') ? (u8)(c + 32) : c;
-}
-
-static bool word_boundaries(Str t, usize start, usize end) {
-    bool left = start == 0 || class_of((u8)t.ptr[start - 1]) != CLASS_WORD;
-    bool right = end >= t.len || class_of((u8)t.ptr[end]) != CLASS_WORD;
-    return left && right;
-}
-
 static void compute_matches(Editor *ed) {
     array_clear(&ed->matches);
     ed->matches_valid = true;
     ed->matches_rev = buf_text_edit_count(ed->buf);
-    if (ed->query_len == 0) return;
-    u32 len = rope_len(text(ed));
-    char *buf = malloc((usize)len + 1);
-    ASSERT(buf);
-    rope_read(text(ed), 0, len, buf);
-    Str t = {buf, len};
-    bool icase = !(ed->find_flags & FIND_CASE);
-    bool word = (ed->find_flags & FIND_WORD) != 0;
-    if (ed->regex) {
-        usize from = 0;
-        RegexMatch m;
-        while (from <= t.len && ed->matches.len < FIND_MAX_MATCHES &&
-               regex_search(ed->regex, t, from, &m, 1)) {
-            if (m.end > m.start && (!word || word_boundaries(t, m.start, m.end))) {
-                SelRange r = {(u32)m.start, (u32)m.end, false};
-                array_push(&ed->matches, r);
-            }
-            // Always move forward, by a whole code point after an empty match.
-            from = m.end > m.start ? m.end : m.end + 1;
-            while (from < t.len && !utf8_is_boundary((u8)t.ptr[from])) from++;
-        }
-    } else {
-        const char *q = ed->query;
-        usize n = ed->query_len;
-        u8 q0 = icase ? fold((u8)q[0]) : (u8)q[0];
-        for (usize i = 0; i + n <= t.len && ed->matches.len < FIND_MAX_MATCHES;) {
-            u8 c = icase ? fold((u8)t.ptr[i]) : (u8)t.ptr[i];
-            bool hit = c == q0;
-            for (usize k = 1; hit && k < n; k++) {
-                u8 a = (u8)t.ptr[i + k], b = (u8)q[k];
-                hit = icase ? fold(a) == fold(b) : a == b;
-            }
-            if (hit && (!word || word_boundaries(t, i, i + n))) {
-                SelRange r = {(u32)i, (u32)(i + n), false};
-                array_push(&ed->matches, r);
-                i += n;
-            } else {
-                i++;
-            }
-        }
-    }
-    free(buf);
+    if (!ed->search) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    search_all(ed->search, rope_to_str(text(ed), scratch.arena), FIND_MAX_MATCHES, &ed->matches);
+    scratch_end(scratch);
 }
 
 static void ensure_matches(Editor *ed) {
@@ -1031,19 +982,14 @@ static void ensure_matches(Editor *ed) {
 }
 
 bool editor_find_set(Editor *ed, Str query, u32 flags, const char **error) {
-    Regex *re = NULL;
-    if ((flags & FIND_REGEX) && query.len) {
-        re = regex_compile(query, (flags & FIND_CASE) ? 0 : REGEX_ICASE, error);
-        if (!re) return false;
+    const char *why = NULL;
+    Search *search = search_new(query, flags, &why);
+    if (why) {
+        if (error) *error = why;
+        return false;
     }
-    regex_free(ed->regex);
-    ed->regex = re;
-    free(ed->query);
-    ed->query = malloc(query.len + 1);
-    ASSERT(ed->query);
-    if (query.len) memcpy(ed->query, query.ptr, query.len);
-    ed->query_len = (u32)query.len;
-    ed->find_flags = flags;
+    search_free(ed->search);
+    ed->search = search;
     ed->matches_valid = false;
     ed->revision++;
     return true;
@@ -1072,7 +1018,7 @@ u32 editor_find_in_range(Editor *ed, u32 start, u32 end, SelRange *out, u32 max)
     u32 n = 0;
     for (u32 i = match_lower_bound(ed, start); i < ed->matches.len && n < max; i++) {
         if (ed->matches.items[i].start >= end) break;
-        out[n++] = ed->matches.items[i];
+        out[n++] = (SelRange){ed->matches.items[i].start, ed->matches.items[i].end, false};
     }
     return n;
 }
@@ -1111,24 +1057,32 @@ bool editor_find_next(Editor *ed, bool backward) {
 u32 editor_replace(Editor *ed, Str replacement, bool all) {
     ensure_matches(ed);
     if (ed->matches.len == 0) return 0;
+    i32 current = all ? 0 : editor_find_current(ed);
+    if (current < 0) {
+        editor_find_next(ed, false);
+        return 0;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str before = rope_to_str(text(ed), scratch.arena);
     if (!all) {
-        i32 current = editor_find_current(ed);
-        if (current < 0) {
-            editor_find_next(ed, false);
-            return 0;
-        }
-        editor_insert(ed, replacement);
+        editor_insert(ed, search_expand(ed->search, before, ed->matches.items[current], replacement,
+                                        scratch.arena));
+        scratch_end(scratch);
         editor_find_next(ed, false);
         return 1;
     }
-    u32 count = (u32)ed->matches.len;
-    Ranges copy = {0};
+    SearchHits copy = {0};
     array_append(&copy, ed->matches.items, ed->matches.len);
     begin_edit(ed, EDIT_OTHER);
-    for (usize i = copy.len; i-- > 0;)
-        buf_edit(ed->buf, copy.items[i].start, copy.items[i].end, replacement);
+    u32 count = 0;
+    for (usize i = copy.len; i-- > 0;) {
+        SearchHit h = copy.items[i];
+        Str with = search_expand(ed->search, before, h, replacement, scratch.arena);
+        count += buf_edit(ed->buf, h.start, h.end, with) != NULL;
+    }
     end_edit(ed, EDIT_OTHER);
     array_free(&copy);
+    scratch_end(scratch);
     return count;
 }
 

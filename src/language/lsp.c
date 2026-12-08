@@ -1,6 +1,8 @@
 #include "language/lsp.h"
 
 #include "base/array.h"
+#include "base/utf8.h"
+#include "language/install.h"
 #include "language/lsp_internal.h"
 #include "language/rpc.h"
 #include "platform/os.h"
@@ -20,6 +22,7 @@
 #define MAX_DIAGNOSTICS 2000    // per file
 #define POOL_PARSE_BYTES KB(64) // messages above this are parsed on the pool
 #define CRASH_LIMIT 5
+#define PULL_REST_NS 200000000ull // quiet time before asking for diagnostics
 #define CRASH_WINDOW_NS 180000000000ull
 
 typedef Array(char *) Strings;
@@ -29,24 +32,53 @@ typedef struct ServerConfig {
     Strings argv;                  // without the final NULL
     char *init_options, *settings; // JSON, or NULL
     bool enabled;
+    const char *recipe; // the server install.h finds; NULL for the person's own command
+    bool runs_code;     // it runs the code of the project it is given
 } ServerConfig;
 
+#define K_JSON_SETTINGS "{\"json\":{\"validate\":{\"enable\":true}}}"
+// Schemas on the network are asked of Wye, which does not fetch them: opening
+// a file must not contact an address written in it.
+#define K_JSON_OPTIONS "{\"provideFormatter\":true,\"handledSchemaProtocols\":[\"file\"]}"
+
 static const struct {
-    const char *language, *command; // words separated by spaces
+    const char *language, *recipe;
+    bool runs_code;
+    const char *settings; // JSON, for a server that cannot do without
+    const char *init_options;
 } k_default_servers[] = {
-    {"c", "clangd --log=error"},
-    {"cpp", "clangd --log=error"},
-    {"rust", "rust-analyzer"},
-    {"python", "pyright-langserver --stdio"},
-    {"typescript", "typescript-language-server --stdio"},
-    {"javascript", "typescript-language-server --stdio"},
-    {"bash", "bash-language-server start"},
-    {"elixir", "elixir-ls"},
-    {"erlang", "elp server"},
+    {"c", "clangd", false, NULL, NULL},
+    {"cpp", "clangd", false, NULL, NULL},
+    {"rust", "rust-analyzer", true, NULL, NULL},
+    {"python", "pyright", false, NULL, NULL},
+    {"typescript", "typescript", false, NULL, NULL},
+    {"javascript", "typescript", false, NULL, NULL},
+    {"bash", "bash-language-server", false, NULL, NULL},
+    {"elixir", "elixir-ls", true, NULL, NULL},
+    {"erlang", "elp", true, NULL, NULL},
+    {"lua", "lua-language-server", false, NULL, NULL},
+    {"haskell", "haskell-language-server", true, NULL, NULL},
+    {"ocaml", "ocamllsp", true, NULL, NULL},
+    {"ocaml_interface", "ocamllsp", true, NULL, NULL},
+    {"lean", "lean", true, NULL, NULL},
+    {"clojure", "clojure-lsp", true, NULL, NULL},
+    {"gleam", "gleam", true, NULL, NULL},
+    {"r", "r-languageserver", true, NULL, NULL}, // R runs the project's .Rprofile
+    {"roc", "roc_language_server", true, NULL, NULL},
+    {"ruby", "ruby-lsp", true, NULL, NULL},
+    {"zig", "zls", true, NULL, NULL},
+    {"go", "gopls", true, NULL, NULL},
+    {"gomod", "gopls", true, NULL, NULL},
+    {"dockerfile", "dockerfile-language-server", false, NULL, NULL},
+    {"css", "css-language-server", false,
+     "{\"css\":{\"validate\":true,\"lint\":{\"unknownAtRules\":\"ignore\"}}}", NULL}, // Tailwind's
+    {"json", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
+    {"jsonc", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
 };
 
 typedef enum ServerState {
     SERVER_DOWN,     // waiting to be (re)started
+    SERVER_FINDING,  // being looked for, or downloaded
     SERVER_STARTING, // initialize was sent
     SERVER_READY,
     SERVER_FAILED, // gave up
@@ -78,6 +110,9 @@ typedef struct LspServer {
     char *command; // the whole command line: what tells servers apart
     Strings argv;
     char *init_options, *settings;
+    const char *recipe;
+    bool runs_code;
+    Installer *installer;
     Process *process;
     ServerState state;
     ByteBuf in;
@@ -92,6 +127,7 @@ typedef struct LspServer {
     u64 started_ns, restart_ns;
     u32 crashes;
     char progress[96];
+    char why[200]; // what the installer is doing, or why the server failed
     u32 progress_count;
 } LspServer;
 
@@ -107,6 +143,8 @@ struct LspDoc {
     bool open; // the server has been told about it
     i64 version;
     usize seen_edits;
+    u64 pull_due_ns; // when to ask for diagnostics, with servers that wait to be asked
+    u64 pull_request;
     VersionedSnapshot history[SNAPSHOT_HISTORY]; // newest first
     u32 history_len;
 };
@@ -130,7 +168,8 @@ typedef struct FileDiagnostics {
 
 struct LspManager {
     LspHost host;
-    char *root, *log_dir;
+    char *root, *log_dir, *data_dir;
+    bool allow_downloads, trusted;
     ThreadPool *pool;
     Array(ServerConfig) configs;
     char *config_text;
@@ -271,6 +310,7 @@ static void remember_version(LspDoc *doc) {
     doc->history_len++;
     doc->seen_edits = buf_text_edit_count(doc->buf);
     doc->server->mgr->epoch++;
+    doc->pull_due_ns = os_now_ns() + PULL_REST_NS;
 }
 
 static void doc_send_open(LspDoc *doc) {
@@ -281,7 +321,13 @@ static void doc_send_open(LspDoc *doc) {
     message_begin(&m, "textDocument/didOpen", 0);
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
-    write_member(&m.w, "languageId", strcmp(doc->language, "bash") ? doc->language : "shellscript");
+    // Some languages go by another name in the protocol.
+    const char *id = doc->language;
+    if (!strcmp(id, "bash")) id = "shellscript";
+    if (!strcmp(id, "ocaml_interface")) id = "ocaml.interface";
+    if (!strcmp(id, "lean")) id = "lean4";
+    if (!strcmp(id, "gomod")) id = "go.mod";
+    write_member(&m.w, "languageId", id);
     json_key(&m.w, "version");
     json_write_int(&m.w, doc->version);
     json_key(&m.w, "text");
@@ -509,24 +555,11 @@ static int stored_cmp(const void *a_, const void *b_) {
     return (int)a->severity - (int)b->severity;
 }
 
-// Takes the arena when it stores something.
-static void publish_diagnostics(LspServer *s, const JsonValue *params, Arena **arena) {
+// Replaces what is known about a file. `snap` is the text the positions refer
+// to, when the file is open. Takes the arena, which holds `list`.
+static void store_diagnostics(LspServer *s, Str path, const JsonValue *list,
+                              const BufferSnapshot *snap, Arena **arena) {
     LspManager *mgr = s->mgr;
-    Str path = lsp_uri_to_path(*arena, json_str(json_get(params, "uri"), S("")));
-    const JsonValue *list = json_get(params, "diagnostics");
-    if (!path.len) return;
-    LspDoc *doc = find_doc(mgr, path);
-    if (doc && doc->server != s) return;
-    // Positions refer to the version they were computed for. A version too old
-    // to be remembered will be followed by diagnostics for a newer one.
-    const JsonValue *version = json_get(params, "version");
-    const BufferSnapshot *snap = NULL;
-    for (u32 i = 0; doc && i < doc->history_len && !snap; i++)
-        if (!version || version->type != JSON_NUMBER ||
-            doc->history[i].version == json_int(version, -1))
-            snap = &doc->history[i].snap;
-    if (doc && doc->open && !snap) return;
-
     FileDiagnostics *f = find_file(mgr, path);
     if (!f) {
         FileDiagnostics fresh = {.path = dup_str(path)};
@@ -558,6 +591,26 @@ static void publish_diagnostics(LspServer *s, const JsonValue *params, Arena **a
     *arena = NULL;
 }
 
+static void publish_diagnostics(LspServer *s, const JsonValue *params, Arena **arena) {
+    LspManager *mgr = s->mgr;
+    Str path = lsp_uri_to_path(*arena, json_str(json_get(params, "uri"), S("")));
+    const JsonValue *list = json_get(params, "diagnostics");
+    if (!path.len) return;
+    LspDoc *doc = find_doc(mgr, path);
+    if (doc && doc->server != s) return;
+    // Positions refer to the version they were computed for. A version too old
+    // to be remembered will be followed by diagnostics for a newer one.
+    const JsonValue *version = json_get(params, "version");
+    const BufferSnapshot *snap = NULL;
+    for (u32 i = 0; doc && i < doc->history_len && !snap; i++)
+        if (!version || version->type != JSON_NUMBER ||
+            doc->history[i].version == json_int(version, -1))
+            snap = &doc->history[i].snap;
+    if (doc && doc->open && !snap) return;
+
+    store_diagnostics(s, path, list, snap, arena);
+}
+
 static LspDiagnostic resolve_diagnostic(const LspDoc *doc, const StoredDiagnostic *sd) {
     const Rope *text = buf_text(doc->buf);
     LspDiagnostic d = {.severity = sd->severity, .message = sd->message};
@@ -581,6 +634,17 @@ void lsp_diagnostic_counts(const LspDoc *doc, u32 *errors, u32 *warnings) {
     for (u32 i = 0; f && i < f->count; i++) {
         *errors += f->items[i].severity == LSP_ERROR;
         *warnings += f->items[i].severity == LSP_WARNING;
+    }
+}
+
+void lsp_problem_counts(const LspManager *mgr, u32 *errors, u32 *warnings) {
+    *errors = *warnings = 0;
+    for (usize i = 0; i < mgr->files.len; i++) {
+        const FileDiagnostics *f = &mgr->files.items[i];
+        for (u32 k = 0; k < f->count; k++) {
+            *errors += f->items[k].severity == LSP_ERROR;
+            *warnings += f->items[k].severity == LSP_WARNING;
+        }
     }
 }
 
@@ -674,8 +738,30 @@ static const char k_client_capabilities[] =
     "\"typeParameter\",\"parameter\",\"variable\",\"property\",\"enumMember\",\"function\","
     "\"method\",\"macro\",\"decorator\",\"label\"],\"tokenModifiers\":[]}}}";
 
+// Asks install.h for the command first. False until there is one.
+static bool server_find(LspServer *s) {
+    LspManager *mgr = s->mgr;
+    if (!s->recipe) return true;
+    if (!s->installer)
+        s->installer = install_start(s->recipe, mgr->data_dir, mgr->log_dir, mgr->allow_downloads,
+                                     mgr->host.wake, mgr->host.user);
+    char now[sizeof s->why];
+    InstallState state = install_poll(s->installer, now, sizeof now);
+    if (strcmp(now, s->why) != 0) mgr->changed = true;
+    memcpy(s->why, now, sizeof now);
+    if (state == INSTALL_READY) {
+        free_strings(&s->argv);
+        for (char *const *a = install_command(s->installer); *a; a++)
+            array_push(&s->argv, dup_cstr(*a));
+        return true;
+    }
+    s->state = state == INSTALL_FAILED ? SERVER_FAILED : SERVER_FINDING;
+    return false;
+}
+
 static void server_start(LspServer *s) {
     LspManager *mgr = s->mgr;
+    if (!server_find(s)) return;
     ArenaMark scratch = scratch_begin(NULL);
     char **argv = arena_alloc_n(scratch.arena, char *, s->argv.len + 1);
     for (usize i = 0; i < s->argv.len; i++) argv[i] = s->argv.items[i];
@@ -772,6 +858,25 @@ static void server_reset(LspServer *s, u32 grace_ms) {
     mgr->changed = true;
 }
 
+// The last thing the server wrote to its log: often why it stopped.
+static void last_words(LspServer *s, char *out, usize cap) {
+    out[0] = 0;
+    if (!s->mgr->log_dir) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *path =
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s.log", s->mgr->log_dir, s->name));
+    Str log;
+    if (os_file_info(path).size < MB(1) && os_read_file(scratch.arena, path, &log)) {
+        log = str_trim(log);
+        usize start = log.len;
+        while (start > 0 && log.ptr[start - 1] != '\n') start--;
+        log = str_sub(log, start, log.len);
+        snprintf(out, cap, "%.*s", (int)MIN(log.len, cap - 1), log.ptr);
+        while (*out && !utf8_valid(str_from_cstr(out))) out[strlen(out) - 1] = 0;
+    }
+    scratch_end(scratch);
+}
+
 static void server_crashed(LspServer *s) {
     u64 now = os_now_ns();
     if (now - s->started_ns > CRASH_WINDOW_NS) s->crashes = 0;
@@ -779,7 +884,10 @@ static void server_crashed(LspServer *s) {
     server_reset(s, 0);
     if (s->crashes >= CRASH_LIMIT) {
         s->state = SERVER_FAILED;
-        say(s->mgr, "%s keeps stopping; \"Restart language servers\" tries again", s->name);
+        char why[160];
+        last_words(s, why, sizeof why);
+        say(s->mgr, "%s keeps stopping%s%s; \"Restart language servers\" tries again", s->name,
+            *why ? ": " : "", why);
         return;
     }
     s->restart_ns = now + (500000000ull << s->crashes); // 1 s, 2 s, 4 s...
@@ -900,6 +1008,9 @@ static void on_request(LspServer *s, const JsonValue *id, Str method, const Json
                                                : settings);
         }
         json_end_array(&m.w);
+    } else if (str_eq(method, S("vscode/content"))) {
+        // A schema that allows everything.
+        write_member(&m.w, "result", "{}");
     } else if (str_eq(method, S("window/workDoneProgress/create")) ||
                str_eq(method, S("client/registerCapability")) ||
                str_eq(method, S("client/unregisterCapability")) ||
@@ -954,9 +1065,10 @@ static void finish_message(LspServer *s, Arena *arena, const JsonValue *v) {
 }
 
 static void server_poll(LspServer *s) {
-    if (s->state == SERVER_DOWN) {
+    if (s->state == SERVER_DOWN || s->state == SERVER_FINDING) {
         bool wanted = false;
         for (usize i = 0; i < s->mgr->docs.len; i++) wanted |= s->mgr->docs.items[i]->server == s;
+        if (s->runs_code && !s->mgr->trusted) return;
         if (wanted && os_now_ns() >= s->restart_ns) server_start(s);
         return;
     }
@@ -1001,9 +1113,48 @@ static void server_poll(LspServer *s) {
     if (!alive) server_crashed(s);
 }
 
+void lsp_set_downloads(LspManager *mgr, const char *data_dir, bool allowed) {
+    free(mgr->data_dir);
+    mgr->data_dir = data_dir ? dup_cstr(data_dir) : NULL;
+    mgr->allow_downloads = allowed;
+}
+
+void lsp_set_trusted(LspManager *mgr, bool trusted) {
+    mgr->trusted = trusted;
+    mgr->changed = true;
+}
+
+const char *lsp_wants_trust(const LspManager *mgr) {
+    for (usize i = 0; !mgr->trusted && i < mgr->docs.len; i++)
+        if (mgr->docs.items[i]->server->runs_code) return mgr->docs.items[i]->server->name;
+    return NULL;
+}
+
+// Some servers (TypeScript 7) only report problems when asked.
+static void on_pulled(void *user, u64 tag, LspReply *reply) {
+    UNUSED(user), UNUSED(tag);
+    LspDoc *doc = reply->doc;
+    doc->pull_request = 0;
+    const JsonValue *items = json_get(reply->result, "items");
+    // "unchanged" keeps what there is; an error means asking again.
+    if (reply->error.len && lsp_doc_ready(doc)) doc->pull_due_ns = os_now_ns() + 10 * PULL_REST_NS;
+    if (items)
+        store_diagnostics(doc->server, str_from_cstr(doc->path), items, &reply->at, &reply->arena);
+}
+
+static void pull_diagnostics(LspDoc *doc) {
+    if (!doc->pull_due_ns || os_now_ns() < doc->pull_due_ns || !lsp_doc_ready(doc)) return;
+    doc->pull_due_ns = 0;
+    if (!lsp_doc_can(doc, "diagnosticProvider")) return;
+    lsp_cancel(doc, doc->pull_request);
+    doc->pull_request =
+        lsp_request_doc(doc, "textDocument/diagnostic", (LspExtra){0}, on_pulled, NULL, 0);
+}
+
 bool lsp_poll(LspManager *mgr) {
     for (usize i = 0; i < mgr->servers.len; i++) server_poll(mgr->servers.items[i]);
     flush_all(mgr);
+    for (usize i = 0; i < mgr->docs.len; i++) pull_diagnostics(mgr->docs.items[i]);
     bool changed = mgr->changed;
     mgr->changed = false;
     return changed;
@@ -1018,6 +1169,7 @@ LspManager *lsp_new(LspHost host, const char *root, const char *log_dir, ThreadP
     mgr->root = dup_cstr(root);
     mgr->log_dir = log_dir ? dup_cstr(log_dir) : NULL;
     mgr->pool = pool;
+    mgr->trusted = true;
     lsp_configure(mgr, NULL);
     return mgr;
 }
@@ -1035,6 +1187,7 @@ static void free_configs(LspManager *mgr) {
 
 static void server_free(LspServer *s) {
     if (s->process || s->parsing) shutdown_server(s);
+    install_free(s->installer);
     if (s->caps_arena) arena_free(s->caps_arena);
     free_strings(&s->argv);
     free(s->name);
@@ -1062,6 +1215,7 @@ void lsp_free(LspManager *mgr) {
     free(mgr->config_text);
     free(mgr->root);
     free(mgr->log_dir);
+    free(mgr->data_dir);
     free(mgr);
 }
 
@@ -1095,11 +1249,13 @@ static LspServer *server_for(LspManager *mgr, Str language) {
     for (usize i = 0; i < mgr->servers.len && !s; i++)
         if (str_eq(str_from_cstr(mgr->servers.items[i]->command), command))
             s = mgr->servers.items[i];
-    if (!s && process_find(scratch.arena, c->argv.items[0])) {
+    if (!s && (c->recipe || process_find(scratch.arena, c->argv.items[0]))) {
         s = calloc(1, sizeof *s);
         ASSERT(s);
         s->mgr = mgr;
         s->command = dup_str(command);
+        s->recipe = c->recipe;
+        s->runs_code = c->runs_code;
         for (usize i = 0; i < c->argv.len; i++) array_push(&s->argv, dup_cstr(c->argv.items[i]));
         const char *slash = strrchr(s->argv.items[0], '/');
         s->name = dup_cstr(slash ? slash + 1 : s->argv.items[0]);
@@ -1123,34 +1279,42 @@ bool lsp_configure(LspManager *mgr, const JsonValue *config) {
     mgr->config_text = text;
     free_configs(mgr);
     for (usize i = 0; i < ARRAY_LEN(k_default_servers); i++) {
+        if (!install_knows(k_default_servers[i].recipe)) continue;
         ServerConfig c = {.language = dup_cstr(k_default_servers[i].language), .enabled = true};
-        Str words = str_from_cstr(k_default_servers[i].command);
-        while (words.len) {
-            usize space = str_find_char(words, ' ');
-            array_push(&c.argv, dup_str(str_sub(words, 0, MIN(space, words.len))));
-            words = space == STR_NPOS ? (Str){0} : str_sub(words, space + 1, words.len);
-        }
+        c.recipe = k_default_servers[i].recipe;
+        c.runs_code = k_default_servers[i].runs_code;
+        array_push(&c.argv, dup_cstr(c.recipe));
+        if (k_default_servers[i].settings) c.settings = dup_cstr(k_default_servers[i].settings);
+        if (k_default_servers[i].init_options)
+            c.init_options = dup_cstr(k_default_servers[i].init_options);
         array_push(&mgr->configs, c);
     }
     for (u32 i = 0; config && config->type == JSON_OBJECT && i < config->member_count; i++) {
         const JsonValue *v = config->members[i].value;
         ServerConfig *c = config_for(mgr, config->members[i].key);
         if (!c) {
-            ServerConfig fresh = {.language = dup_str(config->members[i].key), .enabled = true};
+            ServerConfig fresh = {.language = dup_str(config->members[i].key),
+                                  .enabled = true,
+                                  .runs_code = true}; // unknown: assume so
             array_push(&mgr->configs, fresh);
             c = &array_last(&mgr->configs);
         }
         c->enabled = json_bool(json_get(v, "enabled"), true);
         const JsonValue *command = json_get(v, "command");
         if (command && command->type == JSON_ARRAY) {
+            c->recipe = NULL;
             free_strings(&c->argv);
             for (u32 k = 0; k < command->item_count; k++)
                 array_push(&c->argv, dup_str(json_str(command->items[k], S(""))));
         }
-        free(c->init_options);
-        free(c->settings);
-        c->init_options = value_text(json_get(v, "initialization_options"));
-        c->settings = value_text(json_get(v, "settings"));
+        if (json_get(v, "initialization_options")) {
+            free(c->init_options);
+            c->init_options = value_text(json_get(v, "initialization_options"));
+        }
+        if (json_get(v, "settings")) {
+            free(c->settings);
+            c->settings = value_text(json_get(v, "settings"));
+        }
     }
     return true;
 }
@@ -1159,6 +1323,9 @@ void lsp_restart(LspManager *mgr) {
     for (usize i = 0; i < mgr->servers.len; i++) {
         LspServer *s = mgr->servers.items[i];
         if (s->process) shutdown_server(s);
+        install_free(s->installer); // look again: it may have been installed since
+        s->installer = NULL;
+        s->why[0] = 0;
         s->state = SERVER_DOWN;
         s->crashes = 0;
         s->restart_ns = 0;
@@ -1229,12 +1396,28 @@ bool lsp_doc_ready(const LspDoc *doc) {
     return doc && doc->open && doc->server->state == SERVER_READY;
 }
 
+static const char *server_doing(const LspServer *s) {
+    return s->state == SERVER_FAILED          ? (s->why[0] ? s->why : "stopped")
+           : s->state == SERVER_FINDING       ? s->why
+           : s->runs_code && !s->mgr->trusted ? "waiting for trust"
+           : s->state != SERVER_READY         ? "starting"
+                                              : s->progress;
+}
+
+u32 lsp_servers(const LspManager *mgr, Arena *arena, LspServerInfo **out) {
+    *out = arena_alloc_n(arena, LspServerInfo, MAX(mgr->servers.len, 1));
+    for (usize i = 0; i < mgr->servers.len; i++) {
+        const LspServer *s = mgr->servers.items[i];
+        (*out)[i] = (LspServerInfo){str_from_cstr(s->name), str_from_cstr(server_doing(s)),
+                                    s->state == SERVER_READY, s->state == SERVER_FAILED};
+    }
+    return (u32)mgr->servers.len;
+}
+
 Str lsp_doc_status(const LspDoc *doc, Arena *arena) {
     if (!doc) return S("");
     const LspServer *s = doc->server;
-    const char *what = s->state == SERVER_FAILED  ? "stopped"
-                       : s->state != SERVER_READY ? "starting"
-                                                  : s->progress;
+    const char *what = server_doing(s);
     return str_fmt(arena, "%s%s%s", s->name, *what ? ": " : "", what);
 }
 

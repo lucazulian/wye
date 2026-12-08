@@ -1,0 +1,78 @@
+# Phase 9: stage one change of two, commit from the panel, revert, branches.
+# Run with `make smoke-git`; @DIR@ is the folder of the run.
+wait 600
+key cmd-p
+text a.c
+key enter
+wait 600
+# two changes in one file, far apart
+key cmd-up
+text // first\n
+key cmd-down
+text // last\n
+key cmd-s
+wait 600
+shot @DIR@/marks.bmp
+wait 50
+# only the first is staged
+key cmd-up
+key cmd-y
+wait 800
+shot @DIR@/staged.bmp
+wait 50
+# the panel: write a message and commit what is staged
+action git-panel
+wait 400
+key tab
+text First change\n\nWith a body.
+wait 50
+shot @DIR@/panel.bmp
+wait 50
+key cmd-enter
+wait 1500
+# what is left shows in the project's diff
+action git-project-diff
+wait 1000
+shot @DIR@/diff.bmp
+wait 50
+key cmd-w
+# the rest, and the new file, from the panel
+action git-panel
+wait 400
+key cmd-y
+wait 800
+key tab
+text The rest
+key cmd-enter
+wait 1500
+# a change put back, and blame on a committed line
+key escape
+key cmd-up
+text oops
+wait 300
+key alt-cmd-z
+wait 200
+key cmd-s
+wait 1200
+shot @DIR@/blame.bmp
+wait 50
+# a change opened and closed from the keyboard
+text x
+wait 300
+key cmd-'
+wait 200
+shot @DIR@/peek.bmp
+wait 50
+key escape
+key cmd-z
+key cmd-s
+wait 900
+# a new branch
+action git-switch-branch
+wait 600
+text topic
+key enter
+wait 1000
+shot @DIR@/branch.bmp
+wait 50
+quit

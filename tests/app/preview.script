@@ -1,0 +1,46 @@
+# The image viewer and the Markdown preview. Run with `make smoke-preview`.
+wait 400
+# an image: zoom, pan, and nothing to edit or save
+key cmd-p
+text picture.png
+key enter
+wait 300
+text typed at an image
+key cmd-=
+key cmd-shift-0
+drag 500 300 560 340
+scroll 500 300 40
+key cmd-s
+# a preview beside the text: ticking a box edits the document
+key cmd-p
+text notes.md
+key enter
+key alt-cmd-v
+wait 300
+key cmd-down
+text - [ ] three\n
+wait 400
+key cmd-k
+wait 400
+key cmd-up
+wait 400
+click 761 65
+wait 400
+text typed at a preview
+key pagedown
+key cmd-k
+key cmd-s
+# in place, and back, with the button at the end of the tab bar
+click 703 14
+wait 300
+text typed at a preview
+click 703 14
+wait 100
+key cmd-shift-v
+wait 100
+key cmd-shift-v
+key cmd-up
+text # Title\n\n
+key cmd-s
+wait 200
+quit

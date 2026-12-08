@@ -1,5 +1,6 @@
 #include "test.h"
 
+#include "base/pool.h"
 #include "base/rng.h"
 #include "language/language.h"
 #include "platform/os.h"
@@ -37,9 +38,8 @@ TEST(language_registry) {
     CHECK_STR(language_name(registry_for_path(r, S("/x/Makefile"))), S("makefile"));
     CHECK(registry_for_path(r, S("notes.txt")) == NULL);
     CHECK(registry_for_path(r, S("no_extension")) == NULL);
-    // Make has no grammar here, only its conventions.
     const Language *make = registry_find(r, S("makefile"));
-    CHECK(!language_has_grammar(make) && language_settings(make).use_tabs == 1);
+    CHECK(language_has_grammar(make) && language_settings(make).use_tabs == 1);
     CHECK(language_has_grammar(registry_find(r, S("c"))));
     // Per-language settings override, also for a language Wye has never heard of.
     LanguageRegistry *own = registry_new(true);
@@ -343,6 +343,110 @@ TEST(syntax_background_parse) {
     buf_free(b);
 }
 
+// A big buffer whose background parse never reports back, so that everything
+// typed is colored by the spots.
+typedef struct Held {
+    LanguageRegistry *reg;
+    ThreadPool *pool;
+    const Language *lang;
+    Buffer *buf;
+    Syntax *syn;
+} Held;
+
+static Held held_new(const char *lang, const char *before, const char *item, u32 count,
+                     const char *after) {
+    Held h = {.reg = registry_new(true), .pool = pool_new(1)};
+    ByteBuf text = {0};
+    array_append(&text, (const u8 *)before, strlen(before));
+    for (u32 i = 0; i < count; i++) array_append(&text, (const u8 *)item, strlen(item));
+    array_append(&text, (const u8 *)after, strlen(after));
+    h.lang = registry_find(h.reg, str_from_cstr(lang));
+    h.buf = buf_new(1, (Str){(char *)text.items, text.len});
+    h.syn = syntax_new(h.buf, h.reg, h.lang, h.pool);
+    syntax_parse_now(h.syn);
+    array_free(&text);
+    return h;
+}
+
+static void held_free(Held *h) {
+    syntax_free(h->syn);
+    pool_wait_idle(h->pool);
+    pool_run_main(h->pool);
+    pool_free(h->pool);
+    buf_free(h->buf);
+    registry_free(h->reg);
+}
+
+// Bytes colored differently than by a tree of the whole text.
+static u32 held_wrong(Held *h, u32 start, u32 end) {
+    static u8 a[8192], b[8192];
+    ASSERT(end - start <= sizeof a);
+    Syntax *full = syntax_new(h->buf, h->reg, h->lang, NULL);
+    syntax_highlight(h->syn, start, end, a);
+    syntax_highlight(full, start, end, b);
+    u32 wrong = 0;
+    for (u32 i = 0; i < end - start; i++) wrong += a[i] != b[i];
+    syntax_free(full);
+    return wrong;
+}
+
+TEST(syntax_spots_color_what_is_typed) {
+    static const struct {
+        const char *lang, *before, *item, *after, *typed;
+    } cases[] = {
+        {"c", "", "int f(int a) {\n    return a; // c\n}\n\n", "",
+         "int value = compute(a, \"b\") + 3; // note\n"},
+        {"c", "#ifndef X_H\n#define X_H\n", "int f(int a) {\n    return a;\n}\n\n", "#endif\n",
+         "static const char *s = \"b\"; /* note */\n"},
+        {"cpp", "namespace a {\nclass B : C {\npublic:\n", "    int f() const { return 1; }\n",
+         "};\n}\n", "    auto g() { return \"x\"; } // note\n"},
+        {"python", "class A(B):\n", "    def f(self):\n        return 1\n\n", "",
+         "    def g(self):  # note\n        return \"x\"\n"},
+        {"json", "[\n", "  { \"id\": 1, \"on\": true },\n", "  {}\n]\n",
+         "  { \"new\": [1, null] },\n"},
+        {"markdown", "# T\n\n", "## Part\n\nSome *text*.\n\n```c\nint a;\n```\n\n", "",
+         "With **bold** and `code`\n\n"},
+    };
+    for (usize c = 0; c < ARRAY_LEN(cases); c++) {
+        u32 count = (u32)(60000 / strlen(cases[c].item));
+        Held h = held_new(cases[c].lang, cases[c].before, cases[c].item, count, cases[c].after);
+        u32 at = (u32)(strlen(cases[c].before) + strlen(cases[c].item) * (count / 2)), from = at;
+        // All of it typed while the tree still is that of the old text. (The
+        // sanitizers may make a spot too slow for its budget: not a failure.)
+        for (const char *t = cases[c].typed; *t; t++) {
+            buf_edit(h.buf, at, at, (Str){t, 1});
+            at++;
+            syntax_update(h.syn);
+            CHECK(syntax_is_stale(h.syn));
+        }
+        if (syntax_colors_are_current(h.syn)) CHECK_EQ(held_wrong(&h, from - 300, at + 300), 0);
+        held_free(&h);
+    }
+}
+
+TEST(syntax_spots_survive_any_edit) {
+    static const char *const bits[] = {"{",  "}",       "(",        "\"",           "/*", "*/",
+                                       "\n", "#if 1\n", "int x;\n", "\xE2\x82\xAC", "'",  "x"};
+    Rng rng = rng_seed(77);
+    Held h = held_new("c", "#ifndef X\n", "int f(int a) {\n    return a;\n}\n", 1500, "#endif\n");
+    static u8 styles[4098];
+    for (u32 i = 0; i < 400; i++) {
+        u32 len = buf_len(h.buf), start = rng_below(&rng, len + 1);
+        u32 end = MIN(len, start + rng_below(&rng, i % 50 ? 20 : 20000));
+        start = rope_clip(buf_text(h.buf), start, false);
+        end = MAX(start, rope_clip(buf_text(h.buf), end, false));
+        buf_edit(h.buf, start, end, str_from_cstr(bits[rng_below(&rng, ARRAY_LEN(bits))]));
+        if (i % 7 == 0) buf_undo(h.buf);
+        if (i % 11 == 0) syntax_parse_now(h.syn);
+        if (i % 3) syntax_update(h.syn);
+        u32 to = MIN(buf_len(h.buf), start + 4096), from = MIN(start, to);
+        styles[0] = styles[to - from + 1] = 0xAB;
+        syntax_highlight(h.syn, from, to, styles + 1);
+        CHECK(styles[0] == 0xAB && styles[to - from + 1] == 0xAB);
+    }
+    held_free(&h);
+}
+
 TEST(language_loaded_from_library) {
     LanguageRegistry *r = registry_new(false);
     CHECK_EQ(registry_count(r), 0);
@@ -401,14 +505,49 @@ TEST(syntax_parses_wye_sources) {
 TEST(language_all_queries_compile) {
     LanguageRegistry *r = registry_new(true);
     CHECK_EQ(registry_query_errors(r), 0);
-    CHECK(registry_count(r) >= 15);
-    static const char *paths[][2] = {
-        {"a.cpp", "cpp"},         {"a.hpp", "cpp"},          {"lib.rs", "rust"},
-        {"app.js", "javascript"}, {"app.jsx", "javascript"}, {"app.ts", "typescript"},
-        {"run.sh", "bash"},       {".zshrc", "bash"},        {"ci.yml", "yaml"},
-        {"Cargo.toml", "toml"},   {"Cargo.lock", "toml"},    {"lib/app.ex", "elixir"},
-        {"mix.exs", "elixir"},    {"mix.lock", "elixir"},    {"src/app.erl", "erlang"},
-        {"app.hrl", "erlang"}};
+    CHECK(registry_count(r) >= 20);
+    static const char *paths[][2] = {{"a.cpp", "cpp"},
+                                     {"a.hpp", "cpp"},
+                                     {"lib.rs", "rust"},
+                                     {"app.js", "javascript"},
+                                     {"app.jsx", "javascript"},
+                                     {"app.ts", "typescript"},
+                                     {"run.sh", "bash"},
+                                     {".zshrc", "bash"},
+                                     {"ci.yml", "yaml"},
+                                     {"Cargo.toml", "toml"},
+                                     {"Cargo.lock", "toml"},
+                                     {"lib/app.ex", "elixir"},
+                                     {"mix.exs", "elixir"},
+                                     {"mix.lock", "elixir"},
+                                     {"src/app.erl", "erlang"},
+                                     {"app.hrl", "erlang"},
+                                     {"init.lua", "lua"},
+                                     {"Main.hs", "haskell"},
+                                     {"a.ml", "ocaml"},
+                                     {"a.mli", "ocaml_interface"},
+                                     {"Main.lean", "lean"},
+                                     {"core.clj", "clojure"},
+                                     {"app.gleam", "gleam"},
+                                     {"plot.R", "r"},
+                                     {"main.roc", "roc"},
+                                     {"app.rb", "ruby"},
+                                     {"Gemfile", "ruby"},
+                                     {"main.zig", "zig"},
+                                     {"main.go", "go"},
+                                     {"go.mod", "gomod"},
+                                     {"Dockerfile", "dockerfile"},
+                                     {"Dockerfile.dev", "dockerfile"},
+                                     {"Makefile", "makefile"},
+                                     {"a.mk", "makefile"},
+                                     {"site.css", "css"},
+                                     {"a/package.json", "json"},
+                                     {"a/.wye/tasks.json", "jsonc"},
+                                     {".zed/settings.json", "jsonc"},
+                                     {"tsconfig.json", "jsonc"},
+                                     {"tsconfig.app.json", "jsonc"},
+                                     {"a.jsonc", "jsonc"},
+                                     {"a/x.wye/b.json", "json"}};
     for (usize i = 0; i < ARRAY_LEN(paths); i++) {
         const Language *lang = registry_for_path(r, str_from_cstr(paths[i][0]));
         CHECK(lang != NULL);
@@ -480,6 +619,101 @@ TEST(syntax_more_languages) {
          {"module", "%% Adds", "\"one\"", "case", "0, B"},
          {SYN_keyword, SYN_comment, SYN_string, SYN_keyword, SYN_number},
          "math"},
+        {"lua",
+         "-- Adds.\nlocal function add(a, b)\n    if a > 1 then\n        return a + 10\n    end\n"
+         "    local t = { x = \"two\" }\nend\n",
+         {"-- Adds", "function", "10", "\"two\"", "add"},
+         {SYN_comment, SYN_keyword, SYN_number, SYN_string, SYN_function},
+         "add"},
+        {"haskell",
+         "module Main where\n\n-- note\ndata Shape = Circle Double\n  | Square Double\n\n"
+         "main :: IO ()\nmain = do\n  let xs = [1, 42]\n  putStrLn \"hi\"\n",
+         {"module", "-- note", "Double", "42", "\"hi\"", "xs"},
+         {SYN_keyword, SYN_comment, SYN_type, SYN_number, SYN_string, SYN_variable},
+         "Shape"},
+        {"ocaml",
+         "(* Adds. *)\nmodule Shape = struct\n  type t = { w : int }\nend\nlet rec add a b =\n"
+         "  match a with\n  | 0 -> b\n  | n -> add (n - 12) b\nlet s = \"hi\"\n",
+         {"(* Adds", "module", "int", "12", "\"hi\"", "add"},
+         {SYN_comment, SYN_keyword, SYN_type, SYN_number, SYN_string, SYN_function},
+         "Shape"},
+        {"ocaml_interface",
+         "(** Adds. *)\nval add : int -> int\nmodule type S = sig\n  val x : int\nend\n",
+         {"(** Adds", "val", "add", "int"},
+         {SYN_comment, SYN_keyword, SYN_function, SYN_type},
+         "add"},
+        {"lean",
+         "/-- A point. -/\nstructure Point where\n  x : Nat\n\ndef add (a b : Nat) : Nat :=\n"
+         "  match a with\n  | 0 => b\n  | n + 1 => add n 42\n\ndef main : IO Unit := do\n"
+         "  IO.println \"hi\"\n",
+         {"/-- A", "structure", "Point", "42", "\"hi\"", "def"},
+         {SYN_comment, SYN_keyword, SYN_type, SYN_number, SYN_string, SYN_keyword},
+         "Point"},
+        {"clojure",
+         "(ns app.core)\n\n; note\n(defn add\n  [a b]\n  (let [x 42]\n    (println \"hi\" :key)\n  "
+         "  (+ a x)))\n",
+         {"ns", "; note", "defn", "add", "42", "\"hi\""},
+         {SYN_keyword, SYN_comment, SYN_keyword, SYN_function, SYN_number, SYN_string},
+         "app.core"},
+        {"gleam",
+         "import gleam/io\n\n// note\npub fn add(a: Int, b: Int) -> Int {\n  case a {\n    0 -> "
+         "b\n    _ -> a + 42\n  }\n}\n\nconst s = \"hi\"\n",
+         {"// note", "fn", "add", "Int", "42", "\"hi\""},
+         {SYN_comment, SYN_keyword, SYN_function, SYN_type, SYN_number, SYN_string},
+         "add"},
+        {"r",
+         "# note\nadd <- function(a, b = 42) {\n  if (a > 1) {\n    print(\"hi\")\n  }\n  a + "
+         "b\n}\n",
+         {"# note", "add", "function", "42", "if", "\"hi\""},
+         {SYN_comment, SYN_function, SYN_keyword, SYN_number, SYN_keyword, SYN_string},
+         "add"},
+        {"roc",
+         "module [add]\n\n# note\nadd = |a, b| {\n    x = 42\n    a + b + x\n}\n\ns = \"hi\"\n",
+         {"module", "# note", "42", "\"hi\""},
+         {SYN_keyword, SYN_comment, SYN_number, SYN_string},
+         "add"},
+        {"ruby",
+         "# note\nclass Point\n  def add(a)\n    @x = 42\n    puts \"hi\" if a == :ok\n  "
+         "end\nend\n",
+         {"# note", "class", "add", "42", "\"hi\"", ":ok"},
+         {SYN_comment, SYN_keyword, SYN_function, SYN_number, SYN_string, SYN_constant},
+         "Point"},
+        {"zig",
+         "const std = @import(\"std\");\n\n// note\npub fn add(a: u32) u32 {\n    const x = 42;\n  "
+         "  return a + x;\n}\n\nconst Point = struct {\n    y: f32,\n};\n",
+         {"\"std\"", "// note", "fn", "add", "u32", "42"},
+         {SYN_string, SYN_comment, SYN_keyword, SYN_function, SYN_type, SYN_number},
+         "add"},
+        {"go",
+         "package main\n\n// note\nfunc add(a int) int {\n	x := 42\n	return a + "
+         "x\n}\n\ntype Point struct {\n	Y string\n}\n\nvar s = \"hi\"\n",
+         {"package", "// note", "add", "int", "42", "\"hi\""},
+         {SYN_keyword, SYN_comment, SYN_function, SYN_type, SYN_number, SYN_string},
+         "add"},
+        {"gomod",
+         "module example.com/app\n\ngo 1.22\n\nrequire (\n	golang.org/x/text v0.3.0 // "
+         "note\n)\n",
+         {"module", "v0.3.0", "// note"},
+         {SYN_keyword, SYN_string, SYN_comment},
+         "example.com/app"},
+        {"dockerfile",
+         "# note\nFROM debian:12 AS base\nENV A=\"hi\"\nRUN if true; then \\\n    echo one; "
+         "fi\nCOPY . /app\n",
+         {"# note", "FROM", "\"hi\"", "if true", "then"},
+         {SYN_comment, SYN_keyword, SYN_string, SYN_keyword, SYN_keyword},
+         "base"},
+        {"makefile",
+         "# note\nCC := clang\nall: main.o\n	@$(CC) -o app main.o\n\nifeq ($(CC),gcc)\nX = "
+         "1\nendif\n",
+         {"# note", "all", "ifeq"},
+         {SYN_comment, SYN_function, SYN_keyword},
+         "all"},
+        {"css",
+         "/* note */\n.box > a:hover {\n  color: #fff;\n  margin: 42px;\n  content: "
+         "\"hi\";\n}\n@media print {\n  a { top: 0; }\n}\n",
+         {"/* note", "color", "42", "\"hi\"", "@media"},
+         {SYN_comment, SYN_property, SYN_number, SYN_string, SYN_keyword},
+         ".box > a:hover"},
     };
     Arena *a = arena_new(0);
     for (usize i = 0; i < ARRAY_LEN(cases); i++) {

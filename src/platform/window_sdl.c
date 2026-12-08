@@ -1,5 +1,6 @@
 #include "platform/window_internal.h"
 
+#include "base/png.h"
 #include "platform/os.h"
 
 #include <SDL3/SDL.h>
@@ -424,6 +425,21 @@ static bool xdg_trash(const char *path) {
     return true;
 }
 #endif
+
+u8 *platform_decode_image(Str data, int *width, int *height) {
+    if (png_is(data)) return png_decode(data, width, height);
+#ifdef __APPLE__
+    return cocoa_decode_image(data.ptr, data.len, width, height);
+#else
+    return NULL;
+#endif
+}
+
+void window_open_url(Window *w, const char *url) {
+    bool web =
+        !strncmp(url, "http://", 7) || !strncmp(url, "https://", 8) || !strncmp(url, "mailto:", 7);
+    if (web && !is_hidden(w)) SDL_OpenURL(url);
+}
 
 bool platform_trash(const char *path) {
     const char *dir = getenv("WYE_TRASH_DIR");

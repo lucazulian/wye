@@ -1,0 +1,771 @@
+// Terminals, in a dock below the editors, and the tasks that run in them.
+#include "app/app.h"
+
+#include "base/utf8.h"
+#include "platform/os.h"
+#include "platform/pty.h"
+#include "term/keys.h"
+#include "term/term.h"
+#include "workspace/tasks.h"
+
+#include <errno.h>
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+#define SCROLLBACK 10000
+#define FEED_PER_FRAME KB(256) // a flood of output must not freeze the window
+
+// A place in the output that stays put while more arrives: lines are counted
+// from the oldest one kept.
+typedef struct TermPlace {
+    i64 line;
+    u32 col;
+} TermPlace;
+
+struct TermView {
+    Term *term;
+    Pty *pty;
+    ByteBuf pending;
+    usize fed;
+    char *label; // the task it runs; NULL for a shell
+    char title[64];
+    char cwd[1024];
+    bool ended;
+    i32 scroll; // lines up from the end
+    u32 last_scrollback;
+    u64 generation;
+    bool selecting, has_selection;
+    TermPlace from, to;
+    u32 held; // mouse button reported to the program, + 1
+    u32 cols, rows;
+};
+
+static f32 px(const App *app, f32 points) {
+    return roundf(points * app->scale);
+}
+
+// --- life -------------------------------------------------------------------------------
+
+static void on_write(void *user, const u8 *data, usize len) {
+    TermView *v = user;
+    if (v->pty) pty_write(v->pty, data, len);
+}
+
+static void on_title(void *user, Str title) {
+    TermView *v = user;
+    if (title.len) snprintf(v->title, sizeof v->title, "%.*s", (int)MIN(title.len, 40), title.ptr);
+    while (*v->title && !utf8_valid(str_from_cstr(v->title))) v->title[strlen(v->title) - 1] = 0;
+}
+
+static void wake(void *user) {
+    window_wake(((App *)user)->window);
+}
+
+void terminal_free(Tab *t) {
+    TermView *v = t->term;
+    if (!v) return;
+    pty_free(v->pty);
+    term_free(v->term);
+    array_free(&v->pending);
+    free(v->label);
+    free(v);
+    t->term = NULL;
+}
+
+static void set_title(Tab *t, const char *title) {
+    if (!strcmp(t->od->title, title)) return;
+    free(t->od->title);
+    t->od->title = strdup(title);
+}
+
+static const char *shell_path(void) {
+    const char *shell = getenv("SHELL");
+    return shell && *shell == '/' ? shell : "/bin/sh";
+}
+
+static Tab *start(App *app, const char *label, char *const argv[], const char *cwd,
+                  char *const env[]) {
+    const char *name = strrchr(argv[0], '/');
+    OpenDoc *od = app_add_virtual(app, doc_new(1), label ? label : name ? name + 1 : argv[0]);
+    Tab *t = app_dock_tab(app, od);
+    t->kind = TAB_TERMINAL;
+    TermView *v = calloc(1, sizeof *v);
+    ASSERT(v);
+    t->term = v;
+    v->cols = 80;
+    v->rows = 24;
+    v->label = label ? strdup(label) : NULL;
+    snprintf(v->cwd, sizeof v->cwd, "%s", cwd);
+    v->term = term_new(v->cols, v->rows, SCROLLBACK,
+                       (TermCallbacks){.user = v, .write = on_write, .title = on_title});
+    v->pty = pty_start(argv, cwd, env, v->cols, v->rows, wake, app);
+    if (!v->pty) {
+        char text[256];
+        int n = snprintf(text, sizeof text, "cannot start %s: %s\r\n", argv[0], strerror(errno));
+        term_feed(v->term, (u8 *)text, (usize)n);
+        v->ended = true;
+    }
+    app->focus = FOCUS_EDITOR;
+    return t;
+}
+
+static Tab *new_shell(App *app, const char *cwd) {
+    char *argv[] = {(char *)shell_path(), "-l", NULL};
+    return start(app, NULL, argv, cwd, NULL);
+}
+
+void terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]) {
+    // Running a task again takes the place of its last run.
+    Pane *d = app->dock;
+    for (usize i = 0; i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (!v || !v->label || strcmp(v->label, label) != 0 || !v->ended) continue;
+        app_close_tab(app, d, (u32)i, true);
+        break;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    char *argv[] = {(char *)shell_path(), "-lc", str_cstr(scratch.arena, command), NULL};
+    Tab *t = start(app, label, argv, cwd, env);
+    Str echo = str_fmt(scratch.arena, "\x1b[2m$ %.*s\x1b[0m\r\n", STR_ARG(command));
+    term_feed(t->term->term, (const u8 *)echo.ptr, echo.len);
+    scratch_end(scratch);
+}
+
+void terminal_tick(App *app) {
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        Tab *t = d->tabs.items[i];
+        TermView *v = t->term;
+        if (!v || v->ended) continue;
+        bool open = v->pending.len > v->fed || pty_read(v->pty, &v->pending);
+        usize n = MIN(v->pending.len - v->fed, FEED_PER_FRAME);
+        if (n) term_feed(v->term, v->pending.items + v->fed, n);
+        v->fed += n;
+        if (v->fed == v->pending.len) {
+            array_clear(&v->pending);
+            v->fed = 0;
+        } else {
+            app->dirty = true; // more in the next frame
+        }
+        // Someone reading further up is not moved by new lines.
+        u32 sb = term_scrollback_count(v->term);
+        if (v->scroll > 0 && sb > v->last_scrollback) v->scroll += (i32)(sb - v->last_scrollback);
+        v->last_scrollback = sb;
+        v->scroll = CLAMP(v->scroll, 0, (i32)sb);
+        if (term_generation(v->term) != v->generation) {
+            v->generation = term_generation(v->term);
+            app->dirty = true;
+        }
+        if (!v->label && v->title[0]) set_title(t, v->title);
+        if (open) continue;
+        v->ended = true;
+        app->dirty = true;
+        int code = pty_exit_code(v->pty);
+        if (!v->label && code == 0) { // "exit" closes the tab, as everywhere
+            app_close_tab(app, d, (u32)i, true);
+            return;
+        }
+        char text[96];
+        int len = snprintf(text, sizeof text, "\r\n\x1b[%dm[%s %d]\x1b[0m", code ? 31 : 32,
+                           "finished with code", code);
+        term_feed(v->term, (u8 *)text, (usize)len);
+        snprintf(text, sizeof text, "%s %s", code ? "x" : "ok", v->label ? v->label : t->od->title);
+        set_title(t, text);
+        if (v->label) app_set_status(app, "%s: %s (%d)", v->label, code ? "failed" : "done", code);
+    }
+}
+
+// --- geometry ---------------------------------------------------------------------------
+
+static void cell_size(App *app, f32 *w, f32 *h) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    *w = m.space_width;
+    *h = m.line_height;
+}
+
+void terminal_layout(App *app, Tab *t, RectF area) {
+    TermView *v = t->term;
+    f32 cw, ch;
+    cell_size(app, &cw, &ch);
+    t->view.area = area;
+    u32 cols = (u32)CLAMP((area.w - px(app, 20)) / cw, 2, 1000);
+    u32 rows = (u32)CLAMP((area.h - px(app, 8)) / ch, 1, 500);
+    if (cols == v->cols && rows == v->rows) return;
+    v->cols = cols;
+    v->rows = rows;
+    term_resize(v->term, cols, rows);
+    v->last_scrollback = term_scrollback_count(v->term);
+    if (v->pty && !v->ended) pty_resize(v->pty, cols, rows);
+}
+
+static f32 left_of(const App *app, const Tab *t) {
+    return roundf(t->view.area.x + px(app, 10));
+}
+static f32 top_of(const App *app, const Tab *t) {
+    return roundf(t->view.area.y + px(app, 4));
+}
+
+// The cell under a point, and its line counted from the oldest.
+static TermPlace place_at(App *app, const Tab *t, f32 x, f32 y, u32 *row) {
+    const TermView *v = t->term;
+    f32 cw, ch;
+    cell_size(app, &cw, &ch);
+    i32 r = (i32)CLAMP(floorf((y - top_of(app, t)) / ch), 0, (f32)v->rows - 1);
+    u32 c = (u32)CLAMP(floorf((x - left_of(app, t)) / cw), 0, (f32)v->cols - 1);
+    if (row) *row = (u32)r;
+    return (TermPlace){(i64)term_scrollback_count(v->term) - v->scroll + r, c};
+}
+
+static bool selection(const TermView *v, TermPlace *a, TermPlace *b) {
+    if (!v->has_selection) return false;
+    bool swap =
+        v->to.line < v->from.line || (v->to.line == v->from.line && v->to.col < v->from.col);
+    *a = swap ? v->to : v->from;
+    *b = swap ? v->from : v->to;
+    return true;
+}
+
+static Str selected_text(const TermView *v, Arena *arena) {
+    TermPlace a, b;
+    if (!selection(v, &a, &b)) return S("");
+    i32 sb = (i32)term_scrollback_count(v->term);
+    ByteBuf out = {0};
+    term_copy_text(v->term, (i32)a.line - sb, a.col, (i32)b.line - sb, b.col, &out);
+    Str s = str_dup(arena, (Str){(char *)out.items, out.len});
+    array_free(&out);
+    return s;
+}
+
+// --- drawing ------------------------------------------------------------------------------
+
+static Color ansi(u32 i) {
+    const Color c[16] = {
+        g_theme.tab_inactive, g_theme.bad,         g_theme.good,         g_theme.warn,
+        g_theme.accent,       g_theme.syn_keyword, g_theme.syn_operator, g_theme.text,
+        g_theme.dim,          g_theme.bad,         g_theme.good,         g_theme.warn,
+        g_theme.accent,       g_theme.syn_keyword, g_theme.syn_operator, g_theme.text};
+    return c[i & 15];
+}
+
+static Color term_color(TermColor c, Color normal) {
+    if (c.kind == 0) return normal;
+    if (c.kind == 2) return (Color){c.r / 255.0f, c.g / 255.0f, c.b / 255.0f, 1};
+    if (c.r < 16) return ansi(c.r);
+    if (c.r >= 232) {
+        f32 v = (f32)(8 + (c.r - 232) * 10) / 255;
+        return (Color){v, v, v, 1};
+    }
+    u32 i = c.r - 16u, part[3] = {i / 36, i / 6 % 6, i % 6};
+    f32 v[3];
+    for (int k = 0; k < 3; k++) v[k] = part[k] ? (f32)(55 + part[k] * 40) / 255 : 0;
+    return (Color){v[0], v[1], v[2], 1};
+}
+
+// Lines and blocks are drawn, not taken from the font: they must meet from
+// one cell to the next. Arms: up, right, down, left; 1 light, 2 heavy.
+static bool draw_shape(Renderer *r, u32 cp, f32 x, f32 y, f32 w, f32 h, Color c) {
+    static const struct {
+        u16 cp;
+        u8 arm[4];
+    } lines[] = {{0x2500, {0, 1, 0, 1}}, {0x2501, {0, 2, 0, 2}}, {0x2502, {1, 0, 1, 0}},
+                 {0x2503, {2, 0, 2, 0}}, {0x250C, {0, 1, 1, 0}}, {0x250F, {0, 2, 2, 0}},
+                 {0x2510, {0, 0, 1, 1}}, {0x2513, {0, 0, 2, 2}}, {0x2514, {1, 1, 0, 0}},
+                 {0x2517, {2, 2, 0, 0}}, {0x2518, {1, 0, 0, 1}}, {0x251B, {2, 0, 0, 2}},
+                 {0x251C, {1, 1, 1, 0}}, {0x2523, {2, 2, 2, 0}}, {0x2524, {1, 0, 1, 1}},
+                 {0x252B, {2, 0, 2, 2}}, {0x252C, {0, 1, 1, 1}}, {0x2533, {0, 2, 2, 2}},
+                 {0x2534, {1, 1, 0, 1}}, {0x253B, {2, 2, 0, 2}}, {0x253C, {1, 1, 1, 1}},
+                 {0x254B, {2, 2, 2, 2}}, {0x2550, {0, 2, 0, 2}}, {0x2551, {2, 0, 2, 0}},
+                 {0x2554, {0, 2, 2, 0}}, {0x2557, {0, 0, 2, 2}}, {0x255A, {2, 2, 0, 0}},
+                 {0x255D, {2, 0, 0, 2}}, {0x2560, {2, 2, 2, 0}}, {0x2563, {2, 0, 2, 2}},
+                 {0x2566, {0, 2, 2, 2}}, {0x2569, {2, 2, 0, 2}}, {0x256C, {2, 2, 2, 2}},
+                 {0x256D, {0, 1, 1, 0}}, {0x256E, {0, 0, 1, 1}}, {0x256F, {1, 0, 0, 1}},
+                 {0x2570, {1, 1, 0, 0}}, {0x2574, {0, 0, 0, 1}}, {0x2575, {1, 0, 0, 0}},
+                 {0x2576, {0, 1, 0, 0}}, {0x2577, {0, 0, 1, 0}}};
+    if (cp < 0x2500 || cp > 0x259F) return false;
+    for (usize i = 0; i < ARRAY_LEN(lines); i++) {
+        if (lines[i].cp != cp) continue;
+        f32 thin = MAX(1, roundf(w / 9)), cx = roundf(x + w * 0.5f), cy = roundf(y + h * 0.5f);
+        for (int a = 0; a < 4; a++) {
+            f32 t = thin * lines[i].arm[a], o = floorf(t * 0.5f);
+            if (t == 0) continue;
+            if (a == 0) gfx_rect(r, (RectF){cx - o, y, t, cy - o + t - y}, c);
+            if (a == 1) gfx_rect(r, (RectF){cx - o, cy - o, x + w - cx + o, t}, c);
+            if (a == 2) gfx_rect(r, (RectF){cx - o, cy - o, t, y + h - cy + o}, c);
+            if (a == 3) gfx_rect(r, (RectF){x, cy - o, cx - o + t - x, t}, c);
+        }
+        return true;
+    }
+    if (cp < 0x2580) return false;
+    if (cp == 0x2580) {
+        gfx_rect(r, (RectF){x, y, w, roundf(h / 2)}, c);
+    } else if (cp <= 0x2588) {
+        f32 part = roundf(h * (f32)(cp - 0x2580) / 8);
+        gfx_rect(r, (RectF){x, y + h - part, w, part}, c);
+    } else if (cp <= 0x258F) {
+        gfx_rect(r, (RectF){x, y, roundf(w * (f32)(0x2590 - cp) / 8), h}, c);
+    } else if (cp == 0x2590) {
+        gfx_rect(r, (RectF){x + roundf(w / 2), y, w - roundf(w / 2), h}, c);
+    } else if (cp <= 0x2593) {
+        gfx_rect(r, (RectF){x, y, w, h}, color_alpha(c, 0.25f * (f32)(cp - 0x2590)));
+    } else if (cp == 0x2594) {
+        gfx_rect(r, (RectF){x, y, w, roundf(h / 8)}, c);
+    } else if (cp == 0x2595) {
+        gfx_rect(r, (RectF){x + w - roundf(w / 8), y, roundf(w / 8), h}, c);
+    } else {
+        // Quarters: upper left, upper right, lower left, lower right.
+        static const u8 quarters[] = {4, 8, 1, 13, 9, 7, 11, 2, 6, 14};
+        for (int q = 0; q < 4; q++)
+            if (quarters[cp - 0x2596] >> q & 1)
+                gfx_rect(r,
+                         (RectF){x + (f32)(q % 2) * roundf(w / 2), y + (f32)(q / 2) * roundf(h / 2),
+                                 q % 2 ? w - roundf(w / 2) : roundf(w / 2),
+                                 q / 2 ? h - roundf(h / 2) : roundf(h / 2)},
+                         c);
+    }
+    return true;
+}
+
+static void cell_colors(const TermCell *c, Color *fg, Color *bg, bool *filled) {
+    Color f = term_color(c->fg, g_theme.text), b = term_color(c->bg, g_theme.background);
+    // Bold has always meant the bright one of the first eight colors.
+    if ((c->attrs & TERM_BOLD) && c->fg.kind == 1 && c->fg.r == 0) f = ansi(8);
+    if (c->attrs & TERM_DIM) f = color_alpha(f, 0.6f);
+    bool inverse = c->attrs & TERM_INVERSE;
+    *fg = inverse ? b : f;
+    *bg = inverse ? f : b;
+    *filled = inverse || c->bg.kind != 0;
+}
+
+void terminal_draw(App *app, Tab *t, bool focused) {
+    TermView *v = t->term;
+    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->fonts);
+    f32 cw, ch, left = left_of(app, t), top = top_of(app, t);
+    cell_size(app, &cw, &ch);
+    RectF area = t->view.area;
+    gfx_clip(r, &area);
+    u32 ccol, crow;
+    bool cursor_on;
+    term_cursor(v->term, &ccol, &crow, &cursor_on);
+    cursor_on &= !v->ended;
+    TermPlace sa, sb;
+    bool selected = selection(v, &sa, &sb);
+    i64 first = (i64)term_scrollback_count(v->term) - v->scroll;
+    u32 shape = term_cursor_shape(v->term);
+    for (u32 row = 0; row < v->rows; row++) {
+        const TermCell *cells = term_row(v->term, (i32)row - v->scroll);
+        if (!cells) continue;
+        f32 y = top + (f32)row * ch;
+        // Backgrounds, joined into runs so no seams show.
+        for (u32 c = 0; c < v->cols;) {
+            Color fg, bg, f2, b2;
+            bool fill, fill2;
+            cell_colors(&cells[c], &fg, &bg, &fill);
+            u32 n = c + 1;
+            for (; n < v->cols; n++) {
+                cell_colors(&cells[n], &f2, &b2, &fill2);
+                if (fill2 != fill || memcmp(&b2, &bg, sizeof bg) != 0) break;
+            }
+            f32 x0 = roundf(left + (f32)c * cw), x1 = roundf(left + (f32)n * cw);
+            if (fill) gfx_rect(r, (RectF){x0, y, x1 - x0, ch}, bg);
+            c = n;
+        }
+        i64 line = first + row;
+        if (selected && line >= sa.line && line <= sb.line) {
+            u32 a = line == sa.line ? sa.col : 0, b = line == sb.line ? sb.col + 1 : v->cols;
+            gfx_rect(r, (RectF){roundf(left + (f32)a * cw), y, roundf((f32)(b - a) * cw), ch},
+                     g_theme.selection);
+        }
+        bool here = cursor_on && row == crow + (u32)v->scroll;
+        bool block = here && focused && shape <= 2;
+        if (block)
+            gfx_rect(r, (RectF){roundf(left + (f32)ccol * cw), y, roundf(cw), ch}, g_theme.cursor);
+        for (u32 c = 0; c < v->cols;) {
+            const TermCell *cell = &cells[c];
+            f32 x = roundf(left + (f32)c * cw), w = roundf(left + (f32)(c + 1) * cw) - x;
+            u32 n = c + 1;
+            Color fg, bg;
+            bool fill;
+            cell_colors(cell, &fg, &bg, &fill);
+            if (block && c == ccol) fg = g_theme.background;
+            char text[512];
+            usize len = 0;
+            if (cell->cp > ' ' && cell->cp < 127) {
+                // Plain characters alike are drawn together.
+                text[len++] = (char)cell->cp;
+                for (; n < v->cols && len < sizeof text && !(block && (c == ccol || n == ccol));
+                     n++) {
+                    const TermCell *o = &cells[n];
+                    if (o->cp < ' ' || o->cp >= 127 || o->combining[0] || o->attrs != cell->attrs ||
+                        memcmp(&o->fg, &cell->fg, sizeof o->fg) ||
+                        memcmp(&o->bg, &cell->bg, sizeof o->bg))
+                        break;
+                    text[len++] = (char)o->cp;
+                }
+            } else if (cell->cp > ' ' && !draw_shape(r, cell->cp, x, y, w, ch, fg)) {
+                len = utf8_encode(cell->cp, (u8 *)text);
+                for (int k = 0; k < 2 && cell->combining[k]; k++)
+                    len += utf8_encode(cell->combining[k], (u8 *)text + len);
+                if (cell->attrs & TERM_WIDE) n++;
+            }
+            u32 style = (cell->attrs & TERM_BOLD ? FONT_BOLD : 0) |
+                        (cell->attrs & TERM_ITALIC ? FONT_ITALIC : 0);
+            if (len)
+                draw_text_styled(r, app->fonts, (Str){text, len}, x, y + m.baseline, fg, area.x,
+                                 area.x + area.w, style);
+            f32 run_w = roundf((f32)(n - c) * cw), thin = MAX(1, px(app, 1));
+            if (cell->attrs & TERM_UNDERLINE)
+                gfx_rect(r, (RectF){x, y + m.baseline + px(app, 2), run_w, thin}, fg);
+            if (cell->attrs & TERM_STRIKE)
+                gfx_rect(r, (RectF){x, y + roundf(ch * 0.5f), run_w, thin}, fg);
+            c = n;
+        }
+        if (here && !block) {
+            RectF box = {roundf(left + (f32)ccol * cw), y, roundf(cw), ch};
+            f32 thin = MAX(1, px(app, 1));
+            if (!focused)
+                gfx_rect_styled(r, box, (Color){0, 0, 0, 0}, 0, thin, g_theme.cursor);
+            else if (shape <= 4)
+                gfx_rect(r, (RectF){box.x, box.y + box.h - 2 * thin, box.w, 2 * thin},
+                         g_theme.cursor);
+            else
+                gfx_rect(r, (RectF){box.x, box.y, 2 * thin, box.h}, g_theme.cursor);
+        }
+    }
+    u32 total = term_scrollback_count(v->term);
+    if (v->scroll > 0 && total) {
+        f32 thumb = MAX(px(app, 24), area.h * (f32)v->rows / (f32)(total + v->rows)),
+            w = px(app, 8);
+        f32 at = (area.h - thumb) * (1 - (f32)v->scroll / (f32)total);
+        gfx_rect_styled(r, (RectF){area.x + area.w - w - px(app, 3), area.y + at, w, thumb},
+                        g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
+    }
+    if (focused && cursor_on) {
+        t->view.cursor_x = left + (f32)ccol * cw;
+        t->view.cursor_y = top + (f32)crow * ch;
+    }
+    gfx_clip(r, NULL);
+}
+
+// --- input --------------------------------------------------------------------------------
+
+static void send(TermView *v, const char *data, usize len) {
+    if (!v->pty || v->ended || !len) return;
+    v->scroll = 0;
+    v->has_selection = false;
+    pty_write(v->pty, data, len);
+}
+
+void terminal_text(Tab *t, Str text) {
+    send(t->term, text.ptr, text.len);
+}
+
+bool terminal_key(Tab *t, u32 mods, u32 key) {
+    char out[TERM_KEY_MAX];
+    u32 n = term_encode_key(key, mods, term_app_cursor_keys(t->term->term), out);
+    send(t->term, out, n);
+    return n > 0;
+}
+
+static void paste(TermView *v, Str s) {
+    ByteBuf b = {0};
+    bool bracketed = term_bracketed_paste(v->term);
+    if (bracketed) array_append(&b, (const u8 *)"\x1b[200~", 6);
+    for (usize i = 0; i < s.len; i++) {
+        // An escape in the text could end the paste early and type commands.
+        if (s.ptr[i] == 0x1b) continue;
+        array_push(&b, (u8)(s.ptr[i] == '\n' ? '\r' : s.ptr[i]));
+    }
+    if (bracketed) array_append(&b, (const u8 *)"\x1b[201~", 6);
+    send(v, (char *)b.items, b.len);
+    array_free(&b);
+}
+
+// Word under the pointer, as the shell would print a path or an address.
+static Str word_at(const TermView *v, TermPlace p, Arena *arena, u32 *from, u32 *to) {
+    const TermCell *cells = term_row(v->term, (i32)(p.line - (i64)term_scrollback_count(v->term)));
+    *from = *to = p.col;
+    if (!cells) return S("");
+#define WORD(c)                                                                                    \
+    (cells[c].cp > ' ' && cells[c].cp < 127 && !strchr("\"'`()[]{}<>|,;", (int)cells[c].cp))
+    if (!WORD(p.col)) return S("");
+    while (*from > 0 && WORD(*from - 1)) (*from)--;
+    while (*to + 1 < v->cols && WORD(*to + 1)) (*to)++;
+#undef WORD
+    char *s = arena_push(arena, *to - *from + 2, 1);
+    for (u32 i = *from; i <= *to; i++) s[i - *from] = (char)cells[i].cp;
+    return (Str){s, *to - *from + 1};
+}
+
+// "src/a.c:12:3" opens the file there; an address opens in the browser.
+static bool follow(App *app, Tab *t, Str word) {
+    ArenaMark scratch = scratch_begin(NULL);
+    bool done = true;
+    while (word.len && strchr(".:", word.ptr[word.len - 1])) word.len--;
+    if (str_starts_with(word, S("http://")) || str_starts_with(word, S("https://"))) {
+        window_open_url(app->window, str_cstr(scratch.arena, word));
+    } else {
+        u32 at[2] = {0, 0};
+        usize colon = str_find_char(word, ':');
+        Str path = str_sub(word, 0, MIN(colon, word.len));
+        if (colon != STR_NPOS)
+            sscanf(str_cstr(scratch.arena, str_sub(word, colon + 1, word.len)), "%u:%u", &at[0],
+                   &at[1]);
+        Str full = path.len && path.ptr[0] == '/'
+                       ? path
+                       : str_fmt(scratch.arena, "%s/%.*s", t->term->cwd, STR_ARG(path));
+        char *z = str_cstr(scratch.arena, full);
+        FileInfo info = os_file_info(z);
+        done = path.len && info.exists && !info.is_dir;
+        Tab *opened = done ? app_open_path(app, z) : NULL;
+        if (opened && at[0]) {
+            const Rope *rope = buf_text(opened->od->doc->buf);
+            editor_set_cursor(opened->ed, rope_point_to_offset(
+                                              rope, (TextPoint){at[0] - 1, at[1] ? at[1] - 1 : 0}));
+        }
+    }
+    scratch_end(scratch);
+    return done;
+}
+
+static bool report_mouse(App *app, Tab *t, const Event *ev, u32 button, bool press) {
+    TermView *v = t->term;
+    if (!term_mouse_mode(v->term) || v->ended || v->scroll || (ev->mods & MOD_SHIFT)) return false;
+    u32 row;
+    TermPlace p = place_at(app, t, ev->x, ev->y, &row);
+    char out[32];
+    u32 n = term_encode_mouse(button, press, 0, p.col, row, term_mouse_sgr(v->term), out);
+    if (n && v->pty) pty_write(v->pty, out, n);
+    return true;
+}
+
+void terminal_mouse(App *app, Tab *t, const Event *ev) {
+    TermView *v = t->term;
+    if (ev->kind == EV_SCROLL) {
+        f32 cw, ch;
+        cell_size(app, &cw, &ch);
+        static f32 rest;
+        rest += ev->scroll_y / ch;
+        i32 lines = (i32)rest;
+        rest -= (f32)lines;
+        for (i32 i = 0; i < abs(lines) && i < 20; i++) {
+            if (report_mouse(app, t, ev, lines < 0 ? 64 : 65, true)) continue;
+            // Full-screen programs without mouse support get arrow keys.
+            if (term_alt_screen(v->term))
+                terminal_key(t, 0, lines < 0 ? KEY_UP : KEY_DOWN);
+            else
+                v->scroll =
+                    CLAMP(v->scroll - (lines > 0 ? 1 : -1), 0, (i32)term_scrollback_count(v->term));
+        }
+        return;
+    }
+    if (ev->kind == EV_MOUSE_DOWN) {
+        TermPlace p = place_at(app, t, ev->x, ev->y, NULL);
+        ArenaMark scratch = scratch_begin(NULL);
+        u32 a, b;
+        Str word = word_at(v, p, scratch.arena, &a, &b);
+        bool link = ev->mods & (MOD_SUPER | MOD_CTRL);
+        if (link && word.len && follow(app, t, word)) {
+            scratch_end(scratch);
+            return;
+        }
+        scratch_end(scratch);
+        u32 button = ev->button == 1 ? 0 : ev->button == 2 ? 1 : 2;
+        if (report_mouse(app, t, ev, button, true)) {
+            v->held = button + 1;
+            return;
+        }
+        v->selecting = true;
+        v->from = v->to = p;
+        v->has_selection = ev->clicks > 1;
+        if (ev->clicks == 2) v->from.col = a, v->to.col = b;
+        if (ev->clicks == 3) v->from.col = 0, v->to.col = v->cols - 1;
+    } else if (ev->kind == EV_MOUSE_MOVE) {
+        if (v->held && term_mouse_mode(v->term) >= 1002)
+            report_mouse(app, t, ev, v->held - 1 + 32, true);
+        if (!v->selecting) return;
+        if (ev->y < t->view.area.y)
+            v->scroll = MIN(v->scroll + 1, (i32)term_scrollback_count(v->term));
+        if (ev->y > t->view.area.y + t->view.area.h) v->scroll = MAX(v->scroll - 1, 0);
+        v->to = place_at(app, t, ev->x, ev->y, NULL);
+        v->has_selection |= v->to.col != v->from.col || v->to.line != v->from.line;
+    } else if (ev->kind == EV_MOUSE_UP) {
+        if (v->held) report_mouse(app, t, ev, v->held - 1, false);
+        v->held = 0;
+        v->selecting = false;
+    }
+}
+
+// --- actions --------------------------------------------------------------------------------
+
+static void load_tasks(App *app, Arena *arena, Tasks *tasks) {
+    const char *paths[] = {
+        str_cstr(arena, str_fmt(arena, "%s/.wye/tasks.json", app->root)),
+        str_cstr(arena, str_fmt(arena, "%.*s/tasks.json", STR_ARG(config_dir(arena))))};
+    for (int i = 0; i < 2; i++) {
+        Str json, error = {0};
+        if (os_read_file(arena, paths[i], &json) && !tasks_load(tasks, json, i == 0, arena, &error))
+            app_set_status(app, "%s: %.*s", paths[i], STR_ARG(error));
+    }
+}
+
+// What is being edited, for the commands that want to know.
+static char **task_env(App *app, Arena *arena, const Task *task) {
+    char **env = arena_alloc_n(arena, char *, (task ? task->env.len : 0) + 8);
+    u32 n = 0;
+    env[n++] = str_cstr(arena, str_fmt(arena, "WYE_ROOT=%s", app->root));
+    Tab *t = app->last_pane && app->last_pane->tabs.len
+                 ? app->last_pane->tabs.items[app->last_pane->active]
+                 : NULL;
+    if (app_text_tab(app)) t = app_text_tab(app);
+    if (t && t->kind == TAB_TEXT) {
+        u32 at;
+        OpenDoc *od = multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at);
+        if (od && od->path) {
+            TextPoint p = rope_offset_to_point(buf_text(od->doc->buf), at);
+            env[n++] = str_cstr(arena, str_fmt(arena, "WYE_FILE=%s", od->path));
+            env[n++] = str_cstr(arena, str_fmt(arena, "WYE_ROW=%u", p.row + 1));
+            env[n++] = str_cstr(arena, str_fmt(arena, "WYE_COLUMN=%u", p.col + 1));
+        }
+        SelRange s = editor_primary(t->ed);
+        env[n++] = str_cstr(arena, str_fmt(arena, "WYE_SELECTED_TEXT=%.*s",
+                                           STR_ARG(editor_text(t->ed, arena, s.start,
+                                                               MIN(s.end, s.start + 4096)))));
+    }
+    for (usize i = 0; task && i < task->env.len; i++)
+        env[n++] = str_cstr(arena, task->env.items[i]);
+    return env;
+}
+
+static void run_task(App *app, Str label) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Tasks tasks = {0};
+    load_tasks(app, scratch.arena, &tasks);
+    const Task *task = NULL;
+    for (usize i = 0; i < tasks.len && !task; i++)
+        if (str_eq(tasks.items[i].label, label)) task = &tasks.items[i];
+    Str cwd = task ? task->cwd : S("");
+    if (!cwd.len)
+        cwd = str_from_cstr(app->root);
+    else if (cwd.ptr[0] != '/')
+        cwd = str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(cwd));
+    snprintf(app->last_task, sizeof app->last_task, "%.*s", (int)MIN(label.len, 250), label.ptr);
+    // What is not the name of a task is a command typed there and then.
+    if (label.len)
+        terminal_run(app, str_cstr(scratch.arena, label), task ? task->command : label,
+                     str_cstr(scratch.arena, cwd), task_env(app, scratch.arena, task));
+    tasks_free(&tasks);
+    scratch_end(scratch);
+}
+
+static void task_answer(App *app, const PickItem *item, Str text) {
+    run_task(app, item->label[0] ? str_from_cstr(item->label) : str_trim(text));
+}
+
+static void pick_task(App *app) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Tasks tasks = {0};
+    load_tasks(app, scratch.arena, &tasks);
+    array_clear(&app->picker.all);
+    for (usize i = 0; i < tasks.len; i++) {
+        PickItem item = {.ref = (u32)i};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(tasks.items[i].label.len, 250),
+                 tasks.items[i].label.ptr);
+        // The command is shown: a project's tasks are somebody else's code.
+        Str c = tasks.items[i].command;
+        snprintf(item.detail, sizeof item.detail, "%.*s%s", (int)MIN(c.len, 50), c.ptr,
+                 c.len > 50 ? "..." : "");
+        while (*item.detail && !utf8_valid(str_from_cstr(item.detail)))
+            item.detail[strlen(item.detail) - 1] = 0;
+        array_push(&app->picker.all, item);
+    }
+    tasks_free(&tasks);
+    scratch_end(scratch);
+    picker_open_list(app, "Run a task, or type a command", task_answer);
+    app->picker.free_text = true;
+}
+
+void act_terminal(App *app, int what, int b) {
+    UNUSED(b);
+    Tab *t = app_active_tab(app);
+    TermView *v = t && t->kind == TAB_TERMINAL ? t->term : NULL;
+    Pane *d = app->dock;
+    ArenaMark scratch = scratch_begin(NULL);
+    switch (what) {
+    case TERMINAL_TOGGLE:
+        // Shows it, then moves there, then puts it away.
+        if (app->dock_visible && app->active_pane == d) {
+            app_leave_dock(app);
+            app->dock_visible = false;
+        } else if (d->tabs.len) {
+            app->dock_visible = true;
+            app_activate(app, d, d->active);
+            app->focus = FOCUS_EDITOR;
+        } else {
+            new_shell(app, app->root);
+        }
+        break;
+    case TERMINAL_NEW:
+        new_shell(app, app->root);
+        break;
+    case TERMINAL_HERE: {
+        Str abs;
+        bool is_dir, is_root;
+        if (!files_target(app, scratch.arena, &abs, &is_dir, &is_root))
+            abs = str_from_cstr(app->root), is_dir = true;
+        while (!is_dir && abs.len && abs.ptr[abs.len - 1] != '/') abs.len--;
+        new_shell(app, str_cstr(scratch.arena, abs));
+        break;
+    }
+    case TERMINAL_COPY:
+        if (v && v->has_selection) clipboard_set(selected_text(v, scratch.arena));
+        break;
+    case TERMINAL_PASTE:
+        if (v) paste(v, clipboard_get(scratch.arena));
+        break;
+    case TERMINAL_CLEAR:
+        if (v) {
+            // The scrollback goes; the shell draws its prompt again.
+            term_feed(v->term, (const u8 *)"\x1b[3J\x1b[2J\x1b[H", 11);
+            v->scroll = 0;
+            v->last_scrollback = 0;
+            if (!term_alt_screen(v->term)) send(v, "\x0c", 1);
+        }
+        break;
+    case TERMINAL_PAGE_UP:
+    case TERMINAL_PAGE_DOWN:
+        if (v)
+            v->scroll = CLAMP(v->scroll + (what == TERMINAL_PAGE_UP ? 1 : -1) * (i32)v->rows, 0,
+                              (i32)term_scrollback_count(v->term));
+        break;
+    case TASK_SPAWN:
+        pick_task(app);
+        break;
+    case TASK_AGAIN:
+        if (app->last_task[0])
+            run_task(app, str_from_cstr(app->last_task));
+        else
+            pick_task(app);
+        break;
+    case TASK_EDIT: {
+        Str dir = str_fmt(scratch.arena, "%s/.wye", app->root);
+        char *path =
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/tasks.json", STR_ARG(dir)));
+        os_make_dir(str_cstr(scratch.arena, dir));
+        if (!os_file_info(path).exists)
+            os_write_file(path, S("// Tasks of this project: Run > Spawn Task.\n[\n"
+                                  "    { \"label\": \"build\", \"command\": \"make\" }\n]\n"));
+        app_open_path(app, path);
+        break;
+    }
+    default:
+        break;
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+bool terminal_has_selection(const Tab *t) {
+    return t->term && t->term->has_selection;
+}

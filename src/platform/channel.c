@@ -19,7 +19,7 @@ struct Channel {
     pthread_t thread;
     pthread_mutex_t mutex;
     ByteBuf in, out; // guarded by mutex
-    usize out_pos;
+    usize out_pos, limit;
     bool ended, stop; // guarded by mutex
     void (*wake)(void *user);
     void *user;
@@ -48,7 +48,7 @@ static void *channel_thread(void *arg) {
         pthread_mutex_lock(&ch->mutex);
         bool stop = ch->stop;
         bool want_write = writable && ch->out_pos < ch->out.len;
-        bool want_read = ch->in.len < INBOX_MAX;
+        bool want_read = ch->in.len < ch->limit;
         pthread_mutex_unlock(&ch->mutex);
         if (stop) break;
 
@@ -99,6 +99,7 @@ Channel *channel_open(int read_fd, int write_fd, void (*wake)(void *user), void 
     if (pipe(pipefd) != 0) return NULL;
     Channel *ch = calloc(1, sizeof *ch);
     ASSERT(ch);
+    ch->limit = INBOX_MAX;
     ch->rfd = read_fd;
     ch->wfd = write_fd;
     ch->wake_r = pipefd[0];
@@ -112,6 +113,12 @@ Channel *channel_open(int read_fd, int write_fd, void (*wake)(void *user), void 
     pthread_mutex_init(&ch->mutex, NULL);
     ASSERT(pthread_create(&ch->thread, NULL, channel_thread, ch) == 0);
     return ch;
+}
+
+void channel_set_limit(Channel *ch, usize bytes) {
+    pthread_mutex_lock(&ch->mutex);
+    ch->limit = bytes;
+    pthread_mutex_unlock(&ch->mutex);
 }
 
 void channel_send(Channel *ch, const void *data, usize len) {

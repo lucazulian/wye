@@ -2,6 +2,7 @@
 
 #include "base/utf8.h"
 #include "platform/os.h"
+#include "text/diff.h"
 
 #include <stdlib.h>
 
@@ -139,7 +140,27 @@ bool doc_reload(Document *doc) {
         return false;
     }
     Str text = decode_file(scratch.arena, raw, doc);
-    buf_edit(doc->buf, 0, buf_len(doc->buf), text);
+    // Only the lines that differ, so cursors, folds and excerpts elsewhere in
+    // the file stay where they are.
+    Str old = rope_to_str(buf_text(doc->buf), scratch.arena);
+    DiffHunks hunks = {0};
+    diff_lines(old, text, &hunks);
+    Rope next = rope_from_str(text), now = rope_clone(buf_text(doc->buf));
+    buf_transaction_begin(doc->buf);
+    for (usize i = hunks.len; i-- > 0;) {
+        DiffHunk h = hunks.items[i];
+        u32 a = rope_line_start(&now, h.old_start),
+            b = rope_line_start(&now, h.old_start + h.old_count);
+        u32 c = rope_line_start(&next, h.new_start),
+            d = rope_line_start(&next, h.new_start + h.new_count);
+        buf_edit(doc->buf, a, b, str_sub(text, c, d));
+    }
+    // What is left is at most a newline at the end of the file.
+    rope_free(&now);
+    if (!rope_eq(buf_text(doc->buf), &next)) buf_edit(doc->buf, 0, buf_len(doc->buf), text);
+    buf_transaction_end(doc->buf);
+    rope_free(&next);
+    array_free(&hunks);
     remember_disk(doc);
     scratch_end(scratch);
     return true;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(wye C)
+project(wye VERSION 0.9.0 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -39,11 +39,12 @@ include_directories(src)
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c)
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c
+  src/base/png.c src/base/svg.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
-  src/platform/process.c)
+  src/platform/process.c src/platform/pty.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
@@ -51,7 +52,8 @@ endif()
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/diff.c src/text/patch.c)
+  src/text/document.c src/text/diff.c src/text/patch.c src/text/markdown.c
+  src/text/search.c src/text/multibuffer.c)
 target_link_libraries(wye_text PUBLIC wye_os)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
@@ -77,12 +79,37 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-yaml/src/parser.c third_party/tree-sitter-yaml/src/scanner.c
   third_party/tree-sitter-toml/src/parser.c third_party/tree-sitter-toml/src/scanner.c
   third_party/tree-sitter-elixir/src/parser.c third_party/tree-sitter-elixir/src/scanner.c
-  third_party/tree-sitter-erlang/src/parser.c third_party/tree-sitter-erlang/src/scanner.c)
+  third_party/tree-sitter-erlang/src/parser.c third_party/tree-sitter-erlang/src/scanner.c
+  third_party/tree-sitter-lua/src/parser.c third_party/tree-sitter-lua/src/scanner.c
+  third_party/tree-sitter-haskell/src/parser.c third_party/tree-sitter-haskell/src/scanner.c
+  third_party/tree-sitter-ocaml/grammars/ocaml/src/parser.c
+  third_party/tree-sitter-ocaml/grammars/ocaml/src/scanner.c
+  third_party/tree-sitter-ocaml/grammars/interface/src/parser.c
+  third_party/tree-sitter-ocaml/grammars/interface/src/scanner.c
+  third_party/tree-sitter-lean/src/parser.c third_party/tree-sitter-lean/src/scanner.c
+  third_party/tree-sitter-clojure/src/parser.c
+  third_party/tree-sitter-gleam/src/parser.c third_party/tree-sitter-gleam/src/scanner.c
+  third_party/tree-sitter-r/src/parser.c third_party/tree-sitter-r/src/scanner.c
+  third_party/tree-sitter-roc/src/parser.c third_party/tree-sitter-roc/src/scanner.c
+  third_party/tree-sitter-ruby/src/parser.c third_party/tree-sitter-ruby/src/scanner.c
+  third_party/tree-sitter-zig/src/parser.c
+  third_party/tree-sitter-go/src/parser.c
+  third_party/tree-sitter-go-mod/src/parser.c
+  third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
+  third_party/tree-sitter-make/src/parser.c
+  third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
-# TypeScript's scanner lives in a shared header that expects this on the path.
+# Scanners that expect their own headers on the path: TypeScript's, Gleam's and OCaml's two.
 set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES
   ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-typescript/typescript/src)
+set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
+  PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
+foreach(part ocaml interface)
+  set_source_files_properties(third_party/tree-sitter-ocaml/grammars/${part}/src/scanner.c
+    PROPERTIES INCLUDE_DIRECTORIES
+    ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-ocaml/grammars/${part}/src)
+endforeach()
 # The generated parsers are large tables: sanitizing them only slows the tests.
 target_compile_options(wye_grammars PRIVATE -fno-sanitize=all)
 
@@ -142,6 +169,68 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_erlang_folds ${Q}/erlang/folds.scm
   k_query_erlang_indents ${Q}/erlang/indents.scm
   k_query_erlang_outline ${Q}/erlang/outline.scm
+  k_query_lua_highlights ${TP}/tree-sitter-lua/queries/highlights.scm
+  k_query_lua_folds ${Q}/lua/folds.scm
+  k_query_lua_indents ${Q}/lua/indents.scm
+  k_query_lua_outline ${Q}/lua/outline.scm
+  k_query_haskell_highlights ${Q}/haskell/highlights.scm
+  k_query_haskell_folds ${Q}/haskell/folds.scm
+  k_query_haskell_indents ${Q}/haskell/indents.scm
+  k_query_haskell_outline ${Q}/haskell/outline.scm
+  k_query_ocaml_highlights ${TP}/tree-sitter-ocaml/queries/highlights.scm
+  k_query_ocaml_folds ${Q}/ocaml/folds.scm
+  k_query_ocaml_indents ${Q}/ocaml/indents.scm
+  k_query_ocaml_outline ${Q}/ocaml/outline.scm
+  k_query_ocaml_interface_outline ${Q}/ocaml/outline_interface.scm
+  k_query_lean_highlights ${TP}/tree-sitter-lean/queries/highlights.scm
+  k_query_lean_folds ${Q}/lean/folds.scm
+  k_query_lean_indents ${Q}/lean/indents.scm
+  k_query_lean_outline ${Q}/lean/outline.scm
+  k_query_clojure_highlights ${Q}/clojure/highlights.scm
+  k_query_clojure_folds ${Q}/clojure/folds.scm
+  k_query_clojure_indents ${Q}/clojure/indents.scm
+  k_query_clojure_outline ${Q}/clojure/outline.scm
+  k_query_gleam_highlights ${Q}/gleam/highlights.scm
+  k_query_gleam_folds ${Q}/gleam/folds.scm
+  k_query_gleam_indents ${Q}/gleam/indents.scm
+  k_query_gleam_outline ${Q}/gleam/outline.scm
+  k_query_r_highlights ${TP}/tree-sitter-r/queries/highlights.scm
+  k_query_r_folds ${Q}/r/folds.scm
+  k_query_r_indents ${Q}/r/indents.scm
+  k_query_r_outline ${Q}/r/outline.scm
+  k_query_roc_highlights ${TP}/tree-sitter-roc/queries/highlights.scm
+  k_query_roc_folds ${Q}/roc/folds.scm
+  k_query_roc_indents ${Q}/roc/indents.scm
+  k_query_roc_outline ${Q}/roc/outline.scm
+  k_query_ruby_highlights ${Q}/ruby/highlights.scm
+  k_query_ruby_folds ${Q}/ruby/folds.scm
+  k_query_ruby_indents ${Q}/ruby/indents.scm
+  k_query_ruby_outline ${Q}/ruby/outline.scm
+  k_query_zig_highlights ${Q}/zig/highlights.scm
+  k_query_zig_folds ${Q}/zig/folds.scm
+  k_query_zig_indents ${Q}/zig/indents.scm
+  k_query_zig_outline ${Q}/zig/outline.scm
+  k_query_go_highlights ${Q}/go/highlights.scm
+  k_query_go_folds ${Q}/go/folds.scm
+  k_query_go_indents ${Q}/go/indents.scm
+  k_query_go_outline ${Q}/go/outline.scm
+  k_query_gomod_highlights ${TP}/tree-sitter-go-mod/queries/highlights.scm
+  k_query_gomod_folds ${Q}/gomod/folds.scm
+  k_query_gomod_indents ${Q}/gomod/indents.scm
+  k_query_gomod_outline ${Q}/gomod/outline.scm
+  k_query_dockerfile_highlights ${TP}/tree-sitter-dockerfile/queries/highlights.scm
+  k_query_dockerfile_injections ${Q}/dockerfile/injections.scm
+  k_query_dockerfile_folds ${Q}/dockerfile/folds.scm
+  k_query_dockerfile_indents ${Q}/dockerfile/indents.scm
+  k_query_dockerfile_outline ${Q}/dockerfile/outline.scm
+  k_query_makefile_highlights ${TP}/tree-sitter-make/queries/highlights.scm
+  k_query_makefile_folds ${Q}/makefile/folds.scm
+  k_query_makefile_indents ${Q}/makefile/indents.scm
+  k_query_makefile_outline ${Q}/makefile/outline.scm
+  k_query_css_highlights ${TP}/tree-sitter-css/queries/highlights.scm
+  k_query_css_folds ${Q}/css/folds.scm
+  k_query_css_indents ${Q}/css/indents.scm
+  k_query_css_outline ${Q}/css/outline.scm
   k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
   k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
   k_query_markdown_folds ${Q}/markdown/folds.scm
@@ -151,6 +240,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
 
 add_library(wye_language STATIC src/language/language.c src/language/syntax.c
   src/language/rpc.c src/language/snippet.c src/language/lsp.c src/language/lsp_parse.c
+  src/language/install.c
   ${CMAKE_BINARY_DIR}/embedded_queries.c)
 target_link_libraries(wye_language PUBLIC wye_text PRIVATE tree_sitter wye_grammars ${CMAKE_DL_LIBS})
 
@@ -185,14 +275,14 @@ file(WRITE ${GRAMMAR_DIR}/language.json
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/ui/layout.c)
-target_link_libraries(wye_workspace PUBLIC wye_os)
+  src/workspace/config.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/ui/layout.c)
+target_link_libraries(wye_workspace PUBLIC wye_text)
 
 # A buffer shared between two processes over a socket (phase 11 grows from it).
 add_library(wye_collab STATIC src/collab/share.c)
 target_link_libraries(wye_collab PUBLIC wye_text)
 
-add_library(wye_term STATIC src/term/term.c)
+add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
 
 # --- Tests ------------------------------------------------------------------
@@ -206,13 +296,17 @@ target_link_libraries(fake_lsp PRIVATE wye_language)
 add_executable(lsp_check tests/lsp_check.c)
 target_link_libraries(lsp_check PRIVATE wye_editor)
 
+# Downloads every language server Wye knows and tries it: make servers.
+add_executable(servers_check tests/servers_check.c)
+target_link_libraries(servers_check PRIVATE wye_language)
+
 add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
-  tests/test_lsp.c tests/test_collab.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -229,7 +323,7 @@ add_test(NAME unit COMMAND wye_tests)
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term syntax lsp)
+foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term)
@@ -277,7 +371,7 @@ if(WYE_BUILD_APP)
     enable_language(OBJC)
     target_sources(wye_window PRIVATE src/platform/cocoa.m)
     set_source_files_properties(src/platform/cocoa.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(wye_window PUBLIC "-framework Cocoa")
+    target_link_libraries(wye_window PUBLIC "-framework Cocoa" "-framework ImageIO")
   endif()
 
   add_library(wye_gfx STATIC src/gfx/renderer.c src/gfx/font.c)
@@ -285,9 +379,39 @@ if(WYE_BUILD_APP)
                         OpenGL::GL)
   target_compile_definitions(wye_gfx PUBLIC GL_SILENCE_DEPRECATION)
 
+  # File icons: Wye's own, and the logos of third_party/simple-icons.
+  file(GLOB icon_files CONFIGURE_DEPENDS icons/*.svg third_party/simple-icons/*.svg)
+  set(icon_args)
+  set(icon_list "// Generated by CMakeLists.txt. Do not edit.\n#define FILE_ICONS(X)")
+  foreach(file ${icon_files})
+    get_filename_component(name ${file} NAME_WE)
+    list(APPEND icon_args k_icon_${name} ${file})
+    string(APPEND icon_list " \\\n    X(${name})")
+  endforeach()
+  embed_text(${CMAKE_BINARY_DIR}/embedded_icons.c ${icon_args})
+  file(WRITE ${CMAKE_BINARY_DIR}/generated/file_icons.h.tmp "${icon_list}\n")
+  configure_file(${CMAKE_BINARY_DIR}/generated/file_icons.h.tmp
+                 ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
+
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
+                 src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/multi.c
+                 src/app/terminal.c src/app/git.c src/app/status_bar.c
+                 src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
-  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_collab wye_window
+  if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)
+    set(channel "release")
+  else()
+    set(channel "debug")
+  endif()
+  add_custom_target(wye_version
+    COMMAND ${CMAKE_COMMAND} -DSOURCE_DIR=${CMAKE_SOURCE_DIR} -DVERSION=${PROJECT_VERSION}
+            -DCHANNEL=${channel} -DOUTPUT=${CMAKE_BINARY_DIR}/generated/version.h
+            -P ${CMAKE_SOURCE_DIR}/cmake/version.cmake
+    BYPRODUCTS ${CMAKE_BINARY_DIR}/generated/version.h
+    COMMENT "Looking up the commit" VERBATIM)
+  add_dependencies(wye wye_version)
+  target_include_directories(wye PRIVATE ${CMAKE_BINARY_DIR}/generated)
+  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_term wye_collab wye_window
                         wye_gfx)
 endif()

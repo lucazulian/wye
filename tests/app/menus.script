@@ -52,7 +52,7 @@ action copy-relative-path
 menu View > Editor Layout > Split Right
 menu File > Close Tab
 # another folder in the same window, a change there, and back through the recent ones
-action open-project:build/smoke-menus/second
+action open-project:@DIR@/second
 wait 600
 key cmd-p
 text other

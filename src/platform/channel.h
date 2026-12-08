@@ -11,6 +11,8 @@ typedef struct Channel Channel;
 // Takes ownership of the descriptors (they may be the same one). `wake` is
 // called from the channel's thread when bytes arrive or the stream ends.
 Channel *channel_open(int read_fd, int write_fd, void (*wake)(void *user), void *user);
+// Stops reading while this much has not been received yet (64 MB otherwise).
+void channel_set_limit(Channel *ch, usize bytes);
 // Queues bytes to be written. Never blocks; ignored once the stream has ended.
 void channel_send(Channel *ch, const void *data, usize len);
 // Appends the bytes received so far to out. False once the other side has

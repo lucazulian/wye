@@ -26,6 +26,10 @@ typedef struct Settings {
     bool format_on_save;
     bool inlay_hints;
     bool semantic_highlighting;
+    bool download_language_servers;
+    bool file_icons; // in the file tree and the file finder
+    bool inline_blame; // who wrote the line of the cursor
+    bool tab_icons;  // in the tabs as well
     char theme[64];
 } Settings;
 
@@ -82,6 +86,12 @@ const char *theme_color_name(u32 index);
 
 // $WYE_CONFIG_DIR, else $XDG_CONFIG_HOME/wye, else ~/.config/wye.
 Str config_dir(Arena *arena);
+// Where downloaded programs are kept: $WYE_DATA_DIR, else <$WYE_CONFIG_DIR>/data,
+// else $XDG_DATA_HOME/wye, else ~/.local/share/wye.
+Str config_data_dir(Arena *arena);
+// Whether the person trusted this folder, or one above it, to run its code.
+bool config_is_trusted(Str folder);
+void config_trust(Str folder);
 // Where the session of a project is kept: <config_dir>/sessions/<hash>.json.
 Str config_session_path(Arena *arena, Str project_root);
 
