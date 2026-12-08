@@ -42,7 +42,7 @@ jobs:
   # The full build, including the SDL3 / OpenGL / FreeType / HarfBuzz application.
   macos:
     name: macOS
-    runs-on: macos-14
+    runs-on: macos-15
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
@@ -50,7 +50,7 @@ jobs:
       - name: Build and test (ASan+UBSan, then TSan)
         run: make test WERROR=ON
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share
+        run: make smoke smoke-lsp smoke-share smoke-menus
         continue-on-error: true
       - name: Build the application (release)
         run: |

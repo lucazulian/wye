@@ -11,8 +11,8 @@ agent workspace features of Delta.
 Phases 0 to 6 are implemented. Today Wye is a code editor with a project workspace: completion,
 diagnostics, navigation, rename and formatting from language servers (clangd and others), syntax
 highlighting, folding, outline and indentation from tree-sitter (C, C++, Rust, JavaScript,
-TypeScript, Python, Bash, JSON, YAML, TOML, Markdown),
-file tree, fuzzy file finder, command palette, panes and tabs, multiple cursors, find and
+TypeScript, Python, Elixir, Erlang, Bash, JSON, YAML, TOML, Markdown),
+file tree, fuzzy file finder, menus, command palette, panes and tabs, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.
 
@@ -42,6 +42,7 @@ make test            # unit tests + fuzz smoke tests under ASan/UBSan, then unde
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
+make smoke-menus     # menu bar, context menus, file commands, switching project
 make smoke-share     # two instances editing one file over a socket
 make lsp             # check the language server client with the installed clangd
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
@@ -72,7 +73,8 @@ always on.
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
                regular expressions, fuzzy matching, JSON
 src/platform   headless: clock, files, child processes, streams, file watching
-               window_sdl.c: window, events, timers, clipboard
+               window_sdl.c: window, events, timers, clipboard, dialogs
+               cocoa.m: the macOS menu bar and Trash (the only Objective-C file)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), LSP client, snippets
 src/collab     one buffer shared between two processes over a socket

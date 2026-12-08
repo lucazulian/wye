@@ -24,8 +24,9 @@ typedef enum EventKind {
     EV_MOUSE_UP,
     EV_SCROLL,
     EV_TIMER,
-    EV_WAKE, // window_wake was called from another thread
-    EV_FILE_DROP,
+    EV_WAKE,      // window_wake was called from another thread
+    EV_FILE_DROP, // a path dropped on the window, or chosen in an open dialog
+    EV_ACTION,    // chosen from the menu bar: text is the action's name
 } EventKind;
 
 // Printable keys use their lowercase ASCII code; the rest are listed here.
@@ -117,6 +118,34 @@ void window_set_ime_rect(Window *window, f32 x, f32 y, f32 w, f32 h);
 // Fires EV_TIMER events with the returned id every interval_ms until removed.
 u32 window_timer_add(Window *window, u32 interval_ms);
 void window_timer_remove(Window *window, u32 timer_id);
+
+// The menu bar, as a flat list: an item belongs to the nearest item above it
+// with a lower level. Only macOS has one; elsewhere this does nothing.
+typedef struct MenuItem {
+    u8 level; // 0: a menu of the bar, 1: an item, 2: an item of a submenu
+    bool separator;
+    const char *title;
+    // Sent back in an EV_ACTION. "native:NAME" is handled by the system: about,
+    // hide, hide-others, show-all, minimize, zoom, fullscreen, front.
+    const char *action;
+    u32 mods, key; // the shortcut to show; key 0 for none
+} MenuItem;
+// Asked (on the main thread) whether an item can be chosen right now.
+typedef bool (*MenuEnabled)(void *user, const char *action);
+void window_set_menus(Window *window, const MenuItem *items, u32 count, MenuEnabled enabled,
+                      void *user);
+// Chooses an item as a click would ("File > Save"), for scripted tests.
+// 0: there is no menu bar or no such item, 1: chosen, 2: the item is disabled.
+int window_menu_click(Window *window, const char *path);
+
+// Shows the system's dialog to pick files, or a folder. Each choice arrives
+// as an EV_FILE_DROP. Does nothing for a hidden window.
+void window_open_dialog(Window *window, bool folder, const char *start_dir);
+// Moves a file or folder to the Trash. With $WYE_TRASH_DIR set it is moved
+// there instead (tests).
+bool platform_trash(const char *path);
+// Shows a file in the Finder or the file manager. Not for a hidden window.
+void window_reveal(Window *window, const char *path);
 
 bool clipboard_set(Str text);
 // Empty string when the clipboard holds no text.

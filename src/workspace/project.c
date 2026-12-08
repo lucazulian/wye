@@ -81,7 +81,7 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
         array_push(&items, item);
     }
     closedir(dir);
-    qsort(items.items, items.len, sizeof(DirItem), item_cmp);
+    if (items.len) qsort(items.items, items.len, sizeof(DirItem), item_cmp); // NULL when empty
 
     for (usize i = 0; i < items.len && !s->truncated; i++) {
         Str child = rel.len

@@ -4,6 +4,8 @@
 //   workspace.c    documents, panes and tabs, project, settings, session, actions
 //   panels.c       tab bars, file tree, picker, find bar, status bar
 //   editor_view.c  the text view
+//   menus.c        the menu bar and the context menus
+//   files.c        file commands: new, rename, trash, open dialogs, recent folders
 //   assist.c       what language servers offer: completion, hover, navigation...
 //   ui.c           theme, text drawing, frame-time meter
 #ifndef WYE_APP_H
@@ -216,10 +218,27 @@ typedef struct FileTree {
     u64 rows_stamp; // what the rows were computed from
     u64 revision;   // bumped when folders are opened or closed
     u32 selected;   // index into rows
+    bool at_root;   // commands apply to the project folder, not to the selection
     f64 scroll;
     RectF rect;
     f32 row_h;
 } FileTree;
+
+// A context menu: the one opened with the right mouse button.
+typedef struct MenuRow {
+    char label[64];
+    char action[48];
+    char keys[32];
+    bool separator, enabled;
+} MenuRow;
+
+typedef struct ContextMenu {
+    bool open;
+    Array(MenuRow) rows;
+    i32 selected; // -1 for none
+    RectF rect;
+    f32 row_h, keys_w;
+} ContextMenu;
 
 typedef struct Binding {
     u32 mods, key;
@@ -337,10 +356,15 @@ struct App {
     DemoPeer peer;
     LspManager *lsp;
     Assist assist;
+    ContextMenu ctx;
     Share *share; // a buffer shared with another Wye on this machine
     OpenDoc *share_od;
     ShareState share_state;
-    FrameMeter meter;
+    FrameMeter meter; // everything from `settings` to here belongs to the open project
+
+    Array(char *) recent;  // project folders, the latest first
+    char *pending_project; // a folder to switch to at the next tick
+    bool switch_confirmed; // unsaved changes were already asked about
 
     bool sidebar_visible;
     f32 sidebar_w; // pixels
@@ -386,6 +410,18 @@ u32 app_action_count(void);
 const char *app_action_name(u32 index);
 Str app_display_path(App *app, const OpenDoc *od, Arena *arena);
 
+// Opens another folder as the project, in this window, at the next tick.
+// Asks first when files have unsaved changes.
+void app_request_project(App *app, const char *path);
+// The shortcut the keymap shows for an action.
+bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key);
+bool app_key_bound(App *app, u32 mods, u32 key);
+bool app_action_exists(const char *name);
+void app_rescan(App *app);
+// A file or folder was renamed on disk: open documents follow it.
+void app_path_renamed(App *app, const char *from, const char *to);
+// A question with fixed answers; accept gets the answer's index in item->ref.
+void app_ask(App *app, const char *title, const char *const *choices, u32 count, PickAccept accept);
 // The file's document: the open one, or a new one with no views yet (NULL when
 // the file cannot be read). app_drop_doc releases one that got no view.
 OpenDoc *app_load_doc(App *app, const char *path);
@@ -398,6 +434,47 @@ bool app_save_now(App *app, OpenDoc *od);
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
 // Opens a list made of picker.all, which the caller has filled.
 void picker_open_list(App *app, const char *title, PickAccept accept);
+
+// menus.c
+// (Re)builds the menu bar from the keymap and the recent folders.
+void menus_build(App *app);
+// Whether an action can do something right now (greyed out in menus when not).
+bool menus_enabled(App *app, const char *action);
+// Chooses an item of the menu bar by its path, "File > Save" (scripted tests).
+void menus_click(App *app, const char *path);
+// The right mouse button: opens the menu for what is under the pointer.
+void menus_context(App *app, const Event *ev);
+bool menus_mouse_down(App *app, const Event *ev);
+void menus_mouse_move(App *app, f32 x, f32 y);
+void menus_draw(App *app);
+void menus_close(App *app);
+void menus_shutdown(App *app);
+void act_menu(App *app, int what, int b); // 1 next, -1 previous, 0 confirm
+
+// files.c
+enum {
+    FILE_NEW,
+    FILE_NEW_FOLDER,
+    FILE_RENAME,
+    FILE_TRASH,
+    FILE_COPY_PATH,
+    FILE_COPY_RELATIVE_PATH,
+    FILE_REVEAL,
+    FILE_REVEAL_IN_TREE,
+    FILE_OPEN_DIALOG,
+    FILE_OPEN_FOLDER_DIALOG,
+    FILE_OPEN_RECENT,
+    FILE_CLOSE_OTHERS,
+    FILE_CLOSE_RIGHT,
+    FILE_CLOSE_ALL,
+};
+void act_file(App *app, int what, int b);
+// The file a command is about: the file tree's selection while the tree has
+// the focus, the active tab's file otherwise. False when there is none.
+bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root);
+// Puts the open project first in the list of recent folders and saves it.
+void files_recent_add(App *app);
+void files_shutdown(App *app);
 
 // assist.c
 void assist_init(App *app);

@@ -1,16 +1,24 @@
-#include "platform/window.h"
+#include "platform/window_internal.h"
+
+#include "platform/os.h"
 
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
+#include <time.h>
+#include <unistd.h>
 
 struct Window {
     SDL_Window *sdl;
     SDL_GLContext gl;
     u32 wake_event;
     u32 timer_event;
+    u32 action_event, open_event; // data1: a string to free
     f32 scale;
 };
+
+static u32 g_action_event;
 
 static u32 translate_mods(SDL_Keymod m) {
     u32 mods = 0;
@@ -91,9 +99,11 @@ Window *window_open(WindowOptions opt) {
     }
     SDL_GL_MakeCurrent(w->sdl, w->gl);
     SDL_GL_SetSwapInterval(opt.vsync ? 1 : 0);
-    u32 base = SDL_RegisterEvents(2);
+    u32 base = SDL_RegisterEvents(4);
     w->wake_event = base;
     w->timer_event = base + 1;
+    w->action_event = g_action_event = base + 2;
+    w->open_event = base + 3;
     SDL_StartTextInput(w->sdl);
     return w;
 }
@@ -142,6 +152,8 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         return true;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
+        // While a system dialog has the keyboard, its keys are not ours.
+        if (!(SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_INPUT_FOCUS)) return false;
         ev->kind = e->type == SDL_EVENT_KEY_DOWN ? EV_KEY_DOWN : EV_KEY_UP;
         ev->key = translate_key(e->key.key);
         ev->mods = translate_mods(e->key.mod);
@@ -193,6 +205,12 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     }
     if (e->type == w->wake_event) {
         ev->kind = EV_WAKE;
+        return true;
+    }
+    if (e->type == w->action_event || e->type == w->open_event) {
+        ev->kind = e->type == w->action_event ? EV_ACTION : EV_FILE_DROP;
+        copy_text(ev, e->user.data1);
+        SDL_free(e->user.data1);
         return true;
     }
     if (e->type == w->timer_event) {
@@ -284,6 +302,154 @@ u32 window_timer_add(Window *w, u32 interval_ms) {
 void window_timer_remove(Window *w, u32 timer_id) {
     UNUSED(w);
     SDL_RemoveTimer((SDL_TimerID)timer_id);
+}
+
+static void post_string(u32 type, const char *text) {
+    SDL_Event e;
+    SDL_zero(e);
+    e.type = type;
+    e.user.data1 = SDL_strdup(text);
+    SDL_PushEvent(&e);
+}
+
+void window_post_action(const char *action) {
+    if (g_action_event) post_string(g_action_event, action);
+}
+
+void window_set_menus(Window *w, const MenuItem *items, u32 count, MenuEnabled enabled,
+                      void *user) {
+#ifdef __APPLE__
+    void *ns = SDL_GetPointerProperty(SDL_GetWindowProperties(w->sdl),
+                                      SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    if (ns) cocoa_set_menus(ns, items, count, enabled, user);
+#else
+    UNUSED(w), UNUSED(items), UNUSED(count), UNUSED(enabled), UNUSED(user);
+#endif
+}
+
+int window_menu_click(Window *w, const char *path) {
+    UNUSED(w);
+#ifdef __APPLE__
+    return cocoa_menu_click(path);
+#else
+    UNUSED(path);
+    return 0;
+#endif
+}
+
+// May run on another thread: hand the paths to the event queue.
+static void SDLCALL dialog_done(void *userdata, const char *const *files, int filter) {
+    UNUSED(filter);
+    Window *w = userdata;
+    for (; files && *files; files++) post_string(w->open_event, *files);
+}
+
+static bool is_hidden(Window *w) {
+    return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_HIDDEN) != 0;
+}
+
+void window_open_dialog(Window *w, bool folder, const char *start_dir) {
+    if (is_hidden(w)) return;
+    if (folder)
+        SDL_ShowOpenFolderDialog(dialog_done, w, w->sdl, start_dir, false);
+    else
+        SDL_ShowOpenFileDialog(dialog_done, w, w->sdl, NULL, 0, start_dir, true);
+}
+
+static const char *base_name(const char *path) {
+    const char *slash = strrchr(path, '/');
+    return slash ? slash + 1 : path;
+}
+
+// Moves path into dir under its own name, or with a number added when the
+// name is taken. The name it got goes to `name`.
+static bool move_into(const char *path, const char *dir, char *name, usize cap) {
+    for (int n = 1; n < 1000; n++) {
+        char target[4096];
+        if (n == 1)
+            snprintf(name, cap, "%s", base_name(path));
+        else
+            snprintf(name, cap, "%s.%d", base_name(path), n);
+        snprintf(target, sizeof target, "%s/%s", dir, name);
+        if (os_file_info(target).exists) continue;
+        return rename(path, target) == 0;
+    }
+    return false;
+}
+
+#ifndef __APPLE__
+// The freedesktop.org trash: the file, and a note of where it came from.
+static bool xdg_trash(const char *path) {
+    const char *data = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    char trash[2048], files[2100], info[2100], name[1024], note[4096];
+    if (data && *data)
+        snprintf(trash, sizeof trash, "%s/Trash", data);
+    else if (home && *home)
+        snprintf(trash, sizeof trash, "%s/.local/share/Trash", home);
+    else
+        return false;
+    snprintf(files, sizeof files, "%s/files", trash);
+    snprintf(info, sizeof info, "%s/info", trash);
+    // The folders above it may not exist yet either.
+    for (char *p = trash + 1; *p; p++) {
+        if (*p != '/') continue;
+        *p = 0;
+        mkdir(trash, 0700);
+        *p = '/';
+    }
+    mkdir(trash, 0700);
+    mkdir(files, 0700);
+    mkdir(info, 0700);
+    if (!move_into(path, files, name, sizeof name)) return false; // another disk, most likely
+    snprintf(note, sizeof note, "%s/%s.trashinfo", info, name);
+    FILE *f = fopen(note, "w");
+    if (f) {
+        time_t now = time(NULL);
+        struct tm tm;
+        localtime_r(&now, &tm);
+        char when[32];
+        strftime(when, sizeof when, "%Y-%m-%dT%H:%M:%S", &tm);
+        fputs("[Trash Info]\nPath=", f);
+        for (const u8 *p = (const u8 *)path; *p; p++) {
+            bool plain = (*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') ||
+                         (*p >= '0' && *p <= '9') || strchr("/-_.~", *p);
+            if (plain)
+                fputc(*p, f);
+            else
+                fprintf(f, "%%%02X", *p);
+        }
+        fprintf(f, "\nDeletionDate=%s\n", when);
+        fclose(f);
+    }
+    return true;
+}
+#endif
+
+bool platform_trash(const char *path) {
+    const char *dir = getenv("WYE_TRASH_DIR");
+    char name[1024];
+    if (dir && *dir) return move_into(path, dir, name, sizeof name);
+#ifdef __APPLE__
+    return cocoa_trash(path);
+#else
+    return xdg_trash(path);
+#endif
+}
+
+void window_reveal(Window *w, const char *path) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    cocoa_reveal(path);
+#else
+    // The folder that holds it, in whatever file manager is set up.
+    char dir[4096];
+    snprintf(dir, sizeof dir, "%s", path);
+    char *slash = strrchr(dir, '/');
+    if (slash && slash != dir && !os_file_info(path).is_dir) *slash = 0;
+    char url[4200];
+    snprintf(url, sizeof url, "file://%s", dir);
+    SDL_OpenURL(url);
+#endif
 }
 
 bool clipboard_set(Str text) {
