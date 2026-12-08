@@ -1,0 +1,15 @@
+[
+  (block)
+  (import_spec_list)
+  (field_declaration_list)
+  (interface_type)
+  (literal_value)
+  (const_declaration)
+  (var_spec_list)
+  (argument_list)
+  (parameter_list)
+  (expression_case)
+  (type_case)
+  (communication_case)
+  (default_case)
+] @indent

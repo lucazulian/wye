@@ -26,5 +26,9 @@ bool os_read_file(Arena *arena, const char *path, Str *out);
 // so readers never see a half-written file. Keeps the target's permissions.
 bool os_write_file(const char *path, Str data);
 bool os_remove_file(const char *path);
+// Makes an empty private file; path ends in "XXXXXX", which is replaced.
+bool os_temp_file(char *path);
+// True also when it is there already.
+bool os_make_dir(const char *path);
 
 #endif

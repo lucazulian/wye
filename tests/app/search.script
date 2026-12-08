@@ -1,0 +1,51 @@
+# Phase 7: a replacement across 20 files, reviewed and corrected in one place.
+# Run with `make smoke-search`.
+wait 400
+# one of the files is open, with a change not saved yet
+key cmd-p
+text f07.c
+key enter
+text old_name unsaved\n
+key cmd-shift-f
+text old_name
+key tab
+key tab
+text src, !skip.c
+key enter
+wait-for unsaved
+wait 400
+shot build/smoke-search/found.bmp
+wait 50
+key shift-tab
+text new_name
+key cmd-enter
+wait 100
+# undo and redo reach every file
+key cmd-z
+wait 100
+key cmd-shift-z
+wait 100
+# correct one of them by hand, in the results
+key cmd-up
+key cmd-f
+text f03 new_name
+key enter
+key escape
+key cmd-right
+text  // kept
+shot build/smoke-search/replaced.bmp
+wait 50
+key cmd-s
+wait 300
+# from an excerpt to its file, and back to the results
+key alt-enter
+wait 100
+text X
+key cmd-s
+key cmd-w
+wait 100
+# closing the results leaves nothing unsaved behind
+key cmd-w
+key cmd-w
+wait 200
+quit

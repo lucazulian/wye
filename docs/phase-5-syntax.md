@@ -8,38 +8,34 @@ grammars in `third_party/`.
 **Exit criterion** (from [PROMPT.md](PROMPT.md)): highlighting stays correct while typing in a
 50,000-line file, with no dropped frames.
 
-Measured with `build/release/wye --bench 8 --bench-type FILE` on a generated 50,000-line C file
-(1.7 MB, about 11,000 top-level declarations), typing one character per frame in the middle of
-it, at 120 Hz, on a machine that was not idle (load average about 15 on 10 cores):
+**Met.** Measured with `build/release/wye --bench 8 --bench-type FILE` on a generated 50,000-line
+C file (0.9 MB, 9,100 functions), typing one character per frame in the middle of it, at 120 Hz,
+on a machine that was not idle (load average 7 to 13 on 10 cores), four runs:
 
 | | |
 | --- | --- |
-| Frame time | mean 2.4 ms, p99 5.8 ms, max 6.9 ms |
-| Frames over the 8 ms budget | none, in three runs of about 960 frames |
-| Frames presented | 99.2% to 99.7% of display refreshes |
-| Keystrokes drawn with the tree of the new text | about 30% |
-| The rest | drawn with colors one keystroke old, corrected in the next frame or two |
+| Frame time | mean 1.8-2.1 ms, p99 5.5 ms, max 5.9-8.5 ms |
+| Frames over the 8 ms budget | one in about 3,800; as many without any parsing in the frame |
+| Frames presented | about 98% of display refreshes |
+| Keystrokes whose surroundings were parsed in their own frame | all of about 4,000 |
 | The tree after every edit | equal to a fresh parse (tests and fuzzing) |
 
-- So the criterion is **met in part**: no frame is dropped for highlighting, and the colors
-  always settle on the right tree within a frame or two, but most keystrokes are not colored
-  from the new tree in the very frame they appear.
-- The reason is tree-sitter's own cost on this file. Reusing 11,000 top-level nodes takes
-  about 2.7 ms when the text is valid, and several times that while a statement is half typed
-  and the parser recovers from the error, which is most of the time one is typing. Feeding
-  tree-sitter a flat string instead of the rope was measured slower (4.5 ms), so the reader is
-  not the bottleneck.
-- The choice made: frames first. A reparse runs on the main thread only while reparses have
-  been quick; otherwise it runs in the background and the frame is drawn at once with the
-  previous tree shifted to the new text, which is right everywhere except in the token being
-  typed.
+- tree-sitter needs longer than a frame for the whole of such a file, and more while a
+  statement is half typed. So the whole is parsed in the background, and the place being typed
+  in at once, on its own ("spots", below). That takes 0.2 to 0.6 ms.
+- Compared on every keystroke of a typed statement with a fresh parse of the whole file, 60
+  lines of screen: C differs on 1 keystroke of 52 (it was 26), Python, JSON, Rust, Lua, Haskell
+  and TOML on none. What differs is mostly text that is not valid yet, which can be
+  understood in more than one way.
+- What a keystroke does to the rest of the file waits for the background parse: after `/*`
+  everything below becomes a comment a moment later, and turns back a moment after `*/`.
 - Scrolling the same file with highlighting: mean 1.8 ms, max 5.6 ms.
 
 ## What is in
 
 | Plan item | State |
 | --- | --- |
-| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Bash, JSON, YAML, TOML, Markdown |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown |
 | Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
 | Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
 | Incremental reparse on every edit | Yes, from the buffer's text-edit log |
@@ -54,8 +50,8 @@ it, at 120 Hz, on a machine that was not idle (load average about 15 on 10 cores
 
 **Registry** (`language.c`). A `Language` is a name, the extensions and file names it claims,
 a tree-sitter grammar, five compiled queries (highlights, injections, folds, indents, outline)
-and its settings. A language may have no grammar and only settings: `Makefile` is one, so that
-it gets tabs. Later registrations win, so a loaded grammar can replace a built-in one.
+and its settings. A name with something added still counts: `Dockerfile.dev`. A language may
+have no grammar and only settings. Later registrations win, so a loaded grammar can replace a built-in one.
 Queries are compiled the first time a language is used: compiling all eleven at start-up
 would take about 170 ms. Two languages build on another's highlight query, C++ on C and
 TypeScript on JavaScript.
@@ -82,6 +78,11 @@ JSON's upstream query assumes the opposite, so Wye carries its own
    edits made meanwhile and installed, and reparses stay in the background until they are
    quick again, so no frame pays for an attempt that fails. The first parse of a file always
    runs in the background, so opening is never blocked by it.
+   *Spots.* Meanwhile the surroundings of each edit are parsed on the spot: the nodes next to
+   it and, of every large node around them, only the beginning and the end (`namespace x {` and
+   `}`, `[` and `]`). The rest is left out with tree-sitter's included ranges, so a few kilobytes
+   are read in the context they have in the file. Their colors cover those of the old tree
+   until the new one arrives. Folding, brackets and indentation do not use spots.
 3. *Injections.* After the root tree, the injections query finds ranges written in another
    language; each becomes a layer with its own tree. A layer can hold layers in turn, three
    deep: Markdown, a JavaScript code block in it, JSON in a tagged template in that. A
@@ -136,13 +137,13 @@ Per-language settings, in `settings.json`:
 
 ## Third-party code
 
-`third_party/` holds the tree-sitter runtime (v0.27.2) and thirteen grammars, each at a pinned
-commit with its licence (MIT; Apache 2.0 for Elixir and Erlang, added after phase 6). They are vendored so the headless build needs no network
+`third_party/` holds the tree-sitter runtime (v0.27.2) and twenty-eight grammars, each at a pinned
+commit with its licence (MIT; Apache 2.0 for Elixir, Erlang and Gleam, CC0 for Clojure). They are vendored so the headless build needs no network
 and no system tree-sitter, whose version on Linux distributions is too old for these grammars.
 They are compiled without Wye's warning flags.
 
-The price is size: 81 MB of generated C in the repository (C++ alone is 25 MB, Elixir 12,
-Bash 10, TypeScript 9, Rust 6), a 15 MB executable, and a first build that takes noticeably longer. If that is
+The price is size: 230 MB of generated C in the repository (Lean 49 MB, OCaml 45, C++ 25,
+Haskell 20, Ruby 15, Elixir 12; a twentieth of that or so once compressed by git), a 36 MB executable, and a first build that takes noticeably longer. If that is
 too much, any grammar can be dropped from `CMakeLists.txt` and the `k_builtin` table and
 installed as a shared library instead.
 
@@ -161,6 +162,9 @@ installed as a shared library instead.
 - **Layers.** Reuse is counted: ten keystrokes in one of 120 layers parse at most ten layers.
   Combined injections are tested with a grammar loaded with its own injection query (the gap
   between two ranges keeps its color), nesting with Markdown, JavaScript and JSON.
+- **Spots.** With the background parse held back, a whole statement is typed in the middle of
+  a large file (C, a header with a guard, C++, Python, JSON, Markdown) and must be colored as
+  by a fresh parse; then 400 random edits, with guard bytes around the colors.
 - **Brackets.** Pairs across a string that contains brackets; brackets inside strings and
   comments report no partner; a stale tree gives no answer rather than a wrong one.
 - `fuzz_syntax`: random edits to C and Markdown; equality with a fresh parse whenever the
@@ -176,8 +180,9 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
 
 ## Limits
 
-- Most keystrokes in a very large file are colored from the previous tree for a frame or two
-  (see the exit criterion).
+- In a very large file, a string or comment left open recolors the rest of the file in the
+  background; the keystroke that closes it is colored then too. Typing inside a single
+  string or comment of more than 32 KB is colored in the background.
 - TSX is not included (the grammar is another 9 MB); `.tsx` files open as plain text.
 - Languages that the injection queries name but Wye does not have (regular expressions,
   JSDoc, HTML, LaTeX) are left in the colors of the language around them.
@@ -185,6 +190,15 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
   strings. A new line after the last one-line clause of a `case` is indented one level too
   deep. Erlang: each clause of a function is an outline entry, and after the final `.` a new
   line keeps the indentation of the line above.
+- Lean's syntax can be extended by any program, which no fixed grammar follows: 220 of 300
+  files of Lean's own sources have places it does not understand. Those lose their colors
+  and the rest keeps them; the language server fills in names. Against real sources of the
+  others: no errors in 300 Lua and 39 Haskell files, 6 in 501 OCaml ones (most of them tests
+  of syntax errors).
+- Against real sources: no errors in 600 Go, 599 Ruby and 50 go.mod files. The Zig grammar is
+  older than Zig 0.17: 32 of 400 files of its library have places it does not understand. Some
+  generated Makefiles and Tailwind's additions to CSS do too. Roc changes often; its grammar
+  follows the new syntax. SCSS and Less are not included.
 - The `#offset!` directive and `injection.include-children` are ignored.
 - Comments are not set in italic; only Markdown emphasis, strong text and titles use the
   font variants. A font given in `settings.json` gets variants only if its files are named

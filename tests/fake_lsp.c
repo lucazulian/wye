@@ -22,7 +22,7 @@ typedef struct Doc {
 } Doc;
 
 static Array(Doc) g_docs;
-static bool g_utf8 = true, g_full;
+static bool g_utf8 = true, g_full, g_pull;
 
 static Doc *doc_of(const JsonValue *params) {
     Str uri = json_str(json_path(params, "textDocument.uri"), S(""));
@@ -90,9 +90,14 @@ static Str each(Arena *a, const Rope *rope, Str needle, const char *before, cons
     return out;
 }
 
+static Str problems(Arena *a, const Doc *d) {
+    return each(a, &d->text, S("BAD"),
+                "{\"range\":", ",\"severity\":1,\"code\":\"bad\",\"message\":\"this is bad\"}");
+}
+
 static void publish(Arena *a, const Doc *d) {
-    Str list = each(a, &d->text, S("BAD"),
-                    "{\"range\":", ",\"severity\":1,\"code\":\"bad\",\"message\":\"this is bad\"}");
+    if (g_pull) return;
+    Str list = problems(a, d);
     send_json(str_fmt(a,
                       "{\"jsonrpc\":\"2.0\",\"method\":\"textDocument/publishDiagnostics\","
                       "\"params\":{\"uri\":\"%s\",\"version\":%lld,\"diagnostics\":[%.*s]}}",
@@ -142,7 +147,7 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
     if (str_eq(method, S("initialize")))
         return str_fmt(
             a,
-            "{\"capabilities\":{\"positionEncoding\":\"%s\",\"textDocumentSync\":{\"openClose\":"
+            "{\"capabilities\":{%s\"positionEncoding\":\"%s\",\"textDocumentSync\":{\"openClose\":"
             "true,\"change\":%d},\"hoverProvider\":true,\"renameProvider\":true,"
             "\"definitionProvider\":true,\"referencesProvider\":true,"
             "\"documentFormattingProvider\":true,\"codeActionProvider\":true,"
@@ -152,6 +157,7 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
             "\"completionProvider\":{\"triggerCharacters\":[\".\"],\"resolveProvider\":true},"
             "\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"macro\"],"
             "\"tokenModifiers\":[]}}}}",
+            g_pull ? "\"diagnosticProvider\":{\"identifier\":\"x\"}," : "",
             g_utf8 ? "utf-8" : "utf-16", g_full ? 1 : 2);
     if (!d) return S("null");
     Str uri = str_from_cstr(d->uri);
@@ -159,6 +165,8 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
     if (str_eq(method, S("fake/text")))
         return str_fmt(a, "{\"text\":%.*s}", STR_ARG(quoted(a, rope_to_str(&d->text, a))));
     if (str_eq(method, S("fake/crash"))) exit(9);
+    if (str_eq(method, S("textDocument/diagnostic")))
+        return str_fmt(a, "{\"kind\":\"full\",\"items\":[%.*s]}", STR_ARG(problems(a, d)));
     if (str_eq(method, S("textDocument/hover")))
         return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"word %.*s\"}}",
                        STR_ARG(word_at(a, &d->text, at)));
@@ -300,6 +308,7 @@ int main(int argc, char **argv) {
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--utf16")) g_utf8 = false;
         if (!strcmp(argv[i], "--full")) g_full = true;
+        if (!strcmp(argv[i], "--pull")) g_pull = true; // problems only when asked
     }
     ByteBuf in = {0};
     static u8 chunk[65536];

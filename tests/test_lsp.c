@@ -2,7 +2,9 @@
 #include "test.h"
 
 #include "base/rng.h"
+#include "base/sha256.h"
 #include "editor/editor.h"
+#include "language/install.h"
 #include "language/lsp.h"
 #include "language/rpc.h"
 #include "platform/os.h"
@@ -408,5 +410,104 @@ TEST(editor_completion) {
     CHECK(!editor_snippet_next(ed, false));
     editor_free(ed);
     buf_free(b);
+    arena_free(a);
+}
+
+TEST(lsp_pulled_diagnostics) {
+    Fixture *f = setup("--pull", S("ok\nBAD\n"));
+    u32 errors, warnings;
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 1));
+    buf_edit(f->buf, 0, 0, S("BAD "));
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 2));
+    buf_edit(f->buf, 0, buf_len(f->buf), S("fine"));
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 0));
+    teardown(f);
+}
+
+// A server that runs the project's code waits; one that does not starts.
+TEST(lsp_waits_for_trust) {
+    Arena *a = arena_new(0);
+    LspManager *mgr = lsp_new((LspHost){0}, "/tmp", NULL, NULL);
+    lsp_set_trusted(mgr, false);
+    lsp_configure(mgr, json_parse(a,
+                                  str_fmt(a,
+                                          "{\"c\":{\"command\":[\"%s\"]},"
+                                          "\"elixir\":{\"command\":[\"%s\",\"--utf16\"]}}",
+                                          WYE_FAKE_LSP, WYE_FAKE_LSP),
+                                  NULL));
+    Buffer *c = buf_new(1, S("")), *ex = buf_new(1, S(""));
+    LspDoc *dc = lsp_doc_open(mgr, S("c"), "/tmp/t.c", c);
+    for (int i = 0; i < 5000 && !lsp_doc_ready(dc); i++) lsp_poll(mgr), os_sleep_ms(1);
+    CHECK(lsp_doc_ready(dc));
+    CHECK(lsp_wants_trust(mgr) == NULL);
+    LspDoc *de = lsp_doc_open(mgr, S("elixir"), "/tmp/t.ex", ex);
+    for (int i = 0; i < 50; i++) lsp_poll(mgr), os_sleep_ms(1);
+    CHECK(!lsp_doc_ready(de));
+    CHECK(lsp_wants_trust(mgr) != NULL);
+    CHECK_STR(lsp_doc_status(de, a), S("fake_lsp: waiting for trust"));
+    lsp_set_trusted(mgr, true);
+    for (int i = 0; i < 5000 && !lsp_doc_ready(de); i++) lsp_poll(mgr), os_sleep_ms(1);
+    CHECK(lsp_doc_ready(de));
+    lsp_doc_close(dc);
+    lsp_doc_close(de);
+    lsp_free(mgr);
+    buf_free(c);
+    buf_free(ex);
+    arena_free(a);
+}
+
+static Str sha(Arena *a, Str s, usize step) {
+    Sha256 h;
+    char hex[65];
+    sha256_init(&h);
+    for (usize i = 0; i < s.len; i += step) sha256_update(&h, s.ptr + i, MIN(step, s.len - i));
+    sha256_finish(&h, hex);
+    return str_dup(a, str_from_cstr(hex));
+}
+
+TEST(sha256_vectors) {
+    Arena *a = arena_new(0);
+    CHECK_STR(sha(a, S(""), 1),
+              S("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"));
+    CHECK_STR(sha(a, S("abc"), 1),
+              S("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"));
+    CHECK_STR(sha(a, S("abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq"), 7),
+              S("248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1"));
+    char *million = arena_push(a, 1000000, 1);
+    memset(million, 'a', 1000000);
+    CHECK_STR(sha(a, (Str){million, 1000000}, 977),
+              S("cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"));
+    arena_free(a);
+}
+
+TEST(install_picks_a_settled_release) {
+    Arena *a = arena_new(0);
+#define D "\"digest\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""
+#define U "\"browser_download_url\":\"https://x/y\""
+    Str json =
+        S("[{\"tag_name\":\"v5\",\"draft\":false,\"prerelease\":false,\"published_at\":"
+          "\"2026-12-07T00:00:00Z\",\"assets\":[{\"name\":\"s-mac.zip\"," D "," U "}]},"
+          "{\"tag_name\":\"v4\",\"draft\":false,\"prerelease\":true,\"published_at\":"
+          "\"2026-12-01T00:00:00Z\",\"assets\":[{\"name\":\"s-mac.zip\"," D "," U "}]},"
+          "{\"tag_name\":\"v3\",\"draft\":false,\"prerelease\":false,\"published_at\":"
+          "\"2026-11-01T00:00:00Z\",\"assets\":[{\"name\":\"s-mac.zip\"," U "}]},"
+          "{\"tag_name\":\"../v2\",\"draft\":false,\"prerelease\":false,\"published_at\":"
+          "\"2026-10-02T00:00:00Z\",\"assets\":[{\"name\":\"s-mac.zip\"," D "," U "}]},"
+          "{\"tag_name\":\"v1\",\"draft\":false,\"prerelease\":false,\"published_at\":"
+          "\"2026-10-01T00:00:00Z\",\"assets\":[{\"name\":\"s-mac-28.zip\"," D "," U
+          "},{\"name\":\"s-mac-27.zip\"," D "," U "},{\"name\":\"s-linux.zip\"," D "," U "}]}]");
+    // Too recent, a preview, without a digest, and with a name that climbs out
+    // of its folder: the last one is left.
+    ReleaseAsset r;
+    const JsonValue *v = json_parse(a, json, NULL);
+    CHECK(v && install_pick_release(v, S("2026-12-05T00:00:00Z"), a, "s-mac", ".zip", &r));
+    CHECK_STR(r.version, S("v1"));
+    CHECK_STR(r.name, S("s-mac-28.zip"));
+    CHECK(install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "s-mac", ".zip", &r));
+    CHECK_STR(r.version, S("v5"));
+    CHECK(!install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "s-windows", ".zip", &r));
+    CHECK(!install_pick_release(NULL, S("2026-12-08T00:00:00Z"), a, "s", ".zip", &r));
+#undef D
+#undef U
     arena_free(a);
 }

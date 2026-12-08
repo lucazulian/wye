@@ -49,6 +49,9 @@ typedef struct FontSet FontSet;
 // Paths in priority order; files that cannot be loaded are skipped. Returns
 // NULL when none could be.
 FontSet *fontset_new(const char *const *paths, u32 count, f32 size_px);
+// The same, drawing into the atlas of another set, so that text in several
+// fonts and sizes can be mixed on screen.
+FontSet *fontset_new_shared(FontSet *other, const char *const *paths, u32 count, f32 size_px);
 void fontset_free(FontSet *fs);
 // Changes the size and drops every cache.
 void fontset_set_size(FontSet *fs, f32 size_px);
@@ -68,6 +71,10 @@ u32 fontset_variants(const FontSet *fs);
 // Rasterises (or finds) a glyph at a horizontal subpixel offset of
 // bin / FONT_SUBPIXEL_BINS pixels.
 AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin);
+
+// Puts an image (RGBA, premultiplied alpha) in the atlas, to be drawn like a
+// glyph. It is gone when the generation changes.
+AtlasGlyph fontset_add_image(FontSet *fs, const u8 *rgba, int w, int h);
 
 // The atlas image: RGBA, premultiplied alpha. *y0..*y1 are the rows changed
 // since the last fontset_atlas_clean. The generation changes when the atlas

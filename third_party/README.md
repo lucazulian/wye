@@ -20,8 +20,23 @@ naming the repository and the exact commit.
 | `tree-sitter-toml/` | Generated TOML parser, scanner and highlight query | MIT |
 | `tree-sitter-elixir/` | Generated Elixir parser, scanner and queries (12 MB) | Apache 2.0 |
 | `tree-sitter-erlang/` | Generated Erlang parser, scanner and highlight query | Apache 2.0 |
+| `tree-sitter-lua/` | Generated Lua parser, scanner and highlight query | MIT |
+| `tree-sitter-haskell/` | Generated Haskell parser, scanner and highlight query (20 MB) | MIT |
+| `tree-sitter-ocaml/` | Generated parsers for OCaml and its interfaces, scanners, highlight query (45 MB) | MIT |
+| `tree-sitter-lean/` | Generated Lean 4 parser, scanner and highlight query (49 MB) | MIT |
+| `tree-sitter-clojure/` | Generated Clojure parser | CC0 1.0 |
+| `tree-sitter-gleam/` | Generated Gleam parser, scanner and highlight query | Apache 2.0 |
+| `tree-sitter-r/` | Generated R parser, scanner and highlight query | MIT |
+| `tree-sitter-roc/` | Generated Roc parser, scanner and highlight query | MIT |
+| `tree-sitter-ruby/` | Generated Ruby parser, scanner and highlight query (15 MB) | MIT |
+| `tree-sitter-zig/` | Generated Zig parser and highlight query | MIT |
+| `tree-sitter-go/`, `tree-sitter-go-mod/` | Generated parsers for Go and go.mod, highlight queries | MIT |
+| `tree-sitter-dockerfile/` | Generated Dockerfile parser, scanner and highlight query | MIT |
+| `tree-sitter-make/` | Generated Makefile parser and highlight query | MIT |
+| `tree-sitter-css/` | Generated CSS parser, scanner and highlight query | MIT |
+| `simple-icons/` | Logos of languages and tools, for the file icons (version in `VERSION`). The logos remain trademarks of their owners | CC0 1.0 |
 
 The grammars are refreshed with `python3 tools/fetch_grammars.py`, which pins
 the commits. Nothing here is edited by hand; Wye's own queries (folds,
 indentation, outline, and a few highlight and injection queries) live in
-`queries/`. In all this is about 81 MB of generated C.
+`queries/`. In all this is about 230 MB of generated C.

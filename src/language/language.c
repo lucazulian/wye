@@ -41,6 +41,7 @@ static const struct {
     {"method", SYN_function},
     {"constructor", SYN_type},
     {"type", SYN_type},
+    {"constant.numeric", SYN_number},
     {"constant", SYN_constant},
     {"variable.builtin", SYN_constant},
     {"variable.parameter", SYN_variable},
@@ -64,15 +65,17 @@ static const struct {
     {"none", SYN_none},
 };
 
-static SyntaxStyle style_for_capture(Str name) {
+// Names without a color, such as @spell or the @_helpers of predicates, leave
+// what other captures painted.
+static u8 style_for_capture(Str name) {
     // The longest prefix that ends at a dot (or at the end of the name) wins.
-    SyntaxStyle best = SYN_none;
+    u8 best = STYLE_IGNORED;
     usize best_len = 0;
     for (usize i = 0; i < ARRAY_LEN(k_capture_styles); i++) {
         Str prefix = str_from_cstr(k_capture_styles[i].prefix);
         if (!str_starts_with(name, prefix)) continue;
         if (name.len > prefix.len && name.ptr[prefix.len] != '.') continue;
-        if (prefix.len > best_len) best = k_capture_styles[i].style, best_len = prefix.len;
+        if (prefix.len > best_len) best = (u8)k_capture_styles[i].style, best_len = prefix.len;
     }
     return best;
 }
@@ -122,7 +125,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
     for (u32 i = 0; i < captures; i++) {
         u32 len;
         const char *name = ts_query_capture_name_for_id(q, i, &len);
-        query->capture_style[i] = (u8)style_for_capture((Str){name, len});
+        query->capture_style[i] = style_for_capture((Str){name, len});
     }
     query->cap_fold = capture_id(q, "fold");
     query->cap_indent = capture_id(q, "indent");
@@ -250,20 +253,35 @@ GRAMMAR(c)
 GRAMMAR(cpp)
 GRAMMAR(rust)
 GRAMMAR(javascript)
-GRAMMAR(typescript) GRAMMAR(python) GRAMMAR(bash) GRAMMAR(json) GRAMMAR(yaml) GRAMMAR(toml)
-    GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang)
+GRAMMAR(typescript)
+GRAMMAR(python)
+GRAMMAR(bash)
+GRAMMAR(json)
+GRAMMAR(yaml)
+GRAMMAR(toml)
+GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua)
+    GRAMMAR(haskell) GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure)
+        GRAMMAR(gleam) GRAMMAR(r) GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod)
+            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
-        QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
-            QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml) QUERIES(elixir)
-                QUERIES(erlang) Q(elixir, injections) Q(cpp, injections) Q(rust, injections)
-                    Q(javascript, injections) Q(markdown, highlights) Q(markdown, injections)
-                        Q(markdown, folds) Q(markdown, outline) Q(markdown_inline, highlights)
+                QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
+                    QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml)
+                        QUERIES(elixir) QUERIES(erlang) QUERIES(lua) QUERIES(haskell) QUERIES(ocaml)
+                            Q(ocaml_interface, outline) QUERIES(lean) QUERIES(clojure)
+                                QUERIES(gleam) QUERIES(r) QUERIES(roc) QUERIES(ruby) QUERIES(zig)
+                                    QUERIES(go) QUERIES(gomod) QUERIES(dockerfile)
+                                        Q(dockerfile, injections) QUERIES(makefile) QUERIES(css)
+                                            Q(elixir, injections) Q(cpp, injections)
+                                                Q(rust, injections) Q(javascript, injections)
+                                                    Q(markdown, highlights) Q(markdown, injections)
+                                                        Q(markdown, folds) Q(markdown, outline)
+                                                            Q(markdown_inline, highlights)
 #undef QUERIES
 #undef Q
 
-                            typedef struct Builtin {
+                                                                typedef struct Builtin {
     const char *name;
     const TSLanguage *(*grammar)(void);
     const char *extensions; // space separated
@@ -322,6 +340,10 @@ static const Builtin k_builtin[] = {
     {"bash", tree_sitter_bash, "sh bash zsh", ".bashrc .bash_profile .zshrc .profile", "",
      k_query_bash_highlights, "", STD(bash), UNSET},
     {"json", tree_sitter_json, "json", "", "", k_query_json_highlights, "", STD(json), UNSET},
+    // JSON with comments. The same grammar, but its language server allows them.
+    {"jsonc", tree_sitter_json, "jsonc code-workspace",
+     "jsconfig.json devcontainer.json .eslintrc.json .swcrc", "", k_query_json_highlights, "",
+     STD(json), UNSET},
     {"yaml",
      tree_sitter_yaml,
      "yml yaml",
@@ -351,12 +373,110 @@ static const Builtin k_builtin[] = {
      "",
      STD(erlang),
      {0, 4, 0, 0}},
+    {"lua",
+     tree_sitter_lua,
+     "lua rockspec luau",
+     ".luacheckrc",
+     "",
+     k_query_lua_highlights,
+     "",
+     STD(lua),
+     {0, 4, 0, 0}},
+    {"haskell",
+     tree_sitter_haskell,
+     "hs lhs hsc",
+     "",
+     "",
+     k_query_haskell_highlights,
+     "",
+     STD(haskell),
+     {0, 2, 0, 0}},
+    {"ocaml",
+     tree_sitter_ocaml,
+     "ml",
+     ".ocamlinit",
+     "",
+     k_query_ocaml_highlights,
+     "",
+     STD(ocaml),
+     {0, 2, 0, 0}},
+    {"ocaml_interface",
+     tree_sitter_ocaml_interface,
+     "mli",
+     "",
+     "",
+     k_query_ocaml_highlights,
+     "",
+     k_query_ocaml_folds,
+     k_query_ocaml_indents,
+     k_query_ocaml_interface_outline,
+     {0, 2, 0, 0}},
+    {"lean",
+     tree_sitter_lean,
+     "lean",
+     "",
+     "",
+     k_query_lean_highlights,
+     "",
+     STD(lean),
+     {0, 2, 0, 0}},
     {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
      k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
      "", "", "", "", UNSET},
-    // No grammar, only conventions: make requires tabs.
-    {"makefile", NULL, "mk", "Makefile makefile GNUmakefile", "", "", "", "", "", "", {8, 8, 1, 0}},
+    {"clojure",
+     tree_sitter_clojure,
+     "clj cljs cljc cljd edn bb",
+     "",
+     "",
+     k_query_clojure_highlights,
+     "",
+     STD(clojure),
+     {0, 2, 0, 0}},
+    {"gleam",
+     tree_sitter_gleam,
+     "gleam",
+     "",
+     "",
+     k_query_gleam_highlights,
+     "",
+     STD(gleam),
+     {0, 2, 0, 0}},
+    {"r", tree_sitter_r, "r R", ".Rprofile", "", k_query_r_highlights, "", STD(r), {0, 2, 0, 0}},
+    {"roc", tree_sitter_roc, "roc", "", "", k_query_roc_highlights, "", STD(roc), {0, 4, 0, 0}},
+    {"ruby",
+     tree_sitter_ruby,
+     "rb rake gemspec ru podspec",
+     "Gemfile Rakefile Guardfile Vagrantfile Podfile Brewfile .irbrc .pryrc",
+     "",
+     k_query_ruby_highlights,
+     "",
+     STD(ruby),
+     {0, 2, 0, 0}},
+    {"zig", tree_sitter_zig, "zig zon", "", "", k_query_zig_highlights, "", STD(zig), {0, 4, 0, 0}},
+    {"go", tree_sitter_go, "go", "", "", k_query_go_highlights, "", STD(go), {0, 0, 1, 0}},
+    {"gomod",
+     tree_sitter_gomod,
+     "",
+     "go.mod",
+     "",
+     k_query_gomod_highlights,
+     "",
+     STD(gomod),
+     {0, 0, 1, 0}},
+    {"dockerfile", tree_sitter_dockerfile, "dockerfile docker", "Dockerfile Containerfile", "",
+     k_query_dockerfile_highlights, k_query_dockerfile_injections, STD(dockerfile), UNSET},
+    {"css", tree_sitter_css, "css", "", "", k_query_css_highlights, "", STD(css), {0, 2, 0, 0}},
+    // make requires tabs.
+    {"makefile",
+     tree_sitter_make,
+     "mk make",
+     "Makefile makefile GNUmakefile",
+     "",
+     k_query_makefile_highlights,
+     "",
+     STD(makefile),
+     {8, 8, 1, 0}},
 };
 
 static void add_words(Words *out, const char *words) {
@@ -437,6 +557,18 @@ const Language *registry_find(const LanguageRegistry *reg, Str name) {
     return lang;
 }
 
+// Settings files of editors and of TypeScript, which may have comments.
+static bool allows_comments(Str path, Str file) {
+    static const char *const folders[] = {".wye/", ".vscode/", ".zed/", ".config/wye/",
+                                          ".config/zed/"};
+    for (usize i = 0; i < ARRAY_LEN(folders); i++) {
+        Str f = str_from_cstr(folders[i]);
+        usize at = str_find(path, f);
+        if (at != STR_NPOS && (at == 0 || path.ptr[at - 1] == '/')) return true;
+    }
+    return str_starts_with(file, S("tsconfig."));
+}
+
 const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
     usize slash = STR_NPOS, dot = STR_NPOS;
     for (usize i = 0; i < path.len; i++) {
@@ -456,6 +588,18 @@ const Language *registry_for_path(const LanguageRegistry *reg, Str path) {
         for (usize k = 0; ext.len && k < lang->extensions.len; k++)
             match |= str_eq(ext, str_from_cstr(lang->extensions.items[k]));
         if (match) {
+            if (!strcmp(lang->name, "json") && allows_comments(path, file))
+                lang = find_mut(reg, S("jsonc")) ? find_mut(reg, S("jsonc")) : lang;
+            language_prepare(reg, lang);
+            return lang;
+        }
+    }
+    // "Dockerfile.dev", "Makefile.am": a known name with something added.
+    usize first = str_find_char(file, '.');
+    for (usize i = first == 0 || first >= file.len ? 0 : reg->langs.len; i-- > 0;) {
+        const Language *lang = reg->langs.items[i];
+        for (usize k = 0; k < lang->filenames.len; k++) {
+            if (!str_eq(str_sub(file, 0, first), str_from_cstr(lang->filenames.items[k]))) continue;
             language_prepare(reg, lang);
             return lang;
         }

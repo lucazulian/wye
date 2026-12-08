@@ -12,6 +12,7 @@
 #include "language/language.h"
 #include "language/snippet.h"
 #include "text/buffer.h"
+#include "text/search.h"
 
 typedef enum Motion {
     MOVE_LEFT,
@@ -40,8 +41,6 @@ static inline u32 sel_head(SelRange s) {
 static inline u32 sel_tail(SelRange s) {
     return s.reversed ? s.end : s.start;
 }
-
-enum { FIND_CASE = 1, FIND_WORD = 2, FIND_REGEX = 4 };
 
 typedef struct Editor Editor;
 
@@ -118,6 +117,8 @@ Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source);
 // Moves to the next (or previous) tab stop. False when no snippet is active.
 bool editor_snippet_next(Editor *ed, bool backward);
 void editor_snippet_end(Editor *ed);
+// Text of a range.
+Str editor_text(const Editor *ed, Arena *arena, u32 start, u32 end);
 // Start of the identifier that ends at offset.
 u32 editor_word_start(const Editor *ed, u32 offset);
 
@@ -138,7 +139,8 @@ u32 editor_find_in_range(Editor *ed, u32 start, u32 end, SelRange *out, u32 max)
 bool editor_find_next(Editor *ed, bool backward);
 // Index of the match that is currently selected, or -1.
 i32 editor_find_current(Editor *ed);
-// Replaces the selected match and moves on, or every match. Returns the
+// Replaces the selected match and moves on, or every match ($1 stands for a
+// group of a regular expression, see text/search.h). Returns the
 // number of replacements.
 u32 editor_replace(Editor *ed, Str replacement, bool all);
 

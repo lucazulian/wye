@@ -1,0 +1,6 @@
+[
+    { "label": "build", "command": "make" },
+    { "label": "test", "command": "make test" },
+    { "label": "release", "command": "make release" },
+    { "label": "app", "command": "make app" }
+]

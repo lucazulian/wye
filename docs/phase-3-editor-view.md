@@ -147,7 +147,6 @@ Cmd is Command on macOS and Control elsewhere.
 
 - Shaping is per cluster outside runs of plain ASCII, so scripts that join letters (Arabic)
   and ligatures that span clusters do not render correctly. No bidirectional text.
-- Replacement text is literal: no `$1` references to regular expression groups.
 - Searching copies the whole text and caps results at 200,000 matches.
 - Changing the wrap width lays out the whole file again (the layout of unedited lines is not
   kept between wrap widths).

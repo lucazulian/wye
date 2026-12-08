@@ -8,11 +8,12 @@ operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
 [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
 agent workspace features of Delta.
 
-Phases 0 to 6 are implemented. Today Wye is a code editor with a project workspace: completion,
-diagnostics, navigation, rename and formatting from language servers (clangd and others), syntax
+Phases 0 to 9 are implemented. Today Wye is a code editor with a project workspace: completion,
+diagnostics, navigation, rename and formatting from language servers (which Wye downloads by itself), syntax
 highlighting, folding, outline and indentation from tree-sitter (C, C++, Rust, JavaScript,
-TypeScript, Python, Elixir, Erlang, Bash, JSON, YAML, TOML, Markdown),
-file tree, fuzzy file finder, menus, command palette, panes and tabs, multiple cursors, find and
+TypeScript, Python, Elixir, Erlang, Go, Zig, Ruby, R, Lua,
+Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown),
+file tree, fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, menus, command palette, panes and tabs, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.
 
@@ -24,9 +25,12 @@ collaborative one.
 | 3 | [Editor view](docs/phase-3-editor-view.md) | done, needs hands-on use |
 | 4 | [UI and workspace](docs/phase-4-ui-workspace.md) | done, needs a week of real use |
 | 4+ | [Early collaboration test](docs/early-collaboration.md) | done |
-| 5 | [Syntax](docs/phase-5-syntax.md) | done; exit criterion met in part |
+| 5 | [Syntax](docs/phase-5-syntax.md) | done |
 | 6 | [Language servers](docs/phase-6-lsp.md) | done |
-| 7+ | [Plan](docs/PROMPT.md) | not started |
+| 7 | [Project search and multibuffer](docs/phase-7-multibuffer.md) | done |
+| 8 | [Terminal and tasks](docs/phase-8-terminal.md) | done, needs hands-on use |
+| 9 | [Git](docs/phase-9-git.md) | done; Wye's own commits still to be made with it |
+| 10+ | [Plan](docs/PROMPT.md) | not started |
 
 ## Building
 
@@ -43,8 +47,13 @@ make run FILE=path   # optimised build, open a file or folder -> build/release/w
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
+make smoke-preview   # the image viewer and the Markdown preview
+make smoke-search    # a replacement across 20 files, reviewed in one tab
+make smoke-terminal  # a shell, vi and a task
+make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-share     # two instances editing one file over a socket
 make lsp             # check the language server client with the installed clangd
+make servers         # download every language server Wye knows and try it
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
@@ -75,14 +84,16 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
 src/platform   headless: clock, files, child processes, streams, file watching
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (the only Objective-C file)
-src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff
+src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
+               multibuffer, search
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), LSP client, snippets
 src/collab     one buffer shared between two processes over a socket
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
-src/workspace  project scan, .gitignore rules, settings, keymap, themes
-src/term       terminal core: escape sequences, cell grid, scrollback (front end in phase 8)
+src/workspace  project scan, .gitignore rules, settings, keymap, themes,
+               project search, tasks, git
+src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/gfx        OpenGL renderer, fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`)
@@ -97,10 +108,6 @@ Modules only depend on the ones listed before them, and `base`, `platform/os`, `
 `language`, `display` and `editor` never link graphics: they are what the tests, the fuzzers and one day
 the collaboration server use.
 
-Two building blocks of later phases are already in the tree, built and tested but not yet
-used by the application: line diff (`src/text/diff.c`, for phase 9) and the terminal core
-(`src/term/term.c`, phase 8: escape sequence parser and cell grid, no pty or drawing yet).
-
 ## Decisions taken so far
 
 The plan lists open decisions; these were settled while building phases 0-2.
@@ -111,10 +118,8 @@ The plan lists open decisions; these were settled while building phases 0-2.
 | Windowing library | SDL3 | One dependency for window, input, clipboard and timers. Only `window_sdl.c` includes it. |
 | Graphics API | OpenGL 3.3 core | The same shaders run on macOS and Linux. Only `src/gfx/renderer.c` talks to it, so moving to Metal later is a one-file job. |
 | Build system | CMake + Ninja behind a Makefile | One command per task, and `compile_commands.json` for clangd in phase 6. |
-
 | Text layout | Monospace cell grid | Exact cursor and wrap arithmetic, shared with the future terminal. No proportional fonts. |
 | Regular expressions | Hand-written engine (`base/regex.c`) | Linear time by construction, no dependency. |
-
 | UI | Immediate mode | Layout, drawing and hit-testing every frame from the application's own state. |
 | Settings format | JSON with comments | One hand-written parser serves settings, keymap, themes, sessions and later JSON-RPC. |
 

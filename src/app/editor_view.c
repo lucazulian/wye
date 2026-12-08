@@ -2,6 +2,8 @@
 // mouse input into editor commands.
 #include "app/app.h"
 
+#include "base/utf8.h"
+
 #include "base/arena.h"
 #include "base/array.h"
 
@@ -27,8 +29,19 @@ void eview_scroll_by(EditorView *view, f64 dx, f64 dy, bool smooth) {
     }
 }
 
+f64 eview_row_y(const EditorView *view, u32 row) {
+    return (f64)(row + (row >= view->gap_at ? view->gap_rows : 0)) * view->line_h;
+}
+
+u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
+    u32 row = y <= 0 || view->line_h <= 0 ? 0 : (u32)(y / view->line_h);
+    bool gap = row >= view->gap_at && row < view->gap_at + view->gap_rows;
+    if (in_gap) *in_gap = gap;
+    return gap ? view->gap_at : row > view->gap_at ? row - view->gap_rows : row;
+}
+
 f64 eview_max_scroll(EditorView *view) {
-    u32 rows = dmap_row_count(editor_display(view->ed));
+    u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows;
     return rows > 0 ? (f64)(rows - 1) * view->line_h : 0;
 }
 
@@ -48,7 +61,7 @@ static void reveal_cursor(EditorView *view) {
     DisplayPoint p = dmap_offset_to_point(dm, sel_head(editor_primary(view->ed)), BIAS_RIGHT);
     f64 lh = view->line_h;
     f64 margin = MIN((f64)SCROLL_MARGIN_ROWS * lh, floor(view->area.h / lh / 3) * lh);
-    f64 y = (f64)p.row * lh;
+    f64 y = eview_row_y(view, p.row);
     if (y < view->target_y + margin) view->target_y = y - margin;
     if (y + lh > view->target_y + view->area.h - margin)
         view->target_y = y + lh - view->area.h + margin;
@@ -58,6 +71,31 @@ static void reveal_cursor(EditorView *view) {
     if (x > view->target_x + visible) view->target_x = x - visible + 4 * view->cell_w;
 }
 
+static u32 peek_row(const EditorView *view) {
+    const Buffer *buf = editor_buffer(view->ed);
+    return rope_offset_to_point(buf_text(buf), buf_anchor_offset(buf, view->peek_at)).row;
+}
+
+// The gap for an opened change: a line of buttons and the lines it replaced.
+static void update_peek(EditorView *view) {
+    GitPeek p;
+    if (view->peek && !git_peek(view->od, peek_row(view), &p)) view->peek = false;
+    if (!view->peek) {
+        view->gap_at = view->gap_rows = 0;
+        return;
+    }
+    u32 offset = buf_anchor_offset(editor_buffer(view->ed), view->peek_at);
+    view->gap_at = dmap_offset_to_point(editor_display(view->ed), offset, BIAS_RIGHT).row;
+    if (!p.waiting || !view->gap_rows) view->gap_rows = 1 + p.hunk.old_count;
+    if (!view->peek_reveal) return;
+    // Bring it into view, whole when it is short.
+    view->peek_reveal = false;
+    f64 y = (f64)view->gap_at * view->line_h;
+    f64 h = MIN((f64)(view->gap_rows + p.hunk.count + 1) * view->line_h, view->area.h * 0.6);
+    if (y + h > view->target_y + view->area.h) view->target_y = y + h - view->area.h;
+    if (y < view->target_y) view->target_y = y - view->line_h;
+}
+
 bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     const Rope *rope = buf_text(editor_buffer(ed));
@@ -65,8 +103,13 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
     view->line_h = m.line_height;
     view->cell_w = m.space_width;
     f32 pad = roundf(10 * scale);
-    view->gutter_w = roundf((f32)MAX(digits_of(rope_line_count(rope)), 3) * m.space_width +
-                            2 * pad + m.space_width);
+    u32 lines = rope_line_count(rope);
+    if (view->od)
+        for (usize i = 0; i < view->od->sources.len; i++)
+            lines = MAX(lines, rope_line_count(buf_text(view->od->sources.items[i]->doc->buf)));
+    view->gutter_w =
+        roundf((f32)MAX(digits_of(lines), 3) * m.space_width + 2 * pad + m.space_width);
+    if (view->plain) view->gutter_w = 0;
     view->text_x = area.x + view->gutter_w + pad;
 
     f32 text_w = area.x + area.w - view->text_x - roundf(14 * scale);
@@ -87,6 +130,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         }
     }
 
+    update_peek(view);
     if (editor_revision(ed) != view->seen_revision) {
         view->seen_revision = editor_revision(ed);
         view->blink_epoch_ns = now_ns;
@@ -225,6 +269,133 @@ static void paint_tokens(const EditorView *view, u32 start, u32 end, u8 *styles)
     }
 }
 
+// The document and line a row of the view shows: its own, or for excerpts the
+// one they come from. False on a header.
+static bool row_source(const EditorView *view, const DisplayRow *row, OpenDoc **od, u32 *line,
+                       ExcerptKind *kind) {
+    *od = view->od;
+    *line = row->buffer_row;
+    *kind = EXCERPT_TEXT;
+    if (!view->od || !view->od->multi) return true;
+    Excerpt ex;
+    u32 at;
+    if (!multi_to_source(view->od->multi, row->start, &ex, &at)) return false;
+    *od = ex.owner;
+    *kind = ex.kind;
+    *line = rope_offset_to_point(buf_text(ex.source), at).row;
+    return true;
+}
+
+// Colors and diagnostics of excerpts come from the documents they show.
+static void excerpt_styles(EditorView *view, u32 start, u32 end, u8 *bytes, Arena *arena,
+                           LspDiagnostic **diags, u32 *ndiags) {
+    const MultiBuffer *m = view->od->multi;
+    Array(LspDiagnostic) all = {0};
+    memset(bytes, 0, end - start);
+    i32 first = multi_excerpt_at(m, start);
+    for (u32 i = first < 0 ? 0 : (u32)first; i < multi_count(m); i++) {
+        Excerpt ex = multi_excerpt(m, i);
+        if (ex.start >= end) break;
+        OpenDoc *od = ex.owner;
+        u32 a = MAX(ex.start, start), b = MIN(ex.end, end);
+        if (ex.kind == EXCERPT_DELETED || a >= b) continue;
+        u32 from = ex.source_start + (a - ex.start), to = MIN(from + (b - a), buf_len(ex.source));
+        if (!od->syntax) {
+            od->want_syntax = true;
+        } else if (to > from) {
+            syntax_highlight(od->syntax, from, to, bytes + (a - start));
+            EditorView src = {.tokens = od->tokens, .token_count = od->token_count};
+            paint_tokens(&src, from, to, bytes + (a - start));
+        }
+        LspDiagnostic *d;
+        u32 n = lsp_diagnostics(od->lsp, arena, &d);
+        for (u32 k = 0; k < n; k++) {
+            if (d[k].start < ex.source_start || d[k].start > ex.source_start + (ex.end - ex.start))
+                continue;
+            d[k].end = MIN(d[k].end - ex.source_start + ex.start, ex.end);
+            d[k].start = d[k].start - ex.source_start + ex.start;
+            array_push(&all, d[k]);
+        }
+    }
+    *ndiags = (u32)all.len;
+    *diags = arena_alloc_n(arena, LspDiagnostic, all.len + 1);
+    if (all.len) memcpy(*diags, all.items, all.len * sizeof(LspDiagnostic));
+    array_free(&all);
+}
+
+static void draw_header(EditorView *view, Renderer *r, FontSet *fonts, const DisplayRow *row, f32 y,
+                        f32 scale) {
+    const MultiBuffer *m = view->od->multi;
+    FontMetrics fm = fontset_metrics(fonts);
+    if (!multi_count(m)) return;
+    Excerpt ex = multi_excerpt(m, (u32)MAX(multi_excerpt_at(m, row->start), 0));
+    RectF area = view->area;
+    if (row->start + 1 != ex.start) return; // the blank line above
+    OpenDoc *od = ex.owner;
+    if (ex.gap == GAP_PART) {
+        gfx_rect(r,
+                 (RectF){area.x, y + roundf(fm.line_height * 0.5f), area.w, MAX(1, roundf(scale))},
+                 g_theme.panel_border);
+        return;
+    }
+    gfx_rect(r, (RectF){area.x, y, area.w, fm.line_height}, g_theme.panel);
+    f32 x = draw_text(r, fonts, str_from_cstr(od->path ? od->path + view->path_skip : ""),
+                      area.x + roundf(10 * scale), y + fm.baseline, g_theme.text, area.x,
+                      area.x + area.w);
+    if (doc_is_dirty(od->doc))
+        draw_text(r, fonts, S("  *"), x, y + fm.baseline, g_theme.warn, area.x, area.x + area.w);
+}
+
+// An opened change, in the gap above its lines: buttons, then the lines that
+// were there before.
+static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPeek *p,
+                      const RowGeometry *g, f32 y, f32 scale) {
+    FontMetrics m = fontset_metrics(fonts);
+    RectF area = view->area;
+    f32 lh = m.line_height, right = area.x + area.w;
+    gfx_rect(r, (RectF){area.x, y, area.w, lh}, g_theme.panel);
+    Str labels[3] = {p->hunk.staged ? S("Unstage") : S("Stage"), S("Revert"), S("Close")};
+    f32 x = view->text_x;
+    for (int i = 0; i < 3; i++) {
+        f32 w = (f32)(labels[i].len + 2) * m.space_width;
+        view->peek_buttons[i] = (RectF){x, y, w, lh};
+        gfx_rect_styled(r, (RectF){x, y + roundf(2 * scale), w, lh - roundf(4 * scale)},
+                        g_theme.bracket, roundf(4 * scale), 0, g_theme.bracket);
+        draw_text(r, fonts, labels[i], x + m.space_width, y + m.baseline, g_theme.text, area.x,
+                  right);
+        x += w + m.space_width;
+    }
+    char info[64];
+    snprintf(info, sizeof info, "-%u +%u%s", p->hunk.old_count, p->hunk.count,
+             p->hunk.staged ? "  staged" : "");
+    draw_text(r, fonts, str_from_cstr(info), x, y + m.baseline, g_theme.dim, area.x, right);
+    gfx_rect(r, (RectF){area.x, y + lh, area.w, lh * (f32)(view->gap_rows - 1)},
+             color_alpha(g_theme.bad, 0.14f));
+    Str rest = p->old;
+    for (u32 i = 1; i < view->gap_rows && rest.len; i++) {
+        usize n = MIN(str_find_char(rest, '\n'), rest.len);
+        Str line = str_sub(rest, 0, n);
+        rest = str_sub(rest, MIN(n + 1, rest.len), rest.len);
+        f32 top = y + (f32)i * lh;
+        if (top + lh < area.y) continue;
+        if (top > area.y + area.h) break;
+        // Tabs become spaces; very long lines are cut.
+        ByteBuf out = {0};
+        u32 col = 0, tab = MAX(view->tab_width, 1);
+        for (usize k = 0; k < line.len && out.len < 2000; k++) {
+            u8 c = (u8)line.ptr[k];
+            u32 spaces = c == '\t' ? tab - col % tab : 0;
+            for (u32 j = 0; j < spaces; j++) array_push(&out, ' ');
+            if (!spaces) array_push(&out, c);
+            col += spaces ? spaces : (c & 0xC0) != 0x80;
+        }
+        while (out.len && !utf8_valid((Str){(char *)out.items, out.len})) out.len--;
+        draw_text(r, fonts, (Str){(char *)out.items, out.len}, g->x0, top + m.baseline,
+                  g_theme.text, g->clip_l, g->clip_r);
+        array_free(&out);
+    }
+}
+
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     Buffer *buf = editor_buffer(ed);
@@ -235,8 +406,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     u32 rows = dmap_row_count(dm);
 
     f64 scroll = floor(view->scroll_y);
-    u32 first = (u32)(scroll / m.line_height);
-    f32 top = area.y - (f32)(scroll - (f64)first * m.line_height);
+    u32 first = eview_row_at(view, scroll, NULL);
+#define ROW_Y(k) (area.y + (f32)(eview_row_y(view, first + (k)) - scroll))
     u32 visible = (u32)(area.h / m.line_height) + 2;
     u32 last = MIN(rows, first + visible);
 
@@ -285,6 +456,13 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             array_push(&carets, c);
         }
     }
+    for (usize i = 0; view->od && i < view->od->marks.len; i++) {
+        MarkRange mr = view->od->marks.items[i];
+        u32 s = buf_anchor_offset(buf, mr.start), e = buf_anchor_offset(buf, mr.end);
+        if (e <= vis_start || s >= vis_end) continue;
+        Span sp = {s, e, g_theme.find_match};
+        array_push(&spans, sp);
+    }
     bool blink_on = ((now_ns - view->blink_epoch_ns) / CURSOR_BLINK_NS) % 2 == 0;
     for (u32 i = 0; i < editor_sel_count(ed); i++) {
         SelRange s = editor_sel(ed, i);
@@ -306,10 +484,22 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     RectF text_clip = {g.clip_l, area.y, g.clip_r - g.clip_l, area.h};
 
     // Pass 1: backgrounds.
+    bool excerpts = view->od && view->od->multi;
+    GitPeek change = {0};
+    bool peek = view->peek && view->gap_rows && git_peek(view->od, peek_row(view), &change);
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
-        g.y = top + (f32)k * m.line_height;
+        g.y = ROW_Y(k);
+        OpenDoc *od;
+        u32 line;
+        ExcerptKind kind = EXCERPT_TEXT;
+        if (excerpts && row_source(view, row, &od, &line, &kind) && kind != EXCERPT_TEXT)
+            gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
+                     color_alpha(kind == EXCERPT_ADDED ? g_theme.good : g_theme.bad, 0.14f));
+        if (peek && row->buffer_row >= change.hunk.row &&
+            row->buffer_row < change.hunk.row + change.hunk.count)
+            gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
         if (view->focused && primary.start == primary.end && row->buffer_row == primary_row)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.line_highlight);
         for (usize i = 0; i < spans.len; i++) {
@@ -321,16 +511,58 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 
     // Pass 2: line numbers, in the color of the worst diagnostic of the line.
     LspDiagnostic *diags;
-    u32 ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
-    gfx_clip(r, NULL);
-    gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
-             g_theme.gutter_line);
+    u32 ndiags;
+    // Colors for exactly the bytes on screen.
+    Styles styles = {NULL, vis_start, MIN(vis_end, buf_len(buf))};
+    u8 *bytes =
+        arena_push_zero(scratch.arena, (usize)MAX(styles.end, styles.start) - styles.start + 1, 1);
+    if (excerpts && styles.end > styles.start) {
+        excerpt_styles(view, styles.start, styles.end, bytes, scratch.arena, &diags, &ndiags);
+        styles.bytes = bytes;
+    } else {
+        ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
+        if (view->syntax && styles.end > styles.start) {
+            syntax_highlight(view->syntax, styles.start, styles.end, bytes);
+            paint_tokens(view, styles.start, styles.end, bytes);
+            styles.bytes = bytes;
+        } else {
+            styles.end = styles.start;
+        }
+    }
+    gfx_clip(r, &area); // a row half scrolled out must not cover the tab bar
+    if (!view->plain)
+        gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
+                 g_theme.gutter_line);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
-        if (row->segment != 0) continue;
-        f32 y = top + (f32)k * m.line_height;
+        if (row->segment != 0 || view->plain) continue;
+        f32 y = ROW_Y(k);
+        OpenDoc *od;
+        u32 line;
+        ExcerptKind kind;
+        if (!row_source(view, row, &od, &line, &kind)) {
+            draw_header(view, r, fonts, row, y, scale);
+            continue;
+        }
+        if (kind == EXCERPT_DELETED) continue; // these lines have no number any more
+        // What changed since the last commit: a bar, fainter once staged.
+        GitMark mark = git_mark_at(od, line);
+        if (mark.kind) {
+            Color c = mark.kind == GIT_ADDED     ? g_theme.good
+                      : mark.kind == GIT_CHANGED ? g_theme.warn
+                                                 : g_theme.bad;
+            if (mark.staged) c = color_alpha(c, 0.4f);
+            f32 w = roundf(3 * scale);
+            if (mark.kind == GIT_REMOVED)
+                gfx_rect(
+                    r,
+                    (RectF){area.x, y - roundf(2 * scale), roundf(10 * scale), roundf(4 * scale)},
+                    c);
+            else
+                gfx_rect(r, (RectF){area.x, y, w, m.line_height}, c);
+        }
         char number[16];
-        int n = snprintf(number, sizeof number, "%u", row->buffer_row + 1);
+        int n = snprintf(number, sizeof number, "%u", line + 1);
         f32 number_w = (f32)n * m.space_width;
         Color color = row->buffer_row == primary_row ? g_theme.text : g_theme.dim;
         LspSeverity worst = LSP_INFO;
@@ -346,24 +578,16 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                       area.x, area.x + view->gutter_w);
     }
 
-    // Colors for exactly the bytes on screen.
-    Styles styles = {NULL, vis_start, MIN(vis_end, buf_len(buf))};
-    if (view->syntax && styles.end > styles.start) {
-        u8 *bytes = arena_push(scratch.arena, styles.end - styles.start, 1);
-        syntax_highlight(view->syntax, styles.start, styles.end, bytes);
-        paint_tokens(view, styles.start, styles.end, bytes);
-        styles.bytes = bytes;
-    } else {
-        styles.end = styles.start;
-    }
-
     // Pass 3: text, then carets on top.
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
-        g.y = top + (f32)k * m.line_height;
+        g.y = ROW_Y(k);
         g.baseline = g.y + m.baseline;
         draw_row_text(r, fonts, row, &g, &styles);
+        if (view->note[0] && view->focused && row->buffer_row == view->note_row && row->line_end)
+            draw_text(r, fonts, str_from_cstr(view->note), col_x(&g, row->width + 4), g.baseline,
+                      g_theme.dim, g.clip_l, g.clip_r);
         if (row->fold_marker) {
             f32 x = col_x(&g, row->width + 1);
             gfx_rect_styled(
@@ -383,7 +607,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             f32 x0 = MAX(col_x(&g, c0), g.clip_l), x1 = MIN(col_x(&g, c1), g.clip_r);
             f32 thick = MAX(1, roundf(1.5f * scale));
             if (x1 > x0)
-                gfx_rect(r, (RectF){x0, top + (f32)(k + 1) * m.line_height - thick, x1 - x0, thick},
+                gfx_rect(r, (RectF){x0, ROW_Y(k) + m.line_height - thick, x1 - x0, thick},
                          severity_color(diags[i].severity));
         }
     }
@@ -397,7 +621,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                         (offset < row->end || (offset == row->end && row->line_end));
             if (!here) continue;
             f32 x = col_x(&g, col_of(row, offset));
-            f32 y = top + (f32)k * m.line_height;
+            f32 y = ROW_Y(k);
             gfx_rect(r, (RectF){x - caret_w * 0.5f, y, caret_w, m.line_height},
                      carets.items[i].color);
             if (offset == sel_head(primary) && carets.items[i].color.r == g_theme.cursor.r) {
@@ -419,7 +643,13 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                          MAX(1, roundf(scale))},
                  g_theme.cursor);
     }
+    if (peek) {
+        gfx_clip(r, &area);
+        f32 y = area.y + (f32)((f64)view->gap_at * m.line_height - scroll);
+        draw_peek(view, r, fonts, &change, &g, y, scale);
+    }
     gfx_clip(r, NULL);
+#undef ROW_Y
 
     // Scrollbar thumb.
     f64 max_scroll = eview_max_scroll(view);
@@ -440,8 +670,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 u32 eview_hit(EditorView *view, f32 x, f32 y) {
     DisplayMap *dm = editor_display(view->ed);
     u32 rows = dmap_row_count(dm);
-    f64 fy = ((f64)y - view->area.y + view->scroll_y) / view->line_h;
-    u32 row = fy <= 0 ? 0 : MIN((u32)fy, rows ? rows - 1 : 0);
+    u32 row = eview_row_at(view, (f64)y - view->area.y + view->scroll_y, NULL);
+    row = MIN(row, rows ? rows - 1 : 0);
     // Round to the nearest cell boundary: a click on the right half of a
     // character puts the cursor after it.
     f64 fx = ((f64)x - view->text_x + view->scroll_x) / view->cell_w;

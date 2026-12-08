@@ -1,9 +1,11 @@
 #include "workspace/config.h"
 
 #include "base/json.h"
+#include "platform/os.h"
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 
 static void copy_str(char *dst, usize cap, Str s) {
     usize n = MIN(s.len, cap - 1);
@@ -20,6 +22,9 @@ void settings_default(Settings *s) {
     s->sidebar_width = 240;
     s->restore_session = true;
     s->semantic_highlighting = true;
+    s->download_language_servers = true;
+    s->file_icons = true;
+    s->inline_blame = true;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
 }
 
@@ -43,6 +48,11 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
     s->semantic_highlighting =
         json_bool(json_get(root, "semantic_highlighting"), s->semantic_highlighting);
+    s->download_language_servers =
+        json_bool(json_get(root, "download_language_servers"), s->download_language_servers);
+    s->file_icons = json_bool(json_get(root, "file_icons"), s->file_icons);
+    s->inline_blame = json_bool(json_get(root, "inline_blame"), s->inline_blame);
+    s->tab_icons = json_bool(json_get(root, "tab_icons"), s->tab_icons);
     JsonValue *font = json_get(root, "font");
     if (font && font->type == JSON_STRING) copy_str(s->font, sizeof s->font, font->string);
     JsonValue *theme = json_get(root, "theme");
@@ -266,4 +276,54 @@ Str config_session_path(Arena *arena, Str project_root) {
     Str dir = config_dir(arena);
     return str_fmt(arena, "%.*s/sessions/%016llx.json", STR_ARG(dir),
                    (unsigned long long)str_hash(project_root));
+}
+
+Str config_data_dir(Arena *arena) {
+    const char *own = getenv("WYE_DATA_DIR"), *config = getenv("WYE_CONFIG_DIR");
+    const char *xdg = getenv("XDG_DATA_HOME"), *home = getenv("HOME");
+    if (own && *own) return str_dup(arena, str_from_cstr(own));
+    if (config && *config) return str_fmt(arena, "%s/data", config);
+    if (xdg && *xdg) return str_fmt(arena, "%s/wye", xdg);
+    return str_fmt(arena, "%s/.local/share/wye", home && *home ? home : "/tmp");
+}
+
+// trusted.json: a list of folders.
+static char *trust_file(Arena *arena) {
+    return str_cstr(arena, str_fmt(arena, "%.*s/trusted.json", STR_ARG(config_dir(arena))));
+}
+
+bool config_is_trusted(Str folder) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str json;
+    bool found = false;
+    const JsonValue *list = os_read_file(scratch.arena, trust_file(scratch.arena), &json)
+                                ? json_parse(scratch.arena, json, NULL)
+                                : NULL;
+    for (u32 i = 0; list && list->type == JSON_ARRAY && i < list->item_count; i++) {
+        Str t = json_str(list->items[i], S(""));
+        found |= t.len > 1 && str_starts_with(folder, t) &&
+                 (folder.len == t.len || folder.ptr[t.len] == '/');
+    }
+    scratch_end(scratch);
+    return found;
+}
+
+void config_trust(Str folder) {
+    if (config_is_trusted(folder)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *path = trust_file(scratch.arena);
+    Str json;
+    const JsonValue *list =
+        os_read_file(scratch.arena, path, &json) ? json_parse(scratch.arena, json, NULL) : NULL;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_array(&w);
+    for (u32 i = 0; list && list->type == JSON_ARRAY && i < list->item_count; i++)
+        json_write_value(&w, list->items[i]);
+    json_write_str(&w, folder);
+    json_end_array(&w);
+    mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
+    os_write_file(path, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    scratch_end(scratch);
 }

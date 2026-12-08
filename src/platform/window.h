@@ -141,6 +141,13 @@ int window_menu_click(Window *window, const char *path);
 // Shows the system's dialog to pick files, or a folder. Each choice arrives
 // as an EV_FILE_DROP. Does nothing for a hidden window.
 void window_open_dialog(Window *window, bool folder, const char *start_dir);
+// Decodes an image file's contents into malloc'd RGBA pixels with premultiplied
+// alpha. PNG everywhere; on macOS also what the system knows (JPEG, GIF, WebP,
+// HEIC, TIFF, SVG...). NULL when it cannot. Safe from any thread.
+u8 *platform_decode_image(Str data, int *width, int *height);
+// Opens a web address in the browser. Only http, https and mailto, and not
+// for a hidden window.
+void window_open_url(Window *window, const char *url);
 // Moves a file or folder to the Trash. With $WYE_TRASH_DIR set it is moved
 // there instead (tests).
 bool platform_trash(const char *path);

@@ -20,8 +20,8 @@ clangd then renames only what it knows; the status bar shows the indexing progre
 
 ## Using it
 
-Nothing to set up when the server is installed and found in `PATH`, or in the usual folders
-(Homebrew, `~/.cargo/bin`, `~/.local/bin`, `~/go/bin`, the asdf and mise shims). clangd needs a `compile_commands.json`.
+Nothing to set up: the first time a file needs a language server, Wye finds it or downloads it
+(see [Getting the servers](#getting-the-servers)). clangd also needs a `compile_commands.json`.
 
 | Keys | Action |
 | --- | --- |
@@ -45,6 +45,7 @@ restart language servers.
     "format_on_save": false,
     "inlay_hints": false,
     "semantic_highlighting": true,
+    "download_language_servers": true,
     "languages": { "c": { "format_on_save": true } },
     "lsp": {
         "c": { "command": ["clangd", "--log=error", "--clang-tidy"] },
@@ -54,11 +55,65 @@ restart language servers.
 }
 ```
 
-Known by default: clangd (C, C++), rust-analyzer, pyright, typescript-language-server (also for
-JavaScript), bash-language-server, elixir-ls and ELP (`elp server`, for Erlang). Only clangd
-has been tried. `initialization_options` and
+`initialization_options` and
 `settings` are passed to the server as they are. A server's error output goes to
 `<config>/logs/<server>.log`.
+
+## Getting the servers
+
+`src/language/install.c` looks, in order, for a working copy in `PATH` (and Homebrew,
+`~/.cargo/bin`, `~/.local/bin`, `~/go/bin`, the asdf and mise shims, ghcup, elan, opam), for one downloaded
+earlier, and then downloads it. The status bar shows the progress.
+
+| Language | Server | From | Also needs |
+| --- | --- | --- | --- |
+| C, C++ | clangd | GitHub (not for Linux on ARM: use the package manager) | |
+| Rust | rust-analyzer | GitHub | a Rust toolchain |
+| Elixir | elixir-ls | GitHub | Elixir |
+| Erlang | ELP, the build for the installed Erlang | GitHub | Erlang |
+| Lua | lua-language-server | GitHub | |
+| Clojure | clojure-lsp | GitHub | |
+| Go, go.mod | gopls | not downloaded: `go install golang.org/x/tools/gopls@latest` | Go |
+| Zig | zls | not downloaded: it must match the Zig in use | Zig |
+| Ruby | ruby-lsp | not downloaded: `gem install ruby-lsp` | Ruby |
+| R | languageserver | not downloaded: `install.packages("languageserver")` | R |
+| Gleam, Roc | `gleam lsp`, `roc_language_server` | part of the language | |
+| Dockerfile | dockerfile-language-server | npm | Node.js |
+| CSS, JSON | VS Code's | npm | Node.js |
+| Haskell | haskell-language-server | not downloaded: `ghcup install hls` | GHC |
+| OCaml | ocamllsp | not downloaded: `opam install ocaml-lsp-server` | |
+| Lean | `lake serve`, part of Lean | not downloaded: elan | a Lean toolchain |
+| Python | pyright | npm | Node.js |
+| TypeScript, JavaScript | the server built into TypeScript 7 | npm | Node.js |
+| Bash | bash-language-server | npm | Node.js; shellcheck to report problems |
+
+The idea is Zed's. What differs:
+
+- **Checked before it runs.** Archives must match the SHA-256 published by GitHub or
+  nodejs.org; without one they are not used. npm checks its own packages, and installs them
+  without running their scripts.
+- **Not the newest thing.** Nothing published in the last three days is used, dependencies
+  included, so that a tampered release has time to be noticed.
+- **Never waits for the network twice.** A downloaded server starts at once. Once a week Wye
+  looks for a newer one in the background, for the next start. The last two versions are kept.
+- **A copy in `PATH` must work**: rustup, for one, leaves a `rust-analyzer` there that only says
+  it is not installed. On macOS the `/usr/bin` stubs are skipped without the developer tools.
+- **Node.js** 22 or later is taken from the system (the program itself, not a version manager's
+  shim, which would change with the project); otherwise the current LTS is downloaded.
+
+Everything is in `~/.local/share/wye/servers` (or `$XDG_DATA_HOME/wye`), and can be deleted at
+any time. `curl`, `tar`, `gzip` and `unzip` do the work. `"download_language_servers": false`
+turns downloads off; a `command` in the settings replaces the server altogether.
+
+**Trust.** rust-analyzer, elixir-ls and ELP run code of the project just by being started in it
+(build scripts, `mix.exs`), as do those of Haskell, OCaml, Lean,
+Clojure, Go, Zig, Ruby, R, Gleam and Roc, and so may a server set up by hand. They wait until the folder is
+trusted. Wye asks once, with "Not now" preselected, and remembers the answer in
+`<config>/trusted.json`; Help > Trust This Folder asks again.
+
+**JSON.** Comments are errors in `.json`, but not in `.jsonc`, `tsconfig*.json` and the settings of
+Wye, Zed and VS Code. Schemas named in a file (`$schema`) are used when they are local files; those
+on the network are not fetched, so that opening a file never contacts an address written in it.
 
 ## Design
 
@@ -84,8 +139,8 @@ server is restarted after 1, 2, 4... seconds; the documents are opened again wit
 text. After five crashes in three minutes Wye stops trying.
 
 **Edits over several files** (rename, code actions) are checked in full before the first change:
-if one file cannot be changed, none is. Files that were not open are opened in background tabs,
-unsaved, to be reviewed. Undo in any of them undoes the change in all of them; if one was
+if one file cannot be changed, none is. Files that were not open are shown together in a
+"Changes" tab (a [multibuffer](phase-7-multibuffer.md)), unsaved, to be reviewed. Undo in any of them undoes the change in all of them; if one was
 edited since, only the file in front is undone and the status bar says so. A rename is refused
 when text changed while the server was working on it.
 
@@ -110,6 +165,17 @@ margin around them.
   a program that is not a language server, snippets, completion with several cursors.
 - `fuzz_lsp`: framing, snippets and every reply parser on arbitrary input, and the patch
   against a plain replay of the edits.
+- `make servers` downloads all seven servers and starts each on a small project with a mistake
+  in it. On macOS six were ready within six seconds, download included for all but clangd,
+  and reported the mistake (bash only starts: it leaves that to shellcheck). rust-analyzer
+  starts, but the machine has no Rust toolchain set up, so its answer was not seen there.
+  On Linux (Debian 13, ARM, no Node.js installed) pyright and TypeScript worked with the
+  Node.js that Wye downloaded, and rust-analyzer started.
+  lua-language-server and Lean (with a toolchain in a temporary folder) were tried the same way;
+  so were those of Clojure, Dockerfile and CSS. Those of Haskell, OCaml, Go, Zig, Ruby, R, Gleam
+  and Roc were not.
+- Servers that only report problems when asked (TypeScript 7) are asked after each pause in
+  typing; `fake_lsp --pull` tests it.
 - `make smoke-lsp` drives the application with scripted input against the same server under
   ASan and UBSan, and compares the files it saves.
 - Typing in a 50,000-line C file with clangd running (`--bench 8 --bench-type --bench-lsp`):
@@ -122,11 +188,11 @@ margin around them.
 
 ## Limits
 
-- Opening a project starts its language server. rust-analyzer runs a project's build scripts,
-  so opening untrusted code with it runs that code. There is no "trusted folder" question yet.
+- ELP is chosen for the Erlang found outside any project; a project on another major version
+  may need `command` in the settings.
+- There is no command to update servers at once: delete their folder.
 - Changes that create, rename or delete files are refused.
 - Semantic colors stop at 400 KB, language servers at 16 MB.
 - Hover and documentation are shown as plain text; long ones are cut at 14 lines.
-- A change spanning many files opens that many tabs until the multibuffer of phase 7.
 - One server per language, and one project folder per server.
 - Snippet transformations are ignored, and tab stops only work with a single cursor.

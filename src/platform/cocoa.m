@@ -1,6 +1,7 @@
 // The parts of the macOS platform layer SDL does not cover: the menu bar, the
 // Trash and the Finder. The only Objective-C in Wye.
 #import <Cocoa/Cocoa.h>
+#import <ImageIO/ImageIO.h>
 
 // Foundation has its own MIN and MAX; Wye's are the same.
 #undef MIN
@@ -205,5 +206,48 @@ void cocoa_reveal(const char *path) {
     @autoreleasepool {
         [[NSWorkspace sharedWorkspace]
             activateFileViewerSelectingURLs:@[ [NSURL fileURLWithPath:@(path)] ]];
+    }
+}
+
+u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height) {
+    @autoreleasepool {
+        NSData *bytes = [NSData dataWithBytesNoCopy:(void *)data length:len freeWhenDone:NO];
+        NSDictionary *no_cache = @{(id)kCGImageSourceShouldCache : @NO};
+        CGImageSourceRef src = CGImageSourceCreateWithData((__bridge CFDataRef)bytes,
+                                                           (__bridge CFDictionaryRef)no_cache);
+        CGImageRef image = src ? CGImageSourceCreateImageAtIndex(src, 0, NULL) : NULL;
+        if (src) CFRelease(src);
+        NSImage *vector = nil;
+        size_t w = image ? CGImageGetWidth(image) : 0, h = image ? CGImageGetHeight(image) : 0;
+        if (!image) {
+            // SVG: drawn at twice its size, so it stays sharp on a dense display.
+            vector = [[NSImage alloc] initWithData:bytes];
+            w = (size_t)(vector.size.width * 2);
+            h = (size_t)(vector.size.height * 2);
+        }
+        u8 *out = w && h && w <= 16384 && h <= 16384 ? calloc(w * h, 4) : NULL;
+        if (out) {
+            CGColorSpaceRef space = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
+            CGContextRef ctx = CGBitmapContextCreate(
+                out, w, h, 8, w * 4, space,
+                (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big);
+            CGRect rect = CGRectMake(0, 0, (CGFloat)w, (CGFloat)h);
+            if (ctx && image) {
+                CGContextDrawImage(ctx, rect, image);
+            } else if (ctx) {
+                NSGraphicsContext *gc = [NSGraphicsContext graphicsContextWithCGContext:ctx
+                                                                                flipped:NO];
+                [NSGraphicsContext saveGraphicsState];
+                [NSGraphicsContext setCurrentContext:gc];
+                [vector drawInRect:rect];
+                [NSGraphicsContext restoreGraphicsState];
+            }
+            CGContextRelease(ctx);
+            CGColorSpaceRelease(space);
+            *width = (int)w;
+            *height = (int)h;
+        }
+        if (image) CGImageRelease(image);
+        return out;
     }
 }

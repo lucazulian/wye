@@ -44,6 +44,13 @@ static void layout_pane(App *app, Pane *p, RectF rect) {
     f32 bar = row_height(app) + px(app, 4);
     p->tabbar = (RectF){rect.x, rect.y, rect.w, MIN(bar, rect.h)};
     p->content = (RectF){rect.x, rect.y + p->tabbar.h, rect.w, MAX(rect.h - p->tabbar.h, 0)};
+    p->header = (RectF){0};
+    if (p->tabs.len && p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)]->od->search_results) {
+        f32 h = MIN(project_find_height(app), p->content.h);
+        p->header = (RectF){p->content.x, p->content.y, p->content.w, h};
+        p->content.y += h;
+        p->content.h -= h;
+    }
 }
 
 void panels_layout(App *app) {
@@ -63,7 +70,20 @@ void panels_layout(App *app) {
     app->sidebar_rect = ui_rect(l, side);
     app->panes_rect = ui_rect(l, panes);
     app->status_rect = ui_rect(l, status);
-    layout_pane(app, app->root_pane, app->panes_rect);
+    RectF all = app->panes_rect;
+    if (app->dock_visible) {
+        f32 h = CLAMP(roundf(app->dock_h), px(app, 80), MAX(all.h - px(app, 80), px(app, 80)));
+        layout_pane(app, app->dock, (RectF){all.x, all.y + all.h - h, all.w, h});
+        all.h -= h + MAX(1, px(app, 1));
+    } else {
+        app->dock->rect = (RectF){0};
+    }
+    layout_pane(app, app->root_pane, all);
+}
+
+Pane *app_pane_at(App *app, f32 x, f32 y) {
+    if (app->dock_visible && rect_contains(app->dock->rect, x, y)) return app->dock;
+    return pane_at(app->root_pane, x, y);
 }
 
 Pane *pane_at(Pane *p, f32 x, f32 y) {
@@ -93,13 +113,27 @@ static void draw_tabbar(App *app, Pane *p) {
     f32 pad = px(app, 10), close_w = px(app, 18);
     f32 x = p->tabbar.x;
     f32 baseline = p->tabbar.y + roundf((p->tabbar.h - m.line_height) * 0.5f) + m.baseline;
-    gfx_clip(r, &p->tabbar);
+    // A Markdown file can be switched between its text and how it reads.
+    Tab *shown = p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
+    f32 button = shown && preview_available_for(shown) ? px(app, 34) : 0;
+    p->preview_button =
+        (RectF){p->tabbar.x + p->tabbar.w - button, p->tabbar.y, button, p->tabbar.h};
+    RectF room = {p->tabbar.x, p->tabbar.y, p->tabbar.w - button, p->tabbar.h};
+    if (button > 0) {
+        bool hover = rect_contains(p->preview_button, app->assist.mouse_x, app->assist.mouse_y);
+        preview_icon_draw(app, shown->kind == TAB_TEXT, p->preview_button,
+                          hover ? g_theme.accent : g_theme.text);
+    }
+    gfx_clip(r, &room);
     ArenaMark scratch = scratch_begin(NULL);
     for (usize i = 0; i < p->tabs.len; i++) {
         Tab *t = p->tabs.items[i];
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
-        bool dirty = doc_is_dirty(t->od->doc);
-        f32 w = pad + ceilf(text_width(app->fonts, name)) + px(app, 8) + close_w + px(app, 4);
+        if (t->kind == TAB_MARKDOWN) name = str_concat(scratch.arena, S("Preview "), name);
+        bool dirty = app_is_dirty(t->od);
+        f32 icon = app->settings.tab_icons ? file_icon_width(app) : 0;
+        f32 w =
+            pad + icon + ceilf(text_width(app->fonts, name)) + px(app, 8) + close_w + px(app, 4);
         RectF rect = {x, p->tabbar.y, w, p->tabbar.h};
         array_push(&p->tab_rects, rect);
         bool active = i == p->active;
@@ -112,7 +146,10 @@ static void draw_tabbar(App *app, Pane *p) {
         Color color = t->od->conflict || t->od->missing ? g_theme.warn
                       : active                          ? g_theme.text
                                                         : g_theme.dim;
-        draw_text(r, app->fonts, name, x + pad, baseline, color, x, x + w);
+        if (icon > 0)
+            file_icon_draw(app, app_display_path(app, t->od, scratch.arena), false, false, x + pad,
+                           p->tabbar.y, p->tabbar.h, color);
+        draw_text(r, app->fonts, name, x + pad + icon, baseline, color, x, x + w);
         // A dot for unsaved changes, a cross to close otherwise.
         f32 cx = x + w - close_w - px(app, 2);
         if (dirty) {
@@ -151,6 +188,15 @@ static void draw_pane(App *app, Pane *p) {
         return;
     }
     Tab *t = p->tabs.items[p->active];
+    if (t->kind == TAB_TERMINAL) {
+        terminal_draw(app, t, p == app->active_pane && app->focus == FOCUS_EDITOR);
+        return;
+    }
+    if (t->kind != TAB_TEXT) {
+        preview_draw(app, t, p->content);
+        return;
+    }
+    if (p->header.h > 0) project_find_draw(app, p->header);
     t->view.lsp = t->od->lsp;
     t->view.tokens = t->od->tokens;
     t->view.token_count = t->od->token_count;
@@ -173,13 +219,28 @@ static void draw_sidebar(App *app) {
              g_theme.panel_border);
     f32 rh = row_height(app);
     f32 pad = px(app, 10);
-    // Header: the project's name.
+    // Header: the files of the project, or what git has to say about them.
     const char *name = strrchr(app->root, '/');
-    Str title = str_from_cstr(name && name[1] ? name + 1 : app->root);
-    f32 head_h = rh + px(app, 6);
-    draw_text(r, app->fonts, title, rect.x + pad,
-              rect.y + roundf((head_h - m.line_height) * 0.5f) + m.baseline, g_theme.text, rect.x,
-              rect.x + rect.w - pad);
+    f32 head_h = rh + px(app, 6), hx = rect.x + pad;
+    char changes[32];
+    snprintf(changes, sizeof changes, app->git.status.count ? "Git %u" : "Git",
+             app->git.status.count);
+    Str titles[2] = {str_from_cstr(name && name[1] ? name + 1 : app->root), str_from_cstr(changes)};
+    f32 git_w = text_width(app->fonts, titles[1]) + pad;
+    for (int i = 0; i < 2; i++) {
+        bool on = app->sidebar_git == (i == 1);
+        f32 w = i ? git_w : rect.w - git_w - 2 * pad;
+        app->sidebar_tabs[i] = (RectF){hx, rect.y, w, head_h};
+        draw_text(r, app->fonts, titles[i], hx,
+                  rect.y + roundf((head_h - m.line_height) * 0.5f) + m.baseline,
+                  on ? g_theme.text : g_theme.dim, hx, hx + w);
+        hx += w;
+    }
+    if (app->sidebar_git) {
+        t->rect = (RectF){0};
+        git_panel_draw(app, (RectF){rect.x, rect.y + head_h, rect.w - 1, rect.h - head_h});
+        return;
+    }
     t->rect = (RectF){rect.x, rect.y + head_h, rect.w - 1, rect.h - head_h};
     t->row_h = rh;
     tree_rows(app);
@@ -212,13 +273,18 @@ static void draw_sidebar(App *app) {
             gfx_rect(r, (RectF){rect.x, y, rect.w - 1, rh}, g_theme.line_highlight);
         f32 x = rect.x + pad + (f32)e->depth * m.space_width * 2;
         f32 baseline = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
-        if (e->is_dir) {
-            bool open = map_get(&t->expanded, str_hash(e->path), NULL);
+        // The folder icon, open or closed, takes the place of the arrow.
+        bool open = e->is_dir && map_get(&t->expanded, str_hash(e->path), NULL);
+        f32 icon = file_icon_draw(app, e->name, e->is_dir, open, x, y, rh,
+                                  open_file ? g_theme.text : g_theme.inlay);
+        if (!icon) icon = m.space_width * 2;
+        if (e->is_dir && !app->settings.file_icons) {
             draw_text(r, app->fonts, open ? S("v") : S(">"), x, baseline, g_theme.dim, rect.x,
                       rect.x + rect.w);
         }
-        draw_text(r, app->fonts, e->name, x + m.space_width * 2, baseline,
-                  e->is_dir || open_file ? g_theme.text : g_theme.dim, rect.x, rect.x + rect.w - 2);
+        Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
+        draw_text(r, app->fonts, e->name, x + icon, baseline,
+                  git_tree_color(app, e->path, e->is_dir, plain), rect.x, rect.x + rect.w - 2);
     }
     scratch_end(scratch);
     gfx_clip(r, NULL);
@@ -272,7 +338,11 @@ static void draw_picker(App *app) {
         f32 baseline = ry + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         Str detail = str_from_cstr(item->detail);
         f32 detail_w = ceilf(text_width(app->fonts, detail));
-        draw_text(r, app->fonts, str_from_cstr(item->label), x + pad + px(app, 4), baseline,
+        f32 icon = p->kind == PICK_FILES
+                       ? file_icon_draw(app, str_from_cstr(item->label), false, false,
+                                        x + pad + px(app, 4), ry, rh, g_theme.inlay)
+                       : 0;
+        draw_text(r, app->fonts, str_from_cstr(item->label), x + pad + px(app, 4) + icon, baseline,
                   g_theme.text, x, x + w - 2 * pad - detail_w);
         if (detail.len)
             draw_text(r, app->fonts, detail, x + w - pad - px(app, 4) - detail_w, baseline,
@@ -325,60 +395,22 @@ static void draw_find_bar(App *app) {
               tx, x + w - pad);
 }
 
-static void draw_status(App *app) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
-    RectF s = app->status_rect;
-    gfx_rect(r, s, g_theme.panel);
-    gfx_rect(r, (RectF){s.x, s.y, s.w, MAX(1, px(app, 1))}, g_theme.gutter_line);
-    f32 baseline = s.y + px(app, 4) + m.baseline;
-    char left[640] = "";
-    Tab *tab = app_active_tab(app);
-    ArenaMark scratch = scratch_begin(NULL);
-    if (tab) {
-        const Rope *rope = buf_text(tab->od->doc->buf);
-        TextPoint p = rope_offset_to_point(rope, sel_head(editor_primary(tab->ed)));
-        u32 sels = editor_sel_count(tab->ed);
-        char cursors[32] = "";
-        if (sels > 1) snprintf(cursors, sizeof cursors, "  %u cursors", sels);
-        Str path = app_display_path(app, tab->od, scratch.arena);
-        const Language *lang = syntax_language(tab->od->syntax);
-        Str lang_name = lang ? language_name(lang) : S("plain text");
-        // The language server: what it is doing, and what it found.
-        char server[160] = "";
-        if (tab->od->lsp) {
-            u32 errors, warnings;
-            lsp_diagnostic_counts(tab->od->lsp, &errors, &warnings);
-            Str state = lsp_doc_status(tab->od->lsp, scratch.arena);
-            int n =
-                snprintf(server, sizeof server, "[%.*s]  ", (int)MIN(state.len, 120), state.ptr);
-            if (errors || warnings)
-                snprintf(server + n, sizeof server - (usize)n, "%uE %uW  ", errors, warnings);
-        }
-        Str note =
-            app->status[0] ? str_from_cstr(app->status) : assist_cursor_message(app, scratch.arena);
-        snprintf(left, sizeof left, "%.*s%s   Ln %u, Col %u%s   %.*s  %s%s%.*s", STR_ARG(path),
-                 doc_is_dirty(tab->od->doc) ? " *" : "", p.row + 1, p.col + 1, cursors,
-                 STR_ARG(lang_name), tab->view.wrap ? "wrap  " : "", server, STR_ARG(note));
-    } else {
-        snprintf(left, sizeof left, "%s", app->status);
-    }
-    scratch_end(scratch);
-    f32 meter_right = s.x + s.w - px(app, 8);
-    draw_text(r, app->fonts, str_from_cstr(left), s.x + px(app, 10), baseline, g_theme.dim, 0,
-              meter_right - px(app, 330));
-    meter_draw(&app->meter, r, app->fonts, meter_right, s.y + px(app, 2), app->scale,
-               FRAME_BUDGET_MS);
-}
-
 void panels_draw(App *app) {
     draw_pane(app, app->root_pane);
+    if (app->dock_visible) {
+        RectF d = app->dock->rect;
+        gfx_rect(app->renderer, (RectF){d.x, d.y - MAX(1, px(app, 1)), d.w, MAX(1, px(app, 1))},
+                 g_theme.panel_border);
+        draw_pane(app, app->dock);
+    }
     draw_sidebar(app);
     draw_find_bar(app);
-    draw_status(app);
+    status_bar_draw(app);
     assist_draw(app);
+    status_bar_draw_tip(app);
     menus_draw(app);
     draw_picker(app);
+    about_draw(app);
 }
 
 // --- mouse --------------------------------------------------------------------
@@ -399,8 +431,20 @@ bool panels_mouse_down(App *app, const Event *ev) {
         }
         return true;
     }
-    if (rect_contains(app->status_rect, x, y)) return true;
+    if (rect_contains(app->status_rect, x, y)) {
+        if (ev->button == 1) status_bar_click(app, x, y);
+        return true;
+    }
     f32 slop = px(app, 4);
+    // The bars of changed lines touch the divider on their left: they come first.
+    Pane *under = app_pane_at(app, x, y);
+    Tab *text = under && under->tabs.len ? under->tabs.items[under->active] : NULL;
+    if (ev->button == 1 && text && text->kind == TAB_TEXT && x <= text->view.area.x + px(app, 14) &&
+        git_peek_click(app, text, x, y)) {
+        app_activate(app, under, under->active);
+        app->focus = FOCUS_EDITOR;
+        return true;
+    }
     if (app->sidebar_visible) {
         f32 edge = app->sidebar_rect.x + app->sidebar_rect.w;
         if (fabsf(x - edge) <= slop) {
@@ -409,6 +453,16 @@ bool panels_mouse_down(App *app, const Event *ev) {
         }
         if (rect_contains(app->sidebar_rect, x, y)) {
             FileTree *t = &app->tree;
+            for (int i = 0; i < 2; i++) {
+                if (!rect_contains(app->sidebar_tabs[i], x, y)) continue;
+                app->sidebar_git = i == 1;
+                app->focus = i ? FOCUS_GIT : FOCUS_TREE;
+                return true;
+            }
+            if (app->sidebar_git) {
+                git_panel_click(app, x, y, ev->clicks);
+                return true;
+            }
             app->focus = FOCUS_TREE;
             if (rect_contains(t->rect, x, y)) {
                 u32 row = (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h);
@@ -417,13 +471,31 @@ bool panels_mouse_down(App *app, const Event *ev) {
             return true;
         }
     }
-    Pane *divider = divider_at(app, app->root_pane, x, y);
+    RectF dock = app->dock->rect;
+    if (app->dock_visible && x >= dock.x && fabsf(y - dock.y) <= slop) {
+        app->drag_dock = true;
+        return true;
+    }
+    Pane *divider = rect_contains(dock, x, y) ? NULL : divider_at(app, app->root_pane, x, y);
     if (divider) {
         app->drag_divider = divider;
         return true;
     }
-    Pane *pane = pane_at(app->root_pane, x, y);
+    Pane *pane = app_pane_at(app, x, y);
     if (!pane) return true;
+    if (pane->header.h > 0 && rect_contains(pane->header, x, y)) {
+        app_activate(app, pane, pane->active);
+        project_find_click(app, x, y);
+        return true;
+    }
+    if (pane->preview_button.w > 0 && rect_contains(pane->preview_button, x, y)) {
+        app_activate(app, pane, pane->active);
+        app->focus = FOCUS_EDITOR;
+        // With Alt, beside the text instead.
+        app_run_action(app,
+                       ev->mods & MOD_ALT ? "markdown-preview-to-the-side" : "markdown-preview");
+        return true;
+    }
     if (rect_contains(pane->tabbar, x, y)) {
         for (usize i = 0; i < pane->tab_rects.len; i++) {
             RectF tr = pane->tab_rects.items[i];

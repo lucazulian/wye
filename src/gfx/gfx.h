@@ -44,6 +44,13 @@ void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border
 // Draws a w x h region of the atlas whose top-left texel is (u, v) at (x, y).
 // Mask glyphs are tinted; color glyphs (emoji) keep their own colors.
 void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color);
+// An image of its own, outside the atlas: RGBA with premultiplied alpha. The
+// result is 0 when it is too large for the GPU.
+u32 gfx_texture_new(Renderer *r, const u8 *rgba, int width, int height);
+void gfx_texture_free(Renderer *r, u32 texture);
+// Draws a whole texture into a rectangle: smooth when reduced, with sharp
+// pixels when enlarged.
+void gfx_image(Renderer *r, u32 texture, RectF rect);
 // Restricts drawing to a rectangle; NULL removes the restriction.
 void gfx_clip(Renderer *r, const RectF *rect);
 // Uploads rows [y0, y1) of the RGBA atlas image (premultiplied alpha).

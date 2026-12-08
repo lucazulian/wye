@@ -76,6 +76,69 @@ GRAMMARS = {
         "WhatsApp/tree-sitter-erlang", "050f27b277519c217b370b25e1977f1fa5da3027",
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
+    "tree-sitter-lua": (
+        "tree-sitter-grammars/tree-sitter-lua", "10fe0054734eec83049514ea2e718b2a56acd0c9",
+        ["LICENSE.md", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-haskell": (
+        "tree-sitter/tree-sitter-haskell", "97288e585b0bd44199720280d067fa35bacd81ff",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "src/unicode.h",
+         "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-ocaml": (
+        "tree-sitter/tree-sitter-ocaml", "a1c562e73ab787dcc69fdc2e5510c53bbce5364f",
+        ["LICENSE", "common/scanner.h", "queries/highlights.scm"]
+        + [f"grammars/{sub}/{f}" for sub in ("ocaml", "interface")
+           for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
+    ),
+    "tree-sitter-lean": (
+        "Julian/tree-sitter-lean", "eb87b4b1387e7962652075f5d1506119a8dfdea4",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-clojure": (
+        "sogaiu/tree-sitter-clojure", "56a4c9de7940d18bad086cce0815544e0ac2b7f6",
+        ["COPYING.txt", "src/parser.c"] + HEADERS[:1],
+    ),
+    "tree-sitter-gleam": (
+        "gleam-lang/tree-sitter-gleam", "fa6d0d94804f1b342e175865a3dbeb316ee5115e",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-r": (
+        "r-lib/tree-sitter-r", "58a22794466c0fc15b0d3b40531db751593721e8",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-roc": (
+        "faldor20/tree-sitter-roc", "19cc6243c82b2f706810ea71fb8d89000b68b335",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-ruby": (
+        "tree-sitter/tree-sitter-ruby", "ad907a69da0c8a4f7a943a7fe012712208da6dee",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-zig": (
+        "tree-sitter-grammars/tree-sitter-zig", "6479aa13f32f701c383083d8b28360ebd682fb7d",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-go": (
+        "tree-sitter/tree-sitter-go", "2346a3ab1bb3857b48b29d779a1ef9799a248cd7",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-go-mod": (
+        "camdencheek/tree-sitter-go-mod", "2e886870578eeba1927a2dc4bd2e2b3f598c5f9a",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-dockerfile": (
+        "camdencheek/tree-sitter-dockerfile", "971acdd908568b4531b0ba28a445bf0bb720aba5",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-make": (
+        "tree-sitter-grammars/tree-sitter-make", "70613f3d812cbabbd7f38d104d60a409c4008b43",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-css": (
+        "tree-sitter/tree-sitter-css", "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
 }
 
 

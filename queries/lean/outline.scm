@@ -1,0 +1,9 @@
+(namespace name: (identifier) @name) @item
+(structure name: (identifier) @name) @item
+(inductive name: (identifier) @name) @item
+(def name: (identifier) @name) @item
+(theorem name: (identifier) @name) @item
+(abbrev name: (identifier) @name) @item
+(instance name: (identifier) @name) @item
+(opaque name: (identifier) @name) @item
+(axiom name: (identifier) @name) @item

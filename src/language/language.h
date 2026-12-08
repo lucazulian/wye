@@ -28,8 +28,9 @@
     X(comment)                                                                                     \
     X(number)                                                                                      \
     X(function)                                                                                    \
-    X(type) X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape) X(label)      \
-        X(tag) X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
+    X(type)                                                                                        \
+    X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape) X(label) X(tag)       \
+        X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
 
 typedef enum SyntaxStyle {
 #define X(name) SYN_##name,
@@ -100,6 +101,9 @@ void syntax_update(Syntax *syn);
 void syntax_parse_now(Syntax *syn);
 // True while the tree lags behind the text.
 bool syntax_is_stale(const Syntax *syn);
+// False when the place last typed in may show colors older than its text. The
+// tree may lag behind and the colors still be right: see "spots" in syntax.c.
+bool syntax_colors_are_current(const Syntax *syn);
 // Changes every time a new tree is installed: redraw when it does.
 u64 syntax_generation(const Syntax *syn);
 

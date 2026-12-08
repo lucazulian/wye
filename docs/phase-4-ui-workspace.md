@@ -69,8 +69,8 @@ which editor receives typing and which keymap context applies.
 
 ## Actions, keymap, palette
 
-Every command is a named action (129 of them). Nothing is bound to a key in code: the keymap
-is a list of bindings, each with a context (`editor`, `completion`, `menu`, `find`, `picker`, `tree`, or none for
+Every command is a named action (143 of them). Nothing is bound to a key in code: the keymap
+is a list of bindings, each with a context (`editor`, `completion`, `menu`, `find`, `picker`, `tree`, `preview`, `image`, or none for
 anywhere), and the first binding that matches the key and the focus wins.
 
 - Defaults are compiled in. `keymap.json` in the configuration folder is read first, so its
@@ -103,6 +103,9 @@ application at start-up.
 - **Shortcuts in the menu are for reading.** A key press goes to the keymap, which knows the
   context; the menu ignores it. So a binding changed in `keymap.json` shows up in the menu,
   and never runs twice.
+- **About Wye** (`src/app/about.c`) shows the version, the commit and a Copy button, drawn by Wye
+  like the rest. The version is set in `CMakeLists.txt`, the commit is looked up at every
+  build; `wye --version` prints both.
 - **Context menus** (right mouse button, drawn by Wye, the same on every platform):
 
 | Where | Items |
@@ -113,6 +116,52 @@ application at start-up.
 
   Up, Down and Enter work in an open menu; any other key or a click outside closes it. A
   right click outside the selection moves the cursor there first.
+  Later phases added their own: a Git and a Run menu, project search, terminal and git entries.
+
+## Status bar
+
+`src/app/status_bar.c`, modelled on Zed's. Everything in it can be clicked; the pointer shows
+what an item does and its keys.
+
+| Where | Items |
+| --- | --- |
+| Left | Sidebar; file tree; git panel; find in project; language servers (what each is doing, its log, restart); errors and warnings of the project, opening the Problems tab |
+| Middle | The last message, or the problem on the cursor's line (a click goes to the next one), or what the language server is doing, or the file's path |
+| Right | Branch (switch); line and column (go to line); language (choose another for this file, until it is closed); terminal; frame meter |
+
+A lit icon means its panel is open. The bolt is yellow while a server starts or waits, red when
+one could not be started.
+
+## Previews
+
+Added after phase 6, modelled on Zed's (`src/app/preview.c`, `src/app/markdown_view.c`).
+
+**Images** open in a viewer: reduced to fit, or at their real size when smaller, on a checkered
+background. Cmd+= and Cmd+- zoom (so does Cmd with the wheel, around the pointer), Cmd+0 shows
+the real size, Cmd+Shift+0 fits; drag or scroll to move. A file changed on disk is shown again.
+PNG is decoded by Wye (`src/base/png.c`); on macOS the system decodes JPEG, GIF (first frame),
+WebP, BMP, TIFF, HEIC and icons as well.
+
+**Markdown**: the eye at the right end of the tab bar (or Cmd+Shift+V) switches the tab to the
+document as it reads, at the same place; the pencil goes back to the text. Alt+click on it, or
+Alt+Cmd+V, opens the preview beside the text. It follows the typing and the editor's cursor. Headings,
+lists, tables, quotes, code in the colors of its language, links and local images; clicking a
+checkbox ticks it in the document, a link to a Markdown file opens that file's preview.
+Images from the network are not loaded: that would tell others what is being read.
+
+The parser (`src/text/markdown.c`) covers CommonMark and GitHub's extensions in the parts
+people use. Not covered: footnotes, math, Mermaid diagrams, most HTML. Text in a preview cannot
+be selected or searched yet, and SVG files open as text (SVG images inside Markdown are shown
+on macOS only). `make smoke-preview` and `fuzz_preview` test both.
+
+## File icons
+
+The file tree and the file finder show an icon for each file, by name or extension, and for open
+and closed folders, in one color like Zed's. `"file_icons": false` brings the arrows back;
+`"tab_icons": true` adds the icons to the tabs. Language logos are from Simple Icons (CC0, in
+`third_party/simple-icons`), the others are in `icons/`. They are drawn at the size of the font
+by `src/base/svg.c`. To add one: put the SVG in either folder and a rule in
+`src/app/file_icons.c`.
 
 ## Files and folders
 

@@ -88,7 +88,7 @@ static void clear_places(App *app) {
 }
 
 static bool current_place(App *app, Place *out) {
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t || !t->od->path) return false;
     TextPoint p = rope_offset_to_point(buf_text(t->od->doc->buf), head_of(t));
     *out = (Place){strdup(t->od->path), {p.row, p.col, true}};
@@ -212,7 +212,21 @@ static void on_definition(void *user, u64 tag, LspReply *reply) {
 
 static void on_references(void *user, u64 tag, LspReply *reply) {
     UNUSED(tag);
-    if (!failed(user, reply, "no references found")) show_locations(user, reply, "References");
+    App *app = user;
+    if (failed(app, reply, "no references found")) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    LspLocation *loc;
+    u32 n = MIN(lsp_parse_locations(reply->doc, reply->result, scratch.arena, &loc), MAX_PLACES);
+    MultiPlace *places = arena_alloc_n(scratch.arena, MultiPlace, n + 1);
+    for (u32 i = 0; i < n; i++)
+        places[i] = (MultiPlace){loc[i].path, loc[i].start, loc[i].end, S("")};
+    assist_push_place(app);
+    u32 files = multi_show_places(app, "References", places, n);
+    if (files)
+        app_set_status(app, "%u references in %u file%s", n, files, files == 1 ? "" : "s");
+    else
+        app_set_status(app, "no references found");
+    scratch_end(scratch);
 }
 
 static void on_symbols(void *user, u64 tag, LspReply *reply) {
@@ -240,7 +254,7 @@ static void on_symbols(void *user, u64 tag, LspReply *reply) {
 // --- diagnostics ----------------------------------------------------------------
 
 Str assist_cursor_message(App *app, Arena *arena) {
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t || !t->od->lsp) return S("");
     LspDiagnostic *d;
     u32 n = lsp_diagnostics(t->od->lsp, arena, &d), head = head_of(t);
@@ -261,26 +275,79 @@ Str assist_cursor_message(App *app, Arena *arena) {
 }
 
 static void show_problems(App *app) {
-    static const char *const names[] = {"", "error", "warning", "info", "hint"};
     ArenaMark scratch = scratch_begin(NULL);
     LspProblem *p;
-    u32 n = lsp_problems(app->lsp, scratch.arena, &p);
+    u32 n = MIN(lsp_problems(app->lsp, scratch.arena, &p), MAX_PLACES), shown = 0;
+    MultiPlace *places = arena_alloc_n(scratch.arena, MultiPlace, n + 1);
+    for (u32 i = 0; i < n; i++)
+        if (p[i].severity <= LSP_WARNING)
+            places[shown++] = (MultiPlace){p[i].path, p[i].pos, p[i].pos, p[i].message};
+    if (!multi_show_places(app, "Problems", places, shown)) app_set_status(app, "no problems");
+    scratch_end(scratch);
+}
+
+// Symbols of the whole project, as the language server finds them.
+static void on_project_symbols(void *user, u64 tag, LspReply *reply) {
+    UNUSED(tag);
+    App *app = user;
+    if (!app->picker.open || app->picker.kind != PICK_PROJECT_SYMBOLS) return;
+    const JsonValue *v = reply->result;
     clear_places(app);
     array_clear(&app->picker.all);
-    // The worst first.
-    for (int severity = LSP_ERROR; severity <= LSP_HINT; severity++)
-        for (u32 i = 0; i < n && app->picker.all.len < MAX_PLACES; i++)
-            if ((int)p[i].severity == severity)
-                add_place(app, p[i].path, p[i].pos, p[i].message, names[severity]);
+    array_clear(&app->picker.items);
+    ArenaMark scratch = scratch_begin(NULL);
+    for (u32 i = 0; v && v->type == JSON_ARRAY && i < MIN(v->item_count, 200); i++) {
+        LspLocation *loc;
+        Str name = json_str(json_get(v->items[i], "name"), S(""));
+        Str in = json_str(json_get(v->items[i], "containerName"), S(""));
+        if (!lsp_parse_locations(reply->doc, json_get(v->items[i], "location"), scratch.arena,
+                                 &loc))
+            continue;
+        Str note = in.len ? str_fmt(scratch.arena, "%.*s::%.*s", STR_ARG(in), STR_ARG(name)) : name;
+        add_place(app, loc[0].path, loc[0].start, note, "");
+        // The name matters more than the file here.
+        PickItem *item = &array_last(&app->picker.all);
+        Str file = relative(app, loc[0].path);
+        snprintf(item->label, sizeof item->label, "%.*s  %.*s:%u", (int)MIN(note.len, 120),
+                 note.ptr, (int)MIN(file.len, 160), file.ptr, loc[0].start.row + 1);
+        array_push(&app->picker.items, *item);
+    }
     scratch_end(scratch);
-    if (n)
-        picker_open_list(app, "Problems", place_answer);
-    else
-        app_set_status(app, "no problems");
+    app->picker.selected = app->picker.first_visible = 0;
+    app->dirty = true;
+}
+
+static LspDoc *any_ready_doc(App *app) {
+    Tab *t = app_active_tab(app);
+    if (t && lsp_doc_can(t->od->lsp, "workspaceSymbolProvider")) return t->od->lsp;
+    for (usize i = 0; i < app->docs.len; i++)
+        if (lsp_doc_can(app->docs.items[i]->lsp, "workspaceSymbolProvider"))
+            return app->docs.items[i]->lsp;
+    return NULL;
+}
+
+void assist_project_symbols(App *app, Str query) {
+    static u64 last;
+    static LspDoc *asked;
+    LspDoc *doc = any_ready_doc(app);
+    if (!doc) return;
+    if (doc == asked) lsp_cancel(doc, last);
+    asked = doc;
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_begin_object(&w);
+    json_key(&w, "query");
+    json_write_str(&w, query);
+    json_end_object(&w);
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *params = json_parse(scratch.arena, (Str){(char *)b.items, b.len}, NULL);
+    last = lsp_request_value(doc, "workspace/symbol", params, on_project_symbols, app, 0);
+    scratch_end(scratch);
+    array_free(&b);
 }
 
 static void next_problem(App *app, bool backward) {
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t) return;
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d;
@@ -317,7 +384,7 @@ static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *plac
     ArenaMark scratch = scratch_begin(NULL);
     OpenDoc **ods = arena_alloc_n(scratch.arena, OpenDoc *, we->count);
     Replacement **edits = arena_alloc_n(scratch.arena, Replacement *, we->count);
-    bool ok = true;
+    bool ok = true, hidden = false;
     for (u32 i = 0; i < we->count && ok; i++) {
         const LspFileEdit *f = &we->files[i];
         ods[i] = app_load_doc(app, str_cstr(scratch.arena, f->path));
@@ -332,10 +399,32 @@ static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *plac
         EditGroup group = {calloc(we->count, sizeof *group.parts), we->count};
         ASSERT(group.parts);
         for (u32 i = 0; i < we->count; i++) {
-            editor_apply(app_view_of(app, ods[i])->ed, edits[i], we->files[i].count);
+            hidden |= ods[i]->views == 0;
+            app_edit_doc(app, ods[i], edits[i], we->files[i].count);
             group.parts[i].od = ods[i];
             group.parts[i].undo_id = buf_undo_id(ods[i]->doc->buf);
             *places += we->files[i].count;
+        }
+        // Files nobody is looking at: show what happened to them.
+        if (hidden) {
+            MultiPlace *changed = arena_alloc_n(scratch.arena, MultiPlace, *places + 1);
+            u32 n = 0;
+            for (u32 i = 0; i < we->count; i++) {
+                i64 shift = 0;
+                for (u32 k = 0; k < we->files[i].count; k++) {
+                    Replacement e = edits[i][k];
+                    const Rope *rope = buf_text(ods[i]->doc->buf);
+                    u32 at = (u32)((i64)e.start + shift);
+                    TextPoint a = rope_offset_to_point(rope, at);
+                    TextPoint z = rope_offset_to_point(rope, at + (u32)e.text.len);
+                    shift += (i64)e.text.len - (i64)(e.end - e.start);
+                    changed[n++] = (MultiPlace){str_from_cstr(ods[i]->path),
+                                                {a.row, a.col, true},
+                                                {z.row, z.col, true},
+                                                S("")};
+                }
+            }
+            multi_show_places(app, "Changes", changed, n);
         }
         if (group.count > 1)
             array_push(&app->assist.groups, group);
@@ -381,11 +470,7 @@ bool assist_undo_group(App *app, OpenDoc *od, bool redo) {
     }
     for (u32 k = 0; k < group->count; k++) {
         if (!group->parts[k].od) continue;
-        Editor *ed = app_view_of(app, group->parts[k].od)->ed;
-        if (redo)
-            editor_redo(ed);
-        else
-            editor_undo(ed);
+        app_undo_doc(app, group->parts[k].od, redo);
     }
     app_set_status(app, "%s in %u files", redo ? "redone" : "undone", files);
     return true;
@@ -412,13 +497,15 @@ static void on_rename(void *user, u64 tag, LspReply *reply) {
 
 static void rename_answer(App *app, const PickItem *item, Str text) {
     UNUSED(item);
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     text = str_trim(text);
     if (!t || !text.len) return;
+    u32 head;
+    OpenDoc *od = multi_source_at(app, t, head_of(t), &head);
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
     json_write_str(&w, text);
-    if (!lsp_request_at(t->od->lsp, "textDocument/rename", head_of(t),
+    if (!lsp_request_at(od ? od->lsp : NULL, "textDocument/rename", head,
                         (LspExtra){"newName", {(const char *)b.items, b.len}}, on_rename, app, 0))
         app_set_status(app, "the language server is not ready");
     array_free(&b);
@@ -534,7 +621,7 @@ static void on_formatted(void *user, u64 save, LspReply *reply) {
               !lsp_resolve_edits(buf_text(od->doc->buf), edits, n, scratch.arena, &r)))
         problem = "the formatter sent an invalid edit";
     else if (reply->result && n)
-        editor_apply(app_view_of(app, od)->ed, r, n);
+        app_edit_doc(app, od, r, n);
     scratch_end(scratch);
     if (save) {
         // Saving may reload the settings and restart servers: not from here.
@@ -559,7 +646,7 @@ static u64 request_format(App *app, OpenDoc *od, bool save) {
 }
 
 bool assist_format_then_save(App *app, OpenDoc *od) {
-    const Language *lang = syntax_language(od->syntax);
+    const Language *lang = od->syntax ? syntax_language(od->syntax) : NULL;
     i8 own = lang ? language_settings(lang).format_on_save : 0;
     if (own ? own < 0 : !app->settings.format_on_save) return false;
     if (od->format_deadline_ns) return true; // already on its way
@@ -690,7 +777,7 @@ static void on_completion(void *user, u64 tag, LspReply *reply) {
 
 static void request_completion(App *app, char trigger) {
     Completion *m = &app->assist.menu;
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t || !lsp_doc_can(t->od->lsp, "completionProvider")) {
         if (!trigger) app_set_status(app, "no language server to ask");
         return;
@@ -878,7 +965,7 @@ static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
 // The word under the pointer; false over empty space.
 static bool word_under_mouse(App *app, Tab **tab, u32 *offset) {
     f32 x = app->assist.mouse_x, y = app->assist.mouse_y;
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t || app->picker.open || app->drag_tab ||
         !rect_contains(app->active_pane->content, x, y) || x < t->view.text_x ||
         t->view.cell_w <= 0)
@@ -886,7 +973,7 @@ static bool word_under_mouse(App *app, Tab **tab, u32 *offset) {
     u32 at = eview_hit(&t->view, x - t->view.cell_w * 0.5f, y);
     DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), at, BIAS_RIGHT);
     f64 left = t->view.text_x + p.col * (f64)t->view.cell_w - t->view.scroll_x;
-    f64 top = t->view.area.y + p.row * (f64)t->view.line_h - t->view.scroll_y;
+    f64 top = t->view.area.y + eview_row_y(&t->view, p.row) - t->view.scroll_y;
     char c;
     if (x < left - 1 || x > left + 2 * (f64)t->view.cell_w || y < top || y > top + t->view.line_h ||
         rope_read(buf_text(t->od->doc->buf), at, MIN(at + 1, buf_len(t->od->doc->buf)), &c) != 1 ||
@@ -938,7 +1025,7 @@ static void on_signature(void *user, u64 tag, LspReply *reply) {
 
 static void request_signature(App *app) {
     Popup *p = &app->assist.signature;
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     if (!t || !lsp_doc_can(t->od->lsp, "signatureHelpProvider")) return;
     if (p->tab != t) popup_close(app, p);
     lsp_cancel(t->od->lsp, p->request);
@@ -955,7 +1042,7 @@ static void request_signature(App *app) {
 void assist_typed(App *app, Str text) {
     Assist *as = &app->assist;
     Completion *m = &as->menu;
-    Tab *t = app_active_tab(app);
+    Tab *t = app_text_tab(app);
     popup_close(app, &as->hover);
     if (!t || !t->od->lsp || text.len == 0) return;
     char c = text.ptr[0];
@@ -1025,7 +1112,7 @@ static void hint_tick(App *app, Tab *t) {
         return;
     const Rope *rope = buf_text(t->od->doc->buf);
     DisplayMap *dm = editor_display(t->ed);
-    u32 top = (u32)(t->view.scroll_y / t->view.line_h);
+    u32 top = eview_row_at(&t->view, t->view.scroll_y, NULL);
     u32 bottom = top + (u32)(t->view.area.h / t->view.line_h) + 1;
     u32 first = rope_offset_to_point(rope, dmap_point_to_offset(dm, (DisplayPoint){top, 0})).row;
     u32 last = rope_offset_to_point(rope, dmap_point_to_offset(dm, (DisplayPoint){bottom, 0})).row;
@@ -1050,7 +1137,7 @@ static void hint_panes(App *app, Pane *p) {
     if (p->split) {
         hint_panes(app, p->a);
         hint_panes(app, p->b);
-    } else if (p->tabs.len) {
+    } else if (p->tabs.len && p->tabs.items[p->active]->kind == TAB_TEXT) {
         hint_tick(app, p->tabs.items[p->active]);
     }
 }
@@ -1134,6 +1221,50 @@ static void token_tick(App *app, OpenDoc *od) {
                                         on_tokens, app, (u64)edits);
 }
 
+// --- trust ------------------------------------------------------------------------
+// Some servers run the project's own code just by being started in it: cargo
+// build scripts, mix.exs. That needs a yes first, once per folder.
+
+static Str parent_folder(Str path) {
+    usize slash = 0;
+    for (usize i = 0; i < path.len; i++)
+        if (path.ptr[i] == '/') slash = i;
+    return str_sub(path, 0, slash);
+}
+
+// The folder above the project is offered too when it is one below the home
+// folder: trusting all of the home would include the downloads.
+static bool parent_is_safe(Str parent) {
+    const char *home = getenv("HOME");
+    Str h = str_from_cstr(home ? home : "");
+    return h.len > 1 && parent.len > h.len + 1 && str_starts_with(parent, h) &&
+           parent.ptr[h.len] == '/';
+}
+
+static void trust_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref == 0 || !app->lsp) return;
+    Str root = str_from_cstr(app->root);
+    config_trust(item->ref == 2 ? parent_folder(root) : root);
+    lsp_set_trusted(app->lsp, true);
+}
+
+static void ask_trust(App *app) {
+    const char *server = lsp_wants_trust(app->lsp);
+    if (!server) {
+        app_set_status(app, "nothing here needs it");
+        return;
+    }
+    Str root = str_from_cstr(app->root), parent = parent_folder(root);
+    char title[160], all[320];
+    snprintf(title, sizeof title, "%s runs code from this project. Do you trust its authors?",
+             server);
+    snprintf(all, sizeof all, "Trust every project in %.*s", (int)MIN(parent.len, 280), parent.ptr);
+    // "Not now" comes first: an Enter meant for the editor must not say yes.
+    const char *choices[] = {"Not now", "Trust this folder", all};
+    app_ask(app, title, choices, parent_is_safe(parent) ? 3 : 2, trust_answer);
+}
+
 // --- life -------------------------------------------------------------------------
 
 static void host_wake(void *user) {
@@ -1153,6 +1284,7 @@ void assist_init(App *app) {
     mkdir(logs, 0755);
     LspHost host = {app, host_wake, host_message, host_apply_edit};
     app->lsp = lsp_new(host, app->root, logs, app->pool);
+    lsp_set_trusted(app->lsp, config_is_trusted(str_from_cstr(app->root)));
     scratch_end(scratch);
 }
 
@@ -1187,10 +1319,16 @@ void assist_tab_closed(App *app, Tab *t) {
     Assist *as = &app->assist;
     if (as->menu.tab == t || as->hover.tab == t || as->signature.tab == t) assist_close(app);
     lsp_cancel(t->od->lsp, t->hint_request);
-    if (t->od->views == 1) group_forget(app, t->od);
+    if (t->od->views == 1 && t->od->refs == 0) group_forget(app, t->od);
 }
 
 void assist_configure(App *app, const JsonValue *settings) {
+    if (app->lsp) {
+        ArenaMark scratch = scratch_begin(NULL);
+        lsp_set_downloads(app->lsp, str_cstr(scratch.arena, config_data_dir(scratch.arena)),
+                          app->settings.download_language_servers);
+        scratch_end(scratch);
+    }
     if (app->lsp && lsp_configure(app->lsp, json_get(settings, "lsp"))) {
         for (usize i = 0; i < app->docs.len; i++) {
             assist_detach(app, app->docs.items[i]);
@@ -1207,6 +1345,10 @@ void assist_tick(App *app) {
     if (!app->lsp) return;
     Assist *as = &app->assist;
     if (lsp_poll(app->lsp)) app->dirty = true;
+    if (!as->trust_asked && !app->picker.open && lsp_wants_trust(app->lsp)) {
+        as->trust_asked = true;
+        ask_trust(app);
+    }
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (od->lsp) token_tick(app, od);
@@ -1275,17 +1417,42 @@ void act_lsp(App *app, int what, int b) {
         app_set_status(app, "restarting language servers");
         return;
     }
+    if (what == LSP_TRUST) {
+        ask_trust(app);
+        return;
+    }
     if (what == LSP_PROBLEMS) {
         show_problems(app);
         return;
     }
-    Tab *t = app_active_tab(app);
+    if (what == LSP_PROJECT_SYMBOLS) {
+        if (any_ready_doc(app))
+            picker_open(app, PICK_PROJECT_SYMBOLS, "Go to symbol in project", place_answer);
+        else
+            app_set_status(app, "no language server to ask: open a source file first");
+        return;
+    }
+    Tab *t = app_text_tab(app);
     if (!t) return;
     if (what == LSP_PROBLEM_NEXT) {
         next_problem(app, b != 0);
         return;
     }
-    LspDoc *doc = t->od->lsp;
+    // In excerpts, questions about a name go to the file it is in.
+    u32 head;
+    OpenDoc *source = multi_source_at(app, t, head_of(t), &head);
+    if (!source) return;
+    if (t->od->multi && what != LSP_DEFINITION && what != LSP_TYPE_DEFINITION &&
+        what != LSP_IMPLEMENTATION && what != LSP_REFERENCES && what != LSP_RENAME) {
+        app_set_status(app, "open the file first (Alt+Enter)");
+        return;
+    }
+    if (source->light && !source->lsp) {
+        source->light = false;
+        if (!source->syntax) app_wake_doc(app, source);
+        assist_attach(app, source);
+    }
+    LspDoc *doc = source->lsp;
     if (!lsp_doc_ready(doc)) {
         app_set_status(app, doc ? "the language server is not ready yet"
                                 : "no language server for this file");
@@ -1313,7 +1480,6 @@ void act_lsp(App *app, int what, int b) {
         return;
     }
     SelRange sel = editor_primary(t->ed);
-    u32 head = head_of(t);
     if (jump) {
         lsp_request_at(doc, jumps[what].method, head, NO_EXTRA, on_definition, app, 0);
     } else if (what == LSP_REFERENCES) {
@@ -1337,8 +1503,8 @@ void act_lsp(App *app, int what, int b) {
     } else if (what == LSP_RENAME) {
         const Rope *rope = buf_text(t->od->doc->buf);
         ArenaMark scratch = scratch_begin(NULL);
-        Str word =
-            read_text(rope, scratch.arena, editor_word_start(t->ed, head), word_end(rope, head));
+        Str word = read_text(rope, scratch.arena, editor_word_start(t->ed, head_of(t)),
+                             word_end(rope, head_of(t)));
         if (word.len) {
             picker_open(app, PICK_INPUT, "Rename to", rename_answer);
             array_clear(&app->picker.items);
@@ -1361,7 +1527,7 @@ static f32 px(const App *app, f32 points) {
 static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
     DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), offset, BIAS_RIGHT);
     *x = roundf((f32)(t->view.text_x + p.col * (f64)t->view.cell_w - t->view.scroll_x));
-    *y = roundf((f32)(t->view.area.y + p.row * (f64)t->view.line_h - t->view.scroll_y));
+    *y = roundf((f32)(t->view.area.y + eview_row_y(&t->view, p.row) - t->view.scroll_y));
     return *y >= t->view.area.y - t->view.line_h && *y < t->view.area.y + t->view.area.h;
 }
 
@@ -1417,8 +1583,7 @@ static void draw_lines(App *app, const TextLine *lines, u32 n, f32 x, f32 y, f32
 // Above its line when there is room, so it does not hide what comes next.
 static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
     f32 x, y;
-    if (!p->open || p->tab != app_active_tab(app) || !place_on_screen(p->tab, offset, &x, &y))
-        return;
+    if (!p->open || p->tab != app_text_tab(app) || !place_on_screen(p->tab, offset, &x, &y)) return;
     FontMetrics m = fontset_metrics(app->fonts);
     f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
     TextLine lines[POPUP_ROWS];
@@ -1447,7 +1612,7 @@ static const char *kind_name(u32 kind) {
 static void draw_menu(App *app) {
     Completion *c = &app->assist.menu;
     f32 x, y;
-    if (!c->open || c->tab != app_active_tab(app) || !c->shown.len) return;
+    if (!c->open || c->tab != app_text_tab(app) || !c->shown.len) return;
     u32 head = head_of(c->tab);
     if (!place_on_screen(c->tab, editor_word_start(c->tab->ed, head), &x, &y)) return;
     FontMetrics m = fontset_metrics(app->fonts);

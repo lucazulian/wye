@@ -35,6 +35,13 @@ typedef struct Alive {
     atomic_bool dead;
 } Alive;
 
+// The colors of the place being typed in, while the tree of the whole text is
+// still being made.
+typedef struct Spot {
+    Parsed parsed;
+    u32 start, end;
+} Spot;
+
 struct Syntax {
     Buffer *buf;
     const LanguageRegistry *reg;
@@ -50,6 +57,9 @@ struct Syntax {
     u64 generation;
     Alive *alive;
     TSQueryCursor *cursor; // main thread only
+    Array(Spot) spots;
+    usize spot_edits; // the text they are for
+    bool spots_whole; // every edit the tree does not know is in one
 };
 
 #define MAX_LAYERS 6000
@@ -506,6 +516,248 @@ static void reparse(Syntax *syn) {
     start_job(syn);
 }
 
+// --- spots --------------------------------------------------------------------
+//
+// Reparsing a very large file takes longer than a frame, so it happens in the
+// background. The place where the text changed is parsed at once, on its own:
+// the nodes around the edit, and for each large node that holds them only its
+// beginning and its end ("namespace x {" and "}", "[" and "]"). What lies
+// between is left out with tree-sitter's included ranges, so a piece of a few
+// kilobytes is read in the context it has in the file.
+
+#define SPOT_BUDGET_NS 2000000ull
+#define SPOT_NODE KB(6)  // larger nodes are opened rather than taken whole
+#define SPOT_LEAF KB(32) // unless there is nothing in them to open
+#define SPOT_EDGE KB(1)  // of a large node's beginning or end
+#define SPOT_AROUND 600  // at least this much before and after the edit
+#define SPOT_MAX KB(64)  // of everything together
+#define MAX_SPOTS 16
+
+typedef struct Span {
+    u32 start, end;
+} Span;
+typedef Array(Span) Spans;
+
+static u32 node_size(TSNode n) {
+    return ts_node_end_byte(n) - ts_node_start_byte(n);
+}
+
+static bool is_blank(char c) {
+    return c == ' ' || c == '\t' || c == '\n' || c == '\r';
+}
+
+// Takes in the white space around a span, up to a line break on each side:
+// words must not run together across a gap, and indentation must be seen.
+static void add_span(Spans *spans, const Rope *rope, u32 start, u32 end) {
+    u32 len = rope_len(rope);
+    end = MIN(end, len);
+    if (end <= start) return;
+    char buf[256];
+    u32 from = start > sizeof buf ? start - (u32)sizeof buf : 0;
+    u32 n = rope_read(rope, from, start, buf);
+    while (n > 0 && is_blank(buf[n - 1])) {
+        start--;
+        if (buf[--n] == '\n') break;
+    }
+    n = rope_read(rope, end, MIN(len, end + (u32)sizeof buf), buf);
+    for (u32 i = 0; i < n && is_blank(buf[i]); i++) {
+        end++;
+        if (buf[i] == '\n') break;
+    }
+    Span s = {start, end};
+    array_push(spans, s);
+}
+
+static int span_cmp(const void *a, const void *b) {
+    u32 x = ((const Span *)a)->start, y = ((const Span *)b)->start;
+    return x < y ? -1 : x > y;
+}
+
+// The beginning and the end of a node, when [start, end) is all that is
+// wanted of its inside.
+static void add_edges(Spans *spans, const Rope *rope, TSNode node, u32 start, u32 end) {
+    u32 a = ts_node_start_byte(node), b = ts_node_end_byte(node);
+    u32 count = ts_node_child_count(node);
+    if (start > a && start - a <= SPOT_EDGE) {
+        add_span(spans, rope, a, start);
+    } else if (start > a && count) {
+        // What is on its first line: "#ifndef NAME", "class A {".
+        u32 row = ts_node_start_point(node).row, upto = a;
+        for (u32 i = 0; i < count && i < 16; i++) {
+            TSNode c = ts_node_child(node, i);
+            if (i && (ts_node_start_point(c).row != row || ts_node_end_byte(c) - a > SPOT_EDGE))
+                break;
+            if (node_size(c) <= SPOT_EDGE) upto = ts_node_end_byte(c);
+        }
+        add_span(spans, rope, a, MIN(upto, start));
+    }
+    if (b > end && b - end <= SPOT_EDGE) {
+        add_span(spans, rope, end, b);
+    } else if (b > end && count) {
+        TSNode c = ts_node_child(node, count - 1);
+
+        if (node_size(c) <= SPOT_EDGE)
+            add_span(spans, rope, MAX(ts_node_start_byte(c), end), ts_node_end_byte(c));
+    }
+}
+
+// Chooses what to read for an edit at [start, end]; the part to color goes to
+// *out. False when no small piece of the text holds it.
+static bool choose_spans(const Rope *rope, TSNode node, u32 start, u32 end, Spans *spans,
+                         Span *out) {
+    for (u32 depth = 0; depth < 200; depth++) {
+        // The children that touch the edit.
+        TSNode first = ts_node_first_child_for_byte(node, start ? start - 1 : 0);
+        TSNode inside = {0}, prev = {0}, next = {0};
+        u32 from = start, to = end, n = 0, large = 0;
+        TSNode c = first;
+        for (; !ts_node_is_null(c) && ts_node_start_byte(c) <= end; c = ts_node_next_sibling(c)) {
+            if (++n > 256) return false;
+            u32 a = ts_node_start_byte(c), b = ts_node_end_byte(c);
+            bool leaf = ts_node_child_count(c) == 0;
+            if (b - a > (leaf ? SPOT_LEAF : SPOT_NODE)) {
+                // One that only ends or begins here can be left out.
+                if (b <= start || a >= end) continue;
+                if (leaf) return false;
+                large++;
+                inside = c;
+                continue;
+            }
+            from = MIN(from, a);
+            to = MAX(to, b);
+        }
+        next = c;
+        if (large > 1) return false;
+        if (large == 1) {
+            u32 a = ts_node_start_byte(inside), b = ts_node_end_byte(inside);
+            if (start < a || end > b) return false;
+            add_edges(spans, rope, node, a, b);
+            node = inside;
+            continue;
+        }
+        // Some of what comes before and after, for the parser to find its feet.
+        prev = ts_node_is_null(first) ? ts_node_child(node, ts_node_child_count(node) - 1)
+                                      : ts_node_prev_named_sibling(first);
+        for (u32 i = 0; i < 8 && !ts_node_is_null(prev); i++) {
+            if (ts_node_start_byte(prev) > from || start - ts_node_start_byte(prev) > 2 * SPOT_NODE)
+                break;
+            from = ts_node_start_byte(prev);
+            if (start - from >= SPOT_AROUND) break;
+            prev = ts_node_prev_named_sibling(prev);
+        }
+        if (!ts_node_is_null(next) && !ts_node_is_named(next))
+            next = ts_node_next_named_sibling(next);
+        for (u32 i = 0; i < 8 && !ts_node_is_null(next); i++) {
+            if (ts_node_end_byte(next) > end + 2 * SPOT_NODE) break;
+            to = MAX(to, ts_node_end_byte(next));
+            if (to - end >= SPOT_AROUND) break;
+            next = ts_node_next_named_sibling(next);
+        }
+        // An unfinished statement can leave the rest of the file in an error with
+        // nothing in it. The lines that follow are then taken as they are.
+        u32 limit = ts_node_end_byte(node);
+        if (to - end < SPOT_AROUND && limit > to && limit - to > SPOT_EDGE &&
+            ts_node_is_error(node)) {
+            u32 row = rope_offset_to_point(rope, MIN(end + SPOT_AROUND, rope_len(rope))).row;
+            to = MAX(to, MIN(rope_line_end(rope, row), limit));
+        }
+        add_edges(spans, rope, node, from, to);
+        add_span(spans, rope, from, to);
+        *out = array_last(spans);
+        return true;
+    }
+    return false;
+}
+
+static bool parse_spot(Syntax *syn, u32 start, u32 end, u64 deadline) {
+    const Rope *rope = buf_text(syn->buf);
+    Spans spans = {0};
+    Spot spot = {0};
+    Span part;
+    bool ok = choose_spans(rope, ts_tree_root_node(syn->cur.root), start, end, &spans, &part);
+    u32 total = 0;
+    for (usize i = 0; i < spans.len; i++) total += spans.items[i].end - spans.items[i].start;
+    ok = ok && total <= SPOT_MAX;
+    if (ok) {
+        qsort(spans.items, spans.len, sizeof(Span), span_cmp);
+        Array(TSRange) ranges = {0};
+        for (usize i = 0; i < spans.len; i++) {
+            Span s = spans.items[i];
+            bool joins = ranges.len && array_last(&ranges).end_byte >= s.start;
+            if (joins && array_last(&ranges).end_byte >= s.end) continue;
+            TextPoint b = rope_offset_to_point(rope, s.end);
+            if (joins) {
+                array_last(&ranges).end_byte = s.end;
+                array_last(&ranges).end_point = (TSPoint){b.row, b.col};
+                continue;
+            }
+            TextPoint a = rope_offset_to_point(rope, s.start);
+            TSRange range = {{a.row, a.col}, {b.row, b.col}, s.start, s.end};
+            array_push(&ranges, range);
+        }
+        ParseCtx ctx = {.reg = syn->reg, .rope = rope, .deadline = deadline, .out = &spot.parsed};
+        ctx.parser = ts_parser_new();
+        TSInput input = {(void *)rope, read_rope, TSInputEncodingUTF8, NULL};
+        TSParseOptions options = {&ctx.deadline, past_deadline};
+        if (ts_parser_set_language(ctx.parser, syn->lang->ts) &&
+            ts_parser_set_included_ranges(ctx.parser, ranges.items, (u32)ranges.len))
+            spot.parsed.root = ts_parser_parse_with_options(ctx.parser, NULL, input, options);
+        if (spot.parsed.root)
+            find_injections(&ctx, syn->lang, spot.parsed.root, part.start, part.end, 1);
+        if (spot.parsed.layers.len)
+            qsort(spot.parsed.layers.items, spot.parsed.layers.len, sizeof(Layer), layer_cmp);
+        ts_parser_delete(ctx.parser);
+        array_free(&ranges);
+        ok = spot.parsed.root && !ctx.timed_out;
+        spot.start = part.start;
+        spot.end = part.end;
+    }
+    array_free(&spans);
+    if (ok)
+        array_push(&syn->spots, spot);
+    else
+        parsed_free(&spot.parsed);
+    return ok;
+}
+
+static void drop_spots(Syntax *syn) {
+    for (usize i = 0; i < syn->spots.len; i++) parsed_free(&syn->spots.items[i].parsed);
+    array_clear(&syn->spots);
+    syn->spots_whole = false;
+}
+
+// Parses the surroundings of every edit the tree has not been parsed with.
+static void update_spots(Syntax *syn) {
+    usize n = buf_text_edit_count(syn->buf), count;
+    if (syn->spot_edits == n) return;
+    drop_spots(syn);
+    syn->spot_edits = n;
+    const TextEdit *edits = buf_text_edits(syn->buf, syn->parsed_edits, &count);
+    if (count > 2000) return;
+    // Where the edits are now; those close to each other count as one.
+    Span at[MAX_SPOTS];
+    u32 len = 0;
+    for (usize i = 0; i < count; i++) {
+        const TextEdit *e = &edits[i];
+        Span s = {e->start, e->start + e->new_len};
+        u32 kept = 0;
+        for (u32 k = 0; k < len; k++) {
+            Span o = {shift_offset(at[k].start, e), shift_offset(at[k].end, e)};
+            if (o.start <= s.end + 200 && s.start <= o.end + 200)
+                s = (Span){MIN(s.start, o.start), MAX(s.end, o.end)};
+            else
+                at[kept++] = o;
+        }
+        len = kept;
+        if (len == MAX_SPOTS) return;
+        at[len++] = s;
+    }
+    u64 deadline = os_now_ns() + SPOT_BUDGET_NS;
+    syn->spots_whole = true;
+    for (u32 i = 0; i < len; i++)
+        if (!parse_spot(syn, at[i].start, at[i].end, deadline)) syn->spots_whole = false;
+}
+
 // --- lifecycle ----------------------------------------------------------------
 
 Syntax *syntax_new(Buffer *buf, const LanguageRegistry *reg, const Language *lang,
@@ -533,6 +785,8 @@ void syntax_free(Syntax *syn) {
     alive_release(syn->alive);
     parsed_free(&syn->cur);
     ts_query_cursor_delete(syn->cursor);
+    drop_spots(syn);
+    array_free(&syn->spots);
     free(syn);
 }
 
@@ -551,11 +805,12 @@ static void follow_edits(Syntax *syn) {
 void syntax_update(Syntax *syn) {
     if (!syn->lang) return;
     follow_edits(syn);
-    if (syn->parsed_edits == buf_text_edit_count(syn->buf) || syn->job_running) return;
-    if (syn->pool)
-        reparse(syn);
-    else
+    if (!syntax_is_stale(syn)) return;
+    if (!syn->pool)
         syntax_parse_now(syn);
+    else if (!syn->job_running)
+        reparse(syn);
+    if (syn->has_tree && syntax_is_stale(syn)) update_spots(syn);
 }
 
 void syntax_parse_now(Syntax *syn) {
@@ -570,6 +825,11 @@ void syntax_parse_now(Syntax *syn) {
 
 bool syntax_is_stale(const Syntax *syn) {
     return syn->lang && (!syn->has_tree || syn->parsed_edits != buf_text_edit_count(syn->buf));
+}
+
+bool syntax_colors_are_current(const Syntax *syn) {
+    return !syntax_is_stale(syn) ||
+           (syn->spots_whole && syn->spot_edits == buf_text_edit_count(syn->buf));
 }
 
 u64 syntax_generation(const Syntax *syn) {
@@ -624,7 +884,7 @@ static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree
             TSNode n = m.captures[i].node;
             Paint p = {ts_node_start_byte(n), ts_node_end_byte(n), m.pattern_index,
                        query->capture_style[m.captures[i].index]};
-            if (p.end > start && p.start < end) array_push(&paints, p);
+            if (p.style != STYLE_IGNORED && p.end > start && p.start < end) array_push(&paints, p);
         }
     }
     // Painted in this order, an inner node covers the one around it and, on
@@ -644,20 +904,32 @@ static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree
     array_free(&paints);
 }
 
-void syntax_highlight(const Syntax *syn, u32 start, u32 end, u8 *styles) {
-    if (end <= start) return;
+static void highlight_parsed(const Syntax *syn, const Parsed *parsed, u32 start, u32 end,
+                             u8 *styles) {
     memset(styles, SYN_none, end - start);
-    if (!syn->lang || !syn->has_tree) return;
-    highlight_tree(syn, syn->lang, syn->cur.root, start, end, styles, NULL, 0);
+    highlight_tree(syn, syn->lang, parsed->root, start, end, styles, NULL, 0);
     // Layers are sorted by start then depth, so a layer is painted after the
     // one it is nested in.
-    for (usize i = 0; i < syn->cur.layers.len; i++) {
-        const Layer *l = &syn->cur.layers.items[i];
+    for (usize i = 0; i < parsed->layers.len; i++) {
+        const Layer *l = &parsed->layers.items[i];
         if (l->start >= end) break;
         u32 a = MAX(l->start, start), b = MIN(l->end, end);
         if (b > a)
             highlight_tree(syn, l->lang, l->tree, a, b, styles + (a - start), l->ranges,
                            l->range_count);
+    }
+}
+
+void syntax_highlight(const Syntax *syn, u32 start, u32 end, u8 *styles) {
+    if (end <= start) return;
+    memset(styles, SYN_none, end - start);
+    if (!syn->lang || !syn->has_tree) return;
+    highlight_parsed(syn, &syn->cur, start, end, styles);
+    if (!syntax_is_stale(syn) || syn->spot_edits != buf_text_edit_count(syn->buf)) return;
+    for (usize i = 0; i < syn->spots.len; i++) {
+        const Spot *spot = &syn->spots.items[i];
+        u32 a = MAX(spot->start, start), b = MIN(spot->end, end);
+        if (b > a) highlight_parsed(syn, &spot->parsed, a, b, styles + (a - start));
     }
 }
 
