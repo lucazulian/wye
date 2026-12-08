@@ -65,6 +65,9 @@ Rope rope_slice(const Rope *rope, u32 start, u32 end);
 
 // Copies [start, end) into out (which must hold end - start bytes).
 u32 rope_read(const Rope *rope, u32 start, u32 end, char *out);
+// The stored run of bytes that starts at offset (empty at the end of the text).
+// The pointer stays valid as long as this rope, or any clone of it, is alive.
+Str rope_chunk_at(const Rope *rope, u32 offset);
 // Whole text as a NUL-terminated arena string.
 Str rope_to_str(const Rope *rope, Arena *arena);
 bool rope_eq(const Rope *a, const Rope *b);

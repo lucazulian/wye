@@ -4,10 +4,10 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-// The logo is a wye: three strokes meeting at a point, with a node at each
-// end, on a dark rounded square. A wye is a three-way junction, and the three
-// nodes stand for replicas of one document. Everything is a signed distance
-// in the unit square, so it is sharp at any size.
+// The logo is a river: two parallel currents on a dark rounded square. The
+// Wye is a river, and the two currents are two people in the same text. The
+// design is docs/logo/05-fiume.svg; here it is drawn with signed distances in
+// the unit square, so it is sharp at any size.
 
 typedef struct Vec2 {
     f32 x, y;
@@ -31,10 +31,6 @@ static f32 sd_segment(Vec2 p, Vec2 a, Vec2 b) {
     return sqrtf(dx * dx + dy * dy);
 }
 
-static f32 mix(f32 a, f32 b, f32 t) {
-    return a + (b - a) * t;
-}
-
 // Composites a color over dst (straight alpha) with the given coverage.
 static void over(f32 *dst, f32 r, f32 g, f32 b, f32 coverage) {
     f32 a = clamp01(coverage);
@@ -46,51 +42,58 @@ static void over(f32 *dst, f32 r, f32 g, f32 b, f32 coverage) {
     dst[3] = out_a;
 }
 
+#define WAVE_STEPS 24 // line segments per Bezier curve
+
+// Maps a coordinate of the 256-unit design to the unit square. macOS icons
+// leave a margin around the rounded square, hence the scale.
+#define TILE 0.804f
+static f32 unit(f32 v) {
+    return 0.5f + (v / 256.0f - 0.5f) * TILE;
+}
+
+// Flattens the upper current into points; the lower one is the same, moved down.
+static void wave_points(Vec2 *out) {
+    static const Vec2 curve[7] = {{60, 104},  {82, 72},   {106, 72}, {128, 104},
+                                  {150, 136}, {174, 136}, {196, 104}};
+    for (int i = 0; i <= 2 * WAVE_STEPS; i++) {
+        int c = i < WAVE_STEPS ? 0 : 1;
+        const Vec2 *b = curve + 3 * c;
+        f32 t = (f32)(i - c * WAVE_STEPS) / WAVE_STEPS, u = 1 - t;
+        f32 w0 = u * u * u, w1 = 3 * u * u * t, w2 = 3 * u * t * t, w3 = t * t * t;
+        out[i].x = unit(w0 * b[0].x + w1 * b[1].x + w2 * b[2].x + w3 * b[3].x);
+        out[i].y = unit(w0 * b[0].y + w1 * b[1].y + w2 * b[2].y + w3 * b[3].y);
+    }
+}
+
+static f32 sd_wave(Vec2 p, const Vec2 *points, f32 stroke) {
+    f32 d = 1e9f;
+    for (int i = 0; i < 2 * WAVE_STEPS; i++) d = fminf(d, sd_segment(p, points[i], points[i + 1]));
+    return d - stroke;
+}
+
 void icon_render(u8 *rgba, int size) {
-    const Vec2 center = {0.5f, 0.5f};
-    const Vec2 joint = {0.5f, 0.535f};
-    const Vec2 ends[3] = {{0.305f, 0.300f}, {0.695f, 0.300f}, {0.5f, 0.765f}};
-    // macOS icons leave a margin around the rounded square.
-    const f32 half = 0.402f, radius = 0.185f;
-    const f32 stroke = 0.043f, node = 0.074f, hub = 0.058f;
-    f32 px = 1.0f / (f32)size; // one pixel, for antialiasing
+    const f32 half = TILE / 2, radius = 56.0f / 256 * TILE;
+    const f32 stroke = 8.0f / 256 * TILE; // half the line width
+    const f32 gap = 48.0f / 256 * TILE;   // between the two currents
+    const f32 px = 1.0f / (f32)size;      // one pixel, for antialiasing
+    Vec2 wave[2 * WAVE_STEPS + 1];
+    wave_points(wave);
 
     for (int y = 0; y < size; y++) {
         for (int x = 0; x < size; x++) {
             Vec2 p = {((f32)x + 0.5f) * px, ((f32)y + 0.5f) * px};
             f32 c[4] = {0, 0, 0, 0};
 
-            // Soft shadow under the square.
+            // Soft shadow under the square, then the square.
             f32 shadow = sd_round_box(p, (Vec2){0.5f, 0.512f}, half, radius);
-            over(c, 0, 0, 0, 0.30f * clamp01(1 - shadow / 0.03f) * (shadow > 0 ? 1.0f : 0));
+            over(c, 0, 0, 0, 0.30f * clamp01(1 - shadow / 0.03f));
+            f32 tile = sd_round_box(p, (Vec2){0.5f, 0.5f}, half, radius);
+            over(c, 0.090f, 0.102f, 0.125f, 0.5f - tile / px);
 
-            // The square: a dark vertical gradient with a faint rim at the top.
-            f32 d = sd_round_box(p, center, half, radius);
-            f32 t = clamp01((p.y - (0.5f - half)) / (2 * half));
-            over(c, mix(0.165f, 0.075f, t), mix(0.185f, 0.085f, t), mix(0.225f, 0.105f, t),
-                 0.5f - d / px);
-            f32 rim = clamp01(1 - fabsf(d + 0.006f) / 0.006f) * clamp01(1 - t * 2.2f);
-            over(c, 1, 1, 1, 0.22f * rim * (d < 0 ? 1.0f : 0));
-
-            // Strokes and nodes, blue shading to cyan towards the top.
-            f32 shape = 1e9f;
-            for (int i = 0; i < 3; i++) {
-                f32 seg = sd_segment(p, joint, ends[i]) - stroke;
-                f32 dx = p.x - ends[i].x, dy = p.y - ends[i].y;
-                f32 dot = sqrtf(dx * dx + dy * dy) - node;
-                shape = fminf(shape, fminf(seg, dot));
-            }
-            f32 hx = p.x - joint.x, hy = p.y - joint.y;
-            shape = fminf(shape, sqrtf(hx * hx + hy * hy) - hub);
-            f32 g = clamp01((p.y - 0.22f) / 0.60f);
-            over(c, mix(0.40f, 0.30f, g), mix(0.80f, 0.56f, g), mix(1.00f, 1.00f, g),
-                 0.5f - shape / px);
-
-            // A dark core in each end node, so they read as rings.
-            for (int i = 0; i < 3; i++) {
-                f32 dx = p.x - ends[i].x, dy = p.y - ends[i].y;
-                f32 core = sqrtf(dx * dx + dy * dy) - node * 0.46f;
-                over(c, 0.10f, 0.115f, 0.145f, 0.5f - core / px);
+            if (tile < 0) {
+                over(c, 0.910f, 0.922f, 0.941f, 0.5f - sd_wave(p, wave, stroke) / px);
+                Vec2 q = {p.x, p.y - gap};
+                over(c, 0.353f, 0.663f, 1.000f, 0.5f - sd_wave(q, wave, stroke) / px);
             }
 
             u8 *out = rgba + ((usize)y * (usize)size + (usize)x) * 4;

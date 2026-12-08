@@ -64,6 +64,21 @@ key enter
 action toggle-fold
 action toggle-fold
 action jump-to-bracket
+# syntax: a C file, outline, selection by syntax node, a new line inside a block
+key cmd-p
+text code.c
+key enter
+wait 300
+key cmd-shift-o
+text helper
+key enter
+key alt-up
+key alt-up
+key alt-down
+key escape
+key cmd-right
+key enter
+text return 7;
 # save everything, new file, save as, close, quit
 key alt-cmd-s
 key cmd-n

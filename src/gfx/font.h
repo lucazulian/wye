@@ -12,6 +12,10 @@
 
 #define FONT_SUBPIXEL_BINS 4
 
+// Variants of the primary font. Text asked for in a variant the font does not
+// have is drawn in the regular face.
+enum { FONT_REGULAR = 0, FONT_BOLD = 1, FONT_ITALIC = 2, FONT_BOLD_ITALIC = 3 };
+
 typedef struct FontMetrics {
     f32 size;        // pixels per em
     f32 line_height; // distance between baselines, whole pixels
@@ -56,6 +60,11 @@ void fontset_begin_frame(FontSet *fs);
 // Shapes one line (no newlines; must be valid UTF-8). The result is cached
 // and stays valid until the next fontset_begin_frame or fontset_set_size.
 const ShapedLine *fontset_shape(FontSet *fs, Str text);
+// The same in a variant of the primary font (FONT_BOLD, ...).
+const ShapedLine *fontset_shape_styled(FontSet *fs, Str text, u32 style);
+// Which of the three variants were found beside the primary font: bit n is
+// set for style n.
+u32 fontset_variants(const FontSet *fs);
 // Rasterises (or finds) a glyph at a horizontal subpixel offset of
 // bin / FONT_SUBPIXEL_BINS pixels.
 AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin);

@@ -149,11 +149,21 @@ static void fill_span(Renderer *r, const RowGeometry *g, u32 c0, u32 c1, Color c
     if (x1 > x0) gfx_rect(r, (RectF){x0, g->y, x1 - x0, g->line_h}, color);
 }
 
-// Draws the clusters of a row on the cell grid. Runs of plain ASCII are
-// shaped and drawn together; everything else goes cluster by cluster so wide
-// characters and fallback fonts stay aligned to their cells.
+// Syntax styles for a range of the buffer, one per byte.
+typedef struct Styles {
+    const u8 *bytes;
+    u32 start, end;
+} Styles;
+
+static u8 style_at(const Styles *st, u32 offset) {
+    return st && offset >= st->start && offset < st->end ? st->bytes[offset - st->start] : 0;
+}
+
+// Draws the clusters of a row on the cell grid. Runs of plain ASCII in one
+// style are shaped and drawn together; everything else goes cluster by
+// cluster so wide characters and fallback fonts stay aligned to their cells.
 static void draw_row_text(Renderer *r, FontSet *fonts, const DisplayRow *row, const RowGeometry *g,
-                          Color color) {
+                          const Styles *styles) {
     u32 i = 0;
     while (i < row->count) {
         const DisplayCluster *c = &row->clusters[i];
@@ -164,16 +174,19 @@ static void draw_row_text(Renderer *r, FontSet *fonts, const DisplayRow *row, co
             continue;
         }
         u32 j = i + 1;
+        u8 style = c->kind == CLUSTER_TEXT ? style_at(styles, c->offset) : 0;
         if (c->kind == CLUSTER_TEXT && c->text.len == 1) {
             while (j < row->count && row->clusters[j].kind == CLUSTER_TEXT &&
                    row->clusters[j].text.len == 1 &&
-                   row->clusters[j].text.ptr == c->text.ptr + (j - i))
+                   row->clusters[j].text.ptr == c->text.ptr + (j - i) &&
+                   style_at(styles, row->clusters[j].offset) == style)
                 j++;
         }
         Str run = {c->text.ptr, c->kind == CLUSTER_TEXT && c->text.len == 1 ? j - i : c->text.len};
+        Color color = c->kind == CLUSTER_INLAY ? g_theme.inlay : theme_syntax(style);
         if (col_x(g, row->clusters[j - 1].col + row->clusters[j - 1].width) >= g->clip_l)
-            draw_text(r, fonts, run, x, g->baseline,
-                      c->kind == CLUSTER_INLAY ? g_theme.inlay : color, g->clip_l - 64, g->clip_r);
+            draw_text_styled(r, fonts, run, x, g->baseline, color, g->clip_l - 64, g->clip_r,
+                             theme_font_style(style));
         i = j;
     }
 }
@@ -304,13 +317,23 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                       area.x, area.x + view->gutter_w);
     }
 
+    // Colors for exactly the bytes on screen.
+    Styles styles = {NULL, vis_start, MIN(vis_end, buf_len(buf))};
+    if (view->syntax && styles.end > styles.start) {
+        u8 *bytes = arena_push(scratch.arena, styles.end - styles.start, 1);
+        syntax_highlight(view->syntax, styles.start, styles.end, bytes);
+        styles.bytes = bytes;
+    } else {
+        styles.end = styles.start;
+    }
+
     // Pass 3: text, then carets on top.
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
         g.y = top + (f32)k * m.line_height;
         g.baseline = g.y + m.baseline;
-        draw_row_text(r, fonts, row, &g, g_theme.text);
+        draw_row_text(r, fonts, row, &g, &styles);
         if (row->fold_marker) {
             f32 x = col_x(&g, row->width + 1);
             gfx_rect_styled(
@@ -461,7 +484,7 @@ void field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused
             fill_span(r, &g, c0, c1, g_theme.selection);
         if (row.count == 0)
             draw_text(r, fonts, placeholder, g.x0, g.baseline, g_theme.dim, g.clip_l, g.clip_r);
-        draw_row_text(r, fonts, &row, &g, g_theme.text);
+        draw_row_text(r, fonts, &row, &g, NULL);
         if (focused && (now_ns / CURSOR_BLINK_NS) % 2 == 0)
             gfx_rect(r, (RectF){col_x(&g, col_of(&row, sel_head(sel))) - 1, g.y, 2, g.line_h},
                      g_theme.cursor);

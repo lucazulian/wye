@@ -245,6 +245,18 @@ u32 rope_read(const Rope *rope, u32 start, u32 end, char *out) {
     return n;
 }
 
+Str rope_chunk_at(const Rope *rope, u32 offset) {
+    if (offset >= rope_len(rope)) return (Str){0};
+    TreeCursor c;
+    cursor_init(&c, &rope->tree);
+    ByteSeek seek = {offset, 0};
+    cursor_seek(&c, seek_bytes, &seek);
+    const Chunk *chunk = cursor_item(&c);
+    if (!chunk) return (Str){0};
+    u32 skip = offset - seek.pos;
+    return (Str){chunk->data + skip, chunk->len - skip};
+}
+
 Str rope_to_str(const Rope *rope, Arena *arena) {
     u32 len = rope_len(rope);
     char *p = arena_push(arena, (usize)len + 1, 1);

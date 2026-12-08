@@ -1,0 +1,908 @@
+#include "language/internal.h"
+
+#include "platform/os.h"
+
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+// A tree for part of the text written in another language: a fenced code
+// block in Markdown, the inline content of its paragraphs, a regular
+// expression in JavaScript. A layer may cover several ranges (a "combined"
+// injection) and may itself contain layers.
+typedef struct Layer {
+    const Language *lang;
+    TSTree *tree;
+    u32 start, end; // from the first range's start to the last one's end
+    TSRange *ranges;
+    u32 range_count;
+    u32 depth;  // 1 for a layer injected into the document itself
+    bool dirty; // an edit touched it since it was parsed
+} Layer;
+
+typedef Array(Layer) Layers;
+
+typedef struct Parsed {
+    TSTree *root;
+    Layers layers;    // sorted by start, then depth
+    u32 layer_parses; // layers that had to be parsed rather than reused
+} Parsed;
+
+// Shared by a Syntax and its background job, so the job's result can tell
+// whether the Syntax it was computed for still exists.
+typedef struct Alive {
+    atomic_int refs;
+    atomic_bool dead;
+} Alive;
+
+struct Syntax {
+    Buffer *buf;
+    const LanguageRegistry *reg;
+    const Language *lang;
+    ThreadPool *pool;
+    Parsed cur;
+    usize edits_applied; // entries of the buffer's edit log the trees were shifted by
+    usize parsed_edits;  // entries the trees were actually parsed with
+    bool has_tree;
+    bool job_running;
+    u64 estimate_ns; // how long a reparse has been taking lately
+    u64 layer_parses;
+    u64 generation;
+    Alive *alive;
+    TSQueryCursor *cursor; // main thread only
+};
+
+#define MAX_LAYERS 6000
+#define MAX_DEPTH 3
+#define NODE_TEXT_MAX 512
+// A keystroke's reparse runs on the main thread when recent reparses have been
+// quick, so the frame that shows the character already has the right colors.
+// It is cut off at the budget and handed to the background, and while
+// reparses are slow (a half-typed statement makes the parser recover from
+// errors) they go straight to the background, so no frame pays for a failed
+// attempt.
+#define INLINE_BUDGET_NS 3600000ull
+#define INLINE_WHEN_UNDER_NS 3200000ull
+
+// --- reading text -------------------------------------------------------------
+
+static const char *read_rope(void *payload, uint32_t byte, TSPoint position, uint32_t *bytes) {
+    UNUSED(position);
+    Str chunk = rope_chunk_at(payload, byte);
+    *bytes = (uint32_t)chunk.len;
+    return chunk.ptr;
+}
+
+static Str node_text(const Rope *rope, TSNode node, char *buf) {
+    u32 start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+    u32 len = rope_len(rope);
+    end = MIN(end, len);
+    start = MIN(start, end);
+    if (end - start > NODE_TEXT_MAX) end = start + NODE_TEXT_MAX;
+    u32 n = rope_read(rope, start, end, buf);
+    return (Str){buf, n};
+}
+
+// --- predicates ---------------------------------------------------------------
+
+static bool capture_node(const TSQueryMatch *m, u32 capture, TSNode *node) {
+    for (u16 i = 0; i < m->capture_count; i++) {
+        if (m->captures[i].index == capture) {
+            *node = m->captures[i].node;
+            return true;
+        }
+    }
+    return false;
+}
+
+static bool match_passes(const Query *query, const TSQueryMatch *m, const Rope *rope) {
+    const PatternInfo *info = &query->patterns[m->pattern_index];
+    for (u32 i = 0; i < info->pred_count; i++) {
+        const Pred *p = &info->preds[i];
+        TSNode node;
+        if (!capture_node(m, p->capture, &node)) continue;
+        char buf[NODE_TEXT_MAX], buf2[NODE_TEXT_MAX];
+        Str text = node_text(rope, node, buf);
+        bool result = false;
+        switch (p->kind) {
+        case PRED_EQ:
+        case PRED_NOT_EQ:
+            if (p->with_capture) {
+                TSNode other;
+                result =
+                    capture_node(m, p->other, &other) && str_eq(text, node_text(rope, other, buf2));
+            } else {
+                result = p->string_count > 0 && str_eq(text, p->strings[0]);
+            }
+            if (p->kind == PRED_NOT_EQ) result = !result;
+            break;
+        case PRED_MATCH:
+        case PRED_NOT_MATCH: {
+            RegexMatch rm;
+            result = regex_search(p->regex, text, 0, &rm, 1);
+            if (p->kind == PRED_NOT_MATCH) result = !result;
+            break;
+        }
+        case PRED_ANY_OF:
+        case PRED_NOT_ANY_OF:
+            for (u32 k = 0; k < p->string_count; k++) result |= str_eq(text, p->strings[k]);
+            if (p->kind == PRED_NOT_ANY_OF) result = !result;
+            break;
+        }
+        if (!result) return false;
+    }
+    return true;
+}
+
+// --- parsing ------------------------------------------------------------------
+
+static void parsed_free(Parsed *p) {
+    if (p->root) ts_tree_delete(p->root);
+    for (usize i = 0; i < p->layers.len; i++) {
+        ts_tree_delete(p->layers.items[i].tree);
+        free(p->layers.items[i].ranges);
+    }
+    array_free(&p->layers);
+    *p = (Parsed){0};
+}
+
+// A private copy for a background job: trees are reference counted inside
+// tree-sitter, so this is cheap.
+static void parsed_copy(Parsed *dst, const Parsed *src) {
+    *dst = (Parsed){0};
+    dst->root = src->root ? ts_tree_copy(src->root) : NULL;
+    for (usize i = 0; i < src->layers.len; i++) {
+        Layer l = src->layers.items[i];
+        l.tree = ts_tree_copy(l.tree);
+        TSRange *ranges = malloc(l.range_count * sizeof(TSRange));
+        ASSERT(ranges);
+        memcpy(ranges, l.ranges, l.range_count * sizeof(TSRange));
+        l.ranges = ranges;
+        array_push(&dst->layers, l);
+    }
+}
+
+static int layer_cmp(const void *a_, const void *b_) {
+    const Layer *a = a_, *b = b_;
+    if (a->start != b->start) return a->start < b->start ? -1 : 1;
+    return a->depth < b->depth ? -1 : a->depth > b->depth;
+}
+
+static int range_cmp(const void *a, const void *b) {
+    u32 x = ((const TSRange *)a)->start_byte, y = ((const TSRange *)b)->start_byte;
+    return x < y ? -1 : x > y;
+}
+
+// Names used in Markdown code fences that differ from the language's name.
+static const Language *resolve_injected(const LanguageRegistry *reg, Str name) {
+    char lower[40];
+    usize n = MIN(name.len, sizeof lower - 1);
+    for (usize i = 0; i < n; i++) {
+        char c = name.ptr[i];
+        lower[i] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    Str key = {lower, n};
+    const Language *lang = registry_find(reg, key);
+    if (!lang) {
+        // "py", "h", "md": try the name as a file extension.
+        char path[48];
+        int len = snprintf(path, sizeof path, "x.%.*s", STR_ARG(key));
+        lang = registry_for_path(reg, (Str){path, (usize)len});
+    }
+    return lang && lang->ts ? lang : NULL;
+}
+
+static bool past_deadline(TSParseState *state) {
+    u64 deadline = *(const u64 *)state->payload;
+    return deadline != 0 && os_now_ns() > deadline;
+}
+
+typedef struct ParseCtx {
+    const LanguageRegistry *reg;
+    const Rope *rope;
+    const Parsed *old; // may be NULL
+    TSParser *parser;
+    u64 deadline;
+    bool timed_out;
+    Parsed *out;
+} ParseCtx;
+
+// An injection found by a query, before it is parsed.
+typedef struct Candidate {
+    const Language *lang;
+    u32 pattern; // for combined injections: which pattern gathered it
+    bool combined;
+    Array(TSRange) ranges;
+} Candidate;
+
+// The layer of the previous parse that covered the same place, if any.
+static const Layer *find_old_layer(const Parsed *old, const Language *lang, u32 start, u32 depth) {
+    if (!old) return NULL;
+    usize lo = 0, hi = old->layers.len;
+    while (lo < hi) {
+        usize mid = (lo + hi) / 2;
+        if (old->layers.items[mid].start < start)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (usize i = lo; i < old->layers.len && old->layers.items[i].start == start; i++) {
+        const Layer *l = &old->layers.items[i];
+        if (l->lang == lang && l->depth == depth) return l;
+    }
+    return NULL;
+}
+
+static void find_injections(ParseCtx *ctx, const Language *lang, const TSTree *tree, u32 start,
+                            u32 end, u32 depth);
+
+// Turns a candidate into a layer: reused as is when nothing touched it,
+// reparsed from its old tree when something did, parsed fresh otherwise.
+static void add_layer(ParseCtx *ctx, Candidate *c, u32 depth) {
+    if (c->ranges.len == 0 || ctx->out->layers.len >= MAX_LAYERS || ctx->timed_out) {
+        array_free(&c->ranges);
+        return;
+    }
+    qsort(c->ranges.items, c->ranges.len, sizeof(TSRange), range_cmp);
+    Layer layer = {.lang = c->lang, .depth = depth};
+    layer.start = c->ranges.items[0].start_byte;
+    layer.end = array_last(&c->ranges).end_byte;
+    layer.range_count = (u32)c->ranges.len;
+    layer.ranges = c->ranges.items; // ownership moves to the layer
+    memset(&c->ranges, 0, sizeof c->ranges);
+
+    const Layer *old = find_old_layer(ctx->old, layer.lang, layer.start, depth);
+    bool same_extent = old && old->end == layer.end && old->range_count == layer.range_count;
+    for (u32 i = 0; same_extent && i < layer.range_count; i++)
+        same_extent = old->ranges[i].start_byte == layer.ranges[i].start_byte &&
+                      old->ranges[i].end_byte == layer.ranges[i].end_byte;
+    if (old && !old->dirty && same_extent) {
+        layer.tree = ts_tree_copy(old->tree);
+    } else {
+        TSInput input = {(void *)ctx->rope, read_rope, TSInputEncodingUTF8, NULL};
+        TSParseOptions options = {&ctx->deadline, past_deadline};
+        if (ts_parser_set_language(ctx->parser, layer.lang->ts) &&
+            ts_parser_set_included_ranges(ctx->parser, layer.ranges, layer.range_count)) {
+            ts_parser_reset(ctx->parser);
+            layer.tree =
+                ts_parser_parse_with_options(ctx->parser, old ? old->tree : NULL, input, options);
+        }
+        if (!layer.tree) {
+            if (ctx->deadline && os_now_ns() > ctx->deadline) ctx->timed_out = true;
+            free(layer.ranges);
+            return;
+        }
+        ctx->out->layer_parses++;
+    }
+    array_push(&ctx->out->layers, layer);
+    // The layer may hold injections of its own. (layer is a copy: the array
+    // may move while children are added, the tree does not.)
+    if (depth < MAX_DEPTH)
+        find_injections(ctx, layer.lang, layer.tree, layer.start, layer.end, depth + 1);
+}
+
+static void find_injections(ParseCtx *ctx, const Language *lang, const TSTree *tree, u32 start,
+                            u32 end, u32 depth) {
+    const Query *query = &lang->injections;
+    if (!query->q || ctx->timed_out) return;
+    TSQueryCursor *cursor = ts_query_cursor_new();
+    ts_query_cursor_set_byte_range(cursor, start, end);
+    ts_query_cursor_exec(cursor, query->q, ts_tree_root_node(tree));
+    Array(Candidate) combined = {0};
+    TSQueryMatch m;
+    while (ts_query_cursor_next_match(cursor, &m)) {
+        if (ctx->deadline && os_now_ns() > ctx->deadline) {
+            ctx->timed_out = true;
+            break;
+        }
+        if (!match_passes(query, &m, ctx->rope)) continue;
+        const PatternInfo *info = &query->patterns[m.pattern_index];
+        Str name = info->injection_language;
+        char buf[NODE_TEXT_MAX];
+        TSNode name_node;
+        if (!name.len && capture_node(&m, query->cap_language, &name_node))
+            name = str_trim(node_text(ctx->rope, name_node, buf));
+        const Language *inner = name.len ? resolve_injected(ctx->reg, name) : NULL;
+        if (!inner) continue;
+        for (u16 i = 0; i < m.capture_count; i++) {
+            if (m.captures[i].index != query->cap_content) continue;
+            TSNode n = m.captures[i].node;
+            TSRange range = {ts_node_start_point(n), ts_node_end_point(n), ts_node_start_byte(n),
+                             ts_node_end_byte(n)};
+            if (range.end_byte <= range.start_byte) continue;
+            if (!info->injection_combined) {
+                Candidate one = {.lang = inner};
+                array_push(&one.ranges, range);
+                add_layer(ctx, &one, depth);
+                continue;
+            }
+            // Combined: every match of this pattern goes into one tree.
+            Candidate *target = NULL;
+            for (usize k = 0; k < combined.len; k++)
+                if (combined.items[k].pattern == m.pattern_index && combined.items[k].lang == inner)
+                    target = &combined.items[k];
+            if (!target) {
+                Candidate fresh = {.lang = inner, .pattern = m.pattern_index, .combined = true};
+                array_push(&combined, fresh);
+                target = &array_last(&combined);
+            }
+            array_push(&target->ranges, range);
+        }
+    }
+    ts_query_cursor_delete(cursor);
+    for (usize k = 0; k < combined.len; k++) add_layer(ctx, &combined.items[k], depth);
+    array_free(&combined);
+}
+
+// Parses the text, then every injected range. Thread-safe: it only reads the
+// rope snapshot, the old trees and the (immutable) languages. With a deadline
+// (0 for none) it gives up when time runs out and returns false with *out empty.
+static bool parse_all(const LanguageRegistry *reg, const Language *lang, const Rope *rope,
+                      const Parsed *old, u64 deadline, Parsed *out) {
+    *out = (Parsed){0};
+    ParseCtx ctx = {.reg = reg, .rope = rope, .old = old, .deadline = deadline, .out = out};
+    ctx.parser = ts_parser_new();
+    TSInput input = {(void *)rope, read_rope, TSInputEncodingUTF8, NULL};
+    TSParseOptions options = {&ctx.deadline, past_deadline};
+    if (ts_parser_set_language(ctx.parser, lang->ts)) {
+        out->root =
+            ts_parser_parse_with_options(ctx.parser, old ? old->root : NULL, input, options);
+        if (!out->root && deadline) ctx.timed_out = true;
+        if (out->root) find_injections(&ctx, lang, out->root, 0, UINT32_MAX, 1);
+        if (out->layers.len) qsort(out->layers.items, out->layers.len, sizeof(Layer), layer_cmp);
+    }
+    ts_parser_delete(ctx.parser);
+    if (ctx.timed_out) parsed_free(out);
+    return !ctx.timed_out;
+}
+
+static u32 shift_offset(u32 offset, const TextEdit *e) {
+    if (offset <= e->start) return offset;
+    if (offset >= e->start + e->old_len) return offset - e->old_len + e->new_len;
+    return e->start + MIN(offset - e->start, e->new_len);
+}
+
+// Tells the trees about an edit, so node positions follow the text until the
+// next parse and unchanged parts can be reused by it.
+static void apply_edit(Parsed *p, const TextEdit *e) {
+    TSInputEdit edit;
+    edit.start_byte = e->start;
+    edit.old_end_byte = e->start + e->old_len;
+    edit.new_end_byte = e->start + e->new_len;
+    edit.start_point = (TSPoint){e->row, e->col};
+    edit.old_end_point = e->old_lines ? (TSPoint){e->row + e->old_lines, e->old_tail}
+                                      : (TSPoint){e->row, e->col + e->old_len};
+    edit.new_end_point = e->new_lines ? (TSPoint){e->row + e->new_lines, e->new_tail}
+                                      : (TSPoint){e->row, e->col + e->new_len};
+    if (p->root) ts_tree_edit(p->root, &edit);
+    for (usize i = 0; i < p->layers.len; i++) {
+        Layer *l = &p->layers.items[i];
+        // An edit at either edge counts: it may extend the layer.
+        if (e->start <= l->end && e->start + e->old_len >= l->start) l->dirty = true;
+        ts_tree_edit(l->tree, &edit);
+        l->start = shift_offset(l->start, e);
+        l->end = shift_offset(l->end, e);
+        for (u32 r = 0; r < l->range_count; r++) {
+            l->ranges[r].start_byte = shift_offset(l->ranges[r].start_byte, e);
+            l->ranges[r].end_byte = shift_offset(l->ranges[r].end_byte, e);
+        }
+    }
+}
+
+static void apply_log(Syntax *syn, Parsed *p, usize from) {
+    usize count;
+    const TextEdit *edits = buf_text_edits(syn->buf, from, &count);
+    for (usize i = 0; i < count; i++) apply_edit(p, &edits[i]);
+}
+
+typedef struct ParseJob {
+    Syntax *syn;
+    Alive *alive;
+    const LanguageRegistry *reg;
+    const Language *lang;
+    ThreadPool *pool;
+    Rope rope;
+    Parsed old;
+    bool had_old;
+    usize edit_index;
+    Parsed result;
+    u64 duration_ns;
+} ParseJob;
+
+static void alive_release(Alive *a) {
+    if (atomic_fetch_sub(&a->refs, 1) == 1) free(a);
+}
+
+static void note_duration(Syntax *syn, u64 ns) {
+    syn->estimate_ns = syn->estimate_ns ? (syn->estimate_ns + ns) / 2 : ns;
+}
+
+// Main thread: install the tree the job produced.
+static void job_done(void *arg) {
+    ParseJob *job = arg;
+    bool dead = atomic_load(&job->alive->dead);
+    Syntax *syn = job->syn;
+    if (!dead) {
+        syn->job_running = false;
+        if (job->had_old) note_duration(syn, job->duration_ns);
+    }
+    // A direct parse may have overtaken this one.
+    if (dead || !job->result.root || (syn->has_tree && job->edit_index < syn->parsed_edits)) {
+        parsed_free(&job->result);
+    } else {
+        // Edits made while the job ran: shift the new tree by them. The next
+        // syntax_update reparses for them.
+        apply_log(syn, &job->result, job->edit_index);
+        parsed_free(&syn->cur);
+        syn->cur = job->result;
+        syn->layer_parses += job->result.layer_parses;
+        syn->has_tree = true;
+        syn->parsed_edits = job->edit_index;
+        syn->edits_applied = buf_text_edit_count(syn->buf);
+        syn->generation++;
+    }
+    rope_free(&job->rope);
+    parsed_free(&job->old);
+    alive_release(job->alive);
+    free(job);
+}
+
+static void job_work(void *arg) {
+    ParseJob *job = arg;
+    u64 start = os_now_ns();
+    if (!atomic_load(&job->alive->dead))
+        parse_all(job->reg, job->lang, &job->rope, job->had_old ? &job->old : NULL, 0,
+                  &job->result);
+    job->duration_ns = os_now_ns() - start;
+    pool_post_main(job->pool, job_done, job);
+}
+
+static void start_job(Syntax *syn) {
+    ParseJob *job = calloc(1, sizeof *job);
+    ASSERT(job);
+    job->syn = syn;
+    job->alive = syn->alive;
+    atomic_fetch_add(&syn->alive->refs, 1);
+    job->reg = syn->reg;
+    job->lang = syn->lang;
+    job->pool = syn->pool;
+    // Snapshots: the job never sees the live buffer or the live trees.
+    job->rope = rope_clone(buf_text(syn->buf));
+    job->had_old = syn->has_tree;
+    if (syn->has_tree) parsed_copy(&job->old, &syn->cur);
+    job->edit_index = buf_text_edit_count(syn->buf);
+    syn->job_running = true;
+    pool_submit(syn->pool, job_work, job);
+}
+
+static void install(Syntax *syn, Parsed *fresh, usize edit_index) {
+    parsed_free(&syn->cur);
+    syn->cur = *fresh;
+    syn->layer_parses += fresh->layer_parses;
+    syn->has_tree = fresh->root != NULL;
+    syn->parsed_edits = edit_index;
+    syn->generation++;
+}
+
+// Brings the tree up to date with the text: on the spot when reparses have
+// been quick lately, in the background otherwise. The first parse of a file
+// always goes to the background.
+static void reparse(Syntax *syn) {
+    usize n = buf_text_edit_count(syn->buf);
+    if (syn->has_tree && syn->estimate_ns < INLINE_WHEN_UNDER_NS) {
+        Parsed fresh;
+        u64 start = os_now_ns();
+        if (parse_all(syn->reg, syn->lang, buf_text(syn->buf), &syn->cur, start + INLINE_BUDGET_NS,
+                      &fresh) &&
+            fresh.root) {
+            note_duration(syn, os_now_ns() - start);
+            install(syn, &fresh, n);
+            return;
+        }
+        // Too slow for a frame: stay in the background until jobs report
+        // quick reparses again.
+        syn->estimate_ns = 2 * INLINE_BUDGET_NS;
+    }
+    start_job(syn);
+}
+
+// --- lifecycle ----------------------------------------------------------------
+
+Syntax *syntax_new(Buffer *buf, const LanguageRegistry *reg, const Language *lang,
+                   ThreadPool *pool) {
+    Syntax *syn = calloc(1, sizeof *syn);
+    ASSERT(syn);
+    syn->buf = buf;
+    syn->reg = reg;
+    syn->lang = lang && lang->ts ? lang : NULL;
+    syn->pool = pool;
+    syn->alive = calloc(1, sizeof(Alive));
+    ASSERT(syn->alive);
+    atomic_init(&syn->alive->refs, 1);
+    syn->cursor = ts_query_cursor_new();
+    ts_query_cursor_set_match_limit(syn->cursor, 256);
+    syn->edits_applied = buf_text_edit_count(buf);
+    syn->parsed_edits = (usize)-1; // nothing parsed yet
+    syntax_update(syn);
+    return syn;
+}
+
+void syntax_free(Syntax *syn) {
+    if (!syn) return;
+    atomic_store(&syn->alive->dead, true);
+    alive_release(syn->alive);
+    parsed_free(&syn->cur);
+    ts_query_cursor_delete(syn->cursor);
+    free(syn);
+}
+
+const Language *syntax_language(const Syntax *syn) {
+    return syn->lang;
+}
+
+static void follow_edits(Syntax *syn) {
+    usize n = buf_text_edit_count(syn->buf);
+    if (syn->edits_applied != n) {
+        apply_log(syn, &syn->cur, syn->edits_applied);
+        syn->edits_applied = n;
+    }
+}
+
+void syntax_update(Syntax *syn) {
+    if (!syn->lang) return;
+    follow_edits(syn);
+    if (syn->parsed_edits == buf_text_edit_count(syn->buf) || syn->job_running) return;
+    if (syn->pool)
+        reparse(syn);
+    else
+        syntax_parse_now(syn);
+}
+
+void syntax_parse_now(Syntax *syn) {
+    if (!syn->lang) return;
+    follow_edits(syn);
+    usize n = buf_text_edit_count(syn->buf);
+    if (syn->has_tree && syn->parsed_edits == n) return;
+    Parsed fresh;
+    parse_all(syn->reg, syn->lang, buf_text(syn->buf), syn->has_tree ? &syn->cur : NULL, 0, &fresh);
+    install(syn, &fresh, n);
+}
+
+bool syntax_is_stale(const Syntax *syn) {
+    return syn->lang && (!syn->has_tree || syn->parsed_edits != buf_text_edit_count(syn->buf));
+}
+
+u64 syntax_generation(const Syntax *syn) {
+    return syn->generation;
+}
+
+u32 syntax_layer_count(const Syntax *syn) {
+    return (u32)syn->cur.layers.len;
+}
+
+u64 syntax_layer_parses(const Syntax *syn) {
+    return syn->layer_parses;
+}
+
+// --- queries ------------------------------------------------------------------
+
+static bool layer_contains(const Layer *l, u32 offset) {
+    if (offset < l->start || offset >= l->end) return false;
+    for (u32 r = 0; r < l->range_count; r++)
+        if (offset >= l->ranges[r].start_byte && offset < l->ranges[r].end_byte) return true;
+    return false;
+}
+
+typedef struct Paint {
+    u32 start, end;
+    u32 pattern;
+    u8 style;
+} Paint;
+
+static int paint_cmp(const void *a_, const void *b_) {
+    const Paint *a = a_, *b = b_;
+    if (a->start != b->start) return a->start < b->start ? -1 : 1;
+    if (a->end != b->end) return a->end > b->end ? -1 : 1; // outer nodes first
+    return a->pattern < b->pattern ? -1 : a->pattern > b->pattern;
+}
+
+// Paints the highlights of one tree into styles, which covers [start, end).
+// With ranges, only bytes inside them are touched: the gaps of a combined
+// layer belong to the language around it.
+static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree *tree, u32 start,
+                           u32 end, u8 *styles, const TSRange *ranges, u32 range_count) {
+    const Query *query = &lang->highlights;
+    if (!query->q || !tree) return;
+    const Rope *rope = buf_text(syn->buf);
+    Array(Paint) paints = {0};
+    ts_query_cursor_set_byte_range(syn->cursor, start, end);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(tree));
+    TSQueryMatch m;
+    while (ts_query_cursor_next_match(syn->cursor, &m)) {
+        if (!match_passes(query, &m, rope)) continue;
+        for (u16 i = 0; i < m.capture_count; i++) {
+            TSNode n = m.captures[i].node;
+            Paint p = {ts_node_start_byte(n), ts_node_end_byte(n), m.pattern_index,
+                       query->capture_style[m.captures[i].index]};
+            if (p.end > start && p.start < end) array_push(&paints, p);
+        }
+    }
+    // Painted in this order, an inner node covers the one around it and, on
+    // the same node, a later pattern covers an earlier one.
+    if (paints.len) qsort(paints.items, paints.len, sizeof(Paint), paint_cmp);
+    for (usize i = 0; i < paints.len; i++) {
+        u32 a = MAX(paints.items[i].start, start), b = MIN(paints.items[i].end, end);
+        if (!ranges) {
+            memset(styles + (a - start), paints.items[i].style, b - a);
+            continue;
+        }
+        for (u32 r = 0; r < range_count; r++) {
+            u32 ra = MAX(a, ranges[r].start_byte), rb = MIN(b, ranges[r].end_byte);
+            if (rb > ra) memset(styles + (ra - start), paints.items[i].style, rb - ra);
+        }
+    }
+    array_free(&paints);
+}
+
+void syntax_highlight(const Syntax *syn, u32 start, u32 end, u8 *styles) {
+    if (end <= start) return;
+    memset(styles, SYN_none, end - start);
+    if (!syn->lang || !syn->has_tree) return;
+    highlight_tree(syn, syn->lang, syn->cur.root, start, end, styles, NULL, 0);
+    // Layers are sorted by start then depth, so a layer is painted after the
+    // one it is nested in.
+    for (usize i = 0; i < syn->cur.layers.len; i++) {
+        const Layer *l = &syn->cur.layers.items[i];
+        if (l->start >= end) break;
+        u32 a = MAX(l->start, start), b = MIN(l->end, end);
+        if (b > a)
+            highlight_tree(syn, l->lang, l->tree, a, b, styles + (a - start), l->ranges,
+                           l->range_count);
+    }
+}
+
+// Calls fn for the root tree and for every layer that contains offset.
+typedef void (*TreeFn)(const Syntax *syn, const Language *lang, const TSTree *tree, void *ctx);
+
+static void each_tree_at(const Syntax *syn, u32 offset, TreeFn fn, void *ctx) {
+    if (!syn->lang || !syn->has_tree) return;
+    fn(syn, syn->lang, syn->cur.root, ctx);
+    for (usize i = 0; i < syn->cur.layers.len; i++) {
+        const Layer *l = &syn->cur.layers.items[i];
+        if (l->start > offset) break;
+        if (offset <= l->end) fn(syn, l->lang, l->tree, ctx);
+    }
+}
+
+// The innermost tree whose text includes the byte at offset.
+static const TSTree *tree_at(const Syntax *syn, u32 offset) {
+    const TSTree *best = syn->cur.root;
+    u32 best_depth = 0;
+    for (usize i = 0; i < syn->cur.layers.len; i++) {
+        const Layer *l = &syn->cur.layers.items[i];
+        if (l->start > offset) break;
+        if (l->depth >= best_depth && layer_contains(l, offset)) {
+            best = l->tree;
+            best_depth = l->depth;
+        }
+    }
+    return best;
+}
+
+typedef struct FoldCtx {
+    u32 row, line_start, line_end;
+    u32 best_end_row;
+    u32 best_end_byte;
+    bool found;
+} FoldCtx;
+
+static void fold_in_tree(const Syntax *syn, const Language *lang, const TSTree *tree, void *ctx_) {
+    FoldCtx *ctx = ctx_;
+    const Query *query = &lang->folds;
+    if (!query->q) return;
+    ts_query_cursor_set_byte_range(syn->cursor, ctx->line_start, ctx->line_end + 1);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(tree));
+    TSQueryMatch m;
+    while (ts_query_cursor_next_match(syn->cursor, &m)) {
+        TSNode n;
+        if (!capture_node(&m, query->cap_fold, &n)) continue;
+        TSPoint s = ts_node_start_point(n), e = ts_node_end_point(n);
+        if (s.row != ctx->row || e.row <= ctx->row) continue;
+        // A node that ends at column 0 does not really reach that row.
+        u32 end_row = e.column == 0 ? e.row - 1 : e.row;
+        if (end_row > ctx->best_end_row || !ctx->found) {
+            ctx->best_end_row = end_row;
+            ctx->best_end_byte = ts_node_end_byte(n);
+            ctx->found = end_row > ctx->row;
+        }
+    }
+}
+
+bool syntax_fold_at(const Syntax *syn, u32 row, u32 *end_row) {
+    if (!syn->lang || !syn->has_tree) return false;
+    const Rope *rope = buf_text(syn->buf);
+    FoldCtx ctx = {.row = row};
+    ctx.line_start = rope_line_start(rope, row);
+    ctx.line_end = rope_line_end(rope, row);
+    each_tree_at(syn, ctx.line_start, fold_in_tree, &ctx);
+    if (!ctx.found) return false;
+    // When the block's last line is only its closing bracket, keep that line
+    // visible: "{ ... }" folds to its first and last lines.
+    u32 last_start = rope_line_start(rope, ctx.best_end_row);
+    u32 node_end = MIN(ctx.best_end_byte, rope_len(rope));
+    char tail[16];
+    if (node_end > last_start && node_end - last_start <= sizeof tail) {
+        u32 n = rope_read(rope, last_start, node_end, tail);
+        Str t = str_trim((Str){tail, n});
+        bool closer = t.len >= 1 && t.len <= 2;
+        for (usize i = 0; i < t.len; i++)
+            closer &= t.ptr[i] == '}' || t.ptr[i] == ']' || t.ptr[i] == ')';
+        if (closer) ctx.best_end_row--;
+    }
+    if (ctx.best_end_row <= row) return false;
+    *end_row = ctx.best_end_row;
+    return true;
+}
+
+typedef struct IndentCtx {
+    u32 offset;
+    u32 best_len;
+    u32 row;
+    bool found;
+} IndentCtx;
+
+static void indent_in_tree(const Syntax *syn, const Language *lang, const TSTree *tree,
+                           void *ctx_) {
+    IndentCtx *ctx = ctx_;
+    const Query *query = &lang->indents;
+    if (!query->q) return;
+    ts_query_cursor_set_byte_range(syn->cursor, ctx->offset > 0 ? ctx->offset - 1 : 0,
+                                   ctx->offset + 1);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(tree));
+    TSQueryMatch m;
+    while (ts_query_cursor_next_match(syn->cursor, &m)) {
+        TSNode n;
+        if (!capture_node(&m, query->cap_indent, &n)) continue;
+        u32 s = ts_node_start_byte(n), e = ts_node_end_byte(n);
+        // Strictly inside: after the opener and before the closer.
+        if (!(s < ctx->offset && ctx->offset < e)) continue;
+        if (!ctx->found || e - s < ctx->best_len) {
+            ctx->found = true;
+            ctx->best_len = e - s;
+            ctx->row = ts_node_start_point(n).row;
+        }
+    }
+}
+
+bool syntax_indent_parent(const Syntax *syn, u32 offset, u32 *row) {
+    IndentCtx ctx = {.offset = offset};
+    each_tree_at(syn, offset, indent_in_tree, &ctx);
+    if (ctx.found) *row = ctx.row;
+    return ctx.found;
+}
+
+static bool enclosing_in_tree(const TSTree *tree, u32 start, u32 end, u32 *ns, u32 *ne) {
+    TSNode node = ts_node_descendant_for_byte_range(ts_tree_root_node(tree), start, end);
+    while (!ts_node_is_null(node)) {
+        u32 s = ts_node_start_byte(node), e = ts_node_end_byte(node);
+        if (s <= start && e >= end && (s < start || e > end)) {
+            *ns = s;
+            *ne = e;
+            return true;
+        }
+        node = ts_node_parent(node);
+    }
+    return false;
+}
+
+bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u32 *node_end) {
+    if (!syn->lang || !syn->has_tree) return false;
+    // Innermost first: the deepest layer that holds the whole range, then the
+    // layers around it, then the document.
+    for (u32 depth = MAX_DEPTH; depth >= 1; depth--) {
+        for (usize i = 0; i < syn->cur.layers.len; i++) {
+            const Layer *l = &syn->cur.layers.items[i];
+            if (l->start > start) break;
+            if (l->depth == depth && l->end >= end &&
+                enclosing_in_tree(l->tree, start, end, node_start, node_end))
+                return true;
+        }
+    }
+    return enclosing_in_tree(syn->cur.root, start, end, node_start, node_end);
+}
+
+BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close) {
+    if (!syn->lang || !syn->has_tree || syntax_is_stale(syn)) return BRACKET_UNKNOWN;
+    const TSTree *tree = tree_at(syn, offset);
+    TSNode node = ts_node_descendant_for_byte_range(ts_tree_root_node(tree), offset, offset + 1);
+    if (ts_node_is_null(node)) return BRACKET_UNKNOWN;
+    // A bracket of the language is a one-byte anonymous token. Anything else
+    // at this place (string content, a comment) only looks like one.
+    if (ts_node_is_named(node) || ts_node_end_byte(node) - ts_node_start_byte(node) != 1 ||
+        ts_node_start_byte(node) != offset)
+        return ts_node_is_error(node) ? BRACKET_UNKNOWN : BRACKET_NONE;
+    const char *type = ts_node_type(node);
+    static const char *const pairs[] = {"(", ")", "[", "]", "{", "}"};
+    int which = -1;
+    for (int i = 0; i < 6; i++)
+        if (!strcmp(type, pairs[i])) which = i;
+    if (which < 0) return BRACKET_NONE;
+    TSNode parent = ts_node_parent(node);
+    if (ts_node_is_null(parent) || ts_node_is_error(parent)) return BRACKET_UNKNOWN;
+    bool is_open = which % 2 == 0;
+    const char *partner = pairs[which ^ 1];
+    u32 count = ts_node_child_count(parent);
+    // The partner is the matching token of the same node: the last closer
+    // after an opener, the first opener before a closer.
+    for (u32 k = 0; k < count; k++) {
+        TSNode child = ts_node_child(parent, is_open ? count - 1 - k : k);
+        u32 at = ts_node_start_byte(child);
+        if (is_open ? at <= offset : at >= offset) break;
+        if (!ts_node_is_named(child) && !strcmp(ts_node_type(child), partner)) {
+            *open = is_open ? offset : at;
+            *close = is_open ? at : offset;
+            return BRACKET_FOUND;
+        }
+    }
+    return BRACKET_UNKNOWN;
+}
+
+static int outline_cmp(const void *a, const void *b) {
+    u32 x = ((const OutlineItem *)a)->offset, y = ((const OutlineItem *)b)->offset;
+    return x < y ? -1 : x > y;
+}
+
+void syntax_outline(const Syntax *syn, Arena *arena, Outline *out) {
+    if (!syn->lang || !syn->has_tree || !syn->lang->outline.q) return;
+    const Query *query = &syn->lang->outline;
+    const Rope *rope = buf_text(syn->buf);
+    Array(u32) ends = {0};
+    ts_query_cursor_set_byte_range(syn->cursor, 0, UINT32_MAX);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(syn->cur.root));
+    TSQueryMatch m;
+    usize first = out->len;
+    while (out->len - first < 5000 && ts_query_cursor_next_match(syn->cursor, &m)) {
+        TSNode item, name;
+        if (!capture_node(&m, query->cap_item, &item) || !capture_node(&m, query->cap_name, &name))
+            continue;
+        if (!match_passes(query, &m, rope)) continue;
+        char buf[NODE_TEXT_MAX];
+        Str text = str_trim(node_text(rope, name, buf));
+        usize nl = str_find_char(text, '\n');
+        if (nl != STR_NPOS) text = str_sub(text, 0, nl);
+        if (text.len > 120) text = str_sub(text, 0, 120);
+        // depth temporarily holds the item's end, to work out the nesting below.
+        OutlineItem it = {str_dup(arena, text), ts_node_start_byte(item),
+                          ts_node_start_point(item).row, ts_node_end_byte(item)};
+        array_push(out, it);
+    }
+    usize count = out->len - first;
+    if (count) qsort(out->items + first, count, sizeof(OutlineItem), outline_cmp);
+    for (usize i = first; i < out->len; i++) {
+        OutlineItem *it = &out->items[i];
+        u32 end = it->depth;
+        while (ends.len && array_last(&ends) <= it->offset) ends.len--;
+        it->depth = (u32)ends.len;
+        array_push(&ends, end);
+    }
+    array_free(&ends);
+}
+
+char *syntax_sexp(const Syntax *syn) {
+    if (!syn->has_tree) return NULL;
+    return ts_node_string(ts_tree_root_node(syn->cur.root));
+}
+
+char *language_sexp(const Language *lang, Str text) {
+    if (!lang->ts) return NULL;
+    Rope rope = rope_from_str(text);
+    TSParser *parser = ts_parser_new();
+    ts_parser_set_language(parser, lang->ts);
+    TSInput input = {&rope, read_rope, TSInputEncodingUTF8, NULL};
+    TSTree *tree = ts_parser_parse(parser, NULL, input);
+    char *s = tree ? ts_node_string(ts_tree_root_node(tree)) : NULL;
+    if (tree) ts_tree_delete(tree);
+    ts_parser_delete(parser);
+    rope_free(&rope);
+    return s;
+}

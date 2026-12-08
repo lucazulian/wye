@@ -339,9 +339,11 @@ static void draw_status(App *app) {
         char cursors[32] = "";
         if (sels > 1) snprintf(cursors, sizeof cursors, "  %u cursors", sels);
         Str path = app_display_path(app, tab->od, scratch.arena);
-        snprintf(left, sizeof left, "%.*s%s   Ln %u, Col %u%s   %s%s", STR_ARG(path),
+        const Language *lang = syntax_language(tab->od->syntax);
+        Str lang_name = lang ? language_name(lang) : S("plain text");
+        snprintf(left, sizeof left, "%.*s%s   Ln %u, Col %u%s   %.*s  %s%s", STR_ARG(path),
                  doc_is_dirty(tab->od->doc) ? " *" : "", p.row + 1, p.col + 1, cursors,
-                 tab->view.wrap ? "wrap  " : "", app->status);
+                 STR_ARG(lang_name), tab->view.wrap ? "wrap  " : "", app->status);
     } else {
         snprintf(left, sizeof left, "%s", app->status);
     }

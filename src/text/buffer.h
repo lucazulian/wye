@@ -165,9 +165,10 @@ bool buf_can_redo(const Buffer *buf);
 // syntax tree, language servers) follows the buffer by replaying this log.
 typedef struct TextEdit {
     u32 start;
-    u32 row;                  // row of start (the same before and after the change)
+    u32 row, col;             // position of start (the same before and after the change)
     u32 old_len, new_len;     // bytes removed and inserted at start
     u32 old_lines, new_lines; // newlines removed and inserted
+    u32 old_tail, new_tail;   // bytes after the last newline of the removed / inserted text
 } TextEdit;
 
 // Number of entries ever logged, and the entries from index `from` on.

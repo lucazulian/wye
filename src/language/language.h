@@ -1,0 +1,131 @@
+// language: syntax trees for buffers, built on tree-sitter.
+//
+//   LanguageRegistry  the languages Wye knows: grammar, queries, settings
+//   Syntax            the syntax tree of one buffer, kept current as it changes
+//
+// Grammars are compiled in (C, JSON, Python, Markdown) or loaded from shared
+// libraries at run time. Everything the editor asks of a language (colors,
+// folds, indentation, outline, injected languages) is a tree-sitter query, so
+// adding a language is adding a grammar and a few query files.
+//
+// This module is headless: it knows nothing of windows or drawing.
+#ifndef WYE_LANGUAGE_H
+#define WYE_LANGUAGE_H
+
+#include "base/arena.h"
+#include "base/array.h"
+#include "base/base.h"
+#include "base/pool.h"
+#include "base/str.h"
+#include "text/buffer.h"
+
+// What a highlight capture means, independent of any theme. Capture names in
+// queries are mapped by their dotted prefix: @function.builtin -> SYN_FUNCTION.
+#define SYNTAX_STYLES(X)                                                                           \
+    X(none)                                                                                        \
+    X(keyword)                                                                                     \
+    X(string)                                                                                      \
+    X(comment)                                                                                     \
+    X(number)                                                                                      \
+    X(function) X(type) X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape)   \
+        X(label) X(tag) X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
+
+typedef enum SyntaxStyle {
+#define X(name) SYN_##name,
+    SYNTAX_STYLES(X)
+#undef X
+        SYN_COUNT
+} SyntaxStyle;
+
+typedef struct LanguageSettings {
+    u32 tab_width, indent_width; // 0: not set, use the editor's
+    i8 use_tabs;                 // -1: not set
+} LanguageSettings;
+
+typedef struct Language Language;
+typedef struct LanguageRegistry LanguageRegistry;
+
+// With builtin == false the registry starts empty (for tests of loading).
+LanguageRegistry *registry_new(bool builtin);
+void registry_free(LanguageRegistry *reg);
+// Loads every grammar found in dir: one folder per language holding
+// language.json ({"name", "extensions", "filenames", "library", "line_comment",
+// "tab_width", "indent_width", "use_tabs"}), the shared library and a
+// queries/ folder. Returns how many were loaded; problems go to stderr.
+u32 registry_load_dir(LanguageRegistry *reg, const char *dir);
+const Language *registry_find(const LanguageRegistry *reg, Str name);
+// By file name or extension; NULL for a file of no known language.
+const Language *registry_for_path(const LanguageRegistry *reg, Str path);
+// Puts every language's settings back to what it started with, before a new
+// set of overrides is applied.
+void registry_reset_options(LanguageRegistry *reg);
+// Overrides one setting of a language ("tab_width", "indent_width", "use_tabs").
+bool registry_set_option(LanguageRegistry *reg, Str language, Str key, i64 value);
+// Compiles every language's queries and returns how many failed (reported on
+// stderr): 0 when all is well. Normally queries are compiled on first use.
+u32 registry_query_errors(const LanguageRegistry *reg);
+u32 registry_count(const LanguageRegistry *reg);
+const Language *registry_at(const LanguageRegistry *reg, u32 index);
+
+Str language_name(const Language *lang);
+LanguageSettings language_settings(const Language *lang);
+// False for languages that only carry settings (no grammar).
+bool language_has_grammar(const Language *lang);
+
+typedef struct OutlineItem {
+    Str name;   // arena-owned, one line
+    u32 offset; // start of the item
+    u32 row;
+    u32 depth; // nesting inside other items
+} OutlineItem;
+
+typedef Array(OutlineItem) Outline;
+
+typedef struct Syntax Syntax;
+
+// lang may be NULL or grammarless: the Syntax then exists but answers nothing.
+// With a pool, parsing happens in the background on a snapshot of the text;
+// without one it happens inside syntax_update.
+Syntax *syntax_new(Buffer *buf, const LanguageRegistry *reg, const Language *lang,
+                   ThreadPool *pool);
+void syntax_free(Syntax *syn);
+const Language *syntax_language(const Syntax *syn);
+// Follows the buffer: shifts the tree by the edits made since the last call
+// and starts a reparse if needed. Cheap when nothing changed.
+void syntax_update(Syntax *syn);
+// Brings the tree fully up to date before returning (tests, small files).
+void syntax_parse_now(Syntax *syn);
+// True while the tree lags behind the text.
+bool syntax_is_stale(const Syntax *syn);
+// Changes every time a new tree is installed: redraw when it does.
+u64 syntax_generation(const Syntax *syn);
+
+// Writes a SyntaxStyle for each byte of [start, end) into styles.
+void syntax_highlight(const Syntax *syn, u32 start, u32 end, u8 *styles);
+// The block that can be folded from this row: true and its last row.
+bool syntax_fold_at(const Syntax *syn, u32 row, u32 *end_row);
+// The row a new line typed at offset should be indented one level deeper than.
+bool syntax_indent_parent(const Syntax *syn, u32 offset, u32 *row);
+typedef enum BracketResult {
+    BRACKET_UNKNOWN, // no usable tree here: decide by the text
+    BRACKET_NONE,    // the character is not a bracket of the language (it is in a string, say)
+    BRACKET_FOUND,
+} BracketResult;
+
+// The partner of the bracket character at offset, according to the syntax
+// tree: brackets inside strings and comments are not brackets.
+BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close);
+// The smallest syntax node strictly larger than [start, end).
+bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u32 *node_end);
+void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);
+// Number of injected-language layers (for tests).
+u32 syntax_layer_count(const Syntax *syn);
+// How many injected layers have been parsed so far, as opposed to reused
+// from the previous tree (for tests).
+u64 syntax_layer_parses(const Syntax *syn);
+// The root tree as an S-expression, malloc'd (for tests).
+char *syntax_sexp(const Syntax *syn);
+// Parses text from scratch and returns its S-expression, malloc'd (for tests).
+char *language_sexp(const Language *lang, Str text);
+
+#endif

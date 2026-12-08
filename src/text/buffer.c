@@ -528,16 +528,10 @@ static void ranges_add(DelRanges *ranges, const Fragment *f) {
     array_push(ranges, r);
 }
 
-static u32 count_newlines(const char *p, u32 len) {
-    u32 n = 0;
-    for (u32 i = 0; i < len; i++) n += p[i] == '\n';
-    return n;
-}
-
 static void log_text_edit(Buffer *b, u32 start, u32 old_len, u32 new_len, u32 old_lines,
-                          u32 new_lines) {
-    u32 row = rope_offset_to_point(&b->cur.text, start).row;
-    TextEdit e = {start, row, old_len, new_len, old_lines, new_lines};
+                          u32 new_lines, u32 old_tail, u32 new_tail) {
+    TextPoint p = rope_offset_to_point(&b->cur.text, start);
+    TextEdit e = {start, p.row, p.col, old_len, new_len, old_lines, new_lines, old_tail, new_tail};
     array_push(&b->text_edits, e);
 }
 
@@ -547,12 +541,12 @@ static void move_text(Buffer *b, bool show, u32 vis, u32 del, u32 len) {
     Rope *to = show ? &b->cur.text : &b->deleted;
     u32 from_at = show ? del : vis, to_at = show ? vis : del;
     Rope text = rope_remove(from, from_at, from_at + len);
-    u32 lines = rope_summary(&text).lines;
+    TextSummary sum = rope_summary(&text);
     rope_insert_rope(to, to_at, text);
     if (show)
-        log_text_edit(b, vis, 0, len, 0, lines);
+        log_text_edit(b, vis, 0, len, 0, sum.lines, 0, sum.last_line_bytes);
     else
-        log_text_edit(b, vis, len, 0, lines, 0);
+        log_text_edit(b, vis, len, 0, sum.lines, 0, sum.last_line_bytes, 0);
 }
 
 static void apply_edit(Buffer *b, const Operation *op) {
@@ -602,7 +596,8 @@ static void apply_edit(Buffer *b, const Operation *op) {
         nf.visible = 1;
         u32 at = frags_summary(&left)->visible;
         rope_replace(&b->cur.text, at, at, (Str){op->text, op->text_len});
-        log_text_edit(b, at, 0, op->text_len, 0, count_newlines(op->text, op->text_len));
+        TextSummary ins = text_summarize((Str){op->text, op->text_len});
+        log_text_edit(b, at, 0, op->text_len, 0, ins.lines, 0, ins.last_line_bytes);
         tree_push(&left, &nf);
         index_insert(&b->cur.index, piece_of(&nf));
     }

@@ -42,7 +42,7 @@ test: debug tsan
 	ctest --test-dir build/tsan --output-on-failure
 
 fuzz: sanopt
-	@for t in utf8 rope ops converge editor regex json diff term; do \
+	@for t in utf8 rope ops converge editor regex json diff term syntax; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -55,10 +55,12 @@ smoke: debug
 	@rm -rf build/smoke && mkdir -p build/smoke/project/sub build/smoke/config
 	@printf 'line one\nline two\n    if (x) {\n        y();\n    }\nline six\n' > build/smoke/project/alpha.txt
 	@printf 'beta file\nwith two lines\n' > build/smoke/project/sub/beta.txt
+	@printf 'int main(void) {\n    return 0;\n}\n\nstatic int helper(int a) {\n    return a;\n}\n' > build/smoke/project/code.c
 	@printf 'ignored.txt\n' > build/smoke/project/.gitignore && touch build/smoke/project/ignored.txt
 	WYE_CONFIG_DIR=$(CURDIR)/build/smoke/config build/debug/wye --hidden \
 		--script tests/app/smoke.script build/smoke/project
 	@test -f build/smoke/project/gamma.txt && grep -q LINE build/smoke/project/alpha.txt \
+		&& grep -q '^    return 7;' build/smoke/project/code.c \
 		&& test -f build/smoke/config/sessions/*.json && echo "smoke: ok"
 
 # macOS: the bundle gives the application its name and icon in the Dock and

@@ -9,6 +9,7 @@
 #include "base/arena.h"
 #include "base/base.h"
 #include "display/display_map.h"
+#include "language/language.h"
 #include "text/buffer.h"
 
 typedef enum Motion {
@@ -57,6 +58,11 @@ void editor_set_page_rows(Editor *ed, u32 rows);
 // When set, every selection change is published through the buffer.
 void editor_set_publish_selections(Editor *ed, bool publish);
 
+// The buffer's syntax tree, when it has one (not owned; may be NULL). With it,
+// new lines indent by the syntax, folds follow blocks, and the selection can
+// grow and shrink by syntax node.
+void editor_set_syntax(Editor *ed, Syntax *syntax);
+
 // --- selections ---
 u32 editor_sel_count(const Editor *ed);
 SelRange editor_sel(const Editor *ed, u32 index);
@@ -77,6 +83,9 @@ void editor_extend_by_line(Editor *ed, u32 offset);
 // Leaves only the primary selection, or collapses it when it is alone.
 void editor_collapse(Editor *ed);
 void editor_add_cursor_vertical(Editor *ed, int direction);
+// Grows the primary selection to the syntax node around it, and back.
+void editor_select_larger_node(Editor *ed);
+void editor_select_smaller_node(Editor *ed);
 // Selects the word under the cursor, then each next occurrence of it.
 void editor_select_next_occurrence(Editor *ed);
 
@@ -120,8 +129,9 @@ u32 editor_replace(Editor *ed, Str replacement, bool all);
 // Offsets of the bracket at the primary cursor and of its partner.
 bool editor_matching_bracket(Editor *ed, u32 *open, u32 *close);
 void editor_jump_to_bracket(Editor *ed);
-// Folds the block that starts on the cursor's line (deeper-indented lines
-// below it), or unfolds it when it is folded.
+// Folds the block that starts on the cursor's line, or unfolds it when it is
+// folded. The block comes from the syntax tree, or from indentation (the
+// deeper-indented lines below) when there is none.
 void editor_toggle_fold(Editor *ed);
 
 #endif

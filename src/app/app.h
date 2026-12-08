@@ -44,12 +44,20 @@ static inline Color theme_remote(u32 replica) {
 // Glyphs outside [clip_left, clip_right] are skipped. Returns the x after it.
 f32 draw_text(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color color,
               f32 clip_left, f32 clip_right);
+// The same in a font variant (FONT_BOLD, FONT_ITALIC).
+f32 draw_text_styled(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color color,
+                     f32 clip_left, f32 clip_right, u32 font_style);
+// Font variant a SyntaxStyle is drawn in.
+u32 theme_font_style(u8 style);
 f32 text_width(FontSet *fonts, Str text);
+// Color of a SyntaxStyle in the current theme.
+Color theme_syntax(u8 style);
 
 // --- editor view --------------------------------------------------------------
 
 typedef struct EditorView {
     Editor *ed;             // not owned
+    Syntax *syntax;         // not owned; NULL for plain text
     f64 scroll_x, scroll_y; // current, pixels
     f64 target_x, target_y; // where smooth scrolling is heading
     u64 seen_revision;
@@ -103,10 +111,12 @@ void meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32
 // One per file, however many tabs show it.
 typedef struct OpenDoc {
     Document *doc;
-    char *path;    // absolute; NULL for a file that was never saved
-    u32 views;     // tabs showing this document
-    bool conflict; // changed on disk while it had unsaved changes
-    bool missing;  // deleted on disk
+    Syntax *syntax;  // the document's syntax tree, shared by its views
+    u64 syntax_seen; // generation of the tree last drawn
+    char *path;      // absolute; NULL for a file that was never saved
+    u32 views;       // tabs showing this document
+    bool conflict;   // changed on disk while it had unsaved changes
+    bool missing;    // deleted on disk
 } OpenDoc;
 
 typedef struct Tab {
@@ -148,6 +158,7 @@ typedef enum PickerKind {
     PICK_COMMANDS, // the command palette
     PICK_FILES,    // the fuzzy file finder
     PICK_CHOICE,   // a question with fixed answers
+    PICK_SYMBOLS,  // the outline of the current file
     PICK_INPUT,    // free text (a line number, a file name)
 } PickerKind;
 
@@ -207,7 +218,7 @@ typedef struct Options {
     f32 size_pt; // 0: from settings
     f64 bench_seconds;
     u32 start_line;
-    bool continuous, no_vsync, wrap, demo_peer, no_session, hidden;
+    bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type;
 } Options;
 
 struct App {
@@ -219,6 +230,7 @@ struct App {
     UiLayout layout;
 
     Settings settings;
+    LanguageRegistry *languages;
     Array(Binding) keymap;
     i64 settings_mtime, keymap_mtime, theme_mtime;
 
