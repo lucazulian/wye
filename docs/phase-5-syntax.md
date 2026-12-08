@@ -186,5 +186,5 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
   font variants. A font given in `settings.json` gets variants only if its files are named
   the usual way.
 - No semantic highlighting: that comes from a language server, in phase 6.
-- The Linux build of this phase is untested: an attempt to build in a container failed for
-  lack of network access to the image registry.
+- On Linux only the headless modules have been built and tested (Ubuntu 24.04, arm64, clang
+  and gcc, in a container). The graphical application has never run there.
