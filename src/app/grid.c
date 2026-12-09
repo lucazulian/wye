@@ -752,9 +752,9 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         Str ts = str_from_cstr(tip);
         f32 w = ceilf(text_width(app->ui_fonts, ts)) + 2 * pad;
         RectF box = {MIN(hover_x, area.x + area.w - w), g->header.y + rh + px(app, 2), w, rh};
-        Color fill = g_theme.panel;
+        Color fill = g_theme.popup;
         fill.a = 1;
-        gfx_rect_styled(r, box, fill, px(app, 4), MAX(1, px(app, 1)), g_theme.panel_border);
+        gfx_rect_styled(r, box, fill, px(app, 4), MAX(1, px(app, 1)), g_theme.popup_border);
         draw_text(r, app->ui_fonts, ts, box.x + pad,
                   box.y + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.text, box.x,
                   box.x + w);

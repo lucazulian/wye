@@ -652,10 +652,10 @@ void predict_draw(App *app, Tab *t) {
         y = bottom + px(app, 2);
         if (y + h > v->area.y + v->area.h) y = top - h - px(app, 2);
     }
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1;
     gfx_rect_styled(r, (RectF){x, y, w, h}, fill, px(app, 5), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+                    g_theme.popup_border);
     for (u32 i = 0; i < count; i++) {
         f32 ly = y + px(app, 3) + (f32)i * v->line_h, lx = x + pad;
         if (lines[i].w[1] > 0)

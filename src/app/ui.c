@@ -11,7 +11,7 @@ ThemeSpec g_theme_spec;
 Look g_look = {.cursor_blink = true,
                .cursor_width = 1.5f,
                .line_numbers = true,
-               .highlight_current_line = true,
+               .current_line_highlight = LINE_HIGHLIGHT_ALL,
                .row_padding = 4};
 
 static Color color_from_rgba(u32 v) {

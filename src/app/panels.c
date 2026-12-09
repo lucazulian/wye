@@ -16,6 +16,16 @@ static f32 row_height(const App *app) {
     return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
 }
 
+static f32 tree_row_height(const App *app) {
+    return fontset_metrics(app->tree_fonts).line_height + px(app, g_look.row_padding);
+}
+
+// The lines between panes and around the docks; "ui": { "border_width": 0 } hides them.
+static f32 border(const App *app) {
+    f32 w = app->settings.border_width;
+    return w > 0 ? MAX(1, px(app, w)) : 0;
+}
+
 static Str base_name(Str path) {
     usize slash = STR_NPOS;
     for (usize i = 0; i < path.len; i++)
@@ -28,7 +38,7 @@ static Str base_name(Str path) {
 static void layout_pane(App *app, Pane *p, RectF rect) {
     p->rect = rect;
     if (p->split) {
-        f32 gap = MAX(1, px(app, 1));
+        f32 gap = border(app);
         if (p->dir == UI_ROW) {
             f32 w = roundf((rect.w - gap) * p->ratio);
             p->divider = (RectF){rect.x + w, rect.y, gap, rect.h};
@@ -42,7 +52,9 @@ static void layout_pane(App *app, Pane *p, RectF rect) {
         }
         return;
     }
-    f32 bar = app->settings.show_tab_bar ? row_height(app) + px(app, 4) : 0;
+    f32 bar = app->settings.show_tab_bar ? fontset_metrics(app->tab_fonts).line_height +
+                                               px(app, g_look.row_padding) + px(app, 4)
+                                         : 0;
     p->tabbar = (RectF){rect.x, rect.y, rect.w, MIN(bar, rect.h)};
     p->content = (RectF){rect.x, rect.y + p->tabbar.h, rect.w, MAX(rect.h - p->tabbar.h, 0)};
     p->header = (RectF){0};
@@ -93,7 +105,7 @@ static void layout_dock(App *app, RectF *all) {
         app->dock->rect = (RectF){0};
         return;
     }
-    f32 gap = MAX(1, px(app, 1)), min = px(app, 80);
+    f32 gap = border(app), min = px(app, 80);
     DockSide side = app_panel_dock(app, PANEL_TERMINAL);
     bool across = side == DOCK_TOP || side == DOCK_BOTTOM;
     f32 room = across ? all->h : all->w;
@@ -126,7 +138,7 @@ static void layout_dock(App *app, RectF *all) {
 // The line between the terminals and the editors, which drags.
 static RectF dock_edge(const App *app) {
     RectF d = app->dock->rect;
-    f32 gap = MAX(1, px(app, 1));
+    f32 gap = border(app);
     switch (app_panel_dock(app, PANEL_TERMINAL)) {
     case DOCK_TOP:
         return (RectF){d.x, d.y + d.h, d.w, gap};
@@ -140,7 +152,6 @@ static RectF dock_edge(const App *app) {
 }
 
 void panels_layout(App *app) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
     UiLayout *l = &app->layout;
     f32 size[SIDE_DOCKS];
     for (u32 i = 0; i < SIDE_DOCKS; i++) size[i] = dock_size(app, &app->docks[i]);
@@ -161,7 +172,9 @@ void panels_layout(App *app) {
     leaf[DOCK_RIGHT - 1] =
         ui_leaf(l, (UiStyle){UI_COLUMN, UI_PX(size[DOCK_RIGHT - 1]), UI_GROW(1), 0, 0});
     ui_close(l);
-    f32 status_h = app->settings.show_status_bar ? m.line_height + px(app, 8) : 0;
+    f32 status_h = app->settings.show_status_bar
+                       ? fontset_metrics(app->status_fonts).line_height + px(app, 8)
+                       : 0;
     u32 status = ui_leaf(l, (UiStyle){UI_ROW, UI_GROW(1), UI_PX(status_h), 0, 0});
     ui_close(l);
     ui_layout_end(l);
@@ -198,10 +211,20 @@ static Pane *divider_at(const App *app, Pane *p, f32 x, f32 y) {
 
 // --- tab bar ------------------------------------------------------------------
 
+// The path of a document from the project's folder, as git_tree_color takes it.
+static Str project_relative(const App *app, const OpenDoc *od) {
+    Str path = str_from_cstr(od->path ? od->path : ""), root = str_from_cstr(app->root);
+    if (path.len > root.len + 1 && str_starts_with(path, root) && path.ptr[root.len] == '/')
+        return str_sub(path, root.len + 1, path.len);
+    return S("");
+}
+
 static void draw_tabbar(App *app, Pane *p) {
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    gfx_rect(r, p->tabbar, g_theme.tab_inactive);
+    FontSet *fonts = app->tab_fonts;
+    FontMetrics m = fontset_metrics(fonts);
+    const Settings *set = &app->settings;
+    gfx_rect(r, p->tabbar, g_theme.tab_bar);
     array_clear(&p->tab_rects);
     f32 pad = px(app, 10), close_w = px(app, 18);
     f32 x = p->tabbar.x;
@@ -250,31 +273,40 @@ static void draw_tabbar(App *app, Pane *p) {
         if (production) name = str_concat(scratch.arena, S("PROD "), name);
         bool dirty = app_is_dirty(t->od);
         f32 icon = app->settings.tab_icons ? file_icon_width(app) : 0;
-        f32 w =
-            pad + icon + ceilf(text_width(app->ui_fonts, name)) + px(app, 8) + close_w + px(app, 4);
+        f32 w = pad + icon + ceilf(text_width(fonts, name)) + px(app, 8) + close_w + px(app, 4);
         RectF rect = {x, p->tabbar.y, w, p->tabbar.h};
         array_push(&p->tab_rects, rect);
         bool active = i == p->active;
-        if (active) {
-            gfx_rect(r, rect, g_theme.tab_active);
-            // The focused pane's active tab carries the accent.
-            if (p == app->active_pane)
-                gfx_rect(r, (RectF){x, p->tabbar.y, w, MAX(2, px(app, 2))}, g_theme.accent);
+        bool hover = rect_contains(rect, app->assist.mouse_x, app->assist.mouse_y);
+        gfx_rect(r, rect, active ? g_theme.tab_active : g_theme.tab_inactive);
+        // The focused pane's active tab carries the accent.
+        if (active && p == app->active_pane && set->tab_indicator != TAB_INDICATOR_NONE) {
+            f32 h = MAX(2, px(app, 2));
+            f32 y = set->tab_indicator == TAB_INDICATOR_BOTTOM ? p->tabbar.y + p->tabbar.h - h
+                                                               : p->tabbar.y;
+            gfx_rect(r, (RectF){x, y, w, h}, g_theme.tab_indicator);
         }
         Color color = t->od->conflict || t->od->missing ? g_theme.warn
-                      : active                          ? g_theme.text
-                                                        : g_theme.dim;
+                      : active                          ? g_theme.tab_active_text
+                                                        : g_theme.tab_inactive_text;
+        Color name_color = color;
+        Str relative = project_relative(app, t->od);
+        if (set->tab_git_status && relative.len && !t->od->conflict && !t->od->missing)
+            name_color = git_tree_color(app, relative, false, color);
+        // "close_position": "left" puts the cross, the dot and the pin before the name.
+        bool close_left = set->tab_close_position == TAB_CLOSE_LEFT;
+        f32 lead = close_left ? close_w : 0;
         if (icon > 0)
-            file_icon_draw(app, app_display_path(app, t->od, scratch.arena), false, false, x + pad,
-                           p->tabbar.y, p->tabbar.h, color);
-        draw_text(r, app->ui_fonts, name, x + pad + icon, baseline, color, x, x + w);
+            file_icon_draw(app, app_display_path(app, t->od, scratch.arena), false, false,
+                           x + lead + pad, p->tabbar.y, p->tabbar.h, color);
+        draw_text(r, fonts, name, x + lead + pad + icon, baseline, name_color, x, x + w);
         if (colored)
             gfx_rect(r,
                      (RectF){x, p->tabbar.y + p->tabbar.h - MAX(2, px(app, 2)) - 1, w - 1,
                              MAX(2, px(app, 2))},
                      source_color);
         // A dot for unsaved changes, a cross to close otherwise.
-        f32 cx = x + w - close_w - px(app, 2);
+        f32 cx = close_left ? x + px(app, 2) : x + w - close_w - px(app, 2);
         if (t->pinned) {
             // A pin: a round head on a short needle.
             f32 d = px(app, 7), mid = cx + close_w * 0.5f, top = p->tabbar.y + p->tabbar.h * 0.3f;
@@ -288,26 +320,44 @@ static void draw_tabbar(App *app, Pane *p) {
             gfx_rect_styled(
                 r, (RectF){cx + (close_w - d) * 0.5f, p->tabbar.y + (p->tabbar.h - d) * 0.5f, d, d},
                 color, d * 0.5f, 0, color);
-        } else {
-            draw_text(r, app->ui_fonts, S("x"), cx + px(app, 5), baseline, g_theme.dim, x, x + w);
+        } else if (set->tab_close_button == TAB_CLOSE_ALWAYS ||
+                   (set->tab_close_button == TAB_CLOSE_HOVER && hover)) {
+            draw_text(r, fonts, S("x"), cx + px(app, 5), baseline, g_theme.tab_inactive_text, x,
+                      x + w);
         }
         gfx_rect(r, (RectF){x + w - 1, p->tabbar.y, MAX(1, px(app, 1)), p->tabbar.h},
-                 g_theme.gutter_line);
+                 g_theme.tab_border);
         x += w;
     }
     scratch_end(scratch);
     gfx_clip(r, NULL);
     gfx_rect(r,
              (RectF){p->tabbar.x, p->tabbar.y + p->tabbar.h - 1, p->tabbar.w, MAX(1, px(app, 1))},
-             g_theme.gutter_line);
+             g_theme.tab_border);
 }
 
-static void draw_pane(App *app, Pane *p) {
+// "active_pane_modifiers": a line around the focused pane and the others faded, once the
+// editors are split or the terminals are open beside them.
+static void draw_pane_modifiers(App *app, Pane *p) {
+    const Settings *s = &app->settings;
+    bool several = app->root_pane->split || app->dock_visible;
+    if (!several || p->split) return;
+    if (p == app->active_pane && s->active_pane_border > 0)
+        gfx_rect_styled(app->renderer, p->rect, (Color){0}, 0,
+                        MAX(1, px(app, s->active_pane_border)), g_theme.pane_focused_border);
+    if (p != app->active_pane && s->inactive_pane_opacity < 1)
+        gfx_rect(app->renderer, p->rect,
+                 color_alpha(g_theme.background, 1 - s->inactive_pane_opacity));
+}
+
+static void draw_pane(App *app, Pane *p);
+
+static void draw_pane_content(App *app, Pane *p) {
     Renderer *r = app->renderer;
     if (p->split) {
         draw_pane(app, p->a);
         draw_pane(app, p->b);
-        gfx_rect(r, p->divider, g_theme.panel_border);
+        gfx_rect(r, p->divider, g_theme.pane_divider);
         return;
     }
     draw_tabbar(app, p);
@@ -325,6 +375,10 @@ static void draw_pane(App *app, Pane *p) {
     }
     if (t->kind == TAB_GRID) {
         grid_draw(app, t, p->content, p == app->active_pane && app->focus == FOCUS_EDITOR);
+        return;
+    }
+    if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
+        containers_draw(app, t, p->content, p == app->active_pane && app->focus == FOCUS_EDITOR);
         return;
     }
     if (t->kind != TAB_TEXT) {
@@ -347,12 +401,17 @@ static void draw_pane(App *app, Pane *p) {
     gfx_clip(r, NULL);
 }
 
+static void draw_pane(App *app, Pane *p) {
+    draw_pane_content(app, p);
+    draw_pane_modifiers(app, p);
+}
+
 // --- file tree ----------------------------------------------------------------
 
 // The part of a dock inside the line that parts it from the editors.
 static RectF dock_inner(const App *app, const SideDock *d) {
     RectF r = d->rect;
-    f32 b = MAX(1, px(app, 1));
+    f32 b = border(app);
     switch ((u32)(d - app->docks) + 1) {
     case DOCK_LEFT:
         return (RectF){r.x, r.y, r.w - b, r.h};
@@ -386,7 +445,7 @@ static void draw_side_dock(App *app, SideDock *d) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     RectF rect = dock_inner(app, d);
     FileTree *t = &app->tree;
-    gfx_rect(r, d->rect, g_theme.panel_border);
+    gfx_rect(r, d->rect, g_theme.sidebar_border);
     gfx_rect(r, rect, g_theme.sidebar);
     f32 rh = row_height(app);
     f32 pad = px(app, 10);
@@ -460,11 +519,15 @@ static void draw_side_dock(App *app, SideDock *d) {
         return;
     }
     t->rect = (RectF){rect.x, rect.y + head_h, rect.w, rect.h - head_h};
+    // The tree's rows in its own font, from "file_tree".
+    FontSet *fonts = app->tree_fonts;
+    m = fontset_metrics(fonts);
+    rh = tree_row_height(app);
     t->row_h = rh;
     tree_rows(app);
     if (!app->project) {
-        draw_text(r, app->ui_fonts, app->no_project ? S("no folder open") : S("scanning..."),
-                  rect.x + pad, t->rect.y + m.baseline, g_theme.dim, rect.x, rect.x + rect.w);
+        draw_text(r, fonts, app->no_project ? S("no folder open") : S("scanning..."), rect.x + pad,
+                  t->rect.y + m.baseline, g_theme.dim, rect.x, rect.x + rect.w);
         return;
     }
     f64 max_scroll = MAX((f64)t->rows.len * rh - t->rect.h, 0);
@@ -497,10 +560,11 @@ static void draw_side_dock(App *app, SideDock *d) {
                             MAX(1, px(app, 1)), g_theme.accent);
         bool open_file = !e->is_dir && str_eq(e->path, active_path);
         if (row == t->selected && app->focus == FOCUS_TREE && !t->at_root)
-            gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.selection);
+            gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_selection);
         else if (open_file)
-            gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight);
-        f32 indent = m.space_width * 2;
+            gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_open_file);
+        f32 indent =
+            app->settings.tree_indent > 0 ? px(app, app->settings.tree_indent) : m.space_width * 2;
         f32 x = rect.x + pad + (f32)e->depth * indent;
         // A folder added to the project starts a group of its own.
         if (e->mount && e->depth == 0 && row > 0)
@@ -515,7 +579,7 @@ static void draw_side_dock(App *app, SideDock *d) {
                 gfx_rect(r,
                          (RectF){roundf(rect.x + pad + (f32)level * indent + icon_w * 0.5f), y,
                                  line_w, rh},
-                         g_theme.panel_border);
+                         g_theme.tree_indent_guide);
         }
         f32 baseline = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         // The folder icon, open or closed, takes the place of the arrow.
@@ -524,11 +588,11 @@ static void draw_side_dock(App *app, SideDock *d) {
                                   open_file ? g_theme.text : g_theme.inlay);
         if (!icon) icon = m.space_width * 2;
         if (e->is_dir && !app->settings.file_icons) {
-            draw_text(r, app->ui_fonts, open ? S("v") : S(">"), x, baseline, g_theme.dim, rect.x,
+            draw_text(r, fonts, open ? S("v") : S(">"), x, baseline, g_theme.dim, rect.x,
                       rect.x + rect.w);
         }
         Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
-        draw_text(r, app->ui_fonts, e->name, x + icon, baseline,
+        draw_text(r, fonts, e->name, x + icon, baseline,
                   e->mount ? plain : git_tree_color(app, e->path, e->is_dir, plain), rect.x,
                   rect.x + rect.w - 2);
     }
@@ -558,8 +622,8 @@ static void draw_picker(App *app) {
     p->row_h = rh;
     // Dim what is behind, so it is clear where the keyboard goes.
     gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.25f});
-    gfx_rect_styled(r, p->rect, g_theme.panel, px(app, 8), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+    gfx_rect_styled(r, p->rect, g_theme.popup, px(app, 8), MAX(1, px(app, 1)),
+                    g_theme.popup_border);
     f32 cy = y + pad;
     draw_text(r, app->ui_fonts, str_from_cstr(p->title), x + pad, cy + m.baseline, g_theme.dim, x,
               x + w - pad);
@@ -633,8 +697,8 @@ static void draw_find_bar(App *app) {
     if (w < px(app, 160)) return;
     f32 h = 2 * field_h + 3 * pad;
     f32 x = area.x + area.w - w - px(app, 22), y = area.y + pad;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, px(app, 6), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.popup, px(app, 6), MAX(1, px(app, 1)),
+                    g_theme.popup_border);
     char info[96];
     u32 count = editor_find_count(tab->ed);
     i32 current = editor_find_current(tab->ed);
@@ -663,7 +727,7 @@ static void draw_find_bar(App *app) {
 void panels_draw(App *app) {
     draw_pane(app, app->root_pane);
     if (app->dock_visible) {
-        gfx_rect(app->renderer, dock_edge(app), g_theme.panel_border);
+        gfx_rect(app->renderer, dock_edge(app), g_theme.pane_divider);
         draw_pane(app, app->dock);
     }
     // The file tree's rect says whether it is on screen.
@@ -673,6 +737,7 @@ void panels_draw(App *app) {
     status_bar_draw(app);
     assist_draw(app);
     perf_draw(app);
+    telemetry_draw(app);
     status_bar_draw_tip(app);
     tab_drag_draw(app);
     menus_draw(app);
@@ -790,14 +855,14 @@ void tab_drag_draw(App *app) {
     // The title follows the pointer.
     ArenaMark scratch = scratch_begin(NULL);
     Str name = base_name(app_display_path(app, app->tab_drag.tab->od, scratch.arena));
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, name)) + 2 * pad;
+    FontMetrics m = fontset_metrics(app->tab_fonts);
+    f32 pad = px(app, 8), w = ceilf(text_width(app->tab_fonts, name)) + 2 * pad;
     RectF box = {x + px(app, 10), y + px(app, 10), w, m.line_height + px(app, 8)};
     Color bg = g_theme.tab_active;
     bg.a = 1;
-    gfx_rect_styled(r, box, bg, px(app, 4), MAX(1, px(app, 1)), g_theme.panel_border);
-    draw_text(r, app->ui_fonts, name, box.x + pad, box.y + px(app, 4) + m.baseline, g_theme.text,
-              box.x, box.x + box.w);
+    gfx_rect_styled(r, box, bg, px(app, 4), MAX(1, px(app, 1)), g_theme.popup_border);
+    draw_text(r, app->tab_fonts, name, box.x + pad, box.y + px(app, 4) + m.baseline,
+              g_theme.tab_active_text, box.x, box.x + box.w);
     scratch_end(scratch);
 }
 
@@ -853,6 +918,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
         return true;
     }
     if (perf_mouse_down(app, x, y)) return true;
+    if (telemetry_mouse_down(app, x, y)) return true;
     if (rect_contains(app->status_rect, x, y)) {
         if (ev->button == 1) status_bar_click(app, x, y);
         return true;
@@ -984,8 +1050,14 @@ bool panels_mouse_down(App *app, const Event *ev) {
         for (usize i = 0; i < pane->tab_rects.len; i++) {
             RectF tr = pane->tab_rects.items[i];
             if (!rect_contains(tr, x, y)) continue;
-            // The right end of a tab is its close button; so is a middle click.
-            bool close = ev->button == 2 || x > tr.x + tr.w - px(app, 22);
+            // The right end of a tab is its close button (the left one with "close_position":
+            // "left"); so is a middle click. With "close_button": "hidden" only the middle
+            // button closes.
+            bool on_cross = app->settings.tab_close_position == TAB_CLOSE_LEFT
+                                ? x < tr.x + px(app, 22)
+                                : x > tr.x + tr.w - px(app, 22);
+            bool close =
+                ev->button == 2 || (on_cross && app->settings.tab_close_button != TAB_CLOSE_HIDDEN);
             if (close && pane->tabs.items[i]->pinned) {
                 // A pinned tab shows a pin where the cross was: it unpins.
                 app_activate(app, pane, (u32)i);

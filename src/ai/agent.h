@@ -27,8 +27,11 @@ typedef struct Note {
     NoteKind kind;
     NoteStatus status;
     ByteBuf text;
-    char id[80]; // of a tool call
+    ByteBuf detail; // Markdown shown under a tool call's line: its output, its diffs
+    char id[80];    // of a tool call
 } Note;
+
+void note_free(Note *n);
 
 typedef struct Transcript {
     Array(Note) notes;

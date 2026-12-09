@@ -29,6 +29,7 @@ static const char *const k_bubble_fonts[] = {
 static FontSet *g_font;
 static f32 g_font_px;
 static char g_font_name[sizeof((KeycastSettings *)0)->font];
+static char g_font_path[1024]; // the font of the settings, found; "" for the system's
 
 void keycast_shutdown(void) {
     fontset_free(g_font);
@@ -54,6 +55,22 @@ static bool shown(App *app) {
         app->keycast.on = now == 2;
     }
     return app->keycast.on;
+}
+
+Str keycast_state_text(App *app, Arena *arena) {
+    const Keycast *k = &app->keycast.state;
+    KeycastSettings s = settings_of(app);
+    Str out = str_fmt(arena, "keystrokes: %s\n", shown(app) ? "on" : "off");
+    for (u32 i = 0; i < k->count; i++)
+        out = str_fmt(arena, "%.*sbubble: %s %.2f\n", STR_ARG(out), k->bubbles[i].text,
+                      (f64)keycast_alpha(k, &s, i, app->now_ns));
+    // The font is loaded by the first frame that has a bubble to draw.
+    if (!g_font) return str_fmt(arena, "%.*sfont: none\n", STR_ARG(out));
+    out = str_fmt(arena, "%.*sfont: %.0f pt, %s", STR_ARG(out),
+                  (f64)(g_font_px / MAX(app->scale, 1e-3f)), g_font_path[0] ? g_font_path : "system");
+    if (g_font_name[0] && !g_font_path[0])
+        out = str_fmt(arena, "%.*s; \"%s\" not found", STR_ARG(out), g_font_name);
+    return str_fmt(arena, "%.*s\n", STR_ARG(out));
 }
 
 void keycast_toggle(App *app) {
@@ -130,7 +147,11 @@ void keycast_draw(App *app) {
         char own[1024];
         const char *paths[1 + ARRAY_LEN(k_bubble_fonts) + 24];
         u32 n = 0;
-        if (app_resolve_font(app, s.font, own, sizeof own)) paths[n++] = own;
+        g_font_path[0] = 0;
+        if (app_resolve_font(app, s.font, own, sizeof own)) {
+            paths[n++] = own;
+            snprintf(g_font_path, sizeof g_font_path, "%s", own);
+        }
         for (usize i = 0; i < ARRAY_LEN(k_bubble_fonts); i++) paths[n++] = k_bubble_fonts[i];
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
         g_font = fontset_new_shared(app->fonts, paths, n, size);

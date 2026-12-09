@@ -40,6 +40,8 @@ each key with its default and the values it takes. All the keys together are als
 | [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
 | [Data sources](data-sources.md) | PostgreSQL connections, tables, the SQL console |
+| [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |
+| [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |
 
 ## Working with others and with models
 
@@ -48,6 +50,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
 | [AI agent](ai-agent.md) | Model settings, the agent panel, MCP servers, external agents |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
+| [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |
 | [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |
 
 ## Keeping this folder right

@@ -123,6 +123,13 @@ static const MenuDef k_bar[] = {
     {2, "Restart the Model's Server", "prediction-restart"},
     {2, "Show Statistics", "prediction-stats"},
     {2, "Delete Downloaded Models…", "prediction-delete-models"},
+    {1, "Voice", NULL},
+    {2, "Dictate", "voice-dictate"},
+    {2, "Voice Command", "voice-command"},
+    {2, "Stop and Transcribe", "voice-stop"},
+    {2, "Cancel Recording", "voice-cancel"},
+    {2, "Restart the Voice Server", "voice-restart"},
+    {2, "Delete Downloaded Voice Models…", "voice-delete-models"},
 
     {0, "Selection", NULL},
     {1, "Select All", "select-all"},
@@ -164,6 +171,7 @@ static const MenuDef k_bar[] = {
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "Toggle Keystrokes", "toggle-keystrokes"},
     {1, "Performance", "toggle-performance"},
+    {1, "Telemetry", "toggle-telemetry"},
     {1, "-", NULL},
     {1, "Terminal Panel", "toggle-terminal"},
     {1, "Outline Panel", "outline-panel"},
@@ -172,6 +180,7 @@ static const MenuDef k_bar[] = {
     {1, "Collab Panel", "collab-panel"},
     {1, "Agent Panel", "agent-panel"},
     {1, "Database Panel", "database-panel"},
+    {1, "Containers", "containers-show"},
     {1, "Review Changes", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
@@ -271,6 +280,41 @@ static const MenuDef k_bar[] = {
     {1, "Export Data…", "grid-export"},
     {1, "-", NULL},
     {1, "Output", "db-output"},
+
+    {0, "Containers", NULL},
+    {1, "Show Containers", "containers-show"},
+    {1, "Choose Projects…", "containers-choose-projects"},
+    {1, "Refresh", "containers-refresh"},
+    {1, "-", NULL},
+    {1, "Fit", "containers-fit"},
+    {1, "Zoom In", "containers-zoom-in"},
+    {1, "Zoom Out", "containers-zoom-out"},
+    {1, "Lock Layout", "containers-lock"},
+    {1, "Reset Layout", "containers-reset-layout"},
+    {1, "-", NULL},
+    {1, "Start", "container-start"},
+    {1, "Stop", "container-stop"},
+    {1, "Restart", "container-restart"},
+    {1, "Recreate", "container-recreate"},
+    {1, "Rebuild", "container-rebuild"},
+    {1, "Remove…", "container-remove"},
+    {1, "-", NULL},
+    {1, "Show Logs", "container-logs"},
+    {1, "Open Shell", "container-shell"},
+    {1, "Open Port in Browser", "container-open-port"},
+    {1, "Open Compose File", "container-open-compose-file"},
+    {1, "Copy Name", "container-copy-name"},
+    {1, "Copy ID", "container-copy-id"},
+    {1, "Detail", NULL},
+    {2, "Info", "container-info"},
+    {2, "Stats", "container-stats"},
+    {2, "Env", "container-env"},
+    {2, "Config", "container-config"},
+    {1, "-", NULL},
+    {1, "Compose Up", "compose-up"},
+    {1, "Compose Restart", "compose-restart"},
+    {1, "Compose Pull", "compose-pull"},
+    {1, "Compose Down…", "compose-down"},
 
     {0, "Window", NULL},
     {1, "Minimize", "native:minimize"},
@@ -564,6 +608,8 @@ bool menus_enabled(App *app, const char *action) {
     if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
         return console_enabled(app, action);
     if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
+        return containers_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
         return database_enabled(app, action);
@@ -572,6 +618,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
     if (!strcmp(action, "prediction-dismiss") || !strncmp(action, "prediction-accept", 17))
         return predict_visible(app);
+    if (!strncmp(action, "voice-", 6)) return voice_action_enabled(app, action);
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
@@ -929,6 +976,19 @@ void menus_open_servers(App *app, f32 x, f32 y) {
     scratch_end(scratch);
 }
 
+// The menu of the status bar's voice input segment.
+void menus_open_voice(App *app, f32 x, f32 y, bool listening) {
+    const RowDef defs[] = {
+        {listening ? "Stop and Transcribe" : "Dictate", listening ? "voice-stop" : "voice-dictate"},
+        {"Voice Command", "voice-command"},
+        {"Cancel Recording", "voice-cancel"},
+        {"-", NULL},
+        {"Restart the Voice Server", "voice-restart"},
+        {"Delete Downloaded Voice Models...", "voice-delete-models"},
+    };
+    ctx_open(app, x, y, defs, ARRAY_LEN(defs));
+}
+
 // The menu of the status bar's edit prediction segment.
 void menus_open_predict(App *app, f32 x, f32 y, bool on) {
     const RowDef defs[] = {
@@ -1084,6 +1144,10 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
         return;
     }
+    if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
+        containers_context(app, t, ev);
+        return;
+    }
     if (review_is(t)) {
         u32 at = eview_hit(&t->view, x, y);
         SelRange sel = editor_primary(t->ed);
@@ -1116,9 +1180,9 @@ void menus_draw(App *app) {
     if (!m->open) return;
     Renderer *r = app->renderer;
     FontMetrics fm = fontset_metrics(app->ui_fonts);
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.popup_border);
     f32 pad = px(app, 12), y = m->rect.y + px(app, 4);
     f32 left = m->rect.x, right = m->rect.x + m->rect.w;
     for (usize i = 0; i < m->rows.len; i++) {

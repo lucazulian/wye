@@ -49,10 +49,23 @@ end of a line (that one only with `"all"` and `"selection"`).
 **The gutter** shows line numbers (`line_numbers`), the number of the cursor's line brighter,
 and in the color of the worst problem on that line when a language server reports one. It also
 holds the git change bars, breakpoints and run marks, described in [Git](git.md),
-[Debugger](debugger.md) and [Languages](languages.md).
+[Debugger](debugger.md) and [Languages](languages.md). Each part can be turned off:
 
-**The current line** is highlighted (`highlight_current_line`). The matching bracket pair at
-the cursor is marked.
+| Setting | What it changes |
+| --- | --- |
+| `relative_line_numbers` | Every number is the distance from the cursor's line, which keeps its own number. In a multibuffer the numbers stay those of the files |
+| `gutter.line_numbers` | The numbers; wins over `line_numbers`. Without them the gutter keeps a narrow strip for the change bars |
+| `gutter.folds` | The `+` of a folded line (the `...` after its text stays) |
+| `gutter.runnables` | The triangle of a test or `main` that can be run; hidden, it cannot be clicked either |
+| `gutter.min_line_number_digits` | The gutter is at least this many digits wide, so it does not widen as a file grows |
+| `git.git_gutter` | `"hide"` removes the bars of lines changed since the last commit |
+
+**The current line** is highlighted: its number is drawn brighter and a band lies behind it
+(`current_line_highlight`: `"all"`, `"gutter"`, `"line"` or `"none"`). The matching bracket
+pair at the cursor is marked.
+
+**Wrap guides.** `wrap_guides` draws a thin vertical line at each column it lists, for example
+`[80, 100]`, behind the text of every editor. `show_wrap_guides: false` hides them.
 
 **Breadcrumbs.** A bar under the tab bar shows the file's path, then the symbols around the
 cursor, outermost first (eight at most). A click on the path selects the file in the file
@@ -69,8 +82,14 @@ There is no minimap.
 - The wheel and the trackpad scroll whatever is under the pointer. A wheel notch is animated;
   a trackpad scrolls as it moves, and keeps to one axis while the motion is mostly along it.
 - Shift with the wheel scrolls sideways.
-- The view follows the primary cursor, keeping up to three lines of margin.
-- The text can scroll until its last line is at the top of the view.
+- The view follows the primary cursor, keeping `vertical_scroll_margin` lines (3) above and
+  below it, and `horizontal_scroll_margin` columns (4) beside it. The vertical margin is at
+  most a third of the view.
+- How far the text scrolls past its end is `scroll_beyond_last_line`: until the last line is
+  at the top of the view (`"one_page"`, the default), at the bottom (`"off"`), or
+  `vertical_scroll_margin` lines past the bottom (`"vertical_scroll_margin"`).
+- `scrollbar.show: "never"` hides the scroll bars of editors and terminals; `"auto"` shows
+  them when there is somewhere to scroll.
 - Inverting the direction, and the width of scroll bars, are in [Settings](settings.md)
   (`scroll`, `ui.scrollbar_width`).
 
@@ -106,7 +125,20 @@ zoom the image instead (see [Previews](previews.md)). Fonts themselves are set i
 - **Tab bar.** A dot marks unsaved changes, a cross closes the tab (so does a middle click),
   and the name turns yellow when the file changed or vanished on disk. Markdown and SVG files
   have an eye button at the right end of the bar (see [Previews](previews.md)). Setting
-  `show_tab_bar` hides the bar, and `tab_icons` adds file icons to the tabs.
+  `show_tab_bar` (or `tab_bar.show`) hides the bar, and `tab_icons` adds file icons to
+  the tabs.
+- **How tabs look.** The `tabs` setting gives their titles a font and a size of their own
+  (the bar takes its height from them), colors titles by git status (`git_status`), shows the
+  cross always, only under the pointer or never (`close_button`), on the right or before the
+  name (`close_position`; the dot of unsaved changes and the pin go there too, and so does the
+  place a click closes the tab), and puts the line of the focused tab at the top, at the
+  bottom or nowhere (`indicator`). Their colors are the theme's
+  `tab_bar`, `tab_active`, `tab_inactive`, `tab_active_text`, `tab_inactive_text`,
+  `tab_border` and `tab_indicator` (see [Themes](themes.md)).
+- **The focused pane.** With `active_pane_modifiers`, once the editors are split or the
+  terminals are open, the focused pane can have a line around it (`border_size`, in
+  `pane_focused_border`) and the others can be faded (`inactive_opacity`). The lines between
+  panes are `ui.border_width` wide, in `pane_divider`.
 - **Dragging tabs.** Drag a tab along the bar to reorder it, onto another pane's tab bar or
   middle to move it there, or onto the outer quarter of a pane to split that pane on that side.
 - **Pinned tabs** stay at the left, show a pin where the cross was (a click on it unpins), and
@@ -145,13 +177,15 @@ text. Escape also returns to the text.
 ### The status bar
 
 Every item of the bar at the bottom can be clicked; under the pointer it says what it does and
-its key. Setting `show_status_bar` hides it.
+its key. Setting `show_status_bar` (or `status_bar.show`) hides it, and `status_bar.font` and
+`status_bar.font_size` give it a font of its own; the bar takes its height from that font.
+Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_text`.
 
 | Where | Items |
 | --- | --- |
 | Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
 | Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes |
-| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); the edit prediction model; the terminal button; CPU and memory; the frame-time meter |
+| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; CPU and memory; the frame-time meter |
 
 For an image, the right side shows its size in points, its size on disk and the zoom.
 
@@ -177,7 +211,8 @@ proportional font is used.
 | `toggle-performance` | | View > Performance; a click on the meters | Show or hide the performance panel |
 
 The right end of the status bar has two small meters: Wye's CPU and memory, and the time
-taken by each frame. A click on either opens a panel with the last two minutes in four charts:
+taken by each frame. Left of them, while `telemetry` is on, is the Telemetry button: see
+[Telemetry](telemetry.md). A click on either opens a panel with the last two minutes in four charts:
 frame time (with the 8 ms budget line), frames drawn per second, CPU (as a percentage of one
 core, so it can pass 100%) and memory. Programs Wye started, such as language servers and
 terminals, are not counted. Escape, or a click elsewhere, closes it.
@@ -186,14 +221,39 @@ terminals, are not counted. Escape, or a click elsewhere, closes it.
 
 The display part of `settings.json`. Fonts, cursor shape, line height, padding, corner radius,
 scroll bars and scroll direction are in [Settings](settings.md); `tab_icons` and the file tree's
-icons are in [Projects and files](projects-and-files.md).
+icons are in [Projects and files](projects-and-files.md); the terminal's font in
+[Terminal and tasks](terminal-and-tasks.md).
 
 ```jsonc
 {
     "soft_wrap": false,                // wrap tabs opened from now on; default: false
     "tab_width": 4,                    // columns of a tab stop, 1..16; default: 4
     "line_numbers": true,              // default: true
-    "highlight_current_line": true,    // default: true
+    "relative_line_numbers": false,    // distance from the cursor's line; default: false
+    "gutter": {
+        "line_numbers": true,          // wins over line_numbers; default: true
+        "folds": true,                 // the + of a folded line; default: true
+        "runnables": true,             // the triangle of what can be run; default: true
+        "min_line_number_digits": 3,   // 1..10; default: 3
+    },
+    "git": {
+        "git_gutter": "tracked_files", // "tracked_files" or "hide"; default: "tracked_files"
+    },
+    "vertical_scroll_margin": 3,       // lines around the cursor, 0..32; default: 3
+    "horizontal_scroll_margin": 4,     // columns beside the cursor, 0..32; default: 4
+    // "one_page" (last line at the top), "off" (at the bottom) or
+    // "vertical_scroll_margin"; default: "one_page".
+    "scroll_beyond_last_line": "one_page",
+    "scrollbar": {
+        "show": "auto",                // "auto" or "never" ("always" and "system" are
+                                       // "auto"); default: "auto"
+    },
+    // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
+    // The older "highlight_current_line": true is "all", false is "gutter".
+    "current_line_highlight": "all",
+    "wrap_guides": [],                 // columns, 1..1000, at most 8, e.g. [80, 100];
+                                       // default: none
+    "show_wrap_guides": true,          // default: true
     // "none", "selection", "boundary", "trailing" or "all"; true means "all",
     // false means "none". Default: "none".
     "show_whitespace": "none",
@@ -201,8 +261,33 @@ icons are in [Projects and files](projects-and-files.md).
     "breadcrumbs": true,               // path and symbols under the tab bar; default: true
     "sticky_scroll": true,             // scope headers stay at the top; default: true
     "show_tab_bar": true,              // default: true
+    "tab_bar": { "show": true },       // another form of show_tab_bar, and wins; default: true
     "tab_icons": false,                // file icons in the tabs; default: false
     "show_status_bar": true,           // default: true
+    "tabs": {
+        "font": "",                    // family name or path; default: "" (ui_font)
+        "font_size": 0,                // points, 6..48, 0 follows ui_font_size; default: 0
+        "file_icons": false,           // the same as tab_icons, and wins; default: false
+        "git_status": false,           // titles in their git status colors; default: false
+        "close_button": "always",      // "always", "hover" or "hidden"; default: "always"
+        "close_position": "right",     // "right" or "left"; default: "right"
+        "indicator": "top",            // "top", "bottom" or "none"; default: "top"
+    },
+    "status_bar": {
+        "show": true,                  // the same as show_status_bar, and wins; default: true
+        "font": "",                    // family name or path; default: "" (ui_font)
+        "font_size": 0,                // points, 6..48, 0 follows ui_font_size; default: 0
+    },
+    "ui": {
+        "border_width": 1,             // points, 0..8, lines between panes and docks;
+                                       // default: 1 (row_padding, radius and
+                                       // scrollbar_width: see settings.md)
+    },
+    "active_pane_modifiers": {
+        "border_size": 0,              // points, 0..8, a line around the focused pane;
+                                       // default: 0
+        "inactive_opacity": 1.0,       // 0.2..1, the other panes faded; default: 1.0
+    },
 
     "show_sidebar": true,              // the file tree's dock at start; default: true
     "sidebar_width": 240,              // points, 120..800; default: 240. Only the first time:
@@ -247,8 +332,10 @@ icons are in [Projects and files](projects-and-files.md).
 }
 ```
 
-An unknown value for `sidebar_position`, `show_whitespace`, a panel position, `mode` or
-`position` is ignored and the previous value stays.
+An unknown value for `sidebar_position`, `show_whitespace`, a panel position, `mode`,
+`position`, `current_line_highlight`, `close_button`, `close_position`, `indicator`,
+`git_gutter`, `scroll_beyond_last_line` or `scrollbar.show` is ignored and the previous value
+stays. Numbers out of range are clamped.
 
 ## Limits
 
@@ -260,3 +347,5 @@ An unknown value for `sidebar_position`, `show_whitespace`, a panel position, `m
 - Tabs do not move between the terminal dock and the editors, nor between windows.
 - Font zoom is not saved, and Reset Zoom ignores `font_size`.
 - There is no minimap.
+- File icons keep the size of the text font, whatever font size tabs or the file tree have.
+- Wrap guides are the same for every language.

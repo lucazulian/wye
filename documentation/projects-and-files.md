@@ -104,10 +104,27 @@ The scan of the project folder leaves out:
 - everything matched by a `.gitignore` file, in the project folder or in any folder below it.
   Each `.gitignore` applies to its own folder and everything under it. Negation (`!`), `**`,
   `[...]` classes and trailing `/` for folders are understood;
-- the `.git` folder and `.DS_Store` files.
+- everything matched by `file_scan_exclusions`, a list of patterns in the same syntax, applied
+  in the project folder and in every folder added to it. The default leaves out version control
+  folders (`.git`, `.svn`, `.hg`, `.jj`, `.sl`, `.repo`, `CVS`) and files other tools put
+  everywhere (`.DS_Store`, `Thumbs.db`, `.classpath`, `.settings`), each as `**/name`.
 
-Other files and folders whose names start with a dot are shown. Ignored files are also left out
-of the file finder and project search. Symbolic links are listed but never followed. A scan
+`file_scan_inclusions`, in the same syntax, brings back what `.gitignore` files hide: `".env*"`
+shows every `.env` file, `"/build/gen/"` one generated folder. The exclusions still win: a path
+both lists match stays hidden. The scan enters a folder that `.gitignore` hides only when that
+folder is included itself, and then judges each path in it on its own: with `build/` ignored,
+`"/build"` shows the folder and what in it no other rule hides, and `"/build/**"` everything in
+it. A pattern for a path inside a hidden folder that is not included finds nothing. The default
+is `[]`. `".env*"` is not a default, because included files are also in reach of
+project search and the agent's tools, and `.env` files usually hold secrets.
+
+The exclusions list in the settings replaces the default, so repeat the entries you still want; `[]` hides
+only what `.gitignore` files say. A `!` line in a `.gitignore` cannot bring back a path the
+list leaves out. A change to either list rescans the project at once. A pattern that does not fit
+in 4 KB of patterns is dropped.
+
+Other files and folders whose names start with a dot are shown. Ignored and excluded files are
+also left out of the file finder and project search. Symbolic links are listed but never followed. A scan
 stops at 400,000 entries.
 
 `.git/info/exclude` and the global git ignore file are not read.
@@ -165,7 +182,7 @@ A session is restored only when a folder is opened and `restore_session` is on. 
 ### Folder trust
 
 Some tools run code from the project they are given: several language servers build the
-project or run its scripts just by starting (rust-analyzer, elixir-ls, gopls and others), and
+project or run its scripts just by starting (rust-analyzer, Expert, gopls and others), and
 the data sources a project defines in `.wye/data_sources.json` connect to databases. Wye does
 not start those until you have trusted the folder. The status bar's language server menu says
 "waiting for trust" for such a server.
@@ -211,8 +228,26 @@ does before and after trust.
     "file_icon_colors": true,    // each kind of file in its own color; default: true
     "tree_indent_guides": true,  // a line under each open folder; default: true
     "tab_icons": false,          // icons in the tabs as well; default: false
+    // Left out of the scan, as .gitignore patterns; replaces the whole list. [] for none.
+    "file_scan_exclusions": [
+        "**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.sl", "**/.repo", "**/CVS",
+        "**/.DS_Store", "**/Thumbs.db", "**/.classpath", "**/.settings",
+    ],                           // default: the list above
+    // Shown although a .gitignore hides them; the exclusions still win. [] for none.
+    "file_scan_inclusions": [],  // e.g. [".env*", "/build/gen/"]; default: []
+    "file_tree": {
+        "font": "",              // a family name or a path; default: "" (ui_font)
+        "font_size": 0,          // points, 6..48, 0 follows ui_font_size; default: 0
+        "indent_size": 0,        // points per level, 0..40, 0 = two spaces; default: 0
+        "indent_guides": true,   // the same as tree_indent_guides, and wins; default: true
+    },
 }
 ```
+
+The tree's rows take the height of `file_tree.font_size` plus `ui.row_padding`. Its colors are
+the theme's `sidebar`, `sidebar_border`, `tree_selection`, `tree_open_file`,
+`tree_indent_guide`, and `git_added` and `git_modified` for changed files (see
+[Themes](themes.md)).
 
 Where the file tree's dock goes relative to other panels is `panel_positions.files`, described
 in [Display](display.md). The colors of file icons can be changed by a theme (see
@@ -240,7 +275,12 @@ Environment variables:
 
 - The tree moves and copies one entry at a time. Language servers and git are not told of a
   move. A move between two file systems fails.
-- Only `.gitignore` files are read; there is no setting to hide or show other files.
+- Only `.gitignore` files and `file_scan_exclusions` hide files. A `file_scan_inclusions`
+  pattern does not look inside a hidden folder that is not included itself.
+- The file watcher still receives the changes in excluded folders, but they do not start a
+  scan; they only ask git for its status again. A change to the excluded folder itself
+  (`node_modules` created or deleted, with `node_modules/` excluded) still starts one. On
+  Linux, where watching is polling, every tick scans.
 - File watching on Linux is polling every three seconds.
 - Files are loaded on the main thread, so a very large file blocks the window while it opens.
 - One window per process; windows share no state.

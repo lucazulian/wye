@@ -6,7 +6,7 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
-#include "ai/http.h"
+#include "net/http.h"
 #include "ai/mcp.h"
 #include "ai/provider.h"
 #include "ai/tools.h"
@@ -1744,6 +1744,28 @@ TEST(ai_external_agent_image) {
     world_free(w);
 }
 
+// What is not plain text reaches the transcript as Markdown.
+TEST(ai_external_agent_rich) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_prompt(a, S("rich"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_TOOL), S("Edit `a.txt`"));
+    Transcript *t = acp_transcript(a);
+    const Note *tool = transcript_find(t, S("t5"));
+    CHECK(tool && tool->status == NOTE_DONE);
+    // An update with content takes the place of the content before.
+    if (tool) CHECK_STR(buf_str(&tool->detail), S("Done."));
+    Str said = acp_last(a, NOTE_ASSISTANT);
+    CHECK(str_starts_with(said, S("See\n\n[a.txt](<file:///p/a.txt>)\n\n\n\n![image](<")));
+    CHECK(str_find(said, S(".gif>)")) != STR_NPOS);
+    acp_stop(a);
+    world_free(w);
+}
+
 TEST(ai_external_agent) {
     World *w = world_new(false);
     char *argv[] = {WYE_FAKE_ACP, NULL};
@@ -1925,4 +1947,95 @@ TEST(ai_external_agent_queue) {
     CHECK_STR(acp_last(a, NOTE_USER), S("fourth"));
     acp_stop(a);
     world_free(w);
+}
+
+// What a block of the protocol shows as, from its JSON.
+static Str block_md(Arena *a, const char *json, const char *dir) {
+    const JsonValue *v = json_parse(a, str_from_cstr(json), NULL);
+    CHECK(v != NULL);
+    return acp_block_markdown(a, v, dir);
+}
+
+TEST(acp_blocks_as_markdown) {
+    Arena *a = arena_new(0);
+    char dir[] = "/tmp/wye-acp-images-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    CHECK_STR(block_md(a, "{\"type\":\"text\",\"text\":\"**hi**\"}", dir), S("**hi**"));
+    CHECK_STR(block_md(a,
+                       "{\"type\":\"resource_link\",\"uri\":\"file:///p/a.c\",\"name\":\"a.c\","
+                       "\"title\":\"The [main] file\"}",
+                       dir),
+              S("\n\n[The main file](<file:///p/a.c>)\n\n"));
+    // An embedded resource is its text in a fence longer than any it holds.
+    CHECK_STR(block_md(a,
+                       "{\"type\":\"resource\",\"resource\":{\"uri\":\"file:///p/x.py\","
+                       "\"text\":\"a = '```'\\n\"}}",
+                       dir),
+              S("\n\n[x.py](<file:///p/x.py>)\n\n````py\na = '```'\n````\n\n"));
+    CHECK_STR(block_md(a, "{\"type\":\"audio\",\"mimeType\":\"audio/wav\",\"data\":\"AAAA\"}", dir),
+              S("\n\n*[audio/wav audio]*\n\n"));
+    // An image is written once, under its bytes' name, and shown from the file.
+    Str png = S("\n\n![image](<");
+    Str shown =
+        block_md(a, "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw==\"}", dir);
+    CHECK(str_starts_with(shown, png) && str_find(shown, S(".png>)")) != STR_NPOS);
+    Str path = str_sub(shown, png.len, str_find(shown, S(">)")));
+    Str bytes = S("");
+    CHECK(os_read_file(a, str_cstr(a, path), &bytes) && str_eq(bytes, S("\x89PNG")));
+    CHECK_STR(
+        block_md(a, "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"iVBORw==\"}", dir),
+        shown);
+    // Hostile or unknown blocks show as little as can be said of them.
+    CHECK_STR(block_md(a, "{\"type\":\"image\",\"mimeType\":\"image/png\",\"data\":\"!!\"}", dir),
+              S("\n\n*[image]*\n\n"));
+    CHECK_STR(block_md(a, "{\"type\":\"image\",\"mimeType\":\"text/html\",\"data\":\"AAAA\"}", dir),
+              S("\n\n*[image]*\n\n"));
+    CHECK_STR(block_md(a, "{\"type\":\"image\",\"uri\":\"https://x.y/a.png\"}", dir),
+              S("\n\n![image](<https://x.y/a.png>)\n\n"));
+    CHECK_STR(block_md(a, "{\"type\":\"what\"}", dir), S(""));
+    CHECK_STR(block_md(a, "[1]", dir), S(""));
+    os_remove_file(str_cstr(a, path));
+    rmdir(dir);
+    arena_free(a);
+}
+
+TEST(acp_tool_content_as_markdown) {
+    Arena *a = arena_new(0);
+    const JsonValue *v = json_parse(
+        a,
+        S("[{\"type\":\"diff\",\"path\":\"/p/a.txt\",\"oldText\":\"one\\ntwo\\nthree\\n\","
+          "\"newText\":\"one\\n2\\nthree\\nfour\\n\"},"
+          "{\"type\":\"content\",\"content\":{\"type\":\"text\",\"text\":\"done\"}},"
+          "{\"type\":\"terminal\",\"terminalId\":\"t\"}]"),
+        NULL);
+    CHECK_STR(acp_tool_markdown(a, v, NULL),
+              S("[a.txt](<file:///p/a.txt>)\n\n```diff\n one\n-two\n+2\n three\n+four\n```\n\n"
+                "done"));
+    // A new file is all additions; long output is cut, its fence closed.
+    Str lines = S("```\n");
+    for (int i = 0; i < 40; i++) lines = str_fmt(a, "%.*sline %d\n", STR_ARG(lines), i);
+    ByteBuf j = {0};
+    JsonWriter w = json_writer(&j);
+    json_begin_array(&w);
+    json_begin_object(&w);
+    json_key(&w, "type");
+    json_write_str(&w, S("content"));
+    json_key(&w, "content");
+    json_begin_object(&w);
+    json_key(&w, "type");
+    json_write_str(&w, S("text"));
+    json_key(&w, "text");
+    json_write_str(&w, lines);
+    json_end_object(&w);
+    json_end_object(&w);
+    json_end_array(&w);
+    v = json_parse(a, (Str){(const char *)j.items, j.len}, NULL);
+    array_free(&j);
+    Str cut = acp_tool_markdown(a, v, NULL);
+    CHECK(str_find(cut, S("line 18\n```\n\n*21 more lines*")) != STR_NPOS);
+    CHECK(str_find(cut, S("line 19")) == STR_NPOS);
+    v = json_parse(a, S("[{\"type\":\"diff\",\"path\":\"b.txt\",\"newText\":\"x\"}]"), NULL);
+    CHECK_STR(acp_tool_markdown(a, v, NULL), S("[b.txt](<b.txt>)\n\n```diff\n+x\n```"));
+    CHECK_STR(acp_tool_markdown(a, NULL, NULL), S(""));
+    arena_free(a);
 }

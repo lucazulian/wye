@@ -8,6 +8,7 @@
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
 #   make smoke-preview  the image viewer, the Markdown preview and the SVG preview
+#   make smoke-keycast  the keystrokes overlay: the keys shown, toggled, faded, its settings and font
 #   make smoke-search  a replacement across 20 files, reviewed in one tab
 #   make smoke-terminal  a shell, vi and a task in the dock
 #   make smoke-git  staging, commits and branches on a temporary repository
@@ -18,11 +19,14 @@
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
+#   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-ext  an extension brings a language and a command
 #   make smoke-db   the Database panel, a table and a SQL console against a scripted server
+#   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make pg         check data sources against a real PostgreSQL started for the run
+#   make docker     check the Containers tab's engine against the real Docker, on a throwaway project
 #   make servers    download every language server Wye knows and try it
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
@@ -38,7 +42,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format format-check clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check clean
 
 all: debug
 
@@ -64,7 +68,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm pg sql git; do \
+			dap net http wasm pg sql git telemetry docker voice; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -162,6 +166,36 @@ smoke-preview: debug
 	@$(call SMOKE_HEX,after) | grep -q $(SMOKE_GREEN)
 	@! $(call SMOKE_HEX,after) | grep -q $(SMOKE_RED) \
 		&& echo "smoke-preview: ok"
+
+# The keystrokes overlay: with the default settings; turned on by settings.json with
+# every key and the clicks; and with a font of the settings, one that exists and one that
+# does not. The bubbles and the font are compared as text.
+KEYCAST_RUNS := default all courier missing
+smoke-keycast: debug
+	$(eval KEYCAST_RUN := $(CURDIR)/build/smoke-keycast/$(shell date +%s))
+	@for run in $(KEYCAST_RUNS); do mkdir -p $(KEYCAST_RUN)/$$run/project $(KEYCAST_RUN)/$$run/config; \
+		printf 'one\ntwo\n' > $(KEYCAST_RUN)/$$run/project/notes.txt; done
+	@printf '{ "keystrokes": { "show": true, "mode": "all", "mouse_clicks": true, "font_size": 24, "keystroke_delay": 10 } }\n' \
+		> $(KEYCAST_RUN)/all/config/settings.json
+	@printf '{ "keystrokes": { "show": true, "font": "Courier New" } }\n' > $(KEYCAST_RUN)/courier/config/settings.json
+	@printf '{ "keystrokes": { "show": true, "font": "No Such Font Wye" } }\n' > $(KEYCAST_RUN)/missing/config/settings.json
+	@sed "s|@DIR@|$(KEYCAST_RUN)/default|" tests/app/keycast.script > $(KEYCAST_RUN)/default/script
+	@sed "s|@DIR@|$(KEYCAST_RUN)/all|" tests/app/keycast-all.script > $(KEYCAST_RUN)/all/script
+	@for run in courier missing; do \
+		sed "s|@DIR@|$(KEYCAST_RUN)/$$run|" tests/app/keycast-font.script > $(KEYCAST_RUN)/$$run/script; done
+	@for run in $(KEYCAST_RUNS); do \
+		WYE_CONFIG_DIR=$(KEYCAST_RUN)/$$run/config build/debug/wye --hidden --no-lsp --no-session \
+			--script $(KEYCAST_RUN)/$$run/script $(KEYCAST_RUN)/$$run/project 2> $(KEYCAST_RUN)/$$run/errors.txt; \
+		cat $(KEYCAST_RUN)/$$run/errors.txt; test ! -s $(KEYCAST_RUN)/$$run/errors.txt || exit 1; done
+	@for f in off commands faded hidden menu; do \
+		cmp tests/app/keycast-$$f.expected $(KEYCAST_RUN)/default/$$f.txt || exit 1; done
+	@grep -q '^keystrokes: on$$' $(KEYCAST_RUN)/all/start.txt && grep -q '^bubble: .*P' $(KEYCAST_RUN)/all/start.txt
+	@cmp tests/app/keycast-all.expected $(KEYCAST_RUN)/all/all.txt
+	@cmp tests/app/keycast-all-off.expected $(KEYCAST_RUN)/all/off.txt
+	@grep -q '^font: 16 pt, .*Courier New' $(KEYCAST_RUN)/courier/font.txt || { cat $(KEYCAST_RUN)/courier/font.txt; exit 1; }
+	@cmp tests/app/keycast-missing.expected $(KEYCAST_RUN)/missing/font.txt
+	@for f in default/commands all/all courier/font missing/font; do test -s $(KEYCAST_RUN)/$$f.bmp || exit 1; done
+	@echo "smoke-keycast: ok"
 
 # Phase 7's exit criterion.
 SMOKE_SEARCH := build/smoke-search
@@ -307,6 +341,7 @@ smoke-agent: debug
 	@printf 'int y = 0;\n' > $(AGENT_RUN)/project/code.c
 	@: > $(AGENT_RUN)/project/copied.txt
 	@: > $(AGENT_RUN)/project/edited.txt
+	@: > $(AGENT_RUN)/project/threads.txt
 	@sed "s|@DIR@|$(AGENT_RUN)|" tests/app/agent.script > $(AGENT_RUN)/script
 	@build/debug/fake_model --stay --port-file $(AGENT_RUN)/port > /dev/null & model=$$!; \
 	trap "kill $$model" EXIT; \
@@ -329,6 +364,9 @@ smoke-agent: debug
 		&& grep -q '^Hello, w' $(AGENT_RUN)/project/edited.txt \
 		&& test -z "$$(grep 'edit again' $(AGENT_RUN)/project/edited.txt)" \
 		|| { echo "smoke-agent: the edited message did not take the old one's place"; exit 1; }
+	@grep -qx 'thread 12' $(AGENT_RUN)/project/threads.txt \
+		&& test -z "$$(grep 'thread 11' $(AGENT_RUN)/project/threads.txt)" \
+		|| { echo "smoke-agent: a twelfth thread was not opened"; exit 1; }
 	@printf 'int y = 0;\nint x = 1 + 42;\nint z = 2 +' | cmp - $(AGENT_RUN)/project/code.c \
 		&& echo "smoke-agent: ok"
 
@@ -356,6 +394,28 @@ smoke-predict: debug
 	@test "$$(grep -c renamed_value $(PREDICT_RUN)/project/names.c)" = 3
 	@grep -q 'first_todo' $(PREDICT_RUN)/project/dismissed.c
 	@! pgrep -f "$(PREDICT_RUN)/model.gguf" > /dev/null && echo "smoke-predict: ok"
+
+# Voice input against a scripted whisper-server (tests/fake_whisper.c started as the real one
+# is) and a WAV file in place of the microphone: a dictation, three commands, words that are
+# no command, and a recording dropped. The data folder is the run's: the server's log goes there.
+smoke-voice: debug
+	$(eval VOICE_RUN := $(CURDIR)/build/smoke-voice/$(shell date +%s))
+	@mkdir -p $(VOICE_RUN)/project $(VOICE_RUN)/config $(VOICE_RUN)/data
+	@printf 'one\ntwo\nthree\n' > $(VOICE_RUN)/project/notes.txt
+	@cp tests/data/voice/speech.wav $(VOICE_RUN)/speech.wav
+	@printf 'log %s\nload-ms 200\nreply Hello from the microphone.\nreply Go to line 3.\nreply Delete line.\nreply Save.\nreply Make it faster.\n' \
+		"$(VOICE_RUN)/requests.log" > $(VOICE_RUN)/model.txt
+	@printf '{ "inline_blame": false, "voice": { "enabled": true, "server_path": "%s", "model_path": "%s", "silence_ms": 500 } }\n' \
+		"$(CURDIR)/build/debug/fake_whisper" "$(VOICE_RUN)/model.txt" > $(VOICE_RUN)/config/settings.json
+	@sed "s|@DIR@|$(VOICE_RUN)|" tests/app/voice.script > $(VOICE_RUN)/script
+	WYE_CONFIG_DIR=$(VOICE_RUN)/config WYE_DATA_DIR=$(VOICE_RUN)/data build/debug/wye --hidden \
+		--no-lsp --no-session --script $(VOICE_RUN)/script $(VOICE_RUN)/project \
+		2> $(VOICE_RUN)/errors.txt; cat $(VOICE_RUN)/errors.txt; test ! -s $(VOICE_RUN)/errors.txt
+	@printf 'one\ntwo\nHello from the microphone.' | cmp - $(VOICE_RUN)/project/notes.txt
+	@test "$$(grep -c '^inference language=auto' $(VOICE_RUN)/requests.log)" = 5
+	@grep -q '^state idle$$' $(VOICE_RUN)/state.txt
+	@grep -q '^setup ready$$' $(VOICE_RUN)/state.txt
+	@! pgrep -f "$(VOICE_RUN)/model.txt" > /dev/null && echo "smoke-voice: ok"
 
 # Edit predictions against a real model: downloads llama-server and the model into
 # PREDICT_DATA when they are not there (1.5 GB for sweep-1.5b, 5.1 GB for zeta-2.1), then
@@ -427,6 +487,43 @@ smoke-db: debug
 	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
 		&& echo "smoke-db: ok"
+
+# Phase 15's exit criterion against tests/fake_docker.c serving 34 containers in 9 projects. A
+# link named docker to the fake, first in PATH, is the program the terminal tabs run. Nothing the
+# run wrote, nor stderr, may hold an environment value of the scenario (they all contain
+# "smoke-secret").
+smoke-containers: debug
+	$(eval DK_RUN := $(CURDIR)/build/smoke-containers/$(shell date +%s))
+	@mkdir -p $(DK_RUN)/project $(DK_RUN)/config $(DK_RUN)/trash $(DK_RUN)/bin
+	@ln -sf $(CURDIR)/build/debug/fake_docker $(DK_RUN)/bin/docker
+	@sed "s|@DIR@|$(DK_RUN)|" tests/app/containers.script > $(DK_RUN)/script
+	@sock=$$(mktemp -d /tmp/wye_dk_XXXXXX)/d.sock; \
+	build/debug/fake_docker --socket $$sock --scenario tests/data/docker/demo.json \
+		> $(DK_RUN)/fake.out < /dev/null & fake=$$!; \
+	trap "kill $$fake" EXIT; \
+	for i in $$(seq 100); do grep -q ready $(DK_RUN)/fake.out 2>/dev/null && break; sleep 0.1; done; \
+	PATH=$(DK_RUN)/bin:$$PATH DOCKER_HOST=unix://$$sock WYE_TRASH_DIR=$(DK_RUN)/trash \
+		WYE_CONFIG_DIR=$(DK_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(DK_RUN)/script $(DK_RUN)/project 2> $(DK_RUN)/errors.txt; \
+	cat $(DK_RUN)/errors.txt; test ! -s $(DK_RUN)/errors.txt
+	@grep -e '^box ' -e '^link ' $(DK_RUN)/graph.txt | diff tests/data/docker/demo.expected -
+	@test "$$(grep -c '^card .* inside' $(DK_RUN)/graph.txt)" = 34 && ! grep -q ' outside' $(DK_RUN)/graph.txt
+	@grep -q '^card shop backend shop-backend-1 running ' $(DK_RUN)/graph.txt
+	@grep -q '^card shop backend shop-backend-1 exited ' $(DK_RUN)/stopped.txt
+	@grep -q '^detail shop-backend-1 view=Env' $(DK_RUN)/detail.txt
+	@grep -q '^env shop-backend-1 DATABASE_URL password-masked' $(DK_RUN)/detail.txt
+	@grep -q '^card shop backend shop-backend-1 ' $(DK_RUN)/final.txt
+	@! grep -rq smoke-secret $(DK_RUN) && echo "smoke-containers: ok"
+
+# Phase 15 against the real Docker: a throwaway Compose project of Postgres, Redis, RabbitMQ,
+# Nginx and two services (tests/docker/compose.yml) under build/docker, the links and the stats
+# checked by docker_check, then taken down whatever the outcome. Pulls the images the first time.
+docker: debug
+	@mkdir -p build/docker
+	@cp tests/docker/compose.yml build/docker/compose.yml
+	docker compose -p wye-docker-check -f build/docker/compose.yml up -d
+	@build/debug/docker_check wye-docker-check; status=$$?; \
+	docker compose -p wye-docker-check -f build/docker/compose.yml down; exit $$status
 
 # Phase 14's exit criterion against a real PostgreSQL. Needs initdb, pg_ctl and postgres on
 # the PATH (Homebrew's postgresql@16 or later); the throwaway cluster of the last run is in

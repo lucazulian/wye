@@ -24,5 +24,7 @@
     <true/>
     <key>LSApplicationCategoryType</key>
     <string>public.app-category.developer-tools</string>
+    <key>NSMicrophoneUsageDescription</key>
+    <string>Wye records from the microphone only while you dictate or give a voice command.</string>
 </dict>
 </plist>

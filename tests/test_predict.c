@@ -2,7 +2,7 @@
 // a scripted server, and the setup of the server.
 #include "test.h"
 
-#include "ai/http.h"
+#include "net/http.h"
 #include "display/display_map.h"
 #include "platform/os.h"
 #include "platform/process.h"

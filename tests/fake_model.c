@@ -8,7 +8,7 @@
 // What it answers depends on what the last message of the person says:
 // "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp",
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
-// "hang", "slow". Requests are checked, and one that the real service would
+// "hang", "slow", "markdown". Requests are checked, and one that the real service would
 // refuse is refused here with a 400 that says why.
 //
 // It also stands in for llama-server (edit predictions): /health, and
@@ -409,6 +409,20 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         message_end(&b, "end_turn");
         piece = 1;
         delay = 1;
+    } else if (has(said, "markdown")) {
+        // Everything the panel draws from Markdown, for a look at it.
+        message_start(&b);
+        text_block(&b, &index,
+                   "## Two commits\n\nThe changes are **two** and *independent*, see "
+                   "[the guide](AGENTS.md) and `src/app/agent.c`.\n\n"
+                   "1. The font of the keys\n2. ~~Nothing else~~\n\n"
+                   "- [x] tested\n- [ ] documented\n\n"
+                   "> A quote that says why.\n\n"
+                   "```c\nstatic int depth = 0; // how deep\n```\n\n"
+                   "```diff\n context\n-old line\n+new line\n```\n\n"
+                   "| Key | Value |\n| --- | ---: |\n| font | 12 |\n\n"
+                   "![a picture](pic.png)\n\n---\n\nDone.");
+        message_end(&b, "end_turn");
     } else if (has(said, "say hello")) {
         message_start(&b);
         text_block(&b, &index, "Hello, w\xC3\xB6rld \xE2\x9C\x93");

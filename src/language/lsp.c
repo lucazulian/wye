@@ -7,6 +7,7 @@
 #include "language/rpc.h"
 #include "platform/os.h"
 #include "platform/process.h"
+#include "telemetry/telemetry.h"
 #include "text/patch.h"
 
 #include <errno.h>
@@ -55,7 +56,7 @@ static const struct {
     {"javascript", "typescript", false, NULL, NULL},
     {"bash", "bash-language-server", false, NULL, NULL},
     {"awk", "awk-language-server", false, NULL, NULL},
-    {"elixir", "elixir-ls", true, NULL, NULL},
+    {"elixir", "expert", true, NULL, NULL},
     {"erlang", "elp", true, NULL, NULL},
     {"lua", "lua-language-server", false, NULL, NULL},
     {"haskell", "haskell-language-server", true, NULL, NULL},
@@ -97,6 +98,8 @@ typedef struct Pending {
     BufferSnapshot at;
     usize edits; // text edits of the document when it was sent
     u64 epoch;
+    u64 sent_ns;     // from tel_now: 0 while metrics are off
+    char method[40]; // for its latency, without "textDocument/"
 } Pending;
 
 typedef struct ParseJob {
@@ -447,10 +450,12 @@ static bool request_begin(LspDoc *doc, const char *method, Message *m, u64 *id) 
     return true;
 }
 
-static u64 request_end(LspDoc *doc, Message *m, u64 id, LspCallback fn, void *user, u64 tag) {
+static u64 request_end(LspDoc *doc, const char *method, Message *m, u64 id, LspCallback fn,
+                       void *user, u64 tag) {
     LspServer *s = doc->server;
     message_send(s, m);
     Pending p = {.id = id,
+                 .sent_ns = tel_now(),
                  .doc = doc,
                  .fn = fn,
                  .user = user,
@@ -458,6 +463,8 @@ static u64 request_end(LspDoc *doc, Message *m, u64 id, LspCallback fn, void *us
                  .at = buf_snapshot(doc->buf),
                  .edits = buf_text_edit_count(doc->buf),
                  .epoch = s->mgr->epoch};
+    if (!strncmp(method, "textDocument/", 13)) method += 13;
+    snprintf(p.method, sizeof p.method, "%s", method);
     array_push(&s->pending, p);
     return id;
 }
@@ -478,7 +485,7 @@ u64 lsp_request_doc(LspDoc *doc, const char *method, LspExtra extra, LspCallback
     json_end_object(&m.w);
     write_extra(&m.w, extra);
     json_end_object(&m.w);
-    return request_end(doc, &m, id, fn, user, tag);
+    return request_end(doc, method, &m, id, fn, user, tag);
 }
 
 u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, LspCallback fn,
@@ -493,7 +500,7 @@ u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, 
     write_position(&m.w, buf_text(doc->buf), offset, doc->server->utf8);
     write_extra(&m.w, extra);
     json_end_object(&m.w);
-    return request_end(doc, &m, id, fn, user, tag);
+    return request_end(doc, method, &m, id, fn, user, tag);
 }
 
 u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
@@ -508,7 +515,7 @@ u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspEx
     write_range(&m.w, buf_text(doc->buf), start, end, doc->server->utf8);
     write_extra(&m.w, extra);
     json_end_object(&m.w);
-    return request_end(doc, &m, id, fn, user, tag);
+    return request_end(doc, method, &m, id, fn, user, tag);
 }
 
 u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
@@ -517,7 +524,7 @@ u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, 
     u64 id;
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_write_value(&m.w, params);
-    return request_end(doc, &m, id, fn, user, tag);
+    return request_end(doc, method, &m, id, fn, user, tag);
 }
 
 void lsp_cancel(LspDoc *doc, u64 id) {
@@ -892,10 +899,13 @@ static void server_crashed(LspServer *s) {
         last_words(s, why, sizeof why);
         say(s->mgr, "%s keeps stopping%s%s; \"Restart language servers\" tries again", s->name,
             *why ? ": " : "", why);
+        tel_event(TEL_ERROR, TEL_LSP, "%s keeps stopping; given up", s->name);
         return;
     }
     s->restart_ns = now + (500000000ull << s->crashes); // 1 s, 2 s, 4 s...
     say(s->mgr, "%s stopped; restarting", s->name);
+    tel_count(TEL_LSP, "server crashes", 1);
+    tel_event(TEL_WARN, TEL_LSP, "%s stopped (%u in a row); restarting", s->name, s->crashes);
 }
 
 static void shutdown_server(LspServer *s) {
@@ -1051,12 +1061,23 @@ static void on_message(LspServer *s, const JsonValue *v, Arena **arena) {
                 server_reset(s, 0);
                 s->state = SERVER_FAILED;
                 say(s->mgr, "%s: %.*s", s->name, (int)MIN(why.len, 400), why.ptr);
+                tel_event(TEL_ERROR, TEL_LSP, "%s refused to start", s->name);
             } else {
+                char name[TEL_NAME_MAX];
+                snprintf(name, sizeof name, "%s start", s->name);
+                tel_record_since(TEL_LSP, name, s->started_ns);
+                tel_event(TEL_INFO, TEL_LSP, "%s ready", s->name);
                 initialized(s, json_get(v, "result"), arena);
             }
             return;
         }
         Str why = error ? json_str(json_get(error, "message"), S("request failed")) : S("");
+        if (p.sent_ns) {
+            char name[TEL_NAME_MAX];
+            snprintf(name, sizeof name, "%s %s", s->name, p.method);
+            tel_record_since(TEL_LSP, name, p.sent_ns);
+            if (error) tel_count(TEL_LSP, "request errors", 1);
+        }
         deliver(s, &p, arena, error ? NULL : json_get(v, "result"), why);
         return;
     }

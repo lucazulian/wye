@@ -110,6 +110,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-lsp` | Language server features, against a scripted server |
 | `make smoke-menus` | The menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | The image viewer, the Markdown preview and the SVG preview |
+| `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
 | `make smoke-search` | A replacement across 20 files, reviewed in one tab |
 | `make smoke-terminal` | A shell, `vi` and a task in the terminal panel |
 | `make smoke-git` | Staging, commits and branches on a temporary repository |
@@ -119,8 +120,10 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
 | `make smoke-predict` | Edit predictions from a scripted local model |
+| `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
 | `make smoke-ext` | An extension brings a language, a theme and a command |
 | `make smoke-db` | The Database panel, a table and a SQL console, against a scripted server |
+| `make smoke-containers` | The Containers tab against a scripted Docker serving 34 containers in 9 projects: the graph, a stop from the context menu, the detail, the logs, a removal declined |
 
 ### Checks that need something outside the repository
 
@@ -129,6 +132,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make lsp` | Checks the language server client on Wye's own sources | `clangd` on the `PATH` |
 | `make dap` | Checks the debugger on a program made to crash, then in the editor | `lldb-dap` (Xcode, or LLVM 18 and later) and a window server |
 | `make pg` | Checks data sources against a real PostgreSQL started for the run, in `build/pg/cluster`; takes a little over a minute | `initdb`, `pg_ctl` and `postgres` on the `PATH` |
+| `make docker` | Brings up a throwaway Compose project (Postgres, Redis, RabbitMQ, Nginx and two services, `tests/docker/compose.yml`) as `wye-docker-check`, checks the links and the stats the Containers tab's engine finds, then takes it down; pulls the images the first time | Docker running, the `docker` program, network the first time |
 | `make servers` | Downloads every language server Wye knows into `build/servers` (about 600 MB) and checks that each starts | Network |
 | `make predict MODEL=sweep-1.5b` | Runs the edit prediction cases of `tests/data/predict/cases` against a real model; downloads `llama-server` and the model into `build/predict` (1.5 GB, or 5.1 GB for `MODEL=zeta-2.1`) | Network |
 

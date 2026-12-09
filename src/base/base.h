@@ -38,6 +38,8 @@ __extension__ typedef unsigned __int128 u128;
 #endif
 
 WYE_NORETURN void wye_panic(const char *file, int line, const char *msg);
+// The last failed assertion as "file:line: cond", or "": for crash reports.
+const char *wye_panic_message(void);
 
 // ASSERT is always on: the fuzzers rely on it to turn broken invariants into crashes.
 #define ASSERT(cond) ((cond) ? (void)0 : wye_panic(__FILE__, __LINE__, #cond))

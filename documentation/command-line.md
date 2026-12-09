@@ -38,6 +38,7 @@ as a new file.
 | `--bench SECONDS` | Scroll through the file for `SECONDS`, print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
+| `--bench-containers` | With `--bench`: open the Containers tab on a generated scene of 200 containers in 20 projects (no Docker needed) and alternate between the overview and zoom 1 |
 | `--continuous` | Redraw on every display refresh, even when nothing changes |
 | `--no-vsync` | Do not wait for the display between frames (for measurements). With Metal a hidden window is still held to the display's rate |
 
@@ -145,10 +146,13 @@ nobody saved, and says how many.
 | `WYE_IGNORE_INSTALLED_SERVERS` | `wye` | When set, language servers found on the `PATH` are ignored and the downloaded ones are used (used by `make servers`) |
 | `ANTHROPIC_API_KEY` | `wye` | The model key. `ai.api_key_env` names the variable; the default is `ANTHROPIC_API_KEY`, or `OPENAI_API_KEY` with the `openai`, `openai-compatible` and `ollama` providers. See [AI agent](ai-agent.md) |
 | `PGPASSFILE` | `wye` | The PostgreSQL password file. Default `~/.pgpass`. See [Data sources](data-sources.md) |
+| `DOCKER_HOST` | `wye` | Where the Containers tab finds Docker, when it is `unix://` and the setting `containers.host` is empty. See [Containers](containers.md) |
+| `DOCKER_CONFIG`, `DOCKER_CONTEXT` | `wye` | Where Docker's `config.json` and contexts are, and which context is current, for the Containers tab |
+| `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for |
 | `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long |
 
 Some settings name an environment variable of your choosing: `ai.api_key_env` for the model
-key, `"password": "$NAME"` in a data source, and values written `"$NAME"` in the environment
+key, `voice.api_key_env` for a transcription service, `"password": "$NAME"` in a data source, and values written `"$NAME"` in the environment
 of an agent. Wye reads those variables too.
 
 Never put a key in a file. Start Wye with 1Password instead:
@@ -191,11 +195,16 @@ one command per frame, and the editor keeps running when the script ends; finish
 | `menu PATH` | Chooses a menu bar item by its titles: `menu Edit > Lines > Sort Lines`. Fails if the item is disabled |
 | `action NAME` | Runs a named action, as the command palette does. See [Commands and menus](commands-and-menus.md) |
 | `wait MS` | Lets `MS` milliseconds pass |
-| `wait-for TEXT` | Waits until the active file contains `TEXT`, for 20 seconds at most. `\n` is a line break |
+| `wait-for TEXT` | Waits until the active file contains `TEXT`, for 20 seconds at most. `\n` is a line break. On a terminal tab, its screen and scrollback count |
 | `wait-debug TEXT` | The same, on the debugger's state as text |
 | `wait-db TEXT` | The same, on the state of the Database panel, the active grid and the Output tab |
 | `debug-state PATH` | Writes the debugger's state as text to a file |
 | `db-state PATH` | Writes the data sources' state as text to a file |
+| `wait-docker TEXT` | The same as `wait-for`, on the Containers tab's state: boxes, cards with their state and position, links with their kind, the selection, the detail. It never holds an environment value |
+| `docker-state PATH` | Writes that state as text to a file |
+| `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that voice input hears instead of the microphone, from the next recording on |
+| `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
+| `voice-state PATH` | Writes voice input's state as text to a file |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
 | `shot PATH` | Saves a screenshot (BMP) of the next frame once nothing is moving |
 | `quit` | Exits without asking about unsaved files |

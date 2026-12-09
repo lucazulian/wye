@@ -1,6 +1,6 @@
 #include "predict/predict.h"
 
-#include "ai/http.h"
+#include "net/http.h"
 #include "base/array.h"
 
 #include <stdio.h>

@@ -79,8 +79,13 @@ Note *transcript_find(Transcript *t, Str id) {
     return NULL;
 }
 
+void note_free(Note *n) {
+    array_free(&n->text);
+    array_free(&n->detail);
+}
+
 void transcript_clear(Transcript *t) {
-    for (usize i = 0; i < t->notes.len; i++) array_free(&t->notes.items[i].text);
+    for (usize i = 0; i < t->notes.len; i++) note_free(&t->notes.items[i]);
     array_free(&t->notes);
     t->revision++;
 }
@@ -155,6 +160,12 @@ Str transcript_markdown(const Transcript *t, Arena *arena) {
             put_cstr(&out, "- ");
             put_str(&out, text);
             if (n->status == NOTE_FAILED) put_cstr(&out, " (failed)");
+            if (n->detail.len) {
+                // Under the item, apart from the list.
+                put_cstr(&out, "\n\n");
+                put_str(&out, (Str){(const char *)n->detail.items, n->detail.len});
+                put_cstr(&out, "\n");
+            }
             break;
         case NOTE_THOUGHT:
             // Each line quoted, so that the thought stays apart from the answer.
@@ -503,7 +514,7 @@ bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiImage *i
     }
     Transcript *t = &a->transcript;
     while (t->notes.len > note) {
-        array_free(&array_last(&t->notes).text);
+        note_free(&array_last(&t->notes));
         t->notes.len--;
     }
     t->revision++;
@@ -586,7 +597,7 @@ static bool worth_retrying(int status) {
 // Takes back what this request had written so far.
 static void forget_answer(AiAgent *a) {
     while (a->transcript.notes.len > a->answer_note) {
-        array_free(&array_last(&a->transcript.notes).text);
+        note_free(&array_last(&a->transcript.notes));
         a->transcript.notes.len--;
     }
     a->transcript.revision++;

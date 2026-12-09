@@ -1,0 +1,40 @@
+box ANALYTICS / STAGING count=5
+box CHAT / DEV count=5
+box EDGE / PROD count=2
+box MONITORING / PROD count=4
+box SHOP / PROD count=6
+box auth count=3
+box blog count=3
+box docs count=4
+box proxy count=2
+link analytics-collector-1 -> analytics-clickhouse-1 database clickhouse
+link analytics-collector-1 -> analytics-kafka-1 broker broker
+link analytics-grafana-1 -> analytics-clickhouse-1 database clickhouse
+link analytics-ingest-1 -> analytics-kafka-1 broker broker
+link auth-keycloak-1 -> auth-auth-db-1 database auth-db
+link auth-oauth2-proxy-1 -> auth-keycloak-1 other keycloak
+link blog-site-1 -> blog-memcached-1 cache memcached
+link blog-site-1 -> blog-mysql-1 database mysql
+link chat-app-1 -> chat-cache-1 cache cache
+link chat-app-1 -> chat-db-1 database db
+link chat-app-1 -> chat-nats-1 broker broker
+link chat-backup-1 -> chat-db-1 database db
+link docs-api-1 -> docs-mongo-1 database mongo
+link docs-api-1 -> docs-search-1 other search
+link docs-docs-site-1 -> docs-api-1 other api
+link edge-acme-companion-1 -> edge-nginx-proxy-1 proxy nginx-proxy
+link edge-nginx-proxy-1 -> blog-site-1 other upstream
+link edge-nginx-proxy-1 -> shop-web-1 other upstream
+link monitoring-prometheus-1 -> monitoring-alertmanager-1 other alertmanager
+link monitoring-prometheus-1 -> monitoring-cadvisor-1 other cadvisor
+link monitoring-prometheus-1 -> monitoring-node-exporter-1 other node-exporter
+link proxy-traefik-1 -> docs-api-1 other upstream
+link proxy-traefik-1 -> docs-docs-site-1 proxy upstream
+link proxy-traefik-1 -> monitoring-prometheus-1 other upstream
+link proxy-traefik-1 -> proxy-whoami-1 other upstream
+link shop-backend-1 -> shop-postgres-1 database postgres
+link shop-backend-1 -> shop-rabbitmq-1 broker broker
+link shop-backend-1 -> shop-redis-1 cache redis
+link shop-web-1 -> shop-backend-1 other backend
+link shop-worker-1 -> shop-postgres-1 database postgres
+link shop-worker-1 -> shop-rabbitmq-1 broker broker

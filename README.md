@@ -7,10 +7,13 @@ first line: the text buffer is a CRDT, positions are anchors, and every edit is 
 operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
 [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
 agent workspace features of Delta, and is not implemented.
+[docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md), a Docker and Compose graph, was built as
+phase 15.
 
 Phases 0 to 9 are done; the debugger, network collaboration, the AI agent, edit predictions,
-extensions, the review and data sources are built and tested by machine, some not yet with a
-real counterpart (see the table). Today Wye is a code editor with a project workspace:
+extensions, the review, data sources and containers are built and tested by machine, some not
+yet with a real counterpart (see the table). Today Wye is a code editor with a project
+workspace:
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, settings, keymap and themes in files.
@@ -24,11 +27,13 @@ real counterpart (see the table). Today Wye is a code editor with a project work
   search and replace in one editable tab, image, Markdown and SVG previews.
 - **Tools**: a terminal, tasks, git (staging, commits, branches, blame), a review of a change
   against any base with comments, a debugger (Debug Adapter Protocol), PostgreSQL data sources
-  (a Database panel, table grids, SQL consoles).
+  (a Database panel, table grids, SQL consoles), and the Docker containers of the machine as a
+  graph by Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
   that cannot read the traffic, an AI agent that proposes multi-file changes reviewed hunk by
-  hunk (with MCP servers and external agents), edit predictions from a local model, and
-  extensions in WebAssembly that bring languages, themes and commands.
+  hunk (with MCP servers and external agents), edit predictions from a local model, voice
+  input (dictation and spoken commands through Whisper on the machine), and extensions in
+  WebAssembly that bring languages, themes and commands.
 
 | Phase | Document | State |
 | --- | --- | --- |
@@ -47,9 +52,11 @@ real counterpart (see the table). Today Wye is a code editor with a project work
 | 11 | [Collaboration over the network](docs/phase-11-collaboration.md) | built; checked with five processes on one machine, not yet between two networks |
 | 12 | [AI agent](docs/phase-12-ai.md) | built and tested with a scripted model; not yet run with a real one |
 | 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
+| 12b | [Voice input](docs/phase-12b-voice-input.md) | built; checked with a scripted whisper-server, and with real whisper-servers (Homebrew's and one Wye built) and synthetic speech; not yet with a real microphone |
 | 13 | [Extensions](docs/phase-13-extensions.md) | done |
 | G1-G4 | [Review](docs/phase-g1-g4-review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
 | 14 | [Data sources](docs/phase-14-data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
+| 15 | [Containers](docs/phase-15-containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
 
 ## Documentation
 
@@ -66,8 +73,9 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, terminal and tasks, git, review, debugger, data sources, collaboration, AI agent,
-edit predictions, extensions) are listed in [documentation/README.md](documentation/README.md).
+servers, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
+collaboration, AI agent, edit predictions, extensions) are listed in
+[documentation/README.md](documentation/README.md).
 How each part is designed and verified is in [docs/](docs), one document per phase.
 
 ## Building
@@ -94,6 +102,7 @@ make smoke           # drive the app with scripted input under ASan + UBSan (nee
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
 make smoke-preview   # the image viewer, the Markdown preview and the SVG preview
+make smoke-keycast   # the keystrokes overlay: keys shown, toggled, faded, its settings
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi and a task
 make smoke-git       # staging, commits and branches on a temporary repository
@@ -103,10 +112,13 @@ make smoke-debug     # breakpoints, stepping and variables, with a scripted debu
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
+make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-ext       # an extension brings a language, a theme and commands
 make smoke-db        # the Database panel, a table and a SQL console, against a scripted server
+make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
 make collab-soak     # five processes typing at each other (DURATION=seconds)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
+make docker          # the Containers tab's engine against the real Docker, on a throwaway project
 make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
 make lsp             # check the language server client with the installed clangd
 make dap             # check the debugger with the installed lldb-dap
@@ -128,6 +140,7 @@ build/release/wye --host /tmp/s file            # share a file with a second wye
 build/release/wye-relay --port 4747             # a relay for collaboration over the network
 build/release/wye-host --relay HOST:4747 .      # share a folder without a window; prints an invitation
 build/release/wye --bench 10 big-file.c         # auto-scroll, print frame statistics
+build/release/wye --bench 10 --bench-containers . # the Containers tab on 200 generated containers
 build/release/wye --hidden --script s.txt .     # feed scripted input (for checks)
 ```
 
@@ -152,6 +165,7 @@ parse is reported in the status bar.
 | `themes/NAME.json` | Your themes | | [Themes](documentation/themes.md) |
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |
 | `extensions/` | Installed extensions | | [Extensions](documentation/extensions.md) |
+| `containers/layout.json` | Where you dragged cards of the Containers tab (positions only) | | [Containers](documentation/containers.md) |
 
 A project can add its own `.wye/tasks.json`, `.wye/debug.json` and `.wye/data_sources.json`;
 there are no per-project settings. Nothing a project defines (its servers, tasks, extensions
@@ -174,14 +188,28 @@ A short `settings.json`:
         "go": { "use_tabs": true, "format_on_save": true },
     },
     "keystrokes": true, // show the keys being pressed, for screencasts
+    "tabs": { "font_size": 12, "close_button": "hover" },
+    "terminal": { "font": "Iosevka" },
+    "wrap_guides": [80],
+    "theme_overrides": { "tab_bar": "#1e2127", "pane_divider": "#3e4451" },
 }
 ```
 
+Most of the look can be changed: tabs, the file tree, the status bar and terminals
+each take a font and a size of their own (`tabs`, `file_tree`, `status_bar`, `terminal`), and
+a theme has a color for each part of the window (tab bar, borders, status bar, popups, gutter,
+git, diagnostics, the terminal's ANSI colors) that follows a general color unless it is named.
+The gutter, scrolling, scroll bars, the tabs' cross and the terminal's cursor have settings of
+their own, and `theme` can name a light and a dark theme that follow the system;
+see [documentation/settings.md](documentation/settings.md#parts-of-the-window) and
+[documentation/themes.md](documentation/themes.md#derived-colors).
+
 [docs/settings.example.jsonc](docs/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`), git
-(`inline_blame`), the review (`review`), collaboration (`collab`), the agent (`ai`,
-`mcp_servers`, `agents`), edit predictions (`edit_predictions`) and data sources
-(`data_sources`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`inline_blame`), the project scan (`file_scan_exclusions`,
+`file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
+`mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
+(`data_sources`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -213,10 +241,13 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes,
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
-src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP
+src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes
+src/ai         model providers, tools, MCP, agent loop, ACP
 src/predict    edit predictions: history, prompt, engine, models, llama-server
+src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/ext        WebAssembly interpreter, extension loader
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings
+src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`), scripted stand-ins (fake_*.c)

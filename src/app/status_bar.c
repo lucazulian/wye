@@ -35,18 +35,18 @@ static f32 icon_item(App *app, f32 x, UiIcon icon, Color color, const char *acti
 // Text that ends at `right`; returns where it starts.
 static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color, const char *action,
                         const char *tip) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 6), w = ceilf(text_width(app->ui_fonts, text)) + 2 * pad, x = right - w;
+    FontMetrics m = fontset_metrics(app->status_fonts);
+    f32 pad = px(app, 6), w = ceilf(text_width(app->status_fonts, text)) + 2 * pad, x = right - w;
     if (x < min_x) return right; // no room in a narrow window
     if (action) add_item(app, x, w, action, tip);
-    draw_text(app->renderer, app->ui_fonts, text, x + pad,
+    draw_text(app->renderer, app->status_fonts, text, x + pad,
               app->status_rect.y + px(app, 4) + m.baseline, color, x, right);
     return x;
 }
 
 static f32 text_item(App *app, f32 right, f32 min_x, Str text, const char *action,
                      const char *tip) {
-    return colored_item(app, right, min_x, text, g_theme.inlay, action, tip);
+    return colored_item(app, right, min_x, text, g_theme.status_bar_text, action, tip);
 }
 
 // The model of the edit predictions and its last numbers: in full, or short when the
@@ -56,35 +56,62 @@ static f32 predict_item(App *app, f32 right, f32 min_x) {
         int tone = 0;
         Str text = str_from_cstr(predict_status_text(app, narrow, &tone));
         if (!text.len) return right;
-        Color color = tone == 2 ? g_theme.bad : tone == 1 ? g_theme.dim : g_theme.inlay;
+        Color color = tone == 2 ? g_theme.bad : tone == 1 ? g_theme.dim : g_theme.status_bar_text;
         f32 x = colored_item(app, right, min_x, text, color, "prediction-menu", "Edit Predictions");
         if (x < right) return x;
     }
     return right;
 }
 
+// Voice input: what it is doing, red while it records. Nothing when it is off.
+static f32 voice_item(App *app, f32 right, f32 min_x) {
+    int tone = 0;
+    Str text = str_from_cstr(voice_status_text(app, &tone));
+    if (!text.len) return right;
+    Color color = tone == 2 ? g_theme.bad : tone == 1 ? g_theme.dim : g_theme.status_bar_text;
+    return colored_item(app, right, min_x, text, color, "voice-menu", "Voice Input");
+}
+
 // How many problems of a kind, after its icon.
 static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->status_fonts);
     char text[16];
     snprintf(text, sizeof text, "%u", count);
     ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, px(app, 20), app->status_rect.h}, color);
-    return draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), x + px(app, 21),
+    return draw_text(app->renderer, app->status_fonts, str_from_cstr(text), x + px(app, 21),
                      app->status_rect.y + px(app, 4) + m.baseline, g_theme.text, 0,
                      (f32)app->fb_w) +
            px(app, 6);
 }
 
+// The agent's icon says what its threads do, for when its panel is not in view:
+// it pulses towards the accent while one works, and is the warning color while
+// one waits for an answer.
+static Color agent_icon_color(App *app, Color base) {
+    switch (agent_activity(app)) {
+    case AGENT_ASKING:
+        return g_theme.warn;
+    case AGENT_WORKING: {
+        f32 t = agent_pulse(app);
+        Color c = g_theme.accent;
+        return (Color){base.r + (c.r - base.r) * t, base.g + (c.g - base.g) * t,
+                       base.b + (c.b - base.b) * t, base.a + (c.a - base.a) * t};
+    }
+    default:
+        return base;
+    }
+}
+
 void status_bar_draw(App *app) {
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->status_fonts);
     RectF s = app->status_rect;
     app->status_count = 0;
-    gfx_rect(r, s, g_theme.panel);
-    gfx_rect(r, (RectF){s.x, s.y, s.w, MAX(1, px(app, 1))}, g_theme.gutter_line);
+    gfx_rect(r, s, g_theme.status_bar);
+    gfx_rect(r, (RectF){s.x, s.y, s.w, MAX(1, px(app, 1))}, g_theme.status_bar_border);
     ArenaMark scratch = scratch_begin(NULL);
     Tab *tab = app_active_tab(app);
-    Color plain = g_theme.inlay, on = g_theme.accent;
+    Color plain = g_theme.status_bar_text, on = g_theme.accent;
 
     // Left: panels and search.
     f32 x = s.x + px(app, 6);
@@ -99,8 +126,9 @@ void status_bar_draw(App *app) {
                       "debugger-panel", "Debugger Panel");
         x = icon_item(app, x, UI_PEOPLE, app_side_shown(app, SIDE_COLLAB) ? on : plain,
                       "collab-panel", "Collab Panel");
-        x = icon_item(app, x, UI_SPARK, app_side_shown(app, SIDE_AGENT) ? on : plain, "agent-panel",
-                      "Agent Panel");
+        x = icon_item(app, x, UI_SPARK,
+                      agent_icon_color(app, app_side_shown(app, SIDE_AGENT) ? on : plain),
+                      "agent-panel", "Agent Panel");
         x = icon_item(app, x, UI_DATABASE, app_side_shown(app, SIDE_DATABASE) ? on : plain,
                       "database-panel", "Database Panel");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
@@ -127,8 +155,8 @@ void status_bar_draw(App *app) {
         lsp_problem_counts(app->lsp, &errors, &warnings);
         StatusItem *it = add_item(app, x, px(app, 26), "problems", "Problems");
         f32 start = x;
-        if (errors) x = count_item(app, x, UI_ERROR, g_theme.bad, errors);
-        if (warnings) x = count_item(app, x, UI_WARNING, g_theme.warn, warnings);
+        if (errors) x = count_item(app, x, UI_ERROR, g_theme.diagnostic_error, errors);
+        if (warnings) x = count_item(app, x, UI_WARNING, g_theme.diagnostic_warning, warnings);
         if (!errors && !warnings) {
             ui_icon_draw(app, UI_CHECK, (RectF){x, s.y, px(app, 26), s.h}, plain);
             x += px(app, 26);
@@ -139,13 +167,16 @@ void status_bar_draw(App *app) {
 
     // Right, from the edge inwards.
     f32 meter_right = s.x + s.w - px(app, 8), top = s.y + px(app, 2);
-    f32 meter_left =
-        meter_draw(&app->meter, r, app->ui_fonts, meter_right, top, app->scale, FRAME_BUDGET_MS);
+    f32 meter_left = meter_draw(&app->meter, r, app->status_fonts, meter_right, top, app->scale,
+                                FRAME_BUDGET_MS);
     f32 usage_right = meter_left - px(app, 6);
-    f32 usage_left = usage_draw(&app->usage, r, app->ui_fonts, usage_right, top, app->scale);
+    f32 usage_left = usage_draw(&app->usage, r, app->status_fonts, usage_right, top, app->scale);
     f32 right = usage_left - px(app, 6);
+    f32 tel_left = telemetry_status_item(
+        app, right, top, fontset_metrics(app->status_fonts).line_height + px(app, 6));
+    if (tel_left < right) right = tel_left - px(app, 6);
     // Both open the performance panel; outlined under the pointer and while it is open.
-    f32 pill_h = fontset_metrics(app->ui_fonts).line_height + px(app, 6);
+    f32 pill_h = fontset_metrics(app->status_fonts).line_height + px(app, 6);
     RectF pills[2] = {{meter_left, top, meter_right - meter_left, pill_h},
                       {usage_left, top, usage_right - usage_left, pill_h}};
     for (int i = 0; i < 2; i++) {
@@ -165,9 +196,14 @@ void status_bar_draw(App *app) {
                   "Terminal Panel");
     }
     right = predict_item(app, right, min_x + px(app, 120));
+    right = voice_item(app, right, min_x + px(app, 120));
     char text[160];
-    if (tab && tab->kind == TAB_GRID) {
-        // The grid says what it holds in its own toolbar.
+    // Once the Containers tab has been opened: running over all, and a way back to it.
+    if (containers_status_text(app, text, sizeof text))
+        right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
+    if (tab &&
+        (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER)) {
+        // The grid and the graph say what they hold in their own bars.
     } else if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);
         if (text[0]) right = text_item(app, right, min_x, str_from_cstr(text), NULL, NULL);
@@ -212,10 +248,10 @@ void status_bar_draw(App *app) {
     f32 pad = px(app, 6), room = right - px(app, 10) - x;
     if (note.len && room > px(app, 20)) {
         if (problem.len) {
-            f32 w = MIN(ceilf(text_width(app->ui_fonts, note)) + 2 * pad, room);
+            f32 w = MIN(ceilf(text_width(app->status_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
-        draw_text(r, app->ui_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
+        draw_text(r, app->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
                   x + room);
     }
     scratch_end(scratch);
@@ -242,9 +278,9 @@ void status_bar_draw_tip(App *app) {
     f32 h = m.line_height + px(app, 8);
     f32 x = CLAMP(it->rect.x, px(app, 4), MAX((f32)app->fb_w - w - px(app, 4), px(app, 4)));
     RectF box = {roundf(x), app->status_rect.y - h - px(app, 4), w, h};
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(app->renderer, box, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(app->renderer, box, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.popup_border);
     draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), box.x + pad,
               box.y + px(app, 4) + m.baseline, g_theme.text, box.x, box.x + w);
 }
@@ -304,6 +340,7 @@ void act_status(App *app, int what, int b) {
 
 void perf_toggle(App *app) {
     app->perf_open = !app->perf_open;
+    if (app->perf_open) app->tel.open = false; // the two panels take the same place
     app->dirty = true;
 }
 

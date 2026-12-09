@@ -134,4 +134,46 @@ wait 400
 key cmd-v
 key cmd-s
 wait 300
+# more than eight threads at once, each with its own message: the last one
+# holds only its own
+action agent-new-thread
+text thread 03\n
+wait 100
+action agent-new-thread
+text thread 04\n
+wait 100
+action agent-new-thread
+text thread 05\n
+wait 100
+action agent-new-thread
+text thread 06\n
+wait 100
+action agent-new-thread
+text thread 07\n
+wait 100
+action agent-new-thread
+text thread 08\n
+wait 100
+action agent-new-thread
+text thread 09\n
+wait 100
+action agent-new-thread
+text thread 10\n
+wait 100
+action agent-new-thread
+text thread 11\n
+wait 100
+action agent-new-thread
+text thread 12\n
+wait 800
+shot @DIR@/threads.bmp
+wait 50
+action agent-copy-thread
+key cmd-p
+text threads.txt
+key enter
+wait 400
+key cmd-v
+key cmd-s
+wait 300
 quit

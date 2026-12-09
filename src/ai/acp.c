@@ -1,6 +1,9 @@
 #include "ai/acp.h"
-
+#include "base/base64.h"
+#include "base/sha256.h"
+#include "base/utf8.h"
 #include "platform/os.h"
+#include "text/diff.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -41,6 +44,7 @@ struct AcpAgent {
     RateMeter meter; // of the turn under way
     u64 chars_done;  // written in the turns before
     f64 last_rate;
+    char image_dir[512]; // where the pictures it shows are written; empty when there is none
 };
 
 static char *dup_str(Str s) {
@@ -74,6 +78,10 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
     a->started_ns = os_now_ns();
     a->models.current = -1;
     a->model_wanted = -1;
+    const char *tmp = getenv("TMPDIR");
+    snprintf(a->image_dir, sizeof a->image_dir, "%s/wye-agent-images",
+             tmp && tmp[0] ? tmp : "/tmp");
+    if (!os_make_dir(a->image_dir)) a->image_dir[0] = 0;
     if (!argv || !argv[0] ||
         !rpc_peer_start(&a->peer, argv, env_vars, env->root, log, wake, user)) {
         failed(a, "the agent's program cannot be started");
@@ -547,19 +555,313 @@ static void ask_permission(AcpAgent *a, const JsonValue *id, const JsonValue *pa
     a->transcript.revision++;
 }
 
+// --- what the agent shows, as Markdown ----------------------------------------------------------
+
+#define IMAGE_BYTES_MAX (20u << 20) // a picture bigger than this is not kept
+#define TOOL_LINES_MAX 20           // lines of a tool's output shown under its call
+#define DIFF_LINES_MAX 60           // lines of one diff
+#define DIFF_CONTEXT 2              // unchanged lines around each change
+
+// A link's text: one line, without the brackets that would end it.
+static Str link_label(Arena *arena, Str s) {
+    char *out = arena_push(arena, s.len + 1, 1);
+    usize n = 0;
+    for (usize i = 0; i < s.len; i++) {
+        char c = s.ptr[i];
+        if (n >= 200 && utf8_is_boundary((u8)c)) break;
+        if (c == '[' || c == ']') continue;
+        out[n++] = c == '\n' || c == '\r' || c == '\t' ? ' ' : c;
+    }
+    return (Str){out, n};
+}
+
+// A destination between angle brackets, which allows spaces; one that would
+// break out of them is not linked.
+static bool linkable(Str uri) {
+    if (!uri.len || uri.len > 2000) return false;
+    for (usize i = 0; i < uri.len; i++)
+        if (uri.ptr[i] == '<' || uri.ptr[i] == '>' || uri.ptr[i] == '\n' || uri.ptr[i] == '\r')
+            return false;
+    return true;
+}
+
+static Str link_to(Arena *arena, Str label, Str uri) {
+    label = link_label(arena, label);
+    if (!linkable(uri)) return label;
+    return str_fmt(arena, "[%.*s](<%.*s>)", STR_ARG(label.len ? label : uri), STR_ARG(uri));
+}
+
+static Str base_name(Str path) {
+    while (path.len > 1 && path.ptr[path.len - 1] == '/') path.len--;
+    usize at = path.len;
+    while (at > 0 && path.ptr[at - 1] != '/') at--;
+    return str_sub(path, at, path.len);
+}
+
+// The language of a fence, from a name's extension: "a/b.py" -> "py".
+static Str fence_language(Str uri) {
+    Str name = base_name(uri);
+    usize dot = name.len;
+    while (dot > 0 && name.ptr[dot - 1] != '.') dot--;
+    if (!dot || dot == name.len || name.len - dot > 12) return S("");
+    Str ext = str_sub(name, dot, name.len);
+    for (usize i = 0; i < ext.len; i++) {
+        char c = ext.ptr[i];
+        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')))
+            return S("");
+    }
+    return ext;
+}
+
+// Backticks enough to open a fence that the text cannot close.
+static Str fence_for(Arena *arena, Str text) {
+    usize longest = 0, run = 0;
+    for (usize i = 0; i < text.len; i++) {
+        run = text.ptr[i] == '`' ? run + 1 : 0;
+        longest = MAX(longest, run);
+    }
+    usize n = MAX(longest + 1, 3);
+    char *out = arena_push(arena, n, 1);
+    memset(out, '`', n);
+    return (Str){out, n};
+}
+
+static Str fenced(Arena *arena, Str text, Str language) {
+    Str fence = fence_for(arena, text);
+    bool nl = text.len && text.ptr[text.len - 1] == '\n';
+    return str_fmt(arena, "%.*s%.*s\n%.*s%s%.*s", STR_ARG(fence), STR_ARG(language), STR_ARG(text),
+                   nl || !text.len ? "" : "\n", STR_ARG(fence));
+}
+
+// The bytes of a picture, written where they can be drawn from; the path, or
+// empty when they are not a picture of a kind that is drawn.
+static Str keep_image(Arena *arena, Str mime, Str data, const char *dir) {
+    static const struct {
+        const char *mime, *ext;
+    } kinds[] = {{"image/png", "png"},
+                 {"image/jpeg", "jpg"},
+                 {"image/jpg", "jpg"},
+                 {"image/gif", "gif"},
+                 {"image/webp", "webp"}};
+    const char *ext = NULL;
+    for (usize i = 0; i < ARRAY_LEN(kinds); i++)
+        if (str_eq(mime, str_from_cstr(kinds[i].mime))) ext = kinds[i].ext;
+    Str bytes;
+    if (!dir || !ext || data.len > IMAGE_BYTES_MAX / 3 * 4 + 4 ||
+        !base64_decode(arena, data, &bytes) || !bytes.len)
+        return S("");
+    Sha256 sha;
+    sha256_init(&sha);
+    sha256_update(&sha, bytes.ptr, bytes.len);
+    char hex[65];
+    sha256_finish(&sha, hex);
+    hex[24] = 0;
+    char *path = str_cstr(arena, str_fmt(arena, "%s/%s.%s", dir, hex, ext));
+    if (!os_file_info(path).exists && !os_write_file(path, bytes)) return S("");
+    return str_from_cstr(path);
+}
+
+Str acp_block_markdown(Arena *arena, const JsonValue *block, const char *image_dir) {
+    Str type = json_str(json_get(block, "type"), S(""));
+    if (str_eq(type, S("text"))) return json_str(json_get(block, "text"), S(""));
+    if (str_eq(type, S("image"))) {
+        Str path = keep_image(arena, json_str(json_get(block, "mimeType"), S("")),
+                              json_str(json_get(block, "data"), S("")), image_dir);
+        Str uri = path.len ? path : json_str(json_get(block, "uri"), S(""));
+        if (!linkable(uri)) return S("\n\n*[image]*\n\n");
+        return str_fmt(arena, "\n\n![image](<%.*s>)\n\n", STR_ARG(uri));
+    }
+    if (str_eq(type, S("audio"))) {
+        Str mime = link_label(arena, json_str(json_get(block, "mimeType"), S("")));
+        return str_fmt(arena, "\n\n*[%.*s%saudio]*\n\n", STR_ARG(mime), mime.len ? " " : "");
+    }
+    if (str_eq(type, S("resource_link"))) {
+        Str uri = json_str(json_get(block, "uri"), S(""));
+        Str label = json_str(json_get(block, "title"), json_str(json_get(block, "name"), S("")));
+        return str_fmt(arena, "\n\n%.*s\n\n", STR_ARG(link_to(arena, label, uri)));
+    }
+    if (str_eq(type, S("resource"))) {
+        const JsonValue *r = json_get(block, "resource");
+        Str uri = json_str(json_get(r, "uri"), S(""));
+        Str link = link_to(arena, base_name(uri), uri);
+        const JsonValue *text = json_get(r, "text");
+        if (!text || text->type != JSON_STRING)
+            return str_fmt(arena, "\n\n%.*s\n\n", STR_ARG(link));
+        return str_fmt(arena, "\n\n%.*s\n\n%.*s\n\n", STR_ARG(link),
+                       STR_ARG(fenced(arena, text->string, fence_language(uri))));
+    }
+    return S("");
+}
+
+// The first TOOL_LINES_MAX lines; a fence left open by the cut is closed.
+static Str cut_output(Arena *arena, Str text) {
+    usize at = 0, lines = 0;
+    while (at < text.len && lines < TOOL_LINES_MAX) {
+        usize eol = at;
+        while (eol < text.len && text.ptr[eol] != '\n') eol++;
+        at = eol + 1;
+        lines++;
+    }
+    if (at >= text.len) return text;
+    u32 more = 0;
+    for (usize i = at; i < text.len; i++) more += text.ptr[i] == '\n';
+    if (text.ptr[text.len - 1] != '\n') more++;
+    Str kept = str_sub(text, 0, at);
+    // An open fence is a line that starts with three backticks, an odd number of times.
+    Str fence = S("");
+    for (usize p = 0; p < kept.len;) {
+        usize eol = p;
+        while (eol < kept.len && kept.ptr[eol] != '\n') eol++;
+        Str line = str_sub(kept, p, eol);
+        usize ticks = 0;
+        while (ticks < line.len && line.ptr[ticks] == '`') ticks++;
+        if (ticks >= 3) {
+            if (!fence.len)
+                fence = str_sub(line, 0, ticks);
+            else if (ticks >= fence.len && ticks == line.len)
+                fence = S("");
+        }
+        p = eol + 1;
+    }
+    return str_fmt(arena, "%.*s%.*s%s\n*%u more line%s*", STR_ARG(kept), STR_ARG(fence),
+                   fence.len ? "\n" : "", more, more == 1 ? "" : "s");
+}
+
+static Str line_at(Str text, const usize *starts, u32 k) {
+    Str line = str_sub(text, starts[k], starts[k + 1]);
+    if (line.len && line.ptr[line.len - 1] == '\n') line.len--;
+    return line;
+}
+
+// Where each line starts, and one past the end.
+static usize *line_starts(Arena *arena, Str text, u32 *count) {
+    u32 n = 0;
+    for (usize i = 0; i < text.len; i++) n += text.ptr[i] == '\n';
+    if (text.len && text.ptr[text.len - 1] != '\n') n++;
+    usize *starts = arena_alloc_n(arena, usize, n + 1);
+    u32 k = 0;
+    starts[0] = 0;
+    for (usize i = 0; i < text.len; i++)
+        if (text.ptr[i] == '\n' && k < n) starts[++k] = i + 1;
+    starts[n] = text.len;
+    *count = n;
+    return starts;
+}
+
+// A diff of the two texts, each change with a little of what is around it.
+static Str diff_markdown(Arena *arena, Str path, Str old_text, Str new_text) {
+    DiffHunks hunks = {0};
+    diff_lines(old_text, new_text, &hunks);
+    u32 old_n, new_n;
+    usize *olds = line_starts(arena, old_text, &old_n);
+    usize *news = line_starts(arena, new_text, &new_n);
+    ByteBuf out = {0};
+    u32 shown = 0, hidden = 0;
+    u32 next_old = 0; // old lines before this one are written already
+    for (usize h = 0; h < hunks.len; h++) {
+        const DiffHunk *d = &hunks.items[h];
+        u32 from = d->old_start > DIFF_CONTEXT ? d->old_start - DIFF_CONTEXT : 0;
+        if (h && from > next_old) {
+            array_append(&out, (const u8 *)"\xe2\x8b\xaf\n", 4); // ⋯
+        }
+        from = MAX(from, next_old);
+        // Context before: old and new agree there, so the old lines will do.
+        for (u32 k = from; k < d->old_start; k++) {
+            Str l = line_at(old_text, olds, k);
+            if (shown++ < DIFF_LINES_MAX) {
+                array_push(&out, ' ');
+                array_append(&out, (const u8 *)l.ptr, l.len);
+                array_push(&out, '\n');
+            } else {
+                hidden++;
+            }
+        }
+        for (u32 k = d->old_start; k < d->old_start + d->old_count && k < old_n; k++) {
+            Str l = line_at(old_text, olds, k);
+            if (shown++ < DIFF_LINES_MAX) {
+                array_push(&out, '-');
+                array_append(&out, (const u8 *)l.ptr, l.len);
+                array_push(&out, '\n');
+            } else {
+                hidden++;
+            }
+        }
+        for (u32 k = d->new_start; k < d->new_start + d->new_count && k < new_n; k++) {
+            Str l = line_at(new_text, news, k);
+            if (shown++ < DIFF_LINES_MAX) {
+                array_push(&out, '+');
+                array_append(&out, (const u8 *)l.ptr, l.len);
+                array_push(&out, '\n');
+            } else {
+                hidden++;
+            }
+        }
+        next_old = d->old_start + d->old_count;
+        // Context after, up to the next change's own context.
+        u32 until = MIN(next_old + DIFF_CONTEXT, old_n);
+        if (h + 1 < hunks.len) until = MIN(until, hunks.items[h + 1].old_start);
+        for (u32 k = next_old; k < until; k++) {
+            Str l = line_at(old_text, olds, k);
+            if (shown++ < DIFF_LINES_MAX) {
+                array_push(&out, ' ');
+                array_append(&out, (const u8 *)l.ptr, l.len);
+                array_push(&out, '\n');
+            } else {
+                hidden++;
+            }
+        }
+        next_old = until;
+    }
+    array_free(&hunks);
+    Str body = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    Str uri = path.len && path.ptr[0] == '/' ? str_fmt(arena, "file://%.*s", STR_ARG(path)) : path;
+    Str diff = body.len ? fenced(arena, body, S("diff")) : S("*no change*");
+    Str result = str_fmt(arena, "%.*s\n\n%.*s", STR_ARG(link_to(arena, base_name(path), uri)),
+                         STR_ARG(diff));
+    if (hidden)
+        result = str_fmt(arena, "%.*s\n\n*%u more line%s*", STR_ARG(result), hidden,
+                         hidden == 1 ? "" : "s");
+    return result;
+}
+
+Str acp_tool_markdown(Arena *arena, const JsonValue *content, const char *image_dir) {
+    if (!content || content->type != JSON_ARRAY) return S("");
+    Str out = S("");
+    for (u32 i = 0; i < content->item_count && i < 64; i++) {
+        const JsonValue *item = content->items[i];
+        Str type = json_str(json_get(item, "type"), S("")), part = S("");
+        if (str_eq(type, S("content"))) {
+            const JsonValue *block = json_get(item, "content");
+            part = acp_block_markdown(arena, block, image_dir);
+            if (str_eq(json_str(json_get(block, "type"), S("")), S("text")))
+                part = cut_output(arena, part);
+        } else if (str_eq(type, S("diff"))) {
+            part = diff_markdown(arena, json_str(json_get(item, "path"), S("")),
+                                 json_str(json_get(item, "oldText"), S("")),
+                                 json_str(json_get(item, "newText"), S("")));
+        }
+        // A terminal is not shown: Wye lends none.
+        part = str_trim(part);
+        if (!part.len) continue;
+        out = out.len ? str_fmt(arena, "%.*s\n\n%.*s", STR_ARG(out), STR_ARG(part)) : part;
+    }
+    return out;
+}
+
 static void on_update(AcpAgent *a, const JsonValue *params) {
     const JsonValue *u = json_get(params, "update");
     Str kind = json_str(json_get(u, "sessionUpdate"), S(""));
     bool message = str_eq(kind, S("agent_message_chunk"));
     if (message || str_eq(kind, S("agent_thought_chunk"))) {
-        const JsonValue *content = json_get(u, "content");
-        Str text = str_eq(json_str(json_get(content, "type"), S("")), S("text"))
-                       ? json_str(json_get(content, "text"), S(""))
-                       : S("");
+        ArenaMark scratch = scratch_begin(NULL);
+        Str text = acp_block_markdown(scratch.arena, json_get(u, "content"),
+                                      a->image_dir[0] ? a->image_dir : NULL);
         if (text.len) {
             transcript_append(&a->transcript, message ? NOTE_ASSISTANT : NOTE_THOUGHT, text);
             rate_text(&a->meter, text, os_now_ns());
         }
+        scratch_end(scratch);
     } else if (str_eq(kind, S("usage_update"))) {
         read_usage_update(a, u);
         a->transcript.revision++;
@@ -582,6 +884,16 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         } else if (title.len) {
             array_clear(&n->text);
             array_append(&n->text, (const u8 *)title.ptr, title.len);
+        }
+        // The protocol sends the whole content again each time it changes.
+        const JsonValue *content = json_get(u, "content");
+        if (content && content->type == JSON_ARRAY) {
+            ArenaMark scratch = scratch_begin(NULL);
+            Str detail =
+                acp_tool_markdown(scratch.arena, content, a->image_dir[0] ? a->image_dir : NULL);
+            array_clear(&n->detail);
+            array_append(&n->detail, (const u8 *)detail.ptr, detail.len);
+            scratch_end(scratch);
         }
         if (str_eq(status, S("completed"))) n->status = NOTE_DONE;
         if (str_eq(status, S("failed"))) n->status = NOTE_FAILED;
