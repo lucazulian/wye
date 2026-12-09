@@ -128,6 +128,8 @@
         "margin_x": 10,                 // points from the left or right edge; default: 10
         "margin_y": 10,                 // points from the top or bottom edge; default: 10
         "font_size": 16,                // points, 8 to 96; default: 16
+        "font": "",                     // a family name or a path; default: "", the system's
+                                        // proportional font (SF on macOS, DejaVu Sans on Linux)
         "fade_delay": 2.0,              // seconds a bubble stays after its last key, 0.1 to
                                         // 60; default: 2.0
         "fade_duration": 0.2,           // seconds it takes to fade out, 0 to 10; default: 0.2

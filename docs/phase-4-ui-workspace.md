@@ -288,8 +288,8 @@ A pause of half a second, or a key with Cmd or Ctrl, starts a new bubble. Each b
 ␣ ⇡ ⇣ ⇠ ⇢`. Outside macOS they are words ("Ctrl+Shift+P"). `mode` chooses what is shown:
 `"commands"` (keys with Cmd or Ctrl, the default), `"modified"` (any modifier) or `"all"`.
 `position` puts the bubbles in one of six places (`"bottom-left"`, `"top-center"`...) and
-`margin_x`/`margin_y` set the distance from the edges. Font size, timings, colors and mouse
-clicks are settings too; [settings.example.jsonc](settings.example.jsonc) lists them all.
+`margin_x`/`margin_y` set the distance from the edges. Font, font size, timings, colors and
+mouse clicks are settings too; [settings.example.jsonc](settings.example.jsonc) lists them all.
 View > Toggle Keystrokes (Ctrl+Alt+Cmd+K, as in KeyCastr) shows or hides them until the
 setting changes. Only the keys pressed in Wye are shown, not those of other programs. Logic
 in `workspace/keycast.c` (tested), drawing in `app/keycast.c`.

@@ -6,13 +6,15 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 _Static_assert(KC_SHIFT == MOD_SHIFT && KC_CTRL == MOD_CTRL && KC_ALT == MOD_ALT &&
                    KC_CMD == MOD_SUPER,
                "keycast modifiers follow the window layer's");
 
 // KeyCastr draws with the system's proportional font; the editor's fonts come
-// after it for the symbols (⌘ ⇧ ⎋ ...) and emoji.
+// after it for the symbols (⌘ ⇧ ⎋ ...) and emoji. A font of the settings goes
+// before them all, and these still give it the symbols it lacks.
 static const char *const k_bubble_fonts[] = {
 #ifdef __APPLE__
     "/System/Library/Fonts/SFNS.ttf",
@@ -26,6 +28,7 @@ static const char *const k_bubble_fonts[] = {
 
 static FontSet *g_font;
 static f32 g_font_px;
+static char g_font_name[sizeof((KeycastSettings *)0)->font];
 
 void keycast_shutdown(void) {
     fontset_free(g_font);
@@ -121,10 +124,13 @@ void keycast_draw(App *app) {
     KeycastSettings s = settings_of(app);
     f32 scale = app->scale;
     f32 size = roundf(s.font_size * scale);
-    if (!g_font || g_font_px != size) {
+    if (!g_font || g_font_px != size || strcmp(g_font_name, s.font) != 0) {
         keycast_shutdown();
-        const char *paths[ARRAY_LEN(k_bubble_fonts) + 24];
+        snprintf(g_font_name, sizeof g_font_name, "%s", s.font);
+        char own[1024];
+        const char *paths[1 + ARRAY_LEN(k_bubble_fonts) + 24];
         u32 n = 0;
+        if (app_resolve_font(app, s.font, own, sizeof own)) paths[n++] = own;
         for (usize i = 0; i < ARRAY_LEN(k_bubble_fonts); i++) paths[n++] = k_bubble_fonts[i];
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
         g_font = fontset_new_shared(app->fonts, paths, n, size);

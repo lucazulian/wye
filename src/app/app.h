@@ -848,6 +848,9 @@ u32 app_font_paths(App *app, const char **out, u32 max);
 // changed rebuilds them, a size or line height only resizes. False when no
 // font at all could be loaded.
 bool app_update_fonts(App *app);
+// A font of the settings (a family name or a path) into a file path; false, with a word in
+// the status bar, when it is set and cannot be found.
+bool app_resolve_font(App *app, const char *name, char *out, usize cap);
 
 // status_bar.c
 void status_bar_draw(App *app);

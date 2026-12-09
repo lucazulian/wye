@@ -60,7 +60,7 @@ u32 app_font_paths(App *app, const char **out, u32 max) {
 }
 
 // Finds a font of the settings, saying so when it is not there.
-static bool resolve_font(App *app, const char *name, char *out, usize cap) {
+bool app_resolve_font(App *app, const char *name, char *out, usize cap) {
     if (!name[0]) return false;
     if (font_find(name, out, cap) && os_file_info(out).exists) return true;
     app_set_status(app, "font \"%s\" not found; using the built-in one", name);
@@ -87,10 +87,10 @@ bool app_update_fonts(App *app) {
     if (!app->fonts || strcmp(now, key) != 0) {
         snprintf(key, sizeof key, "%s", now);
         g_text_count = 0;
-        if (resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
+        if (app_resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
         for (u32 i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
-            if (resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
-                             sizeof g_text_paths[0]))
+            if (app_resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
+                                 sizeof g_text_paths[0]))
                 g_text_count++;
         const char *paths[ARRAY_LEN(g_text_paths) + ARRAY_LEN(k_font_candidates)];
         u32 count = app_font_paths(app, paths, ARRAY_LEN(paths));
@@ -103,7 +103,7 @@ bool app_update_fonts(App *app) {
             char ui_path[1024];
             const char *ui_paths[1 + ARRAY_LEN(paths)];
             u32 n = 0;
-            if (resolve_font(app, s->ui_font, ui_path, sizeof ui_path)) ui_paths[n++] = ui_path;
+            if (app_resolve_font(app, s->ui_font, ui_path, sizeof ui_path)) ui_paths[n++] = ui_path;
             for (u32 i = 0; i < count; i++) ui_paths[n++] = paths[i];
             FontSet *ui = fontset_new_shared(fonts, ui_paths, n, ui_size);
             if (ui) app->ui_fonts = ui;

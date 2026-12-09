@@ -182,6 +182,7 @@ other values at their defaults.
 | `keystrokes.margin_x` | 0 to 2000 | 10 | Points from the left or right edge |
 | `keystrokes.margin_y` | 0 to 2000 | 10 | Points from the top or bottom edge |
 | `keystrokes.font_size` | 8 to 96 | 16 | Size of the text, in points |
+| `keystrokes.font` | A family name or a path to a font file | `""` | The font of the keys. Empty: the system's proportional font, SF on macOS, DejaVu Sans or Liberation Sans on Linux. When it is not found the status bar says so and that one is used. The system fonts and the editor's still give the symbols it lacks |
 | `keystrokes.fade_delay` | 0.1 to 60 | 2 | Seconds a group of keys stays after its last key |
 | `keystrokes.fade_duration` | 0 to 10 | 0.2 | Seconds it takes to fade out |
 | `keystrokes.keystroke_delay` | 0 to 10 | 0.5 | A pause longer than this, in seconds, starts a new group |
@@ -276,6 +277,7 @@ need; you do not have to keep the rest.
         "margin_x": 10,              // points, 0..2000; default: 10
         "margin_y": 10,              // points, 0..2000; default: 10
         "font_size": 16,             // points, 8..96; default: 16
+        "font": "",                  // family name or path; default: "" (the system's font)
         "fade_delay": 2.0,           // seconds, 0.1..60; default: 2.0
         "fade_duration": 0.2,        // seconds, 0..10; default: 0.2
         "keystroke_delay": 0.5,      // seconds, 0..10; default: 0.5
