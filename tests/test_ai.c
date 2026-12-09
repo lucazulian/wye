@@ -400,6 +400,7 @@ TEST(ai_http_cancel_and_failures) {
             CHECK(http_poll(c, collect, &body));
             os_sleep_ms(1);
         }
+        u64 first_bytes_ms = (os_now_ns() - start) / 1000000;
         CHECK_STR(buf_str(&body), S("wait"));
         CHECK_EQ(http_status(c), 200);
         start = os_now_ns();
@@ -410,8 +411,20 @@ TEST(ai_http_cancel_and_failures) {
         array_clear(&body);
         c = http_start(&req, NULL, NULL);
         start = os_now_ns();
-        while (http_poll(c, collect, &body) && os_now_ns() - start < 10000000000ull) os_sleep_ms(1);
-        CHECK(http_error(c) != NULL);
+        bool running;
+        while ((running = http_poll(c, collect, &body)) && os_now_ns() - start < 10000000000ull)
+            os_sleep_ms(1);
+        // When this fails on a slow machine, what arrived tells where the call stood: a status
+        // and bytes mean it was waiting for more and the idle timeout never fired; nothing
+        // means it never got as far as reading (starting curl, or connecting).
+        if (!http_error(c))
+            test_fail(__FILE__, __LINE__,
+                      "%s: a stalled response gave no error after %llu ms (%s; status %d, %zu "
+                      "bytes; the first response's bytes came after %llu ms)",
+                      curl ? "curl" : "socket",
+                      (unsigned long long)((os_now_ns() - start) / 1000000),
+                      running ? "still running" : "ended", http_status(c), (size_t)body.len,
+                      (unsigned long long)first_bytes_ms);
         http_free(c);
         array_free(&body);
         scratch_end(scratch);
