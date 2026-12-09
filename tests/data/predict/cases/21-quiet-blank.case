@@ -1,0 +1,19 @@
+<<<path
+src/math.c
+<<<before
+int add(int a, int b) {
+    return a + b;
+}
+
+int sub(int a, int b) {
+    return a - b;
+}
+<<<typed
+int add(int a, int b) {
+    return a + b;
+}
+
+
+int sub(int a, int b) {
+    return a - b;
+}

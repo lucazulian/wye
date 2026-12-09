@@ -1,9 +1,11 @@
 #include "platform/os.h"
 
+#include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
@@ -120,6 +122,121 @@ bool os_remove_file(const char *path) {
 
 bool os_make_dir(const char *path) {
     return mkdir(path, 0755) == 0 || (errno == EEXIST && os_file_info(path).is_dir);
+}
+
+static bool copy_file(const char *from, const char *to, mode_t mode) {
+    int in = open(from, O_RDONLY);
+    if (in < 0) return false;
+    int out = open(to, O_WRONLY | O_CREAT | O_EXCL, mode & 0777);
+    if (out < 0) {
+        int err = errno;
+        close(in);
+        errno = err;
+        return false;
+    }
+    char buf[64 * 1024];
+    bool ok = true;
+    for (;;) {
+        ssize_t n = read(in, buf, sizeof buf);
+        if (n < 0 && errno == EINTR) continue;
+        if (n <= 0) {
+            ok = n == 0;
+            break;
+        }
+        for (ssize_t done = 0; done < n && ok;) {
+            ssize_t w = write(out, buf + done, (size_t)(n - done));
+            if (w < 0 && errno == EINTR) continue;
+            if (w < 0)
+                ok = false;
+            else
+                done += w;
+        }
+        if (!ok) break;
+    }
+    int err = errno;
+    close(in);
+    if (close(out) != 0 && ok) {
+        ok = false;
+        err = errno;
+    }
+    errno = err;
+    return ok;
+}
+
+// Folders nested deeper than this are refused rather than followed.
+#define COPY_DEPTH_MAX 64
+
+static bool copy_tree(const char *from, const char *to, u32 depth) {
+    struct stat st;
+    if (lstat(from, &st) != 0) return false;
+    if (S_ISLNK(st.st_mode)) {
+        char target[4096];
+        ssize_t n = readlink(from, target, sizeof target - 1);
+        if (n < 0) return false;
+        target[n] = 0;
+        return symlink(target, to) == 0;
+    }
+    if (S_ISREG(st.st_mode)) return copy_file(from, to, st.st_mode);
+    if (!S_ISDIR(st.st_mode) || depth >= COPY_DEPTH_MAX) {
+        errno = EINVAL; // sockets, devices: not something to copy
+        return false;
+    }
+    if (mkdir(to, (st.st_mode & 0777) | 0700) != 0) return false;
+    DIR *dir = opendir(from);
+    if (!dir) return false;
+    bool ok = true;
+    struct dirent *e;
+    while (ok && (e = readdir(dir))) {
+        if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+        char a[4096], b[4096];
+        int la = snprintf(a, sizeof a, "%s/%s", from, e->d_name);
+        int lb = snprintf(b, sizeof b, "%s/%s", to, e->d_name);
+        if (la < 0 || lb < 0 || (usize)la >= sizeof a || (usize)lb >= sizeof b) {
+            errno = ENAMETOOLONG;
+            ok = false;
+        } else {
+            ok = copy_tree(a, b, depth + 1);
+        }
+    }
+    int err = errno;
+    closedir(dir);
+    errno = err;
+    return ok;
+}
+
+bool os_copy_path(const char *from, const char *to) {
+    struct stat st;
+    if (lstat(to, &st) == 0) {
+        errno = EEXIST;
+        return false;
+    }
+    // A folder copied into itself would find its own copy and go on.
+    usize n = strlen(from);
+    if (!strncmp(from, to, n) && (to[n] == '/' || to[n] == 0)) {
+        errno = EINVAL;
+        return false;
+    }
+    return copy_tree(from, to, 0);
+}
+
+Str os_copy_name(Arena *arena, Str dir, Str name, bool copy) {
+    // The extension is what follows the last dot, unless the name starts with it.
+    usize dot = name.len;
+    for (usize i = name.len; i-- > 1;) {
+        if (name.ptr[i] != '.') continue;
+        dot = i;
+        break;
+    }
+    Str stem = str_sub(name, 0, dot), ext = str_sub(name, dot, name.len);
+    for (u32 i = copy ? 1 : 0;; i++) {
+        Str path = i == 0   ? str_fmt(arena, "%.*s/%.*s", STR_ARG(dir), STR_ARG(name))
+                   : i == 1 ? str_fmt(arena, "%.*s/%.*s copy%.*s", STR_ARG(dir), STR_ARG(stem),
+                                      STR_ARG(ext))
+                            : str_fmt(arena, "%.*s/%.*s copy %u%.*s", STR_ARG(dir), STR_ARG(stem),
+                                      i, STR_ARG(ext));
+        struct stat st;
+        if (lstat(str_cstr(arena, path), &st) != 0 || i == UINT32_MAX) return path;
+    }
 }
 
 bool os_temp_file(char *path) {

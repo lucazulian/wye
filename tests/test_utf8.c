@@ -138,3 +138,25 @@ TEST(grapheme_conformance) {
     array_free(&expected);
     arena_free(a);
 }
+
+TEST(utf8_case_mapping) {
+    CHECK_EQ(unicode_to_upper('a'), 'A');
+    CHECK_EQ(unicode_to_lower('Z'), 'z');
+    CHECK_EQ(unicode_to_upper(0xE8), 0xC8);  // è
+    CHECK_EQ(unicode_to_upper(0xFF), 0x178); // ÿ
+    CHECK_EQ(unicode_to_upper(0x131), 'I');  // dotless i
+    CHECK_EQ(unicode_to_upper(0x142), 0x141); // ł, in a run where the capital is odd
+    CHECK_EQ(unicode_to_lower(0x141), 0x142);
+    CHECK_EQ(unicode_to_upper(0x101), 0x100); // ā
+    CHECK_EQ(unicode_to_upper(0x3C2), 0x3A3); // final sigma
+    CHECK_EQ(unicode_to_upper(0x44F), 0x42F); // я
+    CHECK_EQ(unicode_to_upper(0x451), 0x401); // ё
+    CHECK_EQ(unicode_to_upper(0xD7), 0xD7);   // ×
+    CHECK_EQ(unicode_to_upper(0xDF), 0xDF);   // ß has no one-letter capital
+    CHECK_EQ(unicode_to_lower(0x4E2D), 0x4E2D);
+    // Every small letter that has a capital comes back from it.
+    for (u32 c = 0; c < 0x500; c++) {
+        u32 u = unicode_to_upper(c);
+        if (u != c && c != 0x131 && c != 0x17F && c != 0x3C2) CHECK_EQ(unicode_to_lower(u), c);
+    }
+}

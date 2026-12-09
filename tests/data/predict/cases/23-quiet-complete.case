@@ -1,0 +1,28 @@
+<<<path
+src/shapes.c
+<<<before
+#include <stdio.h>
+
+struct Shape {
+    int w;
+    int h;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<<<typed
+#include <stdio.h>
+
+struct Shape {
+    int w;
+    int h;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+
+int perimeter(struct Shape s) {
+    return 2 * (s.w + s.h);
+}

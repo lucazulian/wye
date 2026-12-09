@@ -27,6 +27,11 @@ usize utf8_count(Str s);
 // UTF-16 code units needed for s; s must be valid.
 usize utf8_utf16_len(Str s);
 
+// Simple one-to-one case mapping for ASCII, Latin-1, Latin Extended-A, Greek and Cyrillic;
+// other code points are returned as they are (no special casing such as "ß" to "SS").
+u32 unicode_to_upper(u32 cp);
+u32 unicode_to_lower(u32 cp);
+
 // True when a code point may start at this byte (i.e. not a continuation byte).
 static inline bool utf8_is_boundary(u8 b) {
     return (b & 0xC0) != 0x80;

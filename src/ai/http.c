@@ -14,6 +14,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/un.h>
 #include <sys/wait.h>
 #include <unistd.h>
 
@@ -483,6 +484,7 @@ bool http_build_curl_config(const HttpRequest *req, ByteBuf *out) {
 
 struct HttpCall {
     HttpUrl url;
+    char unix_socket[104]; // empty: the URL's host and port
     bool curl, bad;
     ByteBuf payload; // the request, or curl's configuration
     ByteBuf body;    // with curl: what goes to descriptor 3
@@ -541,7 +543,36 @@ static bool write_all(HttpCall *c, int fd, const u8 *data, usize len) {
     return true;
 }
 
+static int connect_unix(HttpCall *c, char *err, usize cap) {
+    struct sockaddr_un addr = {.sun_family = AF_UNIX};
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", c->unix_socket);
+    int s = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (s >= 0) {
+        set_nonblocking(s);
+#ifdef SO_NOSIGPIPE
+        int one = 1;
+        setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+        int r = connect(s, (struct sockaddr *)&addr, sizeof addr);
+        if (r != 0 && (errno == EINPROGRESS || errno == EAGAIN)) {
+            int ready = wait_fd(c, s, POLLOUT, CONNECT_TIMEOUT_MS);
+            int so = ETIMEDOUT;
+            socklen_t len = sizeof so;
+            if (ready > 0) getsockopt(s, SOL_SOCKET, SO_ERROR, &so, &len);
+            r = ready > 0 && so == 0 ? 0 : -1;
+            errno = so;
+        }
+        if (r == 0) return s;
+        int last = errno;
+        close(s);
+        errno = last;
+    }
+    if (!cancelled(c)) snprintf(err, cap, "cannot connect to %s: %s", c->unix_socket, strerror(errno));
+    return -1;
+}
+
 static int connect_to(HttpCall *c, char *err, usize cap) {
+    if (c->unix_socket[0]) return connect_unix(c, err, cap);
     char port[8];
     snprintf(port, sizeof port, "%u", c->url.port);
     struct addrinfo hints = {.ai_socktype = SOCK_STREAM, .ai_family = AF_UNSPEC}, *list = NULL;
@@ -710,7 +741,12 @@ HttpCall *http_start(const HttpRequest *req, void (*wake)(void *user), void *use
     http_parser_init(&c->parser, req->body_limit, NULL, NULL);
     pthread_mutex_init(&c->mutex, NULL);
     bool ok = http_parse_url(req->url, &c->url);
-    c->curl = ok && (c->url.https || req->via_curl);
+    if (req->unix_socket && req->unix_socket[0]) {
+        // A path that does not fit an address is refused, not cut.
+        ok = ok && !c->url.https && strlen(req->unix_socket) < sizeof c->unix_socket;
+        if (ok) snprintf(c->unix_socket, sizeof c->unix_socket, "%s", req->unix_socket);
+    }
+    c->curl = ok && !c->unix_socket[0] && (c->url.https || req->via_curl);
     if (ok && c->curl) {
         ok = http_build_curl_config(req, &c->payload);
         array_append(&c->body, (const u8 *)req->body.ptr, req->body.len);

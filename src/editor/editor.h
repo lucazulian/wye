@@ -9,6 +9,7 @@
 #include "base/arena.h"
 #include "base/base.h"
 #include "display/display_map.h"
+#include "editor/transform.h"
 #include "language/language.h"
 #include "language/snippet.h"
 #include "text/buffer.h"
@@ -88,6 +89,21 @@ void editor_select_larger_node(Editor *ed);
 void editor_select_smaller_node(Editor *ed);
 // Selects the word under the cursor, then each next occurrence of it.
 void editor_select_next_occurrence(Editor *ed);
+// At most this many selections are made by the commands below.
+#define EDITOR_MAX_SELECTIONS 10000
+// A selection on every occurrence of the primary selection's text, or of the word under the
+// cursor as a whole word. The primary stays on the occurrence it was on. Returns how many.
+u32 editor_select_all_occurrences(Editor *ed);
+// A selection on every match of the search (editor_find_set). Returns how many.
+u32 editor_find_select_all(Editor *ed);
+// A column (rectangular) selection: one selection per display row from tail to head, between
+// their columns. Rows that end before the left column are left out, unless the rectangle has
+// no width. Columns past the end of a row are kept as the selections' goal, so moving on
+// keeps the column.
+void editor_select_columns(Editor *ed, DisplayPoint tail, DisplayPoint head);
+// Grows the column selection by one row or one column (MOVE_UP, MOVE_DOWN, MOVE_LEFT,
+// MOVE_RIGHT), starting from the primary selection when there is no column selection.
+void editor_extend_columns(Editor *ed, Motion motion);
 
 void editor_move(Editor *ed, Motion motion, bool extend);
 
@@ -99,6 +115,42 @@ void editor_insert(Editor *ed, Str text);
 void editor_newline(Editor *ed);
 void editor_tab(Editor *ed);
 void editor_indent_lines(Editor *ed, bool outdent);
+// Comments or uncomments the lines of the selections with a line comment
+// marker ("//", "#"), as one edit. When every line that is not blank starts
+// with the marker it is taken away, with one space after it. Otherwise it goes
+// at the smallest indentation of those lines, followed by a space, and blank
+// lines are left alone (unless every line is blank).
+void editor_toggle_line_comment(Editor *ed, Str marker);
+// Line commands, each one edit for undo, with every selection's lines taken
+// once (lines next to each other move together):
+// moves the lines of the selections one line down or up, selections with them;
+// does nothing when a block is at the end (or start) of the text.
+void editor_move_lines(Editor *ed, bool down);
+// Copies the lines below themselves; down puts the selections on the copy.
+void editor_duplicate_lines(Editor *ed, bool down);
+// Deletes the lines of the selections; cursors keep their column.
+void editor_delete_lines(Editor *ed);
+// Joins each selection's lines, or a cursor's line with the next: the line
+// break and the next line's indentation become one space (none next to a
+// blank line).
+void editor_join_lines(Editor *ed);
+// Opens a line below (or above) each cursor's line, with its indentation, and
+// puts the cursor there.
+void editor_insert_line(Editor *ed, bool above);
+// Changes the case of each selection, or of the word at a cursor (see text_change_case).
+void editor_change_case(Editor *ed, TextCase c);
+// Sorts, reverses or removes duplicates among the lines of each selection (runs of adjacent
+// lines together); the lines end up selected. A single line is left alone.
+void editor_order_lines(Editor *ed, LineOrder order);
+// Removes blanks at the end of lines: of every line when whole, otherwise of the lines of the
+// selections. With keep_breaks, two or more spaces after text stay (a Markdown line break).
+// Returns true when something changed.
+bool editor_trim_trailing_whitespace(Editor *ed, bool whole, bool keep_breaks);
+// Adds a line break at the end of text that does not end with one. True when it did.
+bool editor_ensure_final_newline(Editor *ed);
+// Wraps each selection in open and close ("/*", "*/"), or the text of its
+// line for a cursor; takes them away when that text is wrapped already.
+void editor_toggle_block_comment(Editor *ed, Str open, Str close);
 // Deletes the selections, or from each cursor along the motion.
 void editor_delete(Editor *ed, Motion motion);
 void editor_undo(Editor *ed);

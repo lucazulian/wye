@@ -11,7 +11,7 @@ key cmd-up
 key down
 key down
 key f9
-click 262 169
+click 262 188
 wait 100
 debug-state @DIR@/before.txt
 # the project's configuration is shown before it runs; Enter chooses it

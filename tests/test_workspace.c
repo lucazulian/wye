@@ -313,6 +313,32 @@ TEST(config_settings_example_parses) {
     CHECK(s.keystrokes.keystroke_delay == k.keystroke_delay);
     CHECK_EQ(s.keystrokes.background, k.background);
     CHECK_EQ(s.keystrokes.text, k.text);
+    CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
+    arena_free(a);
+}
+
+TEST(config_settings_breadcrumbs_sticky) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.breadcrumbs && s.sticky_scroll);
+    CHECK(settings_load(&s, S("{\"breadcrumbs\": false, \"sticky_scroll\": false}"), a, &err));
+    CHECK(!s.breadcrumbs && !s.sticky_scroll);
+    arena_free(a);
+}
+
+TEST(config_settings_whitespace_on_save) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(!s.remove_trailing_whitespace_on_save && !s.ensure_final_newline_on_save);
+    CHECK(settings_load(&s,
+                        S("{\"remove_trailing_whitespace_on_save\": true,"
+                          " \"ensure_final_newline_on_save\": true}"),
+                        a, &err));
+    CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
     arena_free(a);
 }
 
@@ -404,6 +430,8 @@ TEST(config_settings_keymap_theme) {
     CHECK(look.panel_dock[PANEL_GIT] == DOCK_RIGHT && look.panel_dock[PANEL_AGENT] == DOCK_TOP);
     CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT && look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
     CHECK(look.panel_dock[PANEL_FILES] == DOCK_DEFAULT);
+    CHECK(settings_load(&look, S("{\"panel_positions\": {\"outline\": \"right\"}}"), a, &err));
+    CHECK(look.panel_dock[PANEL_OUTLINE] == DOCK_RIGHT);
     // The direction of scrolling: both at once, then one turned back.
     CHECK(!look.scroll_invert_vertical && !look.scroll_invert_horizontal);
     CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true}}"), a, &err));

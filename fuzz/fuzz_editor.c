@@ -45,7 +45,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Arena *arena = arena_new(0);
     u64 now = 0;
     for (usize i = 0; i + 1 < size; i += 2) {
-        u32 op = data[i] % 34, arg = data[i + 1];
+        u32 op = data[i] % 41, arg = data[i + 1];
         u32 len = buf_len(buf);
         now += (arg & 1) ? 100 : 3000;
         editor_set_time(ed, now);
@@ -134,6 +134,31 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             break;
         case 32:
             editor_select_all(ed);
+            break;
+        case 33:
+            editor_select_all_occurrences(ed);
+            break;
+        case 34:
+            editor_find_select_all(ed);
+            break;
+        case 35:
+            editor_select_columns(ed, (DisplayPoint){arg % 7, arg % 13},
+                                  (DisplayPoint){(arg >> 3) % 9, (arg >> 2) % 17});
+            break;
+        case 36:
+            editor_extend_columns(ed, (Motion)(arg % 4)); // left, right, up, down
+            break;
+        case 37:
+            editor_change_case(ed, (TextCase)(arg % 6));
+            break;
+        case 38:
+            editor_order_lines(ed, (LineOrder)(arg % 4));
+            break;
+        case 39:
+            if (arg & 1)
+                editor_trim_trailing_whitespace(ed, arg & 2, arg & 4);
+            else
+                editor_ensure_final_newline(ed);
             break;
         default:
             editor_insert(ed, str_from_cstr(k_text[arg % ARRAY_LEN(k_text)]));

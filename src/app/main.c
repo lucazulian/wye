@@ -258,6 +258,9 @@ static void handle_event(App *app, const Event *ev) {
             case SIDE_EXTENSIONS:
                 ext_panel_scroll(app, ev->scroll_y);
                 break;
+            case SIDE_OUTLINE:
+                outline_panel_scroll(app, ev->scroll_y);
+                break;
             default:
                 app->tree.scroll += ev->scroll_y;
             }
@@ -285,10 +288,18 @@ static void handle_event(App *app, const Event *ev) {
         }
         break;
     }
+    case EV_KEY_UP:
+        predict_mods(app, ev->mods);
+        break;
     case EV_KEY_DOWN:
+        predict_mods(app, ev->mods);
         if (!ev->repeat) keycast_key_event(app, ev->mods, ev->key);
-        // The action may have closed or replaced the tab: look it up again.
-        if (app_dispatch_key(app, ev->mods, ev->key) && (tab = app_active_tab(app)) != NULL)
+        // The action may have closed or replaced the tab: look it up again. A shortcut written
+        // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
+        // Cmd+Shift+7) is found through that character, if the key itself is not bound.
+        if ((app_dispatch_key(app, ev->mods, ev->key) ||
+             (ev->key_char && app_dispatch_key(app, ev->mods & ~MOD_SHIFT, ev->key_char))) &&
+            (tab = app_active_tab(app)) != NULL)
             tab->view.composing[0] = 0;
         break;
     case EV_TEXT:
@@ -325,7 +336,7 @@ static void handle_event(App *app, const Event *ev) {
         }
         if (t->kind != TAB_TEXT) {
             app->drag_tab = t; // a click may close it, and then clears this
-            preview_mouse_down(app, t, ev->x, ev->y);
+            preview_mouse_down(app, t, ev);
             break;
         }
         editor_set_time(t->ed, app->now_ns / 1000000);
@@ -355,6 +366,7 @@ static void handle_event(App *app, const Event *ev) {
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
+        tab_drag_move(app, ev->x, ev->y);
         if (app->tree_press) {
             // A file of the tree on its way to the agent panel.
             SideDock *under = app_dock_at(app, ev->x, ev->y);
@@ -391,7 +403,8 @@ static void handle_event(App *app, const Event *ev) {
                                      : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
             p->ratio = CLAMP(r, 0.1f, 0.9f);
             app->dirty = true;
-        } else if (app->drag_tab && app->drag_tab->panning) {
+        } else if (app->drag_tab &&
+                   (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
             preview_mouse_drag(app->drag_tab, ev->x, ev->y);
             app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->view.drag) {
@@ -406,17 +419,21 @@ static void handle_event(App *app, const Event *ev) {
             terminal_mouse(app, app->drag_tab, ev);
         app->drag_dock = false;
         if (app->drag_tab) {
-            eview_mouse_up(&app->drag_tab->view);
-            app->drag_tab->panning = false;
+            Tab *released = app->drag_tab;
+            eview_mouse_up(&released->view);
+            // Last: following a link of a preview may close the tab.
+            app->drag_tab = NULL;
+            preview_mouse_up(app, released, ev->x, ev->y);
         }
         app->drag_tab = NULL;
         app->drag_divider = NULL;
         app->drag_side = 0;
+        tab_drag_drop(app, ev->x, ev->y);
         agent_drop_hover(app, false);
         if (app->tree_press) {
             u32 row = app->tree_press - 1;
             app->tree_press = 0;
-            tree_release(app, row, ev->x, ev->y);
+            tree_release(app, row, ev->x, ev->y, (ev->mods & MOD_ALT) != 0);
         }
         app->dirty = true;
         window_set_cursor(app->window, panels_cursor_at(app, ev->x, ev->y));
@@ -438,6 +455,13 @@ static void handle_event(App *app, const Event *ev) {
             break;
         }
         SideDock *onto = app_dock_at(app, ev->x, ev->y);
+        ArenaMark drop = scratch_begin(NULL);
+        Str into;
+        bool on_tree = onto && onto->side == SIDE_FILES &&
+                       tree_drop_folder(app, ev->x, ev->y, drop.arena, &into);
+        if (on_tree) files_transfer(app, ev->text, str_cstr(drop.arena, into), true);
+        scratch_end(drop);
+        if (on_tree) break;
         if (onto && onto->side == SIDE_AGENT) {
             // On the agent panel a file is for the agent to read.
             agent_add_file(app, ev->text);
@@ -636,7 +660,14 @@ static bool script_step(App *app, Script *s) {
             arg = cmd + strlen(cmd);
 
         if (!strcmp(cmd, "key")) {
+            // "key cmd-shift-7 /": the second word is the character the key makes with Shift
+            // on the keyboard being imitated.
             Event ev = {.kind = EV_KEY_DOWN};
+            char *made = strchr(arg, ' ');
+            if (made) {
+                *made++ = 0;
+                if (strlen(made) == 1) ev.key_char = (u8)made[0];
+            }
             if (script_key(arg, &ev.mods, &ev.key))
                 handle_event(app, &ev);
             else
@@ -689,12 +720,13 @@ static bool script_step(App *app, Script *s) {
             script_mouse(app, EV_MOUSE_UP, x, y, (u32)MAX(n, 1), 0);
         } else if (!strcmp(cmd, "drag")) {
             f32 x1 = 0, y1 = 0, x2 = 0, y2 = 0;
-            sscanf(arg, "%f %f %f %f", &x1, &y1, &x2, &y2);
-            script_mouse(app, EV_MOUSE_DOWN, x1, y1, 1, 0);
+            char mods[64] = "";
+            sscanf(arg, "%f %f %f %f %63s", &x1, &y1, &x2, &y2, mods);
+            script_mouse(app, EV_MOUSE_DOWN, x1, y1, 1, parse_mods(mods));
             for (int i = 1; i <= 4; i++)
                 script_mouse(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
                              y1 + (y2 - y1) * (f32)i / 4, 1, 0);
-            script_mouse(app, EV_MOUSE_UP, x2, y2, 1, 0);
+            script_mouse(app, EV_MOUSE_UP, x2, y2, 1, parse_mods(mods));
         } else if (!strcmp(cmd, "rclick")) {
             f32 x = 0, y = 0;
             sscanf(arg, "%f %f", &x, &y);
@@ -941,7 +973,7 @@ int main(int argc, char **argv) {
         bool busy = app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
                     script.active;
         if (!busy) {
-            if (window_wait(app.window, &ev, app.peer.buf ? 100 : 265)) {
+            if (window_wait(app.window, &ev, predict_wait_ms(&app, app.peer.buf ? 100 : 265))) {
                 app.now_ns = os_now_ns();
                 handle_event(&app, &ev);
             } else {

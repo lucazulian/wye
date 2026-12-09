@@ -68,6 +68,10 @@ typedef struct Event {
     u32 mods;
     // EV_KEY_*
     u32 key;
+    // EV_KEY_*: the character the key makes with Shift on the current keyboard layout, when
+    // Shift is held and it differs from key ('/' for Shift+7 on an Italian keyboard); else 0.
+    // Bindings are looked up with it, without Shift, when the key itself has none.
+    u32 key_char;
     bool repeat;
     // EV_TEXT, EV_FILE_DROP (path)
     char text[1024];

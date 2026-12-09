@@ -628,8 +628,10 @@ static void on_formatted(void *user, u64 save, LspReply *reply) {
                                     &n) ||
               !lsp_resolve_edits(buf_text(od->doc->buf), edits, n, scratch.arena, &r)))
         problem = "the formatter sent an invalid edit";
-    else if (reply->result && n)
+    else if (reply->result && n) {
+        predict_not_typing(app, od);
         app_edit_doc(app, od, r, n);
+    }
     scratch_end(scratch);
     if (save) {
         // Saving may reload the settings and restart servers: not from here.
@@ -643,7 +645,7 @@ static void on_formatted(void *user, u64 save, LspReply *reply) {
 static u64 request_format(App *app, OpenDoc *od, bool save) {
     if (!lsp_doc_can(od->lsp, "documentFormattingProvider")) return 0;
     const Language *lang = syntax_language(od->syntax);
-    LanguageSettings ls = lang ? language_settings(lang) : (LanguageSettings){0, 0, -1, 0};
+    LanguageSettings ls = lang ? language_settings(lang) : (LanguageSettings){.use_tabs = -1};
     bool tabs = ls.use_tabs >= 0 ? ls.use_tabs != 0 : app->settings.use_tabs;
     char options[96];
     int n = snprintf(options, sizeof options, "{\"tabSize\":%u,\"insertSpaces\":%s}",

@@ -110,7 +110,7 @@ static const Rule k_extensions[] = {
     {ICON_terraform, "tf tfvars hcl"},
     {ICON_graphql, "graphql gql"},
     {ICON_webassembly, "wasm wat"},
-    {ICON_latex, "tex bib sty"},
+    {ICON_latex, "tex bib sty cls ltx dtx"},
     {ICON_cmake, "cmake"},
     {ICON_build, "mk ninja"},
     {ICON_settings, "ini cfg conf config env properties plist editorconfig"},

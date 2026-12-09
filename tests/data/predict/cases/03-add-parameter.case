@@ -1,0 +1,26 @@
+<<<path
+web/greet.js
+<<<before
+function greet(user) {
+  console.log("Hello, " + user.name);
+}
+
+function bye(user) {
+  console.log("Bye, " + user.name);
+}
+<<<typed
+function greet(user, punctuation) {
+  console.log("Hello, " + user.name);
+}
+
+function bye(user) {
+  console.log("Bye, " + user.name);
+}
+<<<expect
+function greet(user, punctuation) {
+  console.log("Hello, " + user.name + punctuation);
+}
+
+function bye(user) {
+  console.log("Bye, " + user.name);
+}

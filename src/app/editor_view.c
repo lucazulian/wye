@@ -649,6 +649,73 @@ static void draw_peek(EditorView *view, Renderer *r, FontSet *fonts, const GitPe
     }
 }
 
+#define STICKY_MAX 5
+
+// The headers of the outline items around the first row not covered by them: as many sticky
+// lines as there are such items (at most STICKY_MAX), worked out again until that settles.
+static u32 sticky_items(EditorView *view, const Outline *o, const DisplayRow *drows, u32 nrows,
+                        u32 first, f64 scroll, f32 line_h, u32 *out) {
+    const Rope *rope = buf_text(editor_buffer(view->ed));
+    u32 shown = 0;
+    for (int pass = 0; pass < STICKY_MAX + 1; pass++) {
+        u32 k = 0;
+        while (k < nrows && eview_row_y(view, first + k) - scroll < (f64)shown * line_h) k++;
+        if (k >= nrows) break;
+        u32 probe = drows[k].buffer_row;
+        u32 around[32], n = 0;
+        u32 c = outline_enclosing(o->items, o->len, rope_line_start(rope, probe), around, 32);
+        // Only headers that have scrolled away; the outermost first.
+        for (u32 i = 0; i < c && n < STICKY_MAX; i++)
+            if (o->items[around[i]].row < probe) around[n++] = around[i];
+        memcpy(out, around, n * sizeof *out);
+        if (n == shown) break;
+        shown = n;
+    }
+    return shown;
+}
+
+static void draw_sticky(EditorView *view, Renderer *r, FontSet *fonts, const Outline *o,
+                        const u32 *items, u32 n, RowGeometry g, RectF area, f32 scale,
+                        Arena *arena) {
+    DisplayMap *dm = editor_display(view->ed);
+    Buffer *buf = editor_buffer(view->ed);
+    FontMetrics m = fontset_metrics(fonts);
+    f32 pad = roundf(10 * scale);
+    gfx_clip(r, &area);
+    for (u32 i = 0; i < n; i++) {
+        const OutlineItem *it = &o->items[items[i]];
+        g.y = area.y + (f32)i * g.line_h;
+        g.baseline = g.y + m.baseline;
+        gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.background);
+        if (g_look.line_numbers && !view->plain) {
+            char number[16];
+            int len = snprintf(number, sizeof number, "%u", it->row + 1);
+            draw_text(r, fonts, (Str){number, (usize)len},
+                      area.x + view->gutter_w - pad - (f32)len * m.space_width, g.baseline,
+                      g_theme.dim, area.x, area.x + view->gutter_w);
+        }
+        DisplayRow row;
+        if (!dmap_row(dm, dmap_buffer_row_to_display(dm, it->row), arena, &row)) continue;
+        u32 end = MIN(row.end, buf_len(buf));
+        Styles st = {NULL, row.start, row.start};
+        if (view->syntax && end > row.start) {
+            u8 *bytes = arena_push_zero(arena, end - row.start + 1, 1);
+            syntax_highlight(view->syntax, row.start, end, bytes);
+            st = (Styles){bytes, row.start, end};
+        }
+        RectF text_clip = {g.clip_l, g.y, g.clip_r - g.clip_l, g.line_h};
+        gfx_clip(r, &text_clip);
+        draw_row_text(r, fonts, &row, &g, &st);
+        gfx_clip(r, &area);
+        view->sticky_offsets[i] = it->offset;
+    }
+    f32 line = MAX(1, roundf(scale));
+    gfx_rect(r, (RectF){area.x, area.y + (f32)n * g.line_h - line, area.w, line},
+             g_theme.gutter_line);
+    view->sticky_count = n;
+    view->sticky_h = (f32)n * g.line_h;
+}
+
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     Buffer *buf = editor_buffer(ed);
@@ -958,6 +1025,17 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         f32 y = area.y + (f32)((f64)view->gap_at * m.line_height - scroll);
         draw_peek(view, r, fonts, &change, &g, y, scale);
     }
+    // The headers of the scopes the top of the view is inside, over the text.
+    view->sticky_count = 0;
+    view->sticky_h = 0;
+    const Outline *outline = g_look.sticky_scroll && !excerpts && scroll > 0 && nrows
+                                 ? outline_of(view->od)
+                                 : NULL;
+    if (outline && outline->len) {
+        u32 items[STICKY_MAX];
+        u32 n = sticky_items(view, outline, drows, nrows, first, scroll, m.line_height, items);
+        if (n) draw_sticky(view, r, fonts, outline, items, n, g, area, scale, scratch.arena);
+    }
     gfx_clip(r, NULL);
 #undef ROW_Y
 
@@ -977,7 +1055,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 
 // --- mouse --------------------------------------------------------------------
 
-u32 eview_hit(EditorView *view, f32 x, f32 y) {
+// The display point under (x, y); the column may be past the end of the row.
+static DisplayPoint hit_point(EditorView *view, f32 x, f32 y) {
     DisplayMap *dm = editor_display(view->ed);
     u32 rows = dmap_row_count(dm);
     u32 row = eview_row_at(view, (f64)y - view->area.y + view->scroll_y, NULL);
@@ -985,8 +1064,12 @@ u32 eview_hit(EditorView *view, f32 x, f32 y) {
     // Round to the nearest cell boundary: a click on the right half of a
     // character puts the cursor after it.
     f64 fx = ((f64)x - view->text_x + view->scroll_x) / view->cell_w;
-    u32 col = fx <= 0 ? 0 : (u32)(fx + 0.5);
-    return dmap_point_to_offset(dm, (DisplayPoint){row, col});
+    u32 col = fx <= 0 ? 0 : (u32)MIN(fx + 0.5, 100000.0);
+    return (DisplayPoint){row, col};
+}
+
+u32 eview_hit(EditorView *view, f32 x, f32 y) {
+    return dmap_point_to_offset(editor_display(view->ed), hit_point(view, x, y));
 }
 
 void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, bool add) {
@@ -994,6 +1077,14 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
     u32 offset = eview_hit(view, x, y);
     view->drag_x = x;
     view->drag_y = y;
+    // A sticky line goes to its header.
+    if (view->sticky_count && y >= view->area.y && y < view->area.y + view->sticky_h) {
+        u32 i = MIN((u32)((y - view->area.y) / (view->sticky_h / (f32)view->sticky_count)),
+                    view->sticky_count - 1);
+        editor_set_cursor(ed, view->sticky_offsets[i]);
+        view->drag = 0;
+        return;
+    }
     if (x < view->area.x + view->gutter_w) {
         // The gutter selects whole lines.
         editor_select_line_at(ed, offset, add);
@@ -1010,13 +1101,17 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
         view->drag = 3;
         break;
     default:
-        if (extend)
-            editor_extend_to(ed, offset);
-        else if (add)
-            editor_add_selection(ed, offset, offset);
-        else
-            editor_set_cursor(ed, offset);
         view->drag = 1;
+        if (extend) {
+            editor_extend_to(ed, offset);
+        } else if (add) {
+            // Alt-click adds a cursor; dragging from there makes a column selection.
+            editor_add_selection(ed, offset, offset);
+            view->col_tail = hit_point(view, x, y);
+            view->drag = 4;
+        } else {
+            editor_set_cursor(ed, offset);
+        }
         break;
     }
 }
@@ -1026,6 +1121,12 @@ void eview_mouse_drag(EditorView *view, f32 x, f32 y) {
     view->drag_x = x;
     view->drag_y = y;
     f32 cy = CLAMP(y, view->area.y, view->area.y + view->area.h - 1);
+    if (view->drag == 4) {
+        DisplayPoint head = hit_point(view, x, cy);
+        if (head.row != view->col_tail.row || head.col != view->col_tail.col)
+            editor_select_columns(view->ed, view->col_tail, head);
+        return;
+    }
     u32 offset = eview_hit(view, x, cy);
     if (view->drag == 1)
         editor_extend_to(view->ed, offset);

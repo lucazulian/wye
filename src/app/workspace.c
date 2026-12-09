@@ -104,9 +104,24 @@ static const DefaultBinding k_default_keymap[] = {
     {"tab", "ghost", "accept-inline-completion"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
+    // Edit predictions: the keys of a change that is on screen.
+    {"tab", "prediction", "prediction-accept"},
+    {"alt-tab", "prediction", "prediction-accept"},
+    {"alt-l", "prediction", "prediction-accept"},
+    {"ctrl-cmd-right", "prediction", "prediction-accept-word"},
+    {"ctrl-cmd-down", "prediction", "prediction-accept-line"},
+    {"escape", "prediction", "prediction-dismiss"},
     {"alt-cmd-y", "editor", "agent-accept-change"},
     {"alt-cmd-n", "editor", "agent-reject-change"},
     // Phase 13: the extensions panel.
+    {"up", "outline", "outline-previous"},
+    {"down", "outline", "outline-next"},
+    {"enter", "outline", "outline-open"},
+    {"backspace", "outline", "outline-erase"},
+    {"escape", "outline", "outline-escape"},
+    {"cmd-shift-b", NULL, "outline-panel"},
+    {"ctrl-shift-pageup", NULL, "move-tab-left"},
+    {"ctrl-shift-pagedown", NULL, "move-tab-right"},
     {"up", "extensions", "extension-previous"},
     {"down", "extensions", "extension-next"},
     {"cmd-backspace", "extensions", "remove-extension"},
@@ -197,6 +212,10 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-d", NULL, "git-project-diff"},
 #endif
     {"f2", "tree", "tree-rename"},
+    {"cmd-d", "tree", "tree-duplicate"},
+    {"cmd-x", "tree", "tree-cut"},
+    {"cmd-c", "tree", "tree-copy"},
+    {"cmd-v", "tree", "tree-paste"},
     {"cmd-backspace", "tree", "tree-trash"},
     {"cmd-n", "tree", "tree-new-file"},
     {"alt-cmd-n", "tree", "tree-new-folder"},
@@ -219,6 +238,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"enter", "find", "find-confirm"},
     {"shift-enter", "find", "find-previous"},
     {"cmd-enter", "find", "replace-all"},
+    {"alt-enter", "find", "find-select-all"},
     {"tab", "find", "find-switch-field"},
     {"alt-cmd-c", "find", "find-toggle-case"},
     {"alt-cmd-w", "find", "find-toggle-word"},
@@ -229,6 +249,11 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-up", "editor", "add-cursor-above"},
     {"alt-cmd-down", "editor", "add-cursor-below"},
     {"cmd-d", "editor", "select-next-occurrence"},
+    {"cmd-shift-l", "editor", "select-all-occurrences"},
+    {"alt-shift-cmd-up", "editor", "select-column-up"},
+    {"alt-shift-cmd-down", "editor", "select-column-down"},
+    {"alt-shift-cmd-left", "editor", "select-column-left"},
+    {"alt-shift-cmd-right", "editor", "select-column-right"},
     {"alt-cmd-[", "editor", "toggle-fold"},
     {"cmd-m", "editor", "jump-to-bracket"},
     {"alt-z", "editor", "toggle-wrap"},
@@ -308,6 +333,16 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-s", NULL, "save-all"},
     {"cmd-n", NULL, "new-file"},
     {"cmd-shift-n", NULL, "new-window"},
+    {"cmd-/", "editor", "toggle-comment"},
+    {"alt-cmd-/", "editor", "toggle-block-comment"},
+    {"ctrl-cmd-up", "editor", "move-line-up"},
+    {"ctrl-cmd-down", "editor", "move-line-down"},
+    {"alt-shift-up", "editor", "duplicate-line-up"},
+    {"alt-shift-down", "editor", "duplicate-line-down"},
+    {"cmd-shift-k", "editor", "delete-line"},
+    {"ctrl-j", "editor", "join-lines"},
+    {"cmd-shift-enter", "editor", "insert-line-above"},
+    {"cmd-enter", "editor", "insert-line-below"},
     {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
     {"cmd-o", NULL, "open-file"},
     {"alt-cmd-o", NULL, "open-folder"},
@@ -479,7 +514,8 @@ static void load_theme(App *app) {
                     .highlight_current_line = s->highlight_current_line,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,
-                    .scrollbar_width = s->scrollbar_width};
+                    .scrollbar_width = s->scrollbar_width,
+                    .sticky_scroll = s->sticky_scroll};
     if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
     ThemeSpec spec;
     Str name = str_from_cstr(app->settings.theme);
@@ -550,12 +586,14 @@ static void load_settings(App *app) {
         debug_configure(app, root);
         collab_configure(app, root);
         agent_configure(app, root);
+        predict_configure(app, root);
         ext_configure(app, root);
     } else {
         assist_configure(app, NULL);
         debug_configure(app, NULL);
         collab_configure(app, NULL);
         agent_configure(app, NULL);
+        predict_configure(app, NULL);
         ext_configure(app, NULL);
     }
     scratch_end(scratch);
@@ -876,6 +914,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
             break;
         }
     }
+    outline_doc_free(od);
     syntax_free(od->syntax);
     doc_free(od->doc);
     free(od->path);
@@ -1185,14 +1224,17 @@ static void pane_collapse(App *app, Pane *p) {
         grand->b = sibling;
     array_free(&p->tabs);
     array_free(&p->tab_rects);
+    array_free(&p->crumb_items);
     free(p);
     array_free(&parent->tab_rects);
+    array_free(&parent->crumb_items);
     free(parent);
     Pane *leaf = sibling;
     while (leaf->split) leaf = leaf->a;
     if (app->active_pane != app->dock) app->active_pane = leaf;
     app->last_pane = leaf;
     if (app->drag_divider) app->drag_divider = NULL;
+    memset(&app->tab_drag, 0, sizeof app->tab_drag);
 }
 
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
@@ -1575,19 +1617,57 @@ bool tree_row_is_file(App *app, u32 row) {
     return e && !e->is_dir;
 }
 
-void tree_release(App *app, u32 row, f32 x, f32 y) {
+bool tree_drop_row(App *app, f32 x, f32 y, u32 *row) {
+    FileTree *t = &app->tree;
+    if (!app->project || app->no_project || !rect_contains(t->rect, x, y) || t->row_h <= 0)
+        return false;
+    tree_rows(app);
+    *row = UINT32_MAX;
+    u32 at = (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h);
+    if (at >= t->rows.len) return true;
+    const ProjectEntry *e = &app->project->entries[t->rows.items[at]];
+    if (e->is_dir) {
+        *row = at;
+        return true;
+    }
+    // A file: the folder it is in is the nearest row above that is less deep.
+    for (u32 i = at; i-- > 0;) {
+        const ProjectEntry *above = &app->project->entries[t->rows.items[i]];
+        if (above->depth >= e->depth) continue;
+        *row = i;
+        break;
+    }
+    return true;
+}
+
+bool tree_drop_folder(App *app, f32 x, f32 y, Arena *arena, Str *abs) {
+    u32 row;
+    if (!tree_drop_row(app, x, y, &row)) return false;
+    *abs = row == UINT32_MAX
+               ? str_dup(arena, str_from_cstr(app->root))
+               : project_abs_path(app->project, app->root, arena,
+                                  app->project->entries[app->tree.rows.items[row]].path);
+    return true;
+}
+
+void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
     const ProjectEntry *e = tree_entry(app, row);
-    if (!e || e->is_dir) return;
+    if (!e) return;
     FileTree *t = &app->tree;
     SideDock *onto = app_dock_at(app, x, y);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str into;
     if (onto && onto->side == SIDE_AGENT) {
-        ArenaMark scratch = scratch_begin(NULL);
-        agent_add_file(app, str_cstr(scratch.arena, e->path));
-        scratch_end(scratch);
+        if (!e->is_dir) agent_add_file(app, str_cstr(scratch.arena, e->path));
     } else if (onto && onto->side == SIDE_FILES && rect_contains(t->rect, x, y) &&
                (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h) == row) {
         tree_activate(app, row);
+    } else if (onto && onto->side == SIDE_FILES && !tree_top(e) &&
+               tree_drop_folder(app, x, y, scratch.arena, &into)) {
+        Str from = project_abs_path(app->project, app->root, scratch.arena, e->path);
+        files_transfer(app, str_cstr(scratch.arena, from), str_cstr(scratch.arena, into), copy);
     }
+    scratch_end(scratch);
 }
 
 // --- session ------------------------------------------------------------------
@@ -1626,6 +1706,10 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             json_write_num(w, t->view.target_y / (f64)MAX(app->scale, 1));
             json_key(w, "wrap");
             json_write_bool(w, t->view.wrap);
+            if (t->pinned) {
+                json_key(w, "pinned");
+                json_write_bool(w, true);
+            }
             json_end_object(w);
         }
         json_end_array(w);
@@ -1712,6 +1796,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
                     t->kind = TAB_MARKDOWN;
                 editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
+                t->pinned = json_bool(json_get(tv, "pinned"), false);
                 f64 y = json_num(json_get(tv, "scroll"), 0) * (f64)app->scale;
                 t->view.scroll_y = t->view.target_y = y;
                 // Keep the restored scroll: do not jump to the cursor.
@@ -1845,6 +1930,54 @@ static void act_tab(App *app, int outdent, int b) {
     else
         editor_tab(tab->ed);
 }
+// Move, duplicate, delete, join and insert lines: not in a list of excerpts,
+// where lines of different files sit next to each other.
+static void act_lines(App *app, int what, int b) {
+    NEED_TAB();
+    if (tab->od->multi) {
+        app_set_status(app, "open the file to change its lines: excerpts mix files");
+        return;
+    }
+    if (what <= 1)
+        editor_move_lines(tab->ed, what == 1);
+    else if (what <= 3)
+        editor_duplicate_lines(tab->ed, what == 3);
+    else if (what == 4)
+        editor_delete_lines(tab->ed);
+    else if (what == 5)
+        editor_join_lines(tab->ed);
+    else
+        editor_insert_line(tab->ed, what == 6);
+}
+static bool has_comments(const Language *lang) {
+    LanguageSettings s = language_settings(lang);
+    return s.line_comment[0] || s.block_comment[0][0];
+}
+// Toggle Comment: the line comment of the language at the cursor (the code
+// block's, in Markdown), or its block comment when it has no line comment;
+// and the other way round for Toggle Block Comment.
+static void act_comment(App *app, int block, int b) {
+    NEED_TAB();
+    if (tab->od->multi) {
+        app_set_status(app, "open the file to comment lines: excerpts mix files");
+        return;
+    }
+    const Language *lang = app_doc_language(app, tab->od);
+    if (tab->od->syntax && lang == syntax_language(tab->od->syntax))
+        lang = syntax_language_at(tab->od->syntax, editor_sel(tab->ed, 0).start, has_comments);
+    if (!lang || !has_comments(lang)) {
+        Str name = lang ? language_name(lang) : S("plain text");
+        app_set_status(app, "%.*s has no comments", STR_ARG(name));
+        return;
+    }
+    LanguageSettings s = language_settings(lang);
+    Str line = str_from_cstr(s.line_comment);
+    Str open = str_from_cstr(s.block_comment[0]), close = str_from_cstr(s.block_comment[1]);
+    if ((block && open.len) || !line.len)
+        editor_toggle_block_comment(tab->ed, open, close);
+    else
+        editor_toggle_line_comment(tab->ed, line);
+}
 static void act_undo(App *app, int redo, int b) {
     NEED_EDITOR();
     if (app->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
@@ -1862,7 +1995,18 @@ static void act_undo(App *app, int redo, int b) {
     else
         editor_undo(ed);
 }
+// The Markdown preview with the keyboard, if any: its text is selected and copied too.
+static Tab *focused_preview(App *app) {
+    Tab *t = app->focus == FOCUS_EDITOR ? app_active_tab(app) : NULL;
+    return t && t->kind == TAB_MARKDOWN ? t : NULL;
+}
+
 static void act_copy(App *app, int cut, int b) {
+    Tab *preview = focused_preview(app);
+    if (preview) {
+        if (!cut) markdown_copy(preview);
+        return;
+    }
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
     Str s = editor_copy(ed, scratch.arena, cut != 0);
@@ -1885,6 +2029,11 @@ static void act_paste(App *app, int a, int b) {
     scratch_end(scratch);
 }
 static void act_select_all(App *app, int a, int b) {
+    Tab *preview = focused_preview(app);
+    if (preview) {
+        markdown_select_all(preview);
+        return;
+    }
     NEED_EDITOR();
     editor_select_all(ed);
 }
@@ -1895,6 +2044,48 @@ static void act_add_cursor(App *app, int direction, int b) {
 static void act_next_occurrence(App *app, int a, int b) {
     NEED_TAB();
     editor_select_next_occurrence(tab->ed);
+}
+static void act_all_occurrences(App *app, int a, int b) {
+    NEED_TAB();
+    u32 n = editor_select_all_occurrences(tab->ed);
+    if (n == EDITOR_MAX_SELECTIONS) app_set_status(app, "selected the first %u occurrences", n);
+}
+// Column selection from the keyboard: a is the Motion.
+static void act_column(App *app, int motion, int b) {
+    NEED_TAB();
+    editor_extend_columns(tab->ed, (Motion)motion);
+}
+static void act_case(App *app, int c, int b) {
+    NEED_TAB();
+    editor_change_case(tab->ed, (TextCase)c);
+}
+static void act_order_lines(App *app, int order, int b) {
+    NEED_TAB();
+    if (tab->od->multi) {
+        app_set_status(app, "open the file to change its lines: excerpts mix files");
+        return;
+    }
+    editor_order_lines(tab->ed, (LineOrder)order);
+}
+static bool is_markdown(const App *app, const OpenDoc *od) {
+    const Language *lang = app_doc_language(app, od);
+    return lang && str_eq(language_name(lang), S("markdown"));
+}
+// Trim Trailing Whitespace: the lines of the selections, or every line when nothing is
+// selected.
+static void act_trim(App *app, int a, int b) {
+    NEED_TAB();
+    if (tab->od->multi) {
+        app_set_status(app, "open the file to change its lines: excerpts mix files");
+        return;
+    }
+    bool whole = true;
+    for (u32 i = 0; i < editor_sel_count(tab->ed); i++) {
+        SelRange r = editor_sel(tab->ed, i);
+        whole &= r.start == r.end;
+    }
+    if (!editor_trim_trailing_whitespace(tab->ed, whole, false))
+        app_set_status(app, "no trailing whitespace");
 }
 
 // Find bar.
@@ -2000,6 +2191,19 @@ static void act_find_enter(App *app, int all, int b) {
         act_find_next(app, 0, 0);
     }
 }
+// Select All Matches: every match of the find bar becomes a selection, and the editor takes
+// the keyboard back.
+static void act_find_select_all(App *app, int a, int b) {
+    NEED_TAB();
+    if (!app->find.open) return;
+    u32 n = editor_find_select_all(tab->ed);
+    if (n == 0) {
+        app_set_status(app, "no matches");
+        return;
+    }
+    find_reset(app);
+    if (n == EDITOR_MAX_SELECTIONS) app_set_status(app, "selected the first %u matches", n);
+}
 static void act_find_switch(App *app, int a, int b) {
     if (!app->find.open) return;
     app->focus = app->focus == FOCUS_FIND ? FOCUS_REPLACE : FOCUS_FIND;
@@ -2060,8 +2264,38 @@ bool app_save_now(App *app, OpenDoc *od) {
     return true;
 }
 
+static const OpenDoc *g_seek_doc;
+static Editor *g_doc_editor;
+static void match_doc(App *app, Tab *t) {
+    UNUSED(app);
+    if (!g_doc_editor && t->od == g_seek_doc && t->kind == TAB_TEXT) g_doc_editor = t->ed;
+}
+
+// An editor showing the document: the active tab's when it does, so its undo has the change.
+static Editor *doc_editor(App *app, const OpenDoc *od) {
+    Tab *active = app_active_tab(app);
+    if (active && active->od == od && active->kind == TAB_TEXT) return active->ed;
+    g_seek_doc = od;
+    g_doc_editor = NULL;
+    app_each_tab(app, app->root_pane, match_doc);
+    return g_doc_editor;
+}
+
+// remove_trailing_whitespace_on_save and ensure_final_newline_on_save, as an edit that undo
+// takes back.
+static void whitespace_on_save(App *app, OpenDoc *od) {
+    bool trim = app->settings.remove_trailing_whitespace_on_save;
+    bool newline = app->settings.ensure_final_newline_on_save;
+    if ((!trim && !newline) || od->multi || (od->path && preview_is_image(od->path))) return;
+    Editor *ed = doc_editor(app, od);
+    if (!ed) return;
+    if (trim) editor_trim_trailing_whitespace(ed, true, is_markdown(app, od));
+    if (newline) editor_ensure_final_newline(ed);
+}
+
 // With format on save, the file is written when the formatter has answered.
 static bool save_doc(App *app, OpenDoc *od) {
+    whitespace_on_save(app, od);
     return assist_format_then_save(app, od) || app_save_now(app, od);
 }
 
@@ -2114,6 +2348,7 @@ static void conflict_answer(App *app, const PickItem *item, Str text) {
     if (item->ref == 0) {
         save_doc(app, tab->od);
     } else if (item->ref == 1) {
+        predict_not_typing(app, tab->od);
         if (doc_reload(tab->od->doc)) {
             tab->od->conflict = false;
             app_set_status(app, "reloaded from disk (undo brings your changes back)");
@@ -2227,6 +2462,108 @@ static void act_split(App *app, int dir, int b) {
     array_push(&second->tabs, view);
     app_activate(app, second, 0);
 }
+// --- moving tabs ---------------------------------------------------------------
+
+static void collect_leaves(Pane *p, Pane **out, u32 *n);
+
+static u32 pinned_count(const Pane *p, const Tab *besides) {
+    u32 n = 0;
+    for (usize i = 0; i < p->tabs.len; i++)
+        n += p->tabs.items[i]->pinned && p->tabs.items[i] != besides;
+    return n;
+}
+
+// Takes a tab out of its pane, which goes away when it was the last one (but the root pane
+// and the dock stay).
+static Tab *tab_take(App *app, Pane *from, u32 index) {
+    Tab *t = from->tabs.items[index];
+    array_remove(&from->tabs, index);
+    if (from->active >= from->tabs.len && from->active > 0) from->active--;
+    if (from->tabs.len == 0 && from != app->dock) pane_collapse(app, from);
+    return t;
+}
+
+// Puts a tab into a pane at an index, kept on its side of the pinned ones.
+static void tab_put(App *app, Pane *to, Tab *t, u32 at) {
+    u32 pins = pinned_count(to, t);
+    at = t->pinned ? MIN(at, pins) : CLAMP(at, pins, (u32)to->tabs.len);
+    array_push(&to->tabs, t);
+    memmove(to->tabs.items + at + 1, to->tabs.items + at,
+            (to->tabs.len - 1 - at) * sizeof *to->tabs.items);
+    to->tabs.items[at] = t;
+    app_activate(app, to, at);
+}
+
+bool app_move_tab(App *app, Pane *from, u32 index, Pane *to, u32 at) {
+    if (index >= from->tabs.len || (from == app->dock) != (to == app->dock)) return false;
+    Tab *t = from->tabs.items[index];
+    if (from == to) {
+        // Taken out first, the places after it move down by one.
+        array_remove(&from->tabs, index);
+        tab_put(app, to, t, at > index ? at - 1 : at);
+        return true;
+    }
+    tab_take(app, from, index);
+    tab_put(app, to, t, at);
+    return true;
+}
+
+bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide edge) {
+    if (index >= from->tabs.len || from == app->dock || target == app->dock) return false;
+    if (from == target && from->tabs.len == 1) return false; // it would leave nothing behind
+    Tab *t = tab_take(app, from, index);
+    // As a split does, the pane becomes two; its tabs go to one half, this tab to the other.
+    Pane *p = target, *old = pane_new(p), *fresh = pane_new(p);
+    old->tabs = p->tabs;
+    old->active = p->active;
+    old->tab_rects = p->tab_rects;
+    memset(&p->tabs, 0, sizeof p->tabs);
+    memset(&p->tab_rects, 0, sizeof p->tab_rects);
+    p->split = true;
+    p->dir = edge == DOCK_LEFT || edge == DOCK_RIGHT ? UI_ROW : UI_COLUMN;
+    p->ratio = 0.5f;
+    bool fresh_first = edge == DOCK_LEFT || edge == DOCK_TOP;
+    p->a = fresh_first ? fresh : old;
+    p->b = fresh_first ? old : fresh;
+    array_push(&fresh->tabs, t);
+    app_activate(app, fresh, 0);
+    app->focus = FOCUS_EDITOR;
+    return true;
+}
+
+static void act_tab_move(App *app, int what, int b) {
+    NEED_ANY_TAB();
+    Pane *p = app->active_pane;
+    u32 i = p->active;
+    if (what == 0 && i > 0) {
+        app_move_tab(app, p, i, p, i - 1);
+    } else if (what == 1 && i + 1 < p->tabs.len) {
+        app_move_tab(app, p, i, p, i + 2);
+    } else if (what == 2) {
+        Pane *leaves[64];
+        u32 n = 0;
+        collect_leaves(app->root_pane, leaves, &n);
+        for (u32 k = 0; k < n && p != app->dock; k++) {
+            if (leaves[k] != p) continue;
+            Pane *next = leaves[(k + 1) % n];
+            if (next == p)
+                app_set_status(app, "there is no other pane: split first");
+            else
+                app_move_tab(app, p, i, next, (u32)next->tabs.len);
+            break;
+        }
+    }
+}
+
+static void act_pin(App *app, int a, int b) {
+    NEED_ANY_TAB();
+    Pane *p = app->active_pane;
+    tab->pinned = !tab->pinned;
+    // A pinned tab joins the pinned ones at the left; unpinned, it goes just after them.
+    array_remove(&p->tabs, p->active);
+    tab_put(app, p, tab, pinned_count(p, tab));
+}
+
 static bool is_first_half(const Pane *p) {
     return p->parent && p->parent->a == p && !p->parent->b->split;
 }
@@ -2287,6 +2624,7 @@ static SidePanel focused_side(const App *app) {
     case FOCUS_COLLAB: return SIDE_COLLAB;
     case FOCUS_AGENT: return SIDE_AGENT;
     case FOCUS_EXTENSIONS: return SIDE_EXTENSIONS;
+    case FOCUS_OUTLINE: return SIDE_OUTLINE;
     default: return SIDE_COUNT;
     }
 }
@@ -2610,6 +2948,16 @@ static const Action k_actions[] = {
     {"delete-line-end", act_delete, MOVE_LINE_END, 0},
     {"newline", act_newline, 0, 0},
     {"indent", act_tab, 0, 0},
+    {"toggle-comment", act_comment, 0, 0},
+    {"move-line-up", act_lines, 0, 0},
+    {"move-line-down", act_lines, 1, 0},
+    {"duplicate-line-up", act_lines, 2, 0},
+    {"duplicate-line-down", act_lines, 3, 0},
+    {"delete-line", act_lines, 4, 0},
+    {"join-lines", act_lines, 5, 0},
+    {"insert-line-above", act_lines, 6, 0},
+    {"insert-line-below", act_lines, 7, 0},
+    {"toggle-block-comment", act_comment, 1, 0},
     {"outdent", act_tab, 1, 0},
     {"undo", act_undo, 0, 0},
     {"redo", act_undo, 1, 0},
@@ -2619,6 +2967,23 @@ static const Action k_actions[] = {
     {"add-cursor-above", act_add_cursor, -1, 0},
     {"add-cursor-below", act_add_cursor, 1, 0},
     {"select-next-occurrence", act_next_occurrence, 0, 0},
+    {"select-all-occurrences", act_all_occurrences, 0, 0},
+    {"find-select-all", act_find_select_all, 0, 0},
+    {"select-column-up", act_column, MOVE_UP, 0},
+    {"select-column-down", act_column, MOVE_DOWN, 0},
+    {"select-column-left", act_column, MOVE_LEFT, 0},
+    {"select-column-right", act_column, MOVE_RIGHT, 0},
+    {"convert-to-uppercase", act_case, CASE_UPPER, 0},
+    {"convert-to-lowercase", act_case, CASE_LOWER, 0},
+    {"convert-to-title-case", act_case, CASE_TITLE, 0},
+    {"convert-to-snake-case", act_case, CASE_SNAKE, 0},
+    {"convert-to-camel-case", act_case, CASE_CAMEL, 0},
+    {"convert-to-kebab-case", act_case, CASE_KEBAB, 0},
+    {"sort-lines", act_order_lines, LINES_SORT, 0},
+    {"sort-lines-case-insensitive", act_order_lines, LINES_SORT_NOCASE, 0},
+    {"reverse-lines", act_order_lines, LINES_REVERSE, 0},
+    {"unique-lines", act_order_lines, LINES_UNIQUE, 0},
+    {"trim-trailing-whitespace", act_trim, 0, 0},
     {"cancel", act_escape, 0, 0},
     {"find", act_find, 0, 0},
     {"replace", act_find, 1, 0},
@@ -2772,6 +3137,10 @@ static const Action k_actions[] = {
     {"tree-new-folder", act_file, FILE_NEW_FOLDER, 0},
     {"tree-rename", act_file, FILE_RENAME, 0},
     {"tree-trash", act_file, FILE_TRASH, 0},
+    {"tree-duplicate", act_file, FILE_DUPLICATE, 0},
+    {"tree-cut", act_file, FILE_CUT, 0},
+    {"tree-copy", act_file, FILE_COPY, 0},
+    {"tree-paste", act_file, FILE_PASTE, 0},
     {"copy-path", act_file, FILE_COPY_PATH, 0},
     {"copy-relative-path", act_file, FILE_COPY_RELATIVE_PATH, 0},
     {"reveal-in-file-manager", act_file, FILE_REVEAL, 0},
@@ -2829,8 +3198,29 @@ static const Action k_actions[] = {
     {"toggle-inline-completions", act_agent, AGENT_TOGGLE_COMPLETIONS, 0},
     {"dismiss-inline-completion", act_agent, AGENT_DISMISS_COMPLETION, 0},
     {"agent-choose-model", act_agent, AGENT_CHOOSE, 0},
+    {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},
+    {"prediction-accept-word", act_predict, PREDICT_ACCEPT_WORD, 0},
+    {"prediction-accept-line", act_predict, PREDICT_ACCEPT_LINE, 0},
+    {"prediction-dismiss", act_predict, PREDICT_DISMISS, 0},
+    {"prediction-show", act_predict, PREDICT_SHOW, 0},
+    {"prediction-toggle", act_predict, PREDICT_TOGGLE, 0},
+    {"prediction-stats", act_predict, PREDICT_STATS, 0},
+    {"prediction-model", act_predict, PREDICT_MODEL, 0},
+    {"prediction-restart", act_predict, PREDICT_RESTART, 0},
+    {"prediction-delete-models", act_predict, PREDICT_DELETE_MODELS, 0},
+    {"prediction-menu", act_predict, PREDICT_MENU, 0},
     // Extensions (phase 13).
     {"extensions", act_ext, EXT_PANEL, 0},
+    {"outline-panel", act_outline, OUTLINE_PANEL, 0},
+    {"move-tab-left", act_tab_move, 0, 0},
+    {"move-tab-right", act_tab_move, 1, 0},
+    {"move-tab-to-next-pane", act_tab_move, 2, 0},
+    {"pin-tab", act_pin, 0, 0},
+    {"outline-next", act_outline, OUTLINE_NEXT, 0},
+    {"outline-previous", act_outline, OUTLINE_PREVIOUS, 0},
+    {"outline-open", act_outline, OUTLINE_OPEN, 0},
+    {"outline-erase", act_outline, OUTLINE_ERASE, 0},
+    {"outline-escape", act_outline, OUTLINE_ESCAPE, 0},
     {"install-extension", act_ext, EXT_INSTALL, 0},
     {"reload-extensions", act_ext, EXT_RELOAD, 0},
     {"remove-extension", act_ext, EXT_REMOVE, 0},
@@ -2939,6 +3329,8 @@ static const char *focus_context(const App *app) {
         return "agent";
     case FOCUS_EXTENSIONS:
         return "extensions";
+    case FOCUS_OUTLINE:
+        return "outline";
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
@@ -2974,6 +3366,17 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "ghost", true, mods, key))
         return true;
+    // And a predicted edit, unless its key has something better to do where the cursor is.
+    if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
+        for (usize i = 0; i < app->keymap.len; i++) {
+            const Binding *b = &app->keymap.items[i];
+            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0)
+                continue;
+            if (b->action[0] && predict_key_applies(app, b->action, mods))
+                return app_run_action(app, b->action);
+            break;
+        }
+    }
     const char *context = focus_context(app);
     if (!strcmp(context, "terminal")) {
         // What the terminal does not keep for itself goes to the program.
@@ -2995,6 +3398,10 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
 }
 
 void app_type_text(App *app, Str s) {
+    if (app->focus == FOCUS_OUTLINE && !app->ctx.open && !app->picker.open) {
+        outline_type(app, s);
+        return;
+    }
     Tab *term = app_active_tab(app);
     if (app->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL && !app->ctx.open) {
         terminal_text(term, s);
@@ -3026,6 +3433,7 @@ static void check_disk(App *app) {
         if (state == DISK_MODIFIED) {
             if (!doc_is_dirty(od->doc)) {
                 // Nothing to lose: follow the file.
+                predict_not_typing(app, od);
                 if (doc_reload(od->doc)) {
                     config_changed(app, od->path);
                     app->dirty = true;
@@ -3233,6 +3641,7 @@ void app_tick(App *app) {
     debug_tick(app);
     collab_tick(app);
     agent_tick(app);
+    predict_tick(app);
     ext_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
@@ -3273,6 +3682,7 @@ void app_init_workspace(App *app, const char *path) {
     debug_init(app);
     collab_init(app);
     agent_init(app);
+    predict_init(app);
     load_settings(app);
     load_keymap(app);
     load_theme(app);
@@ -3336,6 +3746,7 @@ static void pane_free(App *app, Pane *p) {
     for (usize i = 0; i < p->tabs.len; i++) tab_free(app, p->tabs.items[i]);
     array_free(&p->tabs);
     array_free(&p->tab_rects);
+    array_free(&p->crumb_items);
     free(p);
 }
 
@@ -3349,6 +3760,7 @@ void app_shutdown_workspace(App *app) {
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
     peer_stop(app);
     // While the tabs and documents they point into still exist.
+    predict_shutdown(app);
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
@@ -3373,6 +3785,9 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->picker.all);
     map_free(&app->tree.expanded);
     array_free(&app->tree.rows);
+    array_free(&app->outline_panel.rows);
+    for (usize i = 0; i < app->file_clip.len; i++) free(app->file_clip.items[i]);
+    array_free(&app->file_clip);
     array_free(&app->keymap);
     ui_layout_free(&app->layout);
     ext_shutdown(app); // after everything that may use a language it brought

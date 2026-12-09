@@ -68,7 +68,17 @@ typedef struct Op {
     Str text;       // text, or the path of an image
     Str href;
     u32 row; // checkboxes: the source line
+    // Text: what a copy puts between the text before and this one, as the page was
+    // written: line ends, or else a space or a tab.
+    u8 newlines, before;
 } Op;
+
+enum { GAP_NONE, GAP_SPACE, GAP_TAB };
+
+// A place in the text of the page: a text op and a byte in it.
+typedef struct Spot {
+    u32 op, at;
+} Spot;
 
 typedef struct Mark {
     u32 row; // a block's source line and where it is on the page
@@ -90,6 +100,11 @@ struct MarkdownView {
     u32 follow_head; // cursor of the editor being followed
     u32 start_row;   // where to open; UINT32_MAX once there
     f64 start;       // the scroll position that gave
+    // What the next text op is preceded by in a copy (see Op).
+    u8 pend_newlines, pend_before;
+    // The selection, in ops of this layout: laying out again drops it.
+    bool has_sel, selecting;
+    Spot anchor, head;
 };
 
 typedef struct Flow {
@@ -110,6 +125,11 @@ static f32 px(const App *app, f32 points) {
 
 static Op *add_op(MarkdownView *v, OpKindMd kind, f32 x, f32 y, f32 w, f32 h) {
     Op op = {.kind = kind, .x = x, .y = y, .w = w, .h = h};
+    if (kind == O_TEXT) {
+        op.newlines = v->pend_newlines;
+        op.before = v->pend_newlines ? GAP_NONE : v->pend_before;
+        v->pend_newlines = v->pend_before = GAP_NONE;
+    }
     array_push(&v->ops, op);
     return &array_last(&v->ops);
 }
@@ -140,11 +160,18 @@ static void put_word(Flow *f, Str word, const MdSpan *s, u8 font, u8 style, u8 t
     FontSet *fs = g_fonts[font];
     FontMetrics m = fontset_metrics(fs);
     f32 w = fontset_shape_styled(fs, word, style)->width;
+    // Spaces are not drawn where a line ends or starts, but a copy has one there.
     if (f->pen > 0 && f->pen + w > f->w) {
-        if (str_trim(word).len == 0) return; // no spaces at the end of a line
+        if (str_trim(word).len == 0) {
+            f->v->pend_before = MAX(f->v->pend_before, GAP_SPACE);
+            return;
+        }
         end_line(f, font);
     }
-    if (f->pen == 0 && str_trim(word).len == 0) return;
+    if (f->pen == 0 && str_trim(word).len == 0) {
+        f->v->pend_before = MAX(f->v->pend_before, GAP_SPACE);
+        return;
+    }
     bool code = s->flags & MD_CODE;
     if (w > f->w && word.len > 1) { // wider than the column: cut it
         usize cut = 0;
@@ -218,6 +245,7 @@ static void flow_spans(Flow *f, MdSpans spans, u8 font, u8 base_style, u8 base_t
         const MdSpan *s = &spans.items[i];
         if (s->line_break) {
             end_line(f, font);
+            f->v->pend_newlines = MAX(f->v->pend_newlines, 1);
             continue;
         }
         if (s->image) {
@@ -315,6 +343,7 @@ static void layout_code(Flow *f, const MdBlock *b) {
         }
         y += m.line_height;
         at = eol + 1;
+        if (f->v->pend_newlines < 200) f->v->pend_newlines++;
     } while (at <= b->code.len);
     f->v->ops.items[background].h = y + pad - f->y;
     f->y = y + pad;
@@ -360,7 +389,12 @@ static void layout_table(Flow *f, const MdBlock *b) {
         f32 top = f->y, bottom = top, cx = x;
         usize background = f->v->ops.len;
         if (r == 0) add_op(f->v, O_RECT, x, top, table_w, 0)->tone = T_CODE_BG;
+        if (r) f->v->pend_newlines = 1;
         for (u32 c = 0; c < b->columns; c++) {
+            if (c) {
+                f->v->pend_newlines = 0;
+                f->v->pend_before = GAP_TAB;
+            }
             f->x = cx + pad;
             f->w = widths[c];
             f->y = top + px(app, 5);
@@ -405,6 +439,8 @@ static void layout(App *app, Tab *t, f32 width) {
     v->edits = buf_text_edit_count(t->od->doc->buf);
     v->laid_out_ns = app->now_ns;
     v->valid = true;
+    v->has_sel = v->selecting = false;
+    v->pend_newlines = v->pend_before = GAP_NONE;
     MdBlocks blocks = {0};
     if (rope_len(rope) <= MAX_TEXT_BYTES)
         markdown_parse(v->arena, rope_to_str(rope, v->arena), &blocks);
@@ -425,6 +461,8 @@ static void layout(App *app, Tab *t, f32 width) {
                     ->tone = T_QUOTE;
         if (!b) break;
         if (i) f.y += b->tight ? roundf(gap * 0.25f) : b->kind == MD_HEADING ? gap * 1.8f : gap;
+        v->pend_newlines = i ? (b->tight ? 1 : 2) : 0;
+        v->pend_before = GAP_NONE;
         if (b->quote != quote) {
             quote = b->quote;
             quote_top = f.y;
@@ -446,6 +484,7 @@ static void layout(App *app, Tab *t, f32 width) {
                                 body.line_height);
                 op->tone = T_DIM;
                 op->text = b->marker;
+                v->pend_before = GAP_SPACE;
             }
         }
         if (b->kind == MD_HEADING) {
@@ -591,12 +630,118 @@ static Color tone_color(const Op *op) {
     }
 }
 
+// --- selection ------------------------------------------------------------------------
+
+static bool spot_before(Spot a, Spot b) {
+    return a.op < b.op || (a.op == b.op && a.at < b.at);
+}
+
+// How far into a text op a byte is, in pixels.
+static f32 op_prefix_width(const Op *op, u32 at) {
+    if (at == 0) return 0;
+    if (at >= op->text.len) return op->w;
+    return fontset_shape_styled(g_fonts[op->font], str_sub(op->text, 0, at), op->style)->width;
+}
+
+// The place in the text nearest to a point of the page. False when the page has no text.
+static bool spot_at(const MarkdownView *v, f32 x, f32 y, Spot *out) {
+    f32 best = 0;
+    bool found = false;
+    for (usize i = 0; i < v->ops.len; i++) {
+        const Op *op = &v->ops.items[i];
+        if (op->kind != O_TEXT) continue;
+        FontMetrics m = fontset_metrics(g_fonts[op->font]);
+        f32 top = op->y - m.baseline, bottom = top + m.line_height;
+        f32 dy = y < top ? top - y : y >= bottom ? y - bottom + 1 : 0;
+        f32 dx = x < op->x ? op->x - x : x > op->x + op->w ? x - op->x - op->w : 0;
+        // The line first, then the place along it.
+        f32 cost = dy * 4096 + dx;
+        if (found && cost >= best) continue;
+        best = cost;
+        found = true;
+        out->op = (u32)i;
+    }
+    if (!found) return false;
+    const Op *op = &v->ops.items[out->op];
+    out->at = 0;
+    f32 before = 0;
+    for (usize at = 0; at < op->text.len;) {
+        usize next = grapheme_next(op->text, at);
+        f32 after = op_prefix_width(op, (u32)next);
+        if (x < op->x + (before + after) * 0.5f) break;
+        out->at = (u32)next;
+        before = after;
+        at = next;
+    }
+    return true;
+}
+
+// The selection in page order; false when there is none.
+static bool selection(const MarkdownView *v, Spot *from, Spot *to) {
+    if (!v->has_sel || (v->anchor.op == v->head.op && v->anchor.at == v->head.at)) return false;
+    bool forward = spot_before(v->anchor, v->head);
+    *from = forward ? v->anchor : v->head;
+    *to = forward ? v->head : v->anchor;
+    return true;
+}
+
+bool markdown_has_selection(const Tab *t) {
+    Spot from, to;
+    return t->md && selection(t->md, &from, &to);
+}
+
+void markdown_select_all(Tab *t) {
+    MarkdownView *v = t->md;
+    if (!v) return;
+    v->has_sel = false;
+    for (usize i = 0; i < v->ops.len; i++) {
+        if (v->ops.items[i].kind != O_TEXT) continue;
+        if (!v->has_sel) v->anchor = (Spot){(u32)i, 0};
+        v->has_sel = true;
+        v->head = (Spot){(u32)i, (u32)v->ops.items[i].text.len};
+    }
+}
+
+// The selected text as it would be typed: words of a paragraph on one line, a line per
+// list item and per line of code, an empty line between blocks, tabs between table cells.
+Str markdown_selected_text(const Tab *t, Arena *arena) {
+    const MarkdownView *v = t->md;
+    Spot from, to;
+    if (!v || !selection(v, &from, &to)) return (Str){0};
+    ByteBuf out = {0};
+    for (u32 i = from.op; i <= to.op && i < v->ops.len; i++) {
+        const Op *op = &v->ops.items[i];
+        if (op->kind != O_TEXT) continue;
+        u32 start = i == from.op ? MIN(from.at, (u32)op->text.len) : 0;
+        u32 end = i == to.op ? MIN(to.at, (u32)op->text.len) : (u32)op->text.len;
+        if (i != from.op) {
+            for (u8 n = 0; n < op->newlines; n++) array_push(&out, '\n');
+            if (op->before == GAP_SPACE) array_push(&out, ' ');
+            if (op->before == GAP_TAB) array_push(&out, '\t');
+        }
+        for (u32 k = start; k < end; k++) array_push(&out, (u8)op->text.ptr[k]);
+    }
+    Str text = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+bool markdown_copy(Tab *t) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = markdown_selected_text(t, scratch.arena);
+    bool ok = text.len && clipboard_set(text);
+    scratch_end(scratch);
+    return ok;
+}
+
 void markdown_draw(App *app, Tab *t, RectF area) {
     MarkdownView *v = t->md;
     if (!v || !g_fonts[0]) return;
     Renderer *r = app->renderer;
     for (int i = 0; i < F_COUNT; i++) fontset_begin_frame(g_fonts[i]);
     f32 dy = area.y - (f32)floor(v->scroll), line = MAX(1, px(app, 1));
+    Spot sel_from = {0}, sel_to = {0};
+    bool selected = selection(v, &sel_from, &sel_to);
     for (usize i = 0; i < v->ops.len; i++) {
         const Op *op = &v->ops.items[i];
         f32 y = op->y + dy, x = op->x + area.x;
@@ -604,6 +749,14 @@ void markdown_draw(App *app, Tab *t, RectF area) {
         if (top > area.y + area.h || top + 2 * op->h + 2 < area.y) continue;
         Color color = tone_color(op);
         if (op->kind == O_TEXT) {
+            if (selected && i >= sel_from.op && i <= sel_to.op) {
+                FontMetrics m = fontset_metrics(g_fonts[op->font]);
+                f32 x0 = op_prefix_width(op, i == sel_from.op ? sel_from.at : 0);
+                f32 x1 = i == sel_to.op ? op_prefix_width(op, sel_to.at) : op->w;
+                if (x1 > x0)
+                    gfx_rect(r, (RectF){x + x0, y - m.baseline, x1 - x0, m.line_height},
+                             g_theme.selection);
+            }
             draw_text_styled(r, g_fonts[op->font], op->text, x, y, color, area.x, area.x + area.w,
                              op->style);
             if (op->href.len) gfx_rect(r, (RectF){x, y + px(app, 2), op->w, line}, color);
@@ -683,23 +836,85 @@ static void toggle_task(App *app, Tab *t, u32 row, bool checked) {
     app->dirty = true;
 }
 
-void markdown_click(App *app, Tab *t, f32 x, f32 y) {
-    if (!t->md || t->md->edits != buf_text_edit_count(t->od->doc->buf)) return;
+// What is under a point of the window: a checkbox, a link, or nothing.
+static const Op *op_under(const Tab *t, f32 x, f32 y) {
     f32 px_ = x - t->view.area.x, py = y - t->view.area.y + (f32)t->md->scroll;
     for (usize i = 0; i < t->md->ops.len; i++) {
         const Op *op = &t->md->ops.items[i];
         f32 top = op->kind == O_TEXT ? op->y - op->h * 0.8f : op->y;
         if (!rect_contains((RectF){op->x, top, op->w, op->h}, px_, py)) continue;
-        if (op->kind == O_CHECK) {
-            toggle_task(app, t, op->row, op->checked);
-            return;
+        if (op->kind == O_CHECK || op->href.len) return op;
+    }
+    return NULL;
+}
+
+// The button goes down: a checkbox is ticked at once; anywhere else a selection starts
+// (a word with two clicks, a line with three, up to here with Shift). A link is followed
+// when the button comes up without having selected anything.
+void markdown_mouse_down(App *app, Tab *t, f32 x, f32 y, u32 clicks, bool extend) {
+    MarkdownView *v = t->md;
+    if (!v) return;
+    bool current = v->edits == buf_text_edit_count(t->od->doc->buf);
+    const Op *under = current ? op_under(t, x, y) : NULL;
+    if (under && under->kind == O_CHECK) {
+        toggle_task(app, t, under->row, under->checked);
+        return;
+    }
+    Spot spot;
+    if (!spot_at(v, x - t->view.area.x, y - t->view.area.y + (f32)v->scroll, &spot)) return;
+    v->selecting = true;
+    if (extend && v->has_sel) {
+        v->head = spot;
+    } else if (clicks >= 2) {
+        // Words are laid out one by one; a line is what shares their baseline.
+        u32 first = spot.op, last = spot.op;
+        f32 base = v->ops.items[spot.op].y;
+        for (u32 i = spot.op; clicks >= 3 && i-- > 0;) {
+            const Op *op = &v->ops.items[i];
+            if (op->kind != O_TEXT) continue;
+            if (op->y != base) break;
+            first = i;
         }
-        if (op->href.len) {
-            ArenaMark scratch = scratch_begin(NULL);
-            follow_link(app, t, str_dup(scratch.arena, op->href)); // the page may be laid out anew
-            scratch_end(scratch);
-            return;
+        for (u32 i = spot.op + 1; clicks >= 3 && i < v->ops.len; i++) {
+            const Op *op = &v->ops.items[i];
+            if (op->kind != O_TEXT) continue;
+            if (op->y != base) break;
+            last = i;
         }
+        v->anchor = (Spot){first, 0};
+        v->head = (Spot){last, (u32)v->ops.items[last].text.len};
+        v->selecting = false; // a drag after it would shrink it to the pointer
+    } else {
+        v->anchor = v->head = spot;
+    }
+    v->has_sel = true;
+    app->dirty = true;
+}
+
+void markdown_mouse_drag(Tab *t, f32 x, f32 y) {
+    MarkdownView *v = t->md;
+    if (!v || !v->selecting) return;
+    // Past the top or the bottom the page follows.
+    RectF area = t->view.area;
+    if (y < area.y) markdown_scroll(t, y - area.y, false);
+    if (y > area.y + area.h) markdown_scroll(t, y - area.y - area.h, false);
+    Spot spot;
+    if (spot_at(v, x - area.x, y - area.y + (f32)v->scroll, &spot)) v->head = spot;
+}
+
+void markdown_mouse_up(App *app, Tab *t, f32 x, f32 y) {
+    MarkdownView *v = t->md;
+    if (!v || !v->selecting) return;
+    v->selecting = false;
+    Spot from, to;
+    if (selection(v, &from, &to)) return;
+    v->has_sel = false;
+    if (v->edits != buf_text_edit_count(t->od->doc->buf)) return;
+    const Op *under = op_under(t, x, y);
+    if (under && under->href.len) {
+        ArenaMark scratch = scratch_begin(NULL);
+        follow_link(app, t, str_dup(scratch.arena, under->href)); // the page may be laid out anew
+        scratch_end(scratch);
     }
 }
 

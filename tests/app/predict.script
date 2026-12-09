@@ -1,0 +1,82 @@
+# Edit predictions against a scripted server (tests/fake_model.c started as llama-server).
+# A field typed into a struct offers the change to the function below it as ghost text:
+# Tab takes it, one undo takes it back. In a second file a rename is offered in a box
+# beside the lines, one change after the other. Run with `make smoke-predict`; @DIR@ is
+# the folder of the run.
+wait 600
+key cmd-p
+text shapes.c
+key enter
+wait 1500
+# after "    int h;": a new field
+key down
+key down
+key down
+key down
+key end
+text \nint depth;
+wait 1500
+shot @DIR@/ghost.bmp
+wait 50
+key tab
+wait-for s.h * s.depth
+# one step back: the prediction goes, what was typed stays
+key cmd-z
+wait 300
+key cmd-s
+wait 300
+# the same again, kept this time
+key cmd-p
+text kept.c
+key enter
+wait 600
+key down
+key down
+key down
+key down
+key end
+text \nint depth;
+wait 1500
+key tab
+wait-for s.h * s.depth
+key cmd-s
+wait 300
+# a rename: a box beside the line, then the next change without asking again
+key cmd-p
+text names.c
+key enter
+wait 600
+key down
+key down
+key end
+text  
+wait 1500
+shot @DIR@/box.bmp
+wait 50
+key alt-tab
+wait-for int use = renamed_value
+wait 300
+shot @DIR@/next.bmp
+wait 50
+key alt-tab
+wait-for int more = renamed_value
+key cmd-s
+wait 300
+# Escape dismisses, and the text stays as it is
+key cmd-p
+text dismissed.c
+key enter
+wait 600
+key end
+text  
+wait 1500
+key escape
+wait 200
+key tab
+key cmd-s
+wait 300
+action prediction-stats
+wait 100
+shot @DIR@/stats.bmp
+wait 50
+quit

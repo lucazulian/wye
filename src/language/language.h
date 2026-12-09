@@ -43,7 +43,17 @@ typedef struct LanguageSettings {
     u32 tab_width, indent_width; // 0: not set, use the editor's
     i8 use_tabs;                 // -1: not set
     i8 format_on_save;           // 0: not set, 1: on, -1: off
+    // Comment markers for Toggle Comment: "//", and "/*" "*/". Empty when the
+    // language has none of that kind.
+    char line_comment[8];
+    char block_comment[2][8];
 } LanguageSettings;
+
+// Sets the comment markers from JSON: "line_comment": "#" and
+// "block_comment": ["/*", "*/"], for language.json and extensions. Markers
+// longer than 7 bytes, or with a line break, are ignored.
+struct JsonValue;
+void language_read_comments(LanguageSettings *s, const struct JsonValue *object);
 
 typedef struct Language Language;
 typedef struct LanguageRegistry LanguageRegistry;
@@ -52,7 +62,7 @@ typedef struct LanguageRegistry LanguageRegistry;
 LanguageRegistry *registry_new(bool builtin);
 void registry_free(LanguageRegistry *reg);
 // Loads every grammar found in dir: one folder per language holding
-// language.json ({"name", "extensions", "filenames", "library", "line_comment",
+// language.json ({"name", "extensions", "filenames", "library", "line_comment", "block_comment",
 // "tab_width", "indent_width", "use_tabs"}), the shared library and a
 // queries/ folder. Returns how many were loaded; problems go to stderr.
 u32 registry_load_dir(LanguageRegistry *reg, const char *dir);
@@ -98,11 +108,16 @@ bool language_has_grammar(const Language *lang);
 typedef struct OutlineItem {
     Str name;   // arena-owned, one line
     u32 offset; // start of the item
+    u32 end;    // end of the item (its whole body)
     u32 row;
     u32 depth; // nesting inside other items
 } OutlineItem;
 
 typedef Array(OutlineItem) Outline;
+
+// The items of an outline (in document order, as syntax_outline gives them) that contain
+// offset, from the outermost: their indices go to out, at most max. Returns how many.
+u32 outline_enclosing(const OutlineItem *items, usize count, u32 offset, u32 *out, u32 max);
 
 typedef struct Syntax Syntax;
 
@@ -113,6 +128,11 @@ Syntax *syntax_new(Buffer *buf, const LanguageRegistry *reg, const Language *lan
                    ThreadPool *pool);
 void syntax_free(Syntax *syn);
 const Language *syntax_language(const Syntax *syn);
+// The language at a byte offset: that of the deepest injected layer there (a
+// code block in Markdown, CSS in HTML) for which accept says yes, else the
+// document's. accept may be NULL to take any. Follows the last parse.
+const Language *syntax_language_at(const Syntax *syn, u32 offset,
+                                   bool (*accept)(const Language *lang));
 // Follows the buffer: shifts the tree by the edits made since the last call
 // and starts a reparse if needed. Cheap when nothing changed.
 void syntax_update(Syntax *syn);

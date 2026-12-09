@@ -79,6 +79,28 @@ key escape
 key cmd-right
 key enter
 text return 7;
+# Cmd+/ typed on a keyboard where "/" is Shift+7, then back
+key cmd-shift-7 /
+key cmd-shift-7 /
+key cmd-shift-7 /
+# tabs moved and pinned; the outline panel, filtered, takes the cursor to a function;
+# the file duplicated, then cut and pasted into a folder, from the file tree
+action move-tab-left
+action move-tab-right
+action pin-tab
+action pin-tab
+action move-tab-to-next-pane
+action outline-panel
+text help
+key enter
+action reveal-in-file-tree
+action tree-duplicate
+wait 300
+action reveal-in-file-tree
+action tree-copy
+action tree-paste
+wait 300
+key cmd-shift-e
 # save everything, new file, save as, close, quit
 key alt-cmd-s
 key cmd-n

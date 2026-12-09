@@ -85,10 +85,24 @@ bool dmap_fold(DisplayMap *dm, u32 start_row, u32 end_row);
 // Removes the folds that hide or start at this buffer row. True if any did.
 bool dmap_unfold(DisplayMap *dm, u32 buffer_row);
 bool dmap_is_fold_start(const DisplayMap *dm, u32 buffer_row);
+// Buffer rows of a fold: the first one shows, the others are hidden.
+typedef struct FoldRows {
+    u32 first, last;
+} FoldRows;
+// The outermost fold that starts at or hides this buffer row.
+bool dmap_fold_range(const DisplayMap *dm, u32 buffer_row, FoldRows *out);
+// The folds lying wholly within rows first to last, nested ones included.
+FoldRows *dmap_folds_in(const DisplayMap *dm, u32 first, u32 last, Arena *arena, usize *count);
+// Removes those folds and shows their lines again.
+void dmap_unfold_range(DisplayMap *dm, u32 first, u32 last);
 bool dmap_is_hidden(const DisplayMap *dm, u32 buffer_row);
 
 // Replaces the set of inlays (the map copies the text and anchors each one).
 void dmap_set_inlays(DisplayMap *dm, const InlaySpec *inlays, u32 count);
+// The same for one owner's inlays, leaving those of the others: hints from a language
+// server and a predicted edit do not erase each other. dmap_set_inlays is owner 0.
+enum { DMAP_INLAYS_HINTS, DMAP_INLAYS_PREDICTION, DMAP_INLAY_OWNERS };
+void dmap_set_inlays_of(DisplayMap *dm, u32 owner, const InlaySpec *inlays, u32 count);
 
 void dmap_check(const DisplayMap *dm);
 

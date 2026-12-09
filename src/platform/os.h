@@ -30,6 +30,13 @@ bool os_remove_file(const char *path);
 bool os_temp_file(char *path);
 // True also when it is there already.
 bool os_make_dir(const char *path);
+// Copies a file, or a folder with everything in it, to a path where nothing is yet. Symbolic
+// links are copied as links. False when `to` exists, when it is inside `from`, or on an error
+// (see errno); a folder may then be left half copied.
+bool os_copy_path(const char *from, const char *to);
+// A path in `dir` for `name` where nothing is: the name itself when it is free and `copy` is
+// false, otherwise "name copy.ext", "name copy 2.ext"...
+Str os_copy_name(Arena *arena, Str dir, Str name, bool copy);
 
 // What this process uses, not counting the programs it started.
 typedef struct OsUsage {

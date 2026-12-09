@@ -216,6 +216,98 @@ static void ask_entry(App *app, bool trash) {
     scratch_end(scratch);
 }
 
+// --- move, copy, duplicate ----------------------------------------------------------
+
+bool files_transfer(App *app, const char *from, const char *dir, bool copy) {
+    if (collab_is_guest(app)) {
+        app_set_status(app, "files of a shared project are moved and copied by the host");
+        return false;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str src = str_from_cstr(from), into = str_from_cstr(dir);
+    while (src.len > 1 && src.ptr[src.len - 1] == '/') src.len--;
+    Str name = base_name(src);
+    bool ok = false;
+    bool inside = into.len >= src.len && !memcmp(into.ptr, src.ptr, src.len) &&
+                  (into.len == src.len || into.ptr[src.len] == '/');
+    if (!os_file_info(dir).is_dir) {
+        app_set_status(app, "%.*s is not a folder", STR_ARG(shown(app, scratch.arena, into)));
+    } else if (inside) {
+        app_set_status(app, "a folder does not go into itself");
+    } else if (copy) {
+        Str to = os_copy_name(scratch.arena, into, name, false);
+        ok = os_copy_path(str_cstr(scratch.arena, src), str_cstr(scratch.arena, to));
+        if (ok) {
+            expand_to(app, shown(app, scratch.arena, to));
+            app_set_status(app, "copied to %.*s", STR_ARG(shown(app, scratch.arena, to)));
+        } else {
+            app_set_status(app, "cannot copy %.*s: %s", STR_ARG(name), strerror(errno));
+        }
+    } else if (str_eq(dir_name(src), into)) {
+        // It is there already.
+    } else {
+        char *to = str_cstr(scratch.arena,
+                            str_fmt(scratch.arena, "%.*s/%.*s", STR_ARG(into), STR_ARG(name)));
+        Str label = shown(app, scratch.arena, str_from_cstr(to));
+        if (os_file_info(to).exists) {
+            app_set_status(app, "%.*s already exists", STR_ARG(label));
+        } else if (rename(str_cstr(scratch.arena, src), to) != 0) {
+            app_set_status(app, "cannot move %.*s: %s", STR_ARG(name), strerror(errno));
+        } else {
+            ok = true;
+            app_path_renamed(app, str_cstr(scratch.arena, src), to);
+            expand_to(app, label);
+            app_set_status(app, "moved to %.*s", STR_ARG(label));
+        }
+    }
+    if (ok) app_rescan(app);
+    scratch_end(scratch);
+    return ok;
+}
+
+static void clip_clear(App *app) {
+    for (usize i = 0; i < app->file_clip.len; i++) free(app->file_clip.items[i]);
+    array_clear(&app->file_clip);
+}
+
+// Duplicate, cut, copy and paste, on the file tree's selection.
+static void tree_clip(App *app, int what) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str abs;
+    bool is_dir, is_root;
+    if (app->focus != FOCUS_TREE || !files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
+        app_set_status(app, "select a file or folder in the file tree first");
+    } else if (what == FILE_PASTE) {
+        if (!app->file_clip.len) app_set_status(app, "nothing was cut or copied in the file tree");
+        // Into the selected folder, or next to the selected file.
+        char *dir = str_cstr(scratch.arena, is_dir ? abs : dir_name(abs));
+        bool all = app->file_clip.len > 0;
+        for (usize i = 0; i < app->file_clip.len; i++)
+            all &= files_transfer(app, app->file_clip.items[i], dir, !app->file_clip_cut);
+        // What was cut is moved once.
+        if (all && app->file_clip_cut) clip_clear(app);
+    } else if (is_root) {
+        app_set_status(app, "a folder of the project is not copied or moved from here");
+    } else if (what == FILE_DUPLICATE) {
+        Str to = os_copy_name(scratch.arena, dir_name(abs), base_name(abs), true);
+        if (collab_is_guest(app)) {
+            app_set_status(app, "files of a shared project are copied by the host");
+        } else if (os_copy_path(str_cstr(scratch.arena, abs), str_cstr(scratch.arena, to))) {
+            app_rescan(app);
+            app_set_status(app, "copied to %.*s", STR_ARG(shown(app, scratch.arena, to)));
+        } else {
+            app_set_status(app, "cannot copy %.*s: %s", STR_ARG(base_name(abs)), strerror(errno));
+        }
+    } else {
+        clip_clear(app);
+        array_push(&app->file_clip, strndup(abs.ptr, abs.len));
+        app->file_clip_cut = what == FILE_CUT;
+        app_set_status(app, "%s %.*s: paste it into a folder", what == FILE_CUT ? "cut" : "copied",
+                       STR_ARG(shown(app, scratch.arena, abs)));
+    }
+    scratch_end(scratch);
+}
+
 // --- recent folders ---------------------------------------------------------------
 
 static char *recent_file(Arena *arena) {
@@ -295,13 +387,13 @@ static void pick_recent(App *app) {
 
 // --- tabs -------------------------------------------------------------------------
 
-// Closes the pane's tabs in [from, to) except `keep`. Tabs that would ask
-// about unsaved changes stay open.
+// Closes the pane's tabs in [from, to) except `keep` and the pinned ones. Tabs that would
+// ask about unsaved changes stay open.
 static void close_tabs(App *app, Pane *pane, usize from, usize to, const Tab *keep) {
     u32 kept = 0;
     for (usize i = MIN(to, pane->tabs.len); i-- > from;) {
         Tab *t = pane->tabs.items[i];
-        if (t == keep) continue;
+        if (t == keep || t->pinned) continue;
         if (t->od->format_deadline_ns) app_save_now(app, t->od);
         if (t->od->views == 1 && t->od->refs == 0 && app_is_dirty(t->od) &&
             !(t->od->shared_name && !t->od->path)) {
@@ -338,6 +430,12 @@ void act_file(App *app, int what, int b) {
     case FILE_RENAME:
     case FILE_TRASH:
         ask_entry(app, what == FILE_TRASH);
+        return;
+    case FILE_DUPLICATE:
+    case FILE_CUT:
+    case FILE_COPY:
+    case FILE_PASTE:
+        tree_clip(app, what);
         return;
     case FILE_OPEN_DIALOG:
     case FILE_OPEN_FOLDER_DIALOG:

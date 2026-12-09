@@ -1,0 +1,46 @@
+<<<path
+src/color.c
+<<<before
+enum Color { RED, GREEN, BLUE };
+
+const char *color_name(enum Color c) {
+    switch (c) {
+    case RED:
+        return "red";
+    case GREEN:
+        return "green";
+    case BLUE:
+        return "blue";
+    }
+    return "";
+}
+<<<typed
+enum Color { RED, GREEN, BLUE, YELLOW };
+
+const char *color_name(enum Color c) {
+    switch (c) {
+    case RED:
+        return "red";
+    case GREEN:
+        return "green";
+    case BLUE:
+        return "blue";
+    }
+    return "";
+}
+<<<expect
+enum Color { RED, GREEN, BLUE, YELLOW };
+
+const char *color_name(enum Color c) {
+    switch (c) {
+    case RED:
+        return "red";
+    case GREEN:
+        return "green";
+    case BLUE:
+        return "blue";
+    case YELLOW:
+        return "yellow";
+    }
+    return "";
+}

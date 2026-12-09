@@ -1,0 +1,37 @@
+<<<path
+src/shapes.c
+<<<before
+#include <stdio.h>
+
+struct Shape {
+    int w;
+    int h;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<<<typed
+#include <stdio.h>
+
+struct Shape {
+    int w;
+    int h;
+    int depth;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<<<expect
+#include <stdio.h>
+
+struct Shape {
+    int w;
+    int h;
+    int depth;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h * s.depth;
+}

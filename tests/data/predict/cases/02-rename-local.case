@@ -1,0 +1,41 @@
+<<<path
+app/cart.py
+<<<before
+def total(items):
+    result = 0
+    for item in items:
+        result += item.price
+    return result
+
+
+def average(items):
+    result = 0
+    for item in items:
+        result += item.price
+    return result / len(items)
+<<<typed
+def total(items):
+    result = 0
+    for item in items:
+        result += item.price
+    return result
+
+
+def average(items):
+    acc = 0
+    for item in items:
+        result += item.price
+    return result / len(items)
+<<<expect
+def total(items):
+    result = 0
+    for item in items:
+        result += item.price
+    return result
+
+
+def average(items):
+    acc = 0
+    for item in items:
+        acc += item.price
+    return acc / len(items)

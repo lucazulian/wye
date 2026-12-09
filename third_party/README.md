@@ -35,6 +35,7 @@ naming the repository and the exact commit.
 | `tree-sitter-make/` | Generated Makefile parser and highlight query | MIT |
 | `tree-sitter-cmake/` | Generated CMake parser, scanner and highlight query (`#lua-match?` turned into `#match?`) | MIT |
 | `tree-sitter-css/` | Generated CSS parser, scanner and highlight query | MIT |
+| `tree-sitter-latex/` | Generated LaTeX parser and scanner (v0.6.0, 44 MB), from the package its authors publish: the repository does not hold the generated parser; Wye has its own queries | MIT |
 | `tree-sitter-awk/` | Generated AWK parser and scanner (v0.7.2); Wye has its own queries | MIT |
 | `simple-icons/` | Logos of languages and tools, for the file icons (version in `VERSION`). The logos remain trademarks of their owners | CC0 1.0 |
 

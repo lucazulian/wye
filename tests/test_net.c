@@ -213,6 +213,20 @@ TEST(secure_channel_carries_messages) {
     pair_free(&p);
 }
 
+// Nothing received yet, then nothing again: the empty input buffer has no memory behind it,
+// which must not be used for arithmetic (UBSan: "applying zero offset to null pointer").
+TEST(secure_channel_takes_empty_input) {
+    u8 secret[NET_SECRET_LEN] = {1, 2, 3};
+    NetSecure host;
+    ByteBuf out = {0};
+    secure_init(&host, true, secret);
+    CHECK(secure_receive(&host, NULL, 0, &out));
+    CHECK(secure_receive(&host, (const u8 *)"1", 1, &out));
+    CHECK_EQ(out.len, 0);
+    secure_free(&host);
+    array_free(&out);
+}
+
 TEST(secure_channel_refuses_strangers_and_tampering) {
     u8 secret[32], other[32];
     crypto_random(secret, 32);

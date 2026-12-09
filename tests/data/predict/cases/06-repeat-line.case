@@ -1,0 +1,22 @@
+<<<path
+src/main.rs
+<<<before
+fn main() {
+    let width = 10;
+    let height = 20;
+    println!("width: {}", width);
+}
+<<<typed
+fn main() {
+    let width = 10;
+    let height = 20;
+    println!("width: {}", width);
+    println!("he
+}
+<<<expect
+fn main() {
+    let width = 10;
+    let height = 20;
+    println!("width: {}", width);
+    println!("height: {}", height);
+}

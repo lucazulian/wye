@@ -265,7 +265,7 @@ GRAMMAR(toml)
 GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua)
     GRAMMAR(haskell) GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure)
         GRAMMAR(gleam) GRAMMAR(r) GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod)
-            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk)
+            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk) GRAMMAR(latex)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
@@ -275,7 +275,7 @@ GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMM
                             Q(ocaml_interface, outline) QUERIES(lean) QUERIES(clojure)
                                 QUERIES(gleam) QUERIES(r) QUERIES(roc) QUERIES(ruby) QUERIES(zig)
                                     QUERIES(go) QUERIES(gomod) QUERIES(dockerfile)
-                                        Q(dockerfile, injections) QUERIES(makefile) Q(makefile, injections) QUERIES(cmake) QUERIES(awk) QUERIES(css)
+                                        Q(dockerfile, injections) QUERIES(makefile) Q(makefile, injections) QUERIES(cmake) QUERIES(awk) QUERIES(css) QUERIES(latex) Q(latex, injections)
                                             Q(elixir, injections) Q(cpp, injections)
                                                 Q(rust, injections) Q(javascript, injections)
                                                     Q(markdown, highlights) Q(markdown, injections)
@@ -301,11 +301,13 @@ GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMM
 
 // What can be run from the gutter, for the languages that say.
 extern const char k_query_makefile_runnables[];
+extern const char k_query_latex_runnables[];
 static const char *builtin_runnables(const char *name) {
     if (!strcmp(name, "makefile")) return k_query_makefile_runnables;
+    if (!strcmp(name, "latex")) return k_query_latex_runnables;
     return "";
 }
-#define UNSET {0, 0, -1, 0}
+#define UNSET {.use_tabs = -1}
 
 static const Builtin k_builtin[] = {
     {"c", tree_sitter_c, "c h", "", "", k_query_c_highlights, "", STD(c), UNSET},
@@ -319,7 +321,7 @@ static const Builtin k_builtin[] = {
      k_query_rust_highlights,
      k_query_rust_injections,
      STD(rust),
-     {0, 4, 0, 0}},
+     {.indent_width = 4, .use_tabs = 0}},
     {"javascript",
      tree_sitter_javascript,
      "js mjs cjs jsx",
@@ -328,7 +330,7 @@ static const Builtin k_builtin[] = {
      k_query_javascript_highlights,
      k_query_javascript_injections,
      STD(javascript),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"typescript",
      tree_sitter_typescript,
      "ts mts cts",
@@ -337,7 +339,7 @@ static const Builtin k_builtin[] = {
      k_query_typescript_highlights,
      k_query_javascript_injections,
      STD(typescript),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"python",
      tree_sitter_python,
      "py pyi",
@@ -346,7 +348,7 @@ static const Builtin k_builtin[] = {
      k_query_python_highlights,
      "",
      STD(python),
-     {0, 4, 0, 0}},
+     {.indent_width = 4, .use_tabs = 0}},
     {"bash", tree_sitter_bash, "sh bash zsh", ".bashrc .bash_profile .zshrc .profile", "",
      k_query_bash_highlights, "", STD(bash), UNSET},
     {"json", tree_sitter_json, "json", "", "", k_query_json_highlights, "", STD(json), UNSET},
@@ -362,7 +364,7 @@ static const Builtin k_builtin[] = {
      k_query_yaml_highlights,
      "",
      STD(yaml),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"toml", tree_sitter_toml, "toml", "Cargo.lock", "", k_query_toml_highlights, "", STD(toml),
      UNSET},
     {"elixir",
@@ -373,7 +375,7 @@ static const Builtin k_builtin[] = {
      k_query_elixir_highlights,
      k_query_elixir_injections,
      STD(elixir),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"erlang",
      tree_sitter_erlang,
      "erl hrl escript",
@@ -382,7 +384,7 @@ static const Builtin k_builtin[] = {
      k_query_erlang_highlights,
      "",
      STD(erlang),
-     {0, 4, 0, 0}},
+     {.indent_width = 4, .use_tabs = 0}},
     {"lua",
      tree_sitter_lua,
      "lua rockspec luau",
@@ -391,7 +393,7 @@ static const Builtin k_builtin[] = {
      k_query_lua_highlights,
      "",
      STD(lua),
-     {0, 4, 0, 0}},
+     {.indent_width = 4, .use_tabs = 0}},
     {"haskell",
      tree_sitter_haskell,
      "hs lhs hsc",
@@ -400,7 +402,7 @@ static const Builtin k_builtin[] = {
      k_query_haskell_highlights,
      "",
      STD(haskell),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"ocaml",
      tree_sitter_ocaml,
      "ml",
@@ -409,7 +411,7 @@ static const Builtin k_builtin[] = {
      k_query_ocaml_highlights,
      "",
      STD(ocaml),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"ocaml_interface",
      tree_sitter_ocaml_interface,
      "mli",
@@ -420,7 +422,7 @@ static const Builtin k_builtin[] = {
      k_query_ocaml_folds,
      k_query_ocaml_indents,
      k_query_ocaml_interface_outline,
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"lean",
      tree_sitter_lean,
      "lean",
@@ -429,7 +431,9 @@ static const Builtin k_builtin[] = {
      k_query_lean_highlights,
      "",
      STD(lean),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
+    {"latex", tree_sitter_latex, "tex sty cls ltx dtx", "", "", k_query_latex_highlights,
+     k_query_latex_injections, STD(latex), UNSET},
     {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
      k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
@@ -442,7 +446,7 @@ static const Builtin k_builtin[] = {
      k_query_clojure_highlights,
      "",
      STD(clojure),
-     {0, 2, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
     {"gleam",
      tree_sitter_gleam,
      "gleam",
@@ -451,9 +455,11 @@ static const Builtin k_builtin[] = {
      k_query_gleam_highlights,
      "",
      STD(gleam),
-     {0, 2, 0, 0}},
-    {"r", tree_sitter_r, "r R", ".Rprofile", "", k_query_r_highlights, "", STD(r), {0, 2, 0, 0}},
-    {"roc", tree_sitter_roc, "roc", "", "", k_query_roc_highlights, "", STD(roc), {0, 4, 0, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
+    {"r", tree_sitter_r, "r R", ".Rprofile", "", k_query_r_highlights, "", STD(r),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"roc", tree_sitter_roc, "roc", "", "", k_query_roc_highlights, "", STD(roc),
+     {.indent_width = 4, .use_tabs = 0}},
     {"ruby",
      tree_sitter_ruby,
      "rb rake gemspec ru podspec",
@@ -462,9 +468,10 @@ static const Builtin k_builtin[] = {
      k_query_ruby_highlights,
      "",
      STD(ruby),
-     {0, 2, 0, 0}},
-    {"zig", tree_sitter_zig, "zig zon", "", "", k_query_zig_highlights, "", STD(zig), {0, 4, 0, 0}},
-    {"go", tree_sitter_go, "go", "", "", k_query_go_highlights, "", STD(go), {0, 0, 1, 0}},
+     {.indent_width = 2, .use_tabs = 0}},
+    {"zig", tree_sitter_zig, "zig zon", "", "", k_query_zig_highlights, "", STD(zig),
+     {.indent_width = 4, .use_tabs = 0}},
+    {"go", tree_sitter_go, "go", "", "", k_query_go_highlights, "", STD(go), {.use_tabs = 1}},
     {"gomod",
      tree_sitter_gomod,
      "",
@@ -473,14 +480,15 @@ static const Builtin k_builtin[] = {
      k_query_gomod_highlights,
      "",
      STD(gomod),
-     {0, 0, 1, 0}},
+     {.use_tabs = 1}},
     {"dockerfile", tree_sitter_dockerfile, "dockerfile docker", "Dockerfile Containerfile", "",
      k_query_dockerfile_highlights, k_query_dockerfile_injections, STD(dockerfile), UNSET},
-    {"css", tree_sitter_css, "css", "", "", k_query_css_highlights, "", STD(css), {0, 2, 0, 0}},
+    {"css", tree_sitter_css, "css", "", "", k_query_css_highlights, "", STD(css),
+     {.indent_width = 2, .use_tabs = 0}},
     {"cmake", tree_sitter_cmake, "cmake", "CMakeLists.txt", "", k_query_cmake_highlights, "",
-     STD(cmake), {0, 2, 0, 0}},
+     STD(cmake), {.indent_width = 2, .use_tabs = 0}},
     {"awk", tree_sitter_awk, "awk gawk mawk nawk", "", "", k_query_awk_highlights, "", STD(awk),
-     {0, 4, 0, 0}},
+     {.indent_width = 4, .use_tabs = 0}},
     // make requires tabs.
     {"makefile",
      tree_sitter_make,
@@ -490,7 +498,7 @@ static const Builtin k_builtin[] = {
      k_query_makefile_highlights,
      k_query_makefile_injections,
      STD(makefile),
-     {8, 8, 1, 0}},
+     {.tab_width = 8, .indent_width = 8, .use_tabs = 1}},
 };
 
 static void add_words(Words *out, const char *words) {
@@ -535,6 +543,55 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
     pthread_mutex_unlock(&reg->mutex);
 }
 
+// What Toggle Comment uses for each built-in language: the line comment, then
+// the block comment's two halves.
+static const struct {
+    const char *name, *line, *open, *close;
+} k_comments[] = {
+    {"c", "//", "/*", "*/"},          {"cpp", "//", "/*", "*/"},
+    {"rust", "//", "/*", "*/"},       {"javascript", "//", "/*", "*/"},
+    {"typescript", "//", "/*", "*/"}, {"go", "//", "/*", "*/"},
+    {"jsonc", "//", "/*", "*/"},      {"css", "", "/*", "*/"},
+    {"zig", "//", "", ""},            {"gleam", "//", "", ""},
+    {"gomod", "//", "", ""},          {"python", "#", "", ""},
+    {"bash", "#", "", ""},            {"yaml", "#", "", ""},
+    {"toml", "#", "", ""},            {"elixir", "#", "", ""},
+    {"r", "#", "", ""},               {"roc", "#", "", ""},
+    {"ruby", "#", "", ""},            {"dockerfile", "#", "", ""},
+    {"awk", "#", "", ""},             {"makefile", "#", "", ""},
+    {"cmake", "#", "#[[", "]]"},      {"erlang", "%", "", ""},
+    {"clojure", ";", "", ""},         {"lua", "--", "--[[", "]]"},
+    {"haskell", "--", "{-", "-}"},    {"lean", "--", "/-", "-/"},
+    {"ocaml", "", "(*", "*)"},        {"ocaml_interface", "", "(*", "*)"},
+    {"markdown", "", "<!--", "-->"},  {"latex", "%", "", ""},
+};
+
+static void set_comments(LanguageSettings *s, const char *line, const char *open,
+                         const char *close) {
+    snprintf(s->line_comment, sizeof s->line_comment, "%s", line);
+    snprintf(s->block_comment[0], sizeof s->block_comment[0], "%s", open);
+    snprintf(s->block_comment[1], sizeof s->block_comment[1], "%s", close);
+}
+
+static bool marker_ok(Str s) {
+    if (!s.len || s.len >= 8) return false;
+    for (usize i = 0; i < s.len; i++)
+        if (s.ptr[i] == '\n' || s.ptr[i] == '\r') return false;
+    return true;
+}
+
+void language_read_comments(LanguageSettings *s, const JsonValue *object) {
+    Str line = json_str(json_get(object, "line_comment"), S(""));
+    if (marker_ok(line))
+        snprintf(s->line_comment, sizeof s->line_comment, "%.*s", STR_ARG(line));
+    const JsonValue *block = json_get(object, "block_comment");
+    Str open = json_str(json_at(block, 0), S("")), close = json_str(json_at(block, 1), S(""));
+    if (marker_ok(open) && marker_ok(close)) {
+        snprintf(s->block_comment[0], sizeof s->block_comment[0], "%.*s", STR_ARG(open));
+        snprintf(s->block_comment[1], sizeof s->block_comment[1], "%.*s", STR_ARG(close));
+    }
+}
+
 LanguageRegistry *registry_new(bool builtin) {
     LanguageRegistry *reg = calloc(1, sizeof *reg);
     ASSERT(reg);
@@ -543,7 +600,12 @@ LanguageRegistry *registry_new(bool builtin) {
         const Builtin *b = &k_builtin[i];
         Language *lang = language_new(str_from_cstr(b->name));
         lang->ts = b->grammar ? b->grammar() : NULL;
-        lang->settings = lang->defaults = b->settings;
+        lang->settings = b->settings;
+        for (usize k = 0; k < ARRAY_LEN(k_comments); k++)
+            if (!strcmp(k_comments[k].name, b->name))
+                set_comments(&lang->settings, k_comments[k].line, k_comments[k].open,
+                             k_comments[k].close);
+        lang->defaults = lang->settings;
         add_words(&lang->extensions, b->extensions);
         add_words(&lang->filenames, b->filenames);
         lang->builtin = (int)i;
@@ -790,6 +852,7 @@ static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
     spec.settings.indent_width = (u32)json_int(json_get(root, "indent_width"), 0);
     const JsonValue *tabs = json_get(root, "use_tabs");
     if (tabs && tabs->type == JSON_BOOL) spec.settings.use_tabs = tabs->boolean ? 1 : 0;
+    language_read_comments(&spec.settings, root);
     const JsonValue *exts = json_get(root, "extensions"), *files = json_get(root, "filenames");
     u32 ext_count = exts ? exts->item_count : 0, file_count = files ? files->item_count : 0;
     Str *words = arena_alloc_n(arena, Str, ext_count + file_count + 1);

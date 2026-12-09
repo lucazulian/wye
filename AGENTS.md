@@ -16,9 +16,10 @@ operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-hos
   and what it does not do. Read the one for the area you are about to touch.
 - Two further plans exist and are **not implemented**: [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md)
   (application test suite, T1-T10) and [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent
-  workspace, A0-A13). [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is a design note,
-  also not implemented. Do not assume anything described only there exists in the code
+  workspace, A0-A13). Do not assume anything described only there exists in the code
   (for example `expect`, `app_query` and named click targets do not exist yet).
+- [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is the design note of edit predictions,
+  built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
 - State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 13 (debugger, collaboration,
   AI, extensions) are in the tree with their documents; the README's phase table and layout
   section may lag behind them. When the two disagree, the code and `CMakeLists.txt` are right.
@@ -56,6 +57,7 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
+| `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
 | `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
 
 Checks that need something outside the repository:
@@ -64,6 +66,7 @@ Checks that need something outside the repository:
 | --- | --- |
 | `make lsp` | `clangd`; runs the client on Wye's own sources |
 | `make dap` | `lldb-dap` (Xcode, or LLVM 18+) |
+| `make predict MODEL=sweep-1.5b` | Network; downloads `llama-server` and the model into `build/predict` (1.5 or 5.1 GB) and runs the cases of `tests/data/predict/cases` |
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
 
@@ -117,6 +120,7 @@ src/collab     share.c (one buffer over a socket), net, crypto, relay, session, 
                relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
 src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase 12)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
+src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
 src/gfx        OpenGL 3.3 renderer (only renderer.c talks to GL), fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
 tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
@@ -144,6 +148,7 @@ wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
 wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
 wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
+wye_ai <- wye_predict
 wye_language <- wye_debug
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/GL <- wye_gfx
 everything <- wye (src/app)
@@ -255,10 +260,10 @@ The interpreter is `script_step` in `src/app/main.c`; these are all the commands
 
 | Command | Effect |
 | --- | --- |
-| `key cmd-shift-p` | A key press with modifiers |
+| `key cmd-shift-p` | A key press with modifiers; `key cmd-shift-7 /` also gives the character the key types with Shift on the imitated layout |
 | `text some text` | Typed text, one event per character; `\n` is Enter, `\t` is Tab |
 | `text-file PATH` | Types the first line of a file |
-| `click X Y [N] [mods]`, `rclick X Y`, `drag X1 Y1 X2 Y2`, `move X Y`, `scroll X Y DY [DX]` | Mouse, in points |
+| `click X Y [N] [mods]`, `rclick X Y`, `drag X1 Y1 X2 Y2 [mods]`, `move X Y`, `scroll X Y DY [DX]` | Mouse, in points |
 | `menu Edit > Uppercase` | Chooses a menu item by its titles |
 | `action NAME` | Runs a named action |
 | `wait MS` | Waits real time |
