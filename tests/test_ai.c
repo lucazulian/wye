@@ -13,6 +13,9 @@
 #include "platform/os.h"
 #include "platform/process.h"
 
+#include <pthread.h>
+#include <signal.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 #include <unistd.h>
 
@@ -440,6 +443,59 @@ TEST(ai_http_cancel_and_failures) {
     CHECK(!http_poll(c, NULL, NULL));
     CHECK(http_error(c) != NULL);
     http_free(c);
+}
+
+// Wakes the HTTP thread often, the way signals and other events do on a busy machine.
+static atomic_bool g_pinging;
+static void on_ping(int sig) {
+    UNUSED(sig);
+}
+static void *pinger(void *arg) {
+    UNUSED(arg);
+    while (atomic_load(&g_pinging)) {
+        kill(getpid(), SIGUSR1);
+        os_sleep_ms(20);
+    }
+    return NULL;
+}
+
+TEST(ai_http_idle_timeout_counts_from_the_last_byte) {
+    sigset_t usr1;
+    sigemptyset(&usr1);
+    sigaddset(&usr1, SIGUSR1);
+    pthread_sigmask(SIG_BLOCK, &usr1, NULL); // before the fake server's threads exist
+    Fake f = fake_start();
+    struct sigaction ping = {0}, old;
+    ping.sa_handler = on_ping; // no SA_RESTART: a blocked poll() returns with EINTR
+    sigemptyset(&ping.sa_mask);
+    sigaction(SIGUSR1, &ping, &old);
+    ArenaMark scratch = scratch_begin(NULL);
+    HttpRequest req = {.method = "GET",
+                       .url = str_fmt(scratch.arena, "%s/hang", f.base),
+                       .idle_timeout_ms = 300};
+    // The call's thread is started with the signal open; every thread made after it is not,
+    // so the signals all go to the call's thread.
+    pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
+    HttpCall *c = http_start(&req, NULL, NULL);
+    pthread_sigmask(SIG_BLOCK, &usr1, NULL);
+    atomic_store(&g_pinging, true);
+    pthread_t t;
+    CHECK(pthread_create(&t, NULL, pinger, NULL) == 0);
+    ByteBuf body = {0};
+    u64 start = os_now_ns();
+    while (http_poll(c, collect, &body) && os_now_ns() - start < 5000000000ull) os_sleep_ms(1);
+    u64 waited_ms = (os_now_ns() - start) / 1000000;
+    atomic_store(&g_pinging, false);
+    pthread_join(t, NULL);
+    CHECK_STR(buf_str(&body), S("wait"));
+    CHECK(http_error(c) != NULL);
+    CHECK(waited_ms < 3000);
+    http_free(c);
+    array_free(&body);
+    pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
+    sigaction(SIGUSR1, &old, NULL);
+    scratch_end(scratch);
+    fake_stop(&f);
 }
 
 // --- providers ----------------------------------------------------------------------------------
