@@ -217,6 +217,7 @@ static const MenuDef k_bar[] = {
     {1, "Review Changes", "git-project-diff"},
     {1, "Review Against Default Branch", "review-open:merge-base"},
     {1, "Review Against…", "review-open"},
+    {1, "Compare Branches…", "review-compare"},
     {1, "Review Guide", "review-guide"},
     {1, "Next Unreviewed File", "review-next-unreviewed"},
     {1, "Export Review Comments", "review-export-comments"},

@@ -3416,6 +3416,7 @@ static const Action k_actions[] = {
     {"grid-leave", act_grid, GRID_LEAVE, 0},
     {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
     {"review-open", act_review, REVIEW_OPEN, 0},
+    {"review-compare", act_review, REVIEW_COMPARE, 0},
     {"review-refresh", act_review, REVIEW_REFRESH, 0},
     {"review-next-file", act_review, REVIEW_NEXT_FILE, 0},
     {"review-previous-file", act_review, REVIEW_PREVIOUS_FILE, 0},

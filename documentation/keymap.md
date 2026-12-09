@@ -1,0 +1,645 @@
+# Keymap
+
+Every key in Wye runs a named action (see [Commands and menus](commands-and-menus.md)). The
+default keys are built in; your own go in `keymap.json` in the configuration folder (see
+[Settings](settings.md) for where that is) and win over the defaults. This page describes the
+file, how keys are written, which binding a key press finds, and lists every default key.
+
+## `keymap.json`
+
+Wye > Settings > Open Keymap, or the action `open-keymap`, opens the file and creates it when
+it does not exist. It is reloaded when it changes, like `settings.json`.
+
+The file is a JSON array (comments and trailing commas allowed) of groups. Each group has an
+optional `context` and an object of `bindings` from keys to action names:
+
+```jsonc
+// ~/.config/wye/keymap.json
+[
+    {
+        // No context: the keys apply anywhere.
+        "bindings": {
+            "cmd-shift-r": "find-in-project",
+            "cmd-k": null, // remove a default binding
+        },
+    },
+    {
+        "context": "editor",
+        "bindings": {
+            "cmd-d": "select-next-occurrence",
+            "alt-shift-cmd-l": "sort-lines",
+            "cmd-shift-1": "open-project:/Users/me/notes", // an action with an argument
+        },
+    },
+]
+```
+
+- A key bound to `null` (or anything that is not a string) is unbound: in that context it does
+  nothing. A `null` in a group without a context unbinds the key everywhere.
+- Your bindings come before all the default ones, so they win.
+- A group with no `bindings` object is skipped. A key that cannot be read is skipped, and the
+  status bar says `keymap: cannot read "KEYS"`.
+- A file that is not an array is reported in the status bar and ignored; the defaults stay.
+- An action name that does not exist is accepted, and pressing the key says
+  `unknown action "NAME"` in the status bar.
+
+The menus and the command palette show the first key bound to each action, yours included.
+
+## Writing keys
+
+A key is any number of modifiers and then one key, joined by `-`: `cmd-shift-p`,
+`alt-cmd-left`, `` ctrl-` ``, `cmd--` (Command and the minus key).
+
+| Modifier | Meaning |
+| --- | --- |
+| `cmd` | Command on macOS, Control on Linux and other systems |
+| `ctrl` | Control |
+| `alt` | Option on macOS, Alt elsewhere |
+| `shift` | Shift |
+
+Modifiers are lowercase and may come in any order. Because `cmd` is Control outside macOS,
+`ctrl-cmd-up` there is the same key as `ctrl-up`.
+
+| Key names | |
+| --- | --- |
+| Arrows | `left`, `right`, `up`, `down` |
+| Moving | `home`, `end`, `pageup`, `pagedown` |
+| Editing | `enter`, `tab`, `backspace`, `delete`, `escape`, `space` |
+| Function keys | `f1` to `f12` |
+| Any other key | The single character it types without Shift, letters in lowercase: `a`, `/`, `[`, `=`, `` ` ``, `'`, `.`, `,`, `\` |
+
+Write the key, not the character Shift makes of it: Cmd+Shift+= is `cmd-shift-=`, not `cmd-+`.
+In JSON a backslash is written twice: `"cmd-\\"`.
+
+On keyboards where a character needs Shift (`/` is Shift+7 on an Italian keyboard), a key
+that is not bound itself is also looked up by the character it typed, without Shift. So
+`cmd-/` works there as Cmd+Shift+7, unless `cmd-shift-7` is bound to something.
+
+## Contexts
+
+A context says where a binding applies. Wye works out the context from what has the keyboard:
+
+| Context | When |
+| --- | --- |
+| (none) | Anywhere, with the exceptions in the next section |
+| `editor` | A text file, or no tab at all |
+| `excerpts` | A tab made of excerpts of several files: project search results, a diff |
+| `review` | A review tab (see [Review](review.md)) |
+| `review-list` | The review's list of files |
+| `review-filter` | The filter field above that list |
+| `review-comment` | A review comment being written |
+| `find` | The find bar of a file (the find or the replace field) |
+| `project-find` | The fields of Find in Project |
+| `picker` | The command palette, the file finder and every other list that opens over the window |
+| `completion` | The completion menu of the editor is open |
+| `ghost` | An inline completion is shown as grey text |
+| `prediction` | An edit prediction is shown |
+| `menu` | A context menu is open |
+| `tree` | The file tree |
+| `git` | The Git panel |
+| `commit` | The commit message field of the Git panel |
+| `terminal` | A terminal tab |
+| `debug` | The Debugger panel |
+| `debug-console` | The debugger's console |
+| `collab` | The Collab panel |
+| `agent` | The message field of the Agent panel |
+| `extensions` | The Extensions panel |
+| `outline` | The Outline panel |
+| `database` | The Database panel |
+| `console` | A SQL file or query console |
+| `grid` | A table or query result |
+| `grid-field` | The filter or ordering field of a grid |
+| `image` | An image or SVG picture |
+| `preview` | A Markdown preview |
+
+Names are at most 15 characters; a longer one never matches.
+
+## Which binding a key finds
+
+Wye tries these steps in order and stops at the first that handles the key:
+
+1. A context menu is open: only `menu` bindings count. Any other key closes the menu.
+2. The completion menu is open in the editor: `completion` bindings.
+3. An inline completion is shown in the editor: `ghost` bindings.
+4. An edit prediction is shown in the editor: the `prediction` binding of the key, if it makes
+   sense where the cursor is: Tab without Alt still indents while the cursor is in the blanks
+   at the start of a line.
+5. In a terminal tab: `terminal` bindings. Then, only while Command (the Super key outside
+   macOS) is held, every binding without a context. Any other key goes to the program running
+   in the terminal.
+6. Some contexts first try their own bindings and then fall back to another context:
+   `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console` and
+   `console` to `editor`.
+7. Otherwise: the bindings of the current context and the bindings without a context, in the
+   order of the table, your `keymap.json` first. The first match wins.
+
+The order of the default table matters where a key is bound both with and without a context.
+Most context bindings come first and win in their context, but not all: in the `find` context,
+`alt-cmd-r` is also a general binding listed earlier (`run-last-task`), and that one runs.
+
+Keys that extensions ask for are added after the defaults, in the `editor` context, and only
+when nobody else uses the key.
+
+### Differences outside macOS
+
+Since `cmd` means Control outside macOS, some default keys meet there. Where two match, the
+first in the table wins:
+
+| Key | Context | What runs | What it hides |
+| --- | --- | --- | --- |
+| Ctrl+G | `editor` | `go-to-line` | `find-next` (`cmd-g`) |
+| Ctrl+Up, Ctrl+Down | `editor` | `move-document-start`, `move-document-end` | `move-line-up`, `move-line-down` (`ctrl-cmd-up`, `ctrl-cmd-down`) |
+| Ctrl+R | `grid` | `grid-refresh` | `open-recent` (`ctrl-r`) |
+| Ctrl+C | `agent` | `agent-stop` | `copy` |
+| Ctrl+P, Ctrl+N | `picker`, `completion`, `menu` | move up and down the list | `find-file`, `new-file` |
+| Ctrl+Right, Ctrl+Down | `prediction` | `prediction-accept-word`, `prediction-accept-line` | `move-line-end`, `move-document-end`, while a prediction is shown |
+
+A few defaults differ on purpose; they are marked in the tables below. The terminal uses
+Ctrl+Shift keys outside macOS, since Control belongs to the program in the terminal; the Git
+panel and Go Back have other keys there because Ctrl+Shift+G finds backwards and Ctrl+- makes
+the font smaller.
+
+## Default keys
+
+Keys are written as in `keymap.json`: `cmd` is Command on macOS and Control elsewhere. Within a
+context, an earlier row wins over a later one with the same key.
+
+### Anywhere (no context)
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `f5` | `debug-start` |  |
+| `shift-f5` | `debug-stop` |  |
+| `f9` | `debug-toggle-breakpoint` |  |
+| `f10` | `debug-step-over` |  |
+| `f11` | `debug-step-into` |  |
+| `shift-f11` | `debug-step-out` |  |
+| `cmd-shift-a` | `agent-panel` |  |
+| `cmd-shift-j` | `database-panel` |  |
+| `cmd-shift-b` | `outline-panel` |  |
+| `ctrl-shift-pageup` | `move-tab-left` |  |
+| `ctrl-shift-pagedown` | `move-tab-right` |  |
+| `cmd-shift-v` | `markdown-preview` |  |
+| `alt-cmd-v` | `markdown-preview-to-the-side` |  |
+| `cmd-shift-f` | `find-in-project` |  |
+| `cmd-shift-h` | `replace-in-project` |  |
+| `cmd-t` | `go-to-project-symbol` |  |
+| `` ctrl-` `` | `toggle-terminal` |  |
+| `alt-shift-t` | `spawn-task` |  |
+| `alt-cmd-r` | `run-last-task` |  |
+| `ctrl-shift-g` | `git-panel` | macOS only |
+| `ctrl-shift-d` | `git-project-diff` | macOS only |
+| `alt-cmd-g` | `git-panel` | not on macOS |
+| `alt-cmd-d` | `git-project-diff` | not on macOS |
+| `ctrl--` | `go-back` | macOS only |
+| `ctrl-shift--` | `go-forward` | macOS only |
+| `ctrl-alt--` | `go-back` | not on macOS |
+| `ctrl-shift--` | `go-forward` | not on macOS |
+| `f8` | `next-problem` |  |
+| `shift-f8` | `previous-problem` |  |
+| `cmd-shift-m` | `problems` |  |
+| `left` | `move-left` |  |
+| `right` | `move-right` |  |
+| `up` | `move-up` |  |
+| `down` | `move-down` |  |
+| `alt-left` | `move-word-left` |  |
+| `alt-right` | `move-word-right` |  |
+| `cmd-left` | `move-line-start` |  |
+| `cmd-right` | `move-line-end` |  |
+| `home` | `move-line-start` |  |
+| `end` | `move-line-end` |  |
+| `pageup` | `move-page-up` |  |
+| `pagedown` | `move-page-down` |  |
+| `cmd-up` | `move-document-start` |  |
+| `cmd-down` | `move-document-end` |  |
+| `shift-left` | `select-left` |  |
+| `shift-right` | `select-right` |  |
+| `shift-up` | `select-up` |  |
+| `shift-down` | `select-down` |  |
+| `alt-shift-left` | `select-word-left` |  |
+| `alt-shift-right` | `select-word-right` |  |
+| `cmd-shift-left` | `select-line-start` |  |
+| `cmd-shift-right` | `select-line-end` |  |
+| `shift-home` | `select-line-start` |  |
+| `shift-end` | `select-line-end` |  |
+| `shift-pageup` | `select-page-up` |  |
+| `shift-pagedown` | `select-page-down` |  |
+| `cmd-shift-up` | `select-document-start` |  |
+| `cmd-shift-down` | `select-document-end` |  |
+| `cmd-a` | `select-all` |  |
+| `backspace` | `delete-left` |  |
+| `shift-backspace` | `delete-left` |  |
+| `delete` | `delete-right` |  |
+| `alt-backspace` | `delete-word-left` |  |
+| `alt-delete` | `delete-word-right` |  |
+| `cmd-backspace` | `delete-line-start` |  |
+| `cmd-delete` | `delete-line-end` |  |
+| `cmd-z` | `undo` |  |
+| `cmd-shift-z` | `redo` |  |
+| `cmd-c` | `copy` |  |
+| `cmd-x` | `cut` |  |
+| `cmd-v` | `paste` |  |
+| `escape` | `cancel` |  |
+| `cmd-f` | `find` |  |
+| `alt-cmd-f` | `replace` |  |
+| `cmd-g` | `find-next` |  |
+| `cmd-shift-g` | `find-previous` |  |
+| `cmd-s` | `save` |  |
+| `cmd-shift-s` | `save-as` |  |
+| `alt-cmd-s` | `save-all` |  |
+| `cmd-n` | `new-file` |  |
+| `cmd-shift-n` | `new-window` |  |
+| `ctrl-alt-cmd-k` | `toggle-keystrokes` |  |
+| `cmd-o` | `open-file` |  |
+| `alt-cmd-o` | `open-folder` |  |
+| `ctrl-r` | `open-recent` |  |
+| `alt-cmd-c` | `copy-path` |  |
+| `cmd-p` | `find-file` |  |
+| `cmd-shift-p` | `command-palette` |  |
+| `cmd-w` | `close-tab` |  |
+| `cmd-shift-]` | `next-tab` |  |
+| `cmd-shift-[` | `previous-tab` |  |
+| `ctrl-tab` | `next-tab` |  |
+| `ctrl-shift-tab` | `previous-tab` |  |
+| `cmd-\` | `split-right` |  |
+| `cmd-shift-\` | `split-down` |  |
+| `cmd-k` | `focus-next-pane` |  |
+| `cmd-b` | `toggle-sidebar` |  |
+| `cmd-shift-e` | `focus-file-tree` |  |
+| `cmd-,` | `open-settings` |  |
+| `cmd-=` | `font-bigger` |  |
+| `cmd-shift-=` | `font-bigger` |  |
+| `cmd--` | `font-smaller` |  |
+| `cmd-0` | `font-reset` |  |
+| `cmd-q` | `quit` |  |
+
+### editor
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `alt-cmd-y` | `agent-accept-change` |  |
+| `alt-cmd-n` | `agent-reject-change` |  |
+| `cmd-y` | `git-stage-hunk` |  |
+| `cmd-shift-y` | `git-unstage-hunk` |  |
+| `alt-cmd-z` | `git-revert-hunk` |  |
+| `cmd-'` | `git-show-change` |  |
+| `f7` | `git-next-change` |  |
+| `shift-f7` | `git-previous-change` |  |
+| `enter` | `newline` |  |
+| `tab` | `indent` |  |
+| `shift-tab` | `outdent` |  |
+| `alt-cmd-up` | `add-cursor-above` |  |
+| `alt-cmd-down` | `add-cursor-below` |  |
+| `cmd-d` | `select-next-occurrence` |  |
+| `cmd-shift-l` | `select-all-occurrences` |  |
+| `alt-shift-cmd-up` | `select-column-up` |  |
+| `alt-shift-cmd-down` | `select-column-down` |  |
+| `alt-shift-cmd-left` | `select-column-left` |  |
+| `alt-shift-cmd-right` | `select-column-right` |  |
+| `alt-cmd-[` | `toggle-fold` |  |
+| `cmd-m` | `jump-to-bracket` |  |
+| `alt-z` | `toggle-wrap` |  |
+| `ctrl-up` | `scroll-up` | macOS only |
+| `ctrl-down` | `scroll-down` | macOS only |
+| `ctrl-g` | `go-to-line` |  |
+| `cmd-shift-o` | `go-to-symbol` |  |
+| `alt-up` | `select-larger-syntax-node` |  |
+| `alt-down` | `select-smaller-syntax-node` |  |
+| `ctrl-space` | `complete` |  |
+| `cmd-i` | `hover` |  |
+| `cmd-shift-space` | `signature-help` |  |
+| `f12` | `go-to-definition` |  |
+| `cmd-f12` | `go-to-implementation` |  |
+| `shift-f12` | `find-references` |  |
+| `f2` | `rename` |  |
+| `cmd-.` | `code-actions` |  |
+| `alt-shift-f` | `format-document` |  |
+| `cmd-/` | `toggle-comment` |  |
+| `alt-cmd-/` | `toggle-block-comment` |  |
+| `ctrl-cmd-up` | `move-line-up` |  |
+| `ctrl-cmd-down` | `move-line-down` |  |
+| `alt-shift-up` | `duplicate-line-up` |  |
+| `alt-shift-down` | `duplicate-line-down` |  |
+| `cmd-shift-k` | `delete-line` |  |
+| `ctrl-j` | `join-lines` |  |
+| `cmd-shift-enter` | `insert-line-above` |  |
+| `cmd-enter` | `insert-line-below` |  |
+
+### excerpts
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `alt-enter` | `open-excerpt` |  |
+| `shift-enter` | `expand-excerpt` |  |
+
+### review
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `f7` | `review-next-change` |  |
+| `shift-f7` | `review-previous-change` |  |
+| `alt-down` | `review-next-file` |  |
+| `alt-up` | `review-previous-file` |  |
+| `alt-enter` | `review-open-file` |  |
+| `alt-cmd-m` | `review-comment` |  |
+
+### review-list
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `review-list-up` |  |
+| `down` | `review-list-down` |  |
+| `k` | `review-list-up` |  |
+| `j` | `review-list-down` |  |
+| `enter` | `review-list-open` |  |
+| `space` | `review-toggle-reviewed` |  |
+| `escape` | `review-list-leave` |  |
+
+### review-filter
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `down` | `review-list-open` |  |
+| `enter` | `review-list-open` |  |
+| `escape` | `review-list-leave` |  |
+
+### review-comment
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-enter` | `review-comment-save` |  |
+| `escape` | `review-comment-cancel` |  |
+| `enter` | `newline` |  |
+
+### find
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `find-confirm` |  |
+| `shift-enter` | `find-previous` |  |
+| `cmd-enter` | `replace-all` |  |
+| `alt-enter` | `find-select-all` |  |
+| `tab` | `find-switch-field` |  |
+| `alt-cmd-c` | `find-toggle-case` |  |
+| `alt-cmd-w` | `find-toggle-word` |  |
+| `alt-cmd-r` | `find-toggle-regex` |  |
+
+### project-find
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `project-search` |  |
+| `tab` | `project-find-next-field` |  |
+| `shift-tab` | `project-find-previous-field` |  |
+| `down` | `project-find-next-field` |  |
+| `up` | `project-find-previous-field` |  |
+| `cmd-enter` | `replace-in-results` |  |
+| `alt-cmd-c` | `project-find-toggle-case` |  |
+| `alt-cmd-w` | `project-find-toggle-word` |  |
+| `alt-cmd-r` | `project-find-toggle-regex` |  |
+
+### picker
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `picker-previous` |  |
+| `down` | `picker-next` |  |
+| `ctrl-p` | `picker-previous` |  |
+| `ctrl-n` | `picker-next` |  |
+| `enter` | `picker-confirm` |  |
+
+### completion
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `completion-previous` |  |
+| `down` | `completion-next` |  |
+| `ctrl-p` | `completion-previous` |  |
+| `ctrl-n` | `completion-next` |  |
+| `enter` | `completion-confirm` |  |
+| `tab` | `completion-accept` |  |
+
+### ghost
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `tab` | `accept-inline-completion` |  |
+| `escape` | `dismiss-inline-completion` |  |
+
+### prediction
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `tab` | `prediction-accept` |  |
+| `alt-tab` | `prediction-accept` |  |
+| `alt-l` | `prediction-accept` |  |
+| `ctrl-cmd-right` | `prediction-accept-word` |  |
+| `ctrl-cmd-down` | `prediction-accept-line` |  |
+| `escape` | `prediction-dismiss` |  |
+
+### menu
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `menu-previous` |  |
+| `down` | `menu-next` |  |
+| `ctrl-p` | `menu-previous` |  |
+| `ctrl-n` | `menu-next` |  |
+| `enter` | `menu-confirm` |  |
+
+### tree
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `f2` | `tree-rename` |  |
+| `cmd-d` | `tree-duplicate` |  |
+| `cmd-x` | `tree-cut` |  |
+| `cmd-c` | `tree-copy` |  |
+| `cmd-v` | `tree-paste` |  |
+| `cmd-backspace` | `tree-trash` |  |
+| `cmd-n` | `tree-new-file` |  |
+| `alt-cmd-n` | `tree-new-folder` |  |
+| `up` | `tree-previous` |  |
+| `down` | `tree-next` |  |
+| `left` | `tree-collapse` |  |
+| `right` | `tree-expand` |  |
+| `enter` | `tree-open` |  |
+
+### git
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `git-previous-file` |  |
+| `down` | `git-next-file` |  |
+| `space` | `git-toggle-staged` |  |
+| `enter` | `git-open-file-diff` |  |
+| `tab` | `git-commit-message` |  |
+| `cmd-enter` | `git-commit` |  |
+| `cmd-y` | `git-stage-all` |  |
+| `cmd-shift-y` | `git-unstage-all` |  |
+
+### commit
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `tab` | `git-commit-message` |  |
+| `enter` | `newline` |  |
+| `cmd-enter` | `git-commit` |  |
+
+### terminal
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `` ctrl-` `` | `toggle-terminal` |  |
+| `shift-pageup` | `terminal-page-up` |  |
+| `shift-pagedown` | `terminal-page-down` |  |
+| `cmd-c` | `terminal-copy` | macOS only |
+| `cmd-v` | `terminal-paste` | macOS only |
+| `cmd-k` | `terminal-clear` | macOS only |
+| `cmd-t` | `new-terminal` | macOS only |
+| `cmd-n` | `new-terminal` | macOS only |
+| `ctrl-shift-c` | `terminal-copy` | not on macOS |
+| `ctrl-shift-v` | `terminal-paste` | not on macOS |
+| `ctrl-shift-k` | `terminal-clear` | not on macOS |
+| `ctrl-shift-t` | `new-terminal` | not on macOS |
+| `ctrl-shift-w` | `close-tab` | not on macOS |
+| `alt-shift-t` | `spawn-task` |  |
+| `ctrl-shift-g` | `git-panel` | macOS only |
+
+### debug
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `debug-panel-up` |  |
+| `down` | `debug-panel-down` |  |
+| `left` | `debug-panel-collapse` |  |
+| `right` | `debug-panel-expand` |  |
+| `enter` | `debug-panel-activate` |  |
+| `backspace` | `debug-panel-remove` |  |
+| `delete` | `debug-panel-remove` |  |
+
+### debug-console
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `debug-evaluate` |  |
+
+### collab
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `collab-previous-person` |  |
+| `down` | `collab-next-person` |  |
+| `enter` | `collab-follow` |  |
+
+### agent
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `agent-send` |  |
+| `shift-enter` | `newline` |  |
+| `ctrl-c` | `agent-stop` |  |
+
+### extensions
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `extension-previous` |  |
+| `down` | `extension-next` |  |
+| `cmd-backspace` | `remove-extension` |  |
+
+### outline
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `outline-previous` |  |
+| `down` | `outline-next` |  |
+| `enter` | `outline-open` |  |
+| `backspace` | `outline-erase` |  |
+| `escape` | `outline-escape` |  |
+
+### database
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `db-panel-up` |  |
+| `down` | `db-panel-down` |  |
+| `left` | `db-panel-collapse` |  |
+| `right` | `db-panel-expand` |  |
+| `enter` | `db-panel-activate` |  |
+| `backspace` | `db-panel-erase` |  |
+| `escape` | `db-panel-escape` |  |
+
+### console
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-enter` | `db-run` |  |
+| `ctrl-enter` | `db-run` |  |
+| `cmd-.` | `db-stop` |  |
+
+### grid
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-.` | `db-stop` |  |
+| `up` | `grid-up` |  |
+| `down` | `grid-down` |  |
+| `left` | `grid-left` |  |
+| `right` | `grid-right` |  |
+| `shift-up` | `grid-select-up` |  |
+| `shift-down` | `grid-select-down` |  |
+| `shift-left` | `grid-select-left` |  |
+| `shift-right` | `grid-select-right` |  |
+| `pageup` | `grid-page-up` |  |
+| `pagedown` | `grid-page-down` |  |
+| `cmd-up` | `grid-first-row` |  |
+| `cmd-down` | `grid-last-row` |  |
+| `home` | `grid-first-column` |  |
+| `end` | `grid-last-column` |  |
+| `cmd-a` | `grid-select-all` |  |
+| `cmd-c` | `grid-copy` |  |
+| `cmd-shift-c` | `grid-copy-csv` |  |
+| `enter` | `grid-view-value` |  |
+| `cmd-r` | `grid-refresh` |  |
+| `cmd-f` | `grid-filter` |  |
+
+### grid-field
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `grid-apply` |  |
+| `escape` | `grid-leave` |  |
+| `tab` | `grid-next-field` |  |
+
+### image
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-=` | `image-zoom-in` |  |
+| `cmd-shift-=` | `image-zoom-in` |  |
+| `cmd--` | `image-zoom-out` |  |
+| `cmd-0` | `image-actual-size` |  |
+| `cmd-1` | `image-actual-size` |  |
+| `cmd-shift-0` | `image-fit` |  |
+
+### preview
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `preview-up` |  |
+| `down` | `preview-down` |  |
+| `pageup` | `preview-page-up` |  |
+| `pagedown` | `preview-page-down` |  |
+| `space` | `preview-page-down` |  |
+| `shift-space` | `preview-page-up` |  |
+| `cmd-up` | `preview-top` |  |
+| `cmd-down` | `preview-bottom` |  |
+| `home` | `preview-top` |  |
+| `end` | `preview-bottom` |  |
+
+## Limits
+
+- A binding is one key press; there are no sequences of keys (chords such as Cmd+K Cmd+S).
+- There is no editor for key bindings; they are edited as JSON.
+- An action name that does not exist is not reported until its key is pressed.

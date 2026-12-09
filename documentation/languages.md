@@ -1,0 +1,249 @@
+# Languages
+
+Wye understands a language through a tree-sitter grammar and a few query files. They give the
+colors, the folds, the indentation of new lines, the outline of a file (Go to Symbol, the
+outline panel, breadcrumbs, sticky lines), languages embedded in others, and the targets you
+can run from the gutter. This page lists the built-in languages, explains how a file gets its
+language, how to set indentation per language, and how to add a grammar of your own.
+
+Language servers (completion, diagnostics, go to definition) are a separate layer, described in
+[Language servers](language-servers.md). Languages can also come from extensions, described in
+[Extensions](extensions.md).
+
+## Built-in languages
+
+The name in the first column is what you write under `"languages"` in the settings and what the
+status bar shows. "Indent" is the language's own convention; where it is empty, the general
+`indent_width` and `use_tabs` apply.
+
+| Language | File extensions | File names | Indent | Comments |
+| --- | --- | --- | --- | --- |
+| `awk` | `awk gawk mawk nawk` | | 4 spaces | `#` |
+| `bash` | `sh bash zsh` | `.bashrc .bash_profile .zshrc .profile` | | `#` |
+| `c` | `c h` | | | `//`, `/* */` |
+| `clojure` | `clj cljs cljc cljd edn bb` | | 2 spaces | `;` |
+| `cmake` | `cmake` | `CMakeLists.txt` | 2 spaces | `#`, `#[[ ]]` |
+| `cpp` | `cc cpp cxx hpp hh hxx` | | | `//`, `/* */` |
+| `css` | `css` | | 2 spaces | `/* */` |
+| `dockerfile` | `dockerfile docker` | `Dockerfile Containerfile` | | `#` |
+| `elixir` | `ex exs` | `mix.lock` | 2 spaces | `#` |
+| `erlang` | `erl hrl escript` | | 4 spaces | `%` |
+| `gleam` | `gleam` | | 2 spaces | `//` |
+| `go` | `go` | | tabs | `//`, `/* */` |
+| `gomod` | | `go.mod` | tabs | `//` |
+| `haskell` | `hs lhs hsc` | | 2 spaces | `--`, `{- -}` |
+| `javascript` | `js mjs cjs jsx` | | 2 spaces | `//`, `/* */` |
+| `json` | `json` | | | none |
+| `jsonc` | `jsonc code-workspace` | `jsconfig.json devcontainer.json .eslintrc.json .swcrc` | | `//`, `/* */` |
+| `latex` | `tex sty cls ltx dtx` | | | `%` |
+| `lean` | `lean` | | 2 spaces | `--`, `/- -/` |
+| `lua` | `lua rockspec luau` | `.luacheckrc` | 4 spaces | `--`, `--[[ ]]` |
+| `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
+| `markdown` | `md markdown` | | | `<!-- -->` |
+| `ocaml` | `ml` | `.ocamlinit` | 2 spaces | `(* *)` |
+| `ocaml_interface` | `mli` | | 2 spaces | `(* *)` |
+| `python` | `py pyi` | | 4 spaces | `#` |
+| `query` | `scm` | | 2 spaces | `;` |
+| `r` | `r R` | `.Rprofile` | 2 spaces | `#` |
+| `roc` | `roc` | | 4 spaces | `#` |
+| `ruby` | `rb rake gemspec ru podspec` | `Gemfile Rakefile Guardfile Vagrantfile Podfile Brewfile .irbrc .pryrc` | 2 spaces | `#` |
+| `rust` | `rs` | | 4 spaces | `//`, `/* */` |
+| `sql` | `sql psql pgsql` | | | `--`, `/* */` |
+| `toml` | `toml` | `Cargo.lock` | | `#` |
+| `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
+| `yaml` | `yml yaml` | | 2 spaces | `#` |
+| `zig` | `zig zon` | | 4 spaces | `//` |
+
+`query` is tree-sitter's own query language, for editing `.scm` files like the ones below.
+Markdown also uses a second, internal grammar for the text inside paragraphs; it does not
+appear in the language list.
+
+The "Comments" column is what Toggle Comment and Toggle Block Comment use (see
+[Editing](editing.md)).
+
+## How a file gets its language
+
+1. **By file name**, then **by extension** (the text after the last dot). Both comparisons are
+   case-sensitive. When two languages claim a file, the one registered last wins, so a grammar
+   you install or an extension can take over a built-in one.
+2. **A known name with something added**: `Dockerfile.dev` or `Makefile.am` take the language
+   of `Dockerfile` or `Makefile`, from the part before the first dot.
+3. **JSON with comments**: a `.json` file inside a `.wye/`, `.vscode/`, `.zed/`,
+   `.config/wye/` or `.config/zed/` folder, or named `tsconfig.*`, is `jsonc`.
+4. Otherwise the file is plain text.
+
+There is no detection from the first line of a file (no `#!` shebang lookup).
+
+To choose a language by hand:
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `choose-language` | | View > Change Language…; the language name in the status bar | Pick a language for this file: "automatic" (by its name), "plain text", or any language with a grammar |
+
+The choice holds until the file is closed. It is not saved with the session, and it also
+decides which language server the file is given to.
+
+## Settings
+
+Per-language settings go under `"languages"` in `settings.json`, keyed by the language's name.
+They win over the general keys of the same name (see [Editing](editing.md)) and over the
+language's built-in convention. They apply as soon as the file is saved.
+
+```jsonc
+{
+    "languages": {
+        // Keys, each optional:
+        //   "tab_width":      columns of a tab stop, 1..16
+        //   "indent_width":   spaces per indentation level, 1..16
+        //   "use_tabs":       true or false
+        //   "format_on_save": true or false (needs a language server)
+        // Unset keys keep the language's convention, then the general setting.
+        "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false },
+        "python": { "format_on_save": true },
+        "makefile": { "use_tabs": true },
+        // A name that is not a known language applies to the files with that
+        // extension: here *.proto files.
+        "proto": { "indent_width": 2 },
+    },
+}
+```
+
+Numbers outside 1..16 are clamped. Keys other than these four are ignored. A language can also
+be given its language server settings under `"lsp"`; see [Language servers](language-servers.md).
+
+## Queries
+
+Everything Wye asks of a language is a tree-sitter query, a `.scm` file. These are the files it
+reads and the captures it uses:
+
+| File | Captures and directives | What it gives |
+| --- | --- | --- |
+| `highlights.scm` | `@keyword`, `@string`, `@function`... (table below) | Colors |
+| `injections.scm` | `@injection.content`, with `@injection.language` or `(#set! injection.language "name")`; `(#set! injection.combined)` | Another language inside this one, such as code blocks in Markdown or SQL in a string. Nested up to three levels |
+| `folds.scm` | `@fold` | Blocks that Toggle Fold folds. Of the nodes starting on the cursor's line, the one that reaches furthest is folded |
+| `indents.scm` | `@indent` | A new line typed inside such a node (after its first character, before its last) is indented one level deeper than the line where the node starts. The innermost node wins |
+| `outline.scm` | `@item` (the whole symbol), `@name` (its name) | Go to Symbol, the outline panel, breadcrumbs and sticky lines. Nesting comes from items inside items |
+| `runnables.scm` | `@item`, `@name`, `(#set! run.command "...")` | A ▶ in the gutter that runs the command in the terminal dock |
+
+The predicates `#eq?`, `#match?` and `#any-of?` work, with their `#not-` forms. `#match?` uses
+Wye's regular expressions (see [Editing](editing.md#find-and-replace-in-a-file)).
+
+The language named by an injection is looked up by name, lower case, and failing that as a file
+extension: a Markdown code block marked `py` or `h` finds Python or C.
+
+**Highlight captures.** A capture's name is matched by its longest dotted prefix, so
+`@function.builtin` is colored as `@function`. The theme color of each (see [Themes](themes.md)):
+
+| Captures | Theme color |
+| --- | --- |
+| `keyword`, `include`, `conditional`, `repeat`, `storageclass`, `type.qualifier` | `syn_keyword` |
+| `string`, `character` | `syn_string` |
+| `string.escape`, `escape` | `syn_escape` |
+| `string.special.key` | `syn_property` |
+| `string.special.symbol`, `constant`, `boolean`, `variable.builtin` | `syn_constant` |
+| `comment` | `syn_comment` |
+| `number`, `float`, `constant.numeric` | `syn_number` |
+| `function`, `method` | `syn_function` |
+| `type`, `constructor`, `module`, `namespace` | `syn_type` |
+| `property`, `field` | `syn_property` |
+| `operator`, `punctuation.special` | `syn_operator` |
+| `punctuation`, `delimiter` | `syn_punctuation` |
+| `label` | `syn_label` |
+| `tag` | `syn_tag` |
+| `attribute` | `syn_attribute` |
+| `text.title` | `syn_title` (bold) |
+| `text.emphasis` | `syn_emphasis` (italic) |
+| `text.strong` | `syn_strong` (bold) |
+| `text.uri`, `text.reference` | `syn_link` |
+| `text.literal` | `syn_literal` |
+| `variable`, `variable.parameter`, `parameter` | the text color |
+| `embedded`, `none` | no color of their own |
+
+Other names, such as `@spell` or helper captures starting with `_`, leave the color others gave.
+When a language server sends semantic colors, they are painted over these (setting
+`semantic_highlighting`, see [Language servers](language-servers.md)).
+
+**Run marks.** In `run.command`, `{name}` is replaced by the text of `@name` and `{file}` by the
+file's name, both quoted for the shell. At most one ▶ per line. A click runs the command in a
+terminal of the dock, from the file's folder (see [Terminal and tasks](terminal-and-tasks.md)).
+The built-in ones are Makefile targets (`make TARGET`) and LaTeX documents (a ▶ beside
+`\documentclass` runs `latexmk -pdf`).
+
+## Adding a grammar of your own
+
+Without rebuilding Wye, put a folder per language in `grammars/` in the configuration folder
+(`$WYE_CONFIG_DIR/grammars`, else `$XDG_CONFIG_HOME/wye/grammars`, else
+`~/.config/wye/grammars`). They are loaded when Wye starts or switches project.
+
+```
+grammars/
+  proto/
+    language.json
+    proto.dylib            the compiled grammar (proto.so on Linux)
+    queries/
+      highlights.scm       each query file is optional
+      injections.scm
+      folds.scm
+      indents.scm
+      outline.scm
+      runnables.scm
+```
+
+`language.json`, JSON with comments allowed:
+
+```jsonc
+{
+    "name": "proto",                  // required, under 32 bytes; the name used everywhere
+    "extensions": ["proto"],          // without the dot
+    "filenames": [],                  // whole file names
+    "library": "proto.dylib",         // default: <name>.dylib on macOS, <name>.so on Linux
+    "tab_width": 0,                   // 0 or absent: not set
+    "indent_width": 2,                // 0 or absent: not set
+    "use_tabs": false,                // absent: not set
+    "line_comment": "//",             // 1 to 7 bytes, no line break
+    "block_comment": ["/*", "*/"],    // both 1 to 7 bytes
+}
+```
+
+- The library must export `tree_sitter_<name>()` (for example `tree_sitter_proto`) and be built
+  for tree-sitter ABI 13 to 15. The usual way is `tree-sitter generate`, then compiling
+  `src/parser.c` (and `src/scanner.c` if there is one) into a shared library.
+- A grammar loaded this way is native code and runs inside Wye. Install only grammars you
+  trust; Wye does not ask.
+- A grammar of the same name or for the same extensions as a built-in language takes over
+  those files.
+- Problems (a missing `name`, a library that does not load, the wrong ABI, a query that does
+  not compile) are printed on standard error, with the byte where a query fails.
+
+A language that should be shared, or that brings a theme or commands with it, is better made
+as an extension: see [Extensions](extensions.md).
+
+## File icons
+
+The file tree, the file finder, and the tabs (with `tab_icons`) show an icon for each file:
+first by whole file name (`Dockerfile`, `Makefile`, `package.json`, `.gitignore`, `Cargo.lock`,
+`LICENSE`, `README`...), then by extension, both ignoring case. Folders with a known role
+(`src`, `tests`, `docs`, `build`, `node_modules`, `.github`, `third_party`, `config`...) have
+a color of their own. Language logos come from Simple Icons. The list is built into Wye; there
+is no setting to add rules, but a theme can change the colors (see [Themes](themes.md)).
+
+```jsonc
+{
+    "file_icons": true,        // icons in the file tree and the file finder; default: true
+    "file_icon_colors": true,  // each kind in its own color; false: like the text; default: true
+    "tab_icons": false,        // icons in the tabs as well; default: false
+}
+```
+
+## Limits
+
+- No detection by content or by the first line of a file.
+- File extensions are compared case-sensitively (`.R` is listed for R; `.C` is not C).
+- `.tsx` files have no language: TypeScript covers `.ts`, `.mts` and `.cts` only.
+- BibTeX (`.bib`) is not highlighted. HTML has no built-in grammar.
+- For SQL, PL/pgSQL statements inside function bodies (`IF`, `LOOP`, `RAISE`) are not
+  understood and lose their colors.
+- In a very large file, a string or comment left open recolors the rest of the file in the
+  background.
+- The outline, breadcrumbs and sticky lines use the outline query only, not a language server.
+- A grammar library is loaded once and stays loaded until Wye quits.

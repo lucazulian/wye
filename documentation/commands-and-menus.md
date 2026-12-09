@@ -1,0 +1,758 @@
+# Commands and menus
+
+Everything Wye does is a named action: `save`, `find-in-project`, `git-commit`. The same
+action runs from a key, the command palette, the menu bar, a context menu, a script, an
+extension or the agent. This page explains how to reach actions, lists the menu bar and the
+context menus, and ends with every action in alphabetical order.
+
+Keys are written as in the [keymap](keymap.md): `cmd` is Command on macOS and Control
+elsewhere, so `cmd-shift-p` is Cmd+Shift+P on a Mac and Ctrl+Shift+P on Linux.
+
+## The command palette
+
+Cmd+Shift+P (`command-palette`), or Help > Show All Commands…, opens the command palette: a
+list of every action, and of every command of the installed extensions. Type part of a name to
+narrow the list (the match is fuzzy), then Enter to run the selected one; Up and Down, or
+Ctrl+P and Ctrl+N, move through the list, and Escape closes it.
+
+Actions appear with their name turned into a title: `select-next-occurrence` is listed as
+"Select next occurrence", with its first key beside it. Commands of extensions appear after
+them as "Extension name: Command title".
+
+Other lists open the same way and behave the same: Cmd+P (`find-file`) finds a file of the
+project by name, Cmd+Shift+O (`go-to-symbol`) a symbol of the file, Cmd+T
+(`go-to-project-symbol`) a symbol of the project, Ctrl+G (`go-to-line`) a line, Ctrl+R
+(`open-recent`) a recent folder.
+
+## How actions are named
+
+- Names are lowercase words joined by `-`, starting with the area when there is one:
+  `git-stage-hunk`, `db-run`, `review-next-file`, `tree-rename`.
+- Many actions only make sense in one place (a panel, a grid, the file tree). Run elsewhere,
+  they do nothing or say in the status bar why not, and their menu items are greyed out.
+- An unknown name says `unknown action "NAME"` in the status bar.
+
+### Actions with an argument
+
+A few actions take an argument after a colon. They are not listed in the palette; use them
+from `keymap.json`, from a script, or by their menu item.
+
+| Action | What it does |
+| --- | --- |
+| `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
+| `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
+| `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
+| `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
+| `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
+| `server-log:NAME` | Opens the log of the language server `NAME`, from `logs/NAME.log` in the configuration folder. The Language Servers menu of the status bar uses it |
+| `ext:EXTENSION.COMMAND` | Runs a command of an extension; this is how extension commands are named in menus and keymaps |
+
+For example, in `keymap.json`:
+
+```jsonc
+[
+    {
+        "bindings": {
+            "alt-cmd-1": "open-project:/Users/me/projects/site",
+            "alt-cmd-2": "review-open:main",
+        },
+    },
+]
+```
+
+## The menu bar
+
+The menu bar exists on macOS only. On Linux and other systems use the command palette and the
+keys; every item of the menu bar is an action listed below.
+
+An item is greyed out when its action cannot run right now. The key shown beside an item is
+the first key bound to its action, your `keymap.json` included, so it changes when you rebind
+it. Extensions can add commands at the end of an existing menu, under Wye > Extensions, or in
+menus of their own placed before Window.
+
+The keys below are the default ones on macOS. The system items (Hide, Full Screen, Minimize...)
+are handled by macOS; their keys are shown only when the keymap does not use them.
+### Wye
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| About Wye | `about` |  |
+| Settings > Open Settings | `open-settings` | `cmd-,` |
+| Settings > Open Keymap | `open-keymap` |  |
+| Extensions > Show Extensions | `extensions` |  |
+| Extensions > Install Extension from Folder… | `install-extension` |  |
+| Extensions > Reload Extensions | `reload-extensions` |  |
+| Extensions > (commands of extensions) | `ext:...` | |
+| Hide Wye | (system) | `cmd-h` |
+| Hide Others | (system) | `alt-cmd-h` |
+| Show All | (system) | |
+| Quit Wye | `quit` | `cmd-q` |
+
+### File
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| New File | `new-file` | `cmd-n` |
+| New Window | `new-window` | `cmd-shift-n` |
+| Open File… | `open-file` | `cmd-o` |
+| Open Folder… | `open-folder` | `alt-cmd-o` |
+| Add Folder to Project… | `add-folder-to-project` |  |
+| Open Recent > (a recent folder) | `open-project:PATH` | |
+| Save | `save` | `cmd-s` |
+| Save As… | `save-as` | `cmd-shift-s` |
+| Save All | `save-all` | `alt-cmd-s` |
+| Share Project… | `collab-share-project` |  |
+| Join… | `collab-join` |  |
+| Copy Invitation | `collab-copy-invitation` |  |
+| Stop Sharing or Leave | `collab-leave` |  |
+| Close Tab | `close-tab` | `cmd-w` |
+| Close Other Tabs | `close-other-tabs` |  |
+| Close All Tabs | `close-all-tabs` |  |
+
+### Edit
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Undo | `undo` | `cmd-z` |
+| Redo | `redo` | `cmd-shift-z` |
+| Cut | `cut` | `cmd-x` |
+| Copy | `copy` | `cmd-c` |
+| Paste | `paste` | `cmd-v` |
+| Find | `find` | `cmd-f` |
+| Replace | `replace` | `alt-cmd-f` |
+| Find in Project | `find-in-project` | `cmd-shift-f` |
+| Replace in Project | `replace-in-project` | `cmd-shift-h` |
+| Find Next | `find-next` | `cmd-g` |
+| Find Previous | `find-previous` | `shift-enter` |
+| Toggle Comment | `toggle-comment` | `cmd-/` |
+| Toggle Block Comment | `toggle-block-comment` | `alt-cmd-/` |
+| Lines > Move Line Up | `move-line-up` | `ctrl-cmd-up` |
+| Lines > Move Line Down | `move-line-down` | `ctrl-cmd-down` |
+| Lines > Duplicate Line Up | `duplicate-line-up` | `alt-shift-up` |
+| Lines > Duplicate Line Down | `duplicate-line-down` | `alt-shift-down` |
+| Lines > Delete Line | `delete-line` | `cmd-shift-k` |
+| Lines > Join Lines | `join-lines` | `ctrl-j` |
+| Lines > Insert Line Above | `insert-line-above` | `cmd-shift-enter` |
+| Lines > Insert Line Below | `insert-line-below` | `cmd-enter` |
+| Lines > Sort Lines | `sort-lines` |  |
+| Lines > Sort Lines, Ignoring Case | `sort-lines-case-insensitive` |  |
+| Lines > Reverse Lines | `reverse-lines` |  |
+| Lines > Remove Duplicate Lines | `unique-lines` |  |
+| Lines > Trim Trailing Whitespace | `trim-trailing-whitespace` |  |
+| Transform > UPPERCASE | `convert-to-uppercase` |  |
+| Transform > lowercase | `convert-to-lowercase` |  |
+| Transform > Title Case | `convert-to-title-case` |  |
+| Transform > snake_case | `convert-to-snake-case` |  |
+| Transform > camelCase | `convert-to-camel-case` |  |
+| Transform > kebab-case | `convert-to-kebab-case` |  |
+| Rename Symbol… | `rename` | `f2` |
+| Format Document | `format-document` | `alt-shift-f` |
+| Code Actions… | `code-actions` | `cmd-.` |
+| Edit Predictions > Accept | `prediction-accept` | `tab` |
+| Edit Predictions > Accept Word | `prediction-accept-word` | `ctrl-cmd-right` |
+| Edit Predictions > Accept Line | `prediction-accept-line` | `ctrl-cmd-down` |
+| Edit Predictions > Dismiss | `prediction-dismiss` | `escape` |
+| Edit Predictions > Predict Here | `prediction-show` |  |
+| Edit Predictions > Turn On or Off | `prediction-toggle` |  |
+| Edit Predictions > Choose Model… | `prediction-model` |  |
+| Edit Predictions > Restart the Model's Server | `prediction-restart` |  |
+| Edit Predictions > Show Statistics | `prediction-stats` |  |
+| Edit Predictions > Delete Downloaded Models… | `prediction-delete-models` |  |
+
+### Selection
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Select All | `select-all` | `cmd-a` |
+| Expand Selection | `select-larger-syntax-node` | `alt-up` |
+| Shrink Selection | `select-smaller-syntax-node` | `alt-down` |
+| Add Cursor Above | `add-cursor-above` | `alt-cmd-up` |
+| Add Cursor Below | `add-cursor-below` | `alt-cmd-down` |
+| Select Next Occurrence | `select-next-occurrence` | `cmd-d` |
+| Select All Occurrences | `select-all-occurrences` | `cmd-shift-l` |
+| Column Selection > Up | `select-column-up` | `alt-shift-cmd-up` |
+| Column Selection > Down | `select-column-down` | `alt-shift-cmd-down` |
+| Column Selection > Left | `select-column-left` | `alt-shift-cmd-left` |
+| Column Selection > Right | `select-column-right` | `alt-shift-cmd-right` |
+
+### View
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Zoom In | `font-bigger` | `cmd-=` |
+| Zoom Out | `font-smaller` | `cmd--` |
+| Reset Zoom | `font-reset` | `cmd-0` |
+| Toggle Sidebar | `toggle-sidebar` | `cmd-b` |
+| File Tree | `focus-file-tree` | `cmd-shift-e` |
+| Editor Layout > Split Right | `split-right` | `cmd-\` |
+| Editor Layout > Split Down | `split-down` | `cmd-shift-\` |
+| Editor Layout > Focus Next Pane | `focus-next-pane` | `cmd-k` |
+| Editor Layout > Pin or Unpin Tab | `pin-tab` |  |
+| Editor Layout > Move Tab Left | `move-tab-left` | `ctrl-shift-pageup` |
+| Editor Layout > Move Tab Right | `move-tab-right` | `ctrl-shift-pagedown` |
+| Editor Layout > Move Tab to Next Pane | `move-tab-to-next-pane` |  |
+| Preview | `markdown-preview` | `cmd-shift-v` |
+| Preview to the Side | `markdown-preview-to-the-side` | `alt-cmd-v` |
+| Toggle Soft Wrap | `toggle-wrap` | `alt-z` |
+| Toggle Fold | `toggle-fold` | `alt-cmd-[` |
+| Toggle Inlay Hints | `toggle-inlay-hints` |  |
+| Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
+| Performance | `toggle-performance` |  |
+| Terminal Panel | `toggle-terminal` | `` ctrl-` `` |
+| Outline Panel | `outline-panel` | `cmd-shift-b` |
+| Git Panel | `git-panel` | `ctrl-shift-g` |
+| Debugger Panel | `debugger-panel` |  |
+| Collab Panel | `collab-panel` |  |
+| Agent Panel | `agent-panel` | `cmd-shift-a` |
+| Database Panel | `database-panel` | `cmd-shift-j` |
+| Review Changes | `git-project-diff` | `ctrl-shift-d` |
+| Problems | `problems` | `cmd-shift-m` |
+| Language Servers | `language-servers` |  |
+| Change Language… | `choose-language` |  |
+| Enter Full Screen | (system) | `ctrl-cmd-f` |
+
+### Go
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Back | `go-back` | `ctrl--` |
+| Forward | `go-forward` | `ctrl-shift--` |
+| Command Palette… | `command-palette` | `cmd-shift-p` |
+| Go to File… | `find-file` | `cmd-p` |
+| Go to Symbol in Editor… | `go-to-symbol` | `cmd-shift-o` |
+| Go to Symbol in Project… | `go-to-project-symbol` | `cmd-t` |
+| Go to Line… | `go-to-line` | `ctrl-g` |
+| Go to Definition | `go-to-definition` | `f12` |
+| Go to Type Definition | `go-to-type-definition` |  |
+| Go to Implementation | `go-to-implementation` | `cmd-f12` |
+| Find All References | `find-references` | `shift-f12` |
+| Next Problem | `next-problem` | `f8` |
+| Previous Problem | `previous-problem` | `shift-f8` |
+| Go to Matching Bracket | `jump-to-bracket` | `cmd-m` |
+| Next Tab | `next-tab` | `cmd-shift-]` |
+| Previous Tab | `previous-tab` | `cmd-shift-[` |
+
+### Git
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Stage Change | `git-stage-hunk` | `cmd-y` |
+| Unstage Change | `git-unstage-hunk` | `cmd-shift-y` |
+| Revert Change | `git-revert-hunk` | `alt-cmd-z` |
+| Show Change | `git-show-change` | `cmd-'` |
+| Next Change | `git-next-change` | `f7` |
+| Previous Change | `git-previous-change` | `shift-f7` |
+| Stage All | `git-stage-all` | `cmd-y` |
+| Commit | `git-commit` | `cmd-enter` |
+| Switch Branch… | `git-switch-branch` |  |
+| Review Changes | `git-project-diff` | `ctrl-shift-d` |
+| Review Against Default Branch | `review-open:merge-base` |  |
+| Review Against… | `review-open` |  |
+| Compare Branches… | `review-compare` |  |
+| Review Guide | `review-guide` |  |
+| Next Unreviewed File | `review-next-unreviewed` |  |
+| Export Review Comments | `review-export-comments` |  |
+| Send Review Comments to Agent | `review-send-comments` |  |
+| Fetch | `git-fetch` |  |
+| Pull | `git-pull` |  |
+| Push | `git-push` |  |
+
+### Run
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Spawn Task… | `spawn-task` | `alt-shift-t` |
+| Run Last Task Again | `run-last-task` | `alt-cmd-r` |
+| Edit Project Tasks | `edit-tasks` |  |
+| Start Debugging | `debug-start` | `f5` |
+| Continue | `debug-continue` |  |
+| Pause | `debug-pause` |  |
+| Stop Debugging | `debug-stop` | `shift-f5` |
+| Restart Debugging | `debug-restart` |  |
+| Step Over | `debug-step-over` | `f10` |
+| Step Into | `debug-step-into` | `f11` |
+| Step Out | `debug-step-out` | `shift-f11` |
+| Run to Cursor | `debug-run-to-cursor` |  |
+| Toggle Breakpoint | `debug-toggle-breakpoint` | `f9` |
+| Clear All Breakpoints | `debug-clear-breakpoints` |  |
+| Add Watch… | `debug-add-watch` |  |
+| Edit Debug Configurations | `debug-edit-configurations` |  |
+| New Terminal | `new-terminal` | `cmd-t` |
+| Open in Terminal | `open-in-terminal` |  |
+
+### Database
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Database Panel | `database-panel` | `cmd-shift-j` |
+| New Data Source… | `db-add-source` |  |
+| Run Statement | `db-run` | `cmd-enter` |
+| Stop | `db-stop` | `cmd-.` |
+| Choose Data Source… | `db-choose-source` |  |
+| Choose Schema… | `db-choose-schema` |  |
+| History… | `db-history` |  |
+| Connect | `db-connect` |  |
+| Disconnect | `db-disconnect` |  |
+| Refresh | `db-refresh` |  |
+| New Query Console | `db-new-console` |  |
+| Open Table | `db-open-table` |  |
+| Show DDL | `db-show-ddl` |  |
+| Properties | `db-properties` |  |
+| Export Data… | `grid-export` |  |
+| Output | `db-output` |  |
+
+### Window
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Minimize | (system) | |
+| Zoom | (system) | |
+| Bring All to Front | (system) | |
+
+### Help
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Show All Commands… | `command-palette` | `cmd-shift-p` |
+| Trust This Folder… | `trust-folder` |  |
+| Restart Language Servers | `restart-language-servers` |  |
+
+
+## Context menus
+
+A right click opens a menu about what is under the pointer. Up and Down (or Ctrl+P and Ctrl+N)
+move, Enter chooses, Escape or any other key closes it. Greyed-out items cannot run right now.
+In a text file, a right click outside the selection first moves the cursor there, so the
+commands are about what was clicked.
+
+| Where you click | The menu holds |
+| --- | --- |
+| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References; Rename Symbol…, Format Document, Code Actions…; Show Change, Stage Change, Revert Change; Toggle Breakpoint, Run to Cursor; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
+| A review | Comment on These Lines, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
+| A terminal, or a terminal's tab | Copy, Paste, Clear; New Terminal, Rename…, Close |
+| A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
+| An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
+| An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
+| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
+| The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
+| The Outline panel | No menu |
+
+In the file tree, a right click below the last row makes the menu about the project folder
+itself. With no project open, the tree has no menu.
+
+Each item runs the action of the same name in the table below: Open File at This Line is
+`open-excerpt`, Restore File is `git-restore-file`, Pin Result is `pin-tab`, and so on.
+
+## Every action
+
+The default keys are those of the built-in keymap; "(macOS)" and "(not macOS)" mark keys that
+exist on one side only. A key may apply in one context only (see [Keymap](keymap.md)). The menu
+is where the action is in the menu bar, when it is there.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `about` |  | Wye > About Wye | Shows the About window: version and build |
+| `accept-inline-completion` | `tab` |  | Accepts the inline completion shown as grey text |
+| `add-cursor-above` | `alt-cmd-up` | Selection > Add Cursor Above | Adds a cursor on the line above |
+| `add-cursor-below` | `alt-cmd-down` | Selection > Add Cursor Below | Adds a cursor on the line below |
+| `add-folder-to-project` |  | File > Add Folder to Project… | Adds another folder to the project (asks which) |
+| `agent-accept-all` |  |  | Accepts every change the agent proposed |
+| `agent-accept-change` | `alt-cmd-y` |  | Accepts the agent's proposed change at the cursor |
+| `agent-add-file` |  |  | Adds a file to the agent thread (asks which) |
+| `agent-add-selection` |  |  | Adds the selection to the agent thread |
+| `agent-add-tree-file` |  |  | Adds the file selected in the file tree to the agent thread |
+| `agent-choose-model` |  |  | Chooses the agent's model |
+| `agent-close-thread` |  |  | Closes the current agent thread |
+| `agent-new-thread` |  |  | Starts a new agent thread |
+| `agent-next-thread` |  |  | Switches to the next agent thread |
+| `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
+| `agent-reject-all` |  |  | Rejects every change the agent proposed |
+| `agent-reject-change` | `alt-cmd-n` |  | Rejects the agent's proposed change at the cursor |
+| `agent-rename-thread` |  |  | Renames the current agent thread |
+| `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
+| `agent-send` | `enter` |  | Sends the message to the agent |
+| `agent-stop` | `ctrl-c` |  | Stops the agent |
+| `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
+| `choose-language` |  | View > Change Language… | Chooses the language of the current file |
+| `close-all-tabs` |  | File > Close All Tabs | Closes every tab of the pane |
+| `close-other-tabs` |  | File > Close Other Tabs | Closes every other tab of the pane |
+| `close-tab` | `cmd-w`, `ctrl-shift-w` (not macOS) | File > Close Tab | Closes the current tab |
+| `close-tabs-to-the-right` |  |  | Closes the tabs right of the current one |
+| `code-actions` | `cmd-.` | Edit > Code Actions… | Shows the language server's code actions here |
+| `collab-copy-invitation` |  | File > Copy Invitation | Copies the invitation of the shared project |
+| `collab-follow` | `enter` |  | Follows the selected person, or stops following |
+| `collab-join` |  | File > Join… | Joins a shared project (asks for the invitation) |
+| `collab-leave` |  | File > Stop Sharing or Leave | Stops sharing, or leaves the shared project |
+| `collab-next-person` | `down` |  | Selects the next person in the Collab panel |
+| `collab-panel` |  | View > Collab Panel | Shows or focuses the Collab panel |
+| `collab-previous-person` | `up` |  | Selects the previous person in the Collab panel |
+| `collab-share-project` |  | File > Share Project… | Shares the project through the relay |
+| `collab-toggle-read-only` |  |  | Lets guests edit, or not |
+| `command-palette` | `cmd-shift-p` | Go > Command Palette… | Opens the command palette |
+| `complete` | `ctrl-space` |  | Asks for completions at the cursor |
+| `completion-accept` | `tab` |  | Accepts the selected completion |
+| `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
+| `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
+| `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
+| `convert-to-camel-case` |  | Edit > Transform > camelCase | Converts the selection to camelCase |
+| `convert-to-kebab-case` |  | Edit > Transform > kebab-case | Converts the selection to kebab-case |
+| `convert-to-lowercase` |  | Edit > Transform > lowercase | Converts the selection to lowercase |
+| `convert-to-snake-case` |  | Edit > Transform > snake_case | Converts the selection to snake_case |
+| `convert-to-title-case` |  | Edit > Transform > Title Case | Converts the selection to Title Case |
+| `convert-to-uppercase` |  | Edit > Transform > UPPERCASE | Converts the selection to UPPERCASE |
+| `copy` | `cmd-c` | Edit > Copy | Copies the selection |
+| `copy-path` | `alt-cmd-c` |  | Copies the full path of the file |
+| `copy-relative-path` |  |  | Copies the path of the file within the project |
+| `cut` | `cmd-x` | Edit > Cut | Cuts the selection |
+| `database-panel` | `cmd-shift-j` | View > Database Panel | Shows or focuses the Database panel |
+| `db-add-source` |  | Database > New Data Source… | Adds a data source |
+| `db-choose-schema` |  | Database > Choose Schema… | Chooses the schema of the SQL console |
+| `db-choose-source` |  | Database > Choose Data Source… | Chooses the data source of the SQL file or console |
+| `db-connect` |  | Database > Connect | Connects to the selected data source |
+| `db-copy-name` |  |  | Copies the name of the selected object |
+| `db-copy-qualified-name` |  |  | Copies the schema-qualified name of the selected object |
+| `db-disconnect` |  | Database > Disconnect | Disconnects from the selected data source |
+| `db-history` |  | Database > History… | Shows the statements run from this console |
+| `db-new-console` |  | Database > New Query Console | Opens a SQL console for the selected data source |
+| `db-open-table` |  | Database > Open Table | Opens the selected table in a grid |
+| `db-output` |  | Database > Output | Shows the Output tab of statements run from consoles |
+| `db-panel-activate` | `enter` |  | Opens or expands the selected row of the Database panel |
+| `db-panel-collapse` | `left` |  | Collapses the selected row of the Database panel |
+| `db-panel-down` | `down` |  | Moves down in the Database panel |
+| `db-panel-erase` | `backspace` |  | Erases the last character of the panel's filter |
+| `db-panel-escape` | `escape` |  | Clears the panel's filter, or leaves the panel |
+| `db-panel-expand` | `right` |  | Expands the selected row of the Database panel |
+| `db-panel-up` | `up` |  | Moves up in the Database panel |
+| `db-properties` |  | Database > Properties | Shows the properties of the selected data source or object |
+| `db-refresh` |  | Database > Refresh | Reloads the selected data source's objects |
+| `db-run` | `cmd-enter`, `ctrl-enter` | Database > Run Statement | Runs the statement at the cursor |
+| `db-show-ddl` |  | Database > Show DDL | Shows the definition (DDL) of the selected object |
+| `db-stop` | `cmd-.` | Database > Stop | Stops the running statement |
+| `debug-add-watch` |  | Run > Add Watch… | Adds a watch expression |
+| `debug-clear-breakpoints` |  | Run > Clear All Breakpoints | Removes every breakpoint |
+| `debug-console` |  |  | Opens the debugger's console |
+| `debug-continue` |  | Run > Continue | Continues the paused program |
+| `debug-edit-configurations` |  | Run > Edit Debug Configurations | Opens the project's debug configurations |
+| `debug-evaluate` | `enter` |  | Evaluates the console's line |
+| `debug-panel-activate` | `enter` |  | Opens or expands the selected row of the Debugger panel |
+| `debug-panel-collapse` | `left` |  | Collapses the selected row of the Debugger panel |
+| `debug-panel-down` | `down` |  | Moves down in the Debugger panel |
+| `debug-panel-expand` | `right` |  | Expands the selected row of the Debugger panel |
+| `debug-panel-remove` | `backspace`, `delete` |  | Removes the selected breakpoint or watch |
+| `debug-panel-up` | `up` |  | Moves up in the Debugger panel |
+| `debug-pause` |  | Run > Pause | Pauses the program |
+| `debug-restart` |  | Run > Restart Debugging | Restarts the debug session |
+| `debug-run-to-cursor` |  | Run > Run to Cursor | Runs until the cursor's line |
+| `debug-start` | `f5` | Run > Start Debugging | Starts debugging (asks which configuration) |
+| `debug-step-into` | `f11` | Run > Step Into | Steps into the call |
+| `debug-step-out` | `shift-f11` | Run > Step Out | Steps out of the function |
+| `debug-step-over` | `f10` | Run > Step Over | Steps over the line |
+| `debug-stop` | `shift-f5` | Run > Stop Debugging | Stops debugging |
+| `debug-toggle-breakpoint` | `f9` | Run > Toggle Breakpoint | Sets or removes a breakpoint on the cursor's line |
+| `debugger-panel` |  | View > Debugger Panel | Shows or focuses the Debugger panel |
+| `delete-left` | `backspace`, `shift-backspace` |  | Deletes the character before the cursor |
+| `delete-line` | `cmd-shift-k` | Edit > Lines > Delete Line | Deletes the line |
+| `delete-line-end` | `cmd-delete` |  | Deletes to the end of the line |
+| `delete-line-start` | `cmd-backspace` |  | Deletes to the start of the line |
+| `delete-right` | `delete` |  | Deletes the character after the cursor |
+| `delete-word-left` | `alt-backspace` |  | Deletes the word before the cursor |
+| `delete-word-right` | `alt-delete` |  | Deletes the word after the cursor |
+| `dismiss-inline-completion` | `escape` |  | Drops the inline completion |
+| `duplicate-line-down` | `alt-shift-down` | Edit > Lines > Duplicate Line Down | Duplicates the line below |
+| `duplicate-line-up` | `alt-shift-up` | Edit > Lines > Duplicate Line Up | Duplicates the line above |
+| `edit-tasks` |  | Run > Edit Project Tasks | Opens the project's `.wye/tasks.json` |
+| `expand-excerpt` | `shift-enter` |  | Shows more lines around the excerpt |
+| `extension-next` | `down` |  | Selects the next extension |
+| `extension-previous` | `up` |  | Selects the previous extension |
+| `extensions` |  | Wye > Extensions > Show Extensions | Shows or focuses the Extensions panel |
+| `find` | `cmd-f` | Edit > Find | Opens the find bar |
+| `find-confirm` | `enter` |  | Goes to the next match; in the replace field, replaces the current one |
+| `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name |
+| `find-in-folder` |  |  | Searches in the folder selected in the file tree |
+| `find-in-project` | `cmd-shift-f` | Edit > Find in Project | Searches the whole project |
+| `find-next` | `cmd-g` | Edit > Find Next | Goes to the next match |
+| `find-previous` | `shift-enter`, `cmd-shift-g` | Edit > Find Previous | Goes to the previous match |
+| `find-references` | `shift-f12` | Go > Find All References | Lists the references to the symbol |
+| `find-select-all` | `alt-enter` |  | Selects every match |
+| `find-switch-field` | `tab` |  | Moves between the find and replace fields |
+| `find-toggle-case` | `alt-cmd-c` |  | Toggles case-sensitive search |
+| `find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression search |
+| `find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word search |
+| `focus-file-tree` | `cmd-shift-e` | View > File Tree | Moves the keyboard to the file tree, or back |
+| `focus-next-pane` | `cmd-k` | View > Editor Layout > Focus Next Pane | Moves the keyboard to the next pane |
+| `font-bigger` | `cmd-=`, `cmd-shift-=` | View > Zoom In | Makes the text bigger |
+| `font-reset` | `cmd-0` | View > Reset Zoom | Sets the text size back to 13 points |
+| `font-smaller` | `cmd--` | View > Zoom Out | Makes the text smaller |
+| `format-document` | `alt-shift-f` | Edit > Format Document | Formats the file with the language server |
+| `git-commit` | `cmd-enter` | Git > Commit | Commits the staged changes |
+| `git-commit-message` | `tab` |  | Moves between the file list and the commit message |
+| `git-fetch` |  | Git > Fetch | Fetches from the remote |
+| `git-file-history` |  |  | Shows the history of the file |
+| `git-ignore-file` |  |  | Adds the file to `.gitignore` |
+| `git-next-change` | `f7` | Git > Next Change | Goes to the next changed block of the file |
+| `git-next-file` | `down` |  | Selects the next file of the Git panel |
+| `git-open-file-diff` | `enter` |  | Opens the diff of the selected file |
+| `git-panel` | `ctrl-shift-g` (macOS), `alt-cmd-g` (not macOS) | View > Git Panel | Shows or focuses the Git panel |
+| `git-previous-change` | `shift-f7` | Git > Previous Change | Goes to the previous changed block |
+| `git-previous-file` | `up` |  | Selects the previous file of the Git panel |
+| `git-project-diff` | `ctrl-shift-d` (macOS), `alt-cmd-d` (not macOS) | View > Review Changes | Opens the review of the working tree's changes |
+| `git-pull` |  | Git > Pull | Pulls from the remote |
+| `git-push` |  | Git > Push | Pushes to the remote |
+| `git-restore-file` |  |  | Discards the changes of the selected file |
+| `git-revert-hunk` | `alt-cmd-z` | Git > Revert Change | Discards the changed block at the cursor |
+| `git-show-change` | `cmd-'` | Git > Show Change | Shows the old text of the changed block |
+| `git-stage-all` | `cmd-y` | Git > Stage All | Stages every change |
+| `git-stage-hunk` | `cmd-y` | Git > Stage Change | Stages the changed block at the cursor |
+| `git-switch-branch` |  | Git > Switch Branch… | Switches to another branch (asks which) |
+| `git-toggle-staged` | `space` |  | Stages or unstages the selected file |
+| `git-unstage-all` | `cmd-shift-y` |  | Unstages every change |
+| `git-unstage-hunk` | `cmd-shift-y` | Git > Unstage Change | Unstages the changed block at the cursor |
+| `go-back` | `ctrl--` (macOS), `ctrl-alt--` (not macOS) | Go > Back | Goes back to the previous place |
+| `go-forward` | `ctrl-shift--` | Go > Forward | Goes forward again |
+| `go-to-definition` | `f12` | Go > Go to Definition | Goes to the definition of the symbol |
+| `go-to-implementation` | `cmd-f12` | Go > Go to Implementation | Goes to the implementation |
+| `go-to-line` | `ctrl-g` | Go > Go to Line… | Goes to a line number |
+| `go-to-project-symbol` | `cmd-t` | Go > Go to Symbol in Project… | Goes to a symbol anywhere in the project |
+| `go-to-symbol` | `cmd-shift-o` | Go > Go to Symbol in Editor… | Goes to a symbol of the file |
+| `go-to-type-definition` |  | Go > Go to Type Definition | Goes to the definition of the symbol's type |
+| `grid-apply` | `enter` |  | Applies the filter or ordering typed |
+| `grid-copy` | `cmd-c` |  | Copies the selected cells |
+| `grid-copy-csv` | `cmd-shift-c` |  | Copies the selected cells as CSV |
+| `grid-copy-insert` |  |  | Copies the selected rows as INSERT statements |
+| `grid-copy-json` |  |  | Copies the selected cells as JSON |
+| `grid-count-rows` |  |  | Counts the rows of the table |
+| `grid-down` | `down` |  | Moves down a row |
+| `grid-export` |  | Database > Export Data… | Exports the data to a file (asks the format and the file) |
+| `grid-fetch-all` |  |  | Fetches every row |
+| `grid-filter` | `cmd-f` |  | Edits the filter (WHERE) of the table |
+| `grid-first-column` | `home` |  | Goes to the first column |
+| `grid-first-row` | `cmd-up` |  | Goes to the first row |
+| `grid-last-column` | `end` |  | Goes to the last column |
+| `grid-last-row` | `cmd-down` |  | Goes to the last row |
+| `grid-leave` | `escape` |  | Leaves the filter or ordering field |
+| `grid-left` | `left` |  | Moves left a column |
+| `grid-next-field` | `tab` |  | Moves between the filter and ordering fields |
+| `grid-order-by` |  |  | Edits the ordering (ORDER BY) of the table |
+| `grid-page-down` | `pagedown` |  | Moves down a page |
+| `grid-page-up` | `pageup` |  | Moves up a page |
+| `grid-refresh` | `cmd-r` |  | Reloads the table |
+| `grid-right` | `right` |  | Moves right a column |
+| `grid-select-all` | `cmd-a` |  | Selects every cell |
+| `grid-select-down` | `shift-down` |  | Extends the selection down |
+| `grid-select-left` | `shift-left` |  | Extends the selection left |
+| `grid-select-right` | `shift-right` |  | Extends the selection right |
+| `grid-select-up` | `shift-up` |  | Extends the selection up |
+| `grid-up` | `up` |  | Moves up a row |
+| `grid-view-value` | `enter` |  | Shows the whole value of the cell |
+| `hover` | `cmd-i` |  | Shows information about the symbol |
+| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image at its actual size |
+| `image-fit` | `cmd-shift-0` |  | Fits the image to the view |
+| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image |
+| `image-zoom-out` | `cmd--` |  | Zooms out of the image |
+| `indent` | `tab` |  | Indents (Tab) |
+| `insert-line-above` | `cmd-shift-enter` | Edit > Lines > Insert Line Above | Inserts a line above |
+| `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
+| `install-extension` |  | Wye > Extensions > Install Extension from Folder… | Installs an extension from a folder (asks which) |
+| `join-lines` | `ctrl-j` | Edit > Lines > Join Lines | Joins the line with the next |
+| `jump-to-bracket` | `cmd-m` | Go > Go to Matching Bracket | Jumps to the matching bracket |
+| `language-server-symbols` |  |  | Lists the file's symbols from the language server, to go to one |
+| `language-servers` |  | View > Language Servers | Shows the language servers menu of the status bar |
+| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown or SVG file and its preview |
+| `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
+| `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
+| `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
+| `menu-previous` | `up`, `ctrl-p` |  | Selects the previous item of the context menu |
+| `move-document-end` | `cmd-down` |  | Moves to the end of the file |
+| `move-document-start` | `cmd-up` |  | Moves to the start of the file |
+| `move-down` | `down` |  | Moves down a line |
+| `move-left` | `left` |  | Moves left a character |
+| `move-line-down` | `ctrl-cmd-down` | Edit > Lines > Move Line Down | Moves the line down |
+| `move-line-end` | `cmd-right`, `end` |  | Moves to the end of the line |
+| `move-line-start` | `cmd-left`, `home` |  | Moves to the start of the line |
+| `move-line-up` | `ctrl-cmd-up` | Edit > Lines > Move Line Up | Moves the line up |
+| `move-page-down` | `pagedown` |  | Moves down a page |
+| `move-page-up` | `pageup` |  | Moves up a page |
+| `move-right` | `right` |  | Moves right a character |
+| `move-tab-left` | `ctrl-shift-pageup` | View > Editor Layout > Move Tab Left | Moves the tab one place left |
+| `move-tab-right` | `ctrl-shift-pagedown` | View > Editor Layout > Move Tab Right | Moves the tab one place right |
+| `move-tab-to-next-pane` |  | View > Editor Layout > Move Tab to Next Pane | Moves the tab to the next pane |
+| `move-up` | `up` |  | Moves up a line |
+| `move-word-left` | `alt-left` |  | Moves to the previous word |
+| `move-word-right` | `alt-right` |  | Moves to the next word |
+| `new-file` | `cmd-n` | File > New File | Opens a new untitled file |
+| `new-terminal` | `cmd-t` (macOS), `cmd-n` (macOS), `ctrl-shift-t` (not macOS) | Run > New Terminal | Opens a new terminal |
+| `new-window` | `cmd-shift-n` | File > New Window | Opens a new Wye window (a new process) |
+| `newline` | `shift-enter`, `enter` |  | Inserts a line break |
+| `next-problem` | `f8` | Go > Next Problem | Goes to the next diagnostic |
+| `next-tab` | `cmd-shift-]`, `ctrl-tab` | Go > Next Tab | Switches to the next tab |
+| `open-excerpt` | `alt-enter` |  | Opens the file of the excerpt at this line |
+| `open-file` | `cmd-o` | File > Open File… | Opens a file (system dialog) |
+| `open-folder` | `alt-cmd-o` | File > Open Folder… | Opens a folder as the project (system dialog) |
+| `open-in-terminal` |  | Run > Open in Terminal | Opens a terminal in the file's folder |
+| `open-keymap` |  | Wye > Settings > Open Keymap | Opens `keymap.json` |
+| `open-recent` | `ctrl-r` |  | Opens a recent folder |
+| `open-settings` | `cmd-,` | Wye > Settings > Open Settings | Opens `settings.json` |
+| `outdent` | `shift-tab` |  | Removes one level of indentation |
+| `outline-erase` | `backspace` |  | Erases the last character of the outline's filter |
+| `outline-escape` | `escape` |  | Clears the outline's filter, or leaves the panel |
+| `outline-next` | `down` |  | Selects the next symbol of the outline |
+| `outline-open` | `enter` |  | Goes to the selected symbol |
+| `outline-panel` | `cmd-shift-b` | View > Outline Panel | Shows or focuses the Outline panel |
+| `outline-previous` | `up` |  | Selects the previous symbol of the outline |
+| `paste` | `cmd-v` | Edit > Paste | Pastes |
+| `picker-confirm` | `enter` |  | Chooses the selected item of the picker |
+| `picker-next` | `down`, `ctrl-n` |  | Selects the next item of the picker |
+| `picker-previous` | `up`, `ctrl-p` |  | Selects the previous item of the picker |
+| `pin-tab` |  | View > Editor Layout > Pin or Unpin Tab | Pins or unpins the tab |
+| `prediction-accept` | `tab`, `alt-tab`, `alt-l` | Edit > Edit Predictions > Accept | Accepts the edit prediction |
+| `prediction-accept-line` | `ctrl-cmd-down` | Edit > Edit Predictions > Accept Line | Accepts the edit prediction up to the end of its line |
+| `prediction-accept-word` | `ctrl-cmd-right` | Edit > Edit Predictions > Accept Word | Accepts the next word of the edit prediction |
+| `prediction-delete-models` |  | Edit > Edit Predictions > Delete Downloaded Models… | Deletes the downloaded prediction models |
+| `prediction-dismiss` | `escape` | Edit > Edit Predictions > Dismiss | Drops the edit prediction |
+| `prediction-menu` |  |  | Opens the edit predictions menu of the status bar |
+| `prediction-model` |  | Edit > Edit Predictions > Choose Model… | Chooses the prediction model |
+| `prediction-restart` |  | Edit > Edit Predictions > Restart the Model's Server | Restarts the model's server |
+| `prediction-show` |  | Edit > Edit Predictions > Predict Here | Asks for a prediction at the cursor now |
+| `prediction-stats` |  | Edit > Edit Predictions > Show Statistics | Shows statistics of edit predictions |
+| `prediction-toggle` |  | Edit > Edit Predictions > Turn On or Off | Turns edit predictions on or off |
+| `preview-bottom` | `cmd-down`, `end` |  | Goes to the end of the preview |
+| `preview-down` | `down` |  | Scrolls the preview down |
+| `preview-page-down` | `pagedown`, `space` |  | Scrolls the preview down a page |
+| `preview-page-up` | `pageup`, `shift-space` |  | Scrolls the preview up a page |
+| `preview-top` | `cmd-up`, `home` |  | Goes to the top of the preview |
+| `preview-up` | `up` |  | Scrolls the preview up |
+| `previous-problem` | `shift-f8` | Go > Previous Problem | Goes to the previous diagnostic |
+| `previous-tab` | `cmd-shift-[`, `ctrl-shift-tab` | Go > Previous Tab | Switches to the previous tab |
+| `problems` | `cmd-shift-m` | View > Problems | Lists the diagnostics of the project |
+| `project-find-next-field` | `tab`, `down` |  | Moves to the next field of Find in Project |
+| `project-find-previous-field` | `shift-tab`, `up` |  | Moves to the previous field of Find in Project |
+| `project-find-toggle-case` | `alt-cmd-c` |  | Toggles case-sensitive project search |
+| `project-find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression project search |
+| `project-find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word project search |
+| `project-search` | `enter` |  | Runs the project search |
+| `quit` | `cmd-q` | Wye > Quit Wye | Quits Wye (asks about unsaved files) |
+| `redo` | `cmd-shift-z` | Edit > Redo | Redoes |
+| `reload-extensions` |  | Wye > Extensions > Reload Extensions | Reloads the installed extensions |
+| `remove-extension` | `cmd-backspace` |  | Removes the selected extension |
+| `remove-folder-from-project` |  |  | Removes the added folder selected in the file tree |
+| `rename` | `f2` | Edit > Rename Symbol… | Renames the symbol everywhere (language server) |
+| `replace` | `alt-cmd-f` | Edit > Replace | Opens the find bar with the replace field |
+| `replace-all` | `cmd-enter` |  | Replaces every match |
+| `replace-in-project` | `cmd-shift-h` | Edit > Replace in Project | Opens Find in Project with the replace field |
+| `replace-in-results` | `cmd-enter` |  | Replaces in the project search results |
+| `restart-language-servers` |  | Help > Restart Language Servers | Restarts the language servers |
+| `reveal-in-file-manager` |  |  | Shows the file in Finder or the file manager |
+| `reveal-in-file-tree` |  |  | Selects the file in the file tree |
+| `reverse-lines` |  | Edit > Lines > Reverse Lines | Reverses the order of the selected lines |
+| `review-collapse-all` |  |  | Folds every file of the review |
+| `review-comment` | `alt-cmd-m` |  | Comments on the selected lines |
+| `review-comment-cancel` | `escape` |  | Drops the comment being written |
+| `review-comment-save` | `cmd-enter` |  | Saves the comment being written |
+| `review-copy-path` |  |  | Copies the path of the file under the cursor |
+| `review-diff` |  |  | Shows the review as a diff |
+| `review-expand-all` |  |  | Unfolds every file of the review |
+| `review-export-comments` |  | Git > Export Review Comments | Exports the review's comments |
+| `review-file-history` |  |  | Shows the history of the file under the cursor |
+| `review-focus-files` |  |  | Moves the keyboard to the filter of the file list |
+| `review-guide` |  | Git > Review Guide | Shows the review as a guide, in steps |
+| `review-list-down` | `down`, `j` |  | Selects the next file of the list |
+| `review-list-leave` | `escape` |  | Clears the filter, or leaves the file list |
+| `review-list-open` | `enter`, `down` |  | Opens the selected file of the list |
+| `review-list-up` | `up`, `k` |  | Selects the previous file of the list |
+| `review-next-change` | `f7` |  | Goes to the next change of the review |
+| `review-next-comment` |  |  | Goes to the next comment |
+| `review-next-file` | `alt-down` |  | Goes to the next file of the review |
+| `review-next-step` |  |  | Goes to the next step of the guide |
+| `review-next-unreviewed` |  | Git > Next Unreviewed File | Goes to the next file not yet marked reviewed |
+| `review-compare` |  | Git > Compare Branches… | Reviews one branch against another (asks for both) |
+| `review-open` |  | Git > Review Against… | Reviews the changes against a base (asks which) |
+| `review-open-file` | `alt-enter` |  | Opens the file under the cursor |
+| `review-previous-change` | `shift-f7` |  | Goes to the previous change of the review |
+| `review-previous-file` | `alt-up` |  | Goes to the previous file of the review |
+| `review-previous-step` |  |  | Goes to the previous step of the guide |
+| `review-refresh` |  |  | Reloads the review |
+| `review-regenerate-guide` |  |  | Writes the guide again |
+| `review-revert-file` |  |  | Discards the changes of the file under the cursor (asks first) |
+| `review-send-comments` |  | Git > Send Review Comments to Agent | Sends the review's comments to the agent |
+| `review-stage-file` |  |  | Stages the file under the cursor |
+| `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
+| `review-toggle-files` |  |  | Shows or hides the list of files |
+| `review-toggle-reviewed` | `space` |  | Marks the file reviewed, or not |
+| `run-last-task` | `alt-cmd-r` | Run > Run Last Task Again | Runs the last task again |
+| `save` | `cmd-s` | File > Save | Saves the file |
+| `save-all` | `alt-cmd-s` | File > Save All | Saves every changed file |
+| `save-as` | `cmd-shift-s` | File > Save As… | Saves the file under another name |
+| `scroll-down` | `ctrl-down` (macOS) |  | Scrolls down three lines without moving the cursor |
+| `scroll-up` | `ctrl-up` (macOS) |  | Scrolls up three lines without moving the cursor |
+| `select-all` | `cmd-a` | Selection > Select All | Selects everything |
+| `select-all-occurrences` | `cmd-shift-l` | Selection > Select All Occurrences | Selects every occurrence of the selection |
+| `select-column-down` | `alt-shift-cmd-down` | Selection > Column Selection > Down | Extends a column selection down |
+| `select-column-left` | `alt-shift-cmd-left` | Selection > Column Selection > Left | Extends a column selection left |
+| `select-column-right` | `alt-shift-cmd-right` | Selection > Column Selection > Right | Extends a column selection right |
+| `select-column-up` | `alt-shift-cmd-up` | Selection > Column Selection > Up | Extends a column selection up |
+| `select-document-end` | `cmd-shift-down` |  | Selects to the end of the file |
+| `select-document-start` | `cmd-shift-up` |  | Selects to the start of the file |
+| `select-down` | `shift-down` |  | Selects down a line |
+| `select-larger-syntax-node` | `alt-up` | Selection > Expand Selection | Expands the selection to the enclosing syntax node |
+| `select-left` | `shift-left` |  | Selects left a character |
+| `select-line-end` | `cmd-shift-right`, `shift-end` |  | Selects to the end of the line |
+| `select-line-start` | `cmd-shift-left`, `shift-home` |  | Selects to the start of the line |
+| `select-next-occurrence` | `cmd-d` | Selection > Select Next Occurrence | Adds the next occurrence of the selection |
+| `select-page-down` | `shift-pagedown` |  | Selects down a page |
+| `select-page-up` | `shift-pageup` |  | Selects up a page |
+| `select-right` | `shift-right` |  | Selects right a character |
+| `select-smaller-syntax-node` | `alt-down` | Selection > Shrink Selection | Shrinks the selection back |
+| `select-up` | `shift-up` |  | Selects up a line |
+| `select-word-left` | `alt-shift-left` |  | Selects to the previous word |
+| `select-word-right` | `alt-shift-right` |  | Selects to the next word |
+| `signature-help` | `cmd-shift-space` |  | Shows the parameters of the call |
+| `sort-lines` |  | Edit > Lines > Sort Lines | Sorts the selected lines |
+| `sort-lines-case-insensitive` |  | Edit > Lines > Sort Lines, Ignoring Case | Sorts the selected lines, ignoring case |
+| `spawn-task` | `alt-shift-t` | Run > Spawn Task… | Runs a task (asks which) |
+| `split-down` | `cmd-shift-\` | View > Editor Layout > Split Down | Splits the pane, the new one below |
+| `split-right` | `cmd-\` | View > Editor Layout > Split Right | Splits the pane, the new one on the right |
+| `terminal-clear` | `cmd-k` (macOS), `ctrl-shift-k` (not macOS) |  | Clears the terminal |
+| `terminal-copy` | `cmd-c` (macOS), `ctrl-shift-c` (not macOS) |  | Copies the terminal's selection |
+| `terminal-page-down` | `shift-pagedown` |  | Scrolls the terminal down a page |
+| `terminal-page-up` | `shift-pageup` |  | Scrolls the terminal up a page |
+| `terminal-paste` | `cmd-v` (macOS), `ctrl-shift-v` (not macOS) |  | Pastes into the terminal |
+| `terminal-rename` |  |  | Renames the terminal tab |
+| `toggle-block-comment` | `alt-cmd-/` | Edit > Toggle Block Comment | Comments or uncomments the selection as a block |
+| `toggle-comment` | `cmd-/` | Edit > Toggle Comment | Comments or uncomments the lines |
+| `toggle-file-tree` |  |  | Shows or hides the file tree (status bar button) |
+| `toggle-fold` | `alt-cmd-[` | View > Toggle Fold | Folds or unfolds the block at the cursor |
+| `toggle-git-panel` |  |  | Shows or hides the Git panel (status bar button) |
+| `toggle-inlay-hints` |  | View > Toggle Inlay Hints | Shows or hides inlay hints |
+| `toggle-inline-completions` |  |  | Turns inline completions on or off |
+| `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
+| `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
+| `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
+| `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
+| `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
+| `tree-collapse` | `left` |  | Collapses the selected folder |
+| `tree-copy` | `cmd-c` |  | Copies the selected file |
+| `tree-cut` | `cmd-x` |  | Cuts the selected file |
+| `tree-duplicate` | `cmd-d` |  | Duplicates the selected file |
+| `tree-expand` | `right` |  | Expands the selected folder |
+| `tree-new-file` | `cmd-n` |  | Creates a file in the selected folder |
+| `tree-new-folder` | `alt-cmd-n` |  | Creates a folder in the selected folder |
+| `tree-next` | `down` |  | Selects the next row of the file tree |
+| `tree-open` | `enter` |  | Opens the selected file, or opens or closes the folder |
+| `tree-paste` | `cmd-v` |  | Pastes the cut or copied file here |
+| `tree-previous` | `up` |  | Selects the previous row of the file tree |
+| `tree-rename` | `f2` |  | Renames the selected file |
+| `tree-trash` | `cmd-backspace` |  | Moves the selected file to the Trash |
+| `trim-trailing-whitespace` |  | Edit > Lines > Trim Trailing Whitespace | Removes blanks at the end of lines |
+| `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
+| `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |
+| `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
+
+## Limits
+
+- The menu bar is macOS only.
+- Actions with an argument cannot be chosen from the command palette.
+- The palette lists every action, also those that only make sense in a panel or a list
+  (`picker-next`, `grid-up`); run elsewhere they do nothing.

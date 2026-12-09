@@ -139,7 +139,11 @@ bool review_resolve(Arena *arena, const char *dir, const ReviewBase *base, Revie
         }
         set(out->old_rev, sizeof out->old_rev, a);
         set(out->new_rev, sizeof out->new_rev, b);
-        snprintf(out->label, sizeof out->label, "%s against %s", base->b, base->a);
+        // What the older side is; the newer one, base->b, is named beside it by the view.
+        if (base->symmetric)
+            snprintf(out->label, sizeof out->label, "%s (merge base %.7s)", base->a, out->old_rev);
+        else
+            snprintf(out->label, sizeof out->label, "%s", base->a);
         return true;
     }
     }

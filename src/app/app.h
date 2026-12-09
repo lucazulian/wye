@@ -986,6 +986,7 @@ bool review_enabled(App *app, const char *action);
 bool review_refused(App *app, OpenDoc *od);
 enum {
     REVIEW_OPEN,
+    REVIEW_COMPARE,
     REVIEW_REFRESH,
     REVIEW_NEXT_FILE,
     REVIEW_PREVIOUS_FILE,
