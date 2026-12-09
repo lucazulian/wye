@@ -576,6 +576,7 @@ void panels_draw(App *app) {
     draw_find_bar(app);
     status_bar_draw(app);
     assist_draw(app);
+    perf_draw(app);
     status_bar_draw_tip(app);
     menus_draw(app);
     draw_picker(app);
@@ -633,6 +634,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
         }
         return true;
     }
+    if (perf_mouse_down(app, x, y)) return true;
     if (rect_contains(app->status_rect, x, y)) {
         if (ev->button == 1) status_bar_click(app, x, y);
         return true;

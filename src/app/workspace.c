@@ -308,6 +308,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-s", NULL, "save-all"},
     {"cmd-n", NULL, "new-file"},
     {"cmd-shift-n", NULL, "new-window"},
+    {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
     {"cmd-o", NULL, "open-file"},
     {"alt-cmd-o", NULL, "open-folder"},
     {"ctrl-r", NULL, "open-recent"},
@@ -1948,6 +1949,8 @@ static void find_open(App *app, Focus focus) {
 static void act_escape(App *app, int a, int b) {
     if (app->ctx.open) {
         menus_close(app);
+    } else if (app->perf_open) {
+        perf_toggle(app);
     } else if (app->picker.open) {
         picker_close(app);
     } else if (app->find.open) {
@@ -2184,6 +2187,12 @@ static void act_new_window(App *app, int a, int b) {
         app_set_status(app, "cannot open a new window: %s",
                        self ? strerror(errno) : "the program's path is unknown");
     scratch_end(scratch);
+}
+static void act_toggle_performance(App *app, int a, int b) {
+    perf_toggle(app);
+}
+static void act_toggle_keystrokes(App *app, int a, int b) {
+    keycast_toggle(app);
 }
 static void act_close_tab(App *app, int a, int b) {
     Pane *p = app->active_pane;
@@ -2635,6 +2644,8 @@ static const Action k_actions[] = {
     {"save-all", act_save_all, 0, 0},
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
+    {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
+    {"toggle-performance", act_toggle_performance, 0, 0},
     {"find-file", act_find_file, 0, 0},
     {"command-palette", act_palette, 0, 0},
     {"close-tab", act_close_tab, 0, 0},
@@ -3182,6 +3193,8 @@ void app_path_renamed(App *app, const char *from, const char *to) {
 
 void app_tick(App *app) {
     project_tick(app);
+    keycast_tick_app(app);
+    if (usage_sample(&app->usage, &app->meter, app->now_ns)) app->dirty = true;
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
     if (fs || app->now_ns - last_check_ns > 1000000000ull) {

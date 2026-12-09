@@ -31,4 +31,11 @@ bool os_temp_file(char *path);
 // True also when it is there already.
 bool os_make_dir(const char *path);
 
+// What this process uses, not counting the programs it started.
+typedef struct OsUsage {
+    u64 memory;  // bytes: the footprint Activity Monitor shows on macOS, resident elsewhere
+    u64 cpu_ns;  // processor time used so far, all threads, user and system
+} OsUsage;
+bool os_process_usage(OsUsage *out);
+
 #endif

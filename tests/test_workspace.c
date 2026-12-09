@@ -5,6 +5,7 @@
 #include "workspace/config.h"
 #include "workspace/project.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
 #include <unistd.h>
@@ -193,6 +194,125 @@ TEST(project_scan_added_folders) {
 
     char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", base));
     CHECK_EQ(system(cmd), 0);
+    arena_free(a);
+}
+
+static Str label(const KeycastSettings *s, u32 mods, const char *key) {
+    static char out[64];
+    keycast_label(s, mods, str_from_cstr(key), out, sizeof out);
+    return str_from_cstr(out);
+}
+
+TEST(keycast_labels_as_keycastr) {
+    KeycastSettings s;
+    keycast_settings_default(&s);
+    CHECK(!s.show && s.mode == KEYCAST_COMMANDS && s.font_size == 16);
+    // Commands only by default: plain typing and Shift alone are not shown.
+    CHECK_STR(label(&s, KC_CMD | KC_SHIFT, "p"), S("\xe2\x87\xa7\xe2\x8c\x98P")); // ⇧⌘P
+    CHECK_STR(label(&s, KC_CTRL | KC_ALT | KC_CMD, "k"), S("⌃⌥⌘K"));
+    CHECK_STR(label(&s, 0, "a"), S(""));
+    CHECK_STR(label(&s, KC_SHIFT, "a"), S(""));
+    CHECK_STR(label(&s, KC_CMD, "enter"), S("⌘↩"));
+    CHECK_STR(label(&s, KC_CTRL, "f5"), S("⌃F5"));
+    CHECK_STR(label(&s, KC_CMD, "/"), S("⌘/"));
+    s.mode = KEYCAST_MODIFIED;
+    CHECK_STR(label(&s, KC_SHIFT, "a"), S("⇧A"));
+    CHECK_STR(label(&s, KC_ALT, "left"), S("⌥⇠"));
+    CHECK_STR(label(&s, 0, "a"), S(""));
+    s.mode = KEYCAST_ALL;
+    CHECK_STR(label(&s, 0, "a"), S("a"));
+    CHECK_STR(label(&s, 0, "space"), S("␣"));
+    CHECK_STR(label(&s, KC_SHIFT, "tab"), S("⇤"));
+    CHECK_STR(label(&s, 0, "escape"), S("⎋"));
+    // Words outside macOS.
+    s.mac = false;
+    CHECK_STR(label(&s, KC_CTRL | KC_SHIFT, "p"), S("Ctrl+Shift+P"));
+    CHECK_STR(label(&s, KC_SHIFT, "tab"), S("Shift+Tab"));
+    CHECK_STR(label(&s, 0, "enter"), S("Enter"));
+}
+
+TEST(keycast_bubbles_group_and_fade) {
+    KeycastSettings s;
+    keycast_settings_default(&s);
+    s.mode = KEYCAST_ALL;
+    Keycast k = {0};
+    const u64 ms = 1000000;
+    u64 t = 1000 * ms;
+    // Typing within half a second fills one bubble.
+    CHECK(keycast_key(&k, &s, t, 0, S("h")));
+    CHECK(keycast_key(&k, &s, t + 100 * ms, 0, S("i")));
+    CHECK_EQ(k.count, 1);
+    CHECK_STR(str_from_cstr(k.bubbles[0].text), S("hi"));
+    // A command starts its own bubble, and so does a pause.
+    CHECK(keycast_key(&k, &s, t + 200 * ms, KC_CMD, S("s")));
+    CHECK_EQ(k.count, 2);
+    CHECK(keycast_tick(&k, &s, t + 800 * ms));
+    CHECK(keycast_key(&k, &s, t + 900 * ms, 0, S("x")));
+    CHECK_EQ(k.count, 3);
+    CHECK_STR(str_from_cstr(k.bubbles[2].text), S("x"));
+    // Two seconds after its last key a bubble fades out in 0.2 s.
+    CHECK(keycast_alpha(&k, &s, 0, t + 2000 * ms) == 1);
+    f32 half = keycast_alpha(&k, &s, 0, t + 2200 * ms);
+    CHECK(half > 0.4f && half < 0.6f);
+    CHECK(keycast_tick(&k, &s, t + 2400 * ms));
+    CHECK_EQ(k.count, 2); // "hi" has gone, "⌘S" goes with it a little later
+    CHECK(keycast_tick(&k, &s, t + 2500 * ms));
+    CHECK_EQ(k.count, 1);
+    CHECK(!keycast_tick(&k, &s, t + 3200 * ms));
+    // A key after everything faded opens a new bubble.
+    CHECK(keycast_key(&k, &s, t + 3300 * ms, 0, S("y")));
+    CHECK_EQ(k.count, 1);
+    CHECK_STR(str_from_cstr(k.bubbles[0].text), S("y"));
+    // No more than the maximum: the oldest go.
+    for (u32 i = 0; i < KEYCAST_MAX_BUBBLES + 3; i++)
+        keycast_key(&k, &s, t + 3400 * ms + i, KC_CTRL, S("c"));
+    CHECK_EQ(k.count, KEYCAST_MAX_BUBBLES);
+    // Clicks only when asked for.
+    CHECK(!keycast_click(&k, &s, t, 0, 1));
+    s.mouse = true;
+    CHECK(keycast_click(&k, &s, t, KC_CMD, 1));
+}
+
+TEST(config_keystrokes_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(settings_load(&s, S("{\"keystrokes\": true}"), a, &err));
+    CHECK(s.keystrokes.show);
+    CHECK(settings_load(&s,
+                        S("{\"keystrokes\": {\"show\": false, \"mode\": \"modified\", "
+                          "\"position\": \"top-right\", \"margin_x\": 40, \"font_size\": 500, "
+                          "\"fade_delay\": 3, \"mouse_clicks\": true, \"background\": "
+                          "\"#20408080\", \"text\": \"#ff0\"}}"),
+                        a, &err));
+    CHECK(!s.keystrokes.show && s.keystrokes.mouse);
+    CHECK_EQ(s.keystrokes.mode, KEYCAST_MODIFIED);
+    CHECK_EQ(s.keystrokes.position, KEYCAST_TOP_RIGHT);
+    CHECK(s.keystrokes.margin_x == 40 && s.keystrokes.margin_y == 10);
+    CHECK(s.keystrokes.font_size == 96 && s.keystrokes.fade_delay == 3);
+    CHECK_EQ(s.keystrokes.background, 0x20408080u);
+    CHECK_EQ(s.keystrokes.text, 0xffff00ffu);
+    arena_free(a);
+}
+
+// The example lists every key: it must parse, and say what the defaults are.
+TEST(config_settings_example_parses) {
+    Arena *a = arena_new(0);
+    Str json, err = {0};
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    Settings s;
+    settings_default(&s);
+    CHECK(settings_load(&s, json, a, &err));
+    if (err.len) fprintf(stderr, "settings.example.jsonc: %.*s\n", STR_ARG(err));
+    KeycastSettings k;
+    keycast_settings_default(&k);
+    CHECK(!s.keystrokes.show && s.keystrokes.mode == k.mode);
+    CHECK(s.keystrokes.position == k.position && s.keystrokes.font_size == k.font_size);
+    CHECK(s.keystrokes.fade_delay == k.fade_delay);
+    CHECK(s.keystrokes.keystroke_delay == k.keystroke_delay);
+    CHECK_EQ(s.keystrokes.background, k.background);
+    CHECK_EQ(s.keystrokes.text, k.text);
     arena_free(a);
 }
 

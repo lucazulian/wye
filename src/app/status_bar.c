@@ -120,9 +120,26 @@ void status_bar_draw(App *app) {
     }
 
     // Right, from the edge inwards.
-    f32 right = meter_draw(&app->meter, r, app->ui_fonts, s.x + s.w - px(app, 8), s.y + px(app, 2),
-                           app->scale, FRAME_BUDGET_MS) -
-                px(app, 6);
+    f32 meter_right = s.x + s.w - px(app, 8), top = s.y + px(app, 2);
+    f32 meter_left = meter_draw(&app->meter, r, app->ui_fonts, meter_right, top, app->scale,
+                                FRAME_BUDGET_MS);
+    f32 usage_right = meter_left - px(app, 6);
+    f32 usage_left = usage_draw(&app->usage, r, app->ui_fonts, usage_right, top, app->scale);
+    f32 right = usage_left - px(app, 6);
+    // Both open the performance panel; outlined under the pointer and while it is open.
+    f32 pill_h = fontset_metrics(app->ui_fonts).line_height + px(app, 6);
+    RectF pills[2] = {{meter_left, top, meter_right - meter_left, pill_h},
+                      {usage_left, top, usage_right - usage_left, pill_h}};
+    for (int i = 0; i < 2; i++) {
+        if (pills[i].w <= 0 || app->status_count >= STATUS_ITEMS) continue;
+        app->status_items[app->status_count++] =
+            (StatusItem){pills[i], "toggle-performance", "CPU, memory and frame times"};
+        bool hot = rect_contains(pills[i], app->assist.mouse_x, app->assist.mouse_y) &&
+                   !app->picker.open && !app->ctx.open;
+        if (hot || app->perf_open)
+            gfx_rect_styled(r, pills[i], color_alpha(g_theme.panel, 0), px(app, 5),
+                            MAX(1, px(app, 1)), g_theme.accent);
+    }
     f32 min_x = x + px(app, 40);
     if (right - px(app, 28) > min_x) {
         right -= px(app, 28);
@@ -239,4 +256,165 @@ void act_status(App *app, int what, int b) {
         app->focus = FOCUS_EDITOR; // so that these open rather than close
         app_run_action(app, git ? "git-panel" : "focus-file-tree");
     }
+}
+
+// --- performance panel ----------------------------------------------------------
+//
+// The meters of the status bar in full: two minutes of frame times, frames per
+// second, CPU and memory, each with its scale, average and peak.
+
+void perf_toggle(App *app) {
+    app->perf_open = !app->perf_open;
+    app->dirty = true;
+}
+
+bool perf_mouse_down(App *app, f32 x, f32 y) {
+    if (!app->perf_open) return false;
+    if (rect_contains(app->perf_rect, x, y)) return true;
+    // A click on a meter toggles it; anywhere else closes the panel and goes on.
+    const StatusItem *it = item_at(app, x, y);
+    if (it && !strcmp(it->action, "toggle-performance")) return false;
+    app->perf_open = false;
+    app->dirty = true;
+    return false;
+}
+
+typedef struct Chart {
+    const char *title, *unit;
+    const f32 *series, *peaks; // peaks may be NULL: drawn behind, fainter
+    f32 floor_full;            // the scale is at least this
+    f32 budget;                // a line across, 0 for none
+    Color color;
+    u32 decimals;
+} Chart;
+
+static void format_value(char *out, usize cap, f32 v, const Chart *c) {
+    if (!strcmp(c->unit, "MB") && v >= 1024)
+        snprintf(out, cap, "%.2f GB", (double)v / 1024);
+    else
+        snprintf(out, cap, "%.*f%s%s", (int)c->decimals, (double)v, strcmp(c->unit, "%") ? " " : "",
+                 c->unit);
+}
+
+static void draw_chart(App *app, const Chart *c, RectF box) {
+    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    const UsageMeter *u = &app->usage;
+    u32 n = u->count;
+    f32 now = n ? usage_at(u, c->series, n, n - 1) : 0, sum = 0, peak = 0;
+    for (u32 i = 0; i < n; i++) {
+        f32 v = usage_at(u, c->series, n, i);
+        sum += v;
+        peak = MAX(peak, c->peaks ? usage_at(u, c->peaks, n, i) : v);
+    }
+    // Title and the value now on the first line, average and peak dim after it.
+    char value[48], avg[48], top[48], line[160];
+    format_value(value, sizeof value, now, c);
+    format_value(avg, sizeof avg, n ? sum / (f32)n : 0, c);
+    format_value(top, sizeof top, peak, c);
+    f32 baseline = box.y + m.baseline;
+    f32 x = draw_text(r, app->ui_fonts, str_from_cstr(c->title), box.x, baseline, g_theme.text,
+                      box.x, box.x + box.w);
+    x = draw_text(r, app->ui_fonts, str_from_cstr(value), x + px(app, 10), baseline, c->color,
+                  box.x, box.x + box.w);
+    snprintf(line, sizeof line, "average %s   peak %s", avg, top);
+    f32 lw = text_width(app->ui_fonts, str_from_cstr(line));
+    draw_text(r, app->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim,
+              x, box.x + box.w);
+    // The plot: bars over a faint ground, scaled so the peak fits.
+    RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
+                  box.h - m.line_height - px(app, 4)};
+    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, 4), MAX(1, px(app, 1)),
+                    g_theme.panel_border);
+    f32 full = MAX(c->floor_full, peak * 1.1f);
+    if (c->budget > 0) full = MAX(full, c->budget * 1.25f);
+    f32 inner_h = plot.h - px(app, 8), base = plot.y + plot.h - px(app, 4);
+    f32 bar_w = (plot.w - px(app, 8)) / (f32)USAGE_HISTORY;
+    f32 x0 = plot.x + px(app, 4) + (f32)(USAGE_HISTORY - n) * bar_w;
+    for (u32 i = 0; i < n; i++) {
+        f32 bx = floorf(x0 + (f32)i * bar_w), bw = MAX(1, floorf(x0 + (f32)(i + 1) * bar_w) - bx);
+        if (c->peaks) {
+            f32 ph = roundf(inner_h * CLAMP(usage_at(u, c->peaks, n, i) / full, 0, 1));
+            if (ph > 0) gfx_rect(r, (RectF){bx, base - ph, bw, ph}, color_alpha(c->color, 0.3f));
+        }
+        f32 bh = roundf(inner_h * CLAMP(usage_at(u, c->series, n, i) / full, 0, 1));
+        bh = MAX(bh, 1);
+        Color col = c->budget > 0 && usage_at(u, c->series, n, i) > c->budget ? g_theme.bad
+                                                                             : c->color;
+        gfx_rect(r, (RectF){bx, base - bh, bw, bh}, col);
+    }
+    // Lines at half and at the top of the scale, and the budget, with their values.
+    f32 marks[3] = {full * 0.5f, full, c->budget};
+    // The half line gives way to the budget when their labels would collide.
+    if (c->budget > 0 && fabsf(marks[0] - c->budget) * inner_h / full < m.line_height * 1.2f)
+        marks[0] = 0;
+    for (int i = 0; i < 3; i++) {
+        if (marks[i] <= 0) continue;
+        f32 y = roundf(base - inner_h * marks[i] / full);
+        Color lc = i == 2 ? color_alpha(g_theme.warn, 0.8f)
+                          : color_alpha(g_theme.panel_border, 0.9f);
+        gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), MAX(1, px(app, 1))}, lc);
+        char label[48];
+        format_value(label, sizeof label, marks[i], c);
+        if (i == 2) snprintf(label + strlen(label), sizeof label - strlen(label), " budget");
+        // Under its line, inside the plot.
+        draw_text(r, app->ui_fonts, str_from_cstr(label), plot.x + px(app, 8),
+                  y + m.baseline + px(app, 1), i == 2 ? g_theme.warn : g_theme.dim, plot.x,
+                  plot.x + plot.w);
+    }
+}
+
+void perf_draw(App *app) {
+    if (!app->perf_open) {
+        app->perf_rect = (RectF){0};
+        return;
+    }
+    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    UsageMeter *u = &app->usage;
+    f32 pad = px(app, 12), chart_h = px(app, 92), gap = px(app, 14);
+    const Chart charts[] = {
+        {"Frame time", "ms", u->frame_ms, u->frame_max_ms, FRAME_BUDGET_MS * 0.5f, FRAME_BUDGET_MS,
+         g_theme.good, 2},
+        {"Frames per second", "fps", u->fps, NULL, 60, 0, g_theme.syn_function, 0},
+        {"CPU", "%", u->cpu, NULL, 100, 0, g_theme.accent, 0},
+        {"Memory", "MB", u->memory, NULL, 64, 0, g_theme.syn_type, 0},
+    };
+    u32 count = ARRAY_LEN(charts);
+    f32 w = MIN(px(app, 640), (f32)app->fb_w - px(app, 16));
+    f32 h = 2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 +
+            px(app, 8);
+    f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
+    f32 y = app->status_rect.y - px(app, 6) - h;
+    if (y < px(app, 8)) y = px(app, 8);
+    app->perf_rect = (RectF){x, y, w, h};
+    Color fill = g_theme.panel;
+    fill.a = 1;
+    Color shadow = color_alpha(color_rgb(0), 0.25f);
+    gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow, px(app, 8), 0,
+                    shadow);
+    gfx_rect_styled(r, app->perf_rect, fill, px(app, 8), MAX(1, px(app, 1)), g_theme.panel_border);
+    f32 cy = y + pad;
+    draw_text(r, app->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x,
+              x + w);
+    char note[96];
+    snprintf(note, sizeof note, "the last %.0f s, every %.1f s", USAGE_HISTORY * USAGE_PERIOD_S,
+             USAGE_PERIOD_S);
+    f32 nw = text_width(app->ui_fonts, str_from_cstr(note));
+    draw_text(r, app->ui_fonts, str_from_cstr(note), x + w - pad - nw, cy + m.baseline,
+              g_theme.dim, x, x + w);
+    cy += m.line_height + px(app, 8);
+    for (u32 i = 0; i < count; i++) {
+        draw_chart(app, &charts[i], (RectF){x + pad, cy, w - 2 * pad, chart_h});
+        cy += chart_h + gap;
+    }
+    // The time axis, under the last chart.
+    cy -= gap - px(app, 4);
+    char ago[32];
+    snprintf(ago, sizeof ago, "%.0f s ago", USAGE_HISTORY * USAGE_PERIOD_S);
+    draw_text(r, app->ui_fonts, str_from_cstr(ago), x + pad, cy + m.baseline, g_theme.dim, x,
+              x + w);
+    f32 now_w = text_width(app->ui_fonts, S("now"));
+    draw_text(r, app->ui_fonts, S("now"), x + w - pad - now_w, cy + m.baseline, g_theme.dim, x,
+              x + w);
 }

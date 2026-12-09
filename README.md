@@ -74,7 +74,8 @@ Cmd+P finds a file, Cmd+Shift+P lists every command. The keys are in
 [docs/phase-4-ui-workspace.md](docs/phase-4-ui-workspace.md#using-it) and
 [docs/phase-3-editor-view.md](docs/phase-3-editor-view.md#default-keys). Settings live in
 `~/.config/wye/settings.json` (Cmd+, opens it). The frame-time meter in the status bar is
-always on.
+always on, next to Wye's own CPU and memory use, each with a 30-second graph. For screencasts, `"keystrokes": true` shows the keys being pressed, as KeyCastr
+does (View > Toggle Keystrokes, Ctrl+Alt+Cmd+K).
 
 ## Layout
 

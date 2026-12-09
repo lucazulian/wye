@@ -69,6 +69,7 @@ static bool resolve_font(App *app, const char *name, char *out, usize cap) {
 
 static void free_fonts(App *app) {
     markdown_shutdown(); // its sets draw into the atlas of these
+    keycast_shutdown();
     if (app->ui_fonts != app->fonts) fontset_free(app->ui_fonts);
     fontset_free(app->fonts);
     app->fonts = app->ui_fonts = NULL;
@@ -160,6 +161,7 @@ static void draw_frame(App *app) {
     u32 generation = fontset_atlas_generation(app->fonts);
     gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
     panels_draw(app);
+    keycast_draw(app);
     Tab *tab = app_active_tab(app);
     if (tab && app->focus == FOCUS_EDITOR)
         window_set_ime_rect(app->window, tab->view.cursor_x, tab->view.cursor_y, 2,
@@ -284,6 +286,7 @@ static void handle_event(App *app, const Event *ev) {
         break;
     }
     case EV_KEY_DOWN:
+        if (!ev->repeat) keycast_key_event(app, ev->mods, ev->key);
         // The action may have closed or replaced the tab: look it up again.
         if (app_dispatch_key(app, ev->mods, ev->key) && (tab = app_active_tab(app)) != NULL)
             tab->view.composing[0] = 0;
@@ -301,6 +304,7 @@ static void handle_event(App *app, const Event *ev) {
         break;
     case EV_MOUSE_DOWN: {
         app->dirty = true;
+        keycast_mouse_event(app, ev->mods, ev->button);
         if (menus_mouse_down(app, ev)) break;
         if (ev->button == 3) {
             menus_context(app, ev);

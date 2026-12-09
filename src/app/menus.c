@@ -112,6 +112,8 @@ static const MenuDef k_bar[] = {
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
+    {1, "Toggle Keystrokes", "toggle-keystrokes"},
+    {1, "Performance", "toggle-performance"},
     {1, "-", NULL},
     {1, "Terminal Panel", "toggle-terminal"},
     {1, "Git Panel", "git-panel"},
