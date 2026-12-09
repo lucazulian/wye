@@ -16,12 +16,20 @@ operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-hos
   and what it does not do. Read the one for the area you are about to touch.
 - Two further plans exist and are **not implemented**: [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md)
   (application test suite, T1-T10) and [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent
-  workspace, A0-A13). Do not assume anything described only there exists in the code
-  (for example `expect`, `app_query` and named click targets do not exist yet).
+  workspace, A0-A13). Do not assume anything described only there exists in the code (for
+  example `expect`, `app_query` and named click targets do not exist yet).
+- [docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md) is the plan of phase 15 (a Docker and
+  Compose graph, C0-C6), now built as `src/net`, `src/docker`, `src/app/containers.c` and
+  `src/app/container_detail.c`, and described in
+  [docs/phase-15-containers.md](docs/phase-15-containers.md).
 - [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is the design note of edit predictions,
   built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
-- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 13 (debugger, collaboration,
-  AI, extensions) are in the tree with their documents; the README's phase table and layout
+- Voice input (dictation and spoken commands through Whisper) is `src/voice` and
+  `src/app/voice.c`, described in `docs/phase-12b-voice-input.md`; it is not one of the plan's
+  phases.
+- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 15 (debugger, collaboration,
+  AI, extensions, data sources, containers) are in the tree with their documents; the README's
+  phase table and layout
   section may lag behind them. When the two disagree, the code and `CMakeLists.txt` are right.
 
 ## Commands
@@ -51,6 +59,7 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-lsp` | Language server features, against `tests/fake_lsp.c` |
 | `make smoke-menus` | Menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | Image viewer and Markdown preview |
+| `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
 | `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
 | `make smoke-terminal` | A shell, vi and a task (phase 8) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
@@ -60,8 +69,10 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
+| `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone (12b) |
 | `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
 | `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` (phase 14) |
+| `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` (phase 15) |
 
 Checks that need something outside the repository:
 
@@ -73,6 +84,7 @@ Checks that need something outside the repository:
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
 | `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
+| `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
@@ -106,6 +118,9 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
 6. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
 7. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
+   For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
+   `make docker` when Docker is running.
+   For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
@@ -133,10 +148,15 @@ src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations                       (phase 10)
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
                relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
-src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase 12)
+src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15)
+src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
+src/voice      voice input: settings and models, WAV and the speech listener, transcription
+               requests, spoken commands and dictation, whisper-server (12b)
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14)
+src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
+               graph layout (pure geometry)                             (phase 15)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
                (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
@@ -165,8 +185,11 @@ exact graph:
 wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
 wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
-wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
-wye_ai <- wye_predict
+wye_language + wye_workspace <- wye_collab, wye_ext
+wye_os <- wye_net
+wye_net + wye_language + wye_workspace <- wye_ai
+wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
+wye_net <- wye_docker
 wye_language <- wye_debug
 wye_os <- wye_db
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
@@ -286,11 +309,12 @@ TEST(rope_insert_at_end) {
 
 - A test registers itself; the name is what the runner's filter matches, so start it with the
   area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
-- One runner, `wye_tests`, capped at 512 tests (`g_tests` in `tests/test_main.c`).
+- One runner, `wye_tests`, capped at 1024 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
-  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`), which run as real child
-  processes; their paths reach the tests as compile definitions (`WYE_FAKE_LSP`...).
+  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,
+  `fake_whisper`), which run as real child processes; their paths reach the tests as compile
+  definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
 
@@ -308,10 +332,13 @@ The interpreter is `script_step` in `src/app/main.c`; these are all the commands
 | `menu Edit > Uppercase` | Chooses a menu item by its titles |
 | `action NAME` | Runs a named action |
 | `wait MS` | Waits real time |
-| `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed |
+| `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed; on a terminal tab, its screen and scrollback |
 | `wait-debug TEXT` | The same on the debugger's state text |
 | `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
-| `debug-state PATH`, `db-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
+| `wait-voice TEXT` | The same on voice input's state text |
+| `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |
+| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `quit` | Ends the run |
 
@@ -328,13 +355,16 @@ Rules for running the application from an agent:
 - Never point a run at `~/.config/wye` or at this repository as a project to be modified.
 
 Useful flags: `--script`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
-`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--host SOCK`, `--join SOCK`,
-`--demo-peer`, `--version`.
+`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--bench-containers`,
+`--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`.
 
 Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
 `WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
-`WYE_RELAY_PASSWORD`, the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), the
-variables data sources name as `"password": "$NAME"`, and `PGPASSFILE`. A run that has data
+`WYE_RELAY_PASSWORD`, `DOCKER_HOST`, `DOCKER_CONFIG` and `DOCKER_CONTEXT` (the Containers tab),
+the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), the variables data sources
+name as `"password": "$NAME"`, the transcription key named by
+`voice.api_key_env`, and `PGPASSFILE`. A run with voice input also sets
+`WYE_DATA_DIR`, where the Whisper models and the server's log go. A run that has data
 sources sets `PGPASSFILE` to a missing file, so the person's `~/.pgpass` is not read.
 
 ### Fuzzing
@@ -437,7 +467,8 @@ A language that does not need to be built in is an extension: see
 ## Secrets
 
 Never write a key into a file, a script, a test or a log. The real secrets Wye reads are the
-model key, from the environment variable named by `ai.api_key_env`, and database passwords, from
+model key, from the environment variable named by `ai.api_key_env`, a transcription service's key
+for voice input, from the one named by `voice.api_key_env`, and database passwords, from
 `op read`, an environment variable, `~/.pgpass` or a password field, never from the settings. Run with the 1Password CLI:
 
 ```sh

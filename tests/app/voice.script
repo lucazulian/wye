@@ -1,0 +1,38 @@
+# Voice input against a scripted whisper-server (tests/fake_whisper.c), with a WAV file in
+# place of the microphone. Each recording is the file, then silence that ends it. The fake
+# answers, in order: a dictation, "Go to line 3.", "Delete line.", "Save." and words that are
+# no command. Run with `make smoke-voice`; @DIR@ is the folder of the run.
+wait 600
+key cmd-p
+text notes.txt
+key enter
+wait 500
+voice-audio @DIR@/speech.wav
+# Dictation, at the end of the file.
+action move-document-end
+action voice-dictate
+wait-voice heard 1
+wait-for three\nHello from the microphone.
+# Commands: a line chosen by number, then deleted, then the file saved.
+action voice-command
+wait-voice heard 2
+wait-voice result go-to-line 3
+action voice-command
+wait-voice heard 3
+wait-for two\nHello from the microphone.
+action voice-command
+wait-voice heard 4
+wait-voice result save
+# Words that are no command go to the command palette.
+action voice-command
+wait-voice heard 5
+wait-voice result palette Make it faster
+key escape
+# A recording dropped before it ends sends nothing.
+action voice-dictate
+wait-voice state listening dictation
+key escape
+wait-voice result cancelled
+wait 300
+voice-state @DIR@/state.txt
+quit

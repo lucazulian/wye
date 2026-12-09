@@ -1704,9 +1704,9 @@ static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
 }
 
 static void draw_box(App *app, RectF r) {
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1; // the panel color lets a little of what is behind show through
-    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.popup_border);
 }
 
 typedef struct TextLine {

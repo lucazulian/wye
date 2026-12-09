@@ -30,6 +30,7 @@ typedef enum EventKind {
     EV_FILE_DRAG,     // something being dragged over the window, at x, y; no path yet
     EV_FILE_DRAG_END, // the drag was dropped or left the window
     EV_ACTION,        // chosen from the menu bar: text is the action's name
+    EV_APPEARANCE,    // the system switched between light and dark
 } EventKind;
 
 // Printable keys use their lowercase ASCII code; the rest are listed here.
@@ -122,6 +123,8 @@ void window_swap(Window *window);
 void window_set_title(Window *window, const char *title);
 // Whether the window is the one the keys go to.
 bool window_has_focus(Window *window);
+// Whether the system's appearance is dark; true when the system does not say.
+bool window_dark_appearance(Window *window);
 // For a person who is looking elsewhere: the window asks for attention (the Dock
 // icon bounces, the taskbar entry lights up) and, on macOS when Wye runs as an
 // application bundle and the person allows it, the system shows a notification
@@ -185,6 +188,16 @@ void window_open_url(Window *window, const char *url);
 bool platform_trash(const char *path);
 // Shows a file in the Finder or the file manager. Not for a hidden window.
 void window_reveal(Window *window, const char *path);
+
+// The microphone (voice input): the system's default recording device, converted to 16-bit
+// mono samples at `rate`. Opening it may make the system ask the person for permission. A
+// hidden window never opens it, so a scripted run cannot record the room it runs in. False
+// with the reason in `error` when it cannot be opened.
+bool window_audio_open(Window *window, u32 rate, char *error, usize cap);
+// The samples recorded since the last call, at most cap of them; 0 when there are none.
+usize window_audio_read(Window *window, i16 *out, usize cap);
+// Stops recording. Safe when it is not open.
+void window_audio_close(Window *window);
 
 bool clipboard_set(Str text);
 // Empty string when the clipboard holds no text.

@@ -1,0 +1,33 @@
+# Phase 15: the Containers tab against tests/fake_docker.c serving the scene of ContainerFlow's
+# demo (tests/data/docker/demo.json). Run with `make smoke-containers`; @DIR@ is the run's folder.
+wait 300
+action containers-show
+wait-docker box SHOP / PROD count=6
+wait-docker link shop-backend-1 -> shop-postgres-1 database postgres
+wait 500
+docker-state @DIR@/graph.txt
+shot @DIR@/graph.bmp
+wait 50
+# backend, stopped from its context menu: Start is disabled, so Down lands on Stop
+action container-select:shop-backend-1
+action containers-context-menu
+key down
+key enter
+wait 1000
+docker-state @DIR@/stopped.txt
+# its detail, the environment masked by name
+action container-env
+wait 200
+docker-state @DIR@/detail.txt
+shot @DIR@/detail.bmp
+wait 50
+# its logs, in a terminal tab running `docker logs`
+action container-logs
+wait-for backend listening on :8080
+# Remove asks; the answer is no
+action container-remove
+wait 200
+key escape
+wait 500
+docker-state @DIR@/final.txt
+quit

@@ -8,7 +8,7 @@
 #ifndef WYE_AI_PROVIDER_H
 #define WYE_AI_PROVIDER_H
 
-#include "ai/http.h"
+#include "net/http.h"
 #include "base/json.h"
 
 #define AI_MAX_BLOCKS 512        // content blocks in one answer

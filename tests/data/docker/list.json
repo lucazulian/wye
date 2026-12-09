@@ -1,0 +1,160 @@
+[
+  {
+    "Id": "8dfafdbc3a40a4b1f3a5c2e0d7b9e8f6a1c3b5d7e9f0a2b4c6d8e0f1a3b5c7d9",
+    "Names": ["/myapp-web-1"],
+    "Image": "myapp-web",
+    "ImageID": "sha256:2b7e1a6c9d0f3e5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a",
+    "Command": "docker-entrypoint.sh npm start",
+    "Created": 1733740800,
+    "Ports": [
+      {"IP": "0.0.0.0", "PrivatePort": 3000, "PublicPort": 3000, "Type": "tcp"},
+      {"IP": "::", "PrivatePort": 3000, "PublicPort": 3000, "Type": "tcp"}
+    ],
+    "Labels": {
+      "com.docker.compose.config-hash": "6d4f2c1a9b8e7d6c5b4a3f2e1d0c9b8a7f6e5d4c3b2a1f0e9d8c7b6a5f4e3d2c",
+      "com.docker.compose.container-number": "1",
+      "com.docker.compose.depends_on": "db:service_healthy:false,cache:service_started:false",
+      "com.docker.compose.image": "sha256:2b7e1a6c9d0f3e5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a",
+      "com.docker.compose.oneoff": "False",
+      "com.docker.compose.project": "myapp",
+      "com.docker.compose.project.config_files": "/Users/dev/src/myapp/compose.yaml",
+      "com.docker.compose.project.working_dir": "/Users/dev/src/myapp",
+      "com.docker.compose.service": "web",
+      "com.docker.compose.version": "2.29.7",
+      "com.docker.desktop.extension.api.version": ""
+    },
+    "State": "running",
+    "Status": "Up 2 hours",
+    "HostConfig": {"NetworkMode": "myapp_default"},
+    "NetworkSettings": {
+      "Networks": {
+        "myapp_default": {
+          "IPAMConfig": null, "Links": null, "Aliases": null, "MacAddress": "02:42:ac:13:00:04",
+          "NetworkID": "4c2b8f3e1a9d7c5b3a1f9e7d5c3b1a9f7e5d3c1b9a7f5e3d1c9b7a5f3e1d9c7b",
+          "EndpointID": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+          "Gateway": "172.19.0.1", "IPAddress": "172.19.0.4", "IPPrefixLen": 16,
+          "IPv6Gateway": "", "GlobalIPv6Address": "", "GlobalIPv6PrefixLen": 0, "DriverOpts": null,
+          "DNSNames": null
+        }
+      }
+    },
+    "Mounts": [
+      {"Type": "bind", "Source": "/host_mnt/Users/dev/src/myapp/src", "Destination": "/app/src",
+       "Mode": "", "RW": true, "Propagation": "rprivate"}
+    ]
+  },
+  {
+    "Id": "3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b",
+    "Names": ["/myapp-db-1"],
+    "Image": "postgres:16",
+    "ImageID": "sha256:f1e2d3c4b5a69788796a5b4c3d2e1f0f1e2d3c4b5a69788796a5b4c3d2e1f0aa",
+    "Command": "docker-entrypoint.sh postgres",
+    "Created": 1733740790,
+    "Ports": [{"PrivatePort": 5432, "Type": "tcp"}],
+    "Labels": {
+      "com.docker.compose.container-number": "1",
+      "com.docker.compose.depends_on": "",
+      "com.docker.compose.oneoff": "False",
+      "com.docker.compose.project": "myapp",
+      "com.docker.compose.project.config_files": "/Users/dev/src/myapp/compose.yaml",
+      "com.docker.compose.project.working_dir": "/Users/dev/src/myapp",
+      "com.docker.compose.service": "db",
+      "com.docker.compose.version": "2.29.7"
+    },
+    "State": "running",
+    "Status": "Up 2 hours (healthy)",
+    "HostConfig": {"NetworkMode": "myapp_default"},
+    "NetworkSettings": {
+      "Networks": {
+        "myapp_default": {
+          "IPAMConfig": null, "Links": null, "Aliases": null, "MacAddress": "02:42:ac:13:00:02",
+          "NetworkID": "4c2b8f3e1a9d7c5b3a1f9e7d5c3b1a9f7e5d3c1b9a7f5e3d1c9b7a5f3e1d9c7b",
+          "EndpointID": "b1c2d3e4f5a60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f91",
+          "Gateway": "172.19.0.1", "IPAddress": "172.19.0.2", "IPPrefixLen": 16
+        }
+      }
+    },
+    "Mounts": [
+      {"Type": "volume", "Name": "myapp_pgdata",
+       "Source": "/var/lib/docker/volumes/myapp_pgdata/_data",
+       "Destination": "/var/lib/postgresql/data", "Driver": "local", "Mode": "z", "RW": true,
+       "Propagation": ""}
+    ]
+  },
+  {
+    "Id": "5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d",
+    "Names": ["/myapp-cache-1"],
+    "Image": "redis:7-alpine",
+    "ImageID": "sha256:0a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f9",
+    "Command": "docker-entrypoint.sh redis-server",
+    "Created": 1733740790,
+    "Ports": [{"PrivatePort": 6379, "Type": "tcp"}],
+    "Labels": {
+      "com.docker.compose.oneoff": "False",
+      "com.docker.compose.project": "myapp",
+      "com.docker.compose.project.config_files": "/Users/dev/src/myapp/compose.yaml",
+      "com.docker.compose.project.working_dir": "/Users/dev/src/myapp",
+      "com.docker.compose.service": "cache"
+    },
+    "State": "exited",
+    "Status": "Exited (0) 5 minutes ago",
+    "HostConfig": {"NetworkMode": "myapp_default"},
+    "NetworkSettings": {
+      "Networks": {
+        "myapp_default": {
+          "IPAMConfig": null, "Links": null, "Aliases": null, "MacAddress": "",
+          "NetworkID": "4c2b8f3e1a9d7c5b3a1f9e7d5c3b1a9f7e5d3c1b9a7f5e3d1c9b7a5f3e1d9c7b",
+          "EndpointID": "", "Gateway": "", "IPAddress": "", "IPPrefixLen": 0
+        }
+      }
+    },
+    "Mounts": []
+  },
+  {
+    "Id": "708192a3b4c5d6e7f8091a2b3c4d5e6f708192a3b4c5d6e7f8091a2b3c4d5e6f",
+    "Names": ["/myapp-worker-run-3f2a1b0c9d8e"],
+    "Image": "myapp-web",
+    "ImageID": "sha256:2b7e1a6c9d0f3e5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a",
+    "Command": "npm run job",
+    "Created": 1733747000,
+    "Ports": [],
+    "Labels": {
+      "com.docker.compose.oneoff": "True",
+      "com.docker.compose.project": "myapp",
+      "com.docker.compose.project.config_files": "/Users/dev/src/myapp/compose.yaml",
+      "com.docker.compose.project.working_dir": "/Users/dev/src/myapp",
+      "com.docker.compose.service": "worker"
+    },
+    "State": "running",
+    "Status": "Up 10 seconds",
+    "HostConfig": {"NetworkMode": "myapp_default"},
+    "NetworkSettings": {"Networks": {"myapp_default": {"IPAddress": "172.19.0.5"}}},
+    "Mounts": []
+  },
+  {
+    "Id": "9a0b1c2d3e4f5a6b7c8d9e0f1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b",
+    "Names": ["/vibrant_hopper"],
+    "Image": "nginx:latest",
+    "ImageID": "sha256:39286ab8a5e14aeaf5fdd6e2fac76e0c8d31a0c07224f0ee5e6be502f12e93f3",
+    "Command": "/docker-entrypoint.sh nginx -g 'daemon off;'",
+    "Created": 1733700000,
+    "Ports": [
+      {"IP": "0.0.0.0", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"},
+      {"IP": "::", "PrivatePort": 80, "PublicPort": 8080, "Type": "tcp"}
+    ],
+    "Labels": {"maintainer": "NGINX Docker Maintainers <docker-maint@nginx.com>"},
+    "State": "running",
+    "Status": "Up 14 hours",
+    "HostConfig": {"NetworkMode": "default"},
+    "NetworkSettings": {
+      "Networks": {
+        "bridge": {
+          "IPAMConfig": null, "Links": null, "Aliases": null,
+          "NetworkID": "e3f1a5c7b9d1e3f5a7c9b1d3e5f7a9c1b3d5e7f9a1c3b5d7e9f1a3c5b7d9e1f3",
+          "Gateway": "172.17.0.1", "IPAddress": "172.17.0.2", "IPPrefixLen": 16
+        }
+      }
+    },
+    "Mounts": []
+  }
+]

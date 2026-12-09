@@ -46,7 +46,39 @@
     "use_tabs": false,                  // default: false
     "soft_wrap": false,                 // default: false (also: --wrap on the command line)
     "line_numbers": true,               // default: true
-    "highlight_current_line": true,     // default: true
+    "relative_line_numbers": false,     // distance from the cursor's line, which keeps its
+                                        // own number; default: false
+    // What the gutter shows, as in Zed. "line_numbers" here wins over the key above.
+    "gutter": {
+        "line_numbers": true,           // default: true
+        "folds": true,                  // the + of a folded line; default: true
+        "runnables": true,              // the triangle of a test or main that runs; default: true
+        "min_line_number_digits": 3,    // the gutter is at least this wide, 1..10; default: 3
+    },
+    "git": {
+        "git_gutter": "tracked_files",  // bars of changed lines: "tracked_files" (default)
+                                        // or "hide"
+    },
+    "vertical_scroll_margin": 3,        // lines kept between the cursor and the top or
+                                        // bottom, 0..32; default: 3
+    "horizontal_scroll_margin": 4,      // columns kept beside the cursor, 0..32; default: 4
+    // How far past the last line the text scrolls: "one_page" (default, until it is at the
+    // top), "off" (until it is at the bottom), "vertical_scroll_margin" (that many lines
+    // past the bottom).
+    "scroll_beyond_last_line": "one_page",
+    "scrollbar": {
+        "show": "auto",                 // of editors and terminals: "auto" (default, when
+                                        // there is somewhere to scroll) or "never";
+                                        // Zed's "always" and "system" mean "auto"
+    },
+    // What marks the cursor's line: "none", "gutter" (its number), "line" (a band behind
+    // it) or "all" (default).
+    "current_line_highlight": "all",
+    // "highlight_current_line": true,  // older form: true is "all", false is "gutter";
+                                        // current_line_highlight wins over it
+    "wrap_guides": [80, 100],           // vertical lines at these columns, 1..1000, at most 8;
+                                        // default: none
+    "show_wrap_guides": true,           // false hides them; default: true
     // "none" (default), "selection", "boundary", "trailing" or "all"; true means "all".
     "show_whitespace": "boundary",
     "format_on_save": true,             // default: false
@@ -91,6 +123,7 @@
         "terminal": "bottom",
     },
     "show_tab_bar": true,               // default: true
+    // "tab_bar": { "show": true },     // Zed's form of show_tab_bar, and wins over it
     "breadcrumbs": true,                // the file and the symbols around the cursor; default: true
     "sticky_scroll": true,              // headers of the scopes around the top line; default: true
     "show_status_bar": true,            // default: true
@@ -99,6 +132,14 @@
                                         // default: 4
         "radius": 4,                    // rounded corners, points, 0..16; default: 4
         "scrollbar_width": 10,          // points, 0..24; default: 0 (the built-in width)
+        "border_width": 1,              // lines between panes, terminals and docks, points,
+                                        // 0..8 (0: none); default: 1
+    },
+    // Once the editors are split or the terminals are open (as in Zed).
+    "active_pane_modifiers": {
+        "border_size": 0,               // a line around the focused pane, points, 0..8;
+                                        // default: 0
+        "inactive_opacity": 1.0,        // the other panes faded to this, 0.2..1; default: 1.0
     },
     "scroll": {
         // "invert": true,              // both directions at once
@@ -113,6 +154,56 @@
     "tab_icons": true,                  // icons in the tabs as well; default: false
     "tree_indent_guides": true,         // a line under each open folder; default: true
     "restore_session": true,            // reopen the project's tabs; default: true
+    // Left out of the project scan, hence of the file tree, the file finder and project search:
+    // .gitignore patterns, matched in every folder of the project. The list replaces the
+    // default, shown here whole; [] leaves out nothing but what .gitignore files say.
+    "file_scan_exclusions": [
+        "**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.sl", "**/.repo", "**/CVS",
+        "**/.DS_Store", "**/Thumbs.db", "**/.classpath", "**/.settings"
+    ],
+    // Shown although a .gitignore hides them, in the same syntax; file_scan_exclusions still
+    // wins. A folder .gitignore hides is entered only when it is listed itself, and each path
+    // in it is then judged on its own. Default: [] (Zed's ".env*" would put secrets in reach
+    // of project search and the agent).
+    "file_scan_inclusions": [],
+
+    // --- Parts of the window ---------------------------------------------------------
+
+    // Without "font" or "font_size", tabs, the file tree and the status bar use ui_font and
+    // ui_font_size, and terminals font, font_size and line_height.
+    "tabs": {
+        "font": "Inter",                // family name or path; default: "" (the interface font)
+        "font_size": 13,                // points, 6..48, 0 follows ui_font_size; default: 0
+        "file_icons": true,             // the same as tab_icons, and wins; default: false
+        "git_status": false,            // titles in the colors of their git status;
+                                        // default: false
+        "close_button": "always",       // "always" (default), "hover" or "hidden" (only the
+                                        // middle button and Cmd+W close)
+        "close_position": "right",      // the cross, the dot and the pin: "right" (default)
+                                        // or "left", before the name
+        "indicator": "top",             // the focused tab's line: "top" (default), "bottom",
+                                        // "none"
+    },
+    "file_tree": {
+        "font": "",                     // default: "" (the interface font)
+        "font_size": 12,                // points, 6..48, 0 follows ui_font_size; default: 0
+        "indent_size": 0,               // points per level, 0..40, 0 = two spaces; default: 0
+        "indent_guides": true,          // the same as tree_indent_guides, and wins; default: true
+    },
+    "status_bar": {
+        "show": true,                   // the same as show_status_bar, and wins; default: true
+        "font": "",                     // default: "" (the interface font)
+        "font_size": 0,                 // points, 6..48, 0 follows ui_font_size; default: 0
+    },
+    "terminal": {
+        "font": "JetBrains Mono",       // monospaced; default: "" (the text font)
+        "font_size": 0,                 // points, 6..72, 0 follows font_size; default: 0
+        "line_height": 0,               // 1.0..3.0, 0 follows line_height; default: 0
+        "cursor_shape": "block",        // when the program asks for none: "block" (default),
+                                        // "bar", "underline" or "hollow"
+        "max_scroll_history_lines": 10000, // lines kept above the screen, 0..100000, for
+                                        // terminals opened after the change; default: 10000
+    },
 
     // --- Keystrokes ----------------------------------------------------------------
 
@@ -144,6 +235,13 @@
     // "wye-dark" (default), "wye-light", a file themes/<name>.json in the
     // configuration folder, or a theme from an installed extension.
     "theme": "wye-dark",
+    // Or, as in Zed, one theme for the light mode and one for the dark mode:
+    // "theme": {
+    //     "mode": "system",            // "system" (default: follows the system's appearance,
+    //                                  // and changes with it), "light" or "dark"
+    //     "light": "wye-light",        // default: "wye-light"
+    //     "dark": "wye-dark",          // default: "wye-dark"
+    // },
 
     // Applied on top of the theme. "colors", "styles" and "icons" apply to every theme;
     // an object named after a theme applies only to it, with its colors written directly
@@ -205,6 +303,73 @@
             "syn_strong": "#bf956a",
             "syn_link": "#73ade9",
             "syn_literal": "#a1c181",
+            // The Containers tab (phase 15): canvas, project tints, link kinds, states, meters.
+            "graph_background": "#1e2127",
+            "graph_dot": "#ffffff17",
+            "graph_box0": "#e06c75",
+            "graph_box1": "#98c379",
+            "graph_box2": "#61afef",
+            "graph_box3": "#c678dd",
+            "graph_box4": "#e5c07b",
+            "graph_box5": "#56b6c2",
+            "link_database": "#61afef",
+            "link_cache": "#f0a35e",
+            "link_broker": "#c678dd",
+            "link_proxy": "#98c379",
+            "link_other": "#878a98",
+            "container_running": "#98c379",
+            "container_restarting": "#e5c07b",
+            "container_stopped": "#e06c75",
+            "meter_cpu": "#e5c07b",
+            "meter_memory": "#c678dd",
+            // Derived colors: each follows the color after "<-" until it is named here or in
+            // the theme (values shown are what they get in wye-dark).
+            "tab_bar": "#2f343e",                       // <- tab_inactive
+            "tab_active_text": "#acb2be",               // <- text
+            "tab_inactive_text": "#878a98",             // <- dim
+            "tab_border": "#363c46",                    // <- gutter_line
+            "tab_indicator": "#74ade8",                 // <- accent
+            "pane_divider": "#464b57",                  // <- panel_border
+            "pane_focused_border": "#74ade8",           // <- accent
+            "sidebar_border": "#464b57",                // <- panel_border
+            "tree_indent_guide": "#464b57",             // <- panel_border
+            "tree_selection": "#74ade83d",              // <- selection
+            "tree_open_file": "#2f343ebf",              // <- line_highlight
+            "status_bar": "#2f343e",                    // <- panel
+            "status_bar_border": "#363c46",             // <- gutter_line
+            "status_bar_text": "#788ca6",               // <- inlay
+            "popup": "#2f343e",                         // <- panel: menus, picker, find bar
+            "popup_border": "#464b57",                  // <- panel_border
+            "gutter_background": "#282c33",             // <- background
+            "line_number": "#878a98",                   // <- dim
+            "line_number_active": "#acb2be",            // <- text
+            "whitespace": "#878a98bf",                  // <- dim at 75% opacity
+            "wrap_guide": "#363c46",                    // <- gutter_line
+            "git_added": "#a1c181",                     // <- good
+            "git_modified": "#dec184",                  // <- warn
+            "git_deleted": "#d07277",                   // <- bad
+            "diagnostic_error": "#d07277",              // <- bad
+            "diagnostic_warning": "#dec184",            // <- warn
+            "diagnostic_info": "#878a98",               // <- dim
+            "diagnostic_hint": "#878a98",               // <- dim
+            "terminal_background": "#282c33",           // <- background
+            "terminal_foreground": "#acb2be",           // <- text
+            "terminal_ansi_black": "#2f343e",           // <- tab_inactive
+            "terminal_ansi_red": "#d07277",             // <- bad
+            "terminal_ansi_green": "#a1c181",           // <- good
+            "terminal_ansi_yellow": "#dec184",          // <- warn
+            "terminal_ansi_blue": "#74ade8",            // <- accent
+            "terminal_ansi_magenta": "#b477cf",         // <- syn_keyword
+            "terminal_ansi_cyan": "#6eb4bf",            // <- syn_operator
+            "terminal_ansi_white": "#acb2be",           // <- text
+            "terminal_ansi_bright_black": "#878a98",    // <- dim
+            "terminal_ansi_bright_red": "#d07277",      // <- terminal_ansi_red
+            "terminal_ansi_bright_green": "#a1c181",    // <- terminal_ansi_green
+            "terminal_ansi_bright_yellow": "#dec184",   // <- terminal_ansi_yellow
+            "terminal_ansi_bright_blue": "#74ade8",     // <- terminal_ansi_blue
+            "terminal_ansi_bright_magenta": "#b477cf",  // <- terminal_ansi_magenta
+            "terminal_ansi_bright_cyan": "#6eb4bf",     // <- terminal_ansi_cyan
+            "terminal_ansi_bright_white": "#acb2be",    // <- terminal_ansi_white
         },
         // Only syn_* colors: "normal", "bold", "italic" or "bold italic".
         "styles": {
@@ -350,6 +515,42 @@
         },
     },
 
+    // Voice input: dictation and spoken commands, through Whisper (docs/phase-12b-voice-input.md).
+    // Read from this file only, never from a project's settings. A setting that is wrong turns
+    // voice input off and the status bar says why.
+    "voice": {
+        "enabled": false,                       // default: false
+        "engine": "whisper",                    // "whisper" (default): whisper-server on this
+                                                // machine; "api": OpenAI's transcription API
+        // "tiny" (78 MB), "base" (default, 148 MB), "base.en", "small" (488 MB), "small.en",
+        // "large-v3-turbo-q5_0" (574 MB). Downloaded on first use, after asking.
+        "model": "base",
+        "language": "auto",                     // "auto" (default) or a code: "en", "it"
+        "download": true,                       // false: never download nor build; use only
+                                                // what is there already; default: true
+        "server_path": "",                      // whisper-server; default: "" (Wye's own, the
+                                                // PATH, or got after asking: downloaded on
+                                                // Linux, built from source with cmake on macOS)
+        "model_path": "",                       // a ggml model of your own; default: ""
+        // With "engine": "api": the endpoint (https://, or http:// on this machine), the
+        // model name sent, and the variable that holds the key ("" sends none).
+        "api_url": "",                          // default: ""
+        "api_model": "whisper-1",               // default: "whisper-1"
+        "api_key_env": "",                      // e.g. "OPENAI_API_KEY"; default: ""
+        "silence_ms": 1200,                     // 0..10000; 0: only a key ends a recording;
+                                                // default: 1200
+        "max_seconds": 60,                      // 5..600; default: 60
+        "fallback": "palette",                  // a command nobody knows: "palette" (default),
+                                                // "agent" or "none"
+        "vocabulary": true,                     // names near the cursor sent as a hint;
+                                                // default: true
+        // Phrases of your own, before the built-in ones: "phrase": "action"; "{text}" at the
+        // end takes the words after it, typed once the action has run. Default: {}.
+        "commands": {
+            "build it": "run-last-task",
+        },
+    },
+
     // MCP servers the agent can use, by name. "command" is a list of words; "env" values
     // starting with "$" are read from Wye's own environment, others are given as written.
     "mcp_servers": {
@@ -417,6 +618,32 @@
             "production": true,
         },
     },
+
+    // What the editor measures about itself; nothing leaves the machine.
+    // See documentation/telemetry.md. `"telemetry": true` turns both parts on.
+    "telemetry": {
+        "metrics": false,     // latencies, counts and gauges, in memory; default: false
+        "diagnostics": false, // event log, crash and hang reports on disk; default: false
+        "hang_ms": 2000,      // busy this long is a hang: 100..600000, 0 for none; default: 2000
+        "status_bar": true,   // the Telemetry button left of the CPU meter; default: true
+    },
+
+    // The Containers tab (phase 15). See documentation/containers.md. Nothing talks to
+    // Docker before the tab is opened.
+    "containers": {
+        // Where Docker listens: "unix:///path". "" finds it: DOCKER_HOST, the current
+        // context, then the usual sockets. Not unix://: refused, the previous kept.
+        "host": "",                 // default: ""
+        "stats": true,              // live CPU and memory on the cards; default: true
+        "stats_interval_ms": 2000,  // 1000..30000 (clamped); default: 2000
+        // Which containers the actions may change: "all", "project" (Compose folder
+        // inside the open project), "none" (look only; also any unknown value).
+        "actions": "all",           // default: "all"
+        "show_stopped": true,       // stopped and exited containers; default: true
+        // Environment names whose values are masked, without case, as substrings.
+        "mask_env": ["PASSWORD", "PASSWD", "SECRET", "TOKEN", "KEY", "AUTH", "CREDENTIAL",
+                     "PRIVATE"],
+    },
 }
 
 // -----------------------------------------------------------------------------------
@@ -434,9 +661,9 @@
 //   review's cards), "review-comment", "review-list", "review-filter", "console" (a SQL
 //   file), "debug-console", "terminal", "preview", "image", "picker", "find",
 //   "project-find", "tree", "outline", "git", "commit", "debug", "collab", "agent",
-//   "extensions", "database", "grid", "grid-field", "completion", "ghost", "prediction",
-//   "menu". "review" falls back to "excerpts"; "excerpts", "console" and
-//   "debug-console" fall back to "editor".
+//   "extensions", "database", "grid", "grid-field", "containers", "container",
+//   "completion", "ghost", "prediction", "menu". "review" falls back to "excerpts";
+//   "excerpts", "console" and "debug-console" fall back to "editor".
 //   [
 //     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
 //     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },

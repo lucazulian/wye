@@ -11,7 +11,6 @@
 #include <stdio.h>
 
 #define CURSOR_BLINK_NS 530000000ull
-#define SCROLL_MARGIN_ROWS 3
 
 // Words of the shell pass as they are; anything else is quoted.
 static void shell_word(char *out, usize cap, Str s) {
@@ -110,7 +109,8 @@ static RectF run_button(RectF line, f32 scale) {
 }
 
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale) {
-    if (!view->run_count || !rect_contains(view->area, x, y) || x >= view->area.x + view->gutter_w)
+    if (!view->run_count || !g_look.gutter_runnables || !rect_contains(view->area, x, y) ||
+        x >= view->area.x + view->gutter_w)
         return NULL;
     bool in_gap;
     u32 drow = eview_row_at(view, (f64)(y - view->area.y) + view->scroll_y, &in_gap);
@@ -150,12 +150,22 @@ u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
     return gap ? view->gap_at : row > view->gap_at ? row - view->gap_rows : row;
 }
 
-// Text that fits in the view has nowhere to go. Longer text scrolls until its
-// last line is at the top, as in Zed.
+// Text that fits in the view has nowhere to go. Longer text scrolls, as in Zed, until its
+// last line is at the top ("one_page"), at the bottom ("off"), or the vertical scroll margin
+// past the bottom.
 f64 eview_max_scroll(EditorView *view) {
     u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows;
     if (rows == 0 || (f64)rows * view->line_h <= view->area.h) return 0;
-    return (f64)(rows - 1) * view->line_h;
+    f64 bottom = (f64)rows * view->line_h - view->area.h;
+    switch (g_look.scroll_beyond_last_line) {
+    case SCROLL_BEYOND_OFF:
+        return bottom;
+    case SCROLL_BEYOND_MARGIN:
+        return MIN(bottom + (f64)g_look.vertical_scroll_margin * view->line_h,
+                   (f64)(rows - 1) * view->line_h);
+    default:
+        return (f64)(rows - 1) * view->line_h;
+    }
 }
 
 // Cells of the widest line, for lines that do not wrap. The whole text is
@@ -216,15 +226,16 @@ static void reveal_cursor(EditorView *view) {
     DisplayMap *dm = editor_display(view->ed);
     DisplayPoint p = dmap_offset_to_point(dm, sel_head(editor_primary(view->ed)), BIAS_RIGHT);
     f64 lh = view->line_h;
-    f64 margin = MIN((f64)SCROLL_MARGIN_ROWS * lh, floor(view->area.h / lh / 3) * lh);
+    f64 margin = MIN((f64)g_look.vertical_scroll_margin * lh, floor(view->area.h / lh / 3) * lh);
     f64 y = eview_row_y(view, p.row);
     if (y < view->target_y + margin) view->target_y = y - margin;
     if (y + lh > view->target_y + view->area.h - margin)
         view->target_y = y + lh - view->area.h + margin;
     f64 x = (f64)p.col * view->cell_w;
     f64 visible = view->area.x + view->area.w - view->text_x - 3 * view->cell_w;
-    if (x < view->target_x) view->target_x = x - 4 * view->cell_w;
-    if (x > view->target_x + visible) view->target_x = x - visible + 4 * view->cell_w;
+    f64 side = (f64)g_look.horizontal_scroll_margin * view->cell_w;
+    if (x < view->target_x) view->target_x = x - side;
+    if (x > view->target_x + visible) view->target_x = x - visible + side;
 }
 
 static u32 peek_row(const EditorView *view) {
@@ -264,7 +275,8 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         for (usize i = 0; i < view->od->sources.len; i++)
             lines = MAX(lines, rope_line_count(buf_text(view->od->sources.items[i]->doc->buf)));
     view->gutter_w =
-        roundf((f32)MAX(digits_of(lines), 3) * m.space_width + 2 * pad + m.space_width);
+        roundf((f32)MAX(digits_of(lines), g_look.min_line_number_digits) * m.space_width + 2 * pad +
+               m.space_width);
     if (!g_look.line_numbers) view->gutter_w = roundf(pad * 1.6f); // room for the change marks
     if (view->plain) view->gutter_w = 0;
     view->text_x = area.x + view->gutter_w + pad;
@@ -419,7 +431,7 @@ static bool in_ranges(const SelRange *ranges, u32 n, u32 offset) {
 static void draw_whitespace(Renderer *r, FontSet *fonts, const DisplayRow *row,
                             const RowGeometry *g, const SelRange *sels, u32 nsels, u32 text_len) {
     u8 mode = g_look.show_whitespace;
-    Color color = color_alpha(g_theme.dim, 0.75f);
+    Color color = g_theme.whitespace;
     // What lies before the first character of a line leads, after the last trails.
     i32 first = -1, last = -1;
     for (u32 i = 0; i < row->count; i++) {
@@ -468,7 +480,10 @@ typedef Array(Span) Spans;
 typedef Array(Caret) Carets;
 
 static Color severity_color(LspSeverity s) {
-    return s == LSP_ERROR ? g_theme.bad : s == LSP_WARNING ? g_theme.warn : g_theme.dim;
+    return s == LSP_ERROR     ? g_theme.diagnostic_error
+           : s == LSP_WARNING ? g_theme.diagnostic_warning
+           : s == LSP_INFO    ? g_theme.diagnostic_info
+                              : g_theme.diagnostic_hint;
 }
 
 // Paints the language server's colors over the grammar's.
@@ -689,12 +704,14 @@ static void draw_sticky(EditorView *view, Renderer *r, FontSet *fonts, const Out
         g.y = area.y + (f32)i * g.line_h;
         g.baseline = g.y + m.baseline;
         gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.background);
+        if (!view->plain)
+            gfx_rect(r, (RectF){area.x, g.y, view->gutter_w, g.line_h}, g_theme.gutter_background);
         if (g_look.line_numbers && !view->plain) {
             char number[16];
             int len = snprintf(number, sizeof number, "%u", it->row + 1);
             draw_text(r, fonts, (Str){number, (usize)len},
                       area.x + view->gutter_w - pad - (f32)len * m.space_width, g.baseline,
-                      g_theme.dim, area.x, area.x + view->gutter_w);
+                      g_theme.line_number, area.x, area.x + view->gutter_w);
         }
         DisplayRow row;
         if (!dmap_row(dm, dmap_buffer_row_to_display(dm, it->row), arena, &row)) continue;
@@ -810,6 +827,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     bool excerpts = view->od && view->od->multi;
     GitPeek change = {0};
     bool peek = view->peek && view->gap_rows && git_peek(view->od, peek_row(view), &change);
+    if (!view->plain) {
+        gfx_clip(r, &area);
+        gfx_rect(r, (RectF){area.x, area.y, view->gutter_w, area.h}, g_theme.gutter_background);
+    }
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
@@ -836,14 +857,20 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (peek && row->buffer_row >= change.hunk.row &&
             row->buffer_row < change.hunk.row + change.hunk.count)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
-        if (view->focused && g_look.highlight_current_line && primary.start == primary.end &&
-            row->buffer_row == primary_row)
+        if (view->focused && (g_look.current_line_highlight & LINE_HIGHLIGHT_LINE) &&
+            primary.start == primary.end && row->buffer_row == primary_row)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.line_highlight);
         for (usize i = 0; i < spans.len; i++) {
             u32 c0, c1;
             if (row_span(row, spans.items[i].start, spans.items[i].end, &c0, &c1))
                 fill_span(r, &g, c0, c1, spans.items[i].color);
         }
+    }
+    // Wrap guides: a thin line at each column of "wrap_guides", behind the text.
+    for (u32 i = 0; i < g_look.wrap_guide_count; i++) {
+        f32 x = col_x(&g, g_look.wrap_guides[i]);
+        if (x >= g.clip_l && x < g.clip_r)
+            gfx_rect(r, (RectF){x, area.y, MAX(1, roundf(scale)), area.h}, g_theme.wrap_guide);
     }
 
     // Pass 2: line numbers, in the color of the worst diagnostic of the line.
@@ -901,11 +928,11 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             continue;
         }
         // What changed since the last commit: a bar, fainter once staged.
-        GitMark mark = git_mark_at(od, line);
+        GitMark mark = g_look.git_gutter ? git_mark_at(od, line) : (GitMark){0};
         if (mark.kind) {
-            Color c = mark.kind == GIT_ADDED     ? g_theme.good
-                      : mark.kind == GIT_CHANGED ? g_theme.warn
-                                                 : g_theme.bad;
+            Color c = mark.kind == GIT_ADDED     ? g_theme.git_added
+                      : mark.kind == GIT_CHANGED ? g_theme.git_modified
+                                                 : g_theme.git_deleted;
             if (mark.staged) c = color_alpha(c, 0.4f);
             f32 w = roundf(3 * scale);
             if (mark.kind == GIT_REMOVED)
@@ -918,8 +945,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         }
         u32 debug_marks = debug_row_marks(od, line);
         // A target that can be run, unless a breakpoint sits there.
-        if (!(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) && !row->fold_marker &&
-            od == view->od && run_of_row(view, line)) {
+        if (g_look.gutter_runnables && !(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) &&
+            !row->fold_marker && od == view->od && run_of_row(view, line)) {
             RectF b = run_button((RectF){area.x, y, area.w, m.line_height}, scale);
             Color c = g_theme.dim;
             // A triangle made of bars that get shorter, like the debugger's arrow.
@@ -937,10 +964,18 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (debug_marks)
             debug_draw_marks(r, debug_marks, (RectF){area.x, y, area.w, m.line_height},
                              view->gutter_w, scale);
+        // Relative numbers count from the cursor's line, which keeps its own, as in Zed.
+        u32 shown = line + 1;
+        if (g_look.relative_line_numbers && od == view->od && row->buffer_row != primary_row)
+            shown = row->buffer_row > primary_row ? row->buffer_row - primary_row
+                                                  : primary_row - row->buffer_row;
         char number[16];
-        int n = snprintf(number, sizeof number, "%u", line + 1);
+        int n = snprintf(number, sizeof number, "%u", shown);
         f32 number_w = (f32)n * m.space_width;
-        Color color = row->buffer_row == primary_row ? g_theme.text : g_theme.dim;
+        Color color = row->buffer_row == primary_row &&
+                              (g_look.current_line_highlight & LINE_HIGHLIGHT_GUTTER)
+                          ? g_theme.line_number_active
+                          : g_theme.line_number;
         LspSeverity worst = LSP_INFO;
         for (u32 i = 0; i < ndiags; i++)
             if (diags[i].start >= row->start && diags[i].severity < worst &&
@@ -950,7 +985,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (g_look.line_numbers)
             draw_text(r, fonts, (Str){number, (usize)n}, area.x + view->gutter_w - pad - number_w,
                       y + m.baseline, color, area.x, area.x + view->gutter_w);
-        if (row->fold_marker)
+        if (row->fold_marker && g_look.gutter_folds)
             draw_text(r, fonts, S("+"), area.x + roundf(4 * scale), y + m.baseline, g_theme.warn,
                       area.x, area.x + view->gutter_w);
     }
@@ -1072,7 +1107,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 
     // Scrollbar thumb.
     f64 max_scroll = eview_max_scroll(view);
-    if (max_scroll > 0) {
+    if (max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER) {
         f32 thumb_h = MAX(roundf(24 * scale), area.h * area.h / (f32)(max_scroll + area.h));
         f32 thumb_y = area.y + (area.h - thumb_h) * (f32)(view->scroll_y / max_scroll);
         f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);

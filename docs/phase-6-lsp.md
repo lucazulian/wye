@@ -69,7 +69,7 @@ earlier, and then downloads it. The status bar shows the progress.
 | --- | --- | --- | --- |
 | C, C++ | clangd | GitHub (not for Linux on ARM: use the package manager) | |
 | Rust | rust-analyzer | GitHub | a Rust toolchain |
-| Elixir | elixir-ls | GitHub | Elixir |
+| Elixir | Expert, the official server | GitHub | Elixir |
 | Erlang | ELP, the build for the installed Erlang | GitHub | Erlang |
 | Lua | lua-language-server | GitHub | |
 | Clojure | clojure-lsp | GitHub | |
@@ -106,7 +106,7 @@ Everything is in `~/.local/share/wye/servers` (or `$XDG_DATA_HOME/wye`), and can
 any time. `curl`, `tar`, `gzip` and `unzip` do the work. `"download_language_servers": false`
 turns downloads off; a `command` in the settings replaces the server altogether.
 
-**Trust.** rust-analyzer, elixir-ls and ELP run code of the project just by being started in it
+**Trust.** rust-analyzer, Expert and ELP run code of the project just by being started in it
 (build scripts, `mix.exs`), as do those of Haskell, OCaml, Lean,
 Clojure, Go, Zig, Ruby, R, Gleam, Roc and LaTeX (a build runs what the document asks for), and so may a server set up by hand. They wait until the folder is
 trusted. Wye asks once, with "Not now" preselected, and remembers the answer in

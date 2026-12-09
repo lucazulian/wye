@@ -507,6 +507,17 @@ TEST(install_picks_a_settled_release) {
     CHECK_STR(r.version, S("v5"));
     CHECK(!install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "s-windows", ".zip", &r));
     CHECK(!install_pick_release(NULL, S("2026-12-08T00:00:00Z"), a, "s", ".zip", &r));
+    // Programs published as they are, one per system and architecture.
+    json = S("[{\"tag_name\":\"v0.2.4\",\"draft\":false,\"prerelease\":false,\"published_at\":"
+             "\"2026-11-17T00:00:00Z\",\"assets\":[{\"name\":\"expert_checksums.txt\"," D "," U
+             "},{\"name\":\"expert_darwin_amd64\"," D "," U "},{\"name\":\"expert_darwin_arm64\"," D
+             "," U "},{\"name\":\"expert_linux_arm64\"," D "," U "}]}]");
+    v = json_parse(a, json, NULL);
+    CHECK(install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "expert_darwin_arm64", "", &r));
+    CHECK_STR(r.name, S("expert_darwin_arm64"));
+    CHECK(install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "expert_darwin_amd64", "", &r));
+    CHECK_STR(r.name, S("expert_darwin_amd64"));
+    CHECK(!install_pick_release(v, S("2026-12-08T00:00:00Z"), a, "expert_linux_amd64", "", &r));
 #undef D
 #undef U
     arena_free(a);

@@ -24,6 +24,8 @@ typedef struct Scan {
     u32 base_depth;
     u16 mount;
     IgnoreSet *ignore;
+    const IgnoreSet *exclude; // the exclusions, kept apart so no .gitignore can undo them
+    const IgnoreSet *include; // the inclusions: shown even when a .gitignore hides them
     Entries entries;
     u32 files;
     bool truncated;
@@ -67,9 +69,7 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
     DirItems items = {0};
     for (struct dirent *e; (e = readdir(dir)) != NULL;) {
         Str name = str_from_cstr(e->d_name);
-        if (str_eq(name, S(".")) || str_eq(name, S("..")) || str_eq(name, S(".git")) ||
-            str_eq(name, S(".DS_Store")))
-            continue;
+        if (str_eq(name, S(".")) || str_eq(name, S(".."))) continue;
         Str child =
             rel.len ? str_fmt(scratch.arena, "%.*s/%.*s", STR_ARG(rel), STR_ARG(name)) : name;
         struct stat st;
@@ -79,7 +79,9 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
         if (lstat(child_abs, &st) != 0) continue;
         bool is_dir = S_ISDIR(st.st_mode);
         if (!is_dir && !S_ISREG(st.st_mode) && !S_ISLNK(st.st_mode)) continue;
-        if (ignore_match(s->ignore, child, is_dir)) continue;
+        if (ignore_match(s->exclude, child, is_dir)) continue;
+        if (ignore_match(s->ignore, child, is_dir) && !ignore_match(s->include, child, is_dir))
+            continue;
         DirItem item = {str_dup(scratch.arena, name), is_dir};
         array_push(&items, item);
     }
@@ -106,7 +108,7 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
 }
 
 ProjectSnapshot *project_scan(const char *root) {
-    return project_scan_folders(root, NULL, 0);
+    return project_scan_folders(root, NULL, 0, S(PROJECT_DEFAULT_EXCLUSIONS), S(""));
 }
 
 static Str last_component(Str path) {
@@ -117,14 +119,24 @@ static Str last_component(Str path) {
     return slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
 }
 
-ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u32 count) {
+ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u32 count,
+                                      Str exclusions, Str inclusions) {
     FileInfo info = os_file_info(root);
     if (!info.exists || !info.is_dir) return NULL;
     Arena *arena = arena_new(KB(256));
     ProjectSnapshot *snap = arena_alloc(arena, ProjectSnapshot);
     snap->arena = arena;
     snap->root = str_cstr(arena, str_from_cstr(root));
-    Scan s = {.arena = arena, .root = snap->root, .ignore = ignore_new(), .fingerprint = 1};
+    IgnoreSet *exclude = ignore_new();
+    ignore_add(exclude, S(""), exclusions);
+    IgnoreSet *include = ignore_new();
+    ignore_add(include, S(""), inclusions);
+    Scan s = {.arena = arena,
+              .root = snap->root,
+              .ignore = ignore_new(),
+              .exclude = exclude,
+              .include = include,
+              .fingerprint = 1};
     scan_dir(&s, S(""), 0);
     ignore_free(s.ignore);
     usize own = s.entries.len;
@@ -157,6 +169,8 @@ ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u3
         scan_dir(&s, S(""), 0);
         ignore_free(s.ignore);
     }
+    ignore_free(exclude);
+    ignore_free(include);
     // With folders added, the project's own folder is a top-level row too, as
     // in Zed: an entry with an empty path, and everything of it one level down.
     if (snap->mount_count) {

@@ -62,7 +62,8 @@ add_library(wye_base STATIC
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
-  src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c)
+  src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c
+  src/platform/crash.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 # Private: OpenSSL's headers are for tls.c alone; what links wye_os still gets the libraries.
 target_link_libraries(wye_os PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -70,11 +71,17 @@ if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
 endif()
 
+# What the editor measures about itself, and its crash and hang reports: every module
+# above can record into it.
+add_library(wye_telemetry STATIC src/telemetry/telemetry.c src/telemetry/diagnostics.c)
+target_link_libraries(wye_telemetry PUBLIC wye_os)
+
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
   src/text/document.c src/text/diff.c src/text/patch.c src/text/markdown.c
+  src/text/markdown_cells.c
   src/text/search.c src/text/multibuffer.c)
-target_link_libraries(wye_text PUBLIC wye_os)
+target_link_libraries(wye_text PUBLIC wye_telemetry)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
 # flags: it is not ours to fix.
@@ -377,11 +384,15 @@ add_library(wye_debug STATIC
   src/debug/dap.c src/debug/dap_config.c)
 target_link_libraries(wye_debug PUBLIC wye_language)
 
-# HTTP, model providers and MCP (phase 12).
+# The HTTP client and child processes with pipes (phase 12, moved out of wye_ai in phase 15 so
+# that wye_docker can use them). Over base and platform only.
+add_library(wye_net STATIC src/net/http.c src/net/spawn.c)
+target_link_libraries(wye_net PUBLIC wye_os)
+
+# Model providers, tools, MCP, the agent loop and ACP (phase 12).
 add_library(wye_ai STATIC
-  src/ai/http.c src/ai/spawn.c src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c
-  src/ai/acp.c)
-target_link_libraries(wye_ai PUBLIC wye_language wye_workspace)
+  src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c)
+target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader (phase 13).
 add_library(wye_ext STATIC
@@ -394,6 +405,13 @@ add_library(wye_predict STATIC
   src/predict/server.c)
 target_link_libraries(wye_predict PUBLIC wye_ai)
 
+# Voice input: dictation and spoken commands through a Whisper server. Reuses the download
+# of edit predictions (predict_fetch), hence over wye_predict.
+add_library(wye_voice STATIC
+  src/voice/settings.c src/voice/audio.c src/voice/transcribe.c src/voice/command.c
+  src/voice/server.c)
+target_link_libraries(wye_voice PUBLIC wye_predict)
+
 # Data sources (phase 14): the PostgreSQL protocol, connections, the catalog and the SQL
 # tokenizer the safety rules go by. Over base and platform only.
 add_library(wye_db STATIC
@@ -401,9 +419,17 @@ add_library(wye_db STATIC
   src/db/export.c)
 target_link_libraries(wye_db PUBLIC wye_os)
 
-# Everything of phases 10 to 14 that runs without a window.
+# Containers (phase 15): where Docker listens, the Engine API, the model of the machine, the
+# topology of Compose projects and the layout of the graph. Over the HTTP client only.
+add_library(wye_docker STATIC
+  src/docker/endpoint.c src/docker/model.c src/docker/topology.c src/docker/layout.c
+  src/docker/engine.c)
+target_link_libraries(wye_docker PUBLIC wye_net)
+
+# Everything of phases 10 to 15 that runs without a window.
 add_library(wye_later INTERFACE)
-target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db)
+target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
+  wye_docker wye_voice)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -431,10 +457,23 @@ target_link_libraries(fake_mcp PRIVATE wye_base)
 add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
 
+# A scripted whisper-server for voice input, started by Wye as the real one is.
+add_executable(fake_whisper tests/fake_whisper.c)
+target_link_libraries(fake_whisper PRIVATE wye_base)
+
 # A scripted PostgreSQL server, with TLS, for the database client and make smoke-db.
 add_executable(fake_pg tests/fake_pg.c)
 target_include_directories(fake_pg PRIVATE tests)
 target_link_libraries(fake_pg PRIVATE wye_db)
+
+# A scripted Docker Engine API on a Unix socket, for the tests and make smoke-containers. Run as
+# `docker` (a link named so), it is also the command-line program the terminal tabs run.
+add_executable(fake_docker tests/fake_docker.c)
+target_link_libraries(fake_docker PRIVATE wye_net)
+
+# `make docker`: phase 15 against the real daemon, on a throwaway Compose project.
+add_executable(docker_check tests/docker_check.c)
+target_link_libraries(docker_check PRIVATE wye_docker)
 
 # The client against a real clangd, on Wye's own sources: make lsp.
 # make predict: edit predictions against a real model; not a test.
@@ -465,8 +504,11 @@ add_executable(wye_tests
   tests/test_ai.c
   tests/test_ext.c
   tests/test_predict.c
+  tests/test_telemetry.c
   tests/test_tls.c
   tests/test_db.c
+  tests/test_docker.c
+  tests/test_voice.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -479,11 +521,13 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
   WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
   WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
+  WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
+  WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
-add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg)
+add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -494,7 +538,7 @@ add_test(NAME unit COMMAND wye_tests)
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
-        dap net http wasm pg sql git)
+        dap net http wasm pg sql git telemetry docker voice)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -610,14 +654,16 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
                  src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
-                 src/app/terminal.c src/app/git.c src/app/review.c src/app/status_bar.c
+                 src/app/terminal.c src/app/git.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c
                  src/app/predict.c
+                 src/app/voice.c
                  src/app/extensions.c
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/console.c
+                 src/app/containers.c src/app/container_detail.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)

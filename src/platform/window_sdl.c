@@ -23,6 +23,8 @@ struct Window {
     f32 scale;
     SDL_Cursor *cursors[MOUSE_CURSOR_COUNT]; // made when first asked for
     MouseCursor cursor;
+    bool hidden;
+    SDL_AudioStream *audio; // the microphone, while voice input records
 };
 
 static u32 g_action_event;
@@ -110,6 +112,7 @@ Window *window_open(WindowOptions opt) {
     if (opt.hidden) flags |= SDL_WINDOW_HIDDEN;
     Window *w = calloc(1, sizeof *w);
     ASSERT(w);
+    w->hidden = opt.hidden;
     w->sdl = SDL_CreateWindow(opt.title ? opt.title : "Wye", opt.width, opt.height, flags);
     if (!w->sdl) {
         fprintf(stderr, "wye: cannot create a window: %s\n", SDL_GetError());
@@ -160,6 +163,7 @@ void window_close(Window *w) {
 #ifdef __APPLE__
     SDL_RemoveEventWatch(wheel_watch, NULL);
 #endif
+    window_audio_close(w);
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
         if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
 #ifdef WYE_METAL
@@ -205,6 +209,9 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         return true;
     case SDL_EVENT_WINDOW_EXPOSED:
         ev->kind = EV_REDRAW;
+        return true;
+    case SDL_EVENT_SYSTEM_THEME_CHANGED:
+        ev->kind = EV_APPEARANCE;
         return true;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -450,6 +457,11 @@ bool window_has_focus(Window *w) {
     return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_INPUT_FOCUS) != 0;
 }
 
+bool window_dark_appearance(Window *w) {
+    UNUSED(w);
+    return SDL_GetSystemTheme() != SDL_SYSTEM_THEME_LIGHT;
+}
+
 void window_notify(Window *w, const char *title, const char *body) {
     if (is_hidden(w)) return;
 #ifdef __APPLE__
@@ -586,6 +598,45 @@ void window_reveal(Window *w, const char *path) {
     snprintf(url, sizeof url, "file://%s", dir);
     SDL_OpenURL(url);
 #endif
+}
+
+bool window_audio_open(Window *w, u32 rate, char *error, usize cap) {
+    if (w->audio) return true;
+    if (w->hidden) {
+        snprintf(error, cap, "a hidden window does not record");
+        return false;
+    }
+    // Audio is started on first use: an editor that never records never opens a device.
+    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        snprintf(error, cap, "no audio: %s", SDL_GetError());
+        return false;
+    }
+    // SDL converts whatever the device gives (often 48 kHz stereo float) to this.
+    SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 1, .freq = (int)rate};
+    w->audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
+    if (!w->audio) {
+        snprintf(error, cap, "cannot open the microphone: %s", SDL_GetError());
+        return false;
+    }
+    if (!SDL_ResumeAudioStreamDevice(w->audio)) {
+        snprintf(error, cap, "cannot start the microphone: %s", SDL_GetError());
+        SDL_DestroyAudioStream(w->audio);
+        w->audio = NULL;
+        return false;
+    }
+    return true;
+}
+
+usize window_audio_read(Window *w, i16 *out, usize cap) {
+    if (!w->audio || !cap) return 0;
+    int n = SDL_GetAudioStreamData(w->audio, out, (int)MIN(cap, (usize)1 << 20) * 2);
+    return n > 0 ? (usize)n / 2 : 0;
+}
+
+void window_audio_close(Window *w) {
+    if (!w->audio) return;
+    SDL_DestroyAudioStream(w->audio); // closes the device it opened
+    w->audio = NULL;
 }
 
 bool clipboard_set(Str text) {

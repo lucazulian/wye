@@ -1,0 +1,13 @@
+# The keystrokes overlay with the font of the settings: run once with a font that
+# exists and once with one that does not. Run with `make smoke-keycast`;
+# @DIR@ is the folder of the run.
+wait 300
+key cmd-p
+text notes.txt
+key enter
+wait-for one
+key cmd-a
+wait 100
+keycast-state @DIR@/font.txt
+shot @DIR@/font.bmp
+quit

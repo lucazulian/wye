@@ -6,12 +6,15 @@
 //  - server-sent events are the same however the stream is cut;
 //  - any event goes through both providers' parsers, and whatever answer they
 //    built can be sent back as well-formed JSON;
-//  - lines, tool lists and tool results of MCP never crash.
-#include "ai/http.h"
+//  - lines, tool lists and tool results of MCP never crash;
+//  - what an external agent's blocks and tool calls show as is valid UTF-8.
+#include "ai/acp.h"
+#include "net/http.h"
 #include "ai/mcp.h"
 #include "ai/provider.h"
 #include "base/arena.h"
 #include "base/json.h"
+#include "base/utf8.h"
 
 #include <stdio.h>
 
@@ -218,6 +221,11 @@ static void check_mcp(Arena *a, Str s) {
     bool is_error;
     Str text = mcp_parse_result(v, a, &is_error);
     ASSERT(text.len == 0 || text.ptr != NULL);
+    // No folder for pictures: nothing is written.
+    ASSERT(utf8_valid(acp_block_markdown(a, v, NULL)));
+    ASSERT(utf8_valid(acp_tool_markdown(a, v, NULL)));
+    for (u32 i = 0; v->type == JSON_ARRAY && i < v->item_count; i++)
+        ASSERT(utf8_valid(acp_block_markdown(a, v->items[i], NULL)));
 }
 
 static void check_url(Str s) {

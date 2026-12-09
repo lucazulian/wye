@@ -52,6 +52,19 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   agent's turn. A message sent while the agent works waits in the queue (see
   [Queued messages](#queued-messages)).
 - The conversation streams in. Each tool call is one line, marked as running, done or failed.
+  Under the line of an external agent's call comes what the call produced, cut after 20 lines,
+  and each file it changed as a diff of up to 60 lines.
+- Everything in the conversation is read as Markdown, your messages too: headings, bold,
+  italic, strikethrough, `code`, lists and task lists, quotes, tables, rules, code blocks in
+  the colors of their language, ```` ```diff ```` blocks with added lines in green and removed
+  ones in red. A click on a link opens it: a web address in the browser, a file of the project
+  (or `file://` path) in the editor.
+- Pictures are drawn in the conversation, up to 14 lines high: a Markdown image of a file in the
+  project or a whole path, and the images an external agent sends (PNG, JPEG, GIF, WebP, at
+  most 20 MB). Those are written to `$TMPDIR/wye-agent-images`, named after their contents.
+  An image at a web address is not fetched: its description is shown instead.
+- What else an external agent sends shows as follows: a link to a resource as a link, an
+  embedded resource as its text in a code block, audio as its type.
 - The menu at the top, with the agent's name (**Wye Agent** for the model of the settings),
   chooses who is asked: the model of the settings, the completion model, or an external agent.
   Choosing starts a new thread. **+** next to it starts a new thread too. While the agent
@@ -64,9 +77,15 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
 
 ### Threads
 
-Up to 8 threads can be open at once, shown as tabs in the panel. A thread that is not shown goes
-on working in the background. Each thread has its own message box: what is typed or attached in
-one stays there when you show another, and is dropped when the thread is closed. Right-click in
+Any number of threads can be open at once, shown as tabs in the panel. When the tabs do not fit,
+the strip starts late enough for the thread shown to be in it; Next Thread goes through all of
+them. A thread that is not shown goes on working in the background. A tab shows what its thread
+is doing: a ring of dots that turns while it works, and a still yellow `?` while an external
+agent waits for your answer (the tab's title turns yellow too). The end of the conversation
+says the same, with "Working" or "Waiting for your answer". With the panel out of view, the
+spark icon in the status bar does it for every thread: it pulses towards the accent color while
+one works, and turns yellow while one waits for an answer. Each thread has its own
+message box: what is typed or attached in one stays there when you show another, and is dropped when the thread is closed. Right-click in
 the panel for Copy, Copy Message, Copy Thread, Edit Message, Cancel Editing, New Thread, Next
 Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Send Next Queued Message Now, Edit Last Queued Message,
 Remove Last Queued Message, Clear Queue, Review Changes, Accept All Changes, Reject All Changes,
@@ -168,9 +187,10 @@ The text of the conversation can be selected with the mouse and copied:
 | Copy one message | Right-click it, then Copy Message. Without a message under the pointer, or from the command palette, the agent's last answer is copied |
 | Copy the whole thread | Copy Thread in the panel's context menu |
 
-A selection is copied as the panel shows it: messages apart by a blank line, tool lines one under
-the other. Copy Thread writes Markdown: your messages under `## You`, the agent's under
-`## Agent`, tool calls as a list (a failed one marked `(failed)`), what an external agent thinks
+A selection is copied as the panel shows it, without the Markdown marks: lines wrapped by the
+panel whole again, messages apart by a blank line, tool lines one under the other. Copy Message
+copies the message as it was written, Markdown included. Copy Thread writes Markdown: your messages under `## You`, the agent's under
+`## Agent`, tool calls as a list (a failed one marked `(failed)`, what it produced under it), what an external agent thinks
 aloud as a quote, errors after `**Error:**`.
 
 Cmd+C copies the selection of the conversation when there is one, and otherwise what is selected
@@ -308,7 +328,7 @@ turns what it writes into proposed changes, with the same confinement to the pro
   downloads it from its GitHub releases into the data folder and checks its SHA-256. The download
   happens only when `download_language_servers` is true (the default). It uses your own Claude
   Code sign-in.
-- Other agents are listed in `agents` in your settings. At most 8 agents in all.
+- Other agents are listed in `agents` in your settings, as many as you like.
 - When an external agent asks permission before doing something, Wye shows the question with the
   agent's own options.
 - What an external agent reads and where it sends it is up to that program, not Wye.
@@ -372,8 +392,7 @@ server or an agent.
     },
 
     // External agents (Agent Client Protocol), by name, chosen in the agent panel.
-    // At most 8, counting "Claude Agent", which is always there unless an entry here
-    // has that name.
+    // "Claude Agent" is always there as well, unless an entry here has that name.
     "agents": {
         "Gemini CLI": {
             "command": ["gemini", "--experimental-acp"],  // required, a list of strings

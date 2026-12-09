@@ -131,6 +131,23 @@ static void prompt(const JsonValue *id, Str text) {
         respond(id, "{\"stopReason\":\"cancelled\"}");
         return;
     }
+    if (str_find(text, S("rich")) != STR_NPOS) {
+        // What is not plain text: a diff and output under a call, a link and a picture.
+        update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t5\",\"title\":\"Edit `a.txt`\","
+               "\"kind\":\"edit\",\"status\":\"in_progress\",\"content\":[{\"type\":\"diff\","
+               "\"path\":\"a.txt\",\"oldText\":\"a\\n\",\"newText\":\"b\\n\"}]}");
+        update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t5\",\"status\":"
+               "\"completed\",\"content\":[{\"type\":\"content\",\"content\":{\"type\":"
+               "\"text\",\"text\":\"Done.\"}}]}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"See\"}}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":"
+               "\"resource_link\",\"uri\":\"file:///p/a.txt\",\"name\":\"a.txt\"}}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"image\","
+               "\"mimeType\":\"image/gif\",\"data\":\"R0lGODlh\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("edit")) == STR_NPOS) {
         update("{\"sessionUpdate\":\"agent_thought_chunk\",\"content\":{\"type\":\"text\","
                "\"text\":\"thinking\"}}");

@@ -11,7 +11,7 @@ typedef struct TestCase {
     TestFn fn;
 } TestCase;
 
-static TestCase g_tests[512];
+static TestCase g_tests[1024];
 static usize g_test_count;
 static int g_failures;
 

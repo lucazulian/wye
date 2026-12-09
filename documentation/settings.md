@@ -77,6 +77,10 @@ its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), 
 | `ui_font_size` | 6 to 48 | the text size | Its size, in points |
 | `ui_font_features` | Like `font_features` | none | Its OpenType features |
 
+Tabs, the file tree, the status bar and terminals can each have a font and a size of their own:
+see `tabs`, `file_tree`, `status_bar` and `terminal` under
+[Parts of the window](#parts-of-the-window).
+
 ### Cursor
 
 | Key | Values | Default | Meaning |
@@ -130,9 +134,19 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | Key | Values | Default | Meaning |
 | --- | --- | --- | --- |
 | `line_numbers` | `true`, `false` | `true` | Line numbers in the gutter |
-| `highlight_current_line` | `true`, `false` | `true` | A band behind the cursor's line |
+| `relative_line_numbers` | `true`, `false` | `false` | Each number is the distance from the cursor's line, which keeps its own number. Lines of a multibuffer keep the numbers of their files |
+| `gutter.line_numbers` | `true`, `false` | `true` | The same as `line_numbers`, as Zed writes it; this one wins when both are present |
+| `gutter.folds` | `true`, `false` | `true` | The `+` in the gutter of a folded line |
+| `gutter.runnables` | `true`, `false` | `true` | The triangle of a test or `main` that can be run. Hidden, it cannot be clicked; the Run menu still runs it |
+| `gutter.min_line_number_digits` | 1 to 10 | 3 | The gutter is at least this many digits wide |
+| `git.git_gutter` | `"tracked_files"`, `"hide"` | `"tracked_files"` | The bars of lines changed since the last commit |
+| `current_line_highlight` | `"none"`, `"gutter"`, `"line"`, `"all"` | `"all"` | What marks the cursor's line: its number in `line_number_active`, a band behind it in `line_highlight`, both, or neither. The band shows only in the focused editor, without a selection |
+| `highlight_current_line` | `true`, `false` | `true` | The older form: `true` is `"all"`, `false` is `"gutter"`. `current_line_highlight` wins when both are present |
+| `wrap_guides` | A list of up to 8 columns, 1 to 1000 | `[]` | A thin vertical line at each column, behind the text, in the theme's `wrap_guide` color. Other values in the list are skipped |
+| `show_wrap_guides` | `true`, `false` | `true` | `false` hides the guides of `wrap_guides` without removing them |
 | `show_whitespace` | `"none"`, `"selection"`, `"boundary"`, `"trailing"`, `"all"`, or `true` / `false` | `"none"` | Which blanks get a mark: a dot for a space, an arrow for a tab, `¬` at the end of a line (that one with `"all"` and `"selection"` only). `"selection"`: inside selections; `"boundary"`: all but single spaces between words; `"trailing"`: after the last character of a line. `true` is `"all"`, `false` is `"none"` |
 | `show_tab_bar` | `true`, `false` | `true` | The row of tabs above each pane |
+| `tab_bar.show` | `true`, `false` | `true` | The same, as Zed writes it; this one wins when both are present |
 | `breadcrumbs` | `true`, `false` | `true` | The file and the symbols around the cursor, under the tab bar |
 | `sticky_scroll` | `true`, `false` | `true` | The first lines of the scopes around the top line stay at the top |
 | `show_status_bar` | `true`, `false` | `true` | The bar at the bottom of the window |
@@ -148,6 +162,13 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | `ui.row_padding` | 0 to 24 | 4 | Points added to each row of lists, tabs and bars |
 | `ui.radius` | 0 to 16 | 4 | Radius of rounded corners, in points |
 | `ui.scrollbar_width` | 0 to 24 | 0 | Width of scroll bars, in points. 0 is the built-in width |
+| `ui.border_width` | 0 to 8 | 1 | Width, in points, of the lines between split panes, between the editors and the terminals, and at the inner edge of the side docks. 0 removes them; the edges can still be dragged |
+| `active_pane_modifiers.border_size` | 0 to 8 | 0 | A line of this width, in points, around the focused pane in `pane_focused_border`, once the editors are split or the terminals are open |
+| `active_pane_modifiers.inactive_opacity` | 0.2 to 1 | 1 | The other panes are faded towards the background, to this opacity. 1 leaves them as they are |
+| `scrollbar.show` | `"auto"`, `"never"` | `"auto"` | The scroll bars of editors and terminals: when there is somewhere to scroll, or never. Zed's `"always"` and `"system"` mean `"auto"` |
+| `vertical_scroll_margin` | 0 to 32 | 3 | Lines kept between the cursor and the top or bottom of the view as it follows the cursor; at most a third of the view |
+| `horizontal_scroll_margin` | 0 to 32 | 4 | Columns kept beside the cursor as the view follows it sideways |
+| `scroll_beyond_last_line` | `"one_page"`, `"off"`, `"vertical_scroll_margin"` | `"one_page"` | How far the text scrolls past its end: until the last line is at the top, until it is at the bottom, or `vertical_scroll_margin` lines past the bottom |
 | `scroll.invert` | `true`, `false` | `false` | Turn both scroll directions around |
 | `scroll.invert_vertical` | `true`, `false` | `false` | Turn vertical scrolling around (wheel and trackpad) |
 | `scroll.invert_horizontal` | `true`, `false` | `false` | Turn horizontal scrolling around |
@@ -166,6 +187,39 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | `tab_icons` | `true`, `false` | `false` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
 | `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+
+### Parts of the window
+
+Like Zed, Wye groups the settings of some parts of the window in an object each. A part
+without a `font` or `font_size` uses the interface font (`ui_font`, `ui_font_size`), and a
+terminal the text font (`font`, `font_size`, `line_height`). A named font goes first, and the
+fonts of what the part follows still give the characters it lacks. A font that is not found
+is reported in the status bar. File icons keep the size of the text font.
+
+| Key | Values | Default | Meaning |
+| --- | --- | --- | --- |
+| `tabs.font` | A family name or a path | `""` | The font of the tab titles. The tab bar takes the height of this font |
+| `tabs.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
+| `tabs.file_icons` | `true`, `false` | `false` | The same as `tab_icons`; this one wins when both are present |
+| `tabs.git_status` | `true`, `false` | `false` | Tab titles in the colors of their git status, as in the file tree: `git_added`, `git_modified` |
+| `tabs.close_button` | `"always"`, `"hover"`, `"hidden"` | `"always"` | When the cross of a tab shows. With `"hidden"` a click at the right end of a tab no longer closes it; the middle button and Cmd+W still do. The dot of unsaved changes and the pin show in every case |
+| `tabs.close_position` | `"right"`, `"left"` | `"right"` | Which end of a tab has the cross, the dot of unsaved changes and the pin, and closes the tab when clicked. With `"left"` they come before the icon and the name |
+| `tabs.indicator` | `"top"`, `"bottom"`, `"none"` | `"top"` | Where the active tab of the focused pane has its line, in `tab_indicator` |
+| `file_tree.font` | A family name or a path | `""` | The font of the file tree's rows (the row of panel names above it keeps the interface font) |
+| `file_tree.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size`. Rows take the height of this font plus `ui.row_padding` |
+| `file_tree.indent_size` | 0 to 40 | 0 | Points each level of folders is indented by; 0 is the width of two spaces of the tree's font |
+| `file_tree.indent_guides` | `true`, `false` | `true` | The same as `tree_indent_guides`; this one wins when both are present |
+| `status_bar.show` | `true`, `false` | `true` | The same as `show_status_bar`; this one wins when both are present |
+| `status_bar.font` | A family name or a path | `""` | The font of the status bar, which takes the height of this font |
+| `status_bar.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
+| `terminal.font` | A family name or a path | `""` | The font of terminals. It should be monospaced: cells are as wide as its space |
+| `terminal.font_size` | 6 to 72, or 0 | 0 | Its size in points; 0 follows `font_size`, and so Cmd+= and Cmd+- |
+| `terminal.line_height` | 1.0 to 3.0, or 0 | 0 | Height of a terminal line as a multiple of the size; 0 follows `line_height` |
+| `terminal.cursor_shape` | `"block"`, `"bar"`, `"underline"`, `"hollow"` | `"block"` | The cursor's shape until the program in the terminal asks for one. An unfocused terminal draws an outline |
+| `terminal.max_scroll_history_lines` | 0 to 100000 | 10000 | Lines kept above the screen. Applies to terminals opened after the change |
+
+The colors of these parts are in the theme: `tab_bar`, `tab_active_text`, `status_bar`,
+`terminal_background` and the others listed in [Themes](themes.md#all-colors).
 
 ### Keystrokes
 
@@ -231,10 +285,24 @@ need; you do not have to keep the rest.
 
     // --- Display ---
     "line_numbers": true,            // default: true
-    "highlight_current_line": true,  // default: true
+    "relative_line_numbers": false,  // default: false
+    "gutter": {
+        "line_numbers": true,        // wins over line_numbers; default: true
+        "folds": true,               // default: true
+        "runnables": true,           // default: true
+        "min_line_number_digits": 3, // 1..10; default: 3
+    },
+    "git": {
+        "git_gutter": "tracked_files", // "tracked_files" or "hide"; default: "tracked_files"
+    },
+    // "none", "gutter" (the number), "line" (the band) or "all"; default: "all"
+    "current_line_highlight": "all",
+    "wrap_guides": [],               // columns, e.g. [80, 100], at most 8; default: none
+    "show_wrap_guides": true,        // default: true
     // "none", "selection", "boundary", "trailing" or "all"; default: "none"
     "show_whitespace": "none",
     "show_tab_bar": true,            // default: true
+    // "tab_bar": { "show": true },  // Zed's form of show_tab_bar, and wins over it
     "breadcrumbs": true,             // default: true
     "sticky_scroll": true,           // default: true
     "show_status_bar": true,         // default: true
@@ -254,11 +322,23 @@ need; you do not have to keep the rest.
         "row_padding": 4,            // points, 0..24; default: 4
         "radius": 4,                 // points, 0..16; default: 4
         "scrollbar_width": 0,        // points, 0..24, 0 = built-in; default: 0
+        "border_width": 1,           // points, 0..8, lines between panes and docks; default: 1
+    },
+    "active_pane_modifiers": {
+        "border_size": 0,            // points, 0..8, a line around the focused pane; default: 0
+        "inactive_opacity": 1.0,     // 0.2..1, the other panes faded; default: 1.0
     },
     "scroll": {
         "invert_vertical": false,    // default: false
         "invert_horizontal": false,  // default: false
     },
+    "scrollbar": {
+        "show": "auto",              // "auto" or "never"; default: "auto"
+    },
+    "vertical_scroll_margin": 3,     // lines, 0..32; default: 3
+    "horizontal_scroll_margin": 4,   // columns, 0..32; default: 4
+    // "one_page", "off" or "vertical_scroll_margin"; default: "one_page"
+    "scroll_beyond_last_line": "one_page",
 
     // --- Files and the session ---
     "file_icons": true,              // default: true
@@ -266,6 +346,35 @@ need; you do not have to keep the rest.
     "tab_icons": false,              // default: false
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
+
+    // --- Parts of the window ---
+    "tabs": {
+        "font": "",                  // family name or path; default: "" (the interface font)
+        "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
+        "file_icons": false,         // the same as tab_icons; default: false
+        "git_status": false,         // titles in the colors of their git status; default: false
+        "close_button": "always",    // "always", "hover" or "hidden"; default: "always"
+        "close_position": "right",   // "right" or "left"; default: "right"
+        "indicator": "top",          // "top", "bottom" or "none"; default: "top"
+    },
+    "file_tree": {
+        "font": "",                  // family name or path; default: "" (the interface font)
+        "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
+        "indent_size": 0,            // points per level, 0..40, 0 = two spaces; default: 0
+        "indent_guides": true,       // the same as tree_indent_guides; default: true
+    },
+    "status_bar": {
+        "show": true,                // the same as show_status_bar; default: true
+        "font": "",                  // family name or path; default: "" (the interface font)
+        "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
+    },
+    "terminal": {
+        "font": "",                  // family name or path; default: "" (the text font)
+        "font_size": 0,              // points, 6..72, 0 = font_size; default: 0
+        "line_height": 0,            // 1.0..3.0, 0 = line_height; default: 0
+        "cursor_shape": "block",     // "block", "bar", "underline", "hollow"; default: "block"
+        "max_scroll_history_lines": 10000, // 0..100000; default: 10000
+    },
 
     // --- Keystrokes ---
     "keystrokes": {
@@ -289,6 +398,8 @@ need; you do not have to keep the rest.
     // --- Theme (see themes.md) ---
     // "wye-dark", "wye-light", a file in themes/, or an extension's theme; default: "wye-dark"
     "theme": "wye-dark",
+    // Or one theme per appearance, as in Zed; "mode": "system" (default), "light" or "dark":
+    // "theme": { "mode": "system", "light": "wye-light", "dark": "wye-dark" },
 }
 ```
 
@@ -299,11 +410,15 @@ need; you do not have to keep the rest.
 | `theme`, `theme_overrides` | [Themes](themes.md) |
 | `lsp`, `download_language_servers`, `inlay_hints`, `semantic_highlighting`, `format_on_save` | [Language servers](language-servers.md) |
 | `inline_blame` | [Git](git.md) |
+| `file_scan_exclusions`, `file_scan_inclusions` | [Projects and files](projects-and-files.md#what-the-project-hides) |
 | `review` | [Review](review.md) |
 | `collab` | [Collaboration](collaboration.md) |
 | `ai`, `inline_completions`, `mcp_servers`, `agents` | [AI agent](ai-agent.md) |
 | `edit_predictions` | [Edit predictions](edit-predictions.md) |
+| `voice` | [Voice input](voice-input.md) |
 | `data_sources` | [Data sources](data-sources.md) |
+| `telemetry` | [Telemetry](telemetry.md) |
+| `containers` | [Containers](containers.md) |
 
 The debugger, tasks and extensions have no keys in `settings.json`; their configuration is in
 files of their own (see the table of the configuration folder above).

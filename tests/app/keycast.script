@@ -1,0 +1,30 @@
+# The keystrokes overlay with its default settings: hidden until toggled, only
+# commands shown, each bubble gone two seconds after its key.
+# Run with `make smoke-keycast`; @DIR@ is the folder of the run.
+wait 300
+key cmd-p
+text notes.txt
+key enter
+wait-for one
+key cmd-a
+keycast-state @DIR@/off.txt
+action toggle-keystrokes
+key cmd-a
+key cmd-left
+# not commands: not shown
+key escape
+key shift-left
+text typed
+wait 100
+keycast-state @DIR@/commands.txt
+shot @DIR@/commands.bmp
+wait 2600
+keycast-state @DIR@/faded.txt
+# the action's own key is shown, then hides everything
+key ctrl-alt-cmd-k
+keycast-state @DIR@/hidden.txt
+menu View > Toggle Keystrokes
+key cmd-down
+wait 100
+keycast-state @DIR@/menu.txt
+quit

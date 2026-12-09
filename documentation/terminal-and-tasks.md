@@ -83,7 +83,7 @@ Right-click in a terminal for Copy, Paste, Clear, New Terminal, Rename… and Cl
   `/usr/local/bin`, `~/.cargo/bin`, `~/.local/bin`, `~/go/bin`, `~/.asdf/shims`,
   `~/.local/share/mise/shims`, `~/.ghcup/bin`, `~/.elan/bin` and `~/.opam/default/bin`.
 - Everything else is inherited from Wye's own environment.
-- The terminal keeps 10,000 lines of scrollback.
+- The terminal keeps 10,000 lines of scrollback (`terminal.max_scroll_history_lines`).
 - Colors come from the theme (see [themes.md](themes.md)), and the font is the editor's font.
   Box-drawing characters (U+2500 to U+259F) are drawn by Wye so that they join up.
 
@@ -175,11 +175,26 @@ set for these commands.
 
 ## Settings
 
-The terminal has no settings of its own. Where its panel goes is set with `panel_positions` in
-`settings.json` (see [settings.md](settings.md) for the other panels):
+`terminal` gives terminals a font, a size and a line height of their own; without them they
+use the text's (`font`, `font_size`, `line_height`), so Cmd+= and Cmd+- zoom them too. The font
+should be monospaced: a cell is as wide as its space. `cursor_shape` is the cursor's shape
+until the program in the terminal asks for one (vi and shells often do); unfocused, the cursor
+is always an outline. `max_scroll_history_lines` is how many lines a terminal keeps above its
+screen; it applies to terminals opened after the change, and 0 keeps none. `scrollbar.show:
+"never"` hides the scroll bar shown while scrolled back. Where the panel goes is set with
+`panel_positions` (see [settings.md](settings.md) for the other panels). The colors are the
+theme's `terminal_background`, `terminal_foreground` and the sixteen `terminal_ansi_*` colors
+(see [Themes](themes.md)).
 
 ```jsonc
 {
+    "terminal": {
+        "font": "",            // a family name or a path; default: "" (the text font)
+        "font_size": 0,        // points, 6..72, 0 follows font_size; default: 0
+        "line_height": 0,      // 1.0..3.0, 0 follows line_height; default: 0
+        "cursor_shape": "block", // "block", "bar", "underline" or "hollow"; default: "block"
+        "max_scroll_history_lines": 10000, // 0..100000; default: 10000
+    },
     "panel_positions": {
         // "left", "right", "top" or "bottom" ("up" and "down" also work).
         // Absent: below the editors.

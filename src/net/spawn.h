@@ -1,9 +1,10 @@
-// ai/spawn: child processes for this module: curl, MCP servers and external
-// agents. Like platform/process, plus what those need: variables added to
-// the environment (never to the command line, which anyone can read), the
-// child's errors on a pipe, and a second input on descriptor 3.
-#ifndef WYE_AI_SPAWN_H
-#define WYE_AI_SPAWN_H
+// net/spawn: child processes for the HTTP client and the AI module: curl,
+// MCP servers and external agents. Like platform/process, plus what those
+// need: variables added to the environment (never to the command line, which
+// anyone can read), the child's errors on a pipe, and a second input on
+// descriptor 3.
+#ifndef WYE_NET_SPAWN_H
+#define WYE_NET_SPAWN_H
 
 #include "base/base.h"
 #include "platform/channel.h"

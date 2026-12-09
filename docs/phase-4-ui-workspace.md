@@ -155,6 +155,12 @@ them with the last two minutes, one sample every half second, in four charts:
 Each chart shows the value now, the average and the peak, and its scale. A click on a meter
 again, Escape, or a click elsewhere closes it. Drawn by `perf_draw` in `app/status_bar.c`.
 
+**Telemetry.** With `"telemetry"` on in the settings, a Telemetry button sits left of the CPU
+meter and opens a panel in the same place (opening one closes the other): latencies of input,
+frames, commands, parses, language server requests, scans and git, the event log, and crash
+and hang reports. Recording is in the headless `src/telemetry`; the panel is
+`app/telemetry.c`. See [documentation/telemetry.md](../documentation/telemetry.md).
+
 A lit icon means its panel is open. The bolt is yellow while a server starts or waits, red when
 one could not be started.
 
@@ -277,9 +283,32 @@ dock of the files.
 
 A theme is `themes/<name>.json`: `{ "name": "...", "colors": { "background": "#1e2127", ... } }`
 with colors as `#rgb`, `#rrggbb` or `#rrggbbaa`. It starts from the dark theme and overrides
-the colors it names (27 are defined, listed in `workspace/config.h`). `"theme_overrides"` in
+the colors it names (listed in `THEME_COLORS`, `workspace/config.h`). `"theme_overrides"` in
 the settings changes colors on top of any theme; as in Zed, an object named after a theme holds
 colors that apply only while that theme is chosen (`theme_apply_overrides`).
+
+**Customizing the look, as in Zed.** Beside the general colors, a theme has derived colors
+(`THEME_DERIVED_COLORS`) for one part each: the tab bar and its titles, borders and indicator,
+pane dividers and the focused pane's border, the side docks' edge, the file tree's selection
+and guides, the status bar, popups, the gutter and line numbers, whitespace marks, wrap
+guides, git and diagnostic colors, and the terminal with its sixteen ANSI colors. A theme that
+does not name one gets the value of the color it follows (`k_derived` in `config.c`, applied
+by `theme_resolve` once the theme and the overrides are read), so older themes look the same.
+`ThemeSpec.named` says which colors a theme gave. The settings add objects per part of the
+window: `tabs` (font, size, git status, close button, indicator), `file_tree` (font, size,
+indent), `status_bar` (font, size) and `terminal` (font, size, line height), each a `FontSet`
+sharing the atlas of the text's (`app_update_fonts`); `active_pane_modifiers` (a border around
+the focused pane, the others faded), `ui.border_width`, `wrap_guides` and
+`current_line_highlight`. With Zed's names too: `gutter` (line numbers, fold marks, run
+triangles, a minimum width), `relative_line_numbers`, `git.git_gutter`, the scroll margins
+and `scroll_beyond_last_line` (read by `reveal_cursor` and `eview_max_scroll` through
+`g_look`), `scrollbar.show`, `tab_bar.show`, `tabs.close_position`, a terminal's
+`cursor_shape` (used while the program has not sent DECSCUSR) and
+`max_scroll_history_lines`, and `"theme": { "mode", "light", "dark" }`:
+`settings_theme_name` picks the theme, and the window reports the system's appearance
+(`window_dark_appearance`, `EV_APPEARANCE` from SDL's theme event), so `"system"` follows it
+while Wye runs. All of them are listed in
+[settings.example.jsonc](settings.example.jsonc) and in `documentation/settings.md`.
 
 **Keystrokes.** `"keystrokes"` shows the keys being pressed over the window, as KeyCastr's
 default visualizer does: rounded bubbles (black at 80%, white text, 16 points) in a corner.
@@ -321,12 +350,34 @@ program are picked up within a second.
 - Opening a folder makes it the project. Opening a file uses the folder of the nearest `.git`
   above it, or the file's own folder.
 - **Scan** (`workspace/project.c`), on the thread pool: walks the folder, applies each
-  folder's `.gitignore` to everything below it, never descends into ignored folders or
-  `.git`, never follows symbolic links, and produces an immutable snapshot in tree order.
+  folder's `.gitignore` to everything below it, never descends into ignored or excluded
+  folders, never follows symbolic links, and produces an immutable snapshot in tree order.
   The UI replaces its snapshot only when the set of paths changed.
-- **Watching** (`platform/watch.c`): FSEvents on macOS, with bursts coalesced over 0.3 s. A
-  change triggers a new scan and a check of every open file. Elsewhere it falls back to
-  rescanning every three seconds.
+- **Exclusions**, as Zed's setting of the same name: `file_scan_exclusions` lists `.gitignore`
+  patterns that the scan leaves out of every folder of the project, so they are missing from
+  the file tree, the file finder and project search. The list replaces the default, which
+  holds version control folders (`.git`, `.svn`, `.hg`, `.jj`, `.sl`, `.repo`, `CVS`) and
+  files other tools leave everywhere (`.DS_Store`, `Thumbs.db`, `.classpath`, `.settings`),
+  each as `**/name`; `[]` leaves out only what `.gitignore` files say. The patterns are a set
+  of their own, so a `!` line in a `.gitignore` cannot bring an excluded path back. A changed
+  list rescans the project at once. Design: `PROJECT_DEFAULT_EXCLUSIONS` in
+  `workspace/project.h` is the default, `project_scan_folders` takes the list, and the setting
+  keeps it as one pattern per line, at most 4 KB; a pattern that does not fit is dropped.
+- **Inclusions**, as Zed's `file_scan_inclusions`: patterns in the same syntax for paths shown
+  although a `.gitignore` hides them; exclusions still win. A hidden folder is entered only
+  when it is included itself, and each path in it is judged on its own. Default `[]`, not
+  Zed's `".env*"`, so secrets stay out of project search and the agent's reach. Design:
+  `project_scan_folders` takes them as a third `IgnoreSet` and keeps a path that `.gitignore`
+  hides when it matches; the setting has the same form and limit as the exclusions.
+- **Watching** (`platform/watch.c`): FSEvents on macOS, with file events and bursts coalesced
+  over 0.3 s. The watcher passes the changed paths, relative to the folder it watches, or none
+  when anything may have changed (dropped events, a subtree to rescan, a path spelled outside
+  the folder). A change triggers a new scan, a check of every open file and a git refresh.
+  When every changed path is excluded (`ignore_match_within`: a folder above it is excluded,
+  or the path is whatever its kind), there is no scan, only the git refresh, since a commit
+  changes nothing but `.git`. The watchers' threads match against a copy of the exclusions,
+  replaced under a lock when the setting changes. Elsewhere it falls back to rescanning every
+  three seconds.
 - **File tree**: folders open and close with the mouse or the arrow keys; the open file is
   marked; the expanded folders are part of the session.
 - **File finder**: fuzzy match over every file path of the snapshot, best 500 shown.
@@ -374,6 +425,14 @@ panes left empty by that are folded away. Unsaved, untitled buffers are not rest
   objects), opens the three context menus with the right button, creates, renames and
   trashes files from the tree, switches to a second folder and back through the recent ones,
   and compares what is on disk. Trashed files go to a folder of the test.
+- **`make smoke-keycast`** drives the keystrokes overlay twice and compares its state as
+  text (`keycast-state` in a script: on or off, each bubble with its opacity, the font's
+  size). With the default settings: nothing shown before the toggle, only keys with Cmd, each
+  in its own bubble, all of them gone after the fade, hidden by its own key and shown again
+  from the View menu. With `"keystrokes"` turned on in `settings.json`, mode `"all"`, mouse
+  clicks and 24 points: typed keys joined into one bubble, a command starting the next, a
+  Cmd-click, and the size reaching the font. The pixels are only kept as screenshots; what
+  the bubbles look like is still checked by eye.
 - **`make smoke`** runs `tests/app/smoke.script` on a throwaway project under ASan and UBSan:
   file finder, typing with CJK and emoji, undo, find and replace, multiple cursors,
   clipboard, splits, tab switching, clicks, double click, drag selection, wheel, file tree by
@@ -384,8 +443,20 @@ panes left empty by that are folded away. Unsaved, untitled buffers are not rest
   split, session restored on the next launch, a theme and font change applied on save, a
   user key binding, the save-conflict question after an external change, the unsaved-changes
   question, and a file created by another process appearing in the tree.
+- The look settings (`config_settings_areas`) and derived theme colors
+  (`config_theme_derived`) are unit-tested. A hidden scripted run with tabs, file tree,
+  status bar and terminal fonts, a 3-point border, `active_pane_modifiers`, wrap guides, the
+  gutter mode of `current_line_highlight` and a dozen derived colors overridden was checked
+  on a screenshot. The cross shown only under the pointer, `close_button: "hidden"`, and
+  terminal text in a font of its own (the shell printed nothing) were not checked by eye.
 - `make test`: 133 tests, including layout, project scan with nested `.gitignore` files,
-  settings, keymap and theme parsing with broken input. ASan + UBSan and TSan.
+  settings, keymap and theme parsing with broken input. ASan + UBSan and TSan. Later,
+  `project_scan_exclusions` and `config_settings_file_scan_exclusions`: the default list, a
+  list of one's own on an added folder, an empty one, a `.gitignore` that tries to undo an
+  exclusion, and settings that are not patterns or do not fit. `project_scan_inclusions`,
+  `config_settings_file_scan_inclusions` and `ignore_match_within_folders_above`: included
+  files and folders, exclusions winning over inclusions, and which watched paths count as
+  excluded.
 - Frame time with the full workspace, 200,000-line file: mean 1.9 ms, max 5.9 ms, 99.5% of
   refreshes presented.
 
@@ -410,8 +481,11 @@ opened a new, empty file.
 - Tabs do not move between the terminal dock and the editors, nor between windows. Cmd+W
   closes a pinned tab like any other.
 - Files load on the main thread: a very large file blocks the window while it opens.
-- Only `.gitignore` files inside the project are read, not `.git/info/exclude` or the global
-  ignore file.
+- Only `.gitignore` files inside the project and `file_scan_exclusions` are read, not
+  `.git/info/exclude` or the global ignore file. An inclusion does not look inside a hidden
+  folder that is not included itself.
+- The file watcher still receives changes in excluded folders; they only skip the scan. A
+  change to an excluded folder itself, when its pattern only matches folders, still scans.
 - File watching on Linux is the polling fallback. The Linux application has only run in a
   container with a virtual display.
 - `soft_wrap` in the settings applies to tabs opened afterwards.

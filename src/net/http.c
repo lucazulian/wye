@@ -1,6 +1,6 @@
-#include "ai/http.h"
+#include "net/http.h"
 
-#include "ai/spawn.h"
+#include "net/spawn.h"
 #include "base/arena.h"
 #include "platform/os.h"
 

@@ -43,7 +43,12 @@ The panel shows the conversation as it streams in, each tool call as one line wi
 running, done or failed. The panel is laid out as Zed's. The menu at the top (the agent's name,
 **Wye Agent** for the models of the settings) chooses who is asked: a model of the settings,
 another one by name, or an external agent; choosing starts a new thread. **+** at its right
-starts one too; while the agent works, a button with a red square beside it stops the turn. Add to Agent Thread, in the editor's
+starts one too; while the agent works, a button with a red square beside it stops the turn.
+Each thread's tab carries a ring of dots that turns while it works and a still yellow `?` while
+an external agent waits for an answer; the end of the conversation repeats it ("Working",
+"Waiting for your answer"), and the spark in the status bar pulses or turns yellow for any
+thread when the panel is out of view. The loop wakes every 125 ms only while a thread works,
+for the ring to turn. Add to Agent Thread, in the editor's
 context menu, puts the selection (or the cursor's line) with its file and line numbers into the
 next message. A whole file goes the same way: dropped on the panel from the Finder, dragged there
 from the file tree (when the two are not tabs of the same dock), with Add to Agent Thread in the
@@ -140,8 +145,9 @@ view of it is in [documentation/ai-agent.md](../documentation/ai-agent.md).
 
 - **`src/ai/` is headless** (library `wye_ai`): it knows nothing of windows and runs whole in
   the tests. `src/app/agent.c` gives it the project and draws the panel.
-- **HTTP is written here** (`http.c`): the request, the response parser (lengths, chunks,
-  until-close, 1xx, trailers) and server-sent events, each bounded. `http://` goes over a plain
+- **HTTP is written here** (`src/net/http.c`, in `src/ai` until phase 15 moved it to `wye_net`
+  so that `src/docker` could use it without the AI module): the request, the response parser
+  (lengths, chunks, until-close, 1xx, trailers) and server-sent events, each bounded. `http://` goes over a plain
   socket on a thread of its own. **`https://` goes through the system's `curl`** run as a child
   that only does the TLS: `curl -q --http1.1 --raw -i -sS -N ... -K -`, the URL and headers
   given on its standard input and the body on another descriptor, so the key is never on a
@@ -157,13 +163,27 @@ view of it is in [documentation/ai-agent.md](../documentation/ai-agent.md).
   a command.** Every path is confined to the project: no `..`, nothing in `.git`, no link that
   leads outside (the deepest existing folder is resolved), no ignored file. Requests that fail
   for a passing reason are tried three times, waiting as `retry-after` says.
-- **Copying** works on places in the transcript (`TranscriptPoint`: a note and a byte offset),
-  not on rows: the rows are wrapped again whenever the panel changes width or an answer streams
-  in, while a note only grows. Each row remembers its note and offset, so a click is turned into
-  a place by measuring the row's text, and the selection survives the rewrapping. A place in a
-  note that was taken back (an answer forgotten on a retry or a stop) is clamped, never followed.
-  The text itself is made by `transcript_text` and `transcript_markdown` in `src/ai`, headless
-  and tested.
+- **Drawing the conversation.** Every note is laid out from Markdown by `markdown_cells`
+  (`src/text`): rows of monospace cells, each with runs that are bold, italic, code, struck or a
+  link, and rows of code or of a picture. The panel draws the runs in the font's variants, code
+  rows in the colors of their language (`markdown_code_styles`), the lines of a `diff` block by
+  their first character, and a picture across as many rows as it is high. A tool call's line is
+  followed by its `detail`: what an external agent's call produced and the files it changed.
+- **What an external agent sends** becomes Markdown in `src/ai/acp.c`, headless and tested:
+  `acp_block_markdown` for a block of a message (text, image, audio, a link to a resource, an
+  embedded resource) and `acp_tool_markdown` for the `content` of a call (its output, cut after
+  20 lines with any open fence closed; a diff with two lines of context, made by `diff_lines`).
+  The bytes of an image are decoded, written once under `$TMPDIR/wye-agent-images` with the
+  first 24 hexadecimal digits of their SHA-256 as name, and shown from there, since pictures are
+  drawn from files. Link destinations go between angle brackets; one holding `<`, `>` or a line
+  break is not linked.
+- **Copying** works on places in the transcript (`TranscriptPoint`: a note and a byte offset in
+  what its rows show), because the rows are wrapped again whenever the panel changes width or an
+  answer streams in. Each row remembers its note and offset, so a click is turned into a place by
+  measuring the row's text, and the selection survives the rewrapping. A selection is copied from
+  the rows (wrapped lines joined again, without the Markdown marks); Copy Message and Copy Thread
+  use the transcript's own text, by `transcript_text` and `transcript_markdown` in `src/ai`,
+  headless and tested.
 - **The queue** (`MessageQueue` in `agent.h`) is one type for both kinds of agent, owned by the
   thread (`ai_agent_queue`, `acp_queue`), so the threads not shown drain theirs as they are
   polled. `ai_agent_send` and `acp_prompt` always push; the first message is taken when the
@@ -269,6 +289,11 @@ view of it is in [documentation/ai-agent.md](../documentation/ai-agent.md).
   test uses the action, which the button calls); its look was checked on the Metal renderer
   only. The edited text goes into the field below, not into the frame itself as in Zed.
 - The model chosen in the panel lasts for the run; the settings file is not written.
+- Markdown in the panel: a picture at a web address is not fetched, and a `data:` address is not
+  drawn; only images sent as blocks by an external agent are. The pictures written to
+  `$TMPDIR/wye-agent-images` are not removed by Wye. A terminal in a tool call is not shown, as
+  Wye lends none. The pointer does not change over a link. The drawing was checked on the Metal
+  renderer, with the scripted model, by a screenshot; not with a real external agent.
 - The token speed of an external agent is always estimated, and its output count too unless
   it reports usage; Claude Code's adapter reports context and cost through `usage_update` only
   in recent versions.

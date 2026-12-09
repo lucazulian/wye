@@ -1,6 +1,6 @@
 ## Ground rules
 
-Wye is a code editor written from scratch in C, with real-time collaboration planned from day one. The plan has 13 phases in four stages, and every phase leaves a working editor.
+Wye is a code editor written from scratch in C, with real-time collaboration planned from day one. The plan has 13 phases in four stages, and every phase leaves a working editor; later phases (14 and 15) have plans of their own, listed at the end of the stages.
 
 **Language and dependencies**
 
@@ -230,6 +230,31 @@ The same architecture gives remote development: a headless instance on the serve
 
 **Done when** support for a new language can be added without recompiling Wye.
 
+## Later phases (14-15)
+
+Phases after the four stages are planned each in a document of their own, with its analysis, its decisions and the prompt for the agent that builds it. They follow the ground rules above: the logic in a headless module with tests and a fuzz target, only what is drawn in `src/app`, every command a named action in the menus.
+
+### Phase 14: data sources
+
+PostgreSQL after DataGrip: connections chosen by name, a Database panel, table grids, SQL consoles with safety rules. Plan in [DATA_SOURCE_PROMPT.md](DATA_SOURCE_PROMPT.md), built as `src/db`, described in [phase-14-data-sources.md](phase-14-data-sources.md).
+
+**Done when** the items of its exit criterion hold against a real PostgreSQL over TLS, with the password from 1Password found in no file, log or process list.
+
+### Phase 15: containers
+
+Docker and Docker Compose after ContainerFlow: a tab that draws the machine's containers as a graph, one box per Compose project, one card per container with its state, ports, CPU and memory, and the links between them coloured by kind (database, cache, broker, proxy); a detail in the dock with logs and a shell; start, stop, restart, recreate, rebuild and remove. Plan in [CONTAINERS_PROMPT.md](CONTAINERS_PROMPT.md), built as `src/net`, `src/docker`, `src/app/containers.c` and `src/app/container_detail.c`, described in [phase-15-containers.md](phase-15-containers.md).
+
+1. **C0, the move.** The HTTP client and `spawn` from `src/ai` to `src/net` (`wye_net`), so a headless module can use them without linking the AI.
+2. **C1, the model.** `src/docker`: where Docker listens, decoders of the Engine API's replies, Compose projects, inferred links and their kinds.
+3. **C2, the layout.** Layers, ordering, packing of projects, orthogonal routing of links: pure geometry.
+4. **C3, the engine.** Requests over the Unix socket polled by the main thread, the events stream, one-shot stats; a scripted daemon, `tests/fake_docker.c`.
+5. **C4, the tab.** `TAB_CONTAINERS`: pan, zoom, levels of detail, minimap, legend, flash on events.
+6. **C5, detail and actions.** The dock tab, masked environment values, logs and shells as terminal tabs, Compose commands only in a trusted folder, confirmations for remove and down.
+7. **C6, checks and documents.** `make smoke-containers`, `make docker`, the user documentation.
+8. **Menus.** Containers under View and a Containers menu in the bar; context menus on cards and on project boxes.
+
+**Done when** `make smoke-containers`, against a scripted daemon serving 34 containers in 9 projects, finds every project, card and link, stops a container and sees it stopped within 1 s, reads its logs, declines to remove it, and leaves no environment value in any file; and 200 containers draw under 8 ms.
+
 ## Open decisions and risks
 
 Five decisions are still open, the first to be made before phase 0, and four risks need watching.
@@ -343,3 +368,10 @@ Six items that shape the whole project. Read them before writing any code.
 - Code: Zed's `collab` and `rpc` crates. Rooms, project sharing, follow.
 - Model Context Protocol specification and Agent Client Protocol documentation.
 - WebAssembly runtime docs: the Wasmtime C API or `wasm3`.
+
+### Data sources and containers (phases 14-15)
+
+- PostgreSQL documentation, "Frontend/Backend Protocol" chapter.
+- Docker Engine API reference, version 1.41; the `docker stats` reference for how CPU and memory are computed; Docker contexts.
+- Docker Compose's labels (`pkg/api/labels.go` in the Compose repository).
+- Emden Gansner et al., "A Technique for Drawing Directed Graphs" (paper, 1993): layers, ordering by barycentre, the method `layout.c` follows.

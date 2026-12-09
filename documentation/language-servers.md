@@ -103,7 +103,7 @@ Each language has at most one server. The keys are the language names used in th
 | TypeScript, JavaScript (`typescript`, `javascript`) | The server built into TypeScript 7 (`tsc --lsp`) | npm | No |
 | Bash (`bash`) | bash-language-server | npm | No |
 | AWK (`awk`) | awk-language-server | npm | No |
-| Elixir (`elixir`) | elixir-ls | Download from GitHub; needs Elixir installed | Yes |
+| Elixir (`elixir`) | Expert, the official server | Download from GitHub; needs Elixir installed | Yes |
 | Erlang (`erlang`) | ELP, the build for the installed Erlang | Download from GitHub; needs Erlang installed | Yes |
 | Lua (`lua`) | lua-language-server | Download from GitHub | No |
 | Haskell (`haskell`) | haskell-language-server | Not downloaded: `ghcup install hls` | Yes |

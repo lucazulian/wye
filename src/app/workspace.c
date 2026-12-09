@@ -119,6 +119,12 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-cmd-right", "prediction", "prediction-accept-word"},
     {"ctrl-cmd-down", "prediction", "prediction-accept-line"},
     {"escape", "prediction", "prediction-dismiss"},
+    // Voice input: the shortcuts start, stop and (held) push-to-talk; while it listens,
+    // Enter stops and transcribes, Escape drops the recording.
+    {"ctrl-alt-d", NULL, "voice-dictate"},
+    {"ctrl-alt-c", NULL, "voice-command"},
+    {"enter", "voice", "voice-stop"},
+    {"escape", "voice", "voice-cancel"},
     {"alt-cmd-y", "editor", "agent-accept-change"},
     {"alt-cmd-n", "editor", "agent-reject-change"},
     // Phase 14: the Database panel, grids and SQL files.
@@ -134,6 +140,21 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-enter", "console", "db-run"},
     {"cmd-.", "console", "db-stop"},
     {"cmd-.", "grid", "db-stop"},
+    // Phase 15: the container graph. Only inside its tab; typing filters, and while nothing is
+    // typed + - 0 zoom and fit (containers_type).
+    {"left", "containers", "containers-left"},
+    {"right", "containers", "containers-right"},
+    {"up", "containers", "containers-up"},
+    {"down", "containers", "containers-down"},
+    {"enter", "containers", "containers-open"},
+    {"backspace", "containers", "containers-erase"},
+    {"escape", "containers", "containers-escape"},
+    {"cmd-=", "containers", "containers-zoom-in"},
+    {"cmd-shift-=", "containers", "containers-zoom-in"},
+    {"cmd--", "containers", "containers-zoom-out"},
+    {"cmd-0", "containers", "containers-fit"},
+    {"shift-f10", "containers", "containers-context-menu"},
+    {"cmd-r", "containers", "containers-refresh"},
     {"up", "grid", "grid-up"},
     {"down", "grid", "grid-down"},
     {"left", "grid", "grid-left"},
@@ -575,13 +596,31 @@ static void load_theme(App *app) {
                     .cursor_blink = s->cursor_blink,
                     .cursor_width = s->cursor_width,
                     .line_numbers = s->line_numbers,
-                    .highlight_current_line = s->highlight_current_line,
+                    .relative_line_numbers = s->relative_line_numbers,
+                    .min_line_number_digits = s->min_line_number_digits,
+                    .gutter_folds = s->gutter_folds,
+                    .gutter_runnables = s->gutter_runnables,
+                    .git_gutter = s->git_gutter,
+                    .vertical_scroll_margin = s->vertical_scroll_margin,
+                    .horizontal_scroll_margin = s->horizontal_scroll_margin,
+                    .scroll_beyond_last_line = s->scroll_beyond_last_line,
+                    .scrollbar_show = s->scrollbar_show,
+                    .current_line_highlight = s->current_line_highlight,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,
                     .scrollbar_width = s->scrollbar_width,
                     .sticky_scroll = s->sticky_scroll};
+    if (s->show_wrap_guides) {
+        memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
+        g_look.wrap_guide_count = s->wrap_guide_count;
+    }
     if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
     ThemeSpec spec;
+    // With a mode, the light or the dark theme; it then stands in "theme" for the rest.
+    const char *chosen =
+        settings_theme_name(&app->settings, !app->window || window_dark_appearance(app->window));
+    if (chosen != app->settings.theme)
+        snprintf(app->settings.theme, sizeof app->settings.theme, "%s", chosen);
     Str name = str_from_cstr(app->settings.theme);
     ArenaMark scratch = scratch_begin(NULL);
     app->theme_mtime = 0;
@@ -614,11 +653,27 @@ static void load_theme(App *app) {
     if (over && over->type == JSON_OBJECT &&
         !theme_apply_overrides(&spec, over, name, scratch.arena, &err))
         app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
+    theme_resolve(&spec);
     theme_apply(&spec);
     scratch_end(scratch);
 }
 
+static void start_scan(App *app);
+
+// The watchers' copy of the exclusions, replaced whole under the lock.
+static void watch_exclude_set(App *app, const char *exclusions) {
+    IgnoreSet *set = ignore_new();
+    ignore_add(set, S(""), str_from_cstr(exclusions));
+    pthread_mutex_lock(&app->watch_lock);
+    IgnoreSet *old = app->watch_exclude;
+    app->watch_exclude = set;
+    pthread_mutex_unlock(&app->watch_lock);
+    ignore_free(old);
+}
+
 static void load_settings(App *app) {
+    char *exclusions = dup_cstr(app->settings.file_scan_exclusions);
+    char *inclusions = dup_cstr(app->settings.file_scan_inclusions);
     settings_default(&app->settings);
     registry_reset_options(app->languages); // overrides removed from the file must not linger
     ArenaMark scratch = scratch_begin(NULL);
@@ -646,6 +701,7 @@ static void load_settings(App *app) {
         collab_configure(app, root);
         agent_configure(app, root);
         predict_configure(app, root);
+        voice_configure(app, root);
         ext_configure(app, root);
         database_configure(app, root);
     } else {
@@ -654,12 +710,22 @@ static void load_settings(App *app) {
         collab_configure(app, NULL);
         agent_configure(app, NULL);
         predict_configure(app, NULL);
+        voice_configure(app, NULL);
         ext_configure(app, NULL);
         database_configure(app, NULL);
     }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
     if (app->opt.wrap) app->settings.soft_wrap = true;
+    bool excluded = strcmp(exclusions, app->settings.file_scan_exclusions) != 0;
+    if (excluded || !app->watch_exclude) watch_exclude_set(app, app->settings.file_scan_exclusions);
+    // A project already scanned is scanned again when what it leaves out changes.
+    if ((app->project || app->scanning) &&
+        (excluded || strcmp(inclusions, app->settings.file_scan_inclusions) != 0))
+        start_scan(app);
+    free(exclusions);
+    free(inclusions);
+    telemetry_configure(app);
 }
 
 const Language *app_doc_language(const App *app, const OpenDoc *od) {
@@ -736,6 +802,12 @@ void app_apply_settings(App *app) {
     app->dirty = true;
 }
 
+void app_appearance_changed(App *app) {
+    if (app->settings.theme_mode != THEME_MODE_SYSTEM) return;
+    load_theme(app);
+    app->dirty = true;
+}
+
 // --- project ------------------------------------------------------------------
 
 typedef struct ScanJob {
@@ -743,6 +815,7 @@ typedef struct ScanJob {
     char *root;
     char **folders; // added to the project
     u32 folder_count;
+    char *exclusions, *inclusions; // the settings, copied: they can change while the scan runs
     ProjectSnapshot *snap;
 } ScanJob;
 
@@ -764,12 +837,19 @@ static void scan_done(void *arg) {
     free(job->root);
     for (u32 i = 0; i < job->folder_count; i++) free(job->folders[i]);
     free(job->folders);
+    free(job->exclusions);
+    free(job->inclusions);
     free(job);
 }
 
 static void scan_work(void *arg) {
     ScanJob *job = arg;
-    job->snap = project_scan_folders(job->root, job->folders, job->folder_count);
+    u64 started = tel_now();
+    job->snap =
+        project_scan_folders(job->root, job->folders, job->folder_count,
+                             str_from_cstr(job->exclusions), str_from_cstr(job->inclusions));
+    tel_record_since(TEL_PROJECT, "scan", started);
+    if (job->snap) tel_gauge(TEL_PROJECT, "files", job->snap->file_count);
     pool_post_main(job->app->pool, scan_done, job);
 }
 
@@ -787,6 +867,8 @@ static void start_scan(App *app) {
     job->folders = calloc(MAX(app->folder_count, 1), sizeof *job->folders);
     ASSERT(job->folders);
     for (u32 i = 0; i < app->folder_count; i++) job->folders[i] = dup_cstr(app->folders[i]);
+    job->exclusions = dup_cstr(app->settings.file_scan_exclusions);
+    job->inclusions = dup_cstr(app->settings.file_scan_inclusions);
     app->scanning = true;
     app->rescan_wanted = false;
     pool_submit(app->pool, scan_work, job);
@@ -796,9 +878,18 @@ void app_rescan(App *app) {
     start_scan(app);
 }
 
-static void on_fs_change(void *user) {
+// On a watcher's thread. A change the scan would not show, such as one in .git or
+// a .DS_Store, does not start a scan, but git is still asked again: a commit
+// made in a terminal changes only .git.
+static void on_fs_change(void *user, const char *const *paths, u32 count) {
     App *app = user;
-    atomic_store(&app->fs_changed, true);
+    bool shown = count == 0;
+    pthread_mutex_lock(&app->watch_lock);
+    for (u32 i = 0; i < count && !shown; i++)
+        shown = !app->watch_exclude ||
+                !ignore_match_within(app->watch_exclude, str_from_cstr(paths[i]));
+    pthread_mutex_unlock(&app->watch_lock);
+    atomic_store(shown ? &app->fs_changed : &app->git_changed, true);
     window_wake(app->window);
 }
 
@@ -996,6 +1087,7 @@ static void tab_free(App *app, Tab *t) {
     markdown_view_free(t);
     terminal_free(t);
     grid_free(app, t);
+    containers_tab_free(app, t);
     free(t->view.runs);
     editor_free(t->ed);
     doc_release(app, t->od);
@@ -2265,6 +2357,8 @@ static void act_escape(App *app, int a, int b) {
         menus_close(app);
     } else if (app->perf_open) {
         perf_toggle(app);
+    } else if (app->tel.open) {
+        act_telemetry(app, TELEMETRY_TOGGLE, 0);
     } else if (app->picker.open) {
         picker_close(app);
     } else if (app->find.open) {
@@ -3152,6 +3246,10 @@ static const Action k_actions[] = {
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
+    {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
+    {"telemetry-reports", act_telemetry, TELEMETRY_REPORTS, 0},
+    {"telemetry-export", act_telemetry, TELEMETRY_EXPORT, 0},
+    {"telemetry-clear", act_telemetry, TELEMETRY_CLEAR, 0},
     {"find-file", act_find_file, 0, 0},
     {"command-palette", act_palette, 0, 0},
     {"close-tab", act_close_tab, 0, 0},
@@ -3359,6 +3457,14 @@ static const Action k_actions[] = {
     {"prediction-restart", act_predict, PREDICT_RESTART, 0},
     {"prediction-delete-models", act_predict, PREDICT_DELETE_MODELS, 0},
     {"prediction-menu", act_predict, PREDICT_MENU, 0},
+    // Voice input.
+    {"voice-dictate", act_voice, VOICE_DICTATE, 0},
+    {"voice-command", act_voice, VOICE_COMMAND, 0},
+    {"voice-stop", act_voice, VOICE_STOP, 0},
+    {"voice-cancel", act_voice, VOICE_CANCEL, 0},
+    {"voice-restart", act_voice, VOICE_RESTART, 0},
+    {"voice-delete-models", act_voice, VOICE_DELETE_MODELS, 0},
+    {"voice-menu", act_voice, VOICE_MENU, 0},
     // Extensions (phase 13).
     {"extensions", act_ext, EXT_PANEL, 0},
     {"outline-panel", act_outline, OUTLINE_PANEL, 0},
@@ -3464,6 +3570,43 @@ static const Action k_actions[] = {
     {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
     {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
     {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
+    {"containers-show", act_containers, CONTAINERS_SHOW, 0},
+    {"containers-fit", act_containers, CONTAINERS_FIT, 0},
+    {"containers-fit-project", act_containers, CONTAINERS_FIT_PROJECT, 0},
+    {"containers-zoom-in", act_containers, CONTAINERS_ZOOM_IN, 0},
+    {"containers-zoom-out", act_containers, CONTAINERS_ZOOM_OUT, 0},
+    {"containers-lock", act_containers, CONTAINERS_LOCK, 0},
+    {"containers-reset-layout", act_containers, CONTAINERS_RESET_LAYOUT, 0},
+    {"containers-choose-projects", act_containers, CONTAINERS_CHOOSE_PROJECTS, 0},
+    {"containers-refresh", act_containers, CONTAINERS_REFRESH, 0},
+    {"containers-left", act_containers, CONTAINERS_MOVE, 0},
+    {"containers-right", act_containers, CONTAINERS_MOVE, 1},
+    {"containers-up", act_containers, CONTAINERS_MOVE, 2},
+    {"containers-down", act_containers, CONTAINERS_MOVE, 3},
+    {"containers-open", act_containers, CONTAINERS_OPEN, 0},
+    {"containers-erase", act_containers, CONTAINERS_ERASE, 0},
+    {"containers-escape", act_containers, CONTAINERS_ESCAPE, 0},
+    {"containers-context-menu", act_containers, CONTAINERS_CONTEXT_MENU, 0},
+    {"container-start", act_containers, CONTAINER_START, 0},
+    {"container-stop", act_containers, CONTAINER_STOP, 0},
+    {"container-restart", act_containers, CONTAINER_RESTART, 0},
+    {"container-recreate", act_containers, CONTAINER_RECREATE, 0},
+    {"container-rebuild", act_containers, CONTAINER_REBUILD, 0},
+    {"container-logs", act_containers, CONTAINER_LOGS, 0},
+    {"container-shell", act_containers, CONTAINER_SHELL, 0},
+    {"container-open-port", act_containers, CONTAINER_OPEN_PORT, 0},
+    {"container-open-compose-file", act_containers, CONTAINER_OPEN_COMPOSE_FILE, 0},
+    {"container-copy-name", act_containers, CONTAINER_COPY_NAME, 0},
+    {"container-copy-id", act_containers, CONTAINER_COPY_ID, 0},
+    {"container-remove", act_containers, CONTAINER_REMOVE, 0},
+    {"container-info", act_containers, CONTAINER_DETAIL_VIEW, 0},
+    {"container-stats", act_containers, CONTAINER_DETAIL_VIEW, 1},
+    {"container-env", act_containers, CONTAINER_DETAIL_VIEW, 2},
+    {"container-config", act_containers, CONTAINER_DETAIL_VIEW, 3},
+    {"compose-up", act_containers, COMPOSE_UP, 0},
+    {"compose-restart", act_containers, COMPOSE_RESTART, 0},
+    {"compose-pull", act_containers, COMPOSE_PULL, 0},
+    {"compose-down", act_containers, COMPOSE_DOWN, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -3474,7 +3617,7 @@ bool app_action_exists(const char *name) {
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
            !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
            !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
-           !strncmp(name, "review-open:", 12);
+           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17);
 }
 
 u32 app_action_count(void) {
@@ -3531,6 +3674,10 @@ bool app_run_action(App *app, const char *name) {
         app->dirty = true;
         return grid_export_to(app, name + 12);
     }
+    if (!strncmp(name, "container-select:", 17)) {
+        app->dirty = true;
+        return containers_select_named(app, name + 17);
+    }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);
         app->dirty = true;
@@ -3546,7 +3693,13 @@ bool app_run_action(App *app, const char *name) {
         if (strcmp(k_actions[i].name, name) != 0) continue;
         Editor *ed = app_focused_editor(app);
         if (ed) editor_set_time(ed, app->now_ns / 1000000);
+        // The name is the table's: static, as a hang report needs it to be.
+        const char *before = tel_activity();
+        tel_set_activity(k_actions[i].name);
+        u64 started = tel_now();
         k_actions[i].run(app, k_actions[i].a, k_actions[i].b);
+        tel_record_since(TEL_ACTION, k_actions[i].name, started);
+        tel_set_activity(before);
         app->dirty = true;
         return true;
     }
@@ -3587,6 +3740,8 @@ static const char *focus_context(const App *app) {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
         if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
+        if (t && t->kind == TAB_CONTAINERS) return "containers";
+        if (t && t->kind == TAB_CONTAINER) return "container";
         if (review_is(t)) return "review";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
@@ -3622,6 +3777,8 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "ghost", true, mods, key))
         return true;
+    // A recording takes Enter and Escape.
+    if (voice_listening(app) && dispatch_in(app, "voice", true, mods, key)) return true;
     // And a predicted edit, unless its key has something better to do where the cursor is.
     if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
         for (usize i = 0; i < app->keymap.len; i++) {
@@ -3691,6 +3848,7 @@ void app_type_text(App *app, Str s) {
         if (!app->ctx.open && utf8_valid(s)) secret_type(app, s);
         return;
     }
+    if (!app->ctx.open && !app->picker.open && containers_type(app, s)) return;
     Tab *term = app_active_tab(app);
     if (app->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL && !app->ctx.open) {
         terminal_text(term, s);
@@ -3893,14 +4051,16 @@ void app_tick(App *app) {
     project_tick(app);
     keycast_tick_app(app);
     if (usage_sample(&app->usage, &app->meter, app->now_ns)) app->dirty = true;
+    telemetry_tick(app);
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
-    if (fs || app->now_ns - last_check_ns > 1000000000ull) {
+    bool git = atomic_exchange(&app->git_changed, false) || fs;
+    if (git || app->now_ns - last_check_ns > 1000000000ull) {
         last_check_ns = app->now_ns;
         check_disk(app);
         check_config_files(app);
         if (fs) start_scan(app);
-        if (fs) git_refresh(app);
+        if (git) git_refresh(app);
     }
     if (app->rescan_wanted && !app->scanning) start_scan(app);
     if (app->now_ns - last_session_ns > 30000000000ull) {
@@ -3933,8 +4093,10 @@ void app_tick(App *app) {
     collab_tick(app);
     agent_tick(app);
     predict_tick(app);
+    voice_tick(app);
     ext_tick(app);
     database_tick(app);
+    containers_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
@@ -3952,6 +4114,7 @@ static void wake_window(void *user) {
 }
 
 void app_init_workspace(App *app, const char *path) {
+    pthread_mutex_init(&app->watch_lock, NULL);
     ArenaMark scratch = scratch_begin(NULL);
     // Built-in grammars, then any the user installed as shared libraries.
     app->languages = registry_new(true);
@@ -3975,7 +4138,9 @@ void app_init_workspace(App *app, const char *path) {
     collab_init(app);
     agent_init(app);
     predict_init(app);
+    voice_init(app);
     database_init(app);
+    containers_init(app);
     load_settings(app);
     load_keymap(app);
     load_theme(app);
@@ -4054,13 +4219,15 @@ void app_shutdown_workspace(App *app) {
     peer_stop(app);
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);
+    voice_shutdown(app);
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
-    database_shutdown(app); // after the grids, which give their portals back
+    database_shutdown(app);   // after the grids, which give their portals back
+    containers_shutdown(app); // after its tabs, which stopped its engine
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);
@@ -4087,4 +4254,7 @@ void app_shutdown_workspace(App *app) {
     ext_shutdown(app); // after everything that may use a language it brought
     registry_free(app->languages);
     free(app->root);
+    ignore_free(app->watch_exclude); // the watchers are stopped
+    app->watch_exclude = NULL;
+    pthread_mutex_destroy(&app->watch_lock);
 }

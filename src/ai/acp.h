@@ -93,4 +93,15 @@ bool acp_set_option(AcpAgent *a, const char *id, const char *value);
 // (always estimated: agents do not say how many tokens they wrote).
 void acp_stats(const AcpAgent *a, AiUsage *out);
 
+// What a block of the protocol's content shows as in the panel, in Markdown:
+// text as it is, a link to a resource as a link, an embedded resource as its
+// text in a fence, audio as its type. An image's bytes are written once to a
+// file under `image_dir`, named after them, and shown from there; with no
+// folder, or bytes that are not a picture, it is "[image]". Empty for a block
+// that is not one of these.
+Str acp_block_markdown(Arena *arena, const JsonValue *block, const char *image_dir);
+// What shows under a tool call's line, from its "content": what it produced,
+// cut after a few lines, and each change of a file as a ```diff block.
+Str acp_tool_markdown(Arena *arena, const JsonValue *content, const char *image_dir);
+
 #endif

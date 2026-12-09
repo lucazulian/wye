@@ -1,0 +1,25 @@
+# The keystrokes overlay turned on by settings.json, every key and the clicks
+# shown, at 24 points. Run with `make smoke-keycast`; @DIR@ is the folder of the run.
+wait 300
+key cmd-p
+text notes.txt
+key enter
+wait-for one
+keycast-state @DIR@/start.txt
+# hiding clears; showing again starts empty
+action toggle-keystrokes
+action toggle-keystrokes
+# typing joins one bubble; a command starts the next, and keys after it join it
+key h
+key i
+key space
+key cmd-down
+key x
+key shift-tab
+click 300 200 1 cmd
+wait 100
+keycast-state @DIR@/all.txt
+shot @DIR@/all.bmp
+action toggle-keystrokes
+keycast-state @DIR@/off.txt
+quit

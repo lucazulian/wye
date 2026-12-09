@@ -105,7 +105,7 @@ src/app/predict.c       what is typed, what is shown, keys, menu
   grapheme boundaries. An answer is rejected when it was cut short, is not UTF-8, holds a
   special token, changes nothing or only blanks, undoes the last burst or adds more than 20
   lines. The model's output is only ever text to compare.
-- **Engine.** Polled once per loop. One request at a time over `src/ai/http` (TCP or a Unix
+- **Engine.** Polled once per loop. One request at a time over `src/net/http` (TCP or a Unix
   socket, a server-sent event stream); a local edit closes the connection of the request in
   flight. Warm-up requests (`max_tokens` 1) are sent when the excerpt changes and are left to
   finish. An answer is used only if the text is still what it was asked for, or if what was
@@ -162,8 +162,9 @@ src/app/predict.c       what is typed, what is shown, keys, menu
   way Zeta says "no change", and where it puts the cursor, follow Zed's sample only.
 - `make predict` has 12 cases, not the 30 the note asks for, and does not replay Zed's
   `sample.prompt`.
-- The HTTP client is `src/ai/http`, not a new `src/platform/http`, and has no fuzz target of its
-  own beyond the existing ones for its parsers. The answer parser has no fuzz target.
+- The HTTP client is `src/net/http` (moved there from `src/ai` in phase 15), not a new
+  `src/platform/http`, and has no fuzz target of its own beyond the existing ones for its
+  parsers. The answer parser has no fuzz target.
 - Downloading was not moved out of `language/install.c` into a shared module; `server.c` has its
   own.
 - A change that adds lines is shown in the box, not as ghost lines. The box shows at most 12

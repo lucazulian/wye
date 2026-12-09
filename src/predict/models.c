@@ -1,7 +1,7 @@
 // The models Wye knows, the builds of llama-server it downloads, and the settings.
 #include "predict/predict.h"
 
-#include "ai/http.h"
+#include "net/http.h"
 
 #include <stdio.h>
 #include <stdlib.h>

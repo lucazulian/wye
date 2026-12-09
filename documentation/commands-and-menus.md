@@ -43,6 +43,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
+| `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
 | `server-log:NAME` | Opens the log of the language server `NAME`, from `logs/NAME.log` in the configuration folder. The Language Servers menu of the status bar uses it |
 | `ext:EXTENSION.COMMAND` | Runs a command of an extension; this is how extension commands are named in menus and keymaps |
@@ -143,7 +144,44 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Transform > lowercase | `convert-to-lowercase` |  |
 | Transform > Title Case | `convert-to-title-case` |  |
 | Transform > snake_case | `convert-to-snake-case` |  |
-| Transform > camelCase | `convert-to-camel-case` |  |
+| Transform > camelCase | `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
+| `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
+| `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
+| `compose-up` |  | Containers > Compose Up | Brings the chosen Compose project up |
+| `container-config` |  | Containers > Detail > Config | Shows the detail's Config view |
+| `container-copy-id` |  | Containers > Copy ID | Copies the container's id |
+| `container-copy-name` |  | Containers > Copy Name | Copies the container's name |
+| `container-env` |  | Containers > Detail > Env | Shows the detail's Env view |
+| `container-info` |  | Containers > Detail > Info | Shows the detail's Info view |
+| `container-logs` |  | Containers > Show Logs | Follows the container's logs in a terminal tab |
+| `container-open-compose-file` |  | Containers > Open Compose File | Opens the project's first Compose file |
+| `container-open-port` |  | Containers > Open Port in Browser | Opens the first published port in the browser |
+| `container-rebuild` |  | Containers > Rebuild | Rebuilds and recreates the service with Compose |
+| `container-recreate` |  | Containers > Recreate | Recreates the service with Compose |
+| `container-remove` |  | Containers > Remove… | Removes the container, after asking (never its volumes) |
+| `container-restart` |  | Containers > Restart | Restarts the container |
+| `container-shell` |  | Containers > Open Shell | Opens a shell in the container, in a terminal tab |
+| `container-start` |  | Containers > Start | Starts the container |
+| `container-stats` |  | Containers > Detail > Stats | Shows the detail's Stats view |
+| `container-stop` |  | Containers > Stop | Stops the container |
+| `containers-choose-projects` |  | Containers > Choose Projects… | Shows or hides Compose projects in the graph |
+| `containers-context-menu` | `shift-f10` |  | Opens the menu of the selected card or box |
+| `containers-down` | `down` |  | Selects the nearest card below |
+| `containers-erase` | `backspace` |  | Erases a character of the graph's filter |
+| `containers-escape` | `escape` |  | Clears the graph's filter, then the selection |
+| `containers-fit` | `cmd-0` | Containers > Fit | Fits the graph, or the selection's box |
+| `containers-fit-project` |  |  | Fits the chosen project's box |
+| `containers-left` | `left` |  | Selects the nearest card to the left |
+| `containers-lock` |  | Containers > Lock Layout | Locks or unlocks the layout |
+| `containers-open` | `enter` |  | Opens the selected container's detail, then its logs |
+| `containers-refresh` | `cmd-r` | Containers > Refresh | Asks Docker for the list again |
+| `containers-reset-layout` |  | Containers > Reset Layout | Forgets the pinned cards and kept layouts |
+| `containers-right` | `right` |  | Selects the nearest card to the right |
+| `containers-show` |  | View > Containers | Opens the Containers tab |
+| `containers-up` | `up` |  | Selects the nearest card above |
+| `containers-zoom-in` | `cmd-=` | Containers > Zoom In | Zooms the graph in |
+| `containers-zoom-out` | `cmd--` | Containers > Zoom Out | Zooms the graph out |
+| `convert-to-camel-case` |  |
 | Transform > kebab-case | `convert-to-kebab-case` |  |
 | Rename Symbol… | `rename` | `f2` |
 | Format Document | `format-document` | `alt-shift-f` |
@@ -158,6 +196,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Edit Predictions > Restart the Model's Server | `prediction-restart` |  |
 | Edit Predictions > Show Statistics | `prediction-stats` |  |
 | Edit Predictions > Delete Downloaded Models… | `prediction-delete-models` |  |
+| Voice > Dictate | `voice-dictate` | `ctrl-alt-d` |
+| Voice > Voice Command | `voice-command` | `ctrl-alt-c` |
+| Voice > Stop and Transcribe | `voice-stop` |  |
+| Voice > Cancel Recording | `voice-cancel` |  |
+| Voice > Restart the Voice Server | `voice-restart` |  |
+| Voice > Delete Downloaded Voice Models… | `voice-delete-models` |  |
 
 ### Selection
 
@@ -198,6 +242,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
 | Performance | `toggle-performance` |  |
+| Telemetry | `toggle-telemetry` |  |
 | Terminal Panel | `toggle-terminal` | `` ctrl-` `` |
 | Outline Panel | `outline-panel` | `cmd-shift-b` |
 | Git Panel | `git-panel` | `ctrl-shift-g` |
@@ -205,6 +250,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Collab Panel | `collab-panel` |  |
 | Agent Panel | `agent-panel` | `cmd-shift-a` |
 | Database Panel | `database-panel` | `cmd-shift-j` |
+| Containers | `containers-show` |  |
 | Review Changes | `git-project-diff` | `ctrl-shift-d` |
 | Problems | `problems` | `cmd-shift-m` |
 | Language Servers | `language-servers` |  |
@@ -301,6 +347,40 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Export Data… | `grid-export` |  |
 | Output | `db-output` |  |
 
+### Containers
+
+See [Containers](containers.md). The container items act on the selected card, or on the
+detail tab when it has the keyboard; the Compose items on the chosen box, or the selected
+card's project.
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Show Containers | `containers-show` |  |
+| Choose Projects… | `containers-choose-projects` |  |
+| Refresh | `containers-refresh` | `cmd-r` (in the tab) |
+| Fit | `containers-fit` | `cmd-0` (in the tab) |
+| Zoom In | `containers-zoom-in` | `cmd-=` (in the tab) |
+| Zoom Out | `containers-zoom-out` | `cmd--` (in the tab) |
+| Lock Layout | `containers-lock` |  |
+| Reset Layout | `containers-reset-layout` |  |
+| Start | `container-start` |  |
+| Stop | `container-stop` |  |
+| Restart | `container-restart` |  |
+| Recreate | `container-recreate` |  |
+| Rebuild | `container-rebuild` |  |
+| Remove… | `container-remove` |  |
+| Show Logs | `container-logs` |  |
+| Open Shell | `container-shell` |  |
+| Open Port in Browser | `container-open-port` |  |
+| Open Compose File | `container-open-compose-file` |  |
+| Copy Name | `container-copy-name` |  |
+| Copy ID | `container-copy-id` |  |
+| Detail > Info, Stats, Env, Config | `container-info`, `container-stats`, `container-env`, `container-config` |  |
+| Compose Up | `compose-up` |  |
+| Compose Restart | `compose-restart` |  |
+| Compose Pull | `compose-pull` |  |
+| Compose Down… | `compose-down` |  |
+
 ### Window
 
 | Item | Action | Key on macOS |
@@ -331,6 +411,9 @@ commands are about what was clicked.
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A review | Comment on These Lines, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
+| A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
+| A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
+| The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
 | A terminal, or a terminal's tab | Copy, Paste, Clear; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
@@ -723,6 +806,9 @@ is where the action is in the menu bar, when it is there.
 | `spawn-task` | `alt-shift-t` | Run > Spawn Task… | Runs a task (asks which) |
 | `split-down` | `cmd-shift-\` | View > Editor Layout > Split Down | Splits the pane, the new one below |
 | `split-right` | `cmd-\` | View > Editor Layout > Split Right | Splits the pane, the new one on the right |
+| `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
+| `telemetry-export` |  | The telemetry panel's Export button | Writes everything measured to a JSON file and opens it |
+| `telemetry-reports` |  |  | Opens the telemetry panel on its Reports page |
 | `terminal-clear` | `cmd-k` (macOS), `ctrl-shift-k` (not macOS) |  | Clears the terminal |
 | `terminal-copy` | `cmd-c` (macOS), `ctrl-shift-c` (not macOS) |  | Copies the terminal's selection |
 | `terminal-page-down` | `shift-pagedown` |  | Scrolls the terminal down a page |
@@ -738,6 +824,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
+| `toggle-telemetry` |  | View > Telemetry | Shows or hides the telemetry panel |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
 | `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
@@ -758,6 +845,13 @@ is where the action is in the menu bar, when it is there.
 | `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
+| `voice-cancel` | `escape` while recording | Edit > Voice > Cancel Recording | Drops the recording, or the transcription under way |
+| `voice-command` | `ctrl-alt-c` | Edit > Voice > Voice Command | Starts a spoken command; again, stops and runs it. See [Voice input](voice-input.md) |
+| `voice-delete-models` |  | Edit > Voice > Delete Downloaded Voice Models… | Deletes the downloaded Whisper models (asks first) |
+| `voice-dictate` | `ctrl-alt-d` | Edit > Voice > Dictate | Starts dictating; again, stops and types what was said |
+| `voice-menu` |  |  | Opens the voice input menu of the status bar |
+| `voice-restart` |  | Edit > Voice > Restart the Voice Server | Starts `whisper-server` again |
+| `voice-stop` | `enter` while recording | Edit > Voice > Stop and Transcribe | Ends the recording and sends it |
 
 ## Limits
 

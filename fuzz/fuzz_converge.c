@@ -15,6 +15,7 @@ typedef struct Input {
 static u32 in_u8(Input *in) {
     return in->pos < in->len ? in->p[in->pos++] : 0;
 }
+
 static u32 in_u16(Input *in) {
     u32 hi = in_u8(in);
     return (hi << 8) | in_u8(in);

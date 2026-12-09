@@ -94,6 +94,7 @@ A context says where a binding applies. Wye works out the context from what has 
 | `completion` | The completion menu of the editor is open |
 | `ghost` | An inline completion is shown as grey text |
 | `prediction` | An edit prediction is shown |
+| `voice` | Voice input is recording |
 | `menu` | A context menu is open |
 | `tree` | The file tree |
 | `git` | The Git panel |
@@ -109,6 +110,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `console` | A SQL file or query console |
 | `grid` | A table or query result |
 | `grid-field` | The filter or ordering field of a grid |
+| `containers` | The Containers tab (the graph) |
+| `container` | A container's detail, in the dock |
 | `image` | An image or SVG picture |
 | `preview` | A Markdown preview |
 
@@ -121,16 +124,17 @@ Wye tries these steps in order and stops at the first that handles the key:
 1. A context menu is open: only `menu` bindings count. Any other key closes the menu.
 2. The completion menu is open in the editor: `completion` bindings.
 3. An inline completion is shown in the editor: `ghost` bindings.
-4. An edit prediction is shown in the editor: the `prediction` binding of the key, if it makes
+4. Voice input is recording: `voice` bindings (Enter stops, Escape drops the recording).
+5. An edit prediction is shown in the editor: the `prediction` binding of the key, if it makes
    sense where the cursor is: Tab without Alt still indents while the cursor is in the blanks
    at the start of a line.
-5. In a terminal tab: `terminal` bindings. Then, only while Command (the Super key outside
+6. In a terminal tab: `terminal` bindings. Then, only while Command (the Super key outside
    macOS) is held, every binding without a context. Any other key goes to the program running
    in the terminal.
-6. Some contexts first try their own bindings and then fall back to another context:
+7. Some contexts first try their own bindings and then fall back to another context:
    `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console` and
    `console` to `editor`.
-7. Otherwise: the bindings of the current context and the bindings without a context, in the
+8. Otherwise: the bindings of the current context and the bindings without a context, in the
    order of the table, your `keymap.json` first. The first match wins.
 
 The order of the default table matters where a key is bound both with and without a context.
@@ -169,6 +173,8 @@ context, an earlier row wins over a later one with the same key.
 | Key | Action | Note |
 | --- | --- | --- |
 | `f5` | `debug-start` |  |
+| `ctrl-alt-d` | `voice-dictate` | held: push-to-talk |
+| `ctrl-alt-c` | `voice-command` | held: push-to-talk |
 | `shift-f5` | `debug-stop` |  |
 | `f9` | `debug-toggle-breakpoint` |  |
 | `f10` | `debug-step-over` |  |
@@ -437,6 +443,13 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-cmd-down` | `prediction-accept-line` |  |
 | `escape` | `prediction-dismiss` |  |
 
+### voice
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `voice-stop` |  |
+| `escape` | `voice-cancel` |  |
+
 ### menu
 
 | Key | Action | Note |
@@ -606,6 +619,27 @@ context, an earlier row wins over a later one with the same key.
 | `enter` | `grid-view-value` |  |
 | `cmd-r` | `grid-refresh` |  |
 | `cmd-f` | `grid-filter` |  |
+
+### containers
+
+Typing filters the cards; while nothing is typed, `+`, `-` and `0` zoom in, zoom out and fit.
+See [Containers](containers.md).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `left` | `containers-left` |  |
+| `right` | `containers-right` |  |
+| `up` | `containers-up` |  |
+| `down` | `containers-down` |  |
+| `enter` | `containers-open` | The detail, then the logs |
+| `backspace` | `containers-erase` |  |
+| `escape` | `containers-escape` |  |
+| `cmd-=` | `containers-zoom-in` |  |
+| `cmd-shift-=` | `containers-zoom-in` |  |
+| `cmd--` | `containers-zoom-out` |  |
+| `cmd-0` | `containers-fit` |  |
+| `shift-f10` | `containers-context-menu` |  |
+| `cmd-r` | `containers-refresh` |  |
 
 ### grid-field
 

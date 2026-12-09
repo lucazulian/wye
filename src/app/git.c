@@ -186,6 +186,7 @@ static void status_done(void *arg) {
 
 static void status_work(void *arg) {
     StatusJob *j = arg;
+    u64 started = tel_now();
     j->arena = arena_new(0);
     GitResult top =
         git_run(j->arena, j->root, (const char *[]){"rev-parse", "--show-toplevel", NULL});
@@ -200,6 +201,8 @@ static void status_work(void *arg) {
                               (const char *[]){"status", "--porcelain=v2", "--branch", "-z",
                                                "--untracked-files=all", NULL});
         if (r.code == 0) git_parse_status(r.out, j->arena, &j->status);
+        tel_record_since(TEL_GIT, "status", started);
+        tel_gauge(TEL_GIT, "changed files", j->status.count);
     }
     pool_post_main(j->app->pool, status_done, j);
 }
@@ -899,9 +902,10 @@ void git_panel_draw(App *app, RectF area) {
             gfx_rect(r, (RectF){bx + px(app, 3), by + px(app, 5), px(app, 5), px(app, 2)},
                      g_theme.accent);
         char what = f.untracked ? '?' : f.conflict ? '!' : f.work != '.' ? f.work : f.index;
-        Color c = what == '!' || what == 'D' ? g_theme.bad
-                  : what == 'M'              ? g_theme.warn
-                                             : g_theme.good;
+        Color c = what == '!'   ? g_theme.bad
+                  : what == 'D' ? g_theme.git_deleted
+                  : what == 'M' ? g_theme.git_modified
+                                : g_theme.git_added;
         f32 x = bx + side + px(app, 8), base = y + px(app, 2) + m.baseline;
         draw_text(r, app->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
         x += m.space_width * 2;
@@ -978,8 +982,8 @@ Color git_tree_color(App *app, Str path, bool is_dir, Color normal) {
                    : str_eq(rel, path);
         if (hit)
             return f.conflict                      ? g_theme.bad
-                   : f.untracked || f.index == 'A' ? g_theme.good
-                                                   : g_theme.warn;
+                   : f.untracked || f.index == 'A' ? g_theme.git_added
+                                                   : g_theme.git_modified;
     }
     return normal;
 }

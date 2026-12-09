@@ -2,6 +2,7 @@
 
 #include "base/json.h"
 #include "platform/os.h"
+#include "workspace/project.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -56,19 +57,63 @@ void settings_default(Settings *s) {
     s->review.collapse_reviewed = true;
     s->review.file_list = true;
     s->review.comments = true;
+    s->telemetry.hang_ms = 2000;
+    s->telemetry.status_bar = true;
+    s->containers.stats = true;
+    s->containers.stats_interval_ms = 2000;
+    s->containers.show_stopped = true;
+    static const char *const masks[] = {"PASSWORD", "PASSWD", "SECRET",     "TOKEN",
+                                        "KEY",      "AUTH",   "CREDENTIAL", "PRIVATE"};
+    for (u32 i = 0; i < ARRAY_LEN(masks); i++)
+        copy_str(s->containers.mask_env[s->containers.mask_count++], 64, str_from_cstr(masks[i]));
     s->cursor_blink = true;
     s->cursor_width = 1.5f;
     s->ui_row_padding = 4;
     s->ui_radius = 4;
+    s->border_width = 1;
+    s->inactive_pane_opacity = 1;
+    s->show_wrap_guides = true;
     s->line_numbers = true;
-    s->highlight_current_line = true;
+    s->min_line_number_digits = 3;
+    s->gutter_folds = true;
+    s->gutter_runnables = true;
+    s->git_gutter = true;
+    s->vertical_scroll_margin = 3;
+    s->horizontal_scroll_margin = 4;
+    s->terminal_scrollback = 10000;
+    s->current_line_highlight = LINE_HIGHLIGHT_ALL;
     s->show_tab_bar = true;
     s->breadcrumbs = true;
     s->sticky_scroll = true;
     s->show_status_bar = true;
     s->scrollbar_width = 0;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
+    copy_str(s->theme_light, sizeof s->theme_light, S("wye-light"));
+    copy_str(s->theme_dark, sizeof s->theme_dark, S("wye-dark"));
+    copy_str(s->file_scan_exclusions, sizeof s->file_scan_exclusions,
+             S(PROJECT_DEFAULT_EXCLUSIONS));
 }
+
+// "file_scan_exclusions": ["**/.git", "node_modules/"], replacing the whole list, and
+// "file_scan_inclusions" the same way. A pattern
+// that does not fit is dropped rather than cut, since a shorter one would match other paths.
+static void read_exclusions(const JsonValue *v, char *out, usize cap) {
+    if (!v || v->type != JSON_ARRAY) return;
+    usize n = 0;
+    for (u32 i = 0; i < v->item_count; i++) {
+        const JsonValue *item = v->items[i];
+        if (item->type != JSON_STRING || !item->string.len) continue;
+        Str p = item->string;
+        if (str_find_char(p, '\n') != STR_NPOS || str_find_char(p, '\r') != STR_NPOS) continue;
+        if (n + p.len + 2 > cap) continue;
+        memcpy(out + n, p.ptr, p.len);
+        n += p.len;
+        out[n++] = '\n';
+    }
+    out[n] = 0;
+}
+
+static bool parse_color(Str s, u32 *out);
 
 static bool parse_color(Str s, u32 *out);
 
@@ -99,6 +144,51 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     if (font && font->type == JSON_STRING) copy_str(k->font, sizeof k->font, font->string);
 }
 
+// "telemetry": true, or { "metrics": true, "diagnostics": true, "hang_ms": 2000, ... }
+static void read_telemetry(const JsonValue *v, TelemetrySettings *t) {
+    if (v && v->type == JSON_BOOL) t->metrics = t->diagnostics = v->boolean;
+    if (!v || v->type != JSON_OBJECT) return;
+    t->metrics = json_bool(json_get(v, "metrics"), t->metrics);
+    t->diagnostics = json_bool(json_get(v, "diagnostics"), t->diagnostics);
+    t->status_bar = json_bool(json_get(v, "status_bar"), t->status_bar);
+    i64 hang = json_int(json_get(v, "hang_ms"), t->hang_ms);
+    t->hang_ms = hang <= 0 ? 0 : (u32)CLAMP(hang, 100, 600000);
+}
+
+static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback);
+
+// "containers": { "host": "", "stats": true, "stats_interval_ms": 2000, "actions": "all", ... }
+static void read_containers(const JsonValue *v, ContainersSettings *c) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *host = json_get(v, "host");
+    if (host && host->type == JSON_STRING) {
+        Str h = str_trim(host->string);
+        // Only a Unix socket: a host that is not one is refused and the previous one kept, so
+        // that a mistake never points Wye at a daemon over the network.
+        c->host_refused = h.len && !str_starts_with(h, S("unix://"));
+        if (!c->host_refused && h.len < sizeof c->host) copy_str(c->host, sizeof c->host, h);
+    }
+    c->stats = json_bool(json_get(v, "stats"), c->stats);
+    c->stats_interval_ms =
+        (u32)CLAMP(json_int(json_get(v, "stats_interval_ms"), c->stats_interval_ms), 1000, 30000);
+    const JsonValue *actions = json_get(v, "actions");
+    if (actions && actions->type == JSON_STRING) {
+        // An unknown value counts as the most careful one.
+        static const char *const names[] = {"all", "project", "none"};
+        c->actions = pick(actions, names, 3, CONTAINER_ACTIONS_NONE);
+    }
+    c->show_stopped = json_bool(json_get(v, "show_stopped"), c->show_stopped);
+    const JsonValue *mask = json_get(v, "mask_env");
+    if (mask && mask->type == JSON_ARRAY) {
+        c->mask_count = 0;
+        for (u32 i = 0; i < mask->item_count && c->mask_count < CONTAINERS_MASK_MAX; i++) {
+            const JsonValue *m = mask->items[i];
+            if (m->type != JSON_STRING || !m->string.len || m->string.len >= 64) continue;
+            copy_str(c->mask_env[c->mask_count++], 64, m->string);
+        }
+    }
+}
+
 // "review": { "base": "merge-base", "context": 3, ... }
 static void read_review(const JsonValue *v, ReviewSettings *r) {
     if (!v || v->type != JSON_OBJECT) return;
@@ -115,6 +205,127 @@ static void read_review(const JsonValue *v, ReviewSettings *r) {
     r->file_list = json_bool(json_get(v, "file_list"), r->file_list);
     r->comments = json_bool(json_get(v, "comments"), r->comments);
     r->guide = json_bool(json_get(v, "guide"), r->guide);
+}
+
+// { "font": "Inter", "font_size": 12 }: a font of its own for one part of the window.
+static void read_area_font(const JsonValue *v, AreaFont *f, f64 max_size) {
+    const JsonValue *font = json_get(v, "font");
+    if (font && font->type == JSON_STRING) copy_str(f->font, sizeof f->font, font->string);
+    const JsonValue *size = json_get(v, "font_size");
+    if (size && size->type == JSON_NUMBER)
+        f->size = size->number <= 0 ? 0 : (f32)CLAMP(size->number, 6, max_size);
+}
+
+// The index of s in names, or fallback.
+static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallback) {
+    for (u8 i = 0; v && v->type == JSON_STRING && i < count; i++)
+        if (str_eq(v->string, str_from_cstr(names[i]))) return i;
+    return fallback;
+}
+
+// The parts of the window that have settings of their own, as Zed groups them.
+static void read_areas(const JsonValue *root, Settings *s) {
+    // "tabs": { "font", "font_size", "file_icons", "git_status", "close_button", "indicator" }
+    const JsonValue *tabs = json_get(root, "tabs");
+    if (tabs && tabs->type == JSON_OBJECT) {
+        read_area_font(tabs, &s->tab_font, 48);
+        s->tab_icons = json_bool(json_get(tabs, "file_icons"), s->tab_icons);
+        s->tab_git_status = json_bool(json_get(tabs, "git_status"), s->tab_git_status);
+        static const char *const close[] = {"always", "hover", "hidden"};
+        s->tab_close_button = pick(json_get(tabs, "close_button"), close, 3, s->tab_close_button);
+        static const char *const close_side[] = {"right", "left"};
+        s->tab_close_position =
+            pick(json_get(tabs, "close_position"), close_side, 2, s->tab_close_position);
+        static const char *const indicator[] = {"top", "bottom", "none"};
+        s->tab_indicator = pick(json_get(tabs, "indicator"), indicator, 3, s->tab_indicator);
+    }
+    // "tab_bar": { "show": false }, as Zed writes "show_tab_bar".
+    const JsonValue *tab_bar = json_get(root, "tab_bar");
+    if (tab_bar && tab_bar->type == JSON_OBJECT)
+        s->show_tab_bar = json_bool(json_get(tab_bar, "show"), s->show_tab_bar);
+    // "gutter": { "line_numbers", "folds", "runnables", "min_line_number_digits" }
+    const JsonValue *gutter = json_get(root, "gutter");
+    if (gutter && gutter->type == JSON_OBJECT) {
+        s->line_numbers = json_bool(json_get(gutter, "line_numbers"), s->line_numbers);
+        s->gutter_folds = json_bool(json_get(gutter, "folds"), s->gutter_folds);
+        s->gutter_runnables = json_bool(json_get(gutter, "runnables"), s->gutter_runnables);
+        s->min_line_number_digits = (u32)CLAMP(
+            json_int(json_get(gutter, "min_line_number_digits"), s->min_line_number_digits), 1, 10);
+    }
+    // "git": { "git_gutter": "tracked_files" or "hide" }
+    const JsonValue *git = json_get(root, "git");
+    if (git && git->type == JSON_OBJECT) {
+        static const char *const git_gutter[] = {"hide", "tracked_files"};
+        s->git_gutter = pick(json_get(git, "git_gutter"), git_gutter, 2, s->git_gutter) != 0;
+    }
+    // "scrollbar": { "show": "auto" or "never" }; Zed's "always" and "system" are "auto".
+    const JsonValue *scrollbar = json_get(root, "scrollbar");
+    if (scrollbar && scrollbar->type == JSON_OBJECT) {
+        static const char *const show[] = {"auto", "never", "always", "system"};
+        u8 v = pick(json_get(scrollbar, "show"), show, 4, s->scrollbar_show);
+        s->scrollbar_show = v == SCROLLBAR_NEVER ? SCROLLBAR_NEVER : SCROLLBAR_AUTO;
+    }
+    s->relative_line_numbers =
+        json_bool(json_get(root, "relative_line_numbers"), s->relative_line_numbers);
+    s->vertical_scroll_margin = (u32)CLAMP(
+        json_int(json_get(root, "vertical_scroll_margin"), s->vertical_scroll_margin), 0, 32);
+    s->horizontal_scroll_margin = (u32)CLAMP(
+        json_int(json_get(root, "horizontal_scroll_margin"), s->horizontal_scroll_margin), 0, 32);
+    static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
+    s->scroll_beyond_last_line =
+        pick(json_get(root, "scroll_beyond_last_line"), beyond, 3, s->scroll_beyond_last_line);
+    // "file_tree": { "font", "font_size", "indent_size", "indent_guides" }
+    const JsonValue *tree = json_get(root, "file_tree");
+    if (tree && tree->type == JSON_OBJECT) {
+        read_area_font(tree, &s->tree_font, 48);
+        s->tree_indent = (f32)CLAMP(json_num(json_get(tree, "indent_size"), s->tree_indent), 0, 40);
+        s->tree_indent_guides = json_bool(json_get(tree, "indent_guides"), s->tree_indent_guides);
+    }
+    // "status_bar": { "show", "font", "font_size" }
+    const JsonValue *status = json_get(root, "status_bar");
+    if (status && status->type == JSON_OBJECT) {
+        read_area_font(status, &s->status_font, 48);
+        s->show_status_bar = json_bool(json_get(status, "show"), s->show_status_bar);
+    }
+    // "terminal": { "font", "font_size", "line_height" }
+    const JsonValue *term = json_get(root, "terminal");
+    if (term && term->type == JSON_OBJECT) {
+        read_area_font(term, &s->terminal_font, 72);
+        const JsonValue *lh = json_get(term, "line_height");
+        if (lh && lh->type == JSON_NUMBER)
+            s->terminal_line_height = lh->number <= 0 ? 0 : (f32)CLAMP(lh->number, 1.0, 3.0);
+        static const char *const cursor[] = {"block", "bar", "underline", "hollow"};
+        s->terminal_cursor = pick(json_get(term, "cursor_shape"), cursor, 4, s->terminal_cursor);
+        s->terminal_scrollback =
+            (u32)CLAMP(json_int(json_get(term, "max_scroll_history_lines"), s->terminal_scrollback),
+                       0, 100000);
+    }
+    // "active_pane_modifiers": { "border_size": 2, "inactive_opacity": 0.6 }
+    const JsonValue *pane = json_get(root, "active_pane_modifiers");
+    if (pane && pane->type == JSON_OBJECT) {
+        s->active_pane_border =
+            (f32)CLAMP(json_num(json_get(pane, "border_size"), s->active_pane_border), 0, 8);
+        s->inactive_pane_opacity = (f32)CLAMP(
+            json_num(json_get(pane, "inactive_opacity"), s->inactive_pane_opacity), 0.2, 1);
+    }
+    // "wrap_guides": [80, 100]: columns, in the order given; "show_wrap_guides": false hides them.
+    const JsonValue *guides = json_get(root, "wrap_guides");
+    if (guides && guides->type == JSON_ARRAY) {
+        s->wrap_guide_count = 0;
+        for (u32 i = 0; i < guides->item_count && s->wrap_guide_count < WRAP_GUIDES_MAX; i++)
+            if (guides->items[i]->type == JSON_NUMBER && guides->items[i]->number >= 1 &&
+                guides->items[i]->number <= 1000)
+                s->wrap_guides[s->wrap_guide_count++] = (u32)guides->items[i]->number;
+    }
+    s->show_wrap_guides = json_bool(json_get(root, "show_wrap_guides"), s->show_wrap_guides);
+    // "current_line_highlight": "none", "gutter", "line" or "all". The older
+    // "highlight_current_line": false keeps the number lit and drops the band.
+    const JsonValue *old = json_get(root, "highlight_current_line");
+    if (old && old->type == JSON_BOOL)
+        s->current_line_highlight = old->boolean ? LINE_HIGHLIGHT_ALL : LINE_HIGHLIGHT_GUTTER;
+    static const char *const highlight[] = {"none", "gutter", "line", "all"};
+    s->current_line_highlight =
+        pick(json_get(root, "current_line_highlight"), highlight, 4, s->current_line_highlight);
 }
 
 // "font_features": { "calt": false, "ss01": true, "cv05": 2 } or "calt=0,ss01";
@@ -172,6 +383,12 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
     read_review(json_get(root, "review"), &s->review);
+    read_telemetry(json_get(root, "telemetry"), &s->telemetry);
+    read_containers(json_get(root, "containers"), &s->containers);
+    read_exclusions(json_get(root, "file_scan_exclusions"), s->file_scan_exclusions,
+                    sizeof s->file_scan_exclusions);
+    read_exclusions(json_get(root, "file_scan_inclusions"), s->file_scan_inclusions,
+                    sizeof s->file_scan_inclusions);
     JsonValue *font = json_get(root, "font");
     if (font && font->type == JSON_STRING) copy_str(s->font, sizeof s->font, font->string);
     JsonValue *fallbacks = json_get(root, "font_fallbacks");
@@ -216,8 +433,6 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     if (side && side->type == JSON_STRING) s->sidebar_right = str_eq(side->string, S("right"));
     read_panel_positions(json_get(root, "panel_positions"), s->panel_dock);
     s->line_numbers = json_bool(json_get(root, "line_numbers"), s->line_numbers);
-    s->highlight_current_line =
-        json_bool(json_get(root, "highlight_current_line"), s->highlight_current_line);
     // "show_whitespace": "none", "selection", "boundary", "trailing" or "all"; true is "all".
     JsonValue *ws = json_get(root, "show_whitespace");
     static const char *const ws_modes[] = {"none", "selection", "boundary", "trailing", "all"};
@@ -229,7 +444,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->breadcrumbs = json_bool(json_get(root, "breadcrumbs"), s->breadcrumbs);
     s->sticky_scroll = json_bool(json_get(root, "sticky_scroll"), s->sticky_scroll);
     s->show_status_bar = json_bool(json_get(root, "show_status_bar"), s->show_status_bar);
-    // "ui": { "row_padding": 6, "radius": 0, "scrollbar_width": 10 }
+    read_areas(root, s);
+    // "ui": { "row_padding": 6, "radius": 0, "scrollbar_width": 10, "border_width": 1 }
     JsonValue *ui = json_get(root, "ui");
     if (ui && ui->type == JSON_OBJECT) {
         s->ui_row_padding =
@@ -237,6 +453,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         s->ui_radius = (f32)CLAMP(json_num(json_get(ui, "radius"), s->ui_radius), 0, 16);
         s->scrollbar_width =
             (f32)CLAMP(json_num(json_get(ui, "scrollbar_width"), s->scrollbar_width), 0, 24);
+        s->border_width = (f32)CLAMP(json_num(json_get(ui, "border_width"), s->border_width), 0, 8);
     }
     // "scroll": { "invert_vertical": true, "invert_horizontal": true }, or "invert": true for both.
     JsonValue *scroll = json_get(root, "scroll");
@@ -249,10 +466,34 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         s->scroll_invert_horizontal =
             json_bool(json_get(scroll, "invert_horizontal"), s->scroll_invert_horizontal);
     }
+    // "theme": "name", or { "mode": "system", "light": "wye-light", "dark": "wye-dark" }.
     JsonValue *theme = json_get(root, "theme");
-    if (theme && theme->type == JSON_STRING && theme->string.len)
+    if (theme && theme->type == JSON_STRING && theme->string.len) {
         copy_str(s->theme, sizeof s->theme, theme->string);
+        s->theme_mode = THEME_MODE_FIXED;
+    } else if (theme && theme->type == JSON_OBJECT) {
+        const JsonValue *light = json_get(theme, "light"), *dark = json_get(theme, "dark");
+        if (light && light->type == JSON_STRING && light->string.len)
+            copy_str(s->theme_light, sizeof s->theme_light, light->string);
+        if (dark && dark->type == JSON_STRING && dark->string.len)
+            copy_str(s->theme_dark, sizeof s->theme_dark, dark->string);
+        static const char *const modes[] = {"system", "light", "dark"};
+        s->theme_mode = (u8)(pick(json_get(theme, "mode"), modes, 3, 0) + THEME_MODE_SYSTEM);
+    }
     return true;
+}
+
+const char *settings_theme_name(const Settings *s, bool dark_system) {
+    switch (s->theme_mode) {
+    case THEME_MODE_SYSTEM:
+        return dark_system ? s->theme_dark : s->theme_light;
+    case THEME_MODE_LIGHT:
+        return s->theme_light;
+    case THEME_MODE_DARK:
+        return s->theme_dark;
+    default:
+        return s->theme;
+    }
 }
 
 bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error) {
@@ -341,6 +582,24 @@ static const u32 k_dark[THEME_COLOR_COUNT] = {
     [THEME_syn_strong] = 0xbf956aff,
     [THEME_syn_link] = 0x73ade9ff,
     [THEME_syn_literal] = 0xa1c181ff,
+    [THEME_graph_background] = 0x1e2127ff,
+    [THEME_graph_dot] = 0xffffff17,
+    [THEME_graph_box0] = 0xe06c75ff,
+    [THEME_graph_box1] = 0x98c379ff,
+    [THEME_graph_box2] = 0x61afefff,
+    [THEME_graph_box3] = 0xc678ddff,
+    [THEME_graph_box4] = 0xe5c07bff,
+    [THEME_graph_box5] = 0x56b6c2ff,
+    [THEME_link_database] = 0x61afefff,
+    [THEME_link_cache] = 0xf0a35eff,
+    [THEME_link_broker] = 0xc678ddff,
+    [THEME_link_proxy] = 0x98c379ff,
+    [THEME_link_other] = 0x878a98ff,
+    [THEME_container_running] = 0x98c379ff,
+    [THEME_container_restarting] = 0xe5c07bff,
+    [THEME_container_stopped] = 0xe06c75ff,
+    [THEME_meter_cpu] = 0xe5c07bff,
+    [THEME_meter_memory] = 0xc678ddff,
 };
 
 static const u32 k_light[THEME_COLOR_COUNT] = {
@@ -394,7 +653,93 @@ static const u32 k_light[THEME_COLOR_COUNT] = {
     [THEME_syn_strong] = 0xc18401ff,
     [THEME_syn_link] = 0x0184bcff,
     [THEME_syn_literal] = 0x50a14fff,
+    [THEME_graph_background] = 0xf3f4f6ff,
+    [THEME_graph_dot] = 0x0000001f,
+    [THEME_graph_box0] = 0xd03a3aff,
+    [THEME_graph_box1] = 0x2a9d4aff,
+    [THEME_graph_box2] = 0x1d6fe0ff,
+    [THEME_graph_box3] = 0x7048e8ff,
+    [THEME_graph_box4] = 0xb7791fff,
+    [THEME_graph_box5] = 0x1098adff,
+    [THEME_link_database] = 0x1d6fe0ff,
+    [THEME_link_cache] = 0xe67700ff,
+    [THEME_link_broker] = 0x7048e8ff,
+    [THEME_link_proxy] = 0x2f9e44ff,
+    [THEME_link_other] = 0x8a929bff,
+    [THEME_container_running] = 0x2a9d4aff,
+    [THEME_container_restarting] = 0xb7791fff,
+    [THEME_container_stopped] = 0xd03a3aff,
+    [THEME_meter_cpu] = 0xb7791fff,
+    [THEME_meter_memory] = 0x7048e8ff,
 };
+
+// Derived colors and the color each follows, at alpha percent of its opacity. A parent comes
+// before its children.
+static const struct {
+    u8 color, from, alpha;
+} k_derived[] = {
+    {THEME_tab_bar, THEME_tab_inactive, 100},
+    {THEME_tab_active_text, THEME_text, 100},
+    {THEME_tab_inactive_text, THEME_dim, 100},
+    {THEME_tab_border, THEME_gutter_line, 100},
+    {THEME_tab_indicator, THEME_accent, 100},
+    {THEME_pane_divider, THEME_panel_border, 100},
+    {THEME_pane_focused_border, THEME_accent, 100},
+    {THEME_sidebar_border, THEME_panel_border, 100},
+    {THEME_tree_indent_guide, THEME_panel_border, 100},
+    {THEME_tree_selection, THEME_selection, 100},
+    {THEME_tree_open_file, THEME_line_highlight, 100},
+    {THEME_status_bar, THEME_panel, 100},
+    {THEME_status_bar_border, THEME_gutter_line, 100},
+    {THEME_status_bar_text, THEME_inlay, 100},
+    {THEME_popup, THEME_panel, 100},
+    {THEME_popup_border, THEME_panel_border, 100},
+    {THEME_gutter_background, THEME_background, 100},
+    {THEME_line_number, THEME_dim, 100},
+    {THEME_line_number_active, THEME_text, 100},
+    {THEME_whitespace, THEME_dim, 75},
+    {THEME_wrap_guide, THEME_gutter_line, 100},
+    {THEME_git_added, THEME_good, 100},
+    {THEME_git_modified, THEME_warn, 100},
+    {THEME_git_deleted, THEME_bad, 100},
+    {THEME_diagnostic_error, THEME_bad, 100},
+    {THEME_diagnostic_warning, THEME_warn, 100},
+    {THEME_diagnostic_info, THEME_dim, 100},
+    {THEME_diagnostic_hint, THEME_dim, 100},
+    {THEME_terminal_background, THEME_background, 100},
+    {THEME_terminal_foreground, THEME_text, 100},
+    {THEME_terminal_ansi_black, THEME_tab_inactive, 100},
+    {THEME_terminal_ansi_red, THEME_bad, 100},
+    {THEME_terminal_ansi_green, THEME_good, 100},
+    {THEME_terminal_ansi_yellow, THEME_warn, 100},
+    {THEME_terminal_ansi_blue, THEME_accent, 100},
+    {THEME_terminal_ansi_magenta, THEME_syn_keyword, 100},
+    {THEME_terminal_ansi_cyan, THEME_syn_operator, 100},
+    {THEME_terminal_ansi_white, THEME_text, 100},
+    {THEME_terminal_ansi_bright_black, THEME_dim, 100},
+    {THEME_terminal_ansi_bright_red, THEME_terminal_ansi_red, 100},
+    {THEME_terminal_ansi_bright_green, THEME_terminal_ansi_green, 100},
+    {THEME_terminal_ansi_bright_yellow, THEME_terminal_ansi_yellow, 100},
+    {THEME_terminal_ansi_bright_blue, THEME_terminal_ansi_blue, 100},
+    {THEME_terminal_ansi_bright_magenta, THEME_terminal_ansi_magenta, 100},
+    {THEME_terminal_ansi_bright_cyan, THEME_terminal_ansi_cyan, 100},
+    {THEME_terminal_ansi_bright_white, THEME_terminal_ansi_white, 100},
+};
+
+u32 theme_color_parent(u32 index) {
+    for (usize i = 0; i < ARRAY_LEN(k_derived); i++)
+        if (k_derived[i].color == index) return k_derived[i].from;
+    return THEME_COLOR_COUNT;
+}
+
+void theme_resolve(ThemeSpec *t) {
+    for (usize i = 0; i < ARRAY_LEN(k_derived); i++) {
+        if (t->named[k_derived[i].color]) continue;
+        u32 c = t->colors[k_derived[i].from];
+        u32 alpha = (c & 0xff) * k_derived[i].alpha / 100;
+        t->colors[k_derived[i].color] = (c & 0xffffff00u) | alpha;
+    }
+}
 
 bool theme_builtin(ThemeSpec *t, Str name) {
     const u32 *src = NULL;
@@ -406,6 +751,10 @@ bool theme_builtin(ThemeSpec *t, Str name) {
     memset(t, 0, sizeof *t);
     copy_str(t->name, sizeof t->name, name);
     memcpy(t->colors, src, sizeof t->colors);
+    // The built-in tables give every color but the derived ones.
+    memset(t->named, 1, sizeof t->named);
+    for (usize i = 0; i < ARRAY_LEN(k_derived); i++) t->named[k_derived[i].color] = false;
+    theme_resolve(t);
     return true;
 }
 
@@ -510,7 +859,10 @@ static bool theme_apply_json(ThemeSpec *next, const JsonValue *root, bool flat, 
                                      STR_ARG(key));
                 return false;
             }
-            if (c < THEME_COLOR_COUNT) next->colors[c] = value;
+            if (c < THEME_COLOR_COUNT) {
+                next->colors[c] = value;
+                next->named[c] = true;
+            }
         }
     }
     return true;

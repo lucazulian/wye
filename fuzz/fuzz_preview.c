@@ -4,6 +4,7 @@
 #include "base/png.h"
 #include "base/utf8.h"
 #include "text/markdown.h"
+#include "text/markdown_cells.h"
 
 #include <stdlib.h>
 
@@ -29,6 +30,26 @@ static void check_markdown(Str text) {
         if (b->kind == MD_HEADING) ASSERT(utf8_valid(markdown_slug(a, b->text)));
     }
     array_free(&blocks);
+    // The same on a grid: rows that fit it, with their runs inside them.
+    u32 cols = 8 + (u32)(text.len * 7 % 90);
+    MdCells cells = {0};
+    markdown_cells(a, text, cols, &cells);
+    for (usize i = 0; i < cells.rows.len; i++) {
+        const MdCellRow *r = &cells.rows.items[i];
+        ASSERT(utf8_valid(r->text) && str_find_char(r->text, '\n') == STR_NPOS);
+        ASSERT(markdown_cells_width(r->text) <= cols && r->pad <= r->text.len);
+        u32 at = 0;
+        for (u32 k = 0; k < r->run_count; k++) {
+            ASSERT(r->runs[k].from >= at && r->runs[k].to > r->runs[k].from);
+            at = r->runs[k].to;
+        }
+        ASSERT(at <= r->text.len);
+        if (r->kind != MDC_CODE) continue;
+        Str code = cells.codes.items[r->code].text;
+        ASSERT(r->code < cells.codes.len && r->code_at + (r->text.len - r->pad) <= code.len);
+    }
+    ASSERT(utf8_valid(markdown_cells_text(a, &cells)));
+    markdown_cells_free(&cells);
     arena_free(a);
 }
 
