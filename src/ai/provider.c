@@ -23,7 +23,11 @@ static void copy(char *out, usize cap, Str s) {
 
 void ai_config_default(AiConfig *c) {
     char *key = c->api_key;
-    *c = (AiConfig){.provider = AI_ANTHROPIC, .refusal_fallback = true, .max_tokens = 64000};
+    *c = (AiConfig){.provider = AI_ANTHROPIC,
+                    .refusal_fallback = true,
+                    .max_tokens = 64000,
+                    .notify = true,
+                    .notify_sound = AI_SOUND_NEVER};
     c->api_key = key;
     snprintf(c->model, sizeof c->model, "claude-fable-5-2");
     snprintf(c->completion_model, sizeof c->completion_model, "claude-haiku-5-5");
@@ -67,6 +71,10 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
     c->refusal_fallback = json_bool(json_get(ai, "refusal_fallback"), true);
     i64 max = json_int(json_get(ai, "max_tokens"), 0);
     if (max >= 256 && max <= 128000) c->max_tokens = (u32)max;
+    c->notify = json_bool(json_get(ai, "notify"), true);
+    Str sound = json_str(json_get(ai, "notify_sound"), S(""));
+    if (str_eq(sound, S("when_hidden"))) c->notify_sound = AI_SOUND_WHEN_HIDDEN;
+    if (str_eq(sound, S("always"))) c->notify_sound = AI_SOUND_ALWAYS;
     // The key: from the environment, and from nowhere else.
     free(c->api_key);
     c->api_key = NULL;
@@ -505,8 +513,8 @@ static void anthropic_event(ModelStream *s, const JsonValue *v) {
         }
     } else if (str_eq(type, S("content_block_delta"))) {
         i64 index = json_int(json_get(v, "index"), -1);
-        AiPartial *p = index >= 0 && (usize)index < s->partials.len ? &s->partials.items[index]
-                                                                     : NULL;
+        AiPartial *p =
+            index >= 0 && (usize)index < s->partials.len ? &s->partials.items[index] : NULL;
         const JsonValue *delta = json_get(v, "delta");
         Str kind = json_str(json_get(delta, "type"), S(""));
         // Every kind of delta is output: text, a tool's input, thinking.
@@ -734,8 +742,7 @@ static void set_error(ModelCall *c, const char *fmt, ...) {
     va_end(ap);
     // Whatever the other side echoes, the key is not repeated.
     usize n = c->secret ? strlen(c->secret) : 0;
-    for (char *at = n >= 4 ? strstr(c->error, c->secret) : NULL; at;
-         at = strstr(at, c->secret))
+    for (char *at = n >= 4 ? strstr(c->error, c->secret) : NULL; at; at = strstr(at, c->secret))
         memset(at, '*', n);
     for (char *p = c->error; *p; p++)
         if ((u8)*p < ' ') *p = ' ';
@@ -765,7 +772,8 @@ bool model_call_poll(ModelCall *c) {
         } else if (status != 200) {
             ArenaMark scratch = scratch_begin(NULL);
             const JsonValue *v = json_parse(scratch.arena, buf_str(&c->refused), NULL);
-            Str why = json_str(json_path(v, "error.message"), json_str(json_get(v, "error"), S("")));
+            Str why =
+                json_str(json_path(v, "error.message"), json_str(json_get(v, "error"), S("")));
             set_error(c, "the service answered %d%s%.*s", status, why.len ? ": " : "",
                       (int)MIN(why.len, 400), why.ptr);
             scratch_end(scratch);

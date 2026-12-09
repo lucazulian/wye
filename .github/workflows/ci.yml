@@ -39,7 +39,7 @@ jobs:
       - name: Build and test (ASan+UBSan, then TSan)
         run: make test WERROR=${{ matrix.werror }}
 
-  # The full build, including the SDL3 / OpenGL / FreeType / HarfBuzz application.
+  # The full build, including the SDL3 / Metal / FreeType / HarfBuzz application.
   macos:
     name: macOS
     runs-on: macos-15
@@ -56,6 +56,40 @@ jobs:
         run: |
           cmake --preset release -DWYE_APP=ON -DWYE_WERROR=ON
           cmake --build build/release
+      # macOS draws with Metal, and Linux builds no window here: this is the
+      # only place the OpenGL renderer is compiled.
+      - name: Build the application with the OpenGL renderer
+        run: |
+          cmake --preset release -B build/opengl -DWYE_APP=ON -DWYE_WERROR=ON -DWYE_RENDERER=OPENGL
+          cmake --build build/opengl --target wye
+
+  # The lines a pull request or a push changes must be clang-formatted. Only those:
+  # the tree is not formatted uniformly.
+  format:
+    name: Format
+    if: github.event_name == 'pull_request' || github.event_name == 'push'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+      # Pinned to the major version developers install, so both format alike.
+      # The package also brings git-clang-format.
+      - name: Install clang-format
+        run: |
+          python3 -m venv "$RUNNER_TEMP/clang-format"
+          "$RUNNER_TEMP/clang-format/bin/pip" install clang-format==23.1.5
+          echo "$RUNNER_TEMP/clang-format/bin" >> "$GITHUB_PATH"
+      - name: Check the changed lines
+        env:
+          BASE: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || github.event.before }}
+        run: |
+          # The first push of a branch has no commit before it.
+          if [ -z "$BASE" ] || [ -z "${BASE//0/}" ]; then
+            echo "No base commit to compare with."
+            exit 0
+          fi
+          make format-check BASE="$BASE"
 
   # Coverage-guided fuzzing with libFuzzer, a minute per target.
   fuzz:

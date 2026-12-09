@@ -70,8 +70,7 @@ bool http_parse_url(Str url, HttpUrl *out) {
             if (!port.len) return false;
         }
     }
-    if (!host.len || host.len >= sizeof out->host || path.len + 1 >= sizeof out->path)
-        return false;
+    if (!host.len || host.len >= sizeof out->host || path.len + 1 >= sizeof out->path) return false;
     u32 number = out->https ? 443 : 80;
     if (port.len) {
         number = 0;
@@ -331,8 +330,8 @@ bool http_parser_finish(HttpParser *p) {
     if (p->state == HTTP_BODY_CLOSE) p->state = HTTP_DONE;
     if (p->state == HTTP_DONE) return true;
     if (p->state != HTTP_FAILED)
-        fail(p, p->state == HTTP_HEAD && !p->head.len ? "no response"
-                                                      : "the response was cut short");
+        fail(p,
+             p->state == HTTP_HEAD && !p->head.len ? "no response" : "the response was cut short");
     return false;
 }
 
@@ -568,7 +567,8 @@ static int connect_unix(HttpCall *c, char *err, usize cap) {
         close(s);
         errno = last;
     }
-    if (!cancelled(c)) snprintf(err, cap, "cannot connect to %s: %s", c->unix_socket, strerror(errno));
+    if (!cancelled(c))
+        snprintf(err, cap, "cannot connect to %s: %s", c->unix_socket, strerror(errno));
     return -1;
 }
 
@@ -611,8 +611,7 @@ static int connect_to(HttpCall *c, char *err, usize cap) {
     }
     freeaddrinfo(list);
     if (fd < 0 && !cancelled(c))
-        snprintf(err, cap, "cannot connect to %s:%u: %s", c->url.host, c->url.port,
-                 strerror(last));
+        snprintf(err, cap, "cannot connect to %s:%u: %s", c->url.host, c->url.port, strerror(last));
     return fd;
 }
 
@@ -632,9 +631,21 @@ static void *call_thread(void *arg) {
     if (c->curl) {
         // -q first: the person's own curl configuration must not change what
         // comes out. The request itself arrives on stdin.
-        char *argv[] = {"curl", "-q", "--http1.1", "--raw", "-i", "-sS", "-N",
-                        "--suppress-connect-headers", "--connect-timeout", "30",
-                        "--proto", "=http,https", "-K", "-", NULL};
+        char *argv[] = {"curl",
+                        "-q",
+                        "--http1.1",
+                        "--raw",
+                        "-i",
+                        "-sS",
+                        "-N",
+                        "--suppress-connect-headers",
+                        "--connect-timeout",
+                        "30",
+                        "--proto",
+                        "=http,https",
+                        "-K",
+                        "-",
+                        NULL};
         AiChild child;
         AiSpawn spec = {.argv = argv, .pipe_stderr = true, .extra_input = c->body.len > 0};
         if (!ai_spawn(&spec, &child)) {
@@ -679,7 +690,8 @@ static void *call_thread(void *arg) {
             snprintf(err, sizeof err, "no answer for %u seconds", c->idle_ms / 1000);
             break;
         }
-        struct pollfd p[3] = {{c->wake_r, POLLIN, 0}, {room ? rfd : -1, POLLIN, 0}, {efd, POLLIN, 0}};
+        struct pollfd p[3] = {
+            {c->wake_r, POLLIN, 0}, {room ? rfd : -1, POLLIN, 0}, {efd, POLLIN, 0}};
         int n = poll(p, 3, room ? (int)(c->idle_ms - quiet_ms) : 20);
         if (n < 0 && errno != EINTR) break;
         if (n <= 0) continue;

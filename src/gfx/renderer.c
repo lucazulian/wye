@@ -1,49 +1,24 @@
-#include "gfx/gfx.h"
+// The OpenGL backend of gfx.h. Needs a current OpenGL 3.3 core context, which
+// the window makes; the window also shows the frame, in window_swap.
+#include "gfx/batch.h"
 
-#include "base/array.h"
 #include "gfx/gl.h"
 
 #include <stdio.h>
 #include <stdlib.h>
-
-// Both primitives use the same instance layout: four vec4 attributes.
-//   rect:  xywh | fill | border color | radius, border width, -, -
-//   glyph: xywh | atlas uv xywh | tint | is_color, -, -, -
-typedef struct Instance {
-    f32 rect[4];
-    f32 a[4];
-    f32 b[4];
-    f32 c[4];
-} Instance;
-
-typedef enum BatchKind { BATCH_RECT, BATCH_GLYPH } BatchKind;
-
-typedef struct Batch {
-    BatchKind kind;
-    u32 first, count;
-    bool clipped;
-    RectF clip;
-    GLuint texture; // glyphs: 0 for the atlas
-} Batch;
+#include <string.h>
 
 typedef struct Pipeline {
     GLuint program;
     GLuint vao, vbo;
     GLint u_viewport, u_atlas_size, u_atlas;
-    Array(Instance) instances;
 } Pipeline;
 
 struct Renderer {
-    Pipeline pipes[2];
-    Array(Batch) batches;
+    DrawList list;
+    Pipeline pipes[BATCH_KINDS];
     GLuint atlas_tex;
     int atlas_w, atlas_h;
-    int width, height;
-    bool clipped;
-    RectF clip;
-    GLuint texture; // for the next instance
-    f32 radius_scale; // 0 until set: 1
-    GfxStats stats;
 };
 
 static const char *k_vertex_common =
@@ -175,7 +150,8 @@ static bool pipeline_init(Pipeline *p, const char *vs_body, const char *fs) {
     return true;
 }
 
-Renderer *gfx_new(void) {
+Renderer *gfx_new(void *surface) {
+    UNUSED(surface);
     Renderer *r = calloc(1, sizeof *r);
     ASSERT(r);
     if (!pipeline_init(&r->pipes[BATCH_RECT], k_rect_vs, k_rect_fs) ||
@@ -194,75 +170,26 @@ Renderer *gfx_new(void) {
 
 void gfx_free(Renderer *r) {
     if (!r) return;
-    for (int i = 0; i < 2; i++) {
+    for (int i = 0; i < BATCH_KINDS; i++) {
         glDeleteProgram(r->pipes[i].program);
         glDeleteBuffers(1, &r->pipes[i].vbo);
         glDeleteVertexArrays(1, &r->pipes[i].vao);
-        array_free(&r->pipes[i].instances);
     }
     glDeleteTextures(1, &r->atlas_tex);
-    array_free(&r->batches);
+    draw_list_free(&r->list);
     free(r);
 }
 
 void gfx_begin(Renderer *r, int width, int height, Color clear) {
-    r->width = width;
-    r->height = height;
-    r->clipped = false;
-    r->stats = (GfxStats){0};
-    array_clear(&r->batches);
-    array_clear(&r->pipes[0].instances);
-    array_clear(&r->pipes[1].instances);
+    draw_list_begin(&r->list, width, height);
     glViewport(0, 0, width, height);
     glDisable(GL_SCISSOR_TEST);
     glClearColor(clear.r, clear.g, clear.b, 1.0f);
     glClear(GL_COLOR_BUFFER_BIT);
 }
 
-static bool same_clip(const Renderer *r, const Batch *b) {
-    if (b->clipped != r->clipped) return false;
-    return !b->clipped || memcmp(&b->clip, &r->clip, sizeof(RectF)) == 0;
-}
-
-static void push_instance(Renderer *r, BatchKind kind, Instance inst) {
-    Pipeline *p = &r->pipes[kind];
-    Batch *last = r->batches.len ? &array_last(&r->batches) : NULL;
-    if (!last || last->kind != kind || !same_clip(r, last) || last->texture != r->texture) {
-        Batch b = {kind, (u32)p->instances.len, 0, r->clipped, r->clip, r->texture};
-        array_push(&r->batches, b);
-        last = &array_last(&r->batches);
-    }
-    array_push(&p->instances, inst);
-    last->count++;
-}
-
-void gfx_rect_styled(Renderer *r, RectF rect, Color fill, f32 radius, f32 border_width,
-                     Color border) {
-    if (rect.w <= 0 || rect.h <= 0) return;
-    if (r->radius_scale > 0) radius *= r->radius_scale - 1;
-    Instance inst = {{rect.x, rect.y, rect.w, rect.h},
-                     {fill.r, fill.g, fill.b, fill.a},
-                     {border.r, border.g, border.b, border.a},
-                     {radius, border_width, 0, 0}};
-    push_instance(r, BATCH_RECT, inst);
-    r->stats.rects++;
-}
-
-void gfx_set_radius_scale(Renderer *r, f32 scale) {
-    r->radius_scale = MAX(scale, 0) + 1; // stored plus one, so that zero means unset
-}
-
-void gfx_rect(Renderer *r, RectF rect, Color fill) {
-    gfx_rect_styled(r, rect, fill, 0, 0, fill);
-}
-
-void gfx_glyph(Renderer *r, f32 x, f32 y, f32 w, f32 h, f32 u, f32 v, Color tint, bool color) {
-    Instance inst = {{x, y, w, h},
-                     {u, v, w, h},
-                     {tint.r, tint.g, tint.b, tint.a},
-                     {color ? 1.0f : 0.0f, 0, 0, 0}};
-    push_instance(r, BATCH_GLYPH, inst);
-    r->stats.glyphs++;
+DrawList *gfx_draw_list(Renderer *r) {
+    return &r->list;
 }
 
 u32 gfx_texture_new(Renderer *r, const u8 *rgba, int width, int height) {
@@ -289,19 +216,6 @@ void gfx_texture_free(Renderer *r, u32 texture) {
     if (tex) glDeleteTextures(1, &tex);
 }
 
-void gfx_image(Renderer *r, u32 texture, RectF rect) {
-    if (!texture) return;
-    Instance inst = {{rect.x, rect.y, rect.w, rect.h}, {0, 0, 1, 1}, {1, 1, 1, 1}, {1, 0, 0, 0}};
-    r->texture = texture;
-    push_instance(r, BATCH_GLYPH, inst);
-    r->texture = 0;
-}
-
-void gfx_clip(Renderer *r, const RectF *rect) {
-    r->clipped = rect != NULL;
-    if (rect) r->clip = *rect;
-}
-
 void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1) {
     glBindTexture(GL_TEXTURE_2D, r->atlas_tex);
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
@@ -324,26 +238,26 @@ void gfx_end(Renderer *r) {
     glActiveTexture(GL_TEXTURE0);
     glBindTexture(GL_TEXTURE_2D, r->atlas_tex);
 
-    for (int i = 0; i < 2; i++) {
-        Pipeline *p = &r->pipes[i];
-        if (p->instances.len == 0) continue;
-        glBindBuffer(GL_ARRAY_BUFFER, p->vbo);
-        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(p->instances.len * sizeof(Instance)),
-                     p->instances.items, GL_STREAM_DRAW);
+    DrawList *list = &r->list;
+    for (int i = 0; i < BATCH_KINDS; i++) {
+        if (list->instances[i].len == 0) continue;
+        glBindBuffer(GL_ARRAY_BUFFER, r->pipes[i].vbo);
+        glBufferData(GL_ARRAY_BUFFER, (GLsizeiptr)(list->instances[i].len * sizeof(Instance)),
+                     list->instances[i].items, GL_STREAM_DRAW);
     }
 
-    for (usize i = 0; i < r->batches.len; i++) {
-        const Batch *b = &r->batches.items[i];
+    for (usize i = 0; i < list->batches.len; i++) {
+        const Batch *b = &list->batches.items[i];
         Pipeline *p = &r->pipes[b->kind];
         if (b->clipped) {
             glEnable(GL_SCISSOR_TEST);
-            glScissor((GLint)b->clip.x, (GLint)((f32)r->height - b->clip.y - b->clip.h),
+            glScissor((GLint)b->clip.x, (GLint)((f32)list->height - b->clip.y - b->clip.h),
                       (GLsizei)MAX(b->clip.w, 0), (GLsizei)MAX(b->clip.h, 0));
         } else {
             glDisable(GL_SCISSOR_TEST);
         }
         glUseProgram(p->program);
-        glUniform2f(p->u_viewport, (f32)r->width, (f32)r->height);
+        glUniform2f(p->u_viewport, (f32)list->width, (f32)list->height);
         if (b->kind == BATCH_GLYPH) {
             // A texture's coordinates run from 0 to 1, the atlas's are texels.
             glBindTexture(GL_TEXTURE_2D, b->texture ? b->texture : r->atlas_tex);
@@ -359,29 +273,31 @@ void gfx_end(Renderer *r) {
             glVertexAttribPointer(a, 4, GL_FLOAT, GL_FALSE, sizeof(Instance),
                                   (const void *)(base + a * 4 * sizeof(f32)));
         glDrawArraysInstanced(GL_TRIANGLE_STRIP, 0, 4, (GLsizei)b->count);
-        r->stats.draw_calls++;
+        list->stats.draw_calls++;
     }
     glBindVertexArray(0);
     glDisable(GL_SCISSOR_TEST);
 }
 
-void gfx_finish(void) {
+void gfx_finish(Renderer *r) {
+    UNUSED(r);
     glFinish();
 }
 
-GfxStats gfx_stats(const Renderer *r) {
-    return r->stats;
+void gfx_present(Renderer *r) {
+    UNUSED(r); // the window owns the back buffer: window_swap shows it
 }
 
 void gfx_read_pixels(Renderer *r, u8 *out) {
-    usize row = (usize)r->width * 4;
-    u8 *tmp = malloc(row * (usize)r->height);
+    int width = r->list.width, height = r->list.height;
+    usize row = (usize)width * 4;
+    u8 *tmp = malloc(row * (usize)height);
     ASSERT(tmp);
     glPixelStorei(GL_PACK_ALIGNMENT, 1);
     glReadBuffer(GL_BACK);
-    glReadPixels(0, 0, r->width, r->height, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
+    glReadPixels(0, 0, width, height, GL_RGBA, GL_UNSIGNED_BYTE, tmp);
     // OpenGL returns the bottom row first.
-    for (int y = 0; y < r->height; y++)
-        memcpy(out + (usize)y * row, tmp + (usize)(r->height - 1 - y) * row, row);
+    for (int y = 0; y < height; y++)
+        memcpy(out + (usize)y * row, tmp + (usize)(height - 1 - y) * row, row);
     free(tmp);
 }

@@ -38,7 +38,8 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
 | `make app` | macOS: `build/Wye.app` |
-| `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz` |
+| `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
+| `make format-check BASE=main` | Fails if lines changed since `BASE` (uncommitted included) are not clang-formatted; CI runs it |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` |
 
 Application checks, each driving the real editor hidden, with a scripted input file from
@@ -75,32 +76,37 @@ Checks that need something outside the repository:
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
-Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`).
+Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`),
+`WYE_RENDERER` (`AUTO`/`METAL`/`OPENGL`; `AUTO` is Metal on macOS and OpenGL elsewhere).
 `make ... WERROR=ON` turns warnings into errors, as CI does.
 
 Dependencies: a C11 compiler, CMake 3.20+, Ninja and OpenSSL 3 (`libssl-dev` or
 `openssl-devel` on Linux; on macOS Homebrew's `openssl@3`, which CMake takes even when a newer
 `openssl` is linked, unless `OPENSSL_ROOT_DIR` names another). The graphical application also
-needs SDL3, FreeType, HarfBuzz and OpenGL
+needs SDL3, FreeType, HarfBuzz and, except on macOS, where it draws with Metal, OpenGL
 (`brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz`); without them only the
 headless modules and tests are built, silently. tree-sitter and the grammars are vendored.
-`clang-format` is a separate install.
+`clang-format` is required to work on Wye: it is not needed to build, but every change is
+formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubuntu,
+`clang-tools-extra` on Fedora).
 
 ### What to run before calling a change done
 
-1. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
+1. The changed lines formatted with `clang-format`: `make format-check` passes (see C
+   conventions). CI fails otherwise.
+2. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
    warning is a failure there: check with `make WERROR=ON` when in doubt.
-2. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
-3. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
+3. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
+4. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
    shows. These need a window server (macOS desktop session); they cannot run on a headless
    Linux box.
-4. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
+5. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
    for example `cmake --build build/sanopt --target fuzz_json && build/sanopt/fuzz_json --seconds 30`
    (`make sanopt` first if `build/sanopt` does not exist).
-5. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
+6. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
-6. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
-7. The feature's file in `documentation/` says what the code now does (see Documentation).
+7. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
+8. The feature's file in `documentation/` says what the code now does (see Documentation).
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -113,7 +119,7 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless)
                tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
-               cocoa.m: the only Objective-C file (macOS menu bar, Trash)
+               cocoa.m: Objective-C (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
                multibuffer, search, Markdown parsing
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
@@ -131,7 +137,8 @@ src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14)
-src/gfx        OpenGL 3.3 renderer (only renderer.c talks to GL), fonts, shaping, glyph atlas
+src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
+               (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
 tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
 tests/app      input scripts and expected files for the smoke targets
@@ -162,7 +169,7 @@ wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
 wye_ai <- wye_predict
 wye_language <- wye_debug
 wye_os <- wye_db
-wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/GL <- wye_gfx
+wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
 everything <- wye (src/app)
 ```
 
@@ -186,8 +193,9 @@ From `docs/PROMPT.md`; breaking one of these is a design error, not a style issu
   extensions and agents. No behaviour reachable only from a key handler.
 - **Commands a user should find are in the menus too** (`src/app/menus.c`): the menu bar, and
   the context menu of what they act on.
-- **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL, FreeType,
-  HarfBuzz, tree-sitter, and OpenSSL 3 for TLS alone, included only by `src/platform/tls.c`.
+- **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL (Metal on macOS,
+  which is part of the system), FreeType, HarfBuzz, tree-sitter, and OpenSSL 3 for TLS alone,
+  included only by `src/platform/tls.c`.
   Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the WASM interpreter and the
   LSP/DAP/MCP/ACP clients are in this repository on purpose.
 - **Input from outside is hostile**: files, sockets, language servers, debug adapters, models,
@@ -198,9 +206,26 @@ From `docs/PROMPT.md`; breaking one of these is a design error, not a style issu
 
 ## C conventions
 
-Formatting is `.clang-format` (LLVM base, 4 spaces, 100 columns, includes not sorted). Format
-the files you touched (`clang-format -i path...`) rather than the whole tree, so the diff stays
-yours.
+Formatting is `.clang-format` (LLVM base, 4 spaces, 100 columns, includes not sorted), applied
+with `clang-format`, which must be installed. The tree is not formatted uniformly, so
+`clang-format -i` on a whole file also rewrites lines you did not touch. Format only the lines
+you changed, so the diff stays yours:
+
+```sh
+git clang-format --diff HEAD -- path...   # what it would change, on lines changed since HEAD
+git clang-format HEAD -- path...          # apply it
+clang-format -i --lines=120:180 path      # one range of lines, when git cannot tell
+clang-format --dry-run --lines=120:180 path   # check a range; silent when it is formatted
+```
+
+`git clang-format` sees every uncommitted change in a file, including someone else's in the
+same working tree; check its `--diff` first. Lines moved without changes are not formatted.
+`make format` rewrites the whole tree: run it only when asked.
+
+`make format-check` fails when lines changed since `BASE` (default `main`, uncommitted changes
+included) are not formatted, and prints the fix. CI runs it on every pull request and push with
+`clang-format` 23.1.5; use version 23 locally (`pip install clang-format==23.1.5` if another is
+installed) so the two agree.
 
 - **Standard**: C11, `CMAKE_C_EXTENSIONS OFF`, with `_POSIX_C_SOURCE=200809L`, `_DARWIN_C_SOURCE`
   and `_DEFAULT_SOURCE` defined globally. Must build with clang and gcc, on macOS and Linux.
@@ -239,7 +264,10 @@ yours.
 - **Comments** say why, or what the reader cannot see from the code, in plain sentences. No
   banners, no restating the line below, no names of people, tickets or dates.
 - **Platform code** stays in `src/platform`. `#ifdef __APPLE__` elsewhere is a smell; SDL only
-  in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Objective-C only in `cocoa.m`.
+  in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Metal only in `gfx/renderer_metal.m`,
+  Objective-C only in `cocoa.m` and `renderer_metal.m`. The application never asks which
+  backend it has: a change to what is drawn goes in both, and is checked on both
+  (`-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS).
 
 ## Tests
 
@@ -435,7 +463,8 @@ with a placeholder. Do not make a request to a real model service from a test.
   push without being asked.
 - CI (`.github/workflows/ci.yml`): Linux clang (`-Werror`) and gcc run `make test` on the
   headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
-  (allowed to fail: they need a window server) and a release build; a libFuzzer job runs every
-  target for a minute; the convergence run is nightly. Code in headless modules must therefore
+  (allowed to fail: they need a window server) and a release build; a format job runs
+  `make format-check` against the base of the pull request or the previous push; a libFuzzer
+  job runs every target for a minute; the convergence run is nightly. Code in headless modules must therefore
   compile on Linux with both compilers even though development happens on macOS.
 - gcc's ASan runs the tests with `detect_stack_use_after_return=0`; do not "fix" that.

@@ -113,7 +113,8 @@ bool app_update_fonts(App *app) {
     fontset_set_line_height(app->fonts, s->line_height);
     fontset_set_features(app->fonts, s->font_features);
     if (app->ui_fonts != app->fonts) {
-        if (fontset_metrics(app->ui_fonts).size != ui_size) fontset_set_size(app->ui_fonts, ui_size);
+        if (fontset_metrics(app->ui_fonts).size != ui_size)
+            fontset_set_size(app->ui_fonts, ui_size);
         fontset_set_features(app->ui_fonts, s->ui_font_features);
     }
     app->dirty = true;
@@ -387,6 +388,7 @@ static void handle_event(App *app, const Event *ev) {
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
+        if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
         tab_drag_move(app, ev->x, ev->y);
         if (app->tree_press) {
             // A file of the tree on its way to the agent panel.
@@ -396,10 +398,17 @@ static void handle_event(App *app, const Event *ev) {
         if (app->drag_dock) {
             RectF all = app->panes_rect;
             switch (app_panel_dock(app, PANEL_TERMINAL)) {
-            case DOCK_TOP: app->dock_h = ev->y - all.y; break;
-            case DOCK_LEFT: app->dock_h = ev->x - all.x; break;
-            case DOCK_RIGHT: app->dock_h = all.x + all.w - ev->x; break;
-            default: app->dock_h = all.y + all.h - ev->y;
+            case DOCK_TOP:
+                app->dock_h = ev->y - all.y;
+                break;
+            case DOCK_LEFT:
+                app->dock_h = ev->x - all.x;
+                break;
+            case DOCK_RIGHT:
+                app->dock_h = all.x + all.w - ev->x;
+                break;
+            default:
+                app->dock_h = all.y + all.h - ev->y;
             }
             app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL) {
@@ -409,10 +418,17 @@ static void handle_event(App *app, const Event *ev) {
             SideDock *d = &app->docks[app->drag_side - 1];
             RectF r = d->rect;
             switch (app->drag_side) {
-            case DOCK_LEFT: d->size = ev->x - r.x; break;
-            case DOCK_RIGHT: d->size = r.x + r.w - ev->x; break;
-            case DOCK_TOP: d->size = ev->y - r.y; break;
-            default: d->size = r.y + r.h - ev->y;
+            case DOCK_LEFT:
+                d->size = ev->x - r.x;
+                break;
+            case DOCK_RIGHT:
+                d->size = r.x + r.w - ev->x;
+                break;
+            case DOCK_TOP:
+                d->size = ev->y - r.y;
+                break;
+            default:
+                d->size = r.y + r.h - ev->y;
             }
             bool across = app->drag_side == DOCK_TOP || app->drag_side == DOCK_BOTTOM;
             d->size = across ? CLAMP(d->size, 80 * app->scale, (f32)app->fb_h * 0.6f)
@@ -457,6 +473,7 @@ static void handle_event(App *app, const Event *ev) {
         app->drag_side = 0;
         tab_drag_drop(app, ev->x, ev->y);
         agent_drop_hover(app, false);
+        agent_panel_release(app);
         if (app->tree_press) {
             u32 row = app->tree_press - 1;
             app->tree_press = 0;
@@ -542,10 +559,10 @@ typedef struct Script {
     char *text;
     usize pos;
     u64 wait_until_ns;
-    char expect[128]; // text waited for, until wait_until_ns
+    char expect[128];  // text waited for, until wait_until_ns
     bool expect_debug; // in the debugger's state rather than in the active file
     bool expect_db;    // in the data sources' state
-    char shot[512];   // screenshot to take after the next frame
+    char shot[512];    // screenshot to take after the next frame
     bool active;
 } Script;
 
@@ -965,7 +982,7 @@ int main(int argc, char **argv) {
         window_set_icon(app.window, icon, ICON, ICON);
         free(icon);
     }
-    app.renderer = gfx_new();
+    app.renderer = gfx_new(window_surface(app.window));
     if (!app.renderer) return 1;
     app.now_ns = os_now_ns();
     sync_size(&app);
@@ -1072,7 +1089,7 @@ int main(int argc, char **argv) {
         // The dock's views glide too, and need the frames that takes.
         if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
         draw_frame(&app);
-        if (bench) gfx_finish(); // include the GPU's share in the measurement
+        if (bench) gfx_finish(app.renderer); // include the GPU's share in the measurement
         u64 frame_end = os_now_ns();
         frames++;
 
@@ -1084,6 +1101,7 @@ int main(int argc, char **argv) {
             save_screenshot(&app, app.opt.screenshot);
             app.quit = true;
         }
+        gfx_present(app.renderer);
         window_swap(app.window);
 
         f32 work_ms = (f32)((f64)(frame_end - frame_start) / 1e6);

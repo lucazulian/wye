@@ -39,7 +39,7 @@ as a new file.
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
 | `--continuous` | Redraw on every display refresh, even when nothing changes |
-| `--no-vsync` | Do not wait for the display between frames (for measurements) |
+| `--no-vsync` | Do not wait for the display between frames (for measurements). With Metal a hidden window is still held to the display's rate |
 
 Two more forms must be the only arguments:
 

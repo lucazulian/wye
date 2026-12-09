@@ -28,14 +28,13 @@ static f32 icon_item(App *app, f32 x, UiIcon icon, Color color, const char *acti
                      const char *tip) {
     f32 w = px(app, 26);
     add_item(app, x, w, action, tip);
-    ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, w, app->status_rect.h},
-                 color);
+    ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, w, app->status_rect.h}, color);
     return x + w + px(app, 2);
 }
 
 // Text that ends at `right`; returns where it starts.
-static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color,
-                        const char *action, const char *tip) {
+static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color, const char *action,
+                        const char *tip) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     f32 pad = px(app, 6), w = ceilf(text_width(app->ui_fonts, text)) + 2 * pad, x = right - w;
     if (x < min_x) return right; // no room in a narrow window
@@ -69,9 +68,7 @@ static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     char text[16];
     snprintf(text, sizeof text, "%u", count);
-    ui_icon_draw(app, icon,
-                 (RectF){x, app->status_rect.y, px(app, 20), app->status_rect.h},
-                 color);
+    ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, px(app, 20), app->status_rect.h}, color);
     return draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), x + px(app, 21),
                      app->status_rect.y + px(app, 4) + m.baseline, g_theme.text, 0,
                      (f32)app->fb_w) +
@@ -102,8 +99,8 @@ void status_bar_draw(App *app) {
                       "debugger-panel", "Debugger Panel");
         x = icon_item(app, x, UI_PEOPLE, app_side_shown(app, SIDE_COLLAB) ? on : plain,
                       "collab-panel", "Collab Panel");
-        x = icon_item(app, x, UI_SPARK, app_side_shown(app, SIDE_AGENT) ? on : plain,
-                      "agent-panel", "Agent Panel");
+        x = icon_item(app, x, UI_SPARK, app_side_shown(app, SIDE_AGENT) ? on : plain, "agent-panel",
+                      "Agent Panel");
         x = icon_item(app, x, UI_DATABASE, app_side_shown(app, SIDE_DATABASE) ? on : plain,
                       "database-panel", "Database Panel");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
@@ -142,8 +139,8 @@ void status_bar_draw(App *app) {
 
     // Right, from the edge inwards.
     f32 meter_right = s.x + s.w - px(app, 8), top = s.y + px(app, 2);
-    f32 meter_left = meter_draw(&app->meter, r, app->ui_fonts, meter_right, top, app->scale,
-                                FRAME_BUDGET_MS);
+    f32 meter_left =
+        meter_draw(&app->meter, r, app->ui_fonts, meter_right, top, app->scale, FRAME_BUDGET_MS);
     f32 usage_right = meter_left - px(app, 6);
     f32 usage_left = usage_draw(&app->usage, r, app->ui_fonts, usage_right, top, app->scale);
     f32 right = usage_left - px(app, 6);
@@ -218,7 +215,8 @@ void status_bar_draw(App *app) {
             f32 w = MIN(ceilf(text_width(app->ui_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
-        draw_text(r, app->ui_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x, x + room);
+        draw_text(r, app->ui_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
+                  x + room);
     }
     scratch_end(scratch);
 }
@@ -259,9 +257,8 @@ void status_bar_click(App *app, f32 x, f32 y) {
     static const struct {
         const char *action;
         SidePanel panel;
-    } k_panels[] = {{"debugger-panel", SIDE_DEBUG},
-                    {"collab-panel", SIDE_COLLAB},
-                    {"agent-panel", SIDE_AGENT}};
+    } k_panels[] = {
+        {"debugger-panel", SIDE_DEBUG}, {"collab-panel", SIDE_COLLAB}, {"agent-panel", SIDE_AGENT}};
     for (usize i = 0; i < ARRAY_LEN(k_panels); i++) {
         if (strcmp(it->action, k_panels[i].action) != 0 || !app_side_shown(app, k_panels[i].panel))
             continue;
@@ -361,8 +358,8 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
                   box.x, box.x + box.w);
     snprintf(line, sizeof line, "average %s   peak %s", avg, top);
     f32 lw = text_width(app->ui_fonts, str_from_cstr(line));
-    draw_text(r, app->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim,
-              x, box.x + box.w);
+    draw_text(r, app->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim, x,
+              box.x + box.w);
     // The plot: bars over a faint ground, scaled so the peak fits.
     RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
                   box.h - m.line_height - px(app, 4)};
@@ -381,8 +378,8 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
         }
         f32 bh = roundf(inner_h * CLAMP(usage_at(u, c->series, n, i) / full, 0, 1));
         bh = MAX(bh, 1);
-        Color col = c->budget > 0 && usage_at(u, c->series, n, i) > c->budget ? g_theme.bad
-                                                                             : c->color;
+        Color col =
+            c->budget > 0 && usage_at(u, c->series, n, i) > c->budget ? g_theme.bad : c->color;
         gfx_rect(r, (RectF){bx, base - bh, bw, bh}, col);
     }
     // Lines at half and at the top of the scale, and the budget, with their values.
@@ -393,8 +390,8 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
     for (int i = 0; i < 3; i++) {
         if (marks[i] <= 0) continue;
         f32 y = roundf(base - inner_h * marks[i] / full);
-        Color lc = i == 2 ? color_alpha(g_theme.warn, 0.8f)
-                          : color_alpha(g_theme.panel_border, 0.9f);
+        Color lc =
+            i == 2 ? color_alpha(g_theme.warn, 0.8f) : color_alpha(g_theme.panel_border, 0.9f);
         gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), MAX(1, px(app, 1))}, lc);
         char label[48];
         format_value(label, sizeof label, marks[i], c);
@@ -424,8 +421,8 @@ void perf_draw(App *app) {
     };
     u32 count = ARRAY_LEN(charts);
     f32 w = MIN(px(app, 640), (f32)app->fb_w - px(app, 16));
-    f32 h = 2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 +
-            px(app, 8);
+    f32 h =
+        2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 + px(app, 8);
     f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
     f32 y = app->status_rect.y - px(app, 6) - h;
     if (y < px(app, 8)) y = px(app, 8);
@@ -437,14 +434,13 @@ void perf_draw(App *app) {
                     shadow);
     gfx_rect_styled(r, app->perf_rect, fill, px(app, 8), MAX(1, px(app, 1)), g_theme.panel_border);
     f32 cy = y + pad;
-    draw_text(r, app->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x,
-              x + w);
+    draw_text(r, app->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x, x + w);
     char note[96];
     snprintf(note, sizeof note, "the last %.0f s, every %.1f s", USAGE_HISTORY * USAGE_PERIOD_S,
              USAGE_PERIOD_S);
     f32 nw = text_width(app->ui_fonts, str_from_cstr(note));
-    draw_text(r, app->ui_fonts, str_from_cstr(note), x + w - pad - nw, cy + m.baseline,
-              g_theme.dim, x, x + w);
+    draw_text(r, app->ui_fonts, str_from_cstr(note), x + w - pad - nw, cy + m.baseline, g_theme.dim,
+              x, x + w);
     cy += m.line_height + px(app, 8);
     for (u32 i = 0; i < count; i++) {
         draw_chart(app, &charts[i], (RectF){x + pad, cy, w - 2 * pad, chart_h});

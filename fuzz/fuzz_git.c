@@ -80,7 +80,8 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             for (u32 s = 0; s < g.step_count; s++) {
                 ASSERT(g.steps[s].title.len && g.steps[s].hunk_count);
                 for (u32 k = 0; k < g.steps[s].hunk_count; k++)
-                    for (u32 i = 0; i < 5; i++) seen[i] += !memcmp(g.steps[s].hunks[k], h[i].key, 33);
+                    for (u32 i = 0; i < 5; i++)
+                        seen[i] += !memcmp(g.steps[s].hunks[k], h[i].key, 33);
             }
             for (u32 i = 0; i < 5; i++) ASSERT(seen[i] == 1);
         }

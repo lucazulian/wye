@@ -12,7 +12,11 @@
 
 struct Window {
     SDL_Window *sdl;
+#ifdef WYE_METAL
+    SDL_MetalView metal;
+#else
     SDL_GLContext gl;
+#endif
     u32 wake_event;
     u32 timer_event;
     u32 action_event, open_event; // data1: a string to free
@@ -90,6 +94,9 @@ Window *window_open(WindowOptions opt) {
         fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
         return NULL;
     }
+#ifdef WYE_METAL
+    SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -99,6 +106,7 @@ Window *window_open(WindowOptions opt) {
 
     SDL_WindowFlags flags =
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     if (opt.hidden) flags |= SDL_WINDOW_HIDDEN;
     Window *w = calloc(1, sizeof *w);
     ASSERT(w);
@@ -109,6 +117,21 @@ Window *window_open(WindowOptions opt) {
         SDL_Quit();
         return NULL;
     }
+#ifdef WYE_METAL
+    // The view covers the window and is backed by the layer the renderer
+    // draws to; SDL keeps it the size of the window.
+    w->metal = SDL_Metal_CreateView(w->sdl);
+    void *layer = w->metal ? SDL_Metal_GetLayer(w->metal) : NULL;
+    if (!layer) {
+        fprintf(stderr, "wye: cannot create a Metal view: %s\n", SDL_GetError());
+        if (w->metal) SDL_Metal_DestroyView(w->metal);
+        SDL_DestroyWindow(w->sdl);
+        free(w);
+        SDL_Quit();
+        return NULL;
+    }
+    cocoa_layer_set_vsync(layer, opt.vsync);
+#else
     w->gl = SDL_GL_CreateContext(w->sdl);
     if (!w->gl) {
         fprintf(stderr, "wye: cannot create an OpenGL 3.3 context: %s\n", SDL_GetError());
@@ -119,6 +142,7 @@ Window *window_open(WindowOptions opt) {
     }
     SDL_GL_MakeCurrent(w->sdl, w->gl);
     SDL_GL_SetSwapInterval(opt.vsync ? 1 : 0);
+#endif
     u32 base = SDL_RegisterEvents(4);
     w->wake_event = base;
     w->timer_event = base + 1;
@@ -138,7 +162,11 @@ void window_close(Window *w) {
 #endif
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
         if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
+#ifdef WYE_METAL
+    SDL_Metal_DestroyView(w->metal);
+#else
     SDL_GL_DestroyContext(w->gl);
+#endif
     SDL_DestroyWindow(w->sdl);
     free(w);
     SDL_Quit();
@@ -304,8 +332,21 @@ f32 window_refresh_rate(Window *w) {
     return mode && mode->refresh_rate > 1 ? mode->refresh_rate : 60.0f;
 }
 
+void *window_surface(Window *w) {
+#ifdef WYE_METAL
+    return SDL_Metal_GetLayer(w->metal);
+#else
+    UNUSED(w);
+    return NULL;
+#endif
+}
+
 void window_swap(Window *w) {
+#ifdef WYE_METAL
+    UNUSED(w); // the renderer presents its own frames
+#else
     SDL_GL_SwapWindow(w->sdl);
+#endif
 }
 
 void window_set_title(Window *w, const char *title) {
@@ -403,6 +444,29 @@ static void SDLCALL dialog_done(void *userdata, const char *const *files, int fi
 
 static bool is_hidden(Window *w) {
     return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_HIDDEN) != 0;
+}
+
+bool window_has_focus(Window *w) {
+    return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+void window_notify(Window *w, const char *title, const char *body) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    // One bounce of the Dock icon; "until focused" would bounce without end.
+    SDL_FlashWindow(w->sdl, SDL_FLASH_BRIEFLY);
+    cocoa_notify(title, body);
+#else
+    UNUSED(title), UNUSED(body);
+    SDL_FlashWindow(w->sdl, SDL_FLASH_UNTIL_FOCUSED);
+#endif
+}
+
+void window_beep(Window *w) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    cocoa_beep();
+#endif
 }
 
 void window_open_dialog(Window *w, bool folder, const char *start_dir) {

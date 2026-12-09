@@ -20,8 +20,11 @@ const char *const k_panel_names[PANEL_COUNT] = {
 // "left", "right", "top" or "bottom" ("up" and "down" work too).
 static void read_panel_positions(const JsonValue *v, u8 *dock) {
     if (!v || v->type != JSON_OBJECT) return;
-    static const struct { const char *name; u8 dock; } sides[] = {
-        {"left", DOCK_LEFT}, {"right", DOCK_RIGHT}, {"top", DOCK_TOP},
+    static const struct {
+        const char *name;
+        u8 dock;
+    } sides[] = {
+        {"left", DOCK_LEFT}, {"right", DOCK_RIGHT},   {"top", DOCK_TOP},
         {"up", DOCK_TOP},    {"bottom", DOCK_BOTTOM}, {"down", DOCK_BOTTOM},
     };
     for (u32 i = 0; i < PANEL_COUNT; i++) {
@@ -86,8 +89,7 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     k->margin_y = (f32)CLAMP(json_num(json_get(v, "margin_y"), k->margin_y), 0, 2000);
     k->font_size = (f32)CLAMP(json_num(json_get(v, "font_size"), k->font_size), 8, 96);
     k->fade_delay = (f32)CLAMP(json_num(json_get(v, "fade_delay"), k->fade_delay), 0.1, 60);
-    k->fade_duration =
-        (f32)CLAMP(json_num(json_get(v, "fade_duration"), k->fade_duration), 0, 10);
+    k->fade_duration = (f32)CLAMP(json_num(json_get(v, "fade_duration"), k->fade_duration), 0, 10);
     k->keystroke_delay =
         (f32)CLAMP(json_num(json_get(v, "keystroke_delay"), k->keystroke_delay), 0, 10);
     u32 color;
@@ -165,8 +167,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->file_icon_colors = json_bool(json_get(root, "file_icon_colors"), s->file_icon_colors);
     s->inline_blame = json_bool(json_get(root, "inline_blame"), s->inline_blame);
     s->tab_icons = json_bool(json_get(root, "tab_icons"), s->tab_icons);
-    s->tree_indent_guides =
-        json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
+    s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
     read_review(json_get(root, "review"), &s->review);
     JsonValue *font = json_get(root, "font");
@@ -196,7 +197,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     if (ui_font && ui_font->type == JSON_STRING)
         copy_str(s->ui_font, sizeof s->ui_font, ui_font->string);
     JsonValue *ui_size = json_get(root, "ui_font_size");
-    if (ui_size && ui_size->type == JSON_NUMBER) s->ui_font_size = (f32)CLAMP(ui_size->number, 6, 48);
+    if (ui_size && ui_size->type == JSON_NUMBER)
+        s->ui_font_size = (f32)CLAMP(ui_size->number, 6, 48);
     // "cursor": "block", or { "shape": "block", "blink": false, "width": 2 }
     JsonValue *cursor = json_get(root, "cursor");
     JsonValue *shape = cursor && cursor->type == JSON_OBJECT ? json_get(cursor, "shape") : cursor;
@@ -217,7 +219,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     // "show_whitespace": "none", "selection", "boundary", "trailing" or "all"; true is "all".
     JsonValue *ws = json_get(root, "show_whitespace");
     static const char *const ws_modes[] = {"none", "selection", "boundary", "trailing", "all"};
-    if (ws && ws->type == JSON_BOOL) s->show_whitespace = ws->boolean ? WHITESPACE_ALL : WHITESPACE_NONE;
+    if (ws && ws->type == JSON_BOOL)
+        s->show_whitespace = ws->boolean ? WHITESPACE_ALL : WHITESPACE_NONE;
     for (u8 i = 0; ws && ws->type == JSON_STRING && i < ARRAY_LEN(ws_modes); i++)
         if (str_eq(ws->string, str_from_cstr(ws_modes[i]))) s->show_whitespace = i;
     s->show_tab_bar = json_bool(json_get(root, "show_tab_bar"), s->show_tab_bar);
@@ -227,7 +230,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     // "ui": { "row_padding": 6, "radius": 0, "scrollbar_width": 10 }
     JsonValue *ui = json_get(root, "ui");
     if (ui && ui->type == JSON_OBJECT) {
-        s->ui_row_padding = (f32)CLAMP(json_num(json_get(ui, "row_padding"), s->ui_row_padding), 0, 24);
+        s->ui_row_padding =
+            (f32)CLAMP(json_num(json_get(ui, "row_padding"), s->ui_row_padding), 0, 24);
         s->ui_radius = (f32)CLAMP(json_num(json_get(ui, "radius"), s->ui_radius), 0, 16);
         s->scrollbar_width =
             (f32)CLAMP(json_num(json_get(ui, "scrollbar_width"), s->scrollbar_width), 0, 24);
@@ -283,57 +287,58 @@ const char *theme_color_name(u32 index) {
     return index < THEME_COLOR_COUNT ? k_color_names[index] : "";
 }
 
+// One Dark, mapped onto Wye's colors.
 static const u32 k_dark[THEME_COLOR_COUNT] = {
-    [THEME_background] = 0x1e2127ff,
-    [THEME_text] = 0xd7dae0ff,
-    [THEME_dim] = 0x5c6370ff,
-    [THEME_gutter_line] = 0xffffff0f,
-    [THEME_scrollbar] = 0xffffff38,
-    [THEME_panel] = 0x14171cf5,
-    [THEME_panel_border] = 0xffffff24,
-    [THEME_good] = 0x66cc78ff,
-    [THEME_warn] = 0xe6bf59ff,
-    [THEME_bad] = 0xeb6161ff,
-    [THEME_selection] = 0x436bb38c,
-    [THEME_cursor] = 0x549effff,
-    [THEME_line_highlight] = 0xffffff09,
-    [THEME_find_match] = 0xe6bf5947,
-    [THEME_find_current] = 0xf29933a6,
-    [THEME_bracket] = 0xffffff29,
-    [THEME_inlay] = 0x738094ff,
-    [THEME_sidebar] = 0x191c21ff,
-    [THEME_tab_active] = 0x1e2127ff,
-    [THEME_tab_inactive] = 0x15181dff,
-    [THEME_accent] = 0x549effff,
-    [THEME_remote0] = 0xed7399ff,
-    [THEME_remote1] = 0x73d199ff,
-    [THEME_remote2] = 0xf2b859ff,
-    [THEME_remote3] = 0xb38cf2ff,
-    [THEME_remote4] = 0x66ccd9ff,
-    [THEME_remote5] = 0xe6e673ff,
-    [THEME_prediction_added] = 0x66cc7840,
-    [THEME_prediction_removed] = 0xeb616140,
-    [THEME_diff_word_added] = 0x66cc7859,
-    [THEME_diff_word_removed] = 0xeb616159,
-    [THEME_syn_keyword] = 0xc678ddff,
-    [THEME_syn_string] = 0x98c379ff,
-    [THEME_syn_comment] = 0x6b7280ff,
-    [THEME_syn_number] = 0xd19a66ff,
-    [THEME_syn_function] = 0x61afefff,
-    [THEME_syn_type] = 0xe5c07bff,
-    [THEME_syn_constant] = 0xd19a66ff,
-    [THEME_syn_property] = 0xe06c75ff,
-    [THEME_syn_operator] = 0x56b6c2ff,
-    [THEME_syn_punctuation] = 0xabb2bfff,
-    [THEME_syn_escape] = 0x56b6c2ff,
-    [THEME_syn_label] = 0xe06c75ff,
-    [THEME_syn_tag] = 0xe06c75ff,
-    [THEME_syn_attribute] = 0xd19a66ff,
-    [THEME_syn_title] = 0x61afefff,
-    [THEME_syn_emphasis] = 0xc678ddff,
-    [THEME_syn_strong] = 0xe5c07bff,
-    [THEME_syn_link] = 0x56b6c2ff,
-    [THEME_syn_literal] = 0x98c379ff,
+    [THEME_background] = 0x282c33ff,
+    [THEME_text] = 0xacb2beff,
+    [THEME_dim] = 0x878a98ff,
+    [THEME_gutter_line] = 0x363c46ff,
+    [THEME_scrollbar] = 0xc8ccd44c,
+    [THEME_panel] = 0x2f343eff,
+    [THEME_panel_border] = 0x464b57ff,
+    [THEME_good] = 0xa1c181ff,
+    [THEME_warn] = 0xdec184ff,
+    [THEME_bad] = 0xd07277ff,
+    [THEME_selection] = 0x74ade83d,
+    [THEME_cursor] = 0x74ade8ff,
+    [THEME_line_highlight] = 0x2f343ebf,
+    [THEME_find_match] = 0x74ade866,
+    [THEME_find_current] = 0xe8af7466,
+    [THEME_bracket] = 0x555a6366,
+    [THEME_inlay] = 0x788ca6ff,
+    [THEME_sidebar] = 0x2f343eff,
+    [THEME_tab_active] = 0x282c33ff,
+    [THEME_tab_inactive] = 0x2f343eff,
+    [THEME_accent] = 0x74ade8ff,
+    [THEME_remote0] = 0xbe5046ff,
+    [THEME_remote1] = 0xa1c181ff,
+    [THEME_remote2] = 0xbf956aff,
+    [THEME_remote3] = 0xb477cfff,
+    [THEME_remote4] = 0x6eb4bfff,
+    [THEME_remote5] = 0xdec184ff,
+    [THEME_prediction_added] = 0xa1c18140,
+    [THEME_prediction_removed] = 0xd0727740,
+    [THEME_diff_word_added] = 0x2ea04859,
+    [THEME_diff_word_removed] = 0x78081bcc,
+    [THEME_syn_keyword] = 0xb477cfff,
+    [THEME_syn_string] = 0xa1c181ff,
+    [THEME_syn_comment] = 0x5d636fff,
+    [THEME_syn_number] = 0xbf956aff,
+    [THEME_syn_function] = 0x73ade9ff,
+    [THEME_syn_type] = 0x6eb4bfff,
+    [THEME_syn_constant] = 0xdfc184ff,
+    [THEME_syn_property] = 0xd07277ff,
+    [THEME_syn_operator] = 0x6eb4bfff,
+    [THEME_syn_punctuation] = 0xacb2beff,
+    [THEME_syn_escape] = 0x878e98ff,
+    [THEME_syn_label] = 0x74ade8ff,
+    [THEME_syn_tag] = 0x74ade8ff,
+    [THEME_syn_attribute] = 0x74ade8ff,
+    [THEME_syn_title] = 0xd07277ff,
+    [THEME_syn_emphasis] = 0x74ade8ff,
+    [THEME_syn_strong] = 0xbf956aff,
+    [THEME_syn_link] = 0x73ade9ff,
+    [THEME_syn_literal] = 0xa1c181ff,
 };
 
 static const u32 k_light[THEME_COLOR_COUNT] = {
@@ -451,6 +456,64 @@ static bool parse_style(Str s, u8 *out) {
     return ok;
 }
 
+// Applies "styles", "icons" and "colors" of root on top of *next, and, when flat is set,
+// color names written directly in root as well ("dim": "#808080").
+static bool theme_apply_json(ThemeSpec *next, const JsonValue *root, bool flat, Arena *arena,
+                             Str *error) {
+    JsonValue *colors = json_get(root, "colors");
+    JsonValue *styles = json_get(root, "styles"), *icons = json_get(root, "icons");
+    for (u32 i = 0; styles && styles->type == JSON_OBJECT && i < styles->member_count; i++) {
+        Str key = styles->members[i].key;
+        u8 style;
+        if (!parse_style(json_str(styles->members[i].value, S("?")), &style)) {
+            if (error)
+                *error = str_fmt(arena,
+                                 "style \"%.*s\" must be \"normal\", \"bold\", "
+                                 "\"italic\" or \"bold italic\"",
+                                 STR_ARG(key));
+            return false;
+        }
+        for (u32 c = 0; c < THEME_COLOR_COUNT; c++)
+            if (str_eq(key, str_from_cstr(k_color_names[c]))) next->styles[c] = style;
+    }
+    for (u32 i = 0; icons && icons->type == JSON_OBJECT && i < icons->member_count; i++) {
+        Str key = icons->members[i].key;
+        u32 value;
+        if (!parse_color(json_str(icons->members[i].value, S("")), &value)) {
+            if (error)
+                *error = str_fmt(arena, "icon color \"%.*s\" must be \"#rrggbb\"", STR_ARG(key));
+            return false;
+        }
+        u32 k = 0;
+        while (k < next->icon_count && !str_eq(key, str_from_cstr(next->icons[k].name))) k++;
+        if (k == THEME_MAX_ICONS || !key.len || key.len >= sizeof next->icons[0].name) continue;
+        copy_str(next->icons[k].name, sizeof next->icons[0].name, key);
+        next->icons[k].color = value;
+        if (k == next->icon_count) next->icon_count++;
+    }
+    for (int pass = 0; pass < 2; pass++) {
+        const JsonValue *from = pass == 0 ? colors : flat ? root : NULL;
+        for (u32 i = 0; from && from->type == JSON_OBJECT && i < from->member_count; i++) {
+            Str key = from->members[i].key;
+            u32 c = 0;
+            while (c < THEME_COLOR_COUNT && !str_eq(key, str_from_cstr(k_color_names[c]))) c++;
+            // In a flat object only the color names count; the rest is other keys.
+            if (pass == 1 && c == THEME_COLOR_COUNT) continue;
+            u32 value;
+            if (!parse_color(json_str(from->members[i].value, S("")), &value)) {
+                if (error)
+                    *error = str_fmt(arena,
+                                     "color \"%.*s\" must be \"#rgb\", \"#rrggbb\" or "
+                                     "\"#rrggbbaa\"",
+                                     STR_ARG(key));
+                return false;
+            }
+            if (c < THEME_COLOR_COUNT) next->colors[c] = value;
+        }
+    }
+    return true;
+}
+
 bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error) {
     JsonValue *root = json_parse(arena, json, error);
     if (!root) return false;
@@ -463,48 +526,36 @@ bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error) {
         return false;
     }
     ThemeSpec next = *t;
-    for (u32 i = 0; styles && styles->type == JSON_OBJECT && i < styles->member_count; i++) {
-        Str key = styles->members[i].key;
-        u8 style;
-        if (!parse_style(json_str(styles->members[i].value, S("?")), &style)) {
-            if (error)
-                *error = str_fmt(arena, "style \"%.*s\" must be \"normal\", \"bold\", "
-                                        "\"italic\" or \"bold italic\"", STR_ARG(key));
-            return false;
-        }
-        for (u32 c = 0; c < THEME_COLOR_COUNT; c++)
-            if (str_eq(key, str_from_cstr(k_color_names[c]))) next.styles[c] = style;
-    }
-    for (u32 i = 0; icons && icons->type == JSON_OBJECT && i < icons->member_count; i++) {
-        Str key = icons->members[i].key;
-        u32 value;
-        if (!parse_color(json_str(icons->members[i].value, S("")), &value)) {
-            if (error) *error = str_fmt(arena, "icon color \"%.*s\" must be \"#rrggbb\"", STR_ARG(key));
-            return false;
-        }
-        u32 k = 0;
-        while (k < next.icon_count && !str_eq(key, str_from_cstr(next.icons[k].name))) k++;
-        if (k == THEME_MAX_ICONS || !key.len || key.len >= sizeof next.icons[0].name) continue;
-        copy_str(next.icons[k].name, sizeof next.icons[0].name, key);
-        next.icons[k].color = value;
-        if (k == next.icon_count) next.icon_count++;
-    }
-    for (u32 i = 0; colors && colors->type == JSON_OBJECT && i < colors->member_count; i++) {
-        Str key = colors->members[i].key;
-        u32 value;
-        if (!parse_color(json_str(colors->members[i].value, S("")), &value)) {
-            if (error)
-                *error = str_fmt(arena,
-                                 "color \"%.*s\" must be \"#rgb\", \"#rrggbb\" or "
-                                 "\"#rrggbbaa\"",
-                                 STR_ARG(key));
-            return false;
-        }
-        for (u32 c = 0; c < THEME_COLOR_COUNT; c++)
-            if (str_eq(key, str_from_cstr(k_color_names[c]))) next.colors[c] = value;
-    }
+    if (!theme_apply_json(&next, root, false, arena, error)) return false;
     JsonValue *name = json_get(root, "name");
     if (name && name->type == JSON_STRING) copy_str(next.name, sizeof next.name, name->string);
+    *t = next;
+    return true;
+}
+
+bool theme_apply_overrides(ThemeSpec *t, const JsonValue *over, Str theme, Arena *arena,
+                           Str *error) {
+    if (!over) return true;
+    if (over->type != JSON_OBJECT) {
+        if (error) *error = S("must be an object");
+        return false;
+    }
+    ThemeSpec next = *t;
+    if (!theme_apply_json(&next, over, true, arena, error)) return false;
+    for (u32 i = 0; i < over->member_count; i++) {
+        Str key = over->members[i].key;
+        const JsonValue *part = over->members[i].value;
+        if (part->type != JSON_OBJECT || str_eq(key, S("colors")) || str_eq(key, S("styles")) ||
+            str_eq(key, S("icons")))
+            continue;
+        // Another theme's part is checked too, so a mistake shows before switching to it.
+        ThemeSpec scratch = next;
+        bool mine = str_eq(key, theme);
+        if (!theme_apply_json(mine ? &next : &scratch, part, true, arena, error)) {
+            if (error) *error = str_fmt(arena, "%.*s: %.*s", STR_ARG(key), STR_ARG(*error));
+            return false;
+        }
+    }
     *t = next;
     return true;
 }

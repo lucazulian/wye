@@ -99,12 +99,12 @@ static LogEntry *log_at(Predictor *p, int index) {
 }
 
 static void count_outcome(Predictor *p, PredictOutcome o, int delta) {
-    u32 *n = o == PREDICT_SHOWN       ? &p->totals.shown
-             : o == PREDICT_ACCEPTED  ? &p->totals.accepted
-             : o == PREDICT_DISMISSED ? &p->totals.dismissed
-             : o == PREDICT_REJECTED  ? &p->totals.rejected
-             : o == PREDICT_LATE      ? &p->totals.late
-             : o == PREDICT_CANCELLED ? &p->totals.cancelled
+    u32 *n = o == PREDICT_SHOWN                              ? &p->totals.shown
+             : o == PREDICT_ACCEPTED                         ? &p->totals.accepted
+             : o == PREDICT_DISMISSED                        ? &p->totals.dismissed
+             : o == PREDICT_REJECTED                         ? &p->totals.rejected
+             : o == PREDICT_LATE                             ? &p->totals.late
+             : o == PREDICT_CANCELLED                        ? &p->totals.cancelled
              : o == PREDICT_FAILED || o == PREDICT_TIMED_OUT ? &p->totals.failed
                                                              : NULL;
     if (n) *n = (u32)((int)*n + delta);
@@ -284,7 +284,8 @@ static bool start(Predictor *p, const PredictDoc *doc, u64 now_ms, bool warmup) 
     if (in->format == PREDICT_SWEEP) {
         in->excerpt = str_from_cstr(p->ex_text);
     } else {
-        Rope above = rope_slice(rope, rope_line_start(rope, MIN(p->ex_first, w.first_row)), w.start);
+        Rope above =
+            rope_slice(rope, rope_line_start(rope, MIN(p->ex_first, w.first_row)), w.start);
         in->before = rope_to_str(&above, a);
         rope_free(&above);
         in->after = rows_text(rope, w.first_row + w.rows,
@@ -386,9 +387,9 @@ static void finish(Predictor *p, const PredictDoc *doc) {
         return;
     }
     PredictResult r;
-    PredictVerdict verdict = predict_parse(scratch.arena, &p->req_in, &p->req_prompt,
-                                           (Str){(const char *)p->answer.items, p->answer.len},
-                                           p->cut, &r);
+    PredictVerdict verdict =
+        predict_parse(scratch.arena, &p->req_in, &p->req_prompt,
+                      (Str){(const char *)p->answer.items, p->answer.len}, p->cut, &r);
     LogEntry *e = log_at(p, p->req_log);
     if (e) e->verdict = (u8)verdict;
     p->totals.last_verdict = verdict;

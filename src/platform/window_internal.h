@@ -19,6 +19,13 @@ void cocoa_reveal(const char *path);
 // Whether the event being handled is a scroll with exact distances: a
 // trackpad or a Magic Mouse, as opposed to a wheel that turns in notches.
 bool cocoa_scroll_is_precise(void);
+// layer is the window's CAMetalLayer. With vsync a frame is shown at the next
+// refresh of the display; without, as soon as it is presented.
+void cocoa_layer_set_vsync(void *layer, bool vsync);
+// A notification of the system; nothing when Wye is not an application bundle,
+// or when the person has not allowed them.
+void cocoa_notify(const char *title, const char *body);
+void cocoa_beep(void);
 #endif
 
 #endif

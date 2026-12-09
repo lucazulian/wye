@@ -123,8 +123,8 @@ struct AiProcess {
     Channel *channel;
 };
 
-AiProcess *ai_process_start(char *const argv[], char *const env[], const char *cwd,
-                            const char *log, void (*wake)(void *user), void *user) {
+AiProcess *ai_process_start(char *const argv[], char *const env[], const char *cwd, const char *log,
+                            void (*wake)(void *user), void *user) {
     AiChild child;
     AiSpawn spec = {.argv = argv, .env = env, .cwd = cwd, .log = log};
     if (!ai_spawn(&spec, &child)) return NULL;

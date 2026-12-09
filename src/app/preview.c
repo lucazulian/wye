@@ -287,9 +287,8 @@ void preview_status(App *app, Tab *t, char *out, usize cap) {
     if (t->kind != TAB_IMAGE) return;
     const Image *im = tab_image(app, t);
     if (im->state == IMAGE_READY)
-        snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im),
-                 (f64)points_h(im), (f64)im->bytes / 1024,
-                 (f64)(zoom_of(app, t, im, t->view.area) * 100),
+        snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im), (f64)points_h(im),
+                 (f64)im->bytes / 1024, (f64)(zoom_of(app, t, im, t->view.area) * 100),
                  im->stale ? "   the text has an error: an earlier picture" : "");
 }
 

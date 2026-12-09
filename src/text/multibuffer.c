@@ -201,8 +201,8 @@ u32 multi_count(const MultiBuffer *m) {
 static Excerpt excerpt_of(const MultiBuffer *m, usize i, u32 start) {
     const Part *p = &m->parts.items[i];
     const Source *s = &m->sources.items[p->source];
-    return (Excerpt){s->buf,     s->owner,          p->gap, p->kind, start, start + p->len,
-                     source_offset(m, p), p->ranged};
+    return (Excerpt){
+        s->buf, s->owner, p->gap, p->kind, start, start + p->len, source_offset(m, p), p->ranged};
 }
 
 Excerpt multi_excerpt(const MultiBuffer *m, u32 index) {

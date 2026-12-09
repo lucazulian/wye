@@ -12,8 +12,8 @@ before a change is done.
 | --- | --- |
 | Everything | A C11 compiler (clang or gcc), CMake 3.20 or later, Ninja |
 | Everything | OpenSSL 3 (used for TLS only) |
-| The editor window (`wye`) | SDL3, FreeType, HarfBuzz and OpenGL, found with `pkg-config` |
-| `make format` | `clang-format` |
+| The editor window (`wye`) | SDL3, FreeType and HarfBuzz, found with `pkg-config`, and something to draw with: Metal on macOS (part of the system), OpenGL 3.3 elsewhere |
+| Working on Wye: formatting changes, `make format` | `clang-format` (not needed to build) |
 | `make app` | macOS, with `iconutil` and `plutil` (part of the system) |
 
 tree-sitter and its grammars are in the repository (`third_party/`); nothing else is
@@ -24,10 +24,19 @@ When SDL3, FreeType, HarfBuzz or OpenGL is missing, the build does not fail: it 
 tests, the fuzz targets, `wye-relay` and `wye-host`, but no `wye`. Set `WYE_APP=ON` (see
 below) to make a missing library an error instead.
 
+On macOS the editor draws with Metal and OpenGL is not needed. The two draw the same pixels.
+To build the OpenGL renderer on a Mac, for example to compare them, give it a folder of its
+own:
+
+```sh
+cmake --preset release -B build/opengl -DWYE_RENDERER=OPENGL
+cmake --build build/opengl --target wye
+```
+
 ### macOS
 
 ```sh
-brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz
+brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz clang-format
 ```
 
 The build takes Homebrew's `openssl@3` even when a newer `openssl` is linked. Set
@@ -41,6 +50,9 @@ The headless part needs only:
 sudo apt-get install cmake ninja-build libssl-dev     # Debian, Ubuntu
 sudo dnf install cmake ninja-build openssl-devel      # Fedora
 ```
+
+To work on Wye, also install `clang-format`: the package `clang-format` on Debian and Ubuntu,
+`clang-tools-extra` on Fedora.
 
 For the editor window, also install `pkg-config` and the development packages of SDL3,
 FreeType, HarfBuzz and OpenGL. CMake looks them up with `pkg-config` under the names `sdl3`,
@@ -61,7 +73,8 @@ time it runs.
 | `make app` | macOS: `make release`, then the application bundle (see below) | `build/Wye.app` |
 | `make tsan` | Debug build with ThreadSanitizer, headless | `build/tsan` |
 | `make sanopt` | Optimised build with ASan and UBSan, headless, for long fuzz runs | `build/sanopt` |
-| `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz` | |
+| `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz`. The tree is not formatted uniformly, so this rewrites many lines; to format only your change, use `git clang-format HEAD -- path...` | |
+| `make format-check` | Fails if the lines changed since `BASE` (default `main`, uncommitted changes included) are not formatted, and prints how to fix them. CI runs it on every pull request and push with `clang-format` 23.1.5; use version 23 so the two agree | |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` | |
 
 Add `WERROR=ON` to any build target to turn warnings into errors, as CI does:
@@ -153,7 +166,8 @@ To build a single target: `cmake --build build/debug --target wye_tests`.
 | `WYE_SANITIZE` | A list for `-fsanitize=`, for example `address,undefined` or `thread` | empty | Builds with those sanitizers; any report stops the program |
 | `WYE_WERROR` | `ON`, `OFF` | `OFF` | Warnings are errors |
 | `WYE_LIBFUZZER` | `ON`, `OFF` | `OFF` | Links the fuzz targets with libFuzzer (needs upstream clang) |
-| `WYE_APP` | `AUTO`, `ON`, `OFF` | `AUTO` | `AUTO` builds the editor when SDL3, FreeType, HarfBuzz and OpenGL are found; `ON` fails without them; `OFF` never builds it |
+| `WYE_APP` | `AUTO`, `ON`, `OFF` | `AUTO` | `AUTO` builds the editor when SDL3, FreeType, HarfBuzz and (for an OpenGL build) OpenGL are found; `ON` fails without them; `OFF` never builds it |
+| `WYE_RENDERER` | `AUTO`, `METAL`, `OPENGL` | `AUTO` | What the editor draws with. `AUTO` is Metal on macOS and OpenGL elsewhere. `OPENGL` also works on macOS; `METAL` only there |
 
 `CMAKE_BUILD_TYPE` defaults to `Debug` when it is not set. A build with a `Rel*` build type
 and no sanitizers calls itself a release build in `wye --version`; any other build calls

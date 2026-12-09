@@ -61,11 +61,12 @@ TEST(ai_http_url) {
     CHECK_STR(str_from_cstr(u.path), S("/x?y=1"));
     CHECK(http_parse_url(S("http://h?q"), &u));
     CHECK_STR(str_from_cstr(u.path), S("/?q"));
-    static const char *const bad[] = {"ftp://x",         "http://",          "http://user:pw@host/",
-                                      "http://h:0/",     "http://h:99999/",  "http://h:12x/",
-                                      "http://a b/",     "http://h/\r\nX: y", "file:///etc/passwd",
-                                      "http://h:/",      "http://[::1/",     "",
-                                      "http://h/\"quote"};
+    static const char *const bad[] = {
+        "ftp://x",         "http://",           "http://user:pw@host/",
+        "http://h:0/",     "http://h:99999/",   "http://h:12x/",
+        "http://a b/",     "http://h/\r\nX: y", "file:///etc/passwd",
+        "http://h:/",      "http://[::1/",      "",
+        "http://h/\"quote"};
     for (usize i = 0; i < ARRAY_LEN(bad); i++) CHECK(!http_parse_url(str_from_cstr(bad[i]), &u));
 }
 
@@ -111,9 +112,9 @@ TEST(ai_http_parser_every_split) {
 TEST(ai_http_parser_headers) {
     HttpParser p;
     http_parser_init(&p, 0, NULL, NULL);
-    CHECK(http_parser_feed(
-        &p, S("HTTP/1.1 429 Too Many\r\nRetry-After:  12 \r\ncontent-TYPE: a/b\r\n"
-              "Content-Length: 0\r\n\r\n")));
+    CHECK(
+        http_parser_feed(&p, S("HTTP/1.1 429 Too Many\r\nRetry-After:  12 \r\ncontent-TYPE: a/b\r\n"
+                               "Content-Length: 0\r\n\r\n")));
     Str v = S("");
     CHECK(http_parser_header(&p, "retry-after", &v));
     CHECK_STR(v, S("12"));
@@ -141,7 +142,7 @@ TEST(ai_http_parser_refuses) {
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5 5\r\nhello\r\n0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhelloXX0\r\n\r\n",
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\nffffffffffffffffff\r\n",
-        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",        // cut short
+        "HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nshort",            // cut short
         "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n5\r\nhel", // cut short
         "HTTP/1.1 200 OK\r\nContent-Le",                                 // cut short
         "\n",
@@ -158,8 +159,10 @@ TEST(ai_http_parser_refuses) {
     for (usize i = 0; i < HTTP_MAX_HEAD; i++) array_push(&big, 'a');
     put(&big, "\r\n\r\n");
     CHECK_EQ(parse(buf_str(&big), 4096, &body, 0), -1);
-    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"), 5, &body, 10), -1);
-    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhelloworld"), 5, &body, 10), 200);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 11\r\n\r\nhello world"), 5, &body, 10),
+             -1);
+    CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhelloworld"), 5, &body, 10),
+             200);
     CHECK_EQ(parse(S("HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n6\r\nhello \r\n5\r\n"
                      "world\r\n0\r\n\r\n"),
                    5, &body, 10),
@@ -198,7 +201,7 @@ TEST(ai_sse) {
                    "data: first\r\ndata: second\r\n\r\n"
                    "event: three\rdata:no space\r\r"
                    "id: 7\nretry: 10\nunknown\n\n" // no data: not an event
-                   "data\n\n"                       // a data field with nothing in it
+                   "data\n\n"                      // a data field with nothing in it
                    "event: last\ndata: x\n\n"
                    "data: never finished");
     const Str expected = S("one|{\"a\":1};|first\nsecond;three|no space;|;last|x;");
@@ -275,8 +278,8 @@ static Fake fake_start(void) {
     f.process = process_start(argv, NULL, NULL, NULL, NULL);
     CHECK(f.process != NULL);
     ByteBuf out = {0};
-    for (int i = 0; f.process && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len);
-         i++) {
+    for (int i = 0;
+         f.process && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len); i++) {
         channel_receive(process_channel(f.process), &out);
         os_sleep_ms(1);
     }
@@ -470,9 +473,8 @@ TEST(ai_http_idle_timeout_counts_from_the_last_byte) {
     sigemptyset(&ping.sa_mask);
     sigaction(SIGUSR1, &ping, &old);
     ArenaMark scratch = scratch_begin(NULL);
-    HttpRequest req = {.method = "GET",
-                       .url = str_fmt(scratch.arena, "%s/hang", f.base),
-                       .idle_timeout_ms = 300};
+    HttpRequest req = {
+        .method = "GET", .url = str_fmt(scratch.arena, "%s/hang", f.base), .idle_timeout_ms = 300};
     // The call's thread is started with the signal open; every thread made after it is not,
     // so the signals all go to the call's thread.
     pthread_sigmask(SIG_UNBLOCK, &usr1, NULL);
@@ -506,6 +508,47 @@ static const JsonValue *body_of(const AiRequest *r, Arena *arena, Str *raw) {
     *raw = str_dup(arena, buf_str(&out));
     array_free(&out);
     return json_parse(arena, *raw, NULL);
+}
+
+TEST(ai_watch_says_when_a_thread_finishes_or_asks) {
+    AiWatch w = {0};
+    // Idle from the start, then at work: nothing to say.
+    CHECK_EQ(ai_watch_step(&w, false, false), AI_NOTICE_NONE);
+    CHECK_EQ(ai_watch_step(&w, true, false), AI_NOTICE_NONE);
+    CHECK_EQ(ai_watch_step(&w, true, false), AI_NOTICE_NONE);
+    // It asks once, however long the question stays; the answer is not news.
+    CHECK_EQ(ai_watch_step(&w, true, true), AI_NOTICE_ASKING);
+    CHECK_EQ(ai_watch_step(&w, true, true), AI_NOTICE_NONE);
+    CHECK_EQ(ai_watch_step(&w, true, false), AI_NOTICE_NONE);
+    // The end of the turn, once.
+    CHECK_EQ(ai_watch_step(&w, false, false), AI_NOTICE_DONE);
+    CHECK_EQ(ai_watch_step(&w, false, false), AI_NOTICE_NONE);
+    // A second question in the same turn is said again.
+    CHECK_EQ(ai_watch_step(&w, true, true), AI_NOTICE_ASKING);
+    CHECK_EQ(ai_watch_step(&w, true, false), AI_NOTICE_NONE);
+    CHECK_EQ(ai_watch_step(&w, true, true), AI_NOTICE_ASKING);
+    // A turn that ends with its question still open has ended.
+    CHECK_EQ(ai_watch_step(&w, false, false), AI_NOTICE_DONE);
+}
+
+TEST(ai_config_notify) {
+    ArenaMark scratch = scratch_begin(NULL);
+    AiConfig c = {0};
+    ai_config_load(&c, NULL);
+    CHECK(c.notify);
+    CHECK_EQ(c.notify_sound, AI_SOUND_NEVER);
+    ai_config_load(&c, json_parse(scratch.arena,
+                                  S("{\"notify\":false,\"notify_sound\":\"when_hidden\"}"), NULL));
+    CHECK(!c.notify);
+    CHECK_EQ(c.notify_sound, AI_SOUND_WHEN_HIDDEN);
+    ai_config_load(&c, json_parse(scratch.arena, S("{\"notify_sound\":\"always\"}"), NULL));
+    CHECK(c.notify);
+    CHECK_EQ(c.notify_sound, AI_SOUND_ALWAYS);
+    // A value that is not one of the three keeps the default.
+    ai_config_load(&c, json_parse(scratch.arena, S("{\"notify_sound\":\"loud\"}"), NULL));
+    CHECK_EQ(c.notify_sound, AI_SOUND_NEVER);
+    ai_config_free(&c);
+    scratch_end(scratch);
 }
 
 TEST(ai_request_bodies) {
@@ -654,7 +697,8 @@ TEST(ai_stream_anthropic) {
         "{\"type\":\"content_block_delta\",\"index\":2,\"delta\":{\"type\":\"input_json_delta\","
         "\"partial_json\":\".txt\\\"}\"}}",
         "{\"type\":\"content_block_stop\",\"index\":2}",
-        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"from_the_future\","
+        "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"from_the_"
+        "future\","
         "\"x\":[1,2]}}",
         "{\"type\":\"content_block_stop\",\"index\":3}",
         "{\"type\":\"some_new_event\"}",
@@ -696,7 +740,8 @@ TEST(ai_stream_anthropic) {
     CHECK_STR(str_from_cstr(s.error), S("overloaded_error: Overloaded"));
     model_stream_free(&s);
     static const char *const odd[] = {
-        "{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\",\"text\":\"x\"}}",
+        ("{\"type\":\"content_block_delta\",\"index\":3,\"delta\":{\"type\":\"text_delta\","
+         "\"text\":\"x\"}}"),
         "not json at all",
         "[1,2,3]",
         "{\"type\":\"content_block_start\",\"index\":99999,\"content_block\":{\"type\":\"text\"}}",
@@ -739,7 +784,8 @@ TEST(ai_stream_anthropic) {
 
 TEST(ai_stream_openai) {
     static const char *const events[] = {
-        "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}]}",
+        "{\"choices\":[{\"delta\":{\"role\":\"assistant\",\"content\":\"\"},\"finish_reason\":null}"
+        "]}",
         "{\"choices\":[{\"delta\":{\"content\":\"Let me \"}}]}",
         "{\"choices\":[{\"delta\":{\"content\":\"look.\"}}]}",
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_a\",\"function\":"
@@ -938,7 +984,7 @@ TEST(ai_path_confinement) {
         "..",
         "/etc/passwd",
         "/",
-        "link/secret.txt",  // a link that leaves the project
+        "link/secret.txt",   // a link that leaves the project
         "link/new-file.txt", // and a new file behind it
         "link",
         ".git/config",
@@ -957,12 +1003,15 @@ TEST(ai_path_confinement) {
 
     // The same through the tools, and nothing of what is refused comes back.
     bool err = false;
-    static const char *const reads[] = {
-        "{\"path\":\"../outside.txt\"}", "{\"path\":\"link/secret.txt\"}",
-        "{\"path\":\"/etc/passwd\"}",    "{\"path\":\"ignored.txt\"}",
-        "{\"path\":\"sub\"}",            "{\"path\":\"missing.txt\"}",
-        "{\"path\":7}",                  "{}",
-        "[]"};
+    static const char *const reads[] = {"{\"path\":\"../outside.txt\"}",
+                                        "{\"path\":\"link/secret.txt\"}",
+                                        "{\"path\":\"/etc/passwd\"}",
+                                        "{\"path\":\"ignored.txt\"}",
+                                        "{\"path\":\"sub\"}",
+                                        "{\"path\":\"missing.txt\"}",
+                                        "{\"path\":7}",
+                                        "{}",
+                                        "[]"};
     for (usize i = 0; i < ARRAY_LEN(reads); i++) {
         Str r = run_tool(w, "read_file", reads[i], &err);
         CHECK(err);
@@ -1011,7 +1060,8 @@ TEST(ai_tools) {
 
     // Edits are proposals: the disk does not change, and later calls see them.
     r = run_tool(w, "edit_file",
-                 "{\"path\":\"sub/b.txt\",\"old_text\":\"beta\\n\",\"new_text\":\"BETA\\n\"}", &err);
+                 "{\"path\":\"sub/b.txt\",\"old_text\":\"beta\\n\",\"new_text\":\"BETA\\n\"}",
+                 &err);
     CHECK(!err);
     CHECK_STR(world_proposed(w, "sub/b.txt"), S("alpha\nBETA\ngamma\n"));
     r = run_tool(w, "read_file", "{\"path\":\"sub/b.txt\"}", &err);
@@ -1029,9 +1079,10 @@ TEST(ai_tools) {
     r = run_tool(w, "edit_file", "{\"path\":\"a.txt\",\"old_text\":\"line 1\",\"new_text\":\"x\"}",
                  &err);
     CHECK(err); // eleven of them
-    r = run_tool(w, "edit_file",
-                 "{\"path\":\"a.txt\",\"old_text\":\"line 1\",\"new_text\":\"L1\",\"replace_all\":true}",
-                 &err);
+    r = run_tool(
+        w, "edit_file",
+        "{\"path\":\"a.txt\",\"old_text\":\"line 1\",\"new_text\":\"L1\",\"replace_all\":true}",
+        &err);
     CHECK(!err);
     CHECK(str_find(world_proposed(w, "a.txt"), S("L19\nline 20\n")) != STR_NPOS);
     r = run_tool(w, "edit_file", "{\"path\":\"a.txt\",\"old_text\":\"\",\"new_text\":\"x\"}", &err);
@@ -1228,7 +1279,6 @@ TEST(ai_agent_stop) {
         os_sleep_ms(1);
     }
     CHECK(ai_agent_busy(a));
-    CHECK(!ai_agent_send(a, S("too early"), S("")));
     start = os_now_ns();
     ai_agent_stop(a);
     CHECK(os_now_ns() - start < 2000000000ull);
@@ -1238,6 +1288,301 @@ TEST(ai_agent_stop) {
     run_agent(w, a, "say hello");
     CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
     ai_agent_free(a);
+    world_free(w);
+}
+
+// The person's messages as the transcript has them, one per line.
+static Str said_so_far(Transcript *t, Arena *arena) {
+    Str out = S("");
+    for (usize i = 0; i < t->notes.len; i++)
+        if (t->notes.items[i].kind == NOTE_USER)
+            out = str_fmt(arena, "%.*s%.*s\n", STR_ARG(out),
+                          STR_ARG(buf_str(&t->notes.items[i].text)));
+    return out;
+}
+
+static void agent_settle(World *w, AiAgent *a) {
+    u64 start = os_now_ns();
+    while (ai_agent_busy(a) && os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    CHECK(!ai_agent_busy(a));
+}
+
+TEST(ai_transcript_text_for_copying) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Transcript t = {0};
+    transcript_add(&t, NOTE_USER, S("edit three"));
+    transcript_add(&t, NOTE_ASSISTANT, S("Let me look.\n"));
+    Note *n = transcript_add(&t, NOTE_TOOL, S("Reading a.txt"));
+    n->status = NOTE_DONE;
+    n = transcript_add(&t, NOTE_TOOL, S("Editing b.txt"));
+    n->status = NOTE_FAILED;
+    transcript_add(&t, NOTE_THOUGHT, S("one\ntwo"));
+    transcript_add(&t, NOTE_ASSISTANT, S("Done: w\xC3\xB6rld."));
+    transcript_add(&t, NOTE_ERROR, S("cut off"));
+    transcript_add(&t, NOTE_USER, S("thanks"));
+    transcript_add(&t, NOTE_INFO, S("Stopped."));
+
+    // Within one note, and the same in either order.
+    TranscriptPoint a = {1, 4}, b = {1, 7};
+    CHECK_STR(transcript_text(&t, scratch.arena, a, b), S("me "));
+    CHECK_STR(transcript_text(&t, scratch.arena, b, a), S("me "));
+    CHECK_STR(transcript_text(&t, scratch.arena, a, a), S(""));
+    // Across notes: a blank line between them, a line break between tool lines,
+    // and the trailing line break of a note is not copied.
+    CHECK_STR(transcript_text(&t, scratch.arena, (TranscriptPoint){0, 5}, (TranscriptPoint){3, 7}),
+              S("three\n\nLet me look.\n\nReading a.txt\nEditing"));
+    // Past the end of a note, or of the transcript: taken as the end.
+    CHECK_STR(
+        transcript_text(&t, scratch.arena, (TranscriptPoint){7, 3}, (TranscriptPoint){99, 99}),
+        S("nks\n\nStopped."));
+    CHECK_STR(
+        transcript_text(&t, scratch.arena, (TranscriptPoint){0, 999}, (TranscriptPoint){1, 3}),
+        S("\n\nLet"));
+    // Never in the middle of a character.
+    CHECK_STR(transcript_text(&t, scratch.arena, (TranscriptPoint){5, 7}, (TranscriptPoint){5, 9}),
+              S("\xC3\xB6"));
+    CHECK_STR(transcript_text(&t, scratch.arena, (TranscriptPoint){5, 8}, (TranscriptPoint){5, 9}),
+              S("\xC3\xB6"));
+
+    CHECK_STR(transcript_markdown(&t, scratch.arena),
+              S("## You\n\nedit three\n\n"
+                "## Agent\n\nLet me look.\n\n"
+                "- Reading a.txt\n- Editing b.txt (failed)\n\n"
+                "> one\n> two\n\n"
+                "Done: w\xC3\xB6rld.\n\n"
+                "**Error:** cut off\n\n"
+                "## You\n\nthanks\n\n"
+                "## Agent\n\nStopped.\n"));
+    Transcript empty = {0};
+    CHECK_STR(transcript_markdown(&empty, scratch.arena), S(""));
+    CHECK_STR(
+        transcript_text(&empty, scratch.arena, (TranscriptPoint){0, 0}, (TranscriptPoint){3, 3}),
+        S(""));
+    transcript_clear(&t);
+    scratch_end(scratch);
+}
+
+TEST(ai_queue_keeps_messages_in_order) {
+    MessageQueue q = {0};
+    AiImage image = {"image/png", S("iVBORw0KGgo=")};
+    CHECK(queue_push(&q, S("one"), S(""), NULL, 0));
+    CHECK(queue_push(&q, S("the whole of two"), S("two"), &image, 1));
+    CHECK(queue_push(&q, S("three"), S(""), NULL, 0));
+    CHECK_EQ(q.items.len, 3);
+    // What is shown is the text when nothing else was given; images are copies.
+    CHECK_STR(q.items.items[0].shown, S("one"));
+    CHECK_STR(q.items.items[1].shown, S("two"));
+    CHECK_EQ(q.items.items[1].image_count, 1);
+    CHECK(q.items.items[1].images[0].data.ptr != image.data.ptr);
+    CHECK_STR(q.items.items[1].images[0].data, image.data);
+    CHECK_STR(str_from_cstr(q.items.items[1].images[0].mime), S("image/png"));
+    // The last one first: the other two keep their order behind it.
+    CHECK(queue_move_first(&q, 2));
+    CHECK(!queue_move_first(&q, 3));
+    CHECK_STR(q.items.items[0].text, S("three"));
+    CHECK_STR(q.items.items[1].text, S("one"));
+    CHECK_STR(q.items.items[2].text, S("the whole of two"));
+    CHECK(queue_remove(&q, 1));
+    CHECK(!queue_remove(&q, 2));
+    Queued m;
+    CHECK(queue_pop(&q, &m));
+    CHECK_STR(m.text, S("three"));
+    queued_free(&m);
+    // Held only while something waits.
+    queue_hold(&q, true);
+    CHECK(q.held);
+    CHECK(queue_pop(&q, &m));
+    CHECK_EQ(m.image_count, 1);
+    queued_free(&m);
+    CHECK(!q.held);
+    CHECK(!queue_pop(&q, &m));
+    queue_hold(&q, true);
+    CHECK(!q.held);
+    // No more than QUEUE_MAX wait.
+    u64 before = q.revision;
+    for (u32 i = 0; i < QUEUE_MAX; i++) CHECK(queue_push(&q, S("x"), S(""), NULL, 0));
+    CHECK(!queue_push(&q, S("x"), S(""), NULL, 0));
+    CHECK(q.revision != before);
+    queue_clear(&q);
+    CHECK_EQ(q.items.len, 0);
+}
+
+TEST(ai_agent_queue_sends_one_message_after_another) {
+    World *w = world_new(true);
+    ArenaMark scratch = scratch_begin(NULL);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    MessageQueue *q = ai_agent_queue(a);
+    CHECK(!ai_agent_resume(a));
+    CHECK(ai_agent_send(a, S("slow"), S("")));
+    CHECK(ai_agent_busy(a));
+    // Said while it works: they wait, and are in nobody's conversation yet.
+    CHECK(ai_agent_send(a, S("say hello"), S("")));
+    CHECK(ai_agent_send(a, S("the whole text says slow"), S("shown")));
+    CHECK(!ai_agent_send(a, S(""), S("")));
+    CHECK_EQ(q->items.len, 2);
+    CHECK(!q->held);
+    CHECK_STR(said_so_far(ai_agent_transcript(a), scratch.arena), S("slow\n"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 1);
+    CHECK(!ai_agent_resume(a)); // not while it works
+    agent_settle(w, a);
+    // Each went when the turn before had ended, in the order they were said.
+    CHECK_EQ(q->items.len, 0);
+    CHECK_STR(said_so_far(ai_agent_transcript(a), scratch.arena), S("slow\nsay hello\nshown\n"));
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 6);
+    if (c->messages.len == 6) {
+        CHECK(!c->messages.items[2].assistant && c->messages.items[3].assistant);
+        CHECK_STR(str_from_cstr(c->messages.items[2].blocks.items[0].text), S("say hello"));
+        CHECK_STR(str_from_cstr(c->messages.items[3].blocks.items[0].text),
+                  S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+        CHECK_STR(str_from_cstr(c->messages.items[4].blocks.items[0].text),
+                  S("the whole text says slow"));
+    }
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("slowly does it"));
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    ai_agent_free(a);
+    scratch_end(scratch);
+    world_free(w);
+}
+
+TEST(ai_agent_resend_replaces_a_message_and_what_followed) {
+    World *w = world_new(true);
+    ArenaMark scratch = scratch_begin(NULL);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    run_agent(w, a, "the whole text says slow");
+    Transcript *t = ai_agent_transcript(a);
+    CHECK_EQ(t->notes.len, 4);
+    Str text = S("");
+    CHECK(ai_agent_sent_text(a, 2, scratch.arena, &text));
+    CHECK_STR(text, S("the whole text says slow"));
+    CHECK(!ai_agent_sent_text(a, 1, scratch.arena, &text)); // the agent's
+    CHECK(!ai_agent_sent_text(a, 9, scratch.arena, &text));
+    CHECK(!ai_agent_resend(a, 1, S("say hello"), S(""), NULL, 0));
+    CHECK(!ai_agent_resend(a, 0, S(""), S(""), NULL, 0));
+    CHECK_EQ(t->notes.len, 4);
+    // The second message again, changed: the first turn stays as it was.
+    CHECK(ai_agent_resend(a, 2, S("say hello"), S("hello again"), NULL, 0));
+    agent_settle(w, a);
+    CHECK_STR(said_so_far(t, scratch.arena), S("say hello\nhello again\n"));
+    CHECK_EQ(t->notes.len, 4);
+    const AiConversation *c = ai_agent_conversation(a);
+    CHECK_EQ(c->messages.len, 4);
+    if (c->messages.len == 4)
+        CHECK_STR(str_from_cstr(c->messages.items[2].blocks.items[0].text), S("say hello"));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+
+    // While a turn is under way it is given up; what waits stays behind.
+    CHECK(ai_agent_send(a, S("hang"), S("")));
+    CHECK(ai_agent_send(a, S("the whole text says slow"), S("")));
+    CHECK(ai_agent_busy(a));
+    CHECK(ai_agent_resend(a, 4, S("say hello"), S(""), NULL, 0));
+    agent_settle(w, a);
+    CHECK_STR(said_so_far(t, scratch.arena),
+              S("say hello\nhello again\nsay hello\nthe whole text says slow\n"));
+    CHECK_STR(last_note(a, NOTE_INFO), S("(none)")); // the "Stopped." went with the turn
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 8);
+    CHECK_EQ(ai_agent_queue(a)->items.len, 0);
+
+    // The first message: nothing is left of the thread but the new one.
+    CHECK(ai_agent_resend(a, 0, S("say hello"), S(""), NULL, 0));
+    agent_settle(w, a);
+    CHECK_STR(said_so_far(t, scratch.arena), S("say hello\n"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 2);
+    ai_agent_free(a);
+    scratch_end(scratch);
+    world_free(w);
+}
+
+TEST(ai_agent_queue_is_held_after_an_error_or_a_stop) {
+    World *w = world_new(true);
+    ArenaMark scratch = scratch_begin(NULL);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    MessageQueue *q = ai_agent_queue(a);
+    // A turn that fails: what waits does not go by itself.
+    CHECK(ai_agent_send(a, S("status 400"), S("")));
+    CHECK(ai_agent_send(a, S("say hello"), S("")));
+    agent_settle(w, a);
+    CHECK(str_find(last_note(a, NOTE_ERROR), S("400")) != STR_NPOS);
+    CHECK_EQ(q->items.len, 1);
+    CHECK(q->held);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("(none)"));
+    for (int i = 0; i < 20; i++) ai_agent_poll(a);
+    CHECK(!ai_agent_busy(a));
+    // Until the person says so.
+    CHECK(ai_agent_resume(a));
+    CHECK(!q->held);
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+    CHECK_EQ(q->items.len, 0);
+    ai_agent_free(a);
+
+    // A turn that is stopped: the same, and a new message goes behind the others.
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    q = ai_agent_queue(a);
+    CHECK(ai_agent_send(a, S("hang"), S("")));
+    CHECK(ai_agent_send(a, S("say hello"), S("")));
+    CHECK(ai_agent_send(a, S("slow"), S("")));
+    ai_agent_stop(a);
+    CHECK(!ai_agent_busy(a));
+    CHECK(q->held);
+    CHECK_EQ(q->items.len, 2);
+    for (int i = 0; i < 20; i++) ai_agent_poll(a);
+    CHECK(!ai_agent_busy(a));
+    CHECK(ai_agent_send(a, S("search"), S("")));
+    CHECK(ai_agent_busy(a));
+    CHECK(!q->held);
+    CHECK_EQ(q->items.len, 2);
+    agent_settle(w, a);
+    CHECK_EQ(q->items.len, 0);
+    CHECK_STR(said_so_far(ai_agent_transcript(a), scratch.arena),
+              S("hang\nsay hello\nslow\nsearch\n"));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("found: a.txt:18: line 18\n"));
+
+    // One taken out, and the rest thrown away, while a turn is under way.
+    CHECK(ai_agent_send(a, S("hang"), S("")));
+    CHECK(ai_agent_send(a, S("one"), S("")));
+    CHECK(ai_agent_send(a, S("two"), S("")));
+    CHECK(ai_agent_send(a, S("three"), S("")));
+    CHECK(queue_remove(q, 1));
+    CHECK_EQ(q->items.len, 2);
+    CHECK_STR(q->items.items[1].text, S("three"));
+    queue_clear(q);
+    ai_agent_stop(a);
+    CHECK(!q->held);
+    CHECK(!ai_agent_resume(a));
+    ai_agent_free(a);
+    scratch_end(scratch);
+    world_free(w);
+}
+
+TEST(ai_agent_send_now_gives_up_the_turn) {
+    World *w = world_new(true);
+    ArenaMark scratch = scratch_begin(NULL);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    MessageQueue *q = ai_agent_queue(a);
+    CHECK(ai_agent_send(a, S("hang"), S("")));
+    CHECK(ai_agent_send(a, S("slow"), S("")));
+    CHECK(ai_agent_send(a, S("say hello"), S("")));
+    CHECK(!ai_agent_send_now(a, 2));
+    // The second of the two goes at once; the first still has its turn after it.
+    CHECK(ai_agent_send_now(a, 1));
+    CHECK(ai_agent_busy(a));
+    CHECK_EQ(q->items.len, 1);
+    CHECK(!q->held);
+    CHECK_STR(last_note(a, NOTE_INFO), S("Stopped."));
+    agent_settle(w, a);
+    CHECK_EQ(q->items.len, 0);
+    CHECK_STR(said_so_far(ai_agent_transcript(a), scratch.arena), S("hang\nsay hello\nslow\n"));
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("slowly does it"));
+    // The conversation is one the service accepts: the fake checks every request.
+    CHECK_STR(last_note(a, NOTE_ERROR), S("(none)"));
+    ai_agent_free(a);
+    scratch_end(scratch);
     world_free(w);
 }
 
@@ -1450,7 +1795,8 @@ TEST(ai_external_agent) {
     CHECK(!acp_set_option(a, "mode", "loud"));
     CHECK(acp_set_option(a, "mode", "auto"));
     start_set = os_now_ns();
-    while (acp_options(a, &noptions)[0].choices.current != 1 && os_now_ns() - start_set < 10000000000ull) {
+    while (acp_options(a, &noptions)[0].choices.current != 1 &&
+           os_now_ns() - start_set < 10000000000ull) {
         acp_poll(a);
         os_sleep_ms(5);
     }
@@ -1487,28 +1833,96 @@ TEST(ai_external_agent) {
     // A turn that would never end, stopped.
     CHECK(acp_prompt(a, S("wait"), S("")));
     u64 start = os_now_ns();
-    while (!str_eq(acp_last(a, NOTE_TOOL), S("A long job")) && os_now_ns() - start < 10000000000ull) {
+    while (!str_eq(acp_last(a, NOTE_TOOL), S("A long job")) &&
+           os_now_ns() - start < 10000000000ull) {
         acp_poll(a);
         os_sleep_ms(1);
     }
     CHECK(acp_state(a) == ACP_WORKING);
-    CHECK(!acp_prompt(a, S("too early"), S("")));
+    // Said meanwhile: it waits, and after a stop it waits for the person.
+    MessageQueue *waiting = acp_queue(a);
+    CHECK(acp_prompt(a, S("hello"), S("hello, later")));
+    CHECK_EQ(waiting->items.len, 1);
+    CHECK_STR(acp_last(a, NOTE_USER), S("wait"));
+    CHECK(!acp_resume(a));
     acp_cancel(a);
     acp_run(a, ACP_READY, false);
     CHECK(acp_state(a) == ACP_READY);
     CHECK_STR(acp_last(a, NOTE_INFO), S("Stopped."));
+    CHECK(waiting->held);
+    CHECK_EQ(waiting->items.len, 1);
+    CHECK(acp_resume(a));
+    CHECK(acp_state(a) == ACP_WORKING);
+    CHECK(!waiting->held);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_USER), S("hello, later"));
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
     acp_stop(a);
 
     char *missing[] = {"/nonexistent/wye-agent", NULL};
     a = acp_start("gone", missing, NULL, &w->env, NULL, NULL, NULL);
     CHECK(acp_state(a) == ACP_FAILED);
     CHECK(!acp_prompt(a, S("hello"), S("")));
+    CHECK_EQ(acp_queue(a)->items.len, 0);
     acp_stop(a);
     // A program that leaves at once.
     char *quits[] = {"/bin/sh", "-c", "exit 0", NULL};
     a = acp_start("quits", quits, NULL, &w->env, NULL, NULL, NULL);
     acp_run(a, ACP_READY, false);
     CHECK(acp_state(a) == ACP_FAILED);
+    acp_stop(a);
+    world_free(w);
+}
+
+static u32 acp_said(AcpAgent *a) {
+    Transcript *t = acp_transcript(a);
+    u32 n = 0;
+    for (usize i = 0; i < t->notes.len; i++) n += t->notes.items[i].kind == NOTE_USER;
+    return n;
+}
+
+TEST(ai_external_agent_queue) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    MessageQueue *q = acp_queue(a);
+    // Three said before the session is even open: one prompt at a time.
+    CHECK(acp_prompt(a, S("hello"), S("first")));
+    CHECK(acp_prompt(a, S("hello"), S("second")));
+    CHECK(acp_prompt(a, S("hello"), S("third")));
+    CHECK_EQ(q->items.len, 2);
+    CHECK_EQ(acp_said(a), 1);
+    acp_run(a, ACP_WORKING, false);
+    CHECK_EQ(q->items.len, 2);
+    // The state is not READY between two of them: the next goes as one ends.
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_EQ(q->items.len, 0);
+    CHECK_EQ(acp_said(a), 3);
+    CHECK_STR(acp_last(a, NOTE_USER), S("third"));
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+
+    // Sent now: the turn under way is cancelled, and the message goes when the
+    // agent has said that it stopped. The other one waits behind it.
+    CHECK(acp_prompt(a, S("wait"), S("")));
+    CHECK(acp_prompt(a, S("hello"), S("fourth")));
+    CHECK(acp_prompt(a, S("hello"), S("fifth")));
+    u64 start = os_now_ns();
+    while (!str_eq(acp_last(a, NOTE_TOOL), S("A long job")) &&
+           os_now_ns() - start < 10000000000ull) {
+        acp_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK(!acp_send_now(a, 2));
+    CHECK(acp_send_now(a, 1));
+    CHECK_STR(q->items.items[0].shown, S("fifth"));
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_EQ(q->items.len, 0);
+    CHECK(!q->held);
+    CHECK_EQ(acp_said(a), 6);
+    CHECK_STR(acp_last(a, NOTE_INFO), S("Stopped."));
+    CHECK_STR(acp_last(a, NOTE_USER), S("fourth"));
     acp_stop(a);
     world_free(w);
 }

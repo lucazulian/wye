@@ -66,11 +66,20 @@ static bool key_name(u32 key, char *out, usize cap) {
     static const struct {
         u32 key;
         const char *name;
-    } names[] = {{KEY_LEFT, "left"},       {KEY_RIGHT, "right"},         {KEY_UP, "up"},
-                 {KEY_DOWN, "down"},       {KEY_HOME, "home"},           {KEY_END, "end"},
-                 {KEY_PAGE_UP, "pageup"},  {KEY_PAGE_DOWN, "pagedown"},  {KEY_ENTER, "enter"},
-                 {KEY_TAB, "tab"},         {KEY_BACKSPACE, "backspace"}, {KEY_DELETE, "delete"},
-                 {KEY_ESCAPE, "escape"},   {' ', "space"}};
+    } names[] = {{KEY_LEFT, "left"},
+                 {KEY_RIGHT, "right"},
+                 {KEY_UP, "up"},
+                 {KEY_DOWN, "down"},
+                 {KEY_HOME, "home"},
+                 {KEY_END, "end"},
+                 {KEY_PAGE_UP, "pageup"},
+                 {KEY_PAGE_DOWN, "pagedown"},
+                 {KEY_ENTER, "enter"},
+                 {KEY_TAB, "tab"},
+                 {KEY_BACKSPACE, "backspace"},
+                 {KEY_DELETE, "delete"},
+                 {KEY_ESCAPE, "escape"},
+                 {' ', "space"}};
     for (usize i = 0; i < ARRAY_LEN(names); i++)
         if (names[i].key == key) return snprintf(out, cap, "%s", names[i].name) > 0;
     if (key >= KEY_F1 && key <= KEY_F12) return snprintf(out, cap, "f%u", key - KEY_F1 + 1) > 0;
@@ -133,7 +142,7 @@ void keycast_draw(App *app) {
     f32 max_w = MAX(W - 2 * mx, h);
     bool top = s.position >= KEYCAST_TOP_LEFT;
     u32 column = s.position % 3; // left, center, right
-    gfx_set_radius_scale(r, 1); // the same corners whatever the theme's radius
+    gfx_set_radius_scale(r, 1);  // the same corners whatever the theme's radius
     for (u32 j = 0; j < k->count; j++) {
         // From the window's edge inwards: the newest is nearest at the bottom,
         // and the stack reads downwards at the top.

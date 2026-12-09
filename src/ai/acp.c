@@ -20,7 +20,9 @@ struct AcpAgent {
     char session[256];
     i64 init_id, session_id, prompt_id;
     u64 started_ns;
-    char *queued, *queued_shown; // said before the session was open: the prompt, as JSON
+    char *queued, *queued_shown;     // said before the session was open: the prompt, as JSON
+    MessageQueue queue;              // said while a prompt was being answered
+    bool go_on;                      // the turn was cancelled to send the next message at once
     bool images_known, takes_images; // promptCapabilities.image, once initialize answered
     Transcript transcript;
     AcpQuestion question;
@@ -30,7 +32,7 @@ struct AcpAgent {
     ModelWay model_way;
     char model_option[96]; // the configuration option's id
     i64 model_request;
-    i32 model_wanted;      // asked for, not yet confirmed; -1 for none
+    i32 model_wanted; // asked for, not yet confirmed; -1 for none
     AcpOption options[ACP_MAX_OPTIONS];
     u32 option_count;
     i64 option_request;
@@ -90,6 +92,7 @@ void acp_stop(AcpAgent *a) {
     if (!a) return;
     rpc_peer_stop(&a->peer);
     transcript_clear(&a->transcript);
+    queue_clear(&a->queue);
     free(a->queued);
     free(a->queued_shown);
     free(a->question_id);
@@ -348,18 +351,43 @@ bool acp_prompt(AcpAgent *a, Str text, Str shown) {
     return acp_prompt_with(a, text, shown, NULL, 0);
 }
 
-bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count) {
-    if ((!text.len && !count) || a->state == ACP_FAILED || a->state == ACP_WORKING || a->queued)
-        return false;
-    if (count && !acp_takes_images(a)) return false;
-    transcript_add(&a->transcript, NOTE_USER, shown.len ? shown : text);
-    char *blocks = prompt_blocks(text, images, count);
+// Nothing is being answered, and nothing is waiting for the session to open.
+static bool can_prompt(const AcpAgent *a) {
+    return a->state == ACP_READY || (a->state == ACP_STARTING && !a->queued);
+}
+
+// The first message waiting becomes the prompt.
+static void take_next(AcpAgent *a) {
+    Queued q;
+    if (!can_prompt(a) || !queue_pop(&a->queue, &q)) return;
+    queue_hold(&a->queue, false);
+    transcript_add(&a->transcript, NOTE_USER, q.shown.len ? q.shown : q.text);
+    char *blocks = prompt_blocks(q.text, q.images, q.image_count);
+    queued_free(&q);
     if (a->state == ACP_STARTING) {
         a->queued = blocks; // sent once the session is open
     } else {
         send_prompt(a, blocks);
         free(blocks);
     }
+}
+
+bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count) {
+    if ((!text.len && !count) || a->state == ACP_FAILED) return false;
+    if (count && !acp_takes_images(a)) return false;
+    // Behind what waits already: the messages go in the order they were written.
+    if (!queue_push(&a->queue, text, shown, images, count)) return false;
+    take_next(a);
+    return true;
+}
+
+MessageQueue *acp_queue(AcpAgent *a) {
+    return &a->queue;
+}
+
+bool acp_resume(AcpAgent *a) {
+    if (!can_prompt(a) || !a->queue.items.len) return false;
+    take_next(a);
     return true;
 }
 
@@ -406,12 +434,25 @@ void acp_answer(AcpAgent *a, const char *option_id) {
 }
 
 void acp_cancel(AcpAgent *a) {
+    a->go_on = false;
     if (a->state != ACP_WORKING) return;
     // A question left open is answered by the cancelling.
     acp_answer(a, NULL);
     ArenaMark scratch = scratch_begin(NULL);
     rpc_peer_notify(&a->peer, "session/cancel", session_params(a, scratch.arena));
     scratch_end(scratch);
+}
+
+bool acp_send_now(AcpAgent *a, u32 index) {
+    if (a->state == ACP_FAILED || !queue_move_first(&a->queue, index)) return false;
+    if (a->state == ACP_WORKING) {
+        // It goes when the agent has answered the cancelling.
+        acp_cancel(a);
+        a->go_on = true;
+    } else {
+        take_next(a);
+    }
+    return true;
 }
 
 // --- what the agent asks of Wye -------------------------------------------------------------
@@ -430,7 +471,8 @@ static void read_file(AcpAgent *a, const JsonValue *id, const JsonValue *params,
         return;
     }
     // "line" counts from 1; "limit" is a number of lines.
-    i64 line = json_int(json_get(params, "line"), 1), limit = json_int(json_get(params, "limit"), 0);
+    i64 line = json_int(json_get(params, "line"), 1),
+        limit = json_int(json_get(params, "limit"), 0);
     usize start = 0;
     for (i64 k = 1; k < line && start < text.len; k++) {
         usize nl = str_find_char(str_sub(text, start, text.len), '\n');
@@ -463,7 +505,8 @@ static void write_file(AcpAgent *a, const JsonValue *id, const JsonValue *params
         bool exists;
         why = tool_file_text(a->env, abs, arena, &old, &exists);
         if (!exists) why = NULL;
-        if (!why && content->string.len > TOOL_MAX_WRITE) why = "that is too much text for one file";
+        if (!why && content->string.len > TOOL_MAX_WRITE)
+            why = "that is too much text for one file";
         if (!why) why = a->env->propose(a->env->user, abs, content->string);
     }
     if (why)
@@ -477,9 +520,8 @@ static void ask_permission(AcpAgent *a, const JsonValue *id, const JsonValue *pa
     AcpQuestion q = {.request = ++a->questions};
     copy(q.title, sizeof q.title,
          json_str(json_path(params, "toolCall.title"), S("The agent asks for permission")));
-    for (u32 i = 0;
-         options && options->type == JSON_ARRAY && i < options->item_count &&
-         q.count < ACP_MAX_OPTIONS;
+    for (u32 i = 0; options && options->type == JSON_ARRAY && i < options->item_count &&
+                    q.count < ACP_MAX_OPTIONS;
          i++) {
         Str oid = json_str(json_get(options->items[i], "optionId"), S(""));
         if (!oid.len || oid.len >= sizeof q.options[0].id) continue;
@@ -530,7 +572,7 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         Str id = json_str(json_get(u, "toolCallId"), S(""));
         Str title = json_str(json_get(u, "title"), S(""));
         Str status = json_str(json_get(u, "status"), S(""));
-        if (!id.len || id.len >= sizeof ((Note *)0)->id) return;
+        if (!id.len || id.len >= sizeof((Note *)0)->id) return;
         Note *n = transcript_find(&a->transcript, id);
         title = str_sub(title, 0, MIN(MIN(str_find_char(title, '\n'), title.len), 300));
         if (!n) {
@@ -562,7 +604,8 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         }
         a->images_known = true;
         a->takes_images = json_bool(
-            json_get(json_get(json_get(result, "agentCapabilities"), "promptCapabilities"), "image"),
+            json_get(json_get(json_get(result, "agentCapabilities"), "promptCapabilities"),
+                     "image"),
             false);
         ByteBuf params = {0};
         JsonWriter w = json_writer(&params);
@@ -573,8 +616,8 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         json_begin_array(&w);
         json_end_array(&w);
         json_end_object(&w);
-        a->session_id =
-            rpc_peer_request(&a->peer, "session/new", (Str){(const char *)params.items, params.len});
+        a->session_id = rpc_peer_request(&a->peer, "session/new",
+                                         (Str){(const char *)params.items, params.len});
         array_free(&params);
     } else if (id && id == a->session_id) {
         a->session_id = 0;
@@ -629,6 +672,7 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         for (usize i = 0; i < a->transcript.notes.len; i++)
             if (a->transcript.notes.items[i].status == NOTE_RUNNING)
                 a->transcript.notes.items[i].status = NOTE_DONE;
+        usize notes = a->transcript.notes.len;
         if (error)
             transcript_add(&a->transcript, NOTE_ERROR, str_from_cstr(why));
         else if (str_eq(reason, S("cancelled")))
@@ -636,8 +680,16 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         else if (str_eq(reason, S("refusal")))
             transcript_add(&a->transcript, NOTE_ERROR, S("The agent declined this request."));
         else if (str_eq(reason, S("max_tokens")) || str_eq(reason, S("max_turn_requests")))
-            transcript_add(&a->transcript, NOTE_ERROR, S("The agent stopped at one of its limits."));
+            transcript_add(&a->transcript, NOTE_ERROR,
+                           S("The agent stopped at one of its limits."));
         a->transcript.revision++;
+        // The next message waiting goes, unless the turn went wrong or was
+        // stopped, and then the person decides.
+        if (a->go_on || a->transcript.notes.len == notes)
+            take_next(a);
+        else
+            queue_hold(&a->queue, true);
+        a->go_on = false;
     }
 }
 

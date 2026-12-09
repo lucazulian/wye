@@ -1,5 +1,6 @@
 // platform/window: the graphical half of the platform layer: one window with
-// an OpenGL context, its event loop, timers and the clipboard.
+// what the renderer draws to (a Metal layer or an OpenGL context, as Wye was
+// built), its event loop, timers and the clipboard.
 //
 // Nothing outside src/platform includes SDL; swapping the windowing library
 // means rewriting window_sdl.c only.
@@ -24,11 +25,11 @@ typedef enum EventKind {
     EV_MOUSE_UP,
     EV_SCROLL,
     EV_TIMER,
-    EV_WAKE,      // window_wake was called from another thread
-    EV_FILE_DROP, // a path dropped on the window, or chosen in an open dialog
-    EV_FILE_DRAG, // something being dragged over the window, at x, y; no path yet
+    EV_WAKE,          // window_wake was called from another thread
+    EV_FILE_DROP,     // a path dropped on the window, or chosen in an open dialog
+    EV_FILE_DRAG,     // something being dragged over the window, at x, y; no path yet
     EV_FILE_DRAG_END, // the drag was dropped or left the window
-    EV_ACTION,    // chosen from the menu bar: text is the action's name
+    EV_ACTION,        // chosen from the menu bar: text is the action's name
 } EventKind;
 
 // Printable keys use their lowercase ASCII code; the rest are listed here.
@@ -96,7 +97,8 @@ typedef struct WindowOptions {
     bool vsync;
 } WindowOptions;
 
-// Returns NULL (after logging why) when no window or GL context can be made.
+// Returns NULL (after logging why) when no window, or nothing to draw to, can
+// be made.
 Window *window_open(WindowOptions options);
 void window_close(Window *window);
 
@@ -111,8 +113,22 @@ void window_wake(Window *window);
 void window_size(Window *window, int *width_px, int *height_px, f32 *scale);
 // Refresh rate of the display the window is on, in Hz (60 when unknown).
 f32 window_refresh_rate(Window *window);
+// What gfx_new draws to: the window's CAMetalLayer in a Metal build, NULL in
+// an OpenGL one, where the context made current by window_open is all it needs.
+void *window_surface(Window *window);
+// OpenGL: shows the back buffer, waiting for the display when vsync is on.
+// Metal: nothing, gfx_present did it.
 void window_swap(Window *window);
 void window_set_title(Window *window, const char *title);
+// Whether the window is the one the keys go to.
+bool window_has_focus(Window *window);
+// For a person who is looking elsewhere: the window asks for attention (the Dock
+// icon bounces, the taskbar entry lights up) and, on macOS when Wye runs as an
+// application bundle and the person allows it, the system shows a notification
+// with this title and text (UTF-8). Does nothing for a hidden window.
+void window_notify(Window *window, const char *title, const char *body);
+// The system's alert sound, on macOS. Does nothing for a hidden window.
+void window_beep(Window *window);
 void window_show(Window *window);
 // Sets the window's icon (and, on macOS, the application's icon in the Dock)
 // from RGBA pixels, top row first.

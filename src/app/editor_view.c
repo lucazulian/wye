@@ -66,8 +66,10 @@ static void refresh_runs(EditorView *view) {
         for (usize k = 0; k < f->command.len && n + 1 < sizeof v->command;) {
             Str rest = str_sub(f->command, k, f->command.len);
             const char *put = NULL;
-            if (str_starts_with(rest, S("{name}"))) put = name, k += 6;
-            else if (str_starts_with(rest, S("{file}"))) put = file, k += 6;
+            if (str_starts_with(rest, S("{name}")))
+                put = name, k += 6;
+            else if (str_starts_with(rest, S("{file}")))
+                put = file, k += 6;
             if (put) {
                 n += (usize)snprintf(v->command + n, sizeof v->command - n, "%s", put);
                 n = MIN(n, sizeof v->command - 1);
@@ -93,8 +95,10 @@ static const ViewRun *run_of_row(const EditorView *view, u32 row) {
     u32 lo = 0, hi = view->run_count;
     while (lo < hi) {
         u32 mid = (lo + hi) / 2;
-        if (view->runs[mid].row < row) lo = mid + 1;
-        else hi = mid;
+        if (view->runs[mid].row < row)
+            lo = mid + 1;
+        else
+            hi = mid;
     }
     return lo < view->run_count && view->runs[lo].row == row ? &view->runs[lo] : NULL;
 }
@@ -106,8 +110,7 @@ static RectF run_button(RectF line, f32 scale) {
 }
 
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale) {
-    if (!view->run_count || !rect_contains(view->area, x, y) ||
-        x >= view->area.x + view->gutter_w)
+    if (!view->run_count || !rect_contains(view->area, x, y) || x >= view->area.x + view->gutter_w)
         return NULL;
     bool in_gap;
     u32 drow = eview_row_at(view, (f64)(y - view->area.y) + view->scroll_y, &in_gap);
@@ -443,14 +446,12 @@ static void draw_whitespace(Renderer *r, FontSet *fonts, const DisplayRow *row,
             show = tab || leading || trailing || run;
         }
         if (show)
-            draw_text(r, fonts, tab ? S("→") : S("·"), x, g->baseline, color, g->clip_l,
-                      g->clip_r);
+            draw_text(r, fonts, tab ? S("→") : S("·"), x, g->baseline, color, g->clip_l, g->clip_r);
     }
     if (row->line_end && row->end < text_len &&
         (mode == WHITESPACE_ALL ||
          (mode == WHITESPACE_SELECTION && in_ranges(sels, nsels, row->end))))
-        draw_text(r, fonts, S("¬"), col_x(g, row->width), g->baseline, color, g->clip_l,
-                  g->clip_r);
+        draw_text(r, fonts, S("¬"), col_x(g, row->width), g->baseline, color, g->clip_l, g->clip_r);
 }
 
 typedef struct Span {
@@ -927,8 +928,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             u32 steps = (u32)MAX(w, 3);
             for (u32 i = 0; i < steps; i++) {
                 f32 t = (f32)i / (f32)steps, bar = h * (1 - t);
-                gfx_rect(r, (RectF){x0 + (f32)i * w / (f32)steps, y0 + (h - bar) * 0.5f,
-                                    ceilf(w / (f32)steps), bar}, c);
+                gfx_rect(r,
+                         (RectF){x0 + (f32)i * w / (f32)steps, y0 + (h - bar) * 0.5f,
+                                 ceilf(w / (f32)steps), bar},
+                         c);
             }
         }
         if (debug_marks)
@@ -1024,8 +1027,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                          cc);
                 break;
             case CURSOR_HOLLOW:
-                gfx_rect_styled(r, (RectF){x, y, cell, m.line_height}, color_alpha(cc, 0),
-                                0, MAX(1, roundf(scale)), cc);
+                gfx_rect_styled(r, (RectF){x, y, cell, m.line_height}, color_alpha(cc, 0), 0,
+                                MAX(1, roundf(scale)), cc);
                 break;
             default:
                 gfx_rect(r, (RectF){x - caret_w * 0.5f, y, caret_w, m.line_height}, cc);
@@ -1057,9 +1060,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     // The headers of the scopes the top of the view is inside, over the text.
     view->sticky_count = 0;
     view->sticky_h = 0;
-    const Outline *outline = g_look.sticky_scroll && !excerpts && scroll > 0 && nrows
-                                 ? outline_of(view->od)
-                                 : NULL;
+    const Outline *outline =
+        g_look.sticky_scroll && !excerpts && scroll > 0 && nrows ? outline_of(view->od) : NULL;
     if (outline && outline->len) {
         u32 items[STICKY_MAX];
         u32 n = sticky_items(view, outline, drows, nrows, first, scroll, m.line_height, items);

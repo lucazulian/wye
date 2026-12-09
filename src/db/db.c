@@ -673,11 +673,11 @@ void db_close(DbConn *c) {
     pthread_mutex_lock(&c->mutex);
     c->closed = true;
     bool done = c->thread_done;
+    // The thread frees the connection once it sees `closed`, so it is woken while the lock
+    // still keeps it from looking.
+    if (!done) nudge(c);
     pthread_mutex_unlock(&c->mutex);
-    if (done)
-        conn_free(c);
-    else
-        nudge(c);
+    if (done) conn_free(c);
 }
 
 bool db_wait_all(u32 timeout_ms) {

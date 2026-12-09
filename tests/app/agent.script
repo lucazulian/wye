@@ -1,6 +1,9 @@
 # Phase 12: a scripted model changes three files through its tools; the changes
 # are reviewed, one accepted, one rejected, the rest accepted; a second round is
 # rejected whole; then a completion shown as ghost text is taken with Tab.
+# At the end the last message is edited and sent again in place of the old one.
+# Both rounds are asked for while the agent is at work on something else: the
+# first waits in the queue for that turn to end, the second is sent at once.
 # Run with `make smoke-agent`; @DIR@ is the folder of the run.
 wait 600
 key cmd-p
@@ -11,11 +14,41 @@ action agent-panel
 wait 300
 shot @DIR@/empty.bmp
 wait 50
-text edit three
+# all of it in a second thread; the first stays empty
+action agent-new-thread
+text slow
 key enter
+# written while the answer comes in: it waits, and goes when the turn has ended.
+# Each thread has its own field: emptying the first one's leaves this draft alone.
+text edit three
+action agent-next-thread
+key cmd-a
+key backspace
+action agent-next-thread
+key enter
+shot @DIR@/queued.bmp
+wait 50
 wait-for line 18 changed by the agent
 wait 1500
 shot @DIR@/panel.bmp
+wait 50
+# text of the conversation selected by dragging across three notes
+drag 40 132 60 228
+shot @DIR@/selection.bmp
+wait 50
+# the first message, selected with three clicks and copied; then the whole thread
+click 20 94 3
+key cmd-c
+key cmd-p
+text copied.txt
+key enter
+wait 400
+key cmd-v
+text \n
+action agent-copy-thread
+key cmd-v
+key cmd-s
+wait 300
 wait 50
 # every changed hunk in one tab; the cursor starts on the first
 action agent-review-changes
@@ -34,8 +67,18 @@ wait 400
 # a second round on top of what was accepted, rejected whole: only it goes away
 action agent-panel
 wait 200
+# a turn that never ends, and two messages behind it: the first is sent now,
+# which gives the turn up, and the other is taken out of the queue
+text hang
+key enter
+wait 300
 text edit again
 key enter
+text never sent
+key enter
+wait 100
+key cmd-enter
+action agent-queue-remove
 wait 3000
 action agent-review-changes
 wait-for line 05, second round
@@ -67,4 +110,28 @@ key cmd-s
 wait 600
 shot @DIR@/end.bmp
 wait 50
+# the last message of the thread edited and sent again: it takes the place of
+# the one before, and the turn that followed it goes
+move 150 415
+wait 200
+shot @DIR@/hover.bmp
+wait 50
+action agent-edit-message
+wait 200
+shot @DIR@/editing.bmp
+wait 50
+key cmd-a
+text say hello
+key enter
+wait 1500
+shot @DIR@/edited.bmp
+wait 50
+action agent-copy-thread
+key cmd-p
+text edited.txt
+key enter
+wait 400
+key cmd-v
+key cmd-s
+wait 300
 quit

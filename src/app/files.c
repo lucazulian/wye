@@ -419,7 +419,8 @@ void act_file(App *app, int what, int b) {
     Tab *tab = app_active_tab(app);
     if (what <= FILE_TRASH && collab_is_guest(app)) {
         // The tree shows the host's files; the folder on this disk is another.
-        app_set_status(app, "files of a shared project are created, renamed and removed by the host");
+        app_set_status(app,
+                       "files of a shared project are created, renamed and removed by the host");
         return;
     }
     switch (what) {
@@ -462,8 +463,8 @@ void act_file(App *app, int what, int b) {
     bool is_dir, is_root;
     if (what == FILE_REVEAL_IN_TREE) {
         // Always about the file being edited.
-        Str rel = tab && tab->od->path ? shown(app, scratch.arena, str_from_cstr(tab->od->path))
-                                       : S("");
+        Str rel =
+            tab && tab->od->path ? shown(app, scratch.arena, str_from_cstr(tab->od->path)) : S("");
         u32 row = UINT32_MAX;
         if (rel.len && app->project) {
             expand_to(app, rel);

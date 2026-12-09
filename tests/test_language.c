@@ -284,13 +284,15 @@ TEST(language_comment_markers) {
     // From JSON: language.json and extensions; bad markers are ignored.
     Arena *a = arena_new(0);
     LanguageSettings s = {.use_tabs = -1};
-    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \";;\", "
-                                                "\"block_comment\": [\"#|\", \"|#\"]}"),
-                                           NULL));
+    language_read_comments(&s, json_parse(a,
+                                          S("{\"line_comment\": \";;\", "
+                                            "\"block_comment\": [\"#|\", \"|#\"]}"),
+                                          NULL));
     CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[1], "|#"));
-    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \"a\\nb\", "
-                                                "\"block_comment\": [\"only one\"]}"),
-                                           NULL));
+    language_read_comments(&s, json_parse(a,
+                                          S("{\"line_comment\": \"a\\nb\", "
+                                            "\"block_comment\": [\"only one\"]}"),
+                                          NULL));
     CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[0], "#|"));
     arena_free(a);
     // Inside a Markdown code block the language is the block's.
@@ -349,8 +351,8 @@ TEST(syntax_query) {
                              "((identifier) @constant\n"
                              " (#match? @constant \"^[A-Z_]+$\"))\n"
                              "(expression/binary_expression (_)+ @operand)\n"));
-    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("queries/c/highlights.scm")),
-                             NULL);
+    Syntax *syn =
+        syntax_new(b, reg(), registry_for_path(reg(), S("queries/c/highlights.scm")), NULL);
     char *sexp = syntax_sexp(syn);
     CHECK(sexp && !strstr(sexp, "ERROR"));
     free(sexp);

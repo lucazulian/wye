@@ -40,8 +40,8 @@ Str os_copy_name(Arena *arena, Str dir, Str name, bool copy);
 
 // What this process uses, not counting the programs it started.
 typedef struct OsUsage {
-    u64 memory;  // bytes: the footprint Activity Monitor shows on macOS, resident elsewhere
-    u64 cpu_ns;  // processor time used so far, all threads, user and system
+    u64 memory; // bytes: the footprint Activity Monitor shows on macOS, resident elsewhere
+    u64 cpu_ns; // processor time used so far, all threads, user and system
 } OsUsage;
 bool os_process_usage(OsUsage *out);
 

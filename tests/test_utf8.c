@@ -142,9 +142,9 @@ TEST(grapheme_conformance) {
 TEST(utf8_case_mapping) {
     CHECK_EQ(unicode_to_upper('a'), 'A');
     CHECK_EQ(unicode_to_lower('Z'), 'z');
-    CHECK_EQ(unicode_to_upper(0xE8), 0xC8);  // è
-    CHECK_EQ(unicode_to_upper(0xFF), 0x178); // ÿ
-    CHECK_EQ(unicode_to_upper(0x131), 'I');  // dotless i
+    CHECK_EQ(unicode_to_upper(0xE8), 0xC8);   // è
+    CHECK_EQ(unicode_to_upper(0xFF), 0x178);  // ÿ
+    CHECK_EQ(unicode_to_upper(0x131), 'I');   // dotless i
     CHECK_EQ(unicode_to_upper(0x142), 0x141); // ł, in a run where the capital is odd
     CHECK_EQ(unicode_to_lower(0x141), 0x142);
     CHECK_EQ(unicode_to_upper(0x101), 0x100); // ā

@@ -19,11 +19,11 @@
 #include "base/base.h"
 #include "base/str.h"
 
-#define HTTP_MAX_HEAD KB(64)       // status line and headers of one response
-#define HTTP_MAX_CHUNK_LINE 256    // a chunk's size and its extensions
-#define HTTP_MAX_TRAILERS KB(8)    // what may follow the last chunk
-#define HTTP_DEFAULT_BODY MB(256)  // a body, when the caller sets no limit
-#define SSE_DEFAULT_EVENT MB(16)   // one event
+#define HTTP_MAX_HEAD KB(64)      // status line and headers of one response
+#define HTTP_MAX_CHUNK_LINE 256   // a chunk's size and its extensions
+#define HTTP_MAX_TRAILERS KB(8)   // what may follow the last chunk
+#define HTTP_DEFAULT_BODY MB(256) // a body, when the caller sets no limit
+#define SSE_DEFAULT_EVENT MB(16)  // one event
 
 typedef struct HttpUrl {
     bool https;

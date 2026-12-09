@@ -18,7 +18,7 @@
 #define NO_EXTRA ((LspExtra){0})
 #define MENU_ROWS 10
 #define POPUP_ROWS 14
-#define RICH_ROWS 18  // rows of Markdown shown at once; the rest scrolls
+#define RICH_ROWS 18   // rows of Markdown shown at once; the rest scrolls
 #define RICH_LINES 600 // and how much of it is laid out at all
 #define MOUSE_REST_NS 400000000ull
 #define EDIT_REST_NS 250000000ull       // quiet time before asking for hints and colors
@@ -970,8 +970,8 @@ static void on_resolved(void *user, u64 tag, LspReply *reply) {
     m->resolve_request = 0;
     if (!m->open || m->resolved != tag || tag > m->count || !reply->result) return;
     LspCompletionItem *it = &m->items[tag - 1];
-    Str doc =
-        lsp_parse_markup_rich(json_get(reply->result, "documentation"), m->arena, &it->doc_markdown);
+    Str doc = lsp_parse_markup_rich(json_get(reply->result, "documentation"), m->arena,
+                                    &it->doc_markdown);
     it->documentation = str_dup(m->arena, doc);
     it->detail = str_dup(m->arena, json_str(json_get(reply->result, "detail"), it->detail));
     app->dirty = true;
@@ -1468,8 +1468,9 @@ void assist_configure(App *app, const JsonValue *settings) {
     }
     // The servers of extensions' languages count as settings the person can override.
     ArenaMark merge = scratch_begin(NULL);
-    bool changed = app->lsp && lsp_configure(app->lsp, ext_lsp_config(app, json_get(settings, "lsp"),
-                                                                      merge.arena));
+    bool changed =
+        app->lsp &&
+        lsp_configure(app->lsp, ext_lsp_config(app, json_get(settings, "lsp"), merge.arena));
     scratch_end(merge);
     if (changed) {
         for (usize i = 0; i < app->docs.len; i++) {

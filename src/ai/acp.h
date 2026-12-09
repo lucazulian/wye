@@ -57,15 +57,21 @@ void acp_poll(AcpAgent *a);
 AcpState acp_state(const AcpAgent *a);
 const char *acp_error(const AcpAgent *a);
 Transcript *acp_transcript(AcpAgent *a);
-// Sends what the person says; held back until the session is open.
+// Sends what the person says; held back until the session is open. While a
+// prompt is being answered the message waits in the queue and goes when the
+// turn ends. False when it is empty, the agent failed or the queue is full.
 bool acp_prompt(AcpAgent *a, Str text, Str shown);
 // An image that goes with a prompt: its type ("image/png") and its bytes in base64.
-typedef struct AcpImage {
-    const char *mime;
-    Str data;
-} AcpImage;
+typedef AiImage AcpImage;
 // The same, with images before the text. False also when the agent said it takes none.
 bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count);
+// The messages waiting, as ai_agent_queue.
+MessageQueue *acp_queue(AcpAgent *a);
+// Sends the first message waiting, when no prompt is being answered.
+bool acp_resume(AcpAgent *a);
+// Asks the agent to stop the turn under way, if any, and sends this message
+// as soon as it has; the others wait behind it in their order.
+bool acp_send_now(AcpAgent *a, u32 index);
 // Whether the agent said it takes images; true until it has said (its answer comes first).
 bool acp_takes_images(const AcpAgent *a);
 // Asks the agent to stop the turn under way.

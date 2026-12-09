@@ -65,11 +65,11 @@ void theme_apply(const ThemeSpec *spec);
 typedef struct Look {
     u8 cursor_shape; // CursorShape
     bool cursor_blink;
-    f32 cursor_width;   // points
+    f32 cursor_width; // points
     bool line_numbers;
     bool highlight_current_line;
-    u8 show_whitespace; // ShowWhitespace
-    f32 row_padding;    // points
+    u8 show_whitespace;  // ShowWhitespace
+    f32 row_padding;     // points
     f32 scrollbar_width; // points; 0 for the default
     bool sticky_scroll;  // headers of the scopes around the top line stay at the top
 } Look;
@@ -110,8 +110,8 @@ typedef struct ViewHooks {
     bool (*gap_row)(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset, f32 y);
     // Parts of a removed or added row drawn stronger: the words that changed. Returns how many
     // ranges it wrote, at most cap.
-    u32 (*words)(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts,
-                 u32 *ends, u32 cap);
+    u32 (*words)(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts, u32 *ends,
+                 u32 cap);
 } ViewHooks;
 
 typedef struct EditorView {
@@ -121,8 +121,8 @@ typedef struct EditorView {
     u32 run_count;
     u64 run_gen;
     const void *run_syntax;
-    OpenDoc *od;            // not owned; NULL for text that is no document
-    Editor *ed;             // not owned
+    OpenDoc *od; // not owned; NULL for text that is no document
+    Editor *ed;  // not owned
     // Sticky lines of the last frame: where each header starts, and their height in pixels.
     u32 sticky_offsets[5];
     u32 sticky_count;
@@ -211,7 +211,7 @@ typedef struct UsageMeter {
     f32 memory[USAGE_HISTORY]; // megabytes
     f32 fps[USAGE_HISTORY];    // frames drawn per second: few when nothing moves
     f32 frame_ms[USAGE_HISTORY], frame_max_ms[USAGE_HISTORY]; // mean and longest frame
-    u32 head, count; // ring over USAGE_HISTORY
+    u32 head, count;                                          // ring over USAGE_HISTORY
     u64 last_ns, last_cpu_ns;
 } UsageMeter;
 // Takes a sample when half a second has passed; returns whether it did.
@@ -261,9 +261,9 @@ struct OpenDoc {
     Array(OpenDoc *) sources;
     Array(MarkRange) marks; // ranges to point out
     bool search_results;
-    u32 refs;            // such documents showing parts of this one
-    bool light;          // loaded for that only: no syntax tree, no language server
-    bool want_syntax;    // a part of it is on screen
+    u32 refs;         // such documents showing parts of this one
+    bool light;       // loaded for that only: no syntax tree, no language server
+    bool want_syntax; // a part of it is on screen
     struct GitDoc *git;
     struct Review *review; // this is the tab of a review (review.c)
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
@@ -677,7 +677,7 @@ struct App {
     struct Extensions *ext;  // extensions.c
     struct Predict *predict; // predict.c
     struct Database *db;     // database.c, grid.c, console.c
-    FrameMeter meter; // everything from `settings` to here belongs to the open project
+    FrameMeter meter;        // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
         bool on;
@@ -725,9 +725,9 @@ struct App {
         f64 scroll;
         RectF list;
         f32 row_h;
-        Array(u32) rows;     // indices into the outline, as listed
-        const OpenDoc *doc;  // the document listed last
-        u32 cursor_seen;     // the cursor offset followed last
+        Array(u32) rows;    // indices into the outline, as listed
+        const OpenDoc *doc; // the document listed last
+        u32 cursor_seen;    // the cursor offset followed last
     } outline_panel;
 
     char status[256];
@@ -854,8 +854,8 @@ void status_bar_draw(App *app);
 void status_bar_draw_tip(App *app);
 void status_bar_click(App *app, f32 x, f32 y);
 void status_bar_mouse_move(App *app, f32 x, f32 y);
-void perf_draw(App *app);                          // the performance panel, when open
-bool perf_mouse_down(App *app, f32 x, f32 y);      // true when the click was its own
+void perf_draw(App *app);                     // the performance panel, when open
+bool perf_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
 void perf_toggle(App *app);
 enum { STATUS_FILES, STATUS_GIT, STATUS_SERVERS };
 // Shows a side panel and gives it the keyboard; when it has it already, the
@@ -1385,6 +1385,9 @@ void agent_tick(App *app);
 void agent_panel_draw(App *app, RectF area);
 void agent_panel_click(App *app, const Event *ev);
 bool agent_panel_hover(App *app, f32 x, f32 y);
+// A drag that selects text of the conversation; false when none is under way.
+bool agent_panel_drag(App *app, f32 x, f32 y);
+void agent_panel_release(App *app);
 // Adds a text file to what the next message carries. False (and the status
 // bar says why) for a folder, a file that is not text, or one too large.
 bool agent_add_file(App *app, const char *path);
@@ -1406,6 +1409,15 @@ enum {
     AGENT_RENAME_THREAD,
     AGENT_SEND,
     AGENT_STOP,
+    AGENT_QUEUE_SEND_NOW,
+    AGENT_QUEUE_EDIT,
+    AGENT_QUEUE_REMOVE,
+    AGENT_QUEUE_CLEAR,
+    AGENT_COPY,
+    AGENT_COPY_MESSAGE,
+    AGENT_COPY_THREAD,
+    AGENT_EDIT_MESSAGE,
+    AGENT_EDIT_CANCEL,
     AGENT_ADD_SELECTION,
     AGENT_REVIEW,
     AGENT_ACCEPT_HUNK,

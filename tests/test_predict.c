@@ -116,19 +116,19 @@ TEST(predict_history_far_edits_files_and_limits) {
 
 // --- prompts ----------------------------------------------------------------------------
 
-#define SHAPES_BEFORE                                                                             \
-    "struct Shape {\n    int w;\n    int h;\n};\n\nint area(struct Shape s) {\n"                  \
+#define SHAPES_BEFORE                                                                              \
+    "struct Shape {\n    int w;\n    int h;\n};\n\nint area(struct Shape s) {\n"                   \
     "    return s.w * s.h;\n}"
-#define SHAPES_NOW                                                                                \
-    "struct Shape {\n    int w;\n    int h;\n    int depth;\n};\n\nint area(struct Shape s) {\n"  \
+#define SHAPES_NOW                                                                                 \
+    "struct Shape {\n    int w;\n    int h;\n    int depth;\n};\n\nint area(struct Shape s) {\n"   \
     "    return s.w * s.h;\n}"
 
 TEST(predict_prompt_sweep_matches_stored_file) {
     ArenaMark scratch = scratch_begin(NULL);
     HistoryEdit edits[2] = {
         {S("src/shapes.h"), S("#define SHAPES 2"), S("#define SHAPES 3"), 0},
-        {S("src/shapes.c"), S("    int w;\n    int h;"), S("    int w;\n    int h;\n    int depth;"),
-         1},
+        {S("src/shapes.c"), S("    int w;\n    int h;"),
+         S("    int w;\n    int h;\n    int depth;"), 1},
     };
     PredictInput in = {.format = PREDICT_SWEEP,
                        .path = S("src/shapes.c"),
@@ -161,20 +161,21 @@ TEST(predict_prompt_sweep_matches_stored_file) {
     scratch_end(scratch);
 }
 
-#define ZETA_WINDOW                                                                               \
-    "struct Shape {\n    int w;\n    int h;\n    int depth;\n};\n\nint area(struct Shape s) {\n"  \
+#define ZETA_WINDOW                                                                                \
+    "struct Shape {\n    int w;\n    int h;\n    int depth;\n};\n\nint area(struct Shape s) {\n"   \
     "    return s.w * s.h;\n}\n\nint volume(struct Shape s) {\n    return 0;\n}"
 
 TEST(predict_prompt_zeta_matches_stored_file) {
     ArenaMark scratch = scratch_begin(NULL);
     HistoryEdit edits[1] = {
-        {S("src/shapes.c"), S("    int w;\n    int h;"), S("    int w;\n    int h;\n    int depth;"),
-         1},
+        {S("src/shapes.c"), S("    int w;\n    int h;"),
+         S("    int w;\n    int h;\n    int depth;"), 1},
     };
     PredictInput in = {.format = PREDICT_ZETA2_1,
                        .path = S("src/shapes.c"),
                        .window = S(ZETA_WINDOW),
-                       .cursor = (u32)strlen("struct Shape {\n    int w;\n    int h;\n    int depth;"),
+                       .cursor =
+                           (u32)strlen("struct Shape {\n    int w;\n    int h;\n    int depth;"),
                        .original = S(ZETA_WINDOW),
                        .before = S("#include \"shapes.h\"\n\n"),
                        .after = S("\nint main(void) {\n    return 0;\n}\n"),
@@ -208,7 +209,8 @@ TEST(predict_diff_cuts_changes_down) {
     Replacement *e;
     u32 n;
     // Inside a line: only what differs.
-    predict_diff(a, S("int a;\nint count = 1;\nint c;"), S("int a;\nint total = 1;\nint c;"), &e, &n);
+    predict_diff(a, S("int a;\nint count = 1;\nint c;"), S("int a;\nint total = 1;\nint c;"), &e,
+                 &n);
     CHECK_EQ(n, 1);
     CHECK_EQ(e[0].start, 11);
     CHECK_EQ(e[0].end, 16);
@@ -230,11 +232,18 @@ TEST(predict_diff_cuts_changes_down) {
     CHECK_STR(e[1].text, S("fresh"));
     CHECK_STR(apply(a, S("use(old);\nmore(old);\nz"), e, n), S("use(fresh);\nmore(fresh);\nz"));
     // Whole lines added in the middle, at the end, removed at the end and at the start.
-    static const char *const pairs[][2] = {
-        {"a\nb\nc", "a\nb\nnew\nc"}, {"a\nb", "a\nb\nc\nd"}, {"a\nb\nc", "a"},  {"a\nb\nc", "c"},
-        {"a\nb\n", "a\nb\nc\n"},     {"", "x"},              {"x", ""},        {"a\n\n", "a\n"},
-        {"a", "a\n"},                {"héllo wörld", "héllo würld"},           {"x\ny", "y\nx"},
-        {"a\nb\nc\nd", "a\nB\nc\nD"}};
+    static const char *const pairs[][2] = {{"a\nb\nc", "a\nb\nnew\nc"},
+                                           {"a\nb", "a\nb\nc\nd"},
+                                           {"a\nb\nc", "a"},
+                                           {"a\nb\nc", "c"},
+                                           {"a\nb\n", "a\nb\nc\n"},
+                                           {"", "x"},
+                                           {"x", ""},
+                                           {"a\n\n", "a\n"},
+                                           {"a", "a\n"},
+                                           {"héllo wörld", "héllo würld"},
+                                           {"x\ny", "y\nx"},
+                                           {"a\nb\nc\nd", "a\nB\nc\nD"}};
     for (usize i = 0; i < ARRAY_LEN(pairs); i++) {
         Str old = str_from_cstr(pairs[i][0]), new = str_from_cstr(pairs[i][1]);
         predict_diff(a, old, new, &e, &n);
@@ -269,15 +278,17 @@ TEST(predict_parse_sweep_answers) {
     PredictResult r;
     CHECK(predict_prompt(a, &in, &p));
     // The rest of a rename, with the line end the model writes before stopping.
-    CHECK_EQ(predict_parse(a, &in, &p, S("int count = 0;\nuse(count);\nreturn count;\n"), false, &r),
-             PREDICT_OK);
+    CHECK_EQ(
+        predict_parse(a, &in, &p, S("int count = 0;\nuse(count);\nreturn count;\n"), false, &r),
+        PREDICT_OK);
     CHECK_EQ(r.count, 1);
     CHECK_STR(r.edits[0].text, S("count"));
-    CHECK_STR(apply(a, in.window, r.edits, r.count), S("int count = 0;\nuse(count);\nreturn count;"));
+    CHECK_STR(apply(a, in.window, r.edits, r.count),
+              S("int count = 0;\nuse(count);\nreturn count;"));
     CHECK_EQ(r.cursor, PREDICT_NO_CURSOR);
     CHECK_EQ(predict_parse(a, &in, &p, in.window, false, &r), PREDICT_SAME);
-    CHECK_EQ(predict_parse(a, &in, &p, S("int count = 0;\nuse(count);   \nreturn total;\n\n"), false,
-                           &r),
+    CHECK_EQ(predict_parse(a, &in, &p, S("int count = 0;\nuse(count);   \nreturn total;\n\n"),
+                           false, &r),
              PREDICT_BLANKS);
     CHECK_EQ(predict_parse(a, &in, &p, in.original, false, &r), PREDICT_UNDO);
     CHECK_EQ(predict_parse(a, &in, &p, S("int count = 0;\nuse(co"), true, &r), PREDICT_CUT);
@@ -285,7 +296,8 @@ TEST(predict_parse_sweep_answers) {
     CHECK_EQ(predict_parse(a, &in, &p, S("int count<|im_start|> = 0;"), false, &r), PREDICT_TOKEN);
     ByteBuf many = {0};
     array_append(&many, (const u8 *)in.window.ptr, in.window.len);
-    for (int i = 0; i < PREDICT_MAX_ADDED_ROWS + 1; i++) array_append(&many, (const u8 *)"\nmore", 5);
+    for (int i = 0; i < PREDICT_MAX_ADDED_ROWS + 1; i++)
+        array_append(&many, (const u8 *)"\nmore", 5);
     CHECK_EQ(predict_parse(a, &in, &p, (Str){(const char *)many.items, many.len}, false, &r),
              PREDICT_LONG);
     array_free(&many);
@@ -399,10 +411,11 @@ TEST(predict_settings_and_globs) {
     CHECK(!predict_settings_allow(&s, S(""), S("keys/server.pem")));
     predict_settings_free(&s);
 
-    const JsonValue *v = json_parse(a, S("{\"enabled\": true, \"mode\": \"subtle\", \"model\": "
-                                         "\"sweep-1.5b\", \"download\": false, \"server_path\": "
-                                         "\"/opt/llama-server\", \"disabled_languages\": "
-                                         "[\"markdown\", 7], \"disabled_globs\": [\"secret/**\"]}"),
+    const JsonValue *v = json_parse(a,
+                                    S("{\"enabled\": true, \"mode\": \"subtle\", \"model\": "
+                                      "\"sweep-1.5b\", \"download\": false, \"server_path\": "
+                                      "\"/opt/llama-server\", \"disabled_languages\": "
+                                      "[\"markdown\", 7], \"disabled_globs\": [\"secret/**\"]}"),
                                     NULL);
     PredictSettings t;
     predict_settings_parse(v, &t);
@@ -442,9 +455,10 @@ TEST(predict_settings_and_globs) {
     }
     PredictSettings c;
     predict_settings_parse(
-        json_parse(a, S("{\"enabled\": true, \"model\": \"custom\", \"custom\": {\"api_url\": "
-                        "\"http://localhost:8012/\", \"model\": \"mine\", \"prompt_format\": "
-                        "\"zeta2_1\", \"max_prompt_tokens\": 99999, \"debounce_ms\": 20}}"),
+        json_parse(a,
+                   S("{\"enabled\": true, \"model\": \"custom\", \"custom\": {\"api_url\": "
+                     "\"http://localhost:8012/\", \"model\": \"mine\", \"prompt_format\": "
+                     "\"zeta2_1\", \"max_prompt_tokens\": 99999, \"debounce_ms\": 20}}"),
                    NULL),
         &c);
     CHECK(c.enabled && !c.error[0]);
@@ -495,8 +509,8 @@ static void scene_start(Scene *s, const char *text, PredictFormat format) {
     s->server = process_start(argv, NULL, NULL, NULL, NULL);
     CHECK(s->server != NULL);
     ByteBuf out = {0};
-    for (int i = 0; s->server && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len);
-         i++) {
+    for (int i = 0;
+         s->server && i < 5000 && !memchr(out.items ? out.items : (u8 *)"", '\n', out.len); i++) {
         channel_receive(process_channel(s->server), &out);
         os_sleep_ms(1);
     }
@@ -579,8 +593,8 @@ static int server_count(const Scene *s, const char *key) {
     return n;
 }
 
-#define SHAPES_FILE                                                                               \
-    "#include <stdio.h>\n\nstruct Shape {\n    int w;\n    int h;\n};\n\n"                        \
+#define SHAPES_FILE                                                                                \
+    "#include <stdio.h>\n\nstruct Shape {\n    int w;\n    int h;\n};\n\n"                         \
     "int area(struct Shape s) {\n    return s.w * s.h;\n}\n"
 
 TEST(predict_engine_field_added_then_accepted_and_undone) {
@@ -1081,10 +1095,8 @@ static void setup_start(Setup *t, const char *name, const char *model_text) {
 }
 
 static PredictServer *setup_server(Setup *t) {
-    PredictServerOptions o = {.data_dir = t->data,
-                              .settings = &t->settings,
-                              .mirror = t->mirror,
-                              .model = &t->model};
+    PredictServerOptions o = {
+        .data_dir = t->data, .settings = &t->settings, .mirror = t->mirror, .model = &t->model};
     return predict_server_start(&o);
 }
 
@@ -1100,8 +1112,7 @@ static PredictSetupState setup_wait(PredictServer *s, PredictSetupState want, Pr
 }
 
 // Asks the server on its socket: whether it answered with a body holding `word`.
-static bool socket_says(Arena *a, const PredictConfig *config, const char *path,
-                        const char *word) {
+static bool socket_says(Arena *a, const PredictConfig *config, const char *path, const char *word) {
     HttpRequest req = {.method = "GET",
                        .url = str_fmt(a, "%s%s", config->url, path),
                        .unix_socket = config->unix_socket};
@@ -1290,8 +1301,10 @@ TEST(predict_server_slow_to_start_is_not_started_twice) {
 }
 
 TEST(predict_server_of_the_persons_own_needs_nothing) {
-    PredictSettings settings = {.enabled = true, .custom_format = PREDICT_ZETA2_1,
-                                .custom_max_prompt_tokens = 900, .custom_debounce_ms = 40};
+    PredictSettings settings = {.enabled = true,
+                                .custom_format = PREDICT_ZETA2_1,
+                                .custom_max_prompt_tokens = 900,
+                                .custom_debounce_ms = 40};
     snprintf(settings.model, sizeof settings.model, "custom");
     snprintf(settings.custom_api_url, sizeof settings.custom_api_url, "http://127.0.0.1:9");
     snprintf(settings.custom_model, sizeof settings.custom_model, "mine");

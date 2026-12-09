@@ -503,8 +503,9 @@ bool link_poll(NetLink *l, LinkEvent *ev) {
             return true;
         } else if (l->step == STEP_OPEN && l->cfg.role == ROLE_HOST &&
                    (m.type == RL_JOINED || m.type == RL_LEFT || m.type == RL_HOST_DATA)) {
-            ev->kind =
-                m.type == RL_JOINED ? LINK_JOINED : m.type == RL_LEFT ? LINK_LEFT : LINK_DATA;
+            ev->kind = m.type == RL_JOINED ? LINK_JOINED
+                       : m.type == RL_LEFT ? LINK_LEFT
+                                           : LINK_DATA;
             ev->conn = m.conn;
             ev->data = m.data;
             ev->len = m.len;

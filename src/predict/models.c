@@ -108,12 +108,12 @@ void predict_settings_parse(const JsonValue *o, PredictSettings *out) {
         snprintf(out->error, sizeof out->error, "\"mode\" is \"eager\" or \"subtle\"");
     copy_str(out->model, sizeof out->model, json_str(json_get(o, "model"), S("zeta-2.1")));
     out->download = json_bool(json_get(o, "download"), true);
-    copy_str(out->server_path, sizeof out->server_path, json_str(json_get(o, "server_path"), S("")));
+    copy_str(out->server_path, sizeof out->server_path,
+             json_str(json_get(o, "server_path"), S("")));
     out->disabled_languages = string_list(json_get(o, "disabled_languages"), &out->language_count);
     const JsonValue *globs = json_get(o, "disabled_globs");
-    out->disabled_globs = globs && globs->type == JSON_ARRAY
-                              ? string_list(globs, &out->glob_count)
-                              : default_globs(&out->glob_count);
+    out->disabled_globs = globs && globs->type == JSON_ARRAY ? string_list(globs, &out->glob_count)
+                                                             : default_globs(&out->glob_count);
     bool custom = !strcmp(out->model, "custom");
     if (!custom && !predict_model_find(str_from_cstr(out->model)))
         snprintf(out->error, sizeof out->error, "there is no model \"%s\"", out->model);
@@ -133,7 +133,8 @@ void predict_settings_parse(const JsonValue *o, PredictSettings *out) {
         Str url = json_str(json_get(c, "api_url"), S(""));
         while (url.len && url.ptr[url.len - 1] == '/') url.len--;
         copy_str(out->custom_api_url, sizeof out->custom_api_url, url);
-        copy_str(out->custom_model, sizeof out->custom_model, json_str(json_get(c, "model"), S("")));
+        copy_str(out->custom_model, sizeof out->custom_model,
+                 json_str(json_get(c, "model"), S("")));
         bool path = out->custom_model_path[0], api = out->custom_api_url[0];
         if (path == api)
             snprintf(out->error, sizeof out->error,

@@ -110,8 +110,8 @@ static Str file_params(const char *name, Str content, bool with_content) {
     json_key(&w, "sessionId");
     json_write_str(&w, S("sess_1"));
     json_key(&w, "path");
-    json_write_str(&w, name[0] == '/' ? str_from_cstr(name)
-                                      : str_fmt(g_arena, "%s/%s", g_cwd, name));
+    json_write_str(&w,
+                   name[0] == '/' ? str_from_cstr(name) : str_fmt(g_arena, "%s/%s", g_cwd, name));
     if (with_content) {
         json_key(&w, "content");
         json_write_str(&w, content);
@@ -149,7 +149,8 @@ static void prompt(const JsonValue *id, Str text) {
            "\"kind\":\"read\",\"status\":\"pending\"}");
     request(100, "fs/read_text_file", file_params("a.txt", S(""), false));
     Str content = json_str(json_path(wait_reply(100, &cancelled), "result.content"), S(""));
-    update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}");
+    update(
+        "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t1\",\"status\":\"completed\"}");
     request(101, "session/request_permission",
             S("{\"sessionId\":\"sess_1\",\"toolCall\":{\"toolCallId\":\"t2\",\"title\":"
               "\"Edit a.txt\"},\"options\":[{\"optionId\":\"allow-once\",\"name\":\"Allow once\","
@@ -169,7 +170,8 @@ static void prompt(const JsonValue *id, Str text) {
                           (int)(content.len - nl), content.ptr + nl);
     request(102, "fs/write_text_file", file_params("a.txt", changed, true));
     bool wrote = json_get(wait_reply(102, &cancelled), "result") != NULL;
-    request(103, "fs/write_text_file", file_params("/tmp/wye-outside-the-project.txt", S("x"), true));
+    request(103, "fs/write_text_file",
+            file_params("/tmp/wye-outside-the-project.txt", S("x"), true));
     bool outside = json_get(wait_reply(103, &cancelled), "result") != NULL;
     request(104, "fs/read_text_file", file_params("ignored.txt", S(""), false));
     bool ignored = json_get(wait_reply(104, &cancelled), "result") != NULL;
@@ -187,9 +189,19 @@ static char g_model[32] = "default";
 static char g_mode[32] = "ask";
 
 static const char *config_options(void) {
-    return str_cstr(g_arena, str_fmt(g_arena, "[" "{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\",\"currentValue\":\"%s\",\"options\":[{\"value\":\"default\",\"name\":\"Default\",\"description\":\"The usual one\"},{\"group\":\"more\",\"name\":\"More\",\"options\":[{\"value\":\"fast\",\"name\":\"Fast\"}]}]}" ",{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\","
-                                                "\"currentValue\":\"%s\",\"options\":[{\"value\":\"ask\",\"name\":\"Ask\"},"
-                                                "{\"value\":\"auto\",\"name\":\"Auto\"}]}]", g_model, g_mode));
+    return str_cstr(
+        g_arena,
+        str_fmt(g_arena,
+                "["
+                "{\"id\":\"model\",\"name\":\"Model\",\"category\":\"model\",\"type\":\"select\","
+                "\"currentValue\":\"%s\",\"options\":[{\"value\":\"default\",\"name\":\"Default\","
+                "\"description\":\"The usual "
+                "one\"},{\"group\":\"more\",\"name\":\"More\",\"options\":[{\"value\":\"fast\","
+                "\"name\":\"Fast\"}]}]}"
+                ",{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\","
+                "\"currentValue\":\"%s\",\"options\":[{\"value\":\"ask\",\"name\":\"Ask\"},"
+                "{\"value\":\"auto\",\"name\":\"Auto\"}]}]",
+                g_model, g_mode));
 }
 
 int main(void) {
@@ -210,15 +222,17 @@ int main(void) {
                 exit(4);
             memcpy(g_cwd, cwd.ptr, cwd.len);
             g_cwd[cwd.len] = 0;
-            respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"sessionId\":\"sess_1\",\"configOptions\":%s}",
-                                                  config_options())));
+            respond(id, str_cstr(g_arena,
+                                 str_fmt(g_arena, "{\"sessionId\":\"sess_1\",\"configOptions\":%s}",
+                                         config_options())));
         } else if (str_eq(method, S("session/set_config_option"))) {
             Str value = json_str(json_get(params, "value"), S(""));
             if (str_eq(json_str(json_get(params, "configId"), S("")), S("mode")) &&
                 (str_eq(value, S("ask")) || str_eq(value, S("auto")))) {
                 memcpy(g_mode, value.ptr, value.len);
                 g_mode[value.len] = 0;
-                respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
+                respond(id, str_cstr(g_arena,
+                                     str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
                 continue;
             }
             if (!str_eq(json_str(json_get(params, "configId"), S("")), S("model")) ||
@@ -228,7 +242,8 @@ int main(void) {
             }
             memcpy(g_model, value.ptr, value.len);
             g_model[value.len] = 0;
-            respond(id, str_cstr(g_arena, str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
+            respond(id, str_cstr(g_arena,
+                                 str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
         } else if (str_eq(method, S("session/prompt"))) {
             if (!str_eq(json_str(json_get(params, "sessionId"), S("")), S("sess_1"))) exit(5);
             // Images come first: say what came, and the text after them.
