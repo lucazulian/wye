@@ -6,6 +6,7 @@
 #include "base/json.h"
 #include "base/utf8.h"
 #include "platform/os.h"
+#include "platform/process.h"
 
 #include <errno.h>
 #include <limits.h>
@@ -62,10 +63,7 @@ Str app_display_path(App *app, const OpenDoc *od, Arena *arena) {
     if (od->title) return str_dup(arena, str_from_cstr(od->title));
     if (!od->path && od->shared_name) return str_dup(arena, str_from_cstr(od->shared_name));
     if (!od->path) return S("untitled");
-    Str path = str_from_cstr(od->path), root = str_from_cstr(app->root);
-    if (str_starts_with(path, root) && path.len > root.len && path.ptr[root.len] == '/')
-        return str_dup(arena, str_sub(path, root.len + 1, path.len));
-    return str_dup(arena, path);
+    return project_rel_path(app->project, app->root, arena, str_from_cstr(od->path));
 }
 
 static Str base_name(Str path) {
@@ -309,6 +307,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-s", NULL, "save-as"},
     {"alt-cmd-s", NULL, "save-all"},
     {"cmd-n", NULL, "new-file"},
+    {"cmd-shift-n", NULL, "new-window"},
     {"cmd-o", NULL, "open-file"},
     {"alt-cmd-o", NULL, "open-folder"},
     {"ctrl-r", NULL, "open-recent"},
@@ -642,6 +641,8 @@ void app_apply_settings(App *app) {
 typedef struct ScanJob {
     App *app;
     char *root;
+    char **folders; // added to the project
+    u32 folder_count;
     ProjectSnapshot *snap;
 } ScanJob;
 
@@ -661,12 +662,14 @@ static void scan_done(void *arg) {
         project_snapshot_free(job->snap);
     }
     free(job->root);
+    for (u32 i = 0; i < job->folder_count; i++) free(job->folders[i]);
+    free(job->folders);
     free(job);
 }
 
 static void scan_work(void *arg) {
     ScanJob *job = arg;
-    job->snap = project_scan(job->root);
+    job->snap = project_scan_folders(job->root, job->folders, job->folder_count);
     pool_post_main(job->app->pool, scan_done, job);
 }
 
@@ -680,6 +683,10 @@ static void start_scan(App *app) {
     ASSERT(job);
     job->app = app;
     job->root = dup_cstr(app->root);
+    job->folder_count = app->folder_count;
+    job->folders = calloc(MAX(app->folder_count, 1), sizeof *job->folders);
+    ASSERT(job->folders);
+    for (u32 i = 0; i < app->folder_count; i++) job->folders[i] = dup_cstr(app->folders[i]);
     app->scanning = true;
     app->rescan_wanted = false;
     pool_submit(app->pool, scan_work, job);
@@ -693,6 +700,129 @@ static void on_fs_change(void *user) {
     App *app = user;
     atomic_store(&app->fs_changed, true);
     window_wake(app->window);
+}
+
+// --- folders added to the project ----------------------------------------------
+
+static void folders_free(App *app) {
+    for (u32 i = 0; i < app->folder_count; i++) {
+        if (app->folder_watchers) watch_stop(app->folder_watchers[i]);
+        free(app->folders[i]);
+    }
+    free(app->folders);
+    free(app->folder_watchers);
+    app->folders = NULL;
+    app->folder_watchers = NULL;
+    app->folder_count = 0;
+}
+
+static void folder_push(App *app, const char *path, bool watch) {
+    u32 n = app->folder_count + 1;
+    app->folders = realloc(app->folders, n * sizeof *app->folders);
+    app->folder_watchers = realloc(app->folder_watchers, n * sizeof *app->folder_watchers);
+    ASSERT(app->folders && app->folder_watchers);
+    app->folders[n - 1] = dup_cstr(path);
+    app->folder_watchers[n - 1] = watch ? watch_start(path, on_fs_change, app) : NULL;
+    app->folder_count = n;
+}
+
+static bool inside(const char *path, const char *folder) {
+    usize n = strlen(folder);
+    return !strncmp(path, folder, n) && (path[n] == '/' || (n == 1 && folder[0] == '/'));
+}
+
+// "Add Folder to Project": the folder shows in the file tree next
+// to the project's own, and file finding and project search cover it too.
+void app_add_folder(App *app, const char *path) {
+    char resolved[PATH_MAX];
+    if (app->no_project) {
+        app_set_status(app, "open a folder first");
+        return;
+    }
+    if (!realpath(path, resolved) || !os_file_info(resolved).is_dir) {
+        app_set_status(app, "%s is not a folder", path);
+        return;
+    }
+    const char *why = NULL;
+    if (!strcmp(resolved, app->root) || inside(resolved, app->root))
+        why = "is already in the project";
+    else if (inside(app->root, resolved))
+        why = "holds the project folder";
+    for (u32 i = 0; i < app->folder_count && !why; i++)
+        if (!strcmp(resolved, app->folders[i]) || inside(resolved, app->folders[i]))
+            why = "is already in the project";
+        else if (inside(app->folders[i], resolved))
+            why = "holds a folder of the project";
+    if (!why && app->folder_count >= 64) why = "cannot be added: 64 folders at most";
+    if (why) {
+        app_set_status(app, "%s %s", resolved, why);
+        return;
+    }
+    folder_push(app, resolved, true);
+    start_scan(app);
+    app_save_session(app);
+    app_set_status(app, "added %s to the project", resolved);
+    app->dirty = true;
+}
+
+// The added folder the file tree's selection is in; the only one when there
+// is a single one.
+static i32 folder_selected(App *app) {
+    FileTree *t = &app->tree;
+    if (app->project) {
+        tree_rows(app);
+        if (!t->at_root && t->selected < t->rows.len) {
+            u16 m = app->project->entries[t->rows.items[t->selected]].mount;
+            if (m && m <= app->project->mount_count) {
+                const char *path = app->project->mounts[m - 1].path;
+                for (u32 i = 0; i < app->folder_count; i++)
+                    if (!strcmp(app->folders[i], path)) return (i32)i;
+            }
+        }
+    }
+    return app->folder_count == 1 ? 0 : -1;
+}
+
+bool app_folder_selected(App *app) {
+    return folder_selected(app) >= 0;
+}
+
+static void remove_folder(App *app, u32 i) {
+    char *path = app->folders[i];
+    watch_stop(app->folder_watchers[i]);
+    for (u32 j = i + 1; j < app->folder_count; j++) {
+        app->folders[j - 1] = app->folders[j];
+        app->folder_watchers[j - 1] = app->folder_watchers[j];
+    }
+    app->folder_count--;
+    app->tree.selected = 0;
+    start_scan(app);
+    app_save_session(app);
+    app_set_status(app, "removed %s from the project (nothing was deleted)", path);
+    free(path);
+    app->dirty = true;
+}
+
+static void act_folders(App *app, int what, int b) {
+    UNUSED(b);
+    if (what == 0) {
+        if (app->no_project) {
+            app_set_status(app, "open a folder first");
+            return;
+        }
+        app->adding_folder = true;
+        const char *home = getenv("HOME");
+        window_open_dialog(app->window, true, home && *home ? home : app->root);
+        return;
+    }
+    i32 i = folder_selected(app);
+    if (i < 0) {
+        app_set_status(app, app->folder_count
+                                ? "select a folder added to the project in the file tree"
+                                : "no folder was added to the project");
+        return;
+    }
+    remove_folder(app, (u32)i);
 }
 
 // --- documents and tabs ---------------------------------------------------------
@@ -827,8 +957,7 @@ OpenDoc *app_find_doc(App *app, const char *abs) {
 static char *absolute_path(App *app, const char *path) {
     char resolved[PATH_MAX];
     ArenaMark scratch = scratch_begin(NULL);
-    Str full =
-        path[0] == '/' ? str_from_cstr(path) : str_fmt(scratch.arena, "%s/%s", app->root, path);
+    Str full = project_abs_path(app->project, app->root, scratch.arena, str_from_cstr(path));
     char *out;
     if (realpath(str_cstr(scratch.arena, full), resolved))
         out = dup_cstr(resolved);
@@ -1394,7 +1523,7 @@ void tree_rows(App *app) {
         if (e->depth > hidden_below) continue;
         hidden_below = UINT32_MAX;
         array_push(&t->rows, i);
-        if (e->is_dir && !map_get(&t->expanded, str_hash(e->path), NULL)) hidden_below = e->depth;
+        if (e->is_dir && !tree_is_open(app, e)) hidden_below = e->depth;
     }
     if (t->selected >= t->rows.len) t->selected = t->rows.len ? (u32)t->rows.len - 1 : 0;
 }
@@ -1405,11 +1534,22 @@ static const ProjectEntry *tree_entry(App *app, u32 row) {
     return &app->project->entries[app->tree.rows.items[row]];
 }
 
+static bool tree_top(const ProjectEntry *e) {
+    return e->depth == 0 && (e->mount || !e->path.len);
+}
+
+bool tree_is_open(App *app, const ProjectEntry *e) {
+    if (!e->is_dir) return false;
+    if (tree_top(e)) return !map_get(&app->tree.expanded, str_hash(e->path) ^ TREE_CLOSED, NULL);
+    return map_get(&app->tree.expanded, str_hash(e->path), NULL);
+}
+
 static void tree_set_expanded(App *app, const ProjectEntry *e, bool expanded) {
-    if (expanded)
-        map_put(&app->tree.expanded, str_hash(e->path), 1);
+    u64 key = str_hash(e->path) ^ (tree_top(e) ? TREE_CLOSED : 0);
+    if (expanded == !tree_top(e))
+        map_put(&app->tree.expanded, key, 1);
     else
-        map_remove(&app->tree.expanded, str_hash(e->path));
+        map_remove(&app->tree.expanded, key);
     app->tree.revision++;
     app->dirty = true;
 }
@@ -1420,7 +1560,7 @@ void tree_activate(App *app, u32 row) {
     app->tree.selected = row;
     app->tree.at_root = false;
     if (e->is_dir) {
-        tree_set_expanded(app, e, !map_get(&app->tree.expanded, str_hash(e->path), NULL));
+        tree_set_expanded(app, e, !tree_is_open(app, e));
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
@@ -1516,6 +1656,10 @@ void app_save_session(App *app) {
         json_end_object(&w);
     }
     json_end_object(&w);
+    json_key(&w, "folders");
+    json_begin_array(&w);
+    for (u32 i = 0; i < app->folder_count; i++) json_write_str(&w, str_from_cstr(app->folders[i]));
+    json_end_array(&w);
     json_key(&w, "expanded");
     json_begin_array(&w);
     if (app->project) {
@@ -1598,6 +1742,15 @@ static bool restore_session(App *app) {
     bool ok = false;
     if (os_read_file(scratch.arena, str_cstr(scratch.arena, path), &json)) {
         JsonValue *root = json_parse(scratch.arena, json, NULL);
+        // Folders added to the project; the watchers start with the project's own.
+        const JsonValue *folders = json_get(root, "folders");
+        for (u32 i = 0; folders && folders->type == JSON_ARRAY && i < folders->item_count &&
+                        app->folder_count < 64;
+             i++) {
+            Str f = json_str(folders->items[i], S(""));
+            if (f.len && f.ptr[0] == '/' && os_file_info(str_cstr(scratch.arena, f)).is_dir)
+                folder_push(app, str_cstr(scratch.arena, f), false);
+        }
         const JsonValue *panes = json_get(root, "panes");
         if (panes) {
             const JsonValue *docks = json_get(root, "docks");
@@ -2019,6 +2172,19 @@ static void act_new_file(App *app, int a, int b) {
     new_untitled(app);
     app->focus = FOCUS_EDITOR;
 }
+// A window of its own, with no folder. Each window of Wye
+// is a process: the new one is this executable started again, detached, from
+// "/", which is how a start with no project is recognised.
+static void act_new_window(App *app, int a, int b) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *self = process_self(scratch.arena);
+    // A scripted, hidden run makes hidden windows: never one on the person's screen.
+    char *argv[] = {self, app->opt.hidden ? "--hidden" : NULL, NULL};
+    if (!self || !process_spawn_detached(argv, "/"))
+        app_set_status(app, "cannot open a new window: %s",
+                       self ? strerror(errno) : "the program's path is unknown");
+    scratch_end(scratch);
+}
 static void act_close_tab(App *app, int a, int b) {
     Pane *p = app->active_pane;
     if (p->tabs.len) app_close_tab(app, p, p->active, false);
@@ -2316,7 +2482,7 @@ static void act_tree_move(App *app, int delta, int b) {
 static void act_tree_expand(App *app, int expand, int b) {
     const ProjectEntry *e = tree_entry(app, app->tree.selected);
     if (!e) return;
-    bool open = map_get(&app->tree.expanded, str_hash(e->path), NULL);
+    bool open = tree_is_open(app, e);
     if (e->is_dir && open != (expand != 0)) {
         tree_set_expanded(app, e, expand != 0);
     } else if (!expand) {
@@ -2468,6 +2634,7 @@ static const Action k_actions[] = {
     {"save-as", act_save_as, 0, 0},
     {"save-all", act_save_all, 0, 0},
     {"new-file", act_new_file, 0, 0},
+    {"new-window", act_new_window, 0, 0},
     {"find-file", act_find_file, 0, 0},
     {"command-palette", act_palette, 0, 0},
     {"close-tab", act_close_tab, 0, 0},
@@ -2584,6 +2751,8 @@ static const Action k_actions[] = {
     {"menu-confirm", act_menu, 0, 0},
     {"open-file", act_file, FILE_OPEN_DIALOG, 0},
     {"open-folder", act_file, FILE_OPEN_FOLDER_DIALOG, 0},
+    {"add-folder-to-project", act_folders, 0, 0},
+    {"remove-folder-from-project", act_folders, 1, 0},
     {"open-recent", act_file, FILE_OPEN_RECENT, 0},
     {"close-other-tabs", act_file, FILE_CLOSE_OTHERS, 0},
     {"close-tabs-to-the-right", act_file, FILE_CLOSE_RIGHT, 0},
@@ -2664,6 +2833,7 @@ bool app_action_exists(const char *name) {
         if (!strcmp(k_actions[i].name, name)) return true;
     // "ext:" is a command of an extension; which ones exist is only known at run time.
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
+           !strncmp(name, "add-folder-to-project:", 22) ||
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18);
 }
 
@@ -2706,6 +2876,10 @@ bool app_run_action(App *app, const char *name) {
     }
     if (!strncmp(name, "open-project:", 13)) {
         app_request_project(app, name + 13);
+        return true;
+    }
+    if (!strncmp(name, "add-folder-to-project:", 22)) {
+        app_add_folder(app, name + 22);
         return true;
     }
     if (!strncmp(name, "install-extension:", 18)) {
@@ -3129,6 +3303,9 @@ void app_init_workspace(App *app, const char *path) {
 
     start_scan(app);
     if (!app->no_project) app->watcher = watch_start(app->root, on_fs_change, app);
+    for (u32 i = 0; i < app->folder_count; i++)
+        if (!app->folder_watchers[i])
+            app->folder_watchers[i] = watch_start(app->folders[i], on_fs_change, app);
     const char *name = strrchr(app->root, '/');
     char title[512];
     snprintf(title, sizeof title, "%s - Wye", name && name[1] ? name + 1 : app->root);
@@ -3152,6 +3329,7 @@ static void pane_free(App *app, Pane *p) {
 void app_shutdown_workspace(App *app) {
     app_save_session(app);
     watch_stop(app->watcher);
+    folders_free(app);
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
     pool_wait_idle(app->pool);

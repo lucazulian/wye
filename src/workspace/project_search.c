@@ -145,7 +145,7 @@ ProjectSearch *psearch_start(ThreadPool *pool, const ProjectSnapshot *project, S
         const ProjectEntry *e = &project->entries[i];
         if (e->is_dir || !globs_want(&g, e->path)) continue;
         Slot *s = &ps->slots[ps->count++];
-        Str full = str_fmt(ps->arena, "%s/%.*s", project->root, STR_ARG(e->path));
+        Str full = project_abs_path(project, project->root, ps->arena, e->path);
         s->path = (Str){str_cstr(ps->arena, full), full.len};
         for (u32 k = 0; k < open_count; k++) {
             if (!str_eq(open[k].path, e->path)) continue;

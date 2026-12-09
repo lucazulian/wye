@@ -322,9 +322,15 @@ static void publish_files(App *app) {
     u32 n = MIN(snap->count, SESSION_MAX_FILES);
     SessionFile *files = malloc(MAX(n, 1) * sizeof *files);
     ASSERT(files);
+    // Guests see the project folder only, not the folders added to it: the
+    // mounted entries come last, so the project's own are a prefix.
+    // With folders added, the first entry is the project folder itself.
+    u32 skip = snap->mount_count && snap->count ? 1 : 0, own = skip;
+    while (own < snap->count && !snap->entries[own].mount) own++;
+    n = MIN(n, own - skip);
     for (u32 i = 0; i < n; i++)
-        files[i] = (SessionFile){snap->entries[i].path, snap->entries[i].is_dir};
-    session_set_files(c->session, files, n, snap->truncated || n < snap->count);
+        files[i] = (SessionFile){snap->entries[skip + i].path, snap->entries[skip + i].is_dir};
+    session_set_files(c->session, files, n, snap->truncated || n < own - skip);
     free(files);
     c->published = snap->fingerprint | 1;
 }

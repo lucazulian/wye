@@ -133,6 +133,69 @@ TEST(project_scan_honours_gitignore) {
     arena_free(a);
 }
 
+TEST(project_scan_added_folders) {
+    Arena *a = arena_new(0);
+    const char *tmp = getenv("TMPDIR");
+    char *base =
+        str_cstr(a, str_fmt(a, "%s/wye-mounts-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    const char *dirs[] = {"",       "/app",   "/app/lib", "/app/src",
+                          "/lib",   "/lib/x", "/other",   "/other/lib"};
+    for (usize i = 0; i < ARRAY_LEN(dirs); i++)
+        mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
+    write_file(a, base, "app/src/main.c", "x");
+    write_file(a, base, "lib/.gitignore", "x/\n");
+    write_file(a, base, "lib/x/hidden.c", "x");
+    write_file(a, base, "lib/util.c", "x");
+    write_file(a, base, "other/lib/b.c", "x");
+    char *root = str_cstr(a, str_fmt(a, "%s/app", base));
+    char *folders[] = {str_cstr(a, str_fmt(a, "%s/lib", base)),
+                       str_cstr(a, str_fmt(a, "%s/missing", base)),
+                       str_cstr(a, str_fmt(a, "%s/other/lib", base))};
+    ProjectSnapshot *snap = project_scan_folders(root, folders, 3);
+    CHECK(snap != NULL);
+    if (!snap) return;
+    // "lib" is taken by the project's own folder: the added ones get " 2" and " 3".
+    // The project folder is a row of its own (an empty path), its entries one level down.
+    static const char *expected[] = {"",           "lib",   "src",     "src/main.c",
+                                     "lib 2",      "lib 2/.gitignore", "lib 2/util.c",
+                                     "lib 3",      "lib 3/b.c"};
+    CHECK_EQ(snap->count, ARRAY_LEN(expected));
+    for (u32 i = 0; i < snap->count && i < ARRAY_LEN(expected); i++)
+        CHECK_STR(snap->entries[i].path, str_from_cstr(expected[i]));
+    CHECK_EQ(snap->mount_count, 2);
+    if (snap->count < ARRAY_LEN(expected)) return;
+    CHECK(snap->entries[0].is_dir && snap->entries[0].depth == 0 && !snap->entries[0].mount);
+    CHECK_STR(snap->entries[0].name, S("app"));
+    CHECK(snap->entries[3].mount == 0 && snap->entries[3].depth == 2);
+    CHECK(snap->entries[4].mount == 1 && snap->entries[4].depth == 0 && snap->entries[4].is_dir);
+    CHECK(snap->entries[6].mount == 1 && snap->entries[6].depth == 1);
+    CHECK_STR(snap->entries[6].name, S("util.c"));
+    CHECK_EQ(snap->entries[8].mount, 2);
+    CHECK_EQ(snap->file_count, 4);
+
+    // Paths go both ways, through the mounts.
+    CHECK_STR(project_abs_path(snap, root, a, S("lib 2/util.c")),
+              str_fmt(a, "%s/lib/util.c", base));
+    CHECK_STR(project_abs_path(snap, root, a, S("lib 2")), str_fmt(a, "%s/lib", base));
+    CHECK_STR(project_abs_path(snap, root, a, S("lib/y.c")), str_fmt(a, "%s/app/lib/y.c", base));
+    CHECK_STR(project_abs_path(snap, root, a, S("lib 22/y.c")),
+              str_fmt(a, "%s/app/lib 22/y.c", base));
+    CHECK_STR(project_abs_path(NULL, root, a, S("lib 2/util.c")),
+              str_fmt(a, "%s/app/lib 2/util.c", base));
+    CHECK_STR(project_rel_path(snap, root, a, str_fmt(a, "%s/other/lib/b.c", base)),
+              S("lib 3/b.c"));
+    CHECK_STR(project_rel_path(snap, root, a, str_fmt(a, "%s/app/src/main.c", base)),
+              S("src/main.c"));
+    CHECK_STR(project_rel_path(snap, root, a, S("/elsewhere/c.c")), S("/elsewhere/c.c"));
+    CHECK_STR(project_rel_path(snap, root, a, str_fmt(a, "%s/libx/c.c", base)),
+              str_fmt(a, "%s/libx/c.c", base));
+    project_snapshot_free(snap);
+
+    char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", base));
+    CHECK_EQ(system(cmd), 0);
+    arena_free(a);
+}
+
 TEST(config_settings_keymap_theme) {
     Arena *a = arena_new(0);
     Settings s;

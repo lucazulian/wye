@@ -45,9 +45,11 @@ static const MenuDef k_bar[] = {
 
     {0, "File", NULL},
     {1, "New File", "new-file"},
+    {1, "New Window", "new-window"},
     {1, "-", NULL},
     {1, "Open File…", "open-file"},
     {1, "Open Folder…", "open-folder"},
+    {1, "Add Folder to Project…", "add-folder-to-project"},
     {1, "Open Recent", NULL},
     {2, "@recent", NULL},
     {1, "-", NULL},
@@ -295,6 +297,9 @@ static const RowDef k_tree_menu[] = {
     {"Add to .gitignore", "git-ignore-file"},
     {"View History", "git-file-history"},
     {"-", NULL},
+    {"Add Folder to Project…", "add-folder-to-project"},
+    {"Remove Folder from Project", "remove-folder-from-project"},
+    {"-", NULL},
     {"Rename…", "tree-rename"},
     {"Move to Trash", "tree-trash"},
 };
@@ -390,8 +395,9 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "tree-new-file") || !strcmp(action, "tree-new-folder") ||
         !strcmp(action, "find-in-project") || !strcmp(action, "replace-in-project") ||
         !strcmp(action, "find-in-folder") || !strcmp(action, "toggle-sidebar") ||
-        !strcmp(action, "focus-file-tree"))
+        !strcmp(action, "focus-file-tree") || !strcmp(action, "add-folder-to-project"))
         return !app->no_project;
+    if (!strcmp(action, "remove-folder-from-project")) return app_folder_selected(app);
     bool file = one_of(action, needs_file, ARRAY_LEN(needs_file));
     if (file || !strcmp(action, "tree-rename") || !strcmp(action, "tree-trash")) {
         ArenaMark scratch = scratch_begin(NULL);

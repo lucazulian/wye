@@ -559,6 +559,10 @@ struct App {
     bool no_project; // started without a folder (from the Dock): nothing to scan
     ProjectSnapshot *project;
     Watcher *watcher;
+    char **folders; // added to the project ("Add Folder to Project"), absolute
+    Watcher **folder_watchers;
+    u32 folder_count;
+    bool adding_folder; // the folder dialog is open for that
     atomic_bool fs_changed;
     bool scanning, rescan_wanted;
 
@@ -647,6 +651,11 @@ void picker_close(App *app);
 void picker_accept(App *app);
 void picker_move(App *app, int delta);
 void tree_rows(App *app);
+// Folders are closed until opened, except the top-level ones (the project
+// folder and those added to it), which are open until closed: those are
+// remembered under their path's hash mixed with this.
+#define TREE_CLOSED 0x9e3779b97f4a7c15ull
+bool tree_is_open(App *app, const ProjectEntry *e);
 void tree_activate(App *app, u32 row);
 bool tree_row_is_file(App *app, u32 row);
 // The button went down on the file of a row and comes up at x, y: on the row
@@ -665,6 +674,8 @@ bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key);
 bool app_key_bound(App *app, u32 mods, u32 key);
 bool app_action_exists(const char *name);
 void app_rescan(App *app);
+void app_add_folder(App *app, const char *path);
+bool app_folder_selected(App *app); // a folder added to the project to act on
 // A file or folder was renamed on disk: open documents follow it.
 void app_path_renamed(App *app, const char *from, const char *to);
 // A question with fixed answers; accept gets the answer's index in item->ref.

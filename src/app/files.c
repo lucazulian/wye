@@ -29,12 +29,10 @@ static Str dir_name(Str path) {
 }
 
 // A path as the person knows it: relative to the project when inside it.
-static Str shown(const App *app, Str abs) {
+static Str shown(const App *app, Arena *arena, Str abs) {
     Str root = str_from_cstr(app->root);
     if (str_eq(abs, root)) return base_name(root);
-    if (str_starts_with(abs, root) && abs.len > root.len && abs.ptr[root.len] == '/')
-        return str_sub(abs, root.len + 1, abs.len);
-    return abs;
+    return project_rel_path(app->project, app->root, arena, abs);
 }
 
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root) {
@@ -54,15 +52,25 @@ bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root)
         return true;
     }
     const ProjectEntry *e = &app->project->entries[t->rows.items[t->selected]];
-    *abs = str_fmt(arena, "%s/%.*s", app->root, STR_ARG(e->path));
+    *abs = project_abs_path(app->project, app->root, arena, e->path);
     *is_dir = e->is_dir;
+    // A folder added to the project is a root too: not renamed or trashed from here.
+    *is_root = e->depth == 0 && (e->mount || !e->path.len);
     return true;
 }
 
 // Opens every folder above a path of the project in the file tree.
 static void expand_to(App *app, Str rel) {
-    for (usize i = 0; i < rel.len; i++)
-        if (rel.ptr[i] == '/') map_put(&app->tree.expanded, str_hash(str_sub(rel, 0, i)), 1);
+    // The top-level folder it is in: the project's own (an empty path) or an added one.
+    map_remove(&app->tree.expanded, str_hash(S("")) ^ TREE_CLOSED);
+    bool top = true;
+    for (usize i = 0; i < rel.len; i++) {
+        if (rel.ptr[i] != '/') continue;
+        Str above = str_sub(rel, 0, i);
+        if (top) map_remove(&app->tree.expanded, str_hash(above) ^ TREE_CLOSED);
+        top = false;
+        map_put(&app->tree.expanded, str_hash(above), 1);
+    }
     app->tree.revision++;
     app->dirty = true;
 }
@@ -97,7 +105,7 @@ static void new_answer(App *app, const PickItem *item, Str text) {
             (i + 2 == text.len || text.ptr[i + 2] == '/'))
             inside = false;
     char *full = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", g_path, STR_ARG(text)));
-    Str label = shown(app, str_from_cstr(full));
+    Str label = shown(app, scratch.arena, str_from_cstr(full));
     if (!inside) {
         app_set_status(app, "give a name, or a path below the folder");
     } else if (os_file_info(full).exists) {
@@ -129,12 +137,13 @@ static void ask_new(App *app, bool folder) {
     bool is_dir = true, is_root;
     // Next to the selected file, inside the selected folder, or in the project.
     if (files_target(app, scratch.arena, &abs, &is_dir, &is_root) && !is_dir) abs = dir_name(abs);
-    if (!str_starts_with(abs, str_from_cstr(app->root))) abs = str_from_cstr(app->root);
+    if (str_eq(project_rel_path(app->project, app->root, scratch.arena, abs), abs))
+        abs = str_from_cstr(app->root); // outside every folder of the project
     snprintf(g_path, sizeof g_path, "%.*s", STR_ARG(abs));
     g_folder = folder;
     char title[200];
     snprintf(title, sizeof title, "New %s in %.*s/", folder ? "folder" : "file",
-             (int)MIN(shown(app, abs).len, 150), shown(app, abs).ptr);
+             (int)MIN(shown(app, scratch.arena, abs).len, 150), shown(app, scratch.arena, abs).ptr);
     picker_open(app, PICK_INPUT, title, new_answer);
     scratch_end(scratch);
 }
@@ -169,7 +178,7 @@ static void trash_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
     ArenaMark scratch = scratch_begin(NULL);
-    Str label = shown(app, str_from_cstr(g_path));
+    Str label = shown(app, scratch.arena, str_from_cstr(g_path));
     if (platform_trash(g_path)) {
         app_set_status(app, "moved %.*s to the Trash", STR_ARG(label));
         app_rescan(app);
@@ -332,6 +341,7 @@ void act_file(App *app, int what, int b) {
         return;
     case FILE_OPEN_DIALOG:
     case FILE_OPEN_FOLDER_DIALOG:
+        app->adding_folder = false; // the answer opens, not adds
         window_open_dialog(app->window, what == FILE_OPEN_FOLDER_DIALOG, app->root);
         return;
     case FILE_OPEN_RECENT:
@@ -354,7 +364,8 @@ void act_file(App *app, int what, int b) {
     bool is_dir, is_root;
     if (what == FILE_REVEAL_IN_TREE) {
         // Always about the file being edited.
-        Str rel = tab && tab->od->path ? shown(app, str_from_cstr(tab->od->path)) : S("");
+        Str rel = tab && tab->od->path ? shown(app, scratch.arena, str_from_cstr(tab->od->path))
+                                       : S("");
         u32 row = UINT32_MAX;
         if (rel.len && app->project) {
             expand_to(app, rel);
@@ -375,7 +386,8 @@ void act_file(App *app, int what, int b) {
     } else if (what == FILE_REVEAL) {
         window_reveal(app->window, str_cstr(scratch.arena, abs));
     } else {
-        Str text = what == FILE_COPY_RELATIVE_PATH && !is_root ? shown(app, abs) : abs;
+        Str text =
+            what == FILE_COPY_RELATIVE_PATH && !is_root ? shown(app, scratch.arena, abs) : abs;
         clipboard_set(text);
         app_set_status(app, "copied %.*s", (int)MIN(text.len, 200), text.ptr);
     }

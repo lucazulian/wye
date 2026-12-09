@@ -365,7 +365,9 @@ void act_project_find(App *app, int what, int b) {
         Str abs;
         bool is_dir, is_root;
         if (files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
-            Str rel = is_root ? S("") : str_sub(abs, strlen(app->root) + 1, abs.len);
+            Str rel = str_eq(abs, str_from_cstr(app->root))
+                          ? S("")
+                          : project_rel_path(app->project, app->root, scratch.arena, abs);
             project_find_open(app, rel.ptr ? str_dup(scratch.arena, rel) : S(""), false);
         }
         scratch_end(scratch);

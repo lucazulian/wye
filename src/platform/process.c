@@ -9,6 +9,9 @@
 #include <stdlib.h>
 #include <sys/wait.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach-o/dyld.h>
+#endif
 
 extern char **environ;
 
@@ -171,6 +174,69 @@ fail_in:
 
 Channel *process_channel(Process *p) {
     return p->channel;
+}
+
+char *process_self(Arena *arena) {
+    char path[4096], real[4096];
+#ifdef __APPLE__
+    u32 size = sizeof path;
+    if (_NSGetExecutablePath(path, &size) != 0) return NULL;
+#else
+    ssize_t n = readlink("/proc/self/exe", path, sizeof path - 1);
+    if (n <= 0) return NULL;
+    path[n] = 0;
+#endif
+    if (!realpath(path, real)) return NULL;
+    return str_cstr(arena, str_from_cstr(real));
+}
+
+bool process_spawn_detached(char *const argv[], const char *cwd) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *program = process_find(scratch.arena, argv[0]);
+    char **env = process_environment(scratch.arena, NULL, NULL);
+    int status[2];
+    if (!program) {
+        scratch_end(scratch);
+        errno = ENOENT;
+        return false;
+    }
+    process_lock();
+    if (!make_pipe(status)) {
+        process_unlock();
+        scratch_end(scratch);
+        return false;
+    }
+    // Twice: the grandchild is adopted by init, so nobody has to wait for it.
+    pid_t pid = fork();
+    if (pid == 0) {
+        setsid();
+        if (fork() != 0) _exit(0);
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) dup2(null, 0), dup2(null, 1);
+        if (null > 1) close(null);
+        struct sigaction dfl = {0};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGPIPE, &dfl, NULL);
+        if (!cwd || chdir(cwd) == 0) execve(program, argv, env);
+        int err = errno;
+        ssize_t n = write(status[1], &err, sizeof err);
+        _exit(n == sizeof err ? 127 : 126);
+    }
+    int err = pid < 0 ? errno : 0;
+    process_unlock();
+    close(status[1]);
+    if (pid > 0) {
+        waitpid(pid, NULL, 0);
+        // Closed by exec when it succeeds, or carrying its errno when not.
+        ssize_t n;
+        do n = read(status[0], &err, sizeof err);
+        while (n < 0 && errno == EINTR);
+        if (n != sizeof err) err = 0;
+    }
+    close(status[0]);
+    scratch_end(scratch);
+    errno = err;
+    return err == 0;
 }
 
 static bool wait_exit(pid_t pid, u32 ms, int *status) {
