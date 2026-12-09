@@ -426,6 +426,10 @@ static void draw_side_dock(App *app, SideDock *d) {
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight);
         f32 indent = m.space_width * 2;
         f32 x = rect.x + pad + (f32)e->depth * indent;
+        // A folder added to the project starts a group of its own, as in Zed.
+        if (e->mount && e->depth == 0 && row > 0)
+            gfx_rect(r, (RectF){rect.x + pad, y, rect.w - 2 * pad, MAX(1, px(app, 1))},
+                     g_theme.panel_border);
         // Indent guides, as in Zed: a line under each open folder, through
         // everything inside it, at the middle of the folder's icon.
         if (app->settings.tree_indent_guides) {
@@ -438,7 +442,7 @@ static void draw_side_dock(App *app, SideDock *d) {
         }
         f32 baseline = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         // The folder icon, open or closed, takes the place of the arrow.
-        bool open = e->is_dir && map_get(&t->expanded, str_hash(e->path), NULL);
+        bool open = tree_is_open(app, e);
         f32 icon = file_icon_draw(app, e->name, e->is_dir, open, x, y, rh,
                                   open_file ? g_theme.text : g_theme.inlay);
         if (!icon) icon = m.space_width * 2;
@@ -448,7 +452,8 @@ static void draw_side_dock(App *app, SideDock *d) {
         }
         Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
         draw_text(r, app->ui_fonts, e->name, x + icon, baseline,
-                  git_tree_color(app, e->path, e->is_dir, plain), rect.x, rect.x + rect.w - 2);
+                  e->mount ? plain : git_tree_color(app, e->path, e->is_dir, plain), rect.x,
+                  rect.x + rect.w - 2);
     }
     scratch_end(scratch);
     gfx_clip(r, NULL);

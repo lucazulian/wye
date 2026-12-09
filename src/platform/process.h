@@ -28,6 +28,13 @@ typedef struct Process Process;
 Process *process_start(char *const argv[], const char *cwd, const char *log_path,
                        void (*wake)(void *user), void *user);
 Channel *process_channel(Process *p);
+
+// The running program's own executable, absolute; NULL when it cannot be told.
+char *process_self(Arena *arena);
+// Starts a program that is not a child to look after: it outlives this one,
+// with its own session, stdin and stdout on /dev/null, and this process's
+// stderr. Returns false (see errno) when it could not be started.
+bool process_spawn_detached(char *const argv[], const char *cwd);
 // Ends the process: closes its stdin, waits up to grace_ms for it to leave,
 // then terminates it and everything it started. Returns its exit code, or -1
 // when it did not end by itself.

@@ -29,6 +29,7 @@ build/release/wye src/app/main.c    # open a file; its project is the nearest .g
 | Cmd+Shift+] / [, Ctrl+Tab | Next, previous tab |
 | Cmd+W | Close the tab |
 | Cmd+N | New file |
+| Cmd+Shift+N | New window, with no folder (File > New Window) |
 | Cmd+S, Cmd+Shift+S, Alt+Cmd+S | Save, save as, save all |
 | Ctrl+G | Go to line |
 | Cmd+, | Open settings.json |
@@ -258,6 +259,18 @@ program are picked up within a second.
 - **File tree**: folders open and close with the mouse or the arrow keys; the open file is
   marked; the expanded folders are part of the session.
 - **File finder**: fuzzy match over every file path of the snapshot, best 500 shown.
+- **Add Folder to Project…** (File menu, and the file tree's context menu), as in Zed: another
+  folder joins the project. The file tree then shows one top-level row per folder, the
+  project's own first, each open until closed; the added ones have a line above them. "lib 2" is used when the name is already taken. File
+  finding and project search cover it, and its own `.gitignore` files apply. **Remove Folder
+  from Project** (in the tree's context menu, on any entry of that folder) takes it out again
+  and deletes nothing. The action `add-folder-to-project:/path` adds a folder without the
+  dialog. A folder that is already in the project, or holds it, is refused.
+  Design: the scan mounts each folder in the same snapshot (`project_scan_folders`). Its
+  entries' paths start with its name and carry a `mount` number. The project folder's own
+  row is an entry with an empty path, and its entries move one level down. `project_abs_path` and
+  `project_rel_path` convert between those paths and absolute ones. Each folder has its own
+  watcher.
 
 ## Saving and conflicts
 
@@ -275,7 +288,7 @@ program are picked up within a second.
 
 Per project, in `sessions/<hash of the project path>.json`: the pane tree with its ratios,
 the tabs of each pane with cursor, scroll position and wrap, the active tab and pane, the
-sidebar and the expanded folders. Written on quit and every 30 seconds; restored when a
+sidebar, the expanded folders and the folders added to the project. Written on quit and every 30 seconds; restored when a
 folder is opened and `restore_session` is on. Files that no longer exist are skipped and
 panes left empty by that are folded away. Unsaved, untitled buffers are not restored.
 
@@ -316,7 +329,11 @@ opened a new, empty file.
 - The file tree cannot move, copy or duplicate entries, and has no drag and drop.
 - The native menu bar has been exercised through the real menu objects in scripted runs, but
   not yet clicked by hand. The open dialogs cannot be scripted at all.
-- No "Close Project", no second window: opening a folder always replaces the current one.
+- No "Close Project": opening a folder replaces the current one. For another project at the
+  same time, use File > New Window.
+- Folders added to the project stay outside the project folder's boundary. The agent's
+  tools, collaboration guests, tasks, git and language servers see only the project
+  folder. Rename and Move to Trash are refused on an added folder itself, but work inside it.
 - Tabs cannot be reordered or dragged between panes.
 - Files load on the main thread: a very large file blocks the window while it opens.
 - Only `.gitignore` files inside the project are read, not `.git/info/exclude` or the global
@@ -324,5 +341,7 @@ opened a new, empty file.
 - File watching on Linux is the polling fallback. The Linux application has only run in a
   container with a virtual display.
 - `soft_wrap` in the settings applies to tabs opened afterwards.
-- One window per process.
+- One window per process. New Window starts Wye again, detached, with no folder, so
+  windows share no state: each has its own language servers and agent threads.
+  How the Dock shows a second process of `Wye.app` has not been checked.
 - The layout engine handles the window frame; panels position their own contents by hand.

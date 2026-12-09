@@ -235,7 +235,8 @@ static void list_files(ToolRun *run, const JsonValue *input) {
     u32 shown = 0, more = 0;
     for (u32 i = 0; run->env->project && i < run->env->project->count; i++) {
         ProjectEntry e = run->env->project->entries[i];
-        if (e.is_dir) continue;
+        // The agent's tools are confined to the project folder: not the added ones.
+        if (e.is_dir || e.mount) continue;
         if (folder.len && !(str_starts_with(e.path, folder) && e.path.len > folder.len &&
                             e.path.ptr[folder.len] == '/'))
             continue;

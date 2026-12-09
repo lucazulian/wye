@@ -428,6 +428,11 @@ static void handle_event(App *app, const Event *ev) {
     case EV_FILE_DROP:
         // A folder becomes the project; a file opens in the current one.
         if (os_file_info(ev->text).is_dir && ext_take_folder(app, ev->text)) break;
+        if (app->adding_folder && ev->x < 0) { // the answer of "Add Folder to Project…"
+            app->adding_folder = false;
+            app_add_folder(app, ev->text);
+            break;
+        }
         SideDock *onto = app_dock_at(app, ev->x, ev->y);
         if (onto && onto->side == SIDE_AGENT) {
             // On the agent panel a file is for the agent to read, as in Zed.

@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "platform/os.h"
+#include "platform/process.h"
 #include "text/document.h"
 
 #include <stdlib.h>
@@ -19,6 +20,26 @@ TEST(text_newline_helpers) {
     CHECK_EQ(text_detect_line_ending(S("no newline")), LINE_ENDING_LF);
     CHECK_STR(text_normalize_newlines(a, S("a\r\nb\rc\n\r\n")), S("a\nb\nc\n\n"));
     CHECK_STR(text_normalize_newlines(a, S("plain\n")), S("plain\n"));
+    arena_free(a);
+}
+
+TEST(process_spawn_detached) {
+    char out[] = "/tmp/wye-detached-XXXXXX";
+    CHECK(os_temp_file(out));
+    os_remove_file(out);
+    char script[200];
+    snprintf(script, sizeof script, "pwd > %s.tmp && mv %s.tmp %s", out, out, out);
+    char *argv[] = {"/bin/sh", "-c", script, NULL};
+    CHECK(process_spawn_detached(argv, "/"));
+    Arena *a = arena_new(0);
+    Str text = {0};
+    for (int i = 0; i < 200 && !os_read_file(a, out, &text); i++) os_sleep_ms(10);
+    CHECK_STR(text, S("/\n"));
+    os_remove_file(out);
+    char *missing[] = {"/nonexistent/program", NULL};
+    CHECK(!process_spawn_detached(missing, NULL));
+    char *self = process_self(a);
+    CHECK(self && self[0] == '/' && os_file_info(self).exists);
     arena_free(a);
 }
 

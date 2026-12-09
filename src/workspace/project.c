@@ -19,7 +19,10 @@ typedef Array(ProjectEntry) Entries;
 
 typedef struct Scan {
     Arena *arena;
-    const char *root;
+    const char *root; // of the folder being walked
+    Str prefix;       // put in front of its paths: a mount's name
+    u32 base_depth;
+    u16 mount;
     IgnoreSet *ignore;
     Entries entries;
     u32 files;
@@ -87,10 +90,13 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
         Str child = rel.len
                         ? str_fmt(s->arena, "%.*s/%.*s", STR_ARG(rel), STR_ARG(items.items[i].name))
                         : str_dup(s->arena, items.items[i].name);
-        ProjectEntry entry = {child, str_sub(child, child.len - items.items[i].name.len, child.len),
-                              depth, items.items[i].is_dir};
+        Str shown = s->prefix.len
+                        ? str_fmt(s->arena, "%.*s/%.*s", STR_ARG(s->prefix), STR_ARG(child))
+                        : child;
+        ProjectEntry entry = {shown, str_sub(shown, shown.len - items.items[i].name.len, shown.len),
+                              depth + s->base_depth, items.items[i].is_dir, s->mount};
         array_push(&s->entries, entry);
-        s->fingerprint = hash_u64(s->fingerprint ^ str_hash(child) ^ (entry.is_dir ? 1 : 0));
+        s->fingerprint = hash_u64(s->fingerprint ^ str_hash(shown) ^ (entry.is_dir ? 1 : 0));
         if (!entry.is_dir) s->files++;
         if (s->entries.len >= PROJECT_MAX_ENTRIES) s->truncated = true;
         if (entry.is_dir) scan_dir(s, child, depth + 1);
@@ -100,6 +106,18 @@ static void scan_dir(Scan *s, Str rel, u32 depth) {
 }
 
 ProjectSnapshot *project_scan(const char *root) {
+    return project_scan_folders(root, NULL, 0);
+}
+
+static Str last_component(Str path) {
+    while (path.len > 1 && path.ptr[path.len - 1] == '/') path.len--;
+    usize slash = STR_NPOS;
+    for (usize i = 0; i < path.len; i++)
+        if (path.ptr[i] == '/') slash = i;
+    return slash == STR_NPOS ? path : str_sub(path, slash + 1, path.len);
+}
+
+ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u32 count) {
     FileInfo info = os_file_info(root);
     if (!info.exists || !info.is_dir) return NULL;
     Arena *arena = arena_new(KB(256));
@@ -109,6 +127,46 @@ ProjectSnapshot *project_scan(const char *root) {
     Scan s = {.arena = arena, .root = snap->root, .ignore = ignore_new(), .fingerprint = 1};
     scan_dir(&s, S(""), 0);
     ignore_free(s.ignore);
+    usize own = s.entries.len;
+    // The added folders, each under a name of its own.
+    snap->mounts = arena_alloc_n(arena, ProjectMount, MAX(count, 1));
+    for (u32 k = 0; k < count && !s.truncated; k++) {
+        FileInfo f = os_file_info(folders[k]);
+        if (!f.exists || !f.is_dir) continue;
+        Str base = last_component(str_from_cstr(folders[k]));
+        Str name = base;
+        for (u32 n = 2;; n++) {
+            bool taken = false;
+            for (usize i = 0; i < s.entries.len && !taken; i++)
+                taken = s.entries.items[i].depth == 0 && str_eq(s.entries.items[i].path, name);
+            if (!taken) break;
+            name = str_fmt(arena, "%.*s %u", STR_ARG(base), n);
+        }
+        ProjectMount *m = &snap->mounts[snap->mount_count++];
+        m->name = str_cstr(arena, name);
+        m->path = str_cstr(arena, str_from_cstr(folders[k]));
+        Str path = str_from_cstr(m->name);
+        ProjectEntry top = {path, path, 0, true, (u16)snap->mount_count};
+        array_push(&s.entries, top);
+        s.fingerprint = hash_u64(s.fingerprint ^ str_hash(path) ^ 3);
+        s.root = m->path;
+        s.prefix = path;
+        s.base_depth = 1;
+        s.mount = (u16)snap->mount_count;
+        s.ignore = ignore_new();
+        scan_dir(&s, S(""), 0);
+        ignore_free(s.ignore);
+    }
+    // With folders added, the project's own folder is a top-level row too, as
+    // in Zed: an entry with an empty path, and everything of it one level down.
+    if (snap->mount_count) {
+        for (usize i = 0; i < own; i++) s.entries.items[i].depth++;
+        Str name = str_dup(arena, last_component(str_from_cstr(snap->root)));
+        ProjectEntry top = {S(""), name, 0, true, 0};
+        array_push(&s.entries, top);
+        memmove(s.entries.items + 1, s.entries.items, (s.entries.len - 1) * sizeof top);
+        s.entries.items[0] = top;
+    }
     snap->count = (u32)s.entries.len;
     snap->entries = arena_alloc_n(arena, ProjectEntry, MAX(snap->count, 1));
     if (snap->count) memcpy(snap->entries, s.entries.items, snap->count * sizeof(ProjectEntry));
@@ -117,6 +175,36 @@ ProjectSnapshot *project_scan(const char *root) {
     snap->truncated = s.truncated;
     snap->fingerprint = s.fingerprint;
     return snap;
+}
+
+Str project_abs_path(const ProjectSnapshot *snap, const char *root, Arena *arena, Str path) {
+    if (path.len && path.ptr[0] == '/') return str_dup(arena, path);
+    for (u32 k = 0; snap && k < snap->mount_count; k++) {
+        Str name = str_from_cstr(snap->mounts[k].name);
+        if (!str_starts_with(path, name) || (path.len > name.len && path.ptr[name.len] != '/'))
+            continue;
+        return str_fmt(arena, "%s%.*s", snap->mounts[k].path,
+                       STR_ARG(str_sub(path, name.len, path.len)));
+    }
+    return path.len ? str_fmt(arena, "%s/%.*s", root, STR_ARG(path))
+                    : str_dup(arena, str_from_cstr(root));
+}
+
+static bool under(Str abs, Str folder) {
+    return str_starts_with(abs, folder) && abs.len > folder.len && abs.ptr[folder.len] == '/';
+}
+
+Str project_rel_path(const ProjectSnapshot *snap, const char *root, Arena *arena, Str abs) {
+    Str r = str_from_cstr(root ? root : "");
+    if (r.len && under(abs, r)) return str_dup(arena, str_sub(abs, r.len + 1, abs.len));
+    for (u32 k = 0; snap && k < snap->mount_count; k++) {
+        Str m = str_from_cstr(snap->mounts[k].path);
+        if (under(abs, m))
+            return str_fmt(arena, "%s/%.*s", snap->mounts[k].name,
+                           STR_ARG(str_sub(abs, m.len + 1, abs.len)));
+        if (str_eq(abs, m)) return str_dup(arena, str_from_cstr(snap->mounts[k].name));
+    }
+    return str_dup(arena, abs);
 }
 
 void project_snapshot_free(ProjectSnapshot *snap) {
