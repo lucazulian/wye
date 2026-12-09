@@ -271,7 +271,7 @@ GRAMMAR(markdown)
 GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua) GRAMMAR(haskell)
     GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure) GRAMMAR(gleam) GRAMMAR(r)
         GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod) GRAMMAR(dockerfile)
-            GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk) GRAMMAR(latex)
+            GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk) GRAMMAR(latex) GRAMMAR(query)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
@@ -283,7 +283,7 @@ GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua) GRAMMAR(ha
                                     QUERIES(go) QUERIES(gomod) QUERIES(dockerfile) QUERIES(sql)
                                         Q(sql_upstream, highlights) Q(dockerfile, injections)
                                             QUERIES(makefile) Q(makefile, injections) QUERIES(cmake)
-                                                QUERIES(awk) QUERIES(css) QUERIES(latex)
+                                                QUERIES(awk) QUERIES(css) QUERIES(latex) QUERIES(query)
                                                     Q(latex, injections) Q(elixir, injections)
                                                         Q(cpp, injections) Q(rust, injections)
                                                             Q(javascript, injections) Q(markdown,
@@ -546,6 +546,16 @@ static const Builtin k_builtin[] = {
      "",
      STD(awk),
      {.indent_width = 4, .use_tabs = 0}},
+    // Tree-sitter's queries, the .scm files of grammars and of Wye itself.
+    {"query",
+     tree_sitter_query,
+     "scm",
+     "",
+     "",
+     k_query_query_highlights,
+     "",
+     STD(query),
+     {.indent_width = 2, .use_tabs = 0}},
     // make requires tabs.
     {"makefile",
      tree_sitter_make,
@@ -630,6 +640,7 @@ static const struct {
     {"cmake", "#", "#[[", "]]"},
     {"erlang", "%", "", ""},
     {"clojure", ";", "", ""},
+    {"query", ";", "", ""},
     {"lua", "--", "--[[", "]]"},
     {"haskell", "--", "{-", "-}"},
     {"lean", "--", "/-", "-/"},

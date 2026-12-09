@@ -56,7 +56,7 @@ on a machine that was not idle (load average 7 to 13 on 10 cores), four runs:
 
 | Plan item | State |
 | --- | --- |
-| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL, tree-sitter queries (`.scm`) |
 | Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
 | Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
 | Incremental reparse on every edit | Yes, from the buffer's text-edit log |
@@ -86,7 +86,9 @@ JSON's upstream query assumes the opposite, so Wye carries its own
 (`queries/json/highlights.scm`). SQL's upstream query is followed by a few patterns of Wye's
 (`queries/sql/highlights.scm`: the `$$` around function bodies, `NULL` as a value). Capture
 names of older nvim-treesitter queries, `@storageclass`, `@type.qualifier` and `@parameter`,
-count as keyword, keyword and variable. Folds, indents and outlines are Wye's.
+count as keyword, keyword and variable. Folds, indents and outlines are Wye's. So are the
+highlights of tree-sitter's own query language (`queries/query/`), whose upstream query is
+written for Neovim; its outline lists one item per top-level pattern.
 
 **Syntax** (`syntax.c`) is the tree of one buffer, shared by all its views.
 
@@ -162,8 +164,8 @@ Per-language settings, in `settings.json`:
 
 ## Third-party code
 
-`third_party/` holds the tree-sitter runtime (v0.27.2) and thirty-two grammars, each at a pinned
-commit with its licence (MIT; Apache 2.0 for Elixir, Erlang and Gleam, CC0 for Clojure). They are vendored so the headless build needs no network
+`third_party/` holds the tree-sitter runtime (v0.27.2) and thirty-three grammars, each at a pinned
+commit with its licence (MIT; Apache 2.0 for Elixir, Erlang, Gleam and tree-sitter queries, CC0 for Clojure). They are vendored so the headless build needs no network
 and no system tree-sitter, whose version on Linux distributions is too old for these grammars.
 They are compiled without Wye's warning flags.
 
