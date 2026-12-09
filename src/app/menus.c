@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef __APPLE__
 #define REVEAL "Reveal in Finder"
@@ -170,6 +171,7 @@ static const MenuDef k_bar[] = {
     {1, "Debugger Panel", "debugger-panel"},
     {1, "Collab Panel", "collab-panel"},
     {1, "Agent Panel", "agent-panel"},
+    {1, "Database Panel", "database-panel"},
     {1, "Project Diff", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
@@ -240,6 +242,26 @@ static const MenuDef k_bar[] = {
     {1, "New Terminal", "new-terminal"},
     {1, "Open in Terminal", "open-in-terminal"},
 
+    {0, "Database", NULL},
+    {1, "Database Panel", "database-panel"},
+    {1, "New Data Source…", "db-add-source"},
+    {1, "-", NULL},
+    {1, "Run Statement", "db-run"},
+    {1, "Stop", "db-stop"},
+    {1, "Choose Data Source…", "db-choose-source"},
+    {1, "Choose Schema…", "db-choose-schema"},
+    {1, "History…", "db-history"},
+    {1, "-", NULL},
+    {1, "Connect", "db-connect"},
+    {1, "Disconnect", "db-disconnect"},
+    {1, "Refresh", "db-refresh"},
+    {1, "New Query Console", "db-new-console"},
+    {1, "Open Table", "db-open-table"},
+    {1, "Show DDL", "db-show-ddl"},
+    {1, "Properties", "db-properties"},
+    {1, "-", NULL},
+    {1, "Output", "db-output"},
+
     {0, "Window", NULL},
     {1, "Minimize", "native:minimize"},
     {1, "Zoom", "native:zoom"},
@@ -291,6 +313,36 @@ static const RowDef k_editor_menu[] = {
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// First in the menu of a SQL file.
+static const RowDef k_sql_menu[] = {
+    {"Run Statement", "db-run"},
+    {"Stop", "db-stop"},
+    {"Choose Data Source…", "db-choose-source"},
+    {"Choose Schema…", "db-choose-schema"},
+    {"History…", "db-history"},
+    {"-", NULL},
+};
+
+// A table or a query result.
+static const RowDef k_grid_menu[] = {
+    {"Copy", "grid-copy"},
+    {"Copy as CSV", "grid-copy-csv"},
+    {"Copy as JSON", "grid-copy-json"},
+    {"Copy as INSERT", "grid-copy-insert"},
+    {"Select All", "grid-select-all"},
+    {"-", NULL},
+    {"View Value", "grid-view-value"},
+    {"-", NULL},
+    {"Refresh", "grid-refresh"},
+    {"Count Rows", "grid-count-rows"},
+    {"Fetch All Rows", "grid-fetch-all"},
+    {"Filter (WHERE)", "grid-filter"},
+    {"Order By", "grid-order-by"},
+    {"Stop", "db-stop"},
+    {"-", NULL},
+    {"Pin Result", "pin-tab"},
 };
 
 static const RowDef k_terminal_menu[] = {
@@ -460,6 +512,13 @@ bool menus_enabled(App *app, const char *action) {
     Editor *ed = app_focused_editor(app);
     if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
     // The later phases answer for their own actions.
+    static const char *const console_actions[] = {"db-run", "db-stop", "db-history",
+                                                  "db-choose-source", "db-choose-schema"};
+    if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
+        return console_enabled(app, action);
+    if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
+        return database_enabled(app, action);
     if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
         return debug_enabled(app, action);
     if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
@@ -916,6 +975,9 @@ void menus_context(App *app, const Event *ev) {
             break;
         case SIDE_OUTLINE:
             break; // nothing to do to a symbol but go to it
+        case SIDE_DATABASE:
+            database_panel_context(app, ev);
+            break;
         default:
             ext_panel_context(app, ev);
         }
@@ -966,6 +1028,10 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_image_menu, ARRAY_LEN(k_image_menu));
         return;
     }
+    if (t->kind == TAB_GRID) {
+        ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
+        return;
+    }
     // Outside the selections the cursor moves there, so that the commands are
     // about what was clicked.
     u32 offset = eview_hit(&t->view, x, y);
@@ -975,6 +1041,13 @@ void menus_context(App *app, const Event *ev) {
         inside |= s.end > s.start && offset >= s.start && offset <= s.end;
     }
     if (!inside) editor_set_cursor(t->ed, offset);
+    if (!t->od->multi && console_is_sql(app, t->od)) {
+        RowDef rows[ARRAY_LEN(k_sql_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_sql_menu, sizeof k_sql_menu);
+        memcpy(rows + ARRAY_LEN(k_sql_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
     ctx_open(app, x, y, k_editor_menu, ARRAY_LEN(k_editor_menu));
 }
 

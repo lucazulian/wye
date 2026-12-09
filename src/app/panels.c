@@ -6,6 +6,7 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static f32 px(const App *app, f32 points) {
     return roundf(points * app->scale);
@@ -234,6 +235,11 @@ static void draw_tabbar(App *app, Pane *p) {
         Tab *t = p->tabs.items[i];
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
         if (t->kind == TAB_MARKDOWN) name = str_concat(scratch.arena, S("Preview "), name);
+        // A grid or a SQL file of a data source carries its colour, and says PROD.
+        Color source_color;
+        bool production = false;
+        bool colored = database_tab_color(app, t, &source_color, &production);
+        if (production) name = str_concat(scratch.arena, S("PROD "), name);
         bool dirty = app_is_dirty(t->od);
         f32 icon = app->settings.tab_icons ? file_icon_width(app) : 0;
         f32 w =
@@ -254,6 +260,11 @@ static void draw_tabbar(App *app, Pane *p) {
             file_icon_draw(app, app_display_path(app, t->od, scratch.arena), false, false, x + pad,
                            p->tabbar.y, p->tabbar.h, color);
         draw_text(r, app->ui_fonts, name, x + pad + icon, baseline, color, x, x + w);
+        if (colored)
+            gfx_rect(r,
+                     (RectF){x, p->tabbar.y + p->tabbar.h - MAX(2, px(app, 2)) - 1, w - 1,
+                             MAX(2, px(app, 2))},
+                     source_color);
         // A dot for unsaved changes, a cross to close otherwise.
         f32 cx = x + w - close_w - px(app, 2);
         if (t->pinned) {
@@ -301,6 +312,10 @@ static void draw_pane(App *app, Pane *p) {
     Tab *t = p->tabs.items[p->active];
     if (t->kind == TAB_TERMINAL) {
         terminal_draw(app, t, p == app->active_pane && app->focus == FOCUS_EDITOR);
+        return;
+    }
+    if (t->kind == TAB_GRID) {
+        grid_draw(app, t, p->content, p == app->active_pane && app->focus == FOCUS_EDITOR);
         return;
     }
     if (t->kind != TAB_TEXT) {
@@ -358,7 +373,7 @@ static void draw_side_dock(App *app, SideDock *d) {
     // when they are in this dock. Another panel puts its name first, and the
     // files go next to git.
     static const char *const panel_titles[SIDE_COUNT] = {
-        NULL, NULL, "Debugger", "Collab", "Agent", "Extensions", "Outline"};
+        NULL, NULL, "Debugger", "Collab", "Agent", "Extensions", "Outline", "Database"};
     const char *name = strrchr(app->root, '/');
     f32 head_h = rh + px(app, 6), hx = rect.x + pad;
     char changes[32];
@@ -414,6 +429,9 @@ static void draw_side_dock(App *app, SideDock *d) {
             break;
         case SIDE_OUTLINE:
             outline_panel_draw(app, area);
+            break;
+        case SIDE_DATABASE:
+            database_panel_draw(app, area);
             break;
         default:
             ext_panel_draw(app, area);
@@ -524,7 +542,26 @@ static void draw_picker(App *app) {
     draw_text(r, app->ui_fonts, str_from_cstr(p->title), x + pad, cy + m.baseline, g_theme.dim, x,
               x + w - pad);
     cy += m.line_height + px(app, 6);
-    if (has_field) {
+    if (has_field && p->kind == PICK_SECRET) {
+        // One dot per character typed; the characters themselves are never drawn.
+        RectF box = {x + pad, cy, w - 2 * pad, field_h};
+        gfx_rect_styled(r, box, g_theme.background, 4, 1, g_theme.cursor);
+        u32 chars = 0;
+        for (u32 i = 0; i < p->secret_len; i++) chars += ((u8)p->secret[i] & 0xC0) != 0x80;
+        char dots[3 * 64 + 1];
+        u32 n = 0;
+        for (u32 i = 0; i < MIN(chars, 64u); i++) {
+            memcpy(dots + n, "\xe2\x80\xa2", 3); // U+2022
+            n += 3;
+        }
+        f32 tx = box.x + roundf(m.space_width * 0.7f);
+        f32 ty = roundf(box.y + (box.h - m.line_height) * 0.5f);
+        f32 end = draw_text(r, app->ui_fonts, (Str){dots, n}, tx, ty + m.baseline, g_theme.text,
+                            box.x, box.x + box.w - 2);
+        if ((app->now_ns / 500000000ull) % 2 == 0)
+            gfx_rect(r, (RectF){MIN(end, box.x + box.w - 4), ty, 2, m.line_height}, g_theme.cursor);
+        cy += field_h + px(app, 8);
+    } else if (has_field) {
         field_draw(r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
                    app->focus == FOCUS_PICKER, S(""), app->now_ns);
         cy += field_h + px(app, 8);
@@ -554,7 +591,7 @@ static void draw_picker(App *app) {
             draw_text(r, app->ui_fonts, detail, x + w - pad - px(app, 4) - detail_w, baseline,
                       g_theme.dim, x, x + w);
     }
-    if (p->items.len == 0 && p->kind != PICK_INPUT && has_field)
+    if (p->items.len == 0 && p->kind != PICK_INPUT && p->kind != PICK_SECRET && has_field)
         draw_text(r, app->ui_fonts, S("no matches"), x + pad + px(app, 4),
                   cy - px(app, 4) + m.baseline, g_theme.dim, x, x + w);
 }
@@ -829,10 +866,9 @@ bool panels_mouse_down(App *app, const Event *ev) {
     SideDock *sd = app_dock_at(app, x, y);
     if (sd) {
         FileTree *t = &app->tree;
-        static const Focus panel_focus[SIDE_COUNT] = {FOCUS_TREE,   FOCUS_GIT,
-                                                      FOCUS_DEBUG,  FOCUS_COLLAB,
-                                                      FOCUS_AGENT,  FOCUS_EXTENSIONS,
-                                                      FOCUS_OUTLINE};
+        static const Focus panel_focus[SIDE_COUNT] = {
+            FOCUS_TREE,  FOCUS_GIT,        FOCUS_DEBUG,   FOCUS_COLLAB,
+            FOCUS_AGENT, FOCUS_EXTENSIONS, FOCUS_OUTLINE, FOCUS_DATABASE};
         for (u32 i = 0; i < sd->tab_count; i++) {
             if (!rect_contains(sd->tabs[i], x, y)) continue;
             sd->side = sd->tab_panel[i];
@@ -858,6 +894,9 @@ bool panels_mouse_down(App *app, const Event *ev) {
             return true;
         case SIDE_OUTLINE:
             outline_panel_click(app, ev);
+            return true;
+        case SIDE_DATABASE:
+            database_panel_click(app, ev);
             return true;
         default:
             break;

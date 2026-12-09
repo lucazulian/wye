@@ -104,6 +104,8 @@ void status_bar_draw(App *app) {
                       "collab-panel", "Collab Panel");
         x = icon_item(app, x, UI_SPARK, app_side_shown(app, SIDE_AGENT) ? on : plain,
                       "agent-panel", "Agent Panel");
+        x = icon_item(app, x, UI_DATABASE, app_side_shown(app, SIDE_DATABASE) ? on : plain,
+                      "database-panel", "Database Panel");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
                       "find-in-project", "Find in Project");
     }
@@ -167,7 +169,9 @@ void status_bar_draw(App *app) {
     }
     right = predict_item(app, right, min_x + px(app, 120));
     char text[160];
-    if (tab && tab->kind != TAB_TEXT) {
+    if (tab && tab->kind == TAB_GRID) {
+        // The grid says what it holds in its own toolbar.
+    } else if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);
         if (text[0]) right = text_item(app, right, min_x, str_from_cstr(text), NULL, NULL);
     } else if (tab) {
@@ -175,6 +179,9 @@ void status_bar_draw(App *app) {
         if (!tab->od->multi)
             right = text_item(app, right, min_x, lang ? language_name(lang) : S("plain text"),
                               "choose-language", "Change Language");
+        if (!tab->od->multi && console_status_text(app, text, sizeof text))
+            right = text_item(app, right, min_x, str_from_cstr(text), "db-choose-source",
+                              "Choose Data Source");
         if (tab->view.wrap)
             right = text_item(app, right, min_x, S("wrap"), "toggle-wrap", "Toggle Soft Wrap");
         TextPoint p =

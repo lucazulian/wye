@@ -34,18 +34,36 @@ endif()
 find_package(Threads REQUIRED)
 include_directories(src)
 
+# TLS (src/platform/tls.c) is the one use of OpenSSL. Homebrew may link a newer major version
+# as plain "openssl", whose headers would not match the libraries: take openssl@3 unless the
+# caller named one.
+if(APPLE AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
+  find_program(BREW_PROGRAM brew)
+  if(BREW_PROGRAM)
+    execute_process(COMMAND ${BREW_PROGRAM} --prefix openssl@3
+                    OUTPUT_VARIABLE openssl_prefix OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(openssl_prefix AND EXISTS "${openssl_prefix}/include/openssl/ssl.h")
+      set(OPENSSL_ROOT_DIR ${openssl_prefix})
+    endif()
+  endif()
+endif()
+find_package(OpenSSL 3 REQUIRED)
+
 # --- Headless modules (1-5 in docs/PROMPT.md): never link graphics. ---------
 
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/base64.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/secret.c
+  src/base/md5.c src/base/base64.c
   src/base/png.c src/base/svg.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
-  src/platform/process.c src/platform/pty.c src/platform/socket.c)
+  src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c)
 target_link_libraries(wye_os PUBLIC wye_base)
+# Private: OpenSSL's headers are for tls.c alone; what links wye_os still gets the libraries.
+target_link_libraries(wye_os PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
 endif()
@@ -94,6 +112,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-ruby/src/parser.c third_party/tree-sitter-ruby/src/scanner.c
   third_party/tree-sitter-zig/src/parser.c
   third_party/tree-sitter-latex/src/parser.c third_party/tree-sitter-latex/src/scanner.c
+  third_party/tree-sitter-sql/src/parser.c third_party/tree-sitter-sql/src/scanner.c
   third_party/tree-sitter-go/src/parser.c
   third_party/tree-sitter-go-mod/src/parser.c
   third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
@@ -221,6 +240,11 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_latex_indents ${Q}/latex/indents.scm
   k_query_latex_outline ${Q}/latex/outline.scm
   k_query_latex_runnables ${Q}/latex/runnables.scm
+  k_query_sql_upstream_highlights ${TP}/tree-sitter-sql/queries/highlights.scm
+  k_query_sql_highlights ${Q}/sql/highlights.scm
+  k_query_sql_folds ${Q}/sql/folds.scm
+  k_query_sql_indents ${Q}/sql/indents.scm
+  k_query_sql_outline ${Q}/sql/outline.scm
   k_query_go_highlights ${Q}/go/highlights.scm
   k_query_go_folds ${Q}/go/folds.scm
   k_query_go_indents ${Q}/go/indents.scm
@@ -362,9 +386,15 @@ add_library(wye_predict STATIC
   src/predict/server.c)
 target_link_libraries(wye_predict PUBLIC wye_ai)
 
-# Everything of phases 10 to 13 that runs without a window.
+# Data sources (phase 14): the PostgreSQL protocol, connections, the catalog and the SQL
+# tokenizer the safety rules go by. Over base and platform only.
+add_library(wye_db STATIC
+  src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c)
+target_link_libraries(wye_db PUBLIC wye_os)
+
+# Everything of phases 10 to 14 that runs without a window.
 add_library(wye_later INTERFACE)
-target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict)
+target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -392,10 +422,19 @@ target_link_libraries(fake_mcp PRIVATE wye_base)
 add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
 
+# A scripted PostgreSQL server, with TLS, for the database client and make smoke-db.
+add_executable(fake_pg tests/fake_pg.c)
+target_include_directories(fake_pg PRIVATE tests)
+target_link_libraries(fake_pg PRIVATE wye_db)
+
 # The client against a real clangd, on Wye's own sources: make lsp.
 # make predict: edit predictions against a real model; not a test.
 add_executable(predict_check tests/predict_check.c)
 target_link_libraries(predict_check PRIVATE wye_predict)
+
+# `make pg`: phase 14 against a real PostgreSQL started for the run.
+add_executable(pg_check tests/pg_check.c)
+target_link_libraries(pg_check PRIVATE wye_db)
 
 add_executable(lsp_check tests/lsp_check.c)
 target_link_libraries(lsp_check PRIVATE wye_editor)
@@ -416,6 +455,8 @@ add_executable(wye_tests
   tests/test_ai.c
   tests/test_ext.c
   tests/test_predict.c
+  tests/test_tls.c
+  tests/test_db.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -427,11 +468,12 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_MODEL="$<TARGET_FILE:fake_model>"
   WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
   WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
+  WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
-add_dependencies(wye_tests fake_model fake_mcp fake_acp)
+add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -442,7 +484,7 @@ add_test(NAME unit COMMAND wye_tests)
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
-        dap net http wasm)
+        dap net http wasm pg sql)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -528,6 +570,7 @@ if(WYE_BUILD_APP)
                  src/app/predict.c
                  src/app/extensions.c
                  src/app/outline.c
+                 src/app/database.c src/app/grid.c src/app/console.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)

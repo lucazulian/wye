@@ -59,6 +59,7 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
 | `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
+| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` (phase 14) |
 
 Checks that need something outside the repository:
 
@@ -69,16 +70,20 @@ Checks that need something outside the repository:
 | `make predict MODEL=sweep-1.5b` | Network; downloads `llama-server` and the model into `build/predict` (1.5 or 5.1 GB) and runs the cases of `tests/data/predict/cases` |
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
+| `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
 Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`).
 `make ... WERROR=ON` turns warnings into errors, as CI does.
 
-Dependencies: a C11 compiler, CMake 3.20+, Ninja. The graphical application also needs SDL3,
-FreeType, HarfBuzz and OpenGL (`brew install cmake ninja pkg-config sdl3 freetype harfbuzz`);
-without them only the headless modules and tests are built, silently. tree-sitter and the
-grammars are vendored. `clang-format` is a separate install.
+Dependencies: a C11 compiler, CMake 3.20+, Ninja and OpenSSL 3 (`libssl-dev` or
+`openssl-devel` on Linux; on macOS Homebrew's `openssl@3`, which CMake takes even when a newer
+`openssl` is linked, unless `OPENSSL_ROOT_DIR` names another). The graphical application also
+needs SDL3, FreeType, HarfBuzz and OpenGL
+(`brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz`); without them only the
+headless modules and tests are built, silently. tree-sitter and the grammars are vendored.
+`clang-format` is a separate install.
 
 ### What to run before calling a change done
 
@@ -93,6 +98,7 @@ grammars are vendored. `clang-format` is a separate install.
    (`make sanopt` first if `build/sanopt` does not exist).
 5. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
+6. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -103,6 +109,7 @@ is no display is a fact to state, not to hide.
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
                fuzzy matching, JSON, SHA-256, PNG, SVG
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless)
+               tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
                cocoa.m: the only Objective-C file (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
@@ -121,6 +128,7 @@ src/collab     share.c (one buffer over a socket), net, crypto, relay, session, 
 src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase 12)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14)
 src/gfx        OpenGL 3.3 renderer (only renderer.c talks to GL), fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
 tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
@@ -150,6 +158,7 @@ wye_base <- wye_term
 wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
 wye_ai <- wye_predict
 wye_language <- wye_debug
+wye_os <- wye_db
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/GL <- wye_gfx
 everything <- wye (src/app)
 ```
@@ -175,8 +184,9 @@ From `docs/PROMPT.md`; breaking one of these is a design error, not a style issu
 - **Commands a user should find are in the menus too** (`src/app/menus.c`): the menu bar, and
   the context menu of what they act on.
 - **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL, FreeType,
-  HarfBuzz, tree-sitter. Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the
-  WASM interpreter and the LSP/DAP/MCP/ACP clients are in this repository on purpose.
+  HarfBuzz, tree-sitter, and OpenSSL 3 for TLS alone, included only by `src/platform/tls.c`.
+  Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the WASM interpreter and the
+  LSP/DAP/MCP/ACP clients are in this repository on purpose.
 - **Input from outside is hostile**: files, sockets, language servers, debug adapters, models,
   extensions. Decoders return failure on malformed input, never assert on it, and each has a
   fuzz target.
@@ -248,7 +258,7 @@ TEST(rope_insert_at_end) {
 - One runner, `wye_tests`, capped at 512 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
-  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`), which run as real child
+  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`), which run as real child
   processes; their paths reach the tests as compile definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
@@ -269,7 +279,8 @@ The interpreter is `script_step` in `src/app/main.c`; these are all the commands
 | `wait MS` | Waits real time |
 | `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed |
 | `wait-debug TEXT` | The same on the debugger's state text |
-| `debug-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
+| `debug-state PATH`, `db-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `quit` | Ends the run |
 
@@ -291,7 +302,9 @@ Useful flags: `--script`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`
 
 Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
 `WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
-`WYE_RELAY_PASSWORD`, and the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`).
+`WYE_RELAY_PASSWORD`, the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), the
+variables data sources name as `"password": "$NAME"`, and `PGPASSFILE`. A run that has data
+sources sets `PGPASSFILE` to a missing file, so the person's `~/.pgpass` is not read.
 
 ### Fuzzing
 
@@ -383,8 +396,9 @@ A language that does not need to be built in is an extension: see
 
 ## Secrets
 
-Never write a key into a file, a script, a test or a log. The only real secret Wye reads is the
-model key, from the environment variable named by `ai.api_key_env`. Run with the 1Password CLI:
+Never write a key into a file, a script, a test or a log. The real secrets Wye reads are the
+model key, from the environment variable named by `ai.api_key_env`, and database passwords, from
+`op read`, an environment variable, `~/.pgpass` or a password field, never from the settings. Run with the 1Password CLI:
 
 ```sh
 op run --env-file=.env.tpl -- build/release/wye .

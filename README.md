@@ -12,8 +12,8 @@ Phases 0 to 9 are implemented. Today Wye is a code editor with a project workspa
 diagnostics, navigation, rename and formatting from language servers (which Wye downloads by itself), syntax
 highlighting, folding, outline (panel, breadcrumbs, sticky lines) and indentation from tree-sitter (C, C++, Rust, JavaScript,
 TypeScript, Python, Elixir, Erlang, Go, Zig, Ruby, R, Lua,
-Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX),
-file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
+Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL),
+file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, PostgreSQL data sources (a Database panel, table grids, SQL consoles), menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.
 
@@ -31,16 +31,21 @@ collaborative one.
 | 8 | [Terminal and tasks](docs/phase-8-terminal.md) | done, needs hands-on use |
 | 9 | [Git](docs/phase-9-git.md) | done; Wye's own commits still to be made with it |
 | 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
+| 14 | [Data sources](docs/phase-14-data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | 10+ | [Plan](docs/PROMPT.md) | not started |
 
 ## Building
 
-Needs a C11 compiler (clang or gcc), CMake 3.20+ and Ninja. The graphical application also
-needs SDL3, FreeType and HarfBuzz; without them only the headless modules and tests are built.
-tree-sitter and its grammars are vendored in `third_party/`.
+Needs a C11 compiler (clang or gcc), CMake 3.20+, Ninja and OpenSSL 3, used for TLS only. The
+graphical application also needs SDL3, FreeType and HarfBuzz; without them only the headless
+modules and tests are built. tree-sitter and its grammars are vendored in `third_party/`. On
+macOS the build takes Homebrew's `openssl@3` even when a newer `openssl` is linked; set
+`OPENSSL_ROOT_DIR` to use another.
 
 ```sh
-brew install cmake ninja pkg-config sdl3 freetype harfbuzz   # macOS
+brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz   # macOS
+sudo apt-get install cmake ninja-build libssl-dev                      # Debian, Ubuntu
+sudo dnf install cmake ninja-build openssl-devel                       # Fedora
 
 make                 # build with ASan + UBSan             -> build/debug
 make test            # unit tests + fuzz smoke tests under ASan/UBSan, then under TSan
@@ -54,6 +59,8 @@ make smoke-terminal  # a shell, vi and a task
 make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-share     # two instances editing one file over a socket
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
+make smoke-db        # the Database panel, a table and a SQL console, against a scripted server
+make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
 make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
 make lsp             # check the language server client with the installed clangd
 make servers         # download every language server Wye knows and try it
@@ -79,14 +86,17 @@ Cmd+P finds a file, Cmd+Shift+P lists every command. The keys are in
 `~/.config/wye/settings.json` (Cmd+, opens it). The frame-time meter in the status bar is
 always on, next to Wye's own CPU and memory use, each with a 30-second graph. For screencasts, `"keystrokes": true` shows the keys being pressed, as KeyCastr
 does (View > Toggle Keystrokes, Ctrl+Alt+Cmd+K). `remove_trailing_whitespace_on_save` and
-`ensure_final_newline_on_save` clean files up when they are saved.
+`ensure_final_newline_on_save` clean files up when they are saved. Data sources are named in
+`"data_sources"` (see [docs/phase-14-data-sources.md](docs/phase-14-data-sources.md#settings)):
+a password is never written there, only where it is (`op://...`, `$VARIABLE`, or `~/.pgpass`),
+and Wye asks for it otherwise.
 
 ## Layout
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thread pool,
                regular expressions, fuzzy matching, JSON
-src/platform   headless: clock, files, child processes, streams, file watching
+src/platform   headless: clock, files, child processes, streams, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (the only Objective-C file)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
@@ -99,6 +109,7 @@ src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings
 src/gfx        OpenGL renderer, fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`)

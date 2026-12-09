@@ -56,7 +56,7 @@ on a machine that was not idle (load average 7 to 13 on 10 cores), four runs:
 
 | Plan item | State |
 | --- | --- |
-| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL |
 | Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
 | Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
 | Incremental reparse on every edit | Yes, from the buffer's text-edit log |
@@ -83,7 +83,10 @@ injections are all tree-sitter queries; no C code knows about C. Predicates are 
 and `#set! injection.language`. Highlight queries come from the grammar repositories; where
 several patterns capture the same node the later one wins, as those queries are written.
 JSON's upstream query assumes the opposite, so Wye carries its own
-(`queries/json/highlights.scm`). Folds, indents and outlines are Wye's.
+(`queries/json/highlights.scm`). SQL's upstream query is followed by a few patterns of Wye's
+(`queries/sql/highlights.scm`: the `$$` around function bodies, `NULL` as a value). Capture
+names of older nvim-treesitter queries, `@storageclass`, `@type.qualifier` and `@parameter`,
+count as keyword, keyword and variable. Folds, indents and outlines are Wye's.
 
 **Syntax** (`syntax.c`) is the tree of one buffer, shared by all its views.
 
@@ -159,13 +162,13 @@ Per-language settings, in `settings.json`:
 
 ## Third-party code
 
-`third_party/` holds the tree-sitter runtime (v0.27.2) and twenty-eight grammars, each at a pinned
+`third_party/` holds the tree-sitter runtime (v0.27.2) and thirty-two grammars, each at a pinned
 commit with its licence (MIT; Apache 2.0 for Elixir, Erlang and Gleam, CC0 for Clojure). They are vendored so the headless build needs no network
 and no system tree-sitter, whose version on Linux distributions is too old for these grammars.
 They are compiled without Wye's warning flags.
 
-The price is size: 230 MB of generated C in the repository (Lean 49 MB, OCaml 45, C++ 25,
-Haskell 20, Ruby 15, Elixir 12; a twentieth of that or so once compressed by git), a 36 MB executable, and a first build that takes noticeably longer. If that is
+The price is size: 330 MB of generated C in the repository (Lean 49 MB, SQL 47, OCaml 45,
+LaTeX 44, C++ 25, Haskell 20, Ruby 15, Elixir 12; a twentieth of that or so once compressed by git), a 36 MB executable, and a first build that takes noticeably longer. If that is
 too much, any grammar can be dropped from `CMakeLists.txt` and the `k_builtin` table and
 installed as a shared library instead.
 
@@ -193,6 +196,11 @@ installed as a shared library instead.
   text has no syntax errors, and highlighting checked against guard bytes. 60 s, no failures.
 - `make smoke` opens a C file, uses the outline, grows the selection and types a line inside
   a block; it also opens the outline panel, filters it and jumps to a function.
+- `syntax_sql_colors_folds_and_outline`: a PostgreSQL script with a table, an index, a
+  materialized view and a PL/pgSQL function in `$$` parses without errors; keywords in either
+  case, both kinds of comment, strings, numbers, types, `$$`, `$1` and `NULL` get their colors;
+  the table and the function fold, the outline lists the four objects by name and not the
+  tables they refer to; a new line among the columns is indented.
 - `syntax_outline_enclosing`: the chain of items around an offset, outermost first, in a
   Python class with methods. Screenshots of the panel, the breadcrumbs and two sticky lines
   were inspected.
@@ -211,6 +219,18 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
   A new line inside an environment is indented, but `\end{...}` typed on it is not moved back:
   texlab's formatter does that. BibTeX files (`.bib`) are not highlighted. There is no PDF
   viewer and no SyncTeX. texlab was not run where this was written.
+- SQL (`.sql`, `.psql`, `.pgsql`), with tree-sitter-sql, which reads PostgreSQL and several
+  other dialects: colors, folds for statements, column lists, CTEs, subqueries and function
+  bodies, an outline of the `CREATE` statements by the name of what they define (tables, views,
+  functions, procedures, named indexes, types, sequences, triggers, policies, schemas, databases,
+  roles), `--` and `/* */` for Toggle Comment. No language server. A function's `$$` body is
+  parsed as SQL statements, so PL/pgSQL's own (`IF`, `LOOP`, `RAISE`, `x := 2`) are not
+  understood: part of the body loses its colors and, with a loop, the whole function does and
+  drops out of the outline; the statements after it are read normally again. `DO $$ ... $$`
+  blocks are not understood either. Inside a body, a new line keeps the indentation of the line
+  above. The grammar's scanner (in 0.3.13 and in its repository today) leaks about 1 KB each
+  time it meets the closing `$$` of a body where a value is expected, as while a statement in
+  the body is half typed; it is not patched here, since `third_party/` is not edited by hand.
 - In a very large file, a string or comment left open recolors the rest of the file in the
   background; the keystroke that closes it is colored then too. Typing inside a single
   string or comment of more than 32 KB is colored in the background.

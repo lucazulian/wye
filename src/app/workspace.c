@@ -4,6 +4,7 @@
 
 #include "base/fuzzy.h"
 #include "base/json.h"
+#include "base/secret.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -55,6 +56,9 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_AGENT) return agent_editor(app);
     if (app->focus == FOCUS_EXTENSIONS) return ext_editor(app);
     if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
+    if (app->focus == FOCUS_DATABASE) return NULL;
+    Tab *grid = app_active_tab(app);
+    if (grid && grid->kind == TAB_GRID) return grid_field(grid);
     Tab *t = app_text_tab(app);
     return t ? t->ed : NULL;
 }
@@ -113,6 +117,42 @@ static const DefaultBinding k_default_keymap[] = {
     {"escape", "prediction", "prediction-dismiss"},
     {"alt-cmd-y", "editor", "agent-accept-change"},
     {"alt-cmd-n", "editor", "agent-reject-change"},
+    // Phase 14: the Database panel, grids and SQL files.
+    {"up", "database", "db-panel-up"},
+    {"down", "database", "db-panel-down"},
+    {"left", "database", "db-panel-collapse"},
+    {"right", "database", "db-panel-expand"},
+    {"enter", "database", "db-panel-activate"},
+    {"backspace", "database", "db-panel-erase"},
+    {"escape", "database", "db-panel-escape"},
+    {"cmd-shift-j", NULL, "database-panel"},
+    {"cmd-enter", "console", "db-run"},
+    {"ctrl-enter", "console", "db-run"},
+    {"cmd-.", "console", "db-stop"},
+    {"cmd-.", "grid", "db-stop"},
+    {"up", "grid", "grid-up"},
+    {"down", "grid", "grid-down"},
+    {"left", "grid", "grid-left"},
+    {"right", "grid", "grid-right"},
+    {"shift-up", "grid", "grid-select-up"},
+    {"shift-down", "grid", "grid-select-down"},
+    {"shift-left", "grid", "grid-select-left"},
+    {"shift-right", "grid", "grid-select-right"},
+    {"pageup", "grid", "grid-page-up"},
+    {"pagedown", "grid", "grid-page-down"},
+    {"cmd-up", "grid", "grid-first-row"},
+    {"cmd-down", "grid", "grid-last-row"},
+    {"home", "grid", "grid-first-column"},
+    {"end", "grid", "grid-last-column"},
+    {"cmd-a", "grid", "grid-select-all"},
+    {"cmd-c", "grid", "grid-copy"},
+    {"cmd-shift-c", "grid", "grid-copy-csv"},
+    {"enter", "grid", "grid-view-value"},
+    {"cmd-r", "grid", "grid-refresh"},
+    {"cmd-f", "grid", "grid-filter"},
+    {"enter", "grid-field", "grid-apply"},
+    {"escape", "grid-field", "grid-leave"},
+    {"tab", "grid-field", "grid-next-field"},
     // Phase 13: the extensions panel.
     {"up", "outline", "outline-previous"},
     {"down", "outline", "outline-next"},
@@ -588,6 +628,7 @@ static void load_settings(App *app) {
         agent_configure(app, root);
         predict_configure(app, root);
         ext_configure(app, root);
+        database_configure(app, root);
     } else {
         assist_configure(app, NULL);
         debug_configure(app, NULL);
@@ -595,6 +636,7 @@ static void load_settings(App *app) {
         agent_configure(app, NULL);
         predict_configure(app, NULL);
         ext_configure(app, NULL);
+        database_configure(app, NULL);
     }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
@@ -903,6 +945,7 @@ bool app_is_dirty(const OpenDoc *od) {
 
 void app_drop_doc(App *app, OpenDoc *od) {
     collab_doc_dropped(app, od);
+    database_doc_dropped(app, od);
     if (app->peer.od == od) peer_stop(app);
     if (app->share_od == od) share_stop(app);
     assist_detach(app, od);
@@ -932,6 +975,7 @@ static void tab_free(App *app, Tab *t) {
     assist_tab_closed(app, t);
     markdown_view_free(t);
     terminal_free(t);
+    grid_free(app, t);
     free(t->view.runs);
     editor_free(t->ed);
     doc_release(app, t->od);
@@ -1378,6 +1422,14 @@ static void peer_step(App *app) {
 
 // --- picker -------------------------------------------------------------------
 
+// Typed or pasted into the password field.
+static void secret_type(App *app, Str s) {
+    Picker *p = &app->picker;
+    for (usize i = 0; i < s.len && p->secret_len < sizeof p->secret - 1; i++)
+        if ((u8)s.ptr[i] >= 0x20 && s.ptr[i] != 0x7f) p->secret[p->secret_len++] = s.ptr[i];
+    app->dirty = true;
+}
+
 static void picker_init(App *app) {
     Picker *p = &app->picker;
     if (p->query) return;
@@ -1389,6 +1441,8 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     picker_init(app);
     Picker *p = &app->picker;
     if (!p->open) p->return_focus = app->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->focus;
+    crypto_wipe(p->secret, sizeof p->secret);
+    p->secret_len = 0;
     p->open = true;
     p->kind = kind;
     p->accept = accept;
@@ -1408,6 +1462,8 @@ void picker_close(App *app) {
     Picker *p = &app->picker;
     if (!p->open) return;
     p->open = false;
+    crypto_wipe(p->secret, sizeof p->secret);
+    p->secret_len = 0;
     app->focus = p->return_focus;
     if (app->focus == FOCUS_PICKER) app->focus = FOCUS_EDITOR;
     app->dirty = true;
@@ -1425,7 +1481,7 @@ static void action_title(const char *name, char *out, usize cap);
 static void picker_refresh(App *app) {
     Picker *p = &app->picker;
     p->seen_edits = buf_text_edit_count(p->buf);
-    if (p->kind == PICK_CHOICE || p->kind == PICK_INPUT) return;
+    if (p->kind == PICK_CHOICE || p->kind == PICK_INPUT || p->kind == PICK_SECRET) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str query = rope_to_str(buf_text(p->buf), scratch.arena);
     array_clear(&p->items);
@@ -1521,6 +1577,17 @@ void picker_accept(App *app) {
     PickAccept accept = p->accept;
     PickerKind kind = p->kind;
     bool free_text = p->free_text;
+    if (kind == PICK_SECRET) {
+        // Handed over from a copy on the stack, wiped as soon as the answer has it.
+        char secret[sizeof p->secret];
+        u32 len = p->secret_len;
+        memcpy(secret, p->secret, len);
+        picker_close(app);
+        if (accept) accept(app, &item, (Str){secret, len});
+        crypto_wipe(secret, sizeof secret);
+        scratch_end(scratch);
+        return;
+    }
     picker_close(app);
     if (accept && (has_item || kind == PICK_INPUT || free_text)) accept(app, &item, text);
     scratch_end(scratch);
@@ -2014,6 +2081,15 @@ static void act_copy(App *app, int cut, int b) {
     scratch_end(scratch);
 }
 static void act_paste(App *app, int a, int b) {
+    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str s = clipboard_get(scratch.arena);
+        while (s.len && (s.ptr[s.len - 1] == '\n' || s.ptr[s.len - 1] == '\r')) s.len--;
+        if (utf8_valid(s)) secret_type(app, s);
+        crypto_wipe((char *)s.ptr, s.len);
+        scratch_end(scratch);
+        return;
+    }
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
     Str s = clipboard_get(scratch.arena);
@@ -2625,6 +2701,8 @@ static SidePanel focused_side(const App *app) {
     case FOCUS_AGENT: return SIDE_AGENT;
     case FOCUS_EXTENSIONS: return SIDE_EXTENSIONS;
     case FOCUS_OUTLINE: return SIDE_OUTLINE;
+    case FOCUS_DATABASE:
+        return SIDE_DATABASE;
     default: return SIDE_COUNT;
     }
 }
@@ -2706,6 +2784,14 @@ static void language_answer(App *app, const PickItem *item, Str text) {
     od->language_chosen = item->ref != 0;
     // Asking the registry prepares the language's queries.
     od->language = item->ref > 1 ? registry_find(app->languages, str_from_cstr(item->label)) : NULL;
+    doc_attach_syntax(app, od);
+    app_each_tab(app, app->root_pane, tab_apply_settings);
+}
+
+// A language for a document whose name says nothing, such as the DDL of a table.
+void app_set_language(App *app, OpenDoc *od, const char *name) {
+    od->language_chosen = true;
+    od->language = registry_find(app->languages, str_from_cstr(name));
     doc_attach_syntax(app, od);
     app_each_tab(app, app->root_pane, tab_apply_settings);
 }
@@ -3226,6 +3312,59 @@ static const Action k_actions[] = {
     {"remove-extension", act_ext, EXT_REMOVE, 0},
     {"extension-next", act_ext, EXT_MOVE, 1},
     {"extension-previous", act_ext, EXT_MOVE, -1},
+    // Data sources (phase 14): the panel, grids, SQL files.
+    {"database-panel", act_database, DB_PANEL, 0},
+    {"db-panel-up", act_database, DB_UP, 0},
+    {"db-panel-down", act_database, DB_DOWN, 0},
+    {"db-panel-expand", act_database, DB_EXPAND, 0},
+    {"db-panel-collapse", act_database, DB_COLLAPSE, 0},
+    {"db-panel-activate", act_database, DB_ACTIVATE, 0},
+    {"db-panel-erase", act_database, DB_ERASE, 0},
+    {"db-panel-escape", act_database, DB_ESCAPE, 0},
+    {"db-connect", act_database, DB_CONNECT, 0},
+    {"db-disconnect", act_database, DB_DISCONNECT, 0},
+    {"db-refresh", act_database, DB_REFRESH, 0},
+    {"db-new-console", act_database, DB_NEW_CONSOLE, 0},
+    {"db-open-table", act_database, DB_OPEN_TABLE, 0},
+    {"db-show-ddl", act_database, DB_SHOW_DDL, 0},
+    {"db-copy-name", act_database, DB_COPY_NAME, 0},
+    {"db-copy-qualified-name", act_database, DB_COPY_QUALIFIED, 0},
+    {"db-properties", act_database, DB_PROPERTIES, 0},
+    {"db-add-source", act_database, DB_ADD_SOURCE, 0},
+    {"db-output", act_database, DB_OUTPUT, 0},
+    {"db-run", act_console, CONSOLE_RUN, 0},
+    {"db-stop", act_console, CONSOLE_STOP, 0},
+    {"db-history", act_console, CONSOLE_HISTORY, 0},
+    {"db-choose-source", act_console, CONSOLE_SOURCE, 0},
+    {"db-choose-schema", act_console, CONSOLE_SCHEMA, 0},
+    {"grid-up", act_grid, GRID_MOVE, 0},
+    {"grid-down", act_grid, GRID_MOVE, 1},
+    {"grid-left", act_grid, GRID_MOVE, 2},
+    {"grid-right", act_grid, GRID_MOVE, 3},
+    {"grid-page-up", act_grid, GRID_MOVE, 4},
+    {"grid-page-down", act_grid, GRID_MOVE, 5},
+    {"grid-first-row", act_grid, GRID_MOVE, 6},
+    {"grid-last-row", act_grid, GRID_MOVE, 7},
+    {"grid-first-column", act_grid, GRID_MOVE, 8},
+    {"grid-last-column", act_grid, GRID_MOVE, 9},
+    {"grid-select-up", act_grid, GRID_MOVE, 0x100},
+    {"grid-select-down", act_grid, GRID_MOVE, 0x101},
+    {"grid-select-left", act_grid, GRID_MOVE, 0x102},
+    {"grid-select-right", act_grid, GRID_MOVE, 0x103},
+    {"grid-select-all", act_grid, GRID_SELECT_ALL, 0},
+    {"grid-copy", act_grid, GRID_COPY, 0},
+    {"grid-copy-csv", act_grid, GRID_COPY, 1},
+    {"grid-copy-json", act_grid, GRID_COPY, 2},
+    {"grid-copy-insert", act_grid, GRID_COPY, 3},
+    {"grid-view-value", act_grid, GRID_VIEW_VALUE, 0},
+    {"grid-refresh", act_grid, GRID_REFRESH, 0},
+    {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
+    {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
+    {"grid-filter", act_grid, GRID_FILTER, 0},
+    {"grid-order-by", act_grid, GRID_FILTER, 1},
+    {"grid-apply", act_grid, GRID_APPLY, 0},
+    {"grid-leave", act_grid, GRID_LEAVE, 0},
+    {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -3331,11 +3470,16 @@ static const char *focus_context(const App *app) {
         return "extensions";
     case FOCUS_OUTLINE:
         return "outline";
+    case FOCUS_DATABASE:
+        return "database";
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
+        if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
+        if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
+            return "console";
         return !t || t->kind == TAB_TEXT ? "editor" : t->kind == TAB_IMAGE ? "image" : "preview";
     }
     }
@@ -3377,6 +3521,27 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
             break;
         }
     }
+    // A password being typed: only these keys touch it, and nothing reaches a Buffer.
+    if (app->picker.open && app->focus == FOCUS_PICKER && app->picker.kind == PICK_SECRET) {
+        Picker *p = &app->picker;
+        if (key == KEY_BACKSPACE) {
+            if (mods & (MOD_SUPER | MOD_ALT | MOD_CTRL)) p->secret_len = 0;
+            while (p->secret_len && ((u8)p->secret[p->secret_len - 1] & 0xC0) == 0x80)
+                p->secret_len--;
+            if (p->secret_len) p->secret_len--;
+            crypto_wipe(p->secret + p->secret_len, sizeof p->secret - p->secret_len);
+            app->dirty = true;
+            return true;
+        }
+        if (key == KEY_ENTER && !mods) {
+            picker_accept(app);
+            return true;
+        }
+        if (key == KEY_ESCAPE) {
+            picker_close(app);
+            return true;
+        }
+    }
     const char *context = focus_context(app);
     if (!strcmp(context, "terminal")) {
         // What the terminal does not keep for itself goes to the program.
@@ -3389,8 +3554,8 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
-    // So is the debug console.
-    if (!strcmp(context, "debug-console")) {
+    // So is the debug console, and a SQL file.
+    if (!strcmp(context, "debug-console") || !strcmp(context, "console")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
@@ -3400,6 +3565,14 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
 void app_type_text(App *app, Str s) {
     if (app->focus == FOCUS_OUTLINE && !app->ctx.open && !app->picker.open) {
         outline_type(app, s);
+        return;
+    }
+    if (app->focus == FOCUS_DATABASE && !app->ctx.open && !app->picker.open) {
+        database_type(app, s);
+        return;
+    }
+    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
+        if (!app->ctx.open && utf8_valid(s)) secret_type(app, s);
         return;
     }
     Tab *term = app_active_tab(app);
@@ -3415,7 +3588,7 @@ void app_type_text(App *app, Str s) {
         return;
     }
     editor_set_time(ed, app->now_ns / 1000000);
-    if (app->focus == FOCUS_EDITOR) {
+    if (app->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
         assist_typed(app, s);
     } else
@@ -3643,6 +3816,7 @@ void app_tick(App *app) {
     agent_tick(app);
     predict_tick(app);
     ext_tick(app);
+    database_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
@@ -3683,6 +3857,7 @@ void app_init_workspace(App *app, const char *path) {
     collab_init(app);
     agent_init(app);
     predict_init(app);
+    database_init(app);
     load_settings(app);
     load_keymap(app);
     load_theme(app);
@@ -3767,6 +3942,7 @@ void app_shutdown_workspace(App *app) {
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
+    database_shutdown(app); // after the grids, which give their portals back
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);

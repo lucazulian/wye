@@ -82,6 +82,7 @@
         "agent": "right",
         "extensions": "left",
         "outline": "right",
+        "database": "left",
         "terminal": "bottom",
     },
     "show_tab_bar": true,               // default: true
@@ -306,6 +307,43 @@
             "env": { "GEMINI_API_KEY": "$GEMINI_API_KEY" },
         },
     },
+
+    // Data sources (phase 14), by name, in the Database panel. Also read from a project's
+    // .wye/data_sources.json once the folder is trusted; an entry here wins over one of the
+    // same name there. "password" never holds a password: it names where one is, a 1Password
+    // reference (read with `op read` at each connection) or "$VARIABLE" of Wye's environment.
+    // Without it ~/.pgpass ($PGPASSFILE) is read, and then Wye asks, and keeps what is typed in
+    // memory until the source is disconnected or Wye quits.
+    "data_sources": {
+        "app-dev": {
+            "driver": "postgres",           // the only one; default: "postgres"
+            "host": "localhost",            // a name, an address, or a Unix socket folder
+            "port": 5432,                   // default: 5432
+            "database": "app",
+            "user": "readonly",
+            "password": "op://Company/Postgres dev/password",
+            "sslmode": "verify-full",       // disable, allow, prefer, require, verify-ca,
+                                            // verify-full; default: "prefer"
+            "sslrootcert": "/Users/me/certs/company-ca.pem", // CAs for verify-*; default: the
+                                            // system's (on macOS, not the Keychain's)
+            "read_only": true,              // refused by Wye and by the server; default: true
+            "production": false,            // red, PROD on its tabs, every write asks
+            "color": "green",               // red, orange, yellow, green, blue, purple, gray,
+                                            // or "#rrggbb"
+            "schemas": ["public"],          // shown in the panel; default: all but the system's
+            "connect_timeout": 10,          // seconds, 1 to 300; default: 10
+            "max_result_mb": 256,           // of one result kept in memory, 1 to 4096; default: 256
+            "ssh": { "host": "bastion.example.com", "user": "me", "port": 22 }, // a tunnel
+        },
+        "app-prod": {
+            "host": "db.internal.example.com",
+            "database": "app",
+            "user": "readonly",
+            "password": "$APP_PROD_PASSWORD",
+            "sslmode": "verify-full",
+            "production": true,
+        },
+    },
 }
 
 // -----------------------------------------------------------------------------------
@@ -313,7 +351,8 @@
 //
 // keymap.json: an array of groups; your bindings win over the defaults, null unbinds.
 //   Contexts: "" (anywhere), "editor", "terminal", "excerpts", "debug",
-//   "debug-console", "agent", "ghost"...
+//   "debug-console", "agent", "ghost", "database", "console" (a SQL file), "grid",
+//   "grid-field"...
 //   [
 //     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
 //     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },
@@ -323,5 +362,7 @@
 //   the same shape as "theme_overrides"; it starts from wye-dark.
 //
 // tasks.json and debug.json: also read per project from <project>/.wye/.
+// data_sources.json: per project only, in <project>/.wye/, the shape of "data_sources".
+// consoles/<source>.sql: the SQL console of each data source (written by Wye).
 // trusted.json: folders allowed to run their code (written by Wye).
 // -----------------------------------------------------------------------------------

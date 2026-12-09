@@ -33,7 +33,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake libssl-dev
       - name: Lower ASLR entropy (TSan needs it on recent kernels)
         run: sudo sysctl vm.mmap_rnd_bits=28
       - name: Build and test (ASan+UBSan, then TSan)
@@ -46,11 +46,11 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install dependencies
-        run: brew install ninja pkg-config sdl3 freetype harfbuzz
+        run: brew install ninja pkg-config openssl@3 sdl3 freetype harfbuzz
       - name: Build and test (ASan+UBSan, then TSan)
         run: make test WERROR=ON
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab smoke-agent smoke-predict smoke-ext
+        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab smoke-agent smoke-predict smoke-ext smoke-db
         continue-on-error: true
       - name: Build the application (release)
         run: |
@@ -66,14 +66,14 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake libssl-dev
       - name: Build
         run: |
           cmake --preset fuzz
           cmake --build build/fuzz
       - name: Run
         run: |
-          for target in utf8 rope ops converge editor regex json diff term syntax lsp preview multi dap net http wasm; do
+          for target in utf8 rope ops converge editor regex json diff term syntax lsp preview multi dap net http wasm pg sql; do
             echo "::group::fuzz_$target"
             mkdir -p corpus/$target
             build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target
@@ -101,6 +101,6 @@ jobs:
     steps:
       - uses: actions/checkout@v7
       - name: Install tools
-        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake
+        run: sudo apt-get update && sudo apt-get install -y ninja-build cmake libssl-dev
       - name: Run
         run: make converge DURATION=2700

@@ -35,6 +35,13 @@ char *process_self(Arena *arena);
 // with its own session, stdin and stdout on /dev/null, and this process's
 // stderr. Returns false (see errno) when it could not be started.
 bool process_spawn_detached(char *const argv[], const char *cwd);
+// Runs a program to its end and keeps what it writes: stdout into out (more than cap bytes is a
+// failure), the start of stderr into err (NUL-terminated). Made for secrets ("op read"):
+// stdout goes straight into the caller's buffer, which the caller wipes, and nowhere else.
+// Blocks: call it off the main thread. Returns the exit code, or -1 when the program could not
+// be started, wrote too much, or did not end within timeout_ms (it is then killed).
+int process_capture(char *const argv[], char *out, usize cap, usize *len, char *err, usize err_cap,
+                    u32 timeout_ms);
 // Ends the process: closes its stdin, waits up to grace_ms for it to leave,
 // then terminates it and everything it started. Returns its exit code, or -1
 // when it did not end by itself.

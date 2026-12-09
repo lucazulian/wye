@@ -3,7 +3,9 @@
 How to bring a DataGrip-like database tool into Wye: connections to data sources chosen by name
 (PostgreSQL first), a side panel to explore them in place of the files, a grid to read tables and
 results, and a console to run SQL. This file holds the analysis, the decisions still open, and the
-[prompt](#implementation-prompt) to hand to a coding agent. Nothing here is implemented yet.
+[prompt](#implementation-prompt) to hand to a coding agent. It is implemented: what was built,
+how it was checked and what it does not do are in
+[phase-14-data-sources.md](phase-14-data-sources.md). The decisions below say what was chosen.
 
 Written on 2026-12-08, against the tree of that day. What is said of DataGrip comes from its
 documented behaviour, not from a fresh reading of its manual.
@@ -160,7 +162,10 @@ Lacks:
   or absent, in which case `~/.pgpass` is read, and then Wye asks in a password field. A literal
   password in the settings is refused with a message saying how to use a reference.
 - The password lives only until authentication is done, then it is wiped. It is never written to
-  a log, the history, the crash report, a collaboration session or an agent.
+  a log, the history, the crash report, a collaboration session or an agent. (As built: this
+  holds for passwords from references; one typed into the password field is kept in memory for
+  its source until it is disconnected or Wye quits, as the summary above says, so that a
+  console's own connection does not ask again.)
 - `read_only` defaults to true. It is enforced by the server (`default_transaction_read_only=on`
   in the startup options) and by Wye (statements that write are refused before being sent).
 
@@ -253,17 +258,22 @@ Identifiers are always quoted by Wye (doubling `"`), never pasted into SQL as th
    - Rejected: two system back ends (Network.framework on macOS and OpenSSL on Linux: twice the
      code); libpq (a second dependency, its own connection model, less control over paging and
      cancel); TLS by hand (too large and too risky).
-2. **SQL grammar.** `tree-sitter-sql` (DerekStride, MIT) is broad but its generated parser is very
-   large; check its size and build time before taking it. The fallback is highlighting from the
-   console's tokenizer, which exists anyway.
-3. **Where results go.** The bottom dock (as DataGrip's Services panel) is recommended; results in
-   the console's pane, below the text, is the alternative.
-4. **Project-level data sources** (`.wye/data_sources.json`): useful for teams; they need the
-   folder trust that language servers already use.
-5. **Risk: open transactions.** A forgotten portal holds locks. The 60 s rule above and closing
-   on every new statement must be tested against a real server.
-6. **Risk: huge cells and results.** Bounded in memory, truncated when drawn, complete only in the
-   value viewer, fetched on demand.
+2. **SQL grammar: taken, `tree-sitter-sql`** (v0.3.13 as its authors publish it, 47 MB of
+   generated C). It is the largest grammar after Lean; the build time it adds was accepted. It
+   does not parse PL/pgSQL bodies.
+3. **Where results go: taken, the bottom dock**, one grid per result set beside an Output tab,
+   the last unpinned result tab of the console reused.
+4. **Project-level data sources: taken.** `.wye/data_sources.json` is read, and its sources
+   connect only in a trusted folder; the person's own of the same name win.
+5. **Risk: open transactions.** Tested against PostgreSQL 18.6 by `make pg`: a waiting portal
+   holds a transaction, and 60 s after the last fetch it is closed and the session is idle with
+   no transaction. The next statement of a console closes it too (unit tests).
+6. **Risk: huge cells and results.** Done as written: `max_result_mb` per result (256 MB by
+   default), cells cut when drawn, whole in the value viewer, pages fetched on demand.
+7. **Typed passwords: taken, kept in memory per source** until it is disconnected or Wye quits
+   (DataGrip's "until restart"), never on disk. A keychain reference (`keychain:` through
+   `security` on macOS and `secret-tool` on Linux) would be the way to keep one across restarts;
+   not built.
 
 ## Implementation prompt
 

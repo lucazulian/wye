@@ -13,8 +13,8 @@ static void copy_str(char *dst, usize cap, Str s) {
     dst[n] = 0;
 }
 
-const char *const k_panel_names[PANEL_COUNT] = {"files",      "git",     "debug",   "collab", "agent",
-                                                "extensions", "outline", "terminal"};
+const char *const k_panel_names[PANEL_COUNT] = {
+    "files", "git", "debug", "collab", "agent", "extensions", "outline", "database", "terminal"};
 
 // "panel_positions": { "git": "right", "terminal": "top", ... }; a side is
 // "left", "right", "top" or "bottom" ("up" and "down" work too).
