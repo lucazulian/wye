@@ -47,6 +47,12 @@ void settings_default(Settings *s) {
     s->inline_blame = true;
     s->tree_indent_guides = true;
     keycast_settings_default(&s->keystrokes);
+    copy_str(s->review.base, sizeof s->review.base, S("head"));
+    s->review.context = 3;
+    s->review.word_diff = true;
+    s->review.collapse_reviewed = true;
+    s->review.file_list = true;
+    s->review.comments = true;
     s->cursor_blink = true;
     s->cursor_width = 1.5f;
     s->ui_row_padding = 4;
@@ -87,6 +93,24 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     u32 color;
     if (parse_color(json_str(json_get(v, "background"), S("")), &color)) k->background = color;
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
+}
+
+// "review": { "base": "merge-base", "context": 3, ... }
+static void read_review(const JsonValue *v, ReviewSettings *r) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *base = json_get(v, "base");
+    if (base && base->type == JSON_STRING && str_trim(base->string).len)
+        copy_str(r->base, sizeof r->base, str_trim(base->string));
+    const JsonValue *branch = json_get(v, "base_branch");
+    if (branch && branch->type == JSON_STRING)
+        copy_str(r->base_branch, sizeof r->base_branch, str_trim(branch->string));
+    r->context = (u32)CLAMP(json_int(json_get(v, "context"), r->context), 0, 20);
+    r->word_diff = json_bool(json_get(v, "word_diff"), r->word_diff);
+    r->ignore_whitespace = json_bool(json_get(v, "ignore_whitespace"), r->ignore_whitespace);
+    r->collapse_reviewed = json_bool(json_get(v, "collapse_reviewed"), r->collapse_reviewed);
+    r->file_list = json_bool(json_get(v, "file_list"), r->file_list);
+    r->comments = json_bool(json_get(v, "comments"), r->comments);
+    r->guide = json_bool(json_get(v, "guide"), r->guide);
 }
 
 // "font_features": { "calt": false, "ss01": true, "cv05": 2 } or "calt=0,ss01";
@@ -144,6 +168,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->tree_indent_guides =
         json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
+    read_review(json_get(root, "review"), &s->review);
     JsonValue *font = json_get(root, "font");
     if (font && font->type == JSON_STRING) copy_str(s->font, sizeof s->font, font->string);
     JsonValue *fallbacks = json_get(root, "font_fallbacks");
@@ -288,6 +313,8 @@ static const u32 k_dark[THEME_COLOR_COUNT] = {
     [THEME_remote5] = 0xe6e673ff,
     [THEME_prediction_added] = 0x66cc7840,
     [THEME_prediction_removed] = 0xeb616140,
+    [THEME_diff_word_added] = 0x66cc7859,
+    [THEME_diff_word_removed] = 0xeb616159,
     [THEME_syn_keyword] = 0xc678ddff,
     [THEME_syn_string] = 0x98c379ff,
     [THEME_syn_comment] = 0x6b7280ff,
@@ -339,6 +366,8 @@ static const u32 k_light[THEME_COLOR_COUNT] = {
     [THEME_remote5] = 0x937a00ff,
     [THEME_prediction_added] = 0x2a9d4a38,
     [THEME_prediction_removed] = 0xd03a3a38,
+    [THEME_diff_word_added] = 0x2a9d4a4d,
+    [THEME_diff_word_removed] = 0xd03a3a4d,
     [THEME_syn_keyword] = 0xa626a4ff,
     [THEME_syn_string] = 0x50a14fff,
     [THEME_syn_comment] = 0x9ca0a8ff,

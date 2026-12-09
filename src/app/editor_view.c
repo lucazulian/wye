@@ -516,7 +516,8 @@ static void excerpt_styles(EditorView *view, u32 start, u32 end, u8 *bytes, Aren
         if (ex.start >= end) break;
         OpenDoc *od = ex.owner;
         u32 a = MAX(ex.start, start), b = MIN(ex.end, end);
-        if (ex.kind == EXCERPT_DELETED || a >= b) continue;
+        if ((ex.kind == EXCERPT_DELETED && !ex.source_text) || ex.kind == EXCERPT_SPACE || a >= b)
+            continue;
         u32 from = ex.source_start + (a - ex.start), to = MIN(from + (b - a), buf_len(ex.source));
         if (!od->syntax) {
             od->want_syntax = true;
@@ -815,9 +816,22 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         OpenDoc *od;
         u32 line;
         ExcerptKind kind = EXCERPT_TEXT;
-        if (excerpts && row_source(view, row, &od, &line, &kind) && kind != EXCERPT_TEXT)
+        if (excerpts && row_source(view, row, &od, &line, &kind) && kind != EXCERPT_TEXT) {
+            bool added = kind == EXCERPT_ADDED;
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
-                     color_alpha(kind == EXCERPT_ADDED ? g_theme.good : g_theme.bad, 0.14f));
+                     color_alpha(added ? g_theme.good : g_theme.bad, 0.14f));
+            u32 starts[32], ends[32];
+            u32 n = view->hooks && view->hooks->words
+                        ? view->hooks->words(view->hooks->user, view, row->start, row->end, starts,
+                                             ends, ARRAY_LEN(starts))
+                        : 0;
+            for (u32 w = 0; w < n; w++) {
+                u32 c0, c1;
+                if (row_span(row, starts[w], ends[w], &c0, &c1))
+                    fill_span(r, &g, c0, c1,
+                              added ? g_theme.diff_word_added : g_theme.diff_word_removed);
+            }
+        }
         if (peek && row->buffer_row >= change.hunk.row &&
             row->buffer_row < change.hunk.row + change.hunk.count)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
@@ -866,10 +880,25 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         u32 line;
         ExcerptKind kind;
         if (!row_source(view, row, &od, &line, &kind)) {
-            draw_header(view, r, fonts, row, y, scale);
+            if (!view->hooks || !view->hooks->gap_row ||
+                !view->hooks->gap_row(view->hooks->user, view, r, fonts, row->start, y))
+                draw_header(view, r, fonts, row, y, scale);
             continue;
         }
-        if (kind == EXCERPT_DELETED) continue; // these lines have no number any more
+        if (kind == EXCERPT_DELETED) {
+            // Lines of the old side keep their old number; others have none any more.
+            Excerpt ex;
+            u32 at;
+            if (g_look.line_numbers && multi_to_source(view->od->multi, row->start, &ex, &at) &&
+                ex.source_text) {
+                char number[16];
+                int n = snprintf(number, sizeof number, "%u", line + 1);
+                draw_text(r, fonts, (Str){number, (usize)n},
+                          area.x + view->gutter_w - pad - (f32)n * m.space_width, y + m.baseline,
+                          color_alpha(g_theme.bad, 0.8f), area.x, area.x + view->gutter_w);
+            }
+            continue;
+        }
         // What changed since the last commit: a bar, fainter once staged.
         GitMark mark = git_mark_at(od, line);
         if (mark.kind) {

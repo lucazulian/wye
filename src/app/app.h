@@ -8,7 +8,7 @@
 //   files.c        file commands: new, rename, trash, open dialogs, recent folders
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
-//   git.c          change marks, staging, blame, the git panel, the diff view
+//   git.c          change marks, staging, blame, the git panel
 //   preview.c      image files; markdown_view.c  Markdown as it reads
 //   about.c        the About panel
 //   assist.c       what language servers offer: completion, hover, navigation...
@@ -23,6 +23,7 @@
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
 //   console.c      SQL consoles: running statements, safety questions, results, history
+//   review.c       reviewing a change against any base: files, comments, the guide
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -93,6 +94,7 @@ Color theme_syntax(u8 style);
 // --- editor view --------------------------------------------------------------
 
 typedef struct OpenDoc OpenDoc;
+typedef struct EditorView EditorView;
 
 // A row of the view that can be run, with its command filled in.
 typedef struct ViewRun {
@@ -100,7 +102,20 @@ typedef struct ViewRun {
     char name[96], command[512];
 } ViewRun;
 
+// What a view of excerpts lets its owner draw (the review, review.c). Offsets are the view's.
+typedef struct ViewHooks {
+    void *user;
+    // A row that shows no text of a file: a header or blank rows of EXCERPT_SPACE. Returns
+    // false to let the view draw its own header.
+    bool (*gap_row)(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset, f32 y);
+    // Parts of a removed or added row drawn stronger: the words that changed. Returns how many
+    // ranges it wrote, at most cap.
+    u32 (*words)(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts,
+                 u32 *ends, u32 cap);
+} ViewHooks;
+
 typedef struct EditorView {
+    const ViewHooks *hooks; // NULL for none
     // The ▶ of the gutter, as of syntax generation run_gen of run_syntax.
     ViewRun *runs;
     u32 run_count;
@@ -246,12 +261,11 @@ struct OpenDoc {
     Array(OpenDoc *) sources;
     Array(MarkRange) marks; // ranges to point out
     bool search_results;
-    bool project_diff;
-    u64 diff_generation; // of the git status it was built from
     u32 refs;            // such documents showing parts of this one
     bool light;          // loaded for that only: no syntax tree, no language server
     bool want_syntax;    // a part of it is on screen
     struct GitDoc *git;
+    struct Review *review; // this is the tab of a review (review.c)
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
     Outline outline;
     Arena *outline_arena;
@@ -336,6 +350,7 @@ typedef enum Focus {
     FOCUS_EXTENSIONS,
     FOCUS_OUTLINE,
     FOCUS_DATABASE,
+    FOCUS_REVIEW, // the review's list of files, its filter, or a comment being written
 } Focus;
 
 // What the sidebar shows.
@@ -410,7 +425,6 @@ typedef struct Git {
     char top[4096]; // the repository's folder
     Arena *arena;
     GitStatus status;
-    char jump[1024];    // file the diff view is to go to
     char restore[4096]; // file being asked about
     // The panel.
     u32 selected;
@@ -800,6 +814,9 @@ OpenDoc *app_adopt_doc(App *app, Document *doc);
 void app_wake_doc(App *app, OpenDoc *od);
 // A document that is not a file.
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title);
+// A file as a revision has it: read-only text, colored as like_path would be, with no
+// language server. It goes away with the last excerpt that holds it (multi_hold).
+OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path);
 // A new tab for it in the active pane.
 Tab *app_show_doc(App *app, OpenDoc *od);
 void app_reveal_tab(App *app, Tab *t);
@@ -940,6 +957,69 @@ enum {
     GIT_IGNORE,
 };
 void act_git(App *app, int what, int b);
+// A command that changes the repository, run after the ones before it; `done` is said when it
+// worked. The arguments end with NULL.
+void git_run_change(App *app, const char *const *args, const char *done);
+// Shows the history of a file of the repository in a terminal.
+void git_show_history(App *app, Str rel);
+
+// review.c: a change read file by file against a base, with comments and a guide.
+typedef struct Review Review;
+// Opens the review tab against a base ("head", "main", "A..B"...), or asks for one when spec is
+// NULL. `jump` (may be empty) is a file, relative to the repository, to go to.
+void review_open(App *app, const char *spec, Str jump);
+void review_tick(App *app);
+void review_doc_free(App *app, OpenDoc *od);
+// Whether the tab is a review, and then where its text view goes inside the pane.
+bool review_is(const Tab *t);
+RectF review_layout(App *app, Tab *t, RectF content);
+void review_draw(App *app, Tab *t, bool focused);
+bool review_mouse_down(App *app, Tab *t, const Event *ev);
+bool review_scroll(App *app, Tab *t, const Event *ev);
+// Text typed while a review has the keyboard; true when it was the review's.
+bool review_type(App *app, Str text);
+Editor *review_editor(App *app);
+// The keymap context of FOCUS_REVIEW: "review-comment" or "review-list".
+const char *review_context(App *app);
+bool review_enabled(App *app, const char *action);
+// An edit was refused in the review's excerpts: says why.
+bool review_refused(App *app, OpenDoc *od);
+enum {
+    REVIEW_OPEN,
+    REVIEW_REFRESH,
+    REVIEW_NEXT_FILE,
+    REVIEW_PREVIOUS_FILE,
+    REVIEW_NEXT_UNREVIEWED,
+    REVIEW_TOGGLE_REVIEWED,
+    REVIEW_COLLAPSE_ALL,
+    REVIEW_EXPAND_ALL,
+    REVIEW_TOGGLE_FILE,
+    REVIEW_NEXT_CHANGE,
+    REVIEW_PREVIOUS_CHANGE,
+    REVIEW_COMMENT,
+    REVIEW_COMMENT_SAVE,
+    REVIEW_COMMENT_CANCEL,
+    REVIEW_NEXT_COMMENT,
+    REVIEW_EXPORT_COMMENTS,
+    REVIEW_SEND_COMMENTS,
+    REVIEW_GUIDE,
+    REVIEW_DIFF,
+    REVIEW_REGENERATE_GUIDE,
+    REVIEW_NEXT_STEP,
+    REVIEW_PREVIOUS_STEP,
+    REVIEW_TOGGLE_FILES,
+    REVIEW_FOCUS_FILES,
+    REVIEW_LIST_UP,
+    REVIEW_LIST_DOWN,
+    REVIEW_LIST_OPEN,
+    REVIEW_LIST_LEAVE,
+    REVIEW_OPEN_FILE,
+    REVIEW_COPY_PATH,
+    REVIEW_STAGE_FILE,
+    REVIEW_REVERT_FILE,
+    REVIEW_FILE_HISTORY,
+};
+void act_review(App *app, int what, int b);
 
 // terminal.c
 // Runs a command line in a terminal named after it.
@@ -1307,6 +1387,11 @@ bool agent_panel_hover(App *app, f32 x, f32 y);
 // Adds a text file to what the next message carries. False (and the status
 // bar says why) for a folder, a file that is not text, or one too large.
 bool agent_add_file(App *app, const char *path);
+// The model settings of the agent, for others who ask a model (the review's guide).
+typedef struct AiConfig AiConfig;
+const AiConfig *agent_config(App *app);
+// Text that goes with the next message of the agent panel, under a name; shows the panel.
+void agent_attach_text(App *app, Str name, Str block);
 void agent_drop_hover(App *app, bool over);
 void agent_panel_scroll(App *app, f64 dy);
 void agent_panel_context(App *app, const Event *ev);

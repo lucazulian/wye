@@ -31,6 +31,7 @@ collaborative one.
 | 8 | [Terminal and tasks](docs/phase-8-terminal.md) | done, needs hands-on use |
 | 9 | [Git](docs/phase-9-git.md) | done; Wye's own commits still to be made with it |
 | 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
+| G1-G4 | [Review](docs/phase-g1-g4-review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
 | 14 | [Data sources](docs/phase-14-data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | 10+ | [Plan](docs/PROMPT.md) | not started |
 
@@ -57,6 +58,7 @@ make smoke-preview   # the image viewer, the Markdown preview and the SVG previe
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi and a task
 make smoke-git       # staging, commits and branches on a temporary repository
+make smoke-review    # a branch reviewed: files marked, a comment, the guide, an edit through it
 make smoke-share     # two instances editing one file over a socket
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-db        # the Database panel, a table and a SQL console, against a scripted server
@@ -89,7 +91,9 @@ does (View > Toggle Keystrokes, Ctrl+Alt+Cmd+K). `remove_trailing_whitespace_on_
 `ensure_final_newline_on_save` clean files up when they are saved. Data sources are named in
 `"data_sources"` (see [docs/phase-14-data-sources.md](docs/phase-14-data-sources.md#settings)):
 a password is never written there, only where it is (`op://...`, `$VARIABLE`, or `~/.pgpass`),
-and Wye asks for it otherwise.
+and Wye asks for it otherwise. Git > Review Changes, or `review-open:main` in the palette,
+reviews a change file by file or in steps, with comments; its settings are the `"review"`
+object (see [docs/phase-g1-g4-review.md](docs/phase-g1-g4-review.md)).
 
 ## Layout
 

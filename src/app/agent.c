@@ -516,6 +516,19 @@ static void attached_add(Agent *a, Str name, Str block) {
 }
 
 
+const AiConfig *agent_config(App *app) {
+    return app->agent ? &app->agent->config : NULL;
+}
+
+void agent_attach_text(App *app, Str name, Str block) {
+    Agent *a = app->agent;
+    if (!a) return;
+    attached_add(a, name, block);
+    app_show_side(app, SIDE_AGENT);
+    app->focus = FOCUS_AGENT;
+    app->dirty = true;
+}
+
 void agent_shutdown(App *app) {
     Agent *a = app->agent;
     if (!a) return;
@@ -1162,7 +1175,7 @@ static void review_build(App *app, Tab *t) {
     app->dirty = true;
 }
 
-static void review_open(App *app) {
+static void agent_review_open(App *app) {
     Agent *a = app->agent;
     settle(app);
     if (!a->changes.len) {
@@ -2170,7 +2183,7 @@ void agent_panel_click(App *app, const Event *ev) {
             choose_option(app, which);
         }
     } else if (rect_contains(a->review, x, y)) {
-        review_open(app);
+        agent_review_open(app);
     } else if (rect_contains(a->accept_all, x, y)) {
         resolve_all(app, true);
     } else if (rect_contains(a->reject_all, x, y)) {
@@ -2259,7 +2272,7 @@ void act_agent(App *app, int what, int b) {
         add_selection(app);
         break;
     case AGENT_REVIEW:
-        review_open(app);
+        agent_review_open(app);
         break;
     case AGENT_ACCEPT_HUNK:
     case AGENT_REJECT_HUNK:

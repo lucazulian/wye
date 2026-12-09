@@ -25,5 +25,26 @@ typedef Array(DiffHunk) DiffHunks;
 // that the lines between the first and the last change come back as one coarse
 // hunk, which keeps time and memory bounded on unrelated inputs.
 void diff_lines(Str old_text, Str new_text, DiffHunks *out);
+// The same, with lines that differ only in blank characters (spaces, tabs, a '\r') counted as
+// equal, as `git diff -w` does.
+void diff_lines_ignoring_space(Str old_text, Str new_text, DiffHunks *out);
+
+// A range of bytes of one line.
+typedef struct DiffSpan {
+    u32 start, end;
+} DiffSpan;
+typedef Array(DiffSpan) DiffSpans;
+
+// Lines longer than this, or made of more words, are not compared word by word.
+#define DIFF_WORDS_MAX_BYTES 2000
+#define DIFF_WORDS_MAX_TOKENS 256
+
+// The words changed between a removed line and the added line it became: ranges of each, in
+// order, apart and inside the line. A word is a run of letters, digits, '_' and bytes of
+// multi-byte characters; a run of blanks counts as one; any other byte is a word of its own.
+// Blanks between two changed words are part of the change. Returns false, with nothing
+// appended, when the lines are too long, or so different that marking words would only hide
+// that the whole line changed.
+bool diff_words(Str old_line, Str new_line, DiffSpans *old_out, DiffSpans *new_out);
 
 #endif

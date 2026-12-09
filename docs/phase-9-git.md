@@ -20,7 +20,7 @@ git. Wye's own next commits are for its author to make there.
 | Cmd+Y, Cmd+Shift+Y | In the editor: stage, unstage the change at the cursor |
 | Click the bar, or Cmd+' | Open the change in place: the old lines in red, with Stage, Revert, Close |
 | Alt+Cmd+Z | Revert the change at the cursor (undo brings it back) |
-| Ctrl+Shift+D (Ctrl+Alt+D on Linux) | Project diff |
+| Ctrl+Shift+D (Ctrl+Alt+D on Linux) | Project diff: now the review of [phases G1-G4](phase-g1-g4-review.md), against the last commit |
 
 The bar beside the line numbers is green for added lines, yellow for changed, red where lines
 were removed, and fainter once staged. All of this works in the project diff too.
@@ -47,6 +47,8 @@ off the note about who wrote the current line.
 - **An opened change** is drawn in a gap between two rows of the view: the text, the cursor and
   the line numbers know nothing about it. One at a time in each view.
 - **The project diff** is a multibuffer: added lines can be edited, removed ones are shown only.
+  It has become the review view, which also compares with branches, commits and ranges; see
+  [phase-g1-g4-review.md](phase-g1-g4-review.md).
 
 ## Verification
 

@@ -46,6 +46,19 @@ enum {
 };
 extern const char *const k_panel_names[PANEL_COUNT]; // the keys of "panel_positions"
 
+// "review": how changes are compared and shown in a review (Ctrl+Shift+D, review-open).
+typedef struct ReviewSettings {
+    char base[200];        // what review-open offers first: "head", "merge-base" or a ref
+    char base_branch[200]; // for "merge-base"; empty: the remote's HEAD, else main, else master
+    u32 context;           // unchanged lines shown around a change, 0..20
+    bool word_diff;        // words changed inside a line
+    bool ignore_whitespace;
+    bool collapse_reviewed; // a file marked reviewed folds to its header
+    bool file_list;         // the list of files beside the diff
+    bool comments;
+    bool guide; // the steps of the guide are written by the model of "ai"; else by folder
+} ReviewSettings;
+
 typedef struct Settings {
     f32 font_size;  // points
     char font[512]; // the primary font: a family name or a path; empty for the built-in choice
@@ -93,6 +106,7 @@ typedef struct Settings {
     bool tab_icons;  // in the tabs as well
     bool tree_indent_guides; // a vertical line under each open folder of the file tree
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
+    ReviewSettings review;
     char theme[64];
 } Settings;
 
@@ -123,7 +137,7 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(panel_border) X(good) X(warn) X(bad) X(selection) X(cursor) X(line_highlight) X(find_match)  \
         X(find_current) X(bracket) X(inlay) X(sidebar) X(tab_active) X(tab_inactive) X(accent)     \
             X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5)                      \
-            X(prediction_added) X(prediction_removed) X(syn_keyword)                               \
+            X(prediction_added) X(prediction_removed) X(diff_word_added) X(diff_word_removed) X(syn_keyword)                               \
                 X(syn_string) X(syn_comment) X(syn_number) X(syn_function) X(syn_type)             \
                     X(syn_constant) X(syn_property) X(syn_operator) X(syn_punctuation)             \
                         X(syn_escape) X(syn_label) X(syn_tag) X(syn_attribute) X(syn_title)        \

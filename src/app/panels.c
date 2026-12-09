@@ -323,6 +323,10 @@ static void draw_pane(App *app, Pane *p) {
         preview_draw(app, t, p->content);
         return;
     }
+    if (review_is(t)) {
+        review_draw(app, t, p == app->active_pane);
+        return;
+    }
     if (p->header.h > 0) project_find_draw(app, p->header);
     crumbs_draw(app, p);
     t->view.lsp = t->od->lsp;
@@ -832,6 +836,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
     // The bars of changed lines touch the divider on their left: they come first.
     Pane *under = app_pane_at(app, x, y);
     Tab *text = under && under->tabs.len ? under->tabs.items[under->active] : NULL;
+    if (review_is(text)) text = NULL; // its gutter starts comments
     if (ev->button == 1 && text && text->kind == TAB_TEXT && x <= text->view.area.x + px(app, 14) &&
         git_peek_click(app, text, x, y)) {
         app_activate(app, under, under->active);

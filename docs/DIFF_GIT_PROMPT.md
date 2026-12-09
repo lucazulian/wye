@@ -16,6 +16,10 @@ Nothing described here exists yet unless "Where git stands" says so.
 
 ## Where git stands
 
+Stage 1 (G1-G4) is built: see [phase-g1-g4-review.md](phase-g1-g4-review.md) for what it does
+and what it leaves out (the split layout, previews of Markdown and images). The table below is
+the state before it.
+
 | Area | What exists (phase 9) | What is missing |
 | --- | --- | --- |
 | Comparison | Last commit, index and the live buffer, per file | Any other base: a branch, the merge base, a commit, a range |

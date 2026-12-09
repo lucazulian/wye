@@ -179,6 +179,8 @@
             // Edit predictions: behind added text, and over text that goes away
             "prediction_added": "#66cc7840",
             "prediction_removed": "#eb616140",
+            "diff_word_added": "#66cc7859",    // words changed inside an added line
+            "diff_word_removed": "#eb616159",  // and inside a removed one
             // Syntax
             "syn_keyword": "#c678dd",
             "syn_string": "#98c379",
@@ -247,6 +249,26 @@
             "initialization_options": {},                       // sent with initialize
         },
         "typescript": { "enabled": false },
+    },
+
+    // --- Review ----------------------------------------------------------------------
+
+    // The review of a change (Git > Review Changes). Reviewed marks and comments are kept
+    // in the data folder, per repository and per base, never in the repository.
+    "review": {
+        "base": "head",            // first in the "Review Against" list: "head", "index",
+                                   // "merge-base" (with "base_branch"), a ref, "A..B" or
+                                   // "REV^!"; default: "head"
+        "base_branch": "main",     // what "merge-base" means; default: the remote's HEAD,
+                                   // else "main", else "master"
+        "context": 3,              // unchanged lines around a change, 0..20; default: 3
+        "word_diff": true,         // mark the words changed inside a line; default: true
+        "ignore_whitespace": false,// compare with blanks ignored (git diff -w); default: false
+        "collapse_reviewed": true, // a file marked reviewed folds; default: true
+        "file_list": true,         // the Files column beside the cards; default: true
+        "comments": true,          // comments under the lines; default: true
+        "guide": false,            // the Guide's steps written by the model of "ai";
+                                   // without it they are grouped by folder; default: false
     },
 
     // --- Collaboration -------------------------------------------------------------
@@ -393,11 +415,13 @@
 //   end, pageup, pagedown, enter, tab, backspace, delete, escape, space, f1..f12.
 //   Actions are the commands of the palette with "-" for the spaces ("toggle sidebar"
 //   is "toggle-sidebar").
-//   Contexts: "" (anywhere), "editor", "excerpts" (a multibuffer), "console" (a SQL
+//   Contexts: "" (anywhere), "editor", "excerpts" (a multibuffer), "review" (the
+//   review's cards), "review-comment", "review-list", "review-filter", "console" (a SQL
 //   file), "debug-console", "terminal", "preview", "image", "picker", "find",
 //   "project-find", "tree", "outline", "git", "commit", "debug", "collab", "agent",
 //   "extensions", "database", "grid", "grid-field", "completion", "ghost", "prediction",
-//   "menu". "excerpts", "console" and "debug-console" fall back to "editor".
+//   "menu". "review" falls back to "excerpts"; "excerpts", "console" and
+//   "debug-console" fall back to "editor".
 //   [
 //     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
 //     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },
