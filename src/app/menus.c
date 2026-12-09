@@ -172,7 +172,7 @@ static const MenuDef k_bar[] = {
     {1, "Collab Panel", "collab-panel"},
     {1, "Agent Panel", "agent-panel"},
     {1, "Database Panel", "database-panel"},
-    {1, "Project Diff", "git-project-diff"},
+    {1, "Review Changes", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
     {1, "Change Language…", "choose-language"},
@@ -213,6 +213,14 @@ static const MenuDef k_bar[] = {
     {1, "Stage All", "git-stage-all"},
     {1, "Commit", "git-commit"},
     {1, "Switch Branch…", "git-switch-branch"},
+    {1, "-", NULL},
+    {1, "Review Changes", "git-project-diff"},
+    {1, "Review Against Default Branch", "review-open:merge-base"},
+    {1, "Review Against…", "review-open"},
+    {1, "Review Guide", "review-guide"},
+    {1, "Next Unreviewed File", "review-next-unreviewed"},
+    {1, "Export Review Comments", "review-export-comments"},
+    {1, "Send Review Comments to Agent", "review-send-comments"},
     {1, "-", NULL},
     {1, "Fetch", "git-fetch"},
     {1, "Pull", "git-pull"},
@@ -314,6 +322,28 @@ static const RowDef k_editor_menu[] = {
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// The review of a change: about the file under the pointer, then the view.
+static const RowDef k_review_menu[] = {
+    {"Comment on These Lines", "review-comment"},
+    {"Mark File Reviewed", "review-toggle-reviewed"},
+    {"Fold File", "review-toggle-file"},
+    {"-", NULL},
+    {"Open File", "review-open-file"},
+    {"Copy Path", "review-copy-path"},
+    {"File History", "review-file-history"},
+    {"Stage File", "review-stage-file"},
+    {"Revert File…", "review-revert-file"},
+    {"-", NULL},
+    {"Collapse All Files", "review-collapse-all"},
+    {"Expand All Files", "review-expand-all"},
+    {"Next Unreviewed File", "review-next-unreviewed"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Export Comments", "review-export-comments"},
+    {"Send Comments to Agent", "review-send-comments"},
+    {"Refresh", "review-refresh"},
 };
 
 // First in the menu of a SQL file.
@@ -534,6 +564,7 @@ bool menus_enabled(App *app, const char *action) {
     if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
         return console_enabled(app, action);
     if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
         return database_enabled(app, action);
     if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
@@ -1051,6 +1082,13 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_GRID) {
         ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
+        return;
+    }
+    if (review_is(t)) {
+        u32 at = eview_hit(&t->view, x, y);
+        SelRange sel = editor_primary(t->ed);
+        if (!(sel.end > sel.start && at >= sel.start && at <= sel.end)) editor_set_cursor(t->ed, at);
+        ctx_open(app, x, y, k_review_menu, ARRAY_LEN(k_review_menu));
         return;
     }
     // Outside the selections the cursor moves there, so that the commands are

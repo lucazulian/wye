@@ -57,6 +57,7 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_EXTENSIONS) return ext_editor(app);
     if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
     if (app->focus == FOCUS_DATABASE) return NULL;
+    if (app->focus == FOCUS_REVIEW) return review_editor(app);
     Tab *grid = app_active_tab(app);
     if (grid && grid->kind == TAB_GRID) return grid_field(grid);
     Tab *t = app_text_tab(app);
@@ -192,6 +193,26 @@ static const DefaultBinding k_default_keymap[] = {
     {"end", "preview", "preview-bottom"},
     {"cmd-shift-v", NULL, "markdown-preview"},
     {"alt-cmd-v", NULL, "markdown-preview-to-the-side"},
+    // The review of a change.
+    {"f7", "review", "review-next-change"},
+    {"shift-f7", "review", "review-previous-change"},
+    {"alt-down", "review", "review-next-file"},
+    {"alt-up", "review", "review-previous-file"},
+    {"alt-enter", "review", "review-open-file"},
+    {"alt-cmd-m", "review", "review-comment"},
+    {"cmd-enter", "review-comment", "review-comment-save"},
+    {"escape", "review-comment", "review-comment-cancel"},
+    {"enter", "review-comment", "newline"},
+    {"up", "review-list", "review-list-up"},
+    {"down", "review-list", "review-list-down"},
+    {"k", "review-list", "review-list-up"},
+    {"j", "review-list", "review-list-down"},
+    {"enter", "review-list", "review-list-open"},
+    {"space", "review-list", "review-toggle-reviewed"},
+    {"escape", "review-list", "review-list-leave"},
+    {"down", "review-filter", "review-list-open"},
+    {"enter", "review-filter", "review-list-open"},
+    {"escape", "review-filter", "review-list-leave"},
     {"alt-enter", "excerpts", "open-excerpt"},
     {"shift-enter", "excerpts", "expand-excerpt"},
     {"enter", "project-find", "project-search"},
@@ -949,6 +970,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     if (app->peer.od == od) peer_stop(app);
     if (app->share_od == od) share_stop(app);
     assist_detach(app, od);
+    review_doc_free(app, od); // reads the documents it shows: before they are let go
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
     for (usize i = 0; i < app->docs.len; i++) {
@@ -1068,6 +1090,22 @@ static OpenDoc *doc_add(App *app, Document *doc, char *path) {
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title) {
     OpenDoc *od = doc_add(app, doc, NULL);
     od->title = dup_cstr(title);
+    return od;
+}
+
+OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path) {
+    Document *doc = doc_new(1);
+    buf_free(doc->buf);
+    doc->buf = buf_new(1, text);
+    OpenDoc *od = calloc(1, sizeof *od);
+    ASSERT(od);
+    od->doc = doc;
+    od->title = dup_cstr(title);
+    od->light = true; // colors, never a language server
+    od->language_chosen = true;
+    od->language = registry_for_path(app->languages, str_from_cstr(like_path));
+    doc_attach_syntax(app, od);
+    array_push(&app->docs, od);
     return od;
 }
 
@@ -1990,6 +2028,11 @@ static void act_newline(App *app, int a, int b) {
         editor_newline(app->git.message);
         return;
     }
+    if (app->focus == FOCUS_REVIEW) {
+        Editor *comment = review_editor(app);
+        if (comment && !strcmp(review_context(app), "review-comment")) editor_newline(comment);
+        return;
+    }
     NEED_TAB();
     editor_newline(tab->ed);
 }
@@ -2099,7 +2142,8 @@ static void act_paste(App *app, int a, int b) {
     Str s = clipboard_get(scratch.arena);
     s = text_normalize_newlines(scratch.arena, s);
     if (!utf8_valid(s)) s = utf8_sanitize(scratch.arena, s);
-    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT) {
+    bool comment = app->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
+    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT && !comment) {
         // One-line fields: newlines become spaces.
         char *flat = arena_push(scratch.arena, s.len + 1, 1);
         for (usize i = 0; i < s.len; i++) flat[i] = s.ptr[i] == '\n' ? ' ' : s.ptr[i];
@@ -3371,6 +3415,39 @@ static const Action k_actions[] = {
     {"grid-apply", act_grid, GRID_APPLY, 0},
     {"grid-leave", act_grid, GRID_LEAVE, 0},
     {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
+    {"review-open", act_review, REVIEW_OPEN, 0},
+    {"review-refresh", act_review, REVIEW_REFRESH, 0},
+    {"review-next-file", act_review, REVIEW_NEXT_FILE, 0},
+    {"review-previous-file", act_review, REVIEW_PREVIOUS_FILE, 0},
+    {"review-next-unreviewed", act_review, REVIEW_NEXT_UNREVIEWED, 0},
+    {"review-toggle-reviewed", act_review, REVIEW_TOGGLE_REVIEWED, 0},
+    {"review-collapse-all", act_review, REVIEW_COLLAPSE_ALL, 0},
+    {"review-expand-all", act_review, REVIEW_EXPAND_ALL, 0},
+    {"review-toggle-file", act_review, REVIEW_TOGGLE_FILE, 0},
+    {"review-next-change", act_review, REVIEW_NEXT_CHANGE, 0},
+    {"review-previous-change", act_review, REVIEW_PREVIOUS_CHANGE, 0},
+    {"review-comment", act_review, REVIEW_COMMENT, 0},
+    {"review-comment-save", act_review, REVIEW_COMMENT_SAVE, 0},
+    {"review-comment-cancel", act_review, REVIEW_COMMENT_CANCEL, 0},
+    {"review-next-comment", act_review, REVIEW_NEXT_COMMENT, 0},
+    {"review-export-comments", act_review, REVIEW_EXPORT_COMMENTS, 0},
+    {"review-send-comments", act_review, REVIEW_SEND_COMMENTS, 0},
+    {"review-guide", act_review, REVIEW_GUIDE, 0},
+    {"review-diff", act_review, REVIEW_DIFF, 0},
+    {"review-regenerate-guide", act_review, REVIEW_REGENERATE_GUIDE, 0},
+    {"review-next-step", act_review, REVIEW_NEXT_STEP, 0},
+    {"review-previous-step", act_review, REVIEW_PREVIOUS_STEP, 0},
+    {"review-toggle-files", act_review, REVIEW_TOGGLE_FILES, 0},
+    {"review-focus-files", act_review, REVIEW_FOCUS_FILES, 0},
+    {"review-list-up", act_review, REVIEW_LIST_UP, 0},
+    {"review-list-down", act_review, REVIEW_LIST_DOWN, 0},
+    {"review-list-open", act_review, REVIEW_LIST_OPEN, 0},
+    {"review-list-leave", act_review, REVIEW_LIST_LEAVE, 0},
+    {"review-open-file", act_review, REVIEW_OPEN_FILE, 0},
+    {"review-copy-path", act_review, REVIEW_COPY_PATH, 0},
+    {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
+    {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
+    {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -3380,7 +3457,8 @@ bool app_action_exists(const char *name) {
     // "ext:" is a command of an extension; which ones exist is only known at run time.
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
            !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
-           !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12);
+           !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
+           !strncmp(name, "review-open:", 12);
 }
 
 u32 app_action_count(void) {
@@ -3426,6 +3504,11 @@ bool app_run_action(App *app, const char *name) {
     }
     if (!strncmp(name, "add-folder-to-project:", 22)) {
         app_add_folder(app, name + 22);
+        return true;
+    }
+    if (!strncmp(name, "review-open:", 12)) {
+        app->dirty = true;
+        review_open(app, name + 12, S(""));
         return true;
     }
     if (!strncmp(name, "grid-export:", 12)) {
@@ -3482,10 +3565,13 @@ static const char *focus_context(const App *app) {
         return "outline";
     case FOCUS_DATABASE:
         return "database";
+    case FOCUS_REVIEW:
+        return review_context((App *)app);
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
         if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
+        if (review_is(t)) return "review";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
         if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
@@ -3559,6 +3645,11 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
         if (mods & MOD_SUPER) return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
     }
+    // A review is excerpts with keys of its own; its comment and filter are fields.
+    if (!strcmp(context, "review")) {
+        if (dispatch_in(app, context, true, mods, key)) return true;
+        context = "excerpts";
+    }
     // Excerpts are an editor with a few keys of their own.
     if (!strcmp(context, "excerpts")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
@@ -3597,6 +3688,7 @@ void app_type_text(App *app, Str s) {
         menus_close(app);
         return;
     }
+    if (review_type(app, s)) return;
     editor_set_time(ed, app->now_ns / 1000000);
     if (app->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
@@ -3819,6 +3911,7 @@ void app_tick(App *app) {
     terminal_tick(app);
     git_tick(app);
     multi_tick(app);
+    review_tick(app);
     project_find_tick(app);
     assist_tick(app);
     debug_tick(app);

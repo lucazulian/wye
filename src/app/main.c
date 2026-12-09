@@ -153,7 +153,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         return grid_update(p->tabs.items[p->active], dt);
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
-    return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
+    Tab *t = p->tabs.items[p->active];
+    return eview_update(&t->view, dt, m, review_layout(app, t, p->content), app->scale,
                         app->now_ns);
 }
 
@@ -290,6 +291,7 @@ static void handle_event(App *app, const Event *ev) {
             preview_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (review_scroll(app, pane->tabs.items[pane->active], ev)) break;
         EditorView *view = &pane->tabs.items[pane->active]->view;
         // A trackpad already delivers smooth motion; a wheel notch is animated.
         if (ev->mods & MOD_SHIFT) {
@@ -358,6 +360,7 @@ static void handle_event(App *app, const Event *ev) {
             break;
         }
         editor_set_time(t->ed, app->now_ns / 1000000);
+        if (review_mouse_down(app, t, ev)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;

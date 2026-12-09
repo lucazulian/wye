@@ -132,3 +132,70 @@ TEST(project_search_finds_in_order) {
     CHECK_EQ(system(str_cstr(a, str_fmt(a, "rm -r '%s'", root))), 0);
     arena_free(a);
 }
+
+TEST(multibuffer_space_rows_hold_no_text) {
+    Arena *a = arena_new(0);
+    Buffer *x = buf_new(1, S("a1\na2\na3\n"));
+    MultiBuffer *m = multi_new();
+    multi_add_space(m, x, "x", 2, GAP_JOINED);
+    multi_add(m, x, "x", 0, 0, GAP_JOINED, EXCERPT_TEXT);
+    multi_add_space(m, x, "x", 3, GAP_JOINED);
+    multi_add(m, x, "x", 2, 2, GAP_JOINED, EXCERPT_ADDED);
+    Buffer *b = multi_buffer(m);
+    CHECK_STR(all(a, b), S("\n\na1\n\n\n\na3"));
+    Excerpt ex;
+    u32 off, back;
+    // The blank rows stand for nothing, and cannot be typed into.
+    CHECK(!multi_to_source(m, 0, &ex, &off));
+    CHECK(!multi_to_source(m, 5, &ex, &off));
+    CHECK(multi_to_source(m, 2, &ex, &off) && off == 0);
+    CHECK(multi_from_source(m, x, 0, &back) && back == 2);
+    Editor *ed = editor_new(b);
+    editor_set_cursor(ed, 6);
+    editor_insert(ed, S("no"));
+    CHECK(multi_refused(m));
+    CHECK_STR(all(a, b), S("\n\na1\n\n\n\na3"));
+    // Text around them follows its file.
+    buf_edit(x, 0, 0, S("z"));
+    multi_sync(m, NULL);
+    multi_check(m);
+    CHECK_STR(all(a, b), S("\n\nza1\n\n\n\na3"));
+    multi_expand(m, 2, 5);
+    multi_check(m);
+    editor_free(ed);
+    multi_free(m);
+    buf_free(x);
+    arena_free(a);
+}
+
+TEST(multibuffer_old_side_and_protected_sources) {
+    Arena *a = arena_new(0);
+    Buffer *old = buf_new(1, S("o1\no2\no3\n")), *rev = buf_new(1, S("r1\nr2\n"));
+    MultiBuffer *m = multi_new();
+    // Removed lines that are still a range of the old text: offsets map into it.
+    multi_add(m, old, "old", 1, 2, GAP_JOINED, EXCERPT_DELETED);
+    multi_add(m, rev, "rev", 0, 1, GAP_JOINED, EXCERPT_ADDED);
+    multi_protect(m, rev);
+    Buffer *b = multi_buffer(m);
+    CHECK_STR(all(a, b), S("o2\no3\nr1\nr2"));
+    Excerpt ex;
+    u32 off;
+    CHECK(multi_to_source(m, 4, &ex, &off) && ex.source == old && ex.source_text && off == 7);
+    CHECK(ex.kind == EXCERPT_DELETED);
+    // Neither the removed lines nor a protected revision take an edit.
+    Editor *ed = editor_new(b);
+    editor_set_cursor(ed, 1);
+    editor_insert(ed, S("x"));
+    CHECK(multi_refused(m));
+    editor_set_cursor(ed, 7);
+    editor_insert(ed, S("x"));
+    CHECK(multi_refused(m));
+    CHECK_STR(all(a, rev), S("r1\nr2\n"));
+    CHECK_STR(all(a, b), S("o2\no3\nr1\nr2"));
+    multi_check(m);
+    editor_free(ed);
+    multi_free(m);
+    buf_free(old);
+    buf_free(rev);
+    arena_free(a);
+}

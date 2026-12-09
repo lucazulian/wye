@@ -13,6 +13,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     multi_add(m, src[0], NULL, 4, 4, GAP_PART, EXCERPT_TEXT);
     multi_add_deleted(m, src[0], NULL, 5, S("gone\nlines"), GAP_JOINED);
     multi_add(m, src[0], NULL, 5, 7, GAP_JOINED, EXCERPT_ADDED);
+    multi_add_space(m, src[0], NULL, 3, GAP_JOINED);
     multi_add(m, src[1], NULL, 0, 1, GAP_FILE, EXCERPT_TEXT);
     multi_add(m, src[1], NULL, 4, 9, GAP_PART, EXCERPT_TEXT);
     Editor *ed = editor_new(multi_buffer(m));

@@ -1,0 +1,104 @@
+// What git and a model say, on arbitrary bytes: the parsers of status, blame, name-status,
+// numstat, a stored review and a guide never read past their input, and what they return
+// stays inside it; a store that loads writes out to one that loads again the same.
+#include "base/arena.h"
+#include "base/array.h"
+#include "workspace/git.h"
+#include "workspace/review.h"
+
+#include <string.h>
+
+static bool inside(Str whole, Str part) {
+    return !part.len || (part.ptr >= whole.ptr && part.ptr + part.len <= whole.ptr + whole.len);
+}
+
+int LLVMFuzzerTestOneInput(const u8 *data, usize size);
+int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
+    if (!size) return 0;
+    Arena *a = arena_new(0);
+    Str in = {(const char *)data + 1, size - 1};
+    switch (data[0] % 6) {
+    case 0: {
+        GitStatus s;
+        git_parse_status(in, a, &s);
+        for (u32 i = 0; i < s.count; i++) {
+            ASSERT(s.files[i].path.len && inside(in, s.files[i].path));
+            ASSERT(inside(in, s.files[i].from));
+        }
+        break;
+    }
+    case 1: {
+        GitBlameLine *lines;
+        u32 n = git_parse_blame(in, a, &lines);
+        for (u32 i = 0; i < n; i++) ASSERT(inside(in, lines[i].author));
+        break;
+    }
+    case 2: {
+        ReviewFile *files;
+        u32 n = review_parse_name_status(in, a, &files);
+        for (u32 i = 0; i < n; i++) {
+            ASSERT(files[i].path.len && files[i].status >= 'A' && files[i].status <= 'Z');
+            ASSERT((files[i].status == 'R' || files[i].status == 'C') == (files[i].from.len > 0));
+        }
+        // The same bytes as numstat, over what was parsed.
+        review_apply_numstat(in, files, n);
+        break;
+    }
+    case 3: {
+        ReviewStore s, t;
+        review_store_init(&s);
+        review_store_init(&t);
+        if (review_store_load(&s, in)) {
+            ByteBuf out = {0};
+            review_store_write(&s, &out);
+            ASSERT(review_store_load(&t, (Str){(const char *)out.items, out.len}));
+            ASSERT(t.reviewed.len == s.reviewed.len && t.comments.len == s.comments.len);
+            ASSERT(t.guide.step_count == s.guide.step_count);
+            for (usize i = 0; i < s.comments.len; i++) {
+                ASSERT(str_eq(s.comments.items[i].text, t.comments.items[i].text));
+                ASSERT(s.comments.items[i].first <= s.comments.items[i].last);
+            }
+            array_free(&out);
+        } else {
+            ASSERT(!s.reviewed.len && !s.comments.len && !s.guide.step_count);
+        }
+        review_store_free(&s);
+        review_store_free(&t);
+        break;
+    }
+    case 4: {
+        ReviewGuideHunk h[5];
+        for (u32 i = 0; i < 5; i++) {
+            h[i] = (ReviewGuideHunk){.path = i < 3 ? S("src/a.c") : S("b.c"), .new_start = i};
+            review_hunk_key(h[i].path, S(""), (Str){(const char *)&i, sizeof i}, h[i].key);
+        }
+        ReviewGuide g;
+        Str error;
+        if (review_parse_guide(in, h, 5, a, &g, &error)) {
+            // Every change is in exactly one step.
+            u32 seen[5] = {0};
+            for (u32 s = 0; s < g.step_count; s++) {
+                ASSERT(g.steps[s].title.len && g.steps[s].hunk_count);
+                for (u32 k = 0; k < g.steps[s].hunk_count; k++)
+                    for (u32 i = 0; i < 5; i++) seen[i] += !memcmp(g.steps[s].hunks[k], h[i].key, 33);
+            }
+            for (u32 i = 0; i < 5; i++) ASSERT(seen[i] == 1);
+        }
+        break;
+    }
+    default: {
+        ReviewBase b;
+        if (review_base_parse(in, &b)) {
+            char spec[512];
+            review_base_spec(&b, spec, sizeof spec);
+            ReviewBase again;
+            ASSERT(review_base_parse(str_from_cstr(spec), &again));
+            ASSERT(again.kind == b.kind && !strcmp(again.a, b.a) && !strcmp(again.b, b.b));
+            ASSERT(b.a[0] != '-' && (!b.b[0] || b.b[0] != '-'));
+        }
+        break;
+    }
+    }
+    arena_free(a);
+    return 0;
+}

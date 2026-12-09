@@ -11,6 +11,7 @@
 #   make smoke-search  a replacement across 20 files, reviewed in one tab
 #   make smoke-terminal  a shell, vi and a task in the dock
 #   make smoke-git  staging, commits and branches on a temporary repository
+#   make smoke-review  a branch reviewed: files marked, a comment, the guide, an edit through it
 #   make smoke-share  two instances editing one file over a socket
 #   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
@@ -35,7 +36,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format clean
 
 all: debug
 
@@ -61,7 +62,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm pg sql; do \
+			dap net http wasm pg sql git; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -207,6 +208,30 @@ smoke-git: debug
 	@cd $(GIT_RUN)/project && git show HEAD:a.c | grep -q last && git show HEAD:b.txt | grep -q new
 	@cd $(GIT_RUN)/project && test "$$(git branch --show-current)" = topic
 	@cd $(GIT_RUN)/project && test -z "$$(git status --porcelain)" && echo "smoke-git: ok"
+
+# The review of a change: a branch against main, with a change left in the working tree.
+smoke-review: debug
+	$(eval REVIEW_RUN := $(CURDIR)/build/smoke-review/$(shell date +%s))
+	@mkdir -p $(REVIEW_RUN)/project/src $(REVIEW_RUN)/config
+	@cd $(REVIEW_RUN)/project && export $(GIT_PLAIN) && git init -q -b main && \
+		git config user.name "Ada Test" && git config user.email test@example.com && \
+		seq -f 'int line%g = 0;' 1 60 > a.c && echo gone > old.txt && \
+		printf 'static int helper(int x) {\n    return x + 1;\n}\n' > src/util.c && \
+		git add -A && git commit -q -m Start && git switch -q -c topic && \
+		sed -i.bak -e 's/int line10 = 0;/int line10 = 42;/' -e 's/int line50 = 0;/long line50 = 7;/' a.c && \
+		echo 'int extra = 1;' >> a.c && rm a.c.bak && printf 'int fresh(void) {\n    return 3;\n}\n' > src/new.c && \
+		git rm -q old.txt && git add -A && git commit -q -m Topic && \
+		sed -i.bak 's/return x + 1;/return x + 2;/' src/util.c && rm src/util.c.bak
+	@sed "s|@DIR@|$(REVIEW_RUN)|" tests/app/review.script > $(REVIEW_RUN)/script
+	$(GIT_PLAIN) WYE_CONFIG_DIR=$(REVIEW_RUN)/config build/debug/wye --hidden --no-lsp \
+		--no-session --script $(REVIEW_RUN)/script $(REVIEW_RUN)/project 2> $(REVIEW_RUN)/errors.txt; \
+		cat $(REVIEW_RUN)/errors.txt; test ! -s $(REVIEW_RUN)/errors.txt
+	@grep -q 'helper(int x) { // checked' $(REVIEW_RUN)/project/src/util.c
+	@cat $(REVIEW_RUN)/config/data/review/*.json > $(REVIEW_RUN)/store.json
+	@grep -q '"paths":\["a.c","src/util.c"\]' $(REVIEW_RUN)/store.json
+	@grep -q '"path":"old.txt","side":"old"' $(REVIEW_RUN)/store.json
+	@grep -q '"text":"This should stay zero."' $(REVIEW_RUN)/store.json
+	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
 
 # Phase 10: a scripted debug adapter, so the outcome is always the same.
 smoke-debug: debug

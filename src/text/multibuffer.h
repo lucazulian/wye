@@ -21,6 +21,7 @@ typedef enum ExcerptKind {
     EXCERPT_TEXT,
     EXCERPT_ADDED,   // lines the diff view shows as new
     EXCERPT_DELETED, // text that is no longer in the source: cannot be edited
+    EXCERPT_SPACE,   // blank rows that stand for no text, for the caller to draw on
 } ExcerptKind;
 
 typedef struct Excerpt {
@@ -30,18 +31,29 @@ typedef struct Excerpt {
     ExcerptKind kind;
     u32 start, end;   // in the multibuffer
     u32 source_start; // where `start` is in the source (deleted text: where it was)
+    // The text is a range of the source, as multi_add adds it, even with EXCERPT_DELETED:
+    // offsets inside it map to offsets of the source.
+    bool source_text;
 } Excerpt;
 
 MultiBuffer *multi_new(void);
 void multi_free(MultiBuffer *m);
 Buffer *multi_buffer(const MultiBuffer *m);
 // Appends rows [first_row, last_row] of source. The source must outlive m.
+// With EXCERPT_DELETED the rows are shown as removed and cannot be edited, as with
+// multi_add_deleted, but stay a range of the source: the old side of a comparison.
 void multi_add(MultiBuffer *m, Buffer *source, void *owner, u32 first_row, u32 last_row,
                ExcerptGap gap, ExcerptKind kind);
 // Appends text that was removed from the source before `row`.
 void multi_add_deleted(MultiBuffer *m, Buffer *source, void *owner, u32 row, Str text,
                        ExcerptGap gap);
+// Appends `rows` blank rows (at least one) that belong to no text: they cannot be edited, and
+// multi_to_source treats them as a header. `source` is the buffer they are said to be in.
+void multi_add_space(MultiBuffer *m, Buffer *source, void *owner, u32 rows, ExcerptGap gap);
 void multi_clear(MultiBuffer *m);
+// Edits made through the multibuffer never reach this source: a revision that is shown, not
+// checked out. They are refused as edits of a header are. Kept until multi_clear.
+void multi_protect(MultiBuffer *m, const Buffer *source);
 
 u32 multi_count(const MultiBuffer *m);
 Excerpt multi_excerpt(const MultiBuffer *m, u32 index);

@@ -328,6 +328,32 @@ TEST(config_settings_breadcrumbs_sticky) {
     arena_free(a);
 }
 
+TEST(config_settings_review) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_STR(str_from_cstr(s.review.base), S("head"));
+    CHECK(s.review.context == 3 && s.review.word_diff && s.review.collapse_reviewed);
+    CHECK(s.review.file_list && s.review.comments && !s.review.guide);
+    CHECK(!s.review.ignore_whitespace && !s.review.base_branch[0]);
+    CHECK(settings_load(&s,
+                        S("{\"review\": {\"base\": \"merge-base\", \"base_branch\": \"develop\","
+                          " \"context\": 99, \"word_diff\": false, \"ignore_whitespace\": true,"
+                          " \"guide\": true, \"comments\": false}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
+    CHECK_STR(str_from_cstr(s.review.base_branch), S("develop"));
+    CHECK_EQ(s.review.context, 20);
+    CHECK(!s.review.word_diff && s.review.ignore_whitespace && s.review.guide);
+    CHECK(!s.review.comments && s.review.file_list);
+    // Values of the wrong type keep what was there.
+    CHECK(settings_load(&s, S("{\"review\": {\"base\": 7, \"context\": \"x\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
+    CHECK_EQ(s.review.context, 20);
+    arena_free(a);
+}
+
 TEST(config_settings_whitespace_on_save) {
     Arena *a = arena_new(0);
     Str err = {0};
