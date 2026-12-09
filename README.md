@@ -13,7 +13,7 @@ diagnostics, navigation, rename and formatting from language servers (which Wye 
 highlighting, folding, outline (panel, breadcrumbs, sticky lines) and indentation from tree-sitter (C, C++, Rust, JavaScript,
 TypeScript, Python, Elixir, Erlang, Go, Zig, Ruby, R, Lua,
 Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL, tree-sitter queries),
-file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, PostgreSQL data sources (a Database panel, table grids, SQL consoles), menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
+file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image, Markdown and SVG previews, PostgreSQL data sources (a Database panel, table grids, SQL consoles), menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.
 
@@ -53,7 +53,7 @@ make run FILE=path   # optimised build, open a file or folder -> build/release/w
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
-make smoke-preview   # the image viewer and the Markdown preview
+make smoke-preview   # the image viewer, the Markdown preview and the SVG preview
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi and a task
 make smoke-git       # staging, commits and branches on a temporary repository

@@ -490,10 +490,16 @@ typedef struct Image {
     char *path;
     ImageState state;
     int w, h;
+    int density; // pixels per point: an SVG is drawn at twice its size
     u64 bytes;
     u32 texture;
     i64 mtime_ns;
     u64 used_ns;
+    // Drawn from the text of an open document rather than from the file: an SVG being edited.
+    bool from_text;
+    bool busy;  // a decode is running; the next one waits for it
+    bool stale; // the latest text did not draw: the picture is of an earlier one
+    u64 text_version;
 } Image;
 
 #define STATUS_ITEMS 24
@@ -1001,8 +1007,15 @@ void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 
 // preview.c
 bool preview_is_image(const char *path);
+// An SVG file, open as text: its preview is the picture the text draws.
+bool preview_is_svg(const OpenDoc *od);
+// The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG, else TAB_MARKDOWN.
+TabKind preview_kind(const OpenDoc *od);
 // An image file, being loaded or ready. Valid until the next images_tick.
 const Image *image_get(App *app, const char *path);
+// The same for the text of a document, redrawn when `version` changes. The last picture
+// stays until the next one is ready, and when the text no longer draws.
+const Image *image_get_text(App *app, const char *path, const Rope *text, u64 version);
 void images_tick(App *app);
 void images_shutdown(App *app);
 bool preview_update(App *app, Tab *t, f64 dt, RectF area);

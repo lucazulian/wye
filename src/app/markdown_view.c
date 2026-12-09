@@ -219,8 +219,7 @@ static void put_image(Flow *f, const MdSpan *s, u8 font) {
         put_word(f, alt.text, &alt, font, FONT_ITALIC, T_DIM);
         return;
     }
-    bool svg = str_ends_with(s->src, S(".svg")); // decoded at twice its size
-    f32 w = s->width ? (f32)s->width : (f32)im->w / (svg ? 2 : 1);
+    f32 w = s->width ? (f32)s->width : (f32)im->w / (f32)MAX(im->density, 1);
     w = MIN(roundf(w * app->scale), f->w);
     f32 h = roundf(w * (f32)im->h / (f32)im->w);
     if (f->pen > 0 && f->pen + w > f->w) end_line(f, font);

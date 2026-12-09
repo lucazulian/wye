@@ -1765,7 +1765,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             Tab *t = p->tabs.items[i];
             if (!t->od->path || t->od->title) continue; // unsaved scratch files are not restored
             json_begin_object(w);
-            if (t->kind == TAB_MARKDOWN) {
+            if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_svg(t->od))) {
                 json_key(w, "preview");
                 json_write_bool(w, true);
             }
@@ -1864,7 +1864,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
             Tab *t = app_open_path(app, path);
             if (t) {
                 if (json_bool(json_get(tv, "preview"), false) && p->tabs.len > tabs_before)
-                    t->kind = TAB_MARKDOWN;
+                    t->kind = preview_kind(t->od);
                 editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
                 t->pinned = json_bool(json_get(tv, "pinned"), false);
@@ -2410,7 +2410,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
 static void act_save_as(App *app, int a, int b) {
     NEED_ANY_TAB();
     if (tab->od->title) return;
-    if (tab->kind == TAB_IMAGE) {
+    if (tab->kind == TAB_IMAGE && !preview_is_svg(tab->od)) {
         app_set_status(app, "images cannot be edited");
         return;
     }
@@ -2650,21 +2650,22 @@ static bool is_first_half(const Pane *p) {
 
 void app_open_preview(App *app, Tab *source) {
     OpenDoc *od = source->od;
+    TabKind kind = preview_kind(od);
     // The pane to the right, made by a split when there is none.
     if (!is_first_half(app->active_pane)) {
         act_split(app, UI_ROW, 0);
         app->active_pane = app->active_pane->parent->a;
         // The second view of the text a split starts with becomes the preview.
-        app->active_pane->parent->b->tabs.items[0]->kind = TAB_MARKDOWN;
+        app->active_pane->parent->b->tabs.items[0]->kind = kind;
     }
     Pane *home = app->active_pane, *pane = home->parent->b;
     usize i = 0;
     while (i < pane->tabs.len &&
-           (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != TAB_MARKDOWN))
+           (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != kind))
         i++;
     if (i == pane->tabs.len) {
         Tab *t = tab_new(app, od);
-        t->kind = TAB_MARKDOWN;
+        t->kind = kind;
         array_push(&pane->tabs, t);
     }
     app_activate(app, pane, (u32)i);

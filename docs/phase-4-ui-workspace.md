@@ -179,13 +179,22 @@ menu. The copy is plain text: a paragraph on one line, a line for each list item
 code, an empty line between blocks, tabs between the cells of a table.
 Images from the network are not loaded: that would tell others what is being read.
 
+**SVG** files open as text. The same eye, Cmd+Shift+V and Alt+Cmd+V show the picture the text
+draws, in place or beside it, in the image viewer with its zoom keys; 100% is the size the file
+states. The picture is drawn from the text as it is in the editor, saved or not, so it follows
+the typing. While the text is not a valid SVG the last picture stays, and the status bar says
+so. The context menu of the picture has Edit SVG.
+
 The parser (`src/text/markdown.c`) covers CommonMark and GitHub's extensions in the parts
 people use. Not covered: footnotes, math, Mermaid diagrams, most HTML. Text in a preview cannot
 be searched yet; its selection is dropped when the page is laid out again (the text changed,
 the pane was resized, an image arrived) and has no keyboard movement; checkboxes and images are
-left out of a copy. SVG files open as text (SVG images inside Markdown are shown
-on macOS only). `make smoke-preview` and `fuzz_preview` test both; the smoke run also selects
-the preview's text, copies it and compares what is pasted.
+left out of a copy. SVG is drawn by the system, on macOS only: elsewhere the preview of an SVG
+file says that it cannot be drawn, and SVG images inside Markdown are left out. An SVG is drawn
+again in full after every change, one drawing at a time. `make smoke-preview` and `fuzz_preview`
+test the viewer and the Markdown preview; the smoke run also selects the preview's text, copies
+it and compares what is pasted, and changes a color in an SVG and looks for it in a screenshot
+of the preview before the file is saved.
 
 ## File icons
 
