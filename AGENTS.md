@@ -401,6 +401,9 @@ with a placeholder. Do not make a request to a real model service from a test.
 - Commit only when asked. Subject in the imperative, capitalised, no trailing period ("Add
   Elixir and Erlang"); body in prose paragraphs saying what changed for the user, wrapped at
   about 72 columns.
+- A commit message never names the tool or the model that wrote it: no `Co-Authored-By`
+  trailer, no "Generated with" line, no model name or version. The same holds for pull request
+  descriptions.
 - Never commit `build/`, `compile_commands.json`, `.cache/`, `fuzz/corpus/`, `crash-*`.
 - Push with the upstream named as the local branch (`git push -u origin <branch>`); no force
   push without being asked.

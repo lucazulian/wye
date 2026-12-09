@@ -391,6 +391,7 @@ TEST(syntax_latex_colors_folds_and_outline) {
         CHECK(str_starts_with(runs.items[0].command, S("latexmk -pdf")));
     }
     array_free(&runs);
+    array_free(&o);
     // A new line is indented inside an environment, but not for being in the document.
     Str text = rope_to_str(buf_text(b), scratch.arena);
     u32 parent = 99;

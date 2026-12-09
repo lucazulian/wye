@@ -906,7 +906,7 @@ static void function_body(Parser *p, u32 index) {
         u8 type = rd_valtype(p);
         if (n > MAX_LOCALS || p->locals.len + n > MAX_LOCALS) fail(p, "too many local variables");
         array_reserve(&p->locals, p->locals.len + n);
-        memset(p->locals.items + p->locals.len, type, n);
+        if (n) memset(p->locals.items + p->locals.len, type, n);
         p->locals.len += n;
     }
     array_clear(&p->opds);
