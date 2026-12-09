@@ -673,7 +673,11 @@ TEST(session_shares_a_project_through_a_relay) {
     World w;
     world_start(&w, NULL, false);
     buf_edit(w.project.buf[0], 0, 0, S("// made before anyone joined\n"));
+    // Participants are listed in the order they reached the host, and two guests started
+    // together may get there in either order: grace joins once the host has ada.
+    const Participant *people;
     w.guest[0].s = start_guest(&w, "ada", &w.inv, NULL);
+    WAIT_FOR(&w, session_participants(w.host, &people) == 2);
     w.guest[1].s = start_guest(&w, "grace", &w.inv, NULL);
     WAIT_FOR(&w, everyone_online(&w));
     CHECK_EQ(relay_room_count(w.relay), 1);
@@ -692,7 +696,6 @@ TEST(session_shares_a_project_through_a_relay) {
     CHECK_STR(files[2].path, S("src/b.txt"));
 
     // Who is there.
-    const Participant *people;
     WAIT_FOR(&w, session_participants(w.guest[0].s, &people) == 3);
     CHECK(people[0].host && !strcmp(people[0].name, "host") && people[0].online);
     u32 selves = 0;
