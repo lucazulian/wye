@@ -95,6 +95,8 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     u32 color;
     if (parse_color(json_str(json_get(v, "background"), S("")), &color)) k->background = color;
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
+    const JsonValue *font = json_get(v, "font");
+    if (font && font->type == JSON_STRING) copy_str(k->font, sizeof k->font, font->string);
 }
 
 // "review": { "base": "merge-base", "context": 3, ... }

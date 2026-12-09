@@ -293,6 +293,15 @@ TEST(config_keystrokes_settings) {
     CHECK(s.keystrokes.font_size == 96 && s.keystrokes.fade_delay == 3);
     CHECK_EQ(s.keystrokes.background, 0x20408080u);
     CHECK_EQ(s.keystrokes.text, 0xffff00ffu);
+    // The font is a name or a path, as the editor's; a value that is not a string is ignored,
+    // and an empty one goes back to the built-in choice.
+    CHECK_EQ(s.keystrokes.font[0], 0);
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": \"Avenir Next\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.keystrokes.font), S("Avenir Next"));
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": 3}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.keystrokes.font), S("Avenir Next"));
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": \"\"}}"), a, &err));
+    CHECK_EQ(s.keystrokes.font[0], 0);
     arena_free(a);
 }
 
@@ -313,6 +322,7 @@ TEST(config_settings_example_parses) {
     CHECK(s.keystrokes.keystroke_delay == k.keystroke_delay);
     CHECK_EQ(s.keystrokes.background, k.background);
     CHECK_EQ(s.keystrokes.text, k.text);
+    CHECK_STR(str_from_cstr(s.keystrokes.font), str_from_cstr(k.font));
     CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
     arena_free(a);
 }

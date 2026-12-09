@@ -44,6 +44,7 @@ typedef struct KeycastSettings {
     f32 fade_duration;      // seconds it takes to fade out
     f32 keystroke_delay;    // a pause longer than this starts a new bubble
     u32 background, text;   // 0xRRGGBBAA
+    char font[512];         // a family name or a path; empty for the system's proportional font
 } KeycastSettings;
 
 void keycast_settings_default(KeycastSettings *s);

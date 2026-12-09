@@ -165,7 +165,10 @@ of the window, the way KeyCastr does.
 | `toggle-keystrokes` | Ctrl+Alt+Cmd+K | View > Toggle Keystrokes | Show or hide the keys being pressed |
 
 The toggle wins until the `keystrokes` setting changes. On macOS keys are written with the
-system's symbols (⌃⌥⇧⌘); on Linux as words (`Ctrl+Alt+Shift+Super+`).
+system's symbols (⌃⌥⇧⌘); on Linux as words (`Ctrl+Alt+Shift+Super+`). `keystrokes.font`
+chooses the font of the bubbles, as `font` does for the text; the system fonts still give it
+the symbols it lacks. A font that is not found is said in the status bar, and the system's
+proportional font is used.
 
 ### Performance panel
 
@@ -230,6 +233,8 @@ icons are in [Projects and files](projects-and-files.md).
         "margin_x": 10,                // points from the side, 0..2000; default: 10
         "margin_y": 10,                // points from the top or bottom, 0..2000; default: 10
         "font_size": 16,               // points, 8..96; default: 16
+        "font": "",                    // a family name or a path; default: "", the system's
+                                       // proportional font (SF on macOS, DejaVu Sans on Linux)
         "fade_delay": 2.0,             // seconds a bubble stays after its last key,
                                        // 0.1..60; default: 2.0
         "fade_duration": 0.2,          // seconds to fade out, 0..10; default: 0.2
