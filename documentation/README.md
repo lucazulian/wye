@@ -1,0 +1,58 @@
+# Wye documentation
+
+Wye is a code editor with real-time collaboration built in. These pages describe what it does
+and how to set it up, one feature per page. The design notes and the plans are in
+[docs/](../docs); this folder is for the person using the editor.
+
+Every page about a feature that has settings shows them as a complete `settings.json` excerpt,
+each key with its default and the values it takes. All the keys together are also in
+[docs/settings.example.jsonc](../docs/settings.example.jsonc).
+
+## Getting started
+
+| Page | What it covers |
+| --- | --- |
+| [Building and running](building.md) | Dependencies, `make` targets, presets, the macOS app, the checks |
+| [Command line](command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables, scripts |
+| [Settings](settings.md) | Where the files are, how they are read, the general settings |
+| [Keymap](keymap.md) | `keymap.json`, key syntax, contexts, every default key |
+| [Themes](themes.md) | Built-in themes, theme files, overrides, every color name |
+| [Commands and menus](commands-and-menus.md) | The command palette, the menu bar, context menus, every action |
+
+## Editing
+
+| Page | What it covers |
+| --- | --- |
+| [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving |
+| [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, docks, the status bar |
+| [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, sessions, trusting a folder |
+| [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
+| [Previews](previews.md) | Markdown preview, images and SVG |
+| [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |
+| [Language servers](language-servers.md) | Completion, diagnostics, navigation, formatting; servers and their settings |
+
+## Tools
+
+| Page | What it covers |
+| --- | --- |
+| [Terminal and tasks](terminal-and-tasks.md) | The terminal dock and `tasks.json` |
+| [Git](git.md) | Change marks, staging, the git panel, commits, branches, blame |
+| [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
+| [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
+| [Data sources](data-sources.md) | PostgreSQL connections, tables, the SQL console |
+
+## Working with others and with models
+
+| Page | What it covers |
+| --- | --- |
+| [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
+| [AI agent](ai-agent.md) | Model settings, the agent panel, MCP servers, external agents |
+| [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
+| [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |
+
+## Keeping this folder right
+
+Each change to Wye that a person can see updates the page of its feature in the same change.
+That covers an action, a key, a menu entry, a setting, a file Wye reads, a flag or a limit. A
+new feature gets a new page and a row above. The code is the reference when the two disagree;
+[AGENTS.md](../AGENTS.md) says how to check.

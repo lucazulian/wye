@@ -1,0 +1,257 @@
+# Display
+
+How Wye lays out the window and the text: soft wrap, folds, inlay hints, tabs and invisible
+characters, line numbers, breadcrumbs and sticky lines, scrolling, zoom, panes and tabs, the
+side panels and docks, the status bar, the keystrokes overlay and the performance panel.
+
+In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
+"Ctrl" is always Control.
+
+## Using it
+
+### The text view
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `toggle-wrap` | Alt+Z | View > Toggle Soft Wrap | Wrap long lines of this tab at the width of the view, or stop |
+| `toggle-fold` | Alt+Cmd+[ | View > Toggle Fold | Fold the block that starts on the cursor's line, or unfold it |
+| `toggle-inlay-hints` | | View > Toggle Inlay Hints; language servers menu | Show or hide inlay hints for this session |
+| `font-bigger`, `font-smaller` | Cmd+=, Cmd+- | View > Zoom In, Zoom Out | Text one point larger or smaller (6 to 72) |
+| `font-reset` | Cmd+0 | View > Reset Zoom | Text back to 13 points |
+| `scroll-up`, `scroll-down` | Ctrl+Up, Ctrl+Down (macOS only) | | Scroll three lines without moving the cursor |
+
+**Soft wrap.** Lines are broken at the width of the view, after the last space when there is
+one, so words stay whole. Wrapping belongs to each tab: Alt+Z changes only the active one, the
+status bar shows "wrap" while it is on (a click turns it off), and the session remembers it.
+The `soft_wrap` setting, and `--wrap` on the command line, apply to tabs opened afterwards.
+
+**Folds.** A fold hides the lines of a block. The block comes from the language's fold query
+(see [Languages](languages.md)). Without one, it is the run of more deeply indented lines below
+the cursor's line. A folded line shows `+` in the gutter and `...` after its text. Each view has
+its own folds; they are not saved with the session.
+
+**Inlay hints** are text a language server shows inside a line, such as parameter names or
+inferred types, drawn in the theme's `inlay` color. They are off by default (`inlay_hints`).
+The toggle lasts until the settings are next read.
+
+**Tabs and invisible characters.** A tab character reaches the next multiple of `tab_width`
+columns. `show_whitespace` marks blanks: a dot for a space, an arrow for a tab, and `¬` at the
+end of a line (that one only with `"all"` and `"selection"`).
+
+| `show_whitespace` | Marks shown |
+| --- | --- |
+| `"none"` | None (the default) |
+| `"selection"` | Inside the selections |
+| `"boundary"` | Every blank except single spaces between words |
+| `"trailing"` | Blanks after the last character of a line |
+| `"all"` (or `true`) | Every blank |
+
+**The gutter** shows line numbers (`line_numbers`), the number of the cursor's line brighter,
+and in the color of the worst problem on that line when a language server reports one. It also
+holds the git change bars, breakpoints and run marks, described in [Git](git.md),
+[Debugger](debugger.md) and [Languages](languages.md).
+
+**The current line** is highlighted (`highlight_current_line`). The matching bracket pair at
+the cursor is marked.
+
+**Breadcrumbs.** A bar under the tab bar shows the file's path, then the symbols around the
+cursor, outermost first (eight at most). A click on the path selects the file in the file
+tree; a click on a symbol goes to it. Setting `breadcrumbs`.
+
+**Sticky lines.** When the text is scrolled, the first line of each scope around the top line
+stays pinned at the top of the view, five at most. A click on one goes to it. Setting
+`sticky_scroll`. Both breadcrumbs and sticky lines come from the language's outline query.
+
+There is no minimap.
+
+### Scrolling
+
+- The wheel and the trackpad scroll whatever is under the pointer. A wheel notch is animated;
+  a trackpad scrolls as it moves, and keeps to one axis while the motion is mostly along it.
+- Shift with the wheel scrolls sideways.
+- The view follows the primary cursor, keeping up to three lines of margin.
+- The text can scroll until its last line is at the top of the view.
+- Inverting the direction, and the width of scroll bars, are in [Settings](settings.md)
+  (`scroll`, `ui.scrollbar_width`).
+
+### Zoom
+
+Cmd+= and Cmd+- change the text size one point at a time, from 6 to 72 points. The interface
+follows when `ui_font_size` is not set. Cmd+0 goes back to 13 points, whatever `font_size` says.
+The zoom is not written to the settings: when `settings.json` changes, its `font_size` applies
+again. `--size` on the command line sets the size for the session. In an image tab these keys
+zoom the image instead (see [Previews](previews.md)). Fonts themselves are set in
+[Settings](settings.md).
+
+### Panes and tabs
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `split-right`, `split-down` | Cmd+\, Cmd+Shift+\ | View > Editor Layout; tab context menu | Split the pane; the new half shows a second view of the same file |
+| `focus-next-pane` | Cmd+K | View > Editor Layout > Focus Next Pane | Move to the next pane (the terminal dock included when visible) |
+| `next-tab`, `previous-tab` | Cmd+Shift+], Cmd+Shift+[, Ctrl+Tab, Ctrl+Shift+Tab | Go > Next Tab, Previous Tab | Cycle the tabs of the pane |
+| `move-tab-left`, `move-tab-right` | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | View > Editor Layout; tab context menu | Move the tab within its pane |
+| `move-tab-to-next-pane` | | View > Editor Layout; tab context menu | Move the tab to the next pane |
+| `pin-tab` | | View > Editor Layout > Pin or Unpin Tab; tab context menu | Keep the tab at the left of the bar |
+| `close-tab` | Cmd+W | File > Close Tab; tab context menu | Close the tab (asks about unsaved changes) |
+| `close-other-tabs` | | File > Close Other Tabs; tab context menu | Close the other tabs of the pane |
+| `close-tabs-to-the-right` | | Tab context menu | Close the tabs to the right |
+| `close-all-tabs` | | File > Close All Tabs; tab context menu | Close every tab of the pane |
+| `new-window` | Cmd+Shift+N | File > New Window | Start another Wye window, with no folder |
+
+- **Splits.** Each pane holds tabs or is split in two, side by side or stacked. Drag the divider
+  to resize (10% to 90%). Closing the last tab of a pane removes the pane.
+- **One file, one buffer.** Two tabs on the same file are two views of one document: each has
+  its own cursors, scroll position, folds and wrap; the text and the undo history are shared.
+- **Tab bar.** A dot marks unsaved changes, a cross closes the tab (so does a middle click),
+  and the name turns yellow when the file changed or vanished on disk. Markdown and SVG files
+  have an eye button at the right end of the bar (see [Previews](previews.md)). Setting
+  `show_tab_bar` hides the bar, and `tab_icons` adds file icons to the tabs.
+- **Dragging tabs.** Drag a tab along the bar to reorder it, onto another pane's tab bar or
+  middle to move it there, or onto the outer quarter of a pane to split that pane on that side.
+- **Pinned tabs** stay at the left, show a pin where the cross was (a click on it unpins), and
+  are left open by Close Others, Close to the Right and Close All. Pins are saved with the
+  session.
+- An untitled tab that was never touched is replaced by the next file opened.
+- Each window is its own process. New Window starts Wye again with no folder; windows share
+  nothing.
+
+### Side panels and docks
+
+The window has four docks around the editors: left, right, top and bottom. Each panel lives in
+one of them, set by `panel_positions`. When a dock holds several panels, tabs at its top switch
+between them. Drag a dock's edge to resize it: a side dock from 120 points to 60% of the window
+width, a top or bottom dock from 80 points to 60% of its height. Which docks are visible, and
+their sizes, are saved with the session of each project.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `toggle-sidebar` | Cmd+B | View > Toggle Sidebar | Show or hide the dock that holds the file tree |
+| `focus-file-tree` | Cmd+Shift+E | View > File Tree | Show the file tree and move the keyboard there, or back |
+| `toggle-file-tree` | | (status bar button) | Show or hide the file tree |
+| `outline-panel` | Cmd+Shift+B | View > Outline Panel | The symbols of the file (see [Search](search.md)) |
+| `git-panel` | Ctrl+Shift+G (macOS), Alt+Cmd+G (Linux) | View > Git Panel | See [Git](git.md) |
+| `toggle-git-panel` | | (status bar button) | Show or hide the git panel |
+| `debugger-panel` | | View > Debugger Panel | See [Debugger](debugger.md) |
+| `collab-panel` | | View > Collab Panel | See [Collaboration](collaboration.md) |
+| `agent-panel` | Cmd+Shift+A | View > Agent Panel | See [AI agent](ai-agent.md) |
+| `database-panel` | Cmd+Shift+J | View > Database Panel | See [Data sources](data-sources.md) |
+| `extensions` | | Wye > Extensions > Show Extensions | See [Extensions](extensions.md) |
+| `toggle-terminal` | Ctrl+` | View > Terminal Panel | See [Terminal and tasks](terminal-and-tasks.md) |
+
+The key of a panel shows it and moves the keyboard there; pressed again, it goes back to the
+text. Escape also returns to the text.
+
+### The status bar
+
+Every item of the bar at the bottom can be clicked; under the pointer it says what it does and
+its key. Setting `show_status_bar` hides it.
+
+| Where | Items |
+| --- | --- |
+| Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
+| Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes |
+| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); the edit prediction model; the terminal button; CPU and memory; the frame-time meter |
+
+For an image, the right side shows its size in points, its size on disk and the zoom.
+
+### Keystrokes overlay
+
+For screencasts and presentations, Wye can show the keys you press in bubbles over a corner
+of the window, the way KeyCastr does.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `toggle-keystrokes` | Ctrl+Alt+Cmd+K | View > Toggle Keystrokes | Show or hide the keys being pressed |
+
+The toggle wins until the `keystrokes` setting changes. On macOS keys are written with the
+system's symbols (⌃⌥⇧⌘); on Linux as words (`Ctrl+Alt+Shift+Super+`).
+
+### Performance panel
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `toggle-performance` | | View > Performance; a click on the meters | Show or hide the performance panel |
+
+The right end of the status bar has two small meters: Wye's CPU and memory, and the time
+taken by each frame. A click on either opens a panel with the last two minutes in four charts:
+frame time (with the 8 ms budget line), frames drawn per second, CPU (as a percentage of one
+core, so it can pass 100%) and memory. Programs Wye started, such as language servers and
+terminals, are not counted. Escape, or a click elsewhere, closes it.
+
+## Settings
+
+The display part of `settings.json`. Fonts, cursor shape, line height, padding, corner radius,
+scroll bars and scroll direction are in [Settings](settings.md); `tab_icons` and the file tree's
+icons are in [Projects and files](projects-and-files.md).
+
+```jsonc
+{
+    "soft_wrap": false,                // wrap tabs opened from now on; default: false
+    "tab_width": 4,                    // columns of a tab stop, 1..16; default: 4
+    "line_numbers": true,              // default: true
+    "highlight_current_line": true,    // default: true
+    // "none", "selection", "boundary", "trailing" or "all"; true means "all",
+    // false means "none". Default: "none".
+    "show_whitespace": "none",
+    "inlay_hints": false,              // from language servers; default: false
+    "breadcrumbs": true,               // path and symbols under the tab bar; default: true
+    "sticky_scroll": true,             // scope headers stay at the top; default: true
+    "show_tab_bar": true,              // default: true
+    "tab_icons": false,                // file icons in the tabs; default: false
+    "show_status_bar": true,           // default: true
+
+    "show_sidebar": true,              // the file tree's dock at start; default: true
+    "sidebar_width": 240,              // points, 120..800; default: 240. Only the first time:
+                                       // afterwards the session keeps the size you dragged to.
+    "sidebar_position": "left",        // "left" or "right"; default: "left"
+    // Where each panel goes: "left", "right", "top" or "bottom" ("up" and "down" work too).
+    // A panel left out follows "sidebar_position"; the terminal goes to the bottom.
+    "panel_positions": {
+        "files": "left",
+        "git": "left",
+        "debug": "left",
+        "collab": "left",
+        "agent": "left",
+        "extensions": "left",
+        "outline": "left",
+        "database": "left",
+        "terminal": "bottom",
+    },
+
+    // The keystrokes overlay. `"keystrokes": true` alone turns it on with the defaults.
+    "keystrokes": {
+        "show": false,                 // default: false
+        "mode": "commands",            // "commands" (keys with Cmd or Ctrl), "modified" (any
+                                       // modifier, Shift included) or "all"; default: "commands"
+        "position": "bottom-left",     // "bottom-left", "bottom-center", "bottom-right",
+                                       // "top-left", "top-center", "top-right";
+                                       // default: "bottom-left"
+        "margin_x": 10,                // points from the side, 0..2000; default: 10
+        "margin_y": 10,                // points from the top or bottom, 0..2000; default: 10
+        "font_size": 16,               // points, 8..96; default: 16
+        "fade_delay": 2.0,             // seconds a bubble stays after its last key,
+                                       // 0.1..60; default: 2.0
+        "fade_duration": 0.2,          // seconds to fade out, 0..10; default: 0.2
+        "keystroke_delay": 0.5,        // a longer pause starts a new bubble, 0..10 s;
+                                       // default: 0.5
+        "mouse_clicks": false,         // show clicks too; default: false
+        "background": "#000000cc",     // "#rgb", "#rrggbb" or "#rrggbbaa"; default: black at 80%
+        "text": "#ffffff",             // default: white
+    },
+}
+```
+
+An unknown value for `sidebar_position`, `show_whitespace`, a panel position, `mode` or
+`position` is ignored and the previous value stays.
+
+## Limits
+
+- Only the first 16,384 bytes of a line are laid out; the rest of a longer line is not shown.
+- Scripts that join letters (Arabic) and ligatures across clusters outside plain ASCII may not
+  render correctly. There is no bidirectional text.
+- Changing the wrap width lays out the whole file again.
+- Folds are not saved with the session, and undoing a line move opens a fold it carried.
+- Tabs do not move between the terminal dock and the editors, nor between windows.
+- Font zoom is not saved, and Reset Zoom ignores `font_size`.
+- There is no minimap.

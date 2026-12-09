@@ -1,0 +1,248 @@
+# Projects and files
+
+A project in Wye is a folder: its files fill the file tree, the file finder and project search,
+and Wye remembers its tabs between runs. This page covers opening folders and files, the file
+tree and what it hides, adding more folders to a project, switching projects, sessions, folder
+trust and how Wye notices changes on disk.
+
+In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
+"Ctrl" is always Control.
+
+## Using it
+
+### Opening a folder or a file
+
+```sh
+wye ~/src/myproject          # a folder: it becomes the project, its last session is restored
+wye src/main.c               # a file: the project is the folder of the nearest .git above it,
+                             # or the file's own folder; no session is restored
+wye --line 120 src/main.c    # the same, with the cursor on line 120
+```
+
+Started from the Dock, the Finder or a desktop launcher, Wye opens with no folder. Use one of
+these:
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `open-folder` | Alt+Cmd+O | File > Open Folder… | Choose a folder with the system's dialog; it becomes the project |
+| `open-file` | Cmd+O | File > Open File… | Choose a file with the system's dialog |
+| `open-recent` | Ctrl+R | File > Open Recent | Pick one of the last twelve folders |
+| `find-file` | Cmd+P | Go > Go to File… | Find a file of the project by a fuzzy name |
+| `new-window` | Cmd+Shift+N | File > New Window | Another window, with no folder |
+
+- A folder dropped on the window becomes the project. A file dropped on the editors opens.
+- **Opening a folder replaces the project in the same window.** The old project's session is
+  saved and the new one's restored. If files have unsaved changes, Wye first asks: save all and
+  open the folder, open it without saving, or cancel.
+- The recent folders are kept in `recent.json` in the configuration folder.
+- **The file finder** (Cmd+P) matches what you type against every file path of the project,
+  letters in order but not necessarily together, and lists the best 500. Up and Down (or
+  Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes.
+- Paths in Save As and similar questions are relative to the project folder, or absolute.
+
+### The file tree
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `focus-file-tree` | Cmd+Shift+E | View > File Tree | Show the tree and move the keyboard there, or back to the text |
+| `toggle-sidebar` | Cmd+B | View > Toggle Sidebar | Show or hide the dock that holds the tree |
+| `reveal-in-file-tree` | | Context menus of the editor, tabs and previews | Select the current file in the tree |
+| `tree-previous`, `tree-next` | Up, Down (in the tree) | | Move the selection |
+| `tree-collapse`, `tree-expand` | Left, Right (in the tree) | | Close or open a folder; Left on a file goes to its folder |
+| `tree-open` | Enter (in the tree) | | Open the file, or open and close the folder |
+| `tree-new-file` | Cmd+N (in the tree) | Tree context menu > New File… | A new file next to the selected file or in the selected folder |
+| `tree-new-folder` | Alt+Cmd+N (in the tree) | Tree context menu > New Folder… | A new folder, likewise |
+| `tree-rename` | F2 (in the tree) | Tree context menu > Rename… | Rename the selected entry |
+| `tree-trash` | Cmd+Backspace (in the tree) | Tree context menu > Move to Trash | Move the selected entry to the Trash, after a question |
+| `tree-duplicate` | Cmd+D (in the tree) | Tree context menu > Duplicate | Copy it next to itself as "name copy.ext" |
+| `tree-cut`, `tree-copy` | Cmd+X, Cmd+C (in the tree) | Tree context menu > Cut, Copy | Mark the entry to be moved or copied |
+| `tree-paste` | Cmd+V (in the tree) | Tree context menu > Paste | Move or copy it into the selected folder, or next to the selected file |
+| `copy-path` | Alt+Cmd+C | Tree, tab and editor context menus | Copy the absolute path of the selected entry, or of the current file |
+| `copy-relative-path` | | Tree and tab context menus | Copy the path relative to the project |
+| `reveal-in-file-manager` | | Context menus: Reveal in Finder (macOS), Reveal in File Manager (Linux) | Show the file in the system's file manager |
+| `find-in-folder` | | Tree context menu > Find in Folder… | Project search limited to this folder (see [Search](search.md)) |
+
+The tree's context menu (right click) also has Open in Terminal (see
+[Terminal and tasks](terminal-and-tasks.md)), Add to Agent Thread (see [AI agent](ai-agent.md)),
+and Restore File, Add to .gitignore and View History (see [Git](git.md)). A right click below
+the last row is about the project folder itself. Escape returns the keyboard to the text.
+
+With the mouse:
+
+- A click selects an entry and opens a file; a click on a folder opens or closes it.
+- **Drag** an entry onto a folder to move it there; hold Alt when releasing to copy it instead.
+  Dropped on a file, it goes into that file's folder; below the last row, into the project
+  folder.
+- Drag a file onto the agent panel to give it to the agent.
+- A file or folder dropped from the system's file manager onto the tree is copied in.
+
+Rules for changing files:
+
+- **New file and new folder** take a name, or a path below the folder whose missing folders are
+  created (`src/util/new.c`). Nothing outside the folder, nothing that already exists. A new
+  file opens at once.
+- **Rename** takes a name, not a path. Tabs showing the file, or files inside a renamed folder,
+  follow it.
+- **Nothing is written over.** A move onto a taken name is refused; a copy is named
+  "name copy.ext", then "name copy 2.ext".
+- **Nothing is deleted.** Move to Trash uses the system's Trash on macOS and the freedesktop
+  Trash on Linux, so a mistake can be undone from there. When the environment variable
+  `WYE_TRASH_DIR` is set, trashed entries are moved into that folder instead (useful for tests
+  and scripts).
+- The project folder and folders added to it are not renamed, trashed, moved or copied from
+  the tree.
+- In a shared project, a guest cannot create, rename, move or trash the host's files.
+
+The tree shows an icon for each file by name or extension, and colors names by their git
+state (see [Git](git.md)). The open file is highlighted. Indent guides draw a line under each
+open folder.
+
+### What the project hides
+
+The scan of the project folder leaves out:
+
+- everything matched by a `.gitignore` file, in the project folder or in any folder below it.
+  Each `.gitignore` applies to its own folder and everything under it. Negation (`!`), `**`,
+  `[...]` classes and trailing `/` for folders are understood;
+- the `.git` folder and `.DS_Store` files.
+
+Other files and folders whose names start with a dot are shown. Ignored files are also left out
+of the file finder and project search. Symbolic links are listed but never followed. A scan
+stops at 400,000 entries.
+
+`.git/info/exclude` and the global git ignore file are not read.
+
+### Several folders in one project
+
+As in Zed, more folders can join the project. Each shows as a top-level row of the tree, the
+project's own first, and file finding and project search cover them too. Their own
+`.gitignore` files apply.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `add-folder-to-project` | | File > Add Folder to Project…; tree context menu | Choose a folder to add |
+| `remove-folder-from-project` | | Tree context menu > Remove Folder from Project | Take out the added folder the selection is in; nothing is deleted |
+| `add-folder-to-project:PATH` | | | Add a folder without the dialog (for scripts and the keymap) |
+
+- A folder that is already in the project, or that holds it, is refused. At most 64 folders.
+- When a name is already taken at the top level, the next one is shown as "lib 2", "lib 3".
+- Added folders are saved with the session.
+- Only the project folder itself is seen by git, the terminal's tasks, language servers, the
+  agent's tools and collaboration guests.
+
+### Switching projects
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `open-folder` | Alt+Cmd+O | File > Open Folder… | Replace the project with another folder |
+| `open-recent` | Ctrl+R | File > Open Recent | Replace it with a recent folder |
+| `open-project:PATH` | | | Replace it with the folder at PATH (for scripts and the keymap) |
+
+There is no "close project": opening another folder replaces it. To work on two projects at
+once, open a New Window.
+
+### Sessions
+
+For each project folder, Wye saves its session in `sessions/<hash>.json` in the configuration
+folder: about every 30 seconds, when a folder is added or removed, when you switch project, and
+when Wye quits.
+
+What is restored when the folder is opened again:
+
+- the panes and their split ratios, the tabs of each pane, the active tab and the focused pane;
+- for each tab: the file, the cursor, the scroll position, soft wrap, whether it was pinned, and
+  whether it showed a preview;
+- which docks were visible and their sizes;
+- the expanded folders of the file tree, and the folders added to the project.
+
+Not restored: untitled tabs, tabs of search results and other excerpts, terminals, folds, undo
+history, a language chosen by hand. Files that no longer exist are skipped.
+
+A session is restored only when a folder is opened and `restore_session` is on. With
+`--no-session` on the command line, Wye neither restores nor saves the session. With
+`restore_session` off, it still saves it.
+
+### Folder trust
+
+Some tools run code from the project they are given: several language servers build the
+project or run its scripts just by starting (rust-analyzer, elixir-ls, gopls and others), and
+the data sources a project defines in `.wye/data_sources.json` connect to databases. Wye does
+not start those until you have trusted the folder. The status bar's language server menu says
+"waiting for trust" for such a server.
+
+To trust a folder, choose **Help > Trust This Folder…** (enabled when a server is waiting), or
+**Trust This Folder** in the language servers menu of the status bar. The question offers:
+
+| Choice | Effect |
+| --- | --- |
+| Not now | Nothing (it is first, so a stray Enter does not say yes) |
+| Trust this folder | Trust the project folder and everything below it |
+| Trust every project in ... | Trust the folder that holds the project; offered only when that folder is inside your home folder and is not the home folder itself |
+
+Trusted folders are listed in `trusted.json` in the configuration folder. A folder is trusted
+when it, or a folder above it, is in the list. There is no command to take trust back: remove
+the line from the file.
+
+```json
+["/Users/me/src/myproject", "/Users/me/work"]
+```
+
+See [Language servers](language-servers.md) and [Data sources](data-sources.md) for what each
+does before and after trust.
+
+### Changes on disk
+
+- On macOS the project folder is watched with FSEvents; changes are collected over 0.3 seconds.
+  On Linux the project is scanned again every three seconds.
+- After a change the file tree, the file finder and the git state are brought up to date.
+- Open files are checked about once a second. What happens to a file that changed while open
+  is described in [Editing](editing.md#files-changed-on-disk).
+
+## Settings
+
+```jsonc
+{
+    "restore_session": true,     // reopen the project's tabs; default: true
+    "show_sidebar": true,        // the file tree's dock is visible at start; default: true
+    "sidebar_width": 240,        // points, 120..800; default: 240 (a saved session keeps
+                                 // the width you dragged to)
+    "sidebar_position": "left",  // "left" or "right"; default: "left"
+    "file_icons": true,          // icons in the file tree and the file finder; default: true
+    "file_icon_colors": true,    // each kind of file in its own color; default: true
+    "tree_indent_guides": true,  // a line under each open folder; default: true
+    "tab_icons": false,          // icons in the tabs as well; default: false
+}
+```
+
+Where the file tree's dock goes relative to other panels is `panel_positions.files`, described
+in [Display](display.md). The colors of file icons can be changed by a theme (see
+[Themes](themes.md)).
+
+## Other files
+
+All in the configuration folder (`$WYE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/wye`, else
+`~/.config/wye`). Wye writes them itself; you may edit `trusted.json` by hand.
+
+| File | Content |
+| --- | --- |
+| `recent.json` | A JSON array of the last twelve project folders, newest first |
+| `trusted.json` | A JSON array of trusted folders |
+| `sessions/<hash>.json` | The session of one project; the hash is of the project's path |
+
+Environment variables:
+
+| Variable | Effect |
+| --- | --- |
+| `WYE_CONFIG_DIR` | The configuration folder |
+| `WYE_TRASH_DIR` | Move trashed files into this folder instead of the system's Trash |
+
+## Limits
+
+- The tree moves and copies one entry at a time. Language servers and git are not told of a
+  move. A move between two file systems fails.
+- Only `.gitignore` files are read; there is no setting to hide or show other files.
+- File watching on Linux is polling every three seconds.
+- Files are loaded on the main thread, so a very large file blocks the window while it opens.
+- One window per process; windows share no state.
+- Trust cannot be withdrawn from inside Wye. With `--no-lsp`, or with no folder open, the trust
+  question is not offered; add the folder to `trusted.json` by hand if you need it.

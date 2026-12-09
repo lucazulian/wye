@@ -313,6 +313,30 @@ TEST(review_against_a_branch) {
     CHECK(review_base_parse(S("main"), &base));
     CHECK(review_resolve(a, dir, &base, &sides, &error));
     CHECK_EQ(review_list(a, dir, &sides, false, &files, &total, &error), 3);
+    // Two branches, neither checked out, after main moved on: "main...topic" is what topic did
+    // since it parted from main, as a pull request shows it; "main..topic" also undoes main's.
+    CHECK(git_in(dir, (const char *[]){"checkout", "-q", "--", "a.txt", NULL}));
+    char untracked[512];
+    snprintf(untracked, sizeof untracked, "%s/untracked.txt", dir);
+    CHECK(unlink(untracked) == 0);
+    CHECK(git_in(dir, (const char *[]){"switch", "-q", "main", NULL}));
+    write_in(dir, "m.txt", "on main\n");
+    CHECK(git_in(dir, (const char *[]){"add", "-A", NULL}));
+    CHECK(git_in(dir, (const char *[]){"commit", "-q", "-m", "main moves", NULL}));
+    CHECK(review_base_parse(S("main...topic"), &base));
+    CHECK(review_resolve(a, dir, &base, &sides, &error));
+    CHECK(sides.new_rev[0] && sides.old_rev[0]);
+    CHECK(str_starts_with(str_from_cstr(sides.label), S("main (merge base ")));
+    CHECK_EQ(review_list(a, dir, &sides, false, &files, &total, &error), 2);
+    CHECK(review_base_parse(S("main..topic"), &base));
+    CHECK(review_resolve(a, dir, &base, &sides, &error));
+    CHECK_STR(str_from_cstr(sides.label), S("main"));
+    CHECK_EQ(review_list(a, dir, &sides, false, &files, &total, &error), 3);
+    CHECK(review_base_parse(S("topic...main"), &base));
+    CHECK(review_resolve(a, dir, &base, &sides, &error));
+    n = review_list(a, dir, &sides, false, &files, &total, &error);
+    CHECK_EQ(n, 1);
+    if (n == 1) CHECK_STR(files[0].path, S("m.txt"));
     remove_tree(dir);
     arena_free(a);
 }

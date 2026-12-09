@@ -1792,7 +1792,10 @@ static void draw_bar(Review *rv) {
                  g_theme.accent);
     x += px(app, 22);
     Str branch = app->git.status.branch.len ? app->git.status.branch : S("HEAD");
-    if (rv->sides.new_rev[0]) {
+    // Two revisions: the newer one is what is read, its base follows the arrow.
+    if (rv->base.kind == REVIEW_RANGE) {
+        branch = str_fmt(rv->rows_arena, "%s", rv->base.b);
+    } else if (rv->sides.new_rev[0]) {
         char spec[256];
         review_base_spec(&rv->base, spec, sizeof spec);
         branch = str_fmt(rv->rows_arena, "%s", spec);
@@ -2796,6 +2799,12 @@ static void set_base(Review *rv, const ReviewBase *base) {
         rv->commits = 0;
         free_files(rv);
         rv->mode = MODE_DIFF;
+        // Another change: a filter typed for the last one would hide its files.
+        editor_select_all(rv->f_ed);
+        editor_insert(rv->f_ed, S(""));
+        array_clear(&rv->list);
+        rv->list_sel = 0;
+        rv->list_scroll = 0;
     }
     // The tab says what it compares with.
     free(rv->od->title);
@@ -2860,7 +2869,9 @@ static void base_answer(App *app, const PickItem *item, Str text) {
         // The label is "spec  —  what it is".
         Str label = str_from_cstr(item->label);
         usize cut = str_find(label, S("  "));
-        open_default(app, str_cstr(scratch_begin(NULL).arena, str_sub(label, 0, cut == STR_NPOS ? label.len : cut)));
+        ArenaMark scratch = scratch_begin(NULL);
+        open_default(app, str_cstr(scratch.arena, str_sub(label, 0, cut == STR_NPOS ? label.len : cut)));
+        scratch_end(scratch);
     } else if (text.len) {
         ArenaMark scratch = scratch_begin(NULL);
         open_default(app, str_cstr(scratch.arena, text));
@@ -2872,13 +2883,100 @@ typedef struct AskJob {
     App *app;
     Arena *arena;
     char top[4096];
+    bool compare; // two branches, one after the other, rather than one base
     Str branches, commits, fallback;
 } AskJob;
+
+// Comparing two branches: the branches offered, and the one chosen first.
+static struct {
+    char names[40][200];
+    u32 count;
+    char current[200], fallback[200], chosen[200];
+} g_compare;
+
+// What a list answered: the label chosen, else what was typed.
+static void answer_text(const PickItem *item, Str text, char *out, usize cap) {
+    text = str_trim(text);
+    if (item->label[0])
+        snprintf(out, cap, "%s", item->label);
+    else
+        snprintf(out, cap, "%.*s", (int)MIN(text.len, cap - 1), text.ptr);
+}
+
+static void compare_push(Picker *p, const char *name, const char *detail) {
+    PickItem it = {0};
+    snprintf(it.label, sizeof it.label, "%s", name);
+    snprintf(it.detail, sizeof it.detail, "%s", detail);
+    array_push(&p->all, it);
+}
+
+static void compare_second(App *app, const PickItem *item, Str text) {
+    char base[200];
+    answer_text(item, text, base, sizeof base);
+    if (!base[0] || !g_compare.chosen[0]) return;
+    if (!strcmp(base, g_compare.chosen)) {
+        app_set_status(app, "a branch compared with itself has no changes");
+        return;
+    }
+    // Three dots: what the branch did since it parted from the base, as a pull request shows.
+    char spec[420];
+    snprintf(spec, sizeof spec, "%s...%s", base, g_compare.chosen);
+    open_spec(app, str_from_cstr(spec), S(""));
+}
+
+static void compare_first(App *app, const PickItem *item, Str text) {
+    answer_text(item, text, g_compare.chosen, sizeof g_compare.chosen);
+    if (!g_compare.chosen[0]) return;
+    char title[300];
+    snprintf(title, sizeof title, "Compare %s with (the branch it goes into)", g_compare.chosen);
+    picker_open_list(app, title, compare_second);
+    Picker *p = &app->picker;
+    array_clear(&p->all);
+    if (g_compare.fallback[0] && strcmp(g_compare.fallback, g_compare.chosen))
+        compare_push(p, g_compare.fallback, "the default branch");
+    for (u32 i = 0; i < g_compare.count; i++) {
+        const char *name = g_compare.names[i];
+        if (strcmp(name, g_compare.chosen) && strcmp(name, g_compare.fallback))
+            compare_push(p, name, !strcmp(name, g_compare.current) ? "the current branch" : "");
+    }
+    p->free_text = true;
+    p->seen_edits = (usize)-1;
+}
+
+static void compare_posted(AskJob *j) {
+    App *app = j->app;
+    g_compare.count = 0;
+    g_compare.chosen[0] = 0;
+    snprintf(g_compare.fallback, sizeof g_compare.fallback, "%.*s", (int)MIN(j->fallback.len, 199),
+             j->fallback.ptr);
+    snprintf(g_compare.current, sizeof g_compare.current, "%.*s",
+             (int)MIN(app->git.status.branch.len, 199), app->git.status.branch.ptr);
+    for (Str s = j->branches; s.len && g_compare.count < ARRAY_LEN(g_compare.names);) {
+        usize n = str_find_char(s, '\n');
+        Str line = str_trim(str_sub(s, 0, n == STR_NPOS ? s.len : n));
+        s = str_sub(s, n == STR_NPOS ? s.len : n + 1, s.len);
+        if (!line.len || str_ends_with(line, S("/HEAD"))) continue;
+        snprintf(g_compare.names[g_compare.count++], sizeof g_compare.names[0], "%.*s",
+                 (int)MIN(line.len, 199), line.ptr);
+    }
+    picker_open_list(app, "Compare branches: the branch to review", compare_first);
+    Picker *p = &app->picker;
+    array_clear(&p->all);
+    if (g_compare.current[0]) compare_push(p, g_compare.current, "the current branch");
+    for (u32 i = 0; i < g_compare.count; i++)
+        if (strcmp(g_compare.names[i], g_compare.current))
+            compare_push(p, g_compare.names[i],
+                         !strcmp(g_compare.names[i], g_compare.fallback) ? "the default branch" : "");
+    p->free_text = true;
+    p->seen_edits = (usize)-1;
+}
 
 static void ask_posted(void *arg) {
     AskJob *j = arg;
     App *app = j->app;
-    if (!app->git.closing) {
+    if (!app->git.closing && j->compare) {
+        compare_posted(j);
+    } else if (!app->git.closing) {
         Picker *p = &app->picker;
         picker_open_list(app, "Review against (a branch, a commit, A..B, head, index)", base_answer);
         array_clear(&p->all);
@@ -2940,6 +3038,16 @@ static void ask_work(void *arg) {
     pool_post_main(j->app->pool, ask_posted, j);
 }
 
+static void ask_start(App *app, bool compare) {
+    AskJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    j->arena = arena_new(0);
+    j->compare = compare;
+    snprintf(j->top, sizeof j->top, "%s", app->git.top);
+    pool_submit(app->pool, ask_work, j);
+}
+
 void review_open(App *app, const char *spec, Str jump) {
     if (!app->git.repo) {
         app_set_status(app, app->git.checked ? "this folder is not in a git repository"
@@ -2954,12 +3062,7 @@ void review_open(App *app, const char *spec, Str jump) {
         open_spec(app, str_from_cstr(spec), jump);
         return;
     }
-    AskJob *j = calloc(1, sizeof *j);
-    ASSERT(j);
-    j->app = app;
-    j->arena = arena_new(0);
-    snprintf(j->top, sizeof j->top, "%s", app->git.top);
-    pool_submit(app->pool, ask_work, j);
+    ask_start(app, false);
 }
 
 // --- every loop ----------------------------------------------------------------------------
@@ -3045,7 +3148,8 @@ void review_doc_free(App *app, OpenDoc *od) {
 
 bool review_enabled(App *app, const char *action) {
     Review *rv = active_review(app);
-    if (!strncmp(action, "review-open", 11) && strcmp(action, "review-open-file") != 0)
+    if ((!strncmp(action, "review-open", 11) && strcmp(action, "review-open-file") != 0) ||
+        !strcmp(action, "review-compare"))
         return app->git.repo;
     if (!rv) return false;
     if (!strcmp(action, "review-regenerate-guide")) return rv->mode == MODE_GUIDE && !rv->call;
@@ -3091,6 +3195,14 @@ void act_review(App *app, int what, int b) {
         review_open(app, NULL, S(""));
         return;
     }
+    if (what == REVIEW_COMPARE) {
+        if (!app->git.repo) {
+            app_set_status(app, "this folder is not in a git repository");
+            return;
+        }
+        ask_start(app, true);
+        return;
+    }
     Review *rv = active_review(app);
     if (!rv) {
         app_set_status(app, "open a review first (Git > Review Changes…)");
@@ -3124,6 +3236,12 @@ void act_review(App *app, int what, int b) {
         break;
     }
     case REVIEW_TOGGLE_REVIEWED:
+        // From the list of files: the file of the row chosen there, and the view stays.
+        if (app->focus == FOCUS_REVIEW && rv->focus == FOCUS_LIST) {
+            if (rv->list_sel < rv->list.len && rv->list.items[rv->list_sel].file != UINT32_MAX)
+                toggle_reviewed(rv, rv->list.items[rv->list_sel].file);
+            break;
+        }
         if (rv->mode == MODE_GUIDE && card >= 0) {
             u32 step = rv->parts.items[rv->cards.items[card]].step;
             if (step != UINT32_MAX && fi != UINT32_MAX) {

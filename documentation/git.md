@@ -1,0 +1,212 @@
+# Git
+
+When the project folder is inside a git repository, Wye shows what changed since the last
+commit, lets you stage and revert single changes, and has a panel to stage files and commit.
+Branches, fetch, pull, push, blame and file history are in the menus.
+
+Wye runs the `git` command for all of this, so git must be installed. Your hooks, commit signing,
+worktrees and configuration apply as usual. Repositories that use SHA-256 object names work like
+any other, since git itself reads them.
+
+In this document "Cmd" means Command on macOS and Control on Linux. A few keys are different on
+Linux; they are marked.
+
+## Changes in the editor
+
+A bar beside the line numbers marks what differs from the last commit:
+
+| Mark | Meaning |
+| --- | --- |
+| Green bar | Added lines |
+| Yellow bar | Changed lines |
+| Red mark between two lines | Lines removed there |
+| Fainter bar | The change is staged |
+
+The marks follow the text as you type, saved or not. The colors are the theme's `good`, `warn`
+and `bad` colors (see [themes.md](themes.md)).
+
+### Working with a change
+
+Put the cursor in a change, then:
+
+| Key | Action | What it does |
+| --- | --- | --- |
+| F7, Shift+F7 | `git-next-change`, `git-previous-change` | Moves to the next or previous change in the file, wrapping around |
+| Cmd+' | `git-show-change` | Opens the change in place, or closes it |
+| Cmd+Y | `git-stage-hunk` | Stages this change only |
+| Cmd+Shift+Y | `git-unstage-hunk` | Unstages it |
+| Alt+Cmd+Z | `git-revert-hunk` | Puts the lines back as they are in the last commit; Cmd+Z brings the change back |
+
+Clicking the bar also opens the change in place. The old lines appear in red at the change,
+in a gap between two rows of the text, with buttons: Stage (Unstage once it is staged), Revert,
+and one to close it. One change is open at a time in each view.
+
+Staging a change works on the text as it is in the editor, even unsaved. Wye keeps the line
+endings, the byte order mark and the file mode the index has. It refuses when:
+
+- the index changed meanwhile (try again);
+- the file is not UTF-8;
+- the file has a git filter, such as Git LFS or git-crypt. Stage such a file whole, from the
+  panel.
+
+The same keys work in the excerpts of a review, where the change at the cursor belongs to the
+file the excerpt comes from.
+
+### Who wrote this line
+
+When the cursor rests on a line for 0.4 s, a note at the end of the line says who last changed
+it, when, and the subject of that commit: "Ada, 3 days ago, Fix the parser". Lines changed since
+the last commit say "not committed yet". Turn the note off with `"inline_blame": false`.
+
+## The git panel
+
+Press Ctrl+Shift+G (Ctrl+Alt+G on Linux), choose View > Git Panel, or click the branch icon in
+the status bar. The panel lists every changed file, untracked files included, and has a field
+for the commit message and a Commit button below.
+
+Each row has a box and a letter:
+
+- The box is filled when the file is staged, and shows a dash when only part of it is.
+- The letter is git's status: `M` modified, `A` added, `D` deleted, `R` renamed, `?`
+  untracked, `!` in conflict.
+- The file name comes first, then its folder.
+
+Click the box to stage or unstage the file. Click the name to open its changes in the review
+view (see below).
+
+| Key (in the panel) | Action | What it does |
+| --- | --- | --- |
+| Up, Down | `git-previous-file`, `git-next-file` | Chooses a file |
+| Space | `git-toggle-staged` | Stages or unstages the file |
+| Enter | `git-open-file-diff` | Opens the file's changes in the review view |
+| Cmd+Y | `git-stage-all` | Stages everything |
+| Cmd+Shift+Y | `git-unstage-all` | Unstages everything |
+| Tab | `git-commit-message` | Moves to the message field, and back |
+| Cmd+Enter | `git-commit` | Commits |
+
+In the message field, Enter starts a new line, Tab goes back to the list and Cmd+Enter commits.
+
+Staging a whole file, or everything, first saves the files that have unsaved changes, since git
+stages what is on disk. Unstaging a file that is staged in full runs `git reset` on it;
+otherwise its box stages it with `git add -A`.
+
+The Commit button says how many files are staged and on which branch. Committing needs at least
+one staged file and a message. Wye runs `git commit` with your message; the status bar then shows
+the new commit, and the message field is cleared.
+
+Press Ctrl+Shift+G again while in the panel to go back to the file tree when they share a side,
+or to hide the panel.
+
+The file tree also colors changed files: green for new and untracked files, yellow for changed
+ones, red for conflicts. A folder takes the color of a changed file inside it.
+
+## Branches and the remote
+
+The right side of the status bar shows the branch, with `*` when there are changes, `+N` when
+you have N commits not pushed and `-N` when the branch it follows has N you do not have. Click
+it to switch branch.
+
+Git > Switch Branch… lists the local branches, the most recently committed first, with the time
+of their last commit; the current one is marked `*`. Choose one to switch to it. Type a name that
+is not in the list and press Enter to create that branch and switch to it.
+
+Fetch, Pull and Push run in a terminal tab (see [terminal-and-tasks.md](terminal-and-tasks.md)),
+from the top folder of the repository, so that git can ask for a password or a passphrase there:
+
+| Menu | Command run |
+| --- | --- |
+| Git > Fetch | `git fetch --all --prune` |
+| Git > Pull | `git pull --ff-only` |
+| Git > Push | `git push`, or `git push -u origin HEAD` when the branch follows nothing yet |
+
+## Files in the file tree
+
+The context menu of the file tree has three git entries:
+
+- **Restore File** asks "Put FILE back as last committed?" with Cancel first. "Discard the
+  changes" runs `git checkout HEAD -- FILE` and reloads the file if it is open.
+- **Add to .gitignore** adds the file or folder, as `/path` (with a final `/` for a folder), to
+  the `.gitignore` at the top of the repository. Save `.gitignore` first if it is open with
+  changes.
+- **View History** runs `git log --stat --decorate -- FILE` in a terminal tab. With no file
+  chosen, it shows the history of the whole repository.
+
+## Reviewing changes
+
+Ctrl+Shift+D (Ctrl+Alt+D on Linux), View > Review Changes or Git > Review Changes opens the
+review view: every change of the project against the last commit, in one scrolling view, where
+the added lines can be edited and the change marks and staging keys work. The Git menu also
+reviews against the default branch or any other base, and has the review guide and the review
+comments. Enter on a file in the git panel opens the review at that file. See
+[review.md](review.md).
+
+## Actions
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `git-panel` | Ctrl+Shift+G (Linux: Ctrl+Alt+G) | View > Git Panel | Shows the git panel, or leaves it |
+| `toggle-git-panel` | | Status bar branch icon | Shows or hides the git panel |
+| `git-previous-file` | Up, in the panel | | Previous file |
+| `git-next-file` | Down, in the panel | | Next file |
+| `git-toggle-staged` | Space, in the panel | | Stages or unstages the file |
+| `git-open-file-diff` | Enter, in the panel | | Opens the file in the review view |
+| `git-commit-message` | Tab, in the panel or the message | | Moves between the list and the message |
+| `git-stage-all` | Cmd+Y, in the panel | Git > Stage All | Stages every change |
+| `git-unstage-all` | Cmd+Shift+Y, in the panel | | Unstages everything |
+| `git-commit` | Cmd+Enter, in the panel or the message | Git > Commit | Commits what is staged |
+| `git-stage-hunk` | Cmd+Y, in the editor | Git > Stage Change; editor menu | Stages the change at the cursor |
+| `git-unstage-hunk` | Cmd+Shift+Y, in the editor | Git > Unstage Change | Unstages the change at the cursor |
+| `git-revert-hunk` | Alt+Cmd+Z, in the editor | Git > Revert Change; editor menu | Reverts the change at the cursor |
+| `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
+| `git-next-change` | F7, in the editor | Git > Next Change | Next change in the file |
+| `git-previous-change` | Shift+F7, in the editor | Git > Previous Change | Previous change in the file |
+| `git-switch-branch` | | Git > Switch Branch…; the branch in the status bar | Switches to or creates a branch |
+| `git-fetch` | | Git > Fetch | Fetches every remote |
+| `git-pull` | | Git > Pull | Pulls, fast-forward only |
+| `git-push` | | Git > Push | Pushes the branch |
+| `git-file-history` | | File tree menu: View History | Shows the log of a file |
+| `git-restore-file` | | File tree menu: Restore File | Discards the changes of a file |
+| `git-ignore-file` | | File tree menu: Add to .gitignore | Ignores a file or folder |
+| `git-project-diff` | Ctrl+Shift+D (Linux: Ctrl+Alt+D) | View > Review Changes; Git > Review Changes | Reviews the project against the last commit |
+
+## Settings
+
+```jsonc
+{
+    // The note at the end of the cursor's line saying who last changed it.
+    // Default: true.
+    "inline_blame": true,
+
+    // Where the git panel goes: "left", "right", "top" or "bottom".
+    // Absent: the side of "sidebar_position". See settings.md.
+    "panel_positions": { "git": "left" },
+
+    // How the review view compares and shows changes: see review.md.
+    "review": {},
+}
+```
+
+## How it works
+
+- Git runs in the background, never on the thread that draws the window.
+- Wye adds these options to every git command it runs: `-c core.fsmonitor=false` (a file monitor
+  the repository configures is not started), `--no-optional-locks` (looking at the repository
+  does not lock it, so a git running elsewhere is not disturbed) and `--literal-pathspecs` (a
+  file named `[id].tsx` is a name, not a pattern).
+- The changes of a file are the difference between three texts: the last commit, the index, and
+  the text in the editor. Files over 64 KB are compared in the background after a short pause in
+  typing.
+- The status is read again shortly after a save or a change to the project's files; several
+  changes close together count once. Once a second Wye also checks whether `HEAD`, the index or
+  the branch's log changed, so commits and `git add` made in a terminal show up too.
+- Opening a folder runs `git status` in it.
+
+## Limits
+
+- Files over 4 MB have no change marks. Files git does not track yet have no marks either.
+- Conflicts are marked in the panel, but there is no help to solve them. Commit from a terminal
+  when a merge leaves nothing staged.
+- No amend, stash or graph of the history. Pull only fast-forwards.
+- Only local branches are listed in Switch Branch.
+- Git runs the filters that the repository's own `.git/config` defines when it reads the status.
+  A cloned repository has none; a `.git` folder copied from somebody else might.

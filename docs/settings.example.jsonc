@@ -240,7 +240,7 @@
             "command": ["clangd", "--background-index", "--clang-tidy"],
         },
         "rust": {
-            "settings": {                                       // sent as workspace/configuration
+            "settings": {                                       // sent with didChangeConfiguration
                 "rust-analyzer": { "check": { "command": "clippy" } },
             },
         },
@@ -263,7 +263,8 @@
                                    // else "main", else "master"
         "context": 3,              // unchanged lines around a change, 0..20; default: 3
         "word_diff": true,         // mark the words changed inside a line; default: true
-        "ignore_whitespace": false,// compare with blanks ignored (git diff -w); default: false
+        "ignore_whitespace": false,// blanks ignored, in the list of files (git diff -w) and in
+                                   // the changes shown; default: false
         "collapse_reviewed": true, // a file marked reviewed folds; default: true
         "file_list": true,         // the Files column beside the cards; default: true
         "comments": true,          // comments under the lines; default: true
@@ -319,7 +320,7 @@
                                                 // default: true
         "server_path": "",                      // a llama-server of your own instead of the
                                                 // download; default: ""
-        "disabled_languages": [],               // names as in the status bar, e.g. ["Markdown"]
+        "disabled_languages": [],               // names as in the status bar, e.g. ["markdown"]
         // Never sent to the model. Default: the three below; [] sends everything.
         "disabled_globs": ["**/.env*", "**/*.pem", "**/*.key"],
         // Read only with "model": "custom": the format, and either a file to serve or a
@@ -466,7 +467,7 @@
 //                         ~/.local/share/wye)
 //   WYE_TRASH_DIR         a folder to move deleted files to, instead of the Trash
 //   WYE_RELAY_PASSWORD    the password of a relay that asks for one (collaboration)
-//   WYE_COLLAB_INVITE_FILE  where an invitation is read from instead of the clipboard
+//   WYE_COLLAB_INVITE_FILE  where the host writes its invitation instead of the clipboard
 //   WYE_IGNORE_INSTALLED_SERVERS  use downloaded language servers, not those in PATH
 //                         (except those that come with a language's own tools, such
 //                         as gleam, lean or ocamllsp)

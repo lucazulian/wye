@@ -231,7 +231,9 @@ smoke-review: debug
 	@grep -q '"paths":\["a.c","src/util.c"\]' $(REVIEW_RUN)/store.json
 	@grep -q '"path":"old.txt","side":"old"' $(REVIEW_RUN)/store.json
 	@grep -q '"text":"This should stay zero."' $(REVIEW_RUN)/store.json
-	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
+	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json
+	@test "$$(ls $(REVIEW_RUN)/config/data/review/*.json | wc -l)" -eq 2
+	@grep -q '"paths":\["a.c"\]' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
 
 # Phase 10: a scripted debug adapter, so the outcome is always the same.
 smoke-debug: debug

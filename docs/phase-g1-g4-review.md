@@ -21,6 +21,7 @@ real 32-file branch, has not been done yet.
 | Git > Review Changes, Ctrl+Shift+D (Ctrl+Alt+D on Linux) | The working tree against the last commit |
 | Git > Review Against Default Branch (`review-open:merge-base`) | Against the merge base with `review.base_branch`, else the remote's HEAD, `main` or `master` |
 | Git > Review Against… (`review-open`) | Asks: the base of the settings, head, index, recent branches, recent commits, or a typed ref or range |
+| Git > Compare Branches… (`review-compare`) | Asks for the branch to review, then the branch to compare it with, and opens `BASE...BRANCH`: what the branch changed since it parted, as a pull request shows it; neither needs to be checked out |
 | `review-open:REF` | Directly: `head`, `index`, a branch (from its merge base), `A..B`, `A...B`, `REV^!` |
 | Alt+Down, Alt+Up | Next file, previous file |
 | F7, Shift+F7 | Next change, previous change |
@@ -130,7 +131,9 @@ Settings: the `"review"` object in [settings.example.jsonc](settings.example.jso
   - opens `review-open:main` and marks `a.c`;
   - comments on a removed line;
   - types in `src/util.c` through the review and saves;
-  - marks it, opens the Guide and exports the comments.
+  - marks it, opens the Guide and exports the comments;
+  - compares `topic` with `main` through Compare Branches and marks a file there, which is kept
+    in a second store of its own.
 
   The Makefile then checks the file on disk, the stored marks, paths, comment and guide, and
   that stderr is empty.

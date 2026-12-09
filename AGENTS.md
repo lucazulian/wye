@@ -53,6 +53,7 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
 | `make smoke-terminal` | A shell, vi and a task (phase 8) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
+| `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit (G1-G4) |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
@@ -99,6 +100,7 @@ headless modules and tests are built, silently. tree-sitter and the grammars are
 5. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
 6. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
+7. The feature's file in `documentation/` says what the code now does (see Documentation).
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -143,6 +145,7 @@ third_party    vendored tree-sitter, grammars and simple-icons, at pinned commit
 cmake          embed.cmake (files into C arrays), version.cmake
 packaging      macOS Info.plist
 docs           the plans and one document per phase
+documentation  the user documentation: one file per feature, with its settings
 .wye           this project's own tasks.json, as Wye reads it
 ```
 
@@ -340,11 +343,13 @@ the comment at the top), its name in the macOS job of `ci.yml`, a line in the RE
 in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
 the same file if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
-handled at the top of `app_run_action`. Document the key in the phase document's "Using it".
+handled at the top of `app_run_action`. Document the key in the phase document's "Using it" and in the feature's file in
+`documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).
 
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
-parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, and
-an entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key.
+parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an
+entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key, and
+the same key in the "Settings" example of its feature's file in `documentation/`.
 Unknown keys are ignored and a file that does not parse keeps the previous values.
 
 **A theme color.** Add it to `THEME_COLORS` in `config.h`; the `Theme` struct, the names and
@@ -384,6 +389,13 @@ A language that does not need to be built in is an extension: see
 
 ## Documentation
 
+- **Every change that a person can see updates [documentation/](documentation/README.md) in
+  the same change**: a new feature gets its own file there (and a line in its index), and a
+  changed one has its file corrected. That covers a new or changed action, key, menu entry,
+  setting, config file, flag, environment variable or limit. A feature with settings shows
+  them in a complete `jsonc` example, each key with its default and its possible values or
+  range. The code is the reference: check names, defaults and keys against `k_actions`,
+  `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against `docs/`.
 - A change in behaviour updates the phase document that describes it, in the same change.
   The sections are fixed: what it is and the exit criterion, **Using it** (keys and menus),
   **Design**, **Verification**, **Limits**.

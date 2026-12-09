@@ -35,4 +35,17 @@ shot @DIR@/guide.bmp
 wait 50
 action review-export-comments
 wait-for - [ ] `old.txt` line 1 (removed lines, as they were), Ada Test:\n  This should stay zero.
+# two branches chosen in turn: topic, against main; its first file marked in its own state
+action review-compare
+wait 800
+text topic
+key enter
+wait 800
+text main
+key enter
+wait 1500
+shot @DIR@/compare.bmp
+wait 50
+action review-toggle-reviewed
+wait 300
 quit
