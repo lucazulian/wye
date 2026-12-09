@@ -1051,6 +1051,10 @@ static char *absolute_path(App *app, const char *path) {
     return out;
 }
 
+char *app_absolute_path(App *app, const char *path) {
+    return absolute_path(app, path);
+}
+
 static OpenDoc *doc_add(App *app, Document *doc, char *path) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
@@ -3360,6 +3364,7 @@ static const Action k_actions[] = {
     {"grid-refresh", act_grid, GRID_REFRESH, 0},
     {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
     {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
+    {"grid-export", act_grid, GRID_EXPORT, 0},
     {"grid-filter", act_grid, GRID_FILTER, 0},
     {"grid-order-by", act_grid, GRID_FILTER, 1},
     {"grid-apply", act_grid, GRID_APPLY, 0},
@@ -3373,8 +3378,8 @@ bool app_action_exists(const char *name) {
         if (!strcmp(k_actions[i].name, name)) return true;
     // "ext:" is a command of an extension; which ones exist is only known at run time.
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
-           !strncmp(name, "add-folder-to-project:", 22) ||
-           !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18);
+           !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
+           !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12);
 }
 
 u32 app_action_count(void) {
@@ -3421,6 +3426,10 @@ bool app_run_action(App *app, const char *name) {
     if (!strncmp(name, "add-folder-to-project:", 22)) {
         app_add_folder(app, name + 22);
         return true;
+    }
+    if (!strncmp(name, "grid-export:", 12)) {
+        app->dirty = true;
+        return grid_export_to(app, name + 12);
     }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);

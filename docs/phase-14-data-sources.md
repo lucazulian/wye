@@ -46,7 +46,8 @@ item by item:
 | Cmd+C, Cmd+Shift+C | Copy as TSV, as CSV; JSON and `INSERT` are in the right button's menu |
 | Enter, a double click | The value viewer (JSON pretty printed) |
 | Cmd+R, Cmd+F | Refresh; the `WHERE` field (Tab to `ORDER BY`, Enter applies, Escape leaves) |
-| The grid's toolbar | Refresh, the rows shown and the estimate, Count, Fetch all, `WHERE`, `ORDER BY` |
+| The grid's toolbar | Refresh, the rows shown and the estimate, Count, Fetch all, Export…, `WHERE`, `ORDER BY` |
+| Export Data… (right button, Database menu, the toolbar) | Every row of the table or result to a file: asks the format, then the path |
 | Pin or Unpin Tab on a result | Keeps the result from being reused by the next one |
 
 The menu bar has a **Database** menu with the actions above. SQL files have Run Statement,
@@ -56,6 +57,25 @@ A console is the file `<config>/consoles/<source>.sql`, opened by New Query Cons
 each time a statement runs from it. Any other `.sql` file can be bound to a source the same way;
 the first Cmd+Enter in an unbound one asks which. Results open in the bottom dock, one grid per
 result set, beside the Output tab; the keyboard stays in the console.
+
+### Export
+
+Export Data… writes every row of the grid, not only the selection, in one of six formats:
+
+| Format | What is written |
+| --- | --- |
+| CSV | RFC 4180, names first, a NULL as an empty field |
+| TSV | Tab separated with `COPY`'s escapes, names first, a NULL as `\N` |
+| JSON | An array of objects; numbers and booleans as such, other values (`json` too) as strings, a NULL as `null` |
+| SQL INSERT | One `INSERT INTO "schema"."table" (...) VALUES (...);` per row (`result` for a console's) |
+| Markdown | A table, number columns aligned right |
+| HTML | A page with a table, values escaped |
+
+The path is asked with `<table>.<extension>` already written, relative to the project; an existing
+file is replaced only once confirmed. Rows the grid does not have yet are fetched first, as
+Fetch all does, and the file is written once they are all in. The action `grid-export:FORMAT:PATH`
+(for example `grid-export:csv:/tmp/users.csv`) does the same without asking, for scripts; it
+never replaces a file.
 
 ### Settings
 
@@ -125,8 +145,14 @@ password is written to the session, the Output tab, the status bar or a log.
   are checked by the tokenizer (no `;`; quotes, comments and parentheses closed) before they
   are put in the query.
 - **The grid** draws only the visible cells, from pages that are never copied; column widths come
-  from the first page. Copy formats quote as their format needs: CSV as RFC 4180, JSON with
-  numbers and booleans as such, `INSERT` with Wye's quoting.
+  from the first page. Copy and export share one writer (`src/db/export.c`, headless, fed a row
+  at a time), so the formats quote the same way in both: CSV as RFC 4180, JSON with numbers and
+  booleans as such, `INSERT` with Wye's quoting. An export goes to `PATH.part` in pieces of 1 MB
+  and is renamed to `PATH` at the end, so a failed one leaves no half file under the name asked
+  for. It scrolls as the editor does: a
+  wheel notch glides, a trackpad gesture keeps to the axis it began on, thumbs show where the
+  view is. The panel brings its selection into view when the selection moves or the panel
+  takes the keyboard, never on its own while the wheel scrolls.
 - **The catalog** (`catalog.c`) fills a node when it opens, with the queries of
   [DATA_SOURCE_PROMPT.md](DATA_SOURCE_PROMPT.md#introspection), all with parameters, and keeps it
   until refreshed. Results find their node again by serial, so one that arrives after a refresh
@@ -154,7 +180,7 @@ password is written to the session, the Output tab, the status bar or a log.
 
 ## Verification
 
-- `tests/test_db.c`, 38 tests. The protocol: MD5, PBKDF2 and SCRAM against RFC 7677's vectors,
+- `tests/test_db.c`, 44 tests. The protocol: MD5, PBKDF2 and SCRAM against RFC 7677's vectors,
   the parser fed a byte at a time and refusing malformed messages, every field of a notice;
   sessions driven in memory: paging through a portal, the next statement closing it, the idle
   close, errors with positions, the simple protocol, the memory cap, refused authentications, a
@@ -166,7 +192,8 @@ password is written to the session, the Output tab, the status bar or a log.
   `tests/fake_pg.c` as a real process: SCRAM over TLS with `verify-full` and three pages of rows,
   a wrong password, MD5 without TLS, clear text refused without TLS, `require` refused by a
   server without TLS, a wrong name and a wrong authority, a password asked for, cancel, errors,
-  notices and scripts, a connection lost.
+  notices and scripts, a connection lost. The export writer: CSV quoting and NULLs, TSV escapes,
+  JSON types, `INSERT` quoting, Markdown and HTML escaping, formats found by name or extension.
 - `tests/test_tls.c`, 7 tests: no verification, the chain (an expired certificate and one of
   another authority refused), the name, errors of setup, data both ways in pieces, the peer
   closing, connections on several threads at once.
@@ -175,12 +202,15 @@ password is written to the session, the Output tab, the status bar or a log.
   session's state machine fed answers to its own requests. `fuzz/fuzz_sql.c`: tokens tile the
   text, statements are ordered and inside it, the statement at four places, positions, fragments.
 - `make smoke-db`: the panel connects a source whose password comes from an environment variable,
-  opens a table, pages to its end, counts, filters with `WHERE`, shows the DDL, then a console
-  runs a paged query, a notice, a completion from the catalog, an `UPDATE` refused on the
+  opens a table, pages to its end, counts, scrolls it with the wheel, exports it as JSON through
+  the format and path questions, filters with `WHERE`, shows the DDL, then a console
+  runs a paged query, exports it as CSV (which fetches the rest of its rows first), a notice, a completion from the catalog, an `UPDATE` refused on the
   read-only source, an error whose position moves the cursor, a `pg_sleep(30)` stopped, and on a
   writable production source a `DELETE` without `WHERE` declined and an `UPDATE` confirmed; a
-  third source asks for its password, typed into the password field. The Makefile then checks
-  the state files, the console file, and that the password is in no file but the script.
+  third source asks for its password, typed into the password field. Last, with a large font,
+  the panel scrolls under the pointer while it has the keyboard and a row selected, instead of
+  springing back to that row. The Makefile then checks
+  the state files, the console file, the two exported files (every row, no `.part` left), and that the password is in no file but the script.
 - `make pg` (not in CI): a throwaway cluster with SCRAM and TLS only, from a CA made for the
   run; the items of the exit criterion above, plus a certificate for another name refused, a
   table's key loaded, and the server's own refusal of a write on a read-only connection.
@@ -190,7 +220,7 @@ password is written to the session, the Output tab, the status bar or a log.
 ## Limits
 
 - PostgreSQL only. No cell editing, no transactions held across statements (each runs on its
-  own unless the script says `BEGIN`), no `LISTEN`, no explain plans, no import or export, no
+  own unless the script says `BEGIN`), no `LISTEN`, no explain plans, no import, no
   SCRAM-SHA-256-PLUS, no client certificates, no GSSAPI.
 - A typed password stays in memory until the source is disconnected or Wye quits: a core dump of
   Wye taken meanwhile can hold it. Passwords from references are wiped once the connection has
@@ -201,6 +231,11 @@ password is written to the session, the Output tab, the status bar or a log.
 - A statement the tokenizer does not know counts as a write, so a typo (`SELEC`) or a `CALL` is
   refused on a read-only source instead of reaching the server.
 - The history of statements is kept in memory for the session only.
+- Export writes what the grid holds: a result cut at `max_result_mb`, or whose portal was closed
+  by a later statement, exports the rows it has, and the status bar says rows were left out. There
+  is no streaming straight from the server to the file, no Excel format, and no export of a
+  whole schema. The file is written on the main thread, so a very large export holds the window
+  for as long as writing takes.
 - In a SQL file Cmd+. is Stop, so a SQL language server's code actions are only in the menu, and
   Cmd+Enter runs a statement instead of inserting a line below.
 - Completion knows schemas, tables and columns, not keywords or functions; a column is offered

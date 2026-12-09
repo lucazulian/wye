@@ -300,8 +300,11 @@ void console_event(App *app, Console *c, const PgEvent *e, DbPending *p) {
         } else {
             first_line(run->sql, line, sizeof line);
         }
-        if (g && grid_request(g) == e->request)
+        // The grid is done now: once run->grid is cleared, the run's end no longer finds it.
+        if (g && grid_request(g) == e->request) {
             grid_complete(g, e->text, e->rows, e->truncated, e->elapsed_ns);
+            grid_done(app, g, WAIT_CONSOLE);
+        }
         database_output(app, "%s> %s  —  %.*s%s · %.0f ms", c->source, line, STR_ARG(e->text),
                         e->truncated ? " (rows left out)" : "", (f64)e->elapsed_ns / 1e6);
         run->grid = 0; // the next result of the run gets a grid of its own

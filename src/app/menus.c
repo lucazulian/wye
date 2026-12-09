@@ -259,6 +259,7 @@ static const MenuDef k_bar[] = {
     {1, "Open Table", "db-open-table"},
     {1, "Show DDL", "db-show-ddl"},
     {1, "Properties", "db-properties"},
+    {1, "Export Data…", "grid-export"},
     {1, "-", NULL},
     {1, "Output", "db-output"},
 
@@ -332,6 +333,7 @@ static const RowDef k_grid_menu[] = {
     {"Copy as JSON", "grid-copy-json"},
     {"Copy as INSERT", "grid-copy-insert"},
     {"Select All", "grid-select-all"},
+    {"Export Data…", "grid-export"},
     {"-", NULL},
     {"View Value", "grid-view-value"},
     {"-", NULL},

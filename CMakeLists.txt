@@ -389,7 +389,8 @@ target_link_libraries(wye_predict PUBLIC wye_ai)
 # Data sources (phase 14): the PostgreSQL protocol, connections, the catalog and the SQL
 # tokenizer the safety rules go by. Over base and platform only.
 add_library(wye_db STATIC
-  src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c)
+  src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
+  src/db/export.c)
 target_link_libraries(wye_db PUBLIC wye_os)
 
 # Everything of phases 10 to 14 that runs without a window.
