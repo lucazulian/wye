@@ -12,6 +12,7 @@
 #include "base/array.h"
 #include "base/base.h"
 #include "base/str.h"
+#include "workspace/keycast.h"
 
 typedef enum CursorShape { CURSOR_BAR, CURSOR_BLOCK, CURSOR_UNDERLINE, CURSOR_HOLLOW } CursorShape;
 
@@ -83,6 +84,7 @@ typedef struct Settings {
     bool inline_blame; // who wrote the line of the cursor
     bool tab_icons;  // in the tabs as well
     bool tree_indent_guides; // a vertical line under each open folder of the file tree
+    KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     char theme[64];
 } Settings;
 

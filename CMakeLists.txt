@@ -312,7 +312,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/ui/layout.c)
+  src/workspace/config.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
 # Collaboration (phase 11): a buffer shared over a socket, and what the
@@ -498,7 +498,7 @@ if(WYE_BUILD_APP)
 
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
-                 src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/multi.c
+                 src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
                  src/app/terminal.c src/app/git.c src/app/status_bar.c
                  src/app/debug.c
                  src/app/collab.c

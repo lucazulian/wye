@@ -4,9 +4,13 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/resource.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach.h>
+#endif
 
 u64 os_now_ns(void) {
     struct timespec ts;
@@ -122,4 +126,30 @@ bool os_temp_file(char *path) {
     int fd = mkstemp(path);
     if (fd >= 0) close(fd);
     return fd >= 0;
+}
+
+bool os_process_usage(OsUsage *out) {
+    *out = (OsUsage){0};
+    struct rusage ru;
+    if (getrusage(RUSAGE_SELF, &ru) != 0) return false;
+    out->cpu_ns = ((u64)ru.ru_utime.tv_sec + (u64)ru.ru_stime.tv_sec) * 1000000000ull +
+                  ((u64)ru.ru_utime.tv_usec + (u64)ru.ru_stime.tv_usec) * 1000ull;
+#ifdef __APPLE__
+    // The physical footprint, as Activity Monitor's "Memory" column: resident
+    // size would count shared libraries and leave out compressed pages.
+    task_vm_info_data_t vm;
+    mach_msg_type_number_t count = TASK_VM_INFO_COUNT;
+    if (task_info(mach_task_self(), TASK_VM_INFO, (task_info_t)&vm, &count) != KERN_SUCCESS)
+        return false;
+    out->memory = vm.phys_footprint;
+#else
+    FILE *f = fopen("/proc/self/statm", "r");
+    if (!f) return false;
+    unsigned long long size = 0, resident = 0;
+    int got = fscanf(f, "%llu %llu", &size, &resident);
+    fclose(f);
+    if (got != 2) return false;
+    out->memory = (u64)resident * (u64)sysconf(_SC_PAGESIZE);
+#endif
+    return true;
 }

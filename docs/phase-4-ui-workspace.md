@@ -128,7 +128,25 @@ what an item does and its keys.
 | --- | --- |
 | Left | Sidebar; file tree; git panel; find in project; language servers (what each is doing, its log, restart); errors and warnings of the project, opening the Problems tab |
 | Middle | The last message, or the problem on the cursor's line (a click goes to the next one), or what the language server is doing, or the file's path |
-| Right | Branch (switch); line and column (go to line); language (choose another for this file, until it is closed); terminal; frame meter |
+| Right | Branch (switch); line and column (go to line); language (choose another for this file, until it is closed); terminal; CPU and memory; frame meter |
+
+**CPU and memory**, left of the frame meter, are Wye's own, sampled twice a second, with a
+graph of the last 30 seconds each. CPU is a percentage of one core, as Activity Monitor
+shows it, so it can pass 100% when several threads work. Its graph goes up to 100% or to
+the highest sample. Memory is the physical footprint on macOS (Activity Monitor's "Memory"
+column) and the resident size on Linux. Its graph is relative to the most it reached, so
+growth shows. Programs Wye started (language servers, terminals, agents) are not counted.
+`os_process_usage` in `platform/os.c` reads them; the meter is in `app/ui.c`.
+
+**Performance panel.** A click on either meter (or View > Performance) opens a panel above
+them with the last two minutes, one sample every half second, in four charts:
+- frame time, with the mean bar and the longest frame behind it, fainter, and the 8 ms budget
+  line; samples over the budget turn red;
+- frames drawn per second, which drops to a few when nothing moves;
+- CPU;
+- memory.
+Each chart shows the value now, the average and the peak, and its scale. A click on a meter
+again, Escape, or a click elsewhere closes it. Drawn by `perf_draw` in `app/status_bar.c`.
 
 A lit icon means its panel is open. The bolt is yellow while a server starts or waits, red when
 one could not be started.
@@ -229,6 +247,19 @@ dock of the files.
 A theme is `themes/<name>.json`: `{ "name": "...", "colors": { "background": "#1e2127", ... } }`
 with colors as `#rgb`, `#rrggbb` or `#rrggbbaa`. It starts from the dark theme and overrides
 the colors it names (27 are defined, listed in `workspace/config.h`).
+
+**Keystrokes.** `"keystrokes"` shows the keys being pressed over the window, as KeyCastr's
+default visualizer does: rounded bubbles (black at 80%, white text, 16 points) in a corner.
+A pause of half a second, or a key with Cmd or Ctrl, starts a new bubble. Each bubble fades
+2 s after its last key. The symbols are KeyCastr's, in its order: `⌃⌥⇧⌘`, then `↩ ⇥ ⇤ ⌫ ⌦ ⎋
+␣ ⇡ ⇣ ⇠ ⇢`. Outside macOS they are words ("Ctrl+Shift+P"). `mode` chooses what is shown:
+`"commands"` (keys with Cmd or Ctrl, the default), `"modified"` (any modifier) or `"all"`.
+`position` puts the bubbles in one of six places (`"bottom-left"`, `"top-center"`...) and
+`margin_x`/`margin_y` set the distance from the edges. Font size, timings, colors and mouse
+clicks are settings too; [settings.example.jsonc](settings.example.jsonc) lists them all.
+View > Toggle Keystrokes (Ctrl+Alt+Cmd+K, as in KeyCastr) shows or hides them until the
+setting changes. Only the keys pressed in Wye are shown, not those of other programs. Logic
+in `workspace/keycast.c` (tested), drawing in `app/keycast.c`.
 
 **Reload.** Saving one of these files from Wye applies it at once. Changes made by another
 program are picked up within a second.

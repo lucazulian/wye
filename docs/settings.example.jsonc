@@ -101,6 +101,29 @@
     "tree_indent_guides": true,         // a line under each open folder; default: true
     "restore_session": true,            // reopen the project's tabs; default: true
 
+    // --- Keystrokes ----------------------------------------------------------------
+
+    // The keys being pressed, drawn over the window as KeyCastr does, for
+    // screencasts and presentations. View > Toggle Keystrokes (Ctrl+Alt+Cmd+K)
+    // shows and hides them until this changes. `true` alone turns them on.
+    "keystrokes": {
+        "show": false,                  // default: false
+        "mode": "commands",             // "commands" (with Cmd or Ctrl), "modified" (any
+                                        // modifier) or "all" keys; default: "commands"
+        "position": "bottom-left",      // "bottom-left", "bottom-center", "bottom-right",
+                                        // "top-left", "top-center", "top-right"
+        "margin_x": 10,                 // points from the left or right edge; default: 10
+        "margin_y": 10,                 // points from the top or bottom edge; default: 10
+        "font_size": 16,                // points, 8 to 96; default: 16
+        "fade_delay": 2.0,              // seconds a bubble stays after its last key, 0.1 to
+                                        // 60; default: 2.0
+        "fade_duration": 0.2,           // seconds it takes to fade out, 0 to 10; default: 0.2
+        "keystroke_delay": 0.5,         // seconds: a longer pause starts a new bubble; default: 0.5
+        "mouse_clicks": false,          // clicks too; default: false
+        "background": "#000000cc",      // #rgb, #rrggbb or #rrggbbaa; default: black at 80%
+        "text": "#ffffff",              // default: white
+    },
+
     // --- Theme ---------------------------------------------------------------------
 
     // "wye-dark" (default), "wye-light", a file themes/<name>.json in the

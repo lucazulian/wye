@@ -1,6 +1,8 @@
 // Theme, text drawing and the frame-time meter.
 #include "app/app.h"
 
+#include "platform/os.h"
+
 #include <math.h>
 #include <stdio.h>
 
@@ -127,6 +129,9 @@ void meter_push(FrameMeter *m, f32 work_ms, f32 interval_ms) {
     m->head = (m->head + 1) % METER_SAMPLES;
     if (m->count < METER_SAMPLES) m->count++;
     m->interval_sum_ms += interval_ms;
+    m->period_frames++;
+    m->period_work_ms += work_ms;
+    m->period_max_ms = MAX(m->period_max_ms, work_ms);
     if (++m->frames_since_refresh >= 12 || m->shown_fps == 0) {
         // Show the average over the window, not a flickering instant value.
         f32 sum = 0;
@@ -137,6 +142,81 @@ void meter_push(FrameMeter *m, f32 work_ms, f32 interval_ms) {
         m->frames_since_refresh = 0;
         m->interval_sum_ms = 0;
     }
+}
+
+bool usage_sample(UsageMeter *u, FrameMeter *frames, u64 now_ns) {
+    if (u->last_ns && now_ns - u->last_ns < (u64)(USAGE_PERIOD_S * 1e9)) return false;
+    OsUsage now;
+    if (!os_process_usage(&now)) return false;
+    if (u->last_ns) {
+        f64 wall = (f64)(now_ns - u->last_ns);
+        f64 cpu = now.cpu_ns > u->last_cpu_ns ? (f64)(now.cpu_ns - u->last_cpu_ns) : 0;
+        u->cpu[u->head] = (f32)(cpu / wall * 100.0);
+        u->memory[u->head] = (f32)((f64)now.memory / (1024.0 * 1024.0));
+        u32 n = frames->period_frames;
+        u->fps[u->head] = (f32)((f64)n / (wall / 1e9));
+        u->frame_ms[u->head] = n ? frames->period_work_ms / (f32)n : 0;
+        u->frame_max_ms[u->head] = frames->period_max_ms;
+        u->head = (u->head + 1) % USAGE_HISTORY;
+        if (u->count < USAGE_HISTORY) u->count++;
+    }
+    frames->period_frames = 0;
+    frames->period_work_ms = frames->period_max_ms = 0;
+    u->last_ns = now_ns;
+    u->last_cpu_ns = now.cpu_ns;
+    return true;
+}
+
+f32 usage_at(const UsageMeter *u, const f32 *series, u32 n, u32 i) {
+    return series[(u->head + USAGE_HISTORY - n + i) % USAGE_HISTORY];
+}
+
+// The last USAGE_SAMPLES samples, one bar each, oldest on the left, scaled to `full`.
+static void sparkline(Renderer *r, const UsageMeter *u, const f32 *values, f32 full, f32 x,
+                      f32 base, f32 h, f32 bar_w, Color c) {
+    u32 n = MIN(u->count, USAGE_SAMPLES);
+    for (u32 i = 0; i < n; i++) {
+        f32 v = usage_at(u, values, n, i);
+        f32 bh = MAX(1, roundf(h * CLAMP(v / full, 0.04f, 1.0f)));
+        gfx_rect(r, (RectF){x + (f32)(USAGE_SAMPLES - n + i) * bar_w, base - bh, bar_w, bh}, c);
+    }
+}
+
+f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale) {
+    if (!u->count) return right;
+    FontMetrics fm = fontset_metrics(fonts);
+    f32 pad = roundf(6 * scale);
+    f32 bar_w = MAX(1, roundf(scale * 0.75f));
+    f32 graph_w = bar_w * USAGE_SAMPLES;
+    f32 cpu = usage_at(u, u->cpu, 1, 0), mem = usage_at(u, u->memory, 1, 0);
+    char cpu_label[32], mem_label[32];
+    int nc = snprintf(cpu_label, sizeof cpu_label, "CPU %.0f%%", (double)cpu);
+    int nm = mem >= 1024 ? snprintf(mem_label, sizeof mem_label, "RAM %.2f GB", (double)mem / 1024)
+                         : snprintf(mem_label, sizeof mem_label, "RAM %.0f MB", (double)mem);
+    Str cs = {cpu_label, (usize)nc}, ms = {mem_label, (usize)nm};
+    f32 cw = ceilf(fontset_shape(fonts, cs)->width), mw = ceilf(fontset_shape(fonts, ms)->width);
+    f32 w = cw + mw + 2 * graph_w + 6 * pad;
+    f32 h = fm.line_height + pad;
+    f32 x = right - w, y = top;
+    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, roundf(5 * scale), MAX(1, roundf(scale)),
+                    g_theme.panel_border);
+    f32 baseline = y + pad * 0.5f + fm.baseline, base = y + h - pad, gh = h - 2 * pad;
+    // CPU on a scale of one core, or of the highest sample when more were busy.
+    f32 cpu_full = 100, mem_full = 1;
+    for (u32 i = 0, n = MIN(u->count, USAGE_SAMPLES); i < n; i++) {
+        cpu_full = MAX(cpu_full, usage_at(u, u->cpu, n, i));
+        mem_full = MAX(mem_full, usage_at(u, u->memory, n, i));
+    }
+    f32 cx = x + pad;
+    draw_text(r, fonts, cs, cx, baseline, cpu >= 90 ? g_theme.warn : g_theme.text, x, x + w);
+    cx += cw + pad;
+    sparkline(r, u, u->cpu, cpu_full, cx, base, gh, bar_w, g_theme.accent);
+    cx += graph_w + 2 * pad;
+    draw_text(r, fonts, ms, cx, baseline, g_theme.text, x, x + w);
+    cx += mw + pad;
+    // Memory relative to the most it reached, so growth shows.
+    sparkline(r, u, u->memory, mem_full, cx, base, gh, bar_w, color_alpha(g_theme.good, 0.9f));
+    return x;
 }
 
 f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale,

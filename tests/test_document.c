@@ -43,6 +43,18 @@ TEST(process_spawn_detached) {
     arena_free(a);
 }
 
+TEST(os_process_usage) {
+    OsUsage before, after;
+    CHECK(os_process_usage(&before));
+    CHECK(before.memory > MB(1)); // a running test program uses more than that
+    // Some work, so the processor time moves.
+    volatile u64 x = 0;
+    u64 start = os_now_ns();
+    while (os_now_ns() - start < 30000000ull) x += start;
+    CHECK(os_process_usage(&after));
+    CHECK(after.cpu_ns > before.cpu_ns);
+}
+
 TEST(os_file_roundtrip) {
     Arena *a = arena_new(0);
     char *path = temp_path(a, "os.txt");

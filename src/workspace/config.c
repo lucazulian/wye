@@ -46,6 +46,7 @@ void settings_default(Settings *s) {
     s->file_icon_colors = true;
     s->inline_blame = true;
     s->tree_indent_guides = true;
+    keycast_settings_default(&s->keystrokes);
     s->cursor_blink = true;
     s->cursor_width = 1.5f;
     s->ui_row_padding = 4;
@@ -56,6 +57,34 @@ void settings_default(Settings *s) {
     s->show_status_bar = true;
     s->scrollbar_width = 0;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
+}
+
+static bool parse_color(Str s, u32 *out);
+
+// "keystrokes": true, or { "show": true, "mode": "all", "position": "top-right", ... }
+static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
+    if (v && v->type == JSON_BOOL) k->show = v->boolean;
+    if (!v || v->type != JSON_OBJECT) return;
+    k->show = json_bool(json_get(v, "show"), k->show);
+    k->mouse = json_bool(json_get(v, "mouse_clicks"), k->mouse);
+    Str mode = json_str(json_get(v, "mode"), S(""));
+    static const char *const modes[] = {"commands", "modified", "all"};
+    for (u8 i = 0; i < ARRAY_LEN(modes); i++)
+        if (str_eq(mode, str_from_cstr(modes[i]))) k->mode = i;
+    Str position = json_str(json_get(v, "position"), S(""));
+    for (u8 i = 0; i < KEYCAST_POSITION_COUNT; i++)
+        if (str_eq(position, str_from_cstr(k_keycast_positions[i]))) k->position = i;
+    k->margin_x = (f32)CLAMP(json_num(json_get(v, "margin_x"), k->margin_x), 0, 2000);
+    k->margin_y = (f32)CLAMP(json_num(json_get(v, "margin_y"), k->margin_y), 0, 2000);
+    k->font_size = (f32)CLAMP(json_num(json_get(v, "font_size"), k->font_size), 8, 96);
+    k->fade_delay = (f32)CLAMP(json_num(json_get(v, "fade_delay"), k->fade_delay), 0.1, 60);
+    k->fade_duration =
+        (f32)CLAMP(json_num(json_get(v, "fade_duration"), k->fade_duration), 0, 10);
+    k->keystroke_delay =
+        (f32)CLAMP(json_num(json_get(v, "keystroke_delay"), k->keystroke_delay), 0, 10);
+    u32 color;
+    if (parse_color(json_str(json_get(v, "background"), S("")), &color)) k->background = color;
+    if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
 }
 
 // "font_features": { "calt": false, "ss01": true, "cv05": 2 } or "calt=0,ss01";
@@ -107,6 +136,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->tab_icons = json_bool(json_get(root, "tab_icons"), s->tab_icons);
     s->tree_indent_guides =
         json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
+    read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
     JsonValue *font = json_get(root, "font");
     if (font && font->type == JSON_STRING) copy_str(s->font, sizeof s->font, font->string);
     JsonValue *fallbacks = json_get(root, "font_fallbacks");

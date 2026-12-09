@@ -17,6 +17,7 @@
 //   agent.c        inline completions and the agent panel
 //   extensions.c   extensions: languages, themes and commands added at run time
 //   ui.c           theme, text drawing, frame-time meter
+//   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -167,9 +168,31 @@ typedef struct FrameMeter {
     f32 shown_work_ms, shown_fps; // refreshed a few times per second
     u32 frames_since_refresh;
     f64 interval_sum_ms;
+    // Since the last usage sample: how many frames, their total and longest time.
+    u32 period_frames;
+    f32 period_work_ms, period_max_ms;
 } FrameMeter;
 
 void meter_push(FrameMeter *m, f32 work_ms, f32 interval_ms);
+
+// What the application itself uses, sampled twice a second: the status bar
+// shows the last half minute, the performance panel all of it.
+#define USAGE_SAMPLES 60
+#define USAGE_HISTORY 240
+#define USAGE_PERIOD_S 0.5
+typedef struct UsageMeter {
+    f32 cpu[USAGE_HISTORY];    // percent of one core; above 100 with several threads busy
+    f32 memory[USAGE_HISTORY]; // megabytes
+    f32 fps[USAGE_HISTORY];    // frames drawn per second: few when nothing moves
+    f32 frame_ms[USAGE_HISTORY], frame_max_ms[USAGE_HISTORY]; // mean and longest frame
+    u32 head, count; // ring over USAGE_HISTORY
+    u64 last_ns, last_cpu_ns;
+} UsageMeter;
+// Takes a sample when half a second has passed; returns whether it did.
+bool usage_sample(UsageMeter *u, FrameMeter *frames, u64 now_ns);
+// The i-th of the last n samples (0 the oldest of them); n <= count.
+f32 usage_at(const UsageMeter *u, const f32 *series, u32 n, u32 i);
+f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale);
 // Draws the meter with its top-right corner at (right, top).
 // Returns its left edge.
 f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale,
@@ -595,6 +618,14 @@ struct App {
     struct Agent *agent;     // agent.c
     struct Extensions *ext;  // extensions.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
+    struct {
+        Keycast state;
+        bool on;
+        u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
+    } keycast;
+    UsageMeter usage;
+    bool perf_open;  // the performance panel above the status bar
+    RectF perf_rect; // of the last frame
 
     Array(char *) recent;  // project folders, the latest first
     char *pending_project; // a folder to switch to at the next tick
@@ -729,6 +760,9 @@ void status_bar_draw(App *app);
 void status_bar_draw_tip(App *app);
 void status_bar_click(App *app, f32 x, f32 y);
 void status_bar_mouse_move(App *app, f32 x, f32 y);
+void perf_draw(App *app);                          // the performance panel, when open
+bool perf_mouse_down(App *app, f32 x, f32 y);      // true when the click was its own
+void perf_toggle(App *app);
 enum { STATUS_FILES, STATUS_GIT, STATUS_SERVERS };
 // Shows a side panel and gives it the keyboard; when it has it already, the
 // keyboard goes back to the editor. The panels' own "…-panel" actions use it.
@@ -930,6 +964,14 @@ void markdown_view_free(Tab *t);
 // Switches a tab between the text and how it reads, staying at the same place.
 void markdown_toggle(App *app, Tab *t);
 void markdown_shutdown(void);
+
+// keycast.c
+void keycast_key_event(App *app, u32 mods, u32 key);
+void keycast_mouse_event(App *app, u32 mods, u32 button);
+void keycast_tick_app(App *app);
+void keycast_draw(App *app); // over everything else
+void keycast_toggle(App *app);
+void keycast_shutdown(void); // frees its font, before the fonts it shares an atlas with
 
 // about.c
 void act_about(App *app, int a, int b);
