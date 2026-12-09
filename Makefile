@@ -7,7 +7,7 @@
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
-#   make smoke-preview  the image viewer and the Markdown preview
+#   make smoke-preview  the image viewer, the Markdown preview and the SVG preview
 #   make smoke-search  a replacement across 20 files, reviewed in one tab
 #   make smoke-terminal  a shell, vi and a task in the dock
 #   make smoke-git  staging, commits and branches on a temporary repository
@@ -133,16 +133,31 @@ smoke-menus: debug
 		&& echo "smoke-menus: ok"
 
 SMOKE_PREVIEW := build/smoke-preview
+# A square of one color, and four pixels of that color in a row as a screenshot holds them
+# (blue, green, red, alpha, in hexadecimal): the preview of the SVG is looked for in two
+# screenshots, which must be newer than the picture copied for the run.
+SMOKE_SVG := <svg xmlns="http://www.w3.org/2000/svg" width="120" height="120"><rect width="120" height="120" fill="\#%s"/></svg>\n
+SMOKE_RED := 0000ffff0000ffff0000ffff0000ffff
+SMOKE_GREEN := 00ff00ff00ff00ff00ff00ff00ff00ff
+SMOKE_HEX = od -An -v -tx1 $(SMOKE_PREVIEW)/svg-$(1).bmp | tr -d ' \n'
 smoke-preview: debug
 	@mkdir -p $(SMOKE_PREVIEW)/project $(SMOKE_PREVIEW)/config
 	@cp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
 	@printf -- '- [ ] one\n- [ ] two\n' > $(SMOKE_PREVIEW)/project/notes.md
+	@printf '$(SMOKE_SVG)' ff0000 >$(SMOKE_PREVIEW)/project/shape.svg
 	@rm -f $(SMOKE_PREVIEW)/project/copied.txt
 	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_PREVIEW)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script tests/app/preview.script $(SMOKE_PREVIEW)/project
 	@cmp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
 	@printf -- 'one\ntwo\nthree' | cmp - $(SMOKE_PREVIEW)/project/copied.txt
-	@printf -- '# Title\n\n- [x] one\n- [ ] two\n- [ ] three\n' | cmp - $(SMOKE_PREVIEW)/project/notes.md \
+	@printf -- '# Title\n\n- [x] one\n- [ ] two\n- [ ] three\n' | cmp - $(SMOKE_PREVIEW)/project/notes.md
+	@printf '$(SMOKE_SVG)' 00ff00 | cmp - $(SMOKE_PREVIEW)/project/shape.svg
+	@test $(SMOKE_PREVIEW)/svg-before.bmp -nt $(SMOKE_PREVIEW)/project/picture.png
+	@test $(SMOKE_PREVIEW)/svg-after.bmp -nt $(SMOKE_PREVIEW)/project/picture.png
+	@$(call SMOKE_HEX,before) | grep -q $(SMOKE_RED)
+	@! $(call SMOKE_HEX,before) | grep -q $(SMOKE_GREEN)
+	@$(call SMOKE_HEX,after) | grep -q $(SMOKE_GREEN)
+	@! $(call SMOKE_HEX,after) | grep -q $(SMOKE_RED) \
 		&& echo "smoke-preview: ok"
 
 # Phase 7's exit criterion.

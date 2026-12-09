@@ -1,5 +1,6 @@
-// Tabs that show something instead of text to edit: image files here, and
-// Markdown as it reads in markdown_view.c. Also the cache of decoded images.
+// Tabs that show something instead of text to edit: image files here, SVG files as the
+// picture their text draws, and Markdown as it reads in markdown_view.c. Also the cache of
+// decoded images.
 #include "app/app.h"
 
 #include "platform/os.h"
@@ -17,16 +18,28 @@ static f32 px(const App *app, f32 points) {
     return roundf(points * app->scale);
 }
 
+static bool has_extension(const char *path, const char *ext) {
+    const char *dot = strrchr(path, '.');
+    usize n = strlen(ext), k = 0;
+    while (dot && k < n && (dot[k] | 32) == (ext[k] | 32)) k++;
+    return dot && k == n && !dot[n];
+}
+
 bool preview_is_image(const char *path) {
     static const char *const kinds[] = {".png", ".jpg",  ".jpeg", ".gif",  ".webp", ".bmp",
                                         ".tif", ".tiff", ".ico",  ".heic", ".icns", ".avif"};
-    const char *dot = strrchr(path, '.');
-    for (usize i = 0; dot && i < ARRAY_LEN(kinds); i++) {
-        usize n = strlen(kinds[i]), k = 0;
-        while (k < n && (dot[k] | 32) == (kinds[i][k] | 32)) k++;
-        if (k == n && !dot[n]) return true;
-    }
+    for (usize i = 0; i < ARRAY_LEN(kinds); i++)
+        if (has_extension(path, kinds[i])) return true;
     return false;
+}
+
+// An SVG is text to edit first; the picture is its preview.
+bool preview_is_svg(const OpenDoc *od) {
+    return od->doc && od->path && !od->multi && has_extension(od->path, ".svg");
+}
+
+TabKind preview_kind(const OpenDoc *od) {
+    return preview_is_svg(od) ? TAB_IMAGE : TAB_MARKDOWN;
 }
 
 // --- images -------------------------------------------------------------------------
@@ -34,42 +47,60 @@ bool preview_is_image(const char *path) {
 typedef struct ImageJob {
     App *app;
     char *path;
+    bool from_text;
+    Arena *arena; // holds the text, for an image drawn from a document
+    Str text;
     u8 *pixels;
     int w, h;
 } ImageJob;
 
-static Image *find_image(App *app, const char *path) {
-    for (usize i = 0; i < app->images.len; i++)
-        if (!strcmp(app->images.items[i]->path, path)) return app->images.items[i];
+static Image *find_image(App *app, const char *path, bool from_text) {
+    for (usize i = 0; i < app->images.len; i++) {
+        Image *im = app->images.items[i];
+        if (im->from_text == from_text && !strcmp(im->path, path)) return im;
+    }
     return NULL;
 }
 
 static void image_done(void *arg) {
     ImageJob *job = arg;
-    Image *im = find_image(job->app, job->path);
+    Image *im = find_image(job->app, job->path, job->from_text);
     if (im) {
         u32 tex =
             job->pixels ? gfx_texture_new(job->app->renderer, job->pixels, job->w, job->h) : 0;
-        gfx_texture_free(job->app->renderer, im->texture);
-        im->texture = tex;
-        im->w = tex ? job->w : 0;
-        im->h = tex ? job->h : 0;
-        im->state = tex ? IMAGE_READY : IMAGE_FAILED;
+        im->busy = false;
+        if (!tex && im->from_text && im->state == IMAGE_READY) {
+            // Text being typed is often not an SVG for a moment: keep what it last drew.
+            im->stale = true;
+        } else {
+            gfx_texture_free(job->app->renderer, im->texture);
+            im->texture = tex;
+            im->w = tex ? job->w : 0;
+            im->h = tex ? job->h : 0;
+            im->state = tex ? IMAGE_READY : IMAGE_FAILED;
+            im->stale = false;
+        }
         job->app->image_revision++;
         job->app->dirty = true;
     }
     free(job->pixels);
     free(job->path);
+    if (job->arena) arena_free(job->arena);
     free(job);
 }
 
 static void image_work(void *arg) {
     ImageJob *job = arg;
-    Arena *arena = arena_new(0);
-    Str data;
-    if (os_file_info(job->path).size <= IMAGE_MAX_BYTES && os_read_file(arena, job->path, &data))
-        job->pixels = platform_decode_image(data, &job->w, &job->h);
-    arena_free(arena);
+    if (job->from_text) {
+        job->pixels = platform_decode_image(job->text, &job->w, &job->h);
+    } else {
+        Arena *arena = arena_new(0);
+        Str data;
+        if (os_file_info(job->path).size <= IMAGE_MAX_BYTES &&
+            os_read_file(arena, job->path, &data))
+            job->pixels = platform_decode_image(data, &job->w, &job->h);
+        arena_free(arena);
+    }
     pool_post_main(job->app->pool, image_done, job);
 }
 
@@ -88,16 +119,48 @@ static void load(App *app, Image *im) {
     pool_submit(app->pool, image_work, job);
 }
 
+static Image *image_new(App *app, const char *path, bool from_text) {
+    Image *im = calloc(1, sizeof *im);
+    ASSERT(im);
+    im->path = strdup(path);
+    im->from_text = from_text;
+    // The platform decoder draws an SVG at twice its size, so it stays sharp when zoomed.
+    im->density = has_extension(path, ".svg") ? 2 : 1;
+    array_push(&app->images, im);
+    return im;
+}
+
 const Image *image_get(App *app, const char *path) {
-    Image *im = find_image(app, path);
+    Image *im = find_image(app, path, false);
     if (!im) {
-        im = calloc(1, sizeof *im);
-        ASSERT(im);
-        im->path = strdup(path);
-        array_push(&app->images, im);
+        im = image_new(app, path, false);
         load(app, im);
     }
     im->used_ns = app->now_ns;
+    return im;
+}
+
+const Image *image_get_text(App *app, const char *path, const Rope *text, u64 version) {
+    Image *im = find_image(app, path, true);
+    if (!im) {
+        im = image_new(app, path, true);
+        im->text_version = version + 1; // not drawn yet
+    }
+    im->used_ns = app->now_ns;
+    // One decode at a time: the text typed meanwhile is drawn when it is done.
+    if (!im->busy && im->text_version != version) {
+        im->busy = true;
+        im->text_version = version;
+        im->bytes = rope_len(text);
+        ImageJob *job = calloc(1, sizeof *job);
+        ASSERT(job);
+        job->app = app;
+        job->path = strdup(path);
+        job->from_text = true;
+        job->arena = arena_new(0);
+        if (im->bytes <= IMAGE_MAX_BYTES) job->text = rope_to_str(text, job->arena);
+        pool_submit(app->pool, image_work, job);
+    }
     return im;
 }
 
@@ -116,7 +179,7 @@ void images_tick(App *app) {
         if (app->now_ns - im->used_ns > UNUSED_NS) {
             image_free(app, im);
             array_remove(&app->images, i);
-        } else if (os_file_info(im->path).mtime_ns != im->mtime_ns) {
+        } else if (!im->from_text && os_file_info(im->path).mtime_ns != im->mtime_ns) {
             load(app, im); // the old picture stays until the new one is ready
         }
     }
@@ -131,11 +194,28 @@ void images_shutdown(App *app) {
 // Opens at its real size, or reduced to fit. A picture's pixel is a point at
 // 100%, as in a browser.
 
+// The size in points, which is what 100% shows.
+static f32 points_w(const Image *im) {
+    return (f32)im->w / (f32)MAX(im->density, 1);
+}
+static f32 points_h(const Image *im) {
+    return (f32)im->h / (f32)MAX(im->density, 1);
+}
+
 static f32 fit_zoom(const App *app, const Image *im, RectF area) {
     f32 room = px(app, 32);
-    f32 x = (area.w - room) / ((f32)im->w * app->scale);
-    f32 y = (area.h - room) / ((f32)im->h * app->scale);
+    f32 x = (area.w - room) / (points_w(im) * app->scale);
+    f32 y = (area.h - room) / (points_h(im) * app->scale);
     return CLAMP(MIN(x, y), 0.01f, 1.0f);
+}
+
+// What an image tab shows: the file, or for an SVG the text as it is now, saved or not.
+static const Image *tab_image(App *app, Tab *t) {
+    if (preview_is_svg(t->od)) {
+        const Buffer *buf = t->od->doc->buf;
+        return image_get_text(app, t->od->path, buf_text(buf), (u64)buf_text_edit_count(buf));
+    }
+    return image_get(app, t->od->path);
 }
 
 static f32 zoom_of(App *app, Tab *t, const Image *im, RectF area) {
@@ -144,7 +224,7 @@ static f32 zoom_of(App *app, Tab *t, const Image *im, RectF area) {
 
 // Zooms keeping the point under (x, y) where it is.
 static void zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y) {
-    const Image *im = image_get(app, t->od->path);
+    const Image *im = tab_image(app, t);
     if (im->state != IMAGE_READY) return;
     RectF area = t->view.area;
     f32 old = zoom_of(app, t, im, area);
@@ -163,17 +243,18 @@ static void draw_message(App *app, RectF area, Str text) {
 }
 
 static void draw_image_tab(App *app, Tab *t, RectF area) {
-    const Image *im = image_get(app, t->od->path);
+    const Image *im = tab_image(app, t);
     if (im->state != IMAGE_READY) {
         draw_message(app, area,
                      im->state == IMAGE_LOADING ? S("loading...")
+                     : im->from_text            ? S("this SVG cannot be drawn")
                                                 : S("this image cannot be shown"));
         return;
     }
     Renderer *r = app->renderer;
     f32 zoom = zoom_of(app, t, im, area);
-    f32 w = MAX(roundf((f32)im->w * zoom * app->scale), 1);
-    f32 h = MAX(roundf((f32)im->h * zoom * app->scale), 1);
+    f32 w = MAX(roundf(points_w(im) * zoom * app->scale), 1);
+    f32 h = MAX(roundf(points_h(im) * zoom * app->scale), 1);
     // Never so far that the picture is lost.
     f32 mx = MAX((w + area.w) * 0.5f - px(app, 40), 0),
         my = MAX((h + area.h) * 0.5f - px(app, 40), 0);
@@ -204,10 +285,12 @@ static void draw_image_tab(App *app, Tab *t, RectF area) {
 void preview_status(App *app, Tab *t, char *out, usize cap) {
     out[0] = 0;
     if (t->kind != TAB_IMAGE) return;
-    const Image *im = image_get(app, t->od->path);
+    const Image *im = tab_image(app, t);
     if (im->state == IMAGE_READY)
-        snprintf(out, cap, "%d x %d   %.1f KB   %.0f%%", im->w, im->h, (f64)im->bytes / 1024,
-                 (f64)(zoom_of(app, t, im, t->view.area) * 100));
+        snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im),
+                 (f64)points_h(im), (f64)im->bytes / 1024,
+                 (f64)(zoom_of(app, t, im, t->view.area) * 100),
+                 im->stale ? "   the text has an error: an earlier picture" : "");
 }
 
 // --- what both kinds share ------------------------------------------------------------
@@ -272,7 +355,21 @@ static bool is_markdown(const Tab *t) {
 }
 
 bool preview_available_for(const Tab *t) {
+    if (preview_is_svg(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_IMAGE;
     return t->kind == TAB_MARKDOWN || (t->kind == TAB_TEXT && is_markdown(t));
+}
+
+// An SVG between its text and its picture, in the same tab.
+static void svg_toggle(App *app, Tab *t) {
+    if (t->kind == TAB_TEXT) {
+        t->kind = TAB_IMAGE;
+        t->zoom = 0; // fit
+        t->pan_x = t->pan_y = 0;
+    } else {
+        t->kind = TAB_TEXT;
+        t->view.seen_revision = editor_revision(t->ed); // the cursor stays where it was
+    }
+    app->dirty = true;
 }
 
 bool preview_available(App *app) {
@@ -286,11 +383,13 @@ void act_preview(App *app, int what, int b) {
     if (!t) return;
     if (what == PREVIEW_OPEN || what == PREVIEW_OPEN_SIDE) {
         if (!preview_available(app))
-            app_set_status(app, "only Markdown files have a preview");
-        else if (what == PREVIEW_OPEN || t->kind == TAB_MARKDOWN)
-            markdown_toggle(app, t);
-        else
+            app_set_status(app, "only Markdown and SVG files have a preview");
+        else if (what == PREVIEW_OPEN_SIDE && t->kind == TAB_TEXT)
             app_open_preview(app, t);
+        else if (preview_is_svg(t->od))
+            svg_toggle(app, t);
+        else
+            markdown_toggle(app, t);
         return;
     }
     if (t->kind == TAB_IMAGE) {

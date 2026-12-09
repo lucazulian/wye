@@ -156,8 +156,8 @@ static const MenuDef k_bar[] = {
     {2, "Move Tab Right", "move-tab-right"},
     {2, "Move Tab to Next Pane", "move-tab-to-next-pane"},
     {1, "-", NULL},
-    {1, "Markdown Preview", "markdown-preview"},
-    {1, "Markdown Preview to the Side", "markdown-preview-to-the-side"},
+    {1, "Preview", "markdown-preview"},
+    {1, "Preview to the Side", "markdown-preview-to-the-side"},
     {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
@@ -309,7 +309,7 @@ static const RowDef k_editor_menu[] = {
     {"Copy", "copy"},
     {"Paste", "paste"},
     {"-", NULL},
-    {"Markdown Preview", "markdown-preview"},
+    {"Preview", "markdown-preview"},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
@@ -359,6 +359,21 @@ static const RowDef k_preview_menu[] = {
     {"-", NULL},
     {"Copy", "copy"},
     {"Select All", "select-all"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// An SVG's picture: the image's commands, and the way back to its text.
+static const RowDef k_svg_menu[] = {
+    {"Edit SVG", "markdown-preview"},
+    {"-", NULL},
+    {"Zoom In", "image-zoom-in"},
+    {"Zoom Out", "image-zoom-out"},
+    {"Actual Size", "image-actual-size"},
+    {"Fit to View", "image-fit"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
@@ -1024,6 +1039,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_MARKDOWN) {
         ctx_open(app, x, y, k_preview_menu, ARRAY_LEN(k_preview_menu));
+        return;
+    }
+    if (t->kind == TAB_IMAGE && preview_is_svg(t->od)) {
+        ctx_open(app, x, y, k_svg_menu, ARRAY_LEN(k_svg_menu));
         return;
     }
     if (t->kind == TAB_IMAGE) {
