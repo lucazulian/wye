@@ -1236,10 +1236,13 @@ TEST(predict_server_is_started_again_when_it_dies) {
     scratch_end(scratch);
 }
 
-// How many processes were started with this model.
+// How many processes were started with this model. The pattern is written so that it
+// does not match itself: the shell that runs this line has it among its own arguments,
+// and pgrep leaves its ancestors out only on some systems.
 static int servers_of(const char *model_path) {
     char command[400], line[64] = "";
-    snprintf(command, sizeof command, "pgrep -f -- '-m %s' | wc -l", model_path);
+    if (model_path[0] != '/') return -1;
+    snprintf(command, sizeof command, "pgrep -f -- '-m [/]%s' | wc -l", model_path + 1);
     FILE *f = popen(command, "r");
     if (!f) return -1;
     if (!fgets(line, sizeof line, f)) line[0] = 0;
