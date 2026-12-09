@@ -1,0 +1,102 @@
+# Phase 14: data sources, against tests/fake_pg.c. The Makefile writes the settings:
+# "dev" (read-only, its password from an environment variable), "ask" (no password: Wye
+# asks for it) and "scratch" (writable, production).
+action database-panel
+wait-db source dev [idle]
+# Enter on a source connects it; its database and its only schema open by themselves.
+action db-panel-activate
+wait-db source dev [connected]
+wait-db functions
+# Down to "tables", open it, down to "users", open the table.
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-expand
+wait-db users
+action db-panel-down
+action db-panel-activate
+wait-db grid public.users rows=500
+# The end of the first page asks for the second; the count is on demand.
+action grid-last-row
+wait-db grid public.users rows=1000
+# A full second page could have a third behind it: the end shows only when it is empty.
+action grid-last-row
+wait-db grid public.users rows=1000 complete
+action grid-count-rows
+wait-db count=1000
+db-state @DIR@/table.txt
+# The WHERE field.
+action grid-filter
+text id > 995
+key enter
+wait-db grid public.users rows=5 complete
+db-state @DIR@/filtered.txt
+# The DDL of the table, in a SQL tab of its own.
+action database-panel
+action db-show-ddl
+wait-for CREATE TABLE
+# The console of the source: a SQL file under the configuration folder.
+action database-panel
+action db-new-console
+text SELECT n FROM numbers;
+key cmd-enter
+wait-db grid result rows=500 suspended
+text \nSELECT 'notice';
+key cmd-enter
+wait-db a notice from the server
+# Completion from the catalog: the columns of the tables the statement names. The first
+# keys ask for the catalog's columns; once they are there the menu has them.
+text \nSELECT * FROM users WHERE em
+wait 500
+action complete
+key enter
+wait-for WHERE email
+text  IS NULL;
+# A read-only source refuses what writes, naming the setting.
+text \nUPDATE users SET email = NULL;
+key cmd-enter
+wait-db refused: UPDATE is not a statement that only reads
+# An error puts the cursor where the server says it is: X lands before the name.
+text \nSELECT * FROM missing_table;
+key cmd-enter
+wait-db 42P01
+text X
+wait-for FROM Xmissing_table
+key cmd-down
+# Stop cancels a statement that would take 30 s.
+text \nSELECT pg_sleep(30);
+key cmd-enter
+wait 500
+action db-stop
+wait-db 57014
+# The same file on a writable production source: a DELETE without WHERE asks, and so does
+# any write.
+action db-choose-source
+wait 200
+text scratch
+wait 200
+key enter
+text \nDELETE FROM users;
+key cmd-enter
+wait 200
+key down
+key enter
+wait-db scratch> DELETE FROM users  —  not run
+text \nUPDATE users SET email = NULL WHERE id = 1;
+key cmd-enter
+wait 200
+key enter
+wait-db UPDATE 0
+# A source without a password asks for one; what is typed is drawn as dots.
+action database-panel
+text ask
+action db-panel-activate
+wait 500
+shot @DIR@/password.bmp
+text smoke-pass
+key enter
+wait-db source ask [connected]
+action db-panel-escape
+db-state @DIR@/final.txt
+wait 200
+quit

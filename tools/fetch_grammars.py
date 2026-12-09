@@ -161,6 +161,14 @@ PACKAGES = {
         "j9V0Zh5bFoEu6ZLqbLAB+2+NWm/gsPkoKgtOf2Gbn6mikuJ5MyxMmKgwQvPIxPYC57tHcIj9oKaT4jBdN86R1Q==",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
     ),
+    # v0.3.13. The scanner reads PostgreSQL's dollar-quoted strings. Wye's folds, indents,
+    # outline and a few colors added to the highlight query are in queries/sql/.
+    "tree-sitter-sql": (
+        "DerekStride/tree-sitter-sql", "4cd7224bfcf1fee23227c4d626760341c9b26772",
+        "https://registry.npmjs.org/@derekstride/tree-sitter-sql/-/tree-sitter-sql-0.3.13.tgz",
+        "pjZ1JVLiVHE6NNKSDE9B/rYpSG4Bou30/S790ECPNNnbphbOd/y0gk9EfAMLCakqfU/bJIRGe2a2Mm1/ksBQew==",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
 }
 
 

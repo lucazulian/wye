@@ -20,6 +20,9 @@
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
+//   database.c     data sources: the Database panel, connections, passwords, the catalog
+//   grid.c         tables and query results as a grid, in panes and in the dock
+//   console.c      SQL consoles: running statements, safety questions, results, history
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -260,16 +263,20 @@ typedef enum TabKind {
     TAB_MARKDOWN, // the document as it reads
     TAB_IMAGE,
     TAB_TERMINAL, // only in the dock
+    TAB_GRID,     // a table or a query result (grid.c)
 } TabKind;
 
 typedef struct TermView TermView;
 
 typedef struct MarkdownView MarkdownView;
 
+typedef struct Grid Grid;
+
 typedef struct Tab {
     TabKind kind;
     MarkdownView *md;
     TermView *term;
+    Grid *grid;
     f32 zoom, pan_x, pan_y; // images; zoom 0 fits the picture to the pane
     bool panning;
     OpenDoc *od;
@@ -328,6 +335,7 @@ typedef enum Focus {
     FOCUS_AGENT,
     FOCUS_EXTENSIONS,
     FOCUS_OUTLINE,
+    FOCUS_DATABASE,
 } Focus;
 
 // What the sidebar shows.
@@ -339,6 +347,7 @@ typedef enum SidePanel {
     SIDE_AGENT,
     SIDE_EXTENSIONS,
     SIDE_OUTLINE,
+    SIDE_DATABASE,
     SIDE_COUNT
 } SidePanel;
 
@@ -421,6 +430,7 @@ typedef enum PickerKind {
     PICK_INPUT,           // free text (a line number, a file name)
     PICK_LIST,            // a prepared list that typing filters
     PICK_PROJECT_SYMBOLS, // asked of the language server as one types
+    PICK_SECRET,          // a password: typed into `secret`, drawn as dots, wiped once used
 } PickerKind;
 
 typedef struct PickItem {
@@ -446,6 +456,10 @@ typedef struct Picker {
     u32 preselect; // PICK_LIST: the item selected while nothing is typed
     PickAccept accept;
     bool free_text; // a list where what is typed can be an answer too
+    // PICK_SECRET: what is typed goes here and nowhere else (not into a Buffer, whose history
+    // would keep it); the answer gets it, and it is wiped as soon as the answer returns.
+    char secret[256];
+    u32 secret_len;
     Focus return_focus;
     RectF rect, list;
     f32 row_h;
@@ -642,6 +656,7 @@ struct App {
     struct Agent *agent;     // agent.c
     struct Extensions *ext;  // extensions.c
     struct Predict *predict; // predict.c
+    struct Database *db;     // database.c, grid.c, console.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
@@ -849,12 +864,14 @@ typedef enum UiIcon {
     UI_BUG,
     UI_PEOPLE,
     UI_SPARK,
-    UI_PUZZLE
+    UI_PUZZLE,
+    UI_DATABASE
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 
 // The language a document is treated as; NULL for plain text.
 const Language *app_doc_language(const App *app, const OpenDoc *od);
+void app_set_language(App *app, OpenDoc *od, const char *name); // by the language's name
 
 // menus.c: the keys of an action as the platform writes them, or "".
 void menus_keys(App *app, const char *action, char *out, usize cap);
@@ -1400,6 +1417,95 @@ bool ext_take_folder(App *app, const char *path);
 void ext_install_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
+
+// database.c: data sources (phase 14), the Database panel, connections and passwords.
+void database_init(App *app);
+void database_shutdown(App *app);
+// The person's settings ("data_sources"), and the project's .wye/data_sources.json once the
+// folder is trusted.
+void database_configure(App *app, const JsonValue *settings);
+void database_tick(App *app);
+void database_panel_draw(App *app, RectF area);
+void database_panel_click(App *app, const Event *ev);
+void database_panel_scroll(App *app, f64 dy);
+void database_panel_context(App *app, const Event *ev);
+// Typed text goes into the panel's filter while it has the keyboard.
+void database_type(App *app, Str text);
+bool database_enabled(App *app, const char *action);
+// The colour of the data source of a grid or a console, and whether it is a production one.
+bool database_tab_color(App *app, const Tab *t, Color *color, bool *production);
+// The panel, the active grid and the Output tab, as text (scripted tests).
+Str database_state_text(App *app, Arena *arena);
+void database_doc_dropped(App *app, OpenDoc *od);
+enum {
+    DB_PANEL,
+    DB_UP,
+    DB_DOWN,
+    DB_EXPAND,
+    DB_COLLAPSE,
+    DB_ACTIVATE,
+    DB_ERASE,
+    DB_ESCAPE,
+    DB_CONNECT,
+    DB_DISCONNECT,
+    DB_REFRESH,
+    DB_NEW_CONSOLE,
+    DB_OPEN_TABLE,
+    DB_SHOW_DDL,
+    DB_COPY_NAME,
+    DB_COPY_QUALIFIED,
+    DB_PROPERTIES,
+    DB_ADD_SOURCE,
+    DB_OUTPUT,
+};
+void act_database(App *app, int what, int b);
+
+// grid.c: a table or a query result as a grid (TAB_GRID).
+void grid_free(App *app, Tab *t);
+void grid_draw(App *app, Tab *t, RectF area, bool focused);
+void grid_mouse_down(App *app, Tab *t, const Event *ev);
+void grid_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void grid_mouse_up(App *app, Tab *t);
+void grid_scroll(App *app, Tab *t, const Event *ev);
+// The WHERE or ORDER BY field of a table grid while it has the keyboard, or NULL.
+Editor *grid_field(Tab *t);
+bool grid_enabled(App *app, const char *action);
+Str grid_state_text(App *app, Tab *t, Arena *arena);
+enum {
+    GRID_MOVE, // a: GridMotion, b: extend the selection
+    GRID_COPY, // b: GridFormat
+    GRID_SELECT_ALL,
+    GRID_VIEW_VALUE,
+    GRID_REFRESH,
+    GRID_COUNT_ROWS,
+    GRID_FETCH_ALL,
+    GRID_FILTER, // b: 0 WHERE, 1 ORDER BY
+    GRID_APPLY,  // the field's text
+    GRID_LEAVE,  // the field, back to the cells
+    GRID_NEXT_FIELD,
+};
+void act_grid(App *app, int what, int b);
+
+// console.c: SQL consoles and statements run from SQL files.
+enum {
+    CONSOLE_RUN,
+    CONSOLE_STOP,
+    CONSOLE_HISTORY,
+    CONSOLE_SOURCE,
+    CONSOLE_SCHEMA,
+};
+void act_console(App *app, int what, int b);
+bool console_enabled(App *app, const char *action);
+// Whether a document is SQL, where Cmd+Enter runs a statement.
+bool console_is_sql(App *app, const OpenDoc *od);
+// The status bar's segment for the active console ("dev · public"), or false.
+bool console_status_text(App *app, char *out, usize cap);
+// Completion from the catalog of the console's source. False when the document is not bound
+// to a data source; otherwise the items, in the arena, none while the catalog is being read.
+bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items, u32 *count);
+// Called once per loop (database_tick does).
+void console_tick(App *app);
+void console_shutdown(App *app);
 
 // panels.c
 void panels_layout(App *app);

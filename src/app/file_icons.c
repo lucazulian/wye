@@ -120,7 +120,7 @@ static const Rule k_extensions[] = {
     {ICON_video, "mp4 mov mkv webm avi m4v"},
     {ICON_font, "ttf otf ttc woff woff2"},
     {ICON_archive, "zip tar gz tgz bz2 xz zst 7z rar dmg iso"},
-    {ICON_database, "sql db sqlite sqlite3"},
+    {ICON_database, "sql psql pgsql db sqlite sqlite3"},
     {ICON_table, "csv tsv xls xlsx parquet"},
     {ICON_lean, "lean"},
     {ICON_docker, "dockerfile"},
@@ -309,11 +309,10 @@ f32 file_icon_draw(App *app, Str path, bool is_dir, bool open, f32 x, f32 y, f32
 }
 
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color) {
-    static const u8 icons[] = {ICON_ui_sidebar, ICON_ui_tree,  ICON_ui_branch,
-                               ICON_ui_search,  ICON_ui_bolt,  ICON_ui_error,
-                               ICON_ui_warning, ICON_ui_check, ICON_terminal,
-                               ICON_ui_bug,     ICON_ui_people, ICON_ui_spark,
-                               ICON_ui_puzzle};
+    static const u8 icons[] = {ICON_ui_sidebar, ICON_ui_tree,    ICON_ui_branch,  ICON_ui_search,
+                               ICON_ui_bolt,    ICON_ui_error,   ICON_ui_warning, ICON_ui_check,
+                               ICON_terminal,   ICON_ui_bug,     ICON_ui_people,  ICON_ui_spark,
+                               ICON_ui_puzzle,  ICON_ui_database};
     f32 size = roundf(app->settings.font_size * app->scale * 1.12f);
     draw_icon(app, icons[icon], box.x + (box.w - size) * 0.5f, box.y, box.h, color);
 }

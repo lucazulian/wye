@@ -18,8 +18,10 @@
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-ext  an extension brings a language and a command
+#   make smoke-db   the Database panel, a table and a SQL console against a scripted server
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
+#   make pg         check data sources against a real PostgreSQL started for the run
 #   make servers    download every language server Wye knows and try it
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
@@ -33,7 +35,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext lsp dap predict servers app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format clean
 
 all: debug
 
@@ -59,7 +61,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm; do \
+			dap net http wasm pg sql; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -328,6 +330,48 @@ smoke-ext: debug
 	@cmp $(EXT_RUN)/before.txt $(EXT_RUN)/removed.txt
 	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json \
 		&& echo "smoke-ext: ok"
+
+# Phase 14: the Database panel, a table, a SQL console and its safety questions, against
+# tests/fake_pg.c. The password is a placeholder the fake server asks for, not a secret; the
+# last check is that it was written into no file, the script that types it aside.
+smoke-db: debug
+	$(eval DB_RUN := $(CURDIR)/build/smoke-db/$(shell date +%s))
+	@mkdir -p $(DB_RUN)/project $(DB_RUN)/config $(DB_RUN)/trash
+	@sed "s|@DIR@|$(DB_RUN)|" tests/app/db.script > $(DB_RUN)/script
+	@build/debug/fake_pg --auth scram --password smoke-pass > $(DB_RUN)/port & pg=$$!; \
+	trap "kill $$pg" EXIT; \
+	for i in $$(seq 100); do test -s $(DB_RUN)/port && break; sleep 0.1; done; \
+	port=$$(cat $(DB_RUN)/port); \
+	printf '{ "inline_blame": false, "data_sources": {\n  "dev": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me", "password": "$$WYE_SMOKE_PG_PASSWORD", "color": "green" },\n  "ask": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me" },\n  "scratch": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me", "password": "$$WYE_SMOKE_PG_PASSWORD", "read_only": false, "production": true } } }\n' \
+		$$port $$port $$port > $(DB_RUN)/config/settings.json; \
+	PGPASSFILE=$(DB_RUN)/no-pgpass WYE_SMOKE_PG_PASSWORD=smoke-pass WYE_TRASH_DIR=$(DB_RUN)/trash \
+		WYE_CONFIG_DIR=$(DB_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(DB_RUN)/script $(DB_RUN)/project 2> $(DB_RUN)/errors.txt; \
+	cat $(DB_RUN)/errors.txt; test ! -s $(DB_RUN)/errors.txt
+	@grep -q '^grid public.users rows=1000 complete counted' $(DB_RUN)/table.txt
+	@grep -q '^count=1000$$' $(DB_RUN)/table.txt
+	@grep -q '	NULL	' $(DB_RUN)/table.txt
+	@grep -q '^grid public.users rows=5 complete' $(DB_RUN)/filtered.txt
+	@grep -q '^996	user996@example.com' $(DB_RUN)/filtered.txt
+	@grep -q '^source dev \[connected\]' $(DB_RUN)/final.txt
+	@grep -q '^source ask \[connected\]' $(DB_RUN)/final.txt
+	@grep -q 'dev> NOTICE: a notice from the server' $(DB_RUN)/final.txt
+	@grep -q 'refused: UPDATE is not a statement that only reads.*"read_only": false' $(DB_RUN)/final.txt
+	@grep -q 'ERROR 42P01: relation "missing_table" does not exist' $(DB_RUN)/final.txt
+	@grep -q 'ERROR 57014: canceling statement' $(DB_RUN)/final.txt
+	@grep -q 'scratch> DELETE FROM users  —  not run' $(DB_RUN)/final.txt
+	@grep -q 'scratch> UPDATE users SET email = NULL WHERE id = 1  —  UPDATE 0' $(DB_RUN)/final.txt
+	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
+	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
+		&& echo "smoke-db: ok"
+
+# Phase 14's exit criterion against a real PostgreSQL. Needs initdb, pg_ctl and postgres on
+# the PATH (Homebrew's postgresql@16 or later); the throwaway cluster of the last run is in
+# build/pg/cluster, removed at the start of the next. Takes a little over a minute.
+pg: debug
+	rm -rf build/pg/cluster
+	@mkdir -p build/pg
+	build/debug/pg_check $(CURDIR)/build/pg/cluster
 
 # Phase 6's exit criterion. Needs clangd; writes nothing but clangd's index in .cache.
 lsp: debug

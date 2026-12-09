@@ -1,5 +1,9 @@
-// FIPS 180-4.
+// FIPS 180-4; HMAC (RFC 2104), HKDF (RFC 5869) and PBKDF2 (RFC 8018) on top of it.
 #include "base/sha256.h"
+
+#include "base/secret.h"
+
+#include <string.h>
 
 static const u32 K[64] = {
     0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
@@ -77,4 +81,90 @@ void sha256_finish(Sha256 *s, char hex[65]) {
     for (int i = 0; i < 64; i++)
         hex[i] = "0123456789abcdef"[s->state[i / 8] >> (28 - i % 8 * 4) & 15];
     hex[64] = 0;
+}
+
+// --- HMAC, HKDF and PBKDF2 ------------------------------------------------------
+
+typedef struct Hmac {
+    Sha256 inner, outer;
+} Hmac;
+
+static void hmac_init(Hmac *h, const void *key, usize key_len) {
+    u8 block[64] = {0}, pad[64];
+    if (key_len > 64) {
+        Sha256 s;
+        sha256_init(&s);
+        sha256_update(&s, key, key_len);
+        sha256_final(&s, block);
+    } else if (key_len) {
+        memcpy(block, key, key_len);
+    }
+    for (int i = 0; i < 64; i++) pad[i] = block[i] ^ 0x36;
+    sha256_init(&h->inner);
+    sha256_update(&h->inner, pad, 64);
+    for (int i = 0; i < 64; i++) pad[i] = block[i] ^ 0x5c;
+    sha256_init(&h->outer);
+    sha256_update(&h->outer, pad, 64);
+    crypto_wipe(block, sizeof block);
+    crypto_wipe(pad, sizeof pad);
+}
+
+static void hmac_final(Hmac *h, u8 out[32]) {
+    u8 digest[32];
+    sha256_final(&h->inner, digest);
+    sha256_update(&h->outer, digest, 32);
+    sha256_final(&h->outer, out);
+}
+
+void hmac_sha256(u8 out[32], const void *key, usize key_len, const void *data, usize len) {
+    Hmac h;
+    hmac_init(&h, key, key_len);
+    if (len) sha256_update(&h.inner, data, len);
+    hmac_final(&h, out);
+}
+
+void hkdf_sha256(u8 *out, usize out_len, const void *salt, usize salt_len, const void *ikm,
+                 usize ikm_len, const void *info, usize info_len) {
+    ASSERT(out_len <= 255 * 32);
+    u8 prk[32], block[32];
+    hmac_sha256(prk, salt, salt_len, ikm, ikm_len);
+    usize done = 0;
+    for (u8 n = 1; done < out_len; n++) {
+        Hmac h;
+        hmac_init(&h, prk, 32);
+        if (n > 1) sha256_update(&h.inner, block, 32);
+        if (info_len) sha256_update(&h.inner, info, info_len);
+        sha256_update(&h.inner, &n, 1);
+        hmac_final(&h, block);
+        usize take = MIN(out_len - done, 32);
+        memcpy(out + done, block, take);
+        done += take;
+    }
+    crypto_wipe(prk, sizeof prk);
+    crypto_wipe(block, sizeof block);
+}
+
+void pbkdf2_sha256(u8 out[32], const void *password, usize password_len, const void *salt,
+                   usize salt_len, u32 iterations) {
+    // One block of output is all SCRAM-SHA-256 needs: U1 = HMAC(P, S || INT(1)), then each
+    // U(i) = HMAC(P, U(i-1)), and the result is their exclusive or. The keyed state is
+    // computed once and copied for every round, which is most of the time saved.
+    Hmac keyed, h;
+    hmac_init(&keyed, password, password_len);
+    u8 u[32];
+    static const u8 one[4] = {0, 0, 0, 1};
+    h = keyed;
+    if (salt_len) sha256_update(&h.inner, salt, salt_len);
+    sha256_update(&h.inner, one, 4);
+    hmac_final(&h, u);
+    memcpy(out, u, 32);
+    for (u32 i = 1; i < iterations; i++) {
+        h = keyed;
+        sha256_update(&h.inner, u, 32);
+        hmac_final(&h, u);
+        for (int k = 0; k < 32; k++) out[k] ^= u[k];
+    }
+    crypto_wipe(&keyed, sizeof keyed);
+    crypto_wipe(&h, sizeof h);
+    crypto_wipe(u, sizeof u);
 }

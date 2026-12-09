@@ -149,6 +149,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         terminal_layout(app, p->tabs.items[p->active], p->content);
         return false;
     }
+    if (p->tabs.items[p->active]->kind == TAB_GRID) return false; // laid out as it is drawn
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
@@ -261,6 +262,9 @@ static void handle_event(App *app, const Event *ev) {
             case SIDE_OUTLINE:
                 outline_panel_scroll(app, ev->scroll_y);
                 break;
+            case SIDE_DATABASE:
+                database_panel_scroll(app, ev->scroll_y);
+                break;
             default:
                 app->tree.scroll += ev->scroll_y;
             }
@@ -271,6 +275,10 @@ static void handle_event(App *app, const Event *ev) {
         if (!pane || !pane->tabs.len) break;
         if (pane->tabs.items[pane->active]->kind == TAB_TERMINAL) {
             terminal_mouse(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
+        if (pane->tabs.items[pane->active]->kind == TAB_GRID) {
+            grid_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
@@ -332,6 +340,11 @@ static void handle_event(App *app, const Event *ev) {
         if (t->kind == TAB_TERMINAL) {
             app->drag_tab = t; // following a link leaves the dock, not the tab
             terminal_mouse(app, t, ev);
+            break;
+        }
+        if (t->kind == TAB_GRID) {
+            app->drag_tab = t;
+            grid_mouse_down(app, t, ev);
             break;
         }
         if (t->kind != TAB_TEXT) {
@@ -403,6 +416,9 @@ static void handle_event(App *app, const Event *ev) {
                                      : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
             p->ratio = CLAMP(r, 0.1f, 0.9f);
             app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->kind == TAB_GRID) {
+            grid_mouse_drag(app, app->drag_tab, ev->x, ev->y);
+            app->dirty = true;
         } else if (app->drag_tab &&
                    (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
             preview_mouse_drag(app->drag_tab, ev->x, ev->y);
@@ -423,7 +439,10 @@ static void handle_event(App *app, const Event *ev) {
             eview_mouse_up(&released->view);
             // Last: following a link of a preview may close the tab.
             app->drag_tab = NULL;
-            preview_mouse_up(app, released, ev->x, ev->y);
+            if (released->kind == TAB_GRID)
+                grid_mouse_up(app, released);
+            else
+                preview_mouse_up(app, released, ev->x, ev->y);
         }
         app->drag_tab = NULL;
         app->drag_divider = NULL;
@@ -502,6 +521,9 @@ static void handle_event(App *app, const Event *ev) {
 //                          \n is understood
 //   wait-debug TEXT        wait until the debugger's state, as text, contains TEXT
 //   debug-state PATH       write that text to a file
+//   wait-db TEXT           wait until the Database panel, the active grid and the Output
+//                          tab, as text, contain TEXT
+//   db-state PATH          write that text to a file
 //   shot PATH              save a screenshot (BMP) of the next frame
 //   dump-syntax PATH       write the active file's language, how many colored
 //                          spans its text has, and the theme's background
@@ -514,6 +536,7 @@ typedef struct Script {
     u64 wait_until_ns;
     char expect[128]; // text waited for, until wait_until_ns
     bool expect_debug; // in the debugger's state rather than in the active file
+    bool expect_db;    // in the data sources' state
     char shot[512];   // screenshot to take after the next frame
     bool active;
 } Script;
@@ -604,6 +627,7 @@ static bool script_waits(App *app, Script *s) {
         Tab *t = app_active_tab(app);
         Str text = t ? rope_to_str(buf_text(t->od->doc->buf), scratch.arena) : S("");
         if (s->expect_debug) text = debug_state_text(app, scratch.arena);
+        if (s->expect_db) text = database_state_text(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
         if (!found && app->now_ns < s->wait_until_ns) return true;
@@ -755,9 +779,11 @@ static bool script_step(App *app, Script *s) {
             app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
             s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
-        } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug")) {
+        } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
+                   !strcmp(cmd, "wait-db")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
-            s->expect_debug = cmd[5] == 'd';
+            s->expect_debug = !strcmp(cmd, "wait-debug");
+            s->expect_db = !strcmp(cmd, "wait-db");
             // "\n" is a line break here too, as in `text`.
             for (char *p = s->expect; (p = strstr(p, "\\n")) != NULL; p++) {
                 *p = '\n';
@@ -767,6 +793,10 @@ static bool script_step(App *app, Script *s) {
         } else if (!strcmp(cmd, "debug-state")) {
             ArenaMark scratch = scratch_begin(NULL);
             os_write_file(arg, debug_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "db-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, database_state_text(app, scratch.arena));
             scratch_end(scratch);
         } else if (!strcmp(cmd, "dump-syntax")) {
             script_dump_syntax(app, arg);

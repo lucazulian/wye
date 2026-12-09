@@ -403,6 +403,74 @@ TEST(syntax_latex_colors_folds_and_outline) {
     buf_free(b);
 }
 
+// PostgreSQL: keywords in any case, a $$ body parsed as SQL, both kinds of comment.
+TEST(syntax_sql_colors_folds_and_outline) {
+    Buffer *b = buf_new(1, S("-- the shop\n"
+                             "/* two\n   lines */\n"
+                             "CREATE TABLE IF NOT EXISTS shop.orders (\n"
+                             "    id bigserial PRIMARY KEY,\n"
+                             "    customer bigint REFERENCES shop.customers (id),\n"
+                             "    total numeric(10, 2) NOT NULL\n"
+                             ");\n"
+                             "create unique index orders_total_idx on shop.orders (total);\n"
+                             "CREATE MATERIALIZED VIEW big AS\n"
+                             "SELECT id FROM shop.orders WHERE total > 100;\n"
+                             "CREATE FUNCTION add_points(a int, b int) RETURNS int AS $$\n"
+                             "BEGIN\n"
+                             "    RETURN a + b;\n"
+                             "END;\n"
+                             "$$ LANGUAGE plpgsql;\n"
+                             "SELECT 'x', NULL, 2.5 FROM big WHERE id = $1;\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("db/schema.sql")), NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR") && !strstr(sexp, "MISSING"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "-- the shop"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "/* two"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "CREATE TABLE"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "create unique"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "unique"), SYN_keyword);       // @type.qualifier upstream
+    CHECK_EQ(style_of(syn, b, "MATERIALIZED"), SYN_keyword); // @storageclass upstream
+    CHECK_EQ(style_of(syn, b, "orders ("), SYN_type);        // a table
+    CHECK_EQ(style_of(syn, b, "bigserial"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "10,"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "NULL\n"), SYN_keyword); // NOT NULL
+    CHECK_EQ(style_of(syn, b, "NULL,"), SYN_constant); // a value
+    CHECK_EQ(style_of(syn, b, "$$\n"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "RETURN a"), SYN_keyword); // inside the $$ body
+    CHECK_EQ(style_of(syn, b, "'x'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "2.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "$1"), SYN_variable);
+    LanguageSettings s = language_settings(registry_for_path(reg(), S("a.psql")));
+    CHECK(!strcmp(s.line_comment, "--") && !strcmp(s.block_comment[0], "/*") &&
+          !strcmp(s.block_comment[1], "*/"));
+    // The table folds to its first line and its closing parenthesis, the function to its first.
+    u32 end_row = 0;
+    CHECK(syntax_fold_at(syn, 3, &end_row) && end_row == 6);
+    CHECK(syntax_fold_at(syn, 1, &end_row) && end_row == 2);
+    CHECK(syntax_fold_at(syn, 11, &end_row) && end_row == 15);
+    ArenaMark scratch = scratch_begin(NULL);
+    Outline o = {0};
+    syntax_outline(syn, scratch.arena, &o);
+    CHECK_EQ(o.len, 4);
+    if (o.len == 4) {
+        CHECK_STR(o.items[0].name, S("shop.orders")); // not the REFERENCES or the index's table
+        CHECK_STR(o.items[1].name, S("orders_total_idx"));
+        CHECK_STR(o.items[2].name, S("big"));
+        CHECK_STR(o.items[3].name, S("add_points"));
+    }
+    array_free(&o);
+    // Columns are indented; a function's body keeps the indentation of the line above.
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    u32 parent = 99;
+    CHECK(syntax_indent_parent(syn, (u32)str_find(text, S("    total")) + 4, &parent));
+    CHECK_EQ(parent, 3);
+    CHECK(!syntax_indent_parent(syn, (u32)str_find(text, S("    RETURN")) + 4, &parent));
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(b);
+}
+
 TEST(syntax_markdown_injections) {
     Buffer *b = buf_new(1, S("# Title\n\nSome *emphasis* and `code`.\n\n```c\nint main(void) "
                              "{ return 0; }\n```\n\n```python\ndef f(): pass\n```\n\n```nope\n"
@@ -742,6 +810,9 @@ TEST(language_all_queries_compile) {
                                      {"paper.tex", "latex"},
                                      {"style.sty", "latex"},
                                      {"thesis.cls", "latex"},
+                                     {"db/schema.sql", "sql"},
+                                     {"init.psql", "sql"},
+                                     {"functions.pgsql", "sql"},
                                      {"Cargo.lock", "toml"},
                                      {"lib/app.ex", "elixir"},
                                      {"mix.exs", "elixir"},
