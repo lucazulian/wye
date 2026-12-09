@@ -2,6 +2,7 @@
 
 #include "ai/spawn.h"
 #include "base/arena.h"
+#include "platform/os.h"
 
 #include <errno.h>
 #include <fcntl.h>
@@ -664,17 +665,23 @@ static void *call_thread(void *arg) {
     }
 
     static _Thread_local u8 buf[65536];
+    // The idle time counts from the last byte of the response, not from the last time poll()
+    // returned: a signal, or curl writing to stderr, would otherwise start it again each time.
+    u64 heard = os_now_ns();
     while (sent && rfd >= 0 && !cancelled(c)) {
         pthread_mutex_lock(&c->mutex);
         bool room = c->in.len < INBOX_MAX;
         pthread_mutex_unlock(&c->mutex);
-        struct pollfd p[3] = {{c->wake_r, POLLIN, 0}, {room ? rfd : -1, POLLIN, 0}, {efd, POLLIN, 0}};
-        int n = poll(p, 3, room ? (int)c->idle_ms : 20);
-        if (n < 0 && errno != EINTR) break;
-        if (n == 0 && room) {
+        u64 now = os_now_ns();
+        if (!room) heard = now; // waiting for the main thread is not the server's silence
+        u64 quiet_ms = (now - heard) / 1000000;
+        if (quiet_ms >= c->idle_ms) {
             snprintf(err, sizeof err, "no answer for %u seconds", c->idle_ms / 1000);
             break;
         }
+        struct pollfd p[3] = {{c->wake_r, POLLIN, 0}, {room ? rfd : -1, POLLIN, 0}, {efd, POLLIN, 0}};
+        int n = poll(p, 3, room ? (int)(c->idle_ms - quiet_ms) : 20);
+        if (n < 0 && errno != EINTR) break;
         if (n <= 0) continue;
         if (p[2].revents) {
             ssize_t got = read(efd, curl_said + said, sizeof curl_said - 1 - said);
@@ -689,6 +696,7 @@ static void *call_thread(void *arg) {
         if (p[1].revents) {
             ssize_t got = read(rfd, buf, sizeof buf);
             if (got > 0) {
+                heard = os_now_ns();
                 pthread_mutex_lock(&c->mutex);
                 array_append(&c->in, buf, (usize)got);
                 pthread_mutex_unlock(&c->mutex);
