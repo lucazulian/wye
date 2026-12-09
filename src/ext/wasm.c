@@ -1023,7 +1023,7 @@ WasmModule *wasm_parse(const u8 *bytes, usize len, char *error, usize error_cap)
     p->error = error;
     p->error_cap = error_cap;
     p->start = p->p = bytes;
-    p->end = bytes + len;
+    p->end = len ? bytes + len : bytes; // no bytes may come as a null pointer
     bool ok = parse_guarded(p);
     array_free(&p->opds);
     array_free(&p->ctrls);
