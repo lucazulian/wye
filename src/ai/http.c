@@ -724,6 +724,8 @@ static void *call_thread(void *arg) {
     snprintf(c->io_error, sizeof c->io_error, "%s", err);
     pthread_mutex_unlock(&c->mutex);
     c->wake(c->user);
+    // What ai_spawn and the rest took from this thread's scratch arena goes with the thread.
+    scratch_release();
     return NULL;
 }
 

@@ -621,8 +621,7 @@ static bool crashed_too_often(PredictServer *s) {
     return s->crash_count == CRASH_LIMIT && now - s->crashes[0] <= CRASH_WINDOW_MS;
 }
 
-static void *server_thread(void *arg) {
-    PredictServer *s = arg;
+static void server_run(PredictServer *s) {
     if (s->settings.custom_api_url[0] && !s->has_model) {
         // A server that is already running, on this machine: nothing to get or start.
         pthread_mutex_lock(&s->mutex);
@@ -631,25 +630,25 @@ static void *server_thread(void *arg) {
         s->setup.sleeps = false;
         pthread_mutex_unlock(&s->mutex);
         set_state(s, PREDICT_SETUP_READY, NULL);
-        return NULL;
+        return;
     }
     set_state(s, PREDICT_SETUP_STARTING, NULL);
     if (!get_server(s) || cancelled(s) || !get_model(s) || cancelled(s) || !run_paths(s))
-        return NULL;
+        return;
     // Holding this says that a window is using the server.
     s->users_fd = lock_file(s, s->users_path, LOCK_SH);
-    if (s->users_fd < 0) return NULL;
+    if (s->users_fd < 0) return;
     u32 backoff_ms = 0;
     for (;;) {
         set_state(s, PREDICT_SETUP_STARTING, NULL);
-        if (backoff_ms && !nap(s, backoff_ms)) return NULL;
-        if (!start_server(s)) return NULL;
+        if (backoff_ms && !nap(s, backoff_ms)) return;
+        if (!start_server(s)) return;
         if (!wait_ready(s)) {
-            if (cancelled(s)) return NULL;
+            if (cancelled(s)) return;
             if (crashed_too_often(s)) {
                 set_state(s, PREDICT_SETUP_FAILED, "llama-server keeps stopping: see %s",
                           s->log_path);
-                return NULL;
+                return;
             }
             backoff_ms = backoff_ms ? MIN(backoff_ms * 2, 60000) : 1000;
             continue;
@@ -667,7 +666,7 @@ static void *server_thread(void *arg) {
             while (!atomic_load(&s->unreachable) && !cancelled(s))
                 pthread_cond_wait(&s->cond, &s->mutex);
             pthread_mutex_unlock(&s->mutex);
-            if (cancelled(s)) return NULL;
+            if (cancelled(s)) return;
             atomic_store(&s->unreachable, false);
             if (health(s->socket_path) >= 0) continue;
             // Gone, or there and deaf: either way the next one starts alone.
@@ -676,10 +675,16 @@ static void *server_thread(void *arg) {
         }
         if (crashed_too_often(s)) {
             set_state(s, PREDICT_SETUP_FAILED, "llama-server keeps stopping: see %s", s->log_path);
-            return NULL;
+            return;
         }
         backoff_ms = backoff_ms ? MIN(backoff_ms * 2, 60000) : 1000;
     }
+}
+
+static void *server_thread(void *arg) {
+    server_run(arg);
+    scratch_release(); // whatever the calls above took from this thread's scratch arena
+    return NULL;
 }
 
 PredictServer *predict_server_start(const PredictServerOptions *o) {
