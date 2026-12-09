@@ -12,7 +12,7 @@ Phases 0 to 9 are implemented. Today Wye is a code editor with a project workspa
 diagnostics, navigation, rename and formatting from language servers (which Wye downloads by itself), syntax
 highlighting, folding, outline (panel, breadcrumbs, sticky lines) and indentation from tree-sitter (C, C++, Rust, JavaScript,
 TypeScript, Python, Elixir, Erlang, Go, Zig, Ruby, R, Lua,
-Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL),
+Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL, tree-sitter queries),
 file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, PostgreSQL data sources (a Database panel, table grids, SQL consoles), menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.

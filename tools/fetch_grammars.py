@@ -148,6 +148,12 @@ GRAMMARS = {
         "Beaglefoot/tree-sitter-awk", "34bbdc7cce8e803096f47b625979e34c1be38127",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
     ),
+    # v0.8.0: tree-sitter's own query language, the .scm files. The upstream highlight query
+    # is written for another editor (#lua-match?); Wye's queries are its own, in queries/query/.
+    "tree-sitter-query": (
+        "tree-sitter-grammars/tree-sitter-query", "a225e21d81201be77da58de614e2b7851735677a",
+        ["LICENSE", "src/parser.c"] + HEADERS,
+    ),
 }
 
 # Grammars whose repository does not hold the generated parser: taken from the package

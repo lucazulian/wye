@@ -119,7 +119,8 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-make/src/parser.c
   third_party/tree-sitter-cmake/src/parser.c third_party/tree-sitter-cmake/src/scanner.c
   third_party/tree-sitter-awk/src/parser.c third_party/tree-sitter-awk/src/scanner.c
-  third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c)
+  third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c
+  third_party/tree-sitter-query/src/parser.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's, Gleam's and OCaml's two.
 set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
@@ -276,6 +277,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_css_folds ${Q}/css/folds.scm
   k_query_css_indents ${Q}/css/indents.scm
   k_query_css_outline ${Q}/css/outline.scm
+  k_query_query_highlights ${Q}/query/highlights.scm
+  k_query_query_folds ${Q}/query/folds.scm
+  k_query_query_indents ${Q}/query/indents.scm
+  k_query_query_outline ${Q}/query/outline.scm
   k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
   k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
   k_query_markdown_folds ${Q}/markdown/folds.scm

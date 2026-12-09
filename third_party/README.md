@@ -37,6 +37,7 @@ naming the repository and the exact commit.
 | `tree-sitter-css/` | Generated CSS parser, scanner and highlight query | MIT |
 | `tree-sitter-latex/` | Generated LaTeX parser and scanner (v0.6.0, 44 MB), from the package its authors publish: the repository does not hold the generated parser; Wye has its own queries | MIT |
 | `tree-sitter-awk/` | Generated AWK parser and scanner (v0.7.2); Wye has its own queries | MIT |
+| `tree-sitter-query/` | Generated parser of tree-sitter's query language, the `.scm` files (v0.8.0); Wye has its own queries | Apache 2.0 |
 | `tree-sitter-sql/` | Generated SQL parser (v0.3.13, 47 MB), scanner for dollar-quoted strings and highlight query, from the package its authors publish: the repository does not hold the generated parser | MIT |
 | `simple-icons/` | Logos of languages and tools, for the file icons (version in `VERSION`). The logos remain trademarks of their owners | CC0 1.0 |
 

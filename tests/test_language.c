@@ -337,6 +337,56 @@ TEST(syntax_awk) {
     CHECK(registry_for_path(reg(), S("x.gawk")) != NULL);
 }
 
+// Tree-sitter's own query language, the .scm files under queries/.
+TEST(syntax_query) {
+    Buffer *b = buf_new(1, S("; Functions.\n"
+                             "(function_definition\n"
+                             "  declarator: (identifier) @function\n"
+                             "  !type) @item\n"
+                             "\n"
+                             "[\n  \"if\"\n  \"else\"\n] @keyword\n"
+                             "\n"
+                             "((identifier) @constant\n"
+                             " (#match? @constant \"^[A-Z_]+$\"))\n"
+                             "(expression/binary_expression (_)+ @operand)\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("queries/c/highlights.scm")),
+                             NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "; Functions"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "function_definition"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "declarator"), SYN_property);
+    CHECK_EQ(style_of(syn, b, "@function"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "type)"), SYN_property); // a negated field
+    CHECK_EQ(style_of(syn, b, "\"if\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "#match?"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "\"^[A-Z_]+$\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "expression/"), SYN_type); // a supertype
+    CHECK_EQ(style_of(syn, b, "_)"), SYN_keyword);       // the wildcard
+    CHECK_EQ(style_of(syn, b, "+ @operand"), SYN_operator);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 3); // the first pattern
+    CHECK(syntax_fold_at(syn, 5, &end) && end == 8); // the list
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 4); // one item per pattern
+    if (outline.len == 4) {
+        CHECK_STR(outline.items[0].name, S("function_definition"));
+        CHECK_STR(outline.items[1].name, S("@keyword"));
+        CHECK_STR(outline.items[2].name, S("identifier"));
+        CHECK_STR(outline.items[3].name, S("binary_expression"));
+    }
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    const Language *lang = registry_for_path(reg(), S("x.scm"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("query"));
+}
+
 // Zig's colors hang on regular expressions over names (#match?, from the
 // grammar's #lua-match?): names in capitals are constants, capitalised ones
 // types, and the rest neither.
@@ -761,8 +811,9 @@ TEST(language_loaded_from_library) {
 // Wye's own sources parse without errors: a broad check of the C grammar,
 // its queries and the reader that feeds tree-sitter from the rope.
 TEST(syntax_parses_wye_sources) {
-    static const char *files[] = {"src/text/buffer.c", "src/editor/editor.c",
-                                  "src/language/syntax.c", "README.md", "tools/gen_unicode.py"};
+    static const char *files[] = {"src/text/buffer.c",     "src/editor/editor.c",
+                                  "src/language/syntax.c", "README.md",
+                                  "tools/gen_unicode.py",  "queries/sql/highlights.scm"};
     Arena *a = arena_new(0);
     for (usize i = 0; i < ARRAY_LEN(files); i++) {
         Str text;
@@ -775,7 +826,8 @@ TEST(syntax_parses_wye_sources) {
         Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), str_from_cstr(files[i])), NULL);
         char *sexp = syntax_sexp(syn);
         CHECK(sexp != NULL);
-        if (sexp && str_ends_with(str_from_cstr(files[i]), S(".c")))
+        if (sexp && (str_ends_with(str_from_cstr(files[i]), S(".c")) ||
+                     str_ends_with(str_from_cstr(files[i]), S(".scm"))))
             CHECK(strstr(sexp, "ERROR") == NULL);
         free(sexp);
         u8 *styles = arena_push(a, text.len + 1, 1);
