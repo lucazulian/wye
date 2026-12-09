@@ -58,7 +58,12 @@
     "inline_blame": true,               // who wrote the cursor's line; default: true
 
     // Per language; these win over the general values above.
-    // Keys: tab_width, indent_width, use_tabs, format_on_save.
+    // Keys: tab_width (1..16), indent_width (1..16), use_tabs, format_on_save.
+    // Built-in names: c, cpp, rust, javascript, typescript, python, bash, json, jsonc, yaml,
+    // toml, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean, latex, sql, markdown,
+    // clojure, gleam, r, roc, ruby, zig, go, gomod, dockerfile, css, cmake, awk, makefile,
+    // and the languages of installed extensions. Any other name applies to the files whose
+    // extension is that name ("proto" for *.proto).
     "languages": {
         "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false },
         "go": { "tab_width": 4, "use_tabs": true, "format_on_save": true },
@@ -72,7 +77,7 @@
     "sidebar_width": 260,               // points, 120..800; default: 240
     "sidebar_position": "left",         // "left" (default) or "right"
     // Where each panel goes: "left", "right", "top" or "bottom" ("up"/"down" too).
-    // Panels: files, git, debug, collab, agent, extensions, outline, terminal.
+    // Panels: files, git, debug, collab, agent, extensions, outline, database, terminal.
     // Absent: side panels follow "sidebar_position", the terminal goes below.
     "panel_positions": {
         "files": "left",
@@ -90,7 +95,8 @@
     "sticky_scroll": true,              // headers of the scopes around the top line; default: true
     "show_status_bar": true,            // default: true
     "ui": {
-        "row_padding": 4,               // points added to rows of lists, tabs, bars, 0..24; default: 4
+        "row_padding": 4,               // points added to rows of lists, tabs, bars, 0..24;
+                                        // default: 4
         "radius": 4,                    // rounded corners, points, 0..16; default: 4
         "scrollbar_width": 10,          // points, 0..24; default: 0 (the built-in width)
     },
@@ -218,9 +224,14 @@
     "download_language_servers": true,
 
     // Per language. Built-in servers exist for: c, cpp, rust, python, typescript,
-    // javascript, bash, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean,
-    // clojure, gleam, r, roc, ruby, zig, go, gomod, dockerfile, cmake, css, json, jsonc.
-    // A language not in the list gets a server only if "command" is given.
+    // javascript, bash, awk, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean,
+    // clojure, gleam, r, roc, ruby, zig, latex, go, gomod, dockerfile, cmake, css, json, jsonc.
+    // A language not in the list gets a server only if "command" is given; an extension's
+    // language brings its own, which an entry here overrides. A server that may run the
+    // project's code, and any server of a language not in the list, starts only once the
+    // folder is trusted.
+    // Keys: "enabled" (default: true), "command" (a list of words), "settings",
+    // "initialization_options"; the last two are sent as they are.
     "lsp": {
         "c": {
             "enabled": true,                                    // default: true
@@ -253,42 +264,57 @@
         // "anthropic" (default), or "openai" / "openai-compatible" / "ollama"
         // for a chat-completions server (default base_url http://localhost:11434/v1).
         "provider": "anthropic",
-        "model": "claude-fable-5-2",            // the agent; default for anthropic: claude-fable-5-2
-        "completion_model": "claude-haiku-5-5", // inline completions; default: claude-haiku-5-5
+        // The agent. Default: claude-fable-5-2 for anthropic; none for the others, where
+        // it must be given, as the server names its models.
+        "model": "claude-fable-5-2",
+        // Inline completions. Default: claude-haiku-5-5; for the others, the same as "model".
+        "completion_model": "claude-haiku-5-5",
+        // Default: https://api.anthropic.com, or http://localhost:11434/v1 for the others.
         "base_url": "https://api.anthropic.com",
         // The key is read ONLY from this environment variable, never from this file.
         // Default: ANTHROPIC_API_KEY (OPENAI_API_KEY for the other providers).
         // Example: op run --env-file=.env.tpl -- wye   with .env.tpl containing
         //   ANTHROPIC_API_KEY=op://Private/Anthropic/api-key
         "api_key_env": "ANTHROPIC_API_KEY",
-        "effort": "high",                       // "", low, medium, high, xhigh, max; default: ""
+        // "", low, medium, high, xhigh, max; "" sends none (the model's default); default: ""
+        "effort": "high",
         "refusal_fallback": true,               // default: true
-        "max_tokens": 64000,                    // 256..128000; default: 64000 (8192 for openai)
+        // 256..128000; a value outside keeps the default: 64000 (8192 for the others).
+        "max_tokens": 64000,
     },
     "inline_completions": true,                 // ghost-text completions; default: true
 
     // Edit predictions: a model on this machine proposes the next edit (phase 12a).
     // Read from this file only, never from a project's settings.
     "edit_predictions": {
-        "enabled": false,                       // true downloads and starts the model; default: false
-        "mode": "eager",                        // "eager", or "subtle": shown while Alt is held
-        "model": "zeta-2.1",                    // "zeta-2.1" (5.1 GB), "sweep-1.5b" (1.5 GB), "custom"
-        "download": true,                       // false: use only what is already downloaded
-        "server_path": "",                      // a llama-server of your own instead of the download
+        "enabled": false,                       // true downloads and starts the model;
+                                                // default: false
+        "mode": "eager",                        // "eager" (default), or "subtle": shown while Alt
+                                                // is held
+        // "zeta-2.1" (default, 5.1 GB), "sweep-1.5b" (1.5 GB), or "custom" (see below).
+        "model": "zeta-2.1",
+        "download": true,                       // false: use only what is already downloaded;
+                                                // default: true
+        "server_path": "",                      // a llama-server of your own instead of the
+                                                // download; default: ""
         "disabled_languages": [],               // names as in the status bar, e.g. ["Markdown"]
-        "disabled_globs": ["**/.env*", "**/*.pem", "**/*.key"], // never sent to the model
-        // Only with "model": "custom": the format, and a file to serve or a running server.
-        // "custom": {
-        //     "prompt_format": "sweep",        // "sweep" or "zeta2_1"
-        //     "max_prompt_tokens": 2000,
-        //     "debounce_ms": 75,
-        //     "model_path": "/path/to/model.gguf",
-        //     // or: "api_url": "http://127.0.0.1:8080", "model": "name"  (loopback only)
-        // },
+        // Never sent to the model. Default: the three below; [] sends everything.
+        "disabled_globs": ["**/.env*", "**/*.pem", "**/*.key"],
+        // Read only with "model": "custom": the format, and either a file to serve or a
+        // server already running (one of the two). A setting that is wrong turns
+        // predictions off and the status bar says why.
+        "custom": {
+            "prompt_format": "sweep",           // "sweep" (default) or "zeta2_1"
+            "max_prompt_tokens": 2000,          // 200..16000; default: 2000
+            "debounce_ms": 75,                  // 0..5000; default: 75
+            "model_path": "/path/to/model.gguf",
+            // or, instead of model_path, a server on this machine (http, loopback only):
+            // "api_url": "http://127.0.0.1:8080", "model": "name",
+        },
     },
 
-    // MCP servers the agent can use. "command" is a list of words; "env" values
-    // starting with "$" are read from Wye's own environment.
+    // MCP servers the agent can use, by name. "command" is a list of words; "env" values
+    // starting with "$" are read from Wye's own environment, others are given as written.
     "mcp_servers": {
         "github": {
             "command": ["npx", "-y", "@modelcontextprotocol/server-github"],
@@ -299,8 +325,9 @@
         },
     },
 
-    // External agents (Agent Client Protocol), chosen in the agent panel.
+    // External agents (Agent Client Protocol), by name, chosen in the agent panel.
     // "Claude Agent" is always available unless an entry of that name replaces it.
+    // Keys: "command" (a list of words) and "env", as for "mcp_servers".
     "agents": {
         "Gemini CLI": {
             "command": ["gemini", "--experimental-acp"],
@@ -314,26 +341,35 @@
     // reference (read with `op read` at each connection) or "$VARIABLE" of Wye's environment.
     // Without it ~/.pgpass ($PGPASSFILE) is read, and then Wye asks, and keeps what is typed in
     // memory until the source is disconnected or Wye quits.
+    // A source with a mistake stays in the panel, in red, with the reason.
     "data_sources": {
         "app-dev": {
-            "driver": "postgres",           // the only one; default: "postgres"
-            "host": "localhost",            // a name, an address, or a Unix socket folder
-            "port": 5432,                   // default: 5432
-            "database": "app",
-            "user": "readonly",
+            "driver": "postgres",           // "postgres" or "postgresql", the only one;
+                                            // default: "postgres"
+            "host": "localhost",            // a name, an address, or a Unix socket folder;
+                                            // default: "localhost"
+            "port": 5432,                   // 1..65535; default: 5432
+            "database": "app",              // default: the same as "user"
+            "user": "readonly",             // default: $USER
+            // "op://Vault/Item/field" or "$VARIABLE"; anything else is refused. Default: none.
             "password": "op://Company/Postgres dev/password",
             "sslmode": "verify-full",       // disable, allow, prefer, require, verify-ca,
                                             // verify-full; default: "prefer"
             "sslrootcert": "/Users/me/certs/company-ca.pem", // CAs for verify-*; default: the
                                             // system's (on macOS, not the Keychain's)
             "read_only": true,              // refused by Wye and by the server; default: true
-            "production": false,            // red, PROD on its tabs, every write asks
+            "production": false,            // red, PROD on its tabs, every write asks;
+                                            // default: false
             "color": "green",               // red, orange, yellow, green, blue, purple, gray,
-                                            // or "#rrggbb"
-            "schemas": ["public"],          // shown in the panel; default: all but the system's
+                                            // or "#rrggbb"; default: none (red if production)
+            "schemas": ["public"],          // shown in the panel, at most 16; default: all but
+                                            // the system's
             "connect_timeout": 10,          // seconds, 1 to 300; default: 10
             "max_result_mb": 256,           // of one result kept in memory, 1 to 4096; default: 256
-            "ssh": { "host": "bastion.example.com", "user": "me", "port": 22 }, // a tunnel
+            // A tunnel through `ssh -N -L`, with your ssh configuration, keys and agent; it
+            // never asks for a password (BatchMode).
+            // "port" 1..65535, default: 22; "user" default: what ssh chooses.
+            "ssh": { "host": "bastion.example.com", "user": "me", "port": 22 },
         },
         "app-prod": {
             "host": "db.internal.example.com",
@@ -347,12 +383,21 @@
 }
 
 // -----------------------------------------------------------------------------------
-// Other files in the configuration folder (not part of settings.json):
+// Other files in the configuration folder (not part of settings.json). Like this one
+// they allow comments and trailing commas; keymap.json and the theme in use are read
+// again when they change.
 //
 // keymap.json: an array of groups; your bindings win over the defaults, null unbinds.
-//   Contexts: "" (anywhere), "editor", "terminal", "excerpts", "debug",
-//   "debug-console", "agent", "ghost", "database", "console" (a SQL file), "grid",
-//   "grid-field"...
+//   Keys are modifiers and a key joined by "-": cmd (Command on macOS, Control
+//   elsewhere), ctrl, alt, shift; then one character, or left, right, up, down, home,
+//   end, pageup, pagedown, enter, tab, backspace, delete, escape, space, f1..f12.
+//   Actions are the commands of the palette with "-" for the spaces ("toggle sidebar"
+//   is "toggle-sidebar").
+//   Contexts: "" (anywhere), "editor", "excerpts" (a multibuffer), "console" (a SQL
+//   file), "debug-console", "terminal", "preview", "image", "picker", "find",
+//   "project-find", "tree", "outline", "git", "commit", "debug", "collab", "agent",
+//   "extensions", "database", "grid", "grid-field", "completion", "ghost", "prediction",
+//   "menu". "excerpts", "console" and "debug-console" fall back to "editor".
 //   [
 //     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
 //     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },
@@ -361,8 +406,46 @@
 // themes/<name>.json: { "name": "...", "colors": {...}, "styles": {...}, "icons": {...} },
 //   the same shape as "theme_overrides"; it starts from wye-dark.
 //
-// tasks.json and debug.json: also read per project from <project>/.wye/.
+// tasks.json: an array of { "label", "command", "args": [...], "env": {...}, "cwd" };
+//   "command" is run by $SHELL -lc, "args" are quoted and added to it, "label" defaults
+//   to the command. Also read per project from <project>/.wye/tasks.json.
+//
+// debug.json: an array, or { "configurations": [...] }, of launch configurations:
+//   { "label" (or "name"), "adapter" (or "type": lldb-dap (default), lldb, gdb, debugpy,
+//   python, or any other with "command"), "request": "launch" (default) or "attach",
+//   "program", "command": the adapter's own command line, and any other key the adapter
+//   takes ("args", "cwd", "stopOnEntry"...), sent as it is with ${workspaceFolder}
+//   replaced }. Also read per project from <project>/.wye/debug.json.
+//
+// grammars/<name>/: a language of your own, outside an extension: language.json
+//   { "name", "library" (default: <name>.dylib or <name>.so, a compiled tree-sitter
+//   grammar), "extensions": ["x"], "filenames": ["Xfile"], "tab_width", "indent_width",
+//   "use_tabs", "line_comment": "//", "block_comment": ["/*", "*/"] }, and queries/ with
+//   highlights.scm, injections.scm, folds.scm, indents.scm, outline.scm, runnables.scm.
+//
 // data_sources.json: per project only, in <project>/.wye/, the shape of "data_sources".
-// consoles/<source>.sql: the SQL console of each data source (written by Wye).
-// trusted.json: folders allowed to run their code (written by Wye).
+//
+// Written by Wye, not meant to be edited:
+//   extensions/      installed extensions (Extensions panel)
+//   consoles/        the SQL console of each data source, <source>.sql
+//   sessions/        the open tabs and panes of each project
+//   debug/           breakpoints of each project
+//   logs/            language server logs
+//   recent.json      recent projects
+//   trusted.json     folders allowed to run their code
+//
+// Environment variables:
+//   WYE_CONFIG_DIR        the configuration folder (else $XDG_CONFIG_HOME/wye, else
+//                         ~/.config/wye)
+//   WYE_DATA_DIR          downloaded language servers and models (else
+//                         $WYE_CONFIG_DIR/data, else $XDG_DATA_HOME/wye, else
+//                         ~/.local/share/wye)
+//   WYE_TRASH_DIR         a folder to move deleted files to, instead of the Trash
+//   WYE_RELAY_PASSWORD    the password of a relay that asks for one (collaboration)
+//   WYE_COLLAB_INVITE_FILE  where an invitation is read from instead of the clipboard
+//   WYE_IGNORE_INSTALLED_SERVERS  use downloaded language servers, not those in PATH
+//                         (except those that come with a language's own tools, such
+//                         as gleam, lean or ocamllsp)
+//   PGPASSFILE            the password file of data sources (else ~/.pgpass)
+//   the variable named by "ai.api_key_env", and those named by "$NAME" in this file
 // -----------------------------------------------------------------------------------
