@@ -1147,6 +1147,7 @@ static void pick_branch(App *app) {
 
 static void restored(App *app, GitJob *j) {
     OpenDoc *od = app_find_doc(app, j->path);
+    if (od) predict_not_typing(app, od);
     if (od && doc_reload(od->doc)) od->conflict = false;
 }
 

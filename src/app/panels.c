@@ -45,9 +45,17 @@ static void layout_pane(App *app, Pane *p, RectF rect) {
     p->tabbar = (RectF){rect.x, rect.y, rect.w, MIN(bar, rect.h)};
     p->content = (RectF){rect.x, rect.y + p->tabbar.h, rect.w, MAX(rect.h - p->tabbar.h, 0)};
     p->header = (RectF){0};
-    if (p->tabs.len && p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)]->od->search_results) {
+    p->crumbs = (RectF){0};
+    Tab *shown = p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
+    if (shown && shown->od->search_results) {
         f32 h = MIN(project_find_height(app), p->content.h);
         p->header = (RectF){p->content.x, p->content.y, p->content.w, h};
+        p->content.y += h;
+        p->content.h -= h;
+    } else if (app->settings.breadcrumbs && p != app->dock && shown && shown->kind == TAB_TEXT &&
+               !shown->od->multi) {
+        f32 h = MIN(crumbs_height(app), p->content.h);
+        p->crumbs = (RectF){p->content.x, p->content.y, p->content.w, h};
         p->content.y += h;
         p->content.h -= h;
     }
@@ -248,7 +256,14 @@ static void draw_tabbar(App *app, Pane *p) {
         draw_text(r, app->ui_fonts, name, x + pad + icon, baseline, color, x, x + w);
         // A dot for unsaved changes, a cross to close otherwise.
         f32 cx = x + w - close_w - px(app, 2);
-        if (dirty) {
+        if (t->pinned) {
+            // A pin: a round head on a short needle.
+            f32 d = px(app, 7), mid = cx + close_w * 0.5f, top = p->tabbar.y + p->tabbar.h * 0.3f;
+            gfx_rect_styled(r, (RectF){mid - d * 0.5f, top, d, d}, color, d * 0.5f, 0, color);
+            gfx_rect(r, (RectF){roundf(mid - px(app, 0.75f)), top + d, MAX(1, px(app, 1.5f)),
+                                px(app, 5)},
+                     color);
+        } else if (dirty) {
             f32 d = px(app, 7);
             gfx_rect_styled(
                 r, (RectF){cx + (close_w - d) * 0.5f, p->tabbar.y + (p->tabbar.h - d) * 0.5f, d, d},
@@ -293,12 +308,14 @@ static void draw_pane(App *app, Pane *p) {
         return;
     }
     if (p->header.h > 0) project_find_draw(app, p->header);
+    crumbs_draw(app, p);
     t->view.lsp = t->od->lsp;
     t->view.tokens = t->od->tokens;
     t->view.token_count = t->od->token_count;
     t->view.focused = p == app->active_pane && app->focus == FOCUS_EDITOR;
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
+    predict_draw(app, t);
     gfx_clip(r, NULL);
 }
 
@@ -340,8 +357,8 @@ static void draw_side_dock(App *app, SideDock *d) {
     // Header: the files of the project and what git has to say about them,
     // when they are in this dock. Another panel puts its name first, and the
     // files go next to git.
-    static const char *const panel_titles[SIDE_COUNT] = {NULL,     NULL,    "Debugger",
-                                                         "Collab", "Agent", "Extensions"};
+    static const char *const panel_titles[SIDE_COUNT] = {
+        NULL, NULL, "Debugger", "Collab", "Agent", "Extensions", "Outline"};
     const char *name = strrchr(app->root, '/');
     f32 head_h = rh + px(app, 6), hx = rect.x + pad;
     char changes[32];
@@ -361,6 +378,12 @@ static void draw_side_dock(App *app, SideDock *d) {
     if (app_side_dock(app, SIDE_GIT) == d) {
         titles[tabs] = str_from_cstr(changes);
         d->tab_panel[tabs++] = SIDE_GIT;
+    }
+    // The agent's panel has a row of threads of its own: alone in its dock, its name
+    // above that row would say nothing.
+    if (tabs == 1 && d->side == SIDE_AGENT) {
+        tabs = 0;
+        head_h = 0;
     }
     d->tab_count = tabs;
     f32 rest_w = 0;
@@ -389,6 +412,9 @@ static void draw_side_dock(App *app, SideDock *d) {
         case SIDE_AGENT:
             agent_panel_draw(app, area);
             break;
+        case SIDE_OUTLINE:
+            outline_panel_draw(app, area);
+            break;
         default:
             ext_panel_draw(app, area);
         }
@@ -415,10 +441,21 @@ static void draw_side_dock(App *app, SideDock *d) {
     Tab *active = app_active_tab(app);
     ArenaMark scratch = scratch_begin(NULL);
     Str active_path = active ? app_display_path(app, active->od, scratch.arena) : S("");
+    // The folder an entry being dragged would go into.
+    u32 drop_row = UINT32_MAX;
+    bool dropping = app->tree_press &&
+                    tree_drop_row(app, app->assist.mouse_x, app->assist.mouse_y, &drop_row) &&
+                    (u32)(((f64)(app->assist.mouse_y - t->rect.y) + t->scroll) / rh) !=
+                        app->tree_press - 1;
+    if (dropping && drop_row == UINT32_MAX)
+        gfx_rect_styled(r, t->rect, (Color){0}, 0, MAX(1, px(app, 1)), g_theme.accent);
     for (u32 row = first; row < t->rows.len; row++) {
         f32 y = t->rect.y + (f32)row * rh - (f32)floor(t->scroll);
         if (y > t->rect.y + t->rect.h) break;
         const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
+        if (dropping && row == drop_row)
+            gfx_rect_styled(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight, 0,
+                            MAX(1, px(app, 1)), g_theme.accent);
         bool open_file = !e->is_dir && str_eq(e->path, active_path);
         if (row == t->selected && app->focus == FOCUS_TREE && !t->at_root)
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.selection);
@@ -578,9 +615,123 @@ void panels_draw(App *app) {
     assist_draw(app);
     perf_draw(app);
     status_bar_draw_tip(app);
+    tab_drag_draw(app);
     menus_draw(app);
     draw_picker(app);
     about_draw(app);
+}
+
+// --- dragging tabs ---------------------------------------------------------------
+
+// Where a dragged tab would land: in a tab bar before `index`, in the middle of a pane
+// (edge DOCK_DEFAULT, at its end), or at one of its edges (a new split). `hint` is what to
+// light up.
+typedef struct TabDrop {
+    Pane *pane;
+    bool in_bar;
+    DockSide edge;
+    u32 index;
+    RectF hint;
+} TabDrop;
+
+static bool tab_drop_at(App *app, f32 x, f32 y, TabDrop *out) {
+    Pane *from = app->tab_drag.from;
+    Pane *p = app_pane_at(app, x, y);
+    if (!p || p->split || (p == app->dock) != (from == app->dock)) return false;
+    *out = (TabDrop){.pane = p};
+    if (rect_contains(p->tabbar, x, y)) {
+        u32 i = 0;
+        while (i < p->tab_rects.len &&
+               p->tab_rects.items[i].x + p->tab_rects.items[i].w * 0.5f < x)
+            i++;
+        f32 at = i < p->tab_rects.len ? p->tab_rects.items[i].x
+                 : p->tab_rects.len   ? p->tab_rects.items[i - 1].x + p->tab_rects.items[i - 1].w
+                                      : p->tabbar.x;
+        out->in_bar = true;
+        out->index = i;
+        out->hint = (RectF){at - px(app, 1), p->tabbar.y, MAX(2, px(app, 2)), p->tabbar.h};
+        return true;
+    }
+    RectF c = p->content;
+    if (!rect_contains(p->rect, x, y) || c.w <= 0 || c.h <= 0) return false;
+    // The outer quarter of each side splits; the dock does not split.
+    f32 fx = (x - c.x) / c.w, fy = (y - c.y) / c.h;
+    f32 best = 0.25f;
+    out->edge = DOCK_DEFAULT;
+    if (p != app->dock) {
+        if (fx < best) best = fx, out->edge = DOCK_LEFT;
+        if (1 - fx < best) best = 1 - fx, out->edge = DOCK_RIGHT;
+        if (fy < best) best = fy, out->edge = DOCK_TOP;
+        if (1 - fy < best) best = 1 - fy, out->edge = DOCK_BOTTOM;
+    }
+    switch (out->edge) {
+    case DOCK_LEFT: out->hint = (RectF){c.x, c.y, c.w * 0.5f, c.h}; break;
+    case DOCK_RIGHT: out->hint = (RectF){c.x + c.w * 0.5f, c.y, c.w * 0.5f, c.h}; break;
+    case DOCK_TOP: out->hint = (RectF){c.x, c.y, c.w, c.h * 0.5f}; break;
+    case DOCK_BOTTOM: out->hint = (RectF){c.x, c.y + c.h * 0.5f, c.w, c.h * 0.5f}; break;
+    default: out->hint = c;
+    }
+    // Into the middle of its own pane, or splitting a pane holding only it, changes nothing.
+    if (p == from && (out->edge == DOCK_DEFAULT || p->tabs.len == 1)) return false;
+    out->index = (u32)p->tabs.len;
+    return true;
+}
+
+void tab_drag_move(App *app, f32 x, f32 y) {
+    if (!app->tab_drag.tab) return;
+    f32 dx = x - app->tab_drag.x0, dy = y - app->tab_drag.y0;
+    if (!app->tab_drag.moving && dx * dx + dy * dy < px(app, 6) * px(app, 6)) return;
+    app->tab_drag.moving = true;
+    app->tab_drag.x = x;
+    app->tab_drag.y = y;
+    app->dirty = true;
+}
+
+void tab_drag_drop(App *app, f32 x, f32 y) {
+    bool moving = app->tab_drag.moving;
+    Tab *t = app->tab_drag.tab;
+    Pane *from = app->tab_drag.from;
+    TabDrop drop;
+    bool ok = moving && t && tab_drop_at(app, x, y, &drop);
+    memset(&app->tab_drag, 0, sizeof app->tab_drag);
+    if (!ok) return;
+    u32 index = 0;
+    while (index < from->tabs.len && from->tabs.items[index] != t) index++;
+    if (index == from->tabs.len) return; // closed meanwhile
+    if (drop.in_bar || drop.edge == DOCK_DEFAULT)
+        app_move_tab(app, from, index, drop.pane, drop.index);
+    else
+        app_split_with_tab(app, from, index, drop.pane, drop.edge);
+    app->focus = FOCUS_EDITOR;
+    app->dirty = true;
+}
+
+void tab_drag_draw(App *app) {
+    if (!app->tab_drag.tab || !app->tab_drag.moving) return;
+    Renderer *r = app->renderer;
+    f32 x = app->tab_drag.x, y = app->tab_drag.y;
+    TabDrop drop;
+    if (tab_drop_at(app, x, y, &drop)) {
+        if (drop.in_bar) {
+            gfx_rect(r, drop.hint, g_theme.accent);
+        } else {
+            Color fill = g_theme.accent;
+            fill.a *= 0.18f;
+            gfx_rect_styled(r, drop.hint, fill, px(app, 4), MAX(1, px(app, 1)), g_theme.accent);
+        }
+    }
+    // The title follows the pointer.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str name = base_name(app_display_path(app, app->tab_drag.tab->od, scratch.arena));
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, name)) + 2 * pad;
+    RectF box = {x + px(app, 10), y + px(app, 10), w, m.line_height + px(app, 8)};
+    Color bg = g_theme.tab_active;
+    bg.a = 1;
+    gfx_rect_styled(r, box, bg, px(app, 4), MAX(1, px(app, 1)), g_theme.panel_border);
+    draw_text(r, app->ui_fonts, name, box.x + pad, box.y + px(app, 4) + m.baseline, g_theme.text,
+              box.x, box.x + box.w);
+    scratch_end(scratch);
 }
 
 // --- mouse --------------------------------------------------------------------
@@ -678,8 +829,10 @@ bool panels_mouse_down(App *app, const Event *ev) {
     SideDock *sd = app_dock_at(app, x, y);
     if (sd) {
         FileTree *t = &app->tree;
-        static const Focus panel_focus[SIDE_COUNT] = {FOCUS_TREE,  FOCUS_GIT,   FOCUS_DEBUG,
-                                                      FOCUS_COLLAB, FOCUS_AGENT, FOCUS_EXTENSIONS};
+        static const Focus panel_focus[SIDE_COUNT] = {FOCUS_TREE,   FOCUS_GIT,
+                                                      FOCUS_DEBUG,  FOCUS_COLLAB,
+                                                      FOCUS_AGENT,  FOCUS_EXTENSIONS,
+                                                      FOCUS_OUTLINE};
         for (u32 i = 0; i < sd->tab_count; i++) {
             if (!rect_contains(sd->tabs[i], x, y)) continue;
             sd->side = sd->tab_panel[i];
@@ -703,15 +856,18 @@ bool panels_mouse_down(App *app, const Event *ev) {
         case SIDE_EXTENSIONS:
             ext_panel_click(app, ev);
             return true;
+        case SIDE_OUTLINE:
+            outline_panel_click(app, ev);
+            return true;
         default:
             break;
         }
         app->focus = FOCUS_TREE;
         if (rect_contains(t->rect, x, y)) {
             u32 row = (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h);
-            // A file waits for the button to come up: it may be on its way
-            // to the agent panel. A folder opens at once.
-            if (row < t->rows.len && ev->button == 1 && tree_row_is_file(app, row)) {
+            // A row waits for the button to come up: it may be on its way to another
+            // folder, or to the agent panel.
+            if (row < t->rows.len && ev->button == 1) {
                 t->selected = row;
                 t->at_root = false;
                 app->tree_press = row + 1;
@@ -736,6 +892,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
     }
     Pane *pane = app_pane_at(app, x, y);
     if (!pane) return true;
+    if (crumbs_click(app, pane, x, y)) return true;
     if (pane->header.h > 0 && rect_contains(pane->header, x, y)) {
         app_activate(app, pane, pane->active);
         project_find_click(app, x, y);
@@ -759,10 +916,22 @@ bool panels_mouse_down(App *app, const Event *ev) {
             if (!rect_contains(tr, x, y)) continue;
             // The right end of a tab is its close button; so is a middle click.
             bool close = ev->button == 2 || x > tr.x + tr.w - px(app, 22);
-            if (close) {
+            if (close && pane->tabs.items[i]->pinned) {
+                // A pinned tab shows a pin where the cross was: it unpins.
+                app_activate(app, pane, (u32)i);
+                app_run_action(app, "pin-tab");
+            } else if (close) {
                 app_close_tab(app, pane, (u32)i, false);
             } else {
                 app_activate(app, pane, (u32)i);
+                // It may be on its way to another place: see tab_drag_move.
+                if (ev->button == 1) {
+                    memset(&app->tab_drag, 0, sizeof app->tab_drag);
+                    app->tab_drag.tab = pane->tabs.items[i];
+                    app->tab_drag.from = pane;
+                    app->tab_drag.x0 = x;
+                    app->tab_drag.y0 = y;
+                }
                 // A terminal is renamed with a double click, as in Zed.
                 if (ev->clicks == 2 && pane == app->dock &&
                     pane->tabs.items[i]->kind == TAB_TERMINAL)

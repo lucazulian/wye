@@ -185,6 +185,10 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         ev->kind = e->type == SDL_EVENT_KEY_DOWN ? EV_KEY_DOWN : EV_KEY_UP;
         ev->key = translate_key(e->key.key);
         ev->mods = translate_mods(e->key.mod);
+        if (e->key.mod & SDL_KMOD_SHIFT) {
+            SDL_Keycode c = SDL_GetKeyFromScancode(e->key.scancode, SDL_KMOD_SHIFT, false);
+            if (c > 32 && c < 127 && (u32)c != ev->key) ev->key_char = (u32)c;
+        }
         ev->repeat = e->key.repeat;
         return true;
     case SDL_EVENT_TEXT_INPUT:

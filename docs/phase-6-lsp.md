@@ -73,6 +73,7 @@ earlier, and then downloads it. The status bar shows the progress.
 | Erlang | ELP, the build for the installed Erlang | GitHub | Erlang |
 | Lua | lua-language-server | GitHub | |
 | Clojure | clojure-lsp | GitHub | |
+| LaTeX | texlab | GitHub | a TeX distribution, to build and for its diagnostics |
 | Go, go.mod | gopls | not downloaded: `go install golang.org/x/tools/gopls@latest` | Go |
 | Zig | zls | not downloaded: it must match the Zig in use | Zig |
 | Ruby | ruby-lsp | not downloaded: `gem install ruby-lsp` | Ruby |
@@ -107,7 +108,7 @@ turns downloads off; a `command` in the settings replaces the server altogether.
 
 **Trust.** rust-analyzer, elixir-ls and ELP run code of the project just by being started in it
 (build scripts, `mix.exs`), as do those of Haskell, OCaml, Lean,
-Clojure, Go, Zig, Ruby, R, Gleam and Roc, and so may a server set up by hand. They wait until the folder is
+Clojure, Go, Zig, Ruby, R, Gleam, Roc and LaTeX (a build runs what the document asks for), and so may a server set up by hand. They wait until the folder is
 trusted. Wye asks once, with "Not now" preselected, and remembers the answer in
 `<config>/trusted.json`; Help > Trust This Folder asks again.
 

@@ -1,0 +1,37 @@
+<<<path
+geo/point.go
+<<<before
+package main
+
+type Point struct {
+	X int
+	Y int
+}
+
+func (p Point) Add(q Point) Point {
+	return Point{X: p.X + q.X, Y: p.Y + q.Y}
+}
+<<<typed
+package main
+
+type Point struct {
+	X int
+	Y int
+	Z int
+}
+
+func (p Point) Add(q Point) Point {
+	return Point{X: p.X + q.X, Y: p.Y + q.Y}
+}
+<<<expect
+package main
+
+type Point struct {
+	X int
+	Y int
+	Z int
+}
+
+func (p Point) Add(q Point) Point {
+	return Point{X: p.X + q.X, Y: p.Y + q.Y, Z: p.Z + q.Z}
+}

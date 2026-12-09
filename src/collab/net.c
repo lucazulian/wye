@@ -232,8 +232,9 @@ static bool secure_pump(NetSecure *s, ByteBuf *out) {
     usize pos = 0;
     bool ok = true;
     while (ok) {
-        const u8 *p = s->in.items + pos;
         usize left = s->in.len - pos;
+        // Before anything arrives the buffer has no memory, and NULL + 0 is undefined in C.
+        const u8 *p = left ? s->in.items + pos : NULL;
         if (!s->ready && s->host && s->step == 0) {
             if (left < HELLO_LEN) break;
             if (memcmp(p, k_secure_magic, 4) != 0) return false;
@@ -480,6 +481,7 @@ bool link_poll(NetLink *l, LinkEvent *ev) {
     while (l->step != STEP_CLOSED) {
         RelayMsg m;
         usize used = 0;
+        if (l->in_pos == l->in.len) break; // nothing to decode (and maybe no buffer yet)
         int got = relay_decode(l->in.items + l->in_pos, l->in.len - l->in_pos, &m, &used);
         if (got < 0) link_fail(l, RELAY_PROTOCOL);
         if (got <= 0) break;

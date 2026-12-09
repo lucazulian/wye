@@ -39,6 +39,7 @@ enum {
     PANEL_COLLAB,
     PANEL_AGENT,
     PANEL_EXTENSIONS,
+    PANEL_OUTLINE,
     PANEL_TERMINAL,
     PANEL_COUNT
 };
@@ -64,6 +65,8 @@ typedef struct Settings {
     bool highlight_current_line;
     u8 show_whitespace;          // ShowWhitespace
     bool show_tab_bar;
+    bool breadcrumbs;   // the file and the symbols around the cursor, under the tab bar
+    bool sticky_scroll; // the headers of the scopes around the top line stay at the top
     bool show_status_bar;
     f32 scrollbar_width;         // points
     bool scroll_invert_vertical;   // the wheel and the trackpad move the other way
@@ -76,6 +79,10 @@ typedef struct Settings {
     f32 sidebar_width; // points
     bool restore_session;
     bool format_on_save;
+    // Applied when saving, before formatting. Markdown keeps two spaces at the end of a line,
+    // since they are a line break there.
+    bool remove_trailing_whitespace_on_save;
+    bool ensure_final_newline_on_save;
     bool inlay_hints;
     bool semantic_highlighting;
     bool download_language_servers;
@@ -114,7 +121,8 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(panel)                                                                                       \
     X(panel_border) X(good) X(warn) X(bad) X(selection) X(cursor) X(line_highlight) X(find_match)  \
         X(find_current) X(bracket) X(inlay) X(sidebar) X(tab_active) X(tab_inactive) X(accent)     \
-            X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5) X(syn_keyword)       \
+            X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5)                      \
+            X(prediction_added) X(prediction_removed) X(syn_keyword)                               \
                 X(syn_string) X(syn_comment) X(syn_number) X(syn_function) X(syn_type)             \
                     X(syn_constant) X(syn_property) X(syn_operator) X(syn_punctuation)             \
                         X(syn_escape) X(syn_label) X(syn_tag) X(syn_attribute) X(syn_title)        \

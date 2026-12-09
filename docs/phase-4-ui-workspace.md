@@ -27,6 +27,7 @@ build/release/wye src/app/main.c    # open a file; its project is the nearest .g
 | Cmd+\, Cmd+Shift+\ | Split right, split down (a second view of the same file) |
 | Cmd+K | Focus the next pane |
 | Cmd+Shift+] / [, Ctrl+Tab | Next, previous tab |
+| Ctrl+Shift+PageUp / PageDown | Move the tab left, right |
 | Cmd+W | Close the tab |
 | Cmd+N | New file |
 | Cmd+Shift+N | New window, with no folder (File > New Window) |
@@ -36,7 +37,7 @@ build/release/wye src/app/main.c    # open a file; its project is the nearest .g
 | Cmd+Q | Quit (asks when files are unsaved) |
 
 The keys of phase 3 still apply inside an editor. Cmd is Command on macOS, Control elsewhere.
-The mouse works on tabs (click, close button, middle click), the tree, the dividers between
+The mouse works on tabs (click, close button, middle click, drag), the tree, the dividers between
 panes and the edge of the sidebar (drag to resize), and the wheel scrolls whatever is under it.
 
 **As a macOS application.** `make app` builds `build/Wye.app`: a bundle with the name and the
@@ -76,6 +77,12 @@ anywhere), and the first binding that matches the key and the focus wins.
 
 - Defaults are compiled in. `keymap.json` in the configuration folder is read first, so its
   bindings win; `null` unbinds a key.
+- A key is first looked up as the key itself with its modifiers. If nothing is bound to it
+  and Shift is held, it is looked up again as the character it types with Shift on the
+  current layout, without Shift. So `cmd-/` or `cmd-=` also work on layouts where those
+  characters need Shift: Cmd+/ is Cmd+Shift+7 on an Italian keyboard. On a US layout nothing
+  changes, since the key itself is always tried first. Characters typed with Option (`[` and
+  `]` on an Italian keyboard) are not looked up this way, since Option is part of bindings.
 - The palette lists every action with its current key and filters with fuzzy matching.
 - The picker behind the palette is the one widget for choosing things: commands, files, a
   question with fixed answers (save conflicts, unsaved changes), or a line of text (go to
@@ -166,12 +173,19 @@ document as it reads, at the same place; the pencil goes back to the text. Alt+c
 Alt+Cmd+V, opens the preview beside the text. It follows the typing and the editor's cursor. Headings,
 lists, tables, quotes, code in the colors of its language, links and local images; clicking a
 checkbox ticks it in the document, a link to a Markdown file opens that file's preview.
+Its text is selected by dragging (a word with a double click, a line with a triple click, up
+to the pointer with Shift+click, everything with Cmd+A) and copied with Cmd+C or the context
+menu. The copy is plain text: a paragraph on one line, a line for each list item and line of
+code, an empty line between blocks, tabs between the cells of a table.
 Images from the network are not loaded: that would tell others what is being read.
 
 The parser (`src/text/markdown.c`) covers CommonMark and GitHub's extensions in the parts
 people use. Not covered: footnotes, math, Mermaid diagrams, most HTML. Text in a preview cannot
-be selected or searched yet, and SVG files open as text (SVG images inside Markdown are shown
-on macOS only). `make smoke-preview` and `fuzz_preview` test both.
+be searched yet; its selection is dropped when the page is laid out again (the text changed,
+the pane was resized, an image arrived) and has no keyboard movement; checkboxes and images are
+left out of a copy. SVG files open as text (SVG images inside Markdown are shown
+on macOS only). `make smoke-preview` and `fuzz_preview` test both; the smoke run also selects
+the preview's text, copies it and compares what is pasted.
 
 ## File icons
 
@@ -192,12 +206,20 @@ by `src/base/svg.c`. To add one: put the SVG in either folder and a rule in
 | Ctrl+R | Open a recent folder (also File > Open Recent) |
 | Cmd+N, Alt+Cmd+N in the file tree | New file, new folder: a name, or a path whose folders are created |
 | F2 in the file tree | Rename; tabs showing the file follow it |
+| Cmd+X, Cmd+C, Cmd+V in the file tree | Cut or copy the selected entry, paste it into the selected folder |
+| Cmd+D in the file tree | Duplicate, as "name copy.ext" |
 | Cmd+Backspace in the file tree | Move to the Trash, after a question |
 | Alt+Cmd+C | Copy the path of the file |
 
 - **Opening a folder replaces the project in the same window.** The session of the old one is
   saved and that of the new one restored; unsaved changes are asked about first. A folder
   dropped on the window does the same. `<config>/recent.json` keeps the last twelve.
+- **Moving and copying.** Drag an entry of the tree onto a folder to move it there; hold Alt
+  to copy. Dropped on a file it goes to that file's folder, below the last row to the
+  project's. A file or folder dropped from the system's file manager on the tree is copied
+  in. The same commands are in the tree's context menu. Nothing is written over: a move onto
+  a taken name is refused, a copy is named "name copy.ext", then "name copy 2.ext". Tabs of a
+  moved file follow it.
 - Files are never deleted, only moved to the Trash (the system's on macOS, the freedesktop
   one on Linux), so a mistake can be undone from there.
 - The action `open-project:/path` is the one action that takes an argument.
@@ -275,6 +297,13 @@ program are picked up within a second.
 - A tab shows a dot for unsaved changes and turns yellow when its file changed or vanished
   on disk.
 - An untitled, untouched tab is replaced by the first file opened.
+- **Moving tabs.** Drag a tab by its title to another place in the tab bar, to another pane
+  (its tab bar or its middle), or to the outer quarter of a pane to split it there. A pane
+  left empty goes away. The same from the keyboard: `move-tab-left`, `move-tab-right`,
+  `move-tab-to-next-pane` (View > Editor Layout, and the tab's context menu).
+- **Pinned tabs.** `pin-tab` (the same menus) keeps a tab at the left of the bar, with a pin
+  where the cross was; a click on the pin unpins. Close Others, Close to the Right and Close
+  All leave pinned tabs open. Pins are saved with the session.
 
 ## Project
 
@@ -357,7 +386,9 @@ opened a new, empty file.
 
 ## Limits
 
-- The file tree cannot move, copy or duplicate entries, and has no drag and drop.
+- The file tree moves and copies one entry at a time. Language servers and git are not told
+  of a move. A move between two file systems fails. Dropping from the system's file manager
+  onto the tree has not been tried by hand.
 - The native menu bar has been exercised through the real menu objects in scripted runs, but
   not yet clicked by hand. The open dialogs cannot be scripted at all.
 - No "Close Project": opening a folder replaces the current one. For another project at the
@@ -365,7 +396,8 @@ opened a new, empty file.
 - Folders added to the project stay outside the project folder's boundary. The agent's
   tools, collaboration guests, tasks, git and language servers see only the project
   folder. Rename and Move to Trash are refused on an added folder itself, but work inside it.
-- Tabs cannot be reordered or dragged between panes.
+- Tabs do not move between the terminal dock and the editors, nor between windows. Cmd+W
+  closes a pinned tab like any other.
 - Files load on the main thread: a very large file blocks the window while it opens.
 - Only `.gitignore` files inside the project are read, not `.git/info/exclude` or the global
   ignore file.

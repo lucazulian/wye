@@ -1429,7 +1429,7 @@ static void ghost_tick(App *app) {
                                                                               : NULL;
     if (t && (t->od->multi || t->od->title || editor_sel_count(t->ed) != 1 ||
               editor_primary(t->ed).start != editor_primary(t->ed).end ||
-              app->assist.menu.open || !completions_usable(a)))
+              app->assist.menu.open || !completions_usable(a) || predict_enabled(app)))
         t = NULL;
     if (g->text) {
         u32 at = 0;

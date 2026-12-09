@@ -68,6 +68,8 @@ static const struct {
     {"roc", "roc_language_server", true, NULL, NULL},
     {"ruby", "ruby-lsp", true, NULL, NULL},
     {"zig", "zls", true, NULL, NULL},
+    // Building runs what the document asks for (\write18, latexmkrc): the folder is trusted first.
+    {"latex", "texlab", true, NULL, NULL},
     {"go", "gopls", true, NULL, NULL},
     {"gomod", "gopls", true, NULL, NULL},
     {"dockerfile", "dockerfile-language-server", false, NULL, NULL},

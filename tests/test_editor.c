@@ -208,6 +208,395 @@ TEST(editor_brackets_and_indent) {
     buf_free(b);
 }
 
+TEST(editor_toggle_line_comment) {
+    Buffer *b;
+    Editor *ed = make("fn() {\n    a();\n\n        b();\n}\n", &b);
+    // The block's lines, at its smallest indentation; the blank line is left alone.
+    editor_select(ed, 7, 30);
+    editor_toggle_line_comment(ed, S("//"));
+    CHECK(text_is(ed, "fn() {\n    // a();\n\n    //     b();\n}\n"));
+    // Every line commented: the markers go, with the space after them.
+    editor_toggle_line_comment(ed, S("//"));
+    CHECK(text_is(ed, "fn() {\n    a();\n\n        b();\n}\n"));
+    // One undo step each.
+    editor_toggle_line_comment(ed, S("//"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "fn() {\n    a();\n\n        b();\n}\n"));
+    // Mixed: some lines commented, some not, comments them all.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("# x\ny\n#z\n", &b);
+    editor_select_all(ed);
+    editor_toggle_line_comment(ed, S("#"));
+    CHECK(text_is(ed, "# # x\n# y\n# #z\n"));
+    editor_toggle_line_comment(ed, S("#"));
+    CHECK(text_is(ed, "# x\ny\n#z\n"));
+    // A selection ending at the start of a line leaves that line out.
+    editor_select(ed, 0, 4);
+    editor_toggle_line_comment(ed, S("--"));
+    CHECK(text_is(ed, "-- # x\ny\n#z\n"));
+    // A cursor comments its line, wherever it is on it; several cursors, each once.
+    editor_set_cursor(ed, 7);
+    editor_add_selection(ed, 8, 8); // the same line again
+    editor_add_selection(ed, 10, 10);
+    editor_toggle_line_comment(ed, S("--"));
+    CHECK(text_is(ed, "-- # x\n-- y\n-- #z\n"));
+    // A blank line alone gets a marker.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("  \n", &b);
+    editor_set_cursor(ed, 0);
+    editor_toggle_line_comment(ed, S("//"));
+    CHECK(text_is(ed, "  // \n"));
+    editor_toggle_line_comment(ed, S("//"));
+    CHECK(text_is(ed, "  \n"));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_toggle_block_comment) {
+    Buffer *b;
+    Editor *ed = make("x = f(a, b);\n", &b);
+    editor_select(ed, 6, 10);
+    editor_toggle_block_comment(ed, S("/*"), S("*/"));
+    CHECK(text_is(ed, "x = f(/* a, b */);\n"));
+    editor_select(ed, 6, 16);
+    editor_toggle_block_comment(ed, S("/*"), S("*/"));
+    CHECK(text_is(ed, "x = f(a, b);\n"));
+    // A cursor wraps its line's text, without the indentation.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("  let x = 1;  \n", &b);
+    editor_set_cursor(ed, 4);
+    editor_toggle_block_comment(ed, S("(*"), S("*)"));
+    CHECK(text_is(ed, "  (* let x = 1; *)  \n"));
+    editor_toggle_block_comment(ed, S("(*"), S("*)"));
+    CHECK(text_is(ed, "  let x = 1;  \n"));
+    // On a blank line, an empty comment with the cursor inside.
+    editor_free(ed);
+    buf_free(b);
+    ed = make("\n", &b);
+    editor_set_cursor(ed, 0);
+    editor_toggle_block_comment(ed, S("<!--"), S("-->"));
+    CHECK(text_is(ed, "<!--  -->\n") && CURSOR_AT(ed, 5));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_move_lines) {
+    Buffer *b;
+    Editor *ed = make("a\nbb\nccc\nd\n", &b);
+    editor_set_cursor(ed, 3); // "bb", column 1
+    editor_move_lines(ed, true);
+    CHECK(text_is(ed, "a\nccc\nbb\nd\n") && CURSOR_AT(ed, 7));
+    editor_move_lines(ed, false);
+    editor_move_lines(ed, false);
+    CHECK(text_is(ed, "bb\na\nccc\nd\n") && CURSOR_AT(ed, 1));
+    // At the top, nothing; nor past the last line, onto the empty one after the final newline.
+    editor_move_lines(ed, false);
+    CHECK(text_is(ed, "bb\na\nccc\nd\n"));
+    editor_set_cursor(ed, 11);
+    editor_move_lines(ed, true);
+    CHECK(text_is(ed, "bb\na\nccc\nd\n"));
+    // A selection over two lines moves them together, still selected; undo is one step.
+    editor_select(ed, 3, 7); // "a\ncc"
+    editor_move_lines(ed, true);
+    CHECK(text_is(ed, "bb\nd\na\nccc\n") && sel_is(ed, 0, 5, 9));
+    editor_undo(ed);
+    CHECK(text_is(ed, "bb\na\nccc\nd\n"));
+    // Two cursors on lines apart: each moves with its line.
+    editor_set_cursor(ed, 0);
+    editor_add_selection(ed, 5, 5);
+    editor_move_lines(ed, true);
+    CHECK(text_is(ed, "a\nbb\nd\nccc\n"));
+    CHECK(sel_is(ed, 0, 2, 2) && sel_is(ed, 1, 7, 7));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_duplicate_and_delete_lines) {
+    Buffer *b;
+    Editor *ed = make("one\ntwo\nthree", &b);
+    editor_set_cursor(ed, 5); // "two", column 1
+    editor_duplicate_lines(ed, true);
+    CHECK(text_is(ed, "one\ntwo\ntwo\nthree") && CURSOR_AT(ed, 9));
+    editor_duplicate_lines(ed, false); // the cursor stays on the upper copy
+    CHECK(text_is(ed, "one\ntwo\ntwo\ntwo\nthree") && CURSOR_AT(ed, 9));
+    editor_undo(ed);
+    editor_undo(ed);
+    CHECK(text_is(ed, "one\ntwo\nthree"));
+    // Two lines selected: copied as a block, the selection on the copy.
+    editor_select(ed, 0, 6);
+    editor_duplicate_lines(ed, true);
+    CHECK(text_is(ed, "one\ntwo\none\ntwo\nthree") && sel_is(ed, 0, 8, 14));
+    // Delete: the lines go, the cursor keeps its column on the line that follows.
+    editor_set_cursor(ed, 10);
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "one\ntwo\ntwo\nthree") && CURSOR_AT(ed, 10));
+    // The last line takes the line break before it.
+    editor_set_cursor(ed, 14);
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "one\ntwo\ntwo") && CURSOR_AT(ed, 10));
+    // Several cursors, on the same and on other lines.
+    editor_set_cursor(ed, 0);
+    editor_add_selection(ed, 1, 1);
+    editor_add_selection(ed, 9, 9);
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "two"));
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "") && CURSOR_AT(ed, 0));
+    editor_free(ed);
+    buf_free(b);
+}
+
+// A closed fold counts as one line, and stays closed on the text it held.
+TEST(editor_line_commands_keep_folds) {
+    Buffer *b;
+    Editor *ed = make("a\nf {\n  x\n}\nb\n", &b);
+    DisplayMap *dm = editor_display(ed);
+    CHECK(dmap_fold(dm, 1, 3));
+    editor_set_cursor(ed, 0);
+    editor_move_lines(ed, true); // over the whole fold, not into it
+    CHECK(text_is(ed, "f {\n  x\n}\na\nb\n") && CURSOR_AT(ed, 10));
+    CHECK(dmap_is_fold_start(dm, 0) && dmap_row_count(dm) == 4);
+    editor_move_lines(ed, false);
+    CHECK(text_is(ed, "a\nf {\n  x\n}\nb\n") && CURSOR_AT(ed, 0));
+    CHECK(dmap_is_fold_start(dm, 1) && dmap_row_count(dm) == 4);
+    // From its first line the fold moves whole, still closed.
+    editor_set_cursor(ed, 2);
+    editor_move_lines(ed, true);
+    CHECK(text_is(ed, "a\nb\nf {\n  x\n}\n") && CURSOR_AT(ed, 4));
+    CHECK(dmap_is_fold_start(dm, 2) && dmap_row_count(dm) == 4);
+    editor_move_lines(ed, false);
+    editor_move_lines(ed, false);
+    CHECK(text_is(ed, "f {\n  x\n}\na\nb\n") && CURSOR_AT(ed, 0));
+    CHECK(dmap_is_fold_start(dm, 0) && dmap_row_count(dm) == 4);
+    // Duplicating copies the whole fold, closed as well.
+    editor_duplicate_lines(ed, true);
+    CHECK(text_is(ed, "f {\n  x\n}\nf {\n  x\n}\na\nb\n") && CURSOR_AT(ed, 10));
+    CHECK(dmap_is_fold_start(dm, 0) && dmap_is_fold_start(dm, 3) && dmap_row_count(dm) == 5);
+    // Deleting takes the whole fold.
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "f {\n  x\n}\na\nb\n") && CURSOR_AT(ed, 10));
+    CHECK(dmap_is_fold_start(dm, 0) && dmap_row_count(dm) == 4);
+    editor_set_cursor(ed, 0);
+    editor_delete_lines(ed);
+    CHECK(text_is(ed, "a\nb\n") && CURSOR_AT(ed, 0) && dmap_row_count(dm) == 3);
+    editor_free(ed);
+    buf_free(b);
+
+    // A fold inside another: a line moving over them leaves both closed.
+    ed = make("a\nf {\n g {\n  x\n }\n}\nb\n", &b);
+    dm = editor_display(ed);
+    CHECK(dmap_fold(dm, 2, 4) && dmap_fold(dm, 1, 5));
+    editor_set_cursor(ed, 20); // "b"
+    editor_move_lines(ed, false);
+    CHECK(text_is(ed, "a\nb\nf {\n g {\n  x\n }\n}\n") && CURSOR_AT(ed, 2));
+    ArenaMark scratch = scratch_begin(NULL);
+    usize n;
+    FoldRows *f = dmap_folds_in(dm, 0, 7, scratch.arena, &n);
+    CHECK(n == 2 && dmap_is_fold_start(dm, 2) && dmap_row_count(dm) == 4);
+    CHECK(n == 2 && f[0].first + f[1].first == 5); // rows 2 and 3
+    scratch_end(scratch);
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(transform_change_case) {
+    Arena *a = arena_new(0);
+    CHECK_STR(text_change_case(a, S("hello w\xc3\xb6rld"), CASE_UPPER), S("HELLO W\xc3\x96RLD"));
+    CHECK_STR(text_change_case(a, S("\xc3\x80\xc3\x89x"), CASE_LOWER), S("\xc3\xa0\xc3\xa9x"));
+    // A combining accent stays on its letter.
+    CHECK_STR(text_change_case(a, S("e\xcc\x81t\xc3\xa9"), CASE_UPPER), S("E\xcc\x81T\xc3\x89"));
+    CHECK_STR(text_change_case(a, S("hello wORLD don't stop_it"), CASE_TITLE),
+              S("Hello World Don't Stop_It"));
+    CHECK_STR(text_change_case(a, S("call(fooBar, HTTPServer, utf8Decode)"), CASE_SNAKE),
+              S("call(foo_bar, http_server, utf8_decode)"));
+    CHECK_STR(text_change_case(a, S("foo_bar-baz"), CASE_CAMEL), S("fooBarBaz"));
+    CHECK_STR(text_change_case(a, S("_private_name"), CASE_CAMEL), S("_privateName"));
+    CHECK_STR(text_change_case(a, S("FooBar_baz"), CASE_KEBAB), S("foo-bar-baz"));
+    CHECK_STR(text_change_case(a, S("Hello World"), CASE_SNAKE), S("hello_world"));
+    CHECK_STR(text_change_case(a, S("caff\xc3\xa8Latte"), CASE_SNAKE), S("caff\xc3\xa8_latte"));
+    CHECK_STR(text_change_case(a, S("  a = b;"), CASE_CAMEL), S("  a = b;"));
+    CHECK_STR(text_change_case(a, S(""), CASE_SNAKE), S(""));
+    arena_free(a);
+}
+
+TEST(transform_order_lines) {
+    Arena *a = arena_new(0);
+    CHECK_STR(text_order_lines(a, S("b\na\nC\na"), LINES_SORT), S("C\na\na\nb"));
+    CHECK_STR(text_order_lines(a, S("b\na\nC\na"), LINES_SORT_NOCASE), S("a\na\nb\nC"));
+    CHECK_STR(text_order_lines(a, S("b\nB\nb"), LINES_SORT_NOCASE), S("B\nb\nb"));
+    CHECK_STR(text_order_lines(a, S("1\n2\n3"), LINES_REVERSE), S("3\n2\n1"));
+    CHECK_STR(text_order_lines(a, S("b\na\nb\na\nc"), LINES_UNIQUE), S("b\na\nc"));
+    CHECK_STR(text_order_lines(a, S("x\n\nx\n"), LINES_UNIQUE), S("x\n"));
+    arena_free(a);
+}
+
+TEST(editor_select_all_occurrences) {
+    Buffer *b;
+    Editor *ed = make("foo bar foo\nfoobar foo\n", &b);
+    editor_set_cursor(ed, 1); // the word "foo", as a whole word: not inside "foobar"
+    CHECK_EQ(editor_select_all_occurrences(ed), 3);
+    CHECK(sel_is(ed, 0, 0, 3) && sel_is(ed, 1, 8, 11) && sel_is(ed, 2, 19, 22));
+    CHECK(editor_primary(ed).start == 0);
+    editor_select(ed, 12, 15); // selected text: anywhere
+    CHECK_EQ(editor_select_all_occurrences(ed), 4);
+    CHECK(editor_primary(ed).start == 12);
+    CHECK(editor_find_set(ed, S("bar"), 0, NULL));
+    CHECK_EQ(editor_find_select_all(ed), 2);
+    CHECK(sel_is(ed, 0, 4, 7) && sel_is(ed, 1, 15, 18));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_column_selection) {
+    Buffer *b;
+    Editor *ed = make("abcdef\nab\nabcdef\n", &b);
+    editor_select_columns(ed, (DisplayPoint){0, 1}, (DisplayPoint){2, 4});
+    CHECK(editor_sel_count(ed) == 3 && sel_is(ed, 0, 1, 4) && sel_is(ed, 1, 8, 9) &&
+          sel_is(ed, 2, 11, 14));
+    // A row that ends before the left column is left out.
+    editor_select_columns(ed, (DisplayPoint){0, 3}, (DisplayPoint){2, 5});
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 3, 5) && sel_is(ed, 1, 13, 15));
+    // With no width, every row gets a cursor, at its end when it is short.
+    editor_select_columns(ed, (DisplayPoint){0, 4}, (DisplayPoint){2, 4});
+    CHECK(editor_sel_count(ed) == 3 && sel_is(ed, 1, 9, 9) && sel_is(ed, 2, 14, 14));
+    // Right to left: the selections are reversed.
+    editor_select_columns(ed, (DisplayPoint){0, 4}, (DisplayPoint){0, 2});
+    CHECK(editor_sel_count(ed) == 1 && editor_sel(ed, 0).reversed && sel_is(ed, 0, 2, 4));
+    // From the keyboard, a cursor grows into a column.
+    editor_set_cursor(ed, 1);
+    editor_extend_columns(ed, MOVE_DOWN);
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 1, 1) && sel_is(ed, 1, 8, 8));
+    editor_extend_columns(ed, MOVE_RIGHT);
+    CHECK(sel_is(ed, 0, 1, 2) && sel_is(ed, 1, 8, 9));
+    editor_extend_columns(ed, MOVE_RIGHT); // past the end of "ab"
+    editor_extend_columns(ed, MOVE_DOWN);
+    CHECK(editor_sel_count(ed) == 3 && sel_is(ed, 0, 1, 3) && sel_is(ed, 1, 8, 9) &&
+          sel_is(ed, 2, 11, 13));
+    editor_extend_columns(ed, MOVE_LEFT);
+    CHECK(sel_is(ed, 0, 1, 2) && sel_is(ed, 2, 11, 12));
+    // Typing goes to every row.
+    editor_type(ed, S("X"));
+    CHECK(text_is(ed, "aXcdef\naX\naXcdef\n"));
+    editor_free(ed);
+
+    // A tab is one step, and the rectangle covers it.
+    buf_free(b);
+    ed = make("\tx\n\ty\n", &b);
+    editor_set_cursor(ed, 0);
+    editor_extend_columns(ed, MOVE_DOWN);
+    editor_extend_columns(ed, MOVE_RIGHT);
+    CHECK(editor_sel_count(ed) == 2 && sel_is(ed, 0, 0, 1) && sel_is(ed, 1, 3, 4));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_change_case_and_order_lines) {
+    Buffer *b;
+    Editor *ed = make("hello world\nfoo_bar\n", &b);
+    editor_set_cursor(ed, 2); // the word at the cursor
+    editor_change_case(ed, CASE_UPPER);
+    CHECK(text_is(ed, "HELLO world\nfoo_bar\n") && CURSOR_AT(ed, 2));
+    editor_select(ed, 12, 19);
+    editor_change_case(ed, CASE_CAMEL);
+    CHECK(text_is(ed, "HELLO world\nfooBar\n") && sel_is(ed, 0, 12, 18));
+    // Two cursors in one word change it once; one undo step.
+    editor_set_cursor(ed, 0);
+    editor_add_selection(ed, 3, 3);
+    editor_add_selection(ed, 8, 8);
+    editor_change_case(ed, CASE_TITLE);
+    CHECK(text_is(ed, "Hello World\nfooBar\n"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "HELLO world\nfooBar\n"));
+    editor_free(ed);
+    buf_free(b);
+
+    // A word whose bytes change length: the cursor stays on a character boundary.
+    ed = make("\xc4\xb1\xc3\xa9", &b); // dotless i, e acute
+    editor_set_cursor(ed, 2);
+    editor_change_case(ed, CASE_UPPER);
+    CHECK(text_is(ed, "I\xc3\x89") && CURSOR_AT(ed, 1));
+    editor_free(ed);
+    buf_free(b);
+
+    ed = make("c\nb\na\nb\nz", &b);
+    editor_select(ed, 0, 8); // ends at the start of "z": four lines
+    editor_order_lines(ed, LINES_SORT);
+    CHECK(text_is(ed, "a\nb\nb\nc\nz") && sel_is(ed, 0, 0, 7));
+    editor_order_lines(ed, LINES_UNIQUE);
+    CHECK(text_is(ed, "a\nb\nc\nz") && sel_is(ed, 0, 0, 5));
+    editor_order_lines(ed, LINES_REVERSE);
+    CHECK(text_is(ed, "c\nb\na\nz"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "a\nb\nc\nz"));
+    editor_set_cursor(ed, 0); // a single line: nothing
+    editor_order_lines(ed, LINES_REVERSE);
+    CHECK(text_is(ed, "a\nb\nc\nz"));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_trim_whitespace_and_final_newline) {
+    Buffer *b;
+    Editor *ed = make("a  \nb \t\nc  \n  \nx \r\ny", &b);
+    CHECK(editor_trim_trailing_whitespace(ed, true, true)); // Markdown: two spaces stay
+    CHECK(text_is(ed, "a  \nb\nc  \n\nx\r\ny"));
+    CHECK(editor_trim_trailing_whitespace(ed, true, false));
+    CHECK(text_is(ed, "a\nb\nc\n\nx\r\ny"));
+    CHECK(!editor_trim_trailing_whitespace(ed, true, false));
+    CHECK(editor_ensure_final_newline(ed));
+    CHECK(text_is(ed, "a\nb\nc\n\nx\r\ny\n"));
+    CHECK(!editor_ensure_final_newline(ed));
+    editor_free(ed);
+    buf_free(b);
+    // Only the lines of the selection; the cursor at the end stays before the new line break.
+    ed = make("a \nb \nc ", &b);
+    editor_set_cursor(ed, 4);
+    CHECK(editor_trim_trailing_whitespace(ed, false, false));
+    CHECK(text_is(ed, "a \nb\nc "));
+    editor_set_cursor(ed, 7);
+    CHECK(editor_ensure_final_newline(ed) && CURSOR_AT(ed, 7));
+    editor_free(ed);
+    buf_free(b);
+    ed = make("", &b);
+    CHECK(!editor_ensure_final_newline(ed));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_join_and_insert_lines) {
+    Buffer *b;
+    Editor *ed = make("if (x) {   \n    call(a,\n        b);\n\n}\n", &b);
+    editor_set_cursor(ed, 2);
+    editor_join_lines(ed);
+    // Trailing blanks and the next line's indentation become one space.
+    CHECK(text_is(ed, "if (x) { call(a,\n        b);\n\n}\n") && CURSOR_AT(ed, 8));
+    // A selection joins all its lines; next to a blank line no space is added.
+    editor_select(ed, 0, 30); // to the start of "}": three lines
+    editor_join_lines(ed);
+    CHECK(text_is(ed, "if (x) { call(a, b);\n}\n"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "if (x) { call(a,\n        b);\n\n}\n"));
+    // On the last line, nothing to join.
+    editor_set_cursor(ed, 33);
+    editor_join_lines(ed);
+    CHECK(text_is(ed, "if (x) { call(a,\n        b);\n\n}\n"));
+    editor_free(ed);
+    buf_free(b);
+    // Insert a line below and above, with the line's indentation.
+    ed = make("fn() {\n    a();\n}", &b);
+    editor_set_cursor(ed, 10); // inside "a();"
+    editor_insert_line(ed, false);
+    CHECK(text_is(ed, "fn() {\n    a();\n    \n}") && CURSOR_AT(ed, 20));
+    editor_set_cursor(ed, 10);
+    editor_insert_line(ed, true);
+    CHECK(text_is(ed, "fn() {\n    \n    a();\n    \n}") && CURSOR_AT(ed, 11));
+    editor_free(ed);
+    buf_free(b);
+}
+
 TEST(editor_clipboard) {
     Arena *a = arena_new(0);
     Buffer *b;

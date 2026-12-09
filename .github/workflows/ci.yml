@@ -50,7 +50,7 @@ jobs:
       - name: Build and test (ASan+UBSan, then TSan)
         run: make test WERROR=ON
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab smoke-agent smoke-ext
+        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab smoke-agent smoke-predict smoke-ext
         continue-on-error: true
       - name: Build the application (release)
         run: |

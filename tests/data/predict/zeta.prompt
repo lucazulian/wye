@@ -1,0 +1,30 @@
+<[fim-suffix]>
+
+int main(void) {
+    return 0;
+}
+<[fim-prefix]><filename>edit_history
+--- a/src/shapes.c
++++ b/src/shapes.c
+@@ -2,2 +2,3 @@
+     int w;
+     int h;
++    int depth;
+
+<filename>src/shapes.c
+#include "shapes.h"
+
+<|marker_1|>struct Shape {
+    int w;
+    int h;
+    int depth;<|user_cursor|>
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+<|marker_2|>}
+
+int volume(struct Shape s) {
+    return 0;
+}<|marker_3|>
+<[fim-middle]>

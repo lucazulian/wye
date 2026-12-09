@@ -31,18 +31,39 @@ on a machine that was not idle (load average 7 to 13 on 10 cores), four runs:
   everything below becomes a comment a moment later, and turns back a moment after `*/`.
 - Scrolling the same file with highlighting: mean 1.8 ms, max 5.6 ms.
 
+## Using it
+
+| Keys | Action |
+| --- | --- |
+| Cmd+Shift+O | Go to a symbol of the file, in a picker |
+| Cmd+Shift+B | The outline panel (View > Outline Panel): show it and move there, or back |
+| Up, Down, Enter in the outline panel | Choose a symbol; Enter takes the cursor to it |
+| Typing, Backspace, Escape in the outline panel | Filter the symbols; Escape clears, then leaves |
+| Alt+Up, Alt+Down | Grow, shrink the selection by syntax node |
+
+- **Outline panel.** The symbols of the file in the active tab, indented by nesting, with
+  line numbers. The selection follows the cursor, and a bar marks the symbol the cursor is
+  in. A click takes the cursor to a symbol; a double click also returns to the text. Its
+  place is set like the other panels', as `"outline"` in `panels`.
+- **Breadcrumbs.** Under the tab bar: the file's path, then the symbols around the cursor,
+  outermost first. A click on the path selects the file in the file tree; a click on a
+  symbol goes to it. Setting `breadcrumbs`.
+- **Sticky lines.** When the text is scrolled, the first line of each scope around the top
+  line stays at the top of the view, five at most. A click on one goes to it. Setting
+  `sticky_scroll`.
+
 ## What is in
 
 | Plan item | State |
 | --- | --- |
-| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown |
+| Grammars compiled into the executable | C, C++, Rust, JavaScript, TypeScript, Python, Elixir, Erlang, Lua, Haskell, OCaml, Lean, Go (and go.mod), Zig, Ruby, R, Clojure, Gleam, Roc, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX |
 | Grammars loaded as libraries | `registry_load_dir`: a shared library plus queries per language |
 | Background parsing on a snapshot | Yes, on the thread pool, from a rope snapshot and a copy of the tree |
 | Incremental reparse on every edit | Yes, from the buffer's text-edit log |
 | Query-based highlighting mapped to theme colors | 20 styles, 19 theme colors, bold and italic faces |
 | Language injections | Nested up to three levels, single or combined ranges |
 | Indentation and folding from queries | `indents.scm`, `folds.scm` |
-| File outline | `outline.scm`, shown in a picker (Cmd+Shift+O) |
+| File outline | `outline.scm`, shown in a picker (Cmd+Shift+O), in the outline panel, in the breadcrumbs and as sticky lines |
 | Syntax-aware selection | Alt+Up grows, Alt+Down shrinks |
 | Language registry with per-language settings | By extension or file name; `"languages"` in settings.json |
 
@@ -124,7 +145,8 @@ Without recompiling: put a folder in `<config>/grammars/`:
 
 ```
 grammars/zig/
-  language.json      { "name": "zig", "extensions": ["zig"], "indent_width": 4 }
+  language.json      { "name": "zig", "extensions": ["zig"], "indent_width": 4,
+                       "line_comment": "//" }
   zig.dylib          exports tree_sitter_zig()   (zig.so on Linux)
   queries/highlights.scm, folds.scm, indents.scm, outline.scm, injections.scm
 ```
@@ -170,7 +192,10 @@ installed as a shared library instead.
 - `fuzz_syntax`: random edits to C and Markdown; equality with a fresh parse whenever the
   text has no syntax errors, and highlighting checked against guard bytes. 60 s, no failures.
 - `make smoke` opens a C file, uses the outline, grows the selection and types a line inside
-  a block.
+  a block; it also opens the outline panel, filters it and jumps to a function.
+- `syntax_outline_enclosing`: the chain of items around an offset, outermost first, in a
+  Python class with methods. Screenshots of the panel, the breadcrumbs and two sticky lines
+  were inspected.
 - Screenshots were inspected: C, and a Markdown file with italic and bold text and code
   blocks in JavaScript (with JSON inside a template), Rust and C++.
 
@@ -180,9 +205,18 @@ behaviour, not a defect of the edit plumbing, so equality is only required of va
 
 ## Limits
 
+- LaTeX (`.tex`, `.sty`, `.cls`, `.ltx`, `.dtx`): colors, folds for sections and environments,
+  an outline of the sectioning commands, `%` for Toggle Comment, texlab as its language server
+  (phase 6), and a run mark beside `\documentclass` that builds with `latexmk -pdf` in the dock.
+  A new line inside an environment is indented, but `\end{...}` typed on it is not moved back:
+  texlab's formatter does that. BibTeX files (`.bib`) are not highlighted. There is no PDF
+  viewer and no SyncTeX. texlab was not run where this was written.
 - In a very large file, a string or comment left open recolors the rest of the file in the
   background; the keystroke that closes it is colored then too. Typing inside a single
   string or comment of more than 32 KB is colored in the background.
+- The outline panel, the breadcrumbs and the sticky lines come from the outline query only,
+  not from a language server's symbols. A breadcrumb does not list the siblings of its
+  symbol. Breadcrumbs and sticky lines are not shown in a multibuffer.
 - TSX is not included (the grammar is another 9 MB); `.tsx` files open as plain text.
 - Languages that the injection queries name but Wye does not have (regular expressions,
   JSDoc, HTML, LaTeX) are left in the colors of the language around them.

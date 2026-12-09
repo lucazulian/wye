@@ -1,0 +1,31 @@
+<<<path
+src/user.ts
+<<<before
+interface User {
+  name: string;
+  email: string;
+}
+
+function describe(u: User): string {
+  return `${u.name} <${u.email}>`;
+}
+<<<typed
+interface User {
+  name: string;
+  email: string;
+  age: number;
+}
+
+function describe(u: User): string {
+  return `${u.name} <${u.email}>`;
+}
+<<<expect
+interface User {
+  name: string;
+  email: string;
+  age: number;
+}
+
+function describe(u: User): string {
+  return `${u.name} <${u.email}> (${u.age})`;
+}

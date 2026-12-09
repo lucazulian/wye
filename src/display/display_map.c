@@ -46,6 +46,7 @@ typedef struct Inlay {
     u32 offset; // resolved at the last sync
     char *text;
     u32 len;
+    u32 owner; // whose set it belongs to (see dmap_set_inlays_of)
 } Inlay;
 
 struct DisplayMap {
@@ -310,8 +311,9 @@ static void reapply_folds(DisplayMap *dm) {
 }
 
 static int inlay_cmp(const void *a, const void *b) {
-    u32 x = ((const Inlay *)a)->offset, y = ((const Inlay *)b)->offset;
-    return x < y ? -1 : x > y;
+    const Inlay *p = a, *q = b;
+    if (p->offset != q->offset) return p->offset < q->offset ? -1 : 1;
+    return p->owner < q->owner ? -1 : p->owner > q->owner;
 }
 
 void dmap_sync(DisplayMap *dm) {
@@ -322,10 +324,10 @@ void dmap_sync(DisplayMap *dm) {
     for (usize i = 0; i < count; i++) {
         const TextEdit *e = &edits[i];
         // The lines touched by the edit are replaced by as many fresh ones as
-        // it leaves behind; their row counts are worked out afterwards.
-        LineItem first = line_item(dm, e->row, NULL);
+        // it leaves behind; their row counts are worked out afterwards. They
+        // start visible: the folds below hide again what is still in them, and
+        // lines added after the end of a fold stay out of it.
         LineItem item = {1, needs_layout(dm) ? LINE_DIRTY : 0};
-        if (first.flags & LINE_HIDDEN) item = (LineItem){0, LINE_HIDDEN};
         replace_lines(dm, e->row, e->old_lines + 1, e->new_lines + 1, item);
     }
     if (dm->inlays.len) {
@@ -531,14 +533,66 @@ bool dmap_is_fold_start(const DisplayMap *dm, u32 buffer_row) {
     return false;
 }
 
-void dmap_set_inlays(DisplayMap *dm, const InlaySpec *inlays, u32 count) {
+bool dmap_fold_range(const DisplayMap *dm, u32 buffer_row, FoldRows *out) {
+    bool found = false;
+    for (usize i = 0; i < dm->folds.len; i++) {
+        u32 a, b;
+        fold_rows(dm, &dm->folds.items[i], &a, &b);
+        if (b <= a || buffer_row < a || buffer_row > b) continue;
+        if (!found || a < out->first || b > out->last) *out = (FoldRows){a, b};
+        found = true;
+    }
+    return found;
+}
+
+FoldRows *dmap_folds_in(const DisplayMap *dm, u32 first, u32 last, Arena *arena, usize *count) {
+    FoldRows *out = arena_alloc_n(arena, FoldRows, MAX(dm->folds.len, 1));
+    *count = 0;
+    for (usize i = 0; i < dm->folds.len; i++) {
+        u32 a, b;
+        fold_rows(dm, &dm->folds.items[i], &a, &b);
+        if (b > a && a >= first && b <= last) out[(*count)++] = (FoldRows){a, b};
+    }
+    return out;
+}
+
+void dmap_unfold_range(DisplayMap *dm, u32 first, u32 last) {
     dmap_sync(dm);
-    if (count == 0 && dm->inlays.len == 0) return;
-    for (usize i = 0; i < dm->inlays.len; i++) free(dm->inlays.items[i].text);
-    array_clear(&dm->inlays);
+    bool any = false;
+    for (usize i = 0; i < dm->folds.len;) {
+        u32 a, b;
+        fold_rows(dm, &dm->folds.items[i], &a, &b);
+        if (b > a && (a < first || b > last)) {
+            i++;
+            continue;
+        }
+        if (b > a) set_hidden(dm, a + 1, b, false);
+        array_remove(&dm->folds, i);
+        any = true;
+    }
+    if (any) {
+        reapply_folds(dm); // folds around the range stay closed
+        resolve_dirty(dm);
+    }
+}
+
+void dmap_set_inlays_of(DisplayMap *dm, u32 owner, const InlaySpec *inlays, u32 count) {
+    dmap_sync(dm);
+    usize kept = 0, had = 0;
+    for (usize i = 0; i < dm->inlays.len; i++) {
+        if (dm->inlays.items[i].owner == owner) {
+            free(dm->inlays.items[i].text);
+            had++;
+        } else {
+            dm->inlays.items[kept++] = dm->inlays.items[i];
+        }
+    }
+    if (count == 0 && had == 0) return;
+    dm->inlays.len = kept;
     u32 len = buf_len(dm->buf);
     for (u32 i = 0; i < count; i++) {
         Inlay in = {0};
+        in.owner = owner;
         in.offset = MIN(inlays[i].offset, len);
         in.at = buf_anchor_at(dm->buf, in.offset, BIAS_RIGHT);
         in.len = (u32)inlays[i].text.len;
@@ -552,6 +606,10 @@ void dmap_set_inlays(DisplayMap *dm, const InlaySpec *inlays, u32 count) {
         rebuild_all(dm);
         reapply_folds(dm);
     }
+}
+
+void dmap_set_inlays(DisplayMap *dm, const InlaySpec *inlays, u32 count) {
+    dmap_set_inlays_of(dm, DMAP_INLAYS_HINTS, inlays, count);
 }
 
 void dmap_check(const DisplayMap *dm) {

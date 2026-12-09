@@ -67,6 +67,11 @@ struct Editor {
     Syntax *syntax;
     Ranges grow_stack; // selections to return to when shrinking
     u64 grow_revision; // revision right after the last grow or shrink
+
+    // The column selection, while the selections are still the ones it made.
+    DisplayPoint col_tail, col_head;
+    u64 col_revision;
+    bool col_valid;
 };
 
 // --- small text helpers -------------------------------------------------------
@@ -849,6 +854,380 @@ void editor_indent_lines(Editor *ed, bool outdent) {
     end_edit(ed, EDIT_OTHER);
 }
 
+// --- line commands ---------------------------------------------------------------
+
+typedef struct RowBlock {
+    u32 first, last;
+} RowBlock;
+typedef Array(RowBlock) RowBlocks;
+
+// A row, or the whole closed fold it belongs to: a fold counts as one line.
+static RowBlock row_unit(Editor *ed, u32 row) {
+    FoldRows f;
+    if (dmap_fold_range(ed->dm, row, &f)) return (RowBlock){f.first, f.last};
+    return (RowBlock){row, row};
+}
+
+// The selections' rows as runs of adjacent lines, from the top.
+static void row_blocks(Editor *ed, RowBlocks *out) {
+    U32Array rows = {0};
+    selected_rows(ed, &rows); // highest first
+    for (usize k = rows.len; k-- > 0;) {
+        RowBlock u = row_unit(ed, rows.items[k]);
+        if (out->len && array_last(out).last + 1 >= u.first)
+            array_last(out).last = MAX(array_last(out).last, u.last);
+        else
+            array_push(out, u);
+    }
+    array_free(&rows);
+}
+
+typedef Array(FoldRows) FoldList;
+
+// Remembers the folds within rows first to last, as they will be once moved by shift.
+static void keep_folds(Editor *ed, FoldList *out, u32 first, u32 last, i64 shift) {
+    ArenaMark scratch = scratch_begin(NULL);
+    usize n;
+    FoldRows *f = dmap_folds_in(ed->dm, first, last, scratch.arena, &n);
+    for (usize i = 0; i < n; i++)
+        array_push(out, ((FoldRows){(u32)(f[i].first + shift), (u32)(f[i].last + shift)}));
+    scratch_end(scratch);
+}
+
+static int fold_size_cmp(const void *a, const void *b) {
+    const FoldRows *x = a, *y = b;
+    u32 sx = x->last - x->first, sy = y->last - y->first;
+    return sx < sy ? -1 : sx > sy;
+}
+
+// Closes the remembered folds again, the inner ones first, since a fold whose first line is
+// hidden cannot be made.
+static void restore_folds(Editor *ed, FoldList *folds) {
+    if (folds->len) qsort(folds->items, folds->len, sizeof(FoldRows), fold_size_cmp);
+    for (usize i = 0; i < folds->len; i++)
+        dmap_fold(ed->dm, folds->items[i].first, folds->items[i].last);
+    array_free(folds);
+}
+
+// Where each selection was, as rows and columns, to put it back after lines move.
+typedef struct SelPoints {
+    TextPoint start, end;
+    bool reversed;
+    i32 goal;
+} SelPoints;
+
+static SelPoints *sel_points(Editor *ed, Arena *arena) {
+    SelPoints *p = arena_alloc_n(arena, SelPoints, MAX(ed->sels.len, 1));
+    for (usize i = 0; i < ed->sels.len; i++) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        p[i] = (SelPoints){rope_offset_to_point(text(ed), r.start),
+                           rope_offset_to_point(text(ed), r.end), r.reversed,
+                           ed->sels.items[i].goal};
+    }
+    return p;
+}
+
+static void sel_put(Editor *ed, usize i, const SelPoints *p, i64 row_shift) {
+    TextPoint s = {(u32)((i64)p->start.row + row_shift), p->start.col};
+    TextPoint e = {(u32)((i64)p->end.row + row_shift), p->end.col};
+    u32 so = rope_point_to_offset(text(ed), s), eo = rope_point_to_offset(text(ed), e);
+    ed->sels.items[i] = make_sel(ed, (SelRange){so, MAX(so, eo), p->reversed}, p->goal);
+}
+
+// The block a selection belongs to.
+static usize block_of(const RowBlocks *b, TextPoint start) {
+    for (usize k = 0; k < b->len; k++)
+        if (start.row >= b->items[k].first && start.row <= b->items[k].last) return k;
+    return 0;
+}
+
+// The last row lines may move to: not the empty line after a final newline.
+static u32 last_movable_row(const Editor *ed) {
+    u32 last = rope_line_count(text(ed)) - 1;
+    if (last > 0 && rope_line_start(text(ed), last) == rope_len(text(ed))) last--;
+    return last;
+}
+
+void editor_move_lines(Editor *ed, bool down) {
+    normalize(ed);
+    RowBlocks blocks = {0};
+    row_blocks(ed, &blocks);
+    bool can = blocks.len > 0;
+    if (can && down) can = array_last(&blocks).last < last_movable_row(ed);
+    if (can && !down) can = blocks.items[0].first > 0;
+    if (!can) {
+        array_free(&blocks);
+        return;
+    }
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    SelPoints *points = sel_points(ed, scratch.arena);
+    // The line beside each block, or the whole fold there; a fold ending on the empty line
+    // after a final newline stops before it, so that newline stays last.
+    RowBlock *others = arena_alloc_n(scratch.arena, RowBlock, blocks.len);
+    FoldList folds = {0};
+    for (usize k = 0; k < blocks.len; k++) {
+        RowBlock b = blocks.items[k], o = row_unit(ed, down ? b.last + 1 : b.first - 1);
+        if (down) o.last = MIN(o.last, last_movable_row(ed));
+        others[k] = o;
+        u32 bn = b.last - b.first + 1, on = o.last - o.first + 1;
+        keep_folds(ed, &folds, b.first, b.last, down ? on : -(i64)on);
+        keep_folds(ed, &folds, o.first, o.last, down ? -(i64)bn : bn);
+    }
+    // Replacing the text drops the anchors of the folds in it; they are made again below.
+    for (usize k = 0; k < blocks.len; k++) {
+        RowBlock b = blocks.items[k], o = others[k];
+        dmap_unfold_range(ed->dm, MIN(b.first, o.first), MAX(b.last, o.last));
+    }
+    // Each block trades places with the lines beside it: the same length, so the other
+    // blocks' offsets do not change.
+    for (usize k = 0; k < blocks.len; k++) {
+        RowBlock b = blocks.items[k], o = others[k];
+        u32 bs = rope_line_start(text(ed), b.first), be = rope_line_end(text(ed), b.last);
+        u32 os = rope_line_start(text(ed), o.first), oe = rope_line_end(text(ed), o.last);
+        Str block = read_range(ed, scratch.arena, bs, be);
+        Str line = read_range(ed, scratch.arena, os, oe);
+        Str swapped = down ? str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(line), STR_ARG(block))
+                           : str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(block), STR_ARG(line));
+        buf_edit(ed->buf, down ? bs : os, down ? oe : be, swapped);
+    }
+    restore_folds(ed, &folds);
+    for (usize i = 0; i < ed->sels.len; i++) {
+        RowBlock o = others[block_of(&blocks, points[i].start)];
+        i64 on = o.last - o.first + 1;
+        sel_put(ed, i, &points[i], down ? on : -on);
+    }
+    scratch_end(scratch);
+    array_free(&blocks);
+    end_edit(ed, EDIT_OTHER);
+}
+
+void editor_duplicate_lines(Editor *ed, bool down) {
+    normalize(ed);
+    RowBlocks blocks = {0};
+    row_blocks(ed, &blocks);
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    SelPoints *points = sel_points(ed, scratch.arena);
+    // The copies of closed folds are closed too; the originals keep theirs.
+    FoldList folds = {0};
+    i64 above = 0;
+    for (usize k = 0; k < blocks.len; k++) {
+        RowBlock b = blocks.items[k];
+        u32 n = b.last - b.first + 1;
+        keep_folds(ed, &folds, b.first, b.last, above + n);
+        above += n;
+    }
+    // From the bottom, so the blocks above keep their offsets.
+    for (usize k = blocks.len; k-- > 0;) {
+        RowBlock b = blocks.items[k];
+        u32 bs = rope_line_start(text(ed), b.first), be = rope_line_end(text(ed), b.last);
+        Str block = read_range(ed, scratch.arena, bs, be);
+        buf_edit(ed->buf, be, be, str_fmt(scratch.arena, "\n%.*s", STR_ARG(block)));
+    }
+    for (usize i = 0; i < ed->sels.len; i++) {
+        usize k = block_of(&blocks, points[i].start);
+        i64 shift = 0;
+        for (usize j = 0; j < k; j++) shift += blocks.items[j].last - blocks.items[j].first + 1;
+        if (down) shift += blocks.items[k].last - blocks.items[k].first + 1;
+        sel_put(ed, i, &points[i], shift);
+    }
+    restore_folds(ed, &folds);
+    scratch_end(scratch);
+    array_free(&blocks);
+    end_edit(ed, EDIT_OTHER);
+}
+
+void editor_delete_lines(Editor *ed) {
+    normalize(ed);
+    RowBlocks blocks = {0};
+    row_blocks(ed, &blocks);
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    SelPoints *points = sel_points(ed, scratch.arena);
+    u32 last = rope_line_count(text(ed)) - 1;
+    for (usize k = 0; k < blocks.len; k++)
+        dmap_unfold_range(ed->dm, blocks.items[k].first, blocks.items[k].last);
+    for (usize k = blocks.len; k-- > 0;) {
+        RowBlock b = blocks.items[k];
+        u32 from = rope_line_start(text(ed), b.first), to;
+        if (b.last < last) {
+            to = rope_line_start(text(ed), b.last + 1); // with the line break after
+        } else {
+            to = rope_len(text(ed));
+            if (b.first > 0) from = rope_line_end(text(ed), b.first - 1); // the one before
+        }
+        buf_edit(ed->buf, from, to, S(""));
+    }
+    // Each cursor on the line that took the deleted ones' place, at its column.
+    for (usize i = 0; i < ed->sels.len; i++) {
+        usize k = block_of(&blocks, points[i].start);
+        u32 above = 0;
+        for (usize j = 0; j < k; j++) above += blocks.items[j].last - blocks.items[j].first + 1;
+        u32 row = blocks.items[k].first - above;
+        u32 rows = rope_line_count(text(ed));
+        if (row >= rows) row = rows - 1;
+        u32 col = points[i].reversed ? points[i].start.col : points[i].end.col;
+        u32 at = rope_point_to_offset(text(ed), (TextPoint){row, col});
+        ed->sels.items[i] = make_sel(ed, (SelRange){at, at, false}, points[i].goal);
+    }
+    scratch_end(scratch);
+    array_free(&blocks);
+    end_edit(ed, EDIT_OTHER);
+}
+
+static bool is_blank_byte(int c) {
+    return c == ' ' || c == '\t';
+}
+
+void editor_join_lines(Editor *ed) {
+    normalize(ed);
+    begin_edit(ed, EDIT_OTHER);
+    u32 last = rope_line_count(text(ed)) - 1;
+    u32 done_above = UINT32_MAX; // rows already joined, for selections sharing lines
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 first = rope_offset_to_point(text(ed), r.start).row;
+        TextPoint e = rope_offset_to_point(text(ed), r.end);
+        u32 end_row = e.row > first && e.col == 0 ? e.row - 1 : e.row;
+        end_row = MAX(end_row, first + 1);
+        end_row = MIN(end_row, MIN(last, done_above == UINT32_MAX ? last : done_above));
+        if (end_row <= first) continue;
+        u32 join_at = 0;
+        // From the bottom, so the rows above keep their offsets.
+        for (u32 row = end_row; row-- > first;) {
+            u32 le = rope_line_end(text(ed), row), ls = rope_line_start(text(ed), row);
+            u32 ns = le + 1, ne = rope_line_end(text(ed), row + 1);
+            u32 cut = le, past = ns;
+            while (cut > ls && is_blank_byte(byte_at(ed, cut - 1))) cut--;
+            while (past < ne && is_blank_byte(byte_at(ed, past))) past++;
+            bool space = cut > ls && past < ne;
+            buf_edit(ed->buf, cut, past, space ? S(" ") : S(""));
+            join_at = cut;
+        }
+        // A cursor goes to where its line was joined; a selection keeps its text.
+        if (r.start == r.end)
+            ed->sels.items[i] = make_sel(ed, (SelRange){join_at, join_at, false}, -1);
+        done_above = first;
+    }
+    end_edit(ed, EDIT_OTHER);
+}
+
+void editor_insert_line(Editor *ed, bool above) {
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 ls;
+        Str line = line_at(ed, scratch.arena, sel_head(r), &ls);
+        Str indent = str_sub(line, 0, leading_space(line));
+        u32 le = ls + (u32)line.len;
+        if (above) {
+            Str s = str_fmt(scratch.arena, "%.*s\n", STR_ARG(indent));
+            edit_at(ed, i, ls, ls, s, (u32)indent.len, 0);
+        } else {
+            Str s = str_fmt(scratch.arena, "\n%.*s", STR_ARG(indent));
+            edit_at(ed, i, le, le, s, (u32)s.len, 0);
+        }
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
+}
+
+static bool text_at(const Editor *ed, u32 offset, u32 limit, Str s) {
+    if (offset + s.len > limit) return false;
+    for (usize i = 0; i < s.len; i++)
+        if (byte_at(ed, offset + (u32)i) != (u8)s.ptr[i]) return false;
+    return true;
+}
+
+static u32 indent_len(const Editor *ed, u32 start, u32 end) {
+    u32 n = 0;
+    while (start + n < end && (byte_at(ed, start + n) == ' ' || byte_at(ed, start + n) == '\t'))
+        n++;
+    return n;
+}
+
+void editor_toggle_line_comment(Editor *ed, Str marker) {
+    if (!marker.len) return;
+    normalize(ed);
+    U32Array rows = {0};
+    selected_rows(ed, &rows); // from the last line up, so offsets above stay right
+    bool all_commented = true, any_text = false;
+    u32 min_indent = UINT32_MAX;
+    for (usize k = 0; k < rows.len; k++) {
+        u32 start = rope_line_start(text(ed), rows.items[k]);
+        u32 end = rope_line_end(text(ed), rows.items[k]);
+        u32 ind = indent_len(ed, start, end);
+        if (start + ind == end) continue; // blank
+        any_text = true;
+        min_indent = MIN(min_indent, ind);
+        if (!text_at(ed, start + ind, end, marker)) all_commented = false;
+    }
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str with_space = str_fmt(scratch.arena, "%.*s ", STR_ARG(marker));
+    for (usize k = 0; k < rows.len; k++) {
+        u32 start = rope_line_start(text(ed), rows.items[k]);
+        u32 end = rope_line_end(text(ed), rows.items[k]);
+        u32 ind = indent_len(ed, start, end);
+        bool blank = start + ind == end;
+        if (any_text && all_commented) {
+            if (blank) continue;
+            u32 at = start + ind, n = (u32)marker.len;
+            if (byte_at(ed, at + n) == ' ' && at + n < end) n++;
+            buf_edit(ed->buf, at, at + n, S(""));
+        } else if (!blank) {
+            buf_edit(ed->buf, start + min_indent, start + min_indent, with_space);
+        } else if (!any_text) {
+            buf_edit(ed->buf, end, end, with_space);
+        }
+    }
+    scratch_end(scratch);
+    array_free(&rows);
+    end_edit(ed, EDIT_OTHER);
+}
+
+void editor_toggle_block_comment(Editor *ed, Str open, Str close) {
+    if (!open.len || !close.len) return;
+    normalize(ed);
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str open_sp = str_fmt(scratch.arena, "%.*s ", STR_ARG(open));
+    Str close_sp = str_fmt(scratch.arena, " %.*s", STR_ARG(close));
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        u32 s = r.start, e = r.end;
+        if (s == e) { // the line's text, without its indentation and trailing blanks
+            u32 row = rope_offset_to_point(text(ed), s).row;
+            u32 ls = rope_line_start(text(ed), row), le = rope_line_end(text(ed), row);
+            s = ls + indent_len(ed, ls, le);
+            e = le;
+            while (e > s && (byte_at(ed, e - 1) == ' ' || byte_at(ed, e - 1) == '\t')) e--;
+        }
+        // Already wrapped: take the markers away, with the space inside each.
+        if (e - s >= open.len + close.len && text_at(ed, s, e, open) &&
+            text_at(ed, e - (u32)close.len, e, close)) {
+            u32 ce = e, cs = e - (u32)close.len;
+            if (cs > s + open.len && byte_at(ed, cs - 1) == ' ') cs--;
+            buf_edit(ed->buf, cs, ce, S(""));
+            u32 oe = s + (u32)open.len;
+            if (oe < cs && byte_at(ed, oe) == ' ') oe++;
+            buf_edit(ed->buf, s, oe, S(""));
+            continue;
+        }
+        if (s == e) { // a blank line: an empty comment, the cursor inside
+            Str both = str_fmt(scratch.arena, "%.*s  %.*s", STR_ARG(open), STR_ARG(close));
+            edit_at(ed, i, s, e, both, (u32)open.len + 1, 0);
+            continue;
+        }
+        buf_edit(ed->buf, e, e, close_sp);
+        buf_edit(ed->buf, s, s, open_sp);
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
+}
+
 void editor_tab(Editor *ed) {
     normalize(ed);
     for (usize i = 0; i < ed->sels.len; i++) {
@@ -1150,6 +1529,237 @@ void editor_select_next_occurrence(Editor *ed) {
         from = 0;
     }
     scratch_end(scratch);
+}
+
+// --- many selections ---------------------------------------------------------------
+
+static bool word_edge(const Editor *ed, u32 offset) {
+    int c = byte_at(ed, offset);
+    return c < 0 || class_of((u8)c) != CLASS_WORD;
+}
+
+// Replaces the selections with ranges (sorted, not overlapping); primary is the index of the
+// one that becomes primary.
+static void set_selections(Editor *ed, const SelRange *r, u32 n, u32 primary, i32 goal) {
+    array_clear(&ed->sels);
+    for (u32 i = 0; i < n; i++) array_push(&ed->sels, make_sel(ed, r[i], goal));
+    ed->primary = MIN(primary, n - 1);
+    touched(ed);
+}
+
+u32 editor_select_all_occurrences(Editor *ed) {
+    normalize(ed);
+    SelRange p = editor_primary(ed);
+    bool whole = false;
+    if (p.start == p.end) {
+        p = word_at(ed, p.start);
+        if (p.end == p.start || class_of((u8)byte_at(ed, p.start)) != CLASS_WORD) return 0;
+        whole = true;
+    }
+    if (p.end - p.start > 4096) return 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str needle = read_range(ed, scratch.arena, p.start, p.end);
+    Str all = read_range(ed, scratch.arena, 0, rope_len(text(ed)));
+    SelRange *found = arena_alloc_n(scratch.arena, SelRange, EDITOR_MAX_SELECTIONS);
+    u32 n = 0, primary = 0;
+    for (usize from = 0; n < EDITOR_MAX_SELECTIONS && from + needle.len <= all.len;) {
+        usize at = str_find(str_sub(all, from, all.len), needle);
+        if (at == STR_NPOS) break;
+        u32 start = (u32)(from + at), end = start + (u32)needle.len;
+        from = end;
+        if (whole && !((start == 0 || word_edge(ed, start - 1)) && word_edge(ed, end))) continue;
+        if (start == p.start) primary = n;
+        found[n++] = (SelRange){start, end, p.reversed};
+    }
+    if (n) set_selections(ed, found, n, primary, -1);
+    scratch_end(scratch);
+    return n;
+}
+
+u32 editor_find_select_all(Editor *ed) {
+    u32 count = MIN(editor_find_count(ed), EDITOR_MAX_SELECTIONS);
+    if (count == 0) return 0;
+    SelRange *found = malloc(count * sizeof *found);
+    ASSERT(found);
+    u32 n = editor_find_in_range(ed, 0, rope_len(text(ed)), found, count);
+    // The primary is the first match from where the primary cursor was.
+    u32 head = sel_head(editor_primary(ed)), primary = 0;
+    while (primary + 1 < n && found[primary].end <= head) primary++;
+    if (n) set_selections(ed, found, n, primary, -1);
+    free(found);
+    return n;
+}
+
+// Width of a display row in columns.
+static u32 row_width(Editor *ed, u32 row) {
+    u32 end = dmap_point_to_offset(ed->dm, (DisplayPoint){row, UINT32_MAX / 2});
+    return dmap_offset_to_point(ed->dm, end, BIAS_LEFT).col;
+}
+
+void editor_select_columns(Editor *ed, DisplayPoint tail, DisplayPoint head) {
+    dmap_sync(ed->dm);
+    u32 rows = dmap_row_count(ed->dm);
+    tail.row = MIN(tail.row, rows - 1);
+    head.row = MIN(head.row, rows - 1);
+    u32 r0 = MIN(tail.row, head.row), r1 = MAX(tail.row, head.row);
+    u32 c0 = MIN(tail.col, head.col), c1 = MAX(tail.col, head.col);
+    bool reversed = head.col < tail.col;
+    SelRange *r = malloc((r1 - r0 + 1) * sizeof *r);
+    ASSERT(r);
+    u32 n = 0, primary = 0;
+    for (u32 row = r0; row <= r1; row++) {
+        if (row_width(ed, row) < c0 && c1 > c0) continue; // ends before the rectangle
+        u32 so = dmap_point_to_offset(ed->dm, (DisplayPoint){row, c0});
+        u32 eo = dmap_point_to_offset(ed->dm, (DisplayPoint){row, c1});
+        if (row == head.row || n == 0) primary = n;
+        r[n++] = (SelRange){so, MAX(so, eo), reversed};
+    }
+    if (n == 0) {
+        u32 at = dmap_point_to_offset(ed->dm, head);
+        r[n++] = (SelRange){at, at, false};
+    }
+    set_selections(ed, r, n, primary, (i32)head.col);
+    free(r);
+    ed->col_tail = tail;
+    ed->col_head = head;
+    ed->col_revision = ed->revision;
+    ed->col_valid = true;
+}
+
+void editor_extend_columns(Editor *ed, Motion motion) {
+    dmap_sync(ed->dm);
+    normalize(ed);
+    if (!ed->col_valid || ed->col_revision != ed->revision) {
+        SelRange p = editor_primary(ed);
+        u32 tail = p.reversed ? p.end : p.start;
+        ed->col_tail = dmap_offset_to_point(ed->dm, tail, BIAS_RIGHT);
+        ed->col_head = dmap_offset_to_point(ed->dm, sel_head(p), BIAS_RIGHT);
+        i32 goal = ed->sels.items[ed->primary].goal;
+        if (goal >= 0 && p.start == p.end) ed->col_tail.col = ed->col_head.col = (u32)goal;
+    }
+    DisplayPoint h = ed->col_head;
+    u32 rows = dmap_row_count(ed->dm), width = row_width(ed, h.row);
+    if (motion == MOVE_UP && h.row > 0) {
+        h.row--;
+    } else if (motion == MOVE_DOWN && h.row + 1 < rows) {
+        h.row++;
+    } else if (motion == MOVE_LEFT && h.col > 0) {
+        // Back to the start of the cluster before (a tab or a wide character is one step).
+        if (h.col - 1 >= width) {
+            h.col--;
+        } else {
+            u32 o = dmap_point_to_offset(ed->dm, (DisplayPoint){h.row, h.col - 1});
+            h.col = dmap_offset_to_point(ed->dm, o, BIAS_LEFT).col;
+        }
+    } else if (motion == MOVE_RIGHT && h.col < UINT32_MAX / 4) {
+        u32 at = dmap_point_to_offset(ed->dm, h);
+        u32 col = h.col;
+        // Past the cluster under the column, or one column further past the end of the row.
+        for (u32 o = at + 1; h.col < width && o <= rope_len(text(ed)); o++) {
+            DisplayPoint q = dmap_offset_to_point(ed->dm, o, BIAS_LEFT);
+            if (q.row != h.row || q.col > h.col) {
+                col = q.row == h.row ? q.col : width;
+                break;
+            }
+        }
+        h.col = col > h.col ? col : h.col + 1;
+    }
+    editor_select_columns(ed, ed->col_tail, h);
+}
+
+// --- transforms ---------------------------------------------------------------------
+
+void editor_change_case(Editor *ed, TextCase c) {
+    normalize(ed);
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 floor = UINT32_MAX; // start of the range changed last, below which the next one ends
+    for (usize i = ed->sels.len; i-- > 0;) {
+        SelRange r = resolve(ed, &ed->sels.items[i]);
+        bool cursor = r.start == r.end;
+        SelRange w = cursor ? word_at(ed, r.start) : r;
+        if (w.end > floor || w.end == w.start) continue; // two cursors in one word
+        Str old = read_range(ed, scratch.arena, w.start, w.end);
+        Str s = text_change_case(scratch.arena, old, c);
+        floor = w.start;
+        if (str_eq(s, old)) continue;
+        buf_edit(ed->buf, w.start, w.end, s);
+        u32 len = (u32)s.len;
+        // The word's bytes may have changed length: keep the cursor on a character.
+        u32 at = rope_clip(text(ed), w.start + MIN(r.start - w.start, len), false);
+        SelRange now = cursor ? (SelRange){at, at, false}
+                              : (SelRange){w.start, w.start + len, r.reversed};
+        ed->sels.items[i] = make_sel(ed, now, -1);
+    }
+    scratch_end(scratch);
+    end_edit(ed, EDIT_OTHER);
+}
+
+void editor_order_lines(Editor *ed, LineOrder order) {
+    normalize(ed);
+    RowBlocks blocks = {0};
+    row_blocks(ed, &blocks);
+    begin_edit(ed, EDIT_OTHER);
+    ArenaMark scratch = scratch_begin(NULL);
+    SelPoints *points = sel_points(ed, scratch.arena);
+    // From the bottom, so the blocks above keep their offsets; the selections of each block
+    // are put on it right after its edit, which does not move the blocks above.
+    for (usize k = blocks.len; k-- > 0;) {
+        RowBlock b = blocks.items[k];
+        if (b.first == b.last) continue;
+        u32 bs = rope_line_start(text(ed), b.first), be = rope_line_end(text(ed), b.last);
+        Str old = read_range(ed, scratch.arena, bs, be);
+        Str s = text_order_lines(scratch.arena, old, order);
+        dmap_unfold_range(ed->dm, b.first, b.last);
+        if (!str_eq(s, old)) buf_edit(ed->buf, bs, be, s);
+        for (usize i = 0; i < ed->sels.len; i++)
+            if (block_of(&blocks, points[i].start) == k)
+                ed->sels.items[i] = make_sel(ed, (SelRange){bs, bs + (u32)s.len, false}, -1);
+    }
+    scratch_end(scratch);
+    array_free(&blocks);
+    end_edit(ed, EDIT_OTHER);
+}
+
+bool editor_trim_trailing_whitespace(Editor *ed, bool whole, bool keep_breaks) {
+    U32Array rows = {0};
+    if (whole) {
+        for (u32 row = rope_line_count(text(ed)); row-- > 0;) array_push(&rows, row);
+    } else {
+        normalize(ed);
+        selected_rows(ed, &rows); // highest first
+    }
+    bool changed = false;
+    begin_edit(ed, EDIT_OTHER);
+    for (usize k = 0; k < rows.len; k++) {
+        u32 ls = rope_line_start(text(ed), rows.items[k]);
+        u32 le = rope_line_end(text(ed), rows.items[k]);
+        if (le > ls && byte_at(ed, le - 1) == '\r') le--; // the CR of a CRLF line stays
+        u32 cut = le;
+        bool spaces_only = true;
+        while (cut > ls) {
+            int c = byte_at(ed, cut - 1);
+            if (c != ' ' && c != '\t') break;
+            spaces_only &= c == ' ';
+            cut--;
+        }
+        if (cut == le) continue;
+        if (keep_breaks && spaces_only && le - cut >= 2 && cut > ls) continue;
+        buf_edit(ed->buf, cut, le, S(""));
+        changed = true;
+    }
+    end_edit(ed, EDIT_OTHER);
+    array_free(&rows);
+    return changed;
+}
+
+bool editor_ensure_final_newline(Editor *ed) {
+    u32 len = rope_len(text(ed));
+    if (len == 0 || byte_at(ed, len - 1) == '\n') return false;
+    begin_edit(ed, EDIT_OTHER);
+    buf_edit(ed->buf, len, len, S("\n"));
+    end_edit(ed, EDIT_OTHER);
+    return true;
 }
 
 // --- brackets and folds ---------------------------------------------------------

@@ -1,5 +1,7 @@
 #include "test.h"
 
+#include "base/json.h"
+
 #include "base/pool.h"
 #include "base/rng.h"
 #include "language/language.h"
@@ -94,6 +96,41 @@ TEST(syntax_highlights_c) {
     for (int i = 0; i < 6; i++) CHECK_EQ(part[i], SYN_keyword);
     syntax_free(syn);
     buf_free(b);
+}
+
+// The items around a place in the text, for breadcrumbs and sticky lines.
+TEST(syntax_outline_enclosing) {
+    Arena *a = arena_new(0);
+    const char *src = "class Shape:\n"
+                      "    def area(self):\n"
+                      "        return 0\n"
+                      "\n"
+                      "    def name(self):\n"
+                      "        return 'shape'\n"
+                      "\n"
+                      "def main():\n"
+                      "    pass\n";
+    Buffer *b = buf_new(1, str_from_cstr(src));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("python")), NULL);
+    syntax_parse_now(syn);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 4);
+    u32 path[8];
+    u32 at = (u32)str_find(str_from_cstr(src), S("'shape'"));
+    u32 n = outline_enclosing(outline.items, outline.len, at, path, 8);
+    CHECK(n == 2 && str_eq(outline.items[path[0]].name, S("Shape")) &&
+          str_eq(outline.items[path[1]].name, S("name")));
+    CHECK(outline.items[path[1]].end > at && outline.items[path[1]].depth == 1);
+    at = (u32)str_find(str_from_cstr(src), S("pass"));
+    n = outline_enclosing(outline.items, outline.len, at, path, 8);
+    CHECK(n == 1 && str_eq(outline.items[path[0]].name, S("main")));
+    CHECK_EQ(outline_enclosing(outline.items, outline.len, 0, path, 1), 1); // capped at max
+    CHECK_EQ(outline_enclosing(outline.items, outline.len, (u32)strlen(src), path, 8), 0);
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
 }
 
 TEST(syntax_folds_indents_outline_selection) {
@@ -227,6 +264,46 @@ TEST(syntax_cmake) {
     CHECK(registry_for_path(reg(), S("cmake/embed.cmake")) != NULL);
 }
 
+static bool has_comments(const Language *lang) {
+    LanguageSettings s = language_settings(lang);
+    return s.line_comment[0] || s.block_comment[0][0];
+}
+
+TEST(language_comment_markers) {
+    LanguageSettings c = language_settings(registry_find(reg(), S("c")));
+    CHECK_STR(str_from_cstr(c.line_comment), S("//"));
+    CHECK_STR(str_from_cstr(c.block_comment[0]), S("/*"));
+    CHECK_STR(str_from_cstr(c.block_comment[1]), S("*/"));
+    LanguageSettings py = language_settings(registry_find(reg(), S("python")));
+    CHECK_STR(str_from_cstr(py.line_comment), S("#"));
+    LanguageSettings ml = language_settings(registry_find(reg(), S("ocaml")));
+    CHECK(!ml.line_comment[0] && !strcmp(ml.block_comment[0], "(*"));
+    CHECK(!has_comments(registry_find(reg(), S("json"))));
+    // The indentation settings of the table are still there.
+    CHECK_EQ(language_settings(registry_find(reg(), S("python"))).use_tabs, 0);
+    // From JSON: language.json and extensions; bad markers are ignored.
+    Arena *a = arena_new(0);
+    LanguageSettings s = {.use_tabs = -1};
+    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \";;\", "
+                                                "\"block_comment\": [\"#|\", \"|#\"]}"),
+                                           NULL));
+    CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[1], "|#"));
+    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \"a\\nb\", "
+                                                "\"block_comment\": [\"only one\"]}"),
+                                           NULL));
+    CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[0], "#|"));
+    arena_free(a);
+    // Inside a Markdown code block the language is the block's.
+    Buffer *b = buf_new(1, S("# Title\n\ntext\n\n```python\nx = 1\n```\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("markdown")), NULL);
+    syntax_parse_now(syn);
+    CHECK_STR(language_name(syntax_language_at(syn, 30, has_comments)), S("python"));
+    // In a paragraph the inline layer has no comments: the document's language.
+    CHECK_STR(language_name(syntax_language_at(syn, 10, has_comments)), S("markdown"));
+    syntax_free(syn);
+    buf_free(b);
+}
+
 TEST(syntax_awk) {
     Buffer *b = buf_new(1, S("# totals\nBEGIN { FS = \",\" }\n/^#/ { next }\n"
                              "$3 > 10 {\n    sum += $3\n    n = length($1)\n}\n"
@@ -272,6 +349,55 @@ TEST(syntax_zig_name_patterns) {
     CHECK_EQ(style_of(syn, b, "std"), SYN_type); // a module, through @import: as a type
     CHECK(style_of(syn, b, "y") != SYN_type && style_of(syn, b, "y") != SYN_constant);
     CHECK(style_of(syn, b, "p:") != SYN_type && style_of(syn, b, "p:") != SYN_constant);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+TEST(syntax_latex_colors_folds_and_outline) {
+    Buffer *b = buf_new(1, S("\\documentclass{article}\n\\usepackage{amsmath}\n% a note\n"
+                             "\\begin{document}\n\\section{Results}\\label{sec:res}\n"
+                             "Some \\emph{stressed} words, see \\ref{sec:res}.\n"
+                             "\\begin{equation}\n  x^2 + \\alpha\n\\end{equation}\n"
+                             "\\subsection{Details}\nMore.\n\\end{document}\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("paper.tex")), NULL);
+    CHECK_EQ(style_of(syn, b, "\\documentclass"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "amsmath"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "% a note"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "\\begin{document}"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "document}"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "Results"), SYN_title);
+    CHECK_EQ(style_of(syn, b, "sec:res"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "stressed"), SYN_emphasis);
+    CHECK_EQ(style_of(syn, b, "\\alpha"), SYN_function);
+    CHECK_EQ(language_settings(registry_for_path(reg(), S("a.tex"))).line_comment[0], '%');
+    ArenaMark scratch = scratch_begin(NULL);
+    Outline o = {0};
+    syntax_outline(syn, scratch.arena, &o);
+    CHECK_EQ(o.len, 2);
+    if (o.len == 2) {
+        CHECK_STR(o.items[0].name, S("Results"));
+        CHECK_STR(o.items[1].name, S("Details"));
+    }
+    // The equation folds from its \begin to its \end.
+    u32 end_row = 0;
+    CHECK(syntax_fold_at(syn, 6, &end_row));
+    CHECK_EQ(end_row, 8);
+    // The document can be built from its first line.
+    Runnables runs = {0};
+    syntax_runnables(syn, scratch.arena, &runs);
+    CHECK_EQ(runs.len, 1);
+    if (runs.len == 1) {
+        CHECK_EQ(runs.items[0].row, 0);
+        CHECK(str_starts_with(runs.items[0].command, S("latexmk -pdf")));
+    }
+    array_free(&runs);
+    // A new line is indented inside an environment, but not for being in the document.
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    u32 parent = 99;
+    CHECK(syntax_indent_parent(syn, (u32)str_find(text, S("  x^2")), &parent));
+    CHECK_EQ(parent, 6);
+    CHECK(!syntax_indent_parent(syn, (u32)str_find(text, S("More.")), &parent));
+    scratch_end(scratch);
     syntax_free(syn);
     buf_free(b);
 }
@@ -612,6 +738,9 @@ TEST(language_all_queries_compile) {
                                      {".zshrc", "bash"},
                                      {"ci.yml", "yaml"},
                                      {"Cargo.toml", "toml"},
+                                     {"paper.tex", "latex"},
+                                     {"style.sty", "latex"},
+                                     {"thesis.cls", "latex"},
                                      {"Cargo.lock", "toml"},
                                      {"lib/app.ex", "elixir"},
                                      {"mix.exs", "elixir"},

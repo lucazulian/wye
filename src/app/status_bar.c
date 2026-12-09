@@ -34,15 +34,34 @@ static f32 icon_item(App *app, f32 x, UiIcon icon, Color color, const char *acti
 }
 
 // Text that ends at `right`; returns where it starts.
-static f32 text_item(App *app, f32 right, f32 min_x, Str text, const char *action,
-                     const char *tip) {
+static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color,
+                        const char *action, const char *tip) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     f32 pad = px(app, 6), w = ceilf(text_width(app->ui_fonts, text)) + 2 * pad, x = right - w;
     if (x < min_x) return right; // no room in a narrow window
     if (action) add_item(app, x, w, action, tip);
     draw_text(app->renderer, app->ui_fonts, text, x + pad,
-              app->status_rect.y + px(app, 4) + m.baseline, g_theme.inlay, x, right);
+              app->status_rect.y + px(app, 4) + m.baseline, color, x, right);
     return x;
+}
+
+static f32 text_item(App *app, f32 right, f32 min_x, Str text, const char *action,
+                     const char *tip) {
+    return colored_item(app, right, min_x, text, g_theme.inlay, action, tip);
+}
+
+// The model of the edit predictions and its last numbers: in full, or short when the
+// window is narrow, or not at all. Its room is taken before the text on the left is laid out.
+static f32 predict_item(App *app, f32 right, f32 min_x) {
+    for (int narrow = 0; narrow < 2; narrow++) {
+        int tone = 0;
+        Str text = str_from_cstr(predict_status_text(app, narrow, &tone));
+        if (!text.len) return right;
+        Color color = tone == 2 ? g_theme.bad : tone == 1 ? g_theme.dim : g_theme.inlay;
+        f32 x = colored_item(app, right, min_x, text, color, "prediction-menu", "Edit Predictions");
+        if (x < right) return x;
+    }
+    return right;
 }
 
 // How many problems of a kind, after its icon.
@@ -146,6 +165,7 @@ void status_bar_draw(App *app) {
         icon_item(app, right, UI_TERMINAL, app->dock_visible ? on : plain, "toggle-terminal",
                   "Terminal Panel");
     }
+    right = predict_item(app, right, min_x + px(app, 120));
     char text[160];
     if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);
@@ -226,7 +246,22 @@ void status_bar_draw_tip(App *app) {
 
 void status_bar_click(App *app, f32 x, f32 y) {
     const StatusItem *it = item_at(app, x, y);
-    if (it) app_run_action(app, it->action);
+    if (!it) return;
+    // A panel's button hides the panel it shows. Its key does not: that one goes to the
+    // panel and back to the text.
+    static const struct {
+        const char *action;
+        SidePanel panel;
+    } k_panels[] = {{"debugger-panel", SIDE_DEBUG},
+                    {"collab-panel", SIDE_COLLAB},
+                    {"agent-panel", SIDE_AGENT}};
+    for (usize i = 0; i < ARRAY_LEN(k_panels); i++) {
+        if (strcmp(it->action, k_panels[i].action) != 0 || !app_side_shown(app, k_panels[i].panel))
+            continue;
+        app_hide_side(app, k_panels[i].panel);
+        return;
+    }
+    app_run_action(app, it->action);
 }
 
 // Redraws when the pointer enters, leaves or moves along the bar.

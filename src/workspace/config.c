@@ -13,8 +13,8 @@ static void copy_str(char *dst, usize cap, Str s) {
     dst[n] = 0;
 }
 
-const char *const k_panel_names[PANEL_COUNT] = {"files", "git",   "debug",     "collab",
-                                                "agent", "extensions", "terminal"};
+const char *const k_panel_names[PANEL_COUNT] = {"files",      "git",     "debug",   "collab", "agent",
+                                                "extensions", "outline", "terminal"};
 
 // "panel_positions": { "git": "right", "terminal": "top", ... }; a side is
 // "left", "right", "top" or "bottom" ("up" and "down" work too).
@@ -54,6 +54,8 @@ void settings_default(Settings *s) {
     s->line_numbers = true;
     s->highlight_current_line = true;
     s->show_tab_bar = true;
+    s->breadcrumbs = true;
+    s->sticky_scroll = true;
     s->show_status_bar = true;
     s->scrollbar_width = 0;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
@@ -125,6 +127,11 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
     s->format_on_save = json_bool(json_get(root, "format_on_save"), s->format_on_save);
+    s->remove_trailing_whitespace_on_save =
+        json_bool(json_get(root, "remove_trailing_whitespace_on_save"),
+                  s->remove_trailing_whitespace_on_save);
+    s->ensure_final_newline_on_save =
+        json_bool(json_get(root, "ensure_final_newline_on_save"), s->ensure_final_newline_on_save);
     s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
     s->semantic_highlighting =
         json_bool(json_get(root, "semantic_highlighting"), s->semantic_highlighting);
@@ -189,6 +196,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     for (u8 i = 0; ws && ws->type == JSON_STRING && i < ARRAY_LEN(ws_modes); i++)
         if (str_eq(ws->string, str_from_cstr(ws_modes[i]))) s->show_whitespace = i;
     s->show_tab_bar = json_bool(json_get(root, "show_tab_bar"), s->show_tab_bar);
+    s->breadcrumbs = json_bool(json_get(root, "breadcrumbs"), s->breadcrumbs);
+    s->sticky_scroll = json_bool(json_get(root, "sticky_scroll"), s->sticky_scroll);
     s->show_status_bar = json_bool(json_get(root, "show_status_bar"), s->show_status_bar);
     // "ui": { "row_padding": 6, "radius": 0, "scrollbar_width": 10 }
     JsonValue *ui = json_get(root, "ui");
@@ -277,6 +286,8 @@ static const u32 k_dark[THEME_COLOR_COUNT] = {
     [THEME_remote3] = 0xb38cf2ff,
     [THEME_remote4] = 0x66ccd9ff,
     [THEME_remote5] = 0xe6e673ff,
+    [THEME_prediction_added] = 0x66cc7840,
+    [THEME_prediction_removed] = 0xeb616140,
     [THEME_syn_keyword] = 0xc678ddff,
     [THEME_syn_string] = 0x98c379ff,
     [THEME_syn_comment] = 0x6b7280ff,
@@ -326,6 +337,8 @@ static const u32 k_light[THEME_COLOR_COUNT] = {
     [THEME_remote3] = 0x7048e8ff,
     [THEME_remote4] = 0x1098adff,
     [THEME_remote5] = 0x937a00ff,
+    [THEME_prediction_added] = 0x2a9d4a38,
+    [THEME_prediction_removed] = 0xd03a3a38,
     [THEME_syn_keyword] = 0xa626a4ff,
     [THEME_syn_string] = 0x50a14fff,
     [THEME_syn_comment] = 0x9ca0a8ff,

@@ -10,6 +10,18 @@
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
 // "hang", "slow". Requests are checked, and one that the real service would
 // refuse is refused here with a 400 that says why.
+//
+// It also stands in for llama-server (edit predictions): /health, and
+// /v1/completions answering a Sweep or Zeta 2.1 prompt with the window rewritten by
+// a few fixed rules (see predict_rewrite). Words in the prompt choose what goes
+// wrong: FAKE_SLOW, FAKE_CUT, FAKE_GARBAGE, FAKE_CLOSE, FAKE_STATUS, FAKE_USAGE,
+// FAKE_BARE. /stats counts what was asked. Started as llama-server is,
+//
+//   fake_model -m MODEL --host PATH.sock ...
+//
+// it listens on that Unix socket until killed; the first line of MODEL may say
+// "crash-after N" (leave after N completions) or "load-ms N" (/health says 503
+// for that long).
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/json.h"
@@ -24,9 +36,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/socket.h>
+#include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 
 static atomic_int g_busy_seen;
+static atomic_int g_completions, g_warmups;
+static int g_crash_after, g_load_ms;
+static struct timespec g_started;
+static pthread_mutex_t g_cache_mutex = PTHREAD_MUTEX_INITIALIZER;
+static ByteBuf g_cache; // the last prompt, as a server keeps it
 
 static void put(ByteBuf *b, const char *s) {
     array_append(b, (const u8 *)s, strlen(s));
@@ -609,6 +628,161 @@ static void pages(int fd, Str method, Str path, Str head, Str body) {
 
 // --- connections -------------------------------------------------------------------------------
 
+// --- llama-server ---------------------------------------------------------------------
+
+static Str replace_all(Arena *a, Str s, Str what, Str with) {
+    Str out = S("");
+    for (;;) {
+        usize at = str_find(s, what);
+        if (at == STR_NPOS) return str_concat(a, out, s);
+        out = str_concat(a, str_concat(a, out, str_sub(s, 0, at)), with);
+        s = str_sub(s, at + what.len, s.len);
+    }
+}
+
+// What the "model" predicts for a window.
+static Str predict_rewrite(Arena *a, Str w) {
+    // A field was added to the struct: the function below uses it.
+    if (str_find(w, S("int depth;")) != STR_NPOS)
+        w = replace_all(a, w, S("return s.w * s.h;"), S("return s.w * s.h * s.depth;"));
+    // A name was changed: its other uses follow.
+    if (str_find(w, S("renamed_value")) != STR_NPOS)
+        w = replace_all(a, w, S("old_value"), S("renamed_value"));
+    // A call left open is completed.
+    w = replace_all(a, w, S("greet(\n"), S("greet(name);\n"));
+    // Two changes at once, and a line added.
+    w = replace_all(a, w, S("first_todo"), S("first_done"));
+    w = replace_all(a, w, S("second_todo"), S("second_done"));
+    w = replace_all(a, w, S("// add a line here"), S("// add a line here\nint added_line;"));
+    return w;
+}
+
+static void sse_text(ByteBuf *b, Str text, const char *finish, const char *extra) {
+    put(b, "data: {\"choices\":[{\"index\":0,\"text\":");
+    JsonWriter w = json_writer(b);
+    json_write_str(&w, text);
+    put(b, ",\"finish_reason\":");
+    if (finish) {
+        put(b, "\"");
+        put(b, finish);
+        put(b, "\"");
+    } else {
+        put(b, "null");
+    }
+    put(b, "}]");
+    if (extra) put(b, extra);
+    put(b, "}\n\n");
+}
+
+static void completions(int fd, const JsonValue *req) {
+    Arena *a = arena_new(0);
+    Str prompt = json_str(json_get(req, "prompt"), S(""));
+    i64 max_tokens = json_int(json_get(req, "max_tokens"), 16);
+    if (!prompt.len || !json_bool(json_get(req, "stream"), false) ||
+        !json_bool(json_get(req, "cache_prompt"), false)) {
+        reply_error(fd, 400, "invalid_request_error", "prompt, stream and cache_prompt are needed",
+                    NULL);
+        arena_free(a);
+        return;
+    }
+    // What a server would not have to read again.
+    pthread_mutex_lock(&g_cache_mutex);
+    usize shared = 0;
+    while (shared < g_cache.len && shared < prompt.len && g_cache.items[shared] == (u8)prompt.ptr[shared])
+        shared++;
+    array_clear(&g_cache);
+    array_append(&g_cache, (const u8 *)prompt.ptr, prompt.len);
+    pthread_mutex_unlock(&g_cache_mutex);
+    if (max_tokens <= 1) {
+        atomic_fetch_add(&g_warmups, 1);
+    } else if (g_crash_after && atomic_fetch_add(&g_completions, 1) + 1 > g_crash_after) {
+        _exit(3);
+    } else if (!g_crash_after) {
+        atomic_fetch_add(&g_completions, 1);
+    }
+    if (has(prompt, "FAKE_STATUS")) {
+        reply_error(fd, 503, "unavailable_error", "Loading model", NULL);
+        arena_free(a);
+        return;
+    }
+    // The window, and the answer in the prompt's own format.
+    Str answer = S("");
+    usize sweep = str_find(prompt, S("<|file_sep|>current/"));
+    usize zeta = str_find(prompt, S("<|marker_1|>"));
+    if (sweep != STR_NPOS) {
+        Str rest = str_sub(prompt, sweep, prompt.len);
+        usize from = str_find_char(rest, '\n'), to = str_find(rest, S("\n<|file_sep|>updated/"));
+        if (from != STR_NPOS && to != STR_NPOS && from < to)
+            answer = str_concat(a, predict_rewrite(a, str_sub(rest, from + 1, to)), S("\n"));
+    } else if (zeta != STR_NPOS) {
+        Str rest = str_sub(prompt, zeta + 12, prompt.len);
+        usize to = str_find(rest, S("\n<[fim-middle]>"));
+        Str marked = str_sub(rest, 0, to == STR_NPOS ? rest.len : to);
+        // The last marker ends the window; those inside it go.
+        usize last = marked.len;
+        while (last > 0 && marked.ptr[last - 1] != '<') last--;
+        Str closing = str_sub(marked, last ? last - 1 : 0, marked.len);
+        Str window = str_sub(marked, 0, last ? last - 1 : 0);
+        for (int m = 2; m < 9; m++) {
+            char mark[32];
+            snprintf(mark, sizeof mark, "<|marker_%d|>", m);
+            window = replace_all(a, window, str_from_cstr(mark), S(""));
+        }
+        answer = str_concat(a, str_concat(a, S("<|marker_1|>"), predict_rewrite(a, window)), closing);
+    }
+    if (has(prompt, "FAKE_SLOW")) usleep(1500 * 1000);
+    ByteBuf b = {0};
+    if (has(prompt, "FAKE_GARBAGE")) {
+        put(&b, "data: {\"choices\":[{\"text\":\"\\udc00 \\u0000<|file_sep|>\"}]}\n\n");
+        put(&b, "data: this is not JSON\n\n");
+        send_chunked(fd, "text/event-stream", (Str){(const char *)b.items, b.len}, 40, 0);
+        array_free(&b);
+        arena_free(a);
+        return;
+    }
+    if (max_tokens <= 1) answer = str_sub(answer, 0, MIN(answer.len, 1));
+    bool cut = has(prompt, "FAKE_CUT") || max_tokens <= 1;
+    if (has(prompt, "FAKE_CUT")) answer = str_sub(answer, 0, answer.len / 2);
+    usize half = answer.len / 2;
+    while (half < answer.len && ((u8)answer.ptr[half] & 0xC0) == 0x80) half++;
+    sse_text(&b, str_sub(answer, 0, half), NULL, NULL);
+    if (has(prompt, "FAKE_CLOSE")) {
+        // The head and half of the answer, then the line goes dead.
+        send_str(fd, "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n"
+                     "Transfer-Encoding: chunked\r\n\r\n");
+        char size[32];
+        snprintf(size, sizeof size, "%zx\r\n", b.len);
+        send_str(fd, size);
+        send_all(fd, b.items, b.len);
+        array_free(&b);
+        arena_free(a);
+        return;
+    }
+    sse_text(&b, str_sub(answer, half, answer.len), NULL, NULL);
+    char extra[256] = "";
+    u32 out_tokens = (u32)(answer.len / 3 + 1);
+    if (has(prompt, "FAKE_USAGE"))
+        snprintf(extra, sizeof extra, ",\"usage\":{\"prompt_tokens\":%zu,\"completion_tokens\":%u}",
+                 prompt.len / 3, out_tokens);
+    else if (!has(prompt, "FAKE_BARE"))
+        snprintf(extra, sizeof extra,
+                 ",\"timings\":{\"cache_n\":%zu,\"prompt_n\":%zu,\"predicted_n\":%u,"
+                 "\"predicted_per_second\":45.0}",
+                 shared / 3, (prompt.len - shared) / 3, out_tokens);
+    sse_text(&b, S(""), cut ? "length" : "stop", extra[0] ? extra : NULL);
+    put(&b, "data: [DONE]\n\n");
+    send_chunked(fd, "text/event-stream", (Str){(const char *)b.items, b.len}, 64, 0);
+    array_free(&b);
+    arena_free(a);
+}
+
+static bool loading(void) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    i64 ms = (i64)(now.tv_sec - g_started.tv_sec) * 1000 + (now.tv_nsec - g_started.tv_nsec) / 1000000;
+    return ms < g_load_ms;
+}
+
 static Str header(Str head, const char *name) {
     usize n = strlen(name);
     for (usize pos = 0; pos < head.len;) {
@@ -656,12 +830,27 @@ static void *serve(void *arg) {
         Str path = str_sub(rest, 0, MIN(str_find_char(rest, ' '), rest.len));
         bool messages = str_eq(path, S("/v1/messages"));
         bool chat = str_ends_with(path, S("/chat/completions"));
-        if (messages || chat) {
+        bool predict = str_eq(path, S("/v1/completions"));
+        if (str_eq(path, S("/health"))) {
+            if (loading())
+                reply_error(fd, 503, "unavailable_error", "Loading model", NULL);
+            else
+                reply(fd, 200, "application/json", S("{\"status\":\"ok\"}"), NULL);
+        } else if (str_eq(path, S("/stats"))) {
+            char stats[96];
+            snprintf(stats, sizeof stats, "{\"completions\":%d,\"warmups\":%d}",
+                     atomic_load(&g_completions), atomic_load(&g_warmups));
+            reply(fd, 200, "application/json", str_from_cstr(stats), NULL);
+        } else if (predict && loading()) {
+            reply_error(fd, 503, "unavailable_error", "Loading model", NULL);
+        } else if (messages || chat || predict) {
             Arena *arena = arena_new(0);
             const JsonValue *req = json_parse(arena, body, NULL);
             if (!req || req->type != JSON_OBJECT ||
                 !str_starts_with(header(head, "content-type"), S("application/json")))
                 reply_error(fd, 400, "invalid_request_error", "the body is not JSON", NULL);
+            else if (predict)
+                completions(fd, req);
             else if (messages)
                 anthropic(fd, req, header(head, "x-api-key"), header(head, "anthropic-version"));
             else
@@ -688,15 +877,50 @@ static void *watch_stdin(void *arg) {
 }
 
 int main(int argc, char **argv) {
-    const char *port_file = NULL;
+    const char *port_file = NULL, *unix_path = NULL, *model = NULL;
     bool stay = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--port-file") && i + 1 < argc)
             port_file = argv[++i];
         else if (!strcmp(argv[i], "--stay"))
             stay = true;
+        else if (!strcmp(argv[i], "--host") && i + 1 < argc && strchr(argv[i + 1], '/'))
+            unix_path = argv[++i];
+        else if (!strcmp(argv[i], "-m") && i + 1 < argc)
+            model = argv[++i];
     }
     signal(SIGPIPE, SIG_IGN);
+    clock_gettime(CLOCK_MONOTONIC, &g_started);
+    if (model) {
+        FILE *f = fopen(model, "r");
+        char line[128] = "";
+        if (!f || !fgets(line, sizeof line, f)) {
+            fprintf(stderr, "fake_model: cannot read the model %s\n", model);
+            return 1;
+        }
+        fclose(f);
+        sscanf(line, "crash-after %d", &g_crash_after);
+        sscanf(line, "load-ms %d", &g_load_ms);
+    }
+    if (unix_path) {
+        // As llama-server with --host PATH: a Unix socket, served until killed.
+        struct sockaddr_un un = {.sun_family = AF_UNIX};
+        snprintf(un.sun_path, sizeof un.sun_path, "%s", unix_path);
+        int us = socket(AF_UNIX, SOCK_STREAM, 0);
+        if (us < 0 || bind(us, (struct sockaddr *)&un, sizeof un) != 0 || listen(us, 64) != 0) {
+            perror("fake_model");
+            return 1;
+        }
+        for (;;) {
+            int fd = accept(us, NULL, NULL);
+            if (fd < 0) continue;
+            pthread_t worker;
+            if (pthread_create(&worker, NULL, serve, (void *)(intptr_t)fd) == 0)
+                pthread_detach(worker);
+            else
+                close(fd);
+        }
+    }
     int s = socket(AF_INET, SOCK_STREAM, 0);
     struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
     socklen_t len = sizeof addr;

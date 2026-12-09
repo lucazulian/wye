@@ -93,6 +93,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-roc/src/parser.c third_party/tree-sitter-roc/src/scanner.c
   third_party/tree-sitter-ruby/src/parser.c third_party/tree-sitter-ruby/src/scanner.c
   third_party/tree-sitter-zig/src/parser.c
+  third_party/tree-sitter-latex/src/parser.c third_party/tree-sitter-latex/src/scanner.c
   third_party/tree-sitter-go/src/parser.c
   third_party/tree-sitter-go-mod/src/parser.c
   third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
@@ -107,6 +108,8 @@ set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/sc
   ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-typescript/typescript/src)
 set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
+set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
+  PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
 foreach(part ocaml interface)
   set_source_files_properties(third_party/tree-sitter-ocaml/grammars/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -212,6 +215,12 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_zig_folds ${Q}/zig/folds.scm
   k_query_zig_indents ${Q}/zig/indents.scm
   k_query_zig_outline ${Q}/zig/outline.scm
+  k_query_latex_highlights ${Q}/latex/highlights.scm
+  k_query_latex_injections ${Q}/latex/injections.scm
+  k_query_latex_folds ${Q}/latex/folds.scm
+  k_query_latex_indents ${Q}/latex/indents.scm
+  k_query_latex_outline ${Q}/latex/outline.scm
+  k_query_latex_runnables ${Q}/latex/runnables.scm
   k_query_go_highlights ${Q}/go/highlights.scm
   k_query_go_folds ${Q}/go/folds.scm
   k_query_go_indents ${Q}/go/indents.scm
@@ -259,7 +268,7 @@ target_link_libraries(wye_language PUBLIC wye_text PRIVATE tree_sitter wye_gramm
 add_library(wye_display STATIC src/display/display_map.c)
 target_link_libraries(wye_display PUBLIC wye_language)
 
-add_library(wye_editor STATIC src/editor/editor.c)
+add_library(wye_editor STATIC src/editor/editor.c src/editor/transform.c)
 target_link_libraries(wye_editor PUBLIC wye_display)
 
 # A grammar built as a shared library, to test loading grammars at run time.
@@ -347,9 +356,15 @@ add_library(wye_ext STATIC
   src/ext/wasm.c src/ext/extension.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
 
+# Edit predictions from a local model (phase 12a).
+add_library(wye_predict STATIC
+  src/predict/history.c src/predict/prompt.c src/predict/predict.c src/predict/models.c
+  src/predict/server.c)
+target_link_libraries(wye_predict PUBLIC wye_ai)
+
 # Everything of phases 10 to 13 that runs without a window.
 add_library(wye_later INTERFACE)
-target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext)
+target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -378,6 +393,10 @@ add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
 
 # The client against a real clangd, on Wye's own sources: make lsp.
+# make predict: edit predictions against a real model; not a test.
+add_executable(predict_check tests/predict_check.c)
+target_link_libraries(predict_check PRIVATE wye_predict)
+
 add_executable(lsp_check tests/lsp_check.c)
 target_link_libraries(lsp_check PRIVATE wye_editor)
 
@@ -396,6 +415,7 @@ add_executable(wye_tests
   tests/test_net.c
   tests/test_ai.c
   tests/test_ext.c
+  tests/test_predict.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -412,7 +432,9 @@ target_compile_definitions(wye_tests PRIVATE
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
 add_dependencies(wye_tests fake_model fake_mcp fake_acp)
-target_link_libraries(wye_tests PRIVATE wye_editor wye_workspace wye_term wye_later)
+# wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
+# put it twice on the link line, which Apple's linker warns about.
+target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
 add_test(NAME unit COMMAND wye_tests)
 
 # --- Fuzz targets -------------------------------------------------------------
@@ -503,7 +525,9 @@ if(WYE_BUILD_APP)
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c
+                 src/app/predict.c
                  src/app/extensions.c
+                 src/app/outline.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)
@@ -519,6 +543,6 @@ if(WYE_BUILD_APP)
     COMMENT "Looking up the commit" VERBATIM)
   add_dependencies(wye wye_version)
   target_include_directories(wye PRIVATE ${CMAKE_BINARY_DIR}/generated)
-  target_link_libraries(wye PRIVATE wye_editor wye_workspace wye_term wye_later wye_window
-                        wye_gfx)
+  # wye_workspace comes through wye_later, as for wye_tests.
+  target_link_libraries(wye PRIVATE wye_editor wye_term wye_later wye_window wye_gfx)
 endif()

@@ -81,9 +81,47 @@ static const MenuDef k_bar[] = {
     {1, "Find Next", "find-next"},
     {1, "Find Previous", "find-previous"},
     {1, "-", NULL},
+    {1, "Toggle Comment", "toggle-comment"},
+    {1, "Toggle Block Comment", "toggle-block-comment"},
+    {1, "Lines", NULL},
+    {2, "Move Line Up", "move-line-up"},
+    {2, "Move Line Down", "move-line-down"},
+    {2, "Duplicate Line Up", "duplicate-line-up"},
+    {2, "Duplicate Line Down", "duplicate-line-down"},
+    {2, "Delete Line", "delete-line"},
+    {2, "Join Lines", "join-lines"},
+    {2, "-", NULL},
+    {2, "Insert Line Above", "insert-line-above"},
+    {2, "Insert Line Below", "insert-line-below"},
+    {2, "-", NULL},
+    {2, "Sort Lines", "sort-lines"},
+    {2, "Sort Lines, Ignoring Case", "sort-lines-case-insensitive"},
+    {2, "Reverse Lines", "reverse-lines"},
+    {2, "Remove Duplicate Lines", "unique-lines"},
+    {2, "Trim Trailing Whitespace", "trim-trailing-whitespace"},
+    {1, "Transform", NULL},
+    {2, "UPPERCASE", "convert-to-uppercase"},
+    {2, "lowercase", "convert-to-lowercase"},
+    {2, "Title Case", "convert-to-title-case"},
+    {2, "snake_case", "convert-to-snake-case"},
+    {2, "camelCase", "convert-to-camel-case"},
+    {2, "kebab-case", "convert-to-kebab-case"},
+    {1, "-", NULL},
     {1, "Rename Symbol…", "rename"},
     {1, "Format Document", "format-document"},
     {1, "Code Actions…", "code-actions"},
+    {1, "-", NULL},
+    {1, "Edit Predictions", NULL},
+    {2, "Accept", "prediction-accept"},
+    {2, "Accept Word", "prediction-accept-word"},
+    {2, "Accept Line", "prediction-accept-line"},
+    {2, "Dismiss", "prediction-dismiss"},
+    {2, "Predict Here", "prediction-show"},
+    {2, "Turn On or Off", "prediction-toggle"},
+    {2, "Choose Model…", "prediction-model"},
+    {2, "Restart the Model's Server", "prediction-restart"},
+    {2, "Show Statistics", "prediction-stats"},
+    {2, "Delete Downloaded Models…", "prediction-delete-models"},
 
     {0, "Selection", NULL},
     {1, "Select All", "select-all"},
@@ -93,6 +131,12 @@ static const MenuDef k_bar[] = {
     {1, "Add Cursor Above", "add-cursor-above"},
     {1, "Add Cursor Below", "add-cursor-below"},
     {1, "Select Next Occurrence", "select-next-occurrence"},
+    {1, "Select All Occurrences", "select-all-occurrences"},
+    {1, "Column Selection", NULL},
+    {2, "Up", "select-column-up"},
+    {2, "Down", "select-column-down"},
+    {2, "Left", "select-column-left"},
+    {2, "Right", "select-column-right"},
 
     {0, "View", NULL},
     {1, "Zoom In", "font-bigger"},
@@ -105,6 +149,11 @@ static const MenuDef k_bar[] = {
     {2, "Split Right", "split-right"},
     {2, "Split Down", "split-down"},
     {2, "Focus Next Pane", "focus-next-pane"},
+    {2, "-", NULL},
+    {2, "Pin or Unpin Tab", "pin-tab"},
+    {2, "Move Tab Left", "move-tab-left"},
+    {2, "Move Tab Right", "move-tab-right"},
+    {2, "Move Tab to Next Pane", "move-tab-to-next-pane"},
     {1, "-", NULL},
     {1, "Markdown Preview", "markdown-preview"},
     {1, "Markdown Preview to the Side", "markdown-preview-to-the-side"},
@@ -116,6 +165,7 @@ static const MenuDef k_bar[] = {
     {1, "Performance", "toggle-performance"},
     {1, "-", NULL},
     {1, "Terminal Panel", "toggle-terminal"},
+    {1, "Outline Panel", "outline-panel"},
     {1, "Git Panel", "git-panel"},
     {1, "Debugger Panel", "debugger-panel"},
     {1, "Collab Panel", "collab-panel"},
@@ -227,6 +277,11 @@ static const RowDef k_editor_menu[] = {
     {"-", NULL},
     {"Add to Agent Thread", "agent-add-selection"},
     {"-", NULL},
+    {"Toggle Comment", "toggle-comment"},
+    {"Select All Occurrences", "select-all-occurrences"},
+    {"UPPERCASE", "convert-to-uppercase"},
+    {"lowercase", "convert-to-lowercase"},
+    {"-", NULL},
     {"Cut", "cut"},
     {"Copy", "copy"},
     {"Paste", "paste"},
@@ -247,6 +302,9 @@ static const RowDef k_terminal_menu[] = {
 
 static const RowDef k_preview_menu[] = {
     {"Edit Markdown", "markdown-preview"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Select All", "select-all"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
@@ -279,6 +337,11 @@ static const RowDef k_tab_menu[] = {
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
     {"-", NULL},
+    {"Pin or Unpin Tab", "pin-tab"},
+    {"Move Tab Left", "move-tab-left"},
+    {"Move Tab Right", "move-tab-right"},
+    {"Move Tab to Next Pane", "move-tab-to-next-pane"},
+    {"-", NULL},
     {"Split Right", "split-right"},
     {"Split Down", "split-down"},
 };
@@ -301,6 +364,11 @@ static const RowDef k_tree_menu[] = {
     {"-", NULL},
     {"Add Folder to Project…", "add-folder-to-project"},
     {"Remove Folder from Project", "remove-folder-from-project"},
+    {"-", NULL},
+    {"Cut", "tree-cut"},
+    {"Copy", "tree-copy"},
+    {"Paste", "tree-paste"},
+    {"Duplicate", "tree-duplicate"},
     {"-", NULL},
     {"Rename…", "tree-rename"},
     {"Move to Trash", "tree-trash"},
@@ -343,15 +411,47 @@ bool menus_enabled(App *app, const char *action) {
                                             "go-to-line",
                                             "go-to-symbol",
                                             "jump-to-bracket",
+                                            "toggle-comment",
+                                            "toggle-block-comment",
+                                            "move-line-up",
+                                            "move-line-down",
+                                            "duplicate-line-up",
+                                            "duplicate-line-down",
+                                            "delete-line",
+                                            "join-lines",
+                                            "insert-line-above",
+                                            "insert-line-below",
                                             "add-cursor-above",
                                             "add-cursor-below",
                                             "select-next-occurrence",
+                                            "select-all-occurrences",
+                                            "select-column-up",
+                                            "select-column-down",
+                                            "select-column-left",
+                                            "select-column-right",
+                                            "convert-to-uppercase",
+                                            "convert-to-lowercase",
+                                            "convert-to-title-case",
+                                            "convert-to-snake-case",
+                                            "convert-to-camel-case",
+                                            "convert-to-kebab-case",
+                                            "sort-lines",
+                                            "sort-lines-case-insensitive",
+                                            "reverse-lines",
+                                            "unique-lines",
+                                            "trim-trailing-whitespace",
                                             "select-larger-syntax-node",
                                             "select-smaller-syntax-node",
                                             "next-problem",
-                                            "previous-problem"};
+                                            "previous-problem",
+                                            "pin-tab",
+                                            "move-tab-left",
+                                            "move-tab-right",
+                                            "move-tab-to-next-pane"};
     static const char *const any_tab[] = {"save",           "save-as",     "close-tab",
-                                          "close-all-tabs", "split-right", "split-down"};
+                                          "close-all-tabs", "split-right", "split-down",
+                                          "pin-tab",        "move-tab-left",
+                                          "move-tab-right", "move-tab-to-next-pane"};
     static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
     static const char *const needs_file[] = {"copy-path", "copy-relative-path",
                                              "reveal-in-file-manager"};
@@ -363,6 +463,8 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
         return debug_enabled(app, action);
     if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
+    if (!strcmp(action, "prediction-dismiss") || !strncmp(action, "prediction-accept", 17))
+        return predict_visible(app);
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
@@ -372,6 +474,11 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
     if (one_of(action, needs_tab, ARRAY_LEN(needs_tab)))
         return tab && (tab->kind == TAB_TEXT || one_of(action, any_tab, ARRAY_LEN(any_tab)));
+    // A Markdown preview has text to select and copy, and nothing to edit.
+    if (tab && tab->kind == TAB_MARKDOWN && app->focus == FOCUS_EDITOR && !app->picker.open) {
+        if (!strcmp(action, "copy")) return markdown_has_selection(tab);
+        if (!strcmp(action, "select-all")) return true;
+    }
     if (one_of(action, needs_editor, ARRAY_LEN(needs_editor))) return ed != NULL;
     if (!strcmp(action, "undo")) return ed && buf_can_undo(editor_buffer(ed));
     if (!strcmp(action, "redo")) return ed && buf_can_redo(editor_buffer(ed));
@@ -715,6 +822,20 @@ void menus_open_servers(App *app, f32 x, f32 y) {
     scratch_end(scratch);
 }
 
+// The menu of the status bar's edit prediction segment.
+void menus_open_predict(App *app, f32 x, f32 y, bool on) {
+    const RowDef defs[] = {
+        {"Choose Model...", "prediction-model"},
+        {on ? "Pause Edit Predictions" : "Turn On Edit Predictions", "prediction-toggle"},
+        {"Predict Here", "prediction-show"},
+        {"Restart the Model's Server", "prediction-restart"},
+        {"-", NULL},
+        {"Show Statistics", "prediction-stats"},
+        {"Delete Downloaded Models...", "prediction-delete-models"},
+    };
+    ctx_open(app, x, y, defs, ARRAY_LEN(defs));
+}
+
 static i32 row_at(const App *app, f32 x, f32 y) {
     const ContextMenu *m = &app->ctx;
     if (!rect_contains(m->rect, x, y)) return -1;
@@ -793,6 +914,8 @@ void menus_context(App *app, const Event *ev) {
         case SIDE_AGENT:
             agent_panel_context(app, ev);
             break;
+        case SIDE_OUTLINE:
+            break; // nothing to do to a symbol but go to it
         default:
             ext_panel_context(app, ev);
         }

@@ -48,6 +48,7 @@ a language without a grammar. The manifest, JSON with comments:
                                     // tree_sitter_quill, or what "symbol" says
         "queries": "queries",       // highlights.scm, injections.scm, folds.scm, indents.scm, outline.scm
         "tab_width": 4, "indent_width": 2, "use_tabs": false,
+        "line_comment": "//", "block_comment": ["/*", "*/"],   // for Toggle Comment
         "lsp": { "command": ["quill-language-server", "--stdio"] }
     } ],
     "themes": [ { "name": "quill-night", "path": "themes/night.json" } ],

@@ -116,3 +116,43 @@ usize utf8_utf16_len(Str s) {
     }
     return n;
 }
+
+// In Latin Extended-A most letters come in pairs, the capital first; in these two runs the
+// capital is the odd one.
+static bool latin_a_odd_capital(u32 c) {
+    return (c >= 0x139 && c <= 0x148) || (c >= 0x179 && c <= 0x17E);
+}
+
+u32 unicode_to_upper(u32 c) {
+    if (c < 0x80) return c >= 'a' && c <= 'z' ? c - 32 : c;
+    if (c >= 0xE0 && c <= 0xFE && c != 0xF7) return c - 32;
+    if (c == 0xFF) return 0x178;
+    if (c >= 0x100 && c <= 0x17F) {
+        if (c == 0x131) return 'I';
+        if (c == 0x17F) return 'S';
+        if (c == 0x130 || c == 0x138 || c == 0x149 || c == 0x178) return c;
+        bool lower = latin_a_odd_capital(c) ? (c & 1) == 0 : (c & 1) == 1;
+        return lower ? c - 1 : c;
+    }
+    if (c == 0x3C2) return 0x3A3; // final sigma
+    if (c >= 0x3B1 && c <= 0x3CB) return c - 32;
+    if (c >= 0x430 && c <= 0x44F) return c - 32;
+    if (c >= 0x450 && c <= 0x45F) return c - 80;
+    return c;
+}
+
+u32 unicode_to_lower(u32 c) {
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    if (c >= 0xC0 && c <= 0xDE && c != 0xD7) return c + 32;
+    if (c == 0x178) return 0xFF;
+    if (c >= 0x100 && c <= 0x17F) {
+        if (c == 0x130) return 'i';
+        if (c == 0x131 || c == 0x138 || c == 0x149 || c == 0x17F) return c;
+        bool upper = latin_a_odd_capital(c) ? (c & 1) == 1 : (c & 1) == 0;
+        return upper ? c + 1 : c;
+    }
+    if (c >= 0x391 && c <= 0x3AB && c != 0x3A2) return c + 32;
+    if (c >= 0x410 && c <= 0x42F) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    return c;
+}

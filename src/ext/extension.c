@@ -170,6 +170,7 @@ static void parse_language(Check *c, Extension *ext, const JsonValue *v, ExtLang
     if (indent) lang->settings.indent_width = (u32)CLAMP(json_int(indent, 0), 1, 16);
     const JsonValue *tabs = json_get(v, "use_tabs");
     if (tabs && tabs->type == JSON_BOOL) lang->settings.use_tabs = tabs->boolean ? 1 : 0;
+    language_read_comments(&lang->settings, v);
 
     const JsonValue *lsp = json_get(v, "lsp");
     if (!lsp) return;

@@ -15,7 +15,9 @@
 //   debug.c        the debugger: breakpoints, stack, variables, console
 //   collab.c       sharing a project with other people, and joining one
 //   agent.c        inline completions and the agent panel
+//   predict.c      edit predictions: what a local model would change next
 //   extensions.c   extensions: languages, themes and commands added at run time
+//   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 #ifndef WYE_APP_H
@@ -65,6 +67,7 @@ typedef struct Look {
     u8 show_whitespace; // ShowWhitespace
     f32 row_padding;    // points
     f32 scrollbar_width; // points; 0 for the default
+    bool sticky_scroll;  // headers of the scopes around the top line stay at the top
 } Look;
 extern Look g_look;
 static inline Color theme_remote(u32 replica) {
@@ -102,6 +105,10 @@ typedef struct EditorView {
     const void *run_syntax;
     OpenDoc *od;            // not owned; NULL for text that is no document
     Editor *ed;             // not owned
+    // Sticky lines of the last frame: where each header starts, and their height in pixels.
+    u32 sticky_offsets[5];
+    u32 sticky_count;
+    f32 sticky_h;
     Syntax *syntax;         // not owned; NULL for plain text
     const LspDoc *lsp;      // not owned; its diagnostics are drawn
     const LspToken *tokens; // semantic colors, painted over the syntax's
@@ -128,7 +135,8 @@ typedef struct EditorView {
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
     bool focused;
-    int drag; // 0 none, 1 by character, 2 by word, 3 by line
+    int drag;              // 0 none, 1 by character, 2 by word, 3 by line, 4 by column
+    DisplayPoint col_tail; // where an Alt-drag column selection started
     f32 drag_x, drag_y;
     char composing[256]; // text being composed by an input method
     // Geometry of the last layout, in framebuffer pixels.
@@ -241,6 +249,10 @@ struct OpenDoc {
     bool light;          // loaded for that only: no syntax tree, no language server
     bool want_syntax;    // a part of it is on screen
     struct GitDoc *git;
+    // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
+    Outline outline;
+    Arena *outline_arena;
+    u64 outline_gen;
 };
 
 typedef enum TabKind {
@@ -268,10 +280,18 @@ typedef struct Tab {
     usize hint_edits;
     u64 hint_request, hint_due_ns;
     OpenDoc *indent_from; // excerpts: the file whose indentation applies
+    bool pinned;          // kept at the left, not closed by Close Others and Close All
 } Tab;
 
 typedef Array(Tab *) Tabs;
 typedef Array(RectF) Rects;
+
+// A part of the breadcrumbs under a tab bar: the file, or a symbol around the cursor.
+typedef struct Crumb {
+    RectF rect;
+    i64 offset; // where the symbol starts; -1 for the file
+} Crumb;
+typedef Array(Crumb) Crumbs;
 
 // The pane tree: a pane either holds tabs or is split in two.
 typedef struct Pane Pane;
@@ -288,6 +308,8 @@ struct Pane {
     RectF preview_button; // empty when the active tab has no preview
     RectF new_button;     // the dock's: a new terminal; empty elsewhere
     Rects tab_rects;
+    RectF crumbs;       // the breadcrumbs, under the tab bar; empty when there are none
+    Crumbs crumb_items; // of the last frame
 };
 
 typedef enum Focus {
@@ -305,6 +327,7 @@ typedef enum Focus {
     FOCUS_COLLAB,
     FOCUS_AGENT,
     FOCUS_EXTENSIONS,
+    FOCUS_OUTLINE,
 } Focus;
 
 // What the sidebar shows.
@@ -315,6 +338,7 @@ typedef enum SidePanel {
     SIDE_COLLAB,
     SIDE_AGENT,
     SIDE_EXTENSIONS,
+    SIDE_OUTLINE,
     SIDE_COUNT
 } SidePanel;
 
@@ -617,6 +641,7 @@ struct App {
     struct Collab *collab;   // collab.c
     struct Agent *agent;     // agent.c
     struct Extensions *ext;  // extensions.c
+    struct Predict *predict; // predict.c
     FrameMeter meter; // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
@@ -648,6 +673,27 @@ struct App {
     u8 drag_side; // the DockSide whose edge is being dragged; 0 for none
     bool drag_dock;
     Tab *drag_tab; // the tab whose view is being dragged in
+    // A tab being dragged by its title, to another place, another pane or a pane's edge.
+    struct {
+        Tab *tab; // NULL when none
+        Pane *from;
+        f32 x0, y0;  // where the button went down
+        bool moving; // the pointer has gone far enough to be a drag
+        f32 x, y;    // where it is now
+    } tab_drag;
+    // Files cut or copied in the file tree, to be pasted into a folder.
+    Array(char *) file_clip;
+    bool file_clip_cut;
+    struct OutlinePanel {
+        char filter[64];
+        u32 selected; // index into rows
+        f64 scroll;
+        RectF list;
+        f32 row_h;
+        Array(u32) rows;     // indices into the outline, as listed
+        const OpenDoc *doc;  // the document listed last
+        u32 cursor_seen;     // the cursor offset followed last
+    } outline_panel;
 
     char status[256];
     u64 status_until_ns;
@@ -691,7 +737,15 @@ void tree_activate(App *app, u32 row);
 bool tree_row_is_file(App *app, u32 row);
 // The button went down on the file of a row and comes up at x, y: on the row
 // it opens the file, on the agent panel it adds the file to the message.
-void tree_release(App *app, u32 row, f32 x, f32 y);
+// The button comes up after going down on a row: on the same row it opens it, on the agent
+// panel the file is given to the agent, elsewhere in the tree the entry moves into the folder
+// there (or is copied, with `copy`).
+void tree_release(App *app, u32 row, f32 x, f32 y, bool copy);
+// The folder a drop at a point of the file tree goes into: the folder under the pointer, the
+// one holding the file under it, or the project's below the last row. False outside the tree.
+bool tree_drop_folder(App *app, f32 x, f32 y, Arena *arena, Str *abs);
+// The same as the row of that folder, UINT32_MAX when it is the project's.
+bool tree_drop_row(App *app, f32 x, f32 y, u32 *row);
 const char *app_binding_for(App *app, const char *action);
 u32 app_action_count(void);
 const char *app_action_name(u32 index);
@@ -805,6 +859,7 @@ const Language *app_doc_language(const App *app, const OpenDoc *od);
 // menus.c: the keys of an action as the platform writes them, or "".
 void menus_keys(App *app, const char *action, char *out, usize cap);
 void menus_open_servers(App *app, f32 x, f32 y);
+void menus_open_predict(App *app, f32 x, f32 y, bool on);
 
 // git.c
 void git_tick(App *app);
@@ -934,8 +989,9 @@ void images_shutdown(App *app);
 bool preview_update(App *app, Tab *t, f64 dt, RectF area);
 void preview_draw(App *app, Tab *t, RectF area);
 void preview_scroll(App *app, Tab *t, const Event *ev);
-void preview_mouse_down(App *app, Tab *t, f32 x, f32 y);
+void preview_mouse_down(App *app, Tab *t, const Event *ev);
 void preview_mouse_drag(Tab *t, f32 x, f32 y);
+void preview_mouse_up(App *app, Tab *t, f32 x, f32 y);
 void preview_status(App *app, Tab *t, char *out, usize cap);
 bool preview_available(App *app);
 bool preview_available_for(const Tab *t);
@@ -959,7 +1015,15 @@ void act_preview(App *app, int what, int b);
 bool markdown_update(App *app, Tab *t, f64 dt, RectF area);
 void markdown_draw(App *app, Tab *t, RectF area);
 void markdown_scroll(Tab *t, f64 by, bool smooth);
-void markdown_click(App *app, Tab *t, f32 x, f32 y);
+// The mouse on the page: ticks a checkbox, selects text, follows a link on a plain click.
+void markdown_mouse_down(App *app, Tab *t, f32 x, f32 y, u32 clicks, bool extend);
+void markdown_mouse_drag(Tab *t, f32 x, f32 y);
+void markdown_mouse_up(App *app, Tab *t, f32 x, f32 y);
+// The selection of the page, as text.
+bool markdown_has_selection(const Tab *t);
+void markdown_select_all(Tab *t);
+Str markdown_selected_text(const Tab *t, Arena *arena);
+bool markdown_copy(Tab *t);
 void markdown_view_free(Tab *t);
 // Switches a tab between the text and how it reads, staying at the same place.
 void markdown_toggle(App *app, Tab *t);
@@ -1018,7 +1082,15 @@ enum {
     FILE_CLOSE_OTHERS,
     FILE_CLOSE_RIGHT,
     FILE_CLOSE_ALL,
+    FILE_DUPLICATE,
+    FILE_CUT,
+    FILE_COPY,
+    FILE_PASTE,
 };
+// Moves a file or folder into a folder, or copies it there. Nothing is written over: a move
+// onto a taken name is refused, a copy takes the name "name copy". Says what happened in the
+// status bar.
+bool files_transfer(App *app, const char *from, const char *dir, bool copy);
 void act_file(App *app, int what, int b);
 // The file a command is about: the file tree's selection while the tree has
 // the focus, the active tab's file otherwise. False when there is none.
@@ -1228,6 +1300,43 @@ enum {
     AGENT_CHOOSE,
 };
 void act_agent(App *app, int what, int b);
+
+// predict.c: edit predictions.
+void predict_init(App *app);
+void predict_shutdown(App *app);
+// From the person's own settings ("edit_predictions"); a project cannot turn them on.
+void predict_configure(App *app, const JsonValue *settings);
+void predict_tick(App *app);
+// How long the loop may sleep: `ms`, or less when a request is due sooner.
+u32 predict_wait_ms(App *app, u32 ms);
+// The modifiers held, for the mode that shows predictions only while Alt is down.
+void predict_mods(App *app, u32 mods);
+// Turned on: the model provider's inline completions then stay out of the way.
+bool predict_enabled(App *app);
+// A change is on screen: the keys of the "prediction" context are its.
+bool predict_visible(App *app);
+// Whether a key bound to `action` in that context is taken, or goes on to the editor.
+bool predict_key_applies(App *app, const char *action, u32 mods);
+// The next edits of a document are not the person typing (a reload, a formatter).
+void predict_not_typing(App *app, OpenDoc *od);
+// Over the text of a tab: the box of a change, or the hint at the edge.
+void predict_draw(App *app, Tab *t);
+// The status bar's segment, full or short; empty when off. tone: 0 plain, 1 dim, 2 bad.
+const char *predict_status_text(App *app, bool narrow, int *tone);
+enum {
+    PREDICT_ACCEPT,
+    PREDICT_ACCEPT_WORD,
+    PREDICT_ACCEPT_LINE,
+    PREDICT_DISMISS,
+    PREDICT_SHOW,
+    PREDICT_TOGGLE,
+    PREDICT_STATS,
+    PREDICT_MODEL,
+    PREDICT_RESTART,
+    PREDICT_DELETE_MODELS,
+    PREDICT_MENU,
+};
+void act_predict(App *app, int what, int b);
 // A completion is shown as ghost text: Tab and Escape are its keys.
 bool agent_ghost_shown(App *app);
 // Something else set the inlays of a view; the ghost text is put back.
@@ -1242,6 +1351,21 @@ void ext_panel_draw(App *app, RectF area);
 void ext_panel_click(App *app, const Event *ev);
 void ext_panel_scroll(App *app, f64 dy);
 void ext_panel_context(App *app, const Event *ev);
+
+// outline.c: the symbols of a file, the Outline panel and the breadcrumbs.
+// The outline of a document, recomputed when its syntax tree changes; NULL without one.
+const Outline *outline_of(OpenDoc *od);
+void outline_doc_free(OpenDoc *od);
+void outline_panel_draw(App *app, RectF area);
+void outline_panel_click(App *app, const Event *ev);
+void outline_panel_scroll(App *app, f64 dy);
+// Typed text goes into the panel's filter while it has the keyboard.
+void outline_type(App *app, Str text);
+enum { OUTLINE_PANEL, OUTLINE_NEXT, OUTLINE_PREVIOUS, OUTLINE_OPEN, OUTLINE_ERASE, OUTLINE_ESCAPE };
+void act_outline(App *app, int what, int b);
+f32 crumbs_height(const App *app);
+void crumbs_draw(App *app, Pane *p);
+bool crumbs_click(App *app, Pane *p, f32 x, f32 y);
 Editor *ext_editor(App *app);
 bool ext_enabled(App *app, const char *action);
 enum {
@@ -1287,5 +1411,14 @@ MouseCursor panels_cursor_at(App *app, f32 x, f32 y);
 Pane *pane_at(Pane *pane, f32 x, f32 y);
 // The pane under a point, the dock included.
 Pane *app_pane_at(App *app, f32 x, f32 y);
+// Moves a tab to a place in a pane (the same or another), on its side of the pinned ones.
+// A pane left empty goes away. Tabs do not move between the dock and the editors.
+bool app_move_tab(App *app, Pane *from, u32 index, Pane *to, u32 at);
+// Splits target at an edge (DOCK_LEFT...) and moves the tab into the new half.
+bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide edge);
+// Dragging tabs by their titles (panels.c): the drop and what is drawn meanwhile.
+void tab_drag_move(App *app, f32 x, f32 y);
+void tab_drag_drop(App *app, f32 x, f32 y);
+void tab_drag_draw(App *app);
 
 #endif

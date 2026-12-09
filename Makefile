@@ -16,6 +16,7 @@
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
+#   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-ext  an extension brings a language and a command
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
@@ -32,7 +33,7 @@ FILE ?= .
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-ext lsp dap servers app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext lsp dap predict servers app run format clean
 
 all: debug
 
@@ -76,7 +77,8 @@ smoke: debug
 	WYE_CONFIG_DIR=$(CURDIR)/build/smoke/config build/debug/wye --hidden \
 		--script tests/app/smoke.script build/smoke/project
 	@test -f build/smoke/project/gamma.txt && grep -q LINE build/smoke/project/alpha.txt \
-		&& grep -q '^    return 7;' build/smoke/project/code.c \
+		&& grep -q '^    // return 7;' build/smoke/project/code.c \
+		&& test -f 'build/smoke/project/code copy.c' && test -f 'build/smoke/project/code copy 2.c' \
 		&& test -f build/smoke/config/sessions/*.json && echo "smoke: ok"
 
 # A scripted language server, so the outcome is always the same.
@@ -133,9 +135,11 @@ smoke-preview: debug
 	@mkdir -p $(SMOKE_PREVIEW)/project $(SMOKE_PREVIEW)/config
 	@cp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
 	@printf -- '- [ ] one\n- [ ] two\n' > $(SMOKE_PREVIEW)/project/notes.md
+	@rm -f $(SMOKE_PREVIEW)/project/copied.txt
 	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_PREVIEW)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script tests/app/preview.script $(SMOKE_PREVIEW)/project
 	@cmp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
+	@printf -- 'one\ntwo\nthree' | cmp - $(SMOKE_PREVIEW)/project/copied.txt
 	@printf -- '# Title\n\n- [x] one\n- [ ] two\n- [ ] three\n' | cmp - $(SMOKE_PREVIEW)/project/notes.md \
 		&& echo "smoke-preview: ok"
 
@@ -270,6 +274,41 @@ smoke-agent: debug
 	@printf 'a new file\nby the agent\n' | cmp - $(AGENT_RUN)/project/c.txt
 	@printf 'int y = 0;\nint x = 1 + 42;\nint z = 2 +' | cmp - $(AGENT_RUN)/project/code.c \
 		&& echo "smoke-agent: ok"
+
+# Edit predictions (phase 12a): the scripted model is started as llama-server on a Unix
+# socket, offers an edit as ghost text and a rename in a box; nothing is downloaded.
+smoke-predict: debug
+	$(eval PREDICT_RUN := $(CURDIR)/build/smoke-predict/$(shell date +%s))
+	@mkdir -p $(PREDICT_RUN)/project $(PREDICT_RUN)/config
+	@printf '#include <stdio.h>\n\nstruct Shape {\n    int w;\n    int h;\n};\n\nint area(struct Shape s) {\n    return s.w * s.h;\n}\n' \
+		| tee $(PREDICT_RUN)/project/shapes.c > $(PREDICT_RUN)/project/kept.c
+	@printf 'int renamed_value = 1;\nint keep = 2;\nint z = 3;\nint use = old_value;\nint more = old_value;\n' \
+		> $(PREDICT_RUN)/project/names.c
+	@printf 'int first_todo;\n' > $(PREDICT_RUN)/project/dismissed.c
+	@printf 'load-ms 100\n' > $(PREDICT_RUN)/model.gguf
+	@printf '{ "inline_blame": false, "edit_predictions": { "enabled": true, "model": "custom", "server_path": "%s", "custom": { "prompt_format": "sweep", "debounce_ms": 50, "model_path": "%s" } } }\n' \
+		"$(CURDIR)/build/debug/fake_model" "$(PREDICT_RUN)/model.gguf" \
+		> $(PREDICT_RUN)/config/settings.json
+	@sed "s|@DIR@|$(PREDICT_RUN)|" tests/app/predict.script > $(PREDICT_RUN)/script
+	WYE_CONFIG_DIR=$(PREDICT_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(PREDICT_RUN)/script $(PREDICT_RUN)/project \
+		2> $(PREDICT_RUN)/errors.txt; cat $(PREDICT_RUN)/errors.txt; test ! -s $(PREDICT_RUN)/errors.txt
+	@grep -q '    int depth;' $(PREDICT_RUN)/project/shapes.c
+	@grep -q 'return s.w \* s.h;' $(PREDICT_RUN)/project/shapes.c
+	@grep -q 'return s.w \* s.h \* s.depth;' $(PREDICT_RUN)/project/kept.c
+	@test "$$(grep -c renamed_value $(PREDICT_RUN)/project/names.c)" = 3
+	@grep -q 'first_todo' $(PREDICT_RUN)/project/dismissed.c
+	@! pgrep -f "$(PREDICT_RUN)/model.gguf" > /dev/null && echo "smoke-predict: ok"
+
+# Edit predictions against a real model: downloads llama-server and the model into
+# PREDICT_DATA when they are not there (1.5 GB for sweep-1.5b, 5.1 GB for zeta-2.1), then
+# runs the cases of tests/data/predict/cases. LLAMA_SERVER names a server that is already
+# installed. Needs the network; not part of CI.
+MODEL ?= sweep-1.5b
+PREDICT_DATA ?= $(CURDIR)/build/predict
+predict: debug
+	@mkdir -p $(PREDICT_DATA)
+	build/debug/predict_check $(MODEL) $(PREDICT_DATA) tests/data/predict/cases $(LLAMA_SERVER)
 
 # Phase 13: an extension installed from a folder of the test.
 # Its exit criterion: a language Wye does not know, added without recompiling.

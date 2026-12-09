@@ -50,6 +50,9 @@
     // "none" (default), "selection", "boundary", "trailing" or "all"; true means "all".
     "show_whitespace": "boundary",
     "format_on_save": true,             // default: false
+    // On save, before formatting. Markdown keeps two spaces at a line's end (a line break).
+    "remove_trailing_whitespace_on_save": true, // default: false
+    "ensure_final_newline_on_save": true,       // default: false
     "inlay_hints": true,                // default: false
     "semantic_highlighting": true,      // default: true
     "inline_blame": true,               // who wrote the cursor's line; default: true
@@ -69,7 +72,7 @@
     "sidebar_width": 260,               // points, 120..800; default: 240
     "sidebar_position": "left",         // "left" (default) or "right"
     // Where each panel goes: "left", "right", "top" or "bottom" ("up"/"down" too).
-    // Panels: files, git, debug, collab, agent, extensions, terminal.
+    // Panels: files, git, debug, collab, agent, extensions, outline, terminal.
     // Absent: side panels follow "sidebar_position", the terminal goes below.
     "panel_positions": {
         "files": "left",
@@ -78,9 +81,12 @@
         "collab": "right",
         "agent": "right",
         "extensions": "left",
+        "outline": "right",
         "terminal": "bottom",
     },
     "show_tab_bar": true,               // default: true
+    "breadcrumbs": true,                // the file and the symbols around the cursor; default: true
+    "sticky_scroll": true,              // headers of the scopes around the top line; default: true
     "show_status_bar": true,            // default: true
     "ui": {
         "row_padding": 4,               // points added to rows of lists, tabs, bars, 0..24; default: 4
@@ -163,6 +169,9 @@
             "remote3": "#b38cf2",
             "remote4": "#66ccd9",
             "remote5": "#e6e673",
+            // Edit predictions: behind added text, and over text that goes away
+            "prediction_added": "#66cc7840",
+            "prediction_removed": "#eb616140",
             // Syntax
             "syn_keyword": "#c678dd",
             "syn_string": "#98c379",
@@ -256,6 +265,26 @@
         "max_tokens": 64000,                    // 256..128000; default: 64000 (8192 for openai)
     },
     "inline_completions": true,                 // ghost-text completions; default: true
+
+    // Edit predictions: a model on this machine proposes the next edit (phase 12a).
+    // Read from this file only, never from a project's settings.
+    "edit_predictions": {
+        "enabled": false,                       // true downloads and starts the model; default: false
+        "mode": "eager",                        // "eager", or "subtle": shown while Alt is held
+        "model": "zeta-2.1",                    // "zeta-2.1" (5.1 GB), "sweep-1.5b" (1.5 GB), "custom"
+        "download": true,                       // false: use only what is already downloaded
+        "server_path": "",                      // a llama-server of your own instead of the download
+        "disabled_languages": [],               // names as in the status bar, e.g. ["Markdown"]
+        "disabled_globs": ["**/.env*", "**/*.pem", "**/*.key"], // never sent to the model
+        // Only with "model": "custom": the format, and a file to serve or a running server.
+        // "custom": {
+        //     "prompt_format": "sweep",        // "sweep" or "zeta2_1"
+        //     "max_prompt_tokens": 2000,
+        //     "debounce_ms": 75,
+        //     "model_path": "/path/to/model.gguf",
+        //     // or: "api_url": "http://127.0.0.1:8080", "model": "name"  (loopback only)
+        // },
+    },
 
     // MCP servers the agent can use. "command" is a list of words; "env" values
     // starting with "$" are read from Wye's own environment.

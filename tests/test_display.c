@@ -141,6 +141,36 @@ TEST(display_folds) {
     arena_free(a);
 }
 
+TEST(display_fold_ranges) {
+    Arena *a = arena_new(0);
+    Buffer *b = buf_new(1, S("fn a() {\n    one\n    two\n}\nfn b() {\n    three\n}\n"));
+    DisplayMap *dm = dmap_new(b);
+    CHECK(dmap_fold(dm, 1, 2));
+    CHECK(dmap_fold(dm, 0, 3)); // around the first one
+    CHECK(dmap_fold(dm, 4, 6));
+    FoldRows f;
+    CHECK(dmap_fold_range(dm, 2, &f) && f.first == 0 && f.last == 3); // the outermost
+    CHECK(dmap_fold_range(dm, 4, &f) && f.first == 4 && f.last == 6);
+    CHECK(!dmap_fold_range(dm, 7, &f));
+    usize n;
+    dmap_folds_in(dm, 0, 7, a, &n);
+    CHECK_EQ(n, 3);
+    FoldRows *in = dmap_folds_in(dm, 1, 3, a, &n);
+    CHECK(n == 1 && in[0].first == 1 && in[0].last == 2);
+    // A line added after the end of a fold is not in it.
+    CHECK_EQ(dmap_row_count(dm), 3);
+    buf_edit(b, 47, 47, S("\nnew"));
+    dmap_sync(dm);
+    CHECK(!dmap_is_hidden(dm, 7) && dmap_row_count(dm) == 4);
+    dmap_unfold_range(dm, 0, 3);
+    CHECK(!dmap_is_fold_start(dm, 0) && !dmap_is_fold_start(dm, 1) && dmap_is_fold_start(dm, 4));
+    CHECK_EQ(dmap_row_count(dm), 7);
+    dmap_check(dm);
+    dmap_free(dm);
+    buf_free(b);
+    arena_free(a);
+}
+
 TEST(display_inlays) {
     Arena *a = arena_new(0);
     Buffer *b = buf_new(1, S("let x = 1;\nfoo(2)"));

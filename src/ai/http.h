@@ -105,6 +105,9 @@ typedef struct HttpRequest {
     u64 body_limit;      // of the response; 0: HTTP_DEFAULT_BODY
     u32 idle_timeout_ms; // nothing arrives for this long: give up. 0: five minutes
     bool via_curl;       // through curl even for http:// (the tests)
+    // A Unix socket to connect to instead of the URL's host and port (http:// only); the
+    // host still goes in the Host header. NULL or empty: none.
+    const char *unix_socket;
 } HttpRequest;
 
 typedef struct HttpCall HttpCall;

@@ -3,7 +3,8 @@
 How to bring Zed's edit prediction to Wye: what Zed does, what Wye has and lacks, which model to
 run, and the [prompt](#implementation-prompt) to hand to a coding agent to build it. This is the
 "inline completion" item of phase 12 in [PROMPT.md](PROMPT.md). It does not depend on phases 7
-to 11 and can be done now. Nothing here is implemented yet.
+to 11. It is implemented: [phase-12a-edit-predictions.md](phase-12a-edit-predictions.md) says
+what was built, how it differs from this note and what is still unverified.
 
 Sources were read, and speeds measured, on 2026-12-08.
 

@@ -10,10 +10,10 @@ agent workspace features of Delta.
 
 Phases 0 to 9 are implemented. Today Wye is a code editor with a project workspace: completion,
 diagnostics, navigation, rename and formatting from language servers (which Wye downloads by itself), syntax
-highlighting, folding, outline and indentation from tree-sitter (C, C++, Rust, JavaScript,
+highlighting, folding, outline (panel, breadcrumbs, sticky lines) and indentation from tree-sitter (C, C++, Rust, JavaScript,
 TypeScript, Python, Elixir, Erlang, Go, Zig, Ruby, R, Lua,
-Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown),
-file tree, fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, menus, command palette, panes and tabs, multiple cursors, find and
+Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX),
+file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project search and replace in one editable tab, a terminal, tasks, git, image and Markdown previews, menus, command palette, panes and tabs that can be dragged and pinned, multiple cursors, find and
 replace, settings, keymap and themes in files. The buffer underneath is already the
 collaborative one.
 
@@ -30,6 +30,7 @@ collaborative one.
 | 7 | [Project search and multibuffer](docs/phase-7-multibuffer.md) | done |
 | 8 | [Terminal and tasks](docs/phase-8-terminal.md) | done, needs hands-on use |
 | 9 | [Git](docs/phase-9-git.md) | done; Wye's own commits still to be made with it |
+| 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | 10+ | [Plan](docs/PROMPT.md) | not started |
 
 ## Building
@@ -52,6 +53,8 @@ make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi and a task
 make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-share     # two instances editing one file over a socket
+make smoke-predict   # edit predictions, with a scripted model in place of llama-server
+make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
 make lsp             # check the language server client with the installed clangd
 make servers         # download every language server Wye knows and try it
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
@@ -75,7 +78,8 @@ Cmd+P finds a file, Cmd+Shift+P lists every command. The keys are in
 [docs/phase-3-editor-view.md](docs/phase-3-editor-view.md#default-keys). Settings live in
 `~/.config/wye/settings.json` (Cmd+, opens it). The frame-time meter in the status bar is
 always on, next to Wye's own CPU and memory use, each with a 30-second graph. For screencasts, `"keystrokes": true` shows the keys being pressed, as KeyCastr
-does (View > Toggle Keystrokes, Ctrl+Alt+Cmd+K).
+does (View > Toggle Keystrokes, Ctrl+Alt+Cmd+K). `remove_trailing_whitespace_on_save` and
+`ensure_final_newline_on_save` clean files up when they are saved.
 
 ## Layout
 

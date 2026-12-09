@@ -34,6 +34,10 @@ key cmd-s
 click 703 14
 wait 300
 text typed at a preview
+# its text is selected with the mouse, then all of it, and copied
+drag 300 60 400 90
+key cmd-a
+key cmd-c
 click 703 14
 wait 100
 key cmd-shift-v
@@ -42,5 +46,11 @@ key cmd-shift-v
 key cmd-up
 text # Title\n\n
 key cmd-s
+# what was copied from the preview, pasted into a new file
+key cmd-n
+key cmd-v
+key cmd-shift-s
+text copied.txt
+key enter
 wait 200
 quit

@@ -125,3 +125,62 @@ TEST(document_load_edit_save) {
     CHECK(doc_open(1, path) == NULL);
     arena_free(a);
 }
+
+TEST(os_copy_path_file_and_folder) {
+    char dir[] = "/tmp/wye_copy_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    char *src = str_cstr(a, str_fmt(a, "%s/src", dir));
+    char *sub = str_cstr(a, str_fmt(a, "%s/src/sub", dir));
+    char *f1 = str_cstr(a, str_fmt(a, "%s/src/one.txt", dir));
+    char *f2 = str_cstr(a, str_fmt(a, "%s/src/sub/two.txt", dir));
+    CHECK(os_make_dir(src) && os_make_dir(sub));
+    CHECK(os_write_file(f1, S("one")) && os_write_file(f2, S("two\n")));
+
+    // A file.
+    char *copy = str_cstr(a, str_fmt(a, "%s/one copy.txt", dir));
+    CHECK(os_copy_path(f1, copy));
+    Str got;
+    CHECK(os_read_file(a, copy, &got));
+    CHECK_STR(got, S("one"));
+    // Nothing is written over.
+    CHECK(!os_copy_path(f2, copy));
+    CHECK(os_read_file(a, copy, &got));
+    CHECK_STR(got, S("one"));
+
+    // A folder, with what is in it.
+    char *dst = str_cstr(a, str_fmt(a, "%s/dst", dir));
+    CHECK(os_copy_path(src, dst));
+    CHECK(os_read_file(a, str_cstr(a, str_fmt(a, "%s/dst/sub/two.txt", dir)), &got));
+    CHECK_STR(got, S("two\n"));
+    CHECK(os_read_file(a, str_cstr(a, str_fmt(a, "%s/dst/one.txt", dir)), &got));
+
+    // Not into itself: that would never end.
+    CHECK(!os_copy_path(src, str_cstr(a, str_fmt(a, "%s/src/sub/again", dir))));
+    CHECK(!os_file_info(str_cstr(a, str_fmt(a, "%s/src/sub/again", dir))).exists);
+    // What is not there is not copied.
+    CHECK(!os_copy_path(str_cstr(a, str_fmt(a, "%s/nothing", dir)),
+                        str_cstr(a, str_fmt(a, "%s/nothing2", dir))));
+    scratch_end(scratch);
+}
+
+TEST(os_copy_name_is_free) {
+    char dir[] = "/tmp/wye_name_XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    Str d = str_from_cstr(dir);
+    // A free name is kept unless a copy is asked for.
+    CHECK_STR(os_copy_name(a, d, S("main.c"), false), str_fmt(a, "%s/main.c", dir));
+    CHECK_STR(os_copy_name(a, d, S("main.c"), true), str_fmt(a, "%s/main copy.c", dir));
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/main.c", dir)), S("x")));
+    CHECK_STR(os_copy_name(a, d, S("main.c"), false), str_fmt(a, "%s/main copy.c", dir));
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/main copy.c", dir)), S("x")));
+    CHECK_STR(os_copy_name(a, d, S("main.c"), true), str_fmt(a, "%s/main copy 2.c", dir));
+    // No extension, a name that is all extension, several dots.
+    CHECK_STR(os_copy_name(a, d, S("Makefile"), true), str_fmt(a, "%s/Makefile copy", dir));
+    CHECK_STR(os_copy_name(a, d, S(".gitignore"), true), str_fmt(a, "%s/.gitignore copy", dir));
+    CHECK_STR(os_copy_name(a, d, S("a.tar.gz"), true), str_fmt(a, "%s/a.tar copy.gz", dir));
+    scratch_end(scratch);
+}

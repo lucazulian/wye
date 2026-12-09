@@ -794,6 +794,25 @@ const Language *syntax_language(const Syntax *syn) {
     return syn->lang;
 }
 
+const Language *syntax_language_at(const Syntax *syn, u32 offset,
+                                   bool (*accept)(const Language *lang)) {
+    const Language *best = syn->lang;
+    u32 best_depth = 0;
+    for (usize i = 0; i < syn->cur.layers.len; i++) {
+        const Layer *l = &syn->cur.layers.items[i];
+        if (l->start > offset) break; // sorted by start
+        if (offset > l->end || l->depth <= best_depth || !l->lang) continue;
+        if (accept && !accept(l->lang)) continue;
+        for (u32 r = 0; r < l->range_count; r++) {
+            if (offset < l->ranges[r].start_byte || offset > l->ranges[r].end_byte) continue;
+            best = l->lang;
+            best_depth = l->depth;
+            break;
+        }
+    }
+    return best;
+}
+
 static void follow_edits(Syntax *syn) {
     usize n = buf_text_edit_count(syn->buf);
     if (syn->edits_applied != n) {
@@ -1035,6 +1054,7 @@ static void indent_in_tree(const Syntax *syn, const Language *lang, const TSTree
     while (ts_query_cursor_next_match(syn->cursor, &m)) {
         TSNode n;
         if (!capture_node(&m, query->cap_indent, &n)) continue;
+        if (!match_passes(query, &m, buf_text(syn->buf))) continue;
         u32 s = ts_node_start_byte(n), e = ts_node_end_byte(n);
         // Strictly inside: after the opener and before the closer.
         if (!(s < ctx->offset && ctx->offset < e)) continue;
@@ -1143,21 +1163,33 @@ void syntax_outline(const Syntax *syn, Arena *arena, Outline *out) {
         usize nl = str_find_char(text, '\n');
         if (nl != STR_NPOS) text = str_sub(text, 0, nl);
         if (text.len > 120) text = str_sub(text, 0, 120);
-        // depth temporarily holds the item's end, to work out the nesting below.
-        OutlineItem it = {str_dup(arena, text), ts_node_start_byte(item),
-                          ts_node_start_point(item).row, ts_node_end_byte(item)};
+        OutlineItem it = {.name = str_dup(arena, text),
+                          .offset = ts_node_start_byte(item),
+                          .end = ts_node_end_byte(item),
+                          .row = ts_node_start_point(item).row};
         array_push(out, it);
     }
     usize count = out->len - first;
     if (count) qsort(out->items + first, count, sizeof(OutlineItem), outline_cmp);
     for (usize i = first; i < out->len; i++) {
         OutlineItem *it = &out->items[i];
-        u32 end = it->depth;
         while (ends.len && array_last(&ends) <= it->offset) ends.len--;
         it->depth = (u32)ends.len;
-        array_push(&ends, end);
+        array_push(&ends, it->end);
     }
     array_free(&ends);
+}
+
+u32 outline_enclosing(const OutlineItem *items, usize count, u32 offset, u32 *out, u32 max) {
+    // Items are sorted by start, and nested ones come after the one around them: walking in
+    // order, each item that contains the offset is inside the previous one that did.
+    u32 n = 0;
+    for (usize i = 0; i < count && items[i].offset <= offset; i++) {
+        if (offset >= items[i].end) continue;
+        while (n && items[out[n - 1]].end <= items[i].offset) n--; // a sibling, not a child
+        if (n < max) out[n++] = (u32)i;
+    }
+    return n;
 }
 
 char *syntax_sexp(const Syntax *syn) {

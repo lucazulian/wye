@@ -237,17 +237,26 @@ void preview_scroll(App *app, Tab *t, const Event *ev) {
     }
 }
 
-void preview_mouse_down(App *app, Tab *t, f32 x, f32 y) {
+void preview_mouse_down(App *app, Tab *t, const Event *ev) {
     if (t->kind == TAB_MARKDOWN) {
-        markdown_click(app, t, x, y);
+        markdown_mouse_down(app, t, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0);
         return;
     }
     t->panning = true;
-    t->view.drag_x = x;
-    t->view.drag_y = y;
+    t->view.drag_x = ev->x;
+    t->view.drag_y = ev->y;
+}
+
+void preview_mouse_up(App *app, Tab *t, f32 x, f32 y) {
+    t->panning = false;
+    if (t->kind == TAB_MARKDOWN) markdown_mouse_up(app, t, x, y);
 }
 
 void preview_mouse_drag(Tab *t, f32 x, f32 y) {
+    if (t->kind == TAB_MARKDOWN) {
+        markdown_mouse_drag(t, x, y);
+        return;
+    }
     if (!t->panning) return;
     t->pan_x += x - t->view.drag_x;
     t->pan_y += y - t->view.drag_y;

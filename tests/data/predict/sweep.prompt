@@ -1,0 +1,42 @@
+<|file_sep|>src/shapes.c
+struct Shape {
+    int w;
+    int h;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<|file_sep|>src/shapes.h.diff
+original:
+#define SHAPES 2
+updated:
+#define SHAPES 3
+<|file_sep|>src/shapes.c.diff
+original:
+    int w;
+    int h;
+updated:
+    int w;
+    int h;
+    int depth;
+<|file_sep|>original/src/shapes.c
+struct Shape {
+    int w;
+    int h;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<|file_sep|>current/src/shapes.c
+struct Shape {
+    int w;
+    int h;
+    int depth;
+};
+
+int area(struct Shape s) {
+    return s.w * s.h;
+}
+<|file_sep|>updated/src/shapes.c

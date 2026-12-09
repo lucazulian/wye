@@ -7,7 +7,11 @@ build needs no network. Re-run after changing a commit below:
     python3 tools/fetch_grammars.py                      # all of them
     python3 tools/fetch_grammars.py tree-sitter-elixir   # only the ones named
 """
+import base64
+import hashlib
+import io
 import sys
+import tarfile
 import urllib.request
 from pathlib import Path
 
@@ -146,10 +150,54 @@ GRAMMARS = {
     ),
 }
 
+# Grammars whose repository does not hold the generated parser: taken from the package
+# the authors publish, pinned by its SHA-512 as npm states it. The commit is the one the
+# package was built from.
+PACKAGES = {
+    # v0.6.0. Wye's queries are its own, in queries/latex/.
+    "tree-sitter-latex": (
+        "latex-lsp/tree-sitter-latex", "7e0ecdc02926c7b9b2e0c76003d4fe7b0944f957",
+        "https://registry.npmjs.org/@pfoerster/tree-sitter-latex/-/tree-sitter-latex-0.6.0.tgz",
+        "j9V0Zh5bFoEu6ZLqbLAB+2+NWm/gsPkoKgtOf2Gbn6mikuJ5MyxMmKgwQvPIxPYC57tHcIj9oKaT4jBdN86R1Q==",
+        ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
+}
+
+
+def fetch_package(name, repo, commit, url, sha512, files):
+    """Unpacks the named files of an npm tarball; returns how many could not be had."""
+    try:
+        with urllib.request.urlopen(url, timeout=300) as r:
+            data = r.read()
+    except Exception as e:
+        print(f"  missing {name}: {e}")
+        return len(files)
+    if base64.b64encode(hashlib.sha512(data).digest()).decode() != sha512:
+        print(f"  {name}: the package does not match its checksum")
+        return len(files)
+    failed = 0
+    with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
+        for rel in files:
+            member = tar.extractfile("package/" + rel)
+            if member is None:
+                print(f"  missing {name}/{rel}")
+                failed += 1
+                continue
+            dest = ROOT / name / rel
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(member.read())
+    (ROOT / name / "COMMIT").write_text(f"{repo} {commit}\n")
+    print(f"{name}: {commit[:12]}")
+    return failed
+
 
 def main():
     failed = 0
     only = sys.argv[1:]  # folder names; none means all of them
+    for name, (repo, commit, url, sha512, files) in PACKAGES.items():
+        if only and name not in only:
+            continue
+        failed += fetch_package(name, repo, commit, url, sha512, files)
     for name, (repo, commit, files) in GRAMMARS.items():
         if only and name not in only:
             continue
