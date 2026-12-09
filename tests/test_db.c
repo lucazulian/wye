@@ -3,10 +3,12 @@
 #include "test.h"
 
 #include "base/base64.h"
+#include "base/json.h"
 #include "base/md5.h"
 #include "base/sha256.h"
 #include "db/catalog.h"
 #include "db/db.h"
+#include "db/export.h"
 #include "db/pg.h"
 #include "db/pg_proto.h"
 #include "db/sources.h"
@@ -1257,4 +1259,117 @@ TEST(db_e2e_connection_lost) {
     EXPECT_KINDS(c, "cFL", "F");
     db_close(c);
     CHECK(db_wait_all(3000));
+}
+
+// --- export ---------------------------------------------------------------------------------
+
+static Str export_all(DbExport *e, const Str *values, const bool *nulls, u32 rows, Arena *a) {
+    ByteBuf out = {0};
+    db_export_begin(e, &out);
+    for (u32 r = 0; r < rows; r++)
+        db_export_row(e, &out, values + (usize)r * e->col_count, nulls + (usize)r * e->col_count);
+    db_export_end(e, &out);
+    Str s = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return s;
+}
+
+// A Str in a static initializer, where S() (a compound literal) cannot go.
+#define SV(lit) {(lit), sizeof(lit) - 1}
+
+static const PgColumn k_export_cols[] = {
+    {.name = SV("id"), .type_oid = 23},
+    {.name = SV("note"), .type_oid = 25},
+    {.name = SV("ok"), .type_oid = 16},
+};
+static const Str k_export_values[] = {
+    SV("1"), SV("a, \"b\"\nc"),
+    SV("t"), //
+    SV("2"), SV(""),
+    SV("f"),
+};
+static const bool k_export_nulls[] = {false, false, false, false, true, false};
+
+TEST(db_export_csv_quotes_and_nulls) {
+    Arena *a = arena_new(0);
+    DbExport e = {.format = DB_EXPORT_CSV, .cols = k_export_cols, .col_count = 3, .header = true};
+    CHECK_STR(export_all(&e, k_export_values, k_export_nulls, 2, a),
+              S("id,note,ok\n1,\"a, \"\"b\"\"\nc\",t\n2,,f\n"));
+    CHECK_EQ(e.rows, 2);
+    e.header = false;
+    CHECK_STR(export_all(&e, k_export_values, k_export_nulls, 0, a), S(""));
+    arena_free(a);
+}
+
+TEST(db_export_tsv_escapes_as_copy_does) {
+    Arena *a = arena_new(0);
+    const Str values[] = {SV("1"), SV("tab\there\\"), SV("t")};
+    const bool nulls[] = {false, false, true};
+    DbExport e = {.format = DB_EXPORT_TSV, .cols = k_export_cols, .col_count = 3};
+    CHECK_STR(export_all(&e, values, nulls, 1, a), S("id\tnote\tok\n1\ttab\\there\\\\\t\\N\n"));
+    arena_free(a);
+}
+
+TEST(db_export_json_keeps_types) {
+    Arena *a = arena_new(0);
+    DbExport e = {.format = DB_EXPORT_JSON, .cols = k_export_cols, .col_count = 3};
+    CHECK_STR(export_all(&e, k_export_values, k_export_nulls, 2, a),
+              S("[\n  {\"id\": 1, \"note\": \"a, \\\"b\\\"\\nc\", \"ok\": true},\n"
+                "  {\"id\": 2, \"note\": null, \"ok\": false}\n]\n"));
+    CHECK_STR(export_all(&e, NULL, NULL, 0, a), S("[]\n"));
+    // What parses back is what went in.
+    Str text = export_all(&e, k_export_values, k_export_nulls, 2, a);
+    const JsonValue *v = json_parse(a, text, NULL);
+    CHECK(v && v->type == JSON_ARRAY && v->item_count == 2);
+    // A number column whose text is not a JSON number stays a string.
+    const Str odd[] = {SV("NaN"), SV("x"), SV("t")};
+    const bool none[] = {false, false, false};
+    CHECK(str_find(export_all(&e, odd, none, 1, a), S("\"id\": \"NaN\"")) != STR_NPOS);
+    arena_free(a);
+}
+
+TEST(db_export_sql_inserts) {
+    Arena *a = arena_new(0);
+    DbExport e = {.format = DB_EXPORT_SQL,
+                  .cols = k_export_cols,
+                  .col_count = 3,
+                  .target = S("\"public\".\"notes\"")};
+    Str text = export_all(&e, k_export_values, k_export_nulls, 2, a);
+    CHECK(str_starts_with(text, S("INSERT INTO \"public\".\"notes\" (\"id\", \"note\", \"ok\") "
+                                  "VALUES (1, ")));
+    CHECK(str_find(text, S("VALUES (1, E'a, \"b\"\nc', E't');\n")) != STR_NPOS);
+    CHECK(str_ends_with(text, S("VALUES (2, NULL, E'f');\n")));
+    arena_free(a);
+}
+
+TEST(db_export_markdown_and_html) {
+    Arena *a = arena_new(0);
+    const Str values[] = {SV("7"), SV("a|b\n<c>&"), SV("t")};
+    const bool nulls[] = {false, false, true};
+    DbExport e = {.format = DB_EXPORT_MARKDOWN, .cols = k_export_cols, .col_count = 3};
+    CHECK_STR(export_all(&e, values, nulls, 1, a),
+              S("| id | note | ok |\n| ---: | --- | --- |\n| 7 | a\\|b<br><c>& |  |\n"));
+    e = (DbExport){
+        .format = DB_EXPORT_HTML, .cols = k_export_cols, .col_count = 3, .title = S("a <table>")};
+    Str html = export_all(&e, values, nulls, 1, a);
+    CHECK(str_find(html, S("<title>a &lt;table&gt;</title>")) != STR_NPOS);
+    CHECK(str_find(html, S("<tr><td class=\"number\">7</td><td>a|b\n&lt;c&gt;&amp;</td><td></td>"
+                           "</tr>")) != STR_NPOS);
+    CHECK(str_ends_with(html, S("</table>\n</body>\n</html>\n")));
+    arena_free(a);
+}
+
+TEST(db_export_formats_by_name) {
+    DbExportFormat f;
+    CHECK(db_export_parse(S("csv"), &f) && f == DB_EXPORT_CSV);
+    CHECK(db_export_parse(S("Markdown"), &f) && f == DB_EXPORT_MARKDOWN);
+    CHECK(db_export_parse(S("md"), &f) && f == DB_EXPORT_MARKDOWN);
+    CHECK(db_export_parse(S("SQL INSERT"), &f) && f == DB_EXPORT_SQL);
+    CHECK(db_export_parse(S("insert"), &f) && f == DB_EXPORT_SQL);
+    CHECK(db_export_parse(S("HTML"), &f) && f == DB_EXPORT_HTML);
+    CHECK(!db_export_parse(S("xlsx"), &f));
+    for (u32 i = 0; i < DB_EXPORT_COUNT; i++) {
+        CHECK(db_export_parse(str_from_cstr(db_export_extension((DbExportFormat)i)), &f));
+        CHECK_EQ(f, i);
+    }
 }

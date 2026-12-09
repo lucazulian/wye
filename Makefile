@@ -350,6 +350,13 @@ smoke-db: debug
 	cat $(DB_RUN)/errors.txt; test ! -s $(DB_RUN)/errors.txt
 	@grep -q '^grid public.users rows=1000 complete counted' $(DB_RUN)/table.txt
 	@grep -q '^count=1000$$' $(DB_RUN)/table.txt
+	@grep -q '^view row=[1-9][0-9]*$$' $(DB_RUN)/table.txt
+	@grep -q '^view row=[1-9][0-9]$$' $(DB_RUN)/grid-scrolled.txt
+	@test "$$(head -1 $(DB_RUN)/project/users.json)" = "[" \
+		&& test "$$(grep -c '^  {"id": ' $(DB_RUN)/project/users.json)" = 1000
+	@test "$$(head -1 $(DB_RUN)/numbers.csv)" = n && test "$$(tail -1 $(DB_RUN)/numbers.csv)" = 1200 \
+		&& test "$$(wc -l < $(DB_RUN)/numbers.csv | tr -d ' ')" = 1201 \
+		&& test ! -e $(DB_RUN)/numbers.csv.part
 	@grep -q '	NULL	' $(DB_RUN)/table.txt
 	@grep -q '^grid public.users rows=5 complete' $(DB_RUN)/filtered.txt
 	@grep -q '^996	user996@example.com' $(DB_RUN)/filtered.txt
@@ -362,6 +369,7 @@ smoke-db: debug
 	@grep -q 'scratch> DELETE FROM users  —  not run' $(DB_RUN)/final.txt
 	@grep -q 'scratch> UPDATE users SET email = NULL WHERE id = 1  —  UPDATE 0' $(DB_RUN)/final.txt
 	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
+	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
 		&& echo "smoke-db: ok"
 

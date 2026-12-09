@@ -87,6 +87,10 @@ typedef struct Database {
     char filter[64];
     u32 selected;
     f64 scroll;
+    // The selection is brought into view when it moves or the panel takes the keyboard, not
+    // on every frame, or the wheel could not take it out of view.
+    u32 revealed;
+    bool was_focused;
     RectF list, toolbar, add_button, refresh_button;
     f32 row_h;
     struct DbRow *rows;

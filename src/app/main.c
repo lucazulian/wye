@@ -149,7 +149,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         terminal_layout(app, p->tabs.items[p->active], p->content);
         return false;
     }
-    if (p->tabs.items[p->active]->kind == TAB_GRID) return false; // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_GRID) // laid out as it is drawn
+        return grid_update(p->tabs.items[p->active], dt);
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
@@ -278,7 +279,11 @@ static void handle_event(App *app, const Event *ev) {
             break;
         }
         if (pane->tabs.items[pane->active]->kind == TAB_GRID) {
-            grid_scroll(app, pane->tabs.items[pane->active], ev);
+            // A wide table read downwards keeps to its axis, as the editor does.
+            Event e = *ev;
+            if (e.scroll_precise && !(e.mods & MOD_SHIFT))
+                scroll_keep_axis(app, &e.scroll_x, &e.scroll_y);
+            grid_scroll(app, pane->tabs.items[pane->active], &e);
             break;
         }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
@@ -1061,7 +1066,8 @@ int main(int argc, char **argv) {
             tab->view.seen_revision = editor_revision(tab->ed);
         }
         animating = update_views(&app, app.root_pane, dt, m);
-        if (app.dock_visible) update_views(&app, app.dock, dt, m);
+        // The dock's views glide too, and need the frames that takes.
+        if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
         draw_frame(&app);
         if (bench) gfx_finish(); // include the GPU's share in the measurement
         u64 frame_end = os_now_ns();

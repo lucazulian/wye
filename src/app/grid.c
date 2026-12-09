@@ -10,8 +10,11 @@
 #include "app/database.h"
 
 #include "base/json.h"
+#include "db/export.h"
 #include "db/sql.h"
+#include "platform/os.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -42,6 +45,9 @@ struct Grid {
     u64 key_node;   // the table's catalog node, while its columns (and its key) are on their way
     bool has_more;  // the last page was full: another may follow
     bool fetch_all;
+    // An export waiting for the rest of the rows: where it goes, and how.
+    char *export_path;
+    DbExportFormat export_format;
     // The rows.
     Arena *col_arena;
     PgColumn *cols;
@@ -57,13 +63,16 @@ struct Grid {
     u64 elapsed_ns;
     char tag[64];
     char error[512];
-    // The view.
+    // The view. A wheel notch moves the target and the view glides to it, as in the editor;
+    // everything else moves both at once.
     f64 scroll_x, scroll_y;
+    f64 target_x, target_y;
+    f64 max_x, max_y; // as last drawn
     u64 cur_row, anchor_row;
     u32 cur_col, anchor_col;
     u8 sel_mode; // 0 cells, 1 rows, 2 columns
     RectF toolbar, cells, header, rownums;
-    RectF refresh_button, count_button, fetch_button, field_rect[2];
+    RectF refresh_button, count_button, fetch_button, export_button, field_rect[2];
     f32 row_h, rownum_w;
     int resizing; // column + 1
     f32 resize_x0, resize_w0;
@@ -152,6 +161,7 @@ void grid_free(App *app, Tab *t) {
     array_free(&g->pages);
     array_free(&g->page_start);
     for (u32 i = 0; i < g->key_count; i++) free(g->keys[i]);
+    free(g->export_path);
     for (int i = 0; i < 2; i++) {
         editor_free(g->field[i]);
         buf_free(g->field_buf[i]);
@@ -210,29 +220,8 @@ static bool cell(const Grid *g, u64 row, u32 col, Str *out) {
     return !p->nulls[k];
 }
 
-static bool numeric_type(u32 oid) {
-    switch (oid) {
-    case 20:
-    case 21:
-    case 23:
-    case 26:
-    case 700:
-    case 701:
-    case 790:
-    case 1700:
-        return true;
-    default:
-        return false;
-    }
-}
-
-static bool bool_type(u32 oid) {
-    return oid == 16;
-}
-
-static bool json_type(u32 oid) {
-    return oid == 114 || oid == 3802;
-}
+static void export_tick(App *app, Grid *g);
+static void export_ask(App *app, Grid *g);
 
 // --- loading -----------------------------------------------------------------------------
 
@@ -287,7 +276,7 @@ void grid_reload(App *app, Grid *g) {
     g->complete = g->truncated = g->has_more = false;
     g->error[0] = 0;
     g->counted = false;
-    g->scroll_y = 0;
+    g->scroll_y = g->target_y = 0;
     g->cur_row = g->anchor_row = 0;
     request_page(app, g);
 }
@@ -311,7 +300,7 @@ void grid_begin(Grid *g, u64 request, u64 console) {
     g->fetch_all = false;
     g->error[0] = 0;
     g->tag[0] = 0;
-    g->scroll_x = g->scroll_y = 0;
+    g->scroll_x = g->scroll_y = g->target_x = g->target_y = 0;
     g->cur_row = g->anchor_row = 0;
     g->cur_col = g->anchor_col = 0;
 }
@@ -423,6 +412,7 @@ void grid_tick(App *app) {
     Database *d = database_of(app);
     for (usize i = 0; i < d->grids.len; i++) {
         Grid *g = d->grids.items[i];
+        if (g->export_path) export_tick(app, g);
         if (g->key_node) {
             DbSource *s = database_source(app, str_from_cstr(g->source));
             CatNode *n = s && s->catalog_ready ? catalog_find(&s->catalog, g->key_node) : NULL;
@@ -505,7 +495,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
     f32 x = bar.x + px(app, 8);
     f32 baseline = bar.y + roundf((bar.h - m.line_height) * 0.5f) + m.baseline;
     char info[200];
-    g->refresh_button = g->count_button = g->fetch_button = (RectF){0};
+    g->refresh_button = g->count_button = g->fetch_button = g->export_button = (RectF){0};
     g->field_rect[0] = g->field_rect[1] = (RectF){0};
     if (g->kind == GRID_TABLE) {
         x = button(app, x, bar, "Refresh", &g->refresh_button, true);
@@ -524,6 +514,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
         if (!g->counted)
             x = button(app, x, bar, g->counting ? "Counting…" : "Count", &g->count_button, true);
         if (g->has_more) x = button(app, x, bar, "Fetch all", &g->fetch_button, true);
+        x = button(app, x, bar, g->export_path ? "Exporting…" : "Export…", &g->export_button, true);
         // The two fields share the rest.
         f32 rest = bar.x + bar.w - x - px(app, 8);
         f32 label_w = ceilf(text_width(app->ui_fonts, S("ORDER BY"))) + px(app, 6);
@@ -555,7 +546,9 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
     x = draw_text(r, app->ui_fonts, str_from_cstr(info), x, baseline,
                   g->error[0] ? g_theme.bad : g_theme.text, bar.x, bar.x + bar.w) +
         px(app, 8);
-    if (g->suspended) button(app, x, bar, "Fetch all", &g->fetch_button, true);
+    if (g->suspended) x = button(app, x, bar, "Fetch all", &g->fetch_button, true);
+    if (g->cols)
+        button(app, x, bar, g->export_path ? "Exporting…" : "Export…", &g->export_button, true);
 }
 
 void grid_draw(App *app, Tab *t, RectF area, bool focused) {
@@ -602,8 +595,12 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     }
     f64 total_w = 0;
     for (u32 c = 0; c < g->col_count; c++) total_w += col_px(app, g, c);
-    g->scroll_x = CLAMP(g->scroll_x, 0, MAX(total_w - g->cells.w, 0));
-    g->scroll_y = CLAMP(g->scroll_y, 0, MAX((f64)g->rows * rh - g->cells.h, 0));
+    g->max_x = MAX(total_w - g->cells.w, 0);
+    g->max_y = MAX((f64)g->rows * rh - g->cells.h, 0);
+    g->scroll_x = CLAMP(g->scroll_x, 0, g->max_x);
+    g->scroll_y = CLAMP(g->scroll_y, 0, g->max_y);
+    g->target_x = CLAMP(g->target_x, 0, g->max_x);
+    g->target_y = CLAMP(g->target_y, 0, g->max_y);
     // Near the end of what is loaded, the next page is asked for.
     if ((f64)g->rows * rh - g->scroll_y < g->cells.h * 3) more(app, g);
     u64 first = (u64)(g->scroll_y / rh);
@@ -643,8 +640,9 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                 Str s = shown(v, &cut);
                 f32 tw = text_width(app->ui_fonts, s);
                 bool fits = !cut && tw <= w - 2 * pad;
-                f32 tx = numeric_type(g->cols[c].type_oid) && fits ? right - tw : sx + pad;
-                Color color = numeric_type(g->cols[c].type_oid) ? g_theme.syn_number : g_theme.text;
+                f32 tx = db_type_number(g->cols[c].type_oid) && fits ? right - tw : sx + pad;
+                Color color =
+                    db_type_number(g->cols[c].type_oid) ? g_theme.syn_number : g_theme.text;
                 draw_text(r, app->ui_fonts, s, tx, base, color, sx,
                           fits ? right + pad : right - px(app, 10));
                 if (!fits)
@@ -714,6 +712,20 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                   on ? g_theme.text : g_theme.dim, area.x, area.x + g->rownum_w);
     }
     gfx_clip(r, NULL);
+    // Scrollbar thumbs, drawn as the editor draws its own.
+    f32 thick = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
+    if (g->max_y > 0) {
+        f32 len = MAX(px(app, 24), g->cells.h * g->cells.h / (f32)(g->max_y + g->cells.h));
+        f32 at = g->cells.y + (g->cells.h - len) * (f32)(g->scroll_y / g->max_y);
+        gfx_rect_styled(r, (RectF){g->cells.x + g->cells.w - thick - px(app, 3), at, thick, len},
+                        g_theme.scrollbar, thick * 0.5f, 0, g_theme.scrollbar);
+    }
+    if (g->max_x > 0) {
+        f32 len = MAX(px(app, 24), g->cells.w * g->cells.w / (f32)(g->max_x + g->cells.w));
+        f32 at = g->cells.x + (g->cells.w - len) * (f32)(g->scroll_x / g->max_x);
+        gfx_rect_styled(r, (RectF){at, g->cells.y + g->cells.h - thick - px(app, 3), len, thick},
+                        g_theme.scrollbar, thick * 0.5f, 0, g_theme.scrollbar);
+    }
     // Below the last row: how the result ended.
     f32 end_y = g->cells.y + (f32)((f64)g->rows * rh - g->scroll_y);
     if (end_y + rh < g->cells.y + g->cells.h) {
@@ -721,7 +733,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
             g->error[0] && g->kind == GRID_RESULT ? g->error
             : g->loading                          ? "Loading…"
             : g->truncated
-                ? "The rest was left out: the result reached the memory limit (max_result_bytes)."
+                ? "The rest was left out: the result reached the memory limit (max_result_mb)."
                 : NULL;
         if (note)
             draw_text(r, app->ui_fonts, str_from_cstr(note), g->cells.x + pad,
@@ -733,10 +745,10 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         char tip[96];
         snprintf(tip, sizeof tip, "%.*s · type %u%s", STR_ARG(g->cols[hover_col].name),
                  g->cols[hover_col].type_oid,
-                 numeric_type(g->cols[hover_col].type_oid) ? " (number)"
-                 : json_type(g->cols[hover_col].type_oid)  ? " (json)"
-                 : bool_type(g->cols[hover_col].type_oid)  ? " (boolean)"
-                                                           : "");
+                 db_type_number(g->cols[hover_col].type_oid) ? " (number)"
+                 : db_type_json(g->cols[hover_col].type_oid) ? " (json)"
+                 : db_type_bool(g->cols[hover_col].type_oid) ? " (boolean)"
+                                                             : "");
         Str ts = str_from_cstr(tip);
         f32 w = ceilf(text_width(app->ui_fonts, ts)) + 2 * pad;
         RectF box = {MIN(hover_x, area.x + area.w - w), g->header.y + rh + px(app, 2), w, rh};
@@ -760,12 +772,14 @@ static void keep_in_view(Grid *g, const App *app) {
     f64 y = (f64)g->cur_row * g->row_h;
     if (y < g->scroll_y) g->scroll_y = y;
     if (y + g->row_h > g->scroll_y + g->cells.h) g->scroll_y = y + g->row_h - g->cells.h;
+    g->target_y = g->scroll_y;
     if (!g->width) return;
     f64 x = 0;
     for (u32 c = 0; c < g->cur_col && c < g->col_count; c++) x += px(app, g->width[c]);
     f64 w = g->cur_col < g->col_count ? px(app, g->width[g->cur_col]) : 0;
     if (x < g->scroll_x) g->scroll_x = x;
     if (x + w > g->scroll_x + g->cells.w) g->scroll_x = x + w - g->cells.w;
+    g->target_x = g->scroll_x;
 }
 
 static bool hit_cell(const App *app, const Grid *g, f32 x, f32 y, u64 *row, u32 *col) {
@@ -862,6 +876,8 @@ void grid_mouse_down(App *app, Tab *t, const Event *ev) {
             count_rows(app, g);
         else if (rect_contains(g->fetch_button, x, y))
             fetch_all(app, g);
+        else if (rect_contains(g->export_button, x, y))
+            export_ask(app, g);
         for (int i = 0; i < 2; i++)
             if (g->field[i] && rect_contains(g->field_rect[i], x, y)) g->field_focus = i;
         return;
@@ -940,15 +956,33 @@ void grid_mouse_up(App *app, Tab *t) {
 void grid_scroll(App *app, Tab *t, const Event *ev) {
     Grid *g = t->grid;
     if (!g) return;
-    if (ev->mods & MOD_SHIFT) {
-        g->scroll_x += ev->scroll_y;
-    } else {
-        g->scroll_x += ev->scroll_x;
-        g->scroll_y += ev->scroll_y;
+    bool sideways = (ev->mods & MOD_SHIFT) != 0;
+    // Clamped now, not only when drawn: a gesture that went past an end would otherwise have
+    // to be undone before the view moved back.
+    g->target_x = CLAMP(g->target_x + (sideways ? ev->scroll_y : ev->scroll_x), 0, g->max_x);
+    g->target_y = CLAMP(g->target_y + (sideways ? 0 : ev->scroll_y), 0, g->max_y);
+    // A trackpad already moves smoothly; a wheel notch glides there in grid_update.
+    if (ev->scroll_precise) {
+        g->scroll_x = g->target_x;
+        g->scroll_y = g->target_y;
     }
-    g->scroll_x = MAX(g->scroll_x, 0);
-    g->scroll_y = MAX(g->scroll_y, 0);
     app->dirty = true;
+}
+
+bool grid_update(Tab *t, f64 dt) {
+    Grid *g = t->grid;
+    if (!g) return false;
+    f64 dx = g->target_x - g->scroll_x, dy = g->target_y - g->scroll_y;
+    if (fabs(dx) <= 0.5 && fabs(dy) <= 0.5) {
+        g->scroll_x = g->target_x;
+        g->scroll_y = g->target_y;
+        return false;
+    }
+    // The editor's ease-out, independent of the frame rate.
+    f64 k = 1.0 - exp(-dt * 24.0);
+    g->scroll_x += dx * k;
+    g->scroll_y += dy * k;
+    return true;
 }
 
 // --- copying -----------------------------------------------------------------------------
@@ -961,52 +995,13 @@ static void put_c(ByteBuf *b, const char *s) {
     array_append(b, s, strlen(s));
 }
 
-static void csv_value(ByteBuf *b, Str v) {
-    bool quote = false;
-    for (usize i = 0; i < v.len; i++)
-        quote |= v.ptr[i] == ',' || v.ptr[i] == '"' || v.ptr[i] == '\n' || v.ptr[i] == '\r';
-    if (!quote) {
-        put(b, v);
-        return;
-    }
-    array_push(b, '"');
-    for (usize i = 0; i < v.len; i++) {
-        if (v.ptr[i] == '"') array_push(b, '"');
-        array_push(b, (u8)v.ptr[i]);
-    }
-    array_push(b, '"');
-}
-
-// A number as JSON writes it (PostgreSQL also has NaN, Infinity and money, which are not).
-static bool json_number(Str v) {
-    usize i = 0;
-    if (i < v.len && v.ptr[i] == '-') i++;
-    usize digits = 0;
-    while (i < v.len && v.ptr[i] >= '0' && v.ptr[i] <= '9') i++, digits++;
-    if (!digits || (digits > 1 && v.ptr[i - digits] == '0')) return false;
-    if (i < v.len && v.ptr[i] == '.') {
-        i++;
-        usize frac = 0;
-        while (i < v.len && v.ptr[i] >= '0' && v.ptr[i] <= '9') i++, frac++;
-        if (!frac) return false;
-    }
-    if (i < v.len && (v.ptr[i] == 'e' || v.ptr[i] == 'E')) {
-        i++;
-        if (i < v.len && (v.ptr[i] == '+' || v.ptr[i] == '-')) i++;
-        usize exp = 0;
-        while (i < v.len && v.ptr[i] >= '0' && v.ptr[i] <= '9') i++, exp++;
-        if (!exp) return false;
-    }
-    return i == v.len;
-}
-
 static void json_string(ByteBuf *b, Str v) {
     JsonWriter w = json_writer(b);
     json_write_str(&w, v);
 }
 
-// The selection in a format: TSV (values only), CSV (with a header), JSON (an array of
-// objects), or INSERT statements.
+// The selection in a format: TSV (values only, as a spreadsheet pastes them), or CSV (with a
+// header), JSON (an array of objects) or INSERT statements, written as an export writes them.
 static void copy_selection(App *app, Grid *g, int format) {
     if (!g->cols || !g->rows) return;
     u64 r0, r1;
@@ -1016,80 +1011,242 @@ static void copy_selection(App *app, Grid *g, int format) {
     c1 = MIN(c1, g->col_count - 1);
     ByteBuf b = {0};
     ArenaMark scratch = scratch_begin(NULL);
-    Str target = g->kind == GRID_TABLE ? sql_qualified(scratch.arena, str_from_cstr(g->schema),
-                                                       str_from_cstr(g->table))
-                                       : S("result");
-    if (format == 1) {
-        for (u32 c = c0; c <= c1; c++) {
-            if (c > c0) array_push(&b, ',');
-            csv_value(&b, g->cols[c].name);
+    u32 n = c1 - c0 + 1;
+    Str *values = arena_push(scratch.arena, sizeof(Str) * n, _Alignof(Str));
+    bool *nulls = arena_push(scratch.arena, n, 1);
+    static const DbExportFormat formats[] = {DB_EXPORT_TSV, DB_EXPORT_CSV, DB_EXPORT_JSON,
+                                             DB_EXPORT_SQL};
+    DbExport e = {.format = formats[format],
+                  .cols = g->cols + c0,
+                  .col_count = n,
+                  .header = true,
+                  .target = g->kind == GRID_TABLE
+                                ? sql_qualified(scratch.arena, str_from_cstr(g->schema),
+                                                str_from_cstr(g->table))
+                                : S("result")};
+    if (format) db_export_begin(&e, &b);
+    for (u64 row = r0; row <= r1; row++) {
+        for (u32 c = 0; c < n; c++) nulls[c] = !cell(g, row, c0 + c, &values[c]);
+        if (format) {
+            db_export_row(&e, &b, values, nulls);
+            continue;
+        }
+        for (u32 c = 0; c < n; c++) {
+            if (c) array_push(&b, '\t');
+            if (!nulls[c]) put(&b, values[c]);
         }
         array_push(&b, '\n');
     }
-    if (format == 2) put_c(&b, "[\n");
-    for (u64 row = r0; row <= r1; row++) {
-        if (format == 2) put_c(&b, row > r0 ? ",\n  {" : "  {");
-        if (format == 3) {
-            put_c(&b, "INSERT INTO ");
-            put(&b, target);
-            put_c(&b, " (");
-            for (u32 c = c0; c <= c1; c++) {
-                if (c > c0) put_c(&b, ", ");
-                put(&b, sql_quote_ident(scratch.arena, g->cols[c].name));
-            }
-            put_c(&b, ") VALUES (");
-        }
-        for (u32 c = c0; c <= c1; c++) {
-            Str v;
-            bool null = !cell(g, row, c, &v);
-            u32 type = g->cols[c].type_oid;
-            switch (format) {
-            case 0:
-                if (c > c0) array_push(&b, '\t');
-                if (!null) put(&b, v);
-                break;
-            case 1:
-                if (c > c0) array_push(&b, ',');
-                if (!null) csv_value(&b, v);
-                break;
-            case 2:
-                if (c > c0) put_c(&b, ", ");
-                json_string(&b, g->cols[c].name);
-                put_c(&b, ": ");
-                if (null)
-                    put_c(&b, "null");
-                else if (numeric_type(type) && json_number(v))
-                    put(&b, v);
-                else if (bool_type(type))
-                    put_c(&b, v.len && v.ptr[0] == 't' ? "true" : "false");
-                else
-                    json_string(&b, v);
-                break;
-            case 3:
-                if (c > c0) put_c(&b, ", ");
-                if (null)
-                    put_c(&b, "NULL");
-                else if (numeric_type(type) && json_number(v))
-                    put(&b, v);
-                else
-                    put(&b, sql_quote_literal(scratch.arena, v));
-                break;
-            }
-        }
-        if (format == 2)
-            array_push(&b, '}');
-        else if (format == 3)
-            put_c(&b, ");\n");
-        else
-            array_push(&b, '\n');
-    }
-    if (format == 2) put_c(&b, "\n]\n");
+    if (format) db_export_end(&e, &b);
     clipboard_set((Str){(const char *)b.items, b.len});
     static const char *const names[] = {"TSV", "CSV", "JSON", "INSERT statements"};
     app_set_status(app, "copied %llu row%s as %s", (unsigned long long)(r1 - r0 + 1),
                    r1 == r0 ? "" : "s", names[format]);
     array_free(&b);
     scratch_end(scratch);
+}
+
+// --- exporting ---------------------------------------------------------------------------
+
+static Grid *active_grid(App *app);
+
+// Every row the grid holds, to the file, a megabyte at a time through a file beside it that
+// takes the name once it is whole.
+static void export_write(App *app, Grid *g) {
+    char *path = g->export_path;
+    g->export_path = NULL;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *part = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s.part", path));
+    FILE *f = fopen(part, "wb");
+    if (!f) {
+        app_set_status(app, "cannot write %s: %s", part, strerror(errno));
+        free(path);
+        scratch_end(scratch);
+        return;
+    }
+    Str name = g->kind == GRID_TABLE ? str_from_cstr(g->table) : S("result");
+    DbExport e = {.format = g->export_format,
+                  .cols = g->cols,
+                  .col_count = g->col_count,
+                  .header = true,
+                  .target = g->kind == GRID_TABLE
+                                ? sql_qualified(scratch.arena, str_from_cstr(g->schema),
+                                                str_from_cstr(g->table))
+                                : S("result"),
+                  .title = name};
+    Str *values = arena_push(scratch.arena, sizeof(Str) * MAX(g->col_count, 1), _Alignof(Str));
+    bool *nulls = arena_push(scratch.arena, MAX(g->col_count, 1), 1);
+    ByteBuf out = {0};
+    bool ok = true;
+    db_export_begin(&e, &out);
+    for (usize p = 0; p < g->pages.len && ok; p++) {
+        const PgPage *page = g->pages.items[p];
+        for (u32 r = 0; r < page->rows && ok; r++) {
+            usize k = (usize)r * page->cols;
+            if (page->cols == g->col_count) {
+                db_export_row(&e, &out, page->cells + k, page->nulls + k);
+            } else { // not from this server, but a short row must not be read past its end
+                for (u32 c = 0; c < g->col_count; c++) {
+                    nulls[c] = c >= page->cols || page->nulls[k + c];
+                    values[c] = c < page->cols ? page->cells[k + c] : S("");
+                }
+                db_export_row(&e, &out, values, nulls);
+            }
+            if (out.len >= MB(1)) {
+                ok = fwrite(out.items, 1, out.len, f) == out.len;
+                out.len = 0;
+            }
+        }
+    }
+    db_export_end(&e, &out);
+    if (ok && out.len) ok = fwrite(out.items, 1, out.len, f) == out.len;
+    int saved = errno;
+    ok = (fclose(f) == 0) && ok;
+    if (ok && rename(part, path) != 0) ok = false, saved = errno;
+    array_free(&out);
+    if (!ok) {
+        remove(part);
+        app_set_status(app, "cannot write %s: %s", path, strerror(saved));
+    } else {
+        app_set_status(app, "exported %llu row%s as %s to %s%s", (unsigned long long)e.rows,
+                       e.rows == 1 ? "" : "s", db_export_name(e.format), path,
+                       g->truncated ? "; the result itself had rows left out" : "");
+    }
+    free(path);
+    scratch_end(scratch);
+}
+
+// Whether every row the grid will get is there.
+static bool export_ready(const Grid *g) {
+    bool more_rows = g->kind == GRID_TABLE ? g->has_more : g->suspended;
+    return g->cols && !g->loading && !g->key_node && !g->want_load && !more_rows;
+}
+
+static void export_tick(App *app, Grid *g) {
+    if (g->error[0]) {
+        app_set_status(app, "not exported: %s", g->error);
+        free(g->export_path);
+        g->export_path = NULL;
+    } else if (export_ready(g)) {
+        export_write(app, g);
+    } else if (!g->loading && !g->counting) {
+        more(app, g);
+    }
+}
+
+static void export_start(App *app, Grid *g, DbExportFormat format, const char *path) {
+    if (!g->cols) {
+        app_set_status(app, "nothing to export: the statement returned no rows");
+        return;
+    }
+    free(g->export_path);
+    g->export_path = strdup(path);
+    ASSERT(g->export_path);
+    g->export_format = format;
+    // The rest of the rows first, as Fetch All would; the file is written once they are in.
+    g->fetch_all = true;
+    if (!export_ready(g)) app_set_status(app, "exporting: fetching the rest of the rows…");
+    export_tick(app, g);
+}
+
+static struct {
+    u64 grid;
+    DbExportFormat format;
+    char *path;
+} g_export;
+
+static Grid *export_grid(App *app) {
+    Grid *g = g_export.grid ? grid_find(app, g_export.grid) : NULL;
+    if (!g) app_set_status(app, "the grid was closed");
+    return g;
+}
+
+static void replace_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Grid *g = item->ref == 0 ? export_grid(app) : NULL;
+    if (g) export_start(app, g, g_export.format, g_export.path);
+    free(g_export.path);
+    g_export.path = NULL;
+}
+
+static void path_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    text = str_trim(text);
+    Grid *g = text.len ? export_grid(app) : NULL;
+    if (!g) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    free(g_export.path);
+    g_export.path = app_absolute_path(app, str_cstr(scratch.arena, text));
+    scratch_end(scratch);
+    if (os_file_info(g_export.path).exists) {
+        char question[600];
+        snprintf(question, sizeof question, "%s exists. Replace it?", g_export.path);
+        static const char *const choices[] = {"Replace", "Cancel"};
+        app_ask(app, question, choices, 2, replace_answer);
+        return;
+    }
+    export_start(app, g, g_export.format, g_export.path);
+    free(g_export.path);
+    g_export.path = NULL;
+}
+
+static void format_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Grid *g = export_grid(app);
+    if (!g || item->ref >= DB_EXPORT_COUNT) return;
+    g_export.format = (DbExportFormat)item->ref;
+    picker_open(app, PICK_INPUT, "Export to (a path, relative to the project)", path_answer);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str name = g->kind == GRID_TABLE ? str_from_cstr(g->table) : S("result");
+    editor_insert(app->picker.query, str_fmt(scratch.arena, "%.*s.%s", STR_ARG(name),
+                                             db_export_extension(g_export.format)));
+    scratch_end(scratch);
+}
+
+static void export_ask(App *app, Grid *g) {
+    if (!g->cols) {
+        app_set_status(app, "nothing to export: the statement returned no rows");
+        return;
+    }
+    static const char *const details[DB_EXPORT_COUNT] = {
+        [DB_EXPORT_CSV] = ".csv, a header line; spreadsheets read it",
+        [DB_EXPORT_TSV] = ".tsv, tab-separated as COPY writes text",
+        [DB_EXPORT_JSON] = ".json, an array of objects",
+        [DB_EXPORT_SQL] = ".sql, one INSERT statement a row",
+        [DB_EXPORT_MARKDOWN] = ".md, a table",
+        [DB_EXPORT_HTML] = ".html, a page with a table",
+    };
+    g_export.grid = g->id;
+    Picker *p = &app->picker;
+    picker_open_list(app, "Export the rows as", format_answer);
+    array_clear(&p->all);
+    for (u32 i = 0; i < DB_EXPORT_COUNT; i++) {
+        PickItem it = {.ref = i};
+        snprintf(it.label, sizeof it.label, "%s", db_export_name((DbExportFormat)i));
+        snprintf(it.detail, sizeof it.detail, "%s", details[i]);
+        array_push(&p->all, it);
+    }
+    p->seen_edits = (usize)-1;
+}
+
+bool grid_export_to(App *app, const char *spec) {
+    Grid *g = active_grid(app);
+    const char *colon = strchr(spec, ':');
+    DbExportFormat format;
+    if (!g || !colon || !colon[1] ||
+        !db_export_parse((Str){spec, (usize)(colon - spec)}, &format)) {
+        app_set_status(app, "grid-export:FORMAT:PATH needs a grid, a format (csv, tsv, json, "
+                            "sql, md, html) and a path");
+        return false;
+    }
+    char *path = app_absolute_path(app, colon + 1);
+    // Without a question, nothing is replaced.
+    if (os_file_info(path).exists)
+        app_set_status(app, "not exported: %s exists", path);
+    else
+        export_start(app, g, format, path);
+    free(path);
+    return true;
 }
 
 // JSON laid out for reading.
@@ -1143,7 +1300,7 @@ static void view_value(App *app, Grid *g) {
     ArenaMark scratch = scratch_begin(NULL);
     Str text = null ? S("NULL") : v;
     bool looks_json = v.len && (v.ptr[0] == '{' || v.ptr[0] == '[');
-    if (!null && (json_type(g->cols[g->cur_col].type_oid) || looks_json)) {
+    if (!null && (db_type_json(g->cols[g->cur_col].type_oid) || looks_json)) {
         const JsonValue *j = json_parse(scratch.arena, v, NULL);
         if (j) {
             ByteBuf b = {0};
@@ -1175,6 +1332,7 @@ bool grid_enabled(App *app, const char *action) {
         !strcmp(action, "grid-order-by") || !strcmp(action, "grid-refresh"))
         return g->kind == GRID_TABLE;
     if (!strcmp(action, "grid-fetch-all")) return g->has_more || g->suspended;
+    if (!strcmp(action, "grid-export")) return g->cols != NULL;
     return g->rows > 0;
 }
 
@@ -1250,6 +1408,9 @@ void act_grid(App *app, int what, int b) {
     case GRID_FETCH_ALL:
         fetch_all(app, g);
         break;
+    case GRID_EXPORT:
+        export_ask(app, g);
+        break;
     case GRID_FILTER:
         if (g->kind == GRID_TABLE) {
             g->field_focus = b ? 1 : 0;
@@ -1284,6 +1445,10 @@ Str grid_state_text(App *app, Tab *t, Arena *arena) {
              (unsigned long long)g->rows, g->complete ? " complete" : "",
              g->suspended ? " suspended" : "", g->counted ? " counted" : "",
              g->tag[0] ? " tag=" : "", g->tag);
+    put_c(&b, head);
+    // The first row shown, as last drawn.
+    snprintf(head, sizeof head, "view row=%llu\n",
+             (unsigned long long)(g->row_h > 0 ? g->scroll_y / g->row_h : 0));
     put_c(&b, head);
     if (g->counted) {
         snprintf(head, sizeof head, "count=%llu\n", (unsigned long long)g->count);

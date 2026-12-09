@@ -983,11 +983,13 @@ void database_panel_draw(App *app, RectF area) {
                   list.y + px(app, 4) + m.baseline, g_theme.dim, list.x, list.x + list.w);
         return;
     }
-    if (focused) {
+    if (focused && (d->selected != d->revealed || !d->was_focused)) {
         f64 top = (f64)d->selected * rh;
         if (top < d->scroll) d->scroll = top;
         if (top + rh > d->scroll + list.h) d->scroll = top + rh - list.h;
+        d->revealed = d->selected;
     }
+    d->was_focused = focused;
     d->scroll = CLAMP(d->scroll, 0, MAX((f64)d->row_count * rh - list.h, 0));
     gfx_clip(r, &list);
     for (u32 i = (u32)(d->scroll / rh); i < d->row_count; i++) {
@@ -1213,9 +1215,12 @@ void database_output(App *app, const char *fmt, ...) {
     if (!d->output) {
         d->output = app_add_virtual(app, doc_new(1), "Output");
         Pane *pane = app->active_pane;
-        u32 active = pane->active;
+        u32 active = pane->active, dock_active = app->dock->active;
+        bool dock_had_tabs = app->dock->tabs.len > 0;
         Focus focus = app->focus;
         app_dock_tab(app, d->output);
+        // A result already in the dock stays in front: the Output tab waits to be chosen.
+        if (dock_had_tabs) app->dock->active = dock_active;
         app_activate(app, pane, active);
         app->focus = focus;
     }
@@ -1519,6 +1524,10 @@ Str database_state_text(App *app, Arena *arena) {
         }
         array_append(&out, line.ptr, line.len);
     }
+    // Where the panel is scrolled to, as it was last drawn.
+    Str view = str_fmt(scratch.arena, "panel top=%u selected=%u\n",
+                       d->row_h > 0 ? (u32)(d->scroll / d->row_h) : 0, d->selected);
+    array_append(&out, view.ptr, view.len);
     Tab *t = app_active_tab(app);
     if (t && t->kind == TAB_GRID) {
         Str g = grid_state_text(app, t, scratch.arena);

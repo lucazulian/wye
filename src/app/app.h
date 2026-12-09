@@ -730,6 +730,8 @@ Tab *app_text_tab(App *app);
 // The editor that receives typing: a field of the picker or find bar, or the active tab's.
 Editor *app_focused_editor(App *app);
 Tab *app_open_path(App *app, const char *path);
+// A path as typed, relative to the project unless it starts with '/'; malloc'd.
+char *app_absolute_path(App *app, const char *path);
 void app_activate(App *app, Pane *pane, u32 tab_index);
 void app_close_tab(App *app, Pane *pane, u32 tab_index, bool force);
 void app_type_text(App *app, Str text);
@@ -1467,6 +1469,8 @@ void grid_mouse_down(App *app, Tab *t, const Event *ev);
 void grid_mouse_drag(App *app, Tab *t, f32 x, f32 y);
 void grid_mouse_up(App *app, Tab *t);
 void grid_scroll(App *app, Tab *t, const Event *ev);
+// Moves the view towards where the wheel sent it; true while it is still on its way.
+bool grid_update(Tab *t, f64 dt);
 // The WHERE or ORDER BY field of a table grid while it has the keyboard, or NULL.
 Editor *grid_field(Tab *t);
 bool grid_enabled(App *app, const char *action);
@@ -1483,8 +1487,12 @@ enum {
     GRID_APPLY,  // the field's text
     GRID_LEAVE,  // the field, back to the cells
     GRID_NEXT_FIELD,
+    GRID_EXPORT, // asks for a format and a file
 };
 void act_grid(App *app, int what, int b);
+// "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
+// (csv, tsv, json, sql, md, html), without questions; an existing file is not replaced.
+bool grid_export_to(App *app, const char *spec);
 
 // console.c: SQL consoles and statements run from SQL files.
 enum {
