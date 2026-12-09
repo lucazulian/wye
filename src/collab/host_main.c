@@ -115,7 +115,9 @@ int main(int argc, char **argv) {
     session_free(session);
     // What guests typed and nobody saved is not thrown away.
     u32 unsaved = project_host_save_all(project);
-    if (unsaved) printf("wye-host: saved %u file%s with unsaved changes\n", unsaved, unsaved == 1 ? "" : "s");
+    if (unsaved)
+        printf("wye-host: saved %u file%s with unsaved changes\n", unsaved,
+               unsaved == 1 ? "" : "s");
     hosting_stop(&hosting);
     project_host_free(project);
     return code;

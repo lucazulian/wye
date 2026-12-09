@@ -97,9 +97,9 @@ typedef struct GuestBuffer {
     char *path;
     Buffer *buf;
     u64 request;
-    bool loading;  // the history is still arriving; the buffer is ours
-    bool live;     // operations flow
-    bool gone;     // the host dropped it
+    bool loading; // the history is still arriving; the buffer is ours
+    bool live;    // operations flow
+    bool gone;    // the host dropped it
     bool dirty;
     Arena *diag_arena;
     SessionDiagnostic *diags;
@@ -553,8 +553,8 @@ static void send_dirty(Session *s, const HostBuffer *hb, Peer *only) {
 // Diagnostics as anchors, so they land in the right place on a guest whose
 // text is a little ahead or behind. Returns a hash of what was written.
 static u64 encode_diagnostics(Session *s, const HostBuffer *hb, ByteBuf *m) {
-    LspDoc *doc = s->cfg.ops.lsp ? s->cfg.ops.lsp(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf)
-                                 : NULL;
+    LspDoc *doc =
+        s->cfg.ops.lsp ? s->cfg.ops.lsp(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf) : NULL;
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d = NULL;
     u32 n = doc ? lsp_diagnostics(doc, scratch.arena, &d) : 0;
@@ -566,7 +566,8 @@ static u64 encode_diagnostics(Session *s, const HostBuffer *hb, ByteBuf *m) {
     u64 hash = hash_u64(n + 1);
     for (u32 i = 0; i < n; i++) {
         u32 start = MIN(d[i].start, len), end = CLAMP(d[i].end, start, len);
-        Str message = str_sub(d[i].message, 0, utf8_valid_prefix(str_sub(d[i].message, 0, MAX_FIELD)));
+        Str message =
+            str_sub(d[i].message, 0, utf8_valid_prefix(str_sub(d[i].message, 0, MAX_FIELD)));
         w_anchor(m, buf_anchor_at(hb->buf, start, BIAS_RIGHT));
         w_anchor(m, buf_anchor_at(hb->buf, end, BIAS_LEFT));
         w_u8(m, (u8)d[i].severity);
@@ -595,10 +596,12 @@ static void host_release_unused(Session *s) {
     for (usize i = s->buffers.len; i-- > 0;) {
         HostBuffer *hb = s->buffers.items[i];
         bool held = false;
-        for (usize k = 0; k < s->peers.len && !held; k++) held = peer_has(s->peers.items[k], hb->id);
+        for (usize k = 0; k < s->peers.len && !held; k++)
+            held = peer_has(s->peers.items[k], hb->id);
         if (held) continue;
         buf_set_op_listener(hb->buf, NULL, NULL);
-        if (s->cfg.ops.release) s->cfg.ops.release(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf);
+        if (s->cfg.ops.release)
+            s->cfg.ops.release(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf);
         free(hb->path);
         free(hb);
         array_remove(&s->buffers, i);
@@ -660,8 +663,8 @@ static void host_open(Session *s, Peer *p, u64 request, Str path) {
     }
     if (!hb) {
         char error[MAX_REASON] = "cannot open the file";
-        Buffer *buf = s->cfg.ops.open ? s->cfg.ops.open(s->cfg.ops.user, path, error, sizeof error)
-                                      : NULL;
+        Buffer *buf =
+            s->cfg.ops.open ? s->cfg.ops.open(s->cfg.ops.user, path, error, sizeof error) : NULL;
         if (buf && buf_base_text(buf).len > MAX_TEXT) {
             if (s->cfg.ops.release) s->cfg.ops.release(s->cfg.ops.user, path, buf);
             buf = NULL;
@@ -989,7 +992,8 @@ static void host_save(Session *s, Peer *p, u64 request, u32 id) {
     else if (!s->cfg.ops.save)
         snprintf(error, sizeof error, "the host cannot save");
     else
-        ok = s->cfg.ops.save(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf, error, sizeof error);
+        ok =
+            s->cfg.ops.save(s->cfg.ops.user, str_from_cstr(hb->path), hb->buf, error, sizeof error);
     error[sizeof error - 1] = 0;
     ByteBuf m = {0};
     w_u8(&m, M_SAVED);
@@ -1305,7 +1309,8 @@ static void guest_diagnostics(Session *s, Reader *r) {
     gb->diag_arena = arena;
     gb->diags = d;
     gb->diag_count = count;
-    if (!gb->loading) event_simple(s, SEV_DIAGNOSTICS, 0, gb->buf, str_from_cstr(gb->path), true, S(""));
+    if (!gb->loading)
+        event_simple(s, SEV_DIAGNOSTICS, 0, gb->buf, str_from_cstr(gb->path), true, S(""));
     touch(s);
 }
 
@@ -1812,7 +1817,8 @@ void session_free(Session *s) {
     }
     array_clear(&s->peers);
     host_release_unused(s);
-    for (usize i = 0; i < s->gbufs.len; i++) gbuf_free(s->gbufs.items[i], s->gbufs.items[i]->loading);
+    for (usize i = 0; i < s->gbufs.len; i++)
+        gbuf_free(s->gbufs.items[i], s->gbufs.items[i]->loading);
     if (s->sec_live) secure_free(&s->sec);
     if (s->event_arena) arena_free(s->event_arena);
     for (usize i = s->event_pos; i < s->events.len; i++) arena_free(s->events.items[i].arena);

@@ -39,14 +39,15 @@ collaborative one.
 
 Needs a C11 compiler (clang or gcc), CMake 3.20+, Ninja and OpenSSL 3, used for TLS only. The
 graphical application also needs SDL3, FreeType and HarfBuzz; without them only the headless
-modules and tests are built. tree-sitter and its grammars are vendored in `third_party/`. On
+modules and tests are built. Working on Wye also needs `clang-format`, which formats every
+change. tree-sitter and its grammars are vendored in `third_party/`. On
 macOS the build takes Homebrew's `openssl@3` even when a newer `openssl` is linked; set
 `OPENSSL_ROOT_DIR` to use another.
 
 ```sh
-brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz   # macOS
-sudo apt-get install cmake ninja-build libssl-dev                      # Debian, Ubuntu
-sudo dnf install cmake ninja-build openssl-devel                       # Fedora
+brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz clang-format  # macOS
+sudo apt-get install cmake ninja-build libssl-dev clang-format                      # Debian, Ubuntu
+sudo dnf install cmake ninja-build openssl-devel clang-tools-extra                  # Fedora
 
 make                 # build with ASan + UBSan             -> build/debug
 make test            # unit tests + fuzz smoke tests under ASan/UBSan, then under TSan
@@ -69,6 +70,7 @@ make servers         # download every language server Wye knows and try it
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
+make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
 ```
 
 ## Using the editor
@@ -102,7 +104,7 @@ src/base       arenas, strings, arrays, hash maps, UTF-8, grapheme clusters, thr
                regular expressions, fuzzy matching, JSON
 src/platform   headless: clock, files, child processes, streams, file watching, TLS (tls.c)
                window_sdl.c: window, events, timers, clipboard, dialogs
-               cocoa.m: the macOS menu bar and Trash (the only Objective-C file)
+               cocoa.m: the macOS menu bar and Trash (Objective-C)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
                multibuffer, search
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), LSP client, snippets
@@ -114,7 +116,7 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings
-src/gfx        OpenGL renderer, fonts, shaping, glyph atlas
+src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`)
 fuzz           fuzz targets, usable with libFuzzer or the bundled driver
@@ -136,7 +138,7 @@ The plan lists open decisions; these were settled while building phases 0-2.
 | --- | --- | --- |
 | Primary platform | macOS, kept portable to Linux | It is the development machine. CI builds and tests the headless modules on Linux too. |
 | Windowing library | SDL3 | One dependency for window, input, clipboard and timers. Only `window_sdl.c` includes it. |
-| Graphics API | OpenGL 3.3 core | The same shaders run on macOS and Linux. Only `src/gfx/renderer.c` talks to it, so moving to Metal later is a one-file job. |
+| Graphics API | Metal on macOS, OpenGL 3.3 core elsewhere | OpenGL is deprecated on macOS. Each backend is one file behind `src/gfx/gfx.h` (`renderer_metal.m`, `renderer.c`) and both draw the same pixels. `-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS too. |
 | Build system | CMake + Ninja behind a Makefile | One command per task, and `compile_commands.json` for clangd in phase 6. |
 | Text layout | Monospace cell grid | Exact cursor and wrap arithmetic, shared with the future terminal. No proportional fonts. |
 | Regular expressions | Hand-written engine (`base/regex.c`) | Linear time by construction, no dependency. |

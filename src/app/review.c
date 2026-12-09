@@ -47,23 +47,23 @@ enum { LINE_AUTHOR, LINE_TEXT, LINE_REPLY_AUTHOR, LINE_REPLY_TEXT, LINE_PAD };
 // One blank row of the view, and what is drawn on it.
 typedef struct Row {
     u8 kind;
-    u8 sub;          // EXPAND: 0 above the first excerpt, 1 between two, 2 below; THREAD: LINE_*
-    bool blocked;    // EXPAND: the lines hold changes of another step of the guide
-    u32 file;        // UINT32_MAX for none
-    u32 a, b;        // EXPAND: rows of the new side not shown, [a, b); RESOLVED: how many
-    u32 step;        // UINT32_MAX for none
-    u64 id;          // THREAD, RESOLVED, COMPOSER: the comment
+    u8 sub;           // EXPAND: 0 above the first excerpt, 1 between two, 2 below; THREAD: LINE_*
+    bool blocked;     // EXPAND: the lines hold changes of another step of the guide
+    u32 file;         // UINT32_MAX for none
+    u32 a, b;         // EXPAND: rows of the new side not shown, [a, b); RESOLVED: how many
+    u32 step;         // UINT32_MAX for none
+    u64 id;           // THREAD, RESOLVED, COMPOSER: the comment
     u32 index, count; // place in its block of rows
-    Str text, right; // THREAD: what the line says; RESOLVED, NOTE: the text
+    Str text, right;  // THREAD: what the line says; RESOLVED, NOTE: the text
 } Row;
 typedef Array(Row) Rows;
 
 // What each excerpt of the view is.
 typedef struct PartInfo {
-    u32 file;  // UINT32_MAX for none
-    i32 hunk;  // the change a removed or added excerpt belongs to, else -1
-    u32 row;   // EXCERPT_SPACE: its first Row, else UINT32_MAX
-    u32 step;  // UINT32_MAX outside the guide
+    u32 file; // UINT32_MAX for none
+    i32 hunk; // the change a removed or added excerpt belongs to, else -1
+    u32 row;  // EXCERPT_SPACE: its first Row, else UINT32_MAX
+    u32 step; // UINT32_MAX outside the guide
 } PartInfo;
 
 typedef struct RvHunk {
@@ -75,19 +75,19 @@ typedef Array(RvHunk) RvHunks;
 typedef Array(u32) U32s;
 
 typedef struct RvFile {
-    ReviewFile f;           // strings in the list arena
+    ReviewFile f;            // strings in the list arena
     OpenDoc *after, *before; // the newer and the older side; NULL when there is none
-    bool live;              // after is the working tree's document, which can be edited
-    Str old_text;           // in the list arena
+    bool live;               // after is the working tree's document, which can be edited
+    Str old_text;            // in the list arena
     bool binary, too_big;
     RvHunks hunks;
     usize hunks_edits; // of after's buffer
     u64 edited_ns;
     u32 added, removed;
-    bool fold, fold_set;  // folded, and whether by hand
-    U32s reveal;          // pairs [a, b) of new rows shown beside the context
-    u32 comments, open;   // comments on it, and those not resolved
-    char key[33];         // stands for the file when it has no change of text
+    bool fold, fold_set; // folded, and whether by hand
+    U32s reveal;         // pairs [a, b) of new rows shown beside the context
+    u32 comments, open;  // comments on it, and those not resolved
+    char key[33];        // stands for the file when it has no change of text
 } RvFile;
 typedef Array(RvFile) RvFiles;
 
@@ -417,7 +417,8 @@ static void comments_sync(Review *rv) {
 }
 
 static void count_comments(Review *rv) {
-    for (usize i = 0; i < rv->files.len; i++) rv->files.items[i].comments = rv->files.items[i].open = 0;
+    for (usize i = 0; i < rv->files.len; i++)
+        rv->files.items[i].comments = rv->files.items[i].open = 0;
     for (usize i = 0; i < rv->store.comments.len; i++) {
         const ReviewComment *c = &rv->store.comments.items[i];
         u32 fi = file_index(rv, c->path);
@@ -535,7 +536,8 @@ static void list_work(void *arg) {
     Arena *a = j->arena;
     j->ok = review_resolve(a, j->top, &j->base, &j->sides, &j->error);
     if (j->ok) {
-        j->count = review_list(a, j->top, &j->sides, j->ignore_space, &j->files, &j->total, &j->error);
+        j->count =
+            review_list(a, j->top, &j->sides, j->ignore_space, &j->files, &j->total, &j->error);
         j->ok = j->error.len == 0;
     }
     j->texts = arena_alloc_n(a, ListFile, j->count + 1);
@@ -544,8 +546,8 @@ static void list_work(void *arg) {
         ListFile *t = &j->texts[i];
         if (f->binary) continue;
         if (f->status != 'A')
-            t->old_ok = review_read_side(a, j->top, &j->sides, true, f->from.len ? f->from : f->path,
-                                         &t->old_text);
+            t->old_ok = review_read_side(a, j->top, &j->sides, true,
+                                         f->from.len ? f->from : f->path, &t->old_text);
         if (j->sides.new_rev[0] && f->status != 'D')
             t->new_ok = review_read_side(a, j->top, &j->sides, false, f->path, &t->new_text);
     }
@@ -659,7 +661,8 @@ static void list_apply(Review *rv, ListJob *j) {
     if (j->want_store) {
         snprintf(rv->store_path, sizeof rv->store_path, "%.*s", STR_ARG(j->store_path));
         if (j->store_json.len && !review_store_load(&rv->store, j->store_json))
-            app_set_status(app, "review: the kept state of this review does not parse; it starts anew");
+            app_set_status(app,
+                           "review: the kept state of this review does not parse; it starts anew");
         rv->store_loaded = true;
     } else {
         comments_sync(rv);
@@ -683,12 +686,12 @@ static void list_apply(Review *rv, ListJob *j) {
             f.before = revision_doc(rv, f.f.from.len ? f.f.from : f.f.path, t->old_text, "before");
         }
         if (rv->sides.new_rev[0]) {
-            if (t->new_ok && !f.binary)
-                f.after = revision_doc(rv, f.f.path, t->new_text, "after");
+            if (t->new_ok && !f.binary) f.after = revision_doc(rv, f.f.path, t->new_text, "after");
         } else {
             f.after = live_doc(rv, f.f.path);
             f.live = f.after != NULL;
-            if (f.after && !f.binary && looks_binary(after_text(&f, rv->list_arena))) f.binary = true;
+            if (f.after && !f.binary && looks_binary(after_text(&f, rv->list_arena)))
+                f.binary = true;
             if (f.after && buf_len(f.after->doc->buf) > REVIEW_MAX_FILE_BYTES) f.too_big = true;
         }
         if (f.f.status == 'A' && !f.f.added && f.after) f.f.added = content_rows(f.after->doc->buf);
@@ -724,7 +727,7 @@ static void list_apply(Review *rv, ListJob *j) {
         Array(char *) keys = {0};
         usize n = 0;
         for (usize i = 0; i < rv->files.len; i++) n += rv->files.items[i].hunks.len + 1;
-        char(*all)[33] = calloc(n + 1, 33);
+        char (*all)[33] = calloc(n + 1, 33);
         ASSERT(all);
         u32 k = 0;
         for (usize i = 0; i < rv->files.len; i++) {
@@ -889,8 +892,8 @@ static void add_threads(Builder *b, u32 file, const u64 *ids, u32 n) {
             Row ra = row_of(ROW_THREAD, file);
             ra.sub = LINE_REPLY_AUTHOR;
             ra.id = c->id;
-            ra.text = str_dup(rv->rows_arena, c->replies[k].author.len ? c->replies[k].author
-                                                                       : S("You"));
+            ra.text =
+                str_dup(rv->rows_arena, c->replies[k].author.len ? c->replies[k].author : S("You"));
             ra.right = str_dup(rv->rows_arena, str_from_cstr(when));
             array_push(&rows, ra);
             Row rt = row_of(ROW_THREAD, file);
@@ -1050,9 +1053,10 @@ static void add_file(Builder *b, u32 fi) {
         return;
     }
     if (!f->hunks.len) {
-        add_note(b, fi, f->f.status == 'R'   ? "Renamed, with nothing changed inside."
-                        : f->f.status == 'C' ? "Copied, with nothing changed inside."
-                                             : "Nothing changed in the text (its mode, perhaps).");
+        add_note(b, fi,
+                 f->f.status == 'R'   ? "Renamed, with nothing changed inside."
+                 : f->f.status == 'C' ? "Copied, with nothing changed inside."
+                                      : "Nothing changed in the text (its mode, perhaps).");
         add_left_over(b, fi);
         return;
     }
@@ -1119,15 +1123,16 @@ static void add_file(Builder *b, u32 fi) {
         u32 r = sp.a;
         for (usize h = 0; h < f->hunks.len; h++) {
             RvHunk *x = &f->hunks.items[h];
-            if ((b->include && !b->include[h]) || x->new_start < sp.a || x->new_start > sp.b) continue;
+            if ((b->include && !b->include[h]) || x->new_start < sp.a || x->new_start > sp.b)
+                continue;
             if (x->new_start == sp.b && (x->new_count || s + 1 < shown.len)) continue;
             if (x->new_start > r) add_lines(b, fi, f->after, r, x->new_start, EXCERPT_TEXT, -1);
             if (x->old_count && f->before)
                 add_lines(b, fi, f->before, x->old_start, x->old_start + x->old_count,
                           EXCERPT_DELETED, (i32)h);
             if (x->new_count)
-                add_lines(b, fi, f->after, x->new_start, x->new_start + x->new_count,
-                          EXCERPT_ADDED, (i32)h);
+                add_lines(b, fi, f->after, x->new_start, x->new_start + x->new_count, EXCERPT_ADDED,
+                          (i32)h);
             r = MAX(r, x->new_start + x->new_count);
         }
         if (sp.b > r) add_lines(b, fi, f->after, r, sp.b, EXCERPT_TEXT, -1);
@@ -1172,8 +1177,8 @@ static u32 step_rows(Review *rv, u32 s, f32 width, f32 line_h) {
         HunkRef h;
         if (find_key(rv, st->hunks[k], &h) && h.file != last) files++, last = h.file;
     }
-    f32 px_h = (f32)(lines + 1) * (um.line_height + px(app, 4)) + (f32)files * (um.line_height + px(app, 8)) +
-               px(app, 40);
+    f32 px_h = (f32)(lines + 1) * (um.line_height + px(app, 4)) +
+               (f32)files * (um.line_height + px(app, 8)) + px(app, 40);
     return (u32)ceilf(px_h / line_h);
 }
 
@@ -1217,7 +1222,8 @@ static void build_guide(Builder *b) {
             Excerpt a = multi_excerpt(b->m, place.first_part);
             Excerpt z = multi_excerpt(b->m, (u32)rv->parts.len - 1);
             const Rope *mr = buf_text(multi_buffer(b->m));
-            rows_now = rope_offset_to_point(mr, z.end).row - rope_offset_to_point(mr, a.start).row + 1;
+            rows_now =
+                rope_offset_to_point(mr, z.end).row - rope_offset_to_point(mr, a.start).row + 1;
         }
         UNUSED(have);
         if (rows_now < need) {
@@ -1392,10 +1398,13 @@ static void checkbox(App *app, RectF box, bool on, bool partly) {
     Renderer *r = app->renderer;
     gfx_rect_styled(r, box, on ? g_theme.accent : color_alpha(g_theme.background, 0), px(app, 3),
                     MAX(1, px(app, 1)), on ? g_theme.accent : g_theme.dim);
-    if (on) ui_icon_draw(app, UI_CHECK, box, g_theme.background);
+    if (on)
+        ui_icon_draw(app, UI_CHECK, box, g_theme.background);
     else if (partly)
-        gfx_rect(r, (RectF){box.x + box.w * 0.25f, box.y + box.h * 0.45f, box.w * 0.5f, MAX(1, px(app, 2))},
-                 g_theme.accent);
+        gfx_rect(
+            r,
+            (RectF){box.x + box.w * 0.25f, box.y + box.h * 0.45f, box.w * 0.5f, MAX(1, px(app, 2))},
+            g_theme.accent);
 }
 
 // A small triangle made of bars: pointing down when open, right when folded.
@@ -1406,9 +1415,15 @@ static void chevron(App *app, f32 x, f32 cy, bool open, Color c) {
     for (u32 i = 0; i < steps; i++) {
         f32 t = (f32)i / (f32)steps, len = s * (1 - t);
         if (open)
-            gfx_rect(r, (RectF){x + (s - len) * 0.5f, cy - s * 0.25f + (f32)i * s * 0.5f / (f32)steps, len, ceilf(s * 0.5f / (f32)steps)}, c);
+            gfx_rect(r,
+                     (RectF){x + (s - len) * 0.5f, cy - s * 0.25f + (f32)i * s * 0.5f / (f32)steps,
+                             len, ceilf(s * 0.5f / (f32)steps)},
+                     c);
         else
-            gfx_rect(r, (RectF){x + (f32)i * s * 0.5f / (f32)steps, cy - len * 0.5f, ceilf(s * 0.5f / (f32)steps), len}, c);
+            gfx_rect(r,
+                     (RectF){x + (f32)i * s * 0.5f / (f32)steps, cy - len * 0.5f,
+                             ceilf(s * 0.5f / (f32)steps), len},
+                     c);
     }
 }
 
@@ -1419,7 +1434,10 @@ static void arrow(App *app, f32 cx, f32 cy, bool up, Color c) {
     u32 steps = (u32)MAX(s / 1.5f, 3);
     for (u32 i = 0; i < steps; i++) {
         f32 t = (f32)i / (f32)steps, w = s * (up ? t : 1 - t) + px(app, 1);
-        gfx_rect(r, (RectF){cx - w * 0.5f, cy - s * 0.5f + (f32)i * s / (f32)steps, w, ceilf(s / (f32)steps)}, c);
+        gfx_rect(r,
+                 (RectF){cx - w * 0.5f, cy - s * 0.5f + (f32)i * s / (f32)steps, w,
+                         ceilf(s / (f32)steps)},
+                 c);
     }
 }
 
@@ -1448,12 +1466,14 @@ static void draw_counts(App *app, RvFile *f, f32 right, f32 base, f32 clip_l) {
     f32 x = right;
     if (f->removed) {
         x -= ceilf(text_width(app->ui_fonts, str_from_cstr(del)));
-        draw_text(app->renderer, app->ui_fonts, str_from_cstr(del), x, base, g_theme.bad, clip_l, right);
+        draw_text(app->renderer, app->ui_fonts, str_from_cstr(del), x, base, g_theme.bad, clip_l,
+                  right);
         x -= px(app, 6);
     }
     if (f->added || !f->removed) {
         x -= ceilf(text_width(app->ui_fonts, str_from_cstr(add)));
-        draw_text(app->renderer, app->ui_fonts, str_from_cstr(add), x, base, g_theme.good, clip_l, right);
+        draw_text(app->renderer, app->ui_fonts, str_from_cstr(add), x, base, g_theme.good, clip_l,
+                  right);
     }
 }
 
@@ -1486,8 +1506,8 @@ static void draw_file_header(Review *rv, RvFile *f, RectF row, bool sticky) {
     x = draw_text(r, app->ui_fonts, folder_of(f->f.path), x + px(app, 8), base, g_theme.dim, row.x,
                   limit);
     if (file_stale(rv, f))
-        draw_text(r, app->ui_fonts, S("changed since reviewed"), x + px(app, 10), base, g_theme.warn,
-                  row.x, limit + px(app, 80));
+        draw_text(r, app->ui_fonts, S("changed since reviewed"), x + px(app, 10), base,
+                  g_theme.warn, row.x, limit + px(app, 80));
     draw_counts(app, f, h.counts_x, base, h.name.x);
     bool done = file_reviewed(rv, f);
     bool partly = false;
@@ -1547,9 +1567,10 @@ static void draw_thread_row(Review *rv, EditorView *view, Row *row, f32 y) {
         RectF dot = {x, y + roundf((lh - d) * 0.5f), d, d};
         gfx_rect_styled(r, dot, color_alpha(g_theme.accent, 0.35f), d * 0.5f, 0, g_theme.accent);
         Str initial = str_sub(row->text, 0, row->text.len ? 1 : 0);
-        draw_text(r, app->ui_fonts, initial, dot.x + px(app, 5), base, g_theme.text, dot.x, dot.x + d);
-        f32 nx = draw_text_styled(r, app->ui_fonts, row->text, x + d + px(app, 8), base, g_theme.text,
-                                  box.x, box.x + box.w, FONT_BOLD);
+        draw_text(r, app->ui_fonts, initial, dot.x + px(app, 5), base, g_theme.text, dot.x,
+                  dot.x + d);
+        f32 nx = draw_text_styled(r, app->ui_fonts, row->text, x + d + px(app, 8), base,
+                                  g_theme.text, box.x, box.x + box.w, FONT_BOLD);
         draw_text(r, app->ui_fonts, row->right, nx + px(app, 8), base, g_theme.dim, box.x,
                   box.x + box.w);
         if (row->sub == LINE_AUTHOR && c) {
@@ -1558,13 +1579,15 @@ static void draw_thread_row(Review *rv, EditorView *view, Row *row, f32 y) {
             RectF rects[3] = {b.del, b.reply, b.resolve};
             for (int i = 0; i < 3; i++) {
                 bool hover = rect_contains(rects[i], app->assist.mouse_x, app->assist.mouse_y);
-                if (hover) gfx_rect_styled(r, rects[i], g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+                if (hover)
+                    gfx_rect_styled(r, rects[i], g_theme.line_highlight, px(app, 4), 0,
+                                    g_theme.line_highlight);
                 draw_text(r, app->ui_fonts, labels[i], rects[i].x + px(app, 6), base,
                           hover ? g_theme.text : g_theme.dim, box.x, box.x + box.w);
             }
             if (c->resolved)
-                draw_text(r, app->ui_fonts, S("resolved"), b.resolve.x - px(app, 70), base, g_theme.good,
-                          box.x, box.x + box.w);
+                draw_text(r, app->ui_fonts, S("resolved"), b.resolve.x - px(app, 70), base,
+                          g_theme.good, box.x, box.x + box.w);
         }
         break;
     }
@@ -1626,8 +1649,8 @@ static void draw_composer_row(Review *rv, EditorView *view, Row *row, f32 y) {
         if (hint[0]) {
             char full[96];
             snprintf(full, sizeof full, "%s to save", hint);
-            draw_text(r, app->ui_fonts, str_from_cstr(full), c.box.x + px(app, 12), base, g_theme.dim,
-                      c.box.x, c.cancel.x);
+            draw_text(r, app->ui_fonts, str_from_cstr(full), c.box.x + px(app, 12), base,
+                      g_theme.dim, c.box.x, c.cancel.x);
         }
     }
     gfx_clip(r, NULL);
@@ -1657,8 +1680,9 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
         break;
     case ROW_EXPAND: {
         bool hover = rect_contains(full, app->assist.mouse_x, app->assist.mouse_y);
-        gfx_rect(r, full, hover && !row->blocked ? g_theme.line_highlight
-                                                 : color_alpha(g_theme.accent, 0.06f));
+        gfx_rect(r, full,
+                 hover && !row->blocked ? g_theme.line_highlight
+                                        : color_alpha(g_theme.accent, 0.06f));
         f32 cx = view->area.x + px(app, 18), cy = y + lh * 0.5f;
         if (!row->blocked) {
             if (row->sub == 1) {
@@ -1678,9 +1702,9 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
         }
         char label[96];
         u32 n = row->b - row->a;
-        snprintf(label, sizeof label, row->blocked ? "%u lines, with changes of another step"
-                                                   : "%u unchanged line%s",
-                 n, n == 1 ? "" : "s");
+        snprintf(label, sizeof label,
+                 row->blocked ? "%u lines, with changes of another step" : "%u unchanged line%s", n,
+                 n == 1 ? "" : "s");
         f32 lx = full.x + full.w * 0.5f;
         draw_text(r, app->ui_fonts, str_from_cstr(label), lx, base, g_theme.dim, full.x,
                   full.x + full.w);
@@ -1697,7 +1721,8 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
                         MAX(1, px(app, 1)), g_theme.panel_border);
         f32 d = px(app, 13);
         RectF icon = {band.x + px(app, 10), y + roundf((lh - d) * 0.5f), d, d};
-        gfx_rect_styled(r, icon, color_alpha(g_theme.good, 0), d * 0.5f, MAX(1, px(app, 1)), g_theme.dim);
+        gfx_rect_styled(r, icon, color_alpha(g_theme.good, 0), d * 0.5f, MAX(1, px(app, 1)),
+                        g_theme.dim);
         ui_icon_draw(app, UI_CHECK, icon, g_theme.dim);
         draw_text(r, app->ui_fonts, row->text, icon.x + d + px(app, 8), base, g_theme.dim, band.x,
                   band.x + band.w - px(app, 24));
@@ -1732,7 +1757,8 @@ static u32 hook_words(void *user, EditorView *view, u32 row_start, u32 row_end, 
     const Rope *rope = buf_text(ex.source);
     u32 row = rope_offset_to_point(rope, src).row;
     u32 k = removed ? row - h->old_start : row - h->new_start;
-    if (row < (removed ? h->old_start : h->new_start) || k >= (removed ? h->new_count : h->old_count))
+    if (row < (removed ? h->old_start : h->new_start) ||
+        k >= (removed ? h->new_count : h->old_count))
         return 0;
     ArenaMark scratch = scratch_begin(NULL);
     Str mine = line_text(ex.source, row, scratch.arena);
@@ -1764,8 +1790,9 @@ static f32 pill(App *app, f32 x, RectF bar, const char *label, RectF *out, bool 
     *out = (RectF){x, bar.y + px(app, 4), w, bar.h - px(app, 8)};
     bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
     gfx_rect_styled(app->renderer, *out,
-                    on ? g_theme.line_highlight
-                       : hover ? color_alpha(g_theme.line_highlight, 0.6f) : color_alpha(g_theme.panel, 0),
+                    on      ? g_theme.line_highlight
+                    : hover ? color_alpha(g_theme.line_highlight, 0.6f)
+                            : color_alpha(g_theme.panel, 0),
                     px(app, 6), on ? MAX(1, px(app, 1)) : 0, g_theme.panel_border);
     draw_text(app->renderer, app->ui_fonts, t, x + px(app, 9), ui_base(app, out->y, out->h),
               on ? g_theme.text : g_theme.dim, x, x + w);
@@ -1802,14 +1829,15 @@ static void draw_bar(Review *rv) {
     }
     x = draw_text_styled(r, app->ui_fonts, branch, x, base, g_theme.text, bar.x, bar.x + bar.w,
                          FONT_BOLD);
-    Str against = str_fmt(rv->rows_arena, "  ←  %s", rv->sides.label[0] ? rv->sides.label : rv->spec);
+    Str against =
+        str_fmt(rv->rows_arena, "  ←  %s", rv->sides.label[0] ? rv->sides.label : rv->spec);
     x = draw_text(r, app->ui_fonts, against, x, base, g_theme.dim, bar.x, bar.x + bar.w * 0.7f);
     u32 added, removed;
     totals(rv, &added, &removed);
     char counts[48];
     snprintf(counts, sizeof counts, "+%u", added);
-    x = draw_text(r, app->ui_fonts, str_from_cstr(counts), x + px(app, 12), base, g_theme.good, bar.x,
-                  bar.x + bar.w);
+    x = draw_text(r, app->ui_fonts, str_from_cstr(counts), x + px(app, 12), base, g_theme.good,
+                  bar.x, bar.x + bar.w);
     snprintf(counts, sizeof counts, "-%u", removed);
     draw_text(r, app->ui_fonts, str_from_cstr(counts), x + px(app, 6), base, g_theme.bad, bar.x,
               bar.x + bar.w);
@@ -1840,7 +1868,8 @@ static void draw_bar(Review *rv) {
     if (rv->commits) {
         snprintf(label, sizeof label, "Commits %u", rv->commits);
         x = draw_text(r, app->ui_fonts, str_from_cstr(label), x + px(app, 8),
-                      ui_base(app, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w) + px(app, 8);
+                      ui_base(app, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w) +
+            px(app, 8);
     }
     snprintf(label, sizeof label, "Comments %u", open_comments(rv));
     f32 cw = ceilf(text_width(app->ui_fonts, str_from_cstr(label))) + px(app, 18);
@@ -1849,8 +1878,9 @@ static void draw_bar(Review *rv) {
         const char *note = rv->guide_note[0] ? rv->guide_note : "";
         f32 nx = x + px(app, 4);
         if (!rv->call) nx = pill(app, nx, low, "Regenerate", &rv->regen_button, false);
-        draw_text(r, app->ui_fonts, str_from_cstr(note), nx + px(app, 6), ui_base(app, low.y, low.h),
-                  g_theme.dim, bar.x, rv->comments_button.x - px(app, 8));
+        draw_text(r, app->ui_fonts, str_from_cstr(note), nx + px(app, 6),
+                  ui_base(app, low.y, low.h), g_theme.dim, bar.x,
+                  rv->comments_button.x - px(app, 8));
     }
     gfx_rect(r, (RectF){bar.x, bar.y + bar.h - MAX(1, px(app, 1)), bar.w, MAX(1, px(app, 1))},
              g_theme.gutter_line);
@@ -1925,7 +1955,8 @@ static void draw_files(Review *rv) {
     if (keys) {
         f64 sy = (f64)rv->list_sel * rh;
         if (sy < rv->list_scroll) rv->list_scroll = sy;
-        if (sy + rh > rv->list_scroll + rv->list_rect.h) rv->list_scroll = sy + rh - rv->list_rect.h;
+        if (sy + rh > rv->list_scroll + rv->list_rect.h)
+            rv->list_scroll = sy + rh - rv->list_rect.h;
     }
     rv->list_scroll = CLAMP(rv->list_scroll, 0, max);
     u32 here = current_file(rv);
@@ -1944,7 +1975,8 @@ static void draw_files(Review *rv) {
         RvFile *f = &rv->files.items[lr->file];
         bool sel = (keys && i == rv->list_sel) || lr->file == here;
         if (sel)
-            gfx_rect_styled(r, rowr, keys && i == rv->list_sel ? g_theme.selection : g_theme.line_highlight,
+            gfx_rect_styled(r, rowr,
+                            keys && i == rv->list_sel ? g_theme.selection : g_theme.line_highlight,
                             px(app, 6), 0, g_theme.line_highlight);
         f32 x = side.x + pad + (lr->folder.len ? px(app, 10) : 0);
         x += file_icon_draw(app, f->f.path, false, false, x, ry, rh, g_theme.dim) + px(app, 4);
@@ -1954,9 +1986,13 @@ static void draw_files(Review *rv) {
         if (f->open) {
             char c[16];
             snprintf(c, sizeof c, "%u", f->open);
-            RectF badge = {x + px(app, 6), ry + px(app, 5), ceilf(text_width(app->ui_fonts, str_from_cstr(c))) + px(app, 10), rh - px(app, 10)};
-            gfx_rect_styled(r, badge, color_alpha(g_theme.accent, 0.25f), badge.h * 0.5f, 0, g_theme.accent);
-            draw_text(r, app->ui_fonts, str_from_cstr(c), badge.x + px(app, 5), base, g_theme.text, badge.x, badge.x + badge.w);
+            RectF badge = {x + px(app, 6), ry + px(app, 5),
+                           ceilf(text_width(app->ui_fonts, str_from_cstr(c))) + px(app, 10),
+                           rh - px(app, 10)};
+            gfx_rect_styled(r, badge, color_alpha(g_theme.accent, 0.25f), badge.h * 0.5f, 0,
+                            g_theme.accent);
+            draw_text(r, app->ui_fonts, str_from_cstr(c), badge.x + px(app, 5), base, g_theme.text,
+                      badge.x, badge.x + badge.w);
         }
         draw_counts(app, f, counts, base, side.x);
         RectF box = {side.x + side.w - pad - px(app, 13), ry + roundf((rh - px(app, 13)) * 0.5f),
@@ -2004,13 +2040,17 @@ static StepLayout step_text(Review *rv, u32 s, f32 x, f32 y, f32 w, bool draw) {
         partly |= on;
     }
     f32 nx = x;
-    if (draw) nx = draw_text(r, app->ui_fonts, str_from_cstr(counter), x, cy + um.baseline, g_theme.dim, x, x + w);
-    else nx = x + ceilf(text_width(app->ui_fonts, str_from_cstr(counter)));
-    l.check = (RectF){nx + px(app, 12), cy + roundf((um.line_height - px(app, 13)) * 0.5f), px(app, 13), px(app, 13)};
+    if (draw)
+        nx = draw_text(r, app->ui_fonts, str_from_cstr(counter), x, cy + um.baseline, g_theme.dim,
+                       x, x + w);
+    else
+        nx = x + ceilf(text_width(app->ui_fonts, str_from_cstr(counter)));
+    l.check = (RectF){nx + px(app, 12), cy + roundf((um.line_height - px(app, 13)) * 0.5f),
+                      px(app, 13), px(app, 13)};
     if (draw) {
         checkbox(app, l.check, done, partly);
-        draw_text(r, app->ui_fonts, S("Reviewed"), l.check.x + l.check.w + px(app, 6), cy + um.baseline,
-                  done ? g_theme.text : g_theme.dim, x, x + w);
+        draw_text(r, app->ui_fonts, S("Reviewed"), l.check.x + l.check.w + px(app, 6),
+                  cy + um.baseline, done ? g_theme.text : g_theme.dim, x, x + w);
     }
     l.check.w += px(app, 6) + ceilf(text_width(app->ui_fonts, S("Reviewed")));
     cy += lh + px(app, 10);
@@ -2033,10 +2073,14 @@ static StepLayout step_text(Review *rv, u32 s, f32 x, f32 y, f32 w, bool draw) {
         l.file_ids[l.file_count++] = h.file;
         if (draw) {
             if (h.file == here)
-                gfx_rect_styled(r, row, g_theme.line_highlight, px(app, 6), 0, g_theme.line_highlight);
+                gfx_rect_styled(r, row, g_theme.line_highlight, px(app, 6), 0,
+                                g_theme.line_highlight);
             f32 base = ui_base(app, row.y, row.h);
-            f32 fx = x + file_icon_draw(app, f->f.path, false, false, x, row.y, row.h, g_theme.dim) + px(app, 4);
-            fx = draw_text(r, app->ui_fonts, base_name(f->f.path), fx, base, name_color(f), x, x + w - px(app, 60));
+            f32 fx = x +
+                     file_icon_draw(app, f->f.path, false, false, x, row.y, row.h, g_theme.dim) +
+                     px(app, 4);
+            fx = draw_text(r, app->ui_fonts, base_name(f->f.path), fx, base, name_color(f), x,
+                           x + w - px(app, 60));
             draw_text(r, app->ui_fonts, folder_of(f->f.path), fx + px(app, 8), base, g_theme.dim, x,
                       x + w - px(app, 60));
             draw_counts(app, f, x + w, base, x);
@@ -2080,8 +2124,8 @@ static void draw_guide_side(Review *rv, Tab *t) {
     }
     if (!rv->guide.step_count) {
         FontMetrics um = fontset_metrics(app->ui_fonts);
-        draw_text(r, app->ui_fonts, S("No steps yet."), x, side.y + px(app, 20) + um.baseline, g_theme.dim,
-                  side.x, side.x + side.w);
+        draw_text(r, app->ui_fonts, S("No steps yet."), x, side.y + px(app, 20) + um.baseline,
+                  g_theme.dim, side.x, side.x + side.w);
     }
     gfx_clip(r, NULL);
 }
@@ -2178,7 +2222,8 @@ static void guide_prepare(Review *rv, bool again) {
         return;
     }
     Str system, user;
-    review_guide_prompt(g_hunks.items, (u32)g_hunks.len, GUIDE_BUDGET, scratch.arena, &system, &user);
+    review_guide_prompt(g_hunks.items, (u32)g_hunks.len, GUIDE_BUDGET, scratch.arena, &system,
+                        &user);
     AiConversation conv = {0};
     AiMessage *msg = ai_add_message(&conv, false);
     ai_add_block(msg, AI_TEXT, user, S(""), S(""), false);
@@ -2217,10 +2262,12 @@ static void guide_answer(Review *rv) {
             guide_set(rv, &g);
             review_guide_copy(&rv->store, &g, key);
             rv->store_dirty = true;
-            snprintf(rv->guide_note, sizeof rv->guide_note, "Written by the model: check it against the changes");
+            snprintf(rv->guide_note, sizeof rv->guide_note,
+                     "Written by the model: check it against the changes");
         } else {
-            snprintf(rv->guide_note, sizeof rv->guide_note, "Grouped by folder: the answer did not fit (%.*s)",
-                     (int)MIN(why.len, 160), why.ptr);
+            snprintf(rv->guide_note, sizeof rv->guide_note,
+                     "Grouped by folder: the answer did not fit (%.*s)", (int)MIN(why.len, 160),
+                     why.ptr);
         }
         array_free(&out);
     }
@@ -2305,18 +2352,22 @@ static void composer_save(Review *rv) {
         Str quote = lines_of(all, first, last - first + 1);
         if (quote.len && quote.ptr[quote.len - 1] == '\n') quote.len--;
         bool old = rv->c_od == f->before;
-        ReviewComment c = {.path = old && f->f.from.len ? f->f.path : f->f.path,
-                           .old_side = old,
-                           .object = old ? str_from_cstr(rv->sides.old_index ? "index" : rv->sides.old_rev)
-                                         : str_from_cstr(rv->sides.new_rev),
-                           .first = first,
-                           .last = last,
-                           .quote = quote,
-                           .author = str_from_cstr(rv->author),
-                           .text = text,
-                           .time = now};
+        ReviewComment c = {
+            .path = old && f->f.from.len ? f->f.path : f->f.path,
+            .old_side = old,
+            .object = old ? str_from_cstr(rv->sides.old_index ? "index" : rv->sides.old_rev)
+                          : str_from_cstr(rv->sides.new_rev),
+            .first = first,
+            .last = last,
+            .quote = quote,
+            .author = str_from_cstr(rv->author),
+            .text = text,
+            .time = now};
         ReviewComment *added = review_add_comment(&rv->store, &c);
-        RvMark m = {.id = added->id, .file = rv->c_file, .od = rv->c_od, .start = rv->c_start,
+        RvMark m = {.id = added->id,
+                    .file = rv->c_file,
+                    .od = rv->c_od,
+                    .start = rv->c_start,
                     .end = rv->c_end};
         array_push(&rv->marks, m);
     }
@@ -2344,7 +2395,8 @@ static void comment_here(Review *rv) {
     u32 file = p >= 0 && (usize)p < rv->parts.len ? rv->parts.items[p].file : UINT32_MAX;
     if (file >= rv->files.len) return;
     const Rope *rope = buf_text(ea.source);
-    u32 first = rope_offset_to_point(rope, MIN(a, b)).row, last = rope_offset_to_point(rope, MAX(a, b)).row;
+    u32 first = rope_offset_to_point(rope, MIN(a, b)).row,
+        last = rope_offset_to_point(rope, MAX(a, b)).row;
     composer_open(rv, file, ea.owner, first, last, 0);
 }
 
@@ -2390,7 +2442,7 @@ static void expand(Review *rv, Row *row, int how) {
     RvFile *f = &rv->files.items[row->file];
     u32 a = row->a, b = row->b;
     if (how < 0) a = b > EXPAND_LINES && b - EXPAND_LINES > a ? b - EXPAND_LINES : a; // up
-    if (how > 0) b = MIN(b, a + EXPAND_LINES);                                       // down
+    if (how > 0) b = MIN(b, a + EXPAND_LINES);                                        // down
     array_push(&f->reveal, a);
     array_push(&f->reveal, b);
     rv->build_due = true;
@@ -2405,7 +2457,8 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
     switch ((RowKind)row->kind) {
     case ROW_FILE: {
         HeaderLayout h = header_layout(app, full);
-        RectF check = {h.check.x - px(app, 4), full.y, h.counts_x - h.check.x + px(app, 90), full.h};
+        RectF check = {h.check.x - px(app, 4), full.y, h.counts_x - h.check.x + px(app, 90),
+                       full.h};
         if (rect_contains(h.menu, x, y)) {
             go_to_file(rv, row->file);
             editor_set_cursor(t->ed, offset);
@@ -2419,7 +2472,8 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
     }
     case ROW_EXPAND: {
         int how = 0;
-        if (x < view->text_x) how = row->sub == 0 ? -1 : row->sub == 2 ? 1 : (y < row_y + lh * 0.5f ? 1 : -1);
+        if (x < view->text_x)
+            how = row->sub == 0 ? -1 : row->sub == 2 ? 1 : (y < row_y + lh * 0.5f ? 1 : -1);
         expand(rv, row, how);
         return true;
     }
@@ -2428,7 +2482,8 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
         for (usize i = 0; i < rv->store.comments.len; i++) {
             ReviewComment *c = &rv->store.comments.items[i];
             RvMark *m = mark_of(rv, c->id), *first = mark_of(rv, row->id);
-            if (c->resolved && m && first && m->od == first->od && mark_row(m, true) == mark_row(first, true))
+            if (c->resolved && m && first && m->od == first->od &&
+                mark_row(m, true) == mark_row(first, true))
                 array_push(&rv->open_resolved, c->id);
         }
         rv->build_due = true;
@@ -2490,11 +2545,16 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
     f32 x = ev->x, y = ev->y;
     app->dirty = true;
     if (rect_contains(rv->bar, x, y)) {
-        if (rect_contains(rv->tab_guide, x, y)) set_mode(rv, MODE_GUIDE);
-        else if (rect_contains(rv->tab_diff, x, y)) set_mode(rv, MODE_DIFF);
-        else if (rect_contains(rv->files_button, x, y)) rv->show_files = !rv->show_files;
-        else if (rect_contains(rv->comments_button, x, y)) act_review(app, REVIEW_NEXT_COMMENT, 0);
-        else if (rect_contains(rv->regen_button, x, y)) act_review(app, REVIEW_REGENERATE_GUIDE, 0);
+        if (rect_contains(rv->tab_guide, x, y))
+            set_mode(rv, MODE_GUIDE);
+        else if (rect_contains(rv->tab_diff, x, y))
+            set_mode(rv, MODE_DIFF);
+        else if (rect_contains(rv->files_button, x, y))
+            rv->show_files = !rv->show_files;
+        else if (rect_contains(rv->comments_button, x, y))
+            act_review(app, REVIEW_NEXT_COMMENT, 0);
+        else if (rect_contains(rv->regen_button, x, y))
+            act_review(app, REVIEW_REGENERATE_GUIDE, 0);
         return true;
     }
     if (rv->side.w > 0 && rect_contains(rv->side, x, y)) {
@@ -2546,9 +2606,12 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
     if (rect_contains(rv->sticky, x, y) && rv->sticky_file < rv->files.len) {
         Row fake = row_of(ROW_FILE, rv->sticky_file);
         HeaderLayout h = header_layout(app, rv->sticky);
-        if (rect_contains(h.check, x, y) || (x >= h.check.x && x < h.menu.x)) toggle_reviewed(rv, rv->sticky_file);
-        else if (rect_contains(h.menu, x, y)) file_menu(rv, x, y);
-        else go_to_file(rv, fake.file);
+        if (rect_contains(h.check, x, y) || (x >= h.check.x && x < h.menu.x))
+            toggle_reviewed(rv, rv->sticky_file);
+        else if (rect_contains(h.menu, x, y))
+            file_menu(rv, x, y);
+        else
+            go_to_file(rv, fake.file);
         return true;
     }
     if (app->focus == FOCUS_REVIEW && rv->focus != FOCUS_COMMENT) app->focus = FOCUS_EDITOR;
@@ -2593,11 +2656,20 @@ bool review_type(App *app, Str text) {
     // Single keys on a header or a blank row, where they could not type anyway.
     if (!row_at(rv, sel_head(editor_primary(t->ed)), NULL)) return false;
     switch (text.ptr[0]) {
-    case 'n': act_review(app, REVIEW_NEXT_FILE, 0); return true;
-    case 'p': act_review(app, REVIEW_PREVIOUS_FILE, 0); return true;
-    case 'r': act_review(app, REVIEW_TOGGLE_REVIEWED, 0); return true;
-    case 'c': act_review(app, REVIEW_COMMENT, 0); return true;
-    default: return false;
+    case 'n':
+        act_review(app, REVIEW_NEXT_FILE, 0);
+        return true;
+    case 'p':
+        act_review(app, REVIEW_PREVIOUS_FILE, 0);
+        return true;
+    case 'r':
+        act_review(app, REVIEW_TOGGLE_REVIEWED, 0);
+        return true;
+    case 'c':
+        act_review(app, REVIEW_COMMENT, 0);
+        return true;
+    default:
+        return false;
     }
 }
 
@@ -2612,7 +2684,7 @@ Editor *review_editor(App *app) {
 const char *review_context(App *app) {
     Review *rv = active_review(app);
     if (!rv) return "review-list";
-    return rv->focus == FOCUS_COMMENT ? "review-comment"
+    return rv->focus == FOCUS_COMMENT  ? "review-comment"
            : rv->focus == FOCUS_FILTER ? "review-filter"
                                        : "review-list";
 }
@@ -2631,8 +2703,9 @@ bool review_refused(App *app, OpenDoc *od) {
             live |= rv->files.items[i].after == ex.owner && rv->files.items[i].live;
         revision = !live;
     }
-    app_set_status(app, revision ? "this side of the review is a revision: open the file to change it"
-                                 : "an edit has to stay inside the lines of one file");
+    app_set_status(app, revision
+                            ? "this side of the review is a revision: open the file to change it"
+                            : "an edit has to stay inside the lines of one file");
     return true;
 }
 
@@ -2651,7 +2724,8 @@ RectF review_layout(App *app, Tab *t, RectF content) {
         side_w = MIN(px(app, SIDE_LIST_PT), content.w * 0.32f);
     if (content.w < px(app, 500)) side_w = 0;
     rv->side = (RectF){content.x, content.y + bar_h, side_w, content.h - bar_h};
-    rv->view_area = (RectF){content.x + side_w, content.y + bar_h, content.w - side_w, content.h - bar_h};
+    rv->view_area =
+        (RectF){content.x + side_w, content.y + bar_h, content.w - side_w, content.h - bar_h};
     // Comments wrap to the width: a much wider or narrower view builds them again.
     if (rv->built_width > 0 && fabsf(rv->built_width - rv->view_area.w) > px(app, 40) &&
         (rv->store.comments.len || rv->composing || rv->mode == MODE_GUIDE))
@@ -2701,9 +2775,9 @@ static void draw_composer(Review *rv, Tab *t) {
     gfx_clip(app->renderer, &t->view.area);
     eview_draw(&rv->c_view, app->renderer, app->ui_fonts, app->scale, app->now_ns);
     if (!buf_len(rv->c_buf))
-        draw_text(app->renderer, app->ui_fonts,
-                  rv->c_reply ? S("Reply…") : S("Leave a comment…"), c.text.x + px(app, 6),
-                  c.text.y + m.baseline, g_theme.dim, c.text.x, c.text.x + c.text.w);
+        draw_text(app->renderer, app->ui_fonts, rv->c_reply ? S("Reply…") : S("Leave a comment…"),
+                  c.text.x + px(app, 6), c.text.y + m.baseline, g_theme.dim, c.text.x,
+                  c.text.x + c.text.w);
     gfx_clip(app->renderer, NULL);
 }
 
@@ -2725,8 +2799,10 @@ static void draw_hover(Review *rv, Tab *t) {
     RectF box = {view->area.x + px(app, 3), y + roundf((view->line_h - d) * 0.5f), d, d};
     gfx_rect_styled(app->renderer, box, g_theme.accent, px(app, 4), 0, g_theme.accent);
     f32 bar = MAX(1, px(app, 2));
-    gfx_rect(app->renderer, (RectF){box.x + d * 0.25f, box.y + (d - bar) * 0.5f, d * 0.5f, bar}, g_theme.background);
-    gfx_rect(app->renderer, (RectF){box.x + (d - bar) * 0.5f, box.y + d * 0.25f, bar, d * 0.5f}, g_theme.background);
+    gfx_rect(app->renderer, (RectF){box.x + d * 0.25f, box.y + (d - bar) * 0.5f, d * 0.5f, bar},
+             g_theme.background);
+    gfx_rect(app->renderer, (RectF){box.x + (d - bar) * 0.5f, box.y + d * 0.25f, bar, d * 0.5f},
+             g_theme.background);
 }
 
 void review_draw(App *app, Tab *t, bool focused) {
@@ -2736,12 +2812,15 @@ void review_draw(App *app, Tab *t, bool focused) {
     if (rv->build_due) {
         rebuild(rv);
         // The view lays itself out for the new text.
-        eview_update(&t->view, 0, fontset_metrics(app->fonts), rv->view_area, app->scale, app->now_ns);
+        eview_update(&t->view, 0, fontset_metrics(app->fonts), rv->view_area, app->scale,
+                     app->now_ns);
     }
     draw_bar(rv);
     if (rv->side.w > 0) {
-        if (rv->mode == MODE_GUIDE) draw_guide_side(rv, t);
-        else draw_files(rv);
+        if (rv->mode == MODE_GUIDE)
+            draw_guide_side(rv, t);
+        else
+            draw_files(rv);
     }
     t->view.lsp = NULL;
     t->view.tokens = NULL;
@@ -2823,8 +2902,8 @@ static void open_spec(App *app, Str spec, Str jump) {
     }
     ReviewBase base;
     if (!review_base_parse(spec, &base)) {
-        app_set_status(app, "review: \"%.*s\" is not a ref, a range or head", (int)MIN(spec.len, 100),
-                       spec.ptr);
+        app_set_status(app, "review: \"%.*s\" is not a ref, a range or head",
+                       (int)MIN(spec.len, 100), spec.ptr);
         return;
     }
     Tab *t = review_tab(app);
@@ -2870,7 +2949,8 @@ static void base_answer(App *app, const PickItem *item, Str text) {
         Str label = str_from_cstr(item->label);
         usize cut = str_find(label, S("  "));
         ArenaMark scratch = scratch_begin(NULL);
-        open_default(app, str_cstr(scratch.arena, str_sub(label, 0, cut == STR_NPOS ? label.len : cut)));
+        open_default(app,
+                     str_cstr(scratch.arena, str_sub(label, 0, cut == STR_NPOS ? label.len : cut)));
         scratch_end(scratch);
     } else if (text.len) {
         ArenaMark scratch = scratch_begin(NULL);
@@ -2966,7 +3046,8 @@ static void compare_posted(AskJob *j) {
     for (u32 i = 0; i < g_compare.count; i++)
         if (strcmp(g_compare.names[i], g_compare.current))
             compare_push(p, g_compare.names[i],
-                         !strcmp(g_compare.names[i], g_compare.fallback) ? "the default branch" : "");
+                         !strcmp(g_compare.names[i], g_compare.fallback) ? "the default branch"
+                                                                         : "");
     p->free_text = true;
     p->seen_edits = (usize)-1;
 }
@@ -2978,7 +3059,8 @@ static void ask_posted(void *arg) {
         compare_posted(j);
     } else if (!app->git.closing) {
         Picker *p = &app->picker;
-        picker_open_list(app, "Review against (a branch, a commit, A..B, head, index)", base_answer);
+        picker_open_list(app, "Review against (a branch, a commit, A..B, head, index)",
+                         base_answer);
         array_clear(&p->all);
         PickItem it = {0};
         const char *configured = settings(app)->base;
@@ -3026,13 +3108,13 @@ static void ask_posted(void *arg) {
 
 static void ask_work(void *arg) {
     AskJob *j = arg;
-    GitResult b = git_run(j->arena, j->top,
-                          (const char *[]){"for-each-ref", "--sort=-committerdate", "--count=30",
-                                           "--format=%(refname:short)", "refs/heads", "refs/remotes",
-                                           NULL});
+    GitResult b =
+        git_run(j->arena, j->top,
+                (const char *[]){"for-each-ref", "--sort=-committerdate", "--count=30",
+                                 "--format=%(refname:short)", "refs/heads", "refs/remotes", NULL});
     j->branches = b.code == 0 ? b.out : S("");
-    GitResult c = git_run(j->arena, j->top,
-                          (const char *[]){"log", "-n", "15", "--format=%h%x09%s", NULL});
+    GitResult c =
+        git_run(j->arena, j->top, (const char *[]){"log", "-n", "15", "--format=%h%x09%s", NULL});
     j->commits = c.code == 0 ? c.out : S("");
     j->fallback = review_default_branch(j->arena, j->top);
     pool_post_main(j->app->pool, ask_posted, j);
@@ -3182,8 +3264,9 @@ static void revert_answer(App *app, const PickItem *item, Str text) {
         git_run_change(app, (const char *[]){"restore", "--worktree", "--", path, NULL},
                        "put back as staged");
     } else {
-        git_run_change(app, (const char *[]){"restore", "--source", rv->sides.old_rev, "--worktree",
-                                             "--", path, NULL},
+        git_run_change(app,
+                       (const char *[]){"restore", "--source", rv->sides.old_rev, "--worktree",
+                                        "--", path, NULL},
                        "put back as it is in the base");
     }
     scratch_end(scratch);
@@ -3278,7 +3361,8 @@ void act_review(App *app, int what, int b) {
             // The start of a run of changed lines, not its middle.
             if (p > 0 && step > 0) {
                 Excerpt prev = multi_excerpt(m, (u32)p - 1);
-                if ((prev.kind == EXCERPT_ADDED || prev.kind == EXCERPT_DELETED) && p - 1 != here) continue;
+                if ((prev.kind == EXCERPT_ADDED || prev.kind == EXCERPT_DELETED) && p - 1 != here)
+                    continue;
             }
             editor_set_cursor(t->ed, ex.start);
             t->view.seen_revision = 0;
@@ -3298,7 +3382,9 @@ void act_review(App *app, int what, int b) {
     case REVIEW_NEXT_COMMENT: {
         if (!t || !rv->store.comments.len) {
             app_set_status(app, "no comments yet: the + beside a line, or %s",
-                           app_binding_for(app, "review-comment") ? app_binding_for(app, "review-comment") : "review-comment");
+                           app_binding_for(app, "review-comment")
+                               ? app_binding_for(app, "review-comment")
+                               : "review-comment");
             break;
         }
         u32 head = sel_head(editor_primary(t->ed));
@@ -3372,7 +3458,8 @@ void act_review(App *app, int what, int b) {
         i32 p = multi_excerpt_at(rv->od->multi, sel_head(editor_primary(t->ed)));
         u32 here = p >= 0 && (usize)p < rv->parts.len ? rv->parts.items[p].step : 0;
         if (here == UINT32_MAX) here = 0;
-        u32 to = what == REVIEW_NEXT_STEP ? MIN(here + 1, (u32)rv->steps.len - 1) : (here ? here - 1 : 0);
+        u32 to = what == REVIEW_NEXT_STEP ? MIN(here + 1, (u32)rv->steps.len - 1)
+                                          : (here ? here - 1 : 0);
         u32 at = multi_excerpt(rv->od->multi, rv->steps.items[to].first_part).start;
         editor_set_cursor(t->ed, at);
         DisplayPoint dp = dmap_offset_to_point(editor_display(t->ed), at, BIAS_LEFT);
@@ -3425,8 +3512,9 @@ void act_review(App *app, int what, int b) {
             RvFile *f = &rv->files.items[fi];
             u32 at = 0;
             OpenDoc *src = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
-            char *abs = str_cstr(scratch_begin(NULL).arena,
-                                 str_fmt(scratch_begin(NULL).arena, "%s/%.*s", rv->top, STR_ARG(f->f.path)));
+            char *abs =
+                str_cstr(scratch_begin(NULL).arena, str_fmt(scratch_begin(NULL).arena, "%s/%.*s",
+                                                            rv->top, STR_ARG(f->f.path)));
             Tab *opened = app_open_path(app, abs);
             if (opened && src == f->after && f->live) editor_set_cursor(opened->ed, at);
         }

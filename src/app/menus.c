@@ -548,10 +548,9 @@ bool menus_enabled(App *app, const char *action) {
                                             "move-tab-left",
                                             "move-tab-right",
                                             "move-tab-to-next-pane"};
-    static const char *const any_tab[] = {"save",           "save-as",     "close-tab",
-                                          "close-all-tabs", "split-right", "split-down",
-                                          "pin-tab",        "move-tab-left",
-                                          "move-tab-right", "move-tab-to-next-pane"};
+    static const char *const any_tab[] = {
+        "save",       "save-as", "close-tab",     "close-all-tabs", "split-right",
+        "split-down", "pin-tab", "move-tab-left", "move-tab-right", "move-tab-to-next-pane"};
     static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
     static const char *const needs_file[] = {"copy-path", "copy-relative-path",
                                              "reveal-in-file-manager"};
@@ -1088,7 +1087,8 @@ void menus_context(App *app, const Event *ev) {
     if (review_is(t)) {
         u32 at = eview_hit(&t->view, x, y);
         SelRange sel = editor_primary(t->ed);
-        if (!(sel.end > sel.start && at >= sel.start && at <= sel.end)) editor_set_cursor(t->ed, at);
+        if (!(sel.end > sel.start && at >= sel.start && at <= sel.end))
+            editor_set_cursor(t->ed, at);
         ctx_open(app, x, y, k_review_menu, ARRAY_LEN(k_review_menu));
         return;
     }

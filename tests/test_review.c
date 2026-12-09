@@ -52,8 +52,10 @@ TEST(review_name_status_and_numstat) {
     CHECK_STR(f[1].from, S("old name.c"));
     CHECK_STR(f[1].path, S("new\nname.c"));
     CHECK_STR(f[3].path, S("gone\xff.c"));
-    review_apply_numstat(S("3\t1\tsrc/a b.c\0" "2\t2\t\0old name.c\0new\nname.c\0"
-                           "-\t-\t[id].tsx\0" "0\t9\tgone\xff.c\0"),
+    review_apply_numstat(S("3\t1\tsrc/a b.c\0"
+                           "2\t2\t\0old name.c\0new\nname.c\0"
+                           "-\t-\t[id].tsx\0"
+                           "0\t9\tgone\xff.c\0"),
                          f, n);
     CHECK(f[0].added == 3 && f[0].removed == 1);
     CHECK(f[1].added == 2 && f[1].removed == 2);
@@ -164,8 +166,8 @@ TEST(review_store_refuses_bad_files) {
 }
 
 static ReviewGuideHunk guide_hunk(const char *path, u32 row, const char *key_seed) {
-    ReviewGuideHunk h = {.path = str_from_cstr(path), .new_start = row, .new_count = 1,
-                         .lines = S("+x\n")};
+    ReviewGuideHunk h = {
+        .path = str_from_cstr(path), .new_start = row, .new_count = 1, .lines = S("+x\n")};
     review_hunk_key(h.path, S(""), str_from_cstr(key_seed), h.key);
     return h;
 }
@@ -193,8 +195,8 @@ TEST(review_guide_from_a_model) {
     }
     CHECK(!review_parse_guide(S("I cannot do that."), h, 4, a, &g, &err));
     CHECK(err.len > 0);
-    CHECK(!review_parse_guide(S("{\"steps\": [{\"title\": \"x\", \"hunks\": [\"H77\"]}]}"), h, 4,
-                              a, &g, &err));
+    CHECK(!review_parse_guide(S("{\"steps\": [{\"title\": \"x\", \"hunks\": [\"H77\"]}]}"), h, 4, a,
+                              &g, &err));
     CHECK(!review_parse_guide(S("{\"steps\": [{\"title\": \"cut"), h, 4, a, &g, &err));
     CHECK(!review_parse_guide(S("{\"other\": 1}"), h, 4, a, &g, &err));
     // The prompt names every change, and leaves out the text beyond the budget.
@@ -213,7 +215,7 @@ TEST(review_guide_from_a_model) {
 
 static bool git_in(const char *dir, const char *const *args) {
     ArenaMark s = scratch_begin(NULL);
-    const char *argv[24] = {"-c", "user.name=Test", "-c", "user.email=test@example.com",
+    const char *argv[24] = {"-c", "user.name=Test",       "-c", "user.email=test@example.com",
                             "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null"};
     u32 n = 8;
     for (u32 i = 0; args[i] && n < 23; i++) argv[n++] = args[i];

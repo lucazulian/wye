@@ -755,7 +755,8 @@ void act_terminal(App *app, int what, int b) {
         }
         break;
     case TERMINAL_RENAME:
-        if (d->tabs.len && d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)]->kind == TAB_TERMINAL) {
+        if (d->tabs.len &&
+            d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)]->kind == TAB_TERMINAL) {
             Tab *shown = d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)];
             picker_open(app, PICK_INPUT, "Rename terminal (empty: the name its program sets)",
                         renamed);

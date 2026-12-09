@@ -62,7 +62,7 @@ outside is hostile; no new libraries beyond the allowed ones.
 | 34 | Inspections of its own | P3 | XL | no | yes |
 | 35 | Extension registry | P3 | L | yes | yes |
 | 36 | Calls and screen sharing | P3 | XL | yes | partly |
-| 37 | Platforms: Windows, Metal, auto-update | P3 | XL | yes | yes |
+| 37 | Platforms: Windows, auto-update | P3 | XL | yes | yes |
 | 38 | Accessibility and right-to-left text | P3 | L | partly | yes |
 
 ## P0: everyday editing
@@ -621,11 +621,11 @@ signing and trust decisions; a first step is versions and enable/disable for ins
 scope for Wye: real-time audio and video would need codecs that are not on the list of
 allowed libraries.
 
-### 37. Platforms: Windows, Metal, auto-update
+### 37. Platforms: Windows, auto-update
 
 **Zed** runs on macOS, Linux and Windows, with Metal on macOS, and updates itself.
-**PyCharm** runs everywhere. **Wye** runs on macOS and Linux with OpenGL, which is deprecated
-on macOS (phase 2, Limits). A Metal backend would replace only `src/gfx/renderer.c`.
+**PyCharm** runs everywhere. **Wye** runs on macOS, with Metal, and on Linux, with OpenGL
+(phase 2, Renderer).
 Windows needs a new `src/platform` (processes, pseudo-terminals, file watching).
 Auto-update needs signing and a release channel.
 

@@ -30,20 +30,20 @@ typedef struct KeyName {
 
 // KeyCastr's symbols on macOS, words elsewhere.
 static const KeyName k_names[] = {
-    {"up", "\xe2\x87\xa1", "Up"},              // ⇡
-    {"down", "\xe2\x87\xa3", "Down"},          // ⇣
-    {"left", "\xe2\x87\xa0", "Left"},          // ⇠
-    {"right", "\xe2\x87\xa2", "Right"},        // ⇢
-    {"tab", "\xe2\x87\xa5", "Tab"},            // ⇥
-    {"escape", "\xe2\x8e\x8b", "Esc"},         // ⎋
+    {"up", "\xe2\x87\xa1", "Up"},               // ⇡
+    {"down", "\xe2\x87\xa3", "Down"},           // ⇣
+    {"left", "\xe2\x87\xa0", "Left"},           // ⇠
+    {"right", "\xe2\x87\xa2", "Right"},         // ⇢
+    {"tab", "\xe2\x87\xa5", "Tab"},             // ⇥
+    {"escape", "\xe2\x8e\x8b", "Esc"},          // ⎋
     {"backspace", "\xe2\x8c\xab", "Backspace"}, // ⌫
-    {"delete", "\xe2\x8c\xa6", "Del"},         // ⌦
-    {"enter", "\xe2\x86\xa9", "Enter"},        // ↩
-    {"space", "\xe2\x90\xa3", "Space"},        // ␣
-    {"home", "\xe2\x86\x96", "Home"},          // ↖
-    {"end", "\xe2\x86\x98", "End"},            // ↘
-    {"pageup", "\xe2\x87\x9e", "PgUp"},        // ⇞
-    {"pagedown", "\xe2\x87\x9f", "PgDn"},      // ⇟
+    {"delete", "\xe2\x8c\xa6", "Del"},          // ⌦
+    {"enter", "\xe2\x86\xa9", "Enter"},         // ↩
+    {"space", "\xe2\x90\xa3", "Space"},         // ␣
+    {"home", "\xe2\x86\x96", "Home"},           // ↖
+    {"end", "\xe2\x86\x98", "End"},             // ↘
+    {"pageup", "\xe2\x87\x9e", "PgUp"},         // ⇞
+    {"pagedown", "\xe2\x87\x9f", "PgDn"},       // ⇟
 };
 
 static bool wanted(const KeycastSettings *s, u32 mods) {

@@ -4,7 +4,7 @@ Wye is a code editor written from scratch in C, with real-time collaboration pla
 
 **Language and dependencies**
 
-- C11, a single executable, sanitizers on during development. One exception: the macOS menu bar needs Cocoa, so one Objective-C file lives in the platform layer.
+- C11, a single executable, sanitizers on during development. Two exceptions, both macOS only: the menu bar needs Cocoa, so one Objective-C file lives in the platform layer, and Metal has no C interface, so the Metal renderer is a second one in `src/gfx`.
 - Allowed libraries: windowing and events (SDL or GLFW), a graphics API, FreeType and HarfBuzz for fonts, tree-sitter, a JSON library, and OpenSSL 3 for TLS.
 - OpenSSL is used only through `src/platform/tls.{c,h}`: no other file includes its headers, and nothing but TLS is taken from it (the hashes and ciphers Wye needs stay its own). It was added for the database connections of [DATA_SOURCE_PROMPT.md](DATA_SOURCE_PROMPT.md), whose protocol negotiates TLS inside its own connection. HTTPS keeps going through `curl` until there is a reason to move it.
 - Everything else is written by hand: buffer, text rendering, UI, LSP client, network protocol.
@@ -239,7 +239,7 @@ Five decisions are still open, the first to be made before phase 0, and four ris
 All five are settled; the reasons are in the README and in the document of the phase that
 made each choice.
 
-- [x] Primary platform: macOS, kept portable to Linux. Graphics API: OpenGL 3.3 core.
+- [x] Primary platform: macOS, kept portable to Linux. Graphics API: Metal on macOS, OpenGL 3.3 core elsewhere (first OpenGL alone; Metal came later, see phase 2).
 - [x] Windowing library: SDL3.
 - [x] Immediate-mode or retained UI: immediate mode.
 - [x] Format for settings and keymap: JSON with comments.

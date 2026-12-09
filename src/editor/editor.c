@@ -920,9 +920,9 @@ static SelPoints *sel_points(Editor *ed, Arena *arena) {
     SelPoints *p = arena_alloc_n(arena, SelPoints, MAX(ed->sels.len, 1));
     for (usize i = 0; i < ed->sels.len; i++) {
         SelRange r = resolve(ed, &ed->sels.items[i]);
-        p[i] = (SelPoints){rope_offset_to_point(text(ed), r.start),
-                           rope_offset_to_point(text(ed), r.end), r.reversed,
-                           ed->sels.items[i].goal};
+        p[i] =
+            (SelPoints){rope_offset_to_point(text(ed), r.start),
+                        rope_offset_to_point(text(ed), r.end), r.reversed, ed->sels.items[i].goal};
     }
     return p;
 }
@@ -1687,8 +1687,8 @@ void editor_change_case(Editor *ed, TextCase c) {
         u32 len = (u32)s.len;
         // The word's bytes may have changed length: keep the cursor on a character.
         u32 at = rope_clip(text(ed), w.start + MIN(r.start - w.start, len), false);
-        SelRange now = cursor ? (SelRange){at, at, false}
-                              : (SelRange){w.start, w.start + len, r.reversed};
+        SelRange now =
+            cursor ? (SelRange){at, at, false} : (SelRange){w.start, w.start + len, r.reversed};
         ed->sels.items[i] = make_sel(ed, now, -1);
     }
     scratch_end(scratch);

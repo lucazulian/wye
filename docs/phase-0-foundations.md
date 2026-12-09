@@ -94,7 +94,8 @@ Split in two so that tests and (later) the collaboration server never link a win
 
 - `os.[ch]`, headless: monotonic clock, file metadata, whole-file read, atomic write (temporary
   file + rename, keeping permissions).
-- `window.h` / `window_sdl.c`: one window with an OpenGL 3.3 context, events translated into
+- `window.h` / `window_sdl.c`: one window with what the renderer draws to (an OpenGL 3.3
+  context; since the Metal backend of phase 2, a Metal layer on macOS), events translated into
   Wye's own `Event`, timers, clipboard, a thread-safe `window_wake`. Sizes are reported in
   framebuffer pixels together with the pixels-per-point scale. No other file includes SDL.
 

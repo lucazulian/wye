@@ -277,7 +277,9 @@ dock of the files.
 
 A theme is `themes/<name>.json`: `{ "name": "...", "colors": { "background": "#1e2127", ... } }`
 with colors as `#rgb`, `#rrggbb` or `#rrggbbaa`. It starts from the dark theme and overrides
-the colors it names (27 are defined, listed in `workspace/config.h`).
+the colors it names (27 are defined, listed in `workspace/config.h`). `"theme_overrides"` in
+the settings changes colors on top of any theme; as in Zed, an object named after a theme holds
+colors that apply only while that theme is chosen (`theme_apply_overrides`).
 
 **Keystrokes.** `"keystrokes"` shows the keys being pressed over the window, as KeyCastr's
 default visualizer does: rounded bubbles (black at 80%, white text, 16 points) in a corner.

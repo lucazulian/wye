@@ -21,6 +21,8 @@ int str_cmp(Str a, Str b) {
 Str str_sub(Str s, usize start, usize end) {
     if (end > s.len) end = s.len;
     if (start > end) start = end;
+    // An empty Str may have a null pointer, and null + 0 is undefined in C.
+    if (!s.ptr) return (Str){0};
     return (Str){s.ptr + start, end - start};
 }
 

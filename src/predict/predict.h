@@ -16,8 +16,8 @@
 
 #define PREDICT_MAX_FILE_BYTES MB(10)
 #define PREDICT_TIMEOUT_MS 30000
-#define PREDICT_REST_MS 300        // the cursor has rested: warm the server up
-#define PREDICT_RETAKE_MS 2000     // without typing: take the excerpt again
+#define PREDICT_REST_MS 300    // the cursor has rested: warm the server up
+#define PREDICT_RETAKE_MS 2000 // without typing: take the excerpt again
 #define PREDICT_MAX_OUTPUT_TOKENS 512
 #define PREDICT_LOG_MAX 100
 #define PREDICT_SLEEP_MS (600 * 1000)
@@ -173,13 +173,17 @@ typedef enum PredictSetupState {
 typedef struct PredictSetup {
     PredictSetupState state;
     char name[48];
-    u32 percent;       // downloading
+    u32 percent; // downloading
     u64 total_bytes;
     char message[200]; // failed: why
     bool sleeps;       // the server unloads the model when idle
 } PredictSetup;
 
-typedef enum PredictStatusTone { PREDICT_TONE_NORMAL, PREDICT_TONE_DIM, PREDICT_TONE_BAD } PredictStatusTone;
+typedef enum PredictStatusTone {
+    PREDICT_TONE_NORMAL,
+    PREDICT_TONE_DIM,
+    PREDICT_TONE_BAD
+} PredictStatusTone;
 
 // The text of the segment: full, or short for a narrow window. Empty when off. `p` may be
 // NULL before the server is there.

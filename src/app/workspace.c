@@ -106,6 +106,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"enter", "agent", "agent-send"},
     {"shift-enter", "agent", "newline"},
     {"ctrl-c", "agent", "agent-stop"},
+    {"cmd-enter", "agent", "agent-queue-send-now"},
+    {"cmd-c", "agent", "agent-copy"},
+    {"escape", "agent", "agent-edit-cancel"},
     {"tab", "ghost", "accept-inline-completion"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
@@ -599,7 +602,7 @@ static void load_theme(App *app) {
         else if (!theme_load(&spec, json, scratch.arena, &err))
             app_set_status(app, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
     }
-    // "theme_overrides": { "colors": {...}, "styles": {...}, "icons": {...} } in the settings.
+    // "theme_overrides" in the settings: for every theme, and per theme name.
     char *settings_path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
                                                           STR_ARG(config_dir(scratch.arena))));
     Str settings_json;
@@ -607,15 +610,10 @@ static void load_theme(App *app) {
                                 ? json_parse(scratch.arena, settings_json, NULL)
                                 : NULL;
     const JsonValue *over = json_get(root, "theme_overrides");
-    if (over && over->type == JSON_OBJECT) {
-        ByteBuf out = {0};
-        JsonWriter w = json_writer(&out);
-        json_write_value(&w, over);
-        Str err = {0};
-        if (!theme_load(&spec, (Str){(const char *)out.items, out.len}, scratch.arena, &err))
-            app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
-        array_free(&out);
-    }
+    Str err = {0};
+    if (over && over->type == JSON_OBJECT &&
+        !theme_apply_overrides(&spec, over, name, scratch.arena, &err))
+        app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
     theme_apply(&spec);
     scratch_end(scratch);
 }
@@ -1593,7 +1591,8 @@ static void picker_refresh(App *app) {
     }
     if (query.len) qsort(p->items.items, p->items.len, sizeof(PickItem), item_cmp);
     if (p->items.len > 500) p->items.len = 500;
-    if (!query.len && p->kind == PICK_LIST && p->preselect < p->items.len) p->selected = p->preselect;
+    if (!query.len && p->kind == PICK_LIST && p->preselect < p->items.len)
+        p->selected = p->preselect;
     scratch_end(scratch);
     app->dirty = true;
 }
@@ -1956,9 +1955,9 @@ static bool restore_session(App *app) {
                     if (!d) continue;
                     SideDock *sd = &app->docks[i];
                     sd->visible = json_bool(json_get(d, "visible"), sd->visible);
-                    sd->size = (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale),
-                                          80, 2000) *
-                               app->scale;
+                    sd->size =
+                        (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale), 80, 2000) *
+                        app->scale;
                 }
             } else { // from before the docks: the sidebar was the dock of the files
                 SideDock *d = app_side_dock(app, SIDE_FILES);
@@ -2273,8 +2272,7 @@ static void act_escape(App *app, int a, int b) {
         if (tab) editor_find_set(tab->ed, S(""), 0, NULL);
         find_reset(app);
     } else if (app->focus == FOCUS_TREE || app->focus == FOCUS_PROJECT_FIND ||
-               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT ||
-               app->focus >= FOCUS_DEBUG) {
+               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT || app->focus >= FOCUS_DEBUG) {
         app->focus = FOCUS_EDITOR;
     } else {
         Tab *tab = app_active_tab(app);
@@ -2742,17 +2740,25 @@ static void act_next_pane(App *app, int a, int b) {
 // The side panel that has the keyboard, or SIDE_COUNT.
 static SidePanel focused_side(const App *app) {
     switch (app->focus) {
-    case FOCUS_TREE: return SIDE_FILES;
+    case FOCUS_TREE:
+        return SIDE_FILES;
     case FOCUS_GIT:
-    case FOCUS_COMMIT: return SIDE_GIT;
-    case FOCUS_DEBUG: return SIDE_DEBUG;
-    case FOCUS_COLLAB: return SIDE_COLLAB;
-    case FOCUS_AGENT: return SIDE_AGENT;
-    case FOCUS_EXTENSIONS: return SIDE_EXTENSIONS;
-    case FOCUS_OUTLINE: return SIDE_OUTLINE;
+    case FOCUS_COMMIT:
+        return SIDE_GIT;
+    case FOCUS_DEBUG:
+        return SIDE_DEBUG;
+    case FOCUS_COLLAB:
+        return SIDE_COLLAB;
+    case FOCUS_AGENT:
+        return SIDE_AGENT;
+    case FOCUS_EXTENSIONS:
+        return SIDE_EXTENSIONS;
+    case FOCUS_OUTLINE:
+        return SIDE_OUTLINE;
     case FOCUS_DATABASE:
         return SIDE_DATABASE;
-    default: return SIDE_COUNT;
+    default:
+        return SIDE_COUNT;
     }
 }
 DockSide app_panel_dock(const App *app, u32 panel) {
@@ -3321,6 +3327,15 @@ static const Action k_actions[] = {
     {"agent-rename-thread", act_agent, AGENT_RENAME_THREAD, 0},
     {"agent-send", act_agent, AGENT_SEND, 0},
     {"agent-stop", act_agent, AGENT_STOP, 0},
+    {"agent-queue-send-now", act_agent, AGENT_QUEUE_SEND_NOW, 0},
+    {"agent-queue-edit", act_agent, AGENT_QUEUE_EDIT, 0},
+    {"agent-queue-remove", act_agent, AGENT_QUEUE_REMOVE, 0},
+    {"agent-queue-clear", act_agent, AGENT_QUEUE_CLEAR, 0},
+    {"agent-copy", act_agent, AGENT_COPY, 0},
+    {"agent-copy-message", act_agent, AGENT_COPY_MESSAGE, 0},
+    {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
+    {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
+    {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
     {"agent-add-selection", act_agent, AGENT_ADD_SELECTION, 0},
     {"agent-add-file", act_agent_add_file, 0, 0},
     {"agent-add-tree-file", act_agent_add_file, 1, 0},
@@ -3611,8 +3626,7 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
         for (usize i = 0; i < app->keymap.len; i++) {
             const Binding *b = &app->keymap.items[i];
-            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0)
-                continue;
+            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0) continue;
             if (b->action[0] && predict_key_applies(app, b->action, mods))
                 return app_run_action(app, b->action);
             break;

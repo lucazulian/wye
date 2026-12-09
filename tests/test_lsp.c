@@ -516,7 +516,8 @@ TEST(install_picks_a_settled_release) {
 TEST(lsp_markup_kinds) {
     Arena *a = arena_new(0);
     bool md = false;
-    JsonValue *v = json_parse(a, S("{\"kind\":\"markdown\",\"value\":\"```c\\nint x;\\n```\\n**b**\"}"), NULL);
+    JsonValue *v =
+        json_parse(a, S("{\"kind\":\"markdown\",\"value\":\"```c\\nint x;\\n```\\n**b**\"}"), NULL);
     CHECK_STR(lsp_parse_markup_rich(v, a, &md), S("```c\nint x;\n```\n**b**"));
     CHECK(md);
     CHECK_STR(lsp_parse_markup(v, a), S("int x;\n**b**"));

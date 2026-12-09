@@ -139,8 +139,8 @@ TEST(project_scan_added_folders) {
     const char *tmp = getenv("TMPDIR");
     char *base =
         str_cstr(a, str_fmt(a, "%s/wye-mounts-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
-    const char *dirs[] = {"",       "/app",   "/app/lib", "/app/src",
-                          "/lib",   "/lib/x", "/other",   "/other/lib"};
+    const char *dirs[] = {"",     "/app",   "/app/lib", "/app/src",
+                          "/lib", "/lib/x", "/other",   "/other/lib"};
     for (usize i = 0; i < ARRAY_LEN(dirs); i++)
         mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
     write_file(a, base, "app/src/main.c", "x");
@@ -157,9 +157,9 @@ TEST(project_scan_added_folders) {
     if (!snap) return;
     // "lib" is taken by the project's own folder: the added ones get " 2" and " 3".
     // The project folder is a row of its own (an empty path), its entries one level down.
-    static const char *expected[] = {"",           "lib",   "src",     "src/main.c",
-                                     "lib 2",      "lib 2/.gitignore", "lib 2/util.c",
-                                     "lib 3",      "lib 3/b.c"};
+    static const char *expected[] = {
+        "",      "lib",      "src", "src/main.c", "lib 2", "lib 2/.gitignore", "lib 2/util.c",
+        "lib 3", "lib 3/b.c"};
     CHECK_EQ(snap->count, ARRAY_LEN(expected));
     for (u32 i = 0; i < snap->count && i < ARRAY_LEN(expected); i++)
         CHECK_STR(snap->entries[i].path, str_from_cstr(expected[i]));
@@ -428,6 +428,35 @@ TEST(config_settings_keymap_theme) {
     CHECK(!theme_load(&t, S("{\"styles\": {\"syn_keyword\": \"loud\"}}"), a, &err));
     CHECK(!theme_load(&t, S("{\"name\": \"x\"}"), a, &err));
 
+    // theme_overrides: a part for every theme, and a part per theme name with the colors
+    // written directly in it, as Zed does. Only the active theme's part applies.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    JsonValue *over = json_parse(a,
+                                 S("{\"colors\": {\"cursor\": \"#010203\"},"
+                                   " \"wye-dark\": {\"dim\": \"#dcdcdc\", \"cursor\": \"#0a0b0c\","
+                                   " \"styles\": {\"syn_comment\": \"italic\"}},"
+                                   " \"wye-light\": {\"dim\": \"#808080\"}}"),
+                                 NULL);
+    CHECK(theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], 0xdcdcdcffu);
+    CHECK_EQ(t.colors[THEME_cursor], 0x0a0b0cffu); // the theme's part wins
+    CHECK_EQ(t.styles[THEME_syn_comment], THEME_STYLE_SET | THEME_STYLE_ITALIC);
+    CHECK(theme_builtin(&t, S("wye-light")));
+    CHECK(theme_apply_overrides(&t, over, S("wye-light"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], 0x808080ffu);
+    CHECK_EQ(t.colors[THEME_cursor], 0x010203ffu);
+    // A theme without a part of its own gets only the common one.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    u32 dim = t.colors[THEME_dim];
+    CHECK(theme_apply_overrides(&t, over, S("dusk"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], dim);
+    // One bad value, even in another theme's part, leaves everything as it was.
+    keep = t;
+    over = json_parse(a, S("{\"wye-dark\": {\"dim\": \"#111\"}, \"dusk\": {\"text\": \"red\"}}"),
+                      NULL);
+    CHECK(!theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    CHECK(memcmp(&keep, &t, sizeof t) == 0);
+
     // The look: fonts, cursor, sidebar, metrics.
     Settings look;
     settings_default(&look);
@@ -447,14 +476,16 @@ TEST(config_settings_keymap_theme) {
     CHECK(look.cursor_shape == CURSOR_BLOCK && !look.cursor_blink);
     CHECK(look.sidebar_right && !look.line_numbers);
     // Where each panel goes; unknown sides and panels leave the default.
-    CHECK(look.panel_dock[PANEL_GIT] == DOCK_DEFAULT && look.panel_dock[PANEL_TERMINAL] == DOCK_DEFAULT);
+    CHECK(look.panel_dock[PANEL_GIT] == DOCK_DEFAULT &&
+          look.panel_dock[PANEL_TERMINAL] == DOCK_DEFAULT);
     CHECK(settings_load(&look,
                         S("{\"panel_positions\": {\"git\": \"right\", \"agent\": \"top\","
                           " \"terminal\": \"left\", \"debug\": \"down\", \"files\": \"middle\","
                           " \"nope\": \"left\"}}"),
                         a, &err));
     CHECK(look.panel_dock[PANEL_GIT] == DOCK_RIGHT && look.panel_dock[PANEL_AGENT] == DOCK_TOP);
-    CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT && look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
+    CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT &&
+          look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
     CHECK(look.panel_dock[PANEL_FILES] == DOCK_DEFAULT);
     CHECK(settings_load(&look, S("{\"panel_positions\": {\"outline\": \"right\"}}"), a, &err));
     CHECK(look.panel_dock[PANEL_OUTLINE] == DOCK_RIGHT);
@@ -462,7 +493,8 @@ TEST(config_settings_keymap_theme) {
     CHECK(!look.scroll_invert_vertical && !look.scroll_invert_horizontal);
     CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true}}"), a, &err));
     CHECK(look.scroll_invert_vertical && look.scroll_invert_horizontal);
-    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true, \"invert_horizontal\": false}}"), a, &err));
+    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true, \"invert_horizontal\": false}}"),
+                        a, &err));
     CHECK(look.scroll_invert_vertical && !look.scroll_invert_horizontal);
     CHECK(look.ui_row_padding == 8 && look.ui_radius == 0);
     // Marks for blank characters: off by default, a mode by name, true for all.

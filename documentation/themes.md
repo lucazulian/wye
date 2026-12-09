@@ -14,7 +14,7 @@ Set `theme` in `settings.json` (see [Settings](settings.md)):
 
 | Value | Theme |
 | --- | --- |
-| `"wye-dark"` | The built-in dark theme (the default) |
+| `"wye-dark"` | The built-in dark theme (the default), with the colors of Zed's One Dark |
 | `"wye-light"` | The built-in light theme |
 | Any other name | The file `themes/NAME.json` in the configuration folder; if there is no such file, a theme of that name from an installed extension (see [Extensions](extensions.md)) |
 
@@ -78,56 +78,56 @@ transparency to let the text show through; the built-in values in the table show
 
 | Name | Meaning | `wye-dark` | `wye-light` |
 | --- | --- | --- | --- |
-| `background` | The editor and the window behind everything | `#1e2127` | `#fafafa` |
-| `text` | Ordinary text | `#d7dae0` | `#24292e` |
-| `dim` | Secondary text: hints, quieter labels, disabled menu items | `#5c6370` | `#8a929b` |
-| `gutter_line` | Thin separating lines between bars and panels | `#ffffff0f` | `#00000014` |
-| `scrollbar` | Scroll bars | `#ffffff38` | `#00000038` |
-| `panel` | Floating surfaces: pickers, menus, popups; the status bar | `#14171cf5` | `#eceef1f8` |
-| `panel_border` | The borders of those surfaces | `#ffffff24` | `#00000026` |
-| `good` | Success, and what was added | `#66cc78` | `#2a9d4a` |
-| `warn` | Warnings | `#e6bf59` | `#b7791f` |
-| `bad` | Errors, and what was removed | `#eb6161` | `#d03a3a` |
-| `selection` | Selected text, and the selected row of a list | `#436bb38c` | `#3b82f640` |
-| `cursor` | The text cursor | `#549eff` | `#1d6fe0` |
-| `line_highlight` | The band behind the cursor's line, and rows under the pointer | `#ffffff09` | `#0000000a` |
-| `find_match` | Matches of a search | `#e6bf5947` | `#f5c84266` |
-| `find_current` | The current match of a search | `#f29933a6` | `#f59e0bb3` |
-| `bracket` | The bracket that matches the one at the cursor; light boxes in the interface | `#ffffff29` | `#00000024` |
-| `inlay` | Inlay hints, and labels such as the shortcuts in menus | `#738094` | `#8a929b` |
-| `sidebar` | The background of the side panels | `#191c21` | `#f0f1f3` |
-| `tab_active` | The active tab | `#1e2127` | `#fafafa` |
-| `tab_inactive` | The other tabs | `#15181d` | `#e6e8eb` |
-| `accent` | Highlights of the interface: what is under the pointer, what is on | `#549eff` | `#1d6fe0` |
-| `remote0` | Cursors and selections of collaborators: the first person | `#ed7399` | `#d6336c` |
-| `remote1` | The second person | `#73d199` | `#2f9e44` |
-| `remote2` | The third person | `#f2b859` | `#e67700` |
-| `remote3` | The fourth person | `#b38cf2` | `#7048e8` |
-| `remote4` | The fifth person | `#66ccd9` | `#1098ad` |
-| `remote5` | The sixth person (then the colors repeat) | `#e6e673` | `#937a00` |
-| `prediction_added` | Behind text an edit prediction would add | `#66cc7840` | `#2a9d4a38` |
-| `prediction_removed` | Over text an edit prediction would remove | `#eb616140` | `#d03a3a38` |
-| `diff_word_added` | Words changed inside an added line of a diff | `#66cc7859` | `#2a9d4a4d` |
-| `diff_word_removed` | Words changed inside a removed line of a diff | `#eb616159` | `#d03a3a4d` |
-| `syn_keyword` | Keywords: `if`, `return`, `struct` | `#c678dd` | `#a626a4` |
-| `syn_string` | Strings and characters | `#98c379` | `#50a14f` |
-| `syn_comment` | Comments | `#6b7280` | `#9ca0a8` |
-| `syn_number` | Numbers | `#d19a66` | `#986801` |
-| `syn_function` | Function and method names | `#61afef` | `#4078f2` |
-| `syn_type` | Type names | `#e5c07b` | `#c18401` |
-| `syn_constant` | Constants, `true`, `false`, `null` | `#d19a66` | `#986801` |
-| `syn_property` | Fields and properties | `#e06c75` | `#e45649` |
-| `syn_operator` | Operators | `#56b6c2` | `#0184bc` |
-| `syn_punctuation` | Brackets, commas, semicolons | `#abb2bf` | `#50545c` |
-| `syn_escape` | Escape sequences inside strings | `#56b6c2` | `#0184bc` |
-| `syn_label` | Labels | `#e06c75` | `#e45649` |
-| `syn_tag` | Tags of HTML, XML and the like | `#e06c75` | `#e45649` |
-| `syn_attribute` | Attributes and annotations | `#d19a66` | `#986801` |
-| `syn_title` | Headings of Markdown and other markup (bold by default) | `#61afef` | `#4078f2` |
-| `syn_emphasis` | Emphasised text of markup (italic by default) | `#c678dd` | `#a626a4` |
-| `syn_strong` | Strong text of markup (bold by default) | `#e5c07b` | `#c18401` |
-| `syn_link` | Links and URLs of markup | `#56b6c2` | `#0184bc` |
-| `syn_literal` | Literal and code text of markup | `#98c379` | `#50a14f` |
+| `background` | The editor and the window behind everything | `#282c33` | `#fafafa` |
+| `text` | Ordinary text | `#acb2be` | `#24292e` |
+| `dim` | Secondary text: hints, quieter labels, disabled menu items | `#878a98` | `#8a929b` |
+| `gutter_line` | Thin separating lines between bars and panels | `#363c46` | `#00000014` |
+| `scrollbar` | Scroll bars | `#c8ccd44c` | `#00000038` |
+| `panel` | Floating surfaces: pickers, menus, popups; the status bar | `#2f343e` | `#eceef1f8` |
+| `panel_border` | The borders of those surfaces | `#464b57` | `#00000026` |
+| `good` | Success, and what was added | `#a1c181` | `#2a9d4a` |
+| `warn` | Warnings | `#dec184` | `#b7791f` |
+| `bad` | Errors, and what was removed | `#d07277` | `#d03a3a` |
+| `selection` | Selected text, and the selected row of a list | `#74ade83d` | `#3b82f640` |
+| `cursor` | The text cursor | `#74ade8` | `#1d6fe0` |
+| `line_highlight` | The band behind the cursor's line, and rows under the pointer | `#2f343ebf` | `#0000000a` |
+| `find_match` | Matches of a search | `#74ade866` | `#f5c84266` |
+| `find_current` | The current match of a search | `#e8af7466` | `#f59e0bb3` |
+| `bracket` | The bracket that matches the one at the cursor; light boxes in the interface | `#555a6366` | `#00000024` |
+| `inlay` | Inlay hints, and labels such as the shortcuts in menus | `#788ca6` | `#8a929b` |
+| `sidebar` | The background of the side panels | `#2f343e` | `#f0f1f3` |
+| `tab_active` | The active tab | `#282c33` | `#fafafa` |
+| `tab_inactive` | The other tabs | `#2f343e` | `#e6e8eb` |
+| `accent` | Highlights of the interface: what is under the pointer, what is on | `#74ade8` | `#1d6fe0` |
+| `remote0` | Cursors and selections of collaborators: the first person | `#be5046` | `#d6336c` |
+| `remote1` | The second person | `#a1c181` | `#2f9e44` |
+| `remote2` | The third person | `#bf956a` | `#e67700` |
+| `remote3` | The fourth person | `#b477cf` | `#7048e8` |
+| `remote4` | The fifth person | `#6eb4bf` | `#1098ad` |
+| `remote5` | The sixth person (then the colors repeat) | `#dec184` | `#937a00` |
+| `prediction_added` | Behind text an edit prediction would add | `#a1c18140` | `#2a9d4a38` |
+| `prediction_removed` | Over text an edit prediction would remove | `#d0727740` | `#d03a3a38` |
+| `diff_word_added` | Words changed inside an added line of a diff | `#2ea04859` | `#2a9d4a4d` |
+| `diff_word_removed` | Words changed inside a removed line of a diff | `#78081bcc` | `#d03a3a4d` |
+| `syn_keyword` | Keywords: `if`, `return`, `struct` | `#b477cf` | `#a626a4` |
+| `syn_string` | Strings and characters | `#a1c181` | `#50a14f` |
+| `syn_comment` | Comments | `#5d636f` | `#9ca0a8` |
+| `syn_number` | Numbers | `#bf956a` | `#986801` |
+| `syn_function` | Function and method names | `#73ade9` | `#4078f2` |
+| `syn_type` | Type names | `#6eb4bf` | `#c18401` |
+| `syn_constant` | Constants, `true`, `false`, `null` | `#dfc184` | `#986801` |
+| `syn_property` | Fields and properties | `#d07277` | `#e45649` |
+| `syn_operator` | Operators | `#6eb4bf` | `#0184bc` |
+| `syn_punctuation` | Brackets, commas, semicolons | `#acb2be` | `#50545c` |
+| `syn_escape` | Escape sequences inside strings | `#878e98` | `#0184bc` |
+| `syn_label` | Labels | `#74ade8` | `#e45649` |
+| `syn_tag` | Tags of HTML, XML and the like | `#74ade8` | `#e45649` |
+| `syn_attribute` | Attributes and annotations | `#74ade8` | `#986801` |
+| `syn_title` | Headings of Markdown and other markup (bold by default) | `#d07277` | `#4078f2` |
+| `syn_emphasis` | Emphasised text of markup (italic by default) | `#74ade8` | `#a626a4` |
+| `syn_strong` | Strong text of markup (bold by default) | `#bf956a` | `#c18401` |
+| `syn_link` | Links and URLs of markup | `#73ade9` | `#0184bc` |
+| `syn_literal` | Literal and code text of markup | `#a1c181` | `#50a14f` |
 
 ### `styles`
 
@@ -157,9 +157,36 @@ such as ignored files, dim their icon too, and warnings keep the warning color.
 
 ## Settings
 
-`theme_overrides` in `settings.json` has the same shape as a theme file and is applied on top
-of whatever theme is chosen, built-in, file or extension. A value that is not valid makes all
-of `theme_overrides` be ignored, and the status bar says `theme_overrides: ...`.
+`theme_overrides` in `settings.json` changes colors, styles and icons on top of the chosen
+theme, built-in, file or extension. It has two kinds of parts, which can be mixed:
+
+- `colors`, `styles` and `icons`, as in a theme file. They apply to every theme.
+- An object named after a theme, as in Zed. It applies only while that theme is chosen. Inside
+  it, colors are written directly by name, with no `colors` around them, and `styles` and
+  `icons` can be added. The name is the one written in `"theme"`.
+
+The parts for every theme are applied first, then the part of the chosen theme, so the
+chosen theme's part wins. Color names can also be written directly at the top of
+`theme_overrides`, and then apply to every theme.
+
+```jsonc
+"theme": "wye-dark",
+"theme_overrides": {
+    "wye-dark": {                  // only while "theme" is "wye-dark"
+        "text": "#dcdcdc",
+        "dim": "#808080",
+        "styles": { "syn_comment": "italic" },
+    },
+    "wye-light": {                 // only while "theme" is "wye-light"
+        "selection": "#3b82f633",
+    },
+},
+```
+
+The parts of other themes are checked as well. A value that is not valid, in any part, makes
+all of `theme_overrides` be ignored, and the status bar says `theme_overrides: ...`, with the
+theme's name when the mistake is in its part. Unlike Zed, the keys are Wye's color names (the
+table above), not Zed's.
 
 Below, every color with its `wye-dark` value. Write only the ones you want to change.
 
@@ -170,56 +197,56 @@ Below, every color with its `wye-dark` value. Write only the ones you want to ch
     "theme": "wye-dark",
     "theme_overrides": {           // default: none
         "colors": {                // "#rgb", "#rrggbb" or "#rrggbbaa"; default: the theme's
-        "background": "#1e2127",
-        "text": "#d7dae0",
-        "dim": "#5c6370",
-        "gutter_line": "#ffffff0f",
-        "scrollbar": "#ffffff38",
-        "panel": "#14171cf5",
-        "panel_border": "#ffffff24",
-        "good": "#66cc78",
-        "warn": "#e6bf59",
-        "bad": "#eb6161",
-        "selection": "#436bb38c",
-        "cursor": "#549eff",
-        "line_highlight": "#ffffff09",
-        "find_match": "#e6bf5947",
-        "find_current": "#f29933a6",
-        "bracket": "#ffffff29",
-        "inlay": "#738094",
-        "sidebar": "#191c21",
-        "tab_active": "#1e2127",
-        "tab_inactive": "#15181d",
-        "accent": "#549eff",
-        "remote0": "#ed7399",
-        "remote1": "#73d199",
-        "remote2": "#f2b859",
-        "remote3": "#b38cf2",
-        "remote4": "#66ccd9",
-        "remote5": "#e6e673",
-        "prediction_added": "#66cc7840",
-        "prediction_removed": "#eb616140",
-        "diff_word_added": "#66cc7859",
-        "diff_word_removed": "#eb616159",
-        "syn_keyword": "#c678dd",
-        "syn_string": "#98c379",
-        "syn_comment": "#6b7280",
-        "syn_number": "#d19a66",
-        "syn_function": "#61afef",
-        "syn_type": "#e5c07b",
-        "syn_constant": "#d19a66",
-        "syn_property": "#e06c75",
-        "syn_operator": "#56b6c2",
-        "syn_punctuation": "#abb2bf",
-        "syn_escape": "#56b6c2",
-        "syn_label": "#e06c75",
-        "syn_tag": "#e06c75",
-        "syn_attribute": "#d19a66",
-        "syn_title": "#61afef",
-        "syn_emphasis": "#c678dd",
-        "syn_strong": "#e5c07b",
-        "syn_link": "#56b6c2",
-        "syn_literal": "#98c379",
+        "background": "#282c33",
+        "text": "#acb2be",
+        "dim": "#878a98",
+        "gutter_line": "#363c46",
+        "scrollbar": "#c8ccd44c",
+        "panel": "#2f343e",
+        "panel_border": "#464b57",
+        "good": "#a1c181",
+        "warn": "#dec184",
+        "bad": "#d07277",
+        "selection": "#74ade83d",
+        "cursor": "#74ade8",
+        "line_highlight": "#2f343ebf",
+        "find_match": "#74ade866",
+        "find_current": "#e8af7466",
+        "bracket": "#555a6366",
+        "inlay": "#788ca6",
+        "sidebar": "#2f343e",
+        "tab_active": "#282c33",
+        "tab_inactive": "#2f343e",
+        "accent": "#74ade8",
+        "remote0": "#be5046",
+        "remote1": "#a1c181",
+        "remote2": "#bf956a",
+        "remote3": "#b477cf",
+        "remote4": "#6eb4bf",
+        "remote5": "#dec184",
+        "prediction_added": "#a1c18140",
+        "prediction_removed": "#d0727740",
+        "diff_word_added": "#2ea04859",
+        "diff_word_removed": "#78081bcc",
+        "syn_keyword": "#b477cf",
+        "syn_string": "#a1c181",
+        "syn_comment": "#5d636f",
+        "syn_number": "#bf956a",
+        "syn_function": "#73ade9",
+        "syn_type": "#6eb4bf",
+        "syn_constant": "#dfc184",
+        "syn_property": "#d07277",
+        "syn_operator": "#6eb4bf",
+        "syn_punctuation": "#acb2be",
+        "syn_escape": "#878e98",
+        "syn_label": "#74ade8",
+        "syn_tag": "#74ade8",
+        "syn_attribute": "#74ade8",
+        "syn_title": "#d07277",
+        "syn_emphasis": "#74ade8",
+        "syn_strong": "#bf956a",
+        "syn_link": "#73ade9",
+        "syn_literal": "#a1c181",
         },
         // "normal", "bold", "italic" or "bold italic"; default: the theme's
         "styles": {
@@ -234,6 +261,11 @@ Below, every color with its `wye-dark` value. Write only the ones you want to ch
             "src": "#82aaff",
             "rust": "#dea584",
         },
+        // A theme's name -> colors by name, "styles" and "icons" for that theme only;
+        // applied after the parts above. Default: none
+        "wye-dark": {
+            "dim": "#808080",
+        },
     },
 }
 ```
@@ -243,4 +275,5 @@ Below, every color with its `wye-dark` value. Write only the ones you want to ch
 - There is no command to choose a theme, and no preview; the theme is set in `settings.json`.
 - A theme cannot change fonts, sizes or spacing; those are settings (see [Settings](settings.md)).
 - A theme file always starts from `wye-dark`, also for a light theme.
+- `theme_overrides` uses Wye's color names; Zed's names, such as `text.muted`, are ignored.
 - Themes of extensions are not reloaded when their file changes.

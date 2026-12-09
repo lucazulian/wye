@@ -27,17 +27,17 @@
 #define NET_RELAY_MAGIC 0x31525957u // "WYR1"
 
 typedef enum RelayType {
-    RL_HELLO = 1,  // to the relay: u32 magic, u8 role, room[16], claim[32]
-    RL_CHALLENGE,  // from the relay: nonce[32]
-    RL_AUTH,       // to the relay: mac[32]
-    RL_READY,      // from the relay: u32 connection id (0 for the host)
-    RL_ERROR,      // from the relay: u8 RelayError, then it hangs up
-    RL_JOINED,     // to the host: u32 connection id of a guest
-    RL_LEFT,       // to the host: u32 connection id
-    RL_DATA,       // guest <-> relay: opaque bytes for or from the host
-    RL_HOST_DATA,  // host <-> relay: u32 connection id, opaque bytes
-    RL_KICK,       // from the host: u32 connection id to hang up on
-    RL_PING,       // either way; answered with RL_PONG
+    RL_HELLO = 1, // to the relay: u32 magic, u8 role, room[16], claim[32]
+    RL_CHALLENGE, // from the relay: nonce[32]
+    RL_AUTH,      // to the relay: mac[32]
+    RL_READY,     // from the relay: u32 connection id (0 for the host)
+    RL_ERROR,     // from the relay: u8 RelayError, then it hangs up
+    RL_JOINED,    // to the host: u32 connection id of a guest
+    RL_LEFT,      // to the host: u32 connection id
+    RL_DATA,      // guest <-> relay: opaque bytes for or from the host
+    RL_HOST_DATA, // host <-> relay: u32 connection id, opaque bytes
+    RL_KICK,      // from the host: u32 connection id to hang up on
+    RL_PING,      // either way; answered with RL_PONG
     RL_PONG,
     RL_TYPE_COUNT
 } RelayType;
@@ -59,12 +59,12 @@ const char *relay_error_text(RelayError e);
 
 typedef struct RelayMsg {
     RelayType type;
-    RelayRole role;             // RL_HELLO
-    u8 room[NET_ROOM_LEN];      // RL_HELLO
-    u8 bytes[32];               // claim, nonce or mac
-    u32 conn;                   // RL_READY, RL_JOINED, RL_LEFT, RL_HOST_DATA, RL_KICK
-    RelayError error;           // RL_ERROR
-    const u8 *data;             // RL_DATA, RL_HOST_DATA: points into the input
+    RelayRole role;        // RL_HELLO
+    u8 room[NET_ROOM_LEN]; // RL_HELLO
+    u8 bytes[32];          // claim, nonce or mac
+    u32 conn;              // RL_READY, RL_JOINED, RL_LEFT, RL_HOST_DATA, RL_KICK
+    RelayError error;      // RL_ERROR
+    const u8 *data;        // RL_DATA, RL_HOST_DATA: points into the input
     usize len;
 } RelayMsg;
 
@@ -86,13 +86,13 @@ typedef struct NetSecure {
     int step;
     u8 secret[NET_SECRET_LEN];
     u8 eph_secret[32], eph_public[32];
-    u8 transcript[32];        // hash of both hellos
-    u8 confirm[32];           // what the other side must send to prove it has the keys
+    u8 transcript[32]; // hash of both hellos
+    u8 confirm[32];    // what the other side must send to prove it has the keys
     u8 send_key[32], recv_key[32];
     u64 send_count, recv_count;
-    ByteBuf in;       // bytes not consumed yet
-    ByteBuf partial;  // a message whose last record has not arrived
-    ByteBuf inbox;    // complete messages: u32 length, bytes
+    ByteBuf in;      // bytes not consumed yet
+    ByteBuf partial; // a message whose last record has not arrived
+    ByteBuf inbox;   // complete messages: u32 length, bytes
     usize inbox_pos;
 } NetSecure;
 

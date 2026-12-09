@@ -369,11 +369,20 @@ is where the action is in the menu bar, when it is there.
 | `agent-new-thread` |  |  | Starts a new agent thread |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
+| `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
+| `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |
+| `agent-copy-thread` |  |  | Copies the whole agent thread as Markdown |
+| `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
+| `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
+| `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
+| `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |
+| `agent-queue-remove` |  |  | Takes the last queued message out of the agent's queue |
+| `agent-queue-send-now` | `cmd-enter` |  | Stops the agent's turn and sends the first queued message |
 | `agent-reject-all` |  |  | Rejects every change the agent proposed |
 | `agent-reject-change` | `alt-cmd-n` |  | Rejects the agent's proposed change at the cursor |
 | `agent-rename-thread` |  |  | Renames the current agent thread |
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
-| `agent-send` | `enter` |  | Sends the message to the agent |
+| `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
 | `agent-stop` | `ctrl-c` |  | Stops the agent |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |

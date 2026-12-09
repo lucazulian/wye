@@ -344,8 +344,8 @@ See [keymap.md](keymap.md).
     },
     "theme_overrides": {
         "colors": {
-            "diff_word_added": "#66cc7859",   // wye-dark; wye-light: "#2a9d4a4d"
-            "diff_word_removed": "#eb616159", // wye-dark; wye-light: "#d03a3a4d"
+            "diff_word_added": "#2ea04859",   // wye-dark; wye-light: "#2a9d4a4d"
+            "diff_word_removed": "#78081bcc", // wye-dark; wye-light: "#d03a3a4d"
         },
     },
 }

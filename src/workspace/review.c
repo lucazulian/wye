@@ -52,11 +52,21 @@ bool review_base_parse(Str spec, ReviewBase *out) {
 
 void review_base_spec(const ReviewBase *b, char *out, usize cap) {
     switch (b->kind) {
-    case REVIEW_HEAD: snprintf(out, cap, "head"); break;
-    case REVIEW_INDEX: snprintf(out, cap, "index"); break;
-    case REVIEW_MERGE_BASE: snprintf(out, cap, "%s", b->a); break;
-    case REVIEW_COMMIT: snprintf(out, cap, "%s^!", b->a); break;
-    case REVIEW_RANGE: snprintf(out, cap, "%s%s%s", b->a, b->symmetric ? "..." : "..", b->b); break;
+    case REVIEW_HEAD:
+        snprintf(out, cap, "head");
+        break;
+    case REVIEW_INDEX:
+        snprintf(out, cap, "index");
+        break;
+    case REVIEW_MERGE_BASE:
+        snprintf(out, cap, "%s", b->a);
+        break;
+    case REVIEW_COMMIT:
+        snprintf(out, cap, "%s^!", b->a);
+        break;
+    case REVIEW_RANGE:
+        snprintf(out, cap, "%s%s%s", b->a, b->symmetric ? "..." : "..", b->b);
+        break;
     }
 }
 
@@ -67,7 +77,8 @@ static Str first_line(Str s) {
 // The commit a ref names, or empty.
 static Str commit_of(Arena *arena, const char *dir, const char *ref) {
     const char *spec = str_cstr(arena, str_fmt(arena, "%s^{commit}", ref));
-    GitResult r = git_run(arena, dir, (const char *[]){"rev-parse", "--verify", "--quiet", spec, NULL});
+    GitResult r =
+        git_run(arena, dir, (const char *[]){"rev-parse", "--verify", "--quiet", spec, NULL});
     return r.code == 0 ? first_line(r.out) : S("");
 }
 
@@ -151,9 +162,9 @@ bool review_resolve(Arena *arena, const char *dir, const ReviewBase *base, Revie
 }
 
 Str review_default_branch(Arena *arena, const char *dir) {
-    GitResult r = git_run(arena, dir,
-                          (const char *[]){"symbolic-ref", "--quiet", "--short",
-                                           "refs/remotes/origin/HEAD", NULL});
+    GitResult r = git_run(
+        arena, dir,
+        (const char *[]){"symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD", NULL});
     if (r.code == 0 && first_line(r.out).len) return first_line(r.out);
     static const char *const names[] = {"main", "master"};
     for (usize i = 0; i < ARRAY_LEN(names); i++)
@@ -268,9 +279,8 @@ u32 review_list(Arena *arena, const char *dir, const ReviewSides *sides, bool ig
     GitResult stats = git_run(arena, dir, args);
     if (stats.code == 0) review_apply_numstat(stats.out, files, count);
     if (!sides->new_rev[0]) {
-        GitResult others =
-            git_run(arena, dir,
-                    (const char *[]){"ls-files", "--others", "--exclude-standard", "-z", NULL});
+        GitResult others = git_run(
+            arena, dir, (const char *[]){"ls-files", "--others", "--exclude-standard", "-z", NULL});
         u32 extra = 0;
         for (usize i = 0; i < others.out.len; i++) extra += others.out.ptr[i] == 0;
         if (others.code == 0 && extra) {
@@ -278,7 +288,8 @@ u32 review_list(Arena *arena, const char *dir, const ReviewSides *sides, bool ig
             memcpy(all, files, sizeof *files * count);
             Str rest = others.out, path;
             while (next_record(&rest, &path))
-                if (path.len) all[count++] = (ReviewFile){.path = str_dup(arena, path), .status = 'A'};
+                if (path.len)
+                    all[count++] = (ReviewFile){.path = str_dup(arena, path), .status = 'A'};
             files = all;
         }
     }
@@ -466,8 +477,10 @@ bool review_store_load(ReviewStore *s, Str json) {
     if (comments && comments->type != JSON_ARRAY) ok = false;
     for (u32 i = 0; ok && reviewed && i < reviewed->item_count; i++) {
         const JsonValue *k = reviewed->items[i];
-        if (k->type != JSON_STRING || !is_key(k->string)) ok = false;
-        else review_set_reviewed(s, str_cstr(scratch.arena, k->string), true);
+        if (k->type != JSON_STRING || !is_key(k->string))
+            ok = false;
+        else
+            review_set_reviewed(s, str_cstr(scratch.arena, k->string), true);
     }
     for (u32 i = 0; ok && comments && i < comments->item_count; i++)
         ok = load_comment(s, comments->items[i]);
@@ -557,8 +570,7 @@ void review_store_write(const ReviewStore *s, ByteBuf *out) {
             json_write_str(&w, st->body);
             json_key(&w, "hunks");
             json_begin_array(&w);
-            for (u32 k = 0; k < st->hunk_count; k++)
-                json_write_str(&w, (Str){st->hunks[k], 32});
+            for (u32 k = 0; k < st->hunk_count; k++) json_write_str(&w, (Str){st->hunks[k], 32});
             json_end_array(&w);
             json_end_object(&w);
         }
@@ -647,7 +659,8 @@ ReviewComment *review_add_comment(ReviewStore *s, const ReviewComment *c) {
 void review_add_reply(ReviewStore *s, ReviewComment *c, Str author, Str text, i64 time) {
     ReviewReply *grown = arena_alloc_n(s->arena, ReviewReply, c->reply_count + 1);
     if (c->reply_count) memcpy(grown, c->replies, sizeof *grown * c->reply_count);
-    grown[c->reply_count++] = (ReviewReply){str_dup(s->arena, author), str_dup(s->arena, text), time};
+    grown[c->reply_count++] =
+        (ReviewReply){str_dup(s->arena, author), str_dup(s->arena, text), time};
     c->replies = grown;
 }
 
@@ -676,8 +689,7 @@ static void indented(ByteBuf *out, Str text, const char *indent) {
     }
 }
 
-void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_only,
-                              ByteBuf *out) {
+void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_only, ByteBuf *out) {
     ArenaMark scratch = scratch_begin(NULL);
     Str head = str_fmt(scratch.arena, "# Review comments: %.*s\n\n", STR_ARG(title));
     array_append(out, head.ptr, head.len);
@@ -700,9 +712,8 @@ void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_o
         indented(out, c->text, "  ");
         array_push(out, '\n');
         for (u32 k = 0; k < c->reply_count; k++) {
-            Str r = str_fmt(scratch.arena, "  - %.*s: ", STR_ARG(c->replies[k].author.len
-                                                                    ? c->replies[k].author
-                                                                    : S("reply")));
+            Str r = str_fmt(scratch.arena, "  - %.*s: ",
+                            STR_ARG(c->replies[k].author.len ? c->replies[k].author : S("reply")));
             array_append(out, r.ptr, r.len);
             indented(out, c->replies[k].text, "    ");
             array_push(out, '\n');
@@ -784,8 +795,8 @@ static Str clip(Arena *arena, Str s, usize max) {
     return str_dup(arena, s);
 }
 
-bool review_parse_guide(Str answer, const ReviewGuideHunk *h, u32 n, Arena *arena,
-                        ReviewGuide *out, Str *error) {
+bool review_parse_guide(Str answer, const ReviewGuideHunk *h, u32 n, Arena *arena, ReviewGuide *out,
+                        Str *error) {
     memset(out, 0, sizeof *out);
     if (error) *error = S("");
     usize open = str_find_char(answer, '{'), close = STR_NPOS;
@@ -817,10 +828,9 @@ bool review_parse_guide(Str answer, const ReviewGuideHunk *h, u32 n, Arena *aren
         if (st->type != JSON_OBJECT || !title || title->type != JSON_STRING ||
             !str_trim(title->string).len || !hunks || hunks->type != JSON_ARRAY)
             continue;
-        ReviewStep step = {.title = clip(arena, title->string, 160),
-                           .body = body && body->type == JSON_STRING
-                                       ? clip(arena, body->string, 2000)
-                                       : S("")};
+        ReviewStep step = {
+            .title = clip(arena, title->string, 160),
+            .body = body && body->type == JSON_STRING ? clip(arena, body->string, 2000) : S("")};
         step.hunks = arena_push_zero(arena, sizeof *step.hunks * (hunks->item_count + 1), 1);
         for (u32 k = 0; k < hunks->item_count; k++) {
             i64 x = hunk_name(hunks->items[k], n);

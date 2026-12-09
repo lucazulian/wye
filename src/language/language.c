@@ -255,6 +255,7 @@ static void language_free(Language *lang) {
 
 // The grammars compiled into the executable and their queries, which CMake
 // embeds from third_party/ and queries/ (see cmake/embed.cmake).
+// clang-format off
 #define GRAMMAR(name) const TSLanguage *tree_sitter_##name(void);
 GRAMMAR(c)
 GRAMMAR(cpp)
@@ -268,35 +269,83 @@ GRAMMAR(yaml)
 GRAMMAR(toml)
 GRAMMAR(sql)
 GRAMMAR(markdown)
-GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua) GRAMMAR(haskell)
-    GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure) GRAMMAR(gleam) GRAMMAR(r)
-        GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod) GRAMMAR(dockerfile)
-            GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk) GRAMMAR(latex) GRAMMAR(query)
+GRAMMAR(markdown_inline)
+GRAMMAR(elixir)
+GRAMMAR(erlang)
+GRAMMAR(lua)
+GRAMMAR(haskell)
+GRAMMAR(ocaml)
+GRAMMAR(ocaml_interface)
+GRAMMAR(lean)
+GRAMMAR(clojure)
+GRAMMAR(gleam)
+GRAMMAR(r)
+GRAMMAR(roc)
+GRAMMAR(ruby)
+GRAMMAR(zig)
+GRAMMAR(go)
+GRAMMAR(gomod)
+GRAMMAR(dockerfile)
+GRAMMAR(make)
+GRAMMAR(css)
+GRAMMAR(cmake)
+GRAMMAR(awk)
+GRAMMAR(latex)
+GRAMMAR(query)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
-                QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
-                    QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml)
-                        QUERIES(elixir) QUERIES(erlang) QUERIES(lua) QUERIES(haskell) QUERIES(ocaml)
-                            Q(ocaml_interface, outline) QUERIES(lean) QUERIES(clojure)
-                                QUERIES(gleam) QUERIES(r) QUERIES(roc) QUERIES(ruby) QUERIES(zig)
-                                    QUERIES(go) QUERIES(gomod) QUERIES(dockerfile) QUERIES(sql)
-                                        Q(sql_upstream, highlights) Q(dockerfile, injections)
-                                            QUERIES(makefile) Q(makefile, injections) QUERIES(cmake)
-                                                QUERIES(awk) QUERIES(css) QUERIES(latex) QUERIES(query)
-                                                    Q(latex, injections) Q(elixir, injections)
-                                                        Q(cpp, injections) Q(rust, injections)
-                                                            Q(javascript, injections) Q(markdown,
-                                                                                        highlights)
-                                                                Q(markdown, injections)
-                                                                    Q(markdown, folds) Q(markdown,
-                                                                                         outline)
-                                                                        Q(markdown_inline,
-                                                                          highlights)
+QUERIES(c)
+QUERIES(cpp)
+QUERIES(rust)
+QUERIES(javascript)
+QUERIES(typescript)
+QUERIES(python)
+QUERIES(bash)
+QUERIES(json)
+QUERIES(yaml)
+QUERIES(toml)
+QUERIES(elixir)
+QUERIES(erlang)
+QUERIES(lua)
+QUERIES(haskell)
+QUERIES(ocaml)
+Q(ocaml_interface, outline)
+QUERIES(lean)
+QUERIES(clojure)
+QUERIES(gleam)
+QUERIES(r)
+QUERIES(roc)
+QUERIES(ruby)
+QUERIES(zig)
+QUERIES(go)
+QUERIES(gomod)
+QUERIES(dockerfile)
+QUERIES(sql)
+Q(sql_upstream, highlights)
+Q(dockerfile, injections)
+QUERIES(makefile)
+Q(makefile, injections)
+QUERIES(cmake)
+QUERIES(awk)
+QUERIES(css)
+QUERIES(latex)
+QUERIES(query)
+Q(latex, injections)
+Q(elixir, injections)
+Q(cpp, injections)
+Q(rust, injections)
+Q(javascript, injections)
+Q(markdown, highlights)
+Q(markdown, injections)
+Q(markdown, folds)
+Q(markdown, outline)
+Q(markdown_inline, highlights)
 #undef QUERIES
 #undef Q
+// clang-format on
 
-                                                                            typedef struct Builtin {
+typedef struct Builtin {
     const char *name;
     const TSLanguage *(*grammar)(void);
     const char *extensions; // space separated
@@ -667,8 +716,7 @@ static bool marker_ok(Str s) {
 
 void language_read_comments(LanguageSettings *s, const JsonValue *object) {
     Str line = json_str(json_get(object, "line_comment"), S(""));
-    if (marker_ok(line))
-        snprintf(s->line_comment, sizeof s->line_comment, "%.*s", STR_ARG(line));
+    if (marker_ok(line)) snprintf(s->line_comment, sizeof s->line_comment, "%.*s", STR_ARG(line));
     const JsonValue *block = json_get(object, "block_comment");
     Str open = json_str(json_at(block, 0), S("")), close = json_str(json_at(block, 1), S(""));
     if (marker_ok(open) && marker_ok(close)) {
@@ -864,9 +912,9 @@ const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Ar
             *error = str_fmt(arena, "cannot load grammar %s: %s", spec->library, dlerror());
             return NULL;
         }
-        char *symbol = str_cstr(arena, spec->symbol.len
-                                           ? spec->symbol
-                                           : str_fmt(arena, "tree_sitter_%.*s", STR_ARG(spec->name)));
+        char *symbol = str_cstr(
+            arena, spec->symbol.len ? spec->symbol
+                                    : str_fmt(arena, "tree_sitter_%.*s", STR_ARG(spec->name)));
         const TSLanguage *(*entry)(void) = (const TSLanguage *(*)(void))dlsym(handle, symbol);
         ts = entry ? entry() : NULL;
         u32 abi = ts ? ts_language_abi_version(ts) : 0;

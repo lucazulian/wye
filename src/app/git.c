@@ -926,8 +926,8 @@ void git_panel_draw(App *app, RectF area) {
     g->message_view.focused = typing;
     eview_draw(&g->message_view, r, app->fonts, app->scale, app->now_ns);
     if (!buf_len(g->message_buf))
-        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10), inner.y + m.baseline,
-                  g_theme.dim, inner.x, inner.x + inner.w);
+        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10),
+                  inner.y + m.baseline, g_theme.dim, inner.x, inner.x + inner.w);
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
              (int)MIN(g->status.branch.len, 40), g->status.branch.ptr);
@@ -998,9 +998,9 @@ void git_run_change(App *app, const char *const *args, const char *done) {
 
 void git_show_history(App *app, Str rel) {
     ArenaMark scratch = scratch_begin(NULL);
-    Str cmd = str_fmt(scratch.arena, "git --literal-pathspecs log --stat --decorate%s%.*s",
-                      rel.len ? " -- " : "",
-                      STR_ARG(rel.len ? tasks_quote(scratch.arena, rel) : S("")));
+    Str cmd =
+        str_fmt(scratch.arena, "git --literal-pathspecs log --stat --decorate%s%.*s",
+                rel.len ? " -- " : "", STR_ARG(rel.len ? tasks_quote(scratch.arena, rel) : S("")));
     in_terminal(app, "git log", str_cstr(scratch.arena, cmd));
     scratch_end(scratch);
 }

@@ -13,7 +13,8 @@ second: a 200,000-line, 20 MB file, 2200x1520 framebuffer, 120 Hz display, Apple
 | --- | --- | --- | --- | --- |
 | Frame time over four runs | 1.1-1.2 ms | 0.8-0.9 ms | 3.1-3.7 ms | 4.2-5.9 ms |
 
-- No frame exceeded the 8 ms budget in those runs. The time includes the GPU (`glFinish`).
+- No frame exceeded the 8 ms budget in those runs. The time includes the GPU (`glFinish`;
+  these runs were with OpenGL, before the Metal backend below).
 - Frames presented: 95% to 99% of display refreshes in those runs, with the machine heavily
   loaded (load average above 35 on 10 cores); one run at a worse moment reached only 61%.
 - Repeated later with the editable view of phase 3 and a lighter load (load average about 8,
@@ -27,12 +28,23 @@ second: a 200,000-line, 20 MB file, 2200x1520 framebuffer, 120 Hz display, Apple
 
 ## Renderer
 
-`gfx.h` is the whole interface: begin a frame, queue rectangles and glyphs, end the frame.
-Coordinates are framebuffer pixels, origin top left. The backend is OpenGL 3.3 core and only
-`renderer.c` knows it.
+`gfx.h` is the whole interface: begin a frame, queue rectangles and glyphs, end the frame,
+present it. Coordinates are framebuffer pixels, origin top left.
 
-There are two shaders, each drawing instanced quads (one 64-byte instance per primitive, four
-vertices generated from `gl_VertexID`):
+There are two backends, one built into a given `wye`, and nothing outside `src/gfx` knows
+which:
+
+| Backend | File | Built |
+| --- | --- | --- |
+| Metal | `renderer_metal.m` | On macOS, unless `-DWYE_RENDERER=OPENGL` |
+| OpenGL 3.3 core | `renderer.c` | Elsewhere, and on macOS with `-DWYE_RENDERER=OPENGL` |
+
+`batch.c` is shared: it turns the drawing calls into instances and batches, and a backend
+only uploads them and draws. The window makes what the backend draws to (`window_surface`: a
+`CAMetalLayer` from SDL, or a current OpenGL context).
+
+There are two shaders, written once in each backend's language, each drawing instanced quads
+(one 64-byte instance per primitive, four vertices generated from the vertex number):
 
 | Shader | Draws | How |
 | --- | --- | --- |
@@ -42,6 +54,28 @@ vertices generated from `gl_VertexID`):
 Primitives are batched in submission order, so painter's order is preserved and a new draw
 call starts only when the primitive type or the clip rectangle changes. A full screen of text
 (about 3,200 glyphs and 120 rectangles) is 6 draw calls. Blending uses premultiplied alpha.
+
+**Metal.** A frame is drawn into a texture of the renderer's own (`gfx_end`) and copied to
+the window's layer in `gfx_present`. Asking the layer for a drawable is where a frame waits
+for the display, so that wait stays out of the measured frame time, as the buffer swap does
+with OpenGL, and a screenshot reads back exactly the frame that was drawn. Each of up to
+three frames in flight has its own buffer of instances. The layer is given the sRGB color
+space, and colors are blended as plain numbers, as with OpenGL.
+
+Checked on one machine (Apple silicon, 120 Hz, 2400x1600 framebuffer, release builds of the
+same sources, hidden windows):
+
+- Screenshots of four files (C source, Markdown, a PNG shown reduced, text with emoji and
+  CJK) are the same in every pixel with Metal and with OpenGL, leaving out the frame meter
+  and the blinking cursor, which differ from run to run with one backend too.
+- Every run under Metal's validation layer (`MTL_DEBUG_LAYER=1`) reported nothing.
+- `--bench 3` on a 400-line file: mean frame time 1.5 ms with Metal and 1.9 ms with OpenGL,
+  both presenting every refresh. One run each, so the difference is an indication only.
+- The `make smoke-*` targets pass with Metal.
+
+Not checked: a visible window (resizing, moving between displays of different density, the
+colors on a wide-gamut display next to the OpenGL build), an Intel Mac, and the OpenGL
+backend on Linux after `batch.c` was split out of it (it was built and run on macOS only).
 
 ## Fonts
 
@@ -108,4 +142,7 @@ figures, and is the way to check the exit criterion after a change.
 - No bidirectional text: right-to-left runs are shaped, but not reordered within a line.
 - Grayscale antialiasing only, blended in gamma space.
 - Ligatures are whatever the font enables by default; there is no setting yet.
-- OpenGL is deprecated on macOS. It works today; a Metal backend would replace `renderer.c`.
+- With Metal, a hidden window is held to the display's rate even with `--no-vsync`, so that
+  flag does not show how many frames per second are possible there. Frame times are right.
+- The Metal backend copies each frame once more than it would drawing straight to the layer.
+- A change to the shaders has to be made twice, in GLSL and in Metal's language.

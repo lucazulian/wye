@@ -14,11 +14,11 @@
 #include "predict/history.h"
 #include "text/buffer.h"
 
-#define PREDICT_WINDOW_ROWS 10        // above and below the cursor's line
+#define PREDICT_WINDOW_ROWS 10 // above and below the cursor's line
 #define PREDICT_WINDOW_BYTES KB(2)
 #define PREDICT_EXCERPT_ROWS 160
-#define PREDICT_EXCERPT_STEP 40       // an excerpt starts at a multiple of this
-#define PREDICT_MARK_ROWS 8           // Zeta: lines between two markers
+#define PREDICT_EXCERPT_STEP 40 // an excerpt starts at a multiple of this
+#define PREDICT_MARK_ROWS 8     // Zeta: lines between two markers
 #define PREDICT_MAX_MARKERS 8
 #define PREDICT_MAX_ADDED_ROWS 20
 #define PREDICT_NO_CURSOR UINT32_MAX
@@ -31,7 +31,7 @@ const char *predict_format_name(PredictFormat f);
 
 // The lines to rewrite: whole lines around the cursor, without the last one's line end.
 typedef struct PredictWindow {
-    u32 start, end;  // bytes of the text
+    u32 start, end; // bytes of the text
     u32 first_row, rows;
 } PredictWindow;
 
@@ -44,10 +44,10 @@ typedef struct PredictInput {
     PredictFormat format;
     Str path;
     Str window;
-    u32 cursor;        // a byte of the window
-    Str original;      // the window before the last burst of typing (the same when none)
-    Str excerpt;       // Sweep: lines of the file as they were when typing began
-    Str before, after; // Zeta: the file before and after the window
+    u32 cursor;               // a byte of the window
+    Str original;             // the window before the last burst of typing (the same when none)
+    Str excerpt;              // Sweep: lines of the file as they were when typing began
+    Str before, after;        // Zeta: the file before and after the window
     const HistoryEdit *edits; // oldest first
     u32 edit_count;
     u32 max_tokens; // of the prompt, counted as bytes / 3
@@ -68,14 +68,14 @@ bool predict_prompt(Arena *arena, const PredictInput *in, PredictPrompt *out);
 
 typedef enum PredictVerdict {
     PREDICT_OK,
-    PREDICT_CUT,     // the answer stopped at the length limit
-    PREDICT_UTF8,    // not valid UTF-8
-    PREDICT_TOKEN,   // a special token in the text
-    PREDICT_FORMAT,  // not shaped as the format says
-    PREDICT_SAME,    // changes nothing
-    PREDICT_BLANKS,  // changes only blanks at the ends of lines
-    PREDICT_UNDO,    // takes back what was just typed
-    PREDICT_LONG,    // adds too many lines
+    PREDICT_CUT,    // the answer stopped at the length limit
+    PREDICT_UTF8,   // not valid UTF-8
+    PREDICT_TOKEN,  // a special token in the text
+    PREDICT_FORMAT, // not shaped as the format says
+    PREDICT_SAME,   // changes nothing
+    PREDICT_BLANKS, // changes only blanks at the ends of lines
+    PREDICT_UNDO,   // takes back what was just typed
+    PREDICT_LONG,   // adds too many lines
 } PredictVerdict;
 
 const char *predict_verdict_name(PredictVerdict v);
@@ -83,8 +83,8 @@ const char *predict_verdict_name(PredictVerdict v);
 typedef struct PredictResult {
     Replacement *edits; // in bytes of the window, sorted, not overlapping
     u32 count;
-    Str window;  // the window after them
-    u32 cursor;  // where the model leaves the cursor in it, or PREDICT_NO_CURSOR
+    Str window; // the window after them
+    u32 cursor; // where the model leaves the cursor in it, or PREDICT_NO_CURSOR
 } PredictResult;
 
 // `cut_short`: the server said the answer hit the length limit.

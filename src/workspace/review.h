@@ -158,8 +158,7 @@ Str review_store_str(ReviewStore *s, Str text);
 
 // The comments as a Markdown checklist, one item a comment with its file and lines, replies
 // below it: what can be pasted into a pull request or given to an agent.
-void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_only,
-                              ByteBuf *out);
+void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_only, ByteBuf *out);
 
 // --- the guide ------------------------------------------------------------------------------
 
@@ -167,7 +166,7 @@ void review_comments_markdown(const ReviewStore *s, Str title, bool unresolved_o
 typedef struct ReviewGuideHunk {
     Str path;
     u32 old_start, old_count, new_start, new_count; // rows from 0
-    Str lines; // "-old\n+new\n"
+    Str lines;                                      // "-old\n+new\n"
     char key[33];
 } ReviewGuideHunk;
 
@@ -180,8 +179,8 @@ void review_guide_prompt(const ReviewGuideHunk *h, u32 n, usize budget, Arena *a
 // fence. Names of changes that do not exist are dropped, a change claimed twice stays in the
 // first step, steps left empty are dropped, and changes no step claimed go to a last step,
 // "Other changes". False when there is no such object, or no step with a title.
-bool review_parse_guide(Str answer, const ReviewGuideHunk *h, u32 n, Arena *arena,
-                        ReviewGuide *out, Str *error);
+bool review_parse_guide(Str answer, const ReviewGuideHunk *h, u32 n, Arena *arena, ReviewGuide *out,
+                        Str *error);
 // Without a model: one step a folder, in the order of the files.
 void review_guide_by_folder(const ReviewGuideHunk *h, u32 n, Arena *arena, ReviewGuide *out);
 // The guide as kept in a store, and back. Steps refer to changes by key.

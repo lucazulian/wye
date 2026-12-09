@@ -243,7 +243,8 @@ static Buffer *host_open(void *user, Str path, char *error, usize cap) {
     App *app = user;
     Collab *c = app->collab;
     ArenaMark scratch = scratch_begin(NULL);
-    char *abs = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(path)));
+    char *abs =
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(path)));
     OpenDoc *od = preview_is_image(abs) ? NULL : app_load_light(app, abs);
     if (!od) {
         snprintf(error, cap, "%s", preview_is_image(abs) ? "not a text file" : strerror(errno));
@@ -591,7 +592,8 @@ static void follow_tick(App *app) {
         u32 n = 0;
         const Selection *sel = buf_selections(buf, p->replica, &n);
         if (n) {
-            u32 at = buf_anchor_offset(buf, sel[n - 1].reversed ? sel[n - 1].start : sel[n - 1].end);
+            u32 at =
+                buf_anchor_offset(buf, sel[n - 1].reversed ? sel[n - 1].start : sel[n - 1].end);
             SelRange here = editor_primary(t->ed);
             if (here.start != at || here.end != at) {
                 editor_set_cursor(t->ed, at);
@@ -656,8 +658,8 @@ u32 collab_diagnostics(const OpenDoc *od, Arena *arena, LspDiagnostic **out) {
     *out = arena_alloc_n(arena, LspDiagnostic, MAX(n, 1));
     for (u32 i = 0; i < n; i++) {
         u32 start = buf_anchor_offset(buf, d[i].start), end = buf_anchor_offset(buf, d[i].end);
-        (*out)[i] = (LspDiagnostic){start, MAX(start, end), (LspSeverity)d[i].severity,
-                                    d[i].message};
+        (*out)[i] =
+            (LspDiagnostic){start, MAX(start, end), (LspSeverity)d[i].severity, d[i].message};
     }
     return n;
 }
@@ -712,7 +714,8 @@ void collab_configure(App *app, const JsonValue *settings) {
     Str relay = json_str(json_get(v, "relay"), S(""));
     Str name = json_str(json_get(v, "name"), str_from_cstr(user && *user ? user : "someone"));
     if (!utf8_valid(name) || !name.len) name = S("someone");
-    snprintf(c->relay, sizeof c->relay, "%.*s", (int)MIN(relay.len, sizeof c->relay - 1), relay.ptr);
+    snprintf(c->relay, sizeof c->relay, "%.*s", (int)MIN(relay.len, sizeof c->relay - 1),
+             relay.ptr);
     usize n = MIN(name.len, sizeof c->name - 1);
     while (n && n < name.len && ((u8)name.ptr[n] & 0xc0) == 0x80) n--;
     memcpy(c->name, name.ptr, n);
@@ -826,34 +829,37 @@ void collab_panel_draw(App *app, RectF area) {
     c->share_button = c->join_button = c->copy_button = c->leave_button = c->list = (RectF){0};
     gfx_clip(r, &area);
     if (!c->session) {
-        draw_text_styled(r, app->ui_fonts, S("Not sharing"), left, y + m.baseline, g_theme.text, left,
-                         right, FONT_BOLD);
+        draw_text_styled(r, app->ui_fonts, S("Not sharing"), left, y + m.baseline, g_theme.text,
+                         left, right, FONT_BOLD);
         y += lh + px(app, 4);
         if (c->note[0]) {
             draw_text(r, app->ui_fonts, str_from_cstr(c->note), left, y + m.baseline, g_theme.warn,
                       left, right);
             y += lh + px(app, 4);
         }
-        static const char *const lines[] = {"Share this folder with other", "people, or join a folder",
+        static const char *const lines[] = {"Share this folder with other",
+                                            "people, or join a folder",
                                             "somebody shares with you."};
         for (usize i = 0; i < ARRAY_LEN(lines); i++, y += lh)
             draw_text(r, app->ui_fonts, str_from_cstr(lines[i]), left, y + m.baseline, g_theme.dim,
                       left, right);
         y += px(app, 8);
-        c->share_button = button(app, (RectF){left, y, right - left, button_h}, "Share Project", true);
+        c->share_button =
+            button(app, (RectF){left, y, right - left, button_h}, "Share Project", true);
         y += button_h + px(app, 6);
         c->join_button = button(app, (RectF){left, y, right - left, button_h}, "Join…", false);
         gfx_clip(r, NULL);
         return;
     }
     SessionState state = session_state(c->session);
-    draw_text_styled(r, app->ui_fonts, c->host ? S("Sharing this project") : S("In a shared project"),
-                     left, y + m.baseline, g_theme.text, left, right, FONT_BOLD);
+    draw_text_styled(r, app->ui_fonts,
+                     c->host ? S("Sharing this project") : S("In a shared project"), left,
+                     y + m.baseline, g_theme.text, left, right, FONT_BOLD);
     y += lh;
     char line[240];
     if (state == SESSION_ONLINE)
-        snprintf(line, sizeof line, "%s", c->relay[0] && c->host ? "connected, through the relay"
-                                                                  : "connected");
+        snprintf(line, sizeof line, "%s",
+                 c->relay[0] && c->host ? "connected, through the relay" : "connected");
     else if (state == SESSION_CONNECTING)
         snprintf(line, sizeof line, "connecting%s%s", session_error(c->session)[0] ? ": " : "",
                  session_error(c->session));
@@ -869,7 +875,8 @@ void collab_panel_draw(App *app, RectF area) {
     }
     if (c->host) {
         // The invitation, broken where the panel ends.
-        draw_text(r, app->ui_fonts, S("Invitation"), left, y + m.baseline, g_theme.dim, left, right);
+        draw_text(r, app->ui_fonts, S("Invitation"), left, y + m.baseline, g_theme.dim, left,
+                  right);
         y += lh;
         Str inv = str_from_cstr(c->hosting.shown);
         usize per_line = (usize)MAX((right - left) / MAX(m.space_width, 1), 8);

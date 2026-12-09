@@ -49,12 +49,13 @@ is handed to curl on a pipe, not on its command line.
 Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status bar.
 
 - Type in the field at the bottom. Enter sends, Shift+Enter starts a new line, Ctrl+C stops the
-  agent's turn.
+  agent's turn. A message sent while the agent works waits in the queue (see
+  [Queued messages](#queued-messages)).
 - The conversation streams in. Each tool call is one line, marked as running, done or failed.
 - The menu at the top, with the agent's name (**Wye Agent** for the model of the settings),
   chooses who is asked: the model of the settings, the completion model, or an external agent.
-  Choosing starts a new thread. **+** next to it starts a new thread too, and becomes **Stop**
-  while the agent works.
+  Choosing starts a new thread. **+** next to it starts a new thread too. While the agent
+  works, a button with a red square appears beside **+**: it stops the agent's turn.
 - Under the field, at the right, is the model in use. Clicking it lists the models of that agent.
   An external agent that offers modes or other options shows them in the same row.
 - A line above the field shows what the thread used: input tokens (and how many were cached),
@@ -64,12 +65,116 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
 ### Threads
 
 Up to 8 threads can be open at once, shown as tabs in the panel. A thread that is not shown goes
-on working in the background. Right-click in the panel for New Thread, Next Thread, Rename
-Thread…, Close Thread, Stop, Choose Model or Agent…, Review Changes, Accept All Changes, Reject
-All Changes, and Inline Completions On/Off.
+on working in the background. Each thread has its own message box: what is typed or attached in
+one stays there when you show another, and is dropped when the thread is closed. Right-click in
+the panel for Copy, Copy Message, Copy Thread, Edit Message, Cancel Editing, New Thread, Next
+Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Send Next Queued Message Now, Edit Last Queued Message,
+Remove Last Queued Message, Clear Queue, Review Changes, Accept All Changes, Reject All Changes,
+and Inline Completions On/Off.
 
 A conversation is kept for the run only. It is sent whole with every request, so a very long
 thread ends when the model's context is full.
+
+### Queued messages
+
+You do not have to wait for the agent to finish before writing the next message. A message sent
+while the agent works is queued: it is listed over the field under **Queued**, and it joins the
+conversation only when its turn comes. When the agent ends its turn, the first queued message is
+sent, then the next one when that turn ends, and so on, in the order they were written. Files,
+selections and images added to a message stay with it.
+
+Each thread has its own queue, and a thread that is not shown goes through its queue in the
+background. Wye Agent and external agents work the same way. With an external agent a message
+can also be queued while the agent is still starting.
+
+| To | Do |
+| --- | --- |
+| Queue a message | Send it (Enter) while the agent works |
+| Send a queued message now | Click its arrow, or Cmd+Enter for the first one. The turn under way is stopped, the message is sent, and the others keep their order behind it |
+| Change a queued message | Click it: it goes back into the field. The field must be empty. The context menu's Edit Last Queued Message takes the last one |
+| Take one out | Click its cross, or Remove Last Queued Message in the context menu |
+| Throw them all away | Clear Queue in the context menu |
+
+The queue is **held** when a turn does not end well: after Stop, after an error, a refusal, an
+answer cut off at the token limit, or the limit of steps. Nothing more is sent by itself, so
+that a row of messages is not sent to a service that is failing or after you stopped the agent
+to think. The line over the list then says "held". Press Enter in the empty field to send the
+next queued message, or write a new message: it goes behind the queued ones, and the first of
+them is sent. From then on the queue goes on as before.
+
+A queued message that carried a file or a selection has them as text when it is edited: the
+field then shows all of what was to be sent. A queued message with images cannot be edited; take
+it out and write it again.
+
+The limits: 32 messages can wait in one thread, the panel lists the first 4 and counts the
+rest, and the queue is kept for the run only, like the conversation.
+
+Notifications (below) are sent when the last queued message is done or the queue is held, not
+between one queued message and the next.
+
+### Notifications
+
+When a thread finishes its turn, stops on an error, or an external agent begins to wait for an
+answer, and Wye's window is not the active one, Wye tells you:
+
+- The window asks for attention: on macOS the Dock icon bounces once, elsewhere the taskbar
+  entry lights up until the window is active again.
+- On macOS, when Wye runs as `Wye.app` (`make app`), the system shows a notification with the
+  thread's name and what happened. macOS asks once whether Wye may show notifications; they
+  are then managed in System Settings > Notifications. Clicking one brings Wye to the front.
+
+This holds for every thread, also those not shown. Nothing is said while the window is the
+active one. `"ai.notify": false` turns it off.
+
+`"ai.notify_sound"` adds the system's alert sound on the same occasions: `"when_hidden"` only
+while the window is not the active one, `"always"` every time. The sound is macOS only.
+
+### Your messages and the agent's
+
+Your messages are in frames of the editor's background color, with a thin border; the agent's
+answers, tool lines and notes are on the panel's own background, without a frame. Each of your
+messages has a blank line more above it, so a turn starts where a frame is.
+
+### Editing a message you sent
+
+With Wye's own agent, a message already sent can be changed and sent again, as in Zed:
+
+| To | Do |
+| --- | --- |
+| Edit a message | Point at its frame and click **Edit** on its top edge, or right-click it and choose Edit Message. From the command palette, `agent-edit-message` edits your last message |
+| Send it again | Enter. The message takes the place of the old one: everything after it (answers, tool calls, later messages) leaves the thread, and the agent answers again from there |
+| Leave it as it was | Escape, or Cancel Editing in the context menu. The thread does not change |
+
+While a message is edited its frame is drawn in the accent color, what would be dropped is
+greyed, and a line over the field says `Editing · Enter resends · Esc cancels`. The field
+must be empty to start editing. The text put back in the field is all of what was sent, so a file
+that was attached is there as text. A turn under way is stopped when the edited message is sent;
+queued messages stay in the queue, behind it.
+
+Changes the agent proposed in the turns that are dropped stay in the editor, to review as
+before. A message with images cannot be edited. External agents (ACP) cannot take a turn back,
+so their messages cannot be edited: the frame does not light up and Edit Message says so.
+
+### Copying the conversation
+
+The text of the conversation can be selected with the mouse and copied:
+
+| To | Do |
+| --- | --- |
+| Select text | Drag over it. Past the top or the bottom of the list, the list scrolls |
+| Select a word, a whole message | Double-click, triple-click |
+| Extend the selection | Shift-click |
+| Copy the selection | Cmd+C, or Copy in the panel's context menu |
+| Copy one message | Right-click it, then Copy Message. Without a message under the pointer, or from the command palette, the agent's last answer is copied |
+| Copy the whole thread | Copy Thread in the panel's context menu |
+
+A selection is copied as the panel shows it: messages apart by a blank line, tool lines one under
+the other. Copy Thread writes Markdown: your messages under `## You`, the agent's under
+`## Agent`, tool calls as a list (a failed one marked `(failed)`), what an external agent thinks
+aloud as a quote, errors after `**Error:**`.
+
+Cmd+C copies the selection of the conversation when there is one, and otherwise what is selected
+in the message box. A click in the message box, or showing another thread, drops the selection.
 
 ### Adding context to a message
 
@@ -115,6 +220,15 @@ Proposed changes stay when you start a new thread.
 | `agent-send` | Enter (in the field) | | Send the message |
 | `newline` | Shift+Enter (in the field) | | A new line in the message |
 | `agent-stop` | Ctrl+C (in the field) | Panel context menu: Stop | Stop the agent's turn |
+| `agent-copy` | Cmd+C (in the panel) | Panel context menu: Copy | Copy the selected text of the conversation, or else of the message box |
+| `agent-copy-message` | | Panel context menu: Copy Message | Copy the message under the pointer, or the agent's last answer |
+| `agent-copy-thread` | | Panel context menu: Copy Thread | Copy the whole thread as Markdown |
+| `agent-edit-message` | | Panel context menu: Edit Message; Edit on a message's frame | Put a message you sent back into the field, to send it again in its place |
+| `agent-edit-cancel` | Escape (in the field) | Panel context menu: Cancel Editing | Stop editing a message sent; otherwise Escape's usual `cancel` |
+| `agent-queue-send-now` | Cmd+Enter (in the field) | Panel context menu: Send Next Queued Message Now | Stop the turn and send the first queued message |
+| `agent-queue-edit` | | Panel context menu: Edit Last Queued Message | Put the last queued message back into the field |
+| `agent-queue-remove` | | Panel context menu: Remove Last Queued Message | Take the last queued message out of the queue |
+| `agent-queue-clear` | | Panel context menu: Clear Queue | Throw away every queued message of the thread |
 | `agent-new-thread` | | Panel context menu: New Thread | Start a new thread |
 | `agent-next-thread` | | Panel context menu: Next Thread | Show the next thread |
 | `agent-rename-thread` | | Panel context menu: Rename Thread… | Rename the thread shown |
@@ -233,6 +347,13 @@ server or an agent.
         // Output tokens of one answer, 256..128000; a value outside keeps the default.
         // Default: 64000 for anthropic, 8192 for the others.
         "max_tokens": 64000,
+        // Tell you when a thread finishes or asks while Wye's window is not the active
+        // one: true or false. Default: true.
+        "notify": true,
+        // The system's alert sound when a thread finishes or asks: "never", "when_hidden"
+        // (only while the window is not the active one) or "always". Any other value means
+        // "never". Default: "never".
+        "notify_sound": "never",
     },
 
     // Ghost-text completions while typing. Default: true.
@@ -292,12 +413,21 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 - Tried only against scripted stand-ins of the model, MCP servers and external agents, not
   against the real services.
 - `curl` must be installed for `https://` addresses.
+- System notifications exist only on macOS and only when Wye runs as `Wye.app`; started from
+  a terminal, or on Linux, only the Dock icon or the taskbar entry asks for attention. The
+  alert sound is macOS only. Nothing is said while the window is active, even when the agent
+  panel is closed.
 - A completion is one line, only in files of the project.
 - The review cannot tell the agent's edits from your own made afterwards in the same file: both
   show as proposed changes until accepted. Proposed changes are kept for the run only.
 - A new file whose changes were all rejected stays open as an empty unsaved tab. The folders of
   a new file are made when its change is accepted.
 - The agent cannot delete or rename files, and cannot run anything.
-- The conversation cannot be selected or copied, and is not kept between runs.
+- The conversation is not kept between runs. Over it the pointer stays an arrow, not a text
+  cursor.
+- A queued message cannot be put into the turn under way: it waits for the turn to end, or
+  stops it (Send Now). Queued messages cannot be reordered, except by sending one now.
+- With an external agent, Send Now sends the message when the agent has answered that it
+  stopped; an agent that never answers keeps the message waiting.
 - An MCP tool call that never answers holds the turn until Stop.
 - The token speed of an external agent is always an estimate.

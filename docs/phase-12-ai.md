@@ -33,7 +33,9 @@ Without a key the panel says so and nothing is sent.
 | Cmd+Shift+A | Agent panel (also the spark in the status bar) |
 | Enter, Shift+Enter | In its field: send, a new line |
 | Ctrl+C | In its field: stop the agent's turn |
-| Escape | Back to the editor |
+| Cmd+Enter | In its field: stop the turn and send the first queued message now |
+| Cmd+C | In the panel: copy the selected text of the conversation (or of the field) |
+| Escape | In its field: stop editing a message sent; otherwise back to the editor |
 | Alt+Cmd+Y, Alt+Cmd+N | Accept, reject the proposed change at the cursor |
 | Tab, Escape | Take, dismiss a completion shown as ghost text |
 
@@ -41,7 +43,7 @@ The panel shows the conversation as it streams in, each tool call as one line wi
 running, done or failed. The panel is laid out as Zed's. The menu at the top (the agent's name,
 **Wye Agent** for the models of the settings) chooses who is asked: a model of the settings,
 another one by name, or an external agent; choosing starts a new thread. **+** at its right
-starts one too, and becomes **Stop** while the agent works. Add to Agent Thread, in the editor's
+starts one too; while the agent works, a button with a red square beside it stops the turn. Add to Agent Thread, in the editor's
 context menu, puts the selection (or the cursor's line) with its file and line numbers into the
 next message. A whole file goes the same way: dropped on the panel from the Finder, dragged there
 from the file tree (when the two are not tabs of the same dock), with Add to Agent Thread in the
@@ -51,7 +53,16 @@ project that does not fit goes by path instead (its chip says so): the message n
 the agent to read it with its tools. So does a file from outside the project with an external
 agent; Wye Agent cannot read those, and refuses one that does not fit. While a
 file is dragged over it the panel lights up. Each file or selection added shows as a chip over
-the text of the message box, with its name; its cross takes it out again.
+the text of the message box, with its name; its cross takes it out again. Each thread has its own
+message box: a draft and its chips stay with the thread they were written in.
+
+The person's messages are drawn in frames, as in Zed: the editor's background, a thin border,
+rounded corners, a margin inside, and a blank line more above each one; the agent's answers stay
+on the panel's background. With Wye Agent a frame lights up under the pointer and shows **Edit**
+on its top edge (also Edit Message in the context menu, `agent-edit-message`): the message goes
+back into the field, its frame turns the accent color and what came after it is greyed. Enter
+sends it in the old one's place, dropping everything after it from the transcript and from the
+conversation the model reads; Escape (`agent-edit-cancel`) leaves the thread as it was.
 
 The message box holds a row of controls under the text. At the right is the model in use; clicking
 it lists the models of that agent only. When an external agent offers a choice of models (the
@@ -104,12 +115,26 @@ Wye from asking Anthropic to answer with another model when the first declines; 
 default, for the agent only. An `env` value written `$NAME` is taken from Wye's own environment,
 so a server's token can come through `op run` as well.
 
+A thread that finishes, fails, or (an external agent) begins to wait for an answer while the
+window is not the active one is announced as Zed does: the Dock icon bounces or the taskbar
+entry lights up, and on macOS, run as `Wye.app`, the system shows a notification with the
+thread's name. `"notify": false` in `"ai"` turns that off; `"notify_sound"` (`"never"`,
+`"when_hidden"`, `"always"`) adds the system's alert sound.
+
 **What leaves the machine.** Whatever the agent's tools read goes to the provider named in
 `base_url`: file names, the files it opens, search results, and what is added to a message. A
 completion sends the text around the cursor (up to 6 KB before, 1 KB after) and the file's
 name. Files that the project's ignore rules leave out, where keys tend to live, are not read,
 searched, listed or completed in. An external agent is a program of its own: what it reads and
 where it sends it is up to it.
+
+A message sent while the agent works is queued. The queued messages are listed over the field,
+the first to go at the top; each goes when the turn before it has ended, one at a time. A row's
+arrow sends that message now (the turn under way is stopped), its cross takes it out, a click on
+it puts it back into the field. The panel's context menu has Send Next Queued Message Now, Edit
+Last Queued Message, Remove Last Queued Message and Clear Queue. After a turn that was stopped
+or ended in an error the queue is held: Enter in the empty field sends the next one. The user's
+view of it is in [documentation/ai-agent.md](../documentation/ai-agent.md).
 
 ## Design
 
@@ -132,6 +157,25 @@ where it sends it is up to it.
   a command.** Every path is confined to the project: no `..`, nothing in `.git`, no link that
   leads outside (the deepest existing folder is resolved), no ignored file. Requests that fail
   for a passing reason are tried three times, waiting as `retry-after` says.
+- **Copying** works on places in the transcript (`TranscriptPoint`: a note and a byte offset),
+  not on rows: the rows are wrapped again whenever the panel changes width or an answer streams
+  in, while a note only grows. Each row remembers its note and offset, so a click is turned into
+  a place by measuring the row's text, and the selection survives the rewrapping. A place in a
+  note that was taken back (an answer forgotten on a retry or a stop) is clamped, never followed.
+  The text itself is made by `transcript_text` and `transcript_markdown` in `src/ai`, headless
+  and tested.
+- **The queue** (`MessageQueue` in `agent.h`) is one type for both kinds of agent, owned by the
+  thread (`ai_agent_queue`, `acp_queue`), so the threads not shown drain theirs as they are
+  polled. `ai_agent_send` and `acp_prompt` always push; the first message is taken when the
+  agent is idle, and again at the end of `ai_agent_poll` or when the answer to
+  `session/prompt` arrives. A queued message is not in the conversation or the transcript
+  until then, so removing or editing one never touches what the model has read. A turn that
+  said an error, or was stopped, sets `held` instead of taking the next; sending or
+  `ai_agent_resume` / `acp_resume` clears it. Send now moves the message to the front and
+  stops the turn: at once for the built-in agent, and for an external one by `session/cancel`,
+  the message going when the prompt's answer comes back. The state of an external agent does
+  not pass through ready between two queued messages, so the notification of a finished turn
+  is said once, at the end of the queue.
 - **MCP** (`mcp.c`): servers over stdio, `initialize`, `tools/list`, `tools/call`. They are
   programs the person names in their own settings file; Wye has no per-project settings, so a
   repository cannot add one. Their tools are offered as `server__tool`.
@@ -151,7 +195,7 @@ where it sends it is up to it.
 
 ## Verification
 
-- `tests/test_ai.c` (22 tests, part of `make test`): URLs; the response parser on eight shapes
+- `tests/test_ai.c` (33 tests, part of `make test`): URLs; the response parser on eight shapes
   of response cut at every byte position and in every piece size, and on nineteen malformed
   ones; the limits on head, body, chunk line and trailers; server-sent events at every piece
   size; request text and curl configuration, with header values that try to add a line; the
@@ -162,20 +206,47 @@ where it sends it is up to it.
   retried, stop in mid-answer, a local model with a tool); path confinement, including a link
   out of the project; the tools; an MCP server (pages, odd names, environment, an error, a
   crash in mid-call); a fake external agent (read, permission granted and refused, write as a
-  proposal, writes outside refused, cancel).
+  proposal, writes outside refused, cancel); the queue by itself (order, copies of images,
+  the limit of 32), and with both kinds of agent: messages sent one after another as turns
+  end, held after a 400 and after a stop, resumed, a new message going behind the held ones,
+  removing and clearing, and send now giving up a turn that hangs; a message sent again in
+  place of an earlier one (`ai_agent_resend`: the transcript and the conversation cut there,
+  a turn that hangs given up, the queue kept behind it, the first message replaced); the text
+  copied from a
+  transcript (across notes, in either order, past the end, never inside a character) and the
+  thread as Markdown.
 - `fuzz/fuzz_http.c`: a response parsed whole, in pieces and a byte at a time gives the same
   status and body within the limit; chunked bodies come back as sent; events are the same
   however the stream is cut; any event through both providers' parsers leaves an answer that
   can be sent back as well-formed JSON; MCP lines, tool lists and results. It found one bug: a
   body's count went past its limit before the failure was reported.
 - `make smoke-agent`: the scenario above in the hidden app, plus a completion taken with Tab,
-  one typed over and one dismissed; four files compared with what is expected.
+  one typed over and one dismissed; four files compared with what is expected. The first
+  request is written while a slow answer comes in, so it reaches the model only through the
+  queue, and is left as a draft while another thread's field is emptied, so it is sent only if
+  each thread keeps its own; the second is queued behind a turn that never ends and sent now with Cmd+Enter, and
+  a third is taken out with `agent-queue-remove`. Copying: a drag over three notes is shown
+  selected (`selection.bmp`); the first message, selected with a triple click and copied with
+  Cmd+C, and the thread copied with Copy Thread, are pasted into a file that is then compared.
+  Editing: the pointer over a message shows its Edit button (`hover.bmp`), the last message is
+  edited (`editing.bmp`) and sent again as another one, and the thread copied afterwards has
+  the new message and its answer and not the old one.
 
 ## Limits
 
 - Not tried with the real Anthropic service, with a real local model, a real MCP server or a
   real external agent: only with the scripted fakes in `tests/`. The wire formats follow the
   published ones as of this writing.
+- Notifications: the rule for when one is due (`ai_watch_step`) and the two settings are
+  tested; that the Dock icon bounces, that macOS shows the notification and that the sound
+  plays was not shown by a machine and needs a person, with `Wye.app` in the background. A
+  system notification needs the application bundle, and macOS may refuse one that is not
+  signed. On Linux there is no notification and no sound, only the window's request for
+  attention.
+- The queue: a message cannot be put into the turn under way (no steering), and the queue is
+  not kept between runs. Clicking the rows of the list (arrow, cross, edit) was not shown by a
+  machine: the smoke test reaches the same code through the key and the actions. With an
+  external agent that never answers `session/cancel`, send now waits for ever, as Stop does.
 - `curl` has to be installed for `https://`. Looking up a host name for a plain `http://`
   address can stall its thread for as long as the resolver takes; stopping does not wait for it
   but the thread stays until then.
@@ -187,9 +258,16 @@ where it sends it is up to it.
 - A new file all of whose changes were rejected stays open as an empty unsaved tab. The folders
   of a new file are made when its change is accepted, not when it is saved.
 - An agent cannot delete or rename a file, and cannot run anything.
-- The conversation cannot be selected or copied, is not kept between runs, and is sent whole
-  with every request: a long thread ends when the model's context is full.
+- The conversation is not kept between runs, and is sent whole with every request: a long
+  thread ends when the model's context is full. Over the conversation the pointer stays an
+  arrow: there is no text cursor shape yet. Copy Message by right-click and Shift-click were
+  not shown by a machine, only through the same code as the actions.
 - A tool call of an MCP server that never answers holds the turn until Stop.
+- Editing a message sent: only with Wye Agent, since ACP has no way to take a turn back; not
+  for a message with images. Changes proposed in the turns dropped stay to review: they are not
+  undone. Tokens already spent stay counted. Clicking Edit was not shown by a machine (the smoke
+  test uses the action, which the button calls); its look was checked on the Metal renderer
+  only. The edited text goes into the field below, not into the frame itself as in Zed.
 - The model chosen in the panel lasts for the run; the settings file is not written.
 - The token speed of an external agent is always estimated, and its output count too unless
   it reports usage; Claude Code's adapter reports context and cost through `usage_update` only

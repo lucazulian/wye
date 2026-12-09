@@ -98,9 +98,9 @@ void outline_panel_draw(App *app, RectF area) {
     p->list = list;
     p->row_h = rh;
     if (!o || !p->rows.len) {
-        const char *why = !tab              ? "No file."
-                          : !o || !o->len   ? "No symbols in this file."
-                                            : "No symbol matches.";
+        const char *why = !tab            ? "No file."
+                          : !o || !o->len ? "No symbols in this file."
+                                          : "No symbol matches.";
         draw_text(r, app->ui_fonts, str_from_cstr(why), list.x + pad,
                   list.y + px(app, 4) + m.baseline, g_theme.dim, list.x, list.x + list.w);
         return;

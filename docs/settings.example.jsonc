@@ -143,64 +143,66 @@
     // configuration folder, or a theme from an installed extension.
     "theme": "wye-dark",
 
-    // Applied on top of the theme. Same shape as a theme file; every part is optional.
+    // Applied on top of the theme. "colors", "styles" and "icons" apply to every theme;
+    // an object named after a theme applies only to it, with its colors written directly
+    // by name (as Zed does), and wins. Every part is optional.
     // Colors: "#rgb", "#rrggbb" or "#rrggbbaa".
     "theme_overrides": {
         "colors": {
             // Interface
-            "background": "#1e2127",
-            "text": "#d7dae0",
-            "dim": "#5c6370",
-            "gutter_line": "#ffffff0f",
-            "scrollbar": "#ffffff38",
-            "panel": "#14171cf5",
-            "panel_border": "#ffffff24",
-            "good": "#66cc78",
-            "warn": "#e6bf59",
-            "bad": "#eb6161",
-            "selection": "#436bb38c",
-            "cursor": "#549eff",
-            "line_highlight": "#ffffff09",
-            "find_match": "#e6bf5947",
-            "find_current": "#f29933a6",
-            "bracket": "#ffffff29",
-            "inlay": "#738094",
-            "sidebar": "#191c21",
-            "tab_active": "#1e2127",
-            "tab_inactive": "#15181d",
-            "accent": "#549eff",
+            "background": "#282c33",
+            "text": "#acb2be",
+            "dim": "#878a98",
+            "gutter_line": "#363c46",
+            "scrollbar": "#c8ccd44c",
+            "panel": "#2f343e",
+            "panel_border": "#464b57",
+            "good": "#a1c181",
+            "warn": "#dec184",
+            "bad": "#d07277",
+            "selection": "#74ade83d",
+            "cursor": "#74ade8",
+            "line_highlight": "#2f343ebf",
+            "find_match": "#74ade866",
+            "find_current": "#e8af7466",
+            "bracket": "#555a6366",
+            "inlay": "#788ca6",
+            "sidebar": "#2f343e",
+            "tab_active": "#282c33",
+            "tab_inactive": "#2f343e",
+            "accent": "#74ade8",
             // Collaborators' cursors
-            "remote0": "#ed7399",
-            "remote1": "#73d199",
-            "remote2": "#f2b859",
-            "remote3": "#b38cf2",
-            "remote4": "#66ccd9",
-            "remote5": "#e6e673",
+            "remote0": "#be5046",
+            "remote1": "#a1c181",
+            "remote2": "#bf956a",
+            "remote3": "#b477cf",
+            "remote4": "#6eb4bf",
+            "remote5": "#dec184",
             // Edit predictions: behind added text, and over text that goes away
-            "prediction_added": "#66cc7840",
-            "prediction_removed": "#eb616140",
-            "diff_word_added": "#66cc7859",    // words changed inside an added line
-            "diff_word_removed": "#eb616159",  // and inside a removed one
+            "prediction_added": "#a1c18140",
+            "prediction_removed": "#d0727740",
+            "diff_word_added": "#2ea04859",    // words changed inside an added line
+            "diff_word_removed": "#78081bcc",  // and inside a removed one
             // Syntax
-            "syn_keyword": "#c678dd",
-            "syn_string": "#98c379",
-            "syn_comment": "#6b7280",
-            "syn_number": "#d19a66",
-            "syn_function": "#61afef",
-            "syn_type": "#e5c07b",
-            "syn_constant": "#d19a66",
-            "syn_property": "#e06c75",
-            "syn_operator": "#56b6c2",
-            "syn_punctuation": "#abb2bf",
-            "syn_escape": "#56b6c2",
-            "syn_label": "#e06c75",
-            "syn_tag": "#e06c75",
-            "syn_attribute": "#d19a66",
-            "syn_title": "#61afef",
-            "syn_emphasis": "#c678dd",
-            "syn_strong": "#e5c07b",
-            "syn_link": "#56b6c2",
-            "syn_literal": "#98c379",
+            "syn_keyword": "#b477cf",
+            "syn_string": "#a1c181",
+            "syn_comment": "#5d636f",
+            "syn_number": "#bf956a",
+            "syn_function": "#73ade9",
+            "syn_type": "#6eb4bf",
+            "syn_constant": "#dfc184",
+            "syn_property": "#d07277",
+            "syn_operator": "#6eb4bf",
+            "syn_punctuation": "#acb2be",
+            "syn_escape": "#878e98",
+            "syn_label": "#74ade8",
+            "syn_tag": "#74ade8",
+            "syn_attribute": "#74ade8",
+            "syn_title": "#d07277",
+            "syn_emphasis": "#74ade8",
+            "syn_strong": "#bf956a",
+            "syn_link": "#73ade9",
+            "syn_literal": "#a1c181",
         },
         // Only syn_* colors: "normal", "bold", "italic" or "bold italic".
         "styles": {
@@ -216,6 +218,10 @@
             "markdown": "#519aba",
             "src": "#61afef",
             "tests": "#98c379",
+        },
+        // Only while "theme" is "wye-dark": colors by name, "styles", "icons".
+        "wye-dark": {
+            "dim": "#808080",
         },
     },
 
@@ -304,6 +310,12 @@
         "refusal_fallback": true,               // default: true
         // 256..128000; a value outside keeps the default: 64000 (8192 for the others).
         "max_tokens": 64000,
+        // A notification when a thread finishes or asks while the window is not the
+        // active one; default: true
+        "notify": true,
+        // The alert sound then: "never" (default), "when_hidden" (only while the window is
+        // not the active one), "always"
+        "notify_sound": "never",
     },
     "inline_completions": true,                 // ghost-text completions; default: true
 

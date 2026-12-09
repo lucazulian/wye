@@ -11,6 +11,7 @@
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/base.h"
+#include "base/json.h"
 #include "base/str.h"
 #include "workspace/keycast.h"
 
@@ -68,22 +69,22 @@ typedef struct Settings {
     char ui_font[512];           // for everything around the text; empty: the same as the text
     f32 ui_font_size;            // points; 0: the same as the text
     char ui_font_features[256];
-    u8 cursor_shape;             // CursorShape
+    u8 cursor_shape; // CursorShape
     bool cursor_blink;
-    f32 cursor_width;            // points, of the bar
+    f32 cursor_width; // points, of the bar
     bool sidebar_right;
-    u8 panel_dock[PANEL_COUNT];  // DockSide of each panel
-    f32 ui_row_padding;          // points added to a line of text in lists, tabs and bars
-    f32 ui_radius;               // points, of rounded corners
+    u8 panel_dock[PANEL_COUNT]; // DockSide of each panel
+    f32 ui_row_padding;         // points added to a line of text in lists, tabs and bars
+    f32 ui_radius;              // points, of rounded corners
     bool line_numbers;
     bool highlight_current_line;
-    u8 show_whitespace;          // ShowWhitespace
+    u8 show_whitespace; // ShowWhitespace
     bool show_tab_bar;
     bool breadcrumbs;   // the file and the symbols around the cursor, under the tab bar
     bool sticky_scroll; // the headers of the scopes around the top line stay at the top
     bool show_status_bar;
     f32 scrollbar_width;         // points
-    bool scroll_invert_vertical;   // the wheel and the trackpad move the other way
+    bool scroll_invert_vertical; // the wheel and the trackpad move the other way
     bool scroll_invert_horizontal;
     u32 tab_width;
     u32 indent_width;
@@ -100,11 +101,11 @@ typedef struct Settings {
     bool inlay_hints;
     bool semantic_highlighting;
     bool download_language_servers;
-    bool file_icons; // in the file tree and the file finder
-    bool file_icon_colors; // each kind in a color of its own
-    bool inline_blame; // who wrote the line of the cursor
-    bool tab_icons;  // in the tabs as well
-    bool tree_indent_guides; // a vertical line under each open folder of the file tree
+    bool file_icons;            // in the file tree and the file finder
+    bool file_icon_colors;      // each kind in a color of its own
+    bool inline_blame;          // who wrote the line of the cursor
+    bool tab_icons;             // in the tabs as well
+    bool tree_indent_guides;    // a vertical line under each open folder of the file tree
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ReviewSettings review;
     char theme[64];
@@ -127,21 +128,59 @@ typedef Array(KeyBinding) Keymap;
 bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
 
 // Theme colors, in a fixed order shared with the application's Theme struct.
-#define THEME_COLORS(X)                                                                            \
-    X(background)                                                                                  \
-    X(text)                                                                                        \
-    X(dim)                                                                                         \
-    X(gutter_line)                                                                                 \
-    X(scrollbar)                                                                                   \
-    X(panel)                                                                                       \
-    X(panel_border) X(good) X(warn) X(bad) X(selection) X(cursor) X(line_highlight) X(find_match)  \
-        X(find_current) X(bracket) X(inlay) X(sidebar) X(tab_active) X(tab_inactive) X(accent)     \
-            X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5)                      \
-            X(prediction_added) X(prediction_removed) X(diff_word_added) X(diff_word_removed) X(syn_keyword)                               \
-                X(syn_string) X(syn_comment) X(syn_number) X(syn_function) X(syn_type)             \
-                    X(syn_constant) X(syn_property) X(syn_operator) X(syn_punctuation)             \
-                        X(syn_escape) X(syn_label) X(syn_tag) X(syn_attribute) X(syn_title)        \
-                            X(syn_emphasis) X(syn_strong) X(syn_link) X(syn_literal)
+// clang-format off
+#define THEME_COLORS(X)   \
+    X(background)         \
+    X(text)               \
+    X(dim)                \
+    X(gutter_line)        \
+    X(scrollbar)          \
+    X(panel)              \
+    X(panel_border)       \
+    X(good)               \
+    X(warn)               \
+    X(bad)                \
+    X(selection)          \
+    X(cursor)             \
+    X(line_highlight)     \
+    X(find_match)         \
+    X(find_current)       \
+    X(bracket)            \
+    X(inlay)              \
+    X(sidebar)            \
+    X(tab_active)         \
+    X(tab_inactive)       \
+    X(accent)             \
+    X(remote0)            \
+    X(remote1)            \
+    X(remote2)            \
+    X(remote3)            \
+    X(remote4)            \
+    X(remote5)            \
+    X(prediction_added)   \
+    X(prediction_removed) \
+    X(diff_word_added)    \
+    X(diff_word_removed)  \
+    X(syn_keyword)        \
+    X(syn_string)         \
+    X(syn_comment)        \
+    X(syn_number)         \
+    X(syn_function)       \
+    X(syn_type)           \
+    X(syn_constant)       \
+    X(syn_property)       \
+    X(syn_operator)       \
+    X(syn_punctuation)    \
+    X(syn_escape)         \
+    X(syn_label)          \
+    X(syn_tag)            \
+    X(syn_attribute)      \
+    X(syn_title)          \
+    X(syn_emphasis)       \
+    X(syn_strong)         \
+    X(syn_link)           \
+    X(syn_literal)
+// clang-format on
 
 enum {
 #define X(name) THEME_##name,
@@ -176,6 +215,14 @@ bool theme_builtin(ThemeSpec *t, Str name);
 // Colors are "#rgb", "#rrggbb" or "#rrggbbaa"; styles "normal", "bold",
 // "italic" or "bold italic". Every part is optional.
 bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error);
+// Applies the "theme_overrides" of the settings for the theme named theme. Like Zed, the
+// object can hold a part per theme name, with colors written directly in it:
+//   { "colors": {...}, "wye-dark": { "dim": "#dcdcdc", "styles": {...} } }
+// The parts outside any theme name apply to every theme, then the theme's own part. Color
+// names may also be written directly at the top. A value that is not valid, in any part,
+// leaves *t unchanged.
+bool theme_apply_overrides(ThemeSpec *t, const JsonValue *over, Str theme, Arena *arena,
+                           Str *error);
 const char *theme_color_name(u32 index);
 
 // $WYE_CONFIG_DIR, else $XDG_CONFIG_HOME/wye, else ~/.config/wye.

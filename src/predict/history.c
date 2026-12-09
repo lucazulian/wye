@@ -113,8 +113,8 @@ void history_edit(History *h, Str path, const Rope *before, const Rope *after, u
     u32 tail = lines > last_row + 1 ? lines - last_row - 1 : 0;
     bool far = h->open && (first_row > h->last_row + HISTORY_FAR_ROWS ||
                            h->last_row > first_row + HISTORY_FAR_ROWS);
-    if (h->open && (far || !str_eq(str_from_cstr(h->path), path) ||
-                    now_ms >= h->last_ms + HISTORY_IDLE_MS))
+    if (h->open &&
+        (far || !str_eq(str_from_cstr(h->path), path) || now_ms >= h->last_ms + HISTORY_IDLE_MS))
         history_break(h);
     if (!h->open) {
         h->open = true;

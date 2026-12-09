@@ -27,16 +27,18 @@
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
 #   make release    optimised build
-#   make format     clang-format the sources
+#   make format     clang-format the sources (the whole tree)
+#   make format-check  fail if lines changed since BASE (default main) are not clang-formatted
 #   make clean
 
 FUZZ_SECONDS ?= 30
 DURATION ?= 3600
 FILE ?= .
+BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format clean
+.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-ext smoke-db pg lsp dap predict servers app run format format-check clean
 
 all: debug
 
@@ -303,6 +305,8 @@ smoke-agent: debug
 	@seq -f 'line %02g' 1 20 > $(AGENT_RUN)/project/a.txt
 	@printf 'alpha\nbeta\ngamma\n' > $(AGENT_RUN)/project/sub/b.txt
 	@printf 'int y = 0;\n' > $(AGENT_RUN)/project/code.c
+	@: > $(AGENT_RUN)/project/copied.txt
+	@: > $(AGENT_RUN)/project/edited.txt
 	@sed "s|@DIR@|$(AGENT_RUN)|" tests/app/agent.script > $(AGENT_RUN)/script
 	@build/debug/fake_model --stay --port-file $(AGENT_RUN)/port > /dev/null & model=$$!; \
 	trap "kill $$model" EXIT; \
@@ -316,6 +320,15 @@ smoke-agent: debug
 		| cmp - $(AGENT_RUN)/project/a.txt
 	@printf 'alpha\nbeta, improved\ngamma\n' | cmp - $(AGENT_RUN)/project/sub/b.txt
 	@printf 'a new file\nby the agent\n' | cmp - $(AGENT_RUN)/project/c.txt
+	@head -1 $(AGENT_RUN)/project/copied.txt | grep -qx 'slow'
+	@test "$$(tail -n +2 $(AGENT_RUN)/project/copied.txt | head -n 11)" = \
+		"$$(printf '## You\n\nslow\n\n## Agent\n\nslowly does it\n\n## You\n\nedit three')" \
+		|| { echo "smoke-agent: the copied thread is not as expected"; exit 1; }
+	@grep -qx 'Done: three files changed.' $(AGENT_RUN)/project/copied.txt
+	@grep -qx 'say hello' $(AGENT_RUN)/project/edited.txt \
+		&& grep -q '^Hello, w' $(AGENT_RUN)/project/edited.txt \
+		&& test -z "$$(grep 'edit again' $(AGENT_RUN)/project/edited.txt)" \
+		|| { echo "smoke-agent: the edited message did not take the old one's place"; exit 1; }
 	@printf 'int y = 0;\nint x = 1 + 42;\nint z = 2 +' | cmp - $(AGENT_RUN)/project/code.c \
 		&& echo "smoke-agent: ok"
 
@@ -476,6 +489,19 @@ run: release
 
 format:
 	clang-format -i $$(find src tests fuzz -name '*.c' -o -name '*.h')
+
+# Only the lines changed since BASE, uncommitted changes included: the tree is not formatted
+# uniformly, so checking whole files would report lines nobody touched. Needs git-clang-format,
+# which comes with clang-format.
+format-check:
+	@out=$$(git clang-format --diff --extensions c,h $(BASE) -- src tests fuzz 2>&1); status=$$?; \
+	case "$$out" in \
+	*"diff --git"*) echo "$$out"; \
+		echo "Lines changed since $(BASE) are not formatted. Fix them with:"; \
+		echo "    git clang-format $(BASE) -- src tests fuzz"; exit 1;; \
+	esac; \
+	if [ $$status -ne 0 ]; then echo "$$out"; exit $$status; fi; \
+	echo "Lines changed since $(BASE) are formatted."
 
 clean:
 	rm -rf build compile_commands.json

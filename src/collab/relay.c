@@ -27,7 +27,7 @@ typedef struct Conn {
     RelayMsg hello;
     u8 nonce[32];
     Room *room;
-    u32 id;      // of a guest in its room
+    u32 id; // of a guest in its room
     ByteBuf in, out;
     usize out_pos;
     u64 since_ns, heard_ns, moved_ns;
@@ -209,8 +209,8 @@ static bool conn_message(Relay *r, Conn *c, const RelayMsg *m) {
     case CONN_OPEN:
         if (!c->room) return false;
         if (c->room->host == c) {
-            Conn *g = m->type == RL_HOST_DATA || m->type == RL_KICK ? room_guest(c->room, m->conn)
-                                                                    : NULL;
+            Conn *g =
+                m->type == RL_HOST_DATA || m->type == RL_KICK ? room_guest(c->room, m->conn) : NULL;
             if (m->type == RL_HOST_DATA) {
                 // For a guest that has just left: the host will hear of it.
                 if (g) conn_put(g, &(RelayMsg){.type = RL_DATA, .data = m->data, .len = m->len});
@@ -356,7 +356,8 @@ void relay_step(Relay *r, int timeout_ms) {
         }
         if (r->polls.items[1].revents) {
             int fd;
-            while (r->conns.len < r->cfg.max_connections && (fd = socket_accept(r->listen_fd)) >= 0) {
+            while (r->conns.len < r->cfg.max_connections &&
+                   (fd = socket_accept(r->listen_fd)) >= 0) {
                 Conn *c = calloc(1, sizeof *c);
                 ASSERT(c);
                 c->fd = fd;

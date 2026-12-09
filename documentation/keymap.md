@@ -539,6 +539,9 @@ context, an earlier row wins over a later one with the same key.
 | `enter` | `agent-send` |  |
 | `shift-enter` | `newline` |  |
 | `ctrl-c` | `agent-stop` |  |
+| `cmd-enter` | `agent-queue-send-now` | Stops the turn and sends the first queued message |
+| `cmd-c` | `agent-copy` | The conversation's selection, or else the message box's |
+| `escape` | `agent-edit-cancel` | Stops editing a message sent; otherwise `cancel` |
 
 ### extensions
 

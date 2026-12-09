@@ -1,7 +1,10 @@
 // The parts of the macOS platform layer SDL does not cover: the menu bar, the
-// Trash and the Finder. The only Objective-C in Wye.
+// Trash and the Finder, and the settings of the Metal layer. Objective-C,
+// like the Metal renderer and nothing else.
 #import <Cocoa/Cocoa.h>
 #import <ImageIO/ImageIO.h>
+#import <QuartzCore/CAMetalLayer.h>
+#import <UserNotifications/UserNotifications.h>
 
 // Foundation has its own MIN and MAX; Wye's are the same.
 #undef MIN
@@ -255,4 +258,39 @@ u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height) {
         if (image) CGImageRelease(image);
         return out;
     }
+}
+
+void cocoa_layer_set_vsync(void *layer, bool vsync) {
+    ((__bridge CAMetalLayer *)layer).displaySyncEnabled = vsync;
+}
+
+void cocoa_notify(const char *title, const char *body) {
+    @autoreleasepool {
+        // The notification centre throws for a program that is not in a bundle.
+        if (![[NSBundle mainBundle] bundleIdentifier]) return;
+        NSString *t = [NSString stringWithUTF8String:title];
+        NSString *b = [NSString stringWithUTF8String:body];
+        if (!t || !b) return;
+        UNUserNotificationCenter *center = [UNUserNotificationCenter currentNotificationCenter];
+        // The first call is what makes the system ask the person; later ones only
+        // report what they chose.
+        [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
+                              completionHandler:^(BOOL granted, NSError *error) {
+                                  if (!granted || error) return;
+                                  UNMutableNotificationContent *content =
+                                      [[UNMutableNotificationContent alloc] init];
+                                  content.title = t;
+                                  content.body = b;
+                                  UNNotificationRequest *request = [UNNotificationRequest
+                                      requestWithIdentifier:[[NSUUID UUID] UUIDString]
+                                                    content:content
+                                                    trigger:nil];
+                                  [center addNotificationRequest:request
+                                           withCompletionHandler:nil];
+                              }];
+    }
+}
+
+void cocoa_beep(void) {
+    NSBeep();
 }

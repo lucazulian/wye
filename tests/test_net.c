@@ -49,8 +49,8 @@ TEST(crypto_x25519_rfc7748) {
         memcpy(u, k, 32);
         memcpy(k, out, 32);
         if (i == 0)
-            CHECK(is_hex(k, 32,
-                         "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"));
+            CHECK(
+                is_hex(k, 32, "422c8e7a6227d7bca1350b3e2bb7279f7897b87bb6854b783c60e80311ae3079"));
     }
     CHECK(is_hex(k, 32, "684cf59ba83309552800ef566f2f4d3c1c3887c49360e3875f2eb94d99532c51"));
     // Diffie-Hellman, section 6.1.
@@ -592,8 +592,8 @@ static void check_same_texts(World *w) {
 
 static Session *start_guest(World *w, const char *name, const Invitation *inv,
                             const char *password) {
-    Session *s = session_new(
-        &(SessionConfig){.invitation = *inv, .name = name, .password = password});
+    Session *s =
+        session_new(&(SessionConfig){.invitation = *inv, .name = name, .password = password});
     session_debug_fast_retry(s);
     return s;
 }
@@ -623,7 +623,8 @@ static void world_start(World *w, const char *password, bool guests_read_only) {
                                                    .lsp = project_lsp}});
     session_debug_fast_retry(w->host);
     SessionFile files[FILES + 1] = {{S("src"), true}};
-    for (int i = 0; i < FILES; i++) files[i + 1] = (SessionFile){str_from_cstr(w->project.path[i]), false};
+    for (int i = 0; i < FILES; i++)
+        files[i + 1] = (SessionFile){str_from_cstr(w->project.path[i]), false};
     session_set_files(w->host, files, FILES + 1, false);
     WAIT_FOR(w, session_state(w->host) == SESSION_ONLINE);
 }
@@ -741,7 +742,8 @@ TEST(session_shares_a_project_through_a_relay) {
     session_save(w.guest[0].s, w.guest[0].buf[0]);
     WAIT_FOR(&w, w.guest[0].saved_ok == 1);
     ArenaMark scratch = scratch_begin(NULL);
-    CHECK_STR(str_from_cstr(w.project.disk[0]), rope_to_str(buf_text(w.guest[0].buf[0]), scratch.arena));
+    CHECK_STR(str_from_cstr(w.project.disk[0]),
+              rope_to_str(buf_text(w.guest[0].buf[0]), scratch.arena));
     scratch_end(scratch);
     WAIT_FOR(&w, !session_buffer_dirty(w.guest[1].s, w.guest[1].buf[0]));
     w.project.refuse_save = true;
@@ -936,7 +938,10 @@ TEST(session_host_drops_what_a_guest_may_not_send) {
     u32 len = buf_len(project.buf[0]);
     for (int pass = 0; pass < 3; pass++) {
         // 0: an edit signed by another replica; 1: read-only; 2: allowed.
-        const Operation *op = buf_edit(pass == 0 ? other : pass == 1 ? watcher : mine, 0, 0, S("x"));
+        const Operation *op = buf_edit(pass == 0   ? other
+                                       : pass == 1 ? watcher
+                                                   : mine,
+                                       0, 0, S("x"));
         if (pass == 1) session_set_read_only(host, SESSION_FIRST_GUEST, true);
         if (pass == 2) session_set_read_only(host, SESSION_FIRST_GUEST, false);
         array_clear(&m);
@@ -982,8 +987,8 @@ TEST(session_refuses_the_wrong_secret_and_password) {
     w.guest[1].s = NULL;
     WAIT_FOR(&w, session_state(w.guest[0].s) == SESSION_ENDED);
     // A second host cannot take the room of the first.
-    Session *thief = session_new(&(SessionConfig){
-        .host = true, .invitation = bad, .name = "thief", .password = "right"});
+    Session *thief = session_new(
+        &(SessionConfig){.host = true, .invitation = bad, .name = "thief", .password = "right"});
     for (int i = 0; i < 4000 && session_state(thief) != SESSION_ENDED; i++) {
         session_poll(thief);
         world_poll(&w);

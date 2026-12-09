@@ -11,12 +11,12 @@
 #include <sys/types.h>
 
 typedef struct AiSpawn {
-    char *const *argv;   // ends with NULL; argv[0] is looked up in the PATH
-    char *const *env;    // "NAME=value", ends with NULL; may be NULL
-    const char *cwd;     // may be NULL
-    const char *log;     // where stderr goes when it is not piped; NULL: nowhere
-    bool pipe_stderr;    // err_fd reads the child's stderr
-    bool extra_input;    // extra_fd writes to the child's descriptor 3
+    char *const *argv; // ends with NULL; argv[0] is looked up in the PATH
+    char *const *env;  // "NAME=value", ends with NULL; may be NULL
+    const char *cwd;   // may be NULL
+    const char *log;   // where stderr goes when it is not piped; NULL: nowhere
+    bool pipe_stderr;  // err_fd reads the child's stderr
+    bool extra_input;  // extra_fd writes to the child's descriptor 3
 } AiSpawn;
 
 typedef struct AiChild {
@@ -35,8 +35,8 @@ int ai_reap(pid_t pid, u32 grace_ms);
 
 // A child talked to over stdin and stdout through a Channel.
 typedef struct AiProcess AiProcess;
-AiProcess *ai_process_start(char *const argv[], char *const env[], const char *cwd,
-                            const char *log, void (*wake)(void *user), void *user);
+AiProcess *ai_process_start(char *const argv[], char *const env[], const char *cwd, const char *log,
+                            void (*wake)(void *user), void *user);
 Channel *ai_process_channel(AiProcess *p);
 void ai_process_stop(AiProcess *p, u32 grace_ms);
 

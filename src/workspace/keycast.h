@@ -34,16 +34,16 @@ extern const char *const k_keycast_positions[KEYCAST_POSITION_COUNT]; // "bottom
 
 typedef struct KeycastSettings {
     bool show;
-    u8 mode;     // KeycastMode
-    u8 position; // KeycastPosition
-    bool mouse;  // mouse clicks too
-    bool mac;    // macOS symbols (⌃⌥⇧⌘) rather than "Ctrl+Alt+Shift+Super+"
-    f32 margin_x, margin_y;  // points from the window's edges
-    f32 font_size;           // points
-    f32 fade_delay;          // seconds a bubble stays after its last key
-    f32 fade_duration;       // seconds it takes to fade out
-    f32 keystroke_delay;     // a pause longer than this starts a new bubble
-    u32 background, text;    // 0xRRGGBBAA
+    u8 mode;                // KeycastMode
+    u8 position;            // KeycastPosition
+    bool mouse;             // mouse clicks too
+    bool mac;               // macOS symbols (⌃⌥⇧⌘) rather than "Ctrl+Alt+Shift+Super+"
+    f32 margin_x, margin_y; // points from the window's edges
+    f32 font_size;          // points
+    f32 fade_delay;         // seconds a bubble stays after its last key
+    f32 fade_duration;      // seconds it takes to fade out
+    f32 keystroke_delay;    // a pause longer than this starts a new bubble
+    u32 background, text;   // 0xRRGGBBAA
 } KeycastSettings;
 
 void keycast_settings_default(KeycastSettings *s);
