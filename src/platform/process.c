@@ -4,9 +4,12 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
 #include <pthread.h>
 #include <signal.h>
+#include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
 #ifdef __APPLE__
@@ -261,4 +264,100 @@ int process_stop(Process *p, u32 grace_ms) {
     }
     free(p);
     return gone && status != -1 && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+}
+
+int process_capture(char *const argv[], char *out, usize cap, usize *len, char *err, usize err_cap,
+                    u32 timeout_ms) {
+    *len = 0;
+    if (err_cap) err[0] = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *program = process_find(scratch.arena, argv[0]);
+    char **env = process_environment(scratch.arena, NULL, NULL);
+    if (!program) {
+        scratch_end(scratch);
+        if (err_cap) snprintf(err, err_cap, "%s is not installed", argv[0]);
+        return -1;
+    }
+    int o[2], e[2];
+    process_lock();
+    if (!make_pipe(o)) {
+        process_unlock();
+        scratch_end(scratch);
+        return -1;
+    }
+    if (!make_pipe(e)) {
+        close_pipe(o);
+        process_unlock();
+        scratch_end(scratch);
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        int nul = open("/dev/null", O_RDONLY);
+        if (nul >= 0) dup2(nul, 0);
+        struct sigaction dfl = {0};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGPIPE, &dfl, NULL);
+        if (dup2(o[1], 1) >= 0 && dup2(e[1], 2) >= 0) execve(program, argv, env);
+        _exit(127);
+    }
+    process_unlock();
+    close(o[1]);
+    close(e[1]);
+    scratch_end(scratch);
+    if (pid < 0) {
+        close(o[0]);
+        close(e[0]);
+        return -1;
+    }
+    fcntl(o[0], F_SETFL, fcntl(o[0], F_GETFL) | O_NONBLOCK);
+    fcntl(e[0], F_SETFL, fcntl(e[0], F_GETFL) | O_NONBLOCK);
+    usize err_len = 0;
+    bool open_out = true, open_err = true, failed = false;
+    u64 deadline = os_now_ns() + (u64)timeout_ms * 1000000ull;
+    while ((open_out || open_err) && !failed) {
+        u64 now = os_now_ns();
+        if (now >= deadline) {
+            failed = true;
+            break;
+        }
+        struct pollfd p[2] = {{open_out ? o[0] : -1, POLLIN, 0}, {open_err ? e[0] : -1, POLLIN, 0}};
+        int n = poll(p, 2, (int)MIN((deadline - now) / 1000000 + 1, 1000));
+        if (n < 0 && errno != EINTR) failed = true;
+        if (n <= 0) continue;
+        if (open_out && p[0].revents) {
+            if (*len == cap) {
+                failed = true; // more than a secret should be
+                break;
+            }
+            ssize_t got = read(o[0], out + *len, cap - *len);
+            if (got > 0)
+                *len += (usize)got;
+            else if (got == 0 || (errno != EAGAIN && errno != EINTR))
+                open_out = false;
+        }
+        if (open_err && p[1].revents) {
+            char buf[256];
+            ssize_t got = read(e[0], buf, sizeof buf);
+            if (got > 0) {
+                usize take = MIN((usize)got, err_cap > err_len + 1 ? err_cap - err_len - 1 : 0);
+                memcpy(err + err_len, buf, take);
+                err_len += take;
+                if (err_cap) err[err_len] = 0;
+            } else if (got == 0 || (errno != EAGAIN && errno != EINTR)) {
+                open_err = false;
+            }
+        }
+    }
+    close(o[0]);
+    close(e[0]);
+    int status = 0;
+    if (failed) {
+        kill(pid, SIGKILL);
+        waitpid(pid, &status, 0);
+        return -1;
+    }
+    while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {
+    }
+    return WIFEXITED(status) ? WEXITSTATUS(status) : -1;
 }

@@ -11,6 +11,7 @@
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/base.h"
+#include "base/json.h"
 #include "base/str.h"
 #include "workspace/keycast.h"
 
@@ -26,6 +27,62 @@ typedef enum ShowWhitespace {
     WHITESPACE_ALL,
 } ShowWhitespace;
 
+// What "current_line_highlight" lights on the cursor's line: its number, its band, or both.
+typedef enum LineHighlight {
+    LINE_HIGHLIGHT_NONE = 0,
+    LINE_HIGHLIGHT_GUTTER = 1, // the line number
+    LINE_HIGHLIGHT_LINE = 2,   // the band behind the text
+    LINE_HIGHLIGHT_ALL = 3,
+} LineHighlight;
+
+// When a tab shows its cross ("tabs": { "close_button" }).
+typedef enum TabCloseButton { TAB_CLOSE_ALWAYS, TAB_CLOSE_HOVER, TAB_CLOSE_HIDDEN } TabCloseButton;
+
+// Where the active tab of the focused pane has its accent line ("tabs": { "indicator" }).
+typedef enum TabIndicator {
+    TAB_INDICATOR_TOP,
+    TAB_INDICATOR_BOTTOM,
+    TAB_INDICATOR_NONE
+} TabIndicator;
+
+// Which side of a tab its cross is on ("tabs": { "close_position" }).
+typedef enum TabClosePosition { TAB_CLOSE_RIGHT, TAB_CLOSE_LEFT } TabClosePosition;
+
+// How far the text scrolls past its last line ("scroll_beyond_last_line").
+typedef enum ScrollBeyond {
+    SCROLL_BEYOND_ONE_PAGE, // until the last line is at the top
+    SCROLL_BEYOND_OFF,      // until the last line is at the bottom
+    SCROLL_BEYOND_MARGIN,   // "vertical_scroll_margin" lines past the bottom
+} ScrollBeyond;
+
+// When the scroll bars of editors and terminals show ("scrollbar": { "show" }).
+typedef enum ScrollbarShow { SCROLLBAR_AUTO, SCROLLBAR_NEVER } ScrollbarShow;
+
+// Which theme "theme" picks: one by name, or one of two by the light or dark mode.
+typedef enum ThemeMode {
+    THEME_MODE_FIXED,  // "theme": "name"
+    THEME_MODE_SYSTEM, // the system's appearance chooses between "light" and "dark"
+    THEME_MODE_LIGHT,
+    THEME_MODE_DARK,
+} ThemeMode;
+
+// The cursor of terminals when the program in them asks for none ("terminal": { "cursor_shape" }).
+typedef enum TermCursorSetting {
+    TERM_CURSOR_BLOCK,
+    TERM_CURSOR_BAR,
+    TERM_CURSOR_UNDERLINE,
+    TERM_CURSOR_HOLLOW
+} TermCursorSetting;
+
+// A font of its own for one part of the window. Empty and 0: the one that part follows,
+// the interface font for tabs, the file tree and the status bar, the text font for terminals.
+typedef struct AreaFont {
+    char font[512]; // a family name or a path
+    f32 size;       // points; 0 for the size followed
+} AreaFont;
+
+#define WRAP_GUIDES_MAX 8
+
 // Where a panel goes, from "panel_positions". DOCK_DEFAULT: the side panels
 // go where "sidebar_position" says, the terminal below the editors.
 typedef enum DockSide { DOCK_DEFAULT, DOCK_LEFT, DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM } DockSide;
@@ -40,10 +97,51 @@ enum {
     PANEL_AGENT,
     PANEL_EXTENSIONS,
     PANEL_OUTLINE,
+    PANEL_DATABASE,
     PANEL_TERMINAL,
     PANEL_COUNT
 };
 extern const char *const k_panel_names[PANEL_COUNT]; // the keys of "panel_positions"
+
+// "review": how changes are compared and shown in a review (Ctrl+Shift+D, review-open).
+typedef struct ReviewSettings {
+    char base[200];        // what review-open offers first: "head", "merge-base" or a ref
+    char base_branch[200]; // for "merge-base"; empty: the remote's HEAD, else main, else master
+    u32 context;           // unchanged lines shown around a change, 0..20
+    bool word_diff;        // words changed inside a line
+    bool ignore_whitespace;
+    bool collapse_reviewed; // a file marked reviewed folds to its header
+    bool file_list;         // the list of files beside the diff
+    bool comments;
+    bool guide; // the steps of the guide are written by the model of "ai"; else by folder
+} ReviewSettings;
+
+// "telemetry": what the editor measures about itself. Nothing leaves the machine.
+typedef struct TelemetrySettings {
+    bool metrics;     // latencies, counts and gauges, in memory for the session
+    bool diagnostics; // the event log, and crash and hang reports in the data folder
+    u32 hang_ms;      // the main thread busy this long is a hang; 0: no hang reports
+    bool status_bar;  // its button beside the CPU meter, while either is on
+} TelemetrySettings;
+
+// "containers": the Containers tab (phase 15).
+typedef enum ContainerActions {
+    CONTAINER_ACTIONS_ALL,     // every container may be changed
+    CONTAINER_ACTIONS_PROJECT, // those whose Compose working directory is inside the project
+    CONTAINER_ACTIONS_NONE,    // look only
+} ContainerActions;
+
+#define CONTAINERS_MASK_MAX 32
+typedef struct ContainersSettings {
+    char host[1024];       // "unix:///path"; empty: found (DOCKER_HOST, the context, sockets)
+    bool host_refused;     // the file asked for a host that is not unix://; the previous kept
+    bool stats;            // live CPU and memory on the cards
+    u32 stats_interval_ms; // 1000..30000
+    u8 actions;            // ContainerActions
+    bool show_stopped;     // stopped and exited containers are shown
+    char mask_env[CONTAINERS_MASK_MAX][64]; // names whose values are masked, without case
+    u32 mask_count;
+} ContainersSettings;
 
 typedef struct Settings {
     f32 font_size;  // points
@@ -54,22 +152,49 @@ typedef struct Settings {
     char ui_font[512];           // for everything around the text; empty: the same as the text
     f32 ui_font_size;            // points; 0: the same as the text
     char ui_font_features[256];
-    u8 cursor_shape;             // CursorShape
+    u8 cursor_shape; // CursorShape
     bool cursor_blink;
-    f32 cursor_width;            // points, of the bar
+    f32 cursor_width; // points, of the bar
     bool sidebar_right;
-    u8 panel_dock[PANEL_COUNT];  // DockSide of each panel
-    f32 ui_row_padding;          // points added to a line of text in lists, tabs and bars
-    f32 ui_radius;               // points, of rounded corners
+    u8 panel_dock[PANEL_COUNT]; // DockSide of each panel
+    f32 ui_row_padding;         // points added to a line of text in lists, tabs and bars
+    f32 ui_radius;              // points, of rounded corners
+    f32 border_width;           // points, of the lines between panes and around the docks
+    AreaFont tab_font;          // "tabs": { "font", "font_size" }
+    AreaFont tree_font;         // "file_tree": { "font", "font_size" }
+    AreaFont status_font;       // "status_bar": { "font", "font_size" }
+    AreaFont terminal_font;     // "terminal": { "font", "font_size" }
+    f32 terminal_line_height;   // times the size; 0: the text's
+    u8 terminal_cursor;         // TermCursorSetting, unless the program asks for a shape
+    u32 terminal_scrollback;    // lines kept above the screen of a new terminal
+    u8 tab_close_button;        // TabCloseButton
+    u8 tab_close_position;      // TabClosePosition
+    u8 tab_indicator;           // TabIndicator
+    bool tab_git_status;        // tab names in the colors of their git status
+    f32 tree_indent;            // points per level of the file tree; 0: two spaces
+    f32 active_pane_border;     // points of a line around the focused pane, when split
+    f32 inactive_pane_opacity;  // the other panes are drawn this opaque, 0.2..1
+    u32 wrap_guides[WRAP_GUIDES_MAX]; // columns of vertical lines in the text
+    u32 wrap_guide_count;
+    bool show_wrap_guides;
     bool line_numbers;
-    bool highlight_current_line;
-    u8 show_whitespace;          // ShowWhitespace
+    bool relative_line_numbers;   // distance from the cursor's line, which keeps its own number
+    u32 min_line_number_digits;   // the gutter is at least this many digits wide
+    bool gutter_folds;            // the mark of a folded line
+    bool gutter_runnables;        // the triangle of a test or main that can be run
+    bool git_gutter;              // the bars of lines changed since the last commit
+    u32 vertical_scroll_margin;   // lines kept between the cursor and the top or bottom
+    u32 horizontal_scroll_margin; // columns kept between the cursor and the left or right
+    u8 scroll_beyond_last_line;   // ScrollBeyond
+    u8 scrollbar_show;            // ScrollbarShow
+    u8 current_line_highlight;    // LineHighlight
+    u8 show_whitespace;           // ShowWhitespace
     bool show_tab_bar;
     bool breadcrumbs;   // the file and the symbols around the cursor, under the tab bar
     bool sticky_scroll; // the headers of the scopes around the top line stay at the top
     bool show_status_bar;
     f32 scrollbar_width;         // points
-    bool scroll_invert_vertical;   // the wheel and the trackpad move the other way
+    bool scroll_invert_vertical; // the wheel and the trackpad move the other way
     bool scroll_invert_horizontal;
     u32 tab_width;
     u32 indent_width;
@@ -86,14 +211,31 @@ typedef struct Settings {
     bool inlay_hints;
     bool semantic_highlighting;
     bool download_language_servers;
-    bool file_icons; // in the file tree and the file finder
-    bool file_icon_colors; // each kind in a color of its own
-    bool inline_blame; // who wrote the line of the cursor
-    bool tab_icons;  // in the tabs as well
-    bool tree_indent_guides; // a vertical line under each open folder of the file tree
+    bool file_icons;            // in the file tree and the file finder
+    bool file_icon_colors;      // each kind in a color of its own
+    bool inline_blame;          // who wrote the line of the cursor
+    bool tab_icons;             // in the tabs as well
+    bool tree_indent_guides;    // a vertical line under each open folder of the file tree
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
+    ReviewSettings review;
+    TelemetrySettings telemetry;
+    ContainersSettings containers;
+    // Left out of the project scan, in .gitignore syntax, one pattern per line; see
+    // PROJECT_DEFAULT_EXCLUSIONS.
+    char file_scan_exclusions[4096];
+    // Shown although a .gitignore hides them, in the same syntax; the exclusions still win.
+    char file_scan_inclusions[4096];
+    // The theme in use. With "theme": { "mode", "light", "dark" } it is the one of the two the
+    // mode picks, which the application writes here once it knows the system's appearance.
     char theme[64];
+    u8 theme_mode; // ThemeMode
+    char theme_light[64];
+    char theme_dark[64];
 } Settings;
+
+// The theme to use: s->theme, or for a mode the light or the dark one; dark_system tells what
+// the system's appearance is, for THEME_MODE_SYSTEM.
+const char *settings_theme_name(const Settings *s, bool dark_system);
 
 void settings_default(Settings *s);
 // Applies the keys present in json on top of *s.
@@ -112,21 +254,128 @@ typedef Array(KeyBinding) Keymap;
 bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
 
 // Theme colors, in a fixed order shared with the application's Theme struct.
-#define THEME_COLORS(X)                                                                            \
-    X(background)                                                                                  \
-    X(text)                                                                                        \
-    X(dim)                                                                                         \
-    X(gutter_line)                                                                                 \
-    X(scrollbar)                                                                                   \
-    X(panel)                                                                                       \
-    X(panel_border) X(good) X(warn) X(bad) X(selection) X(cursor) X(line_highlight) X(find_match)  \
-        X(find_current) X(bracket) X(inlay) X(sidebar) X(tab_active) X(tab_inactive) X(accent)     \
-            X(remote0) X(remote1) X(remote2) X(remote3) X(remote4) X(remote5)                      \
-            X(prediction_added) X(prediction_removed) X(syn_keyword)                               \
-                X(syn_string) X(syn_comment) X(syn_number) X(syn_function) X(syn_type)             \
-                    X(syn_constant) X(syn_property) X(syn_operator) X(syn_punctuation)             \
-                        X(syn_escape) X(syn_label) X(syn_tag) X(syn_attribute) X(syn_title)        \
-                            X(syn_emphasis) X(syn_strong) X(syn_link) X(syn_literal)
+// clang-format off
+#define THEME_COLORS(X)   \
+    X(background)         \
+    X(text)               \
+    X(dim)                \
+    X(gutter_line)        \
+    X(scrollbar)          \
+    X(panel)              \
+    X(panel_border)       \
+    X(good)               \
+    X(warn)               \
+    X(bad)                \
+    X(selection)          \
+    X(cursor)             \
+    X(line_highlight)     \
+    X(find_match)         \
+    X(find_current)       \
+    X(bracket)            \
+    X(inlay)              \
+    X(sidebar)            \
+    X(tab_active)         \
+    X(tab_inactive)       \
+    X(accent)             \
+    X(remote0)            \
+    X(remote1)            \
+    X(remote2)            \
+    X(remote3)            \
+    X(remote4)            \
+    X(remote5)            \
+    X(prediction_added)   \
+    X(prediction_removed) \
+    X(diff_word_added)    \
+    X(diff_word_removed)  \
+    X(syn_keyword)        \
+    X(syn_string)         \
+    X(syn_comment)        \
+    X(syn_number)         \
+    X(syn_function)       \
+    X(syn_type)           \
+    X(syn_constant)       \
+    X(syn_property)       \
+    X(syn_operator)       \
+    X(syn_punctuation)    \
+    X(syn_escape)         \
+    X(syn_label)          \
+    X(syn_tag)            \
+    X(syn_attribute)      \
+    X(syn_title)          \
+    X(syn_emphasis)       \
+    X(syn_strong)         \
+    X(syn_link)           \
+    X(syn_literal)        \
+    X(graph_background)  \
+    X(graph_dot)         \
+    X(graph_box0)        \
+    X(graph_box1)        \
+    X(graph_box2)        \
+    X(graph_box3)        \
+    X(graph_box4)        \
+    X(graph_box5)        \
+    X(link_database)     \
+    X(link_cache)        \
+    X(link_broker)       \
+    X(link_proxy)        \
+    X(link_other)        \
+    X(container_running) \
+    X(container_restarting)\
+    X(container_stopped) \
+    X(meter_cpu)         \
+    X(meter_memory)      \
+    THEME_DERIVED_COLORS(X)
+
+// Colors a theme may leave out: each one then takes the value of the color it is derived
+// from (k_derived in config.c), so a theme written before they existed keeps its look.
+#define THEME_DERIVED_COLORS(X)     \
+    X(tab_bar)                      \
+    X(tab_active_text)              \
+    X(tab_inactive_text)            \
+    X(tab_border)                   \
+    X(tab_indicator)                \
+    X(pane_divider)                 \
+    X(pane_focused_border)          \
+    X(sidebar_border)               \
+    X(tree_indent_guide)            \
+    X(tree_selection)               \
+    X(tree_open_file)               \
+    X(status_bar)                   \
+    X(status_bar_border)            \
+    X(status_bar_text)              \
+    X(popup)                        \
+    X(popup_border)                 \
+    X(gutter_background)            \
+    X(line_number)                  \
+    X(line_number_active)           \
+    X(whitespace)                   \
+    X(wrap_guide)                   \
+    X(git_added)                    \
+    X(git_modified)                 \
+    X(git_deleted)                  \
+    X(diagnostic_error)             \
+    X(diagnostic_warning)           \
+    X(diagnostic_info)              \
+    X(diagnostic_hint)              \
+    X(terminal_background)          \
+    X(terminal_foreground)          \
+    X(terminal_ansi_black)          \
+    X(terminal_ansi_red)            \
+    X(terminal_ansi_green)          \
+    X(terminal_ansi_yellow)         \
+    X(terminal_ansi_blue)           \
+    X(terminal_ansi_magenta)        \
+    X(terminal_ansi_cyan)           \
+    X(terminal_ansi_white)          \
+    X(terminal_ansi_bright_black)   \
+    X(terminal_ansi_bright_red)     \
+    X(terminal_ansi_bright_green)   \
+    X(terminal_ansi_bright_yellow)  \
+    X(terminal_ansi_bright_blue)    \
+    X(terminal_ansi_bright_magenta) \
+    X(terminal_ansi_bright_cyan)    \
+    X(terminal_ansi_bright_white)
+// clang-format on
 
 enum {
 #define X(name) THEME_##name,
@@ -144,6 +393,8 @@ typedef struct ThemeSpec {
     char name[64];
     u32 colors[THEME_COLOR_COUNT]; // 0xRRGGBBAA
     u8 styles[THEME_COLOR_COUNT];  // THEME_STYLE_*; 0 keeps the built-in style
+    // Which colors the theme, or the overrides, gave a value; theme_resolve derives the others.
+    bool named[THEME_COLOR_COUNT];
     // Colors of file icons by kind ("rust", "folder", "markdown"...) or by the
     // name of a folder ("src", "tests").
     struct {
@@ -161,7 +412,20 @@ bool theme_builtin(ThemeSpec *t, Str name);
 // Colors are "#rgb", "#rrggbb" or "#rrggbbaa"; styles "normal", "bold",
 // "italic" or "bold italic". Every part is optional.
 bool theme_load(ThemeSpec *t, Str json, Arena *arena, Str *error);
+// Applies the "theme_overrides" of the settings for the theme named theme. The
+// object can hold a part per theme name, with colors written directly in it:
+//   { "colors": {...}, "wye-dark": { "dim": "#dcdcdc", "styles": {...} } }
+// The parts outside any theme name apply to every theme, then the theme's own part. Color
+// names may also be written directly at the top. A value that is not valid, in any part,
+// leaves *t unchanged.
+bool theme_apply_overrides(ThemeSpec *t, const JsonValue *over, Str theme, Arena *arena,
+                           Str *error);
 const char *theme_color_name(u32 index);
+// Gives every derived color the theme did not name the value of the color it follows.
+// Call it once the theme file and the overrides are applied.
+void theme_resolve(ThemeSpec *t);
+// The color a derived color follows, or THEME_COLOR_COUNT for one every theme gives.
+u32 theme_color_parent(u32 index);
 
 // $WYE_CONFIG_DIR, else $XDG_CONFIG_HOME/wye, else ~/.config/wye.
 Str config_dir(Arena *arena);

@@ -3,6 +3,7 @@
 #include "base/utf8.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 typedef struct Part {
     u32 source; // index into sources
@@ -10,6 +11,7 @@ typedef struct Part {
     ExcerptKind kind;
     Anchor start, end; // lean outwards, so text typed at either end is inside
     u32 len;           // bytes shown
+    bool ranged;       // the text is the range [start, end] of the source
 } Part;
 
 typedef struct Source {
@@ -17,6 +19,7 @@ typedef struct Source {
     void *owner;
     usize seen;   // text edits already reflected
     bool touched; // edited through us: other excerpts may overlap
+    bool protect; // edits through us are refused
 } Source;
 
 typedef struct GroupPart {
@@ -54,7 +57,9 @@ static bool on_edit(void *user, u32 start, u32 end, Str text) {
         at += gap_len(m, i);
         if (start >= at && end <= at + p->len) {
             Source *s = &m->sources.items[p->source];
-            if (p->kind == EXCERPT_DELETED || buf_text_edit_count(s->buf) != s->seen) break;
+            if (p->kind == EXCERPT_DELETED || p->kind == EXCERPT_SPACE || s->protect ||
+                buf_text_edit_count(s->buf) != s->seen)
+                break;
             if (!buf_joins_transaction(m->buf) || !m->undo.len) {
                 Group fresh = {0};
                 array_push(&m->undo, fresh);
@@ -134,7 +139,7 @@ static void append(MultiBuffer *m, Part p, Buffer *buf, void *owner, Str text) {
     usize s = 0;
     while (s < m->sources.len && m->sources.items[s].buf != buf) s++;
     if (s == m->sources.len) {
-        Source fresh = {buf, owner, buf_text_edit_count(buf), false};
+        Source fresh = {buf, owner, buf_text_edit_count(buf), false, false};
         array_push(&m->sources, fresh);
     }
     p.source = (u32)s;
@@ -159,7 +164,8 @@ void multi_add(MultiBuffer *m, Buffer *buf, void *owner, u32 first, u32 last, Ex
     Part p = {.gap = gap,
               .kind = kind,
               .start = buf_anchor_at(buf, start, BIAS_LEFT),
-              .end = buf_anchor_at(buf, end, BIAS_RIGHT)};
+              .end = buf_anchor_at(buf, end, BIAS_RIGHT),
+              .ranged = true};
     ArenaMark scratch = scratch_begin(NULL);
     append(m, p, buf, owner, read_range(rope, scratch.arena, start, end));
     scratch_end(scratch);
@@ -172,6 +178,22 @@ void multi_add_deleted(MultiBuffer *m, Buffer *buf, void *owner, u32 row, Str te
            text);
 }
 
+void multi_protect(MultiBuffer *m, const Buffer *source) {
+    for (usize s = 0; s < m->sources.len; s++)
+        if (m->sources.items[s].buf == source) m->sources.items[s].protect = true;
+}
+
+void multi_add_space(MultiBuffer *m, Buffer *buf, void *owner, u32 rows, ExcerptGap gap) {
+    Anchor at = buf_anchor_at(buf, 0, BIAS_LEFT);
+    Part p = {.gap = gap, .kind = EXCERPT_SPACE, .start = at, .end = at};
+    ArenaMark scratch = scratch_begin(NULL);
+    rows = MAX(rows, 1);
+    char *text = arena_push(scratch.arena, rows, 1);
+    memset(text, '\n', rows - 1);
+    append(m, p, buf, owner, (Str){text, rows - 1});
+    scratch_end(scratch);
+}
+
 u32 multi_count(const MultiBuffer *m) {
     return (u32)m->parts.len;
 }
@@ -179,7 +201,8 @@ u32 multi_count(const MultiBuffer *m) {
 static Excerpt excerpt_of(const MultiBuffer *m, usize i, u32 start) {
     const Part *p = &m->parts.items[i];
     const Source *s = &m->sources.items[p->source];
-    return (Excerpt){s->buf, s->owner, p->gap, p->kind, start, start + p->len, source_offset(m, p)};
+    return (Excerpt){
+        s->buf, s->owner, p->gap, p->kind, start, start + p->len, source_offset(m, p), p->ranged};
 }
 
 Excerpt multi_excerpt(const MultiBuffer *m, u32 index) {
@@ -202,8 +225,8 @@ bool multi_to_source(const MultiBuffer *m, u32 offset, Excerpt *ex, u32 *out) {
     if (i < 0) return false;
     *ex = multi_excerpt(m, (u32)i);
     *out = ex->source_start;
-    if (offset < ex->start) return false;
-    if (ex->kind != EXCERPT_DELETED) *out += offset - ex->start;
+    if (offset < ex->start || ex->kind == EXCERPT_SPACE) return false;
+    if (ex->kind != EXCERPT_DELETED || ex->source_text) *out += offset - ex->start;
     *out = MIN(*out, buf_len(ex->source));
     return true;
 }
@@ -213,7 +236,8 @@ bool multi_from_source(const MultiBuffer *m, const Buffer *source, u32 offset, u
     for (usize i = 0; i < m->parts.len; i++) {
         const Part *p = &m->parts.items[i];
         at += gap_len(m, i);
-        if (m->sources.items[p->source].buf == source && p->kind != EXCERPT_DELETED) {
+        if (m->sources.items[p->source].buf == source && p->kind != EXCERPT_DELETED &&
+            p->kind != EXCERPT_SPACE) {
             u32 base = source_offset(m, p);
             if (offset >= base && offset <= base + p->len) {
                 *out = at + offset - base;
@@ -229,7 +253,7 @@ bool multi_from_source(const MultiBuffer *m, const Buffer *source, u32 offset, u
 // changing as little as possible.
 static bool refresh(MultiBuffer *m, usize i, u32 at) {
     Part *p = &m->parts.items[i];
-    if (p->kind == EXCERPT_DELETED) return false;
+    if (p->kind == EXCERPT_DELETED || p->kind == EXCERPT_SPACE) return false;
     Buffer *src = m->sources.items[p->source].buf;
     u32 start = source_offset(m, p), end = MAX(start, buf_anchor_offset(src, p->end));
     ArenaMark scratch = scratch_begin(NULL);
@@ -279,7 +303,7 @@ void multi_expand(MultiBuffer *m, u32 offset, u32 lines) {
     usize i = (usize)index;
     Part *p = &m->parts.items[i];
     Buffer *src = m->sources.items[p->source].buf;
-    if (p->kind == EXCERPT_DELETED) return;
+    if (p->kind == EXCERPT_DELETED || p->kind == EXCERPT_SPACE) return;
     const Rope *rope = buf_text(src);
     u32 start = source_offset(m, p), end = MAX(start, buf_anchor_offset(src, p->end));
     u32 top = rope_offset_to_point(rope, start).row, bottom = rope_offset_to_point(rope, end).row;
@@ -287,7 +311,7 @@ void multi_expand(MultiBuffer *m, u32 offset, u32 lines) {
     // Up to the neighbours from the same source, not into them.
     for (usize k = 0; k < m->parts.len; k++) {
         const Part *q = &m->parts.items[k];
-        if (k == i || q->source != p->source) continue;
+        if (k == i || q->source != p->source || q->kind == EXCERPT_SPACE) continue;
         u32 a = rope_offset_to_point(rope, source_offset(m, q)).row;
         u32 b = rope_offset_to_point(rope, buf_anchor_offset(src, q->end)).row;
         if (b < top) lo = MAX(lo, b + 1);
@@ -343,7 +367,9 @@ void multi_check(MultiBuffer *m) {
         const Part *p = &m->parts.items[i];
         Buffer *src = m->sources.items[p->source].buf;
         for (u32 k = 0; k < gap_len(m, i); k++) ASSERT(all.ptr[at++] == '\n');
-        if (p->kind != EXCERPT_DELETED) {
+        if (p->kind == EXCERPT_SPACE) {
+            for (u32 k = 0; k < p->len; k++) ASSERT(all.ptr[at + k] == '\n');
+        } else if (p->kind != EXCERPT_DELETED || p->ranged) {
             u32 start = source_offset(m, p), end = MAX(start, buf_anchor_offset(src, p->end));
             ASSERT(str_eq(read_range(buf_text(src), scratch.arena, start, end),
                           str_sub(all, at, at + p->len)));

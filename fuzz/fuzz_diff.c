@@ -70,6 +70,32 @@ static void check(Str old_text, Str new_text) {
     array_free(&hunks);
 }
 
+// Word spans are in order, apart, inside their line and never empty.
+static void check_spans(Str line, const DiffSpans *s) {
+    u32 end = 0;
+    for (usize i = 0; i < s->len; i++) {
+        ASSERT(s->items[i].start < s->items[i].end && s->items[i].end <= line.len);
+        ASSERT(i == 0 || s->items[i].start > end);
+        end = s->items[i].end;
+    }
+}
+
+static void check_words(Str a, Str b) {
+    DiffSpans x = {0}, y = {0};
+    if (diff_words(a, b, &x, &y)) {
+        check_spans(a, &x);
+        check_spans(b, &y);
+        ASSERT(!str_eq(a, b) || (x.len == 0 && y.len == 0));
+    } else {
+        ASSERT(x.len == 0 && y.len == 0);
+    }
+    array_free(&x);
+    array_free(&y);
+    DiffHunks h = {0};
+    diff_lines_ignoring_space(a, b, &h);
+    array_free(&h);
+}
+
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (size < 2) return 0;
@@ -81,6 +107,8 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Str new_text = {(const char *)data + cut, size - cut};
     check(old_text, new_text);
     check(old_text, old_text);
+    check_words(old_text, new_text);
+    check_words(old_text, old_text);
 
     // Random bytes rarely contain equal lines, so also diff the input folded
     // onto a few characters, where lines are short and repeat a lot.
@@ -91,6 +119,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     ASSERT(folded);
     for (usize i = 0; i < size; i++) folded[i] = letters[data[i] % letter_count];
     check((Str){folded, cut}, (Str){folded + cut, size - cut});
+    check_words((Str){folded, cut}, (Str){folded + cut, size - cut});
     free(folded);
     return 0;
 }

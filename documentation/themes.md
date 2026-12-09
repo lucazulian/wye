@@ -1,0 +1,448 @@
+# Themes
+
+A theme gives Wye its colors: the interface, the text, and syntax highlighting. Wye has two
+built-in themes. You can write your own as a JSON file, take one from an extension, or change
+a few colors of any theme from `settings.json`.
+
+## Choosing a theme
+
+Set `theme` in `settings.json` (see [Settings](settings.md)):
+
+```jsonc
+"theme": "wye-light"
+```
+
+| Value | Theme |
+| --- | --- |
+| `"wye-dark"` | The built-in dark theme (the default), with the colors of One Dark |
+| `"wye-light"` | The built-in light theme |
+| Any other name | The file `themes/NAME.json` in the configuration folder; if there is no such file, a theme of that name from an installed extension (see [Extensions](extensions.md)) |
+
+There is no theme picker: the theme changes when the settings are saved. A name that is found
+nowhere leaves the colors of `wye-dark`, and the status bar says `theme "NAME" not found`.
+
+### Light and dark
+
+`theme` can also name two themes, one for each appearance:
+
+```jsonc
+"theme": {
+    "mode": "system",      // "system", "light" or "dark"; default: "system"
+    "light": "wye-light",  // any name `theme` accepts; default: "wye-light"
+    "dark": "wye-dark",    // default: "wye-dark"
+}
+```
+
+| `mode` | Theme used |
+| --- | --- |
+| `"system"` | `dark` while the system's appearance is dark, `light` otherwise. It changes as soon as the system switches, without saving the settings. When the system does not say, `dark` |
+| `"light"` | Always `light` |
+| `"dark"` | Always `dark` |
+
+The theme chosen is the one `theme_overrides` parts by theme name apply to. An unknown `mode`
+counts as `"system"`. Writing `theme` as a name again leaves the mode.
+
+## Theme files
+
+A theme file is `themes/NAME.json` in the configuration folder, so `~/.config/wye/themes/dusk.json`
+is chosen with `"theme": "dusk"`. It is JSON with comments and trailing commas allowed, and
+has up to four keys, all optional, though at least one of `colors`, `styles` and `icons` must
+be there:
+
+```jsonc
+// ~/.config/wye/themes/dusk.json
+{
+    "name": "Dusk",            // a label; the file name is what "theme" uses
+    "colors": {
+        "background": "#1b1d26",
+        "text": "#d8dae6",
+        "selection": "#5a6ad040",
+        "syn_keyword": "#c792ea",
+        "syn_comment": "#676e95",
+    },
+    "styles": {
+        "syn_keyword": "bold",
+        "syn_comment": "italic",
+    },
+    "icons": {
+        "rust": "#dea584",     // a kind of file
+        "folder": "#8a9cc6",   // every folder
+        "src": "#82aaff",      // folders named "src"
+    },
+}
+```
+
+A theme file starts from `wye-dark`: every color it does not name keeps the value of
+`wye-dark`. Write a light theme in full, or most of it will stay dark.
+
+Wye reloads the theme file when it changes. If you create the file after setting its name in
+`theme`, save `settings.json` again so that Wye looks for it.
+
+### `colors`
+
+Each key is a color name from the table below, and each value a color:
+
+| Form | Example | Meaning |
+| --- | --- | --- |
+| `#rgb` | `#e6b` | Each digit doubled (`#ee66bb`), opaque |
+| `#rrggbb` | `#e066b0` | Opaque |
+| `#rrggbbaa` | `#e066b080` | The last pair is the opacity, `00` transparent to `ff` opaque |
+
+Hexadecimal digits may be upper or lower case. Names of colors that do not exist are ignored.
+A value that is not a color makes the whole file fail: the status bar says
+`theme NAME: color "KEY" must be ...` and the theme stays at `wye-dark`.
+
+Many colors are drawn over others (selections, highlights, matches), so they need some
+transparency to let the text show through; the built-in values in the table show how much.
+
+### All colors
+
+| Name | Meaning | `wye-dark` | `wye-light` |
+| --- | --- | --- | --- |
+| `background` | The editor and the window behind everything | `#282c33` | `#fafafa` |
+| `text` | Ordinary text | `#acb2be` | `#24292e` |
+| `dim` | Secondary text: hints, quieter labels, disabled menu items | `#878a98` | `#8a929b` |
+| `gutter_line` | Thin separating lines between bars and panels | `#363c46` | `#00000014` |
+| `scrollbar` | Scroll bars | `#c8ccd44c` | `#00000038` |
+| `panel` | Floating surfaces: pickers, menus, popups; the status bar | `#2f343e` | `#eceef1f8` |
+| `panel_border` | The borders of those surfaces | `#464b57` | `#00000026` |
+| `good` | Success, and what was added | `#a1c181` | `#2a9d4a` |
+| `warn` | Warnings | `#dec184` | `#b7791f` |
+| `bad` | Errors, and what was removed | `#d07277` | `#d03a3a` |
+| `selection` | Selected text, and the selected row of a list | `#74ade83d` | `#3b82f640` |
+| `cursor` | The text cursor | `#74ade8` | `#1d6fe0` |
+| `line_highlight` | The band behind the cursor's line, and rows under the pointer | `#2f343ebf` | `#0000000a` |
+| `find_match` | Matches of a search | `#74ade866` | `#f5c84266` |
+| `find_current` | The current match of a search | `#e8af7466` | `#f59e0bb3` |
+| `bracket` | The bracket that matches the one at the cursor; light boxes in the interface | `#555a6366` | `#00000024` |
+| `inlay` | Inlay hints, and labels such as the shortcuts in menus | `#788ca6` | `#8a929b` |
+| `sidebar` | The background of the side panels | `#2f343e` | `#f0f1f3` |
+| `tab_active` | The active tab | `#282c33` | `#fafafa` |
+| `tab_inactive` | The other tabs | `#2f343e` | `#e6e8eb` |
+| `accent` | Highlights of the interface: what is under the pointer, what is on | `#74ade8` | `#1d6fe0` |
+| `remote0` | Cursors and selections of collaborators: the first person | `#be5046` | `#d6336c` |
+| `remote1` | The second person | `#a1c181` | `#2f9e44` |
+| `remote2` | The third person | `#bf956a` | `#e67700` |
+| `remote3` | The fourth person | `#b477cf` | `#7048e8` |
+| `remote4` | The fifth person | `#6eb4bf` | `#1098ad` |
+| `remote5` | The sixth person (then the colors repeat) | `#dec184` | `#937a00` |
+| `prediction_added` | Behind text an edit prediction would add | `#a1c18140` | `#2a9d4a38` |
+| `prediction_removed` | Over text an edit prediction would remove | `#d0727740` | `#d03a3a38` |
+| `diff_word_added` | Words changed inside an added line of a diff | `#2ea04859` | `#2a9d4a4d` |
+| `diff_word_removed` | Words changed inside a removed line of a diff | `#78081bcc` | `#d03a3a4d` |
+| `syn_keyword` | Keywords: `if`, `return`, `struct` | `#b477cf` | `#a626a4` |
+| `syn_string` | Strings and characters | `#a1c181` | `#50a14f` |
+| `syn_comment` | Comments | `#5d636f` | `#9ca0a8` |
+| `syn_number` | Numbers | `#bf956a` | `#986801` |
+| `syn_function` | Function and method names | `#73ade9` | `#4078f2` |
+| `syn_type` | Type names | `#6eb4bf` | `#c18401` |
+| `syn_constant` | Constants, `true`, `false`, `null` | `#dfc184` | `#986801` |
+| `syn_property` | Fields and properties | `#d07277` | `#e45649` |
+| `syn_operator` | Operators | `#6eb4bf` | `#0184bc` |
+| `syn_punctuation` | Brackets, commas, semicolons | `#acb2be` | `#50545c` |
+| `syn_escape` | Escape sequences inside strings | `#878e98` | `#0184bc` |
+| `syn_label` | Labels | `#74ade8` | `#e45649` |
+| `syn_tag` | Tags of HTML, XML and the like | `#74ade8` | `#e45649` |
+| `syn_attribute` | Attributes and annotations | `#74ade8` | `#986801` |
+| `syn_title` | Headings of Markdown and other markup (bold by default) | `#d07277` | `#4078f2` |
+| `syn_emphasis` | Emphasised text of markup (italic by default) | `#74ade8` | `#a626a4` |
+| `syn_strong` | Strong text of markup (bold by default) | `#bf956a` | `#c18401` |
+| `syn_link` | Links and URLs of markup | `#73ade9` | `#0184bc` |
+| `syn_literal` | Literal and code text of markup | `#a1c181` | `#50a14f` |
+| `graph_background` | The canvas of the Containers tab | `#1e2127` | `#f3f4f6` |
+| `graph_dot` | Its grid of dots | `#ffffff17` | `#0000001f` |
+| `graph_box0` | Tints of Compose projects in the Containers tab, chosen by the project's name (0 to 5) | `#e06c75` | `#d03a3a` |
+| `graph_box1` | Another project tint | `#98c379` | `#2a9d4a` |
+| `graph_box2` | Another project tint | `#61afef` | `#1d6fe0` |
+| `graph_box3` | Another project tint | `#c678dd` | `#7048e8` |
+| `graph_box4` | Another project tint | `#e5c07b` | `#b7791f` |
+| `graph_box5` | Another project tint | `#56b6c2` | `#1098ad` |
+| `link_database` | Links to a database, and its icon | `#61afef` | `#1d6fe0` |
+| `link_cache` | Links to a cache | `#f0a35e` | `#e67700` |
+| `link_broker` | Links to a message broker | `#c678dd` | `#7048e8` |
+| `link_proxy` | Links to a proxy | `#98c379` | `#2f9e44` |
+| `link_other` | Links to anything else | `#878a98` | `#8a929b` |
+| `container_running` | A running container's border and dot | `#98c379` | `#2a9d4a` |
+| `container_restarting` | A restarting (or unhealthy) container | `#e5c07b` | `#b7791f` |
+| `container_stopped` | A stopped, exited or dead container | `#e06c75` | `#d03a3a` |
+| `meter_cpu` | The CPU bar and chart of a container | `#e5c07b` | `#b7791f` |
+| `meter_memory` | The memory bar and chart of a container | `#c678dd` | `#7048e8` |
+
+### Derived colors
+
+The colors below give one part of the interface a color of its own. A
+theme does not have to name them: each one not named takes the value of the color it follows,
+so a theme written before they existed looks the same as before. Name one in a theme file or
+in `theme_overrides` and it stops following. When a color they follow changes, those that
+follow it change too: a theme that sets `panel_border` also changes `pane_divider`,
+`sidebar_border` and `popup_border`, unless it names them.
+
+| Name | Meaning | Follows |
+| --- | --- | --- |
+| `tab_bar` | The tab bar behind the tabs | `tab_inactive` |
+| `tab_active_text` | The title of the active tab | `text` |
+| `tab_inactive_text` | The titles of the other tabs, and the cross that closes a tab | `dim` |
+| `tab_border` | The lines between tabs and under the tab bar | `gutter_line` |
+| `tab_indicator` | The line on the active tab of the focused pane | `accent` |
+| `pane_divider` | The line between split panes, and between the editors and the terminals | `panel_border` |
+| `pane_focused_border` | The line around the focused pane (`active_pane_modifiers.border_size`) | `accent` |
+| `sidebar_border` | The edge of the side docks, where they meet the editors | `panel_border` |
+| `tree_indent_guide` | The indent guides of the file tree | `panel_border` |
+| `tree_selection` | The selected row of the file tree | `selection` |
+| `tree_open_file` | The row of the file open in the active tab | `line_highlight` |
+| `status_bar` | The status bar | `panel` |
+| `status_bar_border` | The line above the status bar | `gutter_line` |
+| `status_bar_text` | Icons and labels of the status bar | `inlay` |
+| `popup` | Menus, the picker, the find bar, completions, hovers and tooltips | `panel` |
+| `popup_border` | Their borders | `panel_border` |
+| `gutter_background` | The gutter, behind the line numbers | `background` |
+| `line_number` | Line numbers | `dim` |
+| `line_number_active` | The number of the cursor's line (`current_line_highlight`) | `text` |
+| `whitespace` | Marks of blank characters (`show_whitespace`) | `dim` at 75% opacity |
+| `wrap_guide` | The lines of `wrap_guides` | `gutter_line` |
+| `git_added` | Added lines in the gutter; added and untracked files in the tree, the git panel and the tabs | `good` |
+| `git_modified` | Changed lines and modified files | `warn` |
+| `git_deleted` | Removed lines and deleted files | `bad` |
+| `diagnostic_error` | Errors: the line under the text, the line number, the status bar's count | `bad` |
+| `diagnostic_warning` | Warnings, in the same places | `warn` |
+| `diagnostic_info` | The line under text with an information | `dim` |
+| `diagnostic_hint` | The line under text with a hint | `dim` |
+| `terminal_background` | Behind terminals | `background` |
+| `terminal_foreground` | Terminal text without a color of its own | `text` |
+| `terminal_ansi_black` | ANSI color 0 | `tab_inactive` |
+| `terminal_ansi_red` | ANSI color 1 | `bad` |
+| `terminal_ansi_green` | ANSI color 2 | `good` |
+| `terminal_ansi_yellow` | ANSI color 3 | `warn` |
+| `terminal_ansi_blue` | ANSI color 4 | `accent` |
+| `terminal_ansi_magenta` | ANSI color 5 | `syn_keyword` |
+| `terminal_ansi_cyan` | ANSI color 6 | `syn_operator` |
+| `terminal_ansi_white` | ANSI color 7 | `text` |
+| `terminal_ansi_bright_black` | ANSI color 8, and bold text in color 0 | `dim` |
+| `terminal_ansi_bright_red` | ANSI color 9 | `terminal_ansi_red` |
+| `terminal_ansi_bright_green` | ANSI color 10 | `terminal_ansi_green` |
+| `terminal_ansi_bright_yellow` | ANSI color 11 | `terminal_ansi_yellow` |
+| `terminal_ansi_bright_blue` | ANSI color 12 | `terminal_ansi_blue` |
+| `terminal_ansi_bright_magenta` | ANSI color 13 | `terminal_ansi_magenta` |
+| `terminal_ansi_bright_cyan` | ANSI color 14 | `terminal_ansi_cyan` |
+| `terminal_ansi_bright_white` | ANSI color 15 | `terminal_ansi_white` |
+
+Some places still use the general colors: `panel` and `panel_border` for the performance panel
+and the cards of a review, `selection` for the selected rows of other lists, `bad` for
+conflicts.
+
+### `styles`
+
+`styles` makes the text of a syntax color bold or italic. Keys are the `syn_` color names; the
+values are `"normal"`, `"bold"`, `"italic"` or `"bold italic"`. A style given here replaces
+the built-in one: `syn_title` and `syn_strong` are bold and `syn_emphasis` is italic unless a
+theme says otherwise, and every other color is normal. Styles given to colors that are not
+`syn_` colors have no effect. Any other value makes the whole file fail.
+
+### `icons`
+
+`icons` colors the file icons of the file tree, the file finder and the tabs. A key is either
+the name of a folder (`"src"`, `"tests"`), which applies to folders of that name, or a kind of
+icon, with `"folder"` for every folder. A folder's own name wins over its kind. The values are
+colors as above. At most 64 entries count.
+
+The kinds are Wye's own icons (archive, audio, build, code, database, file, folder, font, image,
+lean, lock, settings, table, terminal, text, video) and the logos of languages and tools (astro,
+bun, c, clojure, cmake, coffeescript, cplusplus, css, dart, deno, docker, dotnet, elixir, elm,
+erlang, eslint, fsharp, git, gleam, go, gradle, graphql, haskell, html5, javascript, json, julia,
+jupyter, kotlin, latex, lua, markdown, nim, nixos, npm, ocaml, openjdk, perl, php, prettier,
+python, r, react, ruby, rust, sass, scala, svelte, swift, terraform, toml, typescript, vite,
+vuedotjs, webassembly, yaml, zig).
+
+Icon colors apply only while `file_icon_colors` is `true` (the default). Rows shown as dimmed,
+such as ignored files, dim their icon too, and warnings keep the warning color.
+
+## Settings
+
+`theme_overrides` in `settings.json` changes colors, styles and icons on top of the chosen
+theme, built-in, file or extension. It has two kinds of parts, which can be mixed:
+
+- `colors`, `styles` and `icons`, as in a theme file. They apply to every theme.
+- An object named after a theme. It applies only while that theme is chosen. Inside
+  it, colors are written directly by name, with no `colors` around them, and `styles` and
+  `icons` can be added. The name is the one written in `"theme"`.
+
+The parts for every theme are applied first, then the part of the chosen theme, so the
+chosen theme's part wins. Color names can also be written directly at the top of
+`theme_overrides`, and then apply to every theme.
+
+```jsonc
+"theme": "wye-dark",
+"theme_overrides": {
+    "wye-dark": {                  // only while "theme" is "wye-dark"
+        "text": "#dcdcdc",
+        "dim": "#808080",
+        "styles": { "syn_comment": "italic" },
+    },
+    "wye-light": {                 // only while "theme" is "wye-light"
+        "selection": "#3b82f633",
+    },
+},
+```
+
+The parts of other themes are checked as well. A value that is not valid, in any part, makes
+all of `theme_overrides` be ignored, and the status bar says `theme_overrides: ...`, with the
+theme's name when the mistake is in its part. The keys are Wye's color names (the
+table above).
+
+Below, every color with its `wye-dark` value. Write only the ones you want to change: a derived
+color written here, even with the value it already had, no longer follows its color.
+
+```jsonc
+{
+    // "wye-dark", "wye-light", a file themes/NAME.json, or an extension's theme;
+    // default: "wye-dark"
+    "theme": "wye-dark",
+    "theme_overrides": {           // default: none
+        "colors": {                // "#rgb", "#rrggbb" or "#rrggbbaa"; default: the theme's
+        "background": "#282c33",
+        "text": "#acb2be",
+        "dim": "#878a98",
+        "gutter_line": "#363c46",
+        "scrollbar": "#c8ccd44c",
+        "panel": "#2f343e",
+        "panel_border": "#464b57",
+        "good": "#a1c181",
+        "warn": "#dec184",
+        "bad": "#d07277",
+        "selection": "#74ade83d",
+        "cursor": "#74ade8",
+        "line_highlight": "#2f343ebf",
+        "find_match": "#74ade866",
+        "find_current": "#e8af7466",
+        "bracket": "#555a6366",
+        "inlay": "#788ca6",
+        "sidebar": "#2f343e",
+        "tab_active": "#282c33",
+        "tab_inactive": "#2f343e",
+        "accent": "#74ade8",
+        "remote0": "#be5046",
+        "remote1": "#a1c181",
+        "remote2": "#bf956a",
+        "remote3": "#b477cf",
+        "remote4": "#6eb4bf",
+        "remote5": "#dec184",
+        "prediction_added": "#a1c18140",
+        "prediction_removed": "#d0727740",
+        "diff_word_added": "#2ea04859",
+        "diff_word_removed": "#78081bcc",
+        "syn_keyword": "#b477cf",
+        "syn_string": "#a1c181",
+        "syn_comment": "#5d636f",
+        "syn_number": "#bf956a",
+        "syn_function": "#73ade9",
+        "syn_type": "#6eb4bf",
+        "syn_constant": "#dfc184",
+        "syn_property": "#d07277",
+        "syn_operator": "#6eb4bf",
+        "syn_punctuation": "#acb2be",
+        "syn_escape": "#878e98",
+        "syn_label": "#74ade8",
+        "syn_tag": "#74ade8",
+        "syn_attribute": "#74ade8",
+        "syn_title": "#d07277",
+        "syn_emphasis": "#74ade8",
+        "syn_strong": "#bf956a",
+        "syn_link": "#73ade9",
+        "syn_literal": "#a1c181",
+        "graph_background": "#1e2127",
+        "graph_dot": "#ffffff17",
+        "graph_box0": "#e06c75",
+        "graph_box1": "#98c379",
+        "graph_box2": "#61afef",
+        "graph_box3": "#c678dd",
+        "graph_box4": "#e5c07b",
+        "graph_box5": "#56b6c2",
+        "link_database": "#61afef",
+        "link_cache": "#f0a35e",
+        "link_broker": "#c678dd",
+        "link_proxy": "#98c379",
+        "link_other": "#878a98",
+        "container_running": "#98c379",
+        "container_restarting": "#e5c07b",
+        "container_stopped": "#e06c75",
+        "meter_cpu": "#e5c07b",
+        "meter_memory": "#c678dd",
+        // Derived colors: absent, each follows its color (the values it gets in wye-dark)
+        "tab_bar": "#2f343e",
+        "tab_active_text": "#acb2be",
+        "tab_inactive_text": "#878a98",
+        "tab_border": "#363c46",
+        "tab_indicator": "#74ade8",
+        "pane_divider": "#464b57",
+        "pane_focused_border": "#74ade8",
+        "sidebar_border": "#464b57",
+        "tree_indent_guide": "#464b57",
+        "tree_selection": "#74ade83d",
+        "tree_open_file": "#2f343ebf",
+        "status_bar": "#2f343e",
+        "status_bar_border": "#363c46",
+        "status_bar_text": "#788ca6",
+        "popup": "#2f343e",
+        "popup_border": "#464b57",
+        "gutter_background": "#282c33",
+        "line_number": "#878a98",
+        "line_number_active": "#acb2be",
+        "whitespace": "#878a98bf",
+        "wrap_guide": "#363c46",
+        "git_added": "#a1c181",
+        "git_modified": "#dec184",
+        "git_deleted": "#d07277",
+        "diagnostic_error": "#d07277",
+        "diagnostic_warning": "#dec184",
+        "diagnostic_info": "#878a98",
+        "diagnostic_hint": "#878a98",
+        "terminal_background": "#282c33",
+        "terminal_foreground": "#acb2be",
+        "terminal_ansi_black": "#2f343e",
+        "terminal_ansi_red": "#d07277",
+        "terminal_ansi_green": "#a1c181",
+        "terminal_ansi_yellow": "#dec184",
+        "terminal_ansi_blue": "#74ade8",
+        "terminal_ansi_magenta": "#b477cf",
+        "terminal_ansi_cyan": "#6eb4bf",
+        "terminal_ansi_white": "#acb2be",
+        "terminal_ansi_bright_black": "#878a98",
+        "terminal_ansi_bright_red": "#d07277",
+        "terminal_ansi_bright_green": "#a1c181",
+        "terminal_ansi_bright_yellow": "#dec184",
+        "terminal_ansi_bright_blue": "#74ade8",
+        "terminal_ansi_bright_magenta": "#b477cf",
+        "terminal_ansi_bright_cyan": "#6eb4bf",
+        "terminal_ansi_bright_white": "#acb2be",
+        },
+        // "normal", "bold", "italic" or "bold italic"; default: the theme's
+        "styles": {
+            "syn_keyword": "normal",
+            "syn_comment": "italic",
+            "syn_title": "bold",
+            "syn_emphasis": "italic",
+            "syn_strong": "bold",
+        },
+        "icons": {                 // a kind or a folder name -> a color; default: built-in colors
+            "folder": "#8a9cc6",
+            "src": "#82aaff",
+            "rust": "#dea584",
+        },
+        // A theme's name -> colors by name, "styles" and "icons" for that theme only;
+        // applied after the parts above. Default: none
+        "wye-dark": {
+            "dim": "#808080",
+        },
+    },
+}
+```
+
+## Limits
+
+- There is no command to choose a theme, and no preview; the theme is set in `settings.json`.
+- A theme cannot change fonts, sizes or spacing; those are settings (see [Settings](settings.md)),
+  including the fonts of tabs, the file tree, the status bar and terminals.
+- A derived color follows one color only; a color computed from two (a mix) is not possible.
+- A theme file always starts from `wye-dark`, also for a light theme.
+- `theme_overrides` uses Wye's color names; other names, such as `text.muted`, are ignored.
+- Themes of extensions are not reloaded when their file changes.

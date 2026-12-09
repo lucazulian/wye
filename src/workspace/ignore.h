@@ -23,4 +23,9 @@ void ignore_add(IgnoreSet *set, Str dir, Str contents);
 // directory build, and the walker is expected not to descend into it.
 bool ignore_match(const IgnoreSet *set, Str rel_path, bool is_dir);
 
+// For a path reported by a file watcher, whose kind is not known: true when a
+// folder above it matches, or the path itself matches both as a file and as a
+// folder. A path that only might match is not matched.
+bool ignore_match_within(const IgnoreSet *set, Str rel_path);
+
 #endif

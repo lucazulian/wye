@@ -8,7 +8,7 @@
 //   files.c        file commands: new, rename, trash, open dialogs, recent folders
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
-//   git.c          change marks, staging, blame, the git panel, the diff view
+//   git.c          change marks, staging, blame, the git panel
 //   preview.c      image files; markdown_view.c  Markdown as it reads
 //   about.c        the About panel
 //   assist.c       what language servers offer: completion, hover, navigation...
@@ -20,6 +20,14 @@
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
+//   database.c     data sources: the Database panel, connections, passwords, the catalog
+//   grid.c         tables and query results as a grid, in panes and in the dock
+//   console.c      SQL consoles: running statements, safety questions, results, history
+//   review.c       reviewing a change against any base: files, comments, the guide
+//   telemetry.c    what the editor measures about itself: its panel and status bar button
+//   containers.c   Docker containers as a graph, by Compose project (phase 15)
+//   container_detail.c  a container's detail in the dock, its logs, shell and actions
+//   voice.c        voice input: dictation and spoken commands through a Whisper server
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -34,13 +42,16 @@
 #include "language/lsp.h"
 #include "platform/watch.h"
 #include "platform/window.h"
+#include "telemetry/telemetry.h"
 #include "text/document.h"
 #include "text/multibuffer.h"
 #include "ui/layout.h"
 #include "workspace/config.h"
 #include "workspace/git.h"
+#include "workspace/ignore.h"
 #include "workspace/project.h"
 
+#include <pthread.h>
 #include <stdatomic.h>
 
 // Target from docs/PROMPT.md, phase 2: a frame is produced in under 8 ms.
@@ -61,13 +72,24 @@ void theme_apply(const ThemeSpec *spec);
 typedef struct Look {
     u8 cursor_shape; // CursorShape
     bool cursor_blink;
-    f32 cursor_width;   // points
+    f32 cursor_width; // points
     bool line_numbers;
-    bool highlight_current_line;
-    u8 show_whitespace; // ShowWhitespace
-    f32 row_padding;    // points
+    bool relative_line_numbers;
+    u32 min_line_number_digits;
+    bool gutter_folds;
+    bool gutter_runnables;
+    bool git_gutter;
+    u32 vertical_scroll_margin;   // lines
+    u32 horizontal_scroll_margin; // columns
+    u8 scroll_beyond_last_line;   // ScrollBeyond
+    u8 scrollbar_show;            // ScrollbarShow
+    u8 current_line_highlight;    // LineHighlight
+    u8 show_whitespace;           // ShowWhitespace
+    f32 row_padding;     // points
     f32 scrollbar_width; // points; 0 for the default
     bool sticky_scroll;  // headers of the scopes around the top line stay at the top
+    u32 wrap_guides[WRAP_GUIDES_MAX]; // columns; none when "show_wrap_guides" is false
+    u32 wrap_guide_count;
 } Look;
 extern Look g_look;
 static inline Color theme_remote(u32 replica) {
@@ -90,6 +112,7 @@ Color theme_syntax(u8 style);
 // --- editor view --------------------------------------------------------------
 
 typedef struct OpenDoc OpenDoc;
+typedef struct EditorView EditorView;
 
 // A row of the view that can be run, with its command filled in.
 typedef struct ViewRun {
@@ -97,14 +120,27 @@ typedef struct ViewRun {
     char name[96], command[512];
 } ViewRun;
 
+// What a view of excerpts lets its owner draw (the review, review.c). Offsets are the view's.
+typedef struct ViewHooks {
+    void *user;
+    // A row that shows no text of a file: a header or blank rows of EXCERPT_SPACE. Returns
+    // false to let the view draw its own header.
+    bool (*gap_row)(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset, f32 y);
+    // Parts of a removed or added row drawn stronger: the words that changed. Returns how many
+    // ranges it wrote, at most cap.
+    u32 (*words)(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts, u32 *ends,
+                 u32 cap);
+} ViewHooks;
+
 typedef struct EditorView {
+    const ViewHooks *hooks; // NULL for none
     // The ▶ of the gutter, as of syntax generation run_gen of run_syntax.
     ViewRun *runs;
     u32 run_count;
     u64 run_gen;
     const void *run_syntax;
-    OpenDoc *od;            // not owned; NULL for text that is no document
-    Editor *ed;             // not owned
+    OpenDoc *od; // not owned; NULL for text that is no document
+    Editor *ed;  // not owned
     // Sticky lines of the last frame: where each header starts, and their height in pixels.
     u32 sticky_offsets[5];
     u32 sticky_count;
@@ -193,7 +229,7 @@ typedef struct UsageMeter {
     f32 memory[USAGE_HISTORY]; // megabytes
     f32 fps[USAGE_HISTORY];    // frames drawn per second: few when nothing moves
     f32 frame_ms[USAGE_HISTORY], frame_max_ms[USAGE_HISTORY]; // mean and longest frame
-    u32 head, count; // ring over USAGE_HISTORY
+    u32 head, count;                                          // ring over USAGE_HISTORY
     u64 last_ns, last_cpu_ns;
 } UsageMeter;
 // Takes a sample when half a second has passed; returns whether it did.
@@ -205,6 +241,37 @@ f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 
 // Returns its left edge.
 f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale,
                f32 budget_ms);
+
+// The telemetry panel above the status bar, and what the application measures for it.
+#define TEL_VIEW_HITS 96
+typedef struct TelViewHit {
+    RectF rect;
+    u8 kind, group; // TelHit; a series' group
+    u32 index;
+    char name[TEL_NAME_MAX]; // a series'
+} TelViewHit;
+typedef struct TelemetryView {
+    bool open;
+    RectF rect;   // of the last frame
+    u8 page;      // TelPage
+    u8 sel_group; // the series shown in the chart, by name: the list is re-sorted
+    char sel_name[TEL_NAME_MAX];
+    f32 scroll; // rows of the page's list scrolled past
+    f32 row_h;  // of the last frame
+    RectF list; // of the last frame
+    TelViewHit hits[TEL_VIEW_HITS];
+    u32 hit_count;
+    // Refreshed at most twice a second, for the status bar: warnings and errors logged since
+    // the panel was last open, and the 95th percentile of input to frame.
+    u64 seen_uptime, problem_uptime;
+    u32 unseen;
+    f64 input_p95;
+    u64 checked_generation, checked_ns, usage_ns;
+    u64 input_ns;          // the first input not yet answered by a frame, from tel_now
+    u32 hang_ms;           // as last applied
+    TelReport previous[4]; // sessions that did not end cleanly, found at start
+    u32 previous_count;
+} TelemetryView;
 
 // --- workspace ----------------------------------------------------------------
 
@@ -243,12 +310,11 @@ struct OpenDoc {
     Array(OpenDoc *) sources;
     Array(MarkRange) marks; // ranges to point out
     bool search_results;
-    bool project_diff;
-    u64 diff_generation; // of the git status it was built from
-    u32 refs;            // such documents showing parts of this one
-    bool light;          // loaded for that only: no syntax tree, no language server
-    bool want_syntax;    // a part of it is on screen
+    u32 refs;         // such documents showing parts of this one
+    bool light;       // loaded for that only: no syntax tree, no language server
+    bool want_syntax; // a part of it is on screen
     struct GitDoc *git;
+    struct Review *review; // this is the tab of a review (review.c)
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
     Outline outline;
     Arena *outline_arena;
@@ -259,18 +325,29 @@ typedef enum TabKind {
     TAB_TEXT,
     TAB_MARKDOWN, // the document as it reads
     TAB_IMAGE,
-    TAB_TERMINAL, // only in the dock
+    TAB_TERMINAL,   // only in the dock
+    TAB_GRID,       // a table or a query result (grid.c)
+    TAB_CONTAINERS, // the containers of the machine as a graph (containers.c), one per window
+    TAB_CONTAINER,  // one container's detail, in the dock (container_detail.c)
 } TabKind;
 
 typedef struct TermView TermView;
 
 typedef struct MarkdownView MarkdownView;
 
+typedef struct Grid Grid;
+
+typedef struct ContainerDetail ContainerDetail;
+
 typedef struct Tab {
     TabKind kind;
     MarkdownView *md;
     TermView *term;
-    f32 zoom, pan_x, pan_y; // images; zoom 0 fits the picture to the pane
+    Grid *grid;
+    ContainerDetail *cdetail; // TAB_CONTAINER
+    // Images: zoom 0 fits the picture to the pane. TAB_CONTAINERS: the graph's zoom, and where
+    // its origin is from the pane's corner, in pixels.
+    f32 zoom, pan_x, pan_y;
     bool panning;
     OpenDoc *od;
     Editor *ed;
@@ -328,6 +405,8 @@ typedef enum Focus {
     FOCUS_AGENT,
     FOCUS_EXTENSIONS,
     FOCUS_OUTLINE,
+    FOCUS_DATABASE,
+    FOCUS_REVIEW, // the review's list of files, its filter, or a comment being written
 } Focus;
 
 // What the sidebar shows.
@@ -339,6 +418,7 @@ typedef enum SidePanel {
     SIDE_AGENT,
     SIDE_EXTENSIONS,
     SIDE_OUTLINE,
+    SIDE_DATABASE,
     SIDE_COUNT
 } SidePanel;
 
@@ -401,7 +481,6 @@ typedef struct Git {
     char top[4096]; // the repository's folder
     Arena *arena;
     GitStatus status;
-    char jump[1024];    // file the diff view is to go to
     char restore[4096]; // file being asked about
     // The panel.
     u32 selected;
@@ -421,6 +500,7 @@ typedef enum PickerKind {
     PICK_INPUT,           // free text (a line number, a file name)
     PICK_LIST,            // a prepared list that typing filters
     PICK_PROJECT_SYMBOLS, // asked of the language server as one types
+    PICK_SECRET,          // a password: typed into `secret`, drawn as dots, wiped once used
 } PickerKind;
 
 typedef struct PickItem {
@@ -446,6 +526,10 @@ typedef struct Picker {
     u32 preselect; // PICK_LIST: the item selected while nothing is typed
     PickAccept accept;
     bool free_text; // a list where what is typed can be an answer too
+    // PICK_SECRET: what is typed goes here and nowhere else (not into a Buffer, whose history
+    // would keep it); the answer gets it, and it is wiped as soon as the answer returns.
+    char secret[256];
+    u32 secret_len;
     Focus return_focus;
     RectF rect, list;
     f32 row_h;
@@ -476,10 +560,16 @@ typedef struct Image {
     char *path;
     ImageState state;
     int w, h;
+    int density; // pixels per point: an SVG is drawn at twice its size
     u64 bytes;
     u32 texture;
     i64 mtime_ns;
     u64 used_ns;
+    // Drawn from the text of an open document rather than from the file: an SVG being edited.
+    bool from_text;
+    bool busy;  // a decode is running; the next one waits for it
+    bool stale; // the latest text did not draw: the picture is of an earlier one
+    u64 text_version;
 } Image;
 
 #define STATUS_ITEMS 24
@@ -586,6 +676,7 @@ typedef struct Options {
     f64 bench_seconds;
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
+    bool bench_containers; // --bench draws the container graph of a generated scene
 } Options;
 
 struct App {
@@ -594,6 +685,9 @@ struct App {
     Renderer *renderer;
     FontSet *fonts;    // the text's
     FontSet *ui_fonts; // lists, tabs, bars and menus; the same set unless the settings differ
+    // Parts of the window with a font of their own in the settings; otherwise the same set
+    // as ui_fonts (term_fonts: as fonts).
+    FontSet *tab_fonts, *tree_fonts, *status_fonts, *term_fonts;
     ThreadPool *pool;
     UiLayout layout;
 
@@ -610,7 +704,11 @@ struct App {
     Watcher **folder_watchers;
     u32 folder_count;
     bool adding_folder; // the folder dialog is open for that
-    atomic_bool fs_changed;
+    atomic_bool fs_changed;  // something the scan shows may have changed: scan again
+    atomic_bool git_changed; // only excluded paths changed (.git among them): ask git again
+    // The exclusions, for the watchers' threads to tell changes the scan would not see.
+    IgnoreSet *watch_exclude;
+    pthread_mutex_t watch_lock;
     bool scanning, rescan_wanted;
 
     Array(OpenDoc *) docs;
@@ -637,12 +735,15 @@ struct App {
     Share *share;     // a buffer shared with another Wye on this machine
     OpenDoc *share_od;
     ShareState share_state;
-    struct Debug *debug;     // debug.c
-    struct Collab *collab;   // collab.c
-    struct Agent *agent;     // agent.c
-    struct Extensions *ext;  // extensions.c
-    struct Predict *predict; // predict.c
-    FrameMeter meter; // everything from `settings` to here belongs to the open project
+    struct Debug *debug;           // debug.c
+    struct Collab *collab;         // collab.c
+    struct Agent *agent;           // agent.c
+    struct Extensions *ext;        // extensions.c
+    struct Predict *predict;       // predict.c
+    struct Voice *voice;           // voice.c
+    struct Database *db;           // database.c, grid.c, console.c
+    struct Containers *containers; // containers.c, container_detail.c
+    FrameMeter meter;              // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
         bool on;
@@ -651,6 +752,7 @@ struct App {
     UsageMeter usage;
     bool perf_open;  // the performance panel above the status bar
     RectF perf_rect; // of the last frame
+    TelemetryView tel; // telemetry.c
 
     Array(char *) recent;  // project folders, the latest first
     char *pending_project; // a folder to switch to at the next tick
@@ -690,9 +792,9 @@ struct App {
         f64 scroll;
         RectF list;
         f32 row_h;
-        Array(u32) rows;     // indices into the outline, as listed
-        const OpenDoc *doc;  // the document listed last
-        u32 cursor_seen;     // the cursor offset followed last
+        Array(u32) rows;    // indices into the outline, as listed
+        const OpenDoc *doc; // the document listed last
+        u32 cursor_seen;    // the cursor offset followed last
     } outline_panel;
 
     char status[256];
@@ -715,6 +817,8 @@ Tab *app_text_tab(App *app);
 // The editor that receives typing: a field of the picker or find bar, or the active tab's.
 Editor *app_focused_editor(App *app);
 Tab *app_open_path(App *app, const char *path);
+// A path as typed, relative to the project unless it starts with '/'; malloc'd.
+char *app_absolute_path(App *app, const char *path);
 void app_activate(App *app, Pane *pane, u32 tab_index);
 void app_close_tab(App *app, Pane *pane, u32 tab_index, bool force);
 void app_type_text(App *app, Str text);
@@ -724,6 +828,8 @@ bool app_dispatch_key(App *app, u32 mods, u32 key);
 void app_tick(App *app);
 void app_save_session(App *app);
 void app_apply_settings(App *app);
+// The system switched between light and dark: the theme follows when "theme" has a mode.
+void app_appearance_changed(App *app);
 void picker_close(App *app);
 void picker_accept(App *app);
 void picker_move(App *app, int delta);
@@ -777,6 +883,9 @@ OpenDoc *app_adopt_doc(App *app, Document *doc);
 void app_wake_doc(App *app, OpenDoc *od);
 // A document that is not a file.
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title);
+// A file as a revision has it: read-only text, colored as like_path would be, with no
+// language server. It goes away with the last excerpt that holds it (multi_hold).
+OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path);
 // A new tab for it in the active pane.
 Tab *app_show_doc(App *app, OpenDoc *od);
 void app_reveal_tab(App *app, Tab *t);
@@ -808,15 +917,35 @@ u32 app_font_paths(App *app, const char **out, u32 max);
 // changed rebuilds them, a size or line height only resizes. False when no
 // font at all could be loaded.
 bool app_update_fonts(App *app);
+// A font of the settings (a family name or a path) into a file path; false, with a word in
+// the status bar, when it is set and cannot be found.
+bool app_resolve_font(App *app, const char *name, char *out, usize cap);
 
 // status_bar.c
 void status_bar_draw(App *app);
 void status_bar_draw_tip(App *app);
 void status_bar_click(App *app, f32 x, f32 y);
 void status_bar_mouse_move(App *app, f32 x, f32 y);
-void perf_draw(App *app);                          // the performance panel, when open
-bool perf_mouse_down(App *app, f32 x, f32 y);      // true when the click was its own
+void perf_draw(App *app);                     // the performance panel, when open
+bool perf_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
 void perf_toggle(App *app);
+
+// telemetry.c
+// Applies the "telemetry" settings: the switches, diagnostics started or stopped.
+void telemetry_configure(App *app);
+void telemetry_shutdown(App *app); // before the process exits
+void telemetry_tick(App *app);
+// An input event arrived: the next frame answers it.
+void telemetry_input(App *app);
+// A frame was presented; work_ms is the time spent building it.
+void telemetry_frame(App *app, f32 work_ms);
+// Its button in the status bar, ending at `right`; returns where it starts.
+f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h);
+void telemetry_draw(App *app);
+bool telemetry_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
+bool telemetry_scroll(App *app, f32 x, f32 y, f32 dy);
+enum { TELEMETRY_TOGGLE, TELEMETRY_EXPORT, TELEMETRY_CLEAR, TELEMETRY_REPORTS };
+void act_telemetry(App *app, int what, int b);
 enum { STATUS_FILES, STATUS_GIT, STATUS_SERVERS };
 // Shows a side panel and gives it the keyboard; when it has it already, the
 // keyboard goes back to the editor. The panels' own "…-panel" actions use it.
@@ -849,17 +978,34 @@ typedef enum UiIcon {
     UI_BUG,
     UI_PEOPLE,
     UI_SPARK,
-    UI_PUZZLE
+    UI_PUZZLE,
+    UI_DATABASE,
+    // The container graph's (phase 15).
+    UI_CONTAINER,
+    UI_DB,
+    UI_CACHE,
+    UI_BROKER,
+    UI_PROXY,
+    UI_WORKER,
+    UI_KEY,
+    UI_SERVER,
+    UI_LOCK,
+    UI_FIT_VIEW,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
+// The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
+// few slots each, so that a graph being zoomed does not fill the atlas.
+void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color);
 
 // The language a document is treated as; NULL for plain text.
 const Language *app_doc_language(const App *app, const OpenDoc *od);
+void app_set_language(App *app, OpenDoc *od, const char *name); // by the language's name
 
 // menus.c: the keys of an action as the platform writes them, or "".
 void menus_keys(App *app, const char *action, char *out, usize cap);
 void menus_open_servers(App *app, f32 x, f32 y);
 void menus_open_predict(App *app, f32 x, f32 y, bool on);
+void menus_open_voice(App *app, f32 x, f32 y, bool listening);
 
 // git.c
 void git_tick(App *app);
@@ -915,6 +1061,70 @@ enum {
     GIT_IGNORE,
 };
 void act_git(App *app, int what, int b);
+// A command that changes the repository, run after the ones before it; `done` is said when it
+// worked. The arguments end with NULL.
+void git_run_change(App *app, const char *const *args, const char *done);
+// Shows the history of a file of the repository in a terminal.
+void git_show_history(App *app, Str rel);
+
+// review.c: a change read file by file against a base, with comments and a guide.
+typedef struct Review Review;
+// Opens the review tab against a base ("head", "main", "A..B"...), or asks for one when spec is
+// NULL. `jump` (may be empty) is a file, relative to the repository, to go to.
+void review_open(App *app, const char *spec, Str jump);
+void review_tick(App *app);
+void review_doc_free(App *app, OpenDoc *od);
+// Whether the tab is a review, and then where its text view goes inside the pane.
+bool review_is(const Tab *t);
+RectF review_layout(App *app, Tab *t, RectF content);
+void review_draw(App *app, Tab *t, bool focused);
+bool review_mouse_down(App *app, Tab *t, const Event *ev);
+bool review_scroll(App *app, Tab *t, const Event *ev);
+// Text typed while a review has the keyboard; true when it was the review's.
+bool review_type(App *app, Str text);
+Editor *review_editor(App *app);
+// The keymap context of FOCUS_REVIEW: "review-comment" or "review-list".
+const char *review_context(App *app);
+bool review_enabled(App *app, const char *action);
+// An edit was refused in the review's excerpts: says why.
+bool review_refused(App *app, OpenDoc *od);
+enum {
+    REVIEW_OPEN,
+    REVIEW_COMPARE,
+    REVIEW_REFRESH,
+    REVIEW_NEXT_FILE,
+    REVIEW_PREVIOUS_FILE,
+    REVIEW_NEXT_UNREVIEWED,
+    REVIEW_TOGGLE_REVIEWED,
+    REVIEW_COLLAPSE_ALL,
+    REVIEW_EXPAND_ALL,
+    REVIEW_TOGGLE_FILE,
+    REVIEW_NEXT_CHANGE,
+    REVIEW_PREVIOUS_CHANGE,
+    REVIEW_COMMENT,
+    REVIEW_COMMENT_SAVE,
+    REVIEW_COMMENT_CANCEL,
+    REVIEW_NEXT_COMMENT,
+    REVIEW_EXPORT_COMMENTS,
+    REVIEW_SEND_COMMENTS,
+    REVIEW_GUIDE,
+    REVIEW_DIFF,
+    REVIEW_REGENERATE_GUIDE,
+    REVIEW_NEXT_STEP,
+    REVIEW_PREVIOUS_STEP,
+    REVIEW_TOGGLE_FILES,
+    REVIEW_FOCUS_FILES,
+    REVIEW_LIST_UP,
+    REVIEW_LIST_DOWN,
+    REVIEW_LIST_OPEN,
+    REVIEW_LIST_LEAVE,
+    REVIEW_OPEN_FILE,
+    REVIEW_COPY_PATH,
+    REVIEW_STAGE_FILE,
+    REVIEW_REVERT_FILE,
+    REVIEW_FILE_HISTORY,
+};
+void act_review(App *app, int what, int b);
 
 // terminal.c
 // Runs a command line in a terminal named after it.
@@ -928,6 +1138,8 @@ void terminal_text(Tab *t, Str text);
 bool terminal_key(Tab *t, u32 mods, u32 key);
 void terminal_mouse(App *app, Tab *t, const Event *ev);
 bool terminal_has_selection(const Tab *t);
+// Everything a terminal tab holds, its scrollback and its screen, as text (scripted tests).
+Str terminal_screen_text(const Tab *t, Arena *arena);
 enum {
     TERMINAL_TOGGLE,
     TERMINAL_NEW,
@@ -982,8 +1194,15 @@ void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 
 // preview.c
 bool preview_is_image(const char *path);
+// An SVG file, open as text: its preview is the picture the text draws.
+bool preview_is_svg(const OpenDoc *od);
+// The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG, else TAB_MARKDOWN.
+TabKind preview_kind(const OpenDoc *od);
 // An image file, being loaded or ready. Valid until the next images_tick.
 const Image *image_get(App *app, const char *path);
+// The same for the text of a document, redrawn when `version` changes. The last picture
+// stays until the next one is ready, and when the text no longer draws.
+const Image *image_get_text(App *app, const char *path, const Rope *text, u64 version);
 void images_tick(App *app);
 void images_shutdown(App *app);
 bool preview_update(App *app, Tab *t, f64 dt, RectF area);
@@ -1028,6 +1247,9 @@ void markdown_view_free(Tab *t);
 // Switches a tab between the text and how it reads, staying at the same place.
 void markdown_toggle(App *app, Tab *t);
 void markdown_shutdown(void);
+// Colors the code of a block in the language its fence names: a SyntaxStyle
+// for each byte of `code`, left as it is when the language is not known.
+void markdown_code_styles(App *app, Str language, Str code, u8 *styles);
 
 // keycast.c
 void keycast_key_event(App *app, u32 mods, u32 key);
@@ -1035,6 +1257,9 @@ void keycast_mouse_event(App *app, u32 mods, u32 button);
 void keycast_tick_app(App *app);
 void keycast_draw(App *app); // over everything else
 void keycast_toggle(App *app);
+// Whether keys are shown, each bubble with its opacity, and the font: its size and the
+// file found for the setting, or "system". One per line, for the scripts' keycast-state.
+Str keycast_state_text(App *app, Arena *arena);
 void keycast_shutdown(void); // frees its font, before the fonts it shares an atlas with
 
 // about.c
@@ -1269,12 +1494,28 @@ void agent_init(App *app);
 void agent_shutdown(App *app);
 void agent_configure(App *app, const JsonValue *settings);
 void agent_tick(App *app);
+// What the agent's threads are doing, the most pressing first: one that asks
+// outranks one at work. For marks outside the panel.
+typedef enum AgentActivity { AGENT_IDLE, AGENT_WORKING, AGENT_ASKING } AgentActivity;
+AgentActivity agent_activity(App *app);
+// From 0 to 1 and back, every two seconds, for a mark that pulses while a thread works.
+f32 agent_pulse(App *app);
+// `ms`, or less while a thread works, so that the loop wakes for the next step of its marks.
+u32 agent_wait_ms(App *app, u32 ms);
 void agent_panel_draw(App *app, RectF area);
 void agent_panel_click(App *app, const Event *ev);
 bool agent_panel_hover(App *app, f32 x, f32 y);
+// A drag that selects text of the conversation; false when none is under way.
+bool agent_panel_drag(App *app, f32 x, f32 y);
+void agent_panel_release(App *app);
 // Adds a text file to what the next message carries. False (and the status
 // bar says why) for a folder, a file that is not text, or one too large.
 bool agent_add_file(App *app, const char *path);
+// The model settings of the agent, for others who ask a model (the review's guide).
+typedef struct AiConfig AiConfig;
+const AiConfig *agent_config(App *app);
+// Text that goes with the next message of the agent panel, under a name; shows the panel.
+void agent_attach_text(App *app, Str name, Str block);
 void agent_drop_hover(App *app, bool over);
 void agent_panel_scroll(App *app, f64 dy);
 void agent_panel_context(App *app, const Event *ev);
@@ -1288,6 +1529,15 @@ enum {
     AGENT_RENAME_THREAD,
     AGENT_SEND,
     AGENT_STOP,
+    AGENT_QUEUE_SEND_NOW,
+    AGENT_QUEUE_EDIT,
+    AGENT_QUEUE_REMOVE,
+    AGENT_QUEUE_CLEAR,
+    AGENT_COPY,
+    AGENT_COPY_MESSAGE,
+    AGENT_COPY_THREAD,
+    AGENT_EDIT_MESSAGE,
+    AGENT_EDIT_CANCEL,
     AGENT_ADD_SELECTION,
     AGENT_REVIEW,
     AGENT_ACCEPT_HUNK,
@@ -1337,6 +1587,38 @@ enum {
     PREDICT_MENU,
 };
 void act_predict(App *app, int what, int b);
+
+// voice.c: voice input.
+void voice_init(App *app);
+void voice_shutdown(App *app);
+// From the person's own settings ("voice"); a project cannot turn it on.
+void voice_configure(App *app, const JsonValue *settings);
+void voice_tick(App *app);
+// `ms`, or less while recording, so that the loop wakes to take the microphone's samples.
+u32 voice_wait_ms(App *app, u32 ms);
+// Recording: the keys of the "voice" context are its.
+bool voice_listening(App *app);
+// Around a key press: which key started a recording, for push-to-talk. voice_key_down returns
+// true when the key is the held shortcut repeating, which then goes nowhere else.
+bool voice_key_down(App *app, u32 key, bool repeat);
+void voice_key_dispatched(App *app);
+void voice_key_up(App *app, u32 key);
+// The status bar's segment; empty when voice input is off. tone: 0 plain, 1 dim, 2 bad.
+const char *voice_status_text(App *app, int *tone);
+// Scripts: a WAV file played instead of the microphone; the state, as text.
+bool voice_set_script_audio(App *app, const char *path);
+Str voice_state_text(App *app, Arena *arena);
+bool voice_action_enabled(App *app, const char *action);
+enum {
+    VOICE_DICTATE,
+    VOICE_COMMAND,
+    VOICE_STOP,
+    VOICE_CANCEL,
+    VOICE_RESTART,
+    VOICE_DELETE_MODELS,
+    VOICE_MENU,
+};
+void act_voice(App *app, int what, int b);
 // A completion is shown as ghost text: Tab and Escape are its keys.
 bool agent_ghost_shown(App *app);
 // Something else set the inlays of a view; the ghost text is put back.
@@ -1400,6 +1682,170 @@ bool ext_take_folder(App *app, const char *path);
 void ext_install_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
+
+// database.c: data sources (phase 14), the Database panel, connections and passwords.
+void database_init(App *app);
+void database_shutdown(App *app);
+// The person's settings ("data_sources"), and the project's .wye/data_sources.json once the
+// folder is trusted.
+void database_configure(App *app, const JsonValue *settings);
+void database_tick(App *app);
+void database_panel_draw(App *app, RectF area);
+void database_panel_click(App *app, const Event *ev);
+void database_panel_scroll(App *app, f64 dy);
+void database_panel_context(App *app, const Event *ev);
+// Typed text goes into the panel's filter while it has the keyboard.
+void database_type(App *app, Str text);
+bool database_enabled(App *app, const char *action);
+// The colour of the data source of a grid or a console, and whether it is a production one.
+bool database_tab_color(App *app, const Tab *t, Color *color, bool *production);
+// The panel, the active grid and the Output tab, as text (scripted tests).
+Str database_state_text(App *app, Arena *arena);
+void database_doc_dropped(App *app, OpenDoc *od);
+enum {
+    DB_PANEL,
+    DB_UP,
+    DB_DOWN,
+    DB_EXPAND,
+    DB_COLLAPSE,
+    DB_ACTIVATE,
+    DB_ERASE,
+    DB_ESCAPE,
+    DB_CONNECT,
+    DB_DISCONNECT,
+    DB_REFRESH,
+    DB_NEW_CONSOLE,
+    DB_OPEN_TABLE,
+    DB_SHOW_DDL,
+    DB_COPY_NAME,
+    DB_COPY_QUALIFIED,
+    DB_PROPERTIES,
+    DB_ADD_SOURCE,
+    DB_OUTPUT,
+};
+void act_database(App *app, int what, int b);
+
+// grid.c: a table or a query result as a grid (TAB_GRID).
+void grid_free(App *app, Tab *t);
+void grid_draw(App *app, Tab *t, RectF area, bool focused);
+void grid_mouse_down(App *app, Tab *t, const Event *ev);
+void grid_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void grid_mouse_up(App *app, Tab *t);
+void grid_scroll(App *app, Tab *t, const Event *ev);
+// Moves the view towards where the wheel sent it; true while it is still on its way.
+bool grid_update(Tab *t, f64 dt);
+// The WHERE or ORDER BY field of a table grid while it has the keyboard, or NULL.
+Editor *grid_field(Tab *t);
+bool grid_enabled(App *app, const char *action);
+Str grid_state_text(App *app, Tab *t, Arena *arena);
+enum {
+    GRID_MOVE, // a: GridMotion, b: extend the selection
+    GRID_COPY, // b: GridFormat
+    GRID_SELECT_ALL,
+    GRID_VIEW_VALUE,
+    GRID_REFRESH,
+    GRID_COUNT_ROWS,
+    GRID_FETCH_ALL,
+    GRID_FILTER, // b: 0 WHERE, 1 ORDER BY
+    GRID_APPLY,  // the field's text
+    GRID_LEAVE,  // the field, back to the cells
+    GRID_NEXT_FIELD,
+    GRID_EXPORT, // asks for a format and a file
+};
+void act_grid(App *app, int what, int b);
+// "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
+// (csv, tsv, json, sql, md, html), without questions; an existing file is not replaced.
+bool grid_export_to(App *app, const char *spec);
+
+// console.c: SQL consoles and statements run from SQL files.
+enum {
+    CONSOLE_RUN,
+    CONSOLE_STOP,
+    CONSOLE_HISTORY,
+    CONSOLE_SOURCE,
+    CONSOLE_SCHEMA,
+};
+void act_console(App *app, int what, int b);
+bool console_enabled(App *app, const char *action);
+// Whether a document is SQL, where Cmd+Enter runs a statement.
+bool console_is_sql(App *app, const OpenDoc *od);
+// The status bar's segment for the active console ("dev · public"), or false.
+bool console_status_text(App *app, char *out, usize cap);
+// Completion from the catalog of the console's source. False when the document is not bound
+// to a data source; otherwise the items, in the arena, none while the catalog is being read.
+bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items, u32 *count);
+// Called once per loop (database_tick does).
+void console_tick(App *app);
+void console_shutdown(App *app);
+
+// containers.c: the Docker containers of the machine as a graph (phase 15). Nothing talks to
+// Docker before the tab opens, and everything stops when it closes.
+void containers_init(App *app);
+void containers_shutdown(App *app);
+void containers_tick(App *app);
+// `ms`, or less when the engine has something due sooner, or a card is flashing.
+u32 containers_wait_ms(App *app, u32 ms);
+// Its font sets share the atlas of app->fonts: freed before those.
+void containers_fonts_shutdown(void);
+// A tab of either kind is going away.
+void containers_tab_free(App *app, Tab *t);
+// TAB_CONTAINERS and TAB_CONTAINER alike.
+void containers_draw(App *app, Tab *t, RectF area, bool focused);
+void containers_mouse_down(App *app, Tab *t, const Event *ev);
+void containers_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void containers_mouse_up(App *app, Tab *t, f32 x, f32 y);
+void containers_scroll(App *app, Tab *t, const Event *ev);
+// True while something moves (a card's flash): the loop keeps drawing.
+bool containers_update(App *app, Tab *t);
+void containers_context(App *app, Tab *t, const Event *ev);
+// Typed text, while the graph has the keyboard: the filter. True when taken.
+bool containers_type(App *app, Str text);
+bool containers_enabled(App *app, const char *action);
+// The status bar's segment, "31/34 containers", once the tab has been opened.
+bool containers_status_text(App *app, char *out, usize cap);
+// Boxes, cards, links, the selection and the detail, as text (scripted tests). Never an
+// environment value.
+Str containers_state_text(App *app, Arena *arena);
+// "container-select:NAME": selects a container by name and brings it into view.
+bool containers_select_named(App *app, const char *name);
+// --bench with --bench-containers: a generated scene of 200 containers, and a step per frame
+// that pans and zooms between the overview and zoom 1.
+void containers_bench_start(App *app);
+void containers_bench_step(App *app, u64 frame);
+enum {
+    CONTAINERS_SHOW,
+    CONTAINERS_FIT,
+    CONTAINERS_ZOOM_IN,
+    CONTAINERS_ZOOM_OUT,
+    CONTAINERS_LOCK,
+    CONTAINERS_RESET_LAYOUT,
+    CONTAINERS_CHOOSE_PROJECTS,
+    CONTAINERS_REFRESH,
+    CONTAINERS_MOVE, // b: 0 left, 1 right, 2 up, 3 down
+    CONTAINERS_OPEN, // the detail, then the logs
+    CONTAINERS_ERASE,
+    CONTAINERS_ESCAPE,
+    CONTAINERS_CONTEXT_MENU,
+    CONTAINER_START,
+    CONTAINER_STOP,
+    CONTAINER_RESTART,
+    CONTAINER_RECREATE,
+    CONTAINER_REBUILD,
+    CONTAINER_LOGS,
+    CONTAINER_SHELL,
+    CONTAINER_OPEN_PORT,
+    CONTAINER_OPEN_COMPOSE_FILE,
+    CONTAINER_COPY_NAME,
+    CONTAINER_COPY_ID,
+    CONTAINER_REMOVE,
+    COMPOSE_UP,
+    COMPOSE_RESTART,
+    COMPOSE_PULL,
+    COMPOSE_DOWN,
+    CONTAINERS_FIT_PROJECT,
+    CONTAINER_DETAIL_VIEW, // b: 0 Info, 1 Stats, 2 Env, 3 Config
+};
+void act_containers(App *app, int what, int b);
 
 // panels.c
 void panels_layout(App *app);

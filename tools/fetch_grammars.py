@@ -148,6 +148,12 @@ GRAMMARS = {
         "Beaglefoot/tree-sitter-awk", "34bbdc7cce8e803096f47b625979e34c1be38127",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
     ),
+    # v0.8.0: tree-sitter's own query language, the .scm files. The upstream highlight query
+    # is written for another editor (#lua-match?); Wye's queries are its own, in queries/query/.
+    "tree-sitter-query": (
+        "tree-sitter-grammars/tree-sitter-query", "a225e21d81201be77da58de614e2b7851735677a",
+        ["LICENSE", "src/parser.c"] + HEADERS,
+    ),
 }
 
 # Grammars whose repository does not hold the generated parser: taken from the package
@@ -160,6 +166,14 @@ PACKAGES = {
         "https://registry.npmjs.org/@pfoerster/tree-sitter-latex/-/tree-sitter-latex-0.6.0.tgz",
         "j9V0Zh5bFoEu6ZLqbLAB+2+NWm/gsPkoKgtOf2Gbn6mikuJ5MyxMmKgwQvPIxPYC57tHcIj9oKaT4jBdN86R1Q==",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
+    # v0.3.13. The scanner reads PostgreSQL's dollar-quoted strings. Wye's folds, indents,
+    # outline and a few colors added to the highlight query are in queries/sql/.
+    "tree-sitter-sql": (
+        "DerekStride/tree-sitter-sql", "4cd7224bfcf1fee23227c4d626760341c9b26772",
+        "https://registry.npmjs.org/@derekstride/tree-sitter-sql/-/tree-sitter-sql-0.3.13.tgz",
+        "pjZ1JVLiVHE6NNKSDE9B/rYpSG4Bou30/S790ECPNNnbphbOd/y0gk9EfAMLCakqfU/bJIRGe2a2Mm1/ksBQew==",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
 }
 

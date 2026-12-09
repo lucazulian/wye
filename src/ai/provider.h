@@ -8,11 +8,11 @@
 #ifndef WYE_AI_PROVIDER_H
 #define WYE_AI_PROVIDER_H
 
-#include "ai/http.h"
+#include "net/http.h"
 #include "base/json.h"
 
-#define AI_MAX_BLOCKS 512         // content blocks in one answer
-#define AI_MAX_ERROR_BODY KB(64)  // of an answer that is an error
+#define AI_MAX_BLOCKS 512        // content blocks in one answer
+#define AI_MAX_ERROR_BODY KB(64) // of an answer that is an error
 
 typedef enum AiProvider { AI_ANTHROPIC, AI_OPENAI } AiProvider;
 
@@ -26,7 +26,16 @@ typedef struct AiConfig {
     char *api_key;        // from the environment only; never written anywhere
     bool refusal_fallback;
     u32 max_tokens;
+    bool notify;     // a notification when a thread finishes or asks, the window not active
+    u8 notify_sound; // AiNotifySound
 } AiConfig;
+
+// When a thread that finishes or asks is heard.
+typedef enum AiNotifySound {
+    AI_SOUND_NEVER,
+    AI_SOUND_WHEN_HIDDEN, // while the window is not the active one
+    AI_SOUND_ALWAYS,
+} AiNotifySound;
 
 // Anthropic, its most capable model for the agent and its fastest for
 // completions, the key in ANTHROPIC_API_KEY.

@@ -7,7 +7,7 @@
 #ifndef WYE_AI_MCP_H
 #define WYE_AI_MCP_H
 
-#include "ai/spawn.h"
+#include "net/spawn.h"
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/json.h"

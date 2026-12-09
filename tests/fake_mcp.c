@@ -87,19 +87,21 @@ int main(int argc, char **argv) {
                           "\"description\":\"A variable.\",\"inputSchema\":{\"type\":\"object\"}}],"
                           "\"nextCursor\":\"page-2\"}"));
             else
-                respond(id, S("{\"tools\":[{\"name\":\"has space/and.dots\",\"description\":\"Odd.\","
-                              "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\","
-                              "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"crash\","
-                              "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"\"},"
-                              "{\"name\":\"bad schema\",\"inputSchema\":7}]}"));
+                respond(id,
+                        S("{\"tools\":[{\"name\":\"has space/and.dots\",\"description\":\"Odd.\","
+                          "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"fail\","
+                          "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"crash\","
+                          "\"inputSchema\":{\"type\":\"object\"}},{\"name\":\"\"},"
+                          "{\"name\":\"bad schema\",\"inputSchema\":7}]}"));
         } else if (str_eq(method, S("tools/call"))) {
             Str name = json_str(json_get(params, "name"), S(""));
             const JsonValue *args = json_get(params, "arguments");
             if (str_eq(name, S("echo"))) {
                 say("{\"jsonrpc\":\"2.0\",\"id\":\"srv-1\",\"method\":\"ping\"}");
-                text_result(id, str_fmt(arena, "echo: %.*s",
-                                        STR_ARG(json_str(json_get(args, "text"), S("")))),
-                            false);
+                text_result(
+                    id,
+                    str_fmt(arena, "echo: %.*s", STR_ARG(json_str(json_get(args, "text"), S("")))),
+                    false);
             } else if (str_eq(name, S("env"))) {
                 const char *v = getenv("FAKE_TOKEN");
                 text_result(id, str_from_cstr(v ? v : "(unset)"), false);

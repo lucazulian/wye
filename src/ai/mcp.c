@@ -257,10 +257,9 @@ McpServer *mcp_start(const char *name, char *const argv[], char *const env[], co
         server_failed(s, "the program cannot be started");
         return s;
     }
-    s->init_id = rpc_peer_request(
-        &s->peer, "initialize",
-        S("{\"protocolVersion\":\"" MCP_VERSION "\",\"capabilities\":{},"
-          "\"clientInfo\":{\"name\":\"wye\",\"version\":\"0.9\"}}"));
+    s->init_id = rpc_peer_request(&s->peer, "initialize",
+                                  S("{\"protocolVersion\":\"" MCP_VERSION "\",\"capabilities\":{},"
+                                    "\"clientInfo\":{\"name\":\"wye\",\"version\":\"0.9\"}}"));
     return s;
 }
 
@@ -279,8 +278,8 @@ static void on_response(McpServer *s, const JsonValue *msg, Arena *arena) {
     } else if (id == s->list_id && id) {
         s->list_id = 0;
         if (!error)
-            s->tool_count += mcp_parse_tools(result, s->tools + s->tool_count,
-                                             MCP_MAX_TOOLS - s->tool_count);
+            s->tool_count +=
+                mcp_parse_tools(result, s->tools + s->tool_count, MCP_MAX_TOOLS - s->tool_count);
         // A long list comes in pages.
         Str cursor = json_str(json_get(result, "nextCursor"), S(""));
         if (!error && cursor.len && cursor.len < 512 && ++s->pages < 20 &&
@@ -373,7 +372,8 @@ u64 mcp_call(McpServer *s, Str tool, Str arguments) {
         json_key(&w, "arguments");
         json_write_raw(&w, arguments.len ? arguments : S("{}"));
         json_end_object(&w);
-        c.id = rpc_peer_request(&s->peer, "tools/call", (Str){(const char *)params.items, params.len});
+        c.id =
+            rpc_peer_request(&s->peer, "tools/call", (Str){(const char *)params.items, params.len});
         array_free(&params);
     }
     array_push(&s->calls, c);

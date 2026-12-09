@@ -224,3 +224,9 @@ bool ignore_match(const IgnoreSet *set, Str rel_path, bool is_dir) {
     }
     return false;
 }
+
+bool ignore_match_within(const IgnoreSet *set, Str rel_path) {
+    for (usize i = 1; i < rel_path.len; i++)
+        if (rel_path.ptr[i] == '/' && ignore_match(set, str_sub(rel_path, 0, i), true)) return true;
+    return ignore_match(set, rel_path, false) && ignore_match(set, rel_path, true);
+}

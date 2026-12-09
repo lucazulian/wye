@@ -186,6 +186,7 @@ static void status_done(void *arg) {
 
 static void status_work(void *arg) {
     StatusJob *j = arg;
+    u64 started = tel_now();
     j->arena = arena_new(0);
     GitResult top =
         git_run(j->arena, j->root, (const char *[]){"rev-parse", "--show-toplevel", NULL});
@@ -200,6 +201,8 @@ static void status_work(void *arg) {
                               (const char *[]){"status", "--porcelain=v2", "--branch", "-z",
                                                "--untracked-files=all", NULL});
         if (r.code == 0) git_parse_status(r.out, j->arena, &j->status);
+        tel_record_since(TEL_GIT, "status", started);
+        tel_gauge(TEL_GIT, "changed files", j->status.count);
     }
     pool_post_main(j->app->pool, status_done, j);
 }
@@ -730,46 +733,6 @@ static void blame_tick(App *app) {
 
 // --- the diff view ------------------------------------------------------------------------
 
-static Tab *g_diff;
-static void match_diff(App *app, Tab *t) {
-    UNUSED(app);
-    if (t->od->project_diff) g_diff = t;
-}
-static Tab *diff_tab(App *app) {
-    g_diff = NULL;
-    app_each_tab(app, app->root_pane, match_diff);
-    return g_diff;
-}
-
-typedef Array(OpenDoc *) DocList;
-
-// Documents of every changed file. A deleted one is an empty document.
-static bool diff_docs(App *app, Tab *t, DocList *out, Arena *arena) {
-    bool ready = true;
-    for (u32 i = 0; i < app->git.status.count && out->len < 300; i++) {
-        GitFile f = app->git.status.files[i];
-        char *path = str_cstr(arena, str_fmt(arena, "%s/%.*s", app->git.top, STR_ARG(f.path)));
-        OpenDoc *od = app_find_doc(app, path);
-        if (!od && !os_file_info(path).exists) {
-            Document *doc = doc_new(1);
-            doc->path = strdup(path);
-            od = app_adopt_doc(app, doc);
-            od->missing = true;
-        } else if (!od) {
-            if (os_file_info(path).size > MAX_DIFF_BYTES) continue;
-            od = app_load_light(app, path);
-        }
-        if (!od) continue;
-        multi_hold(t->od, od);
-        if (od->doc->lossy) continue;
-        watch_doc(app, od);
-        if (!od->git) continue;
-        if (od->git->loading) ready = false;
-        array_push(out, od);
-    }
-    return ready;
-}
-
 u32 git_add_changes(MultiBuffer *m, OpenDoc *od, Str old, const GitHunk *hunks, usize count,
                     u32 rows) {
     Buffer *b = od->doc->buf;
@@ -804,88 +767,13 @@ u32 git_add_changes(MultiBuffer *m, OpenDoc *od, Str old, const GitHunk *hunks, 
     return (u32)count;
 }
 
-static void build_diff(App *app, Tab *t) {
-    ArenaMark scratch = scratch_begin(NULL);
-    DocList docs = {0};
-    bool ready = diff_docs(app, t, &docs, scratch.arena);
-
-    if (!ready) {
-        array_free(&docs);
-        scratch_end(scratch);
-        return; // the next tick looks again
-    }
-    t->od->diff_generation = app->git.generation;
-    // Come back to the same line of the same file.
-    u32 at = 0;
-    OpenDoc *was = multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at);
-    Buffer *was_buf = was ? was->doc->buf : NULL;
-    f64 scroll = t->view.target_y;
-    multi_clear(t->od->multi);
-    u32 hunks = 0, files = 0;
-    for (usize i = 0; i < docs.len; i++) {
-        OpenDoc *od = docs.items[i];
-        Buffer *b = od->doc->buf;
-        GitHunks whole = {0};
-        update_hunks(app, od, true);
-        GitHunks *hs = &od->git->hunks;
-        u32 rows = rope_line_count(buf_text(b));
-        if (!hs->len && !od->git->in_head && buf_len(b)) {
-            // A new file. The row after the last newline is not a line of it.
-            bool ends = rope_line_start(buf_text(b), rows - 1) == buf_len(b);
-            GitHunk all = {0, rows - (ends && rows > 1), 0, 0, false};
-            array_push(&whole, all);
-            hs = &whole;
-        }
-        // A whole new file ends with its last line, not with the row after it.
-        hunks += git_add_changes(t->od->multi, od, od->git->head, hs->items, hs->len,
-                                 hs == &whole ? whole.items[0].count : rows);
-        files += hs->len > 0;
-        array_free(&whole);
-    }
-    u32 back;
-    if (was_buf && multi_from_source(t->od->multi, was_buf, at, &back)) {
-        editor_set_cursor(t->ed, back);
-        t->view.target_y = t->view.scroll_y = scroll;
-    } else if (multi_count(t->od->multi)) {
-        editor_set_cursor(t->ed, multi_excerpt(t->od->multi, 0).start);
-    }
-    app_set_status(app, hunks ? "%u changes in %u files" : "nothing changed since the last commit",
-                   hunks, files);
-    array_free(&docs);
-    scratch_end(scratch);
-    app->dirty = true;
-}
-
+// The project diff is the review against the last commit.
 static void open_diff(App *app, Str path) {
     if (!app->git.repo) {
         app_set_status(app, "this folder is not in a git repository");
         return;
     }
-    Tab *t = diff_tab(app);
-    if (t) {
-        app_reveal_tab(app, t);
-    } else {
-        t = multi_tab_new(app, "Project Diff");
-        t->od->project_diff = true;
-    }
-    t->od->diff_generation = UINT64_MAX; // build it anew
-    snprintf(app->git.jump, sizeof app->git.jump, "%.*s",
-             (int)MIN(path.len, sizeof app->git.jump - 1), path.ptr ? path.ptr : "");
-    app->focus = FOCUS_EDITOR;
-}
-
-static void diff_tick(App *app) {
-    Tab *t = diff_tab(app);
-    if (!t) return;
-    if (t->od->diff_generation != app->git.generation) build_diff(app, t);
-    if (!app->git.jump[0] || t->od->diff_generation != app->git.generation) return;
-    for (u32 i = 0; i < multi_count(t->od->multi); i++) {
-        Excerpt ex = multi_excerpt(t->od->multi, i);
-        if (!str_eq(repo_path(app, ex.owner), str_from_cstr(app->git.jump))) continue;
-        editor_set_cursor(t->ed, ex.start);
-        break;
-    }
-    app->git.jump[0] = 0;
+    review_open(app, "head", path);
 }
 
 // --- the panel ----------------------------------------------------------------------------
@@ -1014,9 +902,10 @@ void git_panel_draw(App *app, RectF area) {
             gfx_rect(r, (RectF){bx + px(app, 3), by + px(app, 5), px(app, 5), px(app, 2)},
                      g_theme.accent);
         char what = f.untracked ? '?' : f.conflict ? '!' : f.work != '.' ? f.work : f.index;
-        Color c = what == '!' || what == 'D' ? g_theme.bad
-                  : what == 'M'              ? g_theme.warn
-                                             : g_theme.good;
+        Color c = what == '!'   ? g_theme.bad
+                  : what == 'D' ? g_theme.git_deleted
+                  : what == 'M' ? g_theme.git_modified
+                                : g_theme.git_added;
         f32 x = bx + side + px(app, 8), base = y + px(app, 2) + m.baseline;
         draw_text(r, app->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
         x += m.space_width * 2;
@@ -1041,8 +930,8 @@ void git_panel_draw(App *app, RectF area) {
     g->message_view.focused = typing;
     eview_draw(&g->message_view, r, app->fonts, app->scale, app->now_ns);
     if (!buf_len(g->message_buf))
-        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10), inner.y + m.baseline,
-                  g_theme.dim, inner.x, inner.x + inner.w);
+        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10),
+                  inner.y + m.baseline, g_theme.dim, inner.x, inner.x + inner.w);
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
              (int)MIN(g->status.branch.len, 40), g->status.branch.ptr);
@@ -1093,10 +982,31 @@ Color git_tree_color(App *app, Str path, bool is_dir, Color normal) {
                    : str_eq(rel, path);
         if (hit)
             return f.conflict                      ? g_theme.bad
-                   : f.untracked || f.index == 'A' ? g_theme.good
-                                                   : g_theme.warn;
+                   : f.untracked || f.index == 'A' ? g_theme.git_added
+                                                   : g_theme.git_modified;
     }
     return normal;
+}
+
+static void in_terminal(App *app, const char *label, const char *command);
+
+void git_run_change(App *app, const char *const *args, const char *done) {
+    GitJob *j = job_new(app);
+    u32 n = 0;
+    for (; args[n] && n + 1 < ARRAY_LEN(j->commands[0]); n++)
+        j->commands[0][n] = str_cstr(j->arena, str_from_cstr(args[n]));
+    j->count = 1;
+    j->done = done;
+    run(j);
+}
+
+void git_show_history(App *app, Str rel) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str cmd =
+        str_fmt(scratch.arena, "git --literal-pathspecs log --stat --decorate%s%.*s",
+                rel.len ? " -- " : "", STR_ARG(rel.len ? tasks_quote(scratch.arena, rel) : S("")));
+    in_terminal(app, "git log", str_cstr(scratch.arena, cmd));
+    scratch_end(scratch);
 }
 
 // --- branches -------------------------------------------------------------------------------
@@ -1318,7 +1228,6 @@ void git_tick(App *app) {
         if (od->views && !od->git) watch_doc(app, od);
         if (od->git) update_hunks(app, od, false);
     }
-    diff_tick(app);
     blame_tick(app);
 }
 

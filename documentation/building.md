@@ -1,0 +1,206 @@
+# Building Wye
+
+Wye is built with CMake and Ninja. A `Makefile` at the root wraps the CMake presets, so every
+common task is one `make` command. This page lists what you need, every `make` target, the
+presets and build options, and how to make the macOS application bundle. If you work on Wye
+itself, also read `AGENTS.md` at the root of the repository: it says which checks to run
+before a change is done.
+
+## What you need
+
+| Needed for | What |
+| --- | --- |
+| Everything | A C11 compiler (clang or gcc), CMake 3.20 or later, Ninja |
+| Everything | OpenSSL 3 (used for TLS only) |
+| The editor window (`wye`) | SDL3, FreeType and HarfBuzz, found with `pkg-config`, and something to draw with: Metal on macOS (part of the system), OpenGL 3.3 elsewhere |
+| Working on Wye: formatting changes, `make format` | `clang-format` (not needed to build) |
+| `make app` | macOS, with `iconutil` and `plutil` (part of the system) |
+
+tree-sitter and its grammars are in the repository (`third_party/`); nothing else is
+downloaded at build time.
+
+When SDL3, FreeType, HarfBuzz or OpenGL is missing, the build does not fail: it says
+`building headless only` and builds everything except the editor window. You then get the
+tests, the fuzz targets, `wye-relay` and `wye-host`, but no `wye`. Set `WYE_APP=ON` (see
+below) to make a missing library an error instead.
+
+On macOS the editor draws with Metal and OpenGL is not needed. The two draw the same pixels.
+To build the OpenGL renderer on a Mac, for example to compare them, give it a folder of its
+own:
+
+```sh
+cmake --preset release -B build/opengl -DWYE_RENDERER=OPENGL
+cmake --build build/opengl --target wye
+```
+
+### macOS
+
+```sh
+brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz clang-format
+```
+
+The build takes Homebrew's `openssl@3` even when a newer `openssl` is linked. Set
+`OPENSSL_ROOT_DIR` (as an environment variable or a CMake variable) to use another OpenSSL.
+
+### Linux
+
+The headless part needs only:
+
+```sh
+sudo apt-get install cmake ninja-build libssl-dev     # Debian, Ubuntu
+sudo dnf install cmake ninja-build openssl-devel      # Fedora
+```
+
+To work on Wye, also install `clang-format`: the package `clang-format` on Debian and Ubuntu,
+`clang-tools-extra` on Fedora.
+
+For the editor window, also install `pkg-config` and the development packages of SDL3,
+FreeType, HarfBuzz and OpenGL. CMake looks them up with `pkg-config` under the names `sdl3`,
+`freetype2` and `harfbuzz`.
+
+## Make targets
+
+Each build goes to its own folder under `build/`. A target configures its folder the first
+time it runs.
+
+### Builds
+
+| Command | What it does | Output |
+| --- | --- | --- |
+| `make` (same as `make debug`) | Debug build with AddressSanitizer and UndefinedBehaviorSanitizer; links `compile_commands.json` at the root | `build/debug` |
+| `make release` | Optimised build (`RelWithDebInfo`), no sanitizers. This is the one to use day to day | `build/release/wye` |
+| `make run FILE=path` | `make release`, then opens `path` (a file or a folder; default `.`) | |
+| `make app` | macOS: `make release`, then the application bundle (see below) | `build/Wye.app` |
+| `make tsan` | Debug build with ThreadSanitizer, headless | `build/tsan` |
+| `make sanopt` | Optimised build with ASan and UBSan, headless, for long fuzz runs | `build/sanopt` |
+| `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz`. The tree is not formatted uniformly, so this rewrites many lines; to format only your change, use `git clang-format HEAD -- path...` | |
+| `make format-check` | Fails if the lines changed since `BASE` (default `main`, uncommitted changes included) are not formatted, and prints how to fix them. CI runs it on every pull request and push with `clang-format` 23.1.5; use version 23 so the two agree | |
+| `make clean` | Removes the whole `build/` folder and `compile_commands.json` | |
+
+Add `WERROR=ON` to any build target to turn warnings into errors, as CI does:
+`make WERROR=ON`. The value is passed to CMake only when a build folder is configured for the
+first time; run `make clean` first if the folder already exists.
+
+### Tests
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `make test` | Builds `debug` and `tsan`, then runs the unit tests and a 3-second run of every fuzz target in both | Nothing else |
+| `build/debug/wye_tests [filter]` | Only the unit tests whose name contains `filter` | A `make` first |
+| `make fuzz` | Every fuzz target for `FUZZ_SECONDS` seconds each (default 30), on `build/sanopt` | Nothing else |
+| `make converge DURATION=3600` | The long convergence run of the text buffer, 5 replicas, for `DURATION` seconds (default 3600) | Nothing else |
+| `make collab-soak DURATION=600` | A relay, a host and three guests as separate processes, typing at each other for `DURATION` seconds | Nothing else |
+
+The fuzz targets are `utf8`, `rope`, `ops`, `converge`, `editor`, `regex`, `json`, `diff`,
+`term`, `syntax`, `lsp`, `preview`, `multi`, `dap`, `net`, `http`, `wasm`, `pg`, `sql` and
+`git`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
+`build/sanopt/fuzz_json --seconds 60`; a failure prints the line that reproduces it
+(`--seed N --iters 1`).
+
+### Application checks
+
+These run the real editor, hidden, with a scripted input file from `tests/app/` and a
+throwaway project and configuration folder under `build/`. Your own settings are never used.
+They need a window server (a desktop session on macOS); they cannot run on a headless Linux
+machine. Each prints `NAME: ok` at the end when it passes.
+
+| Command | Covers |
+| --- | --- |
+| `make smoke` | A tour of the editor and workspace features |
+| `make smoke-lsp` | Language server features, against a scripted server |
+| `make smoke-menus` | The menu bar, context menus, file commands, switching project |
+| `make smoke-preview` | The image viewer, the Markdown preview and the SVG preview |
+| `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
+| `make smoke-search` | A replacement across 20 files, reviewed in one tab |
+| `make smoke-terminal` | A shell, `vi` and a task in the terminal panel |
+| `make smoke-git` | Staging, commits and branches on a temporary repository |
+| `make smoke-review` | A branch reviewed: files marked, a comment, the guide, an edit through it |
+| `make smoke-share` | Two instances editing one file over a Unix socket |
+| `make smoke-debug` | Breakpoints, stepping and variables, against a scripted debug adapter |
+| `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
+| `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
+| `make smoke-predict` | Edit predictions from a scripted local model |
+| `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
+| `make smoke-ext` | An extension brings a language, a theme and a command |
+| `make smoke-db` | The Database panel, a table and a SQL console, against a scripted server |
+| `make smoke-containers` | The Containers tab against a scripted Docker serving 34 containers in 9 projects: the graph, a stop from the context menu, the detail, the logs, a removal declined |
+
+### Checks that need something outside the repository
+
+| Command | What it does | Needs |
+| --- | --- | --- |
+| `make lsp` | Checks the language server client on Wye's own sources | `clangd` on the `PATH` |
+| `make dap` | Checks the debugger on a program made to crash, then in the editor | `lldb-dap` (Xcode, or LLVM 18 and later) and a window server |
+| `make pg` | Checks data sources against a real PostgreSQL started for the run, in `build/pg/cluster`; takes a little over a minute | `initdb`, `pg_ctl` and `postgres` on the `PATH` |
+| `make docker` | Brings up a throwaway Compose project (Postgres, Redis, RabbitMQ, Nginx and two services, `tests/docker/compose.yml`) as `wye-docker-check`, checks the links and the stats the Containers tab's engine finds, then takes it down; pulls the images the first time | Docker running, the `docker` program, network the first time |
+| `make servers` | Downloads every language server Wye knows into `build/servers` (about 600 MB) and checks that each starts | Network |
+| `make predict MODEL=sweep-1.5b` | Runs the edit prediction cases of `tests/data/predict/cases` against a real model; downloads `llama-server` and the model into `build/predict` (1.5 GB, or 5.1 GB for `MODEL=zeta-2.1`) | Network |
+
+`make predict` also takes `PREDICT_DATA=folder` (where downloads go) and
+`LLAMA_SERVER=path` (a `llama-server` that is already installed).
+
+## CMake presets
+
+The presets are in `CMakePresets.json`. All use Ninja.
+
+| Preset | Folder | Build type | Sanitizers | Editor window |
+| --- | --- | --- | --- | --- |
+| `debug` | `build/debug` | Debug | address, undefined | when the libraries are found |
+| `tsan` | `build/tsan` | Debug | thread | no |
+| `sanopt` | `build/sanopt` | RelWithDebInfo | address, undefined | no |
+| `release` | `build/release` | RelWithDebInfo | none | when the libraries are found |
+| `fuzz` | `build/fuzz` | RelWithDebInfo | address, undefined, and libFuzzer | no |
+
+The `fuzz` preset needs upstream clang; Apple's clang has no libFuzzer. There is no `make`
+target for it:
+
+```sh
+cmake --preset fuzz && cmake --build build/fuzz
+```
+
+Without it, the fuzz targets are built with a small driver of their own that feeds them
+random input, which is what `make test` and `make fuzz` use.
+
+To build a single target: `cmake --build build/debug --target wye_tests`.
+
+## CMake options
+
+| Option | Values | Default | Effect |
+| --- | --- | --- | --- |
+| `WYE_SANITIZE` | A list for `-fsanitize=`, for example `address,undefined` or `thread` | empty | Builds with those sanitizers; any report stops the program |
+| `WYE_WERROR` | `ON`, `OFF` | `OFF` | Warnings are errors |
+| `WYE_LIBFUZZER` | `ON`, `OFF` | `OFF` | Links the fuzz targets with libFuzzer (needs upstream clang) |
+| `WYE_APP` | `AUTO`, `ON`, `OFF` | `AUTO` | `AUTO` builds the editor when SDL3, FreeType, HarfBuzz and (for an OpenGL build) OpenGL are found; `ON` fails without them; `OFF` never builds it |
+| `WYE_RENDERER` | `AUTO`, `METAL`, `OPENGL` | `AUTO` | What the editor draws with. `AUTO` is Metal on macOS and OpenGL elsewhere. `OPENGL` also works on macOS; `METAL` only there |
+
+`CMAKE_BUILD_TYPE` defaults to `Debug` when it is not set. A build with a `Rel*` build type
+and no sanitizers calls itself a release build in `wye --version`; any other build calls
+itself a debug build.
+
+## What gets built
+
+| Program | What it is |
+| --- | --- |
+| `wye` | The editor (only with the graphics libraries) |
+| `wye-relay` | The relay server for collaboration; see [Command line](command-line.md) |
+| `wye-host` | Shares a folder without a window; see [Command line](command-line.md) |
+| `wye_tests` | The unit tests |
+| `fuzz_*` | One program per fuzz target |
+| `fake_*`, `*_check`, `collab_soak` | Stand-ins and checks used by the targets above |
+
+## The macOS application
+
+`make app` builds `build/Wye.app`. It draws the icon at every size the icon set needs (the
+editor draws its own logo: `wye --write-icon PATH SIZE`), copies the release `wye` and
+`packaging/macos/Info.plist` into the bundle, and writes the version of the build into it.
+The bundle needs macOS 12 or later. Open it, or drag it to `/Applications` or the Dock.
+
+Started from the Dock or the Finder, Wye has no project folder: it opens with an empty
+window, and File > Open Folder… picks one.
+
+## Limits
+
+- The menu bar exists on macOS only. On other systems the same commands are reached through
+  the command palette and the keys; see [Commands and menus](commands-and-menus.md).
+- Linux builds and tests the headless modules in CI; the editor window on Linux is not
+  checked by CI.

@@ -219,8 +219,7 @@ static void put_image(Flow *f, const MdSpan *s, u8 font) {
         put_word(f, alt.text, &alt, font, FONT_ITALIC, T_DIM);
         return;
     }
-    bool svg = str_ends_with(s->src, S(".svg")); // decoded at twice its size
-    f32 w = s->width ? (f32)s->width : (f32)im->w / (svg ? 2 : 1);
+    f32 w = s->width ? (f32)s->width : (f32)im->w / (f32)MAX(im->density, 1);
     w = MIN(roundf(w * app->scale), f->w);
     f32 h = roundf(w * (f32)im->h / (f32)im->w);
     if (f->pen > 0 && f->pen + w > f->w) end_line(f, font);
@@ -274,27 +273,31 @@ static void flow_spans(Flow *f, MdSpans spans, u8 font, u8 base_style, u8 base_t
     if (f->pen > 0 || spans.count == 0) end_line(f, font);
 }
 
+void markdown_code_styles(App *app, Str language, Str code, u8 *styles) {
+    static const char *const alias[][2] = {
+        {"sh", "bash"},    {"shell", "bash"},    {"zsh", "bash"},  {"js", "javascript"},
+        {"jsonc", "json"}, {"ts", "typescript"}, {"py", "python"}, {"rs", "rust"},
+        {"yml", "yaml"},   {"c++", "cpp"},       {"ex", "elixir"}, {"erl", "erlang"}};
+    Str name = language;
+    for (usize i = 0; i < ARRAY_LEN(alias); i++)
+        if (str_eq(name, str_from_cstr(alias[i][0]))) name = str_from_cstr(alias[i][1]);
+    const Language *lang = name.len ? registry_find(app->languages, name) : NULL;
+    if (lang && language_has_grammar(lang) && code.len && code.len <= MAX_CODE_BYTES) {
+        Buffer *buf = buf_new(1, code);
+        Syntax *syn = syntax_new(buf, app->languages, lang, NULL);
+        syntax_parse_now(syn);
+        syntax_highlight(syn, 0, (u32)code.len, styles);
+        syntax_free(syn);
+        buf_free(buf);
+    }
+}
+
 static void layout_code(Flow *f, const MdBlock *b) {
     App *app = f->app;
     FontMetrics m = fontset_metrics(g_fonts[F_CODE]);
     f32 pad = px(app, 12), y = f->y + pad;
     u8 *styles = arena_push_zero(f->v->arena, b->code.len + 1, 1);
-    static const char *const alias[][2] = {
-        {"sh", "bash"},    {"shell", "bash"},    {"zsh", "bash"},  {"js", "javascript"},
-        {"jsonc", "json"}, {"ts", "typescript"}, {"py", "python"}, {"rs", "rust"},
-        {"yml", "yaml"},   {"c++", "cpp"},       {"ex", "elixir"}, {"erl", "erlang"}};
-    Str name = b->language;
-    for (usize i = 0; i < ARRAY_LEN(alias); i++)
-        if (str_eq(name, str_from_cstr(alias[i][0]))) name = str_from_cstr(alias[i][1]);
-    const Language *lang = name.len ? registry_find(app->languages, name) : NULL;
-    if (lang && language_has_grammar(lang) && b->code.len <= MAX_CODE_BYTES) {
-        Buffer *buf = buf_new(1, b->code);
-        Syntax *syn = syntax_new(buf, app->languages, lang, NULL);
-        syntax_parse_now(syn);
-        syntax_highlight(syn, 0, (u32)b->code.len, styles);
-        syntax_free(syn);
-        buf_free(buf);
-    }
+    markdown_code_styles(app, b->language, b->code, styles);
     usize background = f->v->ops.len;
     add_op(f->v, O_RECT, f->x, f->y, f->w, 0)->tone = T_CODE_BG;
     f32 room = f->w - 2 * pad;

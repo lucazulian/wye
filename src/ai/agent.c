@@ -1,5 +1,6 @@
 #include "ai/agent.h"
 
+#include "base/utf8.h"
 #include "platform/os.h"
 
 #include <stdarg.h>
@@ -48,6 +49,8 @@ struct AiAgent {
     u64 cache_read, cache_write, context;
     f64 last_rate;
     bool last_estimated;
+    MessageQueue queue;
+    bool failed; // the turn said an error: what waits is held
 };
 
 // --- the transcript -------------------------------------------------------------------------
@@ -76,13 +79,119 @@ Note *transcript_find(Transcript *t, Str id) {
     return NULL;
 }
 
+void note_free(Note *n) {
+    array_free(&n->text);
+    array_free(&n->detail);
+}
+
 void transcript_clear(Transcript *t) {
-    for (usize i = 0; i < t->notes.len; i++) array_free(&t->notes.items[i].text);
+    for (usize i = 0; i < t->notes.len; i++) note_free(&t->notes.items[i]);
     array_free(&t->notes);
     t->revision++;
 }
 
-// --- the loop ---------------------------------------------------------------------------------
+// A note's text without the line breaks and spaces it ends with, as the panel shows it.
+static Str note_text(const Note *n) {
+    Str s = {(const char *)n->text.items, n->text.len};
+    while (s.len && (s.ptr[s.len - 1] == '\n' || s.ptr[s.len - 1] == ' ')) s.len--;
+    return s;
+}
+
+// What goes between two notes, as the panel spaces them.
+static const char *note_gap(const Note *before, const Note *after) {
+    return before->kind == NOTE_TOOL && after->kind == NOTE_TOOL ? "\n" : "\n\n";
+}
+
+static usize on_boundary(Str s, usize at) {
+    at = MIN(at, s.len);
+    while (at > 0 && at < s.len && !utf8_is_boundary((u8)s.ptr[at])) at--;
+    return at;
+}
+
+Str transcript_text(const Transcript *t, Arena *arena, TranscriptPoint from, TranscriptPoint to) {
+    if (!t->notes.len) return S("");
+    if (to.note < from.note || (to.note == from.note && to.offset < from.offset)) {
+        TranscriptPoint swap = from;
+        from = to;
+        to = swap;
+    }
+    u32 last = (u32)t->notes.len - 1;
+    if (from.note > last) return S("");
+    if (to.note > last) to = (TranscriptPoint){last, UINT32_MAX};
+    ByteBuf out = {0};
+    for (u32 i = from.note; i <= to.note; i++) {
+        const Note *n = &t->notes.items[i];
+        if (i > from.note) {
+            const char *gap = note_gap(&t->notes.items[i - 1], n);
+            array_append(&out, (const u8 *)gap, strlen(gap));
+        }
+        Str text = note_text(n);
+        usize a = i == from.note ? on_boundary(text, from.offset) : 0;
+        usize z = i == to.note ? on_boundary(text, to.offset) : text.len;
+        if (z > a) array_append(&out, (const u8 *)text.ptr + a, z - a);
+    }
+    Str result = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return result;
+}
+
+static void put_str(ByteBuf *out, Str s) {
+    array_append(out, (const u8 *)s.ptr, s.len);
+}
+
+static void put_cstr(ByteBuf *out, const char *s) {
+    array_append(out, (const u8 *)s, strlen(s));
+}
+
+Str transcript_markdown(const Transcript *t, Arena *arena) {
+    ByteBuf out = {0};
+    const Note *before = NULL;
+    for (usize i = 0; i < t->notes.len; i++) {
+        const Note *n = &t->notes.items[i];
+        Str text = note_text(n);
+        if (n->kind == NOTE_USER || !before || before->kind == NOTE_USER) {
+            if (before) put_cstr(&out, "\n\n");
+            put_cstr(&out, n->kind == NOTE_USER ? "## You\n\n" : "## Agent\n\n");
+        } else {
+            put_cstr(&out, note_gap(before, n));
+        }
+        switch (n->kind) {
+        case NOTE_TOOL:
+            put_cstr(&out, "- ");
+            put_str(&out, text);
+            if (n->status == NOTE_FAILED) put_cstr(&out, " (failed)");
+            if (n->detail.len) {
+                // Under the item, apart from the list.
+                put_cstr(&out, "\n\n");
+                put_str(&out, (Str){(const char *)n->detail.items, n->detail.len});
+                put_cstr(&out, "\n");
+            }
+            break;
+        case NOTE_THOUGHT:
+            // Each line quoted, so that the thought stays apart from the answer.
+            for (usize at = 0; at <= text.len;) {
+                usize eol = at;
+                while (eol < text.len && text.ptr[eol] != '\n') eol++;
+                put_cstr(&out, at ? "\n> " : "> ");
+                put_str(&out, str_sub(text, at, eol));
+                at = eol + 1;
+            }
+            break;
+        case NOTE_ERROR:
+            put_cstr(&out, "**Error:** ");
+            put_str(&out, text);
+            break;
+        default:
+            put_str(&out, text);
+            break;
+        }
+        before = n;
+    }
+    if (out.len) put_cstr(&out, "\n");
+    Str result = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return result;
+}
 
 static char *dup_str(Str s) {
     char *out = malloc(s.len + 1);
@@ -91,6 +200,82 @@ static char *dup_str(Str s) {
     out[s.len] = 0;
     return out;
 }
+
+// --- the messages waiting ---------------------------------------------------------------------
+
+static Str own_str(Str s) {
+    return (Str){dup_str(s), s.len};
+}
+
+bool queue_push(MessageQueue *q, Str text, Str shown, const AiImage *images, u32 count) {
+    if (q->items.len >= QUEUE_MAX) return false;
+    Queued m = {.text = own_str(text), .shown = own_str(shown.len ? shown : text)};
+    if (count) {
+        m.images = calloc(count, sizeof *m.images);
+        ASSERT(m.images);
+        for (u32 i = 0; i < count; i++)
+            m.images[i] =
+                (AiImage){dup_str(str_from_cstr(images[i].mime)), own_str(images[i].data)};
+        m.image_count = count;
+    }
+    array_push(&q->items, m);
+    q->revision++;
+    return true;
+}
+
+void queued_free(Queued *m) {
+    for (u32 i = 0; i < m->image_count; i++) {
+        free((char *)m->images[i].mime);
+        free((char *)m->images[i].data.ptr);
+    }
+    free(m->images);
+    free((char *)m->text.ptr);
+    free((char *)m->shown.ptr);
+    *m = (Queued){0};
+}
+
+bool queue_pop(MessageQueue *q, Queued *out) {
+    if (!q->items.len) return false;
+    *out = q->items.items[0];
+    array_remove(&q->items, 0);
+    q->revision++;
+    if (!q->items.len) q->held = false;
+    return true;
+}
+
+bool queue_remove(MessageQueue *q, u32 index) {
+    if (index >= q->items.len) return false;
+    queued_free(&q->items.items[index]);
+    array_remove(&q->items, index);
+    q->revision++;
+    if (!q->items.len) q->held = false;
+    return true;
+}
+
+bool queue_move_first(MessageQueue *q, u32 index) {
+    if (index >= q->items.len) return false;
+    Queued m = q->items.items[index];
+    memmove(&q->items.items[1], &q->items.items[0], index * sizeof m);
+    q->items.items[0] = m;
+    q->revision++;
+    return true;
+}
+
+void queue_clear(MessageQueue *q) {
+    for (usize i = 0; i < q->items.len; i++) queued_free(&q->items.items[i]);
+    array_free(&q->items);
+    q->held = false;
+    q->revision++;
+}
+
+void queue_hold(MessageQueue *q, bool held) {
+    held = held && q->items.len;
+    if (q->held == held) return;
+    q->held = held;
+    q->revision++;
+}
+
+// --- the loop ---------------------------------------------------------------------------------
 
 AiAgent *ai_agent_new(const AiConfig *config, const ToolEnv *env, void (*wake)(void *user),
                       void *user) {
@@ -122,6 +307,7 @@ void ai_agent_free(AiAgent *a) {
     array_free(&a->offered);
     ai_conversation_free(&a->conversation);
     transcript_clear(&a->transcript);
+    queue_clear(&a->queue);
     free(a);
 }
 
@@ -218,10 +404,15 @@ bool ai_agent_send(AiAgent *a, Str text, Str shown) {
     return ai_agent_send_with(a, text, shown, NULL, 0);
 }
 
-bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiImage *images, u32 count) {
-    if (a->phase != IDLE || (!text.len && !count)) return false;
-    if (count && a->config->provider != AI_ANTHROPIC) return false;
-    transcript_add(&a->transcript, NOTE_USER, shown.len ? shown : text);
+// The first message waiting becomes what the person says next.
+static void take_next(AiAgent *a) {
+    Queued q;
+    if (a->phase != IDLE || !queue_pop(&a->queue, &q)) return;
+    queue_hold(&a->queue, false);
+    Str text = q.text;
+    const AiImage *images = q.images;
+    u32 count = q.image_count;
+    transcript_add(&a->transcript, NOTE_USER, q.shown);
     AiMessage *m = ai_add_message(&a->conversation, false);
     // Images go first, as Anthropic advises; written as the API's own blocks.
     for (u32 i = 0; i < count; i++) {
@@ -240,12 +431,97 @@ bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiImage *images, 
         json_write_str(&w, images[i].data);
         json_end_object(&w);
         json_end_object(&w);
-        ai_add_block(m, AI_OPAQUE, (Str){(const char *)out.items, out.len}, S(""), S("image"), false);
+        ai_add_block(m, AI_OPAQUE, (Str){(const char *)out.items, out.len}, S(""), S("image"),
+                     false);
         array_free(&out);
     }
     if (text.len) ai_add_block(m, AI_TEXT, text, S(""), S(""), false);
+    queued_free(&q);
     a->steps = a->retries = 0;
+    a->failed = false;
     ask(a);
+}
+
+bool ai_agent_send_with(AiAgent *a, Str text, Str shown, const AiImage *images, u32 count) {
+    if (!text.len && !count) return false;
+    if (count && a->config->provider != AI_ANTHROPIC) return false;
+    // Behind what waits already, even when the agent is idle and the queue
+    // held: the messages go in the order they were written.
+    if (!queue_push(&a->queue, text, shown, images, count)) return false;
+    take_next(a);
+    return true;
+}
+
+MessageQueue *ai_agent_queue(AiAgent *a) {
+    return &a->queue;
+}
+
+bool ai_agent_resume(AiAgent *a) {
+    if (a->phase != IDLE || !a->queue.items.len) return false;
+    take_next(a);
+    return true;
+}
+
+bool ai_agent_send_now(AiAgent *a, u32 index) {
+    if (!queue_move_first(&a->queue, index)) return false;
+    ai_agent_stop(a);
+    take_next(a);
+    return true;
+}
+
+// The message of the conversation that the person's note `note` stands for.
+// Each of their notes was added with a message of its own (take_next); the
+// other messages that are not the model's carry tool results only.
+static bool person_message(const AiAgent *a, u32 note, usize *out) {
+    const Transcript *t = &a->transcript;
+    if (note >= t->notes.len || t->notes.items[note].kind != NOTE_USER) return false;
+    u32 before = 0;
+    for (u32 i = 0; i < note; i++) before += t->notes.items[i].kind == NOTE_USER;
+    for (usize i = 0; i < a->conversation.messages.len; i++) {
+        const AiMessage *m = &a->conversation.messages.items[i];
+        if (m->assistant || !m->blocks.len || m->blocks.items[0].kind == AI_TOOL_RESULT) continue;
+        if (before-- == 0) {
+            *out = i;
+            return true;
+        }
+    }
+    return false;
+}
+
+bool ai_agent_sent_text(const AiAgent *a, u32 note, Arena *arena, Str *out) {
+    usize at;
+    if (!person_message(a, note, &at)) return false;
+    const AiMessage *m = &a->conversation.messages.items[at];
+    Str text = S("");
+    for (usize i = 0; i < m->blocks.len; i++) {
+        const AiBlock *b = &m->blocks.items[i];
+        if (b->kind != AI_TEXT) return false; // an image
+        text = str_fmt(arena, "%.*s%s", STR_ARG(text), b->text);
+    }
+    *out = text;
+    return true;
+}
+
+bool ai_agent_resend(AiAgent *a, u32 note, Str text, Str shown, const AiImage *images, u32 count) {
+    usize at;
+    if (!person_message(a, note, &at) || (!text.len && !count) ||
+        (count && a->config->provider != AI_ANTHROPIC) || a->queue.items.len >= QUEUE_MAX)
+        return false;
+    ai_agent_stop(a);
+    while (a->conversation.messages.len > at) {
+        ai_message_free(&array_last(&a->conversation.messages));
+        a->conversation.messages.len--;
+    }
+    Transcript *t = &a->transcript;
+    while (t->notes.len > note) {
+        note_free(&array_last(&t->notes));
+        t->notes.len--;
+    }
+    t->revision++;
+    bool pushed = queue_push(&a->queue, text, shown, images, count);
+    ASSERT(pushed); // there was room, checked above
+    queue_move_first(&a->queue, (u32)a->queue.items.len - 1);
+    take_next(a);
     return true;
 }
 
@@ -257,6 +533,7 @@ static void say_error(AiAgent *a, const char *fmt, ...) {
     vsnprintf(buf, sizeof buf, fmt, ap);
     va_end(ap);
     transcript_add(&a->transcript, NOTE_ERROR, str_from_cstr(buf));
+    a->failed = true;
 }
 
 // Answers every call of the last message with the same words, so that the
@@ -286,8 +563,8 @@ static void start_tools(AiAgent *a, const AiMessage *m) {
         // The input streamed in unchecked: it has to be an object before it is used.
         Str why = S("");
         const JsonValue *input = json_parse(scratch.arena, str_from_cstr(b->text), &why);
-        Note *note = transcript_add(&a->transcript, NOTE_TOOL,
-                                    tool_summary(scratch.arena, name, input));
+        Note *note =
+            transcript_add(&a->transcript, NOTE_TOOL, tool_summary(scratch.arena, name, input));
         note->status = NOTE_RUNNING;
         snprintf(note->id, sizeof note->id, "%s", b->id);
         Offered *from = NULL;
@@ -320,7 +597,7 @@ static bool worth_retrying(int status) {
 // Takes back what this request had written so far.
 static void forget_answer(AiAgent *a) {
     while (a->transcript.notes.len > a->answer_note) {
-        array_free(&array_last(&a->transcript.notes).text);
+        note_free(&array_last(&a->transcript.notes));
         a->transcript.notes.len--;
     }
     a->transcript.revision++;
@@ -445,6 +722,14 @@ void ai_agent_poll(AiAgent *a) {
         a->phase = IDLE;
         ask(a);
     }
+    // The turn is over: the next message waiting goes, unless the turn went
+    // wrong, and then the person decides.
+    if (a->phase == IDLE && a->queue.items.len && !a->queue.held) {
+        if (a->failed)
+            queue_hold(&a->queue, true);
+        else
+            take_next(a);
+    }
 }
 
 void ai_agent_stop(AiAgent *a) {
@@ -462,6 +747,7 @@ void ai_agent_stop(AiAgent *a) {
     }
     a->phase = IDLE;
     transcript_add(&a->transcript, NOTE_INFO, S("Stopped."));
+    queue_hold(&a->queue, true);
 }
 
 bool ai_agent_busy(const AiAgent *a) {
@@ -470,6 +756,17 @@ bool ai_agent_busy(const AiAgent *a) {
 
 bool ai_agent_waiting(const AiAgent *a) {
     return a->phase == BACKOFF || a->phase == TOOLS;
+}
+
+AiNotice ai_watch_step(AiWatch *w, bool busy, bool asking) {
+    AiNotice notice = AI_NOTICE_NONE;
+    if (asking && !w->asking)
+        notice = AI_NOTICE_ASKING;
+    else if (w->busy && !busy)
+        notice = AI_NOTICE_DONE;
+    w->busy = busy;
+    w->asking = asking;
+    return notice;
 }
 
 Transcript *ai_agent_transcript(AiAgent *a) {

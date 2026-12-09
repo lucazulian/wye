@@ -1,0 +1,387 @@
+# Data sources
+
+Wye connects to PostgreSQL databases that you name in the settings. The Database panel shows
+their schemas, tables, views and functions. A table opens as a grid that pages through its rows.
+A SQL file bound to a data source becomes a console: Cmd+Enter runs the statement at the cursor,
+and the results open as grids in the bottom dock.
+
+PostgreSQL is the only database supported. Passwords are never written in the settings: they come
+from 1Password, an environment variable, `~/.pgpass`, or a field that asks for them.
+
+In the tables below, Cmd is Command on macOS and Control on Linux.
+
+## Using it
+
+### The Database panel
+
+Open it with View > Database Panel, Database > Database Panel, Cmd+Shift+J, or the database icon
+in the status bar. Each data source is a row with a dot: hollow when not connected, amber while
+it connects or waits for a password, green when connected, red after a failure. A connected
+source shows the server version. A source with a mistake in its settings is drawn in red, with
+the reason on its row. A production source has a red stripe (or its own color) and says `PROD`.
+
+Opening a source connects it. Below it are its databases. The current database holds the schemas,
+and each schema holds groups: tables, views, materialized views, foreign tables, sequences and
+functions. A table holds its columns (with type, `PK` and `not null`), keys and indexes. Nodes
+are loaded from the server when you open them, and kept until you refresh them.
+
+| Key in the panel | What it does |
+| --- | --- |
+| Up, Down | Move the selection |
+| Right, Left | Open, close; Left on a closed row goes to its parent |
+| Enter | On a source or a group: open or close it. On a table or view: open it as a grid. On a function: show its DDL |
+| Typing, Backspace | Filter every loaded row by name (fuzzy match) |
+| Escape | Clear the filter, then leave the panel |
+
+A click on the triangle opens or closes a row. A double click does what Enter does. The **+** at
+the top of the panel opens the settings at `"data_sources"`. If there is no such key yet, it
+inserts a template entry. The ring button refreshes the selected node. With no source
+selected, it reloads the data sources and refreshes every connected one.
+
+Right-click a source for: Connect, Disconnect, Refresh, New Query Console, Copy Name, Properties,
+New Data Source…. Right-click an object for: Open Table, Show DDL, New Query Console, Refresh,
+Copy Name, Copy Qualified Name, Properties.
+
+- **Show DDL** opens a SQL tab with the definition. For a table, Wye builds the `CREATE TABLE`
+  from its columns, constraints and indexes. For a view it uses `pg_get_viewdef`, and for a
+  function `pg_get_functiondef`.
+- **Properties** opens a tab with the connection settings of a source, its state and server
+  version. For an object it shows its kind, oid, comment and estimated rows. It never shows a
+  password.
+- **New Query Console** on an object inside a schema opens the console with that schema as its
+  `search_path`.
+
+### Table grids
+
+A table or view opens as a grid in a tab named `table · source`. The tab is in the color of its
+source and starts with `PROD` for a production source. The grid asks for 500 rows at a time, and
+asks for the next page as you scroll near the end. When the table has a primary key, pages follow
+the key. Otherwise they use `OFFSET`. Nothing stays open on the server between pages.
+
+The toolbar has Refresh, the rows loaded ("1–500 of ~120000", where `~` is the estimate from
+`pg_class`), Count (runs `count(*)`), Fetch all (while more rows exist), Export…, and two
+fields, `WHERE` and `ORDER BY`. Their text is checked before it is used. It cannot contain `;`,
+and quotes, comments and parentheses must be closed.
+
+A click on a column header sorts by that column. A second click sorts descending, and a third
+removes the sort. Sorting writes the `ORDER BY` field.
+
+### Results of a console
+
+A result grid's toolbar shows the command tag, the number of rows, and the time the statement
+took. It says "so far" while more rows remain on the server, and "cut at the memory limit" when
+`max_result_mb` was reached. It also has Fetch all while rows remain, and Export….
+A click on a result's column header selects the column.
+
+### Keys and mouse in a grid
+
+| Key or mouse | What it does |
+| --- | --- |
+| Arrows, Page Up, Page Down | Move the current cell |
+| Cmd+Up, Cmd+Down | First row, last row |
+| Home, End | First column, last column |
+| Shift+arrows, Shift+click, a drag | Extend the selection |
+| Cmd+A | Select all |
+| A click on a row number | Select the row |
+| Shift+click on a table's header | Select columns instead of sorting |
+| A drag on a header's right border | Resize the column |
+| Enter, a double click | Open the value in a text tab (JSON is pretty printed) |
+| Cmd+C | Copy the selection as tab-separated values, without the column names |
+| Cmd+Shift+C | Copy as CSV, with the column names |
+| Cmd+R | Refresh |
+| Cmd+F | Go to the `WHERE` field |
+| Tab, in a field | Go to the other field |
+| Enter, in a field | Apply both fields |
+| Escape, in a field | Leave it |
+| Cmd+. | Stop what the grid is waiting for |
+
+Copy as JSON and Copy as INSERT are in the grid's context menu.
+
+### SQL consoles
+
+New Query Console opens the file `<config folder>/consoles/<source>.sql`. The file is created
+empty the first time and kept between runs, and it is saved each time a statement runs from it.
+The config folder is described in [settings.md](settings.md).
+
+Any other `.sql` file can be bound to a data source with Database > Choose Data Source…, or with
+a click on the source name in the status bar. Pressing Cmd+Enter in an unbound SQL file asks
+which source to use, then runs. The status bar shows the source, the schema, and the state:
+connecting, running, more rows, or failed.
+
+| Key | What it does |
+| --- | --- |
+| Cmd+Enter (also Ctrl+Enter) | Run the selection, or the statement at the cursor |
+| Cmd+. | Stop: ask the server to cancel what runs |
+| Ctrl+Space | Complete schemas, tables and columns from the catalog |
+
+Several statements can run at once (at most 64), for example a selection of a script. Each
+result opens as a grid in the dock, next to the Output tab, and the keyboard stays in the
+console. The next run reuses the console's last result grid, unless you pinned it with Pin
+Result in the grid's context menu.
+
+A single statement's result is fetched 500 rows at a time: scroll down, or use Fetch all. The
+server keeps the rest open until the next statement of that console, Fetch all, or 60 seconds
+without a fetch. After that the grid says rows were left out.
+
+When a statement fails, its error (with the code and hint) goes to the Output tab and the
+status bar. If the server gives a position, the cursor moves there.
+
+**Choose Schema…** sets the console's `search_path`. You can pick a schema of the current
+database or type a name. **History…** lists the statements run on this source in this session,
+newest first (at most 500 in total). Choosing one appends it to the end of the file.
+
+### The Output tab
+
+Database > Output shows the Output tab in the dock. Each statement run from a console adds a
+line with the time, the source, the first line of the statement, and what happened: the command
+tag and the time, a notice, an error, "not run" when you declined a question, or "refused".
+
+### Export
+
+Export Data… is in the Database menu, the grid's context menu and the grid toolbar. It writes
+every row of the table or result to a file, not only the selection. It first asks for the format,
+then for a path relative to the project, with `<table>.<extension>` already filled in
+(`result.<extension>` for a console result). An existing file is replaced only after you confirm.
+Rows the grid does not have yet are fetched first, as Fetch all does.
+
+| Format | Name in `grid-export:` | What is written |
+| --- | --- | --- |
+| CSV | `csv` | RFC 4180, column names first, NULL as an empty field |
+| TSV | `tsv` | PostgreSQL's `COPY` text format, column names first, NULL as `\N` |
+| JSON | `json` | An array of objects; numbers and booleans as such, NULL as `null`, other values as strings |
+| SQL INSERT | `sql` or `insert` | One `INSERT INTO "schema"."table" (...) VALUES (...);` per row (`result` for a console result) |
+| Markdown | `md` or `markdown` | A table, numbers aligned right, NULL as an empty cell |
+| HTML | `html` or `htm` | A page with one table, values escaped |
+
+The file is written to `PATH.part` and renamed to `PATH` at the end. A failed export leaves
+nothing under the name you asked for.
+
+The action `grid-export:FORMAT:PATH` exports the active grid without asking. An example is
+`grid-export:csv:/tmp/users.csv`. A relative path is taken from the project folder. It never
+replaces an existing file.
+
+### Actions
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `database-panel` | Cmd+Shift+J | View, Database | Show or hide the Database panel |
+| `db-add-source` | | Database; panel | Open the settings at `"data_sources"` |
+| `db-connect` | | Database; source menu | Connect the selected source |
+| `db-disconnect` | | Database; source menu | Disconnect it, forget a typed password |
+| `db-refresh` | | Database; panel menus | Load the selected node again |
+| `db-new-console` | | Database; panel menus | Open the source's console |
+| `db-open-table` | | Database; object menu | Open the selected table or view as a grid |
+| `db-show-ddl` | | Database; object menu | Show the selected object's definition |
+| `db-copy-name` | | Panel menus | Copy the name |
+| `db-copy-qualified-name` | | Object menu | Copy `"schema"."name"` |
+| `db-properties` | | Database; panel menus | Show the properties |
+| `db-output` | | Database | Show the Output tab |
+| `db-run` | Cmd+Enter, Ctrl+Enter in a SQL file | Database; SQL file menu | Run the selection or the statement at the cursor |
+| `db-stop` | Cmd+. in a SQL file or a grid | Database; SQL file and grid menus | Cancel what runs |
+| `db-choose-source` | | Database; SQL file menu | Bind the SQL file to a source |
+| `db-choose-schema` | | Database; SQL file menu | Set the console's `search_path` |
+| `db-history` | | Database; SQL file menu | Pick a statement run before |
+| `grid-copy` | Cmd+C in a grid | Grid menu | Copy as tab-separated values |
+| `grid-copy-csv` | Cmd+Shift+C in a grid | Grid menu | Copy as CSV |
+| `grid-copy-json` | | Grid menu | Copy as JSON |
+| `grid-copy-insert` | | Grid menu | Copy as `INSERT` statements |
+| `grid-select-all` | Cmd+A in a grid | Grid menu | Select every loaded row |
+| `grid-export` | | Database; grid menu | Export every row to a file |
+| `grid-export:FORMAT:PATH` | | | The same without asking; never replaces a file |
+| `grid-view-value` | Enter in a grid | Grid menu | Open the current value in a tab |
+| `grid-refresh` | Cmd+R in a grid | Grid menu | Load the first page again |
+| `grid-count-rows` | | Grid menu | Count the table's rows |
+| `grid-fetch-all` | | Grid menu | Fetch every remaining row |
+| `grid-filter` | Cmd+F in a grid | Grid menu | Go to the `WHERE` field |
+| `grid-order-by` | | Grid menu | Go to the `ORDER BY` field |
+| `pin-tab` | | Grid menu (Pin Result) | Keep a result from being reused |
+
+The panel keys are the actions `db-panel-up`, `db-panel-down`, `db-panel-expand`,
+`db-panel-collapse`, `db-panel-activate`, `db-panel-erase` and `db-panel-escape`. The grid keys
+are `grid-up`, `grid-down`, `grid-left`, `grid-right`, `grid-page-up`, `grid-page-down`,
+`grid-first-row`, `grid-last-row`, `grid-first-column`, `grid-last-column`, `grid-select-up`,
+`grid-select-down`, `grid-select-left`, `grid-select-right`, `grid-apply`, `grid-leave` and
+`grid-next-field`. Their contexts in `keymap.json` are `database` (the panel), `grid`,
+`grid-field` and `console` (a SQL file). See [keymap.md](keymap.md).
+
+## Settings
+
+Data sources are the `"data_sources"` object of `settings.json`, keyed by name. Every key is
+optional.
+
+```jsonc
+{
+    "data_sources": {
+        "app-dev": {
+            "driver": "postgres",        // "postgres" or "postgresql", the only driver;
+                                         // default: "postgres"
+            "host": "localhost",         // a name, an address, or a Unix socket folder
+                                         // such as "/tmp"; default: "localhost"
+            "port": 5432,                // 1 to 65535; default: 5432
+            "database": "app",           // default: the same as "user"
+            "user": "readonly",          // default: $USER, else "postgres"
+            // Where the password is: "op://Vault/Item/field" or "$VARIABLE". Anything else
+            // is refused. Default: none (~/.pgpass, then Wye asks).
+            "password": "op://Company/Postgres-Dev/password",
+            "sslmode": "verify-full",    // disable, allow, prefer, require, verify-ca,
+                                         // verify-full; default: "prefer"
+            "sslrootcert": "/Users/me/certs/company-ca.pem", // a PEM file of CAs;
+                                         // default: "" (the system's CAs)
+            "read_only": true,           // writes are refused; default: true
+            "production": false,         // red, PROD on its tabs, every write asks;
+                                         // default: false
+            "color": "green",            // red, orange, yellow, green, blue, purple,
+                                         // gray (or grey), or "#rrggbb";
+                                         // default: none (red when "production")
+            "schemas": ["public"],       // the schemas shown, at most 16;
+                                         // default: every schema but the system's
+            "connect_timeout": 10,       // seconds, 1 to 300; default: 10
+            "max_result_mb": 256,        // memory one result may use, 1 to 4096; default: 256
+            // An SSH tunnel; see below. "host" is required to turn it on; "user" default:
+            // what ssh chooses; "port" 1 to 65535, default: 22.
+            "ssh": { "host": "bastion.example.com", "user": "me", "port": 22 },
+        },
+        "app-staging": {
+            "host": "db.staging.example.com",
+            "database": "app",
+            "user": "app",
+            "password": "$APP_STAGING_PASSWORD",
+            "sslmode": "verify-full",
+            "read_only": false,
+        },
+        "app-prod": {
+            "host": "db.internal.example.com",
+            "database": "app",
+            "user": "readonly",
+            "password": "op://Company/Postgres-Prod/password",
+            "sslmode": "verify-full",
+            "production": true,
+        },
+    },
+}
+```
+
+A source with a mistake stays in the panel, in red, with the reason. Examples are a literal
+password, an unknown `sslmode`, or a driver other than `postgres`. It cannot connect until the
+mistake is fixed. Out-of-range numbers are clamped to their range. If two entries have the same
+name, the later one wins.
+
+Changing a source's settings closes its connections. Sources whose settings did not change keep
+theirs.
+
+The panel's position is set with `"panel_positions": { "database": "right" }`. The side can be
+`left`, `right`, `top` or `bottom`; see [settings.md](settings.md).
+
+### Passwords
+
+The `"password"` key never holds a password. It says where the password is:
+
+| Value | Where the password comes from |
+| --- | --- |
+| `"op://Vault/Item/field"` | `op read` runs at every connection (the 1Password CLI must be on the PATH). It may wait up to a minute for 1Password to be unlocked. The password comes back over a pipe and is never on a command line or in an environment. |
+| `"$NAME"` | The environment variable `NAME` of Wye's process. An error if it is not set. |
+| Left out | `~/.pgpass`, or the file named by `PGPASSFILE`. If no line matches, Wye connects without a password. If the server asks for one, Wye shows a password field. |
+
+For example, with `"password": "$APP_STAGING_PASSWORD"` you can start Wye under `op run`:
+
+```sh
+op run --env-file=.env.tpl -- wye .
+```
+
+where `.env.tpl` holds `APP_STAGING_PASSWORD=op://Company/Postgres-Staging/password`.
+
+The password file follows libpq's format: `host:port:database:user:password` on each line, `*`
+as a wildcard, `\:` and `\\` as escapes, and `#` for comments. A Unix socket connection matches
+as `localhost`. The file is ignored, with a warning on the source, if anyone other than its owner
+can read it (`chmod 600 ~/.pgpass`).
+
+The password field draws dots and keeps the characters out of any text buffer or file. A typed
+password stays in memory for that source until you disconnect it or quit Wye, so that a console's
+own connection does not ask again. If the server refuses it, it is forgotten and the next
+attempt asks again. A password from `op://` or `$NAME` is read again for each connection and
+wiped once the connection has it.
+
+Nothing about a password is written to the session, the Output tab, the status bar or a log.
+Properties shows only where the password comes from.
+
+### TLS
+
+`sslmode` has libpq's meaning:
+
+| Mode | What happens |
+| --- | --- |
+| `disable` | No TLS |
+| `allow`, `prefer` | TLS when the server offers it, without checking the certificate (`allow` is treated as `prefer`) |
+| `require` | TLS or no connection. The certificate is checked against `sslrootcert` only when that is given. |
+| `verify-ca` | TLS, and the certificate must chain to a trusted CA |
+| `verify-full` | As `verify-ca`, and the certificate must name the host |
+
+A host that is a Unix socket folder (starting with `/`) never uses TLS. The CAs are the system's,
+or those of `sslrootcert`. On macOS the Keychain is not read, so give a company CA that lives
+only there as `sslrootcert`.
+
+Authentication can be SCRAM-SHA-256, MD5, or a clear-text password. Wye sends a clear-text
+password only over TLS.
+
+### SSH tunnels
+
+With `"ssh"`, Wye runs `ssh -N -L 127.0.0.1:PORT:host:port` to the SSH host, on a free local
+port. It uses your own ssh configuration, keys and agent. It runs in batch mode, so it cannot
+ask for a password or passphrase. Wye waits up to 15 seconds for the tunnel to open. The
+database's certificate is still checked against `"host"`. The tunnel closes on Disconnect.
+
+### Project data sources
+
+A project may have `.wye/data_sources.json`, holding the same object either alone or under
+`"data_sources"`. Wye reads it again when it changes. Its sources are listed, but they connect
+only once the folder is trusted (Help > Trust This Folder…). If you have a source of the same
+name in your own settings, yours wins.
+
+## How it works
+
+- **Connections.** A source has one connection for the panel and its table grids. Each console
+  has its own connection, so a long statement in a console does not hold up the panel.
+  Connecting, running and cancelling never block the window. A connection that drops says so
+  once. The next request opens a new one and reads the password again. Each connection reports
+  itself to the server as `Wye`.
+- **Read-only sources.** Sources are read-only unless they say `"read_only": false`. Wye refuses
+  a statement that writes before sending it. The Output tab and the status bar name the setting
+  that would allow it. The server refuses writes too, because the connection starts with
+  `default_transaction_read_only` on. That covers a function called from a `SELECT` that
+  writes.
+- **What counts as a write.** Before anything is sent, Wye splits the text into statements and
+  classifies each one. Comments, quoted strings and dollar quotes are skipped. These only read:
+  `SELECT`, `VALUES`, `TABLE`, `SHOW`, `EXPLAIN` without `ANALYZE`, and `WITH` whose parts only
+  select. Transaction control and settings (`BEGIN`, `COMMIT`, `SET`...) are session
+  statements. Everything else counts as a write, including a statement Wye does not recognise.
+- **Questions before writing.** On a writable source, Wye asks before it runs `DROP`, `TRUNCATE`,
+  `ALTER`, or an `UPDATE` or `DELETE` without `WHERE`. On a production source every write asks,
+  and the question names the source. If you answer Cancel, nothing is sent and the Output tab
+  says "not run".
+- **Nothing runs by itself.** Opening a console, a SQL file or a grid runs no statement. A table
+  grid runs only its own paging query, `count(*)` when you ask, and your `WHERE` and `ORDER BY`.
+- **Memory.** A result keeps at most `max_result_mb` in memory. Beyond that, the grid says the
+  result was cut at the memory limit.
+- **Where state is.** Console files are in `<config folder>/consoles/`. The statement history
+  lives only in memory for the session. Data sources are not shared with collaboration guests,
+  and agents cannot use them.
+
+## Limits
+
+- PostgreSQL only. There are no client certificates, no GSSAPI and no SCRAM-SHA-256-PLUS.
+- No cell editing, no import, no explain plans, and no `LISTEN`.
+- Each statement runs on its own, unless the script you run contains `BEGIN`.
+- A statement Wye does not recognise counts as a write. A typo such as `SELEC`, or a `CALL`, is
+  refused on a read-only source instead of reaching the server.
+- A console result keeps its rows on the server only until the next statement of that console.
+  Running another statement closes it, and the grid says rows were left out.
+- Completion knows schemas, tables and columns, but not keywords or functions.
+- In a SQL file, Cmd+. is Stop and Cmd+Enter runs a statement. A SQL language server's code
+  actions are reachable only from the menu.
+- Export writes what the grid holds. A result cut at `max_result_mb`, or one whose rows were
+  closed by a later statement, exports only the rows it has. There is no Excel format and no
+  export of a whole schema. The file is written on the main thread, so a very large export
+  holds the window while it writes.
+- The statement history is not kept after Wye quits.
+- A typed password stays in memory until the source is disconnected or Wye quits.
+- An SSH tunnel cannot ask for a password.

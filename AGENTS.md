@@ -16,12 +16,20 @@ operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-hos
   and what it does not do. Read the one for the area you are about to touch.
 - Two further plans exist and are **not implemented**: [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md)
   (application test suite, T1-T10) and [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent
-  workspace, A0-A13). Do not assume anything described only there exists in the code
-  (for example `expect`, `app_query` and named click targets do not exist yet).
+  workspace, A0-A13). Do not assume anything described only there exists in the code (for
+  example `expect`, `app_query` and named click targets do not exist yet).
+- [docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md) is the plan of phase 15 (a Docker and
+  Compose graph, C0-C6), now built as `src/net`, `src/docker`, `src/app/containers.c` and
+  `src/app/container_detail.c`, and described in
+  [docs/phase-15-containers.md](docs/phase-15-containers.md).
 - [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is the design note of edit predictions,
   built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
-- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 13 (debugger, collaboration,
-  AI, extensions) are in the tree with their documents; the README's phase table and layout
+- Voice input (dictation and spoken commands through Whisper) is `src/voice` and
+  `src/app/voice.c`, described in `docs/phase-12b-voice-input.md`; it is not one of the plan's
+  phases.
+- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 15 (debugger, collaboration,
+  AI, extensions, data sources, containers) are in the tree with their documents; the README's
+  phase table and layout
   section may lag behind them. When the two disagree, the code and `CMakeLists.txt` are right.
 
 ## Commands
@@ -38,7 +46,8 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
 | `make app` | macOS: `build/Wye.app` |
-| `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz` |
+| `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
+| `make format-check BASE=main` | Fails if lines changed since `BASE` (uncommitted included) are not clang-formatted; CI runs it |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` |
 
 Application checks, each driving the real editor hidden, with a scripted input file from
@@ -50,15 +59,20 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-lsp` | Language server features, against `tests/fake_lsp.c` |
 | `make smoke-menus` | Menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | Image viewer and Markdown preview |
+| `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
 | `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
 | `make smoke-terminal` | A shell, vi and a task (phase 8) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
+| `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit (G1-G4) |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
+| `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone (12b) |
 | `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
+| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` (phase 14) |
+| `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` (phase 15) |
 
 Checks that need something outside the repository:
 
@@ -69,30 +83,45 @@ Checks that need something outside the repository:
 | `make predict MODEL=sweep-1.5b` | Network; downloads `llama-server` and the model into `build/predict` (1.5 or 5.1 GB) and runs the cases of `tests/data/predict/cases` |
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
+| `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
+| `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
-Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`).
+Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`),
+`WYE_RENDERER` (`AUTO`/`METAL`/`OPENGL`; `AUTO` is Metal on macOS and OpenGL elsewhere).
 `make ... WERROR=ON` turns warnings into errors, as CI does.
 
-Dependencies: a C11 compiler, CMake 3.20+, Ninja. The graphical application also needs SDL3,
-FreeType, HarfBuzz and OpenGL (`brew install cmake ninja pkg-config sdl3 freetype harfbuzz`);
-without them only the headless modules and tests are built, silently. tree-sitter and the
-grammars are vendored. `clang-format` is a separate install.
+Dependencies: a C11 compiler, CMake 3.20+, Ninja and OpenSSL 3 (`libssl-dev` or
+`openssl-devel` on Linux; on macOS Homebrew's `openssl@3`, which CMake takes even when a newer
+`openssl` is linked, unless `OPENSSL_ROOT_DIR` names another). The graphical application also
+needs SDL3, FreeType, HarfBuzz and, except on macOS, where it draws with Metal, OpenGL
+(`brew install cmake ninja pkg-config openssl@3 sdl3 freetype harfbuzz`); without them only the
+headless modules and tests are built, silently. tree-sitter and the grammars are vendored.
+`clang-format` is required to work on Wye: it is not needed to build, but every change is
+formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubuntu,
+`clang-tools-extra` on Fedora).
 
 ### What to run before calling a change done
 
-1. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
+1. The changed lines formatted with `clang-format`: `make format-check` passes (see C
+   conventions). CI fails otherwise.
+2. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
    warning is a failure there: check with `make WERROR=ON` when in doubt.
-2. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
-3. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
+3. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
+4. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
    shows. These need a window server (macOS desktop session); they cannot run on a headless
    Linux box.
-4. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
+5. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
    for example `cmake --build build/sanopt --target fuzz_json && build/sanopt/fuzz_json --seconds 30`
    (`make sanopt` first if `build/sanopt` does not exist).
-5. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
+6. For anything in `src/text/buffer.c`, `op_codec.c` or `src/collab`: `make converge DURATION=60`
    at the very least.
+7. For `src/db`: `make smoke-db`, and `make pg` when a PostgreSQL is installed.
+   For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
+   `make docker` when Docker is running.
+   For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
+8. The feature's file in `documentation/` says what the code now does (see Documentation).
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -103,8 +132,9 @@ is no display is a fact to state, not to hide.
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
                fuzzy matching, JSON, SHA-256, PNG, SVG
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless)
+               tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
-               cocoa.m: the only Objective-C file (macOS menu bar, Trash)
+               cocoa.m: Objective-C (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
                multibuffer, search, Markdown parsing
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
@@ -118,10 +148,17 @@ src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations                       (phase 10)
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
                relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
-src/ai         HTTP client, model providers, tools, MCP, agent loop, ACP  (phase 12)
+src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15)
+src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
-src/gfx        OpenGL 3.3 renderer (only renderer.c talks to GL), fonts, shaping, glyph atlas
+src/voice      voice input: settings and models, WAV and the speech listener, transcription
+               requests, spoken commands and dictation, whisper-server (12b)
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14)
+src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
+               graph layout (pure geometry)                             (phase 15)
+src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
+               (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
 tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
 tests/app      input scripts and expected files for the smoke targets
@@ -135,6 +172,7 @@ third_party    vendored tree-sitter, grammars and simple-icons, at pinned commit
 cmake          embed.cmake (files into C arrays), version.cmake
 packaging      macOS Info.plist
 docs           the plans and one document per phase
+documentation  the user documentation: one file per feature, with its settings
 .wye           this project's own tasks.json, as Wye reads it
 ```
 
@@ -147,10 +185,14 @@ exact graph:
 wye_base <- wye_os <- wye_text <- wye_language <- wye_display <- wye_editor
 wye_text <- wye_workspace (also holds src/ui/layout.c)
 wye_base <- wye_term
-wye_language + wye_workspace <- wye_collab, wye_ai, wye_ext
-wye_ai <- wye_predict
+wye_language + wye_workspace <- wye_collab, wye_ext
+wye_os <- wye_net
+wye_net + wye_language + wye_workspace <- wye_ai
+wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
+wye_net <- wye_docker
 wye_language <- wye_debug
-wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/GL <- wye_gfx
+wye_os <- wye_db
+wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
 everything <- wye (src/app)
 ```
 
@@ -174,9 +216,11 @@ From `docs/PROMPT.md`; breaking one of these is a design error, not a style issu
   extensions and agents. No behaviour reachable only from a key handler.
 - **Commands a user should find are in the menus too** (`src/app/menus.c`): the menu bar, and
   the context menu of what they act on.
-- **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL, FreeType,
-  HarfBuzz, tree-sitter. Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the
-  WASM interpreter and the LSP/DAP/MCP/ACP clients are in this repository on purpose.
+- **Almost everything is written by hand.** Allowed libraries: SDL3, OpenGL (Metal on macOS,
+  which is part of the system), FreeType, HarfBuzz, tree-sitter, and OpenSSL 3 for TLS alone,
+  included only by `src/platform/tls.c`.
+  Do not add a dependency; JSON, regex, HTTP, crypto, PNG, SVG, the WASM interpreter and the
+  LSP/DAP/MCP/ACP clients are in this repository on purpose.
 - **Input from outside is hostile**: files, sockets, language servers, debug adapters, models,
   extensions. Decoders return failure on malformed input, never assert on it, and each has a
   fuzz target.
@@ -185,9 +229,26 @@ From `docs/PROMPT.md`; breaking one of these is a design error, not a style issu
 
 ## C conventions
 
-Formatting is `.clang-format` (LLVM base, 4 spaces, 100 columns, includes not sorted). Format
-the files you touched (`clang-format -i path...`) rather than the whole tree, so the diff stays
-yours.
+Formatting is `.clang-format` (LLVM base, 4 spaces, 100 columns, includes not sorted), applied
+with `clang-format`, which must be installed. The tree is not formatted uniformly, so
+`clang-format -i` on a whole file also rewrites lines you did not touch. Format only the lines
+you changed, so the diff stays yours:
+
+```sh
+git clang-format --diff HEAD -- path...   # what it would change, on lines changed since HEAD
+git clang-format HEAD -- path...          # apply it
+clang-format -i --lines=120:180 path      # one range of lines, when git cannot tell
+clang-format --dry-run --lines=120:180 path   # check a range; silent when it is formatted
+```
+
+`git clang-format` sees every uncommitted change in a file, including someone else's in the
+same working tree; check its `--diff` first. Lines moved without changes are not formatted.
+`make format` rewrites the whole tree: run it only when asked.
+
+`make format-check` fails when lines changed since `BASE` (default `main`, uncommitted changes
+included) are not formatted, and prints the fix. CI runs it on every pull request and push with
+`clang-format` 23.1.5; use version 23 locally (`pip install clang-format==23.1.5` if another is
+installed) so the two agree.
 
 - **Standard**: C11, `CMAKE_C_EXTENSIONS OFF`, with `_POSIX_C_SOURCE=200809L`, `_DARWIN_C_SOURCE`
   and `_DEFAULT_SOURCE` defined globally. Must build with clang and gcc, on macOS and Linux.
@@ -226,7 +287,10 @@ yours.
 - **Comments** say why, or what the reader cannot see from the code, in plain sentences. No
   banners, no restating the line below, no names of people, tickets or dates.
 - **Platform code** stays in `src/platform`. `#ifdef __APPLE__` elsewhere is a smell; SDL only
-  in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Objective-C only in `cocoa.m`.
+  in `window_sdl.c`, OpenGL only in `gfx/renderer.c`, Metal only in `gfx/renderer_metal.m`,
+  Objective-C only in `cocoa.m` and `renderer_metal.m`. The application never asks which
+  backend it has: a change to what is drawn goes in both, and is checked on both
+  (`-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS).
 
 ## Tests
 
@@ -245,11 +309,12 @@ TEST(rope_insert_at_end) {
 
 - A test registers itself; the name is what the runner's filter matches, so start it with the
   area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
-- One runner, `wye_tests`, capped at 512 tests (`g_tests` in `tests/test_main.c`).
+- One runner, `wye_tests`, capped at 1024 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
-  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`), which run as real child
-  processes; their paths reach the tests as compile definitions (`WYE_FAKE_LSP`...).
+  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,
+  `fake_whisper`), which run as real child processes; their paths reach the tests as compile
+  definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
 
@@ -267,9 +332,13 @@ The interpreter is `script_step` in `src/app/main.c`; these are all the commands
 | `menu Edit > Uppercase` | Chooses a menu item by its titles |
 | `action NAME` | Runs a named action |
 | `wait MS` | Waits real time |
-| `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed |
+| `wait-for TEXT` | Waits (up to 20 s) until the active buffer contains TEXT; `\n` allowed; on a terminal tab, its screen and scrollback |
 | `wait-debug TEXT` | The same on the debugger's state text |
-| `debug-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
+| `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
+| `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
+| `wait-voice TEXT` | The same on voice input's state text |
+| `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |
+| `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
 | `quit` | Ends the run |
 
@@ -286,12 +355,17 @@ Rules for running the application from an agent:
 - Never point a run at `~/.config/wye` or at this repository as a project to be modified.
 
 Useful flags: `--script`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
-`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--host SOCK`, `--join SOCK`,
-`--demo-peer`, `--version`.
+`--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--bench-containers`,
+`--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`.
 
 Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
 `WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
-`WYE_RELAY_PASSWORD`, and the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`).
+`WYE_RELAY_PASSWORD`, `DOCKER_HOST`, `DOCKER_CONFIG` and `DOCKER_CONTEXT` (the Containers tab),
+the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), the variables data sources
+name as `"password": "$NAME"`, the transcription key named by
+`voice.api_key_env`, and `PGPASSFILE`. A run with voice input also sets
+`WYE_DATA_DIR`, where the Whisper models and the server's log go. A run that has data
+sources sets `PGPASSFILE` to a missing file, so the person's `~/.pgpass` is not read.
 
 ### Fuzzing
 
@@ -327,11 +401,13 @@ the comment at the top), its name in the macOS job of `ci.yml`, a line in the RE
 in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
 the same file if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
-handled at the top of `app_run_action`. Document the key in the phase document's "Using it".
+handled at the top of `app_run_action`. Document the key in the phase document's "Using it" and in the feature's file in
+`documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).
 
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
-parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, and
-an entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key.
+parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an
+entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key, and
+the same key in the "Settings" example of its feature's file in `documentation/`.
 Unknown keys are ignored and a file that does not parse keeps the previous values.
 
 **A theme color.** Add it to `THEME_COLORS` in `config.h`; the `Theme` struct, the names and
@@ -371,6 +447,13 @@ A language that does not need to be built in is an extension: see
 
 ## Documentation
 
+- **Every change that a person can see updates [documentation/](documentation/README.md) in
+  the same change**: a new feature gets its own file there (and a line in its index), and a
+  changed one has its file corrected. That covers a new or changed action, key, menu entry,
+  setting, config file, flag, environment variable or limit. A feature with settings shows
+  them in a complete `jsonc` example, each key with its default and its possible values or
+  range. The code is the reference: check names, defaults and keys against `k_actions`,
+  `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against `docs/`.
 - A change in behaviour updates the phase document that describes it, in the same change.
   The sections are fixed: what it is and the exit criterion, **Using it** (keys and menus),
   **Design**, **Verification**, **Limits**.
@@ -383,8 +466,10 @@ A language that does not need to be built in is an extension: see
 
 ## Secrets
 
-Never write a key into a file, a script, a test or a log. The only real secret Wye reads is the
-model key, from the environment variable named by `ai.api_key_env`. Run with the 1Password CLI:
+Never write a key into a file, a script, a test or a log. The real secrets Wye reads are the
+model key, from the environment variable named by `ai.api_key_env`, a transcription service's key
+for voice input, from the one named by `voice.api_key_env`, and database passwords, from
+`op read`, an environment variable, `~/.pgpass` or a password field, never from the settings. Run with the 1Password CLI:
 
 ```sh
 op run --env-file=.env.tpl -- build/release/wye .
@@ -409,7 +494,8 @@ with a placeholder. Do not make a request to a real model service from a test.
   push without being asked.
 - CI (`.github/workflows/ci.yml`): Linux clang (`-Werror`) and gcc run `make test` on the
   headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
-  (allowed to fail: they need a window server) and a release build; a libFuzzer job runs every
-  target for a minute; the convergence run is nightly. Code in headless modules must therefore
+  (allowed to fail: they need a window server) and a release build; a format job runs
+  `make format-check` against the base of the pull request or the previous push; a libFuzzer
+  job runs every target for a minute; the convergence run is nightly. Code in headless modules must therefore
   compile on Linux with both compilers even though development happens on macOS.
 - gcc's ASan runs the tests with `detect_stack_use_after_return=0`; do not "fix" that.

@@ -1,0 +1,51 @@
+# The review of a branch: files marked reviewed, a comment kept, the guide, an edit through it.
+# Run with `make smoke-review`; @DIR@ is the folder of the run.
+wait 800
+action review-open:main
+wait-for int extra = 1;
+wait 300
+shot @DIR@/diff.bmp
+wait 50
+# the first file, a.c, is reviewed and folds; the cursor moves to the next one
+action review-toggle-reviewed
+wait 200
+# a comment on the line of the deleted file
+action review-next-change
+action review-comment
+text This should stay zero.
+key cmd-enter
+wait 300
+shot @DIR@/comment.bmp
+wait 50
+# an edit on the newer side of util.c, which is the working tree
+action review-focus-files
+text util
+key enter
+wait 200
+key end
+text  // checked
+key cmd-s
+wait 600
+# util.c reviewed too, then the guide by folder
+action review-toggle-reviewed
+wait 200
+action review-guide
+wait 500
+shot @DIR@/guide.bmp
+wait 50
+action review-export-comments
+wait-for - [ ] `old.txt` line 1 (removed lines, as they were), Ada Test:\n  This should stay zero.
+# two branches chosen in turn: topic, against main; its first file marked in its own state
+action review-compare
+wait 800
+text topic
+key enter
+wait 800
+text main
+key enter
+wait 1500
+shot @DIR@/compare.bmp
+wait 50
+action review-toggle-reviewed
+wait 300
+quit

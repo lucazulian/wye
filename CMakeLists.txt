@@ -14,6 +14,8 @@ set(WYE_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. 'address,undefined'
 option(WYE_WERROR "Treat warnings as errors" OFF)
 option(WYE_LIBFUZZER "Link fuzz targets against libFuzzer (needs upstream clang)" OFF)
 set(WYE_APP "AUTO" CACHE STRING "Build the graphical application: AUTO, ON or OFF")
+set(WYE_RENDERER "AUTO" CACHE STRING
+    "What the application draws with: AUTO (Metal on macOS, OpenGL elsewhere), METAL or OPENGL")
 
 add_compile_definitions(_POSIX_C_SOURCE=200809L _DARWIN_C_SOURCE _DEFAULT_SOURCE)
 add_compile_options(-Wall -Wextra -Wshadow -Wstrict-prototypes -Wmissing-prototypes
@@ -34,27 +36,52 @@ endif()
 find_package(Threads REQUIRED)
 include_directories(src)
 
+# TLS (src/platform/tls.c) is the one use of OpenSSL. Homebrew may link a newer major version
+# as plain "openssl", whose headers would not match the libraries: take openssl@3 unless the
+# caller named one.
+if(APPLE AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
+  find_program(BREW_PROGRAM brew)
+  if(BREW_PROGRAM)
+    execute_process(COMMAND ${BREW_PROGRAM} --prefix openssl@3
+                    OUTPUT_VARIABLE openssl_prefix OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET)
+    if(openssl_prefix AND EXISTS "${openssl_prefix}/include/openssl/ssl.h")
+      set(OPENSSL_ROOT_DIR ${openssl_prefix})
+    endif()
+  endif()
+endif()
+find_package(OpenSSL 3 REQUIRED)
+
 # --- Headless modules (1-5 in docs/PROMPT.md): never link graphics. ---------
 
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
-  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/base64.c
+  src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/secret.c
+  src/base/md5.c src/base/base64.c
   src/base/png.c src/base/svg.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
-  src/platform/process.c src/platform/pty.c src/platform/socket.c)
+  src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c
+  src/platform/crash.c)
 target_link_libraries(wye_os PUBLIC wye_base)
+# Private: OpenSSL's headers are for tls.c alone; what links wye_os still gets the libraries.
+target_link_libraries(wye_os PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
 endif()
 
+# What the editor measures about itself, and its crash and hang reports: every module
+# above can record into it.
+add_library(wye_telemetry STATIC src/telemetry/telemetry.c src/telemetry/diagnostics.c)
+target_link_libraries(wye_telemetry PUBLIC wye_os)
+
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
   src/text/document.c src/text/diff.c src/text/patch.c src/text/markdown.c
+  src/text/markdown_cells.c
   src/text/search.c src/text/multibuffer.c)
-target_link_libraries(wye_text PUBLIC wye_os)
+target_link_libraries(wye_text PUBLIC wye_telemetry)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
 # flags: it is not ours to fix.
@@ -94,13 +121,15 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-ruby/src/parser.c third_party/tree-sitter-ruby/src/scanner.c
   third_party/tree-sitter-zig/src/parser.c
   third_party/tree-sitter-latex/src/parser.c third_party/tree-sitter-latex/src/scanner.c
+  third_party/tree-sitter-sql/src/parser.c third_party/tree-sitter-sql/src/scanner.c
   third_party/tree-sitter-go/src/parser.c
   third_party/tree-sitter-go-mod/src/parser.c
   third_party/tree-sitter-dockerfile/src/parser.c third_party/tree-sitter-dockerfile/src/scanner.c
   third_party/tree-sitter-make/src/parser.c
   third_party/tree-sitter-cmake/src/parser.c third_party/tree-sitter-cmake/src/scanner.c
   third_party/tree-sitter-awk/src/parser.c third_party/tree-sitter-awk/src/scanner.c
-  third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c)
+  third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c
+  third_party/tree-sitter-query/src/parser.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's, Gleam's and OCaml's two.
 set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
@@ -221,6 +250,11 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_latex_indents ${Q}/latex/indents.scm
   k_query_latex_outline ${Q}/latex/outline.scm
   k_query_latex_runnables ${Q}/latex/runnables.scm
+  k_query_sql_upstream_highlights ${TP}/tree-sitter-sql/queries/highlights.scm
+  k_query_sql_highlights ${Q}/sql/highlights.scm
+  k_query_sql_folds ${Q}/sql/folds.scm
+  k_query_sql_indents ${Q}/sql/indents.scm
+  k_query_sql_outline ${Q}/sql/outline.scm
   k_query_go_highlights ${Q}/go/highlights.scm
   k_query_go_folds ${Q}/go/folds.scm
   k_query_go_indents ${Q}/go/indents.scm
@@ -252,6 +286,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_css_folds ${Q}/css/folds.scm
   k_query_css_indents ${Q}/css/indents.scm
   k_query_css_outline ${Q}/css/outline.scm
+  k_query_query_highlights ${Q}/query/highlights.scm
+  k_query_query_folds ${Q}/query/folds.scm
+  k_query_query_indents ${Q}/query/indents.scm
+  k_query_query_outline ${Q}/query/outline.scm
   k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
   k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
   k_query_markdown_folds ${Q}/markdown/folds.scm
@@ -321,7 +359,8 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/ui/layout.c)
+  src/workspace/config.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/review.c
+  src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
 # Collaboration (phase 11): a buffer shared over a socket, and what the
@@ -345,11 +384,15 @@ add_library(wye_debug STATIC
   src/debug/dap.c src/debug/dap_config.c)
 target_link_libraries(wye_debug PUBLIC wye_language)
 
-# HTTP, model providers and MCP (phase 12).
+# The HTTP client and child processes with pipes (phase 12, moved out of wye_ai in phase 15 so
+# that wye_docker can use them). Over base and platform only.
+add_library(wye_net STATIC src/net/http.c src/net/spawn.c)
+target_link_libraries(wye_net PUBLIC wye_os)
+
+# Model providers, tools, MCP, the agent loop and ACP (phase 12).
 add_library(wye_ai STATIC
-  src/ai/http.c src/ai/spawn.c src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c
-  src/ai/acp.c)
-target_link_libraries(wye_ai PUBLIC wye_language wye_workspace)
+  src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c)
+target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader (phase 13).
 add_library(wye_ext STATIC
@@ -362,9 +405,31 @@ add_library(wye_predict STATIC
   src/predict/server.c)
 target_link_libraries(wye_predict PUBLIC wye_ai)
 
-# Everything of phases 10 to 13 that runs without a window.
+# Voice input: dictation and spoken commands through a Whisper server. Reuses the download
+# of edit predictions (predict_fetch), hence over wye_predict.
+add_library(wye_voice STATIC
+  src/voice/settings.c src/voice/audio.c src/voice/transcribe.c src/voice/command.c
+  src/voice/server.c)
+target_link_libraries(wye_voice PUBLIC wye_predict)
+
+# Data sources (phase 14): the PostgreSQL protocol, connections, the catalog and the SQL
+# tokenizer the safety rules go by. Over base and platform only.
+add_library(wye_db STATIC
+  src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
+  src/db/export.c)
+target_link_libraries(wye_db PUBLIC wye_os)
+
+# Containers (phase 15): where Docker listens, the Engine API, the model of the machine, the
+# topology of Compose projects and the layout of the graph. Over the HTTP client only.
+add_library(wye_docker STATIC
+  src/docker/endpoint.c src/docker/model.c src/docker/topology.c src/docker/layout.c
+  src/docker/engine.c)
+target_link_libraries(wye_docker PUBLIC wye_net)
+
+# Everything of phases 10 to 15 that runs without a window.
 add_library(wye_later INTERFACE)
-target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict)
+target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
+  wye_docker wye_voice)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -392,10 +457,32 @@ target_link_libraries(fake_mcp PRIVATE wye_base)
 add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
 
+# A scripted whisper-server for voice input, started by Wye as the real one is.
+add_executable(fake_whisper tests/fake_whisper.c)
+target_link_libraries(fake_whisper PRIVATE wye_base)
+
+# A scripted PostgreSQL server, with TLS, for the database client and make smoke-db.
+add_executable(fake_pg tests/fake_pg.c)
+target_include_directories(fake_pg PRIVATE tests)
+target_link_libraries(fake_pg PRIVATE wye_db)
+
+# A scripted Docker Engine API on a Unix socket, for the tests and make smoke-containers. Run as
+# `docker` (a link named so), it is also the command-line program the terminal tabs run.
+add_executable(fake_docker tests/fake_docker.c)
+target_link_libraries(fake_docker PRIVATE wye_net)
+
+# `make docker`: phase 15 against the real daemon, on a throwaway Compose project.
+add_executable(docker_check tests/docker_check.c)
+target_link_libraries(docker_check PRIVATE wye_docker)
+
 # The client against a real clangd, on Wye's own sources: make lsp.
 # make predict: edit predictions against a real model; not a test.
 add_executable(predict_check tests/predict_check.c)
 target_link_libraries(predict_check PRIVATE wye_predict)
+
+# `make pg`: phase 14 against a real PostgreSQL started for the run.
+add_executable(pg_check tests/pg_check.c)
+target_link_libraries(pg_check PRIVATE wye_db)
 
 add_executable(lsp_check tests/lsp_check.c)
 target_link_libraries(lsp_check PRIVATE wye_editor)
@@ -411,11 +498,17 @@ add_executable(wye_tests
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c
+  tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
   tests/test_ai.c
   tests/test_ext.c
   tests/test_predict.c
+  tests/test_telemetry.c
+  tests/test_tls.c
+  tests/test_db.c
+  tests/test_docker.c
+  tests/test_voice.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
 target_compile_definitions(wye_tests PRIVATE
@@ -427,11 +520,14 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_MODEL="$<TARGET_FILE:fake_model>"
   WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
   WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
+  WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
+  WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
+  WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
-add_dependencies(wye_tests fake_model fake_mcp fake_acp)
+add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -442,7 +538,7 @@ add_test(NAME unit COMMAND wye_tests)
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
-        dap net http wasm)
+        dap net http wasm pg sql git telemetry docker voice)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -478,13 +574,38 @@ if(NOT WYE_APP STREQUAL "OFF")
     pkg_check_modules(FREETYPE IMPORTED_TARGET freetype2)
     pkg_check_modules(HARFBUZZ IMPORTED_TARGET harfbuzz)
   endif()
-  find_package(OpenGL)
-  if(SDL3_FOUND AND FREETYPE_FOUND AND HARFBUZZ_FOUND AND OpenGL_FOUND)
+  # Metal is part of macOS; OpenGL has to be found.
+  if(WYE_RENDERER STREQUAL "AUTO")
+    if(APPLE)
+      set(WYE_USE_METAL ON)
+    else()
+      set(WYE_USE_METAL OFF)
+    endif()
+  elseif(WYE_RENDERER STREQUAL "METAL")
+    if(NOT APPLE)
+      message(FATAL_ERROR "WYE_RENDERER=METAL needs macOS")
+    endif()
+    set(WYE_USE_METAL ON)
+  elseif(WYE_RENDERER STREQUAL "OPENGL")
+    set(WYE_USE_METAL OFF)
+  else()
+    message(FATAL_ERROR "WYE_RENDERER is AUTO, METAL or OPENGL, not ${WYE_RENDERER}")
+  endif()
+  if(WYE_USE_METAL)
+    set(WYE_GPU_NAME "Metal")
+    set(WYE_GPU_FOUND ON)
+  else()
+    set(WYE_GPU_NAME "OpenGL")
+    find_package(OpenGL)
+    set(WYE_GPU_FOUND ${OpenGL_FOUND})
+  endif()
+  if(SDL3_FOUND AND FREETYPE_FOUND AND HARFBUZZ_FOUND AND WYE_GPU_FOUND)
     set(WYE_BUILD_APP ON)
   elseif(WYE_APP STREQUAL "ON")
-    message(FATAL_ERROR "WYE_APP=ON needs SDL3, FreeType, HarfBuzz and OpenGL")
+    message(FATAL_ERROR "WYE_APP=ON needs SDL3, FreeType, HarfBuzz and ${WYE_GPU_NAME}")
   else()
-    message(STATUS "SDL3/FreeType/HarfBuzz/OpenGL not all found: building headless only")
+    message(STATUS
+            "SDL3/FreeType/HarfBuzz/${WYE_GPU_NAME} not all found: building headless only")
   endif()
 endif()
 
@@ -496,13 +617,25 @@ if(WYE_BUILD_APP)
     enable_language(OBJC)
     target_sources(wye_window PRIVATE src/platform/cocoa.m)
     set_source_files_properties(src/platform/cocoa.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
-    target_link_libraries(wye_window PUBLIC "-framework Cocoa" "-framework ImageIO")
+    target_link_libraries(wye_window PUBLIC "-framework Cocoa" "-framework ImageIO"
+                          "-framework QuartzCore" "-framework UserNotifications")
   endif()
 
-  add_library(wye_gfx STATIC src/gfx/renderer.c src/gfx/font.c)
-  target_link_libraries(wye_gfx PUBLIC wye_base PkgConfig::FREETYPE PkgConfig::HARFBUZZ
-                        OpenGL::GL)
-  target_compile_definitions(wye_gfx PUBLIC GL_SILENCE_DEPRECATION)
+  # One backend is built: the window has to make what that backend draws to.
+  add_library(wye_gfx STATIC src/gfx/batch.c src/gfx/font.c)
+  target_link_libraries(wye_gfx PUBLIC wye_base PkgConfig::FREETYPE PkgConfig::HARFBUZZ)
+  if(WYE_USE_METAL)
+    enable_language(OBJC)
+    target_sources(wye_gfx PRIVATE src/gfx/renderer_metal.m)
+    set_source_files_properties(src/gfx/renderer_metal.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+    target_link_libraries(wye_gfx PUBLIC "-framework Metal" "-framework QuartzCore"
+                          "-framework Foundation" "-framework CoreGraphics")
+    target_compile_definitions(wye_window PRIVATE WYE_METAL)
+  else()
+    target_sources(wye_gfx PRIVATE src/gfx/renderer.c)
+    target_link_libraries(wye_gfx PUBLIC OpenGL::GL)
+    target_compile_definitions(wye_gfx PUBLIC GL_SILENCE_DEPRECATION)
+  endif()
 
   # File icons: Wye's own, and the logos of third_party/simple-icons.
   file(GLOB icon_files CONFIGURE_DEPENDS icons/*.svg third_party/simple-icons/*.svg)
@@ -521,13 +654,16 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
                  src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
-                 src/app/terminal.c src/app/git.c src/app/status_bar.c
+                 src/app/terminal.c src/app/git.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c
                  src/app/predict.c
+                 src/app/voice.c
                  src/app/extensions.c
                  src/app/outline.c
+                 src/app/database.c src/app/grid.c src/app/console.c
+                 src/app/containers.c src/app/container_detail.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)
   if(CMAKE_BUILD_TYPE MATCHES "^Rel" AND NOT WYE_SANITIZE)

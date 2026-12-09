@@ -23,3 +23,39 @@ Str base64_encode(Arena *arena, Str data) {
     out[o] = 0;
     return (Str){out, o};
 }
+
+static int b64_value(char c) {
+    if (c >= 'A' && c <= 'Z') return c - 'A';
+    if (c >= 'a' && c <= 'z') return c - 'a' + 26;
+    if (c >= '0' && c <= '9') return c - '0' + 52;
+    if (c == '+') return 62;
+    if (c == '/') return 63;
+    return -1;
+}
+
+bool base64_decode(Arena *arena, Str text, Str *out) {
+    if (text.len % 4) return false;
+    usize pad = 0;
+    if (text.len && text.ptr[text.len - 1] == '=') pad++;
+    if (text.len > 1 && text.ptr[text.len - 2] == '=') pad++;
+    usize len = text.len / 4 * 3 - pad;
+    u8 *bytes = arena_push(arena, len + 1, 1);
+    usize o = 0;
+    for (usize i = 0; i < text.len; i += 4) {
+        int v[4];
+        bool last = i + 4 == text.len;
+        for (int k = 0; k < 4; k++) {
+            char c = text.ptr[i + k];
+            // Padding only at the very end, and only in the last two places.
+            v[k] = c == '=' && last && k >= 4 - (int)pad ? 0 : b64_value(c);
+            if (v[k] < 0) return false;
+        }
+        u32 n = (u32)v[0] << 18 | (u32)v[1] << 12 | (u32)v[2] << 6 | (u32)v[3];
+        bytes[o++] = (u8)(n >> 16);
+        if (o < len) bytes[o++] = (u8)(n >> 8);
+        if (o < len) bytes[o++] = (u8)n;
+    }
+    bytes[len] = 0;
+    *out = (Str){(const char *)bytes, len};
+    return true;
+}

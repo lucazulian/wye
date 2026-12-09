@@ -1,8 +1,9 @@
 // workspace/project: the files of a project folder.
 //
-// A scan walks the folder, leaving out what .gitignore rules exclude, and
-// produces an immutable snapshot. Scans run on the thread pool; the UI only
-// ever holds finished snapshots.
+// A scan walks the folder, leaving out what the exclusions exclude and what
+// .gitignore rules hide unless the inclusions bring it back, and produces an
+// immutable snapshot. Scans run on the thread pool; the UI only ever holds
+// finished snapshots.
 #ifndef WYE_PROJECT_H
 #define WYE_PROJECT_H
 
@@ -11,6 +12,13 @@
 #include "base/str.h"
 
 #define PROJECT_MAX_ENTRIES 400000
+
+// What a scan leaves out unless told otherwise: version control folders and
+// files the system or other tools put everywhere. The "file_scan_exclusions"
+// setting replaces it. Patterns are in .gitignore syntax, one per line.
+#define PROJECT_DEFAULT_EXCLUSIONS                                                                 \
+    "**/.git\n**/.svn\n**/.hg\n**/.jj\n**/.sl\n**/.repo\n**/CVS\n**/.DS_Store\n**/Thumbs.db\n"     \
+    "**/.classpath\n**/.settings\n"
 
 typedef struct ProjectEntry {
     Str path; // relative to the root, '/' separated
@@ -41,11 +49,18 @@ typedef struct ProjectSnapshot {
     u32 mount_count;
 } ProjectSnapshot;
 
-// Blocking. Returns NULL when root cannot be read.
+// Blocking. Returns NULL when root cannot be read. Leaves out
+// PROJECT_DEFAULT_EXCLUSIONS.
 ProjectSnapshot *project_scan(const char *root);
 // The same, with folders added to the project after the root's own entries.
-// A folder that cannot be read is left out.
-ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u32 count);
+// A folder that cannot be read is left out. exclusions are .gitignore lines,
+// matched against paths relative to each folder; unlike .gitignore rules,
+// nothing can bring back what they leave out. inclusions, in the same syntax,
+// bring back what .gitignore files hide, but not what exclusions leave out. A
+// folder a .gitignore hides is entered only when it is included itself, and
+// each path in it is then judged on its own.
+ProjectSnapshot *project_scan_folders(const char *root, char *const *folders, u32 count,
+                                      Str exclusions, Str inclusions);
 // The absolute path of a project path ("src/a.c", or "name/b.c" in a mount).
 // snap may be NULL: then the path is taken from root.
 Str project_abs_path(const ProjectSnapshot *snap, const char *root, Arena *arena, Str path);

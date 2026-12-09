@@ -182,27 +182,11 @@ bool predict_fetch(const char *url, const char *dest, const char *sha256, u64 by
     // What is there is longer than the file can be: it is not the start of it.
     if (bytes && have > bytes) unlink(part);
     bool is_file = !strncmp(url, "file://", 7);
-    char *argv[] = {"curl",
-                    "--fail",
-                    "--location",
-                    "--silent",
-                    "--continue-at",
-                    "-",
-                    "--proto",
-                    is_file ? "=file" : "=https",
-                    "--proto-redir",
-                    "=https",
-                    "--connect-timeout",
-                    "30",
-                    // A stall, not a slow line, ends it: under 1 KB/s for a minute.
-                    "--speed-limit",
-                    "1024",
-                    "--speed-time",
-                    "60",
-                    "--output",
-                    part,
-                    (char *)url,
-                    NULL};
+    char *argv[] = {
+        "curl", "--fail", "--location", "--silent", "--continue-at", "-", "--proto",
+        is_file ? "=file" : "=https", "--proto-redir", "=https", "--connect-timeout", "30",
+        // A stall, not a slow line, ends it: under 1 KB/s for a minute.
+        "--speed-limit", "1024", "--speed-time", "60", "--output", part, (char *)url, NULL};
     Progress progress = {part, bytes, percent};
     bool whole = bytes && have == bytes; // only the check was left to do
     int code = whole ? 0 : run(argv, cancel, fetch_progress, &progress);
@@ -365,12 +349,13 @@ static bool get_server(PredictServer *s) {
     snprintf(dir, sizeof dir, "%s/predict/llama-" PREDICT_SERVER_VERSION, s->data_dir);
     if (find_server(dir, 4, s->server_bin, sizeof s->server_bin)) return true;
     if (!s->settings.download) {
-        set_state(s, PREDICT_SETUP_FAILED, "llama-server is not downloaded and \"download\" is off");
+        set_state(s, PREDICT_SETUP_FAILED,
+                  "llama-server is not downloaded and \"download\" is off");
         return false;
     }
     struct utsname un;
-    const PredictServerBuild *build = uname(&un) == 0 ? predict_server_build(un.sysname, un.machine)
-                                                      : NULL;
+    const PredictServerBuild *build =
+        uname(&un) == 0 ? predict_server_build(un.sysname, un.machine) : NULL;
     if (!build) {
         set_state(s, PREDICT_SETUP_FAILED,
                   "no llama-server to download for this machine: set \"server_path\"");
@@ -633,8 +618,7 @@ static void server_run(PredictServer *s) {
         return;
     }
     set_state(s, PREDICT_SETUP_STARTING, NULL);
-    if (!get_server(s) || cancelled(s) || !get_model(s) || cancelled(s) || !run_paths(s))
-        return;
+    if (!get_server(s) || cancelled(s) || !get_model(s) || cancelled(s) || !run_paths(s)) return;
     // Holding this says that a window is using the server.
     s->users_fd = lock_file(s, s->users_path, LOCK_SH);
     if (s->users_fd < 0) return;

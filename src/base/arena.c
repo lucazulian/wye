@@ -12,7 +12,14 @@
 #define UNPOISON(p, n) ((void)(p), (void)(n))
 #endif
 
+static char g_panic_message[512];
+
+const char *wye_panic_message(void) {
+    return g_panic_message;
+}
+
 void wye_panic(const char *file, int line, const char *msg) {
+    snprintf(g_panic_message, sizeof g_panic_message, "%s:%d: %s", file, line, msg);
     fprintf(stderr, "%s:%d: assertion failed: %s\n", file, line, msg);
     fflush(stderr);
     abort();

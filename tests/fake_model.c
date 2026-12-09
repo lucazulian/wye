@@ -8,7 +8,7 @@
 // What it answers depends on what the last message of the person says:
 // "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp",
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
-// "hang", "slow". Requests are checked, and one that the real service would
+// "hang", "slow", "markdown". Requests are checked, and one that the real service would
 // refuse is refused here with a 400 that says why.
 //
 // It also stands in for llama-server (edit predictions): /health, and
@@ -83,8 +83,8 @@ static void reply(int fd, int status, const char *type, Str body, const char *ex
 static void reply_error(int fd, int status, const char *type, const char *message,
                         const char *extra) {
     char body[600];
-    snprintf(body, sizeof body, "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":\"%s\"}}",
-             type, message);
+    snprintf(body, sizeof body,
+             "{\"type\":\"error\",\"error\":{\"type\":\"%s\",\"message\":\"%s\"}}", type, message);
     reply(fd, status, "application/json", str_from_cstr(body), extra);
 }
 
@@ -207,10 +207,11 @@ static void thinking_block(ByteBuf *b, int *index, const char *signature) {
 
 static void message_end(ByteBuf *b, const char *reason) {
     char json[200];
-    snprintf(json, sizeof json,
-             "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"%s\",\"stop_sequence\":null},"
-             "\"usage\":{\"output_tokens\":7}}",
-             reason);
+    snprintf(
+        json, sizeof json,
+        "{\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"%s\",\"stop_sequence\":null},"
+        "\"usage\":{\"output_tokens\":7}}",
+        reason);
     event(b, "message_delta", json);
     event(b, "message_stop", "{\"type\":\"message_stop\"}");
 }
@@ -253,8 +254,7 @@ static Str last_result(const JsonValue *messages, bool *is_error) {
     const JsonValue *last = messages->item_count ? messages->items[messages->item_count - 1] : NULL;
     const JsonValue *content = json_get(last, "content");
     *is_error = false;
-    if (str_eq(json_str(json_get(last, "role"), S("")), S("tool")))
-        return json_str(content, S(""));
+    if (str_eq(json_str(json_get(last, "role"), S("")), S("tool"))) return json_str(content, S(""));
     for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
         const JsonValue *b = content->items[i];
         if (!str_eq(json_str(json_get(b, "type"), S("")), S("tool_result"))) continue;
@@ -295,15 +295,15 @@ static const char *check_anthropic(const JsonValue *req) {
         bool assistant = str_eq(json_str(json_get(m, "role"), S("")), S("assistant"));
         if (!content || content->type != JSON_ARRAY || !content->item_count)
             return "messages: content must be a list with something in it";
-        const JsonValue *next = i + 1 < messages->item_count
-                                    ? json_get(messages->items[i + 1], "content")
-                                    : NULL;
+        const JsonValue *next =
+            i + 1 < messages->item_count ? json_get(messages->items[i + 1], "content") : NULL;
         for (u32 k = 0; k < content->item_count; k++) {
             const JsonValue *b = content->items[k];
             Str type = json_str(json_get(b, "type"), S(""));
             if (assistant && str_eq(type, S("tool_use"))) {
                 const JsonValue *input = json_get(b, "input");
-                if (!input || input->type != JSON_OBJECT) return "tool_use: input must be an object";
+                if (!input || input->type != JSON_OBJECT)
+                    return "tool_use: input must be an object";
                 bool answered = false;
                 for (u32 n = 0; next && next->type == JSON_ARRAY && n < next->item_count; n++)
                     answered |= str_eq(json_str(json_get(next->items[n], "tool_use_id"), S("?")),
@@ -400,7 +400,8 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
     } else if (has(said, "max tokens")) {
         message_start(&b);
         text_block(&b, &index, "I will write");
-        tool_block(&b, &index, "toolu_cut", "write_file", "{\"path\": \"cut.txt\", \"content\": \"half");
+        tool_block(&b, &index, "toolu_cut", "write_file",
+                   "{\"path\": \"cut.txt\", \"content\": \"half");
         message_end(&b, "max_tokens");
     } else if (has(said, "slow")) {
         message_start(&b);
@@ -408,6 +409,20 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         message_end(&b, "end_turn");
         piece = 1;
         delay = 1;
+    } else if (has(said, "markdown")) {
+        // Everything the panel draws from Markdown, for a look at it.
+        message_start(&b);
+        text_block(&b, &index,
+                   "## Two commits\n\nThe changes are **two** and *independent*, see "
+                   "[the guide](AGENTS.md) and `src/app/agent.c`.\n\n"
+                   "1. The font of the keys\n2. ~~Nothing else~~\n\n"
+                   "- [x] tested\n- [ ] documented\n\n"
+                   "> A quote that says why.\n\n"
+                   "```c\nstatic int depth = 0; // how deep\n```\n\n"
+                   "```diff\n context\n-old line\n+new line\n```\n\n"
+                   "| Key | Value |\n| --- | ---: |\n| font | 12 |\n\n"
+                   "![a picture](pic.png)\n\n---\n\nDone.");
+        message_end(&b, "end_turn");
     } else if (has(said, "say hello")) {
         message_start(&b);
         text_block(&b, &index, "Hello, w\xC3\xB6rld \xE2\x9C\x93");
@@ -423,9 +438,9 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
             }
             char id[32];
             snprintf(id, sizeof id, "toolu_path%u", turn);
-            tool_block(&b, &index, id, "read_file",
-                       str_cstr(scratch.arena,
-                                str_fmt(scratch.arena, "{\"path\": \"%s\"}", paths[turn])));
+            tool_block(
+                &b, &index, id, "read_file",
+                str_cstr(scratch.arena, str_fmt(scratch.arena, "{\"path\": \"%s\"}", paths[turn])));
             message_end(&b, "tool_use");
         } else {
             text_block(&b, &index, failed ? "all refused" : "something was read");
@@ -552,7 +567,9 @@ static void openai(int fd, const JsonValue *req) {
               "null");
         chunk(&b, "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"{\\\"pa\"}}]}",
               "null");
-        chunk(&b, "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\": \\\"a.txt\\\"}\"}}]}",
+        chunk(&b,
+              "{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"th\\\": "
+              "\\\"a.txt\\\"}\"}}]}",
               "null");
         chunk(&b, "{}", "\"tool_calls\"");
     } else if (has(said, "use tool")) {
@@ -688,7 +705,8 @@ static void completions(int fd, const JsonValue *req) {
     // What a server would not have to read again.
     pthread_mutex_lock(&g_cache_mutex);
     usize shared = 0;
-    while (shared < g_cache.len && shared < prompt.len && g_cache.items[shared] == (u8)prompt.ptr[shared])
+    while (shared < g_cache.len && shared < prompt.len &&
+           g_cache.items[shared] == (u8)prompt.ptr[shared])
         shared++;
     array_clear(&g_cache);
     array_append(&g_cache, (const u8 *)prompt.ptr, prompt.len);
@@ -728,7 +746,8 @@ static void completions(int fd, const JsonValue *req) {
             snprintf(mark, sizeof mark, "<|marker_%d|>", m);
             window = replace_all(a, window, str_from_cstr(mark), S(""));
         }
-        answer = str_concat(a, str_concat(a, S("<|marker_1|>"), predict_rewrite(a, window)), closing);
+        answer =
+            str_concat(a, str_concat(a, S("<|marker_1|>"), predict_rewrite(a, window)), closing);
     }
     if (has(prompt, "FAKE_SLOW")) usleep(1500 * 1000);
     ByteBuf b = {0};
@@ -779,7 +798,8 @@ static void completions(int fd, const JsonValue *req) {
 static bool loading(void) {
     struct timespec now;
     clock_gettime(CLOCK_MONOTONIC, &now);
-    i64 ms = (i64)(now.tv_sec - g_started.tv_sec) * 1000 + (now.tv_nsec - g_started.tv_nsec) / 1000000;
+    i64 ms =
+        (i64)(now.tv_sec - g_started.tv_sec) * 1000 + (now.tv_nsec - g_started.tv_nsec) / 1000000;
     return ms < g_load_ms;
 }
 

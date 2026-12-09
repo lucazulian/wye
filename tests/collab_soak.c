@@ -167,8 +167,8 @@ static int run_guest(const char *dir, const Invitation *inv, u64 stop_ns, u64 se
         }
         buf_check(bufs[i]);
         ArenaMark scratch = scratch_begin(NULL);
-        char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/../guest%d-%d.out", dir,
-                                                     index, i));
+        char *path =
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/../guest%d-%d.out", dir, index, i));
         if (!os_write_file(path, rope_to_str(buf_text(bufs[i]), scratch.arena))) code = 5;
         scratch_end(scratch);
     }

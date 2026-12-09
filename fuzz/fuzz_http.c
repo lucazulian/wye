@@ -6,12 +6,15 @@
 //  - server-sent events are the same however the stream is cut;
 //  - any event goes through both providers' parsers, and whatever answer they
 //    built can be sent back as well-formed JSON;
-//  - lines, tool lists and tool results of MCP never crash.
-#include "ai/http.h"
+//  - lines, tool lists and tool results of MCP never crash;
+//  - what an external agent's blocks and tool calls show as is valid UTF-8.
+#include "ai/acp.h"
+#include "net/http.h"
 #include "ai/mcp.h"
 #include "ai/provider.h"
 #include "base/arena.h"
 #include "base/json.h"
+#include "base/utf8.h"
 
 #include <stdio.h>
 
@@ -184,7 +187,8 @@ static void check_stream(Arena *a, const Str *events, usize count) {
             // Nothing is added to an answer that is over.
             if (was_done) ASSERT(s.done && s.message.blocks.len == blocks);
         }
-        ASSERT(memchr(s.error, 0, sizeof s.error) && memchr(s.stop_reason, 0, sizeof s.stop_reason));
+        ASSERT(memchr(s.error, 0, sizeof s.error) &&
+               memchr(s.stop_reason, 0, sizeof s.stop_reason));
         ASSERT(s.message.blocks.len <= 4096);
         check_answer(a, &s, s.provider);
         model_stream_free(&s);
@@ -217,6 +221,11 @@ static void check_mcp(Arena *a, Str s) {
     bool is_error;
     Str text = mcp_parse_result(v, a, &is_error);
     ASSERT(text.len == 0 || text.ptr != NULL);
+    // No folder for pictures: nothing is written.
+    ASSERT(utf8_valid(acp_block_markdown(a, v, NULL)));
+    ASSERT(utf8_valid(acp_tool_markdown(a, v, NULL)));
+    for (u32 i = 0; v->type == JSON_ARRAY && i < v->item_count; i++)
+        ASSERT(utf8_valid(acp_block_markdown(a, v->items[i], NULL)));
 }
 
 static void check_url(Str s) {
@@ -297,20 +306,38 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         "18446744073709551616",
     };
     static const char *const sse[] = {
-        "data: ", "data:", "event: ", "event:", "id: 1\n", ": note\n", "\n", "\r", "\r\n",
-        "\n\n",   "x",     "message", "{}",     " ",       "retry: 5\n", "data\n", "long-long-long-name",
+        "data: ",
+        "data:",
+        "event: ",
+        "event:",
+        "id: 1\n",
+        ": note\n",
+        "\n",
+        "\r",
+        "\r\n",
+        "\n\n",
+        "x",
+        "message",
+        "{}",
+        " ",
+        "retry: 5\n",
+        "data\n",
+        "long-long-long-name",
     };
     static const char *const events[] = {
         "{\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":3}}}",
-        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\",\"text\":\"\"}}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"text\","
+        "\"text\":\"\"}}",
         "{\"type\":\"content_block_start\",\"index\":1,\"content_block\":{\"type\":\"tool_use\","
         "\"id\":\"t1\",\"name\":\"read_file\",\"input\":{}}}",
         "{\"type\":\"content_block_start\",\"index\":2,\"content_block\":{\"type\":\"thinking\","
         "\"thinking\":\"\",\"signature\":\"\"}}",
         "{\"type\":\"content_block_start\",\"index\":3,\"content_block\":{\"type\":\"fallback\"}}",
-        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"new\",\"x\":[1]}}",
+        "{\"type\":\"content_block_start\",\"index\":0,\"content_block\":{\"type\":\"new\",\"x\":["
+        "1]}}",
         "{\"type\":\"content_block_start\",\"index\":70000,\"content_block\":{\"type\":\"text\"}}",
-        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"a\"}}",
+        "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":"
+        "\"a\"}}",
         "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\","
         "\"partial_json\":\"{\\\"p\\\":\"}}",
         "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"input_json_delta\","
@@ -321,7 +348,8 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         "\"signature\":\"s\"}}",
         "{\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"input_json_delta\","
         "\"partial_json\":\"x\"}}",
-        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":7}}",
+        "{\"type\":\"content_block_delta\",\"index\":1,\"delta\":{\"type\":\"text_delta\",\"text\":"
+        "7}}",
         "{\"type\":\"content_block_stop\",\"index\":0}",
         "{\"type\":\"content_block_stop\",\"index\":1}",
         "{\"type\":\"content_block_stop\",\"index\":2}",
@@ -337,17 +365,21 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         "{\"choices\":[{\"delta\":{\"content\":\"a\"}}]}",
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"c\",\"function\":"
         "{\"name\":\"f\",\"arguments\":\"{\"}}]}}]}",
-        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}]}}]}",
-        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":3,\"function\":{\"name\":\"g\"}}]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"function\":{\"arguments\":\"}\"}}"
+        "]}}]}",
+        "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":3,\"function\":{\"name\":\"g\"}}]}}]"
+        "}",
         "{\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":-2}, 7, {\"index\":99999}]}}]}",
         "{\"choices\":[{\"delta\":{},\"finish_reason\":\"tool_calls\"}]}",
-        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":1}}",
+        "{\"choices\":[{\"delta\":{},\"finish_reason\":\"length\"}],\"usage\":{\"prompt_tokens\":1}"
+        "}",
         "{\"choices\":7}",
         "{\"error\":{\"message\":\"no\"}}",
         "[DONE]",
         "{\"tools\":[{\"name\":\"a\",\"description\":\"d\",\"inputSchema\":{\"type\":\"object\"}},"
         "{\"name\":\"b\",\"inputSchema\":[]},{\"name\":7},7],\"nextCursor\":\"c\"}",
-        "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image\"},7,{\"type\":\"text\"}],"
+        "{\"content\":[{\"type\":\"text\",\"text\":\"a\"},{\"type\":\"image\"},7,{\"type\":"
+        "\"text\"}],"
         "\"isError\":true}",
         "{\"content\":7,\"isError\":\"yes\"}",
     };
@@ -367,7 +399,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
                 event = (Str){copy, event.len - 1 - data[i] % 3};
             else
                 copy[(usize)data[i] * 7 % event.len] = (char)data[(i + 1) % size],
-                event = (Str){copy, event.len};
+                                          event = (Str){copy, event.len};
         }
         list[count++] = event;
         check_mcp(a, event);

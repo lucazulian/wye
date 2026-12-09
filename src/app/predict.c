@@ -409,8 +409,8 @@ static bool refresh_shown(App *app, Tab *t, const PredictDoc *doc) {
         drop_inlay(app);
         return was;
     }
-    bool same = was && p->tab == t && p->start == shown.start && p->end == shown.end &&
-                p->text && strlen(p->text) == shown.text.len &&
+    bool same = was && p->tab == t && p->start == shown.start && p->end == shown.end && p->text &&
+                strlen(p->text) == shown.text.len &&
                 !memcmp(p->text, shown.text.ptr, shown.text.len);
     if (same) return false;
     free(p->text);
@@ -470,8 +470,7 @@ void predict_tick(App *app) {
 
     // The status bar is drawn again only when its text changes.
     char full[160], narrow[160];
-    PredictStatusTone tone =
-        predict_status(p->engine, &p->setup, now_ms, false, full, sizeof full);
+    PredictStatusTone tone = predict_status(p->engine, &p->setup, now_ms, false, full, sizeof full);
     predict_status(p->engine, &p->setup, now_ms, true, narrow, sizeof narrow);
     if (tone != p->tone || strcmp(full, p->status[0]) != 0) app->dirty = true;
     p->tone = tone;
@@ -551,7 +550,8 @@ static void draw_edge_hint(App *app, Tab *t, int side) {
     f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 6);
     f32 x = v->area.x + v->area.w - w - px(app, 16);
-    f32 y = side < 0 ? v->area.y + v->sticky_h + px(app, 6) : v->area.y + v->area.h - h - px(app, 6);
+    f32 y =
+        side < 0 ? v->area.y + v->sticky_h + px(app, 6) : v->area.y + v->area.h - h - px(app, 6);
     Color fill = g_theme.panel;
     fill.a = 1;
     gfx_rect_styled(app->renderer, (RectF){x, y, w, h}, fill, px(app, 5), MAX(1, px(app, 1)),
@@ -652,10 +652,10 @@ void predict_draw(App *app, Tab *t) {
         y = bottom + px(app, 2);
         if (y + h > v->area.y + v->area.h) y = top - h - px(app, 2);
     }
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1;
     gfx_rect_styled(r, (RectF){x, y, w, h}, fill, px(app, 5), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+                    g_theme.popup_border);
     for (u32 i = 0; i < count; i++) {
         f32 ly = y + px(app, 3) + (f32)i * v->line_h, lx = x + pad;
         if (lines[i].w[1] > 0)
@@ -701,9 +701,9 @@ static usize part_len(const char *text, bool line) {
     }
     while (n < len && (text[n] == ' ' || text[n] == '\t' || text[n] == '\n')) n++;
     usize start = n;
-    while (n < len && ((u8)text[n] >= 0x80 || text[n] == '_' ||
-                       (text[n] >= '0' && text[n] <= '9') || (text[n] >= 'a' && text[n] <= 'z') ||
-                       (text[n] >= 'A' && text[n] <= 'Z')))
+    while (n < len &&
+           ((u8)text[n] >= 0x80 || text[n] == '_' || (text[n] >= '0' && text[n] <= '9') ||
+            (text[n] >= 'a' && text[n] <= 'z') || (text[n] >= 'A' && text[n] <= 'Z')))
         n++;
     // Not a word: one character of punctuation, whole.
     if (n == start && n < len) n++;

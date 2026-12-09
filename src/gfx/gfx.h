@@ -6,6 +6,11 @@
 //   - glyphs: quads sampling the glyph atlas
 // Draw calls are batched in submission order, so painter's order is kept.
 // Coordinates are framebuffer pixels with the origin at the top left.
+//
+// There are two backends behind this interface, chosen when Wye is built:
+// Metal (renderer_metal.m, macOS) and OpenGL 3.3 core (renderer.c). A frame is
+//   gfx_begin, drawing calls, gfx_end, gfx_present, window_swap
+// and nothing outside src/gfx knows which backend runs it.
 #ifndef WYE_GFX_H
 #define WYE_GFX_H
 
@@ -33,8 +38,11 @@ typedef struct GfxStats {
 
 typedef struct Renderer Renderer;
 
-// Needs a current OpenGL 3.3 context. Returns NULL if the shaders fail to build.
-Renderer *gfx_new(void);
+// surface is what window_surface returns: the layer the Metal backend draws
+// to. The OpenGL backend ignores it and needs a current OpenGL 3.3 context.
+// Returns NULL (after logging why) if there is no GPU to draw with or the
+// shaders fail to build.
+Renderer *gfx_new(void *surface);
 void gfx_free(Renderer *r);
 
 void gfx_begin(Renderer *r, int width, int height, Color clear);
@@ -60,12 +68,18 @@ void gfx_clip(Renderer *r, const RectF *rect);
 void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1);
 // Submits everything queued since gfx_begin.
 void gfx_end(Renderer *r);
+// Shows the frame gfx_end submitted. Metal owns its swap chain: the frame goes
+// to the display here, and this is where a frame waits for the display when
+// vsync is on. With OpenGL the window does both in window_swap, and this does
+// nothing. Call both, this one first.
+void gfx_present(Renderer *r);
 
 // Blocks until the GPU has finished everything submitted (for honest timings).
-void gfx_finish(void);
+void gfx_finish(Renderer *r);
 
 GfxStats gfx_stats(const Renderer *r);
-// Reads back the framebuffer as RGBA, top row first. out holds width*height*4 bytes.
+// Reads back the frame gfx_end submitted as RGBA, top row first. out holds
+// width*height*4 bytes.
 void gfx_read_pixels(Renderer *r, u8 *out);
 
 #endif

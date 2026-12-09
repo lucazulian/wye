@@ -220,10 +220,10 @@ static void shaped(In *in, ByteBuf *m, u8 type, Buffer *shadow) {
         for (u32 i = 0; i < n; i++) {
             u32 len = buf_len(shadow), start = len ? byte(in) % (len + 1) : 0;
             u8 kind = byte(in) % 8;
-            const Operation *op = kind == 0   ? buf_undo(shadow)
-                                  : kind == 1 ? buf_redo(shadow)
-                                              : buf_edit(shadow, start, MIN(len, start + kind % 3),
-                                                         S("xy"));
+            const Operation *op =
+                kind == 0   ? buf_undo(shadow)
+                : kind == 1 ? buf_redo(shadow)
+                            : buf_edit(shadow, start, MIN(len, start + kind % 3), S("xy"));
             if (!op) continue;
             usize at = m->len;
             put32(m, 0);

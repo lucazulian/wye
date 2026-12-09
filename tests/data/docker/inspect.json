@@ -1,0 +1,99 @@
+{
+  "Id": "8dfafdbc3a40a4b1f3a5c2e0d7b9e8f6a1c3b5d7e9f0a2b4c6d8e0f1a3b5c7d9",
+  "Created": "2024-12-09T10:40:00.123456789Z",
+  "Path": "docker-entrypoint.sh",
+  "Args": ["npm", "start"],
+  "State": {
+    "Status": "running",
+    "Running": true,
+    "Paused": false,
+    "Restarting": false,
+    "OOMKilled": false,
+    "Dead": false,
+    "Pid": 4242,
+    "ExitCode": 0,
+    "Error": "",
+    "StartedAt": "2024-12-09T10:40:01.987654321Z",
+    "FinishedAt": "0001-01-01T00:00:00Z",
+    "Health": {
+      "Status": "healthy",
+      "FailingStreak": 0,
+      "Log": [
+        {"Start": "2024-12-09T12:39:30.1Z", "End": "2024-12-09T12:39:30.2Z", "ExitCode": 0,
+         "Output": "  % Total    % Received\n{\"status\":\"ok\"}"},
+        {"Start": "2024-12-09T12:40:00.1Z", "End": "2024-12-09T12:40:00.2Z", "ExitCode": 0,
+         "Output": "{\"status\":\"ok\"}\n"}
+      ]
+    }
+  },
+  "Image": "sha256:2b7e1a6c9d0f3e5a7b9c1d3e5f7a9b1c3d5e7f9a1b3c5d7e9f1a3b5c7d9e1f3a",
+  "Name": "/myapp-web-1",
+  "RestartCount": 0,
+  "Driver": "overlay2",
+  "Platform": "linux",
+  "HostConfig": {
+    "NetworkMode": "myapp_default",
+    "RestartPolicy": {"Name": "unless-stopped", "MaximumRetryCount": 0},
+    "Memory": 536870912,
+    "NanoCpus": 1500000000,
+    "CpuShares": 0
+  },
+  "Mounts": [
+    {"Type": "bind", "Source": "/host_mnt/Users/dev/src/myapp/src", "Destination": "/app/src",
+     "Mode": "", "RW": true, "Propagation": "rprivate"},
+    {"Type": "volume", "Name": "myapp_node_modules",
+     "Source": "/var/lib/docker/volumes/myapp_node_modules/_data",
+     "Destination": "/app/node_modules", "Driver": "local", "Mode": "z", "RW": true,
+     "Propagation": ""}
+  ],
+  "Config": {
+    "Hostname": "8dfafdbc3a40",
+    "Tty": false,
+    "OpenStdin": false,
+    "Env": [
+      "DATABASE_URL=postgres://app:placeholder-db@db:5432/app",
+      "REDIS_URL=redis://cache:6379",
+      "SESSION_SECRET=placeholder-session",
+      "NODE_ENV=development",
+      "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin",
+      "NODE_VERSION=20.18.0",
+      "EMPTY="
+    ],
+    "Cmd": ["npm", "start"],
+    "Healthcheck": {
+      "Test": ["CMD-SHELL", "curl -fsS http://localhost:3000/health || exit 1"],
+      "Interval": 30000000000,
+      "Timeout": 5000000000,
+      "Retries": 3
+    },
+    "Image": "myapp-web",
+    "WorkingDir": "/app",
+    "Entrypoint": ["docker-entrypoint.sh"],
+    "Labels": {
+      "com.docker.compose.project": "myapp",
+      "com.docker.compose.service": "web"
+    }
+  },
+  "NetworkSettings": {
+    "SandboxID": "6a5b4c3d2e1f",
+    "Ports": {"3000/tcp": [{"HostIp": "0.0.0.0", "HostPort": "3000"}, {"HostIp": "::", "HostPort": "3000"}]},
+    "Networks": {
+      "myapp_default": {
+        "IPAMConfig": null,
+        "Links": null,
+        "Aliases": ["myapp-web-1", "web"],
+        "MacAddress": "02:42:ac:13:00:04",
+        "NetworkID": "4c2b8f3e1a9d7c5b3a1f9e7d5c3b1a9f7e5d3c1b9a7f5e3d1c9b7a5f3e1d9c7b",
+        "EndpointID": "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        "Gateway": "172.19.0.1",
+        "IPAddress": "172.19.0.4",
+        "IPPrefixLen": 16,
+        "DNSNames": ["myapp-web-1", "web", "8dfafdbc3a40"]
+      },
+      "shared_edge": {
+        "Aliases": ["myapp-web-1", "web", "www"],
+        "IPAddress": "172.23.0.9"
+      }
+    }
+  }
+}

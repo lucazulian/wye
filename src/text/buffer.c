@@ -267,7 +267,7 @@ struct Buffer {
     // Selections are not logged, so one lost with a connection is never sent
     // again, and nothing may wait for it.
     Version edits;
-    Rope deleted;       // hidden text, in fragment order
+    Rope deleted; // hidden text, in fragment order
 
     Array(DelNode) dels; // persistent lists; index 0 is the empty list
     Map edit_ranges;     // edit id -> index into ranges

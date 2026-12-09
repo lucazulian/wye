@@ -5,6 +5,7 @@
 #include "text/diff.h"
 
 #include <stdlib.h>
+#include <string.h>
 
 typedef Array(Str) Lines;
 
@@ -322,4 +323,76 @@ TEST(diff_unrelated_texts_stay_bounded) {
     array_free(&hunks);
     array_free(&old_buf);
     array_free(&new_buf);
+}
+
+// The text of every span, joined with '|', for checks that read like the change.
+static Str spans_text(Str line, const DiffSpans *s, char *buf, usize cap) {
+    usize n = 0;
+    for (usize i = 0; i < s->len && n + 1 < cap; i++) {
+        if (i) buf[n++] = '|';
+        for (u32 k = s->items[i].start; k < s->items[i].end && n + 1 < cap; k++)
+            buf[n++] = line.ptr[k];
+    }
+    return (Str){buf, n};
+}
+
+TEST(diff_words_marks_what_changed) {
+    DiffSpans a = {0}, b = {0};
+    Str old_line = S("config :phoenix, :filter_parameters, [\"password\", \"pdf\"]");
+    Str new_line = S("config :phoenix, :filter_parameters, [");
+    CHECK(diff_words(old_line, new_line, &a, &b));
+    char buf[128];
+    CHECK_STR(spans_text(old_line, &a, buf, sizeof buf), S("\"password\", \"pdf\"]"));
+    CHECK_EQ(b.len, 0);
+    array_clear(&a);
+    array_clear(&b);
+    // A word in the middle; the blanks around it stay unmarked.
+    Str x = S("let total = price * count;"), y = S("let total = cost * count;");
+    CHECK(diff_words(x, y, &a, &b));
+    CHECK_STR(spans_text(x, &a, buf, sizeof buf), S("price"));
+    CHECK_STR(spans_text(y, &b, buf, sizeof buf), S("cost"));
+    array_clear(&a);
+    array_clear(&b);
+    // Two changed words with a blank between them are one span.
+    Str p = S("a b c d"), q = S("a x y d");
+    CHECK(diff_words(p, q, &a, &b));
+    CHECK_STR(spans_text(p, &a, buf, sizeof buf), S("b c"));
+    CHECK_STR(spans_text(q, &b, buf, sizeof buf), S("x y"));
+    array_free(&a);
+    array_free(&b);
+}
+
+TEST(diff_words_gives_up_on_unrelated_or_long_lines) {
+    DiffSpans a = {0}, b = {0};
+    CHECK(!diff_words(S("alpha beta gamma delta"), S("one two three four"), &a, &b));
+    CHECK_EQ(a.len + b.len, 0);
+    char long_line[DIFF_WORDS_MAX_BYTES + 10];
+    memset(long_line, 'a', sizeof long_line);
+    CHECK(!diff_words((Str){long_line, sizeof long_line}, S("a"), &a, &b));
+    // Many short words are too many tokens.
+    char many[DIFF_WORDS_MAX_TOKENS * 2 + 2];
+    for (usize i = 0; i < sizeof many; i++) many[i] = i % 2 ? ' ' : 'w';
+    CHECK(!diff_words((Str){many, sizeof many}, S("w"), &a, &b));
+    // Equal lines: nothing marked.
+    CHECK(diff_words(S("same line"), S("same line"), &a, &b));
+    CHECK_EQ(a.len + b.len, 0);
+    CHECK(diff_words(S(""), S(""), &a, &b));
+    // Multi-byte characters are part of words, never cut.
+    CHECK(diff_words(S("città vecchia"), S("città nuova"), &a, &b));
+    CHECK(a.len == 1 && b.len == 1);
+    if (a.len == 1) CHECK_EQ(a.items[0].start, 7);
+    array_free(&a);
+    array_free(&b);
+}
+
+TEST(diff_ignoring_space) {
+    DiffHunks h = {0};
+    diff_lines_ignoring_space(S("a\n  b\nc\n"), S("a\nb\t\nc\nd\n"), &h);
+    CHECK_EQ(h.len, 1);
+    if (h.len) {
+        CHECK_EQ(h.items[0].old_start, 3);
+        CHECK_EQ(h.items[0].new_start, 3);
+        CHECK_EQ(h.items[0].new_count, 1);
+    }
+    array_free(&h);
 }

@@ -1,5 +1,8 @@
 #include "text/diff.h"
 
+#include <stdlib.h>
+#include <string.h>
+
 // The middle snake search gives up after this many edits from each end, which
 // bounds the work on unrelated inputs and the size of the two V arrays.
 #define DIFF_MAX_HALF_EDITS 10000
@@ -207,4 +210,132 @@ void diff_lines(Str old_text, Str new_text, DiffHunks *out) {
     array_free(&in.hashes);
     array_free(&old_lines);
     array_free(&new_lines);
+}
+
+// --- ignoring blanks ------------------------------------------------------------------------
+
+static bool blank(char c) {
+    return c == ' ' || c == '\t' || c == '\r' || c == '\f' || c == '\v';
+}
+
+// The text with every blank character left out, line by line: as many lines as before.
+static char *without_blanks(Str s, usize *len) {
+    char *out = malloc(s.len + 1);
+    ASSERT(out);
+    usize n = 0;
+    for (usize i = 0; i < s.len; i++)
+        if (!blank(s.ptr[i])) out[n++] = s.ptr[i];
+    *len = n;
+    return out;
+}
+
+void diff_lines_ignoring_space(Str old_text, Str new_text, DiffHunks *out) {
+    usize a_len, b_len;
+    char *a = without_blanks(old_text, &a_len), *b = without_blanks(new_text, &b_len);
+    diff_lines((Str){a, a_len}, (Str){b, b_len}, out);
+    free(a);
+    free(b);
+}
+
+// --- words ------------------------------------------------------------------------------------
+
+typedef struct Token {
+    u32 start, end;
+} Token;
+
+static bool word_byte(u8 c) {
+    return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ||
+           c >= 0x80;
+}
+
+static u32 tokenize(Str s, Token *out, u32 cap) {
+    u32 n = 0;
+    usize i = 0;
+    while (i < s.len) {
+        if (n == cap) return cap + 1;
+        usize j = i + 1;
+        u8 c = (u8)s.ptr[i];
+        if (word_byte(c))
+            while (j < s.len && word_byte((u8)s.ptr[j])) j++;
+        else if (blank((char)c))
+            while (j < s.len && blank(s.ptr[j])) j++;
+        out[n++] = (Token){(u32)i, (u32)j};
+        i = j;
+    }
+    return n;
+}
+
+static bool same_token(Str a, Token x, Str b, Token y) {
+    return x.end - x.start == y.end - y.start &&
+           memcmp(a.ptr + x.start, b.ptr + y.start, x.end - x.start) == 0;
+}
+
+static bool blank_token(Str s, Token t) {
+    return blank(s.ptr[t.start]);
+}
+
+// Changed tokens become spans; blanks between two changed tokens join them.
+static void spans_of(Str s, const Token *t, const u8 *changed, u32 n, DiffSpans *out) {
+    u32 i = 0;
+    while (i < n) {
+        if (!changed[i]) {
+            i++;
+            continue;
+        }
+        u32 start = t[i].start, end = t[i].end;
+        i++;
+        while (i < n) {
+            if (changed[i]) {
+                end = t[i++].end;
+                continue;
+            }
+            u32 k = i;
+            while (k < n && !changed[k] && blank_token(s, t[k])) k++;
+            if (k == n || !changed[k]) break;
+            i = k;
+        }
+        array_push(out, ((DiffSpan){start, end}));
+    }
+}
+
+bool diff_words(Str a, Str b, DiffSpans *old_out, DiffSpans *new_out) {
+    if (a.len > DIFF_WORDS_MAX_BYTES || b.len > DIFF_WORDS_MAX_BYTES) return false;
+    Token ta[DIFF_WORDS_MAX_TOKENS], tb[DIFF_WORDS_MAX_TOKENS];
+    u32 n = tokenize(a, ta, DIFF_WORDS_MAX_TOKENS), m = tokenize(b, tb, DIFF_WORDS_MAX_TOKENS);
+    if (n > DIFF_WORDS_MAX_TOKENS || m > DIFF_WORDS_MAX_TOKENS) return false;
+    // The longest common subsequence of tokens, by the table of its lengths.
+    u16 *lcs = calloc((usize)(n + 1) * (m + 1), sizeof *lcs);
+    ASSERT(lcs);
+#define AT(i, j) lcs[(usize)(i) * (m + 1) + (j)]
+    for (u32 i = n; i-- > 0;)
+        for (u32 j = m; j-- > 0;)
+            AT(i, j) = same_token(a, ta[i], b, tb[j]) ? (u16)(AT(i + 1, j + 1) + 1)
+                                                      : MAX(AT(i + 1, j), AT(i, j + 1));
+    u8 ca[DIFF_WORDS_MAX_TOKENS], cb[DIFF_WORDS_MAX_TOKENS];
+    memset(ca, 1, n);
+    memset(cb, 1, m);
+    u32 i = 0, j = 0;
+    while (i < n && j < m) {
+        if (same_token(a, ta[i], b, tb[j]) && AT(i, j) == AT(i + 1, j + 1) + 1) {
+            ca[i] = cb[j] = 0;
+            i++, j++;
+        } else if (AT(i + 1, j) >= AT(i, j + 1)) {
+            i++;
+        } else {
+            j++;
+        }
+    }
+#undef AT
+    free(lcs);
+    // Lines that keep less than a third of their words, not counting blanks, are
+    // shown as changed as a whole.
+    u32 words = 0, same_words = 0;
+    for (u32 k = 0; k < n; k++)
+        if (!blank_token(a, ta[k])) words++, same_words += !ca[k];
+    for (u32 k = 0; k < m; k++)
+        if (!blank_token(b, tb[k])) words++, same_words += !cb[k];
+    if (words && same_words * 3 < words) return false;
+    spans_of(a, ta, ca, n, old_out);
+    spans_of(b, tb, cb, m, new_out);
+    return true;
 }

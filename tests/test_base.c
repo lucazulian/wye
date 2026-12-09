@@ -51,6 +51,10 @@ TEST(str_basics) {
     CHECK_STR(str_sub(S("abcdef"), 2, 4), S("cd"));
     CHECK_STR(str_sub(S("abc"), 2, 99), S("c"));
     CHECK_STR(str_sub(S("abc"), 5, 2), S(""));
+    // An empty string has no storage: a slice of it must not offset the null pointer.
+    Str none = str_sub((Str){0}, 0, 0);
+    CHECK(none.ptr == NULL && none.len == 0);
+    CHECK(str_starts_with((Str){0}, (Str){0}) && str_ends_with((Str){0}, (Str){0}));
     CHECK(str_cmp(S("abc"), S("abd")) < 0 && str_cmp(S("ab"), S("abc")) < 0);
     CHECK(str_cmp(S("b"), S("abc")) > 0 && str_cmp(S("x"), S("x")) == 0);
     CHECK(str_eq(S(""), (Str){0}));
@@ -145,7 +149,8 @@ TEST(base64_vectors) {
     Arena *a = arena_new(0);
     const char *in[] = {"", "f", "fo", "foo", "foob", "fooba", "foobar"};
     const char *out[] = {"", "Zg==", "Zm8=", "Zm9v", "Zm9vYg==", "Zm9vYmE=", "Zm9vYmFy"};
-    for (int i = 0; i < 7; i++) CHECK_STR(base64_encode(a, str_from_cstr(in[i])), str_from_cstr(out[i]));
+    for (int i = 0; i < 7; i++)
+        CHECK_STR(base64_encode(a, str_from_cstr(in[i])), str_from_cstr(out[i]));
     u8 bytes[] = {0xff, 0x00, 0xfe};
     CHECK_STR(base64_encode(a, (Str){(const char *)bytes, 3}), S("/wD+"));
     arena_free(a);

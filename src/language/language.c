@@ -23,6 +23,10 @@ static const struct {
     SyntaxStyle style;
 } k_capture_styles[] = {
     {"keyword", SYN_keyword},
+    // Older nvim-treesitter names, still used by the queries of SQL (and of Lua, for parameters).
+    {"storageclass", SYN_keyword},
+    {"type.qualifier", SYN_keyword},
+    {"parameter", SYN_variable},
     {"include", SYN_keyword},
     {"conditional", SYN_keyword},
     {"repeat", SYN_keyword},
@@ -251,6 +255,7 @@ static void language_free(Language *lang) {
 
 // The grammars compiled into the executable and their queries, which CMake
 // embeds from third_party/ and queries/ (see cmake/embed.cmake).
+// clang-format off
 #define GRAMMAR(name) const TSLanguage *tree_sitter_##name(void);
 GRAMMAR(c)
 GRAMMAR(cpp)
@@ -262,36 +267,92 @@ GRAMMAR(bash)
 GRAMMAR(json)
 GRAMMAR(yaml)
 GRAMMAR(toml)
-GRAMMAR(markdown) GRAMMAR(markdown_inline) GRAMMAR(elixir) GRAMMAR(erlang) GRAMMAR(lua)
-    GRAMMAR(haskell) GRAMMAR(ocaml) GRAMMAR(ocaml_interface) GRAMMAR(lean) GRAMMAR(clojure)
-        GRAMMAR(gleam) GRAMMAR(r) GRAMMAR(roc) GRAMMAR(ruby) GRAMMAR(zig) GRAMMAR(go) GRAMMAR(gomod)
-            GRAMMAR(dockerfile) GRAMMAR(make) GRAMMAR(css) GRAMMAR(cmake) GRAMMAR(awk) GRAMMAR(latex)
+GRAMMAR(sql)
+GRAMMAR(markdown)
+GRAMMAR(markdown_inline)
+GRAMMAR(elixir)
+GRAMMAR(erlang)
+GRAMMAR(lua)
+GRAMMAR(haskell)
+GRAMMAR(ocaml)
+GRAMMAR(ocaml_interface)
+GRAMMAR(lean)
+GRAMMAR(clojure)
+GRAMMAR(gleam)
+GRAMMAR(r)
+GRAMMAR(roc)
+GRAMMAR(ruby)
+GRAMMAR(zig)
+GRAMMAR(go)
+GRAMMAR(gomod)
+GRAMMAR(dockerfile)
+GRAMMAR(make)
+GRAMMAR(css)
+GRAMMAR(cmake)
+GRAMMAR(awk)
+GRAMMAR(latex)
+GRAMMAR(query)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
-                QUERIES(c) QUERIES(cpp) QUERIES(rust) QUERIES(javascript) QUERIES(typescript)
-                    QUERIES(python) QUERIES(bash) QUERIES(json) QUERIES(yaml) QUERIES(toml)
-                        QUERIES(elixir) QUERIES(erlang) QUERIES(lua) QUERIES(haskell) QUERIES(ocaml)
-                            Q(ocaml_interface, outline) QUERIES(lean) QUERIES(clojure)
-                                QUERIES(gleam) QUERIES(r) QUERIES(roc) QUERIES(ruby) QUERIES(zig)
-                                    QUERIES(go) QUERIES(gomod) QUERIES(dockerfile)
-                                        Q(dockerfile, injections) QUERIES(makefile) Q(makefile, injections) QUERIES(cmake) QUERIES(awk) QUERIES(css) QUERIES(latex) Q(latex, injections)
-                                            Q(elixir, injections) Q(cpp, injections)
-                                                Q(rust, injections) Q(javascript, injections)
-                                                    Q(markdown, highlights) Q(markdown, injections)
-                                                        Q(markdown, folds) Q(markdown, outline)
-                                                            Q(markdown_inline, highlights)
+QUERIES(c)
+QUERIES(cpp)
+QUERIES(rust)
+QUERIES(javascript)
+QUERIES(typescript)
+QUERIES(python)
+QUERIES(bash)
+QUERIES(json)
+QUERIES(yaml)
+QUERIES(toml)
+QUERIES(elixir)
+QUERIES(erlang)
+QUERIES(lua)
+QUERIES(haskell)
+QUERIES(ocaml)
+Q(ocaml_interface, outline)
+QUERIES(lean)
+QUERIES(clojure)
+QUERIES(gleam)
+QUERIES(r)
+QUERIES(roc)
+QUERIES(ruby)
+QUERIES(zig)
+QUERIES(go)
+QUERIES(gomod)
+QUERIES(dockerfile)
+QUERIES(sql)
+Q(sql_upstream, highlights)
+Q(dockerfile, injections)
+QUERIES(makefile)
+Q(makefile, injections)
+QUERIES(cmake)
+QUERIES(awk)
+QUERIES(css)
+QUERIES(latex)
+QUERIES(query)
+Q(latex, injections)
+Q(elixir, injections)
+Q(cpp, injections)
+Q(rust, injections)
+Q(javascript, injections)
+Q(markdown, highlights)
+Q(markdown, injections)
+Q(markdown, folds)
+Q(markdown, outline)
+Q(markdown_inline, highlights)
 #undef QUERIES
 #undef Q
+// clang-format on
 
-                                                                typedef struct Builtin {
+typedef struct Builtin {
     const char *name;
     const TSLanguage *(*grammar)(void);
     const char *extensions; // space separated
     const char *filenames;
     // Some highlight queries build on another language's: C++ on C,
-    // TypeScript on JavaScript. The base comes first, so the language's own
-    // patterns win.
+    // TypeScript on JavaScript; and Wye's few patterns for SQL on upstream's.
+    // The base comes first, so the language's own patterns win.
     const char *highlights_base, *highlights;
     const char *injections, *folds, *indents, *outline;
     LanguageSettings settings;
@@ -434,6 +495,9 @@ static const Builtin k_builtin[] = {
      {.indent_width = 2, .use_tabs = 0}},
     {"latex", tree_sitter_latex, "tex sty cls ltx dtx", "", "", k_query_latex_highlights,
      k_query_latex_injections, STD(latex), UNSET},
+    // .psql and .pgsql are PostgreSQL scripts, one of the dialects the grammar reads.
+    {"sql", tree_sitter_sql, "sql psql pgsql", "", k_query_sql_upstream_highlights,
+     k_query_sql_highlights, "", STD(sql), UNSET},
     {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
      k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
@@ -456,9 +520,23 @@ static const Builtin k_builtin[] = {
      "",
      STD(gleam),
      {.indent_width = 2, .use_tabs = 0}},
-    {"r", tree_sitter_r, "r R", ".Rprofile", "", k_query_r_highlights, "", STD(r),
+    {"r",
+     tree_sitter_r,
+     "r R",
+     ".Rprofile",
+     "",
+     k_query_r_highlights,
+     "",
+     STD(r),
      {.indent_width = 2, .use_tabs = 0}},
-    {"roc", tree_sitter_roc, "roc", "", "", k_query_roc_highlights, "", STD(roc),
+    {"roc",
+     tree_sitter_roc,
+     "roc",
+     "",
+     "",
+     k_query_roc_highlights,
+     "",
+     STD(roc),
      {.indent_width = 4, .use_tabs = 0}},
     {"ruby",
      tree_sitter_ruby,
@@ -469,7 +547,14 @@ static const Builtin k_builtin[] = {
      "",
      STD(ruby),
      {.indent_width = 2, .use_tabs = 0}},
-    {"zig", tree_sitter_zig, "zig zon", "", "", k_query_zig_highlights, "", STD(zig),
+    {"zig",
+     tree_sitter_zig,
+     "zig zon",
+     "",
+     "",
+     k_query_zig_highlights,
+     "",
+     STD(zig),
      {.indent_width = 4, .use_tabs = 0}},
     {"go", tree_sitter_go, "go", "", "", k_query_go_highlights, "", STD(go), {.use_tabs = 1}},
     {"gomod",
@@ -483,12 +568,43 @@ static const Builtin k_builtin[] = {
      {.use_tabs = 1}},
     {"dockerfile", tree_sitter_dockerfile, "dockerfile docker", "Dockerfile Containerfile", "",
      k_query_dockerfile_highlights, k_query_dockerfile_injections, STD(dockerfile), UNSET},
-    {"css", tree_sitter_css, "css", "", "", k_query_css_highlights, "", STD(css),
+    {"css",
+     tree_sitter_css,
+     "css",
+     "",
+     "",
+     k_query_css_highlights,
+     "",
+     STD(css),
      {.indent_width = 2, .use_tabs = 0}},
-    {"cmake", tree_sitter_cmake, "cmake", "CMakeLists.txt", "", k_query_cmake_highlights, "",
-     STD(cmake), {.indent_width = 2, .use_tabs = 0}},
-    {"awk", tree_sitter_awk, "awk gawk mawk nawk", "", "", k_query_awk_highlights, "", STD(awk),
+    {"cmake",
+     tree_sitter_cmake,
+     "cmake",
+     "CMakeLists.txt",
+     "",
+     k_query_cmake_highlights,
+     "",
+     STD(cmake),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"awk",
+     tree_sitter_awk,
+     "awk gawk mawk nawk",
+     "",
+     "",
+     k_query_awk_highlights,
+     "",
+     STD(awk),
      {.indent_width = 4, .use_tabs = 0}},
+    // Tree-sitter's queries, the .scm files of grammars and of Wye itself.
+    {"query",
+     tree_sitter_query,
+     "scm",
+     "",
+     "",
+     k_query_query_highlights,
+     "",
+     STD(query),
+     {.indent_width = 2, .use_tabs = 0}},
     // make requires tabs.
     {"makefile",
      tree_sitter_make,
@@ -548,22 +664,40 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
 static const struct {
     const char *name, *line, *open, *close;
 } k_comments[] = {
-    {"c", "//", "/*", "*/"},          {"cpp", "//", "/*", "*/"},
-    {"rust", "//", "/*", "*/"},       {"javascript", "//", "/*", "*/"},
-    {"typescript", "//", "/*", "*/"}, {"go", "//", "/*", "*/"},
-    {"jsonc", "//", "/*", "*/"},      {"css", "", "/*", "*/"},
-    {"zig", "//", "", ""},            {"gleam", "//", "", ""},
-    {"gomod", "//", "", ""},          {"python", "#", "", ""},
-    {"bash", "#", "", ""},            {"yaml", "#", "", ""},
-    {"toml", "#", "", ""},            {"elixir", "#", "", ""},
-    {"r", "#", "", ""},               {"roc", "#", "", ""},
-    {"ruby", "#", "", ""},            {"dockerfile", "#", "", ""},
-    {"awk", "#", "", ""},             {"makefile", "#", "", ""},
-    {"cmake", "#", "#[[", "]]"},      {"erlang", "%", "", ""},
-    {"clojure", ";", "", ""},         {"lua", "--", "--[[", "]]"},
-    {"haskell", "--", "{-", "-}"},    {"lean", "--", "/-", "-/"},
-    {"ocaml", "", "(*", "*)"},        {"ocaml_interface", "", "(*", "*)"},
-    {"markdown", "", "<!--", "-->"},  {"latex", "%", "", ""},
+    {"c", "//", "/*", "*/"},
+    {"cpp", "//", "/*", "*/"},
+    {"rust", "//", "/*", "*/"},
+    {"javascript", "//", "/*", "*/"},
+    {"typescript", "//", "/*", "*/"},
+    {"go", "//", "/*", "*/"},
+    {"jsonc", "//", "/*", "*/"},
+    {"css", "", "/*", "*/"},
+    {"zig", "//", "", ""},
+    {"gleam", "//", "", ""},
+    {"gomod", "//", "", ""},
+    {"python", "#", "", ""},
+    {"bash", "#", "", ""},
+    {"yaml", "#", "", ""},
+    {"toml", "#", "", ""},
+    {"elixir", "#", "", ""},
+    {"r", "#", "", ""},
+    {"roc", "#", "", ""},
+    {"ruby", "#", "", ""},
+    {"dockerfile", "#", "", ""},
+    {"awk", "#", "", ""},
+    {"makefile", "#", "", ""},
+    {"cmake", "#", "#[[", "]]"},
+    {"erlang", "%", "", ""},
+    {"clojure", ";", "", ""},
+    {"query", ";", "", ""},
+    {"lua", "--", "--[[", "]]"},
+    {"haskell", "--", "{-", "-}"},
+    {"lean", "--", "/-", "-/"},
+    {"ocaml", "", "(*", "*)"},
+    {"ocaml_interface", "", "(*", "*)"},
+    {"markdown", "", "<!--", "-->"},
+    {"latex", "%", "", ""},
+    {"sql", "--", "/*", "*/"},
 };
 
 static void set_comments(LanguageSettings *s, const char *line, const char *open,
@@ -582,8 +716,7 @@ static bool marker_ok(Str s) {
 
 void language_read_comments(LanguageSettings *s, const JsonValue *object) {
     Str line = json_str(json_get(object, "line_comment"), S(""));
-    if (marker_ok(line))
-        snprintf(s->line_comment, sizeof s->line_comment, "%.*s", STR_ARG(line));
+    if (marker_ok(line)) snprintf(s->line_comment, sizeof s->line_comment, "%.*s", STR_ARG(line));
     const JsonValue *block = json_get(object, "block_comment");
     Str open = json_str(json_at(block, 0), S("")), close = json_str(json_at(block, 1), S(""));
     if (marker_ok(open) && marker_ok(close)) {
@@ -779,9 +912,9 @@ const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Ar
             *error = str_fmt(arena, "cannot load grammar %s: %s", spec->library, dlerror());
             return NULL;
         }
-        char *symbol = str_cstr(arena, spec->symbol.len
-                                           ? spec->symbol
-                                           : str_fmt(arena, "tree_sitter_%.*s", STR_ARG(spec->name)));
+        char *symbol = str_cstr(
+            arena, spec->symbol.len ? spec->symbol
+                                    : str_fmt(arena, "tree_sitter_%.*s", STR_ARG(spec->name)));
         const TSLanguage *(*entry)(void) = (const TSLanguage *(*)(void))dlsym(handle, symbol);
         ts = entry ? entry() : NULL;
         u32 abi = ts ? ts_language_abi_version(ts) : 0;

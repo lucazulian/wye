@@ -6,13 +6,15 @@
 
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 _Static_assert(KC_SHIFT == MOD_SHIFT && KC_CTRL == MOD_CTRL && KC_ALT == MOD_ALT &&
                    KC_CMD == MOD_SUPER,
                "keycast modifiers follow the window layer's");
 
 // KeyCastr draws with the system's proportional font; the editor's fonts come
-// after it for the symbols (⌘ ⇧ ⎋ ...) and emoji.
+// after it for the symbols (⌘ ⇧ ⎋ ...) and emoji. A font of the settings goes
+// before them all, and these still give it the symbols it lacks.
 static const char *const k_bubble_fonts[] = {
 #ifdef __APPLE__
     "/System/Library/Fonts/SFNS.ttf",
@@ -26,6 +28,8 @@ static const char *const k_bubble_fonts[] = {
 
 static FontSet *g_font;
 static f32 g_font_px;
+static char g_font_name[sizeof((KeycastSettings *)0)->font];
+static char g_font_path[1024]; // the font of the settings, found; "" for the system's
 
 void keycast_shutdown(void) {
     fontset_free(g_font);
@@ -53,6 +57,22 @@ static bool shown(App *app) {
     return app->keycast.on;
 }
 
+Str keycast_state_text(App *app, Arena *arena) {
+    const Keycast *k = &app->keycast.state;
+    KeycastSettings s = settings_of(app);
+    Str out = str_fmt(arena, "keystrokes: %s\n", shown(app) ? "on" : "off");
+    for (u32 i = 0; i < k->count; i++)
+        out = str_fmt(arena, "%.*sbubble: %s %.2f\n", STR_ARG(out), k->bubbles[i].text,
+                      (f64)keycast_alpha(k, &s, i, app->now_ns));
+    // The font is loaded by the first frame that has a bubble to draw.
+    if (!g_font) return str_fmt(arena, "%.*sfont: none\n", STR_ARG(out));
+    out = str_fmt(arena, "%.*sfont: %.0f pt, %s", STR_ARG(out),
+                  (f64)(g_font_px / MAX(app->scale, 1e-3f)), g_font_path[0] ? g_font_path : "system");
+    if (g_font_name[0] && !g_font_path[0])
+        out = str_fmt(arena, "%.*s; \"%s\" not found", STR_ARG(out), g_font_name);
+    return str_fmt(arena, "%.*s\n", STR_ARG(out));
+}
+
 void keycast_toggle(App *app) {
     shown(app);
     app->keycast.on = !app->keycast.on;
@@ -66,11 +86,20 @@ static bool key_name(u32 key, char *out, usize cap) {
     static const struct {
         u32 key;
         const char *name;
-    } names[] = {{KEY_LEFT, "left"},       {KEY_RIGHT, "right"},         {KEY_UP, "up"},
-                 {KEY_DOWN, "down"},       {KEY_HOME, "home"},           {KEY_END, "end"},
-                 {KEY_PAGE_UP, "pageup"},  {KEY_PAGE_DOWN, "pagedown"},  {KEY_ENTER, "enter"},
-                 {KEY_TAB, "tab"},         {KEY_BACKSPACE, "backspace"}, {KEY_DELETE, "delete"},
-                 {KEY_ESCAPE, "escape"},   {' ', "space"}};
+    } names[] = {{KEY_LEFT, "left"},
+                 {KEY_RIGHT, "right"},
+                 {KEY_UP, "up"},
+                 {KEY_DOWN, "down"},
+                 {KEY_HOME, "home"},
+                 {KEY_END, "end"},
+                 {KEY_PAGE_UP, "pageup"},
+                 {KEY_PAGE_DOWN, "pagedown"},
+                 {KEY_ENTER, "enter"},
+                 {KEY_TAB, "tab"},
+                 {KEY_BACKSPACE, "backspace"},
+                 {KEY_DELETE, "delete"},
+                 {KEY_ESCAPE, "escape"},
+                 {' ', "space"}};
     for (usize i = 0; i < ARRAY_LEN(names); i++)
         if (names[i].key == key) return snprintf(out, cap, "%s", names[i].name) > 0;
     if (key >= KEY_F1 && key <= KEY_F12) return snprintf(out, cap, "f%u", key - KEY_F1 + 1) > 0;
@@ -112,10 +141,17 @@ void keycast_draw(App *app) {
     KeycastSettings s = settings_of(app);
     f32 scale = app->scale;
     f32 size = roundf(s.font_size * scale);
-    if (!g_font || g_font_px != size) {
+    if (!g_font || g_font_px != size || strcmp(g_font_name, s.font) != 0) {
         keycast_shutdown();
-        const char *paths[ARRAY_LEN(k_bubble_fonts) + 24];
+        snprintf(g_font_name, sizeof g_font_name, "%s", s.font);
+        char own[1024];
+        const char *paths[1 + ARRAY_LEN(k_bubble_fonts) + 24];
         u32 n = 0;
+        g_font_path[0] = 0;
+        if (app_resolve_font(app, s.font, own, sizeof own)) {
+            paths[n++] = own;
+            snprintf(g_font_path, sizeof g_font_path, "%s", own);
+        }
         for (usize i = 0; i < ARRAY_LEN(k_bubble_fonts); i++) paths[n++] = k_bubble_fonts[i];
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
         g_font = fontset_new_shared(app->fonts, paths, n, size);
@@ -133,7 +169,7 @@ void keycast_draw(App *app) {
     f32 max_w = MAX(W - 2 * mx, h);
     bool top = s.position >= KEYCAST_TOP_LEFT;
     u32 column = s.position % 3; // left, center, right
-    gfx_set_radius_scale(r, 1); // the same corners whatever the theme's radius
+    gfx_set_radius_scale(r, 1);  // the same corners whatever the theme's radius
     for (u32 j = 0; j < k->count; j++) {
         // From the window's edge inwards: the newest is nearest at the bottom,
         // and the stack reads downwards at the top.

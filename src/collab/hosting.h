@@ -13,8 +13,8 @@
 #include "collab/session.h"
 
 typedef struct Hosting {
-    Relay *relay;          // our own, when listening directly
-    Invitation invitation; // for the session: where this side connects
+    Relay *relay;               // our own, when listening directly
+    Invitation invitation;      // for the session: where this side connects
     char shown[INVITATION_MAX]; // for the guests
 } Hosting;
 

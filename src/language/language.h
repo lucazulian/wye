@@ -21,16 +21,30 @@
 
 // What a highlight capture means, independent of any theme. Capture names in
 // queries are mapped by their dotted prefix: @function.builtin -> SYN_FUNCTION.
-#define SYNTAX_STYLES(X)                                                                           \
-    X(none)                                                                                        \
-    X(keyword)                                                                                     \
-    X(string)                                                                                      \
-    X(comment)                                                                                     \
-    X(number)                                                                                      \
-    X(function)                                                                                    \
-    X(type)                                                                                        \
-    X(constant) X(variable) X(property) X(operator) X(punctuation) X(escape) X(label) X(tag)       \
-        X(attribute) X(title) X(emphasis) X(strong) X(link) X(literal)
+// clang-format off
+#define SYNTAX_STYLES(X) \
+    X(none)              \
+    X(keyword)           \
+    X(string)            \
+    X(comment)           \
+    X(number)            \
+    X(function)          \
+    X(type)              \
+    X(constant)          \
+    X(variable)          \
+    X(property)          \
+    X(operator)          \
+    X(punctuation)       \
+    X(escape)            \
+    X(label)             \
+    X(tag)               \
+    X(attribute)         \
+    X(title)             \
+    X(emphasis)          \
+    X(strong)            \
+    X(link)              \
+    X(literal)
+// clang-format on
 
 typedef enum SyntaxStyle {
 #define X(name) SYN_##name,

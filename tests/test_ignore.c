@@ -289,3 +289,20 @@ TEST(ignore_copies_its_input) {
     CHECK(!FILE_IGNORED(set, "a.o"));
     ignore_free(set);
 }
+
+TEST(ignore_match_within_folders_above) {
+    IgnoreSet *set = set_of("**/.git\n**/.DS_Store\nnode_modules/\n/out\n");
+    // Anything below an excluded folder.
+    CHECK(ignore_match_within(set, S(".git/index")));
+    CHECK(ignore_match_within(set, S("sub/.git/refs/heads/main")));
+    CHECK(ignore_match_within(set, S("node_modules/a/b.js")));
+    CHECK(ignore_match_within(set, S("out/x")));
+    CHECK(!ignore_match_within(set, S("src/out/x")));
+    // The path itself must match whatever its kind.
+    CHECK(ignore_match_within(set, S(".git")));
+    CHECK(ignore_match_within(set, S("src/.DS_Store")));
+    CHECK(!ignore_match_within(set, S("node_modules"))); // a file of that name is shown
+    CHECK(!ignore_match_within(set, S("src/main.c")));
+    CHECK(!ignore_match_within(set, S("")));
+    ignore_free(set);
+}

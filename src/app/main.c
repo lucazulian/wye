@@ -14,6 +14,8 @@
 //     --bench SECONDS    auto-scroll for SECONDS, print frame statistics, exit
 //     --bench-type       with --bench: type in the middle of the file instead of scrolling
 //     --bench-lsp        with --bench: keep language servers running
+//     --bench-containers with --bench: the Containers tab on a generated scene of 200
+//                        containers, between the overview and zoom 1
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
 //     --script FILE      feed input events from a file (see "scripted input" below)
 //     --hidden           do not show the window (scripts and screenshots)
@@ -60,37 +62,59 @@ u32 app_font_paths(App *app, const char **out, u32 max) {
 }
 
 // Finds a font of the settings, saying so when it is not there.
-static bool resolve_font(App *app, const char *name, char *out, usize cap) {
+bool app_resolve_font(App *app, const char *name, char *out, usize cap) {
     if (!name[0]) return false;
     if (font_find(name, out, cap) && os_file_info(out).exists) return true;
     app_set_status(app, "font \"%s\" not found; using the built-in one", name);
     return false;
 }
 
+// The sets of the parts of the window that may have a font of their own.
+static FontSet **area_sets(App *app, u32 i) {
+    FontSet **sets[] = {&app->tab_fonts, &app->tree_fonts, &app->status_fonts, &app->term_fonts};
+    return i < ARRAY_LEN(sets) ? sets[i] : NULL;
+}
+
 static void free_fonts(App *app) {
     markdown_shutdown(); // its sets draw into the atlas of these
     keycast_shutdown();
+    containers_fonts_shutdown();
+    for (u32 i = 0; area_sets(app, i); i++) {
+        FontSet **fs = area_sets(app, i);
+        if (*fs != app->ui_fonts && *fs != app->fonts) fontset_free(*fs);
+        *fs = NULL;
+    }
     if (app->ui_fonts != app->fonts) fontset_free(app->ui_fonts);
     fontset_free(app->fonts);
     app->fonts = app->ui_fonts = NULL;
 }
 
+// Whether a part of the window needs a set of its own.
+static bool area_own(const AreaFont *a) {
+    return a->font[0] || a->size > 0;
+}
+
 bool app_update_fonts(App *app) {
-    static char key[2048];
+    static char key[8192];
     const Settings *s = &app->settings;
-    char now[2048];
-    snprintf(now, sizeof now, "%s|%s|%s|%s|%s|%s|%d", s->font, s->font_fallbacks[0],
-             s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3], s->ui_font,
-             s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0]);
+    const AreaFont *areas[] = {&s->tab_font, &s->tree_font, &s->status_font, &s->terminal_font};
+    bool term_own = area_own(&s->terminal_font) || s->terminal_line_height > 0;
+    char now[8192];
+    snprintf(now, sizeof now, "%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%s|%d%d%d%d", s->font,
+             s->font_fallbacks[0], s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3],
+             s->ui_font, s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0],
+             areas[0]->font, areas[1]->font, areas[2]->font, areas[3]->font, area_own(areas[0]),
+             area_own(areas[1]), area_own(areas[2]), term_own);
     f32 size = s->font_size * app->scale;
-    f32 ui_size = (s->ui_font_size > 0 ? s->ui_font_size : s->font_size) * app->scale;
+    f32 ui_pt = s->ui_font_size > 0 ? s->ui_font_size : s->font_size;
+    f32 ui_size = ui_pt * app->scale;
     if (!app->fonts || strcmp(now, key) != 0) {
         snprintf(key, sizeof key, "%s", now);
         g_text_count = 0;
-        if (resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
+        if (app_resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
         for (u32 i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
-            if (resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
-                             sizeof g_text_paths[0]))
+            if (app_resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
+                                 sizeof g_text_paths[0]))
                 g_text_count++;
         const char *paths[ARRAY_LEN(g_text_paths) + ARRAY_LEN(k_font_candidates)];
         u32 count = app_font_paths(app, paths, ARRAY_LEN(paths));
@@ -99,22 +123,51 @@ bool app_update_fonts(App *app) {
         free_fonts(app);
         app->fonts = app->ui_fonts = fonts;
         bool own_ui = s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0];
+        char ui_path[1024];
+        const char *ui_paths[1 + ARRAY_LEN(paths)];
+        u32 ui_count = 0;
+        if (own_ui && app_resolve_font(app, s->ui_font, ui_path, sizeof ui_path))
+            ui_paths[ui_count++] = ui_path;
+        for (u32 i = 0; i < count; i++) ui_paths[ui_count++] = paths[i];
         if (own_ui) {
-            char ui_path[1024];
-            const char *ui_paths[1 + ARRAY_LEN(paths)];
-            u32 n = 0;
-            if (resolve_font(app, s->ui_font, ui_path, sizeof ui_path)) ui_paths[n++] = ui_path;
-            for (u32 i = 0; i < count; i++) ui_paths[n++] = paths[i];
-            FontSet *ui = fontset_new_shared(fonts, ui_paths, n, ui_size);
+            FontSet *ui = fontset_new_shared(fonts, ui_paths, ui_count, ui_size);
             if (ui) app->ui_fonts = ui;
+        }
+        // Tabs, the file tree and the status bar follow the interface's font; terminals
+        // the text's. Each named font goes first, before the fonts of what it follows.
+        for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
+            bool text = areas[i] == &s->terminal_font;
+            FontSet **out = area_sets(app, i);
+            *out = text ? app->fonts : app->ui_fonts;
+            if (!(text ? term_own : area_own(areas[i]))) continue;
+            char own[1024];
+            const char *list[1 + ARRAY_LEN(ui_paths)];
+            u32 n = 0;
+            if (app_resolve_font(app, areas[i]->font, own, sizeof own)) list[n++] = own;
+            for (u32 k = 0; k < (text ? count : ui_count); k++)
+                list[n++] = text ? paths[k] : ui_paths[k];
+            FontSet *fs = fontset_new_shared(fonts, list, n, text ? size : ui_size);
+            if (fs) *out = fs;
         }
     }
     if (fontset_metrics(app->fonts).size != size) fontset_set_size(app->fonts, size);
     fontset_set_line_height(app->fonts, s->line_height);
     fontset_set_features(app->fonts, s->font_features);
     if (app->ui_fonts != app->fonts) {
-        if (fontset_metrics(app->ui_fonts).size != ui_size) fontset_set_size(app->ui_fonts, ui_size);
+        if (fontset_metrics(app->ui_fonts).size != ui_size)
+            fontset_set_size(app->ui_fonts, ui_size);
         fontset_set_features(app->ui_fonts, s->ui_font_features);
+    }
+    for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
+        FontSet *fs = *area_sets(app, i);
+        if (fs == app->fonts || fs == app->ui_fonts) continue;
+        bool text = areas[i] == &s->terminal_font;
+        f32 want = (areas[i]->size > 0 ? areas[i]->size : text ? s->font_size : ui_pt) * app->scale;
+        if (fontset_metrics(fs).size != want) fontset_set_size(fs, want);
+        fontset_set_line_height(fs, text && s->terminal_line_height > 0 ? s->terminal_line_height
+                                    : text                              ? s->line_height
+                                                                        : 0);
+        fontset_set_features(fs, text ? s->font_features : s->ui_font_features);
     }
     app->dirty = true;
     return true;
@@ -149,15 +202,25 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
         terminal_layout(app, p->tabs.items[p->active], p->content);
         return false;
     }
+    if (p->tabs.items[p->active]->kind == TAB_GRID) // laid out as it is drawn
+        return grid_update(p->tabs.items[p->active], dt);
+    if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
+        p->tabs.items[p->active]->kind == TAB_CONTAINER)
+        return containers_update(app, p->tabs.items[p->active]);
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
-    return eview_update(&p->tabs.items[p->active]->view, dt, m, p->content, app->scale,
+    Tab *t = p->tabs.items[p->active];
+    return eview_update(&t->view, dt, m, review_layout(app, t, p->content), app->scale,
                         app->now_ns);
 }
 
 static void draw_frame(App *app) {
     fontset_begin_frame(app->fonts);
     if (app->ui_fonts != app->fonts) fontset_begin_frame(app->ui_fonts);
+    for (u32 i = 0; area_sets(app, i); i++) {
+        FontSet *fs = *area_sets(app, i);
+        if (fs != app->fonts && fs != app->ui_fonts) fontset_begin_frame(fs);
+    }
     u32 generation = fontset_atlas_generation(app->fonts);
     gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
     panels_draw(app);
@@ -230,8 +293,13 @@ static void handle_event(App *app, const Event *ev) {
     case EV_REDRAW:
         app->dirty = true;
         break;
+    case EV_APPEARANCE:
+        app_appearance_changed(app);
+        break;
     case EV_SCROLL: {
         app->dirty = true;
+        telemetry_input(app);
+        if (telemetry_scroll(app, ev->x, ev->y, ev->scroll_y)) break;
         if (assist_scroll(app, ev)) break;
         assist_close(app);
         menus_close(app);
@@ -261,6 +329,9 @@ static void handle_event(App *app, const Event *ev) {
             case SIDE_OUTLINE:
                 outline_panel_scroll(app, ev->scroll_y);
                 break;
+            case SIDE_DATABASE:
+                database_panel_scroll(app, ev->scroll_y);
+                break;
             default:
                 app->tree.scroll += ev->scroll_y;
             }
@@ -273,10 +344,24 @@ static void handle_event(App *app, const Event *ev) {
             terminal_mouse(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_GRID) {
+            // A wide table read downwards keeps to its axis, as the editor does.
+            Event e = *ev;
+            if (e.scroll_precise && !(e.mods & MOD_SHIFT))
+                scroll_keep_axis(app, &e.scroll_x, &e.scroll_y);
+            grid_scroll(app, pane->tabs.items[pane->active], &e);
+            break;
+        }
+        if (pane->tabs.items[pane->active]->kind == TAB_CONTAINERS ||
+            pane->tabs.items[pane->active]->kind == TAB_CONTAINER) {
+            containers_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
             preview_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (review_scroll(app, pane->tabs.items[pane->active], ev)) break;
         EditorView *view = &pane->tabs.items[pane->active]->view;
         // A trackpad already delivers smooth motion; a wheel notch is animated.
         if (ev->mods & MOD_SHIFT) {
@@ -290,10 +375,13 @@ static void handle_event(App *app, const Event *ev) {
     }
     case EV_KEY_UP:
         predict_mods(app, ev->mods);
+        voice_key_up(app, ev->key);
         break;
     case EV_KEY_DOWN:
+        telemetry_input(app);
         predict_mods(app, ev->mods);
         if (!ev->repeat) keycast_key_event(app, ev->mods, ev->key);
+        if (voice_key_down(app, ev->key, ev->repeat)) break;
         // The action may have closed or replaced the tab: look it up again. A shortcut written
         // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
         // Cmd+Shift+7) is found through that character, if the key itself is not bound.
@@ -301,8 +389,10 @@ static void handle_event(App *app, const Event *ev) {
              (ev->key_char && app_dispatch_key(app, ev->mods & ~MOD_SHIFT, ev->key_char))) &&
             (tab = app_active_tab(app)) != NULL)
             tab->view.composing[0] = 0;
+        voice_key_dispatched(app);
         break;
     case EV_TEXT:
+        telemetry_input(app);
         // Shortcuts arrive as key events; text only when no command key is held.
         if (ev->mods & (MOD_SUPER | MOD_CTRL)) break;
         if (tab) tab->view.composing[0] = 0;
@@ -315,6 +405,7 @@ static void handle_event(App *app, const Event *ev) {
         break;
     case EV_MOUSE_DOWN: {
         app->dirty = true;
+        telemetry_input(app);
         keycast_mouse_event(app, ev->mods, ev->button);
         if (menus_mouse_down(app, ev)) break;
         if (ev->button == 3) {
@@ -334,12 +425,23 @@ static void handle_event(App *app, const Event *ev) {
             terminal_mouse(app, t, ev);
             break;
         }
+        if (t->kind == TAB_GRID) {
+            app->drag_tab = t;
+            grid_mouse_down(app, t, ev);
+            break;
+        }
+        if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
+            app->drag_tab = t; // an action may close it, and then clears this
+            containers_mouse_down(app, t, ev);
+            break;
+        }
         if (t->kind != TAB_TEXT) {
             app->drag_tab = t; // a click may close it, and then clears this
             preview_mouse_down(app, t, ev);
             break;
         }
         editor_set_time(t->ed, app->now_ns / 1000000);
+        if (review_mouse_down(app, t, ev)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;
@@ -366,6 +468,7 @@ static void handle_event(App *app, const Event *ev) {
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
+        if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
         tab_drag_move(app, ev->x, ev->y);
         if (app->tree_press) {
             // A file of the tree on its way to the agent panel.
@@ -375,10 +478,17 @@ static void handle_event(App *app, const Event *ev) {
         if (app->drag_dock) {
             RectF all = app->panes_rect;
             switch (app_panel_dock(app, PANEL_TERMINAL)) {
-            case DOCK_TOP: app->dock_h = ev->y - all.y; break;
-            case DOCK_LEFT: app->dock_h = ev->x - all.x; break;
-            case DOCK_RIGHT: app->dock_h = all.x + all.w - ev->x; break;
-            default: app->dock_h = all.y + all.h - ev->y;
+            case DOCK_TOP:
+                app->dock_h = ev->y - all.y;
+                break;
+            case DOCK_LEFT:
+                app->dock_h = ev->x - all.x;
+                break;
+            case DOCK_RIGHT:
+                app->dock_h = all.x + all.w - ev->x;
+                break;
+            default:
+                app->dock_h = all.y + all.h - ev->y;
             }
             app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL) {
@@ -388,10 +498,17 @@ static void handle_event(App *app, const Event *ev) {
             SideDock *d = &app->docks[app->drag_side - 1];
             RectF r = d->rect;
             switch (app->drag_side) {
-            case DOCK_LEFT: d->size = ev->x - r.x; break;
-            case DOCK_RIGHT: d->size = r.x + r.w - ev->x; break;
-            case DOCK_TOP: d->size = ev->y - r.y; break;
-            default: d->size = r.y + r.h - ev->y;
+            case DOCK_LEFT:
+                d->size = ev->x - r.x;
+                break;
+            case DOCK_RIGHT:
+                d->size = r.x + r.w - ev->x;
+                break;
+            case DOCK_TOP:
+                d->size = ev->y - r.y;
+                break;
+            default:
+                d->size = r.y + r.h - ev->y;
             }
             bool across = app->drag_side == DOCK_TOP || app->drag_side == DOCK_BOTTOM;
             d->size = across ? CLAMP(d->size, 80 * app->scale, (f32)app->fb_h * 0.6f)
@@ -403,6 +520,11 @@ static void handle_event(App *app, const Event *ev) {
                                      : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
             p->ratio = CLAMP(r, 0.1f, 0.9f);
             app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->kind == TAB_GRID) {
+            grid_mouse_drag(app, app->drag_tab, ev->x, ev->y);
+            app->dirty = true;
+        } else if (app->drag_tab && app->drag_tab->kind == TAB_CONTAINERS) {
+            containers_mouse_drag(app, app->drag_tab, ev->x, ev->y);
         } else if (app->drag_tab &&
                    (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
             preview_mouse_drag(app->drag_tab, ev->x, ev->y);
@@ -423,13 +545,19 @@ static void handle_event(App *app, const Event *ev) {
             eview_mouse_up(&released->view);
             // Last: following a link of a preview may close the tab.
             app->drag_tab = NULL;
-            preview_mouse_up(app, released, ev->x, ev->y);
+            if (released->kind == TAB_GRID)
+                grid_mouse_up(app, released);
+            else if (released->kind == TAB_CONTAINERS || released->kind == TAB_CONTAINER)
+                containers_mouse_up(app, released, ev->x, ev->y);
+            else
+                preview_mouse_up(app, released, ev->x, ev->y);
         }
         app->drag_tab = NULL;
         app->drag_divider = NULL;
         app->drag_side = 0;
         tab_drag_drop(app, ev->x, ev->y);
         agent_drop_hover(app, false);
+        agent_panel_release(app);
         if (app->tree_press) {
             u32 row = app->tree_press - 1;
             app->tree_press = 0;
@@ -499,9 +627,18 @@ static void handle_event(App *app, const Event *ev) {
 //   action NAME            run a named action directly
 //   wait MS                let time pass (and frames draw)
 //   wait-for TEXT          wait until the active file contains TEXT (20 s at most);
-//                          \n is understood
+//                          \n is understood; a terminal's screen and scrollback count
 //   wait-debug TEXT        wait until the debugger's state, as text, contains TEXT
 //   debug-state PATH       write that text to a file
+//   wait-db TEXT           wait until the Database panel, the active grid and the Output
+//                          tab, as text, contain TEXT
+//   db-state PATH          write that text to a file
+//   keycast-state PATH     write the keystrokes overlay's bubbles and font to a file
+//   wait-docker TEXT       wait until the Containers tab's state, as text, contains TEXT
+//   docker-state PATH      write that text to a file
+//   voice-audio PATH       a WAV file that voice input hears instead of the microphone
+//   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
+//   voice-state PATH       write that text to a file
 //   shot PATH              save a screenshot (BMP) of the next frame
 //   dump-syntax PATH       write the active file's language, how many colored
 //                          spans its text has, and the theme's background
@@ -512,9 +649,12 @@ typedef struct Script {
     char *text;
     usize pos;
     u64 wait_until_ns;
-    char expect[128]; // text waited for, until wait_until_ns
-    bool expect_debug; // in the debugger's state rather than in the active file
-    char shot[512];   // screenshot to take after the next frame
+    char expect[128];   // text waited for, until wait_until_ns
+    bool expect_debug;  // in the debugger's state rather than in the active file
+    bool expect_db;     // in the data sources' state
+    bool expect_docker; // in the Containers tab's state
+    bool expect_voice;  // in voice input's state
+    char shot[512];     // screenshot to take after the next frame
     bool active;
 } Script;
 
@@ -603,7 +743,12 @@ static bool script_waits(App *app, Script *s) {
         ArenaMark scratch = scratch_begin(NULL);
         Tab *t = app_active_tab(app);
         Str text = t ? rope_to_str(buf_text(t->od->doc->buf), scratch.arena) : S("");
+        // A terminal's text is its screen, not its (empty) document.
+        if (t && t->kind == TAB_TERMINAL) text = terminal_screen_text(t, scratch.arena);
         if (s->expect_debug) text = debug_state_text(app, scratch.arena);
+        if (s->expect_db) text = database_state_text(app, scratch.arena);
+        if (s->expect_docker) text = containers_state_text(app, scratch.arena);
+        if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
         if (!found && app->now_ns < s->wait_until_ns) return true;
@@ -755,9 +900,14 @@ static bool script_step(App *app, Script *s) {
             app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
             s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
-        } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug")) {
+        } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
+                   !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
+                   !strcmp(cmd, "wait-voice")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
-            s->expect_debug = cmd[5] == 'd';
+            s->expect_debug = !strcmp(cmd, "wait-debug");
+            s->expect_db = !strcmp(cmd, "wait-db");
+            s->expect_docker = !strcmp(cmd, "wait-docker");
+            s->expect_voice = !strcmp(cmd, "wait-voice");
             // "\n" is a line break here too, as in `text`.
             for (char *p = s->expect; (p = strstr(p, "\\n")) != NULL; p++) {
                 *p = '\n';
@@ -767,6 +917,24 @@ static bool script_step(App *app, Script *s) {
         } else if (!strcmp(cmd, "debug-state")) {
             ArenaMark scratch = scratch_begin(NULL);
             os_write_file(arg, debug_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "db-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, database_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "docker-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, containers_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "keycast-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, keycast_state_text(app, scratch.arena));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "voice-audio")) {
+            voice_set_script_audio(app, arg);
+        } else if (!strcmp(cmd, "voice-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, voice_state_text(app, scratch.arena));
             scratch_end(scratch);
         } else if (!strcmp(cmd, "dump-syntax")) {
             script_dump_syntax(app, arg);
@@ -878,6 +1046,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->hidden = true;
         else if (!strcmp(a, "--bench-type"))
             opt->bench_type = true;
+        else if (!strcmp(a, "--bench-containers"))
+            opt->bench_containers = true;
         else if (a[0] == '-' && a[1] == '-') {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
@@ -927,7 +1097,7 @@ int main(int argc, char **argv) {
         window_set_icon(app.window, icon, ICON, ICON);
         free(icon);
     }
-    app.renderer = gfx_new();
+    app.renderer = gfx_new(window_surface(app.window));
     if (!app.renderer) return 1;
     app.now_ns = os_now_ns();
     sync_size(&app);
@@ -957,6 +1127,7 @@ int main(int argc, char **argv) {
 
     f32 refresh_hz = window_refresh_rate(app.window);
     bool bench = app.opt.bench_seconds > 0;
+    if (bench && app.opt.bench_containers) containers_bench_start(&app);
     Samples bench_work = {0}, bench_interval = {0};
     f64 bench_dir = 1;
     // Typing benchmark: one character per frame, and how far highlighting lags.
@@ -972,14 +1143,24 @@ int main(int argc, char **argv) {
         Event ev;
         bool busy = app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
                     script.active;
+        tel_main_busy();
         if (!busy) {
-            if (window_wait(app.window, &ev, predict_wait_ms(&app, app.peer.buf ? 100 : 265))) {
+            tel_set_activity("waiting for input");
+            tel_main_idle();
+            if (window_wait(app.window, &ev,
+                            containers_wait_ms(
+                                &app, agent_wait_ms(
+                                          &app, voice_wait_ms(
+                                                    &app, predict_wait_ms(
+                                                              &app, app.peer.buf ? 100 : 265)))))) {
                 app.now_ns = os_now_ns();
                 handle_event(&app, &ev);
             } else {
                 app.dirty = true; // blink
             }
+            tel_main_busy();
         }
+        tel_set_activity("input");
         app.now_ns = os_now_ns();
         while (window_poll(app.window, &ev)) handle_event(&app, &ev);
         pool_run_main(app.pool);
@@ -987,10 +1168,14 @@ int main(int argc, char **argv) {
             script.active = false;
         // In the typing benchmark the tick runs after the keystroke, inside the
         // timed frame, as it does after a real key event.
+        tel_set_activity("tick");
         if (!(bench && app.opt.bench_type)) app_tick(&app);
         if (!(app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
-              script.active))
+              script.active)) {
+            app.tel.input_ns = 0; // nothing to show for it
             continue;
+        }
+        tel_set_activity("frame");
 
         u64 frame_start = os_now_ns();
         app.now_ns = frame_start;
@@ -1020,6 +1205,9 @@ int main(int argc, char **argv) {
             stale_frames += stale;
             stale_run = stale ? stale_run + 1 : 0;
             stale_longest = MAX(stale_longest, stale_run);
+        } else if (bench && app.opt.bench_containers) {
+            if (bench_start == 0) bench_start = frame_start;
+            containers_bench_step(&app, frames);
         } else if (bench && tab) {
             // Sweep through the file at a constant, fast pace, bouncing at the ends.
             if (bench_start == 0) bench_start = frame_start;
@@ -1031,9 +1219,10 @@ int main(int argc, char **argv) {
             tab->view.seen_revision = editor_revision(tab->ed);
         }
         animating = update_views(&app, app.root_pane, dt, m);
-        if (app.dock_visible) update_views(&app, app.dock, dt, m);
+        // The dock's views glide too, and need the frames that takes.
+        if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
         draw_frame(&app);
-        if (bench) gfx_finish(); // include the GPU's share in the measurement
+        if (bench) gfx_finish(app.renderer); // include the GPU's share in the measurement
         u64 frame_end = os_now_ns();
         frames++;
 
@@ -1045,11 +1234,13 @@ int main(int argc, char **argv) {
             save_screenshot(&app, app.opt.screenshot);
             app.quit = true;
         }
+        gfx_present(app.renderer);
         window_swap(app.window);
 
         f32 work_ms = (f32)((f64)(frame_end - frame_start) / 1e6);
         f32 interval_ms = (f32)((f64)(frame_start - last_frame_start) / 1e6);
         meter_push(&app.meter, work_ms, interval_ms);
+        telemetry_frame(&app, work_ms);
         last_frame_start = frame_start;
 
         if (bench && bench_start) {
@@ -1073,6 +1264,7 @@ int main(int argc, char **argv) {
     array_free(&bench_interval);
     free(script.text);
     app_shutdown_workspace(&app);
+    telemetry_shutdown(&app);
     files_shutdown(&app);
     pool_free(app.pool);
     markdown_shutdown();

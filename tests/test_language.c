@@ -284,13 +284,15 @@ TEST(language_comment_markers) {
     // From JSON: language.json and extensions; bad markers are ignored.
     Arena *a = arena_new(0);
     LanguageSettings s = {.use_tabs = -1};
-    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \";;\", "
-                                                "\"block_comment\": [\"#|\", \"|#\"]}"),
-                                           NULL));
+    language_read_comments(&s, json_parse(a,
+                                          S("{\"line_comment\": \";;\", "
+                                            "\"block_comment\": [\"#|\", \"|#\"]}"),
+                                          NULL));
     CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[1], "|#"));
-    language_read_comments(&s, json_parse(a, S("{\"line_comment\": \"a\\nb\", "
-                                                "\"block_comment\": [\"only one\"]}"),
-                                           NULL));
+    language_read_comments(&s, json_parse(a,
+                                          S("{\"line_comment\": \"a\\nb\", "
+                                            "\"block_comment\": [\"only one\"]}"),
+                                          NULL));
     CHECK(!strcmp(s.line_comment, ";;") && !strcmp(s.block_comment[0], "#|"));
     arena_free(a);
     // Inside a Markdown code block the language is the block's.
@@ -335,6 +337,56 @@ TEST(syntax_awk) {
     buf_free(b);
     arena_free(a);
     CHECK(registry_for_path(reg(), S("x.gawk")) != NULL);
+}
+
+// Tree-sitter's own query language, the .scm files under queries/.
+TEST(syntax_query) {
+    Buffer *b = buf_new(1, S("; Functions.\n"
+                             "(function_definition\n"
+                             "  declarator: (identifier) @function\n"
+                             "  !type) @item\n"
+                             "\n"
+                             "[\n  \"if\"\n  \"else\"\n] @keyword\n"
+                             "\n"
+                             "((identifier) @constant\n"
+                             " (#match? @constant \"^[A-Z_]+$\"))\n"
+                             "(expression/binary_expression (_)+ @operand)\n"));
+    Syntax *syn =
+        syntax_new(b, reg(), registry_for_path(reg(), S("queries/c/highlights.scm")), NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "; Functions"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "function_definition"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "declarator"), SYN_property);
+    CHECK_EQ(style_of(syn, b, "@function"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "type)"), SYN_property); // a negated field
+    CHECK_EQ(style_of(syn, b, "\"if\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "#match?"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "\"^[A-Z_]+$\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "expression/"), SYN_type); // a supertype
+    CHECK_EQ(style_of(syn, b, "_)"), SYN_keyword);       // the wildcard
+    CHECK_EQ(style_of(syn, b, "+ @operand"), SYN_operator);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 3); // the first pattern
+    CHECK(syntax_fold_at(syn, 5, &end) && end == 8); // the list
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 4); // one item per pattern
+    if (outline.len == 4) {
+        CHECK_STR(outline.items[0].name, S("function_definition"));
+        CHECK_STR(outline.items[1].name, S("@keyword"));
+        CHECK_STR(outline.items[2].name, S("identifier"));
+        CHECK_STR(outline.items[3].name, S("binary_expression"));
+    }
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    const Language *lang = registry_for_path(reg(), S("x.scm"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("query"));
 }
 
 // Zig's colors hang on regular expressions over names (#match?, from the
@@ -398,6 +450,74 @@ TEST(syntax_latex_colors_folds_and_outline) {
     CHECK(syntax_indent_parent(syn, (u32)str_find(text, S("  x^2")), &parent));
     CHECK_EQ(parent, 6);
     CHECK(!syntax_indent_parent(syn, (u32)str_find(text, S("More.")), &parent));
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// PostgreSQL: keywords in any case, a $$ body parsed as SQL, both kinds of comment.
+TEST(syntax_sql_colors_folds_and_outline) {
+    Buffer *b = buf_new(1, S("-- the shop\n"
+                             "/* two\n   lines */\n"
+                             "CREATE TABLE IF NOT EXISTS shop.orders (\n"
+                             "    id bigserial PRIMARY KEY,\n"
+                             "    customer bigint REFERENCES shop.customers (id),\n"
+                             "    total numeric(10, 2) NOT NULL\n"
+                             ");\n"
+                             "create unique index orders_total_idx on shop.orders (total);\n"
+                             "CREATE MATERIALIZED VIEW big AS\n"
+                             "SELECT id FROM shop.orders WHERE total > 100;\n"
+                             "CREATE FUNCTION add_points(a int, b int) RETURNS int AS $$\n"
+                             "BEGIN\n"
+                             "    RETURN a + b;\n"
+                             "END;\n"
+                             "$$ LANGUAGE plpgsql;\n"
+                             "SELECT 'x', NULL, 2.5 FROM big WHERE id = $1;\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("db/schema.sql")), NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR") && !strstr(sexp, "MISSING"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "-- the shop"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "/* two"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "CREATE TABLE"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "create unique"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "unique"), SYN_keyword);       // @type.qualifier upstream
+    CHECK_EQ(style_of(syn, b, "MATERIALIZED"), SYN_keyword); // @storageclass upstream
+    CHECK_EQ(style_of(syn, b, "orders ("), SYN_type);        // a table
+    CHECK_EQ(style_of(syn, b, "bigserial"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "10,"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "NULL\n"), SYN_keyword); // NOT NULL
+    CHECK_EQ(style_of(syn, b, "NULL,"), SYN_constant); // a value
+    CHECK_EQ(style_of(syn, b, "$$\n"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "RETURN a"), SYN_keyword); // inside the $$ body
+    CHECK_EQ(style_of(syn, b, "'x'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "2.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "$1"), SYN_variable);
+    LanguageSettings s = language_settings(registry_for_path(reg(), S("a.psql")));
+    CHECK(!strcmp(s.line_comment, "--") && !strcmp(s.block_comment[0], "/*") &&
+          !strcmp(s.block_comment[1], "*/"));
+    // The table folds to its first line and its closing parenthesis, the function to its first.
+    u32 end_row = 0;
+    CHECK(syntax_fold_at(syn, 3, &end_row) && end_row == 6);
+    CHECK(syntax_fold_at(syn, 1, &end_row) && end_row == 2);
+    CHECK(syntax_fold_at(syn, 11, &end_row) && end_row == 15);
+    ArenaMark scratch = scratch_begin(NULL);
+    Outline o = {0};
+    syntax_outline(syn, scratch.arena, &o);
+    CHECK_EQ(o.len, 4);
+    if (o.len == 4) {
+        CHECK_STR(o.items[0].name, S("shop.orders")); // not the REFERENCES or the index's table
+        CHECK_STR(o.items[1].name, S("orders_total_idx"));
+        CHECK_STR(o.items[2].name, S("big"));
+        CHECK_STR(o.items[3].name, S("add_points"));
+    }
+    array_free(&o);
+    // Columns are indented; a function's body keeps the indentation of the line above.
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    u32 parent = 99;
+    CHECK(syntax_indent_parent(syn, (u32)str_find(text, S("    total")) + 4, &parent));
+    CHECK_EQ(parent, 3);
+    CHECK(!syntax_indent_parent(syn, (u32)str_find(text, S("    RETURN")) + 4, &parent));
     scratch_end(scratch);
     syntax_free(syn);
     buf_free(b);
@@ -693,8 +813,9 @@ TEST(language_loaded_from_library) {
 // Wye's own sources parse without errors: a broad check of the C grammar,
 // its queries and the reader that feeds tree-sitter from the rope.
 TEST(syntax_parses_wye_sources) {
-    static const char *files[] = {"src/text/buffer.c", "src/editor/editor.c",
-                                  "src/language/syntax.c", "README.md", "tools/gen_unicode.py"};
+    static const char *files[] = {"src/text/buffer.c",     "src/editor/editor.c",
+                                  "src/language/syntax.c", "README.md",
+                                  "tools/gen_unicode.py",  "queries/sql/highlights.scm"};
     Arena *a = arena_new(0);
     for (usize i = 0; i < ARRAY_LEN(files); i++) {
         Str text;
@@ -707,7 +828,8 @@ TEST(syntax_parses_wye_sources) {
         Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), str_from_cstr(files[i])), NULL);
         char *sexp = syntax_sexp(syn);
         CHECK(sexp != NULL);
-        if (sexp && str_ends_with(str_from_cstr(files[i]), S(".c")))
+        if (sexp && (str_ends_with(str_from_cstr(files[i]), S(".c")) ||
+                     str_ends_with(str_from_cstr(files[i]), S(".scm"))))
             CHECK(strstr(sexp, "ERROR") == NULL);
         free(sexp);
         u8 *styles = arena_push(a, text.len + 1, 1);
@@ -742,6 +864,9 @@ TEST(language_all_queries_compile) {
                                      {"paper.tex", "latex"},
                                      {"style.sty", "latex"},
                                      {"thesis.cls", "latex"},
+                                     {"db/schema.sql", "sql"},
+                                     {"init.psql", "sql"},
+                                     {"functions.pgsql", "sql"},
                                      {"Cargo.lock", "toml"},
                                      {"lib/app.ex", "elixir"},
                                      {"mix.exs", "elixir"},

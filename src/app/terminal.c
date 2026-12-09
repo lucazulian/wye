@@ -13,7 +13,6 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define SCROLLBACK 10000
 #define FEED_PER_FRAME KB(256) // a flood of output must not freeze the window
 
 // A place in the output that stays put while more arrives: lines are counted
@@ -98,7 +97,7 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
     v->rows = 24;
     v->label = label ? strdup(label) : NULL;
     snprintf(v->cwd, sizeof v->cwd, "%s", cwd);
-    v->term = term_new(v->cols, v->rows, SCROLLBACK,
+    v->term = term_new(v->cols, v->rows, app->settings.terminal_scrollback,
                        (TermCallbacks){.user = v, .write = on_write, .title = on_title});
     v->pty = pty_start(argv, cwd, env, v->cols, v->rows, wake, app);
     if (!v->pty) {
@@ -183,7 +182,7 @@ void terminal_tick(App *app) {
 // --- geometry ---------------------------------------------------------------------------
 
 static void cell_size(App *app, f32 *w, f32 *h) {
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->term_fonts);
     *w = m.space_width;
     *h = m.line_height;
 }
@@ -241,15 +240,26 @@ static Str selected_text(const TermView *v, Arena *arena) {
     return s;
 }
 
+Str terminal_screen_text(const Tab *t, Arena *arena) {
+    if (!t || !t->term) return S("");
+    const Term *term = t->term->term;
+    i32 sb = (i32)term_scrollback_count(term);
+    i32 rows = (i32)term_rows(term);
+    u32 cols = term_cols(term);
+    ByteBuf out = {0};
+    term_copy_text(term, -sb, 0, rows - 1, cols ? cols - 1 : 0, &out);
+    Str s = str_dup(arena, (Str){(char *)out.items, out.len});
+    array_free(&out);
+    return s;
+}
+
 // --- drawing ------------------------------------------------------------------------------
 
+// The sixteen colors of the theme, black to bright white, one after the other in Theme.
+_Static_assert(THEME_terminal_ansi_bright_white - THEME_terminal_ansi_black == 15,
+               "the terminal's colors are in order");
 static Color ansi(u32 i) {
-    const Color c[16] = {
-        g_theme.tab_inactive, g_theme.bad,         g_theme.good,         g_theme.warn,
-        g_theme.accent,       g_theme.syn_keyword, g_theme.syn_operator, g_theme.text,
-        g_theme.dim,          g_theme.bad,         g_theme.good,         g_theme.warn,
-        g_theme.accent,       g_theme.syn_keyword, g_theme.syn_operator, g_theme.text};
-    return c[i & 15];
+    return (&g_theme.terminal_ansi_black)[i & 15];
 }
 
 static Color term_color(TermColor c, Color normal) {
@@ -331,7 +341,8 @@ static bool draw_shape(Renderer *r, u32 cp, f32 x, f32 y, f32 w, f32 h, Color c)
 }
 
 static void cell_colors(const TermCell *c, Color *fg, Color *bg, bool *filled) {
-    Color f = term_color(c->fg, g_theme.text), b = term_color(c->bg, g_theme.background);
+    Color f = term_color(c->fg, g_theme.terminal_foreground),
+          b = term_color(c->bg, g_theme.terminal_background);
     // Bold has always meant the bright one of the first eight colors.
     if ((c->attrs & TERM_BOLD) && c->fg.kind == 1 && c->fg.r == 0) f = ansi(8);
     if (c->attrs & TERM_DIM) f = color_alpha(f, 0.6f);
@@ -344,11 +355,12 @@ static void cell_colors(const TermCell *c, Color *fg, Color *bg, bool *filled) {
 void terminal_draw(App *app, Tab *t, bool focused) {
     TermView *v = t->term;
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->term_fonts);
     f32 cw, ch, left = left_of(app, t), top = top_of(app, t);
     cell_size(app, &cw, &ch);
     RectF area = t->view.area;
     gfx_clip(r, &area);
+    gfx_rect(r, area, g_theme.terminal_background);
     u32 ccol, crow;
     bool cursor_on;
     term_cursor(v->term, &ccol, &crow, &cursor_on);
@@ -356,7 +368,15 @@ void terminal_draw(App *app, Tab *t, bool focused) {
     TermPlace sa, sb;
     bool selected = selection(v, &sa, &sb);
     i64 first = (i64)term_scrollback_count(v->term) - v->scroll;
+    // The shape the program asked for (DECSCUSR), else the one of the settings.
     u32 shape = term_cursor_shape(v->term);
+    bool hollow = false;
+    if (shape == 0) {
+        static const u32 k_shapes[] = {2, 6, 4, 2}; // block, bar, underline, hollow
+        u8 setting = app->settings.terminal_cursor;
+        shape = k_shapes[setting < ARRAY_LEN(k_shapes) ? setting : 0];
+        hollow = setting == TERM_CURSOR_HOLLOW;
+    }
     for (u32 row = 0; row < v->rows; row++) {
         const TermCell *cells = term_row(v->term, (i32)row - v->scroll);
         if (!cells) continue;
@@ -382,7 +402,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
                      g_theme.selection);
         }
         bool here = cursor_on && row == crow + (u32)v->scroll;
-        bool block = here && focused && shape <= 2;
+        bool block = here && focused && shape <= 2 && !hollow;
         if (block)
             gfx_rect(r, (RectF){roundf(left + (f32)ccol * cw), y, roundf(cw), ch}, g_theme.cursor);
         for (u32 c = 0; c < v->cols;) {
@@ -392,7 +412,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             Color fg, bg;
             bool fill;
             cell_colors(cell, &fg, &bg, &fill);
-            if (block && c == ccol) fg = g_theme.background;
+            if (block && c == ccol) fg = g_theme.terminal_background;
             char text[512];
             usize len = 0;
             if (cell->cp > ' ' && cell->cp < 127) {
@@ -416,8 +436,8 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             u32 style = (cell->attrs & TERM_BOLD ? FONT_BOLD : 0) |
                         (cell->attrs & TERM_ITALIC ? FONT_ITALIC : 0);
             if (len)
-                draw_text_styled(r, app->fonts, (Str){text, len}, x, y + m.baseline, fg, area.x,
-                                 area.x + area.w, style);
+                draw_text_styled(r, app->term_fonts, (Str){text, len}, x, y + m.baseline, fg,
+                                 area.x, area.x + area.w, style);
             f32 run_w = roundf((f32)(n - c) * cw), thin = MAX(1, px(app, 1));
             if (cell->attrs & TERM_UNDERLINE)
                 gfx_rect(r, (RectF){x, y + m.baseline + px(app, 2), run_w, thin}, fg);
@@ -428,7 +448,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         if (here && !block) {
             RectF box = {roundf(left + (f32)ccol * cw), y, roundf(cw), ch};
             f32 thin = MAX(1, px(app, 1));
-            if (!focused)
+            if (!focused || hollow)
                 gfx_rect_styled(r, box, (Color){0, 0, 0, 0}, 0, thin, g_theme.cursor);
             else if (shape <= 4)
                 gfx_rect(r, (RectF){box.x, box.y + box.h - 2 * thin, box.w, 2 * thin},
@@ -438,7 +458,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         }
     }
     u32 total = term_scrollback_count(v->term);
-    if (v->scroll > 0 && total) {
+    if (v->scroll > 0 && total && g_look.scrollbar_show != SCROLLBAR_NEVER) {
         f32 thumb = MAX(px(app, 24), area.h * (f32)v->rows / (f32)(total + v->rows)),
             w = px(app, 8);
         f32 at = (area.h - thumb) * (1 - (f32)v->scroll / (f32)total);
@@ -755,7 +775,8 @@ void act_terminal(App *app, int what, int b) {
         }
         break;
     case TERMINAL_RENAME:
-        if (d->tabs.len && d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)]->kind == TAB_TERMINAL) {
+        if (d->tabs.len &&
+            d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)]->kind == TAB_TERMINAL) {
             Tab *shown = d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)];
             picker_open(app, PICK_INPUT, "Rename terminal (empty: the name its program sets)",
                         renamed);

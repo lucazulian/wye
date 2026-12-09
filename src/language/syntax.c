@@ -1,6 +1,7 @@
 #include "language/internal.h"
 
 #include "platform/os.h"
+#include "telemetry/telemetry.h"
 
 #include <stdatomic.h>
 #include <stdio.h>
@@ -464,6 +465,12 @@ static void job_work(void *arg) {
         parse_all(job->reg, job->lang, &job->rope, job->had_old ? &job->old : NULL, 0,
                   &job->result);
     job->duration_ns = os_now_ns() - start;
+    if (tel_metrics_on() && job->lang) {
+        char name[TEL_NAME_MAX];
+        Str lang = language_name(job->lang);
+        snprintf(name, sizeof name, "parse %.*s", (int)MIN(lang.len, 40), lang.ptr);
+        tel_record_ms(TEL_SYNTAX, name, (f64)job->duration_ns / 1e6);
+    }
     pool_post_main(job->pool, job_done, job);
 }
 

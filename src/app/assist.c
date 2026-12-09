@@ -18,7 +18,7 @@
 #define NO_EXTRA ((LspExtra){0})
 #define MENU_ROWS 10
 #define POPUP_ROWS 14
-#define RICH_ROWS 18  // rows of Markdown shown at once; the rest scrolls
+#define RICH_ROWS 18   // rows of Markdown shown at once; the rest scrolls
 #define RICH_LINES 600 // and how much of it is laid out at all
 #define MOUSE_REST_NS 400000000ull
 #define EDIT_REST_NS 250000000ull       // quiet time before asking for hints and colors
@@ -820,9 +820,47 @@ void assist_remote_completion(App *app, u64 request, const struct SessionComplet
     if (m->open && incomplete && head_of(m->tab) != m->at_offset) request_completion(app, '_');
 }
 
+// A SQL file bound to a data source completes from the catalog when no server does.
+static bool sql_completes(App *app, const Tab *t) {
+    return t && !t->od->multi && !collab_is_remote(t->od) &&
+           !lsp_doc_can(t->od->lsp, "completionProvider") && console_is_sql(app, t->od);
+}
+
+static bool sql_completion(App *app, Tab *t) {
+    Completion *m = &app->assist.menu;
+    Arena *arena = arena_new(0);
+    LspCompletionItem *items = NULL;
+    u32 count = 0;
+    if (!console_complete(app, t, arena, &items, &count)) {
+        arena_free(arena);
+        return false;
+    }
+    if (m->tab != t) menu_close(app);
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    u32 head = head_of(t);
+    m->tab = t;
+    m->request = 0;
+    m->at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
+    m->at_offset = head;
+    m->arena = arena;
+    m->reply_arena = NULL;
+    m->items = items;
+    m->count = count;
+    m->incomplete = false;
+    m->resolved = 0;
+    m->open = count > 0;
+    if (m->open)
+        menu_filter(app);
+    else
+        menu_close(app);
+    return true;
+}
+
 static void request_completion(App *app, char trigger) {
     Completion *m = &app->assist.menu;
     Tab *t = app_text_tab(app);
+    if (sql_completes(app, t) && sql_completion(app, t)) return;
     bool remote = t && collab_is_remote(t->od);
     if (!t || (!remote && !lsp_doc_can(t->od->lsp, "completionProvider"))) {
         if (!trigger) app_set_status(app, "no language server to ask");
@@ -932,8 +970,8 @@ static void on_resolved(void *user, u64 tag, LspReply *reply) {
     m->resolve_request = 0;
     if (!m->open || m->resolved != tag || tag > m->count || !reply->result) return;
     LspCompletionItem *it = &m->items[tag - 1];
-    Str doc =
-        lsp_parse_markup_rich(json_get(reply->result, "documentation"), m->arena, &it->doc_markdown);
+    Str doc = lsp_parse_markup_rich(json_get(reply->result, "documentation"), m->arena,
+                                    &it->doc_markdown);
     it->documentation = str_dup(m->arena, doc);
     it->detail = str_dup(m->arena, json_str(json_get(reply->result, "detail"), it->detail));
     app->dirty = true;
@@ -1127,9 +1165,11 @@ void assist_typed(App *app, Str text) {
     popup_close(app, &as->hover);
     // Which characters ask the host's server is not known here: these do.
     bool remote = t && collab_is_remote(t->od) && text.len;
-    if (!t || (!t->od->lsp && !remote) || text.len == 0) return;
+    bool sql = !remote && sql_completes(app, t);
+    if (!t || (!t->od->lsp && !remote && !sql) || text.len == 0) return;
     char c = text.ptr[0];
     bool trigger = remote ? c == '.' || c == ':' || c == '>'
+                   : sql  ? c == '.'
                           : lsp_doc_trigger(t->od->lsp, "completionProvider", c);
     if (text.len == 1 && trigger) {
         menu_close(app);
@@ -1145,7 +1185,7 @@ void assist_typed(App *app, Str text) {
     } else {
         menu_close(app);
     }
-    if (!remote && text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
+    if (!remote && !sql && text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
         request_signature(app);
 }
 
@@ -1428,8 +1468,9 @@ void assist_configure(App *app, const JsonValue *settings) {
     }
     // The servers of extensions' languages count as settings the person can override.
     ArenaMark merge = scratch_begin(NULL);
-    bool changed = app->lsp && lsp_configure(app->lsp, ext_lsp_config(app, json_get(settings, "lsp"),
-                                                                      merge.arena));
+    bool changed =
+        app->lsp &&
+        lsp_configure(app->lsp, ext_lsp_config(app, json_get(settings, "lsp"), merge.arena));
     scratch_end(merge);
     if (changed) {
         for (usize i = 0; i < app->docs.len; i++) {
@@ -1502,6 +1543,14 @@ void act_lsp(App *app, int what, int b) {
     case LSP_ACCEPT:
         accept_completion(app, b != 0);
         return;
+    case LSP_COMPLETE:
+        // Without a server, a SQL file of a data source still completes.
+        if (sql_completes(app, app_text_tab(app))) {
+            menu_close(app);
+            request_completion(app, 0);
+            return;
+        }
+        break;
     case LSP_TOGGLE_HINTS:
         app->settings.inlay_hints = !app->settings.inlay_hints;
         if (!app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);
@@ -1655,9 +1704,9 @@ static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
 }
 
 static void draw_box(App *app, RectF r) {
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1; // the panel color lets a little of what is behind show through
-    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.popup_border);
 }
 
 typedef struct TextLine {

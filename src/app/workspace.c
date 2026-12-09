@@ -4,6 +4,7 @@
 
 #include "base/fuzzy.h"
 #include "base/json.h"
+#include "base/secret.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -55,6 +56,10 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_AGENT) return agent_editor(app);
     if (app->focus == FOCUS_EXTENSIONS) return ext_editor(app);
     if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
+    if (app->focus == FOCUS_DATABASE) return NULL;
+    if (app->focus == FOCUS_REVIEW) return review_editor(app);
+    Tab *grid = app_active_tab(app);
+    if (grid && grid->kind == TAB_GRID) return grid_field(grid);
     Tab *t = app_text_tab(app);
     return t ? t->ed : NULL;
 }
@@ -101,6 +106,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"enter", "agent", "agent-send"},
     {"shift-enter", "agent", "newline"},
     {"ctrl-c", "agent", "agent-stop"},
+    {"cmd-enter", "agent", "agent-queue-send-now"},
+    {"cmd-c", "agent", "agent-copy"},
+    {"escape", "agent", "agent-edit-cancel"},
     {"tab", "ghost", "accept-inline-completion"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
@@ -111,8 +119,65 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-cmd-right", "prediction", "prediction-accept-word"},
     {"ctrl-cmd-down", "prediction", "prediction-accept-line"},
     {"escape", "prediction", "prediction-dismiss"},
+    // Voice input: the shortcuts start, stop and (held) push-to-talk; while it listens,
+    // Enter stops and transcribes, Escape drops the recording.
+    {"ctrl-alt-d", NULL, "voice-dictate"},
+    {"ctrl-alt-c", NULL, "voice-command"},
+    {"enter", "voice", "voice-stop"},
+    {"escape", "voice", "voice-cancel"},
     {"alt-cmd-y", "editor", "agent-accept-change"},
     {"alt-cmd-n", "editor", "agent-reject-change"},
+    // Phase 14: the Database panel, grids and SQL files.
+    {"up", "database", "db-panel-up"},
+    {"down", "database", "db-panel-down"},
+    {"left", "database", "db-panel-collapse"},
+    {"right", "database", "db-panel-expand"},
+    {"enter", "database", "db-panel-activate"},
+    {"backspace", "database", "db-panel-erase"},
+    {"escape", "database", "db-panel-escape"},
+    {"cmd-shift-j", NULL, "database-panel"},
+    {"cmd-enter", "console", "db-run"},
+    {"ctrl-enter", "console", "db-run"},
+    {"cmd-.", "console", "db-stop"},
+    {"cmd-.", "grid", "db-stop"},
+    // Phase 15: the container graph. Only inside its tab; typing filters, and while nothing is
+    // typed + - 0 zoom and fit (containers_type).
+    {"left", "containers", "containers-left"},
+    {"right", "containers", "containers-right"},
+    {"up", "containers", "containers-up"},
+    {"down", "containers", "containers-down"},
+    {"enter", "containers", "containers-open"},
+    {"backspace", "containers", "containers-erase"},
+    {"escape", "containers", "containers-escape"},
+    {"cmd-=", "containers", "containers-zoom-in"},
+    {"cmd-shift-=", "containers", "containers-zoom-in"},
+    {"cmd--", "containers", "containers-zoom-out"},
+    {"cmd-0", "containers", "containers-fit"},
+    {"shift-f10", "containers", "containers-context-menu"},
+    {"cmd-r", "containers", "containers-refresh"},
+    {"up", "grid", "grid-up"},
+    {"down", "grid", "grid-down"},
+    {"left", "grid", "grid-left"},
+    {"right", "grid", "grid-right"},
+    {"shift-up", "grid", "grid-select-up"},
+    {"shift-down", "grid", "grid-select-down"},
+    {"shift-left", "grid", "grid-select-left"},
+    {"shift-right", "grid", "grid-select-right"},
+    {"pageup", "grid", "grid-page-up"},
+    {"pagedown", "grid", "grid-page-down"},
+    {"cmd-up", "grid", "grid-first-row"},
+    {"cmd-down", "grid", "grid-last-row"},
+    {"home", "grid", "grid-first-column"},
+    {"end", "grid", "grid-last-column"},
+    {"cmd-a", "grid", "grid-select-all"},
+    {"cmd-c", "grid", "grid-copy"},
+    {"cmd-shift-c", "grid", "grid-copy-csv"},
+    {"enter", "grid", "grid-view-value"},
+    {"cmd-r", "grid", "grid-refresh"},
+    {"cmd-f", "grid", "grid-filter"},
+    {"enter", "grid-field", "grid-apply"},
+    {"escape", "grid-field", "grid-leave"},
+    {"tab", "grid-field", "grid-next-field"},
     // Phase 13: the extensions panel.
     {"up", "outline", "outline-previous"},
     {"down", "outline", "outline-next"},
@@ -152,6 +217,26 @@ static const DefaultBinding k_default_keymap[] = {
     {"end", "preview", "preview-bottom"},
     {"cmd-shift-v", NULL, "markdown-preview"},
     {"alt-cmd-v", NULL, "markdown-preview-to-the-side"},
+    // The review of a change.
+    {"f7", "review", "review-next-change"},
+    {"shift-f7", "review", "review-previous-change"},
+    {"alt-down", "review", "review-next-file"},
+    {"alt-up", "review", "review-previous-file"},
+    {"alt-enter", "review", "review-open-file"},
+    {"alt-cmd-m", "review", "review-comment"},
+    {"cmd-enter", "review-comment", "review-comment-save"},
+    {"escape", "review-comment", "review-comment-cancel"},
+    {"enter", "review-comment", "newline"},
+    {"up", "review-list", "review-list-up"},
+    {"down", "review-list", "review-list-down"},
+    {"k", "review-list", "review-list-up"},
+    {"j", "review-list", "review-list-down"},
+    {"enter", "review-list", "review-list-open"},
+    {"space", "review-list", "review-toggle-reviewed"},
+    {"escape", "review-list", "review-list-leave"},
+    {"down", "review-filter", "review-list-open"},
+    {"enter", "review-filter", "review-list-open"},
+    {"escape", "review-filter", "review-list-leave"},
     {"alt-enter", "excerpts", "open-excerpt"},
     {"shift-enter", "excerpts", "expand-excerpt"},
     {"enter", "project-find", "project-search"},
@@ -511,13 +596,31 @@ static void load_theme(App *app) {
                     .cursor_blink = s->cursor_blink,
                     .cursor_width = s->cursor_width,
                     .line_numbers = s->line_numbers,
-                    .highlight_current_line = s->highlight_current_line,
+                    .relative_line_numbers = s->relative_line_numbers,
+                    .min_line_number_digits = s->min_line_number_digits,
+                    .gutter_folds = s->gutter_folds,
+                    .gutter_runnables = s->gutter_runnables,
+                    .git_gutter = s->git_gutter,
+                    .vertical_scroll_margin = s->vertical_scroll_margin,
+                    .horizontal_scroll_margin = s->horizontal_scroll_margin,
+                    .scroll_beyond_last_line = s->scroll_beyond_last_line,
+                    .scrollbar_show = s->scrollbar_show,
+                    .current_line_highlight = s->current_line_highlight,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,
                     .scrollbar_width = s->scrollbar_width,
                     .sticky_scroll = s->sticky_scroll};
+    if (s->show_wrap_guides) {
+        memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
+        g_look.wrap_guide_count = s->wrap_guide_count;
+    }
     if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
     ThemeSpec spec;
+    // With a mode, the light or the dark theme; it then stands in "theme" for the rest.
+    const char *chosen =
+        settings_theme_name(&app->settings, !app->window || window_dark_appearance(app->window));
+    if (chosen != app->settings.theme)
+        snprintf(app->settings.theme, sizeof app->settings.theme, "%s", chosen);
     Str name = str_from_cstr(app->settings.theme);
     ArenaMark scratch = scratch_begin(NULL);
     app->theme_mtime = 0;
@@ -538,7 +641,7 @@ static void load_theme(App *app) {
         else if (!theme_load(&spec, json, scratch.arena, &err))
             app_set_status(app, "theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
     }
-    // "theme_overrides": { "colors": {...}, "styles": {...}, "icons": {...} } in the settings.
+    // "theme_overrides" in the settings: for every theme, and per theme name.
     char *settings_path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
                                                           STR_ARG(config_dir(scratch.arena))));
     Str settings_json;
@@ -546,20 +649,31 @@ static void load_theme(App *app) {
                                 ? json_parse(scratch.arena, settings_json, NULL)
                                 : NULL;
     const JsonValue *over = json_get(root, "theme_overrides");
-    if (over && over->type == JSON_OBJECT) {
-        ByteBuf out = {0};
-        JsonWriter w = json_writer(&out);
-        json_write_value(&w, over);
-        Str err = {0};
-        if (!theme_load(&spec, (Str){(const char *)out.items, out.len}, scratch.arena, &err))
-            app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
-        array_free(&out);
-    }
+    Str err = {0};
+    if (over && over->type == JSON_OBJECT &&
+        !theme_apply_overrides(&spec, over, name, scratch.arena, &err))
+        app_set_status(app, "theme_overrides: %.*s", STR_ARG(err));
+    theme_resolve(&spec);
     theme_apply(&spec);
     scratch_end(scratch);
 }
 
+static void start_scan(App *app);
+
+// The watchers' copy of the exclusions, replaced whole under the lock.
+static void watch_exclude_set(App *app, const char *exclusions) {
+    IgnoreSet *set = ignore_new();
+    ignore_add(set, S(""), str_from_cstr(exclusions));
+    pthread_mutex_lock(&app->watch_lock);
+    IgnoreSet *old = app->watch_exclude;
+    app->watch_exclude = set;
+    pthread_mutex_unlock(&app->watch_lock);
+    ignore_free(old);
+}
+
 static void load_settings(App *app) {
+    char *exclusions = dup_cstr(app->settings.file_scan_exclusions);
+    char *inclusions = dup_cstr(app->settings.file_scan_inclusions);
     settings_default(&app->settings);
     registry_reset_options(app->languages); // overrides removed from the file must not linger
     ArenaMark scratch = scratch_begin(NULL);
@@ -587,18 +701,31 @@ static void load_settings(App *app) {
         collab_configure(app, root);
         agent_configure(app, root);
         predict_configure(app, root);
+        voice_configure(app, root);
         ext_configure(app, root);
+        database_configure(app, root);
     } else {
         assist_configure(app, NULL);
         debug_configure(app, NULL);
         collab_configure(app, NULL);
         agent_configure(app, NULL);
         predict_configure(app, NULL);
+        voice_configure(app, NULL);
         ext_configure(app, NULL);
+        database_configure(app, NULL);
     }
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
     if (app->opt.wrap) app->settings.soft_wrap = true;
+    bool excluded = strcmp(exclusions, app->settings.file_scan_exclusions) != 0;
+    if (excluded || !app->watch_exclude) watch_exclude_set(app, app->settings.file_scan_exclusions);
+    // A project already scanned is scanned again when what it leaves out changes.
+    if ((app->project || app->scanning) &&
+        (excluded || strcmp(inclusions, app->settings.file_scan_inclusions) != 0))
+        start_scan(app);
+    free(exclusions);
+    free(inclusions);
+    telemetry_configure(app);
 }
 
 const Language *app_doc_language(const App *app, const OpenDoc *od) {
@@ -675,6 +802,12 @@ void app_apply_settings(App *app) {
     app->dirty = true;
 }
 
+void app_appearance_changed(App *app) {
+    if (app->settings.theme_mode != THEME_MODE_SYSTEM) return;
+    load_theme(app);
+    app->dirty = true;
+}
+
 // --- project ------------------------------------------------------------------
 
 typedef struct ScanJob {
@@ -682,6 +815,7 @@ typedef struct ScanJob {
     char *root;
     char **folders; // added to the project
     u32 folder_count;
+    char *exclusions, *inclusions; // the settings, copied: they can change while the scan runs
     ProjectSnapshot *snap;
 } ScanJob;
 
@@ -703,12 +837,19 @@ static void scan_done(void *arg) {
     free(job->root);
     for (u32 i = 0; i < job->folder_count; i++) free(job->folders[i]);
     free(job->folders);
+    free(job->exclusions);
+    free(job->inclusions);
     free(job);
 }
 
 static void scan_work(void *arg) {
     ScanJob *job = arg;
-    job->snap = project_scan_folders(job->root, job->folders, job->folder_count);
+    u64 started = tel_now();
+    job->snap =
+        project_scan_folders(job->root, job->folders, job->folder_count,
+                             str_from_cstr(job->exclusions), str_from_cstr(job->inclusions));
+    tel_record_since(TEL_PROJECT, "scan", started);
+    if (job->snap) tel_gauge(TEL_PROJECT, "files", job->snap->file_count);
     pool_post_main(job->app->pool, scan_done, job);
 }
 
@@ -726,6 +867,8 @@ static void start_scan(App *app) {
     job->folders = calloc(MAX(app->folder_count, 1), sizeof *job->folders);
     ASSERT(job->folders);
     for (u32 i = 0; i < app->folder_count; i++) job->folders[i] = dup_cstr(app->folders[i]);
+    job->exclusions = dup_cstr(app->settings.file_scan_exclusions);
+    job->inclusions = dup_cstr(app->settings.file_scan_inclusions);
     app->scanning = true;
     app->rescan_wanted = false;
     pool_submit(app->pool, scan_work, job);
@@ -735,9 +878,18 @@ void app_rescan(App *app) {
     start_scan(app);
 }
 
-static void on_fs_change(void *user) {
+// On a watcher's thread. A change the scan would not show, such as one in .git or
+// a .DS_Store, does not start a scan, but git is still asked again: a commit
+// made in a terminal changes only .git.
+static void on_fs_change(void *user, const char *const *paths, u32 count) {
     App *app = user;
-    atomic_store(&app->fs_changed, true);
+    bool shown = count == 0;
+    pthread_mutex_lock(&app->watch_lock);
+    for (u32 i = 0; i < count && !shown; i++)
+        shown = !app->watch_exclude ||
+                !ignore_match_within(app->watch_exclude, str_from_cstr(paths[i]));
+    pthread_mutex_unlock(&app->watch_lock);
+    atomic_store(shown ? &app->fs_changed : &app->git_changed, true);
     window_wake(app->window);
 }
 
@@ -903,9 +1055,11 @@ bool app_is_dirty(const OpenDoc *od) {
 
 void app_drop_doc(App *app, OpenDoc *od) {
     collab_doc_dropped(app, od);
+    database_doc_dropped(app, od);
     if (app->peer.od == od) peer_stop(app);
     if (app->share_od == od) share_stop(app);
     assist_detach(app, od);
+    review_doc_free(app, od); // reads the documents it shows: before they are let go
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
     for (usize i = 0; i < app->docs.len; i++) {
@@ -932,6 +1086,8 @@ static void tab_free(App *app, Tab *t) {
     assist_tab_closed(app, t);
     markdown_view_free(t);
     terminal_free(t);
+    grid_free(app, t);
+    containers_tab_free(app, t);
     free(t->view.runs);
     editor_free(t->ed);
     doc_release(app, t->od);
@@ -1007,6 +1163,10 @@ static char *absolute_path(App *app, const char *path) {
     return out;
 }
 
+char *app_absolute_path(App *app, const char *path) {
+    return absolute_path(app, path);
+}
+
 static OpenDoc *doc_add(App *app, Document *doc, char *path) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
@@ -1020,6 +1180,22 @@ static OpenDoc *doc_add(App *app, Document *doc, char *path) {
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title) {
     OpenDoc *od = doc_add(app, doc, NULL);
     od->title = dup_cstr(title);
+    return od;
+}
+
+OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *like_path) {
+    Document *doc = doc_new(1);
+    buf_free(doc->buf);
+    doc->buf = buf_new(1, text);
+    OpenDoc *od = calloc(1, sizeof *od);
+    ASSERT(od);
+    od->doc = doc;
+    od->title = dup_cstr(title);
+    od->light = true; // colors, never a language server
+    od->language_chosen = true;
+    od->language = registry_for_path(app->languages, str_from_cstr(like_path));
+    doc_attach_syntax(app, od);
+    array_push(&app->docs, od);
     return od;
 }
 
@@ -1378,6 +1554,14 @@ static void peer_step(App *app) {
 
 // --- picker -------------------------------------------------------------------
 
+// Typed or pasted into the password field.
+static void secret_type(App *app, Str s) {
+    Picker *p = &app->picker;
+    for (usize i = 0; i < s.len && p->secret_len < sizeof p->secret - 1; i++)
+        if ((u8)s.ptr[i] >= 0x20 && s.ptr[i] != 0x7f) p->secret[p->secret_len++] = s.ptr[i];
+    app->dirty = true;
+}
+
 static void picker_init(App *app) {
     Picker *p = &app->picker;
     if (p->query) return;
@@ -1389,6 +1573,8 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     picker_init(app);
     Picker *p = &app->picker;
     if (!p->open) p->return_focus = app->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->focus;
+    crypto_wipe(p->secret, sizeof p->secret);
+    p->secret_len = 0;
     p->open = true;
     p->kind = kind;
     p->accept = accept;
@@ -1408,6 +1594,8 @@ void picker_close(App *app) {
     Picker *p = &app->picker;
     if (!p->open) return;
     p->open = false;
+    crypto_wipe(p->secret, sizeof p->secret);
+    p->secret_len = 0;
     app->focus = p->return_focus;
     if (app->focus == FOCUS_PICKER) app->focus = FOCUS_EDITOR;
     app->dirty = true;
@@ -1425,7 +1613,7 @@ static void action_title(const char *name, char *out, usize cap);
 static void picker_refresh(App *app) {
     Picker *p = &app->picker;
     p->seen_edits = buf_text_edit_count(p->buf);
-    if (p->kind == PICK_CHOICE || p->kind == PICK_INPUT) return;
+    if (p->kind == PICK_CHOICE || p->kind == PICK_INPUT || p->kind == PICK_SECRET) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str query = rope_to_str(buf_text(p->buf), scratch.arena);
     array_clear(&p->items);
@@ -1495,7 +1683,8 @@ static void picker_refresh(App *app) {
     }
     if (query.len) qsort(p->items.items, p->items.len, sizeof(PickItem), item_cmp);
     if (p->items.len > 500) p->items.len = 500;
-    if (!query.len && p->kind == PICK_LIST && p->preselect < p->items.len) p->selected = p->preselect;
+    if (!query.len && p->kind == PICK_LIST && p->preselect < p->items.len)
+        p->selected = p->preselect;
     scratch_end(scratch);
     app->dirty = true;
 }
@@ -1521,6 +1710,17 @@ void picker_accept(App *app) {
     PickAccept accept = p->accept;
     PickerKind kind = p->kind;
     bool free_text = p->free_text;
+    if (kind == PICK_SECRET) {
+        // Handed over from a copy on the stack, wiped as soon as the answer has it.
+        char secret[sizeof p->secret];
+        u32 len = p->secret_len;
+        memcpy(secret, p->secret, len);
+        picker_close(app);
+        if (accept) accept(app, &item, (Str){secret, len});
+        crypto_wipe(secret, sizeof secret);
+        scratch_end(scratch);
+        return;
+    }
     picker_close(app);
     if (accept && (has_item || kind == PICK_INPUT || free_text)) accept(app, &item, text);
     scratch_end(scratch);
@@ -1694,7 +1894,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             Tab *t = p->tabs.items[i];
             if (!t->od->path || t->od->title) continue; // unsaved scratch files are not restored
             json_begin_object(w);
-            if (t->kind == TAB_MARKDOWN) {
+            if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_svg(t->od))) {
                 json_key(w, "preview");
                 json_write_bool(w, true);
             }
@@ -1793,7 +1993,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
             Tab *t = app_open_path(app, path);
             if (t) {
                 if (json_bool(json_get(tv, "preview"), false) && p->tabs.len > tabs_before)
-                    t->kind = TAB_MARKDOWN;
+                    t->kind = preview_kind(t->od);
                 editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
                 t->pinned = json_bool(json_get(tv, "pinned"), false);
@@ -1847,9 +2047,9 @@ static bool restore_session(App *app) {
                     if (!d) continue;
                     SideDock *sd = &app->docks[i];
                     sd->visible = json_bool(json_get(d, "visible"), sd->visible);
-                    sd->size = (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale),
-                                          80, 2000) *
-                               app->scale;
+                    sd->size =
+                        (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale), 80, 2000) *
+                        app->scale;
                 }
             } else { // from before the docks: the sidebar was the dock of the files
                 SideDock *d = app_side_dock(app, SIDE_FILES);
@@ -1917,6 +2117,11 @@ static void act_delete(App *app, int motion, int b) {
 static void act_newline(App *app, int a, int b) {
     if (app->focus == FOCUS_COMMIT) {
         editor_newline(app->git.message);
+        return;
+    }
+    if (app->focus == FOCUS_REVIEW) {
+        Editor *comment = review_editor(app);
+        if (comment && !strcmp(review_context(app), "review-comment")) editor_newline(comment);
         return;
     }
     NEED_TAB();
@@ -2014,12 +2219,22 @@ static void act_copy(App *app, int cut, int b) {
     scratch_end(scratch);
 }
 static void act_paste(App *app, int a, int b) {
+    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str s = clipboard_get(scratch.arena);
+        while (s.len && (s.ptr[s.len - 1] == '\n' || s.ptr[s.len - 1] == '\r')) s.len--;
+        if (utf8_valid(s)) secret_type(app, s);
+        crypto_wipe((char *)s.ptr, s.len);
+        scratch_end(scratch);
+        return;
+    }
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
     Str s = clipboard_get(scratch.arena);
     s = text_normalize_newlines(scratch.arena, s);
     if (!utf8_valid(s)) s = utf8_sanitize(scratch.arena, s);
-    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT) {
+    bool comment = app->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
+    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT && !comment) {
         // One-line fields: newlines become spaces.
         char *flat = arena_push(scratch.arena, s.len + 1, 1);
         for (usize i = 0; i < s.len; i++) flat[i] = s.ptr[i] == '\n' ? ' ' : s.ptr[i];
@@ -2142,6 +2357,8 @@ static void act_escape(App *app, int a, int b) {
         menus_close(app);
     } else if (app->perf_open) {
         perf_toggle(app);
+    } else if (app->tel.open) {
+        act_telemetry(app, TELEMETRY_TOGGLE, 0);
     } else if (app->picker.open) {
         picker_close(app);
     } else if (app->find.open) {
@@ -2149,8 +2366,7 @@ static void act_escape(App *app, int a, int b) {
         if (tab) editor_find_set(tab->ed, S(""), 0, NULL);
         find_reset(app);
     } else if (app->focus == FOCUS_TREE || app->focus == FOCUS_PROJECT_FIND ||
-               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT ||
-               app->focus >= FOCUS_DEBUG) {
+               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT || app->focus >= FOCUS_DEBUG) {
         app->focus = FOCUS_EDITOR;
     } else {
         Tab *tab = app_active_tab(app);
@@ -2330,7 +2546,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
 static void act_save_as(App *app, int a, int b) {
     NEED_ANY_TAB();
     if (tab->od->title) return;
-    if (tab->kind == TAB_IMAGE) {
+    if (tab->kind == TAB_IMAGE && !preview_is_svg(tab->od)) {
         app_set_status(app, "images cannot be edited");
         return;
     }
@@ -2570,21 +2786,22 @@ static bool is_first_half(const Pane *p) {
 
 void app_open_preview(App *app, Tab *source) {
     OpenDoc *od = source->od;
+    TabKind kind = preview_kind(od);
     // The pane to the right, made by a split when there is none.
     if (!is_first_half(app->active_pane)) {
         act_split(app, UI_ROW, 0);
         app->active_pane = app->active_pane->parent->a;
         // The second view of the text a split starts with becomes the preview.
-        app->active_pane->parent->b->tabs.items[0]->kind = TAB_MARKDOWN;
+        app->active_pane->parent->b->tabs.items[0]->kind = kind;
     }
     Pane *home = app->active_pane, *pane = home->parent->b;
     usize i = 0;
     while (i < pane->tabs.len &&
-           (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != TAB_MARKDOWN))
+           (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != kind))
         i++;
     if (i == pane->tabs.len) {
         Tab *t = tab_new(app, od);
-        t->kind = TAB_MARKDOWN;
+        t->kind = kind;
         array_push(&pane->tabs, t);
     }
     app_activate(app, pane, (u32)i);
@@ -2617,15 +2834,25 @@ static void act_next_pane(App *app, int a, int b) {
 // The side panel that has the keyboard, or SIDE_COUNT.
 static SidePanel focused_side(const App *app) {
     switch (app->focus) {
-    case FOCUS_TREE: return SIDE_FILES;
+    case FOCUS_TREE:
+        return SIDE_FILES;
     case FOCUS_GIT:
-    case FOCUS_COMMIT: return SIDE_GIT;
-    case FOCUS_DEBUG: return SIDE_DEBUG;
-    case FOCUS_COLLAB: return SIDE_COLLAB;
-    case FOCUS_AGENT: return SIDE_AGENT;
-    case FOCUS_EXTENSIONS: return SIDE_EXTENSIONS;
-    case FOCUS_OUTLINE: return SIDE_OUTLINE;
-    default: return SIDE_COUNT;
+    case FOCUS_COMMIT:
+        return SIDE_GIT;
+    case FOCUS_DEBUG:
+        return SIDE_DEBUG;
+    case FOCUS_COLLAB:
+        return SIDE_COLLAB;
+    case FOCUS_AGENT:
+        return SIDE_AGENT;
+    case FOCUS_EXTENSIONS:
+        return SIDE_EXTENSIONS;
+    case FOCUS_OUTLINE:
+        return SIDE_OUTLINE;
+    case FOCUS_DATABASE:
+        return SIDE_DATABASE;
+    default:
+        return SIDE_COUNT;
     }
 }
 DockSide app_panel_dock(const App *app, u32 panel) {
@@ -2706,6 +2933,14 @@ static void language_answer(App *app, const PickItem *item, Str text) {
     od->language_chosen = item->ref != 0;
     // Asking the registry prepares the language's queries.
     od->language = item->ref > 1 ? registry_find(app->languages, str_from_cstr(item->label)) : NULL;
+    doc_attach_syntax(app, od);
+    app_each_tab(app, app->root_pane, tab_apply_settings);
+}
+
+// A language for a document whose name says nothing, such as the DDL of a table.
+void app_set_language(App *app, OpenDoc *od, const char *name) {
+    od->language_chosen = true;
+    od->language = registry_find(app->languages, str_from_cstr(name));
     doc_attach_syntax(app, od);
     app_each_tab(app, app->root_pane, tab_apply_settings);
 }
@@ -3011,6 +3246,10 @@ static const Action k_actions[] = {
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
+    {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
+    {"telemetry-reports", act_telemetry, TELEMETRY_REPORTS, 0},
+    {"telemetry-export", act_telemetry, TELEMETRY_EXPORT, 0},
+    {"telemetry-clear", act_telemetry, TELEMETRY_CLEAR, 0},
     {"find-file", act_find_file, 0, 0},
     {"command-palette", act_palette, 0, 0},
     {"close-tab", act_close_tab, 0, 0},
@@ -3186,6 +3425,15 @@ static const Action k_actions[] = {
     {"agent-rename-thread", act_agent, AGENT_RENAME_THREAD, 0},
     {"agent-send", act_agent, AGENT_SEND, 0},
     {"agent-stop", act_agent, AGENT_STOP, 0},
+    {"agent-queue-send-now", act_agent, AGENT_QUEUE_SEND_NOW, 0},
+    {"agent-queue-edit", act_agent, AGENT_QUEUE_EDIT, 0},
+    {"agent-queue-remove", act_agent, AGENT_QUEUE_REMOVE, 0},
+    {"agent-queue-clear", act_agent, AGENT_QUEUE_CLEAR, 0},
+    {"agent-copy", act_agent, AGENT_COPY, 0},
+    {"agent-copy-message", act_agent, AGENT_COPY_MESSAGE, 0},
+    {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
+    {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
+    {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
     {"agent-add-selection", act_agent, AGENT_ADD_SELECTION, 0},
     {"agent-add-file", act_agent_add_file, 0, 0},
     {"agent-add-tree-file", act_agent_add_file, 1, 0},
@@ -3209,6 +3457,14 @@ static const Action k_actions[] = {
     {"prediction-restart", act_predict, PREDICT_RESTART, 0},
     {"prediction-delete-models", act_predict, PREDICT_DELETE_MODELS, 0},
     {"prediction-menu", act_predict, PREDICT_MENU, 0},
+    // Voice input.
+    {"voice-dictate", act_voice, VOICE_DICTATE, 0},
+    {"voice-command", act_voice, VOICE_COMMAND, 0},
+    {"voice-stop", act_voice, VOICE_STOP, 0},
+    {"voice-cancel", act_voice, VOICE_CANCEL, 0},
+    {"voice-restart", act_voice, VOICE_RESTART, 0},
+    {"voice-delete-models", act_voice, VOICE_DELETE_MODELS, 0},
+    {"voice-menu", act_voice, VOICE_MENU, 0},
     // Extensions (phase 13).
     {"extensions", act_ext, EXT_PANEL, 0},
     {"outline-panel", act_outline, OUTLINE_PANEL, 0},
@@ -3226,6 +3482,131 @@ static const Action k_actions[] = {
     {"remove-extension", act_ext, EXT_REMOVE, 0},
     {"extension-next", act_ext, EXT_MOVE, 1},
     {"extension-previous", act_ext, EXT_MOVE, -1},
+    // Data sources (phase 14): the panel, grids, SQL files.
+    {"database-panel", act_database, DB_PANEL, 0},
+    {"db-panel-up", act_database, DB_UP, 0},
+    {"db-panel-down", act_database, DB_DOWN, 0},
+    {"db-panel-expand", act_database, DB_EXPAND, 0},
+    {"db-panel-collapse", act_database, DB_COLLAPSE, 0},
+    {"db-panel-activate", act_database, DB_ACTIVATE, 0},
+    {"db-panel-erase", act_database, DB_ERASE, 0},
+    {"db-panel-escape", act_database, DB_ESCAPE, 0},
+    {"db-connect", act_database, DB_CONNECT, 0},
+    {"db-disconnect", act_database, DB_DISCONNECT, 0},
+    {"db-refresh", act_database, DB_REFRESH, 0},
+    {"db-new-console", act_database, DB_NEW_CONSOLE, 0},
+    {"db-open-table", act_database, DB_OPEN_TABLE, 0},
+    {"db-show-ddl", act_database, DB_SHOW_DDL, 0},
+    {"db-copy-name", act_database, DB_COPY_NAME, 0},
+    {"db-copy-qualified-name", act_database, DB_COPY_QUALIFIED, 0},
+    {"db-properties", act_database, DB_PROPERTIES, 0},
+    {"db-add-source", act_database, DB_ADD_SOURCE, 0},
+    {"db-output", act_database, DB_OUTPUT, 0},
+    {"db-run", act_console, CONSOLE_RUN, 0},
+    {"db-stop", act_console, CONSOLE_STOP, 0},
+    {"db-history", act_console, CONSOLE_HISTORY, 0},
+    {"db-choose-source", act_console, CONSOLE_SOURCE, 0},
+    {"db-choose-schema", act_console, CONSOLE_SCHEMA, 0},
+    {"grid-up", act_grid, GRID_MOVE, 0},
+    {"grid-down", act_grid, GRID_MOVE, 1},
+    {"grid-left", act_grid, GRID_MOVE, 2},
+    {"grid-right", act_grid, GRID_MOVE, 3},
+    {"grid-page-up", act_grid, GRID_MOVE, 4},
+    {"grid-page-down", act_grid, GRID_MOVE, 5},
+    {"grid-first-row", act_grid, GRID_MOVE, 6},
+    {"grid-last-row", act_grid, GRID_MOVE, 7},
+    {"grid-first-column", act_grid, GRID_MOVE, 8},
+    {"grid-last-column", act_grid, GRID_MOVE, 9},
+    {"grid-select-up", act_grid, GRID_MOVE, 0x100},
+    {"grid-select-down", act_grid, GRID_MOVE, 0x101},
+    {"grid-select-left", act_grid, GRID_MOVE, 0x102},
+    {"grid-select-right", act_grid, GRID_MOVE, 0x103},
+    {"grid-select-all", act_grid, GRID_SELECT_ALL, 0},
+    {"grid-copy", act_grid, GRID_COPY, 0},
+    {"grid-copy-csv", act_grid, GRID_COPY, 1},
+    {"grid-copy-json", act_grid, GRID_COPY, 2},
+    {"grid-copy-insert", act_grid, GRID_COPY, 3},
+    {"grid-view-value", act_grid, GRID_VIEW_VALUE, 0},
+    {"grid-refresh", act_grid, GRID_REFRESH, 0},
+    {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
+    {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
+    {"grid-export", act_grid, GRID_EXPORT, 0},
+    {"grid-filter", act_grid, GRID_FILTER, 0},
+    {"grid-order-by", act_grid, GRID_FILTER, 1},
+    {"grid-apply", act_grid, GRID_APPLY, 0},
+    {"grid-leave", act_grid, GRID_LEAVE, 0},
+    {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
+    {"review-open", act_review, REVIEW_OPEN, 0},
+    {"review-compare", act_review, REVIEW_COMPARE, 0},
+    {"review-refresh", act_review, REVIEW_REFRESH, 0},
+    {"review-next-file", act_review, REVIEW_NEXT_FILE, 0},
+    {"review-previous-file", act_review, REVIEW_PREVIOUS_FILE, 0},
+    {"review-next-unreviewed", act_review, REVIEW_NEXT_UNREVIEWED, 0},
+    {"review-toggle-reviewed", act_review, REVIEW_TOGGLE_REVIEWED, 0},
+    {"review-collapse-all", act_review, REVIEW_COLLAPSE_ALL, 0},
+    {"review-expand-all", act_review, REVIEW_EXPAND_ALL, 0},
+    {"review-toggle-file", act_review, REVIEW_TOGGLE_FILE, 0},
+    {"review-next-change", act_review, REVIEW_NEXT_CHANGE, 0},
+    {"review-previous-change", act_review, REVIEW_PREVIOUS_CHANGE, 0},
+    {"review-comment", act_review, REVIEW_COMMENT, 0},
+    {"review-comment-save", act_review, REVIEW_COMMENT_SAVE, 0},
+    {"review-comment-cancel", act_review, REVIEW_COMMENT_CANCEL, 0},
+    {"review-next-comment", act_review, REVIEW_NEXT_COMMENT, 0},
+    {"review-export-comments", act_review, REVIEW_EXPORT_COMMENTS, 0},
+    {"review-send-comments", act_review, REVIEW_SEND_COMMENTS, 0},
+    {"review-guide", act_review, REVIEW_GUIDE, 0},
+    {"review-diff", act_review, REVIEW_DIFF, 0},
+    {"review-regenerate-guide", act_review, REVIEW_REGENERATE_GUIDE, 0},
+    {"review-next-step", act_review, REVIEW_NEXT_STEP, 0},
+    {"review-previous-step", act_review, REVIEW_PREVIOUS_STEP, 0},
+    {"review-toggle-files", act_review, REVIEW_TOGGLE_FILES, 0},
+    {"review-focus-files", act_review, REVIEW_FOCUS_FILES, 0},
+    {"review-list-up", act_review, REVIEW_LIST_UP, 0},
+    {"review-list-down", act_review, REVIEW_LIST_DOWN, 0},
+    {"review-list-open", act_review, REVIEW_LIST_OPEN, 0},
+    {"review-list-leave", act_review, REVIEW_LIST_LEAVE, 0},
+    {"review-open-file", act_review, REVIEW_OPEN_FILE, 0},
+    {"review-copy-path", act_review, REVIEW_COPY_PATH, 0},
+    {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
+    {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
+    {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
+    {"containers-show", act_containers, CONTAINERS_SHOW, 0},
+    {"containers-fit", act_containers, CONTAINERS_FIT, 0},
+    {"containers-fit-project", act_containers, CONTAINERS_FIT_PROJECT, 0},
+    {"containers-zoom-in", act_containers, CONTAINERS_ZOOM_IN, 0},
+    {"containers-zoom-out", act_containers, CONTAINERS_ZOOM_OUT, 0},
+    {"containers-lock", act_containers, CONTAINERS_LOCK, 0},
+    {"containers-reset-layout", act_containers, CONTAINERS_RESET_LAYOUT, 0},
+    {"containers-choose-projects", act_containers, CONTAINERS_CHOOSE_PROJECTS, 0},
+    {"containers-refresh", act_containers, CONTAINERS_REFRESH, 0},
+    {"containers-left", act_containers, CONTAINERS_MOVE, 0},
+    {"containers-right", act_containers, CONTAINERS_MOVE, 1},
+    {"containers-up", act_containers, CONTAINERS_MOVE, 2},
+    {"containers-down", act_containers, CONTAINERS_MOVE, 3},
+    {"containers-open", act_containers, CONTAINERS_OPEN, 0},
+    {"containers-erase", act_containers, CONTAINERS_ERASE, 0},
+    {"containers-escape", act_containers, CONTAINERS_ESCAPE, 0},
+    {"containers-context-menu", act_containers, CONTAINERS_CONTEXT_MENU, 0},
+    {"container-start", act_containers, CONTAINER_START, 0},
+    {"container-stop", act_containers, CONTAINER_STOP, 0},
+    {"container-restart", act_containers, CONTAINER_RESTART, 0},
+    {"container-recreate", act_containers, CONTAINER_RECREATE, 0},
+    {"container-rebuild", act_containers, CONTAINER_REBUILD, 0},
+    {"container-logs", act_containers, CONTAINER_LOGS, 0},
+    {"container-shell", act_containers, CONTAINER_SHELL, 0},
+    {"container-open-port", act_containers, CONTAINER_OPEN_PORT, 0},
+    {"container-open-compose-file", act_containers, CONTAINER_OPEN_COMPOSE_FILE, 0},
+    {"container-copy-name", act_containers, CONTAINER_COPY_NAME, 0},
+    {"container-copy-id", act_containers, CONTAINER_COPY_ID, 0},
+    {"container-remove", act_containers, CONTAINER_REMOVE, 0},
+    {"container-info", act_containers, CONTAINER_DETAIL_VIEW, 0},
+    {"container-stats", act_containers, CONTAINER_DETAIL_VIEW, 1},
+    {"container-env", act_containers, CONTAINER_DETAIL_VIEW, 2},
+    {"container-config", act_containers, CONTAINER_DETAIL_VIEW, 3},
+    {"compose-up", act_containers, COMPOSE_UP, 0},
+    {"compose-restart", act_containers, COMPOSE_RESTART, 0},
+    {"compose-pull", act_containers, COMPOSE_PULL, 0},
+    {"compose-down", act_containers, COMPOSE_DOWN, 0},
     {"quit", act_quit, 0, 0},
 };
 
@@ -3234,8 +3615,9 @@ bool app_action_exists(const char *name) {
         if (!strcmp(k_actions[i].name, name)) return true;
     // "ext:" is a command of an extension; which ones exist is only known at run time.
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
-           !strncmp(name, "add-folder-to-project:", 22) ||
-           !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18);
+           !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
+           !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
+           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17);
 }
 
 u32 app_action_count(void) {
@@ -3283,6 +3665,19 @@ bool app_run_action(App *app, const char *name) {
         app_add_folder(app, name + 22);
         return true;
     }
+    if (!strncmp(name, "review-open:", 12)) {
+        app->dirty = true;
+        review_open(app, name + 12, S(""));
+        return true;
+    }
+    if (!strncmp(name, "grid-export:", 12)) {
+        app->dirty = true;
+        return grid_export_to(app, name + 12);
+    }
+    if (!strncmp(name, "container-select:", 17)) {
+        app->dirty = true;
+        return containers_select_named(app, name + 17);
+    }
     if (!strncmp(name, "install-extension:", 18)) {
         ext_install_folder(app, name + 18);
         app->dirty = true;
@@ -3298,7 +3693,13 @@ bool app_run_action(App *app, const char *name) {
         if (strcmp(k_actions[i].name, name) != 0) continue;
         Editor *ed = app_focused_editor(app);
         if (ed) editor_set_time(ed, app->now_ns / 1000000);
+        // The name is the table's: static, as a hang report needs it to be.
+        const char *before = tel_activity();
+        tel_set_activity(k_actions[i].name);
+        u64 started = tel_now();
         k_actions[i].run(app, k_actions[i].a, k_actions[i].b);
+        tel_record_since(TEL_ACTION, k_actions[i].name, started);
+        tel_set_activity(before);
         app->dirty = true;
         return true;
     }
@@ -3331,11 +3732,21 @@ static const char *focus_context(const App *app) {
         return "extensions";
     case FOCUS_OUTLINE:
         return "outline";
+    case FOCUS_DATABASE:
+        return "database";
+    case FOCUS_REVIEW:
+        return review_context((App *)app);
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
+        if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
+        if (t && t->kind == TAB_CONTAINERS) return "containers";
+        if (t && t->kind == TAB_CONTAINER) return "container";
+        if (review_is(t)) return "review";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
+        if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
+            return "console";
         return !t || t->kind == TAB_TEXT ? "editor" : t->kind == TAB_IMAGE ? "image" : "preview";
     }
     }
@@ -3366,15 +3777,37 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "ghost", true, mods, key))
         return true;
+    // A recording takes Enter and Escape.
+    if (voice_listening(app) && dispatch_in(app, "voice", true, mods, key)) return true;
     // And a predicted edit, unless its key has something better to do where the cursor is.
     if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
         for (usize i = 0; i < app->keymap.len; i++) {
             const Binding *b = &app->keymap.items[i];
-            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0)
-                continue;
+            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0) continue;
             if (b->action[0] && predict_key_applies(app, b->action, mods))
                 return app_run_action(app, b->action);
             break;
+        }
+    }
+    // A password being typed: only these keys touch it, and nothing reaches a Buffer.
+    if (app->picker.open && app->focus == FOCUS_PICKER && app->picker.kind == PICK_SECRET) {
+        Picker *p = &app->picker;
+        if (key == KEY_BACKSPACE) {
+            if (mods & (MOD_SUPER | MOD_ALT | MOD_CTRL)) p->secret_len = 0;
+            while (p->secret_len && ((u8)p->secret[p->secret_len - 1] & 0xC0) == 0x80)
+                p->secret_len--;
+            if (p->secret_len) p->secret_len--;
+            crypto_wipe(p->secret + p->secret_len, sizeof p->secret - p->secret_len);
+            app->dirty = true;
+            return true;
+        }
+        if (key == KEY_ENTER && !mods) {
+            picker_accept(app);
+            return true;
+        }
+        if (key == KEY_ESCAPE) {
+            picker_close(app);
+            return true;
         }
     }
     const char *context = focus_context(app);
@@ -3384,13 +3817,18 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
         if (mods & MOD_SUPER) return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
     }
+    // A review is excerpts with keys of its own; its comment and filter are fields.
+    if (!strcmp(context, "review")) {
+        if (dispatch_in(app, context, true, mods, key)) return true;
+        context = "excerpts";
+    }
     // Excerpts are an editor with a few keys of their own.
     if (!strcmp(context, "excerpts")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
-    // So is the debug console.
-    if (!strcmp(context, "debug-console")) {
+    // So is the debug console, and a SQL file.
+    if (!strcmp(context, "debug-console") || !strcmp(context, "console")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
@@ -3402,6 +3840,15 @@ void app_type_text(App *app, Str s) {
         outline_type(app, s);
         return;
     }
+    if (app->focus == FOCUS_DATABASE && !app->ctx.open && !app->picker.open) {
+        database_type(app, s);
+        return;
+    }
+    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
+        if (!app->ctx.open && utf8_valid(s)) secret_type(app, s);
+        return;
+    }
+    if (!app->ctx.open && !app->picker.open && containers_type(app, s)) return;
     Tab *term = app_active_tab(app);
     if (app->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL && !app->ctx.open) {
         terminal_text(term, s);
@@ -3414,8 +3861,9 @@ void app_type_text(App *app, Str s) {
         menus_close(app);
         return;
     }
+    if (review_type(app, s)) return;
     editor_set_time(ed, app->now_ns / 1000000);
-    if (app->focus == FOCUS_EDITOR) {
+    if (app->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
         assist_typed(app, s);
     } else
@@ -3603,14 +4051,16 @@ void app_tick(App *app) {
     project_tick(app);
     keycast_tick_app(app);
     if (usage_sample(&app->usage, &app->meter, app->now_ns)) app->dirty = true;
+    telemetry_tick(app);
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
-    if (fs || app->now_ns - last_check_ns > 1000000000ull) {
+    bool git = atomic_exchange(&app->git_changed, false) || fs;
+    if (git || app->now_ns - last_check_ns > 1000000000ull) {
         last_check_ns = app->now_ns;
         check_disk(app);
         check_config_files(app);
         if (fs) start_scan(app);
-        if (fs) git_refresh(app);
+        if (git) git_refresh(app);
     }
     if (app->rescan_wanted && !app->scanning) start_scan(app);
     if (app->now_ns - last_session_ns > 30000000000ull) {
@@ -3636,13 +4086,17 @@ void app_tick(App *app) {
     terminal_tick(app);
     git_tick(app);
     multi_tick(app);
+    review_tick(app);
     project_find_tick(app);
     assist_tick(app);
     debug_tick(app);
     collab_tick(app);
     agent_tick(app);
     predict_tick(app);
+    voice_tick(app);
     ext_tick(app);
+    database_tick(app);
+    containers_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
@@ -3660,6 +4114,7 @@ static void wake_window(void *user) {
 }
 
 void app_init_workspace(App *app, const char *path) {
+    pthread_mutex_init(&app->watch_lock, NULL);
     ArenaMark scratch = scratch_begin(NULL);
     // Built-in grammars, then any the user installed as shared libraries.
     app->languages = registry_new(true);
@@ -3683,6 +4138,9 @@ void app_init_workspace(App *app, const char *path) {
     collab_init(app);
     agent_init(app);
     predict_init(app);
+    voice_init(app);
+    database_init(app);
+    containers_init(app);
     load_settings(app);
     load_keymap(app);
     load_theme(app);
@@ -3761,12 +4219,15 @@ void app_shutdown_workspace(App *app) {
     peer_stop(app);
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);
+    voice_shutdown(app);
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
+    database_shutdown(app);   // after the grids, which give their portals back
+    containers_shutdown(app); // after its tabs, which stopped its engine
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);
@@ -3793,4 +4254,7 @@ void app_shutdown_workspace(App *app) {
     ext_shutdown(app); // after everything that may use a language it brought
     registry_free(app->languages);
     free(app->root);
+    ignore_free(app->watch_exclude); // the watchers are stopped
+    app->watch_exclude = NULL;
+    pthread_mutex_destroy(&app->watch_lock);
 }

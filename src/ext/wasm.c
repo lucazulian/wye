@@ -1491,14 +1491,15 @@ call:
             goto branch;
         }
         case OP_BR:
-        branch: {
-            u32 arity = (u32)(ins->imm >> 32), to = fp + (u32)ins->imm;
-            if (arity && sp - arity != to)
-                memmove(&stack[to], &stack[sp - arity], arity * sizeof(u64));
-            sp = to + arity;
-            pc = ins->a;
-            break;
-        }
+        branch:
+            {
+                u32 arity = (u32)(ins->imm >> 32), to = fp + (u32)ins->imm;
+                if (arity && sp - arity != to)
+                    memmove(&stack[to], &stack[sp - arity], arity * sizeof(u64));
+                sp = to + arity;
+                pc = ins->a;
+                break;
+            }
         case OP_RETURN: {
             u32 n = f->nresults;
             if (n && sp - n != fp) memmove(&stack[fp], &stack[sp - n], n * sizeof(u64));

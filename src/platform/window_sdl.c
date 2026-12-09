@@ -12,13 +12,19 @@
 
 struct Window {
     SDL_Window *sdl;
+#ifdef WYE_METAL
+    SDL_MetalView metal;
+#else
     SDL_GLContext gl;
+#endif
     u32 wake_event;
     u32 timer_event;
     u32 action_event, open_event; // data1: a string to free
     f32 scale;
     SDL_Cursor *cursors[MOUSE_CURSOR_COUNT]; // made when first asked for
     MouseCursor cursor;
+    bool hidden;
+    SDL_AudioStream *audio; // the microphone, while voice input records
 };
 
 static u32 g_action_event;
@@ -90,6 +96,9 @@ Window *window_open(WindowOptions opt) {
         fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
         return NULL;
     }
+#ifdef WYE_METAL
+    SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#else
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MAJOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_MINOR_VERSION, 3);
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_PROFILE_MASK, SDL_GL_CONTEXT_PROFILE_CORE);
@@ -99,9 +108,11 @@ Window *window_open(WindowOptions opt) {
 
     SDL_WindowFlags flags =
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
+#endif
     if (opt.hidden) flags |= SDL_WINDOW_HIDDEN;
     Window *w = calloc(1, sizeof *w);
     ASSERT(w);
+    w->hidden = opt.hidden;
     w->sdl = SDL_CreateWindow(opt.title ? opt.title : "Wye", opt.width, opt.height, flags);
     if (!w->sdl) {
         fprintf(stderr, "wye: cannot create a window: %s\n", SDL_GetError());
@@ -109,6 +120,21 @@ Window *window_open(WindowOptions opt) {
         SDL_Quit();
         return NULL;
     }
+#ifdef WYE_METAL
+    // The view covers the window and is backed by the layer the renderer
+    // draws to; SDL keeps it the size of the window.
+    w->metal = SDL_Metal_CreateView(w->sdl);
+    void *layer = w->metal ? SDL_Metal_GetLayer(w->metal) : NULL;
+    if (!layer) {
+        fprintf(stderr, "wye: cannot create a Metal view: %s\n", SDL_GetError());
+        if (w->metal) SDL_Metal_DestroyView(w->metal);
+        SDL_DestroyWindow(w->sdl);
+        free(w);
+        SDL_Quit();
+        return NULL;
+    }
+    cocoa_layer_set_vsync(layer, opt.vsync);
+#else
     w->gl = SDL_GL_CreateContext(w->sdl);
     if (!w->gl) {
         fprintf(stderr, "wye: cannot create an OpenGL 3.3 context: %s\n", SDL_GetError());
@@ -119,6 +145,7 @@ Window *window_open(WindowOptions opt) {
     }
     SDL_GL_MakeCurrent(w->sdl, w->gl);
     SDL_GL_SetSwapInterval(opt.vsync ? 1 : 0);
+#endif
     u32 base = SDL_RegisterEvents(4);
     w->wake_event = base;
     w->timer_event = base + 1;
@@ -136,9 +163,14 @@ void window_close(Window *w) {
 #ifdef __APPLE__
     SDL_RemoveEventWatch(wheel_watch, NULL);
 #endif
+    window_audio_close(w);
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
         if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
+#ifdef WYE_METAL
+    SDL_Metal_DestroyView(w->metal);
+#else
     SDL_GL_DestroyContext(w->gl);
+#endif
     SDL_DestroyWindow(w->sdl);
     free(w);
     SDL_Quit();
@@ -177,6 +209,9 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         return true;
     case SDL_EVENT_WINDOW_EXPOSED:
         ev->kind = EV_REDRAW;
+        return true;
+    case SDL_EVENT_SYSTEM_THEME_CHANGED:
+        ev->kind = EV_APPEARANCE;
         return true;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -304,8 +339,21 @@ f32 window_refresh_rate(Window *w) {
     return mode && mode->refresh_rate > 1 ? mode->refresh_rate : 60.0f;
 }
 
+void *window_surface(Window *w) {
+#ifdef WYE_METAL
+    return SDL_Metal_GetLayer(w->metal);
+#else
+    UNUSED(w);
+    return NULL;
+#endif
+}
+
 void window_swap(Window *w) {
+#ifdef WYE_METAL
+    UNUSED(w); // the renderer presents its own frames
+#else
     SDL_GL_SwapWindow(w->sdl);
+#endif
 }
 
 void window_set_title(Window *w, const char *title) {
@@ -403,6 +451,34 @@ static void SDLCALL dialog_done(void *userdata, const char *const *files, int fi
 
 static bool is_hidden(Window *w) {
     return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_HIDDEN) != 0;
+}
+
+bool window_has_focus(Window *w) {
+    return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_INPUT_FOCUS) != 0;
+}
+
+bool window_dark_appearance(Window *w) {
+    UNUSED(w);
+    return SDL_GetSystemTheme() != SDL_SYSTEM_THEME_LIGHT;
+}
+
+void window_notify(Window *w, const char *title, const char *body) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    // One bounce of the Dock icon; "until focused" would bounce without end.
+    SDL_FlashWindow(w->sdl, SDL_FLASH_BRIEFLY);
+    cocoa_notify(title, body);
+#else
+    UNUSED(title), UNUSED(body);
+    SDL_FlashWindow(w->sdl, SDL_FLASH_UNTIL_FOCUSED);
+#endif
+}
+
+void window_beep(Window *w) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    cocoa_beep();
+#endif
 }
 
 void window_open_dialog(Window *w, bool folder, const char *start_dir) {
@@ -522,6 +598,45 @@ void window_reveal(Window *w, const char *path) {
     snprintf(url, sizeof url, "file://%s", dir);
     SDL_OpenURL(url);
 #endif
+}
+
+bool window_audio_open(Window *w, u32 rate, char *error, usize cap) {
+    if (w->audio) return true;
+    if (w->hidden) {
+        snprintf(error, cap, "a hidden window does not record");
+        return false;
+    }
+    // Audio is started on first use: an editor that never records never opens a device.
+    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
+        snprintf(error, cap, "no audio: %s", SDL_GetError());
+        return false;
+    }
+    // SDL converts whatever the device gives (often 48 kHz stereo float) to this.
+    SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 1, .freq = (int)rate};
+    w->audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
+    if (!w->audio) {
+        snprintf(error, cap, "cannot open the microphone: %s", SDL_GetError());
+        return false;
+    }
+    if (!SDL_ResumeAudioStreamDevice(w->audio)) {
+        snprintf(error, cap, "cannot start the microphone: %s", SDL_GetError());
+        SDL_DestroyAudioStream(w->audio);
+        w->audio = NULL;
+        return false;
+    }
+    return true;
+}
+
+usize window_audio_read(Window *w, i16 *out, usize cap) {
+    if (!w->audio || !cap) return 0;
+    int n = SDL_GetAudioStreamData(w->audio, out, (int)MIN(cap, (usize)1 << 20) * 2);
+    return n > 0 ? (usize)n / 2 : 0;
+}
+
+void window_audio_close(Window *w) {
+    if (!w->audio) return;
+    SDL_DestroyAudioStream(w->audio); // closes the device it opened
+    w->audio = NULL;
 }
 
 bool clipboard_set(Str text) {

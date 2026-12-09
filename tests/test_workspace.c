@@ -139,8 +139,8 @@ TEST(project_scan_added_folders) {
     const char *tmp = getenv("TMPDIR");
     char *base =
         str_cstr(a, str_fmt(a, "%s/wye-mounts-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
-    const char *dirs[] = {"",       "/app",   "/app/lib", "/app/src",
-                          "/lib",   "/lib/x", "/other",   "/other/lib"};
+    const char *dirs[] = {"",     "/app",   "/app/lib", "/app/src",
+                          "/lib", "/lib/x", "/other",   "/other/lib"};
     for (usize i = 0; i < ARRAY_LEN(dirs); i++)
         mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
     write_file(a, base, "app/src/main.c", "x");
@@ -152,14 +152,15 @@ TEST(project_scan_added_folders) {
     char *folders[] = {str_cstr(a, str_fmt(a, "%s/lib", base)),
                        str_cstr(a, str_fmt(a, "%s/missing", base)),
                        str_cstr(a, str_fmt(a, "%s/other/lib", base))};
-    ProjectSnapshot *snap = project_scan_folders(root, folders, 3);
+    ProjectSnapshot *snap =
+        project_scan_folders(root, folders, 3, S(PROJECT_DEFAULT_EXCLUSIONS), S(""));
     CHECK(snap != NULL);
     if (!snap) return;
     // "lib" is taken by the project's own folder: the added ones get " 2" and " 3".
     // The project folder is a row of its own (an empty path), its entries one level down.
-    static const char *expected[] = {"",           "lib",   "src",     "src/main.c",
-                                     "lib 2",      "lib 2/.gitignore", "lib 2/util.c",
-                                     "lib 3",      "lib 3/b.c"};
+    static const char *expected[] = {
+        "",      "lib",      "src", "src/main.c", "lib 2", "lib 2/.gitignore", "lib 2/util.c",
+        "lib 3", "lib 3/b.c"};
     CHECK_EQ(snap->count, ARRAY_LEN(expected));
     for (u32 i = 0; i < snap->count && i < ARRAY_LEN(expected); i++)
         CHECK_STR(snap->entries[i].path, str_from_cstr(expected[i]));
@@ -190,6 +191,72 @@ TEST(project_scan_added_folders) {
     CHECK_STR(project_rel_path(snap, root, a, S("/elsewhere/c.c")), S("/elsewhere/c.c"));
     CHECK_STR(project_rel_path(snap, root, a, str_fmt(a, "%s/libx/c.c", base)),
               str_fmt(a, "%s/libx/c.c", base));
+    project_snapshot_free(snap);
+
+    char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", base));
+    CHECK_EQ(system(cmd), 0);
+    arena_free(a);
+}
+
+TEST(project_scan_exclusions) {
+    Arena *a = arena_new(0);
+    const char *tmp = getenv("TMPDIR");
+    char *base =
+        str_cstr(a, str_fmt(a, "%s/wye-exclude-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    const char *dirs[] = {"",         "/app",         "/app/.git", "/app/.jj",
+                          "/app/src", "/app/src/.hg", "/app/out",  "/app/src/out",
+                          "/extra",   "/extra/.svn"};
+    for (usize i = 0; i < ARRAY_LEN(dirs); i++)
+        mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
+    write_file(a, base, "app/.git/HEAD", "x");
+    write_file(a, base, "app/.jj/repo", "x");
+    write_file(a, base, "app/.DS_Store", "x");
+    write_file(a, base, "app/src/.hg/store", "x");
+    write_file(a, base, "app/src/Thumbs.db", "x");
+    write_file(a, base, "app/src/main.c", "x");
+    write_file(a, base, "app/out/a.bin", "x");
+    write_file(a, base, "app/src/out/b.bin", "x");
+    // A .gitignore cannot bring back what the exclusions leave out.
+    write_file(a, base, "app/.gitignore", "!.jj/\n!out/\n");
+    write_file(a, base, "extra/.svn/entries", "x");
+    write_file(a, base, "extra/e.c", "x");
+    char *root = str_cstr(a, str_fmt(a, "%s/app", base));
+    char *folders[] = {str_cstr(a, str_fmt(a, "%s/extra", base))};
+
+    // The default list: version control folders and system files, at any depth.
+    ProjectSnapshot *snap = project_scan(root);
+    CHECK(snap != NULL);
+    if (!snap) return;
+    static const char *defaults[] = {"out",           "out/a.bin",  "src",       "src/out",
+                                     "src/out/b.bin", "src/main.c", ".gitignore"};
+    CHECK_EQ(snap->count, ARRAY_LEN(defaults));
+    for (u32 i = 0; i < snap->count && i < ARRAY_LEN(defaults); i++)
+        CHECK_STR(snap->entries[i].path, str_from_cstr(defaults[i]));
+    project_snapshot_free(snap);
+
+    // A list of one's own replaces the default; it applies to added folders as well.
+    snap = project_scan_folders(root, folders, 1, S("/out\n.svn\n**/.git\n"), S(""));
+    CHECK(snap != NULL);
+    if (!snap) return;
+    static const char *own[] = {"",           ".jj",           ".jj/repo",  "src",
+                                "src/.hg",    "src/.hg/store", "src/out",   "src/out/b.bin",
+                                "src/main.c", "src/Thumbs.db", ".DS_Store", ".gitignore",
+                                "extra",      "extra/e.c"};
+    CHECK_EQ(snap->count, ARRAY_LEN(own));
+    for (u32 i = 0; i < snap->count && i < ARRAY_LEN(own); i++)
+        CHECK_STR(snap->entries[i].path, str_from_cstr(own[i]));
+    project_snapshot_free(snap);
+
+    // An empty list hides nothing but what .gitignore says.
+    snap = project_scan_folders(root, NULL, 0, S(""), S(""));
+    CHECK(snap != NULL);
+    if (!snap) return;
+    bool git = false, store = false;
+    for (u32 i = 0; i < snap->count; i++) {
+        git |= str_eq(snap->entries[i].path, S(".git/HEAD"));
+        store |= str_eq(snap->entries[i].path, S(".DS_Store"));
+    }
+    CHECK(git && store);
     project_snapshot_free(snap);
 
     char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", base));
@@ -273,6 +340,68 @@ TEST(keycast_bubbles_group_and_fade) {
     CHECK(keycast_click(&k, &s, t, KC_CMD, 1));
 }
 
+TEST(config_telemetry_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    // Off unless asked for; the status bar button and hang reports are ready for when it is.
+    CHECK(!s.telemetry.metrics && !s.telemetry.diagnostics);
+    CHECK(s.telemetry.status_bar);
+    CHECK_EQ(s.telemetry.hang_ms, 2000);
+    CHECK(settings_load(&s, S("{\"telemetry\": true}"), a, &err));
+    CHECK(s.telemetry.metrics && s.telemetry.diagnostics);
+    CHECK(settings_load(&s,
+                        S("{\"telemetry\": {\"diagnostics\": false, \"hang_ms\": 5, "
+                          "\"status_bar\": false}}"),
+                        a, &err));
+    CHECK(s.telemetry.metrics && !s.telemetry.diagnostics && !s.telemetry.status_bar);
+    CHECK_EQ(s.telemetry.hang_ms, 100); // clamped
+    CHECK(settings_load(&s, S("{\"telemetry\": {\"hang_ms\": 0}}"), a, &err));
+    CHECK_EQ(s.telemetry.hang_ms, 0); // no hang reports
+    CHECK(
+        settings_load(&s, S("{\"telemetry\": {\"hang_ms\": 99999999, \"metrics\": 1}}"), a, &err));
+    CHECK_EQ(s.telemetry.hang_ms, 600000);
+    CHECK(s.telemetry.metrics); // a value that is not a boolean is ignored
+    arena_free(a);
+}
+
+TEST(config_containers_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(!s.containers.host[0] && s.containers.stats && s.containers.show_stopped);
+    CHECK_EQ(s.containers.stats_interval_ms, 2000);
+    CHECK_EQ(s.containers.actions, CONTAINER_ACTIONS_ALL);
+    CHECK_EQ(s.containers.mask_count, 8);
+    CHECK_STR(str_from_cstr(s.containers.mask_env[0]), S("PASSWORD"));
+    CHECK(settings_load(&s,
+                        S("{\"containers\": {\"host\": \"unix:///tmp/d.sock\", \"stats\": false, "
+                          "\"stats_interval_ms\": 5, \"actions\": \"project\", "
+                          "\"show_stopped\": false, \"mask_env\": [\"PIN\", 3, \"\"]}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.containers.host), S("unix:///tmp/d.sock"));
+    CHECK(!s.containers.stats && !s.containers.show_stopped && !s.containers.host_refused);
+    CHECK_EQ(s.containers.stats_interval_ms, 1000); // clamped
+    CHECK_EQ(s.containers.actions, CONTAINER_ACTIONS_PROJECT);
+    CHECK_EQ(s.containers.mask_count, 1);
+    CHECK_STR(str_from_cstr(s.containers.mask_env[0]), S("PIN"));
+    // A host over the network is refused and the previous one kept; an unknown "actions" is
+    // the most careful one.
+    CHECK(settings_load(&s,
+                        S("{\"containers\": {\"host\": \"tcp://10.0.0.1:2375\", "
+                          "\"stats_interval_ms\": 999999, \"actions\": \"some\"}}"),
+                        a, &err));
+    CHECK(s.containers.host_refused);
+    CHECK_STR(str_from_cstr(s.containers.host), S("unix:///tmp/d.sock"));
+    CHECK_EQ(s.containers.stats_interval_ms, 30000);
+    CHECK_EQ(s.containers.actions, CONTAINER_ACTIONS_NONE);
+    CHECK(settings_load(&s, S("{\"containers\": {\"host\": \"\"}}"), a, &err));
+    CHECK(!s.containers.host[0] && !s.containers.host_refused);
+    arena_free(a);
+}
+
 TEST(config_keystrokes_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -293,6 +422,15 @@ TEST(config_keystrokes_settings) {
     CHECK(s.keystrokes.font_size == 96 && s.keystrokes.fade_delay == 3);
     CHECK_EQ(s.keystrokes.background, 0x20408080u);
     CHECK_EQ(s.keystrokes.text, 0xffff00ffu);
+    // The font is a name or a path, as the editor's; a value that is not a string is ignored,
+    // and an empty one goes back to the built-in choice.
+    CHECK_EQ(s.keystrokes.font[0], 0);
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": \"Avenir Next\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.keystrokes.font), S("Avenir Next"));
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": 3}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.keystrokes.font), S("Avenir Next"));
+    CHECK(settings_load(&s, S("{\"keystrokes\": {\"font\": \"\"}}"), a, &err));
+    CHECK_EQ(s.keystrokes.font[0], 0);
     arena_free(a);
 }
 
@@ -313,7 +451,24 @@ TEST(config_settings_example_parses) {
     CHECK(s.keystrokes.keystroke_delay == k.keystroke_delay);
     CHECK_EQ(s.keystrokes.background, k.background);
     CHECK_EQ(s.keystrokes.text, k.text);
+    CHECK_STR(str_from_cstr(s.keystrokes.font), str_from_cstr(k.font));
     CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
+    // The example shows the default list whole.
+    CHECK_STR(str_from_cstr(s.file_scan_exclusions), S(PROJECT_DEFAULT_EXCLUSIONS));
+    // And the defaults of the gutter, scrolling, tabs, terminals and the theme.
+    Settings d;
+    settings_default(&d);
+    CHECK(s.relative_line_numbers == d.relative_line_numbers && s.line_numbers);
+    CHECK(s.min_line_number_digits == d.min_line_number_digits);
+    CHECK(s.gutter_folds && s.gutter_runnables && s.git_gutter);
+    CHECK(s.vertical_scroll_margin == d.vertical_scroll_margin);
+    CHECK(s.horizontal_scroll_margin == d.horizontal_scroll_margin);
+    CHECK(s.scroll_beyond_last_line == d.scroll_beyond_last_line);
+    CHECK(s.scrollbar_show == d.scrollbar_show && s.tab_close_position == d.tab_close_position);
+    CHECK(s.terminal_cursor == d.terminal_cursor);
+    CHECK(s.terminal_scrollback == d.terminal_scrollback);
+    CHECK(s.theme_mode == THEME_MODE_FIXED);
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, false)), S("wye-dark"));
     arena_free(a);
 }
 
@@ -328,6 +483,199 @@ TEST(config_settings_breadcrumbs_sticky) {
     arena_free(a);
 }
 
+// The parts of the window with settings of their own.
+TEST(config_settings_areas) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_indicator == TAB_INDICATOR_TOP);
+    CHECK(s.border_width == 1 && s.inactive_pane_opacity == 1 && s.active_pane_border == 0);
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_ALL && s.show_wrap_guides);
+    CHECK(!s.tab_font.font[0] && s.tab_font.size == 0 && s.wrap_guide_count == 0);
+    CHECK(settings_load(&s,
+                        S("{\"tabs\": {\"font\": \"Inter\", \"font_size\": 99, \"file_icons\": "
+                          "true, \"git_status\": true, \"close_button\": \"hover\","
+                          " \"indicator\": \"bottom\"},"
+                          " \"file_tree\": {\"font_size\": 12, \"indent_size\": 50,"
+                          " \"indent_guides\": false},"
+                          " \"status_bar\": {\"show\": false, \"font\": \"Menlo\"},"
+                          " \"terminal\": {\"font\": \"Iosevka\", \"font_size\": 2,"
+                          " \"line_height\": 1.2},"
+                          " \"active_pane_modifiers\": {\"border_size\": 2,"
+                          " \"inactive_opacity\": 0},"
+                          " \"ui\": {\"border_width\": 0},"
+                          " \"wrap_guides\": [80, 0, 120, \"x\"],"
+                          " \"current_line_highlight\": \"gutter\"}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.tab_font.font), S("Inter"));
+    CHECK(s.tab_font.size == 48); // clamped
+    CHECK(s.tab_icons && s.tab_git_status);
+    CHECK(s.tab_close_button == TAB_CLOSE_HOVER && s.tab_indicator == TAB_INDICATOR_BOTTOM);
+    CHECK(s.tree_font.size == 12 && s.tree_indent == 40 && !s.tree_indent_guides);
+    CHECK(!s.show_status_bar);
+    CHECK_STR(str_from_cstr(s.status_font.font), S("Menlo"));
+    CHECK_STR(str_from_cstr(s.terminal_font.font), S("Iosevka"));
+    CHECK(s.terminal_font.size == 6 && s.terminal_line_height == 1.2f);
+    CHECK(s.active_pane_border == 2 && s.inactive_pane_opacity == 0.2f);
+    CHECK(s.border_width == 0);
+    CHECK_EQ(s.wrap_guide_count, 2); // only columns from 1 to 1000
+    CHECK(s.wrap_guides[0] == 80 && s.wrap_guides[1] == 120);
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_GUTTER);
+    // Unknown names keep what was there; the older boolean still works.
+    CHECK(settings_load(&s,
+                        S("{\"tabs\": {\"close_button\": \"never\", \"font_size\": 0},"
+                          " \"current_line_highlight\": \"some\"}"),
+                        a, &err));
+    CHECK(s.tab_close_button == TAB_CLOSE_HOVER && s.tab_font.size == 0);
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_GUTTER);
+    CHECK(settings_load(&s, S("{\"highlight_current_line\": true}"), a, &err));
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_ALL);
+    CHECK(settings_load(&s, S("{\"highlight_current_line\": false}"), a, &err));
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_GUTTER);
+    CHECK(settings_load(&s,
+                        S("{\"highlight_current_line\": false,"
+                          " \"current_line_highlight\": \"none\"}"),
+                        a, &err));
+    CHECK(s.current_line_highlight == LINE_HIGHLIGHT_NONE);
+    CHECK(settings_load(&s, S("{\"wrap_guides\": []}"), a, &err));
+    CHECK_EQ(s.wrap_guide_count, 0);
+    arena_free(a);
+}
+
+// The gutter, scrolling, the scroll bars, the tabs' cross and terminals.
+TEST(config_settings_gutter_scroll) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.line_numbers && !s.relative_line_numbers && s.min_line_number_digits == 3);
+    CHECK(s.gutter_folds && s.gutter_runnables && s.git_gutter);
+    CHECK(s.vertical_scroll_margin == 3 && s.horizontal_scroll_margin == 4);
+    CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_ONE_PAGE);
+    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.show_tab_bar);
+    CHECK(s.tab_close_position == TAB_CLOSE_RIGHT);
+    CHECK(s.terminal_cursor == TERM_CURSOR_BLOCK && s.terminal_scrollback == 10000);
+    CHECK(settings_load(&s,
+                        S("{\"relative_line_numbers\": true, \"line_numbers\": true,"
+                          " \"gutter\": {\"line_numbers\": false, \"folds\": false,"
+                          " \"runnables\": false, \"min_line_number_digits\": 40},"
+                          " \"git\": {\"git_gutter\": \"hide\"},"
+                          " \"vertical_scroll_margin\": 99, \"horizontal_scroll_margin\": 7,"
+                          " \"scroll_beyond_last_line\": \"off\","
+                          " \"scrollbar\": {\"show\": \"never\"},"
+                          " \"tab_bar\": {\"show\": false},"
+                          " \"tabs\": {\"close_position\": \"left\"},"
+                          " \"terminal\": {\"cursor_shape\": \"hollow\","
+                          " \"max_scroll_history_lines\": 500000}}"),
+                        a, &err));
+    CHECK(s.relative_line_numbers && !s.line_numbers); // "gutter" wins
+    CHECK(!s.gutter_folds && !s.gutter_runnables && !s.git_gutter);
+    CHECK_EQ(s.min_line_number_digits, 10); // clamped
+    CHECK(s.vertical_scroll_margin == 32 && s.horizontal_scroll_margin == 7);
+    CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_OFF);
+    CHECK(s.scrollbar_show == SCROLLBAR_NEVER && !s.show_tab_bar);
+    CHECK(s.tab_close_position == TAB_CLOSE_LEFT);
+    CHECK(s.terminal_cursor == TERM_CURSOR_HOLLOW && s.terminal_scrollback == 100000);
+    // The other values; unknown names keep what was there.
+    CHECK(settings_load(&s,
+                        S("{\"scrollbar\": {\"show\": \"always\"},"
+                          " \"scroll_beyond_last_line\": \"vertical_scroll_margin\","
+                          " \"git\": {\"git_gutter\": \"tracked_files\"},"
+                          " \"tabs\": {\"close_position\": \"middle\"},"
+                          " \"terminal\": {\"cursor_shape\": \"star\"}}"),
+                        a, &err));
+    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.git_gutter);
+    CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_MARGIN);
+    CHECK(s.tab_close_position == TAB_CLOSE_LEFT && s.terminal_cursor == TERM_CURSOR_HOLLOW);
+    arena_free(a);
+}
+
+// "theme" by name, or a light and a dark one chosen by a mode.
+TEST(config_settings_theme_mode) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.theme_mode == THEME_MODE_FIXED);
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, false)), S("wye-dark"));
+    CHECK(settings_load(&s, S("{\"theme\": {\"dark\": \"night\"}}"), a, &err));
+    CHECK(s.theme_mode == THEME_MODE_SYSTEM); // the default mode
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, true)), S("night"));
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, false)), S("wye-light"));
+    CHECK(settings_load(&s, S("{\"theme\": {\"mode\": \"light\", \"light\": \"day\"}}"), a, &err));
+    CHECK(s.theme_mode == THEME_MODE_LIGHT);
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, true)), S("day"));
+    CHECK(settings_load(&s, S("{\"theme\": {\"mode\": \"dark\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, false)), S("night"));
+    // A name again: the mode goes.
+    CHECK(settings_load(&s, S("{\"theme\": \"solar\"}"), a, &err));
+    CHECK(s.theme_mode == THEME_MODE_FIXED);
+    CHECK_STR(str_from_cstr(settings_theme_name(&s, true)), S("solar"));
+    arena_free(a);
+}
+
+// A derived color follows the color it comes from until the theme names it.
+TEST(config_theme_derived) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    CHECK_EQ(t.colors[THEME_tab_bar], t.colors[THEME_tab_inactive]);
+    CHECK_EQ(t.colors[THEME_pane_divider], t.colors[THEME_panel_border]);
+    CHECK_EQ(t.colors[THEME_terminal_ansi_bright_red], t.colors[THEME_bad]);
+    // At 75% of the parent's opacity.
+    CHECK_EQ(t.colors[THEME_whitespace] >> 8, t.colors[THEME_dim] >> 8);
+    CHECK_EQ(t.colors[THEME_whitespace] & 0xff, 0xffu * 75 / 100);
+    CHECK_EQ(theme_color_parent(THEME_tab_bar), THEME_tab_inactive);
+    CHECK_EQ(theme_color_parent(THEME_background), THEME_COLOR_COUNT);
+    // A theme that changes a parent changes its children, but not what it names itself.
+    CHECK(theme_load(&t,
+                     S("{\"colors\": {\"panel_border\": \"#010203\", \"bad\": \"#ff0000\","
+                       " \"sidebar_border\": \"#0a0b0c\"}}"),
+                     a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_pane_divider], 0x010203ffu);
+    CHECK_EQ(t.colors[THEME_popup_border], 0x010203ffu);
+    CHECK_EQ(t.colors[THEME_sidebar_border], 0x0a0b0cffu);
+    CHECK_EQ(t.colors[THEME_terminal_ansi_red], 0xff0000ffu);
+    CHECK_EQ(t.colors[THEME_terminal_ansi_bright_red], 0xff0000ffu);
+    // An override of a derived color by name, through a chain.
+    JsonValue *over = json_parse(a, S("{\"terminal_ansi_red\": \"#00ff00\"}"), NULL);
+    CHECK(theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_terminal_ansi_red], 0x00ff00ffu);
+    CHECK_EQ(t.colors[THEME_terminal_ansi_bright_red], 0x00ff00ffu);
+    CHECK_STR(str_from_cstr(theme_color_name(THEME_tab_bar)), S("tab_bar"));
+    arena_free(a);
+}
+
+TEST(config_settings_review) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_STR(str_from_cstr(s.review.base), S("head"));
+    CHECK(s.review.context == 3 && s.review.word_diff && s.review.collapse_reviewed);
+    CHECK(s.review.file_list && s.review.comments && !s.review.guide);
+    CHECK(!s.review.ignore_whitespace && !s.review.base_branch[0]);
+    CHECK(settings_load(&s,
+                        S("{\"review\": {\"base\": \"merge-base\", \"base_branch\": \"develop\","
+                          " \"context\": 99, \"word_diff\": false, \"ignore_whitespace\": true,"
+                          " \"guide\": true, \"comments\": false}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
+    CHECK_STR(str_from_cstr(s.review.base_branch), S("develop"));
+    CHECK_EQ(s.review.context, 20);
+    CHECK(!s.review.word_diff && s.review.ignore_whitespace && s.review.guide);
+    CHECK(!s.review.comments && s.review.file_list);
+    // Values of the wrong type keep what was there.
+    CHECK(settings_load(&s, S("{\"review\": {\"base\": 7, \"context\": \"x\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
+    CHECK_EQ(s.review.context, 20);
+    arena_free(a);
+}
+
 TEST(config_settings_whitespace_on_save) {
     Arena *a = arena_new(0);
     Str err = {0};
@@ -339,6 +687,99 @@ TEST(config_settings_whitespace_on_save) {
                           " \"ensure_final_newline_on_save\": true}"),
                         a, &err));
     CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
+    arena_free(a);
+}
+
+TEST(config_settings_file_scan_exclusions) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_STR(str_from_cstr(s.file_scan_exclusions), S(PROJECT_DEFAULT_EXCLUSIONS));
+    // The list replaces the default; what is not a pattern is skipped.
+    CHECK(settings_load(&s,
+                        S("{\"file_scan_exclusions\": [\"**/.git\", 3, \"\", \"a\\nb\","
+                          " \"node_modules/\"]}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.file_scan_exclusions), S("**/.git\nnode_modules/\n"));
+    // Anything but a list keeps the previous value.
+    CHECK(settings_load(&s, S("{\"file_scan_exclusions\": \"**/.git\"}"), a, &err));
+    CHECK_STR(str_from_cstr(s.file_scan_exclusions), S("**/.git\nnode_modules/\n"));
+    CHECK(settings_load(&s, S("{\"file_scan_exclusions\": []}"), a, &err));
+    CHECK_STR(str_from_cstr(s.file_scan_exclusions), S(""));
+    // Patterns that do not fit are dropped whole, never cut.
+    Str many = S("{\"file_scan_exclusions\": [");
+    for (int i = 0; i < 400; i++)
+        many = str_fmt(a, "%.*s%s\"**/folder-%03d\"", STR_ARG(many), i ? ", " : "", i);
+    many = str_fmt(a, "%.*s]}", STR_ARG(many));
+    CHECK(settings_load(&s, many, a, &err));
+    Str list = str_from_cstr(s.file_scan_exclusions);
+    CHECK(list.len > 0 && list.len < sizeof s.file_scan_exclusions);
+    CHECK(str_ends_with(list, S("\n")));
+    CHECK(str_starts_with(list, S("**/folder-000\n")));
+    arena_free(a);
+}
+
+TEST(project_scan_inclusions) {
+    Arena *a = arena_new(0);
+    const char *tmp = getenv("TMPDIR");
+    char *base =
+        str_cstr(a, str_fmt(a, "%s/wye-include-%d", tmp && *tmp ? tmp : "/tmp", (int)getpid()));
+    const char *dirs[] = {"", "/.git", "/build", "/build/gen", "/logs", "/src", "/src/.jj"};
+    for (usize i = 0; i < ARRAY_LEN(dirs); i++)
+        mkdir(str_cstr(a, str_fmt(a, "%s%s", base, dirs[i])), 0755);
+    write_file(a, base, ".gitignore", ".env*\nbuild/\nlogs/\n*.o\n.jj/\n");
+    write_file(a, base, ".env", "x");
+    write_file(a, base, ".env.local", "x");
+    write_file(a, base, ".git/HEAD", "x");
+    write_file(a, base, "build/a.o", "x");
+    write_file(a, base, "build/gen/b.h", "x");
+    write_file(a, base, "logs/today.log", "x");
+    write_file(a, base, "src/main.c", "x");
+    write_file(a, base, "src/.jj/repo", "x");
+
+    // Inclusions bring back what .gitignore hides, at any depth; a folder only
+    // when it is included itself, and then each path in it is judged on its
+    // own. Exclusions still win.
+    ProjectSnapshot *snap = project_scan_folders(base, NULL, 0, S("**/.git\n.jj/\n"),
+                                                 S(".env*\n/build\n**/.git\n.jj\n"));
+    CHECK(snap != NULL);
+    if (!snap) return;
+    static const char *want[] = {"build",      "build/gen", "build/gen/b.h", "src",
+                                 "src/main.c", ".env",      ".env.local",    ".gitignore"};
+    CHECK_EQ(snap->count, ARRAY_LEN(want));
+    for (u32 i = 0; i < snap->count && i < ARRAY_LEN(want); i++)
+        CHECK_STR(snap->entries[i].path, str_from_cstr(want[i]));
+    project_snapshot_free(snap);
+
+    // No inclusions: only .gitignore decides.
+    snap = project_scan_folders(base, NULL, 0, S("**/.git\n"), S(""));
+    CHECK(snap != NULL);
+    if (!snap) return;
+    static const char *plain[] = {"src", "src/main.c", ".gitignore"};
+    CHECK_EQ(snap->count, ARRAY_LEN(plain));
+    for (u32 i = 0; i < snap->count && i < ARRAY_LEN(plain); i++)
+        CHECK_STR(snap->entries[i].path, str_from_cstr(plain[i]));
+    project_snapshot_free(snap);
+
+    char *cmd = str_cstr(a, str_fmt(a, "rm -rf '%s'", base));
+    CHECK_EQ(system(cmd), 0);
+    arena_free(a);
+}
+
+TEST(config_settings_file_scan_inclusions) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_STR(str_from_cstr(s.file_scan_inclusions), S(""));
+    CHECK(settings_load(&s, S("{\"file_scan_inclusions\": [\".env*\", 1, \"build/gen/\"]}"), a,
+                        &err));
+    CHECK_STR(str_from_cstr(s.file_scan_inclusions), S(".env*\nbuild/gen/\n"));
+    CHECK(settings_load(&s, S("{\"file_scan_inclusions\": null}"), a, &err));
+    CHECK_STR(str_from_cstr(s.file_scan_inclusions), S(".env*\nbuild/gen/\n"));
+    CHECK(settings_load(&s, S("{\"file_scan_inclusions\": []}"), a, &err));
+    CHECK_STR(str_from_cstr(s.file_scan_inclusions), S(""));
     arena_free(a);
 }
 
@@ -402,6 +843,35 @@ TEST(config_settings_keymap_theme) {
     CHECK(!theme_load(&t, S("{\"styles\": {\"syn_keyword\": \"loud\"}}"), a, &err));
     CHECK(!theme_load(&t, S("{\"name\": \"x\"}"), a, &err));
 
+    // theme_overrides: a part for every theme, and a part per theme name with the colors
+    // written directly in it. Only the active theme's part applies.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    JsonValue *over = json_parse(a,
+                                 S("{\"colors\": {\"cursor\": \"#010203\"},"
+                                   " \"wye-dark\": {\"dim\": \"#dcdcdc\", \"cursor\": \"#0a0b0c\","
+                                   " \"styles\": {\"syn_comment\": \"italic\"}},"
+                                   " \"wye-light\": {\"dim\": \"#808080\"}}"),
+                                 NULL);
+    CHECK(theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], 0xdcdcdcffu);
+    CHECK_EQ(t.colors[THEME_cursor], 0x0a0b0cffu); // the theme's part wins
+    CHECK_EQ(t.styles[THEME_syn_comment], THEME_STYLE_SET | THEME_STYLE_ITALIC);
+    CHECK(theme_builtin(&t, S("wye-light")));
+    CHECK(theme_apply_overrides(&t, over, S("wye-light"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], 0x808080ffu);
+    CHECK_EQ(t.colors[THEME_cursor], 0x010203ffu);
+    // A theme without a part of its own gets only the common one.
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    u32 dim = t.colors[THEME_dim];
+    CHECK(theme_apply_overrides(&t, over, S("dusk"), a, &err));
+    CHECK_EQ(t.colors[THEME_dim], dim);
+    // One bad value, even in another theme's part, leaves everything as it was.
+    keep = t;
+    over = json_parse(a, S("{\"wye-dark\": {\"dim\": \"#111\"}, \"dusk\": {\"text\": \"red\"}}"),
+                      NULL);
+    CHECK(!theme_apply_overrides(&t, over, S("wye-dark"), a, &err));
+    CHECK(memcmp(&keep, &t, sizeof t) == 0);
+
     // The look: fonts, cursor, sidebar, metrics.
     Settings look;
     settings_default(&look);
@@ -421,14 +891,16 @@ TEST(config_settings_keymap_theme) {
     CHECK(look.cursor_shape == CURSOR_BLOCK && !look.cursor_blink);
     CHECK(look.sidebar_right && !look.line_numbers);
     // Where each panel goes; unknown sides and panels leave the default.
-    CHECK(look.panel_dock[PANEL_GIT] == DOCK_DEFAULT && look.panel_dock[PANEL_TERMINAL] == DOCK_DEFAULT);
+    CHECK(look.panel_dock[PANEL_GIT] == DOCK_DEFAULT &&
+          look.panel_dock[PANEL_TERMINAL] == DOCK_DEFAULT);
     CHECK(settings_load(&look,
                         S("{\"panel_positions\": {\"git\": \"right\", \"agent\": \"top\","
                           " \"terminal\": \"left\", \"debug\": \"down\", \"files\": \"middle\","
                           " \"nope\": \"left\"}}"),
                         a, &err));
     CHECK(look.panel_dock[PANEL_GIT] == DOCK_RIGHT && look.panel_dock[PANEL_AGENT] == DOCK_TOP);
-    CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT && look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
+    CHECK(look.panel_dock[PANEL_TERMINAL] == DOCK_LEFT &&
+          look.panel_dock[PANEL_DEBUG] == DOCK_BOTTOM);
     CHECK(look.panel_dock[PANEL_FILES] == DOCK_DEFAULT);
     CHECK(settings_load(&look, S("{\"panel_positions\": {\"outline\": \"right\"}}"), a, &err));
     CHECK(look.panel_dock[PANEL_OUTLINE] == DOCK_RIGHT);
@@ -436,7 +908,8 @@ TEST(config_settings_keymap_theme) {
     CHECK(!look.scroll_invert_vertical && !look.scroll_invert_horizontal);
     CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true}}"), a, &err));
     CHECK(look.scroll_invert_vertical && look.scroll_invert_horizontal);
-    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true, \"invert_horizontal\": false}}"), a, &err));
+    CHECK(settings_load(&look, S("{\"scroll\": {\"invert\": true, \"invert_horizontal\": false}}"),
+                        a, &err));
     CHECK(look.scroll_invert_vertical && !look.scroll_invert_horizontal);
     CHECK(look.ui_row_padding == 8 && look.ui_radius == 0);
     // Marks for blank characters: off by default, a mode by name, true for all.

@@ -10,7 +10,7 @@
 
 static const char *const k_sweep_tokens[] = {"<|file_sep|>", "<|endoftext|>", "<|im_start|>",
                                              "<|im_end|>"};
-static const char *const k_zeta_tokens[] = {"<[fim-suffix]>", "<[fim-prefix]>", "<[fim-middle]>",
+static const char *const k_zeta_tokens[] = {"<[fim-suffix]>", "<[fim-prefix]>",  "<[fim-middle]>",
                                             "<|marker_",      "<|user_cursor|>", "<filename>",
                                             "<[begin"};
 #define ZETA_CURSOR "<|user_cursor|>"
@@ -32,9 +32,9 @@ const char *predict_format_name(PredictFormat f) {
 }
 
 const char *predict_verdict_name(PredictVerdict v) {
-    static const char *const names[] = {"ok",           "cut short",     "not UTF-8",
-                                        "special token", "bad format",    "no change",
-                                        "only blanks",   "undoes typing", "too many lines"};
+    static const char *const names[] = {
+        "ok",        "cut short",   "not UTF-8",     "special token", "bad format",
+        "no change", "only blanks", "undoes typing", "too many lines"};
     return (usize)v < ARRAY_LEN(names) ? names[v] : "?";
 }
 
@@ -406,8 +406,8 @@ void predict_diff(Arena *arena, Str old_text, Str new_text, Replacement **out, u
 }
 
 static Str rstrip(Str s) {
-    while (s.len && (s.ptr[s.len - 1] == ' ' || s.ptr[s.len - 1] == '\t' ||
-                     s.ptr[s.len - 1] == '\r'))
+    while (s.len &&
+           (s.ptr[s.len - 1] == ' ' || s.ptr[s.len - 1] == '\t' || s.ptr[s.len - 1] == '\r'))
         s.len--;
     return s;
 }
@@ -420,7 +420,8 @@ static bool only_blanks_differ(Str a, Str b) {
     while (la.len && rstrip(la.items[la.len - 1]).len == 0) la.len--;
     while (lb.len && rstrip(lb.items[lb.len - 1]).len == 0) lb.len--;
     bool same = la.len == lb.len;
-    for (usize i = 0; same && i < la.len; i++) same = str_eq(rstrip(la.items[i]), rstrip(lb.items[i]));
+    for (usize i = 0; same && i < la.len; i++)
+        same = str_eq(rstrip(la.items[i]), rstrip(lb.items[i]));
     array_free(&la);
     array_free(&lb);
     return same;
@@ -432,7 +433,8 @@ static u32 marker_at(Str s, usize at, usize *end) {
     if (at + head.len >= s.len || memcmp(s.ptr + at, head.ptr, head.len) != 0) return 0;
     usize i = at + head.len;
     u32 n = 0;
-    while (i < s.len && s.ptr[i] >= '0' && s.ptr[i] <= '9' && n < 1000) n = n * 10 + (u32)(s.ptr[i++] - '0');
+    while (i < s.len && s.ptr[i] >= '0' && s.ptr[i] <= '9' && n < 1000)
+        n = n * 10 + (u32)(s.ptr[i++] - '0');
     if (i + 1 >= s.len || s.ptr[i] != '|' || s.ptr[i + 1] != '>') return 0;
     *end = i + 2;
     return n;
@@ -451,8 +453,8 @@ PredictVerdict predict_parse(Arena *arena, const PredictInput *in, const Predict
         if (has_token(PREDICT_SWEEP, answer)) return PREDICT_TOKEN;
         window = answer;
     } else {
-        while (answer.len && (answer.ptr[answer.len - 1] == '\n' ||
-                              answer.ptr[answer.len - 1] == ' '))
+        while (answer.len &&
+               (answer.ptr[answer.len - 1] == '\n' || answer.ptr[answer.len - 1] == ' '))
             answer.len--;
         usize from, to = 0;
         u32 first = marker_at(answer, 0, &from), last = 0;

@@ -42,10 +42,12 @@
 #define ARCH "aarch64"
 #define ARCH_NODE "arm64"
 #define ARCH_CLOJURE "aarch64"
+#define ARCH_GO "arm64"
 #else
 #define ARCH "x86_64"
 #define ARCH_NODE "x64"
 #define ARCH_CLOJURE "amd64"
+#define ARCH_GO "amd64"
 #endif
 
 typedef enum Source {
@@ -109,13 +111,16 @@ static const Recipe k_recipes[] = {
      .prefix = "rust-analyzer-" ARCH "-" OS_TRIPLE,
      .suffix = ".gz",
      .entry = "rust-analyzer"},
-    {.name = "elixir-ls",
-     .program = "elixir-ls",
-     .args = "",
-     .repo = "elixir-lsp/elixir-ls",
-     .prefix = "elixir-ls-",
-     .suffix = ".zip",
-     .entry = "language_server.sh",
+    // Elixir's official server: one program per system, not compressed. It
+    // builds the project with the Elixir found in PATH.
+    {.name = "expert",
+     .program = "expert",
+     .args = "--stdio",
+     .check = "--version",
+     .repo = "expert-lsp/expert",
+     .prefix = "expert_" OS_NODE "_" ARCH_GO,
+     .suffix = "",
+     .entry = "expert",
      .needs = "elixir",
      .needs_name = "Elixir"},
     {.name = "elp",
@@ -425,11 +430,13 @@ static bool unpack(Installer *in, Arena *arena, const char *file, const char *di
         char *tar[] = {"tar", "-xzf", (char *)file, "-C", (char *)dir, NULL};
         return run(in, arena, tar, NULL, 300, NULL, 0, NULL);
     }
+    char *program = str_cstr(arena, str_fmt(arena, "%s/%s", dir, entry));
+    // A single program as it is.
+    if (!str_ends_with(name, S(".gz"))) return rename(file, program) == 0;
     // A single compressed program: gzip removes the suffix.
     char *gunzip[] = {"gzip", "-d", (char *)file, NULL};
     char *plain = str_cstr(arena, str_sub(name, 0, name.len - 3));
-    return run(in, arena, gunzip, NULL, 300, NULL, 0, NULL) &&
-           rename(plain, str_cstr(arena, str_fmt(arena, "%s/%s", dir, entry))) == 0;
+    return run(in, arena, gunzip, NULL, 300, NULL, 0, NULL) && rename(plain, program) == 0;
 }
 
 bool install_pick_release(const JsonValue *releases, Str before, Arena *arena, const char *prefix,

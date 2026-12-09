@@ -120,7 +120,7 @@ static const Rule k_extensions[] = {
     {ICON_video, "mp4 mov mkv webm avi m4v"},
     {ICON_font, "ttf otf ttc woff woff2"},
     {ICON_archive, "zip tar gz tgz bz2 xz zst 7z rar dmg iso"},
-    {ICON_database, "sql db sqlite sqlite3"},
+    {ICON_database, "sql psql pgsql db sqlite sqlite3"},
     {ICON_table, "csv tsv xls xlsx parquet"},
     {ICON_lean, "lean"},
     {ICON_docker, "dockerfile"},
@@ -308,12 +308,51 @@ f32 file_icon_draw(App *app, Str path, bool is_dir, bool open, f32 x, f32 y, f32
     return file_icon_width(app);
 }
 
+static const u8 k_ui_icons[] = {ICON_ui_sidebar, ICON_ui_tree, ICON_ui_branch, ICON_ui_search,
+                                ICON_ui_bolt, ICON_ui_error, ICON_ui_warning, ICON_ui_check,
+                                ICON_terminal, ICON_ui_bug, ICON_ui_people, ICON_ui_spark,
+                                ICON_ui_puzzle, ICON_ui_database,
+                                // The container graph's, in the order of UiIcon.
+                                ICON_container, ICON_database, ICON_cache, ICON_broker, ICON_proxy,
+                                ICON_worker, ICON_key, ICON_server, ICON_lock, ICON_fit};
+
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color) {
-    static const u8 icons[] = {ICON_ui_sidebar, ICON_ui_tree,  ICON_ui_branch,
-                               ICON_ui_search,  ICON_ui_bolt,  ICON_ui_error,
-                               ICON_ui_warning, ICON_ui_check, ICON_terminal,
-                               ICON_ui_bug,     ICON_ui_people, ICON_ui_spark,
-                               ICON_ui_puzzle};
     f32 size = roundf(app->settings.font_size * app->scale * 1.12f);
-    draw_icon(app, icons[icon], box.x + (box.w - size) * 0.5f, box.y, box.h, color);
+    draw_icon(app, k_ui_icons[icon], box.x + (box.w - size) * 0.5f, box.y, box.h, color);
+}
+
+#define ICON_SLOTS 4
+
+void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color) {
+    // A few sizes per icon, the oldest replaced: a zoom in progress asks for many sizes, and
+    // each would otherwise stay in the atlas.
+    static struct {
+        AtlasGlyph glyph;
+        int size;
+    } slots[ARRAY_LEN(k_ui_icons)][ICON_SLOTS];
+    static u8 next[ARRAY_LEN(k_ui_icons)];
+    static u32 generation;
+    if ((u32)icon >= ARRAY_LEN(k_ui_icons)) return;
+    int want = (int)CLAMP(roundf(size), 4, 256);
+    if (generation != fontset_atlas_generation(app->fonts)) {
+        memset(slots, 0, sizeof slots);
+        generation = fontset_atlas_generation(app->fonts);
+    }
+    AtlasGlyph *g = NULL;
+    for (u32 i = 0; i < ICON_SLOTS && !g; i++)
+        if (slots[icon][i].size == want && slots[icon][i].glyph.w) g = &slots[icon][i].glyph;
+    if (!g) {
+        u32 at = next[icon]++ % ICON_SLOTS;
+        usize n = (usize)want * (usize)want;
+        u8 *alpha = malloc(n), *rgba = malloc(n * 4);
+        ASSERT(alpha && rgba);
+        svg_render(str_from_cstr(k_svg[k_ui_icons[icon]]), want, alpha);
+        for (usize i = 0; i < n; i++) memset(rgba + i * 4, alpha[i], 4);
+        slots[icon][at].glyph = fontset_add_image(app->fonts, rgba, want, want);
+        slots[icon][at].size = want;
+        free(alpha);
+        free(rgba);
+        g = &slots[icon][at].glyph;
+    }
+    if (g->w) gfx_glyph(app->renderer, roundf(x), roundf(y), g->w, g->h, g->x, g->y, color, false);
 }

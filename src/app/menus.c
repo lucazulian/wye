@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #ifdef __APPLE__
 #define REVEAL "Reveal in Finder"
@@ -122,6 +123,13 @@ static const MenuDef k_bar[] = {
     {2, "Restart the Model's Server", "prediction-restart"},
     {2, "Show Statistics", "prediction-stats"},
     {2, "Delete Downloaded Models…", "prediction-delete-models"},
+    {1, "Voice", NULL},
+    {2, "Dictate", "voice-dictate"},
+    {2, "Voice Command", "voice-command"},
+    {2, "Stop and Transcribe", "voice-stop"},
+    {2, "Cancel Recording", "voice-cancel"},
+    {2, "Restart the Voice Server", "voice-restart"},
+    {2, "Delete Downloaded Voice Models…", "voice-delete-models"},
 
     {0, "Selection", NULL},
     {1, "Select All", "select-all"},
@@ -155,14 +163,15 @@ static const MenuDef k_bar[] = {
     {2, "Move Tab Right", "move-tab-right"},
     {2, "Move Tab to Next Pane", "move-tab-to-next-pane"},
     {1, "-", NULL},
-    {1, "Markdown Preview", "markdown-preview"},
-    {1, "Markdown Preview to the Side", "markdown-preview-to-the-side"},
+    {1, "Preview", "markdown-preview"},
+    {1, "Preview to the Side", "markdown-preview-to-the-side"},
     {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "Toggle Keystrokes", "toggle-keystrokes"},
     {1, "Performance", "toggle-performance"},
+    {1, "Telemetry", "toggle-telemetry"},
     {1, "-", NULL},
     {1, "Terminal Panel", "toggle-terminal"},
     {1, "Outline Panel", "outline-panel"},
@@ -170,7 +179,9 @@ static const MenuDef k_bar[] = {
     {1, "Debugger Panel", "debugger-panel"},
     {1, "Collab Panel", "collab-panel"},
     {1, "Agent Panel", "agent-panel"},
-    {1, "Project Diff", "git-project-diff"},
+    {1, "Database Panel", "database-panel"},
+    {1, "Containers", "containers-show"},
+    {1, "Review Changes", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
     {1, "Change Language…", "choose-language"},
@@ -212,6 +223,15 @@ static const MenuDef k_bar[] = {
     {1, "Commit", "git-commit"},
     {1, "Switch Branch…", "git-switch-branch"},
     {1, "-", NULL},
+    {1, "Review Changes", "git-project-diff"},
+    {1, "Review Against Default Branch", "review-open:merge-base"},
+    {1, "Review Against…", "review-open"},
+    {1, "Compare Branches…", "review-compare"},
+    {1, "Review Guide", "review-guide"},
+    {1, "Next Unreviewed File", "review-next-unreviewed"},
+    {1, "Export Review Comments", "review-export-comments"},
+    {1, "Send Review Comments to Agent", "review-send-comments"},
+    {1, "-", NULL},
     {1, "Fetch", "git-fetch"},
     {1, "Pull", "git-pull"},
     {1, "Push", "git-push"},
@@ -239,6 +259,62 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "New Terminal", "new-terminal"},
     {1, "Open in Terminal", "open-in-terminal"},
+
+    {0, "Database", NULL},
+    {1, "Database Panel", "database-panel"},
+    {1, "New Data Source…", "db-add-source"},
+    {1, "-", NULL},
+    {1, "Run Statement", "db-run"},
+    {1, "Stop", "db-stop"},
+    {1, "Choose Data Source…", "db-choose-source"},
+    {1, "Choose Schema…", "db-choose-schema"},
+    {1, "History…", "db-history"},
+    {1, "-", NULL},
+    {1, "Connect", "db-connect"},
+    {1, "Disconnect", "db-disconnect"},
+    {1, "Refresh", "db-refresh"},
+    {1, "New Query Console", "db-new-console"},
+    {1, "Open Table", "db-open-table"},
+    {1, "Show DDL", "db-show-ddl"},
+    {1, "Properties", "db-properties"},
+    {1, "Export Data…", "grid-export"},
+    {1, "-", NULL},
+    {1, "Output", "db-output"},
+
+    {0, "Containers", NULL},
+    {1, "Show Containers", "containers-show"},
+    {1, "Choose Projects…", "containers-choose-projects"},
+    {1, "Refresh", "containers-refresh"},
+    {1, "-", NULL},
+    {1, "Fit", "containers-fit"},
+    {1, "Zoom In", "containers-zoom-in"},
+    {1, "Zoom Out", "containers-zoom-out"},
+    {1, "Lock Layout", "containers-lock"},
+    {1, "Reset Layout", "containers-reset-layout"},
+    {1, "-", NULL},
+    {1, "Start", "container-start"},
+    {1, "Stop", "container-stop"},
+    {1, "Restart", "container-restart"},
+    {1, "Recreate", "container-recreate"},
+    {1, "Rebuild", "container-rebuild"},
+    {1, "Remove…", "container-remove"},
+    {1, "-", NULL},
+    {1, "Show Logs", "container-logs"},
+    {1, "Open Shell", "container-shell"},
+    {1, "Open Port in Browser", "container-open-port"},
+    {1, "Open Compose File", "container-open-compose-file"},
+    {1, "Copy Name", "container-copy-name"},
+    {1, "Copy ID", "container-copy-id"},
+    {1, "Detail", NULL},
+    {2, "Info", "container-info"},
+    {2, "Stats", "container-stats"},
+    {2, "Env", "container-env"},
+    {2, "Config", "container-config"},
+    {1, "-", NULL},
+    {1, "Compose Up", "compose-up"},
+    {1, "Compose Restart", "compose-restart"},
+    {1, "Compose Pull", "compose-pull"},
+    {1, "Compose Down…", "compose-down"},
 
     {0, "Window", NULL},
     {1, "Minimize", "native:minimize"},
@@ -286,11 +362,64 @@ static const RowDef k_editor_menu[] = {
     {"Copy", "copy"},
     {"Paste", "paste"},
     {"-", NULL},
-    {"Markdown Preview", "markdown-preview"},
+    {"Preview", "markdown-preview"},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// The review of a change: about the file under the pointer, then the view.
+static const RowDef k_review_menu[] = {
+    {"Comment on These Lines", "review-comment"},
+    {"Mark File Reviewed", "review-toggle-reviewed"},
+    {"Fold File", "review-toggle-file"},
+    {"-", NULL},
+    {"Open File", "review-open-file"},
+    {"Copy Path", "review-copy-path"},
+    {"File History", "review-file-history"},
+    {"Stage File", "review-stage-file"},
+    {"Revert File…", "review-revert-file"},
+    {"-", NULL},
+    {"Collapse All Files", "review-collapse-all"},
+    {"Expand All Files", "review-expand-all"},
+    {"Next Unreviewed File", "review-next-unreviewed"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Export Comments", "review-export-comments"},
+    {"Send Comments to Agent", "review-send-comments"},
+    {"Refresh", "review-refresh"},
+};
+
+// First in the menu of a SQL file.
+static const RowDef k_sql_menu[] = {
+    {"Run Statement", "db-run"},
+    {"Stop", "db-stop"},
+    {"Choose Data Source…", "db-choose-source"},
+    {"Choose Schema…", "db-choose-schema"},
+    {"History…", "db-history"},
+    {"-", NULL},
+};
+
+// A table or a query result.
+static const RowDef k_grid_menu[] = {
+    {"Copy", "grid-copy"},
+    {"Copy as CSV", "grid-copy-csv"},
+    {"Copy as JSON", "grid-copy-json"},
+    {"Copy as INSERT", "grid-copy-insert"},
+    {"Select All", "grid-select-all"},
+    {"Export Data…", "grid-export"},
+    {"-", NULL},
+    {"View Value", "grid-view-value"},
+    {"-", NULL},
+    {"Refresh", "grid-refresh"},
+    {"Count Rows", "grid-count-rows"},
+    {"Fetch All Rows", "grid-fetch-all"},
+    {"Filter (WHERE)", "grid-filter"},
+    {"Order By", "grid-order-by"},
+    {"Stop", "db-stop"},
+    {"-", NULL},
+    {"Pin Result", "pin-tab"},
 };
 
 static const RowDef k_terminal_menu[] = {
@@ -305,6 +434,21 @@ static const RowDef k_preview_menu[] = {
     {"-", NULL},
     {"Copy", "copy"},
     {"Select All", "select-all"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Open in Terminal", "open-in-terminal"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// An SVG's picture: the image's commands, and the way back to its text.
+static const RowDef k_svg_menu[] = {
+    {"Edit SVG", "markdown-preview"},
+    {"-", NULL},
+    {"Zoom In", "image-zoom-in"},
+    {"Zoom Out", "image-zoom-out"},
+    {"Actual Size", "image-actual-size"},
+    {"Fit to View", "image-fit"},
     {"-", NULL},
     {"Copy Path", "copy-path"},
     {REVEAL, "reveal-in-file-manager"},
@@ -448,10 +592,9 @@ bool menus_enabled(App *app, const char *action) {
                                             "move-tab-left",
                                             "move-tab-right",
                                             "move-tab-to-next-pane"};
-    static const char *const any_tab[] = {"save",           "save-as",     "close-tab",
-                                          "close-all-tabs", "split-right", "split-down",
-                                          "pin-tab",        "move-tab-left",
-                                          "move-tab-right", "move-tab-to-next-pane"};
+    static const char *const any_tab[] = {
+        "save",       "save-as", "close-tab",     "close-all-tabs", "split-right",
+        "split-down", "pin-tab", "move-tab-left", "move-tab-right", "move-tab-to-next-pane"};
     static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
     static const char *const needs_file[] = {"copy-path", "copy-relative-path",
                                              "reveal-in-file-manager"};
@@ -460,11 +603,22 @@ bool menus_enabled(App *app, const char *action) {
     Editor *ed = app_focused_editor(app);
     if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
     // The later phases answer for their own actions.
+    static const char *const console_actions[] = {"db-run", "db-stop", "db-history",
+                                                  "db-choose-source", "db-choose-schema"};
+    if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
+        return console_enabled(app, action);
+    if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
+        return containers_enabled(app, action);
+    if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
+    if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
+        return database_enabled(app, action);
     if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
         return debug_enabled(app, action);
     if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
     if (!strcmp(action, "prediction-dismiss") || !strncmp(action, "prediction-accept", 17))
         return predict_visible(app);
+    if (!strncmp(action, "voice-", 6)) return voice_action_enabled(app, action);
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
@@ -822,6 +976,19 @@ void menus_open_servers(App *app, f32 x, f32 y) {
     scratch_end(scratch);
 }
 
+// The menu of the status bar's voice input segment.
+void menus_open_voice(App *app, f32 x, f32 y, bool listening) {
+    const RowDef defs[] = {
+        {listening ? "Stop and Transcribe" : "Dictate", listening ? "voice-stop" : "voice-dictate"},
+        {"Voice Command", "voice-command"},
+        {"Cancel Recording", "voice-cancel"},
+        {"-", NULL},
+        {"Restart the Voice Server", "voice-restart"},
+        {"Delete Downloaded Voice Models...", "voice-delete-models"},
+    };
+    ctx_open(app, x, y, defs, ARRAY_LEN(defs));
+}
+
 // The menu of the status bar's edit prediction segment.
 void menus_open_predict(App *app, f32 x, f32 y, bool on) {
     const RowDef defs[] = {
@@ -916,6 +1083,9 @@ void menus_context(App *app, const Event *ev) {
             break;
         case SIDE_OUTLINE:
             break; // nothing to do to a symbol but go to it
+        case SIDE_DATABASE:
+            database_panel_context(app, ev);
+            break;
         default:
             ext_panel_context(app, ev);
         }
@@ -962,8 +1132,28 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_preview_menu, ARRAY_LEN(k_preview_menu));
         return;
     }
+    if (t->kind == TAB_IMAGE && preview_is_svg(t->od)) {
+        ctx_open(app, x, y, k_svg_menu, ARRAY_LEN(k_svg_menu));
+        return;
+    }
     if (t->kind == TAB_IMAGE) {
         ctx_open(app, x, y, k_image_menu, ARRAY_LEN(k_image_menu));
+        return;
+    }
+    if (t->kind == TAB_GRID) {
+        ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
+        return;
+    }
+    if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
+        containers_context(app, t, ev);
+        return;
+    }
+    if (review_is(t)) {
+        u32 at = eview_hit(&t->view, x, y);
+        SelRange sel = editor_primary(t->ed);
+        if (!(sel.end > sel.start && at >= sel.start && at <= sel.end))
+            editor_set_cursor(t->ed, at);
+        ctx_open(app, x, y, k_review_menu, ARRAY_LEN(k_review_menu));
         return;
     }
     // Outside the selections the cursor moves there, so that the commands are
@@ -975,6 +1165,13 @@ void menus_context(App *app, const Event *ev) {
         inside |= s.end > s.start && offset >= s.start && offset <= s.end;
     }
     if (!inside) editor_set_cursor(t->ed, offset);
+    if (!t->od->multi && console_is_sql(app, t->od)) {
+        RowDef rows[ARRAY_LEN(k_sql_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_sql_menu, sizeof k_sql_menu);
+        memcpy(rows + ARRAY_LEN(k_sql_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
     ctx_open(app, x, y, k_editor_menu, ARRAY_LEN(k_editor_menu));
 }
 
@@ -983,9 +1180,9 @@ void menus_draw(App *app) {
     if (!m->open) return;
     Renderer *r = app->renderer;
     FontMetrics fm = fontset_metrics(app->ui_fonts);
-    Color fill = g_theme.panel;
+    Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.popup_border);
     f32 pad = px(app, 12), y = m->rect.y + px(app, 4);
     f32 left = m->rect.x, right = m->rect.x + m->rect.w;
     for (usize i = 0; i < m->rows.len; i++) {

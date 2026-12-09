@@ -2,37 +2,7 @@
 
 #include "base/sha256.h"
 
-#include <stdlib.h>
-#include <unistd.h>
-#if defined(__linux__)
-#include <sys/random.h>
-#endif
-
-void crypto_random(void *out, usize len) {
-#if defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(out, len);
-#else
-    u8 *p = out;
-    while (len) {
-        usize n = MIN(len, 256);
-        ASSERT(getentropy(p, n) == 0);
-        p += n;
-        len -= n;
-    }
-#endif
-}
-
-bool crypto_equal(const void *a, const void *b, usize len) {
-    const volatile u8 *x = a, *y = b;
-    u8 diff = 0;
-    for (usize i = 0; i < len; i++) diff |= x[i] ^ y[i];
-    return diff == 0;
-}
-
-void crypto_wipe(void *p, usize len) {
-    volatile u8 *b = p;
-    while (len--) *b++ = 0;
-}
+#include <string.h>
 
 // --- X25519 ---------------------------------------------------------------------
 // Field elements are five 51-bit limbs; products go through 128 bits.
@@ -104,8 +74,8 @@ static void fe_mul(Fe *h, const Fe *f, const Fe *g) {
     u64 f0 = f->v[0], f1 = f->v[1], f2 = f->v[2], f3 = f->v[3], f4 = f->v[4];
     u64 g0 = g->v[0], g1 = g->v[1], g2 = g->v[2], g3 = g->v[3], g4 = g->v[4];
     u64 g1_19 = g1 * 19, g2_19 = g2 * 19, g3_19 = g3 * 19, g4_19 = g4 * 19;
-    u128 r0 = (u128)f0 * g0 + (u128)f1 * g4_19 + (u128)f2 * g3_19 + (u128)f3 * g2_19 +
-              (u128)f4 * g1_19;
+    u128 r0 =
+        (u128)f0 * g0 + (u128)f1 * g4_19 + (u128)f2 * g3_19 + (u128)f3 * g2_19 + (u128)f4 * g1_19;
     u128 r1 =
         (u128)f0 * g1 + (u128)f1 * g0 + (u128)f2 * g4_19 + (u128)f3 * g3_19 + (u128)f4 * g2_19;
     u128 r2 = (u128)f0 * g2 + (u128)f1 * g1 + (u128)f2 * g0 + (u128)f3 * g4_19 + (u128)f4 * g3_19;
@@ -235,67 +205,6 @@ bool x25519(u8 out[32], const u8 scalar[32], const u8 point[32]) {
 void x25519_public(u8 out[32], const u8 scalar[32]) {
     u8 base[32] = {9};
     x25519(out, scalar, base);
-}
-
-// --- HMAC and HKDF --------------------------------------------------------------
-
-typedef struct Hmac {
-    Sha256 inner, outer;
-} Hmac;
-
-static void hmac_init(Hmac *h, const void *key, usize key_len) {
-    u8 block[64] = {0}, pad[64];
-    if (key_len > 64) {
-        Sha256 s;
-        sha256_init(&s);
-        sha256_update(&s, key, key_len);
-        sha256_final(&s, block);
-    } else if (key_len) {
-        memcpy(block, key, key_len);
-    }
-    for (int i = 0; i < 64; i++) pad[i] = block[i] ^ 0x36;
-    sha256_init(&h->inner);
-    sha256_update(&h->inner, pad, 64);
-    for (int i = 0; i < 64; i++) pad[i] = block[i] ^ 0x5c;
-    sha256_init(&h->outer);
-    sha256_update(&h->outer, pad, 64);
-    crypto_wipe(block, sizeof block);
-    crypto_wipe(pad, sizeof pad);
-}
-
-static void hmac_final(Hmac *h, u8 out[32]) {
-    u8 digest[32];
-    sha256_final(&h->inner, digest);
-    sha256_update(&h->outer, digest, 32);
-    sha256_final(&h->outer, out);
-}
-
-void hmac_sha256(u8 out[32], const void *key, usize key_len, const void *data, usize len) {
-    Hmac h;
-    hmac_init(&h, key, key_len);
-    if (len) sha256_update(&h.inner, data, len);
-    hmac_final(&h, out);
-}
-
-void hkdf_sha256(u8 *out, usize out_len, const void *salt, usize salt_len, const void *ikm,
-                 usize ikm_len, const void *info, usize info_len) {
-    ASSERT(out_len <= 255 * 32);
-    u8 prk[32], block[32];
-    hmac_sha256(prk, salt, salt_len, ikm, ikm_len);
-    usize done = 0;
-    for (u8 n = 1; done < out_len; n++) {
-        Hmac h;
-        hmac_init(&h, prk, 32);
-        if (n > 1) sha256_update(&h.inner, block, 32);
-        if (info_len) sha256_update(&h.inner, info, info_len);
-        sha256_update(&h.inner, &n, 1);
-        hmac_final(&h, block);
-        usize take = MIN(out_len - done, 32);
-        memcpy(out + done, block, take);
-        done += take;
-    }
-    crypto_wipe(prk, sizeof prk);
-    crypto_wipe(block, sizeof block);
 }
 
 // --- ChaCha20 -------------------------------------------------------------------

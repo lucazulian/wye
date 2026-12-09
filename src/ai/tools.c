@@ -147,8 +147,8 @@ const char *tool_replace(Arena *arena, Str text, Str old, Str new_text, bool all
                "replace_all";
     ByteBuf b = {0};
     for (usize at = 0;;) {
-        usize hit = at + old.len <= text.len ? str_find(str_sub(text, at, text.len), old)
-                                             : STR_NPOS;
+        usize hit =
+            at + old.len <= text.len ? str_find(str_sub(text, at, text.len), old) : STR_NPOS;
         if (hit == STR_NPOS) {
             array_append(&b, (const u8 *)text.ptr + at, text.len - at);
             break;
@@ -346,8 +346,8 @@ static void start_search(ToolRun *run, const JsonValue *input) {
     const char *error = NULL;
     Search *search = query.len ? search_new(query, flags, &error) : NULL;
     if (!search || !env->project || !env->pool) {
-        fail_with(run, error          ? error
-                       : !query.len   ? "query is empty"
+        fail_with(run, error           ? error
+                       : !query.len    ? "query is empty"
                        : !env->project ? "the project has not been read yet: try again"
                                        : "search is not available");
         search_free(search);

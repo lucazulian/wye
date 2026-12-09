@@ -8,8 +8,11 @@
 
 Theme g_theme;
 ThemeSpec g_theme_spec;
-Look g_look = {.cursor_blink = true, .cursor_width = 1.5f, .line_numbers = true,
-               .highlight_current_line = true, .row_padding = 4};
+Look g_look = {.cursor_blink = true,
+               .cursor_width = 1.5f,
+               .line_numbers = true,
+               .current_line_highlight = LINE_HIGHLIGHT_ALL,
+               .row_padding = 4};
 
 static Color color_from_rgba(u32 v) {
     return (Color){(f32)(v >> 24) / 255.0f, (f32)((v >> 16) & 0xFF) / 255.0f,
@@ -87,7 +90,8 @@ u32 theme_font_style(u8 style) {
     u32 slot = (u32)(syntax_slot(style) - (const Color *)&g_theme);
     u8 own = slot < THEME_COLOR_COUNT ? g_theme_spec.styles[slot] : 0;
     if (own & THEME_STYLE_SET)
-        return ((own & THEME_STYLE_BOLD) ? FONT_BOLD : 0) | ((own & THEME_STYLE_ITALIC) ? FONT_ITALIC : 0);
+        return ((own & THEME_STYLE_BOLD) ? FONT_BOLD : 0) |
+               ((own & THEME_STYLE_ITALIC) ? FONT_ITALIC : 0);
     switch (style) {
     case SYN_emphasis:
         return FONT_ITALIC;

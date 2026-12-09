@@ -1,4 +1,4 @@
-# The image viewer and the Markdown preview. Run with `make smoke-preview`.
+# The image viewer, the Markdown preview and the SVG preview. Run with `make smoke-preview`.
 wait 400
 # an image: zoom, pan, and nothing to edit or save
 key cmd-p
@@ -52,5 +52,27 @@ key cmd-v
 key cmd-shift-s
 text copied.txt
 key enter
+wait 200
+# an SVG is text to edit; beside it, the picture that text draws, before it is saved
+key cmd-p
+text shape.svg
+key enter
+wait 300
+key alt-cmd-v
+wait 800
+shot build/smoke-preview/svg-before.bmp
+key cmd-f
+text ff0000
+key enter
+key escape
+text 00ff00
+wait 800
+shot build/smoke-preview/svg-after.bmp
+# in place: what is typed at the picture does not reach the text
+key cmd-shift-v
+wait 300
+text typed at a picture
+key cmd-shift-v
+key cmd-s
 wait 200
 quit

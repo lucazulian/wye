@@ -1,4 +1,5 @@
-// platform/socket: TCP sockets for the collaboration transport. Headless.
+// platform/socket: TCP sockets for the collaboration transport and database connections, and
+// Unix-domain ones for a local database. Headless.
 //
 // Listening and accepting never block. Connecting resolves the name and waits
 // for the other side on a thread of its own; the descriptor it yields goes to
@@ -27,6 +28,10 @@ SocketConnect *socket_connect(const char *host, u16 port, u32 timeout_ms, void (
 int socket_connect_poll(SocketConnect *c, int *fd);
 // Gives up; the handle is gone.
 void socket_connect_cancel(SocketConnect *c);
+
+// Connects to a Unix-domain socket (a local PostgreSQL's "/tmp/.s.PGSQL.5432"). Returns a
+// non-blocking descriptor, -1 on failure (see errno). Local, so it does not wait.
+int socket_connect_unix(const char *path);
 
 // An address of this machine that others on its network can use: the first
 // IPv4 one that is not the loopback, or "127.0.0.1".
