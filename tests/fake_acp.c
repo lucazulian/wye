@@ -4,6 +4,11 @@
 //   "edit"   reads a.txt through the client, asks for permission, writes a.txt
 //            back changed, and tries to write outside the project
 //   "wait"   starts a tool and waits to be cancelled
+//   "terminal" runs a command through the client's terminal, says its exit code and output
+//            ("terminal env": the output comes from an environment variable it sets)
+//   "plan"   sends a plan, then the same plan with a step done
+// It says it can load sessions (unless started with --no-load): loading "sess_1" tells a
+// conversation again ("hello" and its answer); any other session is refused.
 #include "base/arena.h"
 #include "base/array.h"
 #include "base/json.h"
@@ -124,6 +129,67 @@ static Str file_params(const char *name, Str content, bool with_content) {
 
 static void prompt(const JsonValue *id, Str text) {
     bool cancelled = false;
+    if (str_find(text, S("terminal")) != STR_NPOS) {
+        // A command through the client's terminal: create, show, wait, read, release.
+        request(200, "terminal/create",
+                str_fmt(g_arena,
+                        "{\"sessionId\":\"sess_1\",\"command\":\"sh\",\"args\":[\"-c\","
+                        "\"echo \\\"it\x27s %s\\\" && echo inside > t.txt\"],\"env\":[{\"name\":"
+                        "\"GREETING\",\"value\":\"hi\"}],\"cwd\":\"%s\"}",
+                        str_find(text, S("env")) != STR_NPOS ? "$GREETING" : "a terminal", g_cwd));
+        const JsonValue *made = wait_reply(200, &cancelled);
+        Str term = json_str(json_path(made, "result.terminalId"), S(""));
+        if (!term.len) {
+            Str why = json_str(json_path(made, "error.message"), S("?"));
+            update(
+                str_cstr(g_arena, str_fmt(g_arena,
+                                          "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":"
+                                          "{\"type\":\"text\",\"text\":\"no terminal: %.*s\"}}",
+                                          STR_ARG(why))));
+            respond(id, "{\"stopReason\":\"end_turn\"}");
+            return;
+        }
+        update(
+            str_cstr(g_arena, str_fmt(g_arena,
+                                      "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t7\","
+                                      "\"title\":\"Run a command\",\"kind\":\"execute\",\"status\":"
+                                      "\"in_progress\",\"content\":[{\"type\":\"terminal\","
+                                      "\"terminalId\":\"%.*s\"}]}",
+                                      STR_ARG(term))));
+        Str ask =
+            str_fmt(g_arena, "{\"sessionId\":\"sess_1\",\"terminalId\":\"%.*s\"}", STR_ARG(term));
+        request(201, "terminal/wait_for_exit", ask);
+        i64 code = json_int(json_path(wait_reply(201, &cancelled), "result.exitCode"), -1);
+        request(202, "terminal/output", ask);
+        Str out = json_str(json_path(wait_reply(202, &cancelled), "result.output"), S(""));
+        while (out.len && out.ptr[out.len - 1] == '\n') out.len--;
+        request(203, "terminal/release", ask);
+        wait_reply(203, &cancelled);
+        update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t7\",\"status\":"
+               "\"completed\"}");
+        ByteBuf said = {0};
+        JsonWriter w = json_writer(&said);
+        json_write_str(&w, str_fmt(g_arena, "exit %lld: %.*s", (long long)code, STR_ARG(out)));
+        update(str_cstr(g_arena, str_fmt(g_arena,
+                                         "{\"sessionUpdate\":\"agent_message_chunk\",\"content\":"
+                                         "{\"type\":\"text\",\"text\":%.*s}}",
+                                         (int)said.len, (const char *)said.items)));
+        array_free(&said);
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
+    if (str_find(text, S("plan")) != STR_NPOS) {
+        update("{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read a.txt\","
+               "\"priority\":\"high\",\"status\":\"in_progress\"},{\"content\":\"Change it\","
+               "\"priority\":\"medium\",\"status\":\"pending\"}]}");
+        update("{\"sessionUpdate\":\"plan\",\"entries\":[{\"content\":\"Read a.txt\","
+               "\"priority\":\"high\",\"status\":\"completed\"},{\"content\":\"Change it\","
+               "\"priority\":\"medium\",\"status\":\"in_progress\"}]}");
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"planned\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("wait")) != STR_NPOS) {
         update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t9\",\"title\":\"A long job\","
                "\"kind\":\"other\",\"status\":\"in_progress\"}");
@@ -221,7 +287,8 @@ static const char *config_options(void) {
                 g_model, g_mode));
 }
 
-int main(void) {
+int main(int argc, char **argv) {
+    bool can_load = !(argc > 1 && !strcmp(argv[1], "--no-load"));
     g_arena = arena_new(0);
     for (;;) {
         arena_clear(g_arena);
@@ -230,8 +297,28 @@ int main(void) {
         Str method = json_str(json_get(msg, "method"), S(""));
         if (str_eq(method, S("initialize"))) {
             if (json_int(json_get(params, "protocolVersion"), 0) != 1) exit(3);
-            respond(id, "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
-                        "{\"image\":true}},\"authMethods\":[]}");
+            respond(id,
+                    can_load
+                        ? "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":"
+                          "true,\"promptCapabilities\":{\"image\":true}},\"authMethods\":[]}"
+                        : "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
+                          "{\"image\":true}},\"authMethods\":[]}");
+        } else if (str_eq(method, S("session/load"))) {
+            Str cwd = json_str(json_get(params, "cwd"), S(""));
+            if (!can_load) exit(6);
+            if (!str_eq(json_str(json_get(params, "sessionId"), S("")), S("sess_1")) || !cwd.len ||
+                cwd.len >= sizeof g_cwd) {
+                respond_error(id, "no such session");
+                continue;
+            }
+            memcpy(g_cwd, cwd.ptr, cwd.len);
+            g_cwd[cwd.len] = 0;
+            update("{\"sessionUpdate\":\"user_message_chunk\",\"content\":{\"type\":\"text\","
+                   "\"text\":\"hello\"}}");
+            update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+                   "\"text\":\"Hello from the agent\"}}");
+            respond(id, str_cstr(g_arena,
+                                 str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
         } else if (str_eq(method, S("session/new"))) {
             Str cwd = json_str(json_get(params, "cwd"), S(""));
             const JsonValue *servers = json_get(params, "mcpServers");

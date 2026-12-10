@@ -221,19 +221,29 @@ const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena) {
     return merged;
 }
 
-bool ext_theme_path(App *app, Str name, char *out, usize cap) {
+static bool theme_path(App *app, Str name, bool icons, char *out, usize cap) {
     struct Extensions *x = app->ext;
     for (usize i = 0; x && i < x->items.len; i++) {
         Extension *ext = x->items.items[i].ext;
-        for (u32 k = 0; ext && k < ext->theme_count; k++) {
-            if (!str_eq(ext->themes[k].name, name)) continue;
-            Str path = extension_file(ext, ext->themes[k].path, NULL);
+        u32 count = !ext ? 0 : icons ? ext->icon_theme_count : ext->theme_count;
+        for (u32 k = 0; k < count; k++) {
+            const ExtTheme *theme = icons ? &ext->icon_themes[k] : &ext->themes[k];
+            if (!str_eq(theme->name, name)) continue;
+            Str path = extension_file(ext, theme->path, NULL);
             if (!path.len || path.len >= cap) return false;
             snprintf(out, cap, "%.*s", STR_ARG(path));
             return true;
         }
     }
     return false;
+}
+
+bool ext_theme_path(App *app, Str name, char *out, usize cap) {
+    return theme_path(app, name, false, out, cap);
+}
+
+bool ext_icon_theme_path(App *app, Str name, char *out, usize cap) {
+    return theme_path(app, name, true, out, cap);
 }
 
 u32 ext_command_count(App *app) {
@@ -539,20 +549,23 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
     if (ext) {
         // What it brings, one line per kind.
         ByteBuf line = {0};
-        for (int kind = 0; kind < 3; kind++) {
-            static const char *const labels[] = {"Languages: ", "Themes: ", "Commands: "};
+        for (int kind = 0; kind < 4; kind++) {
+            static const char *const labels[] = {
+                "Languages: ", "Themes: ", "Icon themes: ", "Commands: "};
             u32 count = kind == 0   ? ext->language_count
                         : kind == 1 ? ext->theme_count
+                        : kind == 2 ? ext->icon_theme_count
                                     : ext->command_count;
             if (!count) continue;
             array_clear(&line);
             for (u32 i = 0; i < count; i++) {
                 Str s = kind == 0   ? ext->languages[i].name
                         : kind == 1 ? ext->themes[i].name
+                        : kind == 2 ? ext->icon_themes[i].name
                                     : ext->commands[i].title;
                 if (i) array_append(&line, (const u8 *)", ", 2);
                 array_append(&line, (const u8 *)s.ptr, s.len);
-                if (kind != 2) continue;
+                if (kind != 3) continue;
                 char action[48], keys[32];
                 snprintf(action, sizeof action, "ext:%s.%.*s", it->id,
                          STR_ARG(ext->commands[i].id));

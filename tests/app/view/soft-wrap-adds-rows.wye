@@ -1,0 +1,12 @@
+# A long line wraps into several rows with soft wrap on, one row without.
+settings { "soft_wrap": false }
+project basic
+open a.txt
+---
+text one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty twenty-one twenty-two twenty-three twenty-four twenty-five twenty-six
+expect rows 4
+action toggle-wrap
+expect-not rows 4
+action toggle-wrap
+expect rows 4
+quit

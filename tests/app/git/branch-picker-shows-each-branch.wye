@@ -1,0 +1,24 @@
+# The branch picker shows each local branch on two lines: its name, then the author, when it
+# was last committed to and that commit's subject. The branch checked out comes first.
+project lines
+git
+---
+action git-switch-branch
+expect picker.tab Branches
+expect picker.header Local Branches
+expect picker.items 1
+expect picker.item 1 main
+expect-match picker.sub 1 ^Wye Test • .+ ago • fixture$
+text topic
+expect picker.items 0
+key enter
+expect title project topic
+action git-switch-branch
+expect picker.items 2
+expect picker.item 1 topic
+expect picker.item 2 main
+expect picker.selected 1
+key down
+key enter
+expect title project main
+quit

@@ -1,0 +1,18 @@
+# The file tree works with the keyboard.
+project basic
+open a.txt
+---
+key cmd-shift-e
+expect focus tree
+expect tree.selected sub
+key right
+expect tree.rows 6
+key left
+expect tree.rows 5
+key down
+key down
+key down
+expect tree.selected b.txt
+key enter
+expect tab b.txt
+quit

@@ -1,0 +1,7 @@
+# A failed expectation ends the run with status 1.
+project basic
+open a.txt
+exits 1
+---
+expect line 1 not what is there
+quit

@@ -1,0 +1,10 @@
+# Dragging the divider resizes the panes; the text stays reachable.
+project basic
+open a.txt
+---
+key cmd-\
+drag divider 1 by -150 0
+click text 2:1 in pane 2
+expect pane 2
+expect cursor 2:1
+quit

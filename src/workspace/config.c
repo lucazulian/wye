@@ -2,6 +2,7 @@
 
 #include "base/json.h"
 #include "platform/os.h"
+#include "workspace/icon_theme.h"
 #include "workspace/project.h"
 
 #include <stdio.h>
@@ -44,10 +45,12 @@ void settings_default(Settings *s) {
     s->show_sidebar = true;
     s->sidebar_width = 240;
     s->restore_session = true;
+    s->control_socket = true;
     s->semantic_highlighting = true;
     s->download_language_servers = true;
     s->file_icons = true;
     s->file_icon_colors = true;
+    copy_str(s->icon_theme, sizeof s->icon_theme, S(ICON_THEME_BUILTIN));
     s->inline_blame = true;
     s->tree_indent_guides = true;
     keycast_settings_default(&s->keystrokes);
@@ -365,6 +368,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->sidebar_width =
         (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
+    s->control_socket = json_bool(json_get(root, "control_socket"), s->control_socket);
     s->format_on_save = json_bool(json_get(root, "format_on_save"), s->format_on_save);
     s->remove_trailing_whitespace_on_save =
         json_bool(json_get(root, "remove_trailing_whitespace_on_save"),
@@ -380,6 +384,10 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->file_icon_colors = json_bool(json_get(root, "file_icon_colors"), s->file_icon_colors);
     s->inline_blame = json_bool(json_get(root, "inline_blame"), s->inline_blame);
     s->tab_icons = json_bool(json_get(root, "tab_icons"), s->tab_icons);
+    // A name, never a path: it is looked up as icon_themes/<name>.json.
+    JsonValue *icon_theme = json_get(root, "icon_theme");
+    if (icon_theme && icon_theme->type == JSON_STRING && icon_theme_name_ok(icon_theme->string))
+        copy_str(s->icon_theme, sizeof s->icon_theme, icon_theme->string);
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
     read_review(json_get(root, "review"), &s->review);
@@ -926,6 +934,12 @@ Str config_dir(Arena *arena) {
 Str config_session_path(Arena *arena, Str project_root) {
     Str dir = config_dir(arena);
     return str_fmt(arena, "%.*s/sessions/%016llx.json", STR_ARG(dir),
+                   (unsigned long long)str_hash(project_root));
+}
+
+Str config_threads_dir(Arena *arena, Str project_root) {
+    Str dir = config_dir(arena);
+    return str_fmt(arena, "%.*s/threads/%016llx", STR_ARG(dir),
                    (unsigned long long)str_hash(project_root));
 }
 

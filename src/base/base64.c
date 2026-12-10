@@ -51,6 +51,9 @@ bool base64_decode(Arena *arena, Str text, Str *out) {
             if (v[k] < 0) return false;
         }
         u32 n = (u32)v[0] << 18 | (u32)v[1] << 12 | (u32)v[2] << 6 | (u32)v[3];
+        // Canonical only: the bits padding leaves over must be zero, or two texts would decode
+        // to the same bytes.
+        if (last && (n & (pad == 2 ? 0xFFFFu : pad == 1 ? 0xFFu : 0u))) return false;
         bytes[o++] = (u8)(n >> 16);
         if (o < len) bytes[o++] = (u8)(n >> 8);
         if (o < len) bytes[o++] = (u8)n;

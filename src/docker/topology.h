@@ -68,10 +68,10 @@ typedef struct DockerLink {
 } DockerLink;
 
 typedef struct DockerProject {
-    Str name;        // the project label; "" for Standalone
-    Str title;       // "SHOP / PROD", "shop", "Standalone"
-    Str file;        // the first configuration file's name, without its folder; may be empty
-    Str working_dir; // com.docker.compose.project.working_dir
+    Str name;         // the project label; "" for Standalone
+    Str title;        // "SHOP / PROD", "shop", "Standalone"
+    Str file;         // the first configuration file's name, without its folder; may be empty
+    Str working_dir;  // com.docker.compose.project.working_dir
     Str config_files; // the label as it is: paths separated by commas
     bool standalone;
     u32 *members; // indices into the containers, sorted by service then name

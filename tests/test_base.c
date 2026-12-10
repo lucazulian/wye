@@ -155,3 +155,15 @@ TEST(base64_vectors) {
     CHECK_STR(base64_encode(a, (Str){(const char *)bytes, 3}), S("/wD+"));
     arena_free(a);
 }
+
+// The bits after the last byte must be zero: "AA+=" would decode to the same two bytes as the
+// canonical "AA8=", so two texts would stand for one value.
+TEST(base64_rejects_nonzero_padding_bits) {
+    Arena *a = arena_new(0);
+    Str dec;
+    CHECK(base64_decode(a, S("AA8="), &dec) && dec.len == 2);
+    CHECK(!base64_decode(a, S("AA+="), &dec));
+    CHECK(base64_decode(a, S("Zg=="), &dec) && dec.len == 1);
+    CHECK(!base64_decode(a, S("Zh=="), &dec));
+    arena_free(a);
+}

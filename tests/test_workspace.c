@@ -366,6 +366,22 @@ TEST(config_telemetry_settings) {
     arena_free(a);
 }
 
+TEST(config_icon_theme_setting) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_STR(str_from_cstr(s.icon_theme), S("wye"));
+    CHECK(settings_load(&s, S("{\"icon_theme\": \"My Icons\"}"), a, &err));
+    CHECK_STR(str_from_cstr(s.icon_theme), S("My Icons"));
+    // A name, never a path; anything else keeps what was there.
+    CHECK(settings_load(&s, S("{\"icon_theme\": \"../../etc/x\"}"), a, &err));
+    CHECK_STR(str_from_cstr(s.icon_theme), S("My Icons"));
+    CHECK(settings_load(&s, S("{\"icon_theme\": 3}"), a, &err));
+    CHECK_STR(str_from_cstr(s.icon_theme), S("My Icons"));
+    arena_free(a);
+}
+
 TEST(config_containers_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -453,6 +469,7 @@ TEST(config_settings_example_parses) {
     CHECK_EQ(s.keystrokes.text, k.text);
     CHECK_STR(str_from_cstr(s.keystrokes.font), str_from_cstr(k.font));
     CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
+    CHECK(s.control_socket);
     // The example shows the default list whole.
     CHECK_STR(str_from_cstr(s.file_scan_exclusions), S(PROJECT_DEFAULT_EXCLUSIONS));
     // And the defaults of the gutter, scrolling, tabs, terminals and the theme.
@@ -480,6 +497,19 @@ TEST(config_settings_breadcrumbs_sticky) {
     CHECK(s.breadcrumbs && s.sticky_scroll);
     CHECK(settings_load(&s, S("{\"breadcrumbs\": false, \"sticky_scroll\": false}"), a, &err));
     CHECK(!s.breadcrumbs && !s.sticky_scroll);
+    arena_free(a);
+}
+
+TEST(config_settings_control_socket) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.control_socket);
+    CHECK(settings_load(&s, S("{\"control_socket\": false}"), a, &err));
+    CHECK(!s.control_socket);
+    CHECK(settings_load(&s, S("{\"control_socket\": \"yes\"}"), a, &err));
+    CHECK(!s.control_socket); // not a boolean: the value before stays
     arena_free(a);
 }
 

@@ -1,0 +1,10 @@
+# An edit after an undo drops what could be redone.
+project basic
+open a.txt
+---
+text x
+key cmd-z
+text y
+key cmd-shift-z
+expect line 1 yline one
+quit

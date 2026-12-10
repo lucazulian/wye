@@ -1,0 +1,17 @@
+# The Stashes tab lists each stash, its message then its name and age; choosing one applies it
+# to the files, and the stash is kept.
+project lines
+stash a.txt
+---
+action git-switch-branch
+key tab
+expect picker.items 1
+expect picker.item 1 On main: kept for later
+expect-match picker.sub 1 ^stash@\{0\} • .+ ago$
+key enter
+expect status applied the stash
+expect-match file a.txt stashed
+action git-switch-branch
+key tab
+expect picker.items 1
+quit

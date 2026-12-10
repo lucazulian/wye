@@ -1,0 +1,15 @@
+# Cmd+D selects the word, then its next occurrence.
+project basic
+open a.txt
+---
+key cmd-d
+key cmd-d
+key cmd-d
+expect cursors 3
+text L
+expect text <<
+L one
+L two
+L three
+>>
+quit

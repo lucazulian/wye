@@ -45,6 +45,25 @@ typedef struct GitBlameLine {
 // Output of "git blame --porcelain": one entry per line of the file.
 u32 git_parse_blame(Str text, Arena *arena, GitBlameLine **out);
 
+// A local branch, as "git for-each-ref --format=" GIT_BRANCH_FORMAT " refs/heads" lists it:
+// one per line, its fields separated by NUL.
+#define GIT_BRANCH_FORMAT                                                                          \
+    "%(HEAD)%00%(refname:short)%00%(authorname)%00%(committerdate:relative)%00%(contents:subject)"
+typedef struct GitBranch {
+    Str name, author, when, subject; // when: "19 hours ago", as git says it
+    bool head;                       // the branch checked out
+} GitBranch;
+// Lines without exactly the five fields, or without a name, are skipped.
+u32 git_parse_branches(Str text, Arena *arena, GitBranch **out);
+
+// A stash, as "git stash list --format=" GIT_STASH_FORMAT " lists it.
+#define GIT_STASH_FORMAT "%gd%x00%cr%x00%gs"
+typedef struct GitStash {
+    Str name, when, subject; // name: "stash@{0}"; subject: "WIP on main: 56dd797 First"
+} GitStash;
+// Lines without exactly the three fields, or with a name that is not stash@{N}, are skipped.
+u32 git_parse_stashes(Str text, Arena *arena, GitStash **out);
+
 // A change between the last commit and the text being edited.
 typedef struct GitHunk {
     u32 row, count;         // lines in the text

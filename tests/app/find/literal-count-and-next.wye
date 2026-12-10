@@ -1,0 +1,18 @@
+# Find counts the matches and moves through them, wrapping around.
+project basic
+open a.txt
+---
+key cmd-f
+expect focus find
+text line
+expect find.count 3
+key enter
+expect find.current 2
+key enter
+key enter
+expect find.current 1
+key shift-enter
+expect find.current 3
+key escape
+expect focus editor
+quit

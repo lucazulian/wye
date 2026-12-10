@@ -1,6 +1,6 @@
-// What git and a model say, on arbitrary bytes: the parsers of status, blame, name-status,
-// numstat, a stored review and a guide never read past their input, and what they return
-// stays inside it; a store that loads writes out to one that loads again the same.
+// What git and a model say, on arbitrary bytes: the parsers of status, blame, branches,
+// stashes, name-status, numstat, a stored review and a guide never read past their input, and
+// what they return stays inside it; a store that loads writes out to one that loads again the same.
 #include "base/arena.h"
 #include "base/array.h"
 #include "workspace/git.h"
@@ -17,7 +17,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (!size) return 0;
     Arena *a = arena_new(0);
     Str in = {(const char *)data + 1, size - 1};
-    switch (data[0] % 6) {
+    switch (data[0] % 7) {
     case 0: {
         GitStatus s;
         git_parse_status(in, a, &s);
@@ -85,6 +85,19 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             }
             for (u32 i = 0; i < 5; i++) ASSERT(seen[i] == 1);
         }
+        break;
+    }
+    case 5: {
+        GitBranch *b;
+        u32 n = git_parse_branches(in, a, &b);
+        for (u32 i = 0; i < n; i++) {
+            ASSERT(b[i].name.len && inside(in, b[i].name) && inside(in, b[i].subject));
+            ASSERT(!memchr(b[i].subject.ptr ? b[i].subject.ptr : "", '\n', b[i].subject.len));
+        }
+        GitStash *s;
+        n = git_parse_stashes(in, a, &s);
+        for (u32 i = 0; i < n; i++)
+            ASSERT(str_starts_with(s[i].name, S("stash@{")) && inside(in, s[i].subject));
         break;
     }
     default: {

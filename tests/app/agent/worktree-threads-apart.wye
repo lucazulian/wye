@@ -1,0 +1,55 @@
+# Threads in worktrees of their own: two agents change the same files of one repository at
+# once, and what each proposed is in its own folder only. The project's files stay as they were.
+project lines
+model
+git
+---
+action agent-panel
+action agent-new-worktree-thread
+text first
+key enter
+expect-match agent.branch ^wye/first-
+expect-match agent.folder /worktrees/[0-9a-f]+/first-
+nosettle
+text edit three
+key enter
+action agent-new-worktree-thread
+text second
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+expect agent.last:2 Done: three files changed.
+expect agent.changes:2 a.txt,sub/b.txt,c.txt
+expect agent.changes:3 a.txt,sub/b.txt,c.txt
+expect file a.txt <<
+line 01
+line 02
+line 03
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line 20
+>>
+expect exists c.txt false
+# The first thread, in the project's folder, is apart from both.
+expect agent.branch:1 
+expect agent.changes:1 
+# A worktree with proposals not saved is kept when its thread is closed.
+action agent-close-thread
+expect-match status kept: it has unsaved changes
+expect agent.threads 2
+quit

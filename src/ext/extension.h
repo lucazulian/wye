@@ -11,6 +11,7 @@
 //                      "tab_width": 4, "indent_width": 4, "use_tabs": false,
 //                      "lsp": { "command": ["quill-ls"] } } ],
 //     "themes": [ { "name": "dusk", "path": "themes/dusk.json" } ],
+//     "icon_themes": [ { "name": "dusk", "path": "icons/dusk.json" } ],
 //     "module": "example.wasm",
 //     "commands": [ { "id": "shout", "title": "Shout", "function": "shout",
 //                     "keys": "ctrl-alt-u", "menu": "Edit" } ] }
@@ -60,8 +61,9 @@ typedef struct Extension {
     Str module_path; // relative; empty when it has no commands
     ExtLanguage *languages;
     ExtTheme *themes;
+    ExtTheme *icon_themes; // see workspace/icon_theme.h; drawings beside the file
     ExtCommand *commands;
-    u32 language_count, theme_count, command_count;
+    u32 language_count, theme_count, icon_theme_count, command_count;
     bool native; // it brings a grammar or a language server: code that runs unconfined
     WasmModule *module;
 } Extension;

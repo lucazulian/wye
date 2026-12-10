@@ -14,14 +14,20 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
+#include "ai/thread_file.h"
 #include "base/base64.h"
 #include "base/utf8.h"
+#include "platform/command.h"
 #include "platform/os.h"
+#include "platform/process.h"
 #include "text/markdown_cells.h"
+#include "workspace/worktree.h"
 
+#include <errno.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <time.h>
 
 #define MAX_SERVERS 8
 #define GHOST_REST_NS 350000000ull    // typing pauses this long before a completion is asked for
@@ -35,11 +41,13 @@
 #define QUEUE_SHOWN 4  // messages waiting that the panel lists; the rest are counted
 #define BOXES_SHOWN 32 // the person's messages on screen, remembered for the pointer
 #define REVIEW_TITLE "Agent Changes"
+#define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
 
 // A file an agent changed, and its text from before.
 typedef struct Change {
     char *path, *base;
-    bool created; // it did not exist
+    bool created;    // it did not exist
+    char thread[40]; // the id of the thread that first proposed it
 } Change;
 
 typedef struct External {
@@ -123,6 +131,40 @@ typedef struct Attachment {
 
 typedef Array(Attachment) Attachments;
 
+// What a thread is besides its conversation: who it is on disk and where it works. The
+// thread shown keeps its own in Agent, the others in their Slot.
+typedef struct ThreadMeta {
+    char id[40];
+    char root[1024];     // a folder of its own (in a worktree); empty: the project's
+    char worktree[1024]; // the top of that worktree
+    char branch[160];    // that worktree's branch, and what it started from
+    char base[160];
+    char mode[16];     // its permission mode; empty: the settings' default
+    char session[256]; // an external agent's session from an earlier run, to load
+    i64 created;
+    bool unseen; // finished or failed since the person last looked at it
+    u64 saved;   // the signature of what was last written
+    u64 save_ns; // when it was last written
+    // A thread from an earlier run whose external agent has not started yet: what it showed
+    // and what waited, handed to the agent when it starts.
+    Transcript history;
+    MessageQueue held;
+    // What its tools see: the project, or its worktree. Made on first use, owned; it moves
+    // with the thread between Agent and its Slot.
+    ToolEnv *env;
+    ProjectSnapshot *project;      // its worktree's files; NULL for the project's
+    ProjectSnapshot *next_project; // scanned since, taken when the thread is idle
+    bool scanning;
+    bool making;        // its worktree is being made
+    char *start_prompt; // sent once the worktree is made (a thread started by a script)
+} ThreadMeta;
+
+// What a thread's tools are given as their `user`: the application, and whose they are.
+typedef struct ThreadCtx {
+    App *app;
+    char id[40];
+} ThreadCtx;
+
 // A thread kept aside while another is shown; it goes on working.
 typedef struct Slot {
     int chosen;
@@ -142,6 +184,7 @@ typedef struct Slot {
     Attachments attached;
     usize attached_bytes;
     u32 editing; // as Agent's
+    ThreadMeta meta;
 } Slot;
 
 typedef struct Agent Agent;
@@ -152,7 +195,7 @@ struct Agent {
     ToolEnv env;
     McpServer *servers[MAX_SERVERS];
     u32 server_count;
-    char *server_config; // the settings they were started from
+    char *server_config;       // the settings they were started from
     Array(External) externals; // from the settings, then Claude Agent
     char *external_config;
     int chosen; // -1: the model; else an external agent
@@ -190,6 +233,7 @@ struct Agent {
     RectF list, box, chooser, top_button, review, accept_all, reject_all;
     RectF option_buttons[ACP_MAX_OPTIONS]; // the agent's other choices, under the field
     RectF model_button;                    // the model, at the right of them
+    RectF mode_button;                     // the thread's permission mode, beside it
     RectF stop_button, attach_button;
     // The messages waiting, over the field: a row each, with a button that
     // sends it now and a cross that takes it out.
@@ -214,7 +258,19 @@ struct Agent {
     // only filled while another one is shown.
     Array(Slot) slots;
     u32 current;
-    char thread_name[64]; // of the thread shown
+    char thread_name[64];  // of the thread shown
+    ThreadMeta meta;       // of the thread shown
+    ThreadCtx ctx;         // the `user` of `env`, which belongs to no thread
+    char *threads_dir;     // where the project's threads are kept; NULL: they are not
+    bool keep_threads;     // ai.keep_threads
+    char **notify_command; // ai.notify_command: run when a thread finishes or asks
+    u32 badge;             // the count last put on the application's icon
+    bool trusted;          // the person trusted the project's folder: commands may run
+    u8 default_mode;       // ai.permission_mode, a ToolMode
+    bool command_network;  // ai.command_network
+    u32 command_timeout;   // ai.command_timeout, seconds
+    u64 asked_ai;          // the question of Wye's agent that is on screen
+    bool sandbox;          // commands can be confined on this system
     // What each thread was doing, to tell the person when one finishes or asks.
     // watched[k] is whose state watch[k] holds: the slots move when one is closed.
     Array(AiWatch) watch;
@@ -230,6 +286,17 @@ struct Agent {
     Ghost ghost;
 };
 
+// What the list of threads offered, by the items' ref.
+typedef struct Listed {
+    char id[40];
+    i32 open; // the slot, or -1
+} Listed;
+
+static Array(Listed) g_listed;
+
+static void meta_new(ThreadMeta *m);
+static void save_slot(App *app, u32 k, bool archived);
+
 static f32 px(const App *app, f32 points) {
     return roundf(points * app->scale);
 }
@@ -241,15 +308,22 @@ static void wake(void *user) {
 // --- the project, as the tools see it ------------------------------------------------------
 
 static bool open_text(void *user, const char *abs, Arena *arena, Str *out) {
-    OpenDoc *od = app_find_doc(user, abs);
+    OpenDoc *od = app_find_doc(((ThreadCtx *)user)->app, abs);
     if (!od || od->multi || od->title) return false;
     *out = rope_to_str(buf_text(od->doc->buf), arena);
     return true;
 }
 
 static u32 open_texts(void *user, Arena *arena, OpenText **out) {
-    App *app = user;
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    // The thread's own folder: the project's, or its worktree's.
     Str root = str_from_cstr(app->root);
+    for (u32 k = 0; app->agent && k < app->agent->slots.len; k++) {
+        ThreadMeta *m =
+            k == app->agent->current ? &app->agent->meta : &app->agent->slots.items[k].meta;
+        if (m->env && m->env->user == user && m->root[0]) root = str_from_cstr(m->env->root);
+    }
     OpenText *open = arena_alloc_n(arena, OpenText, app->docs.len + 1);
     u32 n = 0;
     for (usize i = 0; i < app->docs.len; i++) {
@@ -308,7 +382,8 @@ static void show_in_background(App *app, OpenDoc *od) {
 }
 
 static const char *propose(void *user, const char *abs, Str text) {
-    App *app = user;
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
     Agent *a = app->agent;
     if (!utf8_valid(text) || memchr(text.ptr ? text.ptr : "", 0, text.len))
         return "the new text is not valid UTF-8";
@@ -330,7 +405,9 @@ static const char *propose(void *user, const char *abs, Str text) {
         Change c = {
             strdup(abs),
             strdup(str_cstr(scratch.arena, rope_to_str(buf_text(od->doc->buf), scratch.arena))),
-            created};
+            created,
+            {0}};
+        memcpy(c.thread, ctx->id, sizeof c.thread);
         array_push(&a->changes, c);
     }
     show_in_background(app, od);
@@ -412,6 +489,7 @@ static void end_thread(App *app) {
     acp_stop(a->acp);
     a->acp = NULL;
     a->asked = 0;
+    a->asked_ai = 0;
     if (a->asking && app->picker.open) picker_close(app);
     a->asking = false;
     a->scroll = 0;
@@ -440,6 +518,8 @@ static void slot_free_input(Slot *s) {
     s->attached_bytes = 0;
 }
 
+static void meta_free(ThreadMeta *m);
+
 static void slot_free(Slot *s) {
     slot_free_input(s);
     ai_agent_free(s->thread);
@@ -451,6 +531,7 @@ static void slot_free(Slot *s) {
     }
     acp_stop(s->acp);
     s->acp = NULL;
+    meta_free(&s->meta); // after the agents, which use what it holds
 }
 
 static void stop_servers(App *app) {
@@ -479,6 +560,18 @@ void agent_configure(App *app, const JsonValue *settings) {
     Agent *a = app->agent;
     ai_config_load(&a->config, json_get(settings, "ai"));
     if (a->model[0]) snprintf(a->config.model, sizeof a->config.model, "%s", a->model);
+    a->keep_threads = json_bool(json_path(settings, "ai.keep_threads"), true);
+    ToolMode mode = TOOL_MODE_ASK;
+    if (!tool_mode_parse(json_str(json_path(settings, "ai.permission_mode"), S("ask")), &mode))
+        app_set_status(app, "ai.permission_mode is \"ask\", \"auto\" or \"plan\"");
+    a->default_mode = (u8)mode;
+    a->command_network = json_bool(json_path(settings, "ai.command_network"), false);
+    a->command_timeout =
+        (u32)CLAMP(json_int(json_path(settings, "ai.command_timeout"), TOOL_COMMAND_TIMEOUT), 1,
+                   TOOL_COMMAND_TIMEOUT);
+    a->trusted = !app->no_project && config_is_trusted(str_from_cstr(app->root));
+    free_words(a->notify_command);
+    a->notify_command = words_of(json_path(settings, "ai.notify_command"));
     a->completions = json_bool(json_get(settings, "inline_completions"), true);
 
     // MCP servers: programs of the person's choosing, from their own settings.
@@ -580,10 +673,22 @@ void agent_init(App *app) {
     a->chosen = -1;
     a->follow = true;
     array_push(&a->slots, (Slot){0});
+    meta_new(&a->meta);
+    a->keep_threads = true;
+    a->command_timeout = TOOL_COMMAND_TIMEOUT;
+    a->sandbox = command_sandbox_available();
+    a->trusted = !app->no_project && config_is_trusted(str_from_cstr(app->root));
+    if (!app->no_project) {
+        ArenaMark scratch = scratch_begin(NULL);
+        a->threads_dir = strdup(
+            str_cstr(scratch.arena, config_threads_dir(scratch.arena, str_from_cstr(app->root))));
+        scratch_end(scratch);
+    }
+    a->ctx.app = app;
     a->env = (ToolEnv){.root = app->root,
                        .pool = app->pool,
                        .project = app->project,
-                       .user = app,
+                       .user = &a->ctx,
                        .open_text = open_text,
                        .propose = propose,
                        .open_texts = open_texts};
@@ -629,7 +734,12 @@ void agent_shutdown(App *app) {
     if (!a) return;
     if (a->ghost.call) model_call_free(a->ghost.call);
     free(a->ghost.text);
+    for (u32 k = 0; k < a->slots.len; k++) save_slot(app, k, false);
     end_thread(app);
+    meta_free(&a->meta);
+    array_free(&g_listed);
+    free(a->threads_dir);
+    free_words(a->notify_command);
     for (u32 i = 0; i < a->slots.len; i++)
         if (i != a->current) slot_free(&a->slots.items[i]);
     stop_servers(app);
@@ -658,7 +768,11 @@ void agent_shutdown(App *app) {
 // --- the conversation -----------------------------------------------------------------------
 
 static Transcript *transcript(Agent *a) {
-    if (a->chosen >= 0) return a->acp ? acp_transcript(a->acp) : NULL;
+    // A thread from an earlier run shows what it had until its agent starts.
+    if (a->chosen >= 0)
+        return a->acp                      ? acp_transcript(a->acp)
+               : a->meta.history.notes.len ? &a->meta.history
+                                           : NULL;
     return a->thread ? ai_agent_transcript(a->thread) : NULL;
 }
 
@@ -668,12 +782,12 @@ static bool busy(const Agent *a) {
 }
 
 // The messages waiting in the thread shown, or NULL when it has not begun.
-static MessageQueue *waiting(const Agent *a) {
-    if (a->chosen >= 0) return a->acp ? acp_queue(a->acp) : NULL;
+static MessageQueue *waiting(Agent *a) {
+    if (a->chosen >= 0) return a->acp ? acp_queue(a->acp) : &a->meta.held;
     return a->thread ? ai_agent_queue(a->thread) : NULL;
 }
 
-static u32 waiting_count(const Agent *a) {
+static u32 waiting_count(Agent *a) {
     MessageQueue *q = waiting(a);
     return q ? (u32)q->items.len : 0;
 }
@@ -696,7 +810,8 @@ static Slot live(const Agent *a) {
               .acp = a->acp,
               .scroll = a->scroll,
               .follow = a->follow,
-              .editing = a->editing};
+              .editing = a->editing,
+              .meta = a->meta};
     snprintf(s.model, sizeof s.model, "%s", a->model);
     snprintf(s.config_model, sizeof s.config_model, "%s", a->config.model);
     snprintf(s.name, sizeof s.name, "%s", a->thread_name);
@@ -708,7 +823,10 @@ static Slot slot_at(const Agent *a, u32 k) {
 }
 
 static const Transcript *slot_transcript(const Slot *s) {
-    if (s->chosen >= 0) return s->acp ? acp_transcript(s->acp) : NULL;
+    if (s->chosen >= 0)
+        return s->acp                      ? acp_transcript(s->acp)
+               : s->meta.history.notes.len ? &s->meta.history
+                                           : NULL;
     return s->thread ? ai_agent_transcript(s->thread) : NULL;
 }
 
@@ -718,7 +836,8 @@ static bool slot_busy(const Slot *s) {
 }
 
 static bool slot_asking(const Slot *s) {
-    const AcpQuestion *q = s->chosen >= 0 && s->acp ? acp_question(s->acp) : NULL;
+    if (s->chosen < 0) return s->thread && ai_agent_question(s->thread)->request;
+    const AcpQuestion *q = s->acp ? acp_question(s->acp) : NULL;
     return q && q->request;
 }
 
@@ -746,6 +865,828 @@ static void slot_title(const Agent *a, const Slot *s, char *out, usize cap) {
 // work; the question is what the person has to see.
 static AgentActivity slot_activity(const Slot *s) {
     return slot_asking(s) ? AGENT_ASKING : slot_busy(s) ? AGENT_WORKING : AGENT_IDLE;
+}
+
+// --- threads kept on disk ------------------------------------------------------------------------
+
+static void slot_load(App *app, u32 k);
+static void slot_switch(App *app, u32 k);
+static void slot_close(App *app, u32 k);
+static void input_drop(Agent *a);
+static void input_stash(Agent *a, Slot *s);
+
+static void meta_new(ThreadMeta *m) {
+    *m = (ThreadMeta){0};
+    thread_new_id(m->id, sizeof m->id);
+    m->created = (i64)time(NULL);
+}
+
+static void meta_free(ThreadMeta *m) {
+    free(m->start_prompt);
+    m->start_prompt = NULL;
+    transcript_clear(&m->history);
+    queue_clear(&m->held);
+    if (m->env) {
+        free(m->env->user);
+        if (m->root[0]) free((char *)m->env->root);
+        free(m->env);
+        m->env = NULL;
+    }
+    project_snapshot_free(m->project);
+    project_snapshot_free(m->next_project);
+    m->project = m->next_project = NULL;
+}
+
+static void env_apply(App *app, ThreadMeta *m);
+
+// What the thread's tools see. Made on first use: the project's folder and files, or those of
+// the thread's worktree.
+static ToolEnv *meta_env(App *app, ThreadMeta *m) {
+    Agent *a = app->agent;
+    if (!m->env) {
+        m->env = malloc(sizeof *m->env);
+        ASSERT(m->env);
+        *m->env = a->env;
+        ThreadCtx *ctx = calloc(1, sizeof *ctx);
+        ASSERT(ctx);
+        ctx->app = app;
+        memcpy(ctx->id, m->id, sizeof ctx->id);
+        m->env->user = ctx;
+        if (m->root[0]) {
+            m->env->root = strdup(m->root);
+            ASSERT(m->env->root);
+            m->env->project = m->project;
+        }
+        env_apply(app, m);
+    }
+    return m->env;
+}
+
+static ThreadMeta *meta_at(Agent *a, u32 k) {
+    return k == a->current ? &a->meta : &a->slots.items[k].meta;
+}
+
+// The thread's permission mode: its own, or the settings' default.
+static ToolMode thread_mode(App *app, const ThreadMeta *m) {
+    ToolMode mode;
+    if (m->mode[0] && tool_mode_parse(str_from_cstr(m->mode), &mode)) return mode;
+    return (ToolMode)app->agent->default_mode;
+}
+
+static const char *mode_label(App *app, const ThreadMeta *m) {
+    ToolMode mode = thread_mode(app, m);
+    if (mode == TOOL_MODE_PLAN) return "Plan";
+    if (!app->agent->trusted) return "No commands";
+    return mode == TOOL_MODE_AUTO ? "Auto commands" : "Ask before commands";
+}
+
+// What the thread's tools may do, from its mode, the folder's trust and the settings.
+static void env_apply(App *app, ThreadMeta *m) {
+    Agent *a = app->agent;
+    if (!m->env) return;
+    m->env->mode = (u8)thread_mode(app, m);
+    m->env->commands = a->trusted;
+    m->env->unconfined = !a->sandbox;
+    m->env->network = a->command_network;
+    m->env->timeout_ms = a->command_timeout * 1000;
+}
+
+static const MessageQueue *slot_queue(const Slot *s) {
+    if (s->chosen >= 0) return s->acp ? acp_queue(s->acp) : &s->meta.held;
+    return s->thread ? ai_agent_queue(s->thread) : NULL;
+}
+
+// What a thread is doing, as its tab, the list of threads, the icon's count and scripts say.
+static ThreadState slot_state(const Slot *s) {
+    if (slot_asking(s)) return THREAD_ASKING;
+    if (slot_busy(s)) return THREAD_WORKING;
+    if (!s->meta.unseen) return THREAD_IDLE;
+    const Transcript *t = slot_transcript(s);
+    return t && t->notes.len && array_last(&t->notes).kind == NOTE_ERROR ? THREAD_FAILED
+                                                                         : THREAD_DONE;
+}
+
+static const char *slot_agent_name(const Agent *a, const Slot *s) {
+    return s->chosen >= 0 ? a->externals.items[s->chosen].name : "";
+}
+
+static Str slot_draft(const Agent *a, u32 k, const Slot *s, Arena *arena) {
+    Buffer *b = k == a->current ? a->input_buf : s->input_buf;
+    return b ? rope_to_str(buf_text(b), arena) : S("");
+}
+
+// Changes whenever something written to the thread's file would.
+static u64 slot_signature(const Agent *a, u32 k, Arena *arena) {
+    Slot s = slot_at(a, k);
+    const Transcript *t = slot_transcript(&s);
+    const MessageQueue *q = slot_queue(&s);
+    u64 h = hash_u64(t ? t->revision * 2 + 1 : 0) ^ hash_u64(t ? (u64)t->notes.len << 20 : 0);
+    h = hash_u64(h ^ (q ? q->revision * 7919 + q->items.len + q->held : 0));
+    h ^= str_hash(slot_draft(a, k, &s, arena));
+    h ^= hash_u64(str_hash(str_from_cstr(s.name)) + (u64)(s.chosen + 1) * 31 + s.meta.unseen);
+    h ^= hash_u64(str_hash(str_from_cstr(s.meta.mode)) + str_hash(str_from_cstr(s.meta.root)));
+    h ^= str_hash(str_from_cstr(s.config_model));
+    return h | 1; // never 0, which stands for never written
+}
+
+// Writes the thread to its file. Nothing is written for a thread that has never had anything
+// in it; once written, it is written again whatever it holds.
+static void save_slot(App *app, u32 k, bool archived) {
+    Agent *a = app->agent;
+    ThreadMeta *meta = meta_at(a, k);
+    if (!a->threads_dir || !a->keep_threads || !meta->id[0]) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Slot s = slot_at(a, k);
+    Str draft = slot_draft(a, k, &s, scratch.arena);
+    const Transcript *t = slot_transcript(&s);
+    const MessageQueue *q = slot_queue(&s);
+    bool worth = (t && t->notes.len) || (q && q->items.len) || str_trim(draft).len || s.name[0];
+    if (worth || meta->saved) {
+        // The record borrows what the thread holds: it is only read, and never freed.
+        ThreadRecord r = {0};
+        memcpy(r.id, meta->id, sizeof r.id);
+        snprintf(r.name, sizeof r.name, "%s", s.name);
+        snprintf(r.agent, sizeof r.agent, "%s", slot_agent_name(a, &s));
+        if (s.chosen < 0) snprintf(r.model, sizeof r.model, "%s", s.config_model);
+        snprintf(r.session, sizeof r.session, "%s",
+                 s.acp && acp_session(s.acp)[0] ? acp_session(s.acp) : meta->session);
+        memcpy(r.root, meta->root, sizeof r.root);
+        memcpy(r.worktree, meta->worktree, sizeof r.worktree);
+        memcpy(r.branch, meta->branch, sizeof r.branch);
+        memcpy(r.base, meta->base, sizeof r.base);
+        memcpy(r.mode, meta->mode, sizeof r.mode);
+        r.created = meta->created;
+        r.updated = (i64)time(NULL);
+        r.archived = archived;
+        r.unseen = meta->unseen;
+        r.shown = k == a->current;
+        r.order = (i32)k;
+        r.draft = draft;
+        if (t) r.transcript = *t;
+        if (q) r.queue = *q;
+        if (s.chosen < 0 && s.thread) r.conversation = *ai_agent_conversation(s.thread);
+        if (!thread_save(a->threads_dir, &r))
+            app_set_status(app, "the thread could not be kept: %s", strerror(errno));
+    }
+    meta->saved = slot_signature(a, k, scratch.arena);
+    meta->save_ns = os_now_ns();
+    scratch_end(scratch);
+}
+
+// Threads are written as they change; one at work at most every two seconds.
+static void threads_tick(App *app) {
+    Agent *a = app->agent;
+    if (!a->threads_dir || !a->keep_threads) return;
+    u64 now = os_now_ns();
+    ArenaMark scratch = scratch_begin(NULL);
+    for (u32 k = 0; k < a->slots.len; k++) {
+        ThreadMeta *m = meta_at(a, k);
+        if (slot_signature(a, k, scratch.arena) == m->saved) continue;
+        Slot s = slot_at(a, k);
+        if (slot_busy(&s) && m->saved && now - m->save_ns < THREAD_SAVE_NS) continue;
+        save_slot(app, k, false);
+    }
+    scratch_end(scratch);
+}
+
+// A thread of Wye's own agent, with its own copy of the settings: another thread may use
+// another model.
+static AiAgent *new_ai_thread(App *app, AiConfig **config, const char *model, ToolEnv *env) {
+    Agent *a = app->agent;
+    *config = malloc(sizeof **config);
+    ASSERT(*config);
+    **config = a->config;
+    (*config)->api_key = a->config.api_key ? strdup(a->config.api_key) : NULL;
+    if (model && model[0]) snprintf((*config)->model, sizeof(*config)->model, "%s", model);
+    AiAgent *t = ai_agent_new(*config, env, wake, app);
+    ai_agent_set_mcp(t, a->servers, a->server_count);
+    return t;
+}
+
+static void input_open_with(Slot *s, Str text) {
+    s->input_buf = buf_new(1, text);
+    s->input = editor_new(s->input_buf);
+    eview_init(&s->input_view, s->input);
+    s->input_view.plain = s->input_view.wrap = true;
+}
+
+// A thread read from its file, ready to be shown: Wye's agent with the conversation from
+// before, or an external agent that is handed what the thread had when it starts.
+static Slot slot_from_record(App *app, ThreadRecord *r) {
+    Agent *a = app->agent;
+    Slot s = {.chosen = -1, .follow = true};
+    ThreadMeta *m = &s.meta;
+    memcpy(m->id, r->id, sizeof m->id);
+    memcpy(m->root, r->root, sizeof m->root);
+    memcpy(m->worktree, r->worktree, sizeof m->worktree);
+    if (m->root[0] && !os_file_info(m->root).is_dir) {
+        // Its worktree was removed since: it works in the project's folder now.
+        char why[300];
+        snprintf(why, sizeof why,
+                 "The worktree of %s is gone: this thread now works in the project's folder.",
+                 r->branch);
+        transcript_add(&r->transcript, NOTE_INFO, str_from_cstr(why));
+        m->root[0] = m->worktree[0] = 0;
+    }
+    memcpy(m->branch, r->branch, sizeof m->branch);
+    memcpy(m->base, r->base, sizeof m->base);
+    memcpy(m->mode, r->mode, sizeof m->mode);
+    memcpy(m->session, r->session, sizeof m->session);
+    m->created = r->created ? r->created : (i64)time(NULL);
+    m->unseen = r->unseen;
+    snprintf(s.name, sizeof s.name, "%s", r->name);
+    snprintf(s.model, sizeof s.model, "%s", a->model);
+    input_open_with(&s, r->draft);
+    for (u32 i = 0; r->agent[0] && i < a->externals.len; i++)
+        if (!strcmp(a->externals.items[i].name, r->agent)) s.chosen = (int)i;
+    if (s.chosen >= 0) {
+        m->history = r->transcript;
+        m->held = r->queue;
+        r->transcript = (Transcript){0};
+        r->queue = (MessageQueue){0};
+        return s;
+    }
+    snprintf(s.config_model, sizeof s.config_model, "%s", r->model[0] ? r->model : a->config.model);
+    s.thread = new_ai_thread(app, &s.thread_config, s.config_model, meta_env(app, &s.meta));
+    if (r->agent[0]) {
+        char why[240];
+        snprintf(why, sizeof why,
+                 "%s is no longer in the settings: this thread goes on with Wye Agent, which "
+                 "has not seen the conversation above.",
+                 r->agent);
+        transcript_add(&r->transcript, NOTE_INFO, str_from_cstr(why));
+    }
+    ai_agent_restore(s.thread, &r->conversation, &r->transcript, &r->queue);
+    return s;
+}
+
+static void thread_scan(App *app, ThreadMeta *m);
+
+static int by_order(const void *x, const void *y) {
+    const ThreadSummary *a = x, *b = y;
+    return a->order != b->order ? (a->order < b->order ? -1 : 1) : strcmp(a->id, b->id);
+}
+
+static void slot_mark_saved(App *app, u32 k) {
+    ArenaMark scratch = scratch_begin(NULL);
+    meta_at(app->agent, k)->saved = slot_signature(app->agent, k, scratch.arena);
+    meta_at(app->agent, k)->save_ns = os_now_ns();
+    scratch_end(scratch);
+}
+
+void agent_restore_threads(App *app) {
+    Agent *a = app->agent;
+    if (!a->threads_dir || !a->keep_threads || a->slots.len != 1) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    ThreadSummary *list;
+    u32 n = thread_list(a->threads_dir, scratch.arena, &list);
+    qsort(list, n, sizeof *list, by_order);
+    u32 restored = 0, shown = 0;
+    for (u32 i = 0; i < n; i++) {
+        if (list[i].archived || list[i].broken) continue;
+        ThreadRecord r;
+        Str why;
+        if (!thread_load(a->threads_dir, list[i].id, &r, scratch.arena, &why)) continue;
+        if (r.shown) shown = restored;
+        Slot s = slot_from_record(app, &r);
+        thread_record_free(&r);
+        if (!restored) {
+            // The empty thread there at the start gives its place.
+            input_drop(a);
+            end_thread(app);
+            meta_free(&a->meta);
+            a->slots.items[0] = s;
+            slot_load(app, 0);
+        } else {
+            array_push(&a->slots, s);
+        }
+        restored++;
+    }
+    if (shown) slot_switch(app, shown);
+    for (u32 k = 0; k < a->slots.len && restored; k++) slot_mark_saved(app, k);
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+// The list of threads: the open ones first, those that want the person at the top; then the
+// closed ones, the last updated first.
+static int state_rank(ThreadState s) {
+    switch (s) {
+    case THREAD_ASKING:
+        return 0;
+    case THREAD_FAILED:
+        return 1;
+    case THREAD_DONE:
+        return 2;
+    case THREAD_WORKING:
+        return 3;
+    default:
+        return 4;
+    }
+}
+
+static void ago(i64 when, char *out, usize cap) {
+    i64 d = (i64)time(NULL) - when;
+    if (when <= 0)
+        snprintf(out, cap, "%s", "");
+    else if (d < 60)
+        snprintf(out, cap, "just now");
+    else if (d < 3600)
+        snprintf(out, cap, "%lld min ago", (long long)(d / 60));
+    else if (d < 86400)
+        snprintf(out, cap, "%lld h ago", (long long)(d / 3600));
+    else
+        snprintf(out, cap, "%lld days ago", (long long)(d / 86400));
+}
+
+static void thread_opened(App *app, const PickItem *item, Str text);
+
+static void threads_list_open(App *app) {
+    Agent *a = app->agent;
+    array_clear(&app->picker.all);
+    array_clear(&g_listed);
+    for (int rank = 0; rank <= 4; rank++) {
+        for (u32 k = 0; k < a->slots.len; k++) {
+            Slot s = slot_at(a, k);
+            ThreadState st = slot_state(&s);
+            if (state_rank(st) != rank) continue;
+            PickItem item = {.ref = (u32)g_listed.len};
+            char title[96];
+            slot_title(a, &s, title, sizeof title);
+            snprintf(item.label, sizeof item.label, "%s%s", title,
+                     k == a->current ? "  \xe2\x9c\x93" : "");
+            snprintf(item.detail, sizeof item.detail, "%s%s%s%s%s", thread_state_name(st),
+                     s.meta.branch[0] ? ", " : "", s.meta.branch, s.chosen >= 0 ? ", " : "",
+                     slot_agent_name(a, &s));
+            array_push(&app->picker.all, item);
+            Listed l = {.open = (i32)k};
+            memcpy(l.id, s.meta.id, sizeof l.id);
+            array_push(&g_listed, l);
+        }
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    ThreadSummary *list;
+    u32 n = a->threads_dir ? thread_list(a->threads_dir, scratch.arena, &list) : 0;
+    for (u32 i = 0; i < n; i++) {
+        bool open = false;
+        for (u32 k = 0; k < a->slots.len && !open; k++)
+            open = !strcmp(meta_at(a, k)->id, list[i].id);
+        if (open || list[i].broken) continue;
+        PickItem item = {.ref = (u32)g_listed.len};
+        char when[32];
+        ago(list[i].updated, when, sizeof when);
+        snprintf(item.label, sizeof item.label, "%s", list[i].title);
+        snprintf(item.detail, sizeof item.detail, "closed, %s%s%s%s%s", when,
+                 list[i].branch[0] ? ", " : "", list[i].branch, list[i].agent[0] ? ", " : "",
+                 list[i].agent);
+        array_push(&app->picker.all, item);
+        Listed l = {.open = -1};
+        memcpy(l.id, list[i].id, sizeof l.id);
+        array_push(&g_listed, l);
+    }
+    scratch_end(scratch);
+    picker_open_list(app, "Open a thread...", thread_opened);
+}
+
+// Opens a thread by its id: shows it when it is open, reads it from its file otherwise.
+static bool thread_open_id(App *app, const char *id) {
+    Agent *a = app->agent;
+    for (u32 k = 0; k < a->slots.len; k++)
+        if (!strcmp(meta_at(a, k)->id, id)) {
+            slot_switch(app, k);
+            return true;
+        }
+    if (!a->threads_dir) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    ThreadRecord r;
+    Str why;
+    bool ok = thread_load(a->threads_dir, id, &r, scratch.arena, &why);
+    if (ok) {
+        Slot s = slot_from_record(app, &r);
+        thread_record_free(&r);
+        array_push(&a->slots, s);
+        u32 k = (u32)a->slots.len - 1;
+        slot_switch(app, k);
+        save_slot(app, a->current, false); // open again: no longer closed
+    } else {
+        app_set_status(app, "the thread cannot be read: %.*s", STR_ARG(why));
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+static void thread_opened(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref >= g_listed.len) return;
+    char id[40];
+    memcpy(id, g_listed.items[item->ref].id, sizeof id);
+    if (thread_open_id(app, id)) {
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+    }
+}
+
+// The next thread that wants the person, after the one shown: one that asks before one that
+// finished.
+static bool next_attention(App *app) {
+    Agent *a = app->agent;
+    u32 n = (u32)a->slots.len;
+    for (int rank = 0; rank <= 2; rank++)
+        for (u32 i = 1; i <= n; i++) {
+            u32 k = (a->current + i) % n;
+            Slot s = slot_at(a, k);
+            if (state_rank(slot_state(&s)) != rank) continue;
+            slot_switch(app, k);
+            app_show_side(app, SIDE_AGENT);
+            app->focus = FOCUS_AGENT;
+            return true;
+        }
+    return false;
+}
+
+static void delete_answered(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    if (item->ref != 0) return;
+    if (a->threads_dir) thread_delete(a->threads_dir, a->meta.id);
+    a->meta.saved = 0;
+    a->meta.id[0] = 0; // nothing is written for it any more
+    slot_close(app, a->current);
+    app_set_status(app, "the thread was deleted");
+}
+
+// --- permission modes ----------------------------------------------------------------------------
+
+static void mode_set(App *app, ToolMode mode) {
+    Agent *a = app->agent;
+    snprintf(a->meta.mode, sizeof a->meta.mode, "%s", tool_mode_name(mode));
+    env_apply(app, &a->meta);
+    app_set_status(app, "%s",
+                   mode == TOOL_MODE_PLAN
+                       ? "plan mode: the agent reads and answers with a plan; it changes nothing"
+                   : !a->trusted ? "the agent runs no commands: the folder is not trusted"
+                   : mode == TOOL_MODE_AUTO
+                       ? (a->sandbox
+                              ? "commands run without asking, confined to the thread's folder"
+                              : "no sandbox here: each command is still asked")
+                       : "each command is asked before it runs");
+    app->dirty = true;
+}
+
+static void mode_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref < TOOL_MODE_COUNT) mode_set(app, (ToolMode)item->ref);
+}
+
+static void mode_choose(App *app) {
+    Agent *a = app->agent;
+    static const char *const labels[TOOL_MODE_COUNT] = {
+        "Ask before each command", "Run commands without asking (confined)",
+        "Plan: read, change nothing, answer with a plan"};
+    ToolMode now = thread_mode(app, &a->meta);
+    array_clear(&app->picker.all);
+    for (u32 i = 0; i < TOOL_MODE_COUNT; i++) {
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%s%s", labels[i],
+                 i == (u32)now ? "  \xe2\x9c\x93" : "");
+        snprintf(item.detail, sizeof item.detail, "%s",
+                 i == TOOL_MODE_PLAN                  ? ""
+                 : !a->trusted                        ? "the folder is not trusted: no commands"
+                 : i == TOOL_MODE_AUTO && !a->sandbox ? "no sandbox here: still asked"
+                                                      : "");
+        array_push(&app->picker.all, item);
+    }
+    picker_open_list(app, "Permission mode of this thread...", mode_chosen);
+    app->picker.preselect = (u32)now;
+}
+
+static void trust_answered(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    if (item->ref != 1) return;
+    config_trust(str_from_cstr(app->root));
+    a->trusted = true;
+    if (app->lsp) lsp_set_trusted(app->lsp, true);
+    app_set_status(app, "trusted: agents may run commands here, and the project's language "
+                        "servers and setup files are used");
+}
+
+static void trust_ask(App *app) {
+    Agent *a = app->agent;
+    if (app->no_project || a->trusted) {
+        app_set_status(app, a->trusted ? "this folder is trusted already" : "no project is open");
+        return;
+    }
+    // "Not now" first: an Enter meant for something else must not say yes.
+    static const char *const choices[] = {"Not now", "Trust this folder"};
+    app_ask(app,
+            "Let agents run commands in this folder? Trusting it also lets its language "
+            "servers, tasks and setup files run.",
+            choices, 2, trust_answered);
+}
+
+// --- a worktree per thread ---------------------------------------------------------------------
+
+// The slot of a thread by its id, or -1.
+static i32 slot_of_id(Agent *a, const char *id) {
+    for (u32 k = 0; k < a->slots.len; k++)
+        if (id[0] && !strcmp(meta_at(a, k)->id, id)) return (i32)k;
+    return -1;
+}
+
+typedef struct ThreadScan {
+    App *app;
+    char id[40];
+    char *root;
+    ProjectSnapshot *snap;
+} ThreadScan;
+
+static void thread_scan_done(void *arg) {
+    ThreadScan *j = arg;
+    i32 k = slot_of_id(j->app->agent, j->id);
+    if (k >= 0) {
+        ThreadMeta *m = meta_at(j->app->agent, (u32)k);
+        m->scanning = false;
+        project_snapshot_free(m->next_project);
+        m->next_project = j->snap; // taken when the thread is idle: its tools may be reading
+        j->snap = NULL;
+    }
+    project_snapshot_free(j->snap);
+    free(j->root);
+    free(j);
+}
+
+static void thread_scan_work(void *arg) {
+    ThreadScan *j = arg;
+    j->snap = project_scan(j->root);
+    pool_post_main(j->app->pool, thread_scan_done, j);
+}
+
+// The files of a thread's worktree, scanned again: when it starts and before each message.
+static void thread_scan(App *app, ThreadMeta *m) {
+    if (!m->root[0] || m->scanning || m->making) return;
+    ThreadScan *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    memcpy(j->id, m->id, sizeof j->id);
+    j->root = strdup(m->root);
+    m->scanning = true;
+    pool_submit(app->pool, thread_scan_work, j);
+}
+
+typedef struct WorktreeJob {
+    App *app;
+    char id[40];
+    char *root;     // the project's folder
+    char *data_dir; // where worktrees are made
+    char *slug;
+    bool trusted; // the project's setup files may be followed
+    // Results.
+    bool ok;
+    char *error;
+    char *path;   // the worktree's top
+    char *folder; // the project's folder inside it
+    char branch[160], base[160];
+    u32 links;
+    bool prepare; // .agents/prepare is there to run
+    ProjectSnapshot *snap;
+} WorktreeJob;
+
+static void worktree_made(void *arg);
+
+static void worktree_work(void *arg) {
+    WorktreeJob *j = arg;
+    Arena *arena = arena_new(0);
+    Str top, base, why = S("");
+    if (!worktree_repo_of(arena, j->root, &top, &base, &why)) {
+        j->error =
+            strdup(str_cstr(arena, str_fmt(arena, "not in a git repository: %.*s", STR_ARG(why))));
+    } else {
+        // The worktree mirrors the repository's top; the thread works in the same folder of it
+        // as the project is of the repository.
+        Str rel = str_sub(str_from_cstr(j->root), MIN(top.len, strlen(j->root)), strlen(j->root));
+        char *path = str_cstr(arena, str_fmt(arena, "%s/worktrees/%016llx/%s-%.6s", j->data_dir,
+                                             (unsigned long long)str_hash(top), j->slug,
+                                             j->id + strlen(j->id) - 6));
+        snprintf(j->branch, sizeof j->branch, "wye/%s-%.4s", j->slug, j->id + strlen(j->id) - 4);
+        snprintf(j->base, sizeof j->base, "%.*s", STR_ARG(base));
+        char *top_c = str_cstr(arena, top);
+        if (worktree_add(arena, top_c, path, j->branch, j->base, &why)) {
+            j->ok = true;
+            j->path = strdup(path);
+            j->folder = strdup(str_cstr(arena, str_fmt(arena, "%s%.*s", path, STR_ARG(rel))));
+            if (j->trusted) {
+                Str text;
+                char *linked = str_cstr(arena, str_fmt(arena, "%.*s/.agents/linked", STR_ARG(top)));
+                Str links[WORKTREE_LINKS_MAX];
+                if (os_read_file(arena, linked, &text))
+                    j->links =
+                        worktree_link(arena, top_c, path, links,
+                                      worktree_parse_links(arena, text, links, WORKTREE_LINKS_MAX));
+                j->prepare =
+                    os_file_info(str_cstr(arena, str_fmt(arena, "%s/.agents/prepare", path)))
+                        .exists;
+            }
+            j->snap = project_scan(j->folder);
+        } else {
+            j->error = strdup(str_cstr(arena, why));
+        }
+    }
+    arena_free(arena);
+    pool_post_main(j->app->pool, worktree_made, j);
+}
+
+static void worktree_job_free(WorktreeJob *j) {
+    free(j->root);
+    free(j->data_dir);
+    free(j->slug);
+    free(j->error);
+    free(j->path);
+    free(j->folder);
+    project_snapshot_free(j->snap);
+    free(j);
+}
+
+static void start_external(App *app);
+
+static void worktree_made(void *arg) {
+    WorktreeJob *j = arg;
+    App *app = j->app;
+    Agent *a = app->agent;
+    i32 k = a ? slot_of_id(a, j->id) : -1;
+    if (k < 0) {
+        // Closed while it was being made: the worktree goes too, being empty.
+        if (j->ok) {
+            Arena *arena = arena_new(0);
+            Str top, base, why;
+            if (worktree_repo_of(arena, j->root, &top, &base, &why))
+                worktree_remove(arena, str_cstr(arena, top), j->path, &why);
+            arena_free(arena);
+        }
+        worktree_job_free(j);
+        return;
+    }
+    ThreadMeta *m = meta_at(a, (u32)k);
+    m->making = false;
+    if (!j->ok) {
+        app_set_status(app, "no worktree for the thread: %s", j->error ? j->error : "?");
+        m->branch[0] = 0;
+        free(m->start_prompt);
+        m->start_prompt = NULL;
+        worktree_job_free(j);
+        app->dirty = true;
+        return;
+    }
+    snprintf(m->root, sizeof m->root, "%s", j->folder);
+    snprintf(m->worktree, sizeof m->worktree, "%s", j->path);
+    memcpy(m->branch, j->branch, sizeof m->branch);
+    memcpy(m->base, j->base, sizeof m->base);
+    // Its tools were not given anything yet: no agent of it has started.
+    project_snapshot_free(m->project);
+    m->project = j->snap;
+    j->snap = NULL;
+    if (m->env) {
+        if (m->root[0] && m->env->root) free((char *)m->env->root);
+        m->env->root = strdup(m->root);
+        m->env->project = m->project;
+    }
+    char said[400];
+    snprintf(said, sizeof said, "the thread works in its own worktree on %s, from %s%s", m->branch,
+             m->base, j->links ? "; ignored files of the project are linked into it" : "");
+    app_set_status(app, "%s", said);
+    if (j->prepare) terminal_run(app, "prepare worktree", S("./.agents/prepare"), j->path, NULL);
+    if ((u32)k == a->current && a->chosen >= 0) start_external(app);
+    if (m->start_prompt) {
+        char *prompt = m->start_prompt, id[40];
+        m->start_prompt = NULL;
+        memcpy(id, m->id, sizeof id);
+        ArenaMark scratch = scratch_begin(NULL);
+        Str why;
+        if (!agent_thread_send(app, str_from_cstr(id), str_from_cstr(prompt), scratch.arena, &why))
+            app_set_status(app, "the thread's first message was not sent: %.*s", STR_ARG(why));
+        scratch_end(scratch);
+        free(prompt);
+    }
+    worktree_job_free(j);
+    app->dirty = true;
+}
+
+static void worktree_named(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Agent *a = app->agent;
+    text = str_trim(text);
+    // A new thread, as agent-new-thread makes, that waits for its folder.
+    Slot keep = live(a);
+    a->slots.items[a->current] = keep;
+    input_stash(a, &a->slots.items[a->current]);
+    u32 k = (u32)a->slots.len;
+    array_push(&a->slots, ((Slot){.chosen = keep.chosen, .follow = true}));
+    Slot *s = &a->slots.items[k];
+    meta_new(&s->meta);
+    snprintf(s->model, sizeof s->model, "%s", keep.model);
+    snprintf(s->config_model, sizeof s->config_model, "%s", keep.config_model);
+    snprintf(s->name, sizeof s->name, "%.*s", (int)MIN(text.len, sizeof s->name - 1), text.ptr);
+    while (s->name[0] && !utf8_valid(str_from_cstr(s->name))) s->name[strlen(s->name) - 1] = 0;
+    s->meta.making = true;
+    snprintf(s->meta.branch, sizeof s->meta.branch, "(being made)");
+    WorktreeJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    memcpy(j->id, s->meta.id, sizeof j->id);
+    j->root = strdup(app->root);
+    ArenaMark scratch = scratch_begin(NULL);
+    j->data_dir = strdup(str_cstr(scratch.arena, config_data_dir(scratch.arena)));
+    j->slug = strdup(str_cstr(scratch.arena, worktree_slug(scratch.arena, text)));
+    scratch_end(scratch);
+    j->trusted = config_is_trusted(str_from_cstr(app->root));
+    slot_load(app, k);
+    pool_submit(app->pool, worktree_work, j);
+    app_show_side(app, SIDE_AGENT);
+    app->focus = FOCUS_AGENT;
+    app_set_status(app, "making a worktree for the thread...");
+}
+
+// Unsaved text in the worktree, which removing it would lose.
+static bool unsaved_under(App *app, const char *dir) {
+    usize n = strlen(dir);
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        const char *p = od->path;
+        if (p && !strncmp(p, dir, n) && (p[n] == '/' || !p[n]) && doc_is_dirty(od->doc))
+            return true;
+    }
+    return false;
+}
+
+typedef struct RemoveJob {
+    App *app;
+    char *root, *path, *base, *branch;
+    char said[400];
+} RemoveJob;
+
+static void worktree_removed(void *arg) {
+    RemoveJob *j = arg;
+    if (j->app->agent) app_set_status(j->app, "%s", j->said);
+    free(j->root);
+    free(j->path);
+    free(j->base);
+    free(j->branch);
+    free(j);
+}
+
+static void remove_work(void *arg) {
+    RemoveJob *j = arg;
+    Arena *arena = arena_new(0);
+    Str top, head, why = S("");
+    const char *unsafe = worktree_unsafe(arena, j->path, j->base);
+    if (unsafe)
+        snprintf(j->said, sizeof j->said, "the worktree of %s is kept: %s", j->branch, unsafe);
+    else if (!worktree_repo_of(arena, j->root, &top, &head, &why) ||
+             !worktree_remove(arena, str_cstr(arena, top), j->path, &why))
+        snprintf(j->said, sizeof j->said, "the worktree of %s is kept: %.*s", j->branch,
+                 STR_ARG(why));
+    else
+        snprintf(j->said, sizeof j->said, "the worktree was removed; the branch %s stays",
+                 j->branch);
+    arena_free(arena);
+    pool_post_main(j->app->pool, worktree_removed, j);
+}
+
+// A thread closed with a worktree: the worktree goes when nothing in it would be lost.
+static void worktree_cleanup(App *app, const ThreadMeta *m) {
+    if (!m->worktree[0] || m->making) return;
+    const char *path = m->worktree;
+    if (unsaved_under(app, path)) {
+        app_set_status(app, "the worktree of %s is kept: it has unsaved changes", m->branch);
+        return;
+    }
+    RemoveJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    j->root = strdup(app->root);
+    j->path = strdup(path);
+    j->base = strdup(m->base);
+    j->branch = strdup(m->branch);
+    pool_submit(app->pool, remove_work, j);
+}
+
+static void open_worktree_window(App *app) {
+    Agent *a = app->agent;
+    if (!a->meta.root[0]) {
+        app_set_status(app, "this thread works in the project's folder, not a worktree");
+        return;
+    }
+    if (app->opt.hidden) {
+        // A hidden run (a script, a test) never opens windows of its own.
+        app_set_status(app, "would open %s in a new window", a->meta.root);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    char *self = process_self(scratch.arena);
+    char *argv[] = {self, a->meta.root, NULL};
+    if (!self || !process_spawn_detached(argv, a->meta.root))
+        app_set_status(app, "cannot start Wye on %s: %s", a->meta.root, strerror(errno));
+    scratch_end(scratch);
 }
 
 // The working marks turn one step at a time; the loop is woken for each.
@@ -790,7 +1731,13 @@ static void tab_label(const Agent *a, u32 k, char *out, usize cap) {
 
 static f32 tab_mark_width(App *app, const Agent *a, u32 k) {
     Slot s = slot_at(a, k);
-    return slot_activity(&s) != AGENT_IDLE ? px(app, 18) : 0;
+    return slot_state(&s) != THREAD_IDLE ? px(app, 18) : 0;
+}
+
+// A still dot: the thread finished (accent) or failed (bad) since the person last looked.
+static void draw_unseen(App *app, f32 cx, f32 cy, f32 size, Color c) {
+    RectF b = {roundf(cx - size * 0.5f), roundf(cy - size * 0.5f), size, size};
+    gfx_rect_styled(app->renderer, b, c, size * 0.5f, 0, c);
 }
 
 static f32 tab_width(App *app, u32 k, f32 fair, f32 pad, f32 close_w) {
@@ -860,6 +1807,7 @@ static void slot_load(App *app, u32 k) {
     snprintf(a->model, sizeof a->model, "%s", s.model);
     snprintf(a->config.model, sizeof a->config.model, "%s", s.config_model);
     snprintf(a->thread_name, sizeof a->thread_name, "%s", s.name);
+    a->meta = s.meta;
     // Each thread has its own field: what was typed in one stays with it.
     if (s.input) {
         a->input_buf = s.input_buf;
@@ -872,6 +1820,7 @@ static void slot_load(App *app, u32 k) {
     a->attached_bytes = s.attached_bytes;
     a->editing = s.editing;
     a->asked = 0;
+    a->asked_ai = 0;
     a->asking = false;
     a->rows_of = NULL;
     a->seen = NULL;
@@ -900,6 +1849,7 @@ static void slot_new(App *app) {
     input_stash(a, &a->slots.items[a->current]);
     u32 k = (u32)a->slots.len;
     array_push(&a->slots, ((Slot){.chosen = s.chosen, .follow = true}));
+    meta_new(&a->slots.items[k].meta);
     snprintf(a->slots.items[k].model, sizeof a->slots.items[k].model, "%s", s.model);
     snprintf(a->slots.items[k].config_model, sizeof a->slots.items[k].config_model, "%s",
              s.config_model);
@@ -910,13 +1860,22 @@ static void slot_new(App *app) {
 static void slot_close(App *app, u32 k) {
     Agent *a = app->agent;
     if (k >= a->slots.len) return;
-    if (k == a->current)
+    // Closed, not gone: the list of threads opens it again. Its worktree goes when nothing
+    // in it would be lost.
+    save_slot(app, k, true);
+    worktree_cleanup(app, meta_at(a, k));
+    if (k == a->current) {
         end_thread(app);
-    else
+        meta_free(&a->meta);
+    } else {
         slot_free(&a->slots.items[k]);
+    }
     if (a->slots.len == 1) { // the last one stays, empty
         a->thread_name[0] = 0;
         clear_input(a);
+        meta_new(&a->meta);
+        a->scroll = 0;
+        app->dirty = true;
         return;
     }
     Slot keep = live(a);
@@ -971,6 +1930,46 @@ static void slots_tick(App *app) {
     }
 }
 
+// The person sees the thread shown: the panel is out and the window is in front (a hidden
+// window, which scripts drive, counts as in front).
+static bool looked_at(App *app) {
+    return app_side_shown(app, SIDE_AGENT) && (app->opt.hidden || window_has_focus(app->window));
+}
+
+// The person's ai.notify_command, its words with {event}, {title}, {thread} and {project}
+// replaced. It is theirs, from their own settings: a project cannot set it.
+static void run_notify_command(App *app, const Slot *s, const char *event) {
+    Agent *a = app->agent;
+    if (!a->notify_command) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char title[96];
+    slot_title(a, s, title, sizeof title);
+    const char *keys[] = {"{event}", "{title}", "{thread}", "{project}"};
+    const char *values[] = {event, title, s->meta.id, app->root};
+    u32 n = 0;
+    while (a->notify_command[n]) n++;
+    char **argv = arena_alloc_n(scratch.arena, char *, n + 1);
+    for (u32 i = 0; i < n; i++) {
+        Str out = S("");
+        for (const char *p = a->notify_command[i]; *p;) {
+            bool replaced = false;
+            for (usize k = 0; k < ARRAY_LEN(keys) && !replaced; k++) {
+                usize len = strlen(keys[k]);
+                if (strncmp(p, keys[k], len)) continue;
+                out = str_fmt(scratch.arena, "%.*s%s", STR_ARG(out), values[k]);
+                p += len;
+                replaced = true;
+            }
+            if (!replaced) out = str_fmt(scratch.arena, "%.*s%c", STR_ARG(out), *p++);
+        }
+        argv[i] = str_cstr(scratch.arena, out);
+    }
+    argv[n] = NULL;
+    if (!process_spawn_detached(argv, app->no_project ? NULL : app->root))
+        app_set_status(app, "ai.notify_command cannot be started: %s", strerror(errno));
+    scratch_end(scratch);
+}
+
 // A thread that finished or asks, said to a person who may be looking elsewhere:
 // a notification while the window is not the active one, and a sound if asked for.
 static void notify_tick(App *app) {
@@ -987,7 +1986,19 @@ static void notify_tick(App *app) {
             a->watch.items[k] = (AiWatch){0};
         }
         AiNotice notice = ai_watch_step(&a->watch.items[k], who && slot_busy(&s), slot_asking(&s));
+        ThreadMeta *meta = meta_at(a, k);
+        if (who && slot_busy(&s)) meta->unseen = false; // at work: nothing to see yet
         if (notice == AI_NOTICE_NONE) continue;
+        if (notice == AI_NOTICE_DONE && !(k == a->current && looked_at(app))) meta->unseen = true;
+        {
+            Slot now = slot_at(a, k);
+            const Transcript *t = slot_transcript(&now);
+            bool failed = t && t->notes.len && array_last(&t->notes).kind == NOTE_ERROR;
+            run_notify_command(app, &now,
+                               notice == AI_NOTICE_ASKING ? "asking"
+                               : failed                   ? "failed"
+                                                          : "done");
+        }
         bool away = !window_has_focus(app->window);
         if (a->config.notify_sound == AI_SOUND_ALWAYS ||
             (a->config.notify_sound == AI_SOUND_WHEN_HIDDEN && away))
@@ -998,7 +2009,10 @@ static void notify_tick(App *app) {
         const Transcript *t = slot_transcript(&s);
         const Note *last = t && t->notes.len ? &t->notes.items[t->notes.len - 1] : NULL;
         if (notice == AI_NOTICE_ASKING) {
-            snprintf(body, sizeof body, "Waiting for your answer: %s", acp_question(s.acp)->title);
+            snprintf(body, sizeof body, "Waiting for your answer: %s",
+                     s.chosen >= 0 && s.acp ? acp_question(s.acp)->title
+                     : s.thread             ? ai_agent_question(s.thread)->title
+                                            : "");
         } else if (last && last->kind == NOTE_ERROR) {
             usize len = 0, max = MIN((usize)last->text.len, sizeof body - 16);
             while (len < max && last->text.items[len] != '\n') len++;
@@ -1009,6 +2023,17 @@ static void notify_tick(App *app) {
             snprintf(body, sizeof body, "The agent has finished.");
         }
         window_notify(app->window, title, body);
+    }
+    // The count on the application's icon: the threads that want the person.
+    u32 count = 0;
+    for (u32 k = 0; k < a->slots.len; k++) {
+        Slot s = slot_at(a, k);
+        count += thread_state_wants_person(slot_state(&s));
+    }
+    if (count != a->badge) {
+        a->badge = count;
+        window_set_badge(app->window, count);
+        app->dirty = true;
     }
 }
 
@@ -1039,7 +2064,9 @@ static void start_external(App *app) {
         }
         e->progress[0] = 0;
     }
-    a->acp = acp_start(e->name, e->argv, e->env, &a->env, NULL, wake, app);
+    a->acp = acp_start(e->name, e->argv, e->env, meta_env(app, &a->meta), NULL, wake, app);
+    if (a->meta.history.notes.len || a->meta.session[0] || a->meta.held.items.len)
+        acp_restore(a->acp, a->meta.session, &a->meta.history, &a->meta.held);
 }
 
 // Claude Agent being fetched: what is going on, or NULL.
@@ -1108,6 +2135,13 @@ static void send(App *app) {
     }
     const char *why = unusable(a);
     bool was_busy = busy(a);
+    if (a->meta.making) {
+        app_set_status(app, "the thread's worktree is still being made");
+        scratch_end(scratch);
+        return;
+    }
+    // What the agent may have changed on disk since: its worktree is read again.
+    thread_scan(app, &a->meta);
     if (editing && !typed.len && !a->attached.len) {
         app_set_status(app, "the message is empty: write it, or Escape stops editing");
     } else if (!typed.len && !a->attached.len) {
@@ -1147,15 +2181,8 @@ static void send(App *app) {
                 app_set_status(app, "%s: %s", agent_name(a),
                                acp_error(a->acp)[0] ? acp_error(a->acp) : "cannot be asked now");
         } else {
-            if (!a->thread) {
-                // Its own copy: another thread may use another model.
-                a->thread_config = malloc(sizeof *a->thread_config);
-                ASSERT(a->thread_config);
-                *a->thread_config = a->config;
-                a->thread_config->api_key = a->config.api_key ? strdup(a->config.api_key) : NULL;
-                a->thread = ai_agent_new(a->thread_config, &a->env, wake, app);
-                ai_agent_set_mcp(a->thread, a->servers, a->server_count);
-            }
+            if (!a->thread)
+                a->thread = new_ai_thread(app, &a->thread_config, NULL, meta_env(app, &a->meta));
             if (images && a->thread_config->provider != AI_ANTHROPIC) {
                 app_set_status(app, "local models get no images: take them out to send");
                 scratch_end(scratch);
@@ -1487,8 +2514,50 @@ static void permission_answer(App *app, const PickItem *item, Str text) {
     acp_answer(a->acp, q->options[item->ref].id);
 }
 
+// The person's answer to Wye's agent: refuse, run, or run this one and the thread's next
+// commands without asking.
+static void ai_permission_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Agent *a = app->agent;
+    a->asking = false;
+    const AiQuestion *q = a->thread ? ai_agent_question(a->thread) : NULL;
+    if (!q || !q->request || q->request != a->asked_ai) return;
+    if (item->ref == 2) {
+        snprintf(a->meta.mode, sizeof a->meta.mode, "%s", tool_mode_name(TOOL_MODE_AUTO));
+        env_apply(app, &a->meta);
+        app_set_status(app, "this thread's commands now run without asking, in the sandbox");
+    }
+    ai_agent_answer(a->thread, q->request, item->ref >= 1);
+}
+
+static void ai_permission_tick(App *app) {
+    Agent *a = app->agent;
+    const AiQuestion *q = a->thread ? ai_agent_question(a->thread) : NULL;
+    if (!q || !q->request) {
+        if (a->asked_ai) a->asking = false;
+        return;
+    }
+    if (a->asking && !app->picker.open && q->request == a->asked_ai) {
+        // Closed without an answer: a no.
+        a->asking = false;
+        ai_agent_answer(a->thread, q->request, false);
+    } else if (q->request != a->asked_ai && !app->picker.open) {
+        // "Refuse" first: an Enter meant for something else must not say yes.
+        const char *choices[] = {"Refuse",
+                                 q->unconfined ? "Run (not confined: no sandbox here)" : "Run",
+                                 "Run, and run this thread's commands without asking"};
+        a->asked_ai = q->request;
+        a->asking = true;
+        app_ask(app, q->title, choices, q->unconfined ? 2 : 3, ai_permission_answer);
+    }
+}
+
 static void permission_tick(App *app) {
     Agent *a = app->agent;
+    if (a->chosen < 0) {
+        ai_permission_tick(app);
+        return;
+    }
     const AcpQuestion *q = a->acp ? acp_question(a->acp) : NULL;
     if (!q || !q->request) {
         a->asking = false;
@@ -1963,6 +3032,31 @@ void agent_tick(App *app) {
     slots_tick(app);
     permission_tick(app);
     notify_tick(app);
+    // Threads in the project's folder see its files as they are now; one in a worktree takes
+    // its new scan when idle, its tools reading the old one until then.
+    for (u32 k = 0; k < a->slots.len; k++) {
+        ThreadMeta *m = meta_at(a, k);
+        if (!m->root[0] && m->env) {
+            m->env->root = app->root;
+            m->env->project = app->project;
+        }
+        env_apply(app, m);
+        Slot s = slot_at(a, k);
+        if (m->next_project && !slot_busy(&s)) {
+            project_snapshot_free(m->project);
+            m->project = m->next_project;
+            m->next_project = NULL;
+            if (m->env) m->env->project = m->project;
+        }
+        // A thread from an earlier run in a worktree: its files are read once.
+        if (m->root[0] && !m->project && !m->next_project && !m->scanning && !m->making)
+            thread_scan(app, m);
+    }
+    if (a->meta.unseen && looked_at(app)) {
+        a->meta.unseen = false;
+        app->dirty = true;
+    }
+    threads_tick(app);
     const Transcript *t = transcript(a);
     if (t != a->seen || (t && t->revision != a->seen_revision)) {
         a->seen = t;
@@ -2062,17 +3156,32 @@ static Str hint_text(const Agent *a, Arena *arena, int *which) {
                    url.host[0] ? url.host : "the provider");
 }
 
+// Where pasted pictures are kept: beside the project's threads, or in the data
+// folder when there is no project. image_path looks there for their names.
+static Str pasted_dir(App *app, Arena *arena) {
+    Agent *a = app->agent;
+    return a->threads_dir ? str_fmt(arena, "%s/images", a->threads_dir)
+                          : str_fmt(arena, "%.*s/images", STR_ARG(config_data_dir(arena)));
+}
+
 // The file of an image a message names, when it is one that can be shown:
-// a path in the project or a whole one, never an address to fetch.
+// a path in the project or a whole one, never an address to fetch; or a
+// picture that was pasted, by the name agent_paste_image gave it.
 static const char *image_path(App *app, Arena *arena, Str src) {
     if (str_starts_with(src, S("file://"))) src = str_sub(src, 7, src.len);
     if (!src.len || str_find(src, S("://")) != STR_NPOS || str_starts_with(src, S("data:")))
         return NULL;
-    char *path = src.ptr[0] == '/' ? str_cstr(arena, src)
-                                   : str_cstr(arena, str_fmt(arena, "%s/%.*s", app->root,
-                                                             STR_ARG(src)));
+    char *path = src.ptr[0] == '/'
+                     ? str_cstr(arena, src)
+                     : str_cstr(arena, str_fmt(arena, "%s/%.*s", app->root, STR_ARG(src)));
     FileInfo info = os_file_info(path);
-    return preview_is_image(path) && info.exists && !info.is_dir ? path : NULL;
+    if (!info.exists && thread_image_name_valid(src)) {
+        path = str_cstr(arena,
+                        str_fmt(arena, "%.*s/%.*s", STR_ARG(pasted_dir(app, arena)), STR_ARG(src)));
+        info = os_file_info(path);
+    }
+    bool picture = preview_is_image(path) || str_ends_with(str_from_cstr(path), S(".svg"));
+    return picture && info.exists && !info.is_dir ? path : NULL;
 }
 
 // The rows of a picture that is ready, as high as it is; false when it is not.
@@ -2082,8 +3191,8 @@ static bool image_rows(App *app, Str src, Row row, u32 cols, u32 *offset) {
     const Image *im = path ? image_get(app, path) : NULL;
     if (!im || im->state != IMAGE_READY || im->w <= 0 || im->h <= 0) return false;
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 w = MIN(roundf((f32)im->w / (f32)MAX(im->density, 1) * app->scale),
-                (f32)cols * m.space_width);
+    f32 w =
+        MIN(roundf((f32)im->w / (f32)MAX(im->density, 1) * app->scale), (f32)cols * m.space_width);
     f32 h = w * (f32)im->h / (f32)im->w, most = IMAGE_ROWS * m.line_height;
     if (h > most) {
         w *= most / h;
@@ -2168,6 +3277,24 @@ static void rich_rows(App *app, Str text, u32 cols, Row *template, u32 *offset_i
     markdown_cells_free(&c);
 }
 
+// The pictures a message of the person's carried, under it. send() ends what the
+// transcript shows of a message with the names of what was attached, as
+// "[a.png, notes.txt]"; each of them that is an image on disk is drawn, the
+// others stay names only, their text having gone with the message.
+static void attached_image_rows(App *app, Str text, u32 cols, Row *template, u32 *offset) {
+    usize start = text.len;
+    while (start > 0 && text.ptr[start - 1] != '\n') start--;
+    Str line = str_sub(text, start, text.len);
+    if (line.len < 3 || line.ptr[0] != '[' || line.ptr[line.len - 1] != ']') return;
+    line = str_sub(line, 1, line.len - 1);
+    while (line.len) {
+        usize comma = str_find(line, S(", "));
+        Str name = comma == STR_NPOS ? line : str_sub(line, 0, comma);
+        line = comma == STR_NPOS ? S("") : str_sub(line, comma + 2, line.len);
+        if (image_rows(app, name, *template, cols, offset)) template->first = false;
+    }
+}
+
 static u64 note_hash(const Note *n) {
     Str text = {(const char *)n->text.items, n->text.len};
     Str detail = {(const char *)n->detail.items, n->detail.len};
@@ -2187,8 +3314,8 @@ static void layout_rows(App *app, u32 cols) {
         snprintf(hint_buf, sizeof hint_buf, "%.*s", STR_ARG(hint_str));
     }
     scratch_end(scratch);
-    bool same = a->rows_arena && t == a->rows_of && cols == a->rows_cols &&
-                hint == a->rows_hint && app->image_revision == a->rows_images;
+    bool same = a->rows_arena && t == a->rows_of && cols == a->rows_cols && hint == a->rows_hint &&
+                app->image_revision == a->rows_images;
     if (same && (!t || t->revision == a->rows_revision) && is_busy == a->rows_busy && a->rows.len)
         return;
     a->rows_of = t;
@@ -2245,6 +3372,7 @@ static void layout_rows(App *app, u32 cols) {
                    .rich = true};
         u32 offset = 0;
         rich_rows(app, text, width, &row, &offset);
+        if (user) attached_image_rows(app, text, width, &row, &offset);
         if (tool && n->detail.len)
             rich_rows(app, (Str){(const char *)n->detail.items, n->detail.len}, width, &row,
                       &offset);
@@ -2823,6 +3951,9 @@ void agent_panel_draw(App *app, RectF area) {
                         now ? g_theme.tab_active : g_theme.tab_inactive);
         else if (doing == AGENT_WORKING)
             draw_spinner(app, mark_cx, mark_cy, px(app, 5), g_theme.accent);
+        else if (slot_state(&s) == THREAD_DONE || slot_state(&s) == THREAD_FAILED)
+            draw_unseen(app, mark_cx, mark_cy, px(app, 7),
+                        slot_state(&s) == THREAD_FAILED ? g_theme.bad : g_theme.accent);
         draw_text(r, app->ui_fonts, str_from_cstr(label), b.x + tpad + mark_w, base, c, b.x,
                   text_r);
         gfx_clip(r, &room);
@@ -2852,10 +3983,10 @@ void agent_panel_draw(App *app, RectF area) {
     option_count = MIN(option_count, ACP_MAX_OPTIONS);
     a->option_shown = 0;
     a->model_button = (RectF){0};
-    char labels[ACP_MAX_OPTIONS + 3][200];
-    f32 widths[ACP_MAX_OPTIONS + 3], xs[ACP_MAX_OPTIONS + 3];
-    u32 rowof[ACP_MAX_OPTIONS + 3];
-    bool right[ACP_MAX_OPTIONS + 3];
+    char labels[ACP_MAX_OPTIONS + 4][200];
+    f32 widths[ACP_MAX_OPTIONS + 4], xs[ACP_MAX_OPTIONS + 4];
+    u32 rowof[ACP_MAX_OPTIONS + 4];
+    bool right[ACP_MAX_OPTIONS + 4];
     u32 count = 0;
     for (; count < option_count; count++) {
         const AcpOption *o = &opts[count];
@@ -2880,6 +4011,11 @@ void agent_panel_draw(App *app, RectF area) {
         snprintf(labels[count], sizeof labels[count], "%s", model);
         right[count++] = true;
     }
+    // Wye's own permission mode for the thread: what its agent may run.
+    u32 mode_index = count;
+    snprintf(labels[count], sizeof labels[count], "%s", mode_label(app, &a->meta));
+    right[count++] = true;
+    a->mode_button = (RectF){0};
     // A file to send with the message, with @.
     u32 attach_index = count;
     snprintf(labels[count], sizeof labels[count], "@");
@@ -2896,7 +4032,7 @@ void agent_panel_draw(App *app, RectF area) {
     f32 avail = MAX(area.w - 2 * pad - px(app, 8), px(app, 20)), sep = px(app, 2);
     // The left ones first, then the right ones; each row as full as it can be, and
     // the right ones pushed to the end of their row.
-    u32 order[ACP_MAX_OPTIONS + 3], n = 0, rows = 1;
+    u32 order[ACP_MAX_OPTIONS + 4], n = 0, rows = 1;
     order[n++] = attach_index;
     order[n++] = chooser_index;
     for (u32 i = 0; i < count; i++)
@@ -2990,6 +4126,11 @@ void agent_panel_draw(App *app, RectF area) {
         if (model && i == model_index) {
             a->model_button = b;
             flat_button(app, b, labels[i], g_theme.text, true);
+        } else if (i == mode_index) {
+            a->mode_button = b;
+            flat_button(app, b, labels[i],
+                        thread_mode(app, &a->meta) == TOOL_MODE_PLAN ? g_theme.accent : g_theme.dim,
+                        true);
         } else if (i == attach_index) {
             a->attach_button = b;
             flat_button(app, b, labels[i], g_theme.dim, false);
@@ -3343,6 +4484,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
     int now = rect_contains(a->chooser, x, y)        ? 100
               : rect_contains(a->top_button, x, y)   ? 101
               : rect_contains(a->model_button, x, y) ? 102
+              : rect_contains(a->mode_button, x, y)  ? 103
               : rect_contains(a->edit_button, x, y)  ? 103
               : part                                 ? 300 + (int)queued * 4 + part
               : chip_close_at(a, x, y) >= 0          ? 200 + chip_close_at(a, x, y)
@@ -3388,6 +4530,8 @@ void agent_panel_click(App *app, const Event *ev) {
         choose_what(app, CHOOSE_AGENT);
     } else if (rect_contains(a->model_button, x, y)) {
         choose_what(app, CHOOSE_MODEL);
+    } else if (rect_contains(a->mode_button, x, y)) {
+        act_agent(app, AGENT_PERMISSION_MODE, 0);
     } else if (option_at(a, x, y) >= 0) {
         u32 which = (u32)option_at(a, x, y), count = 0;
         const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
@@ -3437,11 +4581,17 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Cancel Editing", "agent-edit-cancel"},
         {"-", ""},
         {"New Thread", "agent-new-thread"},
+        {"New Thread in Worktree...", "agent-new-worktree-thread"},
         {"Next Thread", "agent-next-thread"},
+        {"Threads...", "agent-threads"},
+        {"Next Thread Needing You", "agent-next-attention"},
         {"Rename Thread...", "agent-rename-thread"},
         {"Close Thread", "agent-close-thread"},
+        {"Delete Thread...", "agent-delete-thread"},
         {"Stop", "agent-stop"},
         {"Choose Model or Agent...", "agent-choose-model"},
+        {"Permission Mode...", "agent-permission-mode"},
+        {"Plan Mode On/Off", "agent-toggle-plan-mode"},
         {"-", ""},
         {"Send Next Queued Message Now", "agent-queue-send-now"},
         {"Edit Last Queued Message", "agent-queue-edit"},
@@ -3485,6 +4635,20 @@ bool agent_enabled(App *app, const char *action) {
         return editing_note(a, &note);
     }
     if (!strcmp(action, "agent-stop")) return busy(a);
+    if (!strcmp(action, "agent-next-attention")) {
+        for (u32 k = 0; k < a->slots.len; k++) {
+            Slot s = slot_at(a, k);
+            if (k != a->current && thread_state_wants_person(slot_state(&s))) return true;
+        }
+        return false;
+    }
+    if (!strcmp(action, "agent-open-worktree")) return a->meta.root[0] != 0;
+    if (!strcmp(action, "agent-trust-folder")) return !app->no_project && !a->trusted;
+    if (!strcmp(action, "agent-new-worktree-thread")) return !app->no_project;
+    if (!strcmp(action, "agent-delete-thread")) {
+        const Transcript *t = transcript(a);
+        return a->threads_dir && ((t && t->notes.len) || a->meta.saved);
+    }
     if (!strcmp(action, "agent-add-selection")) return app_text_tab(app) != NULL;
     if (!strcmp(action, "agent-review-changes") || !strcmp(action, "agent-accept-all") ||
         !strcmp(action, "agent-reject-all") || !strcmp(action, "agent-accept-change") ||
@@ -3519,6 +4683,47 @@ void act_agent(App *app, int what, int b) {
         app_show_side(app, SIDE_AGENT);
         slot_rename(app);
         break;
+    case AGENT_THREADS:
+        threads_list_open(app);
+        break;
+    case AGENT_NEW_WORKTREE_THREAD:
+        if (app->no_project) {
+            app_set_status(app, "open a project first: a worktree is made from its repository");
+            break;
+        }
+        picker_open(app, PICK_INPUT, "Name of the thread (its branch: wye/NAME-...)",
+                    worktree_named);
+        break;
+    case AGENT_OPEN_WORKTREE:
+        open_worktree_window(app);
+        break;
+    case AGENT_PERMISSION_MODE:
+        mode_choose(app);
+        break;
+    case AGENT_TOGGLE_PLAN_MODE: {
+        ToolMode now = thread_mode(app, &a->meta);
+        ToolMode to =
+            now == TOOL_MODE_PLAN
+                ? (ToolMode)(a->default_mode == TOOL_MODE_PLAN ? TOOL_MODE_ASK : a->default_mode)
+                : TOOL_MODE_PLAN;
+        mode_set(app, to);
+        break;
+    }
+    case AGENT_TRUST_FOLDER:
+        trust_ask(app);
+        break;
+    case AGENT_NEXT_ATTENTION:
+        if (!next_attention(app)) app_set_status(app, "no thread is waiting for you");
+        break;
+    case AGENT_DELETE_THREAD: {
+        static const char *const choices[] = {"Delete", "Keep"};
+        char title[160], name[96];
+        Slot s = live(a);
+        slot_title(a, &s, name, sizeof name);
+        snprintf(title, sizeof title, "Delete the thread \"%s\"? Its conversation is lost.", name);
+        app_ask(app, title, choices, 2, delete_answered);
+        break;
+    }
     case AGENT_SEND:
         send(app);
         break;
@@ -3594,8 +4799,8 @@ void act_agent(App *app, int what, int b) {
 
 // A whole file joins what the next message carries, as a selection does
 // (add_selection): dropped on the panel, dragged there from the file tree, or
-// chosen from the list of files. Text only: a picture has no place in the
-// message yet.
+// chosen from the list of files. A picture goes as a picture, the same way as
+// one pasted from the clipboard (agent_paste_image).
 // PNG, JPEG, GIF or WebP, told by their first bytes, as the models take them; or NULL.
 static const char *image_type(Str d) {
     const u8 *b = (const u8 *)d.ptr;
@@ -3606,7 +4811,8 @@ static const char *image_type(Str d) {
     return NULL;
 }
 
-static bool add_image(App *app, Str shown, Str bytes) {
+// Whether the next message cannot take this picture; the status bar says why.
+static bool image_refused(App *app, Str shown, Str bytes) {
     Agent *a = app->agent;
     u32 images = 0;
     for (usize i = 0; i < a->attached.len; i++) images += a->attached.items[i].image != NULL;
@@ -3620,16 +4826,49 @@ static bool add_image(App *app, Str shown, Str bytes) {
     } else if (images >= MAX_IMAGES) {
         app_set_status(app, "at most %d images in one message", MAX_IMAGES);
     } else {
-        ArenaMark scratch = scratch_begin(NULL);
-        attached_add(a, shown, S(""));
-        Attachment *at = &a->attached.items[a->attached.len - 1];
-        at->image = strdup(base64_encode(scratch.arena, bytes).ptr);
-        ASSERT(at->image);
-        at->mime = image_type(bytes);
-        scratch_end(scratch);
-        return true;
+        return false;
     }
-    return false;
+    return true;
+}
+
+static bool add_image(App *app, Str shown, Str bytes) {
+    Agent *a = app->agent;
+    if (image_refused(app, shown, bytes)) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    attached_add(a, shown, S(""));
+    Attachment *at = &a->attached.items[a->attached.len - 1];
+    at->image = strdup(base64_encode(scratch.arena, bytes).ptr);
+    ASSERT(at->image);
+    at->mime = image_type(bytes);
+    scratch_end(scratch);
+    return true;
+}
+
+bool agent_paste_image(App *app, Str bytes) {
+    const char *mime = image_type(bytes);
+    if (!mime) {
+        app_set_status(app, "the clipboard's picture is not PNG, JPEG, GIF or WebP");
+        return false;
+    }
+    // Checked before it is kept, so a picture refused leaves no file behind.
+    if (image_refused(app, S("the picture"), bytes)) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *ext = !strcmp(mime, "image/png")    ? "png"
+                      : !strcmp(mime, "image/jpeg") ? "jpg"
+                      : !strcmp(mime, "image/gif")  ? "gif"
+                                                    : "webp";
+    char name[THREAD_IMAGE_NAME_MAX];
+    const char *dir = str_cstr(scratch.arena, pasted_dir(app, scratch.arena));
+    bool kept = thread_save_image(dir, bytes, ext, name);
+    bool added = add_image(app, kept ? str_from_cstr(name) : S("pasted picture"), bytes);
+    if (added && !kept) app_set_status(app, "the picture could not be kept: it goes, unseen");
+    if (added) {
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+    return added;
 }
 
 bool agent_add_file(App *app, const char *path) {
@@ -3688,4 +4927,419 @@ bool agent_add_file(App *app, const char *path) {
     scratch_end(scratch);
     app->dirty = true;
     return added;
+}
+
+// --- queries, for tests and scripts -------------------------------------------------------------
+
+bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error) {
+    Agent *a = app->agent;
+#define IS(literal) str_eq(name, S(literal))
+    u32 k = a->current;
+    // "agent.last:2": of the second thread rather than of the one shown.
+    usize colon = str_find_char(name, ':');
+    if (colon != STR_NPOS) {
+        arg = str_sub(name, colon + 1, name.len);
+        name = str_sub(name, 0, colon);
+    } else {
+        arg = S("");
+    }
+    if (arg.len) {
+        u32 n = 0;
+        for (usize i = 0; i < arg.len; i++) {
+            if (arg.ptr[i] < '0' || arg.ptr[i] > '9' || n > 100000) {
+                n = 0;
+                break;
+            }
+            n = n * 10 + (u32)(arg.ptr[i] - '0');
+        }
+        if (!n || n > a->slots.len) {
+            *error = str_fmt(arena, "%.*s: there is no thread %.*s", STR_ARG(name), STR_ARG(arg));
+            return false;
+        }
+        k = n - 1;
+    }
+    Slot s = slot_at(a, k);
+    if (IS("agent.threads")) {
+        *out = str_fmt(arena, "%zu", a->slots.len);
+    } else if (IS("agent.thread")) {
+        char title[96];
+        slot_title(a, &s, title, sizeof title);
+        *out = str_dup(arena, str_from_cstr(title));
+    } else if (IS("agent.state")) {
+        *out = str_dup(arena, str_from_cstr(thread_state_name(slot_state(&s))));
+    } else if (IS("agent.states")) {
+        Str list = S("");
+        for (u32 i = 0; i < a->slots.len; i++) {
+            Slot t = slot_at(a, i);
+            list = str_fmt(arena, "%.*s%s%s%s", STR_ARG(list), i ? "," : "",
+                           i == a->current ? "*" : "", thread_state_name(slot_state(&t)));
+        }
+        *out = list;
+    } else if (IS("agent.attention")) {
+        u32 count = 0;
+        for (u32 i = 0; i < a->slots.len; i++) {
+            Slot t = slot_at(a, i);
+            count += thread_state_wants_person(slot_state(&t));
+        }
+        *out = str_fmt(arena, "%u", count);
+    } else if (IS("agent.draft")) {
+        *out = slot_draft(a, k, &s, arena);
+    } else if (IS("agent.transcript")) {
+        const Transcript *t = slot_transcript(&s);
+        *out = t ? transcript_markdown(t, arena) : S("");
+    } else if (IS("agent.last")) {
+        const Transcript *t = slot_transcript(&s);
+        *out = S("");
+        for (usize i = t ? t->notes.len : 0; i-- > 0;)
+            if (t->notes.items[i].kind == NOTE_ASSISTANT) {
+                *out = str_dup(arena, (Str){(const char *)t->notes.items[i].text.items,
+                                            t->notes.items[i].text.len});
+                break;
+            }
+    } else if (IS("agent.images")) {
+        // The pictures drawn in the conversation shown, as of its last frame.
+        Str list = S("");
+        usize root_len = app->root ? strlen(app->root) : 0;
+        for (usize i = 0; i < a->rows.len; i++) {
+            const Row *row = &a->rows.items[i];
+            if (!row->image || row->image_row) continue;
+            Str path = str_from_cstr(row->image);
+            if (root_len && path.len > root_len && !strncmp(row->image, app->root, root_len) &&
+                path.ptr[root_len] == '/')
+                path = str_sub(path, root_len + 1, path.len);
+            list = str_fmt(arena, "%.*s%s%.*s", STR_ARG(list), list.len ? "," : "", STR_ARG(path));
+        }
+        *out = list;
+    } else if (IS("agent.mode")) {
+        *out = str_dup(arena, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
+    } else if (IS("agent.commands")) {
+        *out = str_dup(
+            arena, str_from_cstr(a->trusted ? (a->sandbox ? "confined" : "not confined") : "none"));
+    } else if (IS("agent.branch")) {
+        *out = str_dup(arena, str_from_cstr(s.meta.branch));
+    } else if (IS("agent.folder")) {
+        *out = str_dup(arena, str_from_cstr(s.meta.root[0] ? s.meta.root : app->root));
+    } else if (IS("agent.changes")) {
+        // The files whose changes this thread proposed, relative to its folder, sorted.
+        const char *root = s.meta.root[0] ? s.meta.root : app->root;
+        usize n = strlen(root);
+        Str list = S("");
+        for (usize i = 0; i < a->changes.len; i++) {
+            const Change *c = &a->changes.items[i];
+            if (strcmp(c->thread, s.meta.id) || strncmp(c->path, root, n) || c->path[n] != '/')
+                continue;
+            list = str_fmt(arena, "%.*s%s%s", STR_ARG(list), list.len ? "," : "", c->path + n + 1);
+        }
+        *out = list;
+    } else if (IS("agent.queued")) {
+        const MessageQueue *q = slot_queue(&s);
+        *out = str_fmt(arena, "%zu", q ? q->items.len : 0);
+    } else if (IS("agent.kept") || IS("agent.closed")) {
+        ThreadSummary *list;
+        u32 n = a->threads_dir ? thread_list(a->threads_dir, arena, &list) : 0, closed = 0;
+        for (u32 i = 0; i < n; i++) closed += list[i].archived;
+        *out = str_fmt(arena, "%u", IS("agent.kept") ? n : closed);
+    } else {
+        *error = str_fmt(arena, "unknown query \"%.*s\"", STR_ARG(name));
+        return false;
+    }
+    return true;
+#undef IS
+}
+
+// --- threads for the control socket (control.c)
+// ---------------------------------------------------
+
+static i32 slot_of(Agent *a, Str id) {
+    for (u32 k = 0; k < a->slots.len; k++)
+        if (id.len && str_eq(str_from_cstr(meta_at(a, k)->id), id)) return (i32)k;
+    return -1;
+}
+
+Str agent_threads_json(App *app, Arena *arena) {
+    Agent *a = app->agent;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_array(&w);
+    for (u32 k = 0; k < a->slots.len; k++) {
+        Slot s = slot_at(a, k);
+        char title[96];
+        slot_title(a, &s, title, sizeof title);
+        json_begin_object(&w);
+        json_key(&w, "id");
+        json_write_str(&w, str_from_cstr(s.meta.id));
+        json_key(&w, "title");
+        json_write_str(&w, str_from_cstr(title));
+        json_key(&w, "state");
+        json_write_str(&w, s.meta.making ? S("working")
+                                         : str_from_cstr(thread_state_name(slot_state(&s))));
+        json_key(&w, "agent");
+        json_write_str(&w, s.chosen >= 0 ? str_from_cstr(slot_agent_name(a, &s)) : S("Wye Agent"));
+        json_key(&w, "mode");
+        json_write_str(&w, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
+        json_key(&w, "branch");
+        json_write_str(&w, s.meta.making ? S("") : str_from_cstr(s.meta.branch));
+        json_key(&w, "folder");
+        json_write_str(&w, str_from_cstr(s.meta.root[0] ? s.meta.root : app->root));
+        json_key(&w, "shown");
+        json_write_bool(&w, k == a->current);
+        json_end_object(&w);
+    }
+    json_end_array(&w);
+    Str result = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return result;
+}
+
+bool agent_thread_new(App *app, Str agent, Str worktree, Str prompt, char *id_out, Arena *arena,
+                      Str *error) {
+    Agent *a = app->agent;
+    int wanted = -2; // -2: what the thread shown talks to
+    if (agent.len && (str_eq(agent, S("wye")) || str_eq(agent, S("Wye Agent")))) wanted = -1;
+    for (u32 i = 0; agent.len && wanted == -2 && i < a->externals.len; i++)
+        if (str_eq(agent, str_from_cstr(a->externals.items[i].name))) wanted = (int)i;
+    if (agent.len && wanted == -2) {
+        *error = str_fmt(arena, "no agent is called \"%.*s\"", STR_ARG(agent));
+        return false;
+    }
+    if (worktree.len && app->no_project) {
+        *error = S("no project is open: a worktree is made from its repository");
+        return false;
+    }
+    if (worktree.len)
+        worktree_named(app, NULL, worktree);
+    else
+        slot_new(app);
+    if (wanted != -2 && wanted != a->chosen) {
+        acp_stop(a->acp);
+        a->acp = NULL;
+        a->chosen = wanted;
+        if (wanted >= 0 && !a->meta.making) start_external(app);
+    }
+    memcpy(id_out, a->meta.id, sizeof a->meta.id);
+    if (prompt.len) {
+        if (a->meta.making) {
+            a->meta.start_prompt = strndup(prompt.ptr, prompt.len);
+            return true;
+        }
+        return agent_thread_send(app, str_from_cstr(a->meta.id), prompt, arena, error);
+    }
+    return true;
+}
+
+bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) {
+        *error = str_fmt(arena, "no open thread has the id %.*s", STR_ARG(id));
+        return false;
+    }
+    if (!str_trim(text).len) {
+        *error = S("the message is empty");
+        return false;
+    }
+    ThreadMeta *m = meta_at(a, (u32)k);
+    if (m->making) {
+        *error = S("its worktree is still being made");
+        return false;
+    }
+    // An external agent that has not started is started as the thread shown.
+    Slot peek = slot_at(a, (u32)k);
+    if (peek.chosen >= 0 && !peek.acp) slot_switch(app, (u32)k);
+    bool current = (u32)k == a->current;
+    Slot *s = current ? NULL : &a->slots.items[k];
+    int chosen = current ? a->chosen : s->chosen;
+    thread_scan(app, m);
+    bool sent;
+    if (chosen >= 0) {
+        if (current) start_external(app);
+        AcpAgent *acp = current ? a->acp : s->acp;
+        if (!acp) {
+            *error =
+                str_fmt(arena, "%s is not ready yet", installing(a) ? installing(a) : "the agent");
+            return false;
+        }
+        sent = acp_prompt(acp, text, S(""));
+    } else {
+        AiAgent **thread = current ? &a->thread : &s->thread;
+        AiConfig **config = current ? &a->thread_config : &s->thread_config;
+        const char *why = current ? unusable(a) : NULL;
+        if (why) {
+            *error = str_dup(arena, str_from_cstr(why));
+            return false;
+        }
+        if (!*thread)
+            *thread =
+                new_ai_thread(app, config, current ? NULL : s->config_model, meta_env(app, m));
+        sent = ai_agent_send(*thread, text, S(""));
+    }
+    if (!sent) *error = S("the agent cannot be asked now (its queue may be full)");
+    app->dirty = true;
+    return sent;
+}
+
+int agent_thread_state(App *app, Str id) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) return -1;
+    Slot s = slot_at(a, (u32)k);
+    return s.meta.making ? THREAD_WORKING : (int)slot_state(&s);
+}
+
+bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) return false;
+    Slot s = slot_at(a, (u32)k);
+    const Transcript *t = slot_transcript(&s);
+    *out = S("");
+    if (whole) {
+        if (t) *out = transcript_markdown(t, arena);
+        return true;
+    }
+    for (usize i = t ? t->notes.len : 0; i-- > 0;)
+        if (t->notes.items[i].kind == NOTE_ASSISTANT || t->notes.items[i].kind == NOTE_ERROR) {
+            *out = str_dup(arena, (Str){(const char *)t->notes.items[i].text.items,
+                                        t->notes.items[i].text.len});
+            break;
+        }
+    return true;
+}
+
+// A unified diff of one file, three lines of context around each change.
+static Str unified(Arena *arena, Str path, Str old_text, Str new_text, bool created) {
+    DiffHunks hunks = {0};
+    diff_lines(old_text, new_text, &hunks);
+    if (!hunks.len) return S("");
+    u32 old_n = 0, new_n = 0;
+    Str *olds = NULL, *news = NULL;
+    for (int side = 0; side < 2; side++) {
+        Str text = side ? new_text : old_text;
+        u32 n = 0;
+        for (usize i = 0; i < text.len; i++) n += text.ptr[i] == '\n';
+        if (text.len && text.ptr[text.len - 1] != '\n') n++;
+        Str *lines = arena_alloc_n(arena, Str, n + 1);
+        u32 k = 0;
+        for (usize at = 0; at < text.len && k < n;) {
+            usize eol = at;
+            while (eol < text.len && text.ptr[eol] != '\n') eol++;
+            lines[k++] = str_sub(text, at, eol);
+            at = eol + 1;
+        }
+        if (side)
+            news = lines, new_n = n;
+        else
+            olds = lines, old_n = n;
+    }
+    Str out = str_fmt(arena, "--- %s%.*s\n+++ b/%.*s\n", created ? "/dev/null" : "a/",
+                      created ? 0 : (int)path.len, path.ptr, STR_ARG(path));
+    const u32 ctx = 3;
+    for (usize h = 0; h < hunks.len;) {
+        // Hunks closer than twice the context go together.
+        usize last = h;
+        while (last + 1 < hunks.len &&
+               hunks.items[last + 1].old_start <=
+                   hunks.items[last].old_start + hunks.items[last].old_count + 2 * ctx)
+            last++;
+        DiffHunk first = hunks.items[h], end = hunks.items[last];
+        u32 os = first.old_start > ctx ? first.old_start - ctx : 0;
+        u32 ns = first.new_start - (first.old_start - os);
+        u32 oe = MIN(end.old_start + end.old_count + ctx, old_n);
+        u32 ne = end.new_start + end.new_count + (oe - (end.old_start + end.old_count));
+        out = str_fmt(arena, "%.*s@@ -%u,%u +%u,%u @@\n", STR_ARG(out), os + (oe > os), oe - os,
+                      ns + (ne > ns), ne - ns);
+        u32 o = os;
+        for (usize k = h; k <= last; k++) {
+            DiffHunk d = hunks.items[k];
+            for (; o < d.old_start; o++)
+                out = str_fmt(arena, "%.*s %.*s\n", STR_ARG(out), STR_ARG(olds[o]));
+            for (u32 i = 0; i < d.old_count; i++)
+                out = str_fmt(arena, "%.*s-%.*s\n", STR_ARG(out), STR_ARG(olds[d.old_start + i]));
+            for (u32 i = 0; i < d.new_count; i++)
+                out = str_fmt(arena, "%.*s+%.*s\n", STR_ARG(out), STR_ARG(news[d.new_start + i]));
+            o = d.old_start + d.old_count;
+        }
+        for (; o < oe; o++) out = str_fmt(arena, "%.*s %.*s\n", STR_ARG(out), STR_ARG(olds[o]));
+        h = last + 1;
+    }
+    array_free(&hunks);
+    return out;
+}
+
+bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) return false;
+    ThreadMeta *m = meta_at(a, (u32)k);
+    const char *root = m->root[0] ? m->root : app->root;
+    usize n = strlen(root);
+    *out = S("");
+    for (usize i = 0; i < a->changes.len; i++) {
+        const Change *c = &a->changes.items[i];
+        if (strcmp(c->thread, m->id) != 0) continue;
+        OpenDoc *od = app_find_doc(app, c->path);
+        if (!od) continue;
+        Str path = str_from_cstr(c->path);
+        if (!strncmp(c->path, root, n) && c->path[n] == '/') path = str_sub(path, n + 1, path.len);
+        Str now = rope_to_str(buf_text(od->doc->buf), arena);
+        *out =
+            str_concat(arena, *out, unified(arena, path, str_from_cstr(c->base), now, c->created));
+    }
+    return true;
+}
+
+bool agent_thread_stop(App *app, Str id) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) return false;
+    if ((u32)k == a->current) {
+        stop(app);
+    } else {
+        Slot *s = &a->slots.items[k];
+        if (s->thread) ai_agent_stop(s->thread);
+        if (s->acp) acp_cancel(s->acp);
+    }
+    return true;
+}
+
+bool agent_thread_answer(App *app, Str id, bool allow, Arena *arena, Str *error) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    if (k < 0) {
+        *error = str_fmt(arena, "no open thread has the id %.*s", STR_ARG(id));
+        return false;
+    }
+    Slot s = slot_at(a, (u32)k);
+    if (!slot_asking(&s)) {
+        *error = S("the thread asks nothing");
+        return false;
+    }
+    if ((u32)k == a->current && a->asking && app->picker.open) picker_close(app);
+    if ((u32)k == a->current) a->asking = false;
+    if (s.chosen < 0) {
+        ai_agent_answer(s.thread, ai_agent_question(s.thread)->request, allow);
+        return true;
+    }
+    const AcpQuestion *q = acp_question(s.acp);
+    const char *pick = NULL;
+    for (u32 i = 0; i < q->count && !pick; i++)
+        if (!strncmp(q->options[i].kind, allow ? "allow" : "reject", allow ? 5 : 6))
+            pick = q->options[i].id;
+    acp_answer(s.acp, pick);
+    return true;
+}
+
+bool agent_thread_set_mode(App *app, Str id, Str mode, Arena *arena, Str *error) {
+    Agent *a = app->agent;
+    i32 k = slot_of(a, id);
+    ToolMode m;
+    if (k < 0 || !tool_mode_parse(mode, &m)) {
+        *error = k < 0 ? str_fmt(arena, "no open thread has the id %.*s", STR_ARG(id))
+                       : S("a mode is ask, auto or plan");
+        return false;
+    }
+    ThreadMeta *meta = meta_at(a, (u32)k);
+    snprintf(meta->mode, sizeof meta->mode, "%s", tool_mode_name(m));
+    env_apply(app, meta);
+    return true;
 }

@@ -1,4 +1,5 @@
 #include "ai/acp.h"
+#include "platform/command.h"
 #include "base/base64.h"
 #include "base/sha256.h"
 #include "base/utf8.h"
@@ -9,6 +10,24 @@
 #include <stdlib.h>
 
 #define START_TIMEOUT_NS 60000000000ull
+
+// A command the agent runs through Wye (terminal/create), until it releases it.
+typedef struct AcpTerminal {
+    char id[24];
+    Command *command;
+    char *waiting; // the JSON id of a terminal/wait_for_exit still to be answered
+    char note[80]; // the tool call that shows it, when the agent said so
+    usize shown;   // the output length the note shows
+} AcpTerminal;
+
+// terminal/create waiting for the person's yes, in ask mode.
+typedef struct AcpPendingRun {
+    char *request; // the JSON id to answer
+    char *line;    // the shell command line
+    char *cwd;
+    char **env;
+    usize output_max;
+} AcpPendingRun;
 
 // How the agent lets the model be chosen: a configuration option of category
 // "model" (the protocol's way), or the older "models" list of some agents.
@@ -21,7 +40,10 @@ struct AcpAgent {
     AcpState state;
     char error[240];
     char session[256];
-    i64 init_id, session_id, prompt_id;
+    char load[256];     // a session of an earlier run to load; empty for a new one
+    Transcript history; // shown when it cannot be loaded
+    bool can_load;      // agentCapabilities.loadSession
+    i64 init_id, session_id, prompt_id, load_id;
     u64 started_ns;
     char *queued, *queued_shown;     // said before the session was open: the prompt, as JSON
     MessageQueue queue;              // said while a prompt was being answered
@@ -45,6 +67,14 @@ struct AcpAgent {
     u64 chars_done;  // written in the turns before
     f64 last_rate;
     char image_dir[512]; // where the pictures it shows are written; empty when there is none
+    AcpTerminal terminals[ACP_MAX_TERMINALS];
+    u32 terminal_count;
+    u64 terminals_made;
+    AcpPendingRun run; // asked of the person; request NULL when nothing is
+    bool run_question; // the question shown is the run's, not the agent's
+    usize plan_note;   // 1 + the note that shows the turn's plan; 0 for none
+    void (*wake)(void *user);
+    void *user;
 };
 
 static char *dup_str(Str s) {
@@ -75,6 +105,8 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
     ASSERT(a);
     snprintf(a->name, sizeof a->name, "%s", name);
     a->env = env;
+    a->wake = wake;
+    a->user = user;
     a->started_ns = os_now_ns();
     a->models.current = -1;
     a->model_wanted = -1;
@@ -87,24 +119,80 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
         failed(a, "the agent's program cannot be started");
         return a;
     }
-    // Wye lends its files; it has no terminal to lend.
+    // Wye lends its files, and terminals in a folder the person trusted.
     a->init_id = rpc_peer_request(
         &a->peer, "initialize",
-        S("{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,"
-          "\"writeTextFile\":true},\"terminal\":false},"
-          "\"clientInfo\":{\"name\":\"wye\",\"title\":\"Wye\",\"version\":\"0.9\"}}"));
+        env->commands
+            ? S("{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,"
+                "\"writeTextFile\":true},\"terminal\":true},"
+                "\"clientInfo\":{\"name\":\"wye\",\"title\":\"Wye\",\"version\":\"0.9\"}}")
+            : S("{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,"
+                "\"writeTextFile\":true},\"terminal\":false},"
+                "\"clientInfo\":{\"name\":\"wye\",\"title\":\"Wye\",\"version\":\"0.9\"}}"));
     return a;
+}
+
+static void run_free(AcpPendingRun *r) {
+    free(r->request);
+    free(r->line);
+    free(r->cwd);
+    for (char **e = r->env; e && *e; e++) free(*e);
+    free(r->env);
+    *r = (AcpPendingRun){0};
 }
 
 void acp_stop(AcpAgent *a) {
     if (!a) return;
+    for (u32 i = 0; i < a->terminal_count; i++) {
+        command_free(a->terminals[i].command);
+        free(a->terminals[i].waiting);
+    }
+    run_free(&a->run);
     rpc_peer_stop(&a->peer);
     transcript_clear(&a->transcript);
+    transcript_clear(&a->history);
     queue_clear(&a->queue);
     free(a->queued);
     free(a->queued_shown);
     free(a->question_id);
     free(a);
+}
+
+void acp_restore(AcpAgent *a, const char *session, Transcript *history, MessageQueue *queue) {
+    snprintf(a->load, sizeof a->load, "%s", session ? session : "");
+    transcript_clear(&a->history);
+    a->history = *history;
+    *history = (Transcript){0};
+    queue_clear(&a->queue);
+    a->queue = *queue;
+    *queue = (MessageQueue){0};
+    queue_hold(&a->queue, true);
+    a->queue.revision++;
+    if (a->state == ACP_FAILED) {
+        // Nothing will be loaded: what there was is shown above the reason.
+        Transcript said = a->transcript;
+        a->transcript = a->history;
+        a->history = (Transcript){0};
+        for (usize i = 0; i < said.notes.len; i++)
+            array_push(&a->transcript.notes, said.notes.items[i]);
+        array_free(&said.notes);
+        a->transcript.revision++;
+    }
+}
+
+const char *acp_session(const AcpAgent *a) {
+    return a->session;
+}
+
+// The conversation kept from before goes into the transcript, ahead of what the new session says.
+static void show_history(AcpAgent *a, const char *why) {
+    if (!a->history.notes.len) return;
+    Transcript now = a->transcript;
+    a->transcript = a->history;
+    a->history = (Transcript){0};
+    for (usize i = 0; i < now.notes.len; i++) array_push(&a->transcript.notes, now.notes.items[i]);
+    array_free(&now.notes);
+    transcript_add(&a->transcript, NOTE_INFO, str_from_cstr(why));
 }
 
 // The prompt's content blocks, as a JSON array: the images, then the text.
@@ -370,6 +458,7 @@ static void take_next(AcpAgent *a) {
     if (!can_prompt(a) || !queue_pop(&a->queue, &q)) return;
     queue_hold(&a->queue, false);
     transcript_add(&a->transcript, NOTE_USER, q.shown.len ? q.shown : q.text);
+    a->plan_note = 0; // a new turn, a new plan
     char *blocks = prompt_blocks(q.text, q.images, q.image_count);
     queued_free(&q);
     if (a->state == ACP_STARTING) {
@@ -415,7 +504,17 @@ static Str session_params(AcpAgent *a, Arena *arena) {
     return s;
 }
 
+static void run_answered(AcpAgent *a, bool allow);
+
 void acp_answer(AcpAgent *a, const char *option_id) {
+    if (a->run_question) {
+        // Wye's own question, about a command the agent wants to run.
+        a->run_question = false;
+        a->question.request = 0;
+        run_answered(a, option_id && !strcmp(option_id, "wye-run"));
+        a->transcript.revision++;
+        return;
+    }
     if (!a->question.request || !a->question_id) return;
     ArenaMark scratch = scratch_begin(NULL);
     const JsonValue *id = json_parse(scratch.arena, str_from_cstr(a->question_id), NULL);
@@ -553,6 +652,311 @@ static void ask_permission(AcpAgent *a, const JsonValue *id, const JsonValue *pa
     a->question_id = dup_str((Str){(const char *)raw.items, raw.len});
     array_free(&raw);
     a->transcript.revision++;
+}
+
+// --- terminals --------------------------------------------------------------------------------
+
+static Str fenced(Arena *arena, Str text, Str language);
+
+static void respond_to(AcpAgent *a, const char *raw_id, Str result) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *id = json_parse(scratch.arena, str_from_cstr(raw_id), NULL);
+    if (id) rpc_peer_respond(&a->peer, id, result);
+    scratch_end(scratch);
+}
+
+static void fail_to(AcpAgent *a, const char *raw_id, const char *why) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *id = json_parse(scratch.arena, str_from_cstr(raw_id), NULL);
+    if (id) rpc_peer_fail(&a->peer, id, -32000, why);
+    scratch_end(scratch);
+}
+
+static char *raw_of(const JsonValue *v) {
+    ByteBuf raw = {0};
+    JsonWriter w = json_writer(&raw);
+    json_write_value(&w, v);
+    array_push(&raw, 0);
+    return (char *)raw.items;
+}
+
+// Why the agent may not run commands now, or NULL.
+static const char *commands_refused(const AcpAgent *a) {
+    if (!a->env->commands)
+        return "Wye runs no commands here: the person has not trusted this folder";
+    if (a->env->mode == TOOL_MODE_PLAN) return "Wye runs no commands in plan mode";
+    return NULL;
+}
+
+static AcpTerminal *terminal_by_id(AcpAgent *a, const JsonValue *params) {
+    Str id = json_str(json_get(params, "terminalId"), S(""));
+    for (u32 i = 0; i < a->terminal_count; i++)
+        if (str_eq(id, str_from_cstr(a->terminals[i].id))) return &a->terminals[i];
+    return NULL;
+}
+
+static void terminal_start(AcpAgent *a, const char *raw_id, const char *line, const char *cwd,
+                           char *const *env, usize output_max) {
+    const char *why = commands_refused(a);
+    if (!why && a->terminal_count >= ACP_MAX_TERMINALS)
+        why = "too many terminals are open: release one first";
+    Command *c = NULL;
+    if (!why) {
+        ArenaMark scratch = scratch_begin(NULL);
+        CommandSpec spec = {
+            .command = line,
+            .cwd = cwd,
+            .writable = {a->env->root},
+            .writable_count = 1,
+            .protected_paths = {str_cstr(scratch.arena,
+                                         str_fmt(scratch.arena, "%s/.git", a->env->root))},
+            .protected_count = 1,
+            .confined = !a->env->unconfined,
+            .network = a->env->network,
+            .env = env,
+            .timeout_ms = a->env->timeout_ms ? a->env->timeout_ms : TOOL_COMMAND_TIMEOUT * 1000,
+            .output_max = output_max};
+        c = command_start(&spec, a->wake, a->user, &why);
+        scratch_end(scratch);
+    }
+    if (!c) {
+        fail_to(a, raw_id, why ? why : "the command cannot be started");
+        return;
+    }
+    AcpTerminal *t = &a->terminals[a->terminal_count++];
+    *t = (AcpTerminal){.command = c};
+    snprintf(t->id, sizeof t->id, "term-%llu", (unsigned long long)++a->terminals_made);
+    char result[64];
+    snprintf(result, sizeof result, "{\"terminalId\":\"%s\"}", t->id);
+    respond_to(a, raw_id, str_from_cstr(result));
+}
+
+static void run_answered(AcpAgent *a, bool allow) {
+    if (!a->run.request) return;
+    if (allow)
+        terminal_start(a, a->run.request, a->run.line, a->run.cwd, a->run.env, a->run.output_max);
+    else
+        fail_to(a, a->run.request, "the person declined to run this command");
+    run_free(&a->run);
+}
+
+// terminal/create: a command line from command and args, each quoted for the shell.
+static void terminal_create(AcpAgent *a, const JsonValue *id, const JsonValue *params,
+                            Arena *arena) {
+    const char *why = commands_refused(a);
+    const JsonValue *command = json_get(params, "command"), *args = json_get(params, "args");
+    const JsonValue *env = json_get(params, "env"), *cwd = json_get(params, "cwd");
+    if (!why && (!command || command->type != JSON_STRING || !command->string.len ||
+                 command->string.len > 4096 || memchr(command->string.ptr, 0, command->string.len)))
+        why = "command has to be a program's name or path";
+    if (!why && args && (args->type != JSON_ARRAY || args->item_count > 256))
+        why = "args has to be a list of words";
+    if (!why && env && (env->type != JSON_ARRAY || env->item_count > 64))
+        why = "env has to be a list of names and values";
+    Str line = why ? S("") : command_quote(arena, command->string);
+    for (u32 i = 0; !why && args && i < args->item_count; i++) {
+        const JsonValue *w = args->items[i];
+        if (w->type != JSON_STRING || w->string.len > 20000 ||
+            memchr(w->string.ptr ? w->string.ptr : "", 0, w->string.len))
+            why = "args has to be a list of words";
+        else
+            line = str_fmt(arena, "%.*s %.*s", STR_ARG(line),
+                           STR_ARG(command_quote(arena, w->string)));
+    }
+    char **vars = calloc((env ? env->item_count : 0) + 1, sizeof *vars);
+    ASSERT(vars);
+    for (u32 i = 0, n = 0; !why && env && i < env->item_count; i++) {
+        Str name = json_str(json_get(env->items[i], "name"), S(""));
+        Str value = json_str(json_get(env->items[i], "value"), S(""));
+        bool ok = name.len && name.len < 128 && !(name.ptr[0] >= '0' && name.ptr[0] <= '9') &&
+                  value.len < 32768 && !memchr(value.ptr ? value.ptr : "", 0, value.len);
+        for (usize k = 0; ok && k < name.len; k++) {
+            char c = name.ptr[k];
+            ok = c == '_' || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                 (c >= '0' && c <= '9');
+        }
+        if (!ok)
+            why = "an environment variable's name or value cannot be used";
+        else
+            vars[n++] =
+                strdup(str_cstr(arena, str_fmt(arena, "%.*s=%.*s", STR_ARG(name), STR_ARG(value))));
+    }
+    // Its folder: the thread's, or one inside it.
+    char *dir = NULL;
+    if (!why && cwd && cwd->type == JSON_STRING && cwd->string.len)
+        dir = tool_resolve(a->env->root, cwd->string, arena, &why);
+    else if (!why)
+        dir = str_cstr(arena, str_from_cstr(a->env->root));
+    i64 limit = json_int(json_get(params, "outputByteLimit"), (i64)COMMAND_OUTPUT_MAX);
+    usize output_max = (usize)CLAMP(limit, 1024, (i64)COMMAND_OUTPUT_MAX);
+    if (!why && (a->run.request || (a->question.request && !a->run_question)))
+        why = "a question is open already: try again once it is answered";
+    if (why) {
+        for (char **e = vars; *e; e++) free(*e);
+        free(vars);
+        rpc_peer_fail(&a->peer, id, -32000, why);
+        return;
+    }
+    char *raw = raw_of(id), *line_c = str_cstr(arena, line);
+    if (!tool_needs_approval(a->env, S("run_command"))) {
+        terminal_start(a, raw, line_c, dir, vars, output_max);
+        free(raw);
+        for (char **e = vars; *e; e++) free(*e);
+        free(vars);
+        return;
+    }
+    // Asked of the person first, as Wye's own question.
+    a->run = (AcpPendingRun){raw, strdup(line_c), strdup(dir), vars, output_max};
+    AcpQuestion q = {.request = ++a->questions, .count = 2};
+    snprintf(q.title, sizeof q.title, "Run %.*s?", (int)MIN(line.len, 180), line.ptr);
+    snprintf(q.options[0].id, sizeof q.options[0].id, "wye-run");
+    snprintf(q.options[0].name, sizeof q.options[0].name, "%s",
+             a->env->unconfined ? "Run (not confined: this system has no sandbox)" : "Run");
+    snprintf(q.options[0].kind, sizeof q.options[0].kind, "allow_once");
+    snprintf(q.options[1].id, sizeof q.options[1].id, "wye-refuse");
+    snprintf(q.options[1].name, sizeof q.options[1].name, "Refuse");
+    snprintf(q.options[1].kind, sizeof q.options[1].kind, "reject_once");
+    a->question = q;
+    a->run_question = true;
+    a->transcript.revision++;
+}
+
+static void exit_status(ByteBuf *out, AcpTerminal *t) {
+    int status;
+    if (!command_poll(t->command, &status)) return;
+    JsonWriter w = json_writer(out);
+    json_begin_object(&w);
+    json_key(&w, "exitCode");
+    if (status >= 0)
+        json_write_int(&w, status);
+    else
+        json_write_null(&w);
+    json_key(&w, "signal");
+    if (status < 0)
+        json_write_str(&w, S("SIGKILL"));
+    else
+        json_write_null(&w);
+    json_end_object(&w);
+}
+
+static void terminal_request(AcpAgent *a, Str method, const JsonValue *id, const JsonValue *params,
+                             Arena *arena) {
+    AcpTerminal *t = terminal_by_id(a, params);
+    if (!t) {
+        rpc_peer_fail(&a->peer, id, -32602, "no such terminal");
+        return;
+    }
+    ByteBuf out = {0};
+    if (str_eq(method, S("terminal/output"))) {
+        bool cut = false;
+        Str text = command_output(t->command, arena, &cut);
+        text.len = utf8_valid_prefix(text);
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        json_key(&w, "output");
+        json_write_str(&w, text);
+        json_key(&w, "truncated");
+        json_write_bool(&w, cut);
+        ByteBuf status = {0};
+        exit_status(&status, t);
+        if (status.len) {
+            json_key(&w, "exitStatus");
+            json_write_raw(&w, (Str){(const char *)status.items, status.len});
+        }
+        array_free(&status);
+        json_end_object(&w);
+        rpc_peer_respond(&a->peer, id, (Str){(const char *)out.items, out.len});
+    } else if (str_eq(method, S("terminal/wait_for_exit"))) {
+        exit_status(&out, t);
+        if (out.len) {
+            rpc_peer_respond(&a->peer, id, (Str){(const char *)out.items, out.len});
+        } else {
+            free(t->waiting);
+            t->waiting = raw_of(id); // answered when it ends (acp_poll)
+        }
+    } else if (str_eq(method, S("terminal/kill"))) {
+        command_kill(t->command);
+        rpc_peer_respond(&a->peer, id, S("{}"));
+    } else {
+        // terminal/release: killed if it still runs, and forgotten.
+        if (t->waiting) fail_to(a, t->waiting, "the terminal was released");
+        free(t->waiting);
+        command_free(t->command);
+        *t = a->terminals[--a->terminal_count];
+        rpc_peer_respond(&a->peer, id, S("{}"));
+    }
+    array_free(&out);
+}
+
+// The last lines of a terminal's output, under the tool call that shows it.
+static void terminal_show(AcpAgent *a, AcpTerminal *t) {
+    if (!t->note[0]) return;
+    Note *n = transcript_find(&a->transcript, str_from_cstr(t->note));
+    if (!n) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = command_output(t->command, scratch.arena, NULL);
+    if (text.len == t->shown) {
+        scratch_end(scratch);
+        return;
+    }
+    t->shown = text.len;
+    text.len = utf8_valid_prefix(text);
+    usize start = text.len;
+    for (u32 lines = 0; start > 0 && lines < 20;) {
+        start--;
+        if (text.ptr[start] == '\n' && start + 1 < text.len) lines++;
+    }
+    if (start) start++;
+    Str detail = fenced(scratch.arena, str_sub(text, start, text.len), S(""));
+    array_clear(&n->detail);
+    array_append(&n->detail, (const u8 *)detail.ptr, detail.len);
+    a->transcript.revision++;
+    scratch_end(scratch);
+}
+
+static void terminals_tick(AcpAgent *a) {
+    for (u32 i = 0; i < a->terminal_count; i++) {
+        AcpTerminal *t = &a->terminals[i];
+        terminal_show(a, t);
+        if (!t->waiting) continue;
+        ByteBuf out = {0};
+        exit_status(&out, t);
+        if (out.len) {
+            respond_to(a, t->waiting, (Str){(const char *)out.items, out.len});
+            free(t->waiting);
+            t->waiting = NULL;
+        }
+        array_free(&out);
+    }
+}
+
+// The agent's plan for the turn, as a list with a mark for each step done, in one note that
+// each new plan replaces.
+static void show_plan(AcpAgent *a, const JsonValue *entries) {
+    if (!entries || entries->type != JSON_ARRAY || !entries->item_count) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = S("**Plan**\n");
+    for (u32 i = 0; i < entries->item_count && i < 100; i++) {
+        Str what = json_str(json_get(entries->items[i], "content"), S(""));
+        Str status = json_str(json_get(entries->items[i], "status"), S(""));
+        what = str_sub(what, 0, MIN(MIN(str_find_char(what, '\n'), what.len), 300));
+        what.len = utf8_valid_prefix(what);
+        text = str_fmt(scratch.arena, "%.*s\n- [%s] %.*s%s", STR_ARG(text),
+                       str_eq(status, S("completed")) ? "x" : " ", STR_ARG(what),
+                       str_eq(status, S("in_progress")) ? " *(under way)*" : "");
+    }
+    Note *n = a->plan_note && a->plan_note <= a->transcript.notes.len
+                  ? &a->transcript.notes.items[a->plan_note - 1]
+                  : NULL;
+    if (n && n->kind == NOTE_INFO) {
+        array_clear(&n->text);
+        array_append(&n->text, (const u8 *)text.ptr, text.len);
+        a->transcript.revision++;
+    } else {
+        transcript_add(&a->transcript, NOTE_INFO, text);
+        a->plan_note = a->transcript.notes.len;
+    }
+    scratch_end(scratch);
 }
 
 // --- what the agent shows, as Markdown ----------------------------------------------------------
@@ -853,7 +1257,14 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
     const JsonValue *u = json_get(params, "update");
     Str kind = json_str(json_get(u, "sessionUpdate"), S(""));
     bool message = str_eq(kind, S("agent_message_chunk"));
-    if (message || str_eq(kind, S("agent_thought_chunk"))) {
+    if (str_eq(kind, S("user_message_chunk"))) {
+        // Only an agent loading a session tells the person's own messages back.
+        ArenaMark scratch = scratch_begin(NULL);
+        Str text = acp_block_markdown(scratch.arena, json_get(u, "content"),
+                                      a->image_dir[0] ? a->image_dir : NULL);
+        if (text.len) transcript_append(&a->transcript, NOTE_USER, text);
+        scratch_end(scratch);
+    } else if (message || str_eq(kind, S("agent_thought_chunk"))) {
         ArenaMark scratch = scratch_begin(NULL);
         Str text = acp_block_markdown(scratch.arena, json_get(u, "content"),
                                       a->image_dir[0] ? a->image_dir : NULL);
@@ -897,9 +1308,45 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         }
         if (str_eq(status, S("completed"))) n->status = NOTE_DONE;
         if (str_eq(status, S("failed"))) n->status = NOTE_FAILED;
+        // A terminal of Wye's in it: its output is shown under the call as it comes.
+        for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
+            if (!str_eq(json_str(json_get(content->items[i], "type"), S("")), S("terminal")))
+                continue;
+            AcpTerminal *t = terminal_by_id(a, content->items[i]);
+            if (!t) continue;
+            copy(t->note, sizeof t->note, id);
+            t->shown = SIZE_MAX;
+            terminal_show(a, t);
+        }
         a->transcript.revision++;
+    } else if (str_eq(kind, S("plan"))) {
+        show_plan(a, json_get(u, "entries"));
     }
-    // Plans, modes and commands are not shown.
+    // Modes and commands are not shown.
+}
+
+// session/new, or session/load of the one kept from before.
+static void open_session(AcpAgent *a, bool load) {
+    ByteBuf params = {0};
+    JsonWriter w = json_writer(&params);
+    json_begin_object(&w);
+    if (load) {
+        json_key(&w, "sessionId");
+        json_write_str(&w, str_from_cstr(a->load));
+    }
+    json_key(&w, "cwd");
+    json_write_str(&w, str_from_cstr(a->env->root));
+    json_key(&w, "mcpServers");
+    json_begin_array(&w);
+    json_end_array(&w);
+    json_end_object(&w);
+    i64 id = rpc_peer_request(&a->peer, load ? "session/load" : "session/new",
+                              (Str){(const char *)params.items, params.len});
+    if (load)
+        a->load_id = id;
+    else
+        a->session_id = id;
+    array_free(&params);
 }
 
 static void on_response(AcpAgent *a, const JsonValue *msg) {
@@ -919,18 +1366,34 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             json_get(json_get(json_get(result, "agentCapabilities"), "promptCapabilities"),
                      "image"),
             false);
-        ByteBuf params = {0};
-        JsonWriter w = json_writer(&params);
-        json_begin_object(&w);
-        json_key(&w, "cwd");
-        json_write_str(&w, str_from_cstr(a->env->root));
-        json_key(&w, "mcpServers");
-        json_begin_array(&w);
-        json_end_array(&w);
-        json_end_object(&w);
-        a->session_id = rpc_peer_request(&a->peer, "session/new",
-                                         (Str){(const char *)params.items, params.len});
-        array_free(&params);
+        a->can_load =
+            json_bool(json_get(json_get(result, "agentCapabilities"), "loadSession"), false);
+        if (a->load[0] && a->can_load)
+            open_session(a, true);
+        else
+            open_session(a, false);
+    } else if (id && id == a->load_id) {
+        a->load_id = 0;
+        if (error) {
+            // The agent forgot it: what it may have told again goes, the copy kept stays.
+            transcript_clear(&a->transcript);
+            show_history(a, "The agent could not load its earlier session: it starts a new one "
+                            "and does not remember the conversation above.");
+            open_session(a, false);
+            return;
+        }
+        // It told the whole conversation again: the copy kept is not needed.
+        transcript_clear(&a->history);
+        copy(a->session, sizeof a->session, str_from_cstr(a->load));
+        a->state = ACP_READY;
+        read_config_options(a, json_get(result, "configOptions"));
+        read_models_list(a, json_get(result, "models"));
+        a->transcript.revision++;
+        if (a->queued) {
+            send_prompt(a, a->queued);
+            free(a->queued);
+            a->queued = NULL;
+        }
     } else if (id && id == a->session_id) {
         a->session_id = 0;
         Str session = json_str(json_get(result, "sessionId"), S(""));
@@ -941,6 +1404,12 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         }
         copy(a->session, sizeof a->session, session);
         a->state = ACP_READY;
+        if (a->history.notes.len)
+            show_history(a, a->load[0] && !a->can_load
+                                ? "This agent cannot load an earlier session: it starts a new "
+                                  "one and does not remember the conversation above."
+                                : "A new session: the agent does not remember the conversation "
+                                  "above.");
         read_config_options(a, json_get(result, "configOptions"));
         read_models_list(a, json_get(result, "models"));
         if (a->queued) {
@@ -1026,6 +1495,13 @@ void acp_poll(AcpAgent *a) {
                 write_file(a, id, params, scratch.arena);
             } else if (str_eq(method, S("session/request_permission"))) {
                 ask_permission(a, id, params);
+            } else if (str_eq(method, S("terminal/create"))) {
+                terminal_create(a, id, params, scratch.arena);
+            } else if (str_eq(method, S("terminal/output")) ||
+                       str_eq(method, S("terminal/wait_for_exit")) ||
+                       str_eq(method, S("terminal/kill")) ||
+                       str_eq(method, S("terminal/release"))) {
+                terminal_request(a, method, id, params, scratch.arena);
             } else {
                 rpc_peer_fail(&a->peer, id, -32601, "not supported");
             }
@@ -1035,6 +1511,7 @@ void acp_poll(AcpAgent *a) {
         scratch_end(scratch);
         if (r <= 0 || a->state == ACP_FAILED) break;
     }
+    terminals_tick(a);
     if (a->state == ACP_STARTING && os_now_ns() - a->started_ns > START_TIMEOUT_NS)
         failed(a, "the agent did not answer");
 }

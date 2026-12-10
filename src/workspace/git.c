@@ -131,6 +131,59 @@ u32 git_parse_blame(Str text, Arena *arena, GitBlameLine **out) {
     return n;
 }
 
+// --- branches and stashes ------------------------------------------------------------------
+
+// Splits a line into exactly `n` fields separated by NUL; false when it has another count.
+static bool nul_fields(Str line, Str *out, u32 n) {
+    for (u32 i = 0; i < n; i++) {
+        usize at = MIN(str_find_char(line, 0), line.len);
+        if (i + 1 < n && at == line.len) return false;
+        if (i + 1 == n && at != line.len) return false;
+        out[i] = str_sub(line, 0, at);
+        line = str_sub(line, at + 1, line.len);
+    }
+    return true;
+}
+
+static u32 count_lines(Str text) {
+    u32 n = 1;
+    for (usize i = 0; i < text.len; i++) n += text.ptr[i] == '\n';
+    return n;
+}
+
+u32 git_parse_branches(Str text, Arena *arena, GitBranch **out) {
+    *out = arena_alloc_n(arena, GitBranch, count_lines(text));
+    u32 n = 0;
+    while (text.len) {
+        Str f[5];
+        if (!nul_fields(cut(&text, '\n'), f, 5) || !f[1].len) continue;
+        (*out)[n++] = (GitBranch){.head = str_eq(f[0], S("*")),
+                                  .name = f[1],
+                                  .author = f[2],
+                                  .when = f[3],
+                                  .subject = f[4]};
+    }
+    return n;
+}
+
+static bool stash_name(Str s) {
+    if (!str_starts_with(s, S("stash@{")) || s.len < 9 || s.ptr[s.len - 1] != '}') return false;
+    for (usize i = 7; i + 1 < s.len; i++)
+        if (s.ptr[i] < '0' || s.ptr[i] > '9') return false;
+    return true;
+}
+
+u32 git_parse_stashes(Str text, Arena *arena, GitStash **out) {
+    *out = arena_alloc_n(arena, GitStash, count_lines(text));
+    u32 n = 0;
+    while (text.len) {
+        Str f[3];
+        if (!nul_fields(cut(&text, '\n'), f, 3) || !stash_name(f[0])) continue;
+        (*out)[n++] = (GitStash){.name = f[0], .when = f[1], .subject = f[2]};
+    }
+    return n;
+}
+
 // --- hunks --------------------------------------------------------------------------------
 
 // Two ranges of lines that overlap or meet; an empty one lies between lines.

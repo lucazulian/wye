@@ -6,6 +6,8 @@ key cmd-p
 text notes.txt
 key enter
 wait-for one
+# Past the fade delay (2 s), so that only the bubble of cmd-a is left.
+wait 2300
 key cmd-a
 wait 100
 keycast-state @DIR@/font.txt

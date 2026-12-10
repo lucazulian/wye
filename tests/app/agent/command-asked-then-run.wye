@@ -1,0 +1,30 @@
+# Wye's agent runs a command only in a trusted folder, and in ask mode only after a yes.
+project lines
+model
+---
+action agent-panel
+expect agent.commands none
+expect agent.mode ask
+action agent-trust-folder
+expect-match picker Let agents run commands in this folder
+key down
+key enter
+expect-not agent.commands none
+text run inside
+key enter
+expect agent.state asking
+expect picker Run echo made > made.txt && cat made.txt?
+expect picker.item 1 Refuse
+key down
+key enter
+expect agent.last ran: Exit status 0. | made
+expect exists made.txt true
+# Refused: nothing runs, and the model is told.
+disk-delete made.txt
+text run inside
+key enter
+expect agent.state asking
+key enter
+expect-match agent.last ^failed: The person declined
+expect exists made.txt false
+quit

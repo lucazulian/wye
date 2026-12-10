@@ -46,6 +46,51 @@ TEST(git_blame_parsing) {
     arena_free(a);
 }
 
+TEST(git_branches_parsing) {
+    Arena *a = arena_new(0);
+    GitBranch *b;
+    u32 n = git_parse_branches(S(" \0feat/x\0Ada L\0002 hours ago\0Add the thing\n"
+                                 "*\0main\0Bob\0003 days ago\0Merge branch 'a' into main\n"
+                                 "\n"
+                                 " \0\0nameless\0now\0skipped\n"
+                                 " \0short\0of fields\n"
+                                 " \0too\0many\0fields\0here\0x\n"
+                                 " \0empty-subject\0Eve\0now\0"),
+                               a, &b);
+    CHECK_EQ(n, 3);
+    CHECK_STR(b[0].name, S("feat/x"));
+    CHECK_STR(b[0].author, S("Ada L"));
+    CHECK_STR(b[0].when, S("2 hours ago"));
+    CHECK_STR(b[0].subject, S("Add the thing"));
+    CHECK(!b[0].head);
+    CHECK_STR(b[1].name, S("main"));
+    CHECK(b[1].head);
+    CHECK_STR(b[1].subject, S("Merge branch 'a' into main"));
+    CHECK_STR(b[2].name, S("empty-subject"));
+    CHECK_EQ(b[2].subject.len, 0);
+    CHECK_EQ(git_parse_branches(S(""), a, &b), 0);
+    arena_free(a);
+}
+
+TEST(git_stashes_parsing) {
+    Arena *a = arena_new(0);
+    GitStash *s;
+    u32 n = git_parse_stashes(S("stash@{0}\0005 minutes ago\0WIP on main: 56dd797 first\n"
+                                "stash@{12}\0001 week ago\0On feat: kept for later\n"
+                                "stash@{}\0now\0no number\n"
+                                "stash@{1x}\0now\0not a number\n"
+                                "refs/stash\0now\0another name\n"
+                                "stash@{3}\0two fields\n"),
+                              a, &s);
+    CHECK_EQ(n, 2);
+    CHECK_STR(s[0].name, S("stash@{0}"));
+    CHECK_STR(s[0].when, S("5 minutes ago"));
+    CHECK_STR(s[0].subject, S("WIP on main: 56dd797 first"));
+    CHECK_STR(s[1].name, S("stash@{12}"));
+    CHECK_STR(s[1].subject, S("On feat: kept for later"));
+    arena_free(a);
+}
+
 static Str random_text(Rng *rng, Arena *a, Str base) {
     ByteBuf out = {0};
     Str s = base;

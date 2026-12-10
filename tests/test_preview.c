@@ -106,7 +106,9 @@ static Str cells(Arena *a, const char *text, u32 cols) {
         const MdCellRow *r = &c.rows.items[i];
         CHECK(markdown_cells_width(r->text) <= cols);
         out = str_fmt(a, "%.*s%s%.*s\n", STR_ARG(out),
-                      r->join == MDC_AFTER_SPACE ? "+" : r->join == MDC_JOINED ? "_" : "",
+                      r->join == MDC_AFTER_SPACE ? "+"
+                      : r->join == MDC_JOINED    ? "_"
+                                                 : "",
                       STR_ARG(r->text));
     }
     markdown_cells_free(&c);
@@ -130,7 +132,8 @@ TEST(markdown_cells_wraps_and_marks) {
 TEST(markdown_cells_runs) {
     Arena *a = arena_new(0);
     MdCells c = {0};
-    markdown_cells(a, S("## Head\n\nplain **bold and** `code` [link](https://x.y) ~~no~~\n"), 80, &c);
+    markdown_cells(a, S("## Head\n\nplain **bold and** `code` [link](https://x.y) ~~no~~\n"), 80,
+                   &c);
     CHECK_EQ(c.rows.len, 3);
     const MdCellRow *r = &c.rows.items[0];
     CHECK_EQ(r->run_count, 1);
@@ -245,7 +248,9 @@ TEST(svg_icons) {
     for (int i = 0; i < 24 * 24; i++) area += px[i];
     CHECK(area / 255 > 308 && area / 255 < 318); // pi * 10 * 10
     // A line two units wide.
-    svg_render(S("<svg fill=\"none\" stroke-width=\"2\"><path d=\"M4 12H20\"/></svg>"), 24, px);
+    svg_render(
+        S("<svg fill=\"none\" stroke=\"#000\" stroke-width=\"2\"><path d=\"M4 12H20\"/></svg>"), 24,
+        px);
     CHECK_EQ(px[11 * 24 + 10], 255);
     CHECK_EQ(px[12 * 24 + 10], 255);
     CHECK_EQ(px[14 * 24 + 10], 0);

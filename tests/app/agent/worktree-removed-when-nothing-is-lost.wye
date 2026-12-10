@@ -1,0 +1,23 @@
+# Closing a thread removes its worktree when nothing in it would be lost; its branch stays.
+# Opened again, the thread says so and works in the project's folder.
+project lines
+model
+git
+---
+action agent-panel
+action agent-new-worktree-thread
+text look only
+key enter
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+action agent-close-thread
+expect-match status ^the worktree was removed; the branch wye/look-only-[0-9a-f]+ stays$
+action agent-threads
+expect picker.items 2
+key down
+key enter
+expect agent.thread look only
+expect-match agent.folder /project$
+expect-match agent.transcript The worktree of wye/look-only-[0-9a-f]+ is gone
+quit

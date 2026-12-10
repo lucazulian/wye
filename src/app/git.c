@@ -1025,32 +1025,132 @@ static void switch_answer(App *app, const PickItem *item, Str text) {
         job_free(j);
 }
 
-static void branches_ready(App *app, GitJob *j) {
-    array_clear(&app->picker.all);
-    Str rest = j->result.out;
-    while (rest.len) {
-        Str line = first_line(rest);
-        rest = str_sub(rest, line.len + 1, rest.len);
-        usize space = MIN(str_find_char(line, ' '), line.len);
-        Str name = str_sub(line, 0, space);
-        line = str_sub(line, space + 1, line.len);
-        if (!name.len) continue;
-        PickItem item = {.ref = (u32)app->picker.all.len};
-        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(name.len, 250), name.ptr);
-        snprintf(item.detail, sizeof item.detail, "%.*s%s", (int)MIN(line.len, 40), line.ptr,
-                 str_eq(name, app->git.status.branch) ? " *" : "");
-        array_push(&app->picker.all, item);
+// Applies a stash, and keeps it: dropping one is for the terminal, where it can be seen.
+static void stash_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (!item->icon) return;
+    GitJob *j = job_new(app);
+    Str name = str_fmt(j->arena, "stash@{%u}", item->ref);
+    add(j, "stash", "apply", str_cstr(j->arena, name), NULL, NULL);
+    j->done = "applied the stash";
+    run(j);
+}
+
+enum { TAB_BRANCHES, TAB_STASHES };
+static const char *const k_branch_tabs[] = {"Branches", "Stashes"};
+
+static void branch_tab(App *app, u32 tab);
+
+// The picker is still the branch picker, on this tab: a list that comes back late is dropped.
+static bool on_branch_tab(App *app, u32 tab) {
+    return app->picker.open && app->picker.on_tab == branch_tab && app->picker.tab == tab;
+}
+
+// "a • b • c", leaving out the empty parts.
+static void join_dots(char *out, usize cap, const Str *parts, u32 n) {
+    usize len = 0;
+    out[0] = 0;
+    for (u32 i = 0; i < n && len < cap; i++) {
+        if (!parts[i].len) continue;
+        int k = snprintf(out + len, cap - len, "%s%.*s", len ? " \xe2\x80\xa2 " : "",
+                         (int)MIN(parts[i].len, 400), parts[i].ptr);
+        if (k < 0) break;
+        len += (usize)k;
     }
-    picker_open_list(app, "Switch to a branch, or type a new name", switch_answer);
-    app->picker.free_text = true;
+}
+
+static void list_ready(App *app) {
+    Picker *p = &app->picker;
+    p->seen_edits = (usize)-1; // filters the new list with what is typed
+    app->dirty = true;
+}
+
+static void branches_ready(App *app, GitJob *j) {
+    Picker *p = &app->picker;
+    if (!p->open || p->on_tab != branch_tab) {
+        picker_open_list(app, "Switch or type to create a branch\xe2\x80\xa6", switch_answer);
+        p->two_lines = true;
+        p->tab_count = ARRAY_LEN(k_branch_tabs);
+        for (u32 i = 0; i < p->tab_count; i++) p->tabs[i] = k_branch_tabs[i];
+        p->on_tab = branch_tab;
+        p->anchor = app->title_branch;
+    } else if (p->tab != TAB_BRANCHES) {
+        return;
+    }
+    snprintf(p->title, sizeof p->title, "Switch or type to create a branch\xe2\x80\xa6");
+    snprintf(p->header, sizeof p->header, "Local Branches");
+    snprintf(p->create_hint, sizeof p->create_hint, "Create branch");
+    p->accept = switch_answer;
+    p->free_text = true;
+    p->preselect = 0;
+    array_clear(&p->all);
+    GitBranch *b;
+    u32 n = git_parse_branches(j->result.out, j->arena, &b);
+    // The branch checked out first, then the others from the most recently committed.
+    for (u32 pass = 0; pass < 2; pass++)
+        for (u32 i = 0; i < n; i++) {
+            if (b[i].head != (pass == 0)) continue;
+            PickItem item = {.ref = (u32)p->all.len,
+                             .icon = (u8)((b[i].head ? UI_CHECK : UI_BRANCH) + 1)};
+            snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(b[i].name.len, 300),
+                     b[i].name.ptr);
+            Str parts[] = {b[i].author, b[i].when, b[i].subject};
+            join_dots(item.sub, sizeof item.sub, parts, ARRAY_LEN(parts));
+            array_push(&p->all, item);
+        }
+    list_ready(app);
+}
+
+static void stashes_ready(App *app, GitJob *j) {
+    Picker *p = &app->picker;
+    if (!on_branch_tab(app, TAB_STASHES)) return;
+    snprintf(p->title, sizeof p->title, "Select a stash\xe2\x80\xa6");
+    snprintf(p->header, sizeof p->header, "Stashes");
+    p->create_hint[0] = 0;
+    p->accept = stash_answer;
+    p->free_text = false;
+    p->preselect = 0;
+    array_clear(&p->all);
+    GitStash *s;
+    u32 n = git_parse_stashes(j->result.out, j->arena, &s);
+    for (u32 i = 0; i < n; i++) {
+        // stash@{N}: the number is what apply is given back.
+        u32 number =
+            (u32)strtoul(str_cstr(j->arena, str_sub(s[i].name, 7, s[i].name.len - 1)), NULL, 10);
+        PickItem item = {.ref = number, .icon = UI_STASH + 1};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(s[i].subject.len, 300),
+                 s[i].subject.ptr);
+        Str parts[] = {s[i].name, s[i].when};
+        join_dots(item.sub, sizeof item.sub, parts, ARRAY_LEN(parts));
+        array_push(&p->all, item);
+    }
+    list_ready(app);
+}
+
+static void load_branches(App *app) {
+    GitJob *j = job_new(app);
+    add(j, "for-each-ref", "--sort=-committerdate", "--format=" GIT_BRANCH_FORMAT, "refs/heads",
+        NULL);
+    j->after = branches_ready;
+    run(j);
+}
+
+static void branch_tab(App *app, u32 tab) {
+    // What was listed goes at once, so a slow git never shows one tab's rows under another.
+    array_clear(&app->picker.all);
+    list_ready(app);
+    if (tab == TAB_BRANCHES) {
+        load_branches(app);
+        return;
+    }
+    GitJob *j = job_new(app);
+    add(j, "stash", "list", "--format=" GIT_STASH_FORMAT, NULL, NULL);
+    j->after = stashes_ready;
+    run(j);
 }
 
 static void pick_branch(App *app) {
-    GitJob *j = job_new(app);
-    add(j, "for-each-ref", "--sort=-committerdate",
-        "--format=%(refname:short) %(committerdate:relative)", "refs/heads", NULL);
-    j->after = branches_ready;
-    run(j);
+    load_branches(app);
 }
 
 // --- actions --------------------------------------------------------------------------------

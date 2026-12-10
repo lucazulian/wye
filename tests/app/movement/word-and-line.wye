@@ -1,0 +1,13 @@
+# Alt+Right moves by word, Cmd+Right to the end of the line, Cmd+Down to the end.
+project basic
+open a.txt
+---
+key alt-right
+expect cursor 1:5
+key cmd-right
+expect cursor 1:9
+key cmd-down
+expect cursor 4:1
+key cmd-up
+expect cursor 1:1
+quit

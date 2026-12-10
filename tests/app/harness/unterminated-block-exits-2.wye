@@ -1,0 +1,7 @@
+# A block opened with << and never closed is malformed.
+project basic
+open a.txt
+exits 2
+---
+expect text <<
+line one

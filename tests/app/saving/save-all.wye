@@ -1,0 +1,13 @@
+# Save all writes every changed file.
+project basic
+open a.txt
+---
+text A
+key cmd-p
+text b.txt
+key enter
+text B
+key alt-cmd-s
+expect file a.txt Aline one\nline two\nline three\n
+expect file b.txt Bbeta file\nwith two lines\n
+quit

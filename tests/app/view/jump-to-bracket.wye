@@ -1,0 +1,8 @@
+# Jump to bracket goes to the matching one, across lines.
+project code
+open main.c
+---
+click text 3:26
+action jump-to-bracket
+expect cursor 8:1
+quit

@@ -1,0 +1,9 @@
+# A file with unsaved changes changed on disk keeps the changes and is marked.
+project basic
+open a.txt
+---
+text mine 
+disk-write a.txt changed outside\n
+expect line 1 mine line one
+expect file a.txt changed outside\n
+quit

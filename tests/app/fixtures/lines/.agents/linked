@@ -1,0 +1,2 @@
+# ignored files every worktree gets as a link
+.env

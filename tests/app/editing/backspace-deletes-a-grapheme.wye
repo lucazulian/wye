@@ -1,0 +1,9 @@
+# Backspace removes a whole character, even one made of several code points.
+project unicode
+open wide.txt
+---
+click text 2:3
+expect cursor 2:3
+key backspace
+expect line 2 x
+quit

@@ -1,0 +1,12 @@
+# The cursor steps over a combining mark and an emoji as one character each.
+project unicode
+open wide.txt
+---
+key down
+key right
+expect cursor 2:3
+key down
+key cmd-left
+key right
+expect cursor 3:2
+quit

@@ -1,0 +1,11 @@
+# Tab indents the line under a selection; Shift+Tab takes it back.
+settings { "tab_width": 4, "use_tabs": false }
+project basic
+open a.txt
+---
+key shift-down
+key tab
+expect line 1     line one
+key shift-tab
+expect line 1 line one
+quit

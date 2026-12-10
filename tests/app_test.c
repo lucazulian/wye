@@ -1,0 +1,455 @@
+// wye_app_test: runs the application tests, tests/app/<area>/<name>.wye
+// (docs/TESTING_PROMPT.md, T3; documentation/testing.md).
+//
+//   wye_app_test --wye PATH --tests DIR --work DIR [--jobs N] [--timeout S]
+//                [--tag TAG]... [--all] [FILTER...]
+//
+// Each test gets a folder of its own under --work: a copy of its fixture as the project,
+// an empty configuration folder, the output of the run. Tests run in parallel, each its own
+// process (wye --test FILE --no-lsp PROJECT, hidden). A test passes when the process exits
+// with 0 within the timeout; its folder is then removed. A failed test leaves its folder and
+// prints its output and the command that runs it again.
+//
+// Header lines the runner reads: `project NAME` (tests/app/fixtures/NAME is copied),
+// `tags WORD...`, `exits N` (the status that passes, for tests of the harness itself), and
+// `model`: the runner then starts one tests/fake_model (found beside --wye) for the whole run
+// and gives its address to every test as WYE_TEST_MODEL; `git`: the copy of the fixture is made
+// a git repository, everything in it committed on "main". Tests
+// tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
+// where a colour emoji font is installed. FILTER words select the tests whose name contains one of
+// them.
+#include "base/base.h"
+#include "platform/os.h"
+
+#include <dirent.h>
+#include <errno.h>
+#include <fcntl.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+
+#define MAX_TESTS 2048
+
+typedef struct AppTest {
+    char file[1024];   // the .wye file
+    char name[512];    // its path under --tests, without .wye
+    char project[128]; // fixture name; empty for an empty project
+    char tags[256];    // space separated
+    int exits;         // the exit status that passes: 0, or what a test of the harness expects
+    bool model;        // it talks to the scripted model
+    bool git;          // its project is made a repository
+    char stash[256];   // a file of it changed and stashed, after the commit; empty for none
+    char work[1024];   // its folder under --work
+    pid_t pid;
+    u64 started_ns;
+    bool done, passed, timed_out;
+    int status;
+} AppTest;
+
+static AppTest g_tests[MAX_TESTS];
+static u32 g_count;
+static const char *g_tests_dir, *g_work_dir, *g_wye;
+
+static bool has_tag(const AppTest *t, const char *tag) {
+    usize n = strlen(tag);
+    for (const char *p = t->tags; (p = strstr(p, tag)) != NULL; p += n)
+        if ((p == t->tags || p[-1] == ' ') && (p[n] == 0 || p[n] == ' ')) return true;
+    return false;
+}
+
+// Reads `project` and `tags` from the header, up to the line `---`.
+static void read_header(AppTest *t) {
+    FILE *f = fopen(t->file, "r");
+    if (!f) return;
+    char line[1024];
+    while (fgets(line, sizeof line, f)) {
+        line[strcspn(line, "\r\n")] = 0;
+        if (!strcmp(line, "---")) break;
+        if (!strncmp(line, "project ", 8)) snprintf(t->project, sizeof t->project, "%s", line + 8);
+        if (!strncmp(line, "tags ", 5)) snprintf(t->tags, sizeof t->tags, "%s", line + 5);
+        if (!strncmp(line, "exits ", 6)) t->exits = atoi(line + 6);
+        if (!strcmp(line, "model")) t->model = true;
+        if (!strcmp(line, "git")) t->git = true;
+        if (!strncmp(line, "stash ", 6)) {
+            snprintf(t->stash, sizeof t->stash, "%s", line + 6);
+            t->git = true;
+        }
+    }
+    fclose(f);
+}
+
+static void find_tests(const char *dir, const char *rel) {
+    DIR *d = opendir(dir);
+    if (!d) return;
+    struct dirent *e;
+    while ((e = readdir(d)) != NULL) {
+        if (e->d_name[0] == '.') continue;
+        char path[1024], sub[512];
+        snprintf(path, sizeof path, "%s/%s", dir, e->d_name);
+        snprintf(sub, sizeof sub, "%s%s%s", rel, rel[0] ? "/" : "", e->d_name);
+        struct stat st;
+        if (stat(path, &st) != 0) continue;
+        if (S_ISDIR(st.st_mode)) {
+            // Fixtures and golden images are data, not tests.
+            if (strcmp(e->d_name, "fixtures") && strcmp(e->d_name, "golden")) find_tests(path, sub);
+            continue;
+        }
+        usize n = strlen(sub);
+        if (n < 5 || strcmp(sub + n - 4, ".wye") || g_count == MAX_TESTS) continue;
+        AppTest *t = &g_tests[g_count++];
+        memset(t, 0, sizeof *t);
+        snprintf(t->file, sizeof t->file, "%s", path);
+        snprintf(t->name, sizeof t->name, "%.*s", (int)(n - 4), sub);
+        read_header(t);
+    }
+    closedir(d);
+}
+
+static int by_name(const void *a, const void *b) {
+    return strcmp(((const AppTest *)a)->name, ((const AppTest *)b)->name);
+}
+
+// Removes a folder of the runner's own, under --work, with everything in it.
+static void remove_tree(const char *path) {
+    struct stat st;
+    if (lstat(path, &st) != 0) return;
+    if (S_ISDIR(st.st_mode)) {
+        DIR *d = opendir(path);
+        struct dirent *e;
+        while (d && (e = readdir(d)) != NULL) {
+            if (!strcmp(e->d_name, ".") || !strcmp(e->d_name, "..")) continue;
+            char sub[2048];
+            snprintf(sub, sizeof sub, "%s/%s", path, e->d_name);
+            remove_tree(sub);
+        }
+        if (d) closedir(d);
+        rmdir(path);
+    } else {
+        unlink(path);
+    }
+}
+
+static void print_rerun(const AppTest *t) {
+    printf("  rerun: %s --wye %s --tests %s --work %s %s\n", "wye_app_test", g_wye, g_tests_dir,
+           g_work_dir, t->name);
+    printf("  by hand: WYE_CONFIG_DIR=%s/config %s --test %s --no-lsp %s/project\n", t->work, g_wye,
+           t->file, t->work);
+}
+
+// Runs git with these arguments in `dir`, its output thrown away. True when it succeeded.
+static bool git_in(const char *dir, const char *const *args) {
+    const char *argv[24] = {"git", "-C", dir};
+    usize n = 3;
+    for (; *args && n < ARRAY_LEN(argv) - 1; args++) argv[n++] = *args;
+    argv[n] = NULL;
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 1);
+            dup2(null, 2);
+        }
+        execvp("git", (char *const *)argv);
+        _exit(127);
+    }
+    int st;
+    return waitpid(pid, &st, 0) == pid && WIFEXITED(st) && WEXITSTATUS(st) == 0;
+}
+
+// git init, and one commit of everything, with an author of the test's own and none of the
+// person's hooks or signing.
+static bool make_repository(const char *dir) {
+    return git_in(dir, (const char *const[]){"init", "--quiet", "-b", "main", NULL}) &&
+           git_in(dir, (const char *const[]){"add", "-A", NULL}) &&
+           git_in(dir, (const char *const[]){
+                           "-c", "user.name=Wye Test", "-c", "user.email=test@example.invalid",
+                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "commit",
+                           "--quiet", "-m", "fixture", NULL});
+}
+
+// Adds the line "stashed" to a file of the repository and stashes that change, so that the
+// file is as committed and the stash holds the line.
+static bool make_stash(const char *dir, const char *file) {
+    char path[2048];
+    snprintf(path, sizeof path, "%s/%s", dir, file);
+    FILE *f = fopen(path, "a");
+    if (!f) return false;
+    fputs("stashed\n", f);
+    fclose(f);
+    return git_in(dir, (const char *const[]){
+                           "-c", "user.name=Wye Test", "-c", "user.email=test@example.invalid",
+                           "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", "stash",
+                           "push", "--quiet", "-m", "kept for later", NULL});
+}
+
+static bool start(AppTest *t) {
+    snprintf(t->work, sizeof t->work, "%s/%s", g_work_dir, t->name);
+    for (char *p = t->work + strlen(g_work_dir) + 1; *p; p++)
+        if (*p == '/') *p = '~'; // one folder per test, whatever its area
+    remove_tree(t->work);
+    char project[1200], config[1200], output[1200], trash[1200], data[1200];
+    snprintf(project, sizeof project, "%s/project", t->work);
+    snprintf(config, sizeof config, "%s/config", t->work);
+    snprintf(output, sizeof output, "%s/output.txt", t->work);
+    snprintf(trash, sizeof trash, "%s/trash", t->work);
+    snprintf(data, sizeof data, "%s/data", t->work);
+    if (!os_make_dir(t->work) || !os_make_dir(config) || !os_make_dir(trash)) {
+        fprintf(stderr, "%s: cannot make %s\n", t->name, t->work);
+        return false;
+    }
+    if (t->project[0]) {
+        char fixture[1200];
+        snprintf(fixture, sizeof fixture, "%s/fixtures/%s", g_tests_dir, t->project);
+        if (!os_file_info(fixture).is_dir || !os_copy_path(fixture, project)) {
+            fprintf(stderr, "%s: cannot copy the fixture %s\n", t->name, fixture);
+            return false;
+        }
+    } else if (!os_make_dir(project)) {
+        return false;
+    }
+    if (t->git && !make_repository(project)) {
+        fprintf(stderr, "%s: cannot make %s a git repository\n", t->name, project);
+        return false;
+    }
+    if (t->stash[0] && !make_stash(project, t->stash)) {
+        fprintf(stderr, "%s: cannot stash a change to %s\n", t->name, t->stash);
+        return false;
+    }
+    fflush(stdout);
+    pid_t pid = fork();
+    if (pid < 0) return false;
+    if (pid == 0) {
+        int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        if (fd >= 0) {
+            dup2(fd, 1);
+            dup2(fd, 2);
+            close(fd);
+        }
+        setenv("WYE_CONFIG_DIR", config, 1);
+        setenv("WYE_TRASH_DIR", trash, 1);
+        setenv("WYE_DATA_DIR", data, 1);
+        setenv("WYE_IGNORE_INSTALLED_SERVERS", "1", 1);
+        execl(g_wye, g_wye, "--test", t->file, "--no-lsp", project, (char *)NULL);
+        _exit(127);
+    }
+    t->pid = pid;
+    t->started_ns = os_now_ns();
+    return true;
+}
+
+// The scripted model, started once for the tests that have `model`: its address goes into
+// WYE_TEST_MODEL, which every test inherits. 0 when it could not be started.
+static pid_t start_model(void) {
+    char program[1200], port_file[1200];
+    snprintf(program, sizeof program, "%s", g_wye);
+    char *slash = strrchr(program, '/');
+    if (!slash) return 0;
+    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_model");
+    snprintf(port_file, sizeof port_file, "%s/fake-model.port", g_work_dir);
+    unlink(port_file);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+        }
+        execl(program, program, "--stay", "--port-file", port_file, (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 200; i++) {
+        FILE *f = fopen(port_file, "r");
+        int port = 0;
+        if (f) {
+            if (fscanf(f, "%d", &port) != 1) port = 0;
+            fclose(f);
+        }
+        if (port > 0) {
+            char url[64];
+            snprintf(url, sizeof url, "http://127.0.0.1:%d", port);
+            setenv("WYE_TEST_MODEL", url, 1);
+            return pid;
+        }
+        usleep(50000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return 0;
+}
+
+static void report(AppTest *t) {
+    f64 seconds = (f64)(os_now_ns() - t->started_ns) / 1e9;
+    if (t->passed) {
+        printf("ok    %s (%.1f s)\n", t->name, seconds);
+        remove_tree(t->work);
+        return;
+    }
+    if (t->timed_out)
+        printf("FAIL  %s: timed out after %.0f s\n", t->name, seconds);
+    else if (t->status == 2 && t->exits != 2)
+        printf("FAIL  %s: the test is malformed (exit status 2)\n", t->name);
+    else if (t->status >= 0)
+        printf("FAIL  %s (exit status %d, expected %d)\n", t->name, t->status, t->exits);
+    else
+        printf("FAIL  %s: killed by signal %d\n", t->name, -t->status);
+    char output[1200];
+    snprintf(output, sizeof output, "%s/output.txt", t->work);
+    FILE *f = fopen(output, "r");
+    char line[4096];
+    while (f && fgets(line, sizeof line, f)) printf("  | %s", line);
+    if (f) fclose(f);
+    print_rerun(t);
+}
+
+static bool selected(const AppTest *t, char **filters, int nfilters, char **tags, int ntags,
+                     bool all) {
+    if (nfilters) {
+        bool any = false;
+        for (int i = 0; i < nfilters && !any; i++) any = strstr(t->name, filters[i]) != NULL;
+        if (!any) return false;
+    }
+    for (int i = 0; i < ntags; i++)
+        if (!has_tag(t, tags[i])) return false;
+    if (!all && has_tag(t, "slow")) {
+        bool asked = false;
+        for (int i = 0; i < ntags; i++) asked |= !strcmp(tags[i], "slow");
+        if (!asked) return false;
+    }
+    return true;
+}
+
+// Why a test cannot run on this machine, or NULL.
+static const char *skip_reason(const AppTest *t) {
+#ifndef __APPLE__
+    if (has_tag(t, "macos")) return "macOS only";
+#endif
+    if (has_tag(t, "needs-emoji-font") &&
+        !os_file_info("/System/Library/Fonts/Apple Color Emoji.ttc").exists &&
+        !os_file_info("/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf").exists)
+        return "no colour emoji font";
+    return NULL;
+}
+
+int main(int argc, char **argv) {
+    u32 jobs = MIN(os_cpu_count(), 8);
+    f64 timeout = 60;
+    bool all = false;
+    char *filters[64], *tags[16];
+    int nfilters = 0, ntags = 0;
+    for (int i = 1; i < argc; i++) {
+        bool v = i + 1 < argc;
+        if (!strcmp(argv[i], "--wye") && v)
+            g_wye = argv[++i];
+        else if (!strcmp(argv[i], "--tests") && v)
+            g_tests_dir = argv[++i];
+        else if (!strcmp(argv[i], "--work") && v)
+            g_work_dir = argv[++i];
+        else if (!strcmp(argv[i], "--jobs") && v)
+            jobs = (u32)MAX(atoi(argv[++i]), 1);
+        else if (!strcmp(argv[i], "--timeout") && v)
+            timeout = atof(argv[++i]);
+        else if (!strcmp(argv[i], "--tag") && v && ntags < 16)
+            tags[ntags++] = argv[++i];
+        else if (!strcmp(argv[i], "--all"))
+            all = true;
+        else if (argv[i][0] == '-') {
+            fprintf(stderr, "usage: wye_app_test --wye PATH --tests DIR --work DIR [--jobs N] "
+                            "[--timeout S] [--tag TAG]... [--all] [FILTER...]\n");
+            return 2;
+        } else if (nfilters < 64)
+            filters[nfilters++] = argv[i];
+    }
+    if (!g_wye || !g_tests_dir || !g_work_dir) {
+        fprintf(stderr, "wye_app_test: --wye, --tests and --work are needed\n");
+        return 2;
+    }
+    // Absolute paths: the tests run with the project as their folder of reference.
+    static char wye_abs[1024], tests_abs[1024], work_abs[1024];
+    os_make_dir(g_work_dir);
+    if (!realpath(g_wye, wye_abs) || !realpath(g_tests_dir, tests_abs) ||
+        !realpath(g_work_dir, work_abs)) {
+        fprintf(stderr, "wye_app_test: %s\n", strerror(errno));
+        return 2;
+    }
+    g_wye = wye_abs, g_tests_dir = tests_abs, g_work_dir = work_abs;
+
+    find_tests(g_tests_dir, "");
+    qsort(g_tests, g_count, sizeof g_tests[0], by_name);
+    AppTest *run[MAX_TESTS];
+    u32 nrun = 0, skipped = 0;
+    for (u32 i = 0; i < g_count; i++) {
+        AppTest *t = &g_tests[i];
+        if (!selected(t, filters, nfilters, tags, ntags, all)) continue;
+        const char *why = skip_reason(t);
+        if (why) {
+            printf("skip  %s: %s\n", t->name, why);
+            skipped++;
+            continue;
+        }
+        run[nrun++] = t;
+    }
+    if (!nrun) {
+        printf("no test selected\n");
+        return skipped ? 0 : 1;
+    }
+    pid_t model = 0;
+    for (u32 i = 0; i < nrun && !model; i++)
+        if (run[i]->model && !(model = start_model()))
+            fprintf(stderr, "wye_app_test: the scripted model cannot be started; tests that "
+                            "need it will fail\n");
+    u64 began = os_now_ns();
+    u32 next = 0, running = 0, failed = 0, quarantined = 0;
+    while (next < nrun || running) {
+        while (running < jobs && next < nrun) {
+            AppTest *t = run[next++];
+            if (start(t)) {
+                running++;
+            } else {
+                t->done = true;
+                t->status = 2;
+                report(t);
+                failed++;
+            }
+        }
+        bool reaped = false;
+        for (u32 i = 0; i < next; i++) {
+            AppTest *t = run[i];
+            if (t->done || !t->pid) continue;
+            int st;
+            pid_t r = waitpid(t->pid, &st, WNOHANG);
+            if (r == 0 && (f64)(os_now_ns() - t->started_ns) / 1e9 > timeout) {
+                kill(t->pid, SIGKILL);
+                waitpid(t->pid, &st, 0);
+                t->timed_out = true;
+                r = t->pid;
+            }
+            if (r != t->pid) continue;
+            t->done = true;
+            reaped = true;
+            running--;
+            t->status = WIFEXITED(st) ? WEXITSTATUS(st) : -WTERMSIG(st);
+            t->passed = !t->timed_out && WIFEXITED(st) && WEXITSTATUS(st) == t->exits;
+            report(t);
+            if (!t->passed && has_tag(t, "quarantine"))
+                quarantined++;
+            else if (!t->passed)
+                failed++;
+        }
+        if (!reaped) os_sleep_ms(10);
+    }
+    printf("%u passed, %u failed", nrun - failed - quarantined, failed);
+    if (quarantined) printf(", %u failed in quarantine", quarantined);
+    if (skipped) printf(", %u skipped", skipped);
+    printf(" (%.1f s)\n", (f64)(os_now_ns() - began) / 1e9);
+    if (model) {
+        kill(model, SIGTERM);
+        waitpid(model, NULL, 0);
+    }
+    return failed ? 1 : 0;
+}

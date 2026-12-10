@@ -1,0 +1,10 @@
+# The wheel scrolls the view under the pointer.
+settings { "font_size": 14 }
+window 800 300
+project code
+open main.c
+---
+expect scroll 1
+scroll pane 1 by 0 200
+expect-not scroll 1
+quit

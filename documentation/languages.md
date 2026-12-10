@@ -224,14 +224,16 @@ The file tree, the file finder, and the tabs (with `tab_icons`) show an icon for
 first by whole file name (`Dockerfile`, `Makefile`, `package.json`, `.gitignore`, `Cargo.lock`,
 `LICENSE`, `README`...), then by extension, both ignoring case. Folders with a known role
 (`src`, `tests`, `docs`, `build`, `node_modules`, `.github`, `third_party`, `config`...) have
-a color of their own. Language logos come from Simple Icons. The list is built into Wye; there
-is no setting to add rules, but a theme can change the colors (see [Themes](themes.md)).
+a color of their own. Languages and tools have glyphs of Wye's own, not their logos. An icon
+theme adds rules and replaces drawings (see [Icon themes](icon-themes.md)); a color theme
+changes the colors (see [Themes](themes.md)).
 
 ```jsonc
 {
     "file_icons": true,        // icons in the file tree and the file finder; default: true
     "file_icon_colors": true,  // each kind in its own color; false: like the text; default: true
     "tab_icons": false,        // icons in the tabs as well; default: false
+    "icon_theme": "wye",       // "wye" or the name of an icon theme; default: "wye"
 }
 ```
 

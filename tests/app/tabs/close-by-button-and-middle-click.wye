@@ -1,0 +1,16 @@
+# The cross and the middle button both close a tab.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key cmd-p
+text notes.md
+key enter
+expect tabs a.txt,b.txt,*notes.md
+middle-click tab "b.txt"
+expect tabs a.txt,*notes.md
+click tab-close "notes.md"
+expect tabs *a.txt
+quit

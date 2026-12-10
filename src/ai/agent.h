@@ -124,6 +124,11 @@ void queue_hold(MessageQueue *q, bool held);
 // The agent's queue. Messages are taken out of it with queue_remove and
 // queue_clear; they go in through ai_agent_send alone.
 MessageQueue *ai_agent_queue(AiAgent *a);
+// A conversation from before (a thread kept on disk): what the model is sent, what the
+// transcript shows and the messages waiting, all taken over and left empty. Only while
+// nothing is under way. What waits stays held until the person sends or resumes.
+void ai_agent_restore(AiAgent *a, AiConversation *conversation, Transcript *transcript,
+                      MessageQueue *queue);
 // Sends the first message waiting, when the agent is idle and the queue held.
 bool ai_agent_resume(AiAgent *a);
 // Gives up the turn under way, if any, and sends this message at once; the
@@ -151,6 +156,20 @@ Transcript *ai_agent_transcript(AiAgent *a);
 const AiConversation *ai_agent_conversation(const AiAgent *a);
 void ai_agent_usage(const AiAgent *a, u64 *input_tokens, u64 *output_tokens);
 void ai_agent_stats(const AiAgent *a, AiUsage *out);
+
+// A call that waits for the person's yes: run_command in ask mode (ai/tools.h).
+typedef struct AiQuestion {
+    u64 request; // 0: nothing is asked
+    char title[240];
+    char command[1024]; // what would run, cut when long
+    bool unconfined;    // it would run without the sandbox
+} AiQuestion;
+
+const AiQuestion *ai_agent_question(const AiAgent *a);
+// The person's answer to the question with this request number; anything else is ignored.
+// Saying no answers the call with a refusal the model reads.
+void ai_agent_answer(AiAgent *a, u64 request, bool allow);
+// The question shown is set aside (the thread stops, or the person moved on) as a no.
 
 // What a thread did that is worth telling a person who is looking elsewhere.
 typedef enum AiNotice {

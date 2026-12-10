@@ -1,0 +1,9 @@
+# A double click selects a word, a triple click the line.
+project basic
+open a.txt
+---
+double-click text 2:7
+expect selection two
+triple-click text 3:2
+expect selection line three\n
+quit

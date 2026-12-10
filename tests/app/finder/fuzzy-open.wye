@@ -1,0 +1,12 @@
+# The file finder matches fuzzily and opens what is chosen.
+project basic
+open a.txt
+---
+key cmd-p
+expect picker.items 5
+text btx
+expect picker.item 1 b.txt
+key enter
+expect tab b.txt
+expect tabs a.txt,*b.txt
+quit

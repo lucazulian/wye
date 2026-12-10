@@ -1,20 +1,34 @@
 // ai/tools: what the built-in agent can do in a project: list files, read
-// one, search them all, and propose new text for one. Headless.
+// one, search them all, propose new text for one, and, in a folder the person
+// trusted, run a command. Headless.
 //
-// Nothing here runs a command or writes a file. Every path a model names is
+// Nothing here writes a file: edits are proposals. Every path a model names is
 // confined to the project folder, and what a tool reads is on its way to the
 // model's provider: files that the project's ignore rules leave out (where
-// keys and passwords tend to live) are not read.
+// keys and passwords tend to live) are not read. A command runs in a shell in
+// the thread's folder, confined by the sandbox to writing there (platform/command.h).
 #ifndef WYE_AI_TOOLS_H
 #define WYE_AI_TOOLS_H
 
 #include "ai/provider.h"
 #include "workspace/project_search.h"
 
-#define TOOL_MAX_RESULT KB(256) // text handed back by one call
-#define TOOL_MAX_WRITE MB(8)    // text proposed by one call
-#define TOOL_MAX_HITS 200       // lines of a search
-#define TOOL_MAX_LISTED 2000    // names of a listing
+#define TOOL_MAX_RESULT KB(256)  // text handed back by one call
+#define TOOL_MAX_WRITE MB(8)     // text proposed by one call
+#define TOOL_MAX_HITS 200        // lines of a search
+#define TOOL_MAX_LISTED 2000     // names of a listing
+#define TOOL_COMMAND_TIMEOUT 600 // seconds a command may run at most
+
+// What the agent may do beyond reading and proposing edits, chosen per thread.
+typedef enum ToolMode {
+    TOOL_MODE_ASK,  // commands run after the person says yes to each (the default)
+    TOOL_MODE_AUTO, // commands run without asking, in the sandbox
+    TOOL_MODE_PLAN, // nothing is changed or run: the agent reads and answers with a plan
+    TOOL_MODE_COUNT,
+} ToolMode;
+
+const char *tool_mode_name(ToolMode m); // "ask", "auto", "plan"
+bool tool_mode_parse(Str name, ToolMode *out);
 
 typedef struct ToolEnv {
     const char *root; // the project folder, absolute
@@ -28,11 +42,22 @@ typedef struct ToolEnv {
     const char *(*propose)(void *user, const char *abs, Str text);
     // Texts being edited, searched instead of what is on disk. May be NULL.
     u32 (*open_texts)(void *user, Arena *arena, OpenText **out);
+    // Commands. The app sets these, and may change them between calls.
+    u8 mode;         // ToolMode
+    bool commands;   // the person trusted the folder: run_command exists
+    bool unconfined; // there is no sandbox here: commands are not confined
+    bool network;    // confined commands may still reach the network
+    u32 timeout_ms;  // a command's time at most; 0: TOOL_COMMAND_TIMEOUT
 } ToolEnv;
 
-// The tools, as they are described to a model.
+// Every tool, as they are described to a model.
 const AiTool *tools_builtin(u32 *count);
 bool tools_is_builtin(Str name);
+// The tools this environment offers now: in plan mode none that changes anything, and
+// run_command only where commands are allowed. Returns how many were written to out.
+u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap);
+// Whether a call needs the person's yes first: run_command in ask mode, or with no sandbox.
+bool tool_needs_approval(const ToolEnv *env, Str name);
 
 // The absolute path a model's path stands for (in arena), or NULL and why:
 // outside the project, through a link that leaves it, or inside .git.

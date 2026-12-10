@@ -174,6 +174,17 @@ their sizes, are saved with the session of each project.
 The key of a panel shows it and moves the keyboard there; pressed again, it goes back to the
 text. Escape also returns to the text.
 
+### The title bar
+
+On macOS the window's title bar is drawn by Wye: after the window's three buttons
+it shows the project's folder and, when the folder is in a git repository, the branch checked
+out, with a branch icon, in the interface font (`ui.font`). Its colors are the status bar's
+(`status_bar` and `status_bar_border`). The window can still be dragged there, and a double
+click does what System Settings > Desktop & Dock > "Double-click a window's title bar to" says:
+zoom (the default), minimize, or nothing. A click on the branch opens the branch picker under
+it (see [git.md](git.md)); the branch is lit while the picker is open. In full screen the bar goes away with the system's. On Linux the window
+manager draws the title bar, which says `folder - Wye`.
+
 ### The status bar
 
 Every item of the bar at the bottom can be clicked; under the pointer it says what it does and
@@ -183,7 +194,7 @@ Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_tex
 
 | Where | Items |
 | --- | --- |
-| Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
+| Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, the Containers tab, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
 | Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes |
 | Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; CPU and memory; the frame-time meter |
 

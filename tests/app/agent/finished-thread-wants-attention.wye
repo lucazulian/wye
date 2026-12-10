@@ -1,0 +1,27 @@
+# A thread that finishes while another one is shown is marked until the person looks at it:
+# its state is "done", the window counts it, and the next thread needing the person is it.
+project basic
+model
+---
+action agent-panel
+text slow
+nosettle
+key enter
+action agent-new-thread
+expect agent.states done,*idle
+expect agent.attention 1
+action agent-next-attention
+expect agent.thread slow
+expect agent.states *idle,idle
+expect agent.attention 0
+# a turn that fails is marked as such
+action agent-new-thread
+text status 400
+nosettle
+key enter
+action agent-next-thread
+expect agent.states *idle,idle,failed
+action agent-next-attention
+expect agent.state idle
+expect-match agent.transcript Error
+quit

@@ -121,6 +121,12 @@ void *window_surface(Window *window);
 // Metal: nothing, gfx_present did it.
 void window_swap(Window *window);
 void window_set_title(Window *window, const char *title);
+// The band at the top of the window that the application draws its own title in, under the
+// system's window buttons: on macOS the title bar, made transparent, with the content reaching
+// the top of the window. Its height in points, and in *buttons_end (when not NULL) where the
+// buttons end from the left edge. 0 elsewhere, in full screen and for a hidden window, whose
+// content keeps the size it was asked for so scripted coordinates hold.
+f32 window_titlebar_height(Window *window, f32 *buttons_end);
 // Whether the window is the one the keys go to.
 bool window_has_focus(Window *window);
 // Whether the system's appearance is dark; true when the system does not say.
@@ -132,6 +138,9 @@ bool window_dark_appearance(Window *window);
 void window_notify(Window *window, const char *title, const char *body);
 // The system's alert sound, on macOS. Does nothing for a hidden window.
 void window_beep(Window *window);
+// A count on the application's icon (the Dock's badge on macOS); 0 takes it away. Elsewhere,
+// and for a hidden window, nothing.
+void window_set_badge(Window *window, u32 count);
 void window_show(Window *window);
 // Sets the window's icon (and, on macOS, the application's icon in the Dock)
 // from RGBA pixels, top row first.
@@ -199,9 +208,18 @@ usize window_audio_read(Window *window, i16 *out, usize cap);
 // Stops recording. Safe when it is not open.
 void window_audio_close(Window *window);
 
+// The system's clipboard; with a hidden window (scripts, tests) a private one inside the
+// process instead.
 bool clipboard_set(Str text);
 // Empty string when the clipboard holds no text.
 Str clipboard_get(Arena *arena);
+// A picture on the clipboard, as the bytes of a PNG file (on macOS a TIFF, as some
+// applications copy, is turned into one); empty when there is none, and when the clipboard
+// holds files: a file copied in the Finder brings its icon along, which is not what was meant.
+Str clipboard_get_image(Arena *arena);
+// Puts a picture's bytes on the private clipboard of a hidden window, in place of its text;
+// for scripts and tests. clipboard_set takes it away, as a copy replaces a picture.
+void clipboard_set_private_image(Str bytes);
 
 // Saves RGBA pixels (top row first) as a BMP file.
 bool window_save_bmp(const char *path, const u8 *rgba, int width, int height);

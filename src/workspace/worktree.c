@@ -1,0 +1,177 @@
+#include "workspace/worktree.h"
+
+#include "platform/os.h"
+#include "workspace/git.h"
+
+#include <stdio.h>
+#include <unistd.h>
+
+Str worktree_slug(Arena *arena, Str title) {
+    char *out = arena_push(arena, 41, 1);
+    usize n = 0;
+    bool dash = false;
+    for (usize i = 0; i < title.len && n < 40; i++) {
+        char c = title.ptr[i];
+        if (c >= 'A' && c <= 'Z') c = (char)(c - 'A' + 'a');
+        if ((c >= 'a' && c <= 'z') || (c >= '0' && c <= '9')) {
+            if (dash && n) out[n++] = '-';
+            if (n < 40) out[n++] = c;
+            dash = false;
+        } else {
+            dash = true;
+        }
+    }
+    while (n && out[n - 1] == '-') n--;
+    if (!n) return S("thread");
+    out[n] = 0;
+    return (Str){out, n};
+}
+
+bool worktree_branch_valid(Str name) {
+    if (!name.len || name.len > 200 || name.ptr[0] == '-' || name.ptr[0] == '.' ||
+        name.ptr[0] == '/' || name.ptr[name.len - 1] == '/' || name.ptr[name.len - 1] == '.' ||
+        str_ends_with(name, S(".lock")) || str_find(name, S("..")) != STR_NPOS ||
+        str_find(name, S("//")) != STR_NPOS || str_find(name, S("@{")) != STR_NPOS ||
+        str_find(name, S("/.")) != STR_NPOS || str_eq(name, S("@")))
+        return false;
+    for (usize i = 0; i < name.len; i++) {
+        u8 c = (u8)name.ptr[i];
+        if (c < 0x20 || c == 0x7f || c == ' ' || c == '~' || c == '^' || c == ':' || c == '?' ||
+            c == '*' || c == '[' || c == '\\')
+            return false;
+    }
+    return true;
+}
+
+static Str first_line(Str s) {
+    usize nl = str_find_char(s, '\n');
+    return str_trim(nl == STR_NPOS ? s : str_sub(s, 0, nl));
+}
+
+static Str said(Arena *arena, GitResult r) {
+    Str why = first_line(r.err.len ? r.err : r.out);
+    return why.len ? why : str_fmt(arena, "git ended with status %d", r.code);
+}
+
+bool worktree_repo_of(Arena *arena, const char *dir, Str *top, Str *branch, Str *error) {
+    GitResult r = git_run(arena, dir, (const char *const[]){"rev-parse", "--show-toplevel", NULL});
+    if (r.code != 0) {
+        *error = said(arena, r);
+        return false;
+    }
+    *top = first_line(r.out);
+    r = git_run(arena, dir,
+                (const char *const[]){"symbolic-ref", "--quiet", "--short", "HEAD", NULL});
+    if (r.code == 0 && first_line(r.out).len) {
+        *branch = first_line(r.out);
+        return true;
+    }
+    // Detached: the commit itself.
+    r = git_run(arena, dir, (const char *const[]){"rev-parse", "HEAD", NULL});
+    if (r.code != 0) {
+        *error = S("the repository has no commit yet");
+        return false;
+    }
+    *branch = first_line(r.out);
+    return true;
+}
+
+// Every folder above the path.
+static void make_parents(const char *path) {
+    char buf[2048];
+    usize n = strlen(path);
+    if (!n || n >= sizeof buf) return;
+    memcpy(buf, path, n + 1);
+    for (usize i = 1; i < n; i++)
+        if (buf[i] == '/') {
+            buf[i] = 0;
+            os_make_dir(buf);
+            buf[i] = '/';
+        }
+}
+
+bool worktree_add(Arena *arena, const char *repo, const char *path, const char *branch,
+                  const char *base, Str *error) {
+    if (!worktree_branch_valid(str_from_cstr(branch))) {
+        *error = str_fmt(arena, "\"%s\" is not a name git takes for a branch", branch);
+        return false;
+    }
+    if (os_file_info(path).exists) {
+        *error = str_fmt(arena, "%s is there already", path);
+        return false;
+    }
+    make_parents(path);
+    // "--" keeps a base that starts with a dash from being read as an option; the branch was
+    // checked above.
+    GitResult r = git_run(
+        arena, repo,
+        (const char *const[]){"worktree", "add", "--quiet", "-b", branch, "--", path, base, NULL});
+    if (r.code != 0) {
+        *error = said(arena, r);
+        return false;
+    }
+    return true;
+}
+
+const char *worktree_unsafe(Arena *arena, const char *path, const char *base) {
+    if (!os_file_info(path).is_dir) return NULL; // gone already: nothing to lose
+    GitResult r =
+        git_run(arena, path,
+                (const char *const[]){"status", "--porcelain", "--untracked-files=normal", NULL});
+    if (r.code != 0) return "git cannot tell what changed in it";
+    if (str_trim(r.out).len) return "it has changes that are not committed";
+    // Commits that are only here: neither on the base nor pushed.
+    const char *range[] = {"rev-list", "--count", "HEAD", "--not", base, "--remotes", NULL};
+    r = git_run(arena, path, range);
+    if (r.code != 0) return "git cannot tell whether its commits are kept elsewhere";
+    if (first_line(r.out).len && !str_eq(first_line(r.out), S("0")))
+        return "its branch has commits that are neither on its base nor pushed";
+    return NULL;
+}
+
+bool worktree_remove(Arena *arena, const char *repo, const char *path, Str *error) {
+    GitResult r = git_run(arena, repo, (const char *const[]){"worktree", "remove", path, NULL});
+    if (r.code != 0) {
+        *error = said(arena, r);
+        return false;
+    }
+    git_run(arena, repo, (const char *const[]){"worktree", "prune", NULL});
+    return true;
+}
+
+u32 worktree_parse_links(Arena *arena, Str text, Str *out, u32 max) {
+    u32 n = 0;
+    for (usize at = 0; at < text.len && n < max;) {
+        usize eol = at;
+        while (eol < text.len && text.ptr[eol] != '\n') eol++;
+        Str line = str_trim(str_sub(text, at, eol));
+        at = eol + 1;
+        usize hash = str_find_char(line, '#');
+        if (hash != STR_NPOS) line = str_trim(str_sub(line, 0, hash));
+        while (line.len && line.ptr[line.len - 1] == '/') line.len--;
+        if (!line.len || line.ptr[0] == '/' || memchr(line.ptr, 0, line.len)) continue;
+        // No part may be "..": a link must stay inside the repository.
+        bool up = false;
+        for (usize p = 0; p <= line.len && !up;) {
+            usize slash = p;
+            while (slash < line.len && line.ptr[slash] != '/') slash++;
+            Str part = str_sub(line, p, slash);
+            up = str_eq(part, S("..")) || str_eq(part, S("."));
+            p = slash + 1;
+        }
+        if (!up) out[n++] = str_dup(arena, line);
+    }
+    return n;
+}
+
+u32 worktree_link(Arena *arena, const char *repo, const char *path, const Str *links, u32 count) {
+    u32 made = 0;
+    for (u32 i = 0; i < count; i++) {
+        char *from = str_cstr(arena, str_fmt(arena, "%s/%.*s", repo, STR_ARG(links[i])));
+        char *to = str_cstr(arena, str_fmt(arena, "%s/%.*s", path, STR_ARG(links[i])));
+        if (!os_file_info(from).exists || os_file_info(to).exists) continue;
+        make_parents(to);
+        if (symlink(from, to) == 0) made++;
+    }
+    return made;
+}

@@ -4,6 +4,7 @@
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "workspace/config.h"
+#include "workspace/icon_theme.h"
 
 #include <dirent.h>
 #include <errno.h>
@@ -21,6 +22,7 @@ enum {
     MAX_THEME_FILE = 1 << 20,
     MAX_LANGUAGES = 32,
     MAX_THEMES = 64,
+    MAX_ICON_THEMES = 16,
     MAX_COMMANDS = 200,
     MAX_WORDS = 64,
     MAX_ACTION = 47, // "ext:<id>.<command>" fits where actions are kept
@@ -208,6 +210,18 @@ static void parse_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
         bad(c, "theme %.*s: its path leaves the extension's folder", STR_ARG(theme->name));
 }
 
+static void parse_icon_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
+    theme->name = member(c, v, "name", "an icon theme", true);
+    theme->path = member(c, v, "path", "an icon theme", true);
+    if (c->failed) return;
+    if (!icon_theme_name_ok(theme->name))
+        bad(c, "an icon theme's name must be made of letters, digits, spaces, ., - and _");
+    else if (str_eq(theme->name, S(ICON_THEME_BUILTIN)))
+        bad(c, "the icon theme name \"%.*s\" is taken", STR_ARG(theme->name));
+    else if (!extension_path_ok(theme->path))
+        bad(c, "icon theme %.*s: its path leaves the extension's folder", STR_ARG(theme->name));
+}
+
 static void parse_command(Check *c, Extension *ext, const JsonValue *v, ExtCommand *cmd) {
     cmd->id = member(c, v, "id", "a command", true);
     cmd->title = member(c, v, "title", "a command", true);
@@ -285,10 +299,13 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
 
     const JsonValue *langs = list(&c, root, "languages", MAX_LANGUAGES);
     const JsonValue *themes = list(&c, root, "themes", MAX_THEMES);
+    const JsonValue *icon_themes = list(&c, root, "icon_themes", MAX_ICON_THEMES);
     const JsonValue *commands = list(&c, root, "commands", MAX_COMMANDS);
     if (c.failed) goto failed;
     ext->languages = arena_alloc_n(arena, ExtLanguage, (langs ? langs->item_count : 0) + 1);
     ext->themes = arena_alloc_n(arena, ExtTheme, (themes ? themes->item_count : 0) + 1);
+    ext->icon_themes =
+        arena_alloc_n(arena, ExtTheme, (icon_themes ? icon_themes->item_count : 0) + 1);
     ext->commands = arena_alloc_n(arena, ExtCommand, (commands ? commands->item_count : 0) + 1);
     for (u32 i = 0; langs && i < langs->item_count && !c.failed; i++) {
         ExtLanguage *lang = &ext->languages[i];
@@ -305,6 +322,14 @@ Extension *extension_parse(Str manifest, char *error, usize error_cap) {
             if (str_eq(ext->themes[k].name, theme->name))
                 bad(&c, "the theme %.*s is there twice", STR_ARG(theme->name));
         ext->theme_count = i + 1;
+    }
+    for (u32 i = 0; icon_themes && i < icon_themes->item_count && !c.failed; i++) {
+        ExtTheme *theme = &ext->icon_themes[i];
+        parse_icon_theme(&c, icon_themes->items[i], theme);
+        for (u32 k = 0; k < i && !c.failed; k++)
+            if (str_eq(ext->icon_themes[k].name, theme->name))
+                bad(&c, "the icon theme %.*s is there twice", STR_ARG(theme->name));
+        ext->icon_theme_count = i + 1;
     }
     for (u32 i = 0; commands && i < commands->item_count && !c.failed; i++) {
         ExtCommand *cmd = &ext->commands[i];
@@ -628,6 +653,22 @@ Extension *extension_load(const char *dir, char *error, usize error_cap) {
                 STR_ARG(theme->path));
         else if (!theme_load(&spec, json, scratch, &why))
             bad(&c, "theme %.*s: %.*s", STR_ARG(theme->name), STR_ARG(why));
+    }
+    for (u32 i = 0; i < ext->icon_theme_count && !c.failed; i++) {
+        ExtTheme *theme = &ext->icon_themes[i];
+        Str path = extension_file(ext, theme->path, NULL), json, why = {0};
+        if (!path.len || !read_limited(scratch, path.ptr, MAX_THEME_FILE, &json)) {
+            bad(&c, "icon theme %.*s: there is no %.*s in the extension", STR_ARG(theme->name),
+                STR_ARG(theme->path));
+            break;
+        }
+        // Its drawings are read from the folder the file is in.
+        usize slash = path.len;
+        while (slash > 0 && path.ptr[slash - 1] != '/') slash--;
+        char *folder = str_cstr(scratch, str_sub(path, 0, slash ? slash - 1 : 0));
+        IconTheme *icons = icon_theme_load(json, folder, scratch, &why);
+        if (!icons || why.len) bad(&c, "icon theme %.*s: %.*s", STR_ARG(theme->name), STR_ARG(why));
+        icon_theme_free(icons);
     }
     if (ext->module_path.len && !c.failed) {
         Str path = extension_file(ext, ext->module_path, NULL), bytes;

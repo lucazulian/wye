@@ -1,0 +1,11 @@
+# The file tree expands a folder and opens a file from it.
+project basic
+open a.txt
+---
+expect tree.rows 5
+click tree "sub"
+expect tree.rows 6
+expect tree.row 2 sub/c.txt
+click tree "sub/c.txt"
+expect tab c.txt
+quit

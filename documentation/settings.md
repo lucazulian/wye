@@ -25,6 +25,7 @@ What the configuration folder holds:
 | `settings.json` | The settings (this page) |
 | `keymap.json` | Your key bindings; see [Keymap](keymap.md) |
 | `themes/NAME.json` | Your themes; see [Themes](themes.md) |
+| `icon_themes/NAME.json` | Your icon themes, with their SVG files; see [Icon themes](icon-themes.md) |
 | `tasks.json` | Tasks available in every project; see [Terminal and tasks](terminal-and-tasks.md) |
 | `debug.json` | Debug configurations available in every project; see [Debugger](debugger.md) |
 | `extensions/` | Installed extensions; see [Extensions](extensions.md) |
@@ -184,9 +185,11 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | --- | --- | --- | --- |
 | `file_icons` | `true`, `false` | `true` | Icons in the file tree and the file finder |
 | `file_icon_colors` | `true`, `false` | `true` | Each kind of file in a color of its own |
+| `icon_theme` | `"wye"` or a name | `"wye"` | The drawings of the file icons; see [Icon themes](icon-themes.md) |
 | `tab_icons` | `true`, `false` | `false` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
-| `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+| `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels, and the agent threads that were open. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+| `control_socket` | `true`, `false` | `true` | Listen on a private socket that `wye ctl` and agents drive the window through; see [Agent threads](agent-threads.md) |
 
 ### Parts of the window
 
@@ -343,9 +346,11 @@ need; you do not have to keep the rest.
     // --- Files and the session ---
     "file_icons": true,              // default: true
     "file_icon_colors": true,        // default: true
+    "icon_theme": "wye",             // "wye" or an icon theme's name; default: "wye"
     "tab_icons": false,              // default: false
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
+    "control_socket": true,          // default: true
 
     // --- Parts of the window ---
     "tabs": {

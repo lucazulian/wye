@@ -1,0 +1,13 @@
+# Moving down over a short line keeps the column wanted.
+settings { "soft_wrap": false }
+project basic
+open b.txt
+---
+key down
+key cmd-right
+expect cursor 2:15
+key up
+expect cursor 1:10
+key down
+expect cursor 2:15
+quit

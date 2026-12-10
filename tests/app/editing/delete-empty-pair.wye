@@ -1,0 +1,10 @@
+# Backspace between an empty pair removes both.
+project basic
+open a.txt
+---
+key cmd-right
+text [
+expect line 1 line one[]
+key backspace
+expect line 1 line one
+quit

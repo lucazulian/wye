@@ -1,0 +1,14 @@
+# Save writes the buffer and clears the dirty mark.
+project basic
+open a.txt
+---
+text new 
+expect dirty true
+key cmd-s
+expect dirty false
+expect file a.txt <<
+new line one
+line two
+line three
+>>
+quit

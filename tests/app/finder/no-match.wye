@@ -1,0 +1,11 @@
+# A query that matches nothing leaves an empty list; Escape closes it.
+project basic
+open a.txt
+---
+key cmd-p
+text zzzzqq
+expect picker.items 0
+key escape
+expect picker closed
+expect focus editor
+quit

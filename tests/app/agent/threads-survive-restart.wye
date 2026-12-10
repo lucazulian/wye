@@ -1,0 +1,37 @@
+# Agent threads outlive the run: their conversations, their names, the draft in their field
+# and the messages waiting come back when the project is opened again.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+expect agent.state idle
+action agent-new-thread
+text slow
+key enter
+expect agent.last slowly does it
+action agent-rename-thread
+text Second
+key enter
+# a draft, left unsent
+text half written
+expect agent.threads 2
+restart
+expect agent.threads 2
+expect agent.thread Second
+expect agent.draft half written
+expect agent.last slowly does it
+expect agent.thread:1 say hello
+expect agent.last:1 Hello, wörld ✓
+# the conversation goes on where it was: the model gets all of it
+action agent-panel
+expect focus agent
+key cmd-a
+key backspace
+text edit again
+key enter
+expect agent.state idle
+expect-match agent.transcript ## You\n\nslow\n\n## Agent\n\nslowly does it\n\n## You\n\nedit again
+quit

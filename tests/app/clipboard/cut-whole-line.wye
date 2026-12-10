@@ -1,0 +1,14 @@
+# Cut with nothing selected takes the whole line.
+project basic
+open a.txt
+---
+key cmd-x
+expect clipboard line one\n
+expect line 1 line two
+key cmd-v
+expect text <<
+line one
+line two
+line three
+>>
+quit

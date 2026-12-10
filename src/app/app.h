@@ -15,6 +15,7 @@
 //   debug.c        the debugger: breakpoints, stack, variables, console
 //   collab.c       sharing a project with other people, and joining one
 //   agent.c        inline completions and the agent panel
+//   control.c      the control socket, and its client `wye ctl`
 //   predict.c      edit predictions: what a local model would change next
 //   extensions.c   extensions: languages, themes and commands added at run time
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
@@ -28,6 +29,7 @@
 //   containers.c   Docker containers as a graph, by Compose project (phase 15)
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
+//   query.c        what the application holds and where its parts are, for application tests
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -48,6 +50,7 @@
 #include "ui/layout.h"
 #include "workspace/config.h"
 #include "workspace/git.h"
+#include "workspace/icon_theme.h"
 #include "workspace/ignore.h"
 #include "workspace/project.h"
 
@@ -79,15 +82,15 @@ typedef struct Look {
     bool gutter_folds;
     bool gutter_runnables;
     bool git_gutter;
-    u32 vertical_scroll_margin;   // lines
-    u32 horizontal_scroll_margin; // columns
-    u8 scroll_beyond_last_line;   // ScrollBeyond
-    u8 scrollbar_show;            // ScrollbarShow
-    u8 current_line_highlight;    // LineHighlight
-    u8 show_whitespace;           // ShowWhitespace
-    f32 row_padding;     // points
-    f32 scrollbar_width; // points; 0 for the default
-    bool sticky_scroll;  // headers of the scopes around the top line stay at the top
+    u32 vertical_scroll_margin;       // lines
+    u32 horizontal_scroll_margin;     // columns
+    u8 scroll_beyond_last_line;       // ScrollBeyond
+    u8 scrollbar_show;                // ScrollbarShow
+    u8 current_line_highlight;        // LineHighlight
+    u8 show_whitespace;               // ShowWhitespace
+    f32 row_padding;                  // points
+    f32 scrollbar_width;              // points; 0 for the default
+    bool sticky_scroll;               // headers of the scopes around the top line stay at the top
     u32 wrap_guides[WRAP_GUIDES_MAX]; // columns; none when "show_wrap_guides" is false
     u32 wrap_guide_count;
 } Look;
@@ -506,6 +509,8 @@ typedef enum PickerKind {
 typedef struct PickItem {
     char label[320];
     char detail[64];
+    char sub[200]; // a second, dimmer line under the label, in a picker with two_lines
+    u8 icon;       // a UiIcon + 1 before the label; 0 for none
     i32 score;
     u32 ref; // what the item stands for: action index, entry index, choice number
 } PickItem;
@@ -531,7 +536,18 @@ typedef struct Picker {
     char secret[256];
     u32 secret_len;
     Focus return_focus;
-    RectF rect, list;
+    // Optional parts, cleared by picker_open: rows of two lines, tabs above the field (whose
+    // placeholder the title then is), a header above the list, what Enter does to free text
+    // when nothing matches ("Create branch"), and a rect to hang under rather than float in
+    // the middle of the window.
+    bool two_lines;
+    const char *tabs[4];
+    u32 tab_count, tab;
+    void (*on_tab)(App *app, u32 tab); // called when another tab is chosen
+    char header[64];
+    char create_hint[64];
+    RectF anchor;
+    RectF rect, list, tab_rects[4];
     f32 row_h;
 } Picker;
 
@@ -677,6 +693,8 @@ typedef struct Options {
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
     bool bench_containers; // --bench draws the container graph of a generated scene
+    const char *test;      // --test FILE: an application test, with a controlled clock
+    bool watch;            // with --test: the real file watchers run (its header says "watcher")
 } Options;
 
 struct App {
@@ -695,6 +713,12 @@ struct App {
     LanguageRegistry *languages;
     Array(Binding) keymap;
     i64 settings_mtime, keymap_mtime, theme_mtime;
+    // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
+    // extension's or there is none. The generation changes with every load, for the drawings
+    // kept in the atlas.
+    IconTheme *icon_theme;
+    i64 icon_theme_mtime;
+    u32 icon_theme_generation;
 
     char *root;      // project folder, absolute
     bool no_project; // started without a folder (from the Dock): nothing to scan
@@ -703,7 +727,7 @@ struct App {
     char **folders; // added to the project ("Add Folder to Project"), absolute
     Watcher **folder_watchers;
     u32 folder_count;
-    bool adding_folder; // the folder dialog is open for that
+    bool adding_folder;      // the folder dialog is open for that
     atomic_bool fs_changed;  // something the scan shows may have changed: scan again
     atomic_bool git_changed; // only excluded paths changed (.git among them): ask git again
     // The exclusions, for the watchers' threads to tell changes the scan would not see.
@@ -750,8 +774,8 @@ struct App {
         u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
     } keycast;
     UsageMeter usage;
-    bool perf_open;  // the performance panel above the status bar
-    RectF perf_rect; // of the last frame
+    bool perf_open;    // the performance panel above the status bar
+    RectF perf_rect;   // of the last frame
     TelemetryView tel; // telemetry.c
 
     Array(char *) recent;  // project folders, the latest first
@@ -760,6 +784,9 @@ struct App {
 
     SideDock docks[SIDE_DOCKS];
     RectF panes_rect, status_rect;
+    RectF title_rect;   // the band under the window's buttons; empty when the system draws it
+    RectF title_branch; // the branch in it, which opens the branch picker; empty when not drawn
+    f32 title_inset;    // pixels from its left edge that the buttons take
     StatusItem status_items[STATUS_ITEMS]; // of the last frame
     u32 status_count;
     bool status_hover;
@@ -857,6 +884,9 @@ u32 app_action_count(void);
 const char *app_action_name(u32 index);
 Str app_display_path(App *app, const OpenDoc *od, Arena *arena);
 
+// Shuts the workspace down and starts it again on the same project and configuration, as a
+// quit and a new start would (the `restart` command of application tests).
+void app_restart_workspace(App *app);
 // Opens another folder as the project, in this window, at the next tick.
 // Asks first when files have unsaved changes.
 void app_request_project(App *app, const char *path);
@@ -908,6 +938,8 @@ bool app_save_now(App *app, OpenDoc *od);
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
 // Opens a list made of picker.all, which the caller has filled.
 void picker_open_list(App *app, const char *title, PickAccept accept);
+// Chooses one of the picker's tabs, as a click on it does.
+void picker_set_tab(App *app, u32 tab);
 
 // Shows a Markdown document as it reads, in the pane beside it.
 void app_open_preview(App *app, Tab *source);
@@ -920,6 +952,22 @@ bool app_update_fonts(App *app);
 // A font of the settings (a family name or a path) into a file path; false, with a word in
 // the status bar, when it is set and cannot be found.
 bool app_resolve_font(App *app, const char *name, char *out, usize cap);
+
+// query.c: for application tests (docs/TESTING_PROMPT.md, T1 and T2).
+// A named question about the current state ("cursor", "line 3", "file a.txt"), answered as
+// text in `arena`. False with the reason in `error` for an unknown query or one that has no
+// answer now.
+bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error);
+// Every query that takes no argument, with its value, one per line.
+Str app_query_dump(App *app, Arena *arena);
+// Where a named target of the last frame is ("tab \"a.c\"", "text 3:5", "tree \"src\"",
+// "picker 2", "divider 1"...), as the point a click on it lands at, in pixels. False with
+// the reason when it is unknown, ambiguous or not on screen.
+bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error);
+
+// What the title bar says: the project's folder, and the branch checked out when it is a
+// repository (empty otherwise). Both empty without a project.
+void app_title(App *app, Str *project, Str *branch);
 
 // status_bar.c
 void status_bar_draw(App *app);
@@ -991,6 +1039,7 @@ typedef enum UiIcon {
     UI_SERVER,
     UI_LOCK,
     UI_FIT_VIEW,
+    UI_STASH,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
@@ -1493,6 +1542,9 @@ void assist_remote_completion(App *app, u64 request, const struct SessionComplet
 void agent_init(App *app);
 void agent_shutdown(App *app);
 void agent_configure(App *app, const JsonValue *settings);
+// Opens again the threads that were open when the project was last closed (their files are
+// under config_threads_dir). Call once the settings are read.
+void agent_restore_threads(App *app);
 void agent_tick(App *app);
 // What the agent's threads are doing, the most pressing first: one that asks
 // outranks one at work. For marks outside the panel.
@@ -1511,6 +1563,10 @@ void agent_panel_release(App *app);
 // Adds a text file to what the next message carries. False (and the status
 // bar says why) for a folder, a file that is not text, or one too large.
 bool agent_add_file(App *app, const char *path);
+// Adds a picture copied to the clipboard (PNG, JPEG, GIF or WebP bytes) to what the next
+// message carries, keeping it as a file so the conversation can draw it. False (and the
+// status bar says why) when the agent takes no pictures, or it is not one.
+bool agent_paste_image(App *app, Str bytes);
 // The model settings of the agent, for others who ask a model (the review's guide).
 typedef struct AiConfig AiConfig;
 const AiConfig *agent_config(App *app);
@@ -1521,12 +1577,34 @@ void agent_panel_scroll(App *app, f64 dy);
 void agent_panel_context(App *app, const Event *ev);
 Editor *agent_editor(App *app);
 bool agent_enabled(App *app, const char *action);
+// The queries "agent.*" of app_query (documentation/testing.md lists them).
+bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error);
+// Threads by their id, for the control socket (control.c). The state is a ThreadState
+// (ai/thread_file.h), -1 for no such thread.
+Str agent_threads_json(App *app, Arena *arena);
+bool agent_thread_new(App *app, Str agent, Str worktree, Str prompt, char *id_out, Arena *arena,
+                      Str *error);
+bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error);
+int agent_thread_state(App *app, Str id);
+bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out);
+bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out);
+bool agent_thread_stop(App *app, Str id);
+bool agent_thread_answer(App *app, Str id, bool allow, Arena *arena, Str *error);
+bool agent_thread_set_mode(App *app, Str id, Str mode, Arena *arena, Str *error);
 enum {
     AGENT_PANEL,
     AGENT_NEW_THREAD,
     AGENT_CLOSE_THREAD,
     AGENT_NEXT_THREAD,
     AGENT_RENAME_THREAD,
+    AGENT_THREADS,
+    AGENT_NEW_WORKTREE_THREAD,
+    AGENT_OPEN_WORKTREE,
+    AGENT_PERMISSION_MODE,
+    AGENT_TOGGLE_PLAN_MODE,
+    AGENT_TRUST_FOLDER,
+    AGENT_NEXT_ATTENTION,
+    AGENT_DELETE_THREAD,
     AGENT_SEND,
     AGENT_STOP,
     AGENT_QUEUE_SEND_NOW,
@@ -1550,6 +1628,15 @@ enum {
     AGENT_CHOOSE,
 };
 void act_agent(App *app, int what, int b);
+
+// control.c: the control socket and `wye ctl`.
+void control_init(App *app);
+void control_shutdown(App *app);
+void control_tick(App *app);
+// `ms`, or less when a wait of a client times out sooner.
+u32 control_wait_ms(App *app, u32 ms);
+// `wye ctl ...`: argv after "ctl". Returns the process's exit status.
+int control_main(int argc, char **argv);
 
 // predict.c: edit predictions.
 void predict_init(App *app);
@@ -1675,6 +1762,8 @@ bool ext_command_at(App *app, u32 index, ExtCommandInfo *out);
 const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena);
 // The file of a theme an extension brings. False when none has that name.
 bool ext_theme_path(App *app, Str name, char *out, usize cap);
+// The same for an icon theme.
+bool ext_icon_theme_path(App *app, Str name, char *out, usize cap);
 // A folder chosen in the dialog of "install-extension": true when it was
 // taken as the extension to install.
 bool ext_take_folder(App *app, const char *path);

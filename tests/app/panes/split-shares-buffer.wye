@@ -1,0 +1,16 @@
+# The same file in two panes shares its text and undo, and keeps separate cursors.
+project basic
+open a.txt
+---
+key cmd-\
+expect panes 2
+expect pane 2
+key cmd-down
+text end
+key cmd-k
+expect pane 1
+expect cursor 1:1
+expect line 4 end
+key cmd-z
+expect line 4 
+quit

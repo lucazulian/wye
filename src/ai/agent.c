@@ -15,6 +15,8 @@ typedef struct Pending {
     McpServer *server; // or one of a server
     u64 call;
     bool done, is_error;
+    bool waiting; // for the person's yes before it starts
+    char *input;  // its input, kept while it waits
     char *result;
 } Pending;
 
@@ -51,6 +53,9 @@ struct AiAgent {
     bool last_estimated;
     MessageQueue queue;
     bool failed; // the turn said an error: what waits is held
+    AiQuestion question;
+    u64 questions;
+    usize question_for; // the pending call it is about
 };
 
 // --- the transcript -------------------------------------------------------------------------
@@ -294,9 +299,11 @@ static void pending_clear(AiAgent *a) {
         tool_free(p->run);
         free(p->id);
         free(p->name);
+        free(p->input);
         free(p->result);
     }
     array_clear(&a->pending);
+    a->question.request = 0;
 }
 
 void ai_agent_free(AiAgent *a) {
@@ -309,6 +316,23 @@ void ai_agent_free(AiAgent *a) {
     transcript_clear(&a->transcript);
     queue_clear(&a->queue);
     free(a);
+}
+
+void ai_agent_restore(AiAgent *a, AiConversation *conversation, Transcript *transcript,
+                      MessageQueue *queue) {
+    ASSERT(a->phase == IDLE);
+    ai_conversation_free(&a->conversation);
+    a->conversation = *conversation;
+    *conversation = (AiConversation){0};
+    transcript_clear(&a->transcript);
+    a->transcript = *transcript;
+    *transcript = (Transcript){0};
+    a->transcript.revision++;
+    queue_clear(&a->queue);
+    a->queue = *queue;
+    *queue = (MessageQueue){0};
+    queue_hold(&a->queue, true);
+    a->queue.revision++;
 }
 
 static void sanitize(char *out, usize cap, const char *in) {
@@ -359,11 +383,11 @@ static void on_text(void *user, Str delta) {
 static void ask(AiAgent *a) {
     ArenaMark scratch = scratch_begin(NULL);
     offer_tools(a);
-    u32 builtin_count;
-    const AiTool *builtin = tools_builtin(&builtin_count);
+    u32 builtin_total;
+    tools_builtin(&builtin_total);
+    AiTool *tools = arena_alloc_n(scratch.arena, AiTool, builtin_total + a->offered.len);
+    u32 builtin_count = tools_offered(a->env, tools, builtin_total);
     u32 n = builtin_count + (u32)a->offered.len;
-    AiTool *tools = arena_alloc_n(scratch.arena, AiTool, n);
-    memcpy(tools, builtin, builtin_count * sizeof *tools);
     for (usize i = 0; i < a->offered.len; i++) {
         const McpTool *t = mcp_tool(a->offered.items[i].server, a->offered.items[i].tool);
         tools[builtin_count + i] =
@@ -372,15 +396,33 @@ static void ask(AiAgent *a) {
                              mcp_name(a->offered.items[i].server), t->description),
                      str_from_cstr(t->schema)};
     }
+    const char *commands =
+        a->env->mode == TOOL_MODE_PLAN ? ""
+        : !a->env->commands
+            ? " You cannot run commands or tests (the person has not trusted this folder); when "
+              "something needs running, say what."
+        : a->env->mode == TOOL_MODE_AUTO && !a->env->unconfined
+            ? " You can run commands with run_command; they may write only inside the project "
+              "folder. Files you propose are not on disk until the person saves them."
+            : " You can run commands with run_command; the person approves each one first. "
+              "Files you propose are not on disk until the person saves them.";
     Str system = str_fmt(
         scratch.arena,
         "You are the coding agent built into the Wye editor, working with a person on the "
         "project in %s. Paths are relative to that folder. Read what you need before changing "
         "it. Your edits are proposals: they appear in the person's editor as changes to "
         "review, and the person saves the files, so make every edit the task needs and then "
-        "say briefly what you changed and what is left to check. You cannot run commands or "
-        "tests; when something needs running, say what.",
-        a->env->root);
+        "say briefly what you changed and what is left to check.%s",
+        a->env->root, commands);
+    if (a->env->mode == TOOL_MODE_PLAN)
+        system = str_fmt(scratch.arena,
+                         "You are the coding agent built into the Wye editor, working with a "
+                         "person on the project in %s, in plan mode. Paths are relative to that "
+                         "folder. Change nothing and run nothing: read what you need, then "
+                         "answer with a plan of numbered steps that names the files to change, "
+                         "what changes in each, and the commands that would check the result. "
+                         "The person decides whether to carry it out.",
+                         a->env->root);
     AiRequest r = {.config = a->config,
                    .model = a->config->model,
                    .system = system,
@@ -580,6 +622,10 @@ static void start_tools(AiAgent *a, const AiMessage *m) {
             p.server = from->server;
             p.call = mcp_call(from->server, str_from_cstr(mcp_tool(from->server, from->tool)->name),
                               str_from_cstr(b->text));
+        } else if (tool_needs_approval(a->env, name) && a->env->commands &&
+                   a->env->mode != TOOL_MODE_PLAN) {
+            p.waiting = true; // until the person says yes (tools_step asks)
+            p.input = dup_str(str_from_cstr(b->text));
         } else {
             p.run = tool_start(a->env, name, input);
         }
@@ -678,10 +724,94 @@ static void answer_arrived(AiAgent *a) {
     }
 }
 
-static void tools_step(AiAgent *a) {
-    bool all = true;
+// The output of a command, under its line in the transcript: the last lines of it.
+static void command_detail(AiAgent *a, Pending *p) {
+    Note *note = transcript_find(&a->transcript, str_from_cstr(p->id));
+    if (!note || strcmp(p->name, "run_command") != 0 || !p->result) return;
+    Str text = str_from_cstr(p->result);
+    usize start = text.len;
+    for (u32 lines = 0; start > 0 && lines < 20;) {
+        start--;
+        if (text.ptr[start] == '\n' && start + 1 < text.len) lines++;
+    }
+    if (start) start++;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str shown = str_sub(text, start, text.len);
+    // A fence the output cannot close.
+    usize longest = 0, run = 0;
+    for (usize i = 0; i < shown.len; i++) {
+        run = shown.ptr[i] == '`' ? run + 1 : 0;
+        longest = MAX(longest, run);
+    }
+    char fence[64];
+    usize n = MIN(MAX(longest + 1, 3), sizeof fence - 1);
+    memset(fence, '`', n);
+    fence[n] = 0;
+    Str detail =
+        str_fmt(scratch.arena, "%s%s\n%.*s%s%s", start ? "*...*\n\n" : "", fence, STR_ARG(shown),
+                shown.len && shown.ptr[shown.len - 1] == '\n' ? "" : "\n", fence);
+    array_clear(&note->detail);
+    array_append(&note->detail, (const u8 *)detail.ptr, detail.len);
+    a->transcript.revision++;
+    scratch_end(scratch);
+}
+
+// The first call that waits for a yes, asked of the person when nothing else is asked.
+static void ask_person(AiAgent *a) {
+    if (a->question.request) return;
     for (usize i = 0; i < a->pending.len; i++) {
         Pending *p = &a->pending.items[i];
+        if (!p->waiting) continue;
+        ArenaMark scratch = scratch_begin(NULL);
+        const JsonValue *input = json_parse(scratch.arena, str_from_cstr(p->input), NULL);
+        Str cmd = json_str(json_get(input, "command"), S(""));
+        AiQuestion q = {.request = ++a->questions, .unconfined = a->env->unconfined};
+        usize len = MIN(cmd.len, sizeof q.command - 1);
+        while (len && len < cmd.len && !utf8_is_boundary((u8)cmd.ptr[len])) len--;
+        memcpy(q.command, cmd.ptr, len);
+        snprintf(q.title, sizeof q.title, "Run %s?", q.command);
+        if (len < cmd.len || strlen(q.title) + 1 >= sizeof q.title)
+            snprintf(q.title, sizeof q.title, "Run this command? %.*s...", 200, q.command);
+        a->question = q;
+        a->question_for = i;
+        a->transcript.revision++;
+        scratch_end(scratch);
+        return;
+    }
+}
+
+const AiQuestion *ai_agent_question(const AiAgent *a) {
+    return &a->question;
+}
+
+void ai_agent_answer(AiAgent *a, u64 request, bool allow) {
+    if (!request || request != a->question.request || a->question_for >= a->pending.len) return;
+    Pending *p = &a->pending.items[a->question_for];
+    a->question.request = 0;
+    p->waiting = false;
+    if (allow) {
+        ArenaMark scratch = scratch_begin(NULL);
+        const JsonValue *input = json_parse(scratch.arena, str_from_cstr(p->input), NULL);
+        p->run = tool_start(a->env, str_from_cstr(p->name), input);
+        scratch_end(scratch);
+    } else {
+        p->done = p->is_error = true;
+        p->result = dup_str(S("The person declined to run this command. Do not run it again; "
+                              "ask them, or go on without it."));
+    }
+    a->transcript.revision++;
+    if (a->wake) a->wake(a->user);
+}
+
+static void tools_step(AiAgent *a) {
+    bool all = true;
+    ask_person(a);
+    for (usize i = 0; i < a->pending.len; i++) {
+        Pending *p = &a->pending.items[i];
+        if (p->waiting) {
+            all = false;
+            continue;
+        }
         if (!p->done) {
             ArenaMark scratch = scratch_begin(NULL);
             Str text = S("");
@@ -689,6 +819,7 @@ static void tools_step(AiAgent *a) {
                        : mcp_result(p->server, p->call, scratch.arena, &text, &p->is_error)) {
                 p->done = true;
                 p->result = dup_str(str_sub(text, 0, MIN(text.len, TOOL_MAX_RESULT)));
+                command_detail(a, p);
             }
             scratch_end(scratch);
         }

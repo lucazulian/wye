@@ -1,0 +1,10 @@
+# A file made on disk appears in the tree; a deleted one goes.
+project basic
+open a.txt
+---
+disk-write fresh.txt new\n
+expect tree.rows 6
+disk-delete b.txt
+expect tree.rows 5
+expect tree.row 4 fresh.txt
+quit

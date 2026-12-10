@@ -1,0 +1,10 @@
+# A regular expression that does not parse is reported, not searched.
+project basic
+open a.txt
+---
+key cmd-f
+key alt-cmd-r
+text x)
+expect find.count 0
+expect-not find.error 
+quit

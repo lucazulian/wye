@@ -15,6 +15,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
 #include <sys/un.h>
 #include <unistd.h>
 
@@ -243,6 +244,39 @@ void socket_local_address(char *out, usize cap) {
         break;
     }
     freeifaddrs(list);
+}
+
+int socket_listen_unix(const char *path) {
+    signal(SIGPIPE, SIG_IGN);
+    struct sockaddr_un addr = {0};
+    addr.sun_family = AF_UNIX;
+    if (strlen(path) >= sizeof addr.sun_path) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
+    memcpy(addr.sun_path, path, strlen(path));
+    // Someone answers there: it is not ours to take.
+    int probe = socket_connect_unix(path);
+    if (probe >= 0) {
+        close(probe);
+        errno = EADDRINUSE;
+        return -1;
+    }
+    unlink(path);
+    int fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) return -1;
+    mode_t old = umask(0077);
+    int ok = bind(fd, (struct sockaddr *)&addr, sizeof addr);
+    umask(old);
+    if (ok != 0 || chmod(path, 0600) != 0 || listen(fd, 16) != 0) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+        return -1;
+    }
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    return fd;
 }
 
 int socket_connect_unix(const char *path) {

@@ -76,7 +76,7 @@ bool docker_engine_poll(DockerEngine *e, u64 now_ns);
 // list, a reopen): `ms`, or less.
 u32 docker_engine_wait_ms(DockerEngine *e, u32 ms, u64 now_ns);
 DockerEngineState docker_engine_state(const DockerEngine *e);
-const char *docker_engine_error(const DockerEngine *e); // "" when none
+const char *docker_engine_error(const DockerEngine *e);            // "" when none
 const DockerVersion *docker_engine_version(const DockerEngine *e); // NULL before /version
 // The containers and their stats; valid until the next poll.
 DockerMachine *docker_engine_machine(DockerEngine *e);

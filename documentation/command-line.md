@@ -31,6 +31,7 @@ as a new file.
 | `--no-lsp` | Start no language servers |
 | `--hidden` | Do not show the window. For scripts and screenshots |
 | `--script FILE` | Feed input from a script file (see below) |
+| `--test FILE` | Run an application test: a script with a header, a controlled clock and checks. Implies `--hidden`; needs `WYE_CONFIG_DIR`. See [Application tests](testing.md) |
 | `--screenshot PATH` | Draw the window, save it as a BMP file, and exit. Implies `--no-session` |
 | `--host SOCKET` | Share the open file with another `wye` on this machine, over a Unix socket at `SOCKET` |
 | `--join SOCKET` | Edit the file that another `wye` shares at `SOCKET` |
@@ -48,6 +49,7 @@ Two more forms must be the only arguments:
 | --- | --- |
 | `wye --version` | Prints `wye VERSION` and exits |
 | `wye --write-icon PATH SIZE` | Writes Wye's icon as a PNG of `SIZE` pixels (16 to 2048) and exits. `make app` uses it |
+| `wye ctl [options] COMMAND...` | Drives a running Wye through its control socket: agent threads, actions, queries, files. Exits 0 when done, 1 when Wye refused or a wait timed out, 2 for a wrong command line, 3 when no Wye has the project open. See [Agent threads](agent-threads.md#driving-wye-from-scripts-wye-ctl) |
 
 `--host` and `--join` share one file between two processes on one machine. To share a whole
 project over the network, see [Collaboration](collaboration.md).
@@ -58,7 +60,11 @@ project over the network, see [Collaboration](collaboration.md).
 | --- | --- |
 | 0 | Normal exit |
 | 1 | The window or the renderer could not be created, or no usable font was found (set `font` in the settings) |
-| 2 | An unknown `--` flag, or a flag missing its value. The usage line is printed |
+| 2 | An unknown `--` flag, or a flag missing its value (the usage line is printed); or a malformed script or test |
+
+With `--script` or `--test`, a failed `expect` (or a target that is not on screen) exits with
+1, and a malformed script (an unknown command, query or key, a block with no end) with 2. A
+test (`--test`) also exits with 2 when it ends without `quit`.
 
 `wye --write-icon` exits with 1 when the file cannot be written.
 
@@ -148,8 +154,9 @@ nobody saved, and says how many.
 | `PGPASSFILE` | `wye` | The PostgreSQL password file. Default `~/.pgpass`. See [Data sources](data-sources.md) |
 | `DOCKER_HOST` | `wye` | Where the Containers tab finds Docker, when it is `unix://` and the setting `containers.host` is empty. See [Containers](containers.md) |
 | `DOCKER_CONFIG`, `DOCKER_CONTEXT` | `wye` | Where Docker's `config.json` and contexts are, and which context is current, for the Containers tab |
-| `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for |
-| `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long |
+| `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for, and where the control socket goes (`wye-<uid>/`) |
+| `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long; where the control socket goes when `XDG_RUNTIME_DIR` is not set; where an agent's command gets its own temporary folder |
+| `WYE_SOCKET` | `wye ctl` | The control socket to talk to, instead of the one of the project holding the current folder |
 
 Some settings name an environment variable of your choosing: `ai.api_key_env` for the model
 key, `voice.api_key_env` for a transcription service, `"password": "$NAME"` in a data source, and values written `"$NAME"` in the environment
@@ -181,6 +188,10 @@ WYE_CONFIG_DIR=/tmp/wye-check wye --hidden --no-session --no-lsp --script check.
 A script is a text file with one command per line. Leading spaces are ignored; empty lines and
 lines starting with `#` are comments. A line is at most 1023 characters long. The script runs
 one command per frame, and the editor keeps running when the script ends; finish with `quit`.
+Scripts also take the checks, mouse targets and `disk-` commands of
+[application tests](testing.md#commands): `expect`, `expect-not`, `expect-match`, `dump`,
+`click tab "a.txt"`, `drag text 1:1 to text 2:4` and the others. `advance` and the settling
+after each command are a test's only.
 
 | Command | Effect |
 | --- | --- |
@@ -194,8 +205,9 @@ one command per frame, and the editor keeps running when the script ends; finish
 | `scroll X Y DY [DX]` | Scrolls by `DY` points (and `DX` sideways) at `X`,`Y` |
 | `menu PATH` | Chooses a menu bar item by its titles: `menu Edit > Lines > Sort Lines`. Fails if the item is disabled |
 | `action NAME` | Runs a named action, as the command palette does. See [Commands and menus](commands-and-menus.md) |
-| `wait MS` | Lets `MS` milliseconds pass |
+| `wait MS` | Lets `MS` milliseconds pass (refused in a test, which uses `advance`) |
 | `wait-for TEXT` | Waits until the active file contains `TEXT`, for 20 seconds at most. `\n` is a line break. On a terminal tab, its screen and scrollback count |
+| `wait-file PATH` | Waits until a file exists, for 120 seconds at most, while something outside drives the editor (`make smoke-control`). Refused in a test |
 | `wait-debug TEXT` | The same, on the debugger's state as text |
 | `wait-db TEXT` | The same, on the state of the Database panel, the active grid and the Output tab |
 | `debug-state PATH` | Writes the debugger's state as text to a file |
@@ -214,10 +226,15 @@ elsewhere. The key names a script knows are `left`, `right`, `up`, `down`, `home
 `pageup`, `pagedown`, `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `f2`, `f5`,
 `f7` to `f12`, and any single character. In `click` and `drag`, `cmd` always means Command.
 
-Scripts cannot check anything themselves. Problems are written to standard error: an unknown
-command, a key that cannot be read, a menu item that does not exist or is disabled, a
-`wait-for` whose text never appeared. A check compares the files a script leaves behind, and
-can require standard error to be empty.
+A script checks with `expect`: the first expectation that fails ends the run with status 1,
+after printing the line, the expected and the actual value and the whole state. An unknown
+command, a key or action that cannot be read, or a block with no end ends it with status 2.
+Other problems are written to standard error and the script goes on: a menu item that does not
+exist or is disabled, a `wait-for` whose text never appeared. A check can also compare the
+files a script leaves behind, and require standard error to be empty.
+
+A hidden window has a clipboard of its own, inside the process: a script never reads or
+replaces what you copied.
 
 ## Limits
 

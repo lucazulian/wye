@@ -1,0 +1,11 @@
+# Copy and paste a selection, through the test's own clipboard.
+project basic
+open a.txt
+---
+double-click text 1:7
+key cmd-c
+expect clipboard one
+key cmd-down
+key cmd-v
+expect line 4 one
+quit

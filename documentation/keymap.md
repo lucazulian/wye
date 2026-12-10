@@ -138,8 +138,8 @@ Wye tries these steps in order and stops at the first that handles the key:
    order of the table, your `keymap.json` first. The first match wins.
 
 The order of the default table matters where a key is bound both with and without a context.
-Most context bindings come first and win in their context, but not all: in the `find` context,
-`alt-cmd-r` is also a general binding listed earlier (`run-last-task`), and that one runs.
+Context bindings come first and win in their context: in the `find` context `alt-cmd-r` toggles
+regular expressions, and elsewhere it runs `run-last-task`.
 
 Keys that extensions ask for are added after the defaults, in the `editor` context, and only
 when nobody else uses the key.
@@ -181,6 +181,7 @@ context, an earlier row wins over a later one with the same key.
 | `f11` | `debug-step-into` |  |
 | `shift-f11` | `debug-step-out` |  |
 | `cmd-shift-a` | `agent-panel` |  |
+| `alt-cmd-a` | `agent-next-attention` | The next agent thread that asks, failed or finished |
 | `cmd-shift-j` | `database-panel` |  |
 | `cmd-shift-b` | `outline-panel` |  |
 | `ctrl-shift-pageup` | `move-tab-left` |  |
@@ -413,6 +414,8 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-p` | `picker-previous` |  |
 | `ctrl-n` | `picker-next` |  |
 | `enter` | `picker-confirm` |  |
+| `tab` | `picker-next-tab` |  |
+| `shift-tab` | `picker-previous-tab` |  |
 
 ### completion
 
@@ -555,6 +558,7 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-enter` | `agent-queue-send-now` | Stops the turn and sends the first queued message |
 | `cmd-c` | `agent-copy` | The conversation's selection, or else the message box's |
 | `escape` | `agent-edit-cancel` | Stops editing a message sent; otherwise `cancel` |
+| `shift-tab` | `agent-toggle-plan-mode` | Plan mode on or off for the thread shown |
 
 ### extensions
 

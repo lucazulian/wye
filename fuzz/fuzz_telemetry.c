@@ -51,8 +51,8 @@ static void check_text(Str text) {
     arena_free(arena);
 }
 
-static const char *const k_names[] = {"lsp", "editor", "system", "latency", "counter",
-                                      "gauge", "warn", "error", "nope", ""};
+static const char *const k_names[] = {"lsp",   "editor", "system", "latency", "counter",
+                                      "gauge", "warn",   "error",  "nope",    ""};
 
 // A snapshot shaped by the input: right in its form, anything in its values.
 static void from_writer(const u8 *data, usize size, ByteBuf *out) {

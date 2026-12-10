@@ -43,10 +43,10 @@ typedef struct DockerLookup {
 
 typedef struct DockerEndpoint {
     DockerRule rule;
-    bool ok;            // path is set
-    char path[1024];    // the socket
-    char why[512];      // how it was chosen: "DOCKER_HOST", "context colima (~/.docker/...)"
-    char error[512];    // when not ok, or when a rule was refused before another applied
+    bool ok;         // path is set
+    char path[1024]; // the socket
+    char why[512];   // how it was chosen: "DOCKER_HOST", "context colima (~/.docker/...)"
+    char error[512]; // when not ok, or when a rule was refused before another applied
 } DockerEndpoint;
 
 // Fills the lookup from this process's environment and the setting (may be NULL).

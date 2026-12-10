@@ -1,0 +1,9 @@
+# An untouched untitled tab is replaced by the file opened next.
+project basic
+---
+expect tabs *untitled
+key cmd-p
+text a.txt
+key enter
+expect tabs *a.txt
+quit

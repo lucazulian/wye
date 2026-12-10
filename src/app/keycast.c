@@ -66,8 +66,9 @@ Str keycast_state_text(App *app, Arena *arena) {
                       (f64)keycast_alpha(k, &s, i, app->now_ns));
     // The font is loaded by the first frame that has a bubble to draw.
     if (!g_font) return str_fmt(arena, "%.*sfont: none\n", STR_ARG(out));
-    out = str_fmt(arena, "%.*sfont: %.0f pt, %s", STR_ARG(out),
-                  (f64)(g_font_px / MAX(app->scale, 1e-3f)), g_font_path[0] ? g_font_path : "system");
+    out =
+        str_fmt(arena, "%.*sfont: %.0f pt, %s", STR_ARG(out),
+                (f64)(g_font_px / MAX(app->scale, 1e-3f)), g_font_path[0] ? g_font_path : "system");
     if (g_font_name[0] && !g_font_path[0])
         out = str_fmt(arena, "%.*s; \"%s\" not found", STR_ARG(out), g_font_name);
     return str_fmt(arena, "%.*s\n", STR_ARG(out));

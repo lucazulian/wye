@@ -112,6 +112,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"tab", "ghost", "accept-inline-completion"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
+    {"alt-cmd-a", NULL, "agent-next-attention"},
+    {"shift-tab", "agent", "agent-toggle-plan-mode"},
     // Edit predictions: the keys of a change that is on screen.
     {"tab", "prediction", "prediction-accept"},
     {"alt-tab", "prediction", "prediction-accept"},
@@ -270,7 +272,6 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-`", NULL, "toggle-terminal"},
     {"alt-shift-t", "terminal", "spawn-task"},
     {"alt-shift-t", NULL, "spawn-task"},
-    {"alt-cmd-r", NULL, "run-last-task"},
     {"up", "git", "git-previous-file"},
     {"down", "git", "git-next-file"},
     {"space", "git", "git-toggle-staged"},
@@ -315,6 +316,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-p", "picker", "picker-previous"},
     {"ctrl-n", "picker", "picker-next"},
     {"enter", "picker", "picker-confirm"},
+    {"tab", "picker", "picker-next-tab"},
+    {"shift-tab", "picker", "picker-previous-tab"},
     {"up", "tree", "tree-previous"},
     {"down", "tree", "tree-next"},
     {"left", "tree", "tree-collapse"},
@@ -328,6 +331,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-c", "find", "find-toggle-case"},
     {"alt-cmd-w", "find", "find-toggle-word"},
     {"alt-cmd-r", "find", "find-toggle-regex"},
+    // After the find bar's: there the key toggles regular expressions.
+    {"alt-cmd-r", NULL, "run-last-task"},
     {"enter", "editor", "newline"},
     {"tab", "editor", "indent"},
     {"shift-tab", "editor", "outdent"},
@@ -658,6 +663,39 @@ static void load_theme(App *app) {
     scratch_end(scratch);
 }
 
+// "icon_theme": Wye's own, a file of icon_themes/ in the configuration folder, or an
+// extension's, in that order.
+static void load_icon_theme(App *app) {
+    icon_theme_free(app->icon_theme);
+    app->icon_theme = NULL;
+    app->icon_theme_mtime = 0;
+    app->icon_theme_generation++;
+    Str name = str_from_cstr(app->settings.icon_theme);
+    if (str_eq(name, S(ICON_THEME_BUILTIN))) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *path =
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/icon_themes/%.*s.json",
+                                        STR_ARG(config_dir(scratch.arena)), STR_ARG(name)));
+    app->icon_theme_mtime = file_mtime(path);
+    char from_ext[4096];
+    if (!app->icon_theme_mtime && ext_icon_theme_path(app, name, from_ext, sizeof from_ext))
+        path = from_ext;
+    // The drawings are read from the folder the file is in.
+    Str dir = str_from_cstr(path);
+    while (dir.len && dir.ptr[dir.len - 1] != '/') dir.len--;
+    if (dir.len) dir.len--;
+    FileInfo info = os_file_info(path);
+    Str json, err = {0};
+    if (!info.exists || info.is_dir || info.size > (1 << 20) ||
+        !os_read_file(scratch.arena, path, &json)) {
+        app_set_status(app, "icon theme \"%.*s\" not found", STR_ARG(name));
+    } else {
+        app->icon_theme = icon_theme_load(json, str_cstr(scratch.arena, dir), scratch.arena, &err);
+        if (err.len) app_set_status(app, "icon theme %.*s: %.*s", STR_ARG(name), STR_ARG(err));
+    }
+    scratch_end(scratch);
+}
+
 static void start_scan(App *app);
 
 // The watchers' copy of the exclusions, replaced whole under the lock.
@@ -796,6 +834,7 @@ static void tab_reveal(App *app, Tab *t) {
 
 void app_apply_settings(App *app) {
     load_theme(app);
+    load_icon_theme(app);
     if (app->fonts) app_update_fonts(app);
     app_each_tab(app, app->root_pane, tab_apply_settings);
     app_each_tab(app, app->root_pane, tab_reveal);
@@ -1580,6 +1619,11 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     p->accept = accept;
     p->free_text = false;
     p->preselect = 0;
+    p->two_lines = false;
+    p->tab_count = p->tab = 0;
+    p->on_tab = NULL;
+    p->header[0] = p->create_hint[0] = 0;
+    p->anchor = (RectF){0};
     array_clear(&p->items);
     p->selected = p->first_visible = 0;
     snprintf(p->title, sizeof p->title, "%s", title);
@@ -1728,6 +1772,14 @@ void picker_accept(App *app) {
 
 void picker_open_list(App *app, const char *title, PickAccept accept) {
     picker_open(app, PICK_LIST, title, accept);
+}
+
+void picker_set_tab(App *app, u32 tab) {
+    Picker *p = &app->picker;
+    if (!p->open || tab >= p->tab_count || tab == p->tab) return;
+    p->tab = tab;
+    app->dirty = true;
+    if (p->on_tab) p->on_tab(app, tab);
 }
 
 void app_ask(App *app, const char *title, const char *const *choices, u32 count,
@@ -2231,6 +2283,13 @@ static void act_paste(App *app, int a, int b) {
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
     Str s = clipboard_get(scratch.arena);
+    // A picture copied, with no text beside it, goes with the agent's next message.
+    if (app->focus == FOCUS_AGENT && !s.len) {
+        Str image = clipboard_get_image(scratch.arena);
+        if (image.len) agent_paste_image(app, image);
+        scratch_end(scratch);
+        return;
+    }
     s = text_normalize_newlines(scratch.arena, s);
     if (!utf8_valid(s)) s = utf8_sanitize(scratch.arena, s);
     bool comment = app->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
@@ -3048,6 +3107,14 @@ static void act_select_node(App *app, int smaller, int b) {
 static void act_picker_move(App *app, int delta, int b) {
     picker_move(app, delta);
 }
+static void act_picker_tab(App *app, int delta, int b) {
+    UNUSED(b);
+    Picker *p = &app->picker;
+    u32 n = p->tab_count;
+    if (n < 2) return;
+    picker_set_tab(app, (p->tab + (delta > 0 ? 1 : n - 1)) % n);
+}
+
 static void act_picker_confirm(App *app, int a, int b) {
     picker_accept(app);
 }
@@ -3267,6 +3334,8 @@ static const Action k_actions[] = {
     {"picker-next", act_picker_move, 1, 0},
     {"picker-previous", act_picker_move, -1, 0},
     {"picker-confirm", act_picker_confirm, 0, 0},
+    {"picker-next-tab", act_picker_tab, 1, 0},
+    {"picker-previous-tab", act_picker_tab, -1, 0},
     {"tree-next", act_tree_move, 1, 0},
     {"tree-previous", act_tree_move, -1, 0},
     {"tree-expand", act_tree_expand, 1, 0},
@@ -3423,6 +3492,14 @@ static const Action k_actions[] = {
     {"agent-close-thread", act_agent, AGENT_CLOSE_THREAD, 0},
     {"agent-next-thread", act_agent, AGENT_NEXT_THREAD, 0},
     {"agent-rename-thread", act_agent, AGENT_RENAME_THREAD, 0},
+    {"agent-threads", act_agent, AGENT_THREADS, 0},
+    {"agent-new-worktree-thread", act_agent, AGENT_NEW_WORKTREE_THREAD, 0},
+    {"agent-open-worktree", act_agent, AGENT_OPEN_WORKTREE, 0},
+    {"agent-permission-mode", act_agent, AGENT_PERMISSION_MODE, 0},
+    {"agent-toggle-plan-mode", act_agent, AGENT_TOGGLE_PLAN_MODE, 0},
+    {"agent-trust-folder", act_agent, AGENT_TRUST_FOLDER, 0},
+    {"agent-next-attention", act_agent, AGENT_NEXT_ATTENTION, 0},
+    {"agent-delete-thread", act_agent, AGENT_DELETE_THREAD, 0},
     {"agent-send", act_agent, AGENT_SEND, 0},
     {"agent-stop", act_agent, AGENT_STOP, 0},
     {"agent-queue-send-now", act_agent, AGENT_QUEUE_SEND_NOW, 0},
@@ -3915,9 +3992,17 @@ static void check_config_files(App *app) {
     char *theme = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/themes/%s.json",
                                                   STR_ARG(dir), app->settings.theme));
     bool settings_changed = file_mtime(settings) != app->settings_mtime;
+    char *icons = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/icon_themes/%s.json",
+                                                  STR_ARG(dir), app->settings.icon_theme));
     bool theme_changed = app->theme_mtime != 0 && file_mtime(theme) != app->theme_mtime;
+    bool icons_changed = app->icon_theme_mtime != 0 && file_mtime(icons) != app->icon_theme_mtime;
     if (settings_changed) load_settings(app);
-    if (settings_changed || theme_changed) app_apply_settings(app);
+    if (settings_changed || theme_changed) {
+        app_apply_settings(app);
+    } else if (icons_changed) {
+        load_icon_theme(app);
+        app->dirty = true;
+    }
     if (file_mtime(keymap) != app->keymap_mtime) load_keymap(app);
     scratch_end(scratch);
 }
@@ -3967,6 +4052,12 @@ static void switch_project(App *app, const char *path) {
     app_init_workspace(app, path);
     if (app->fonts) app_update_fonts(app);
     app_set_status(app, "opened %s", app->root);
+}
+
+void app_restart_workspace(App *app) {
+    char *root = dup_cstr(app->root);
+    switch_project(app, root);
+    free(root);
 }
 
 void app_request_project(App *app, const char *path) {
@@ -4092,6 +4183,7 @@ void app_tick(App *app) {
     debug_tick(app);
     collab_tick(app);
     agent_tick(app);
+    control_tick(app);
     predict_tick(app);
     voice_tick(app);
     ext_tick(app);
@@ -4144,6 +4236,7 @@ void app_init_workspace(App *app, const char *path) {
     load_settings(app);
     load_keymap(app);
     load_theme(app);
+    load_icon_theme(app);
     app_docks_init(app);
     app->root_pane = pane_new(NULL);
     app->active_pane = app->last_pane = app->root_pane;
@@ -4154,6 +4247,9 @@ void app_init_workspace(App *app, const char *path) {
     bool restored = false;
     if (!is_file && app->settings.restore_session && !app->opt.no_session)
         restored = restore_session(app);
+    // The agent's threads come back with the session, and are listed either way.
+    if (app->settings.restore_session && !app->opt.no_session) agent_restore_threads(app);
+    control_init(app);
     if (is_file) {
         // On the command line a path is relative to the working folder, which
         // need not be the project's root.
@@ -4183,8 +4279,11 @@ void app_init_workspace(App *app, const char *path) {
     app->focus = FOCUS_EDITOR;
 
     start_scan(app);
-    if (!app->no_project) app->watcher = watch_start(app->root, on_fs_change, app);
-    for (u32 i = 0; i < app->folder_count; i++)
+    // An application test changes files with its disk-* commands, which say so themselves;
+    // a watcher's late notice would arrive at a moment the test does not control.
+    bool watch = !app->opt.test || app->opt.watch;
+    if (!app->no_project && watch) app->watcher = watch_start(app->root, on_fs_change, app);
+    for (u32 i = 0; i < app->folder_count && watch; i++)
         if (!app->folder_watchers[i])
             app->folder_watchers[i] = watch_start(app->folders[i], on_fs_change, app);
     const char *name = strrchr(app->root, '/');
@@ -4220,6 +4319,7 @@ void app_shutdown_workspace(App *app) {
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);
     voice_shutdown(app);
+    control_shutdown(app); // its waits name threads
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
@@ -4235,6 +4335,7 @@ void app_shutdown_workspace(App *app) {
     images_shutdown(app);
     array_free(&app->docs);
     project_snapshot_free(app->project);
+    icon_theme_free(app->icon_theme);
     FindBar *f = &app->find;
     editor_free(f->query);
     editor_free(f->replace);

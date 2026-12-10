@@ -1,0 +1,295 @@
+# Application tests
+
+Application tests drive the real editor, hidden, with keys, clicks, scrolling and typing, and
+check what it holds after each step. Each test is a small file, `tests/app/<area>/<name>.wye`,
+that tests one behaviour. They are the suite of [docs/TESTING_PROMPT.md](../docs/TESTING_PROMPT.md),
+phases T1 to T3 (and the targets of T2); [docs/phase-t-application-tests.md](../docs/phase-t-application-tests.md)
+describes what is built and what is not.
+
+They need a window server (a desktop session on macOS). They never show a window and never
+touch your settings, your session or your clipboard.
+
+## Running them
+
+```sh
+make app-test                       # every test, in parallel
+make app-test TESTS="undo find"     # only the tests whose name contains "undo" or "find"
+make app-test TAGS=slow             # only the tests tagged slow (they are skipped otherwise)
+make app-test ALL=1 JOBS=4          # slow ones too, four at a time
+```
+
+`make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
+It prints one line per test and a summary, and exits with 1 when a test failed:
+
+```
+ok    editing/typing-inserts-at-cursor (1.0 s)
+FAIL  undo/typing-groups-and-redo (exit status 1, expected 0)
+  | tests/app/undo/typing-groups-and-redo.wye:11: expect line 1
+  |   expected: "abcline one"
+  |   actual:   "abcdefline one"
+  | state:
+  | tab              a.txt
+  | ...
+  rerun: wye_app_test --wye ... undo/typing-groups-and-redo
+  by hand: WYE_CONFIG_DIR=build/app-test/undo~typing-groups-and-redo/config build/debug/wye --test ...
+```
+
+Each test runs as its own process, with its own folder under `build/app-test/`: a copy of its
+fixture as the project, an empty configuration folder, the Trash, and the output of the run. A
+test that passes has its folder removed; a failed one leaves it, with the command that runs it
+again by hand.
+
+The runner's options, for running it directly:
+
+| Option | Effect |
+| --- | --- |
+| `--wye PATH` | The editor to test (required) |
+| `--tests DIR` | The folder of the tests, `tests/app` (required) |
+| `--work DIR` | Where each test gets its folder (required) |
+| `--jobs N` | Tests running at once. Default: the number of cores, at most 8 |
+| `--timeout S` | Seconds a test may run before it is killed and failed. Default 60 |
+| `--tag TAG` | Only the tests with this tag; may be repeated |
+| `--all` | Also the tests tagged `slow` |
+| `FILTER...` | Only the tests whose name contains one of these words |
+
+ctest knows the suite as the test `app` (label `app`); `make test` leaves it out, since it needs
+a display.
+
+## Writing a test
+
+A test is a header, a line `---`, and the commands of a script:
+
+```
+# Saving writes the buffer and clears the dirty mark.
+project basic
+open a.txt
+---
+text hello
+expect dirty true
+key cmd-s
+expect dirty false
+expect file a.txt <<
+helloline one
+line two
+line three
+>>
+quit
+```
+
+The first comment says which behaviour the test protects. A test ends with `quit`: one that
+ends without it is malformed, so a truncated file cannot pass.
+
+### The header
+
+| Line | Effect |
+| --- | --- |
+| `project NAME` | The project is a fresh copy of `tests/app/fixtures/NAME`. Without it, an empty folder |
+| `open PATH` | Opens a file of the project before the first command. May be repeated |
+| `settings JSON` | Written as `settings.json` before the editor starts. `settings <<` takes the lines up to `>>` |
+| `keymap JSON` | The same for `keymap.json` |
+| `window W H` | The window's size in points. Default `1200 800` |
+| `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine` |
+| `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
+| `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
+| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. A test with it waits while a turn of the agent is under way, as it waits for anything pending |
+| `git` | The copy of the fixture is made a git repository, everything committed on `main` |
+| `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
+| `# ...` | A comment |
+
+Tags: `slow` tests run only when asked; `macos` ones only on macOS; `needs-emoji-font` ones only
+where a colour emoji font is installed; a failure of a `quarantine` test is reported but does
+not fail the suite.
+
+### Fixtures
+
+`tests/app/fixtures/` holds small projects. They are copied for each test and never changed in
+place.
+
+| Fixture | What it holds |
+| --- | --- |
+| `basic` | `a.txt` (three lines), `b.txt`, `notes.md`, `sub/c.txt`, a `.gitignore` that ignores `ignored.txt` |
+| `unicode` | `wide.txt`: CJK, a combining accent, an emoji, a tab |
+| `code` | `main.c`: nested blocks for folds, brackets and indentation |
+| `lines` | `a.txt` (twenty lines `line 01`...), `sub/b.txt`, an ignored `.env`, and `.agents/linked` naming it: what the scripted model's "edit three" changes |
+
+`basic/ignored.txt` is ignored by the fixture's own `.gitignore`, and so by Git too: add it with
+`git add -f`.
+
+### The clock
+
+A test has a clock of its own. It starts when the editor starts and moves only when the test
+says `advance MS`, or by one frame (16 ms) for each frame of an animation that runs while the
+test settles. Undo grouping, the status message timeout, the cursor's blinking and the session
+timer all read it, so they are tested without waiting. `wait MS` is refused in a test: it would
+wait for real time.
+
+### Settling
+
+After every command the test settles: it draws frames until nothing is pending, that is no frame
+to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
+scan of the project, no change on disk not yet looked at. The editor has 3000 frames and 20
+seconds of real time to become idle; one that never does fails the test. `nosettle` before a
+command skips this once, to check a state in between. `settle` settles explicitly.
+
+The first command runs once the project has been scanned and the first frame drawn.
+
+### Commands
+
+A test has every command of a [script](command-line.md#scripts---script), and these:
+
+| Command | Effect |
+| --- | --- |
+| `expect QUERY VALUE` | Fails the test unless the query's value is `VALUE` |
+| `expect-not QUERY VALUE` | Fails the test when the query's value is `VALUE` |
+| `expect-match QUERY REGEX` | Fails the test unless the regular expression matches somewhere in the value |
+| `expect-visible TARGET` | Fails the test unless the target is on screen |
+| `expect-hidden TARGET` | Fails the test when the target is on screen |
+| `dump [PATH]` | Prints every query and its value, or writes them to a file. Run it to write a new test |
+| `advance MS` | Moves the test's clock forward |
+| `settle` | Draws frames until nothing is pending |
+| `nosettle` | The next command does not settle |
+| `click TARGET [MODS]` | A click at the centre of a target. Also `double-click`, `triple-click`, `middle-click`, `rclick` |
+| `hover TARGET` | Moves the pointer onto a target |
+| `drag TARGET to TARGET [MODS]` | Press, move, release |
+| `drag TARGET by DX DY [MODS]` | The same, by a distance in points |
+| `scroll TARGET by DX DY` | Scrolls at a target. A positive `DY` moves the text up, as in `scroll X Y DY` |
+| `disk-write PATH TEXT` | Writes a file of the project (`TEXT` or `<<` block), then tells the editor as its watcher would |
+| `disk-append PATH TEXT` | Adds to the end of a file |
+| `disk-delete PATH` | Deletes a file, or an empty folder |
+| `disk-mkdir PATH` | Makes a folder |
+| `disk-rename FROM TO` | Renames a file or folder |
+| `disk-touch PATH` | Gives a file a new modification time, with the same text |
+| `clipboard-image PATH` | Puts the bytes of a picture of the project on the test's clipboard, as if it had been copied |
+| `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
+
+`MODS` are words after the target: `shift`, `alt`, `cmd`, `ctrl`. `double-click` sends two
+clicks, the second counted as a double click, as the system does.
+
+A `VALUE` is the rest of the line, with `\n`, `\t` and `\\` understood. `<<` instead takes the
+lines that follow, up to a line `>>`; each of those lines ends with a line break:
+
+```
+expect text <<
+line one
+line TWO
+>>
+```
+
+### Queries
+
+A query names something the editor holds and answers with text. `dump` lists them with their
+values.
+
+| Query | Value |
+| --- | --- |
+| `text` | Text of the active tab: its buffer, or a terminal's screen |
+| `line N` | Text of line `N` of the active tab, from 1, without its line break |
+| `lines` | Number of lines |
+| `cursor` | `row:col` of the primary cursor, from 1:1. The column counts characters |
+| `cursors` | Number of selections |
+| `selection` | Text of the primary selection |
+| `selections` | Every selection as `row:col-row:col`, from where it started to the cursor, comma separated |
+| `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database` or `review` |
+| `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
+| `tab` | Name of the active tab |
+| `panes` | Number of panes that hold tabs |
+| `pane` | Number of the focused pane, or `dock` |
+| `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
+| `dirty` | `true` or `false` for the active tab's document |
+| `status` | The status bar's message |
+| `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
+| `agent.images` | The pictures drawn in the agent panel's conversation, as paths from the project, comma separated |
+| `agent.threads` | Number of open agent threads |
+| `agent.thread` | Title of the thread shown |
+| `agent.state` | `idle`, `working`, `done`, `failed` or `asking`, of the thread shown |
+| `agent.states` | The state of every open thread, comma separated, the shown one marked with `*` |
+| `agent.attention` | Number of threads that ask, failed or finished unseen |
+| `agent.draft` | What is typed in the thread's message box |
+| `agent.last` | The agent's last answer |
+| `agent.transcript` | The whole conversation, as Copy Thread writes it |
+| `agent.queued` | Number of messages waiting |
+| `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
+| `agent.mode` | `ask`, `auto` or `plan` |
+| `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
+| `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
+| `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
+
+An `agent.` query is about the thread shown; `agent.last:2` asks the same of the second thread
+(from 1), for every `agent.` query but `agent.threads`, `agent.states`, `agent.attention`,
+`agent.kept` and `agent.closed`.
+| `picker` | `closed`, or the picker's title |
+| `picker.items` | Number of items |
+| `picker.item N` | Label of item `N`, from 1 |
+| `picker.sub N` | Second line of item `N` (the branch picker's author, date and subject) |
+| `picker.tab` | Name of the picker's tab shown, empty when it has none |
+| `picker.header` | The header above the list, empty when there is none |
+| `picker.selected` | Number of the selected item |
+| `find` | `open` or `closed` |
+| `find.count` | Matches in the active file |
+| `find.current` | Number of the selected match, 0 for none |
+| `find.options` | The options on: `case`, `word`, `regex`, space separated |
+| `find.error` | Why the query cannot be searched (an invalid regular expression), or nothing |
+| `tree.rows` | Visible rows of the file tree |
+| `tree.row N` | Path of row `N`, relative to the project |
+| `tree.selected` | Path of the selected row |
+| `scroll` | First display row on screen, from 1 |
+| `rows` | Display rows of the active view, soft wrap and folds included |
+| `folded N` | `true` when line `N` starts a fold |
+| `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
+| `exists PATH` | `true` or `false` |
+| `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save` |
+| `theme` | Name of the theme in use |
+| `binding ACTION` | The key bound to an action, as the menus show it |
+| `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |
+| `remote.cursors` | Carets of other replicas in the active file |
+
+A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
+test. An unknown query makes the test malformed.
+
+### Targets
+
+Mouse commands name what they act on instead of giving coordinates. A target is looked up in
+the last frame drawn, so it follows the layout, the font size and the window size.
+
+| Target | Where |
+| --- | --- |
+| `tab "NAME"` | A tab, by the name on it |
+| `tab-close "NAME"` | The cross of a tab (or its pin) |
+| `tree "PATH"` | A row of the file tree, by its path in the project |
+| `picker N` | Item `N` of the picker; in the branch picker with nothing matching, `picker 1` is the row that creates the branch |
+| `picker-tab N` | Tab `N` of the picker, from 1 |
+| `title-branch` | The branch in the title bar (not in a hidden window, which has no title bar) |
+| `pane N` | The middle of pane `N`. Panes are numbered from 1, the first of each split before the second |
+| `divider N` | The line between the two halves of split `N`, numbered in the same order |
+| `sidebar-edge` | The edge of the file tree's dock that drags |
+| `status` | The status bar |
+| `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
+| `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
+| `gutter N` | The gutter beside line `N` |
+
+`tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.
+A target that is not on screen fails the test with a message saying so: a test scrolls first,
+as a person would. Two tabs of the same name in different panes need `in pane N`. Raw
+coordinates (`click X Y`) remain for tests about geometry.
+
+### Exit status
+
+| Status | When |
+| --- | --- |
+| 0 | The test reached `quit` and every expectation held |
+| 1 | An expectation failed, a target was not there, a `disk-` command failed, or the editor never became idle. The message names the file and line, the expected and the actual value, and the state |
+| 2 | The test is malformed: an unknown command, query or key, a block with no `>>`, a header that does not end with `---`, `wait` in a test, no `quit`, or no `WYE_CONFIG_DIR` |
+
+A sanitizer report keeps its own status.
+
+## Limits
+
+- The window's scale cannot be chosen: it is the display's, so a test on a Retina display runs
+  at 2 and elsewhere at 1. Targets and positions follow it, so tests do not depend on it.
+- Fonts are the machine's. The suite does not ship a font of its own yet.
+- Targets are read from the geometry the panels keep for their own hit testing; there is no
+  target for the find bar's fields yet.
+- Images are not compared (phase T4), events do not go through SDL (T5), CI runs the suite on
+  macOS only and does not stop on its failures yet (T6). There is no `--record` (T7).
+- Background work that runs on the system clock (language servers, terminals, the agent) does
+  not follow the test's clock.

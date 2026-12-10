@@ -1,0 +1,27 @@
+# A picture copied to the clipboard is pasted into the agent's field: it goes with the next
+# message and is drawn under it, also once the project is opened again. Text on the clipboard
+# is pasted as text.
+project pictures
+model
+---
+action agent-panel
+clipboard-image pic.png
+key cmd-v
+expect agent.draft
+text what is this?
+key enter
+expect agent.state idle
+expect-match agent.transcript what is this\?\n\[pasted-685c795c46cc421d\.png\]
+expect-match agent.images pasted-685c795c46cc421d\.png$
+restart
+action agent-panel
+expect-match agent.images pasted-685c795c46cc421d\.png$
+# text wins: what was copied last is text
+action agent-new-thread
+text copied words
+key cmd-a
+key cmd-c
+key cmd-right
+key cmd-v
+expect agent.draft copied wordscopied words
+quit

@@ -104,11 +104,21 @@ ones, red for conflicts. A folder takes the color of a changed file inside it.
 
 The right side of the status bar shows the branch, with `*` when there are changes, `+N` when
 you have N commits not pushed and `-N` when the branch it follows has N you do not have. Click
-it to switch branch.
+it, or the branch beside the folder's name in the title bar, to switch branch.
 
-Git > Switch Branch… lists the local branches, the most recently committed first, with the time
-of their last commit; the current one is marked `*`. Choose one to switch to it. Type a name that
-is not in the list and press Enter to create that branch and switch to it.
+Git > Switch Branch… opens the branch picker. Opened from the title bar, it hangs under the
+branch there; otherwise it opens in the middle of the window. It has two tabs, Branches and
+Stashes; Tab and Shift+Tab, or a click, move between them.
+
+Branches lists the local branches: the one checked out first, with a check mark, then the
+others from the most recently committed. Each shows its name and, under it, the author of its
+last commit, when that was and its subject. Typing filters the list by name. Choose one to switch
+to it. Type a name that matches none and press Enter (or click the row "Create branch") to
+create that branch and switch to it.
+
+Stashes lists the stashes, newest first: the stash's message, then its name (`stash@{N}`) and
+when it was made. Choose one to apply it with `git stash apply`; the stash is kept. Dropping or
+popping a stash is done in a terminal.
 
 Fetch, Pull and Push run in a terminal tab (see [terminal-and-tasks.md](terminal-and-tasks.md)),
 from the top folder of the repository, so that git can ask for a password or a passphrase there:
@@ -160,7 +170,7 @@ comments. Enter on a file in the git panel opens the review at that file. See
 | `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
 | `git-next-change` | F7, in the editor | Git > Next Change | Next change in the file |
 | `git-previous-change` | Shift+F7, in the editor | Git > Previous Change | Previous change in the file |
-| `git-switch-branch` | | Git > Switch Branch…; the branch in the status bar | Switches to or creates a branch |
+| `git-switch-branch` | | Git > Switch Branch…; the branch in the status bar or the title bar | Switches to or creates a branch, or applies a stash |
 | `git-fetch` | | Git > Fetch | Fetches every remote |
 | `git-pull` | | Git > Pull | Pulls, fast-forward only |
 | `git-push` | | Git > Push | Pushes the branch |
@@ -206,7 +216,8 @@ comments. Enter on a file in the git panel opens the review at that file. See
 - Files over 4 MB have no change marks. Files git does not track yet have no marks either.
 - Conflicts are marked in the panel, but there is no help to solve them. Commit from a terminal
   when a merge leaves nothing staged.
-- No amend, stash or graph of the history. Pull only fast-forwards.
-- Only local branches are listed in Switch Branch.
+- No amend or graph of the history. Stashes are listed and applied, not made, dropped or
+  popped. Pull only fast-forwards.
+- Only local branches are listed in Switch Branch; remote ones are not.
 - Git runs the filters that the repository's own `.git/config` defines when it reads the status.
   A cloned repository has none; a `.git` folder copied from somebody else might.

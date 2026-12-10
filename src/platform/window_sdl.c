@@ -87,6 +87,12 @@ static u32 translate_key(SDL_Keycode k) {
     return KEY_UNKNOWN;
 }
 
+// A hidden window is driven by scripts and tests: its clipboard is this variable, so a run
+// never reads or replaces what the person copied.
+static bool g_private_clipboard;
+static char *g_clipboard;
+static Str g_clipboard_image; // malloc'd
+
 Window *window_open(WindowOptions opt) {
     // The glide after the fingers leave a trackpad is the system's, and comes
     // as more wheel events. SDL asks macOS not to send it unless told otherwise,
@@ -113,6 +119,7 @@ Window *window_open(WindowOptions opt) {
     Window *w = calloc(1, sizeof *w);
     ASSERT(w);
     w->hidden = opt.hidden;
+    g_private_clipboard = opt.hidden;
     w->sdl = SDL_CreateWindow(opt.title ? opt.title : "Wye", opt.width, opt.height, flags);
     if (!w->sdl) {
         fprintf(stderr, "wye: cannot create a window: %s\n", SDL_GetError());
@@ -154,12 +161,27 @@ Window *window_open(WindowOptions opt) {
     SDL_StartTextInput(w->sdl);
 #ifdef __APPLE__
     SDL_AddEventWatch(wheel_watch, NULL);
+    if (!opt.hidden) {
+        void *ns = SDL_GetPointerProperty(SDL_GetWindowProperties(w->sdl),
+                                          SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+        if (ns) {
+            cocoa_unify_titlebar(ns);
+            // The content now covers the whole frame, which SDL is not told about: asking for
+            // the size again makes it measure the window, title bar included.
+            SDL_SetWindowSize(w->sdl, opt.width, opt.height);
+            SDL_SyncWindow(w->sdl);
+        }
+    }
 #endif
     return w;
 }
 
 void window_close(Window *w) {
     if (!w) return;
+    free(g_clipboard);
+    g_clipboard = NULL;
+    free((char *)g_clipboard_image.ptr);
+    g_clipboard_image = (Str){0};
 #ifdef __APPLE__
     SDL_RemoveEventWatch(wheel_watch, NULL);
 #endif
@@ -334,6 +356,19 @@ void window_size(Window *w, int *width_px, int *height_px, f32 *scale) {
     }
 }
 
+f32 window_titlebar_height(Window *w, f32 *buttons_end) {
+    if (buttons_end) *buttons_end = 0;
+#ifdef __APPLE__
+    if (w->hidden) return 0;
+    void *ns = SDL_GetPointerProperty(SDL_GetWindowProperties(w->sdl),
+                                      SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
+    return ns ? cocoa_titlebar_height(ns, buttons_end) : 0;
+#else
+    UNUSED(w);
+    return 0;
+#endif
+}
+
 f32 window_refresh_rate(Window *w) {
     const SDL_DisplayMode *mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(w->sdl));
     return mode && mode->refresh_rate > 1 ? mode->refresh_rate : 60.0f;
@@ -478,6 +513,15 @@ void window_beep(Window *w) {
     if (is_hidden(w)) return;
 #ifdef __APPLE__
     cocoa_beep();
+#endif
+}
+
+void window_set_badge(Window *w, u32 count) {
+    if (is_hidden(w)) return;
+#ifdef __APPLE__
+    cocoa_set_badge(count);
+#else
+    UNUSED(count);
 #endif
 }
 
@@ -640,6 +684,16 @@ void window_audio_close(Window *w) {
 }
 
 bool clipboard_set(Str text) {
+    if (g_private_clipboard) {
+        free((char *)g_clipboard_image.ptr);
+        g_clipboard_image = (Str){0};
+        free(g_clipboard);
+        g_clipboard = malloc(text.len + 1);
+        ASSERT(g_clipboard);
+        if (text.len) memcpy(g_clipboard, text.ptr, text.len);
+        g_clipboard[text.len] = 0;
+        return true;
+    }
     char *z = malloc(text.len + 1);
     ASSERT(z);
     if (text.len) memcpy(z, text.ptr, text.len);
@@ -650,11 +704,45 @@ bool clipboard_set(Str text) {
 }
 
 Str clipboard_get(Arena *arena) {
+    if (g_private_clipboard)
+        return g_clipboard ? str_dup(arena, str_from_cstr(g_clipboard)) : (Str){0};
     char *text = SDL_GetClipboardText();
     if (!text) return (Str){0};
     Str out = str_dup(arena, str_from_cstr(text));
     SDL_free(text);
     return out;
+}
+
+Str clipboard_get_image(Arena *arena) {
+    if (g_private_clipboard) return str_dup(arena, g_clipboard_image);
+    usize len = 0;
+#ifdef __APPLE__
+    u8 *bytes = cocoa_clipboard_image(&len);
+#else
+    // Wayland and X11 offer what a program copied by type; a file manager's copy is a
+    // text/uri-list, which is not asked for.
+    u8 *bytes = SDL_HasClipboardData("image/png") ? SDL_GetClipboardData("image/png", &len) : NULL;
+#endif
+    Str out = bytes && len ? str_dup(arena, (Str){(const char *)bytes, len}) : (Str){0};
+#ifdef __APPLE__
+    free(bytes);
+#else
+    SDL_free(bytes);
+#endif
+    return out;
+}
+
+void clipboard_set_private_image(Str bytes) {
+    if (!g_private_clipboard) return;
+    free(g_clipboard);
+    g_clipboard = NULL;
+    free((char *)g_clipboard_image.ptr);
+    g_clipboard_image = (Str){0};
+    if (!bytes.len) return;
+    char *copy = malloc(bytes.len);
+    ASSERT(copy);
+    memcpy(copy, bytes.ptr, bytes.len);
+    g_clipboard_image = (Str){copy, bytes.len};
 }
 
 bool window_save_bmp(const char *path, const u8 *rgba, int width, int height) {

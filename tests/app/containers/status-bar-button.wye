@@ -1,0 +1,13 @@
+# The container icon of the status bar opens the Containers tab.
+project basic
+open a.txt
+settings {"containers": {"host": "unix:///nonexistent/wye-test/docker.sock"}}
+---
+expect tab a.txt
+click status-item containers-show
+expect tab Containers
+click tab "a.txt"
+expect tab a.txt
+click status-item containers-show
+expect tab Containers
+quit

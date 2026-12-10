@@ -1,0 +1,26 @@
+# Tab and Shift+Tab, or a click on a tab, move the branch picker between its tabs; with no
+# stash, the Stashes tab is empty and typing there creates nothing.
+project lines
+git
+---
+action git-switch-branch
+expect picker.tab Branches
+key tab
+expect picker.tab Stashes
+expect picker.header Stashes
+expect picker.items 0
+text topic
+key enter
+expect picker closed
+expect title project main
+action git-switch-branch
+key tab
+key shift-tab
+expect picker.tab Branches
+expect picker.item 1 main
+click picker-tab 2
+expect picker.tab Stashes
+click picker-tab 1
+expect picker.tab Branches
+expect picker.items 1
+quit

@@ -39,7 +39,6 @@ naming the repository and the exact commit.
 | `tree-sitter-awk/` | Generated AWK parser and scanner (v0.7.2); Wye has its own queries | MIT |
 | `tree-sitter-query/` | Generated parser of tree-sitter's query language, the `.scm` files (v0.8.0); Wye has its own queries | Apache 2.0 |
 | `tree-sitter-sql/` | Generated SQL parser (v0.3.13, 47 MB), scanner for dollar-quoted strings and highlight query, from the package its authors publish: the repository does not hold the generated parser | MIT |
-| `simple-icons/` | Logos of languages and tools, for the file icons (version in `VERSION`). The logos remain trademarks of their owners | CC0 1.0 |
 
 The grammars are refreshed with `python3 tools/fetch_grammars.py`, which pins
 the commits. Nothing here is edited by hand; Wye's own queries (folds,

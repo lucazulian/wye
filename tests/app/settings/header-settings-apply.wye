@@ -1,0 +1,8 @@
+# Settings given in the header are in force from the start.
+settings { "tab_width": 3 }
+project basic
+open a.txt
+---
+expect setting tab_width 3
+expect theme wye-dark
+quit

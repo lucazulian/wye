@@ -157,8 +157,12 @@ void panels_layout(App *app) {
     for (u32 i = 0; i < SIDE_DOCKS; i++) size[i] = dock_size(app, &app->docks[i]);
     // The docks at the left and the right take the whole height; those above
     // and below go between them.
+    f32 buttons = 0;
+    f32 title_h = px(app, window_titlebar_height(app->window, &buttons));
+    app->title_inset = px(app, buttons);
     ui_layout_begin(l, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h});
     ui_open(l, (UiStyle){UI_COLUMN, UI_GROW(1), UI_GROW(1), 0, 0});
+    u32 title = ui_leaf(l, (UiStyle){UI_ROW, UI_GROW(1), UI_PX(title_h), 0, 0});
     ui_open(l, (UiStyle){UI_ROW, UI_GROW(1), UI_GROW(1), 0, 0});
     u32 leaf[SIDE_DOCKS];
     leaf[DOCK_LEFT - 1] =
@@ -182,6 +186,7 @@ void panels_layout(App *app) {
         app->docks[i].rect = size[i] > 0 ? ui_rect(l, leaf[i]) : (RectF){0};
     app->panes_rect = ui_rect(l, panes);
     app->status_rect = ui_rect(l, status);
+    app->title_rect = title_h > 0 ? ui_rect(l, title) : (RectF){0};
     RectF all = app->panes_rect;
     layout_dock(app, &all);
     layout_pane(app, app->root_pane, all);
@@ -604,30 +609,81 @@ static void draw_side_dock(App *app, SideDock *d) {
 
 #define PICKER_ROWS 12
 
+static u32 picker_rows(const Picker *p) {
+    return p->two_lines ? PICKER_ROWS * 2 / 3 : PICKER_ROWS;
+}
+
+// Tabs as one segmented control, the chosen one lit; their rects are kept for clicks.
+static f32 draw_picker_tabs(App *app, f32 x, f32 y) {
+    Picker *p = &app->picker;
+    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->ui_fonts);
+    f32 h = m.line_height + px(app, 10), inner = px(app, 3), gap = px(app, 12);
+    f32 w = 2 * inner;
+    for (u32 i = 0; i < p->tab_count; i++)
+        w += ceilf(text_width(app->ui_fonts, str_from_cstr(p->tabs[i]))) + 2 * gap;
+    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.background, px(app, 6), MAX(1, px(app, 1)),
+                    g_theme.popup_border);
+    f32 tx = x + inner;
+    for (u32 i = 0; i < p->tab_count; i++) {
+        Str name = str_from_cstr(p->tabs[i]);
+        f32 tw = ceilf(text_width(app->ui_fonts, name)) + 2 * gap;
+        RectF t = {tx, y + inner, tw, h - 2 * inner};
+        p->tab_rects[i] = t;
+        if (i == p->tab) gfx_rect_styled(r, t, g_theme.selection, px(app, 4), 0, g_theme.selection);
+        draw_text(r, app->ui_fonts, name, tx + gap,
+                  t.y + roundf((t.h - m.line_height) * 0.5f) + m.baseline,
+                  i == p->tab ? g_theme.accent : g_theme.text, tx, tx + tw);
+        tx += tw;
+    }
+    return h;
+}
+
 static void draw_picker(App *app) {
     Picker *p = &app->picker;
     if (!p->open) return;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     f32 pad = px(app, 10);
-    f32 rh = row_height(app) + px(app, 2);
+    f32 rh = p->two_lines ? roundf(2 * m.line_height + px(app, 12)) : row_height(app) + px(app, 2);
     f32 field_h = m.line_height + px(app, 10);
-    u32 shown = MIN((u32)p->items.len, PICKER_ROWS);
+    u32 rows = picker_rows(p);
+    u32 shown = MIN((u32)p->items.len, rows);
     bool has_field = p->kind != PICK_CHOICE;
-    f32 w = MIN(px(app, 640), (f32)app->fb_w - 4 * pad);
-    f32 h = pad + m.line_height + px(app, 6) + (has_field ? field_h + px(app, 8) : 0) +
-            (f32)shown * rh + pad;
-    f32 x = roundf(((f32)app->fb_w - w) * 0.5f), y = px(app, 60);
+    bool anchored = p->anchor.w > 0;
+    // With tabs, or hanging from what opened it, the title is the field's placeholder.
+    bool title_line = !p->tab_count && !anchored;
+    f32 tabs_h = p->tab_count ? m.line_height + px(app, 10) + px(app, 8) : 0;
+    f32 header_h = p->header[0] ? m.line_height + px(app, 10) : 0;
+    // A list of two lines keeps a row for "no matches", or for what Enter would create.
+    u32 slots = shown || !p->two_lines ? shown : 1;
+    f32 h = pad + (title_line ? m.line_height + px(app, 6) : 0) + tabs_h +
+            (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh + pad;
+    f32 w, x, y;
+    if (anchored) {
+        x = MAX(pad, p->anchor.x - pad);
+        w = MIN(px(app, 600), (f32)app->fb_w - x - pad);
+        y = p->anchor.y + p->anchor.h + px(app, 2);
+    } else {
+        w = MIN(px(app, 640), (f32)app->fb_w - 4 * pad);
+        x = roundf(((f32)app->fb_w - w) * 0.5f);
+        y = app->title_rect.h + px(app, 60);
+    }
     p->rect = (RectF){x, y, w, h};
     p->row_h = rh;
-    // Dim what is behind, so it is clear where the keyboard goes.
-    gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.25f});
+    // Dim what is behind, so it is clear where the keyboard goes; a popup hanging from the
+    // title bar shows where it came from instead.
+    if (!anchored)
+        gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.25f});
     gfx_rect_styled(r, p->rect, g_theme.popup, px(app, 8), MAX(1, px(app, 1)),
                     g_theme.popup_border);
     f32 cy = y + pad;
-    draw_text(r, app->ui_fonts, str_from_cstr(p->title), x + pad, cy + m.baseline, g_theme.dim, x,
-              x + w - pad);
-    cy += m.line_height + px(app, 6);
+    if (title_line) {
+        draw_text(r, app->ui_fonts, str_from_cstr(p->title), x + pad, cy + m.baseline, g_theme.dim,
+                  x, x + w - pad);
+        cy += m.line_height + px(app, 6);
+    }
+    if (p->tab_count) cy += draw_picker_tabs(app, x + pad, cy) + px(app, 8);
     if (has_field && p->kind == PICK_SECRET) {
         // One dot per character typed; the characters themselves are never drawn.
         RectF box = {x + pad, cy, w - 2 * pad, field_h};
@@ -649,13 +705,20 @@ static void draw_picker(App *app) {
         cy += field_h + px(app, 8);
     } else if (has_field) {
         field_draw(r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
-                   app->focus == FOCUS_PICKER, S(""), app->now_ns);
+                   app->focus == FOCUS_PICKER, title_line ? S("") : str_from_cstr(p->title),
+                   app->now_ns);
         cy += field_h + px(app, 8);
     }
-    p->list = (RectF){x, cy, w, (f32)shown * rh};
+    if (p->header[0]) {
+        gfx_rect(r, (RectF){x, cy - px(app, 2), w, MAX(1, px(app, 1))}, g_theme.popup_border);
+        draw_text(r, app->ui_fonts, str_from_cstr(p->header), x + pad + px(app, 4),
+                  cy + px(app, 4) + m.baseline, g_theme.dim, x, x + w - pad);
+        cy += header_h;
+    }
+    p->list = (RectF){x, cy, w, (f32)slots * rh};
     if (p->selected < p->first_visible) p->first_visible = p->selected;
-    if (p->selected >= p->first_visible + PICKER_ROWS)
-        p->first_visible = p->selected + 1 - PICKER_ROWS;
+    if (p->selected >= p->first_visible + rows) p->first_visible = p->selected + 1 - rows;
+    f32 icon_w = roundf(m.line_height);
     for (u32 i = 0; i < shown; i++) {
         u32 idx = p->first_visible + i;
         if (idx >= p->items.len) break;
@@ -664,22 +727,44 @@ static void draw_picker(App *app) {
         if (idx == p->selected)
             gfx_rect_styled(r, (RectF){x + px(app, 4), ry, w - px(app, 8), rh}, g_theme.selection,
                             px(app, 4), 0, g_theme.selection);
-        f32 baseline = ry + roundf((rh - m.line_height) * 0.5f) + m.baseline;
+        f32 baseline = p->two_lines ? ry + px(app, 6) + m.baseline
+                                    : ry + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         Str detail = str_from_cstr(item->detail);
         f32 detail_w = ceilf(text_width(app->ui_fonts, detail));
-        f32 icon = p->kind == PICK_FILES
-                       ? file_icon_draw(app, str_from_cstr(item->label), false, false,
-                                        x + pad + px(app, 4), ry, rh, g_theme.inlay)
-                       : 0;
-        draw_text(r, app->ui_fonts, str_from_cstr(item->label), x + pad + px(app, 4) + icon,
-                  baseline, g_theme.text, x, x + w - 2 * pad - detail_w);
+        f32 tx = x + pad + px(app, 4);
+        if (item->icon) {
+            ui_icon_draw(app, (UiIcon)(item->icon - 1), (RectF){tx, ry, icon_w, rh},
+                         idx == p->selected ? g_theme.text : g_theme.dim);
+            tx += icon_w + px(app, 8);
+        } else if (p->kind == PICK_FILES) {
+            tx += file_icon_draw(app, str_from_cstr(item->label), false, false, tx, ry, rh,
+                                 g_theme.inlay);
+        }
+        draw_text(r, app->ui_fonts, str_from_cstr(item->label), tx, baseline, g_theme.text, x,
+                  x + w - 2 * pad - detail_w);
+        if (p->two_lines && item->sub[0])
+            draw_text(r, app->ui_fonts, str_from_cstr(item->sub), tx, baseline + m.line_height,
+                      g_theme.dim, x, x + w - pad);
         if (detail.len)
             draw_text(r, app->ui_fonts, detail, x + w - pad - px(app, 4) - detail_w, baseline,
                       g_theme.dim, x, x + w);
     }
-    if (p->items.len == 0 && p->kind != PICK_INPUT && p->kind != PICK_SECRET && has_field)
+    if (p->items.len || p->kind == PICK_INPUT || p->kind == PICK_SECRET || !has_field) return;
+    if (!p->two_lines) {
         draw_text(r, app->ui_fonts, S("no matches"), x + pad + px(app, 4),
                   cy - px(app, 4) + m.baseline, g_theme.dim, x, x + w);
+        return;
+    }
+    // Free text that matches nothing is what Enter, or a click here, makes.
+    ArenaMark scratch = scratch_begin(NULL);
+    Str typed = str_trim(rope_to_str(buf_text(p->buf), scratch.arena));
+    Str say = p->free_text && p->create_hint[0] && typed.len
+                  ? str_fmt(scratch.arena, "%s \"%.*s\"", p->create_hint, STR_ARG(typed))
+                  : S("no matches");
+    f32 baseline = cy + roundf((rh - m.line_height) * 0.5f) + m.baseline;
+    draw_text(r, app->ui_fonts, say, x + pad + px(app, 4), baseline,
+              typed.len && p->create_hint[0] ? g_theme.text : g_theme.dim, x, x + w - pad);
+    scratch_end(scratch);
 }
 
 // --- find bar and status ------------------------------------------------------
@@ -724,7 +809,47 @@ static void draw_find_bar(App *app) {
               g_theme.dim, tx, x + w - pad);
 }
 
+// --- title bar ----------------------------------------------------------------
+
+void app_title(App *app, Str *project, Str *branch) {
+    *project = app->no_project ? S("") : base_name(str_from_cstr(app->root));
+    *branch = !app->no_project && app->git.repo ? app->git.status.branch : S("");
+}
+
+// The folder, then the branch with its icon, after the window's buttons.
+static void draw_title_bar(App *app) {
+    RectF b = app->title_rect;
+    app->title_branch = (RectF){0};
+    if (b.h <= 0) return;
+    Renderer *r = app->renderer;
+    gfx_rect(r, b, g_theme.status_bar);
+    gfx_rect(r, (RectF){b.x, b.y + b.h - MAX(1, px(app, 1)), b.w, MAX(1, px(app, 1))},
+             g_theme.status_bar_border);
+    Str project, branch;
+    app_title(app, &project, &branch);
+    if (!project.len) project = S("Wye");
+    FontSet *fonts = app->ui_fonts;
+    FontMetrics m = fontset_metrics(fonts);
+    f32 right = b.x + b.w - px(app, 12);
+    f32 baseline = b.y + roundf((b.h - m.line_height) * 0.5f) + m.baseline;
+    f32 x = b.x + MAX(app->title_inset, px(app, 70)) + px(app, 12);
+    x = draw_text(r, fonts, project, x, baseline, g_theme.text, x, right);
+    if (!branch.len) return;
+    x += px(app, 14);
+    f32 icon = roundf(m.line_height);
+    if (x + icon >= right) return;
+    f32 start = x;
+    // Lit while its picker is open, as the thing the picker hangs from.
+    bool lit = app->picker.open && app->picker.anchor.w > 0;
+    ui_icon_draw(app, UI_BRANCH, (RectF){x, b.y, icon, b.h}, lit ? g_theme.accent : g_theme.dim);
+    x += icon + px(app, 4);
+    f32 end =
+        draw_text(r, fonts, branch, x, baseline, lit ? g_theme.accent : g_theme.dim, x, right);
+    app->title_branch = (RectF){start, b.y, MIN(end, right) - start, b.h};
+}
+
 void panels_draw(App *app) {
+    draw_title_bar(app);
     draw_pane(app, app->root_pane);
     if (app->dock_visible) {
         gfx_rect(app->renderer, dock_edge(app), g_theme.pane_divider);
@@ -906,15 +1031,26 @@ bool panels_mouse_down(App *app, const Event *ev) {
     Picker *p = &app->picker;
     if (p->open) {
         // A click on a row picks it; a click outside closes the picker.
+        for (u32 i = 0; i < p->tab_count; i++)
+            if (rect_contains(p->tab_rects[i], x, y)) {
+                picker_set_tab(app, i);
+                return true;
+            }
         if (rect_contains(p->list, x, y)) {
             u32 row = p->first_visible + (u32)((y - p->list.y) / p->row_h);
             if (row < p->items.len) {
                 p->selected = row;
                 picker_accept(app);
+            } else if (!p->items.len && p->free_text) {
+                picker_accept(app); // the row that says what Enter would create
             }
         } else if (!rect_contains(p->rect, x, y)) {
             picker_close(app);
         }
+        return true;
+    }
+    if (ev->button == 1 && rect_contains(app->title_branch, x, y)) {
+        app_run_action(app, "git-switch-branch");
         return true;
     }
     if (perf_mouse_down(app, x, y)) return true;

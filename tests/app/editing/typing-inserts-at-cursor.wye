@@ -1,0 +1,11 @@
+# Typed text goes in at the cursor, and the file becomes dirty.
+project basic
+open a.txt
+---
+expect cursor 1:1
+expect dirty false
+text hello 
+expect line 1 hello line one
+expect cursor 1:7
+expect dirty true
+quit

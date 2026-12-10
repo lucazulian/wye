@@ -14,16 +14,23 @@ operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-hos
   criterion. Read its "Ground rules" before any non-trivial change.
 - Each phase has a document, `docs/phase-N-*.md`, describing what was built, how it is verified
   and what it does not do. Read the one for the area you are about to touch.
-- Two further plans exist and are **not implemented**: [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md)
-  (application test suite, T1-T10) and [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent
-  workspace, A0-A13). Do not assume anything described only there exists in the code (for
-  example `expect`, `app_query` and named click targets do not exist yet).
+- [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md) is the plan of the application test suite
+  (T1-T10). T1 to T3 are built (assertions and `app_query` in `src/app/query.c`, named click
+  targets, the runner `tests/app_test.c`, fixtures, the controlled clock), described in
+  [docs/phase-t-application-tests.md](docs/phase-t-application-tests.md); T4 to T10 (golden
+  images, SDL-level events, CI with a display, record and replay...) are not.
+  [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent workspace, A0-A13) is **not
+  implemented**. Do not assume anything described only in a plan exists in the code.
 - [docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md) is the plan of phase 15 (a Docker and
   Compose graph, C0-C6), now built as `src/net`, `src/docker`, `src/app/containers.c` and
   `src/app/container_detail.c`, and described in
   [docs/phase-15-containers.md](docs/phase-15-containers.md).
 - [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is the design note of edit predictions,
   built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
+- [docs/AGENTIC_CONTROL_PLANE_PROMPT.md](docs/AGENTIC_CONTROL_PLANE_PROMPT.md) is a later plan; its steps C1 to C5 (threads kept, attention, a worktree per thread,
+  commands with permission modes and a sandbox, the control socket and `wye ctl`) are built and
+  described in [docs/phase-c-agent-control-plane.md](docs/phase-c-agent-control-plane.md); C6 to
+  C9 are not.
 - Voice input (dictation and spoken commands through Whisper) is `src/voice` and
   `src/app/voice.c`, described in `docs/phase-12b-voice-input.md`; it is not one of the plan's
   phases.
@@ -40,17 +47,22 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | --- | --- |
 | `make` | Debug build with ASan + UBSan in `build/debug`; refreshes `compile_commands.json` |
 | `make test` | Unit tests + 3-second fuzz smoke tests under ASan/UBSan, then again under TSan |
+| `make werror` | The debug build with `-Werror`, as CI, in `build/werror` (`WERROR=ON` only reaches a build folder when it is first configured) |
+| `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
+| `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
+| `make properties PROP_SCALE=20` | Every property test with 20 times its cases, on `build/sanopt` |
+| `make mutate SRC=file.c FILTER=words` | Mutation testing of one file with `wye_tests FILTER` (`tools/mutate.py`, Python 3) |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
 | `make app` | macOS: `build/Wye.app` |
 | `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
 | `make format-check BASE=main` | Fails if lines changed since `BASE` (uncommitted included) are not clang-formatted; CI runs it |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` |
 
-Application checks, each driving the real editor hidden, with a scripted input file from
+Smoke checks, each driving the real editor hidden, with a scripted input file from
 `tests/app/` and a throwaway project and configuration folder under `build/`:
 
 | Command | Covers |
@@ -68,6 +80,7 @@ Application checks, each driving the real editor hidden, with a scripted input f
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
+| `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff (C5) |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone (12b) |
 | `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
@@ -90,7 +103,8 @@ Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt`
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
 Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`),
 `WYE_RENDERER` (`AUTO`/`METAL`/`OPENGL`; `AUTO` is Metal on macOS and OpenGL elsewhere).
-`make ... WERROR=ON` turns warnings into errors, as CI does.
+`make ... WERROR=ON` turns warnings into errors, as CI does, in a build folder configured
+for the first time; `make werror` keeps such a build in `build/werror`.
 
 Dependencies: a C11 compiler, CMake 3.20+, Ninja and OpenSSL 3 (`libssl-dev` or
 `openssl-devel` on Linux; on macOS Homebrew's `openssl@3`, which CMake takes even when a newer
@@ -107,10 +121,11 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
 1. The changed lines formatted with `clang-format`: `make format-check` passes (see C
    conventions). CI fails otherwise.
 2. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
-   warning is a failure there: check with `make WERROR=ON` when in doubt.
+   warning is a failure there: check with `make werror` (`make WERROR=ON` does not change a
+   build folder that is already configured).
 3. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
-4. The `make smoke-*` target of the area you touched, if you touched `src/app` or something it
-   shows. These need a window server (macOS desktop session); they cannot run on a headless
+4. `make app-test` and the `make smoke-*` target of the area you touched, if you touched
+   `src/app` or something it shows; a behaviour a person can see gets a test in `tests/app/`. These need a window server (macOS desktop session); they cannot run on a headless
    Linux box.
 5. For parsers and decoders of untrusted input: the matching fuzz target for at least 30 s,
    for example `cmake --build build/sanopt --target fuzz_json && build/sanopt/fuzz_json --seconds 30`
@@ -122,6 +137,11 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `make docker` when Docker is running.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
+9. Property tests and a mutation run for the code you changed (see "Every feature is covered"
+   under Tests): `build/debug/wye_tests _prop_` for its properties, and
+   `make mutate SRC=<changed .c> FILTER=<area>` (narrowed with `MUTATE_ARGS="--diff main"`
+   for a small change), with every survivor either given a test or marked `mutate: ignore`
+   with the reason. Report the score and the survivors you left.
 
 Report what you ran and what you could not run. A smoke target that was skipped because there
 is no display is a fact to state, not to hide.
@@ -131,7 +151,8 @@ is no display is a fact to state, not to hide.
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
                fuzzy matching, JSON, SHA-256, PNG, SVG
-src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless)
+src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless),
+               command.c (an agent's command, in the sandbox: sandbox-exec, Landlock)
                tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
                cocoa.m: Objective-C (macOS menu bar, Trash)
@@ -143,13 +164,15 @@ src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
-               tasks, git
+               tasks, git, a git worktree per agent thread (worktree.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations                       (phase 10)
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
                relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
-src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15)
-src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12)
+src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15),
+               the control socket's protocol and client (control.c)       (C5)
+src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12),
+               threads kept on disk (thread_file.c)                      (C1)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
@@ -161,14 +184,15 @@ src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and r
                (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
 tests          unit tests (test_*.c), scripted stand-ins (fake_*.c), external checks (*_check.c)
-tests/app      input scripts and expected files for the smoke targets
+tests/app      application tests (<area>/<name>.wye), their fixtures (fixtures/), and the
+               input scripts and expected files of the smoke targets
 tests/data     test fixtures
 fuzz           one file per fuzz target, fuzz_main.c is the bundled driver
 queries        Wye's own tree-sitter queries, one folder per language
 extensions     wye.h (the extension API for C compiled to WASM) and an example
 icons          Wye's own SVG icons, embedded at build time
 tools          fetch_grammars.py, gen_unicode.py (generators)
-third_party    vendored tree-sitter, grammars and simple-icons, at pinned commits
+third_party    vendored tree-sitter and grammars, at pinned commits
 cmake          embed.cmake (files into C arrays), version.cmake
 packaging      macOS Info.plist
 docs           the plans and one document per phase
@@ -294,7 +318,8 @@ installed) so the two agree.
 
 ## Tests
 
-`tests/test.h` is the whole framework:
+`tests/test.h` is the framework for example tests, and `tests/prop.h` adds property tests on
+top of it (see Property tests below):
 
 ```c
 #include "test.h"
@@ -317,11 +342,44 @@ TEST(rope_insert_at_end) {
   definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
+- **Every feature is covered**, as far as its nature allows, by every kind of test that fits it,
+  not by one alone:
+  - example tests (`TEST`) for the cases a person would think of;
+  - **property tests** (`PROP`, in `tests/test_properties.c`) for what must hold on every
+    input: round trips (encode and decode, write and parse, undo and redo), agreement with a
+    simple model (a byte array for the rope, a naive search, a slow algorithm), invariants
+    after any sequence of operations, convergence;
+  - **mutation testing** (`make mutate`) of the feature's source files, to find behaviours
+    no test pins down; a surviving mutant gets a test, or `mutate: ignore` when it is
+    equivalent;
+  - a fuzz target for anything that reads untrusted input, application tests (`tests/app/`)
+    and the area's smoke target for what a person sees, and the external checks (`make pg`,
+    `make docker`...) where they exist.
+
+  Code that cannot have one of these (a property with no simple statement, a mutant in
+  drawing code no headless test reaches) says so in the Limits of its phase document.
+
+### Application tests (`tests/app/<area>/<name>.wye`)
+
+One behaviour per file: a header (`project FIXTURE`, `open PATH`, `settings JSON`, `keymap
+JSON`, `window W H`, `tags ...`, `watcher`, `exits N`, `model` for the scripted model, `git` for
+a project that is a repository, `stash FILE` for one with a stashed change to `FILE`), a line `---`, then script commands, ending
+with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
+`wye --test FILE --no-lsp PROJECT` with its own copy of `tests/app/fixtures/FIXTURE` and its own
+`WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the
+application settles (no frame, animation, pool job, scan or disk change pending) after every
+command, and `wait` is refused. Checks are `expect QUERY VALUE`, `expect-not`, `expect-match`,
+`expect-visible TARGET`, `expect-hidden`; `dump` prints every query. Queries are answered by
+`app_query` and targets by `app_target`, both in `src/app/query.c`: extend them there, and the
+tables of `documentation/testing.md`. Exit status: 0 passed, 1 an expectation failed, 2 the test
+is malformed. Write tests from the behaviour in the user's terms, not from the code; start a new
+one from `dump`.
 
 ### Application scripts (`tests/app/*.script`)
 
 Run with `wye --hidden --script FILE PROJECT`. One command per line, `#` starts a comment.
-The interpreter is `script_step` in `src/app/main.c`; these are all the commands:
+The interpreter is `script_step` in `src/app/main.c`; these are the commands (a test has them
+too, plus those of the previous section):
 
 | Command | Effect |
 | --- | --- |
@@ -337,13 +395,21 @@ The interpreter is `script_step` in `src/app/main.c`; these are all the commands
 | `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
 | `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
 | `wait-voice TEXT` | The same on voice input's state text |
+| `wait-file PATH` | Waits (up to 120 s) until a file exists, while a shell drives Wye through `wye ctl` (refused in a test) |
+| `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
 | `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |
 | `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
+| `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
+| `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N` |
+| `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
+| `restart` | Shut the workspace down and start it again |
+| `advance MS`, `settle`, `nosettle` | The test's clock and settling (`advance` only with `--test`) |
 | `quit` | Ends the run |
 
-Scripts cannot assert; the Makefile target checks the files left behind (`cmp`, `grep`), and
-several targets also require stderr to be empty. Prefer `wait-for` to `wait`. `@DIR@` and
+A smoke script can check with `expect`; most smoke targets also check the files left behind
+(`cmp`, `grep`), and several require stderr to be empty. An unknown command, key or action
+exits with 2. Prefer `wait-for` to `wait`. A hidden window has a private clipboard. `@DIR@` and
 `@EXT@` in a script are replaced by the Makefile with `sed`.
 
 Rules for running the application from an agent:
@@ -354,9 +420,11 @@ Rules for running the application from an agent:
   `--no-lsp` unless servers are the point.
 - Never point a run at `~/.config/wye` or at this repository as a project to be modified.
 
-Useful flags: `--script`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
+Useful flags: `--script`, `--test`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
 `--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--bench-containers`,
-`--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`.
+`--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`. `wye ctl ...` is a client of a running
+window's control socket (`documentation/agent-threads.md`); a run of your own should not leave a
+window on a project you then drive, other than a throwaway one.
 
 Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
 `WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
@@ -380,6 +448,37 @@ build/sanopt/fuzz_rope --seed 12345 --iters 1   # reproduce: a failure prints th
 Other driver flags: `--max-len`, `--replicas` (convergence). `fuzz_converge.c` is also compiled
 into `wye_tests`.
 
+### Property tests
+
+`tests/prop.h` is a property framework on top of `test.h`; the properties are in
+`tests/test_properties.c`, the framework's own tests in `tests/test_prop.c`.
+
+```c
+PROP(rope_prop_split_and_join_restore_the_text, 200) {   // name: area, then _prop_
+    Str text = prop_utf8(p, 80);                          // generators draw from `p`
+    u32 at = prop_u32(p, (u32)text.len);
+    prop_note(p, "split at %u", at);                      // printed with a counterexample
+    ...
+    PROP_CHECK_STR(got, want);                            // like CHECK: records and carries on
+}
+```
+
+Generators record their draws; shrinking edits the record, so a property built from
+`prop_u32`, `prop_more`, `prop_utf8`... shrinks with no shrinker written. Free what a body
+allocates even when a check fails (it runs many times). A failure prints a
+`WYE_PROP_REPLAY="..."` line that reruns only the shrunk case. Runs are deterministic (the seed
+comes from the name); `WYE_PROP_SEED=random`, `WYE_PROP_SCALE=N` and `WYE_PROP_VERBOSE=1` are
+for exploring. A property that fails is a bug found: add an example test for it as well.
+
+### Mutation testing
+
+`tools/mutate.py FILE --filter WORDS` (or `make mutate SRC=... FILTER=...`) makes small bugs in
+`FILE` one at a time, rebuilds `wye_tests` in `build/mutate` and runs the filtered tests; it
+never writes the source tree. Survivors are behaviours no test pins down: write the test, or
+mark an equivalent mutant's line with `mutate: ignore` and why. Narrow long runs with
+`--function`, `--diff main`, `--sample N`; `--list` shows the mutants without building.
+`python3 tools/mutate.py --self-test` (also in `ctest`) checks the tool itself.
+
 ## Recipes
 
 Source files are listed by hand in `CMakeLists.txt` (no globs, except the icons). A new `.c`
@@ -393,6 +492,10 @@ file that is not added there is not built.
 **A fuzz target.** Add `fuzz/fuzz_x.c`, then add `x` to three lists that must stay equal: the
 `foreach(target ...)` in `CMakeLists.txt`, the loop of `fuzz:` in the `Makefile`, and the loop
 of the `fuzz` job in `.github/workflows/ci.yml`.
+
+**An application test.** `tests/app/<area>/<behaviour>.wye`, nothing else to register: the
+runner finds it. A fixture is a folder in `tests/app/fixtures/` (a file a fixture's own
+`.gitignore` names needs `git add -f`).
 
 **A smoke target.** Script in `tests/app/`, target in the `Makefile` (also in `.PHONY` and in
 the comment at the top), its name in the macOS job of `ci.yml`, a line in the README.

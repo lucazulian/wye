@@ -1,6 +1,7 @@
 #include "ai/tools.h"
 
 #include "base/utf8.h"
+#include "platform/command.h"
 #include "platform/os.h"
 
 #include <limits.h>
@@ -51,7 +52,49 @@ static const AiTool k_tools[] = {
        "\"Path relative to the project folder.\"},\"content\":{\"type\":\"string\","
        "\"description\":\"The whole text of the file.\"}},\"required\":[\"path\",\"content\"],"
        "\"additionalProperties\":false}")},
+    {S("run_command"),
+     S("Runs a command with /bin/sh in the project folder and returns its exit status and its "
+       "output (the end of it when long). Use it to build, run the tests, or look at what git "
+       "says. It may write only inside the project folder and its own temporary folder, and "
+       "files you proposed with edit_file or write_file are not on disk until the person saves "
+       "them. It is killed after timeout_seconds."),
+     S("{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":"
+       "\"The command line, for /bin/sh -c.\"},\"timeout_seconds\":{\"type\":\"integer\","
+       "\"description\":\"How long it may run; 120 when left out, 600 at most.\"}},"
+       "\"required\":[\"command\"],\"additionalProperties\":false}")},
 };
+
+static const char *const k_mode_names[TOOL_MODE_COUNT] = {"ask", "auto", "plan"};
+
+const char *tool_mode_name(ToolMode m) {
+    return (u32)m < TOOL_MODE_COUNT ? k_mode_names[m] : "ask";
+}
+
+bool tool_mode_parse(Str name, ToolMode *out) {
+    for (u32 i = 0; i < TOOL_MODE_COUNT; i++)
+        if (str_eq(name, str_from_cstr(k_mode_names[i]))) {
+            *out = (ToolMode)i;
+            return true;
+        }
+    return false;
+}
+
+u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
+    u32 n = 0;
+    for (usize i = 0; i < ARRAY_LEN(k_tools) && n < cap; i++) {
+        Str name = k_tools[i].name;
+        bool changes = str_eq(name, S("edit_file")) || str_eq(name, S("write_file")) ||
+                       str_eq(name, S("run_command"));
+        if (changes && env->mode == TOOL_MODE_PLAN) continue;
+        if (str_eq(name, S("run_command")) && !env->commands) continue;
+        out[n++] = k_tools[i];
+    }
+    return n;
+}
+
+bool tool_needs_approval(const ToolEnv *env, Str name) {
+    return str_eq(name, S("run_command")) && (env->mode != TOOL_MODE_AUTO || env->unconfined);
+}
 
 const AiTool *tools_builtin(u32 *count) {
     *count = ARRAY_LEN(k_tools);
@@ -170,6 +213,7 @@ struct ToolRun {
     ByteBuf result;
     ProjectSearch *search;
     u32 hits, files;
+    Command *command;
 };
 
 static void say(ToolRun *run, const char *fmt, ...) WYE_PRINTF(2, 3);
@@ -406,6 +450,71 @@ static void search_step(ToolRun *run) {
     run->done = true;
 }
 
+static void start_command(ToolRun *run, const JsonValue *input) {
+    const ToolEnv *env = run->env;
+    const JsonValue *cmd = json_get(input, "command");
+    if (!env->commands) {
+        fail_with(run, "commands cannot be run here: the person has not trusted this folder");
+        return;
+    }
+    if (env->mode == TOOL_MODE_PLAN) {
+        fail_with(run, "commands are not run in plan mode: say what you would run instead");
+        return;
+    }
+    if (!cmd || cmd->type != JSON_STRING || !str_trim(cmd->string).len || cmd->string.len > 20000 ||
+        memchr(cmd->string.ptr, 0, cmd->string.len)) {
+        fail_with(run, "command has to be a line of text for /bin/sh");
+        return;
+    }
+    u32 limit = env->timeout_ms ? env->timeout_ms : TOOL_COMMAND_TIMEOUT * 1000;
+    i64 asked = json_int(json_get(input, "timeout_seconds"), 120);
+    u32 timeout = (u32)MIN((u64)CLAMP(asked, 1, TOOL_COMMAND_TIMEOUT) * 1000, (u64)limit);
+    ArenaMark scratch = scratch_begin(NULL);
+    CommandSpec spec = {
+        .command = str_cstr(scratch.arena, cmd->string),
+        .cwd = env->root,
+        .writable = {env->root},
+        .writable_count = 1,
+        .protected_paths = {str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", env->root))},
+        .protected_count = 1,
+        .confined = !env->unconfined,
+        .network = env->network,
+        .timeout_ms = timeout,
+        .output_max = TOOL_MAX_RESULT / 2};
+    const char *why = NULL;
+    run->command = command_start(&spec, NULL, NULL, &why);
+    if (!run->command) fail_with(run, why ? why : "the command cannot be started");
+    scratch_end(scratch);
+}
+
+// A command's output for the model: valid UTF-8, the bytes that are not shown as U+FFFD.
+static void command_finished(ToolRun *run, int status) {
+    ArenaMark scratch = scratch_begin(NULL);
+    bool cut = false;
+    Str out = command_output(run->command, scratch.arena, &cut);
+    if (command_timed_out(run->command))
+        say(run, "It ran past its time and was killed.\n");
+    else if (status < 0)
+        say(run, "It was killed.\n");
+    else
+        say(run, "Exit status %d.\n", status);
+    if (!out.len) say(run, "(no output)");
+    for (usize at = 0; at < out.len;) {
+        usize ok = utf8_valid_prefix(str_sub(out, at, out.len));
+        array_append(&run->result, (const u8 *)out.ptr + at, ok);
+        at += ok;
+        if (at < out.len) {
+            array_append(&run->result, (const u8 *)"\xef\xbf\xbd", 3);
+            at++;
+        }
+    }
+    run->is_error = status != 0;
+    run->done = true;
+    command_free(run->command);
+    run->command = NULL;
+    scratch_end(scratch);
+}
+
 ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
     ToolRun *run = calloc(1, sizeof *run);
     ASSERT(run);
@@ -417,6 +526,11 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
         list_files(run, input);
     } else if (str_eq(name, S("search"))) {
         start_search(run, input);
+    } else if (str_eq(name, S("run_command"))) {
+        start_command(run, input);
+    } else if (env->mode == TOOL_MODE_PLAN &&
+               (str_eq(name, S("edit_file")) || str_eq(name, S("write_file")))) {
+        fail_with(run, "nothing is changed in plan mode: describe the change in your plan");
     } else if (str_eq(name, S("read_file")) || str_eq(name, S("edit_file")) ||
                str_eq(name, S("write_file"))) {
         const JsonValue *path = json_get(input, "path");
@@ -439,6 +553,8 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
 
 bool tool_poll(ToolRun *run, Str *result, bool *is_error) {
     if (run->search) search_step(run);
+    int status;
+    if (run->command && command_poll(run->command, &status)) command_finished(run, status);
     if (!run->done) return false;
     *result = (Str){(const char *)run->result.items, run->result.len};
     *is_error = run->is_error;
@@ -448,12 +564,13 @@ bool tool_poll(ToolRun *run, Str *result, bool *is_error) {
 void tool_free(ToolRun *run) {
     if (!run) return;
     psearch_free(run->search);
+    command_free(run->command);
     array_free(&run->result);
     free(run);
 }
 
 Str tool_summary(Arena *arena, Str name, const JsonValue *input) {
-    static const char *const keys[] = {"path", "query", "folder"};
+    static const char *const keys[] = {"path", "query", "folder", "command"};
     Str what = S("");
     for (usize i = 0; i < ARRAY_LEN(keys) && !what.len; i++)
         what = json_str(json_get(input, keys[i]), S(""));

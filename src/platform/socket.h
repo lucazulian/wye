@@ -32,6 +32,10 @@ void socket_connect_cancel(SocketConnect *c);
 // Connects to a Unix-domain socket (a local PostgreSQL's "/tmp/.s.PGSQL.5432"). Returns a
 // non-blocking descriptor, -1 on failure (see errno). Local, so it does not wait.
 int socket_connect_unix(const char *path);
+// Listens on a Unix-domain socket that only this user may connect to (mode 0600, made with a
+// umask that allows nothing else). A socket left at that path by a process that is gone is
+// replaced; one a live process answers on is not (errno EADDRINUSE). Non-blocking; -1 on failure.
+int socket_listen_unix(const char *path);
 
 // An address of this machine that others on its network can use: the first
 // IPv4 one that is not the loopback, or "127.0.0.1".

@@ -1,0 +1,11 @@
+# The title bar says which folder is open and, in a repository, the branch checked out; it
+# follows a switch to a new branch.
+project lines
+git
+---
+expect title project main
+action git-switch-branch
+text topic
+key enter
+expect title project topic
+quit

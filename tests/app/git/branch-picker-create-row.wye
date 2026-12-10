@@ -1,0 +1,12 @@
+# A name that matches no branch shows the row that creates it; a click on that row creates the
+# branch and switches to it, as Enter does.
+project lines
+git
+---
+action git-switch-branch
+text new-topic
+expect picker.items 0
+click picker 1
+expect picker closed
+expect title project new-topic
+quit

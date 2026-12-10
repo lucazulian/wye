@@ -43,7 +43,9 @@ TEST(pool_runs_jobs_and_posts_back) {
         if (i % 100 == 0) pool_run_main(pool); // drain while workers are busy
     }
     pool_wait_idle(pool);
+    CHECK(!pool_idle(pool)); // the completions have not run yet
     pool_run_main(pool);
+    CHECK(pool_idle(pool));
     CHECK_EQ(atomic_load(&total), expected);
     CHECK_EQ(main_seen, expected);
     CHECK_EQ(atomic_load(&wakes), N);

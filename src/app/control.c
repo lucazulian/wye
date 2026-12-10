@@ -1,0 +1,526 @@
+// The control socket (net/control.h): requests from scripts and agents, answered from the
+// window's own state, and the client that sends them, `wye ctl`.
+//
+// The socket is the user's alone (mode 0600 in a private folder), so a request may do what the
+// person could do at the keyboard: run actions, open files, start, steer and answer agent
+// threads. It is not offered to the commands agents run: the sandbox keeps them off sockets
+// (platform/command.h).
+#include "app/app.h"
+
+#include "ai/thread_file.h"
+#include "base/utf8.h"
+#include "net/control.h"
+#include "platform/os.h"
+
+#include <errno.h>
+#include <limits.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <unistd.h>
+
+extern const char k_wye_skill[];
+
+#define WAITS_MAX 64
+
+// A thread.wait not answered yet.
+typedef struct Wait {
+    u32 client;
+    char request[220]; // its id, as JSON
+    char thread[40];
+    int until;       // a ThreadState, or -1: until it no longer works
+    u64 deadline_ns; // 0: none
+} Wait;
+
+static struct {
+    ControlServer *server;
+    Array(Wait) waits;
+} g_control;
+
+static void wake(void *user) {
+    window_wake(((App *)user)->window);
+}
+
+void control_init(App *app) {
+    if (app->no_project || !app->settings.control_socket) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    char real[PATH_MAX];
+    const char *root = realpath(app->root, real) ? real : app->root;
+    char *path =
+        str_cstr(scratch.arena, control_socket_path(scratch.arena, str_from_cstr(root), true));
+    Str why = S("");
+    g_control.server = control_listen(path, wake, app, &why, scratch.arena);
+    if (!g_control.server) app_set_status(app, "no control socket: %.*s", STR_ARG(why));
+    scratch_end(scratch);
+}
+
+void control_shutdown(App *app) {
+    UNUSED(app);
+    control_close(g_control.server);
+    g_control.server = NULL;
+    array_free(&g_control.waits);
+}
+
+// --- answers ---------------------------------------------------------------------------------
+
+typedef struct Out {
+    ByteBuf buf;
+    JsonWriter w;
+} Out;
+
+static void out_begin(Out *o) {
+    o->buf = (ByteBuf){0};
+    o->w = json_writer(&o->buf);
+    json_begin_object(&o->w);
+}
+
+static void out_str(Out *o, const char *key, Str value) {
+    json_key(&o->w, key);
+    value.len = utf8_valid_prefix(value);
+    json_write_str(&o->w, value);
+}
+
+static void out_reply(Out *o, const ControlRequest *r) {
+    json_end_object(&o->w);
+    control_reply(g_control.server, r->client, r->id,
+                  (Str){(const char *)o->buf.items, o->buf.len});
+    array_free(&o->buf);
+}
+
+static void ok(const ControlRequest *r) {
+    control_reply(g_control.server, r->client, r->id, S("{}"));
+}
+
+static void fail(const ControlRequest *r, int code, Str why) {
+    control_fail(g_control.server, r->client, r->id, code, why);
+}
+
+static Str param(const ControlRequest *r, const char *key) {
+    return json_str(json_get(r->params, key), S(""));
+}
+
+static void reply_state(const ControlRequest *r, int state, bool timed_out) {
+    Out o;
+    out_begin(&o);
+    out_str(&o, "state", str_from_cstr(thread_state_name((ThreadState)state)));
+    if (timed_out) {
+        json_key(&o.w, "timed_out");
+        json_write_bool(&o.w, true);
+    }
+    out_reply(&o, r);
+}
+
+// --- requests --------------------------------------------------------------------------------
+
+static void open_file(App *app, const ControlRequest *r, Arena *arena) {
+    Str path = param(r, "path");
+    if (!path.len || memchr(path.ptr, 0, path.len)) {
+        fail(r, CONTROL_INVALID_PARAMS, S("path has to be a file's path"));
+        return;
+    }
+    char *abs = path.ptr[0] == '/'
+                    ? str_cstr(arena, path)
+                    : str_cstr(arena, str_fmt(arena, "%s/%.*s", app->root, STR_ARG(path)));
+    if (!os_file_info(abs).exists) {
+        fail(r, CONTROL_FAILED, str_fmt(arena, "%s is not there", abs));
+        return;
+    }
+    Tab *t = app_open_path(app, abs);
+    i64 line = json_int(json_get(r->params, "line"), 0);
+    if (t && t->ed && line > 1) {
+        const Rope *rope = buf_text(t->od->doc->buf);
+        u32 row = (u32)MIN((u64)line - 1, (u64)rope_line_count(rope) - 1);
+        editor_set_cursor(t->ed, rope_line_start(rope, row));
+    }
+    app->dirty = true;
+    if (t)
+        ok(r);
+    else
+        fail(r, CONTROL_FAILED, S("the file cannot be opened"));
+}
+
+static void handle(App *app, const ControlRequest *r, Arena *arena) {
+    Str m = r->method, id = param(r, "id"), why = S("");
+#define IS(name) str_eq(m, S(name))
+    if (IS("ping")) {
+        Out o;
+        out_begin(&o);
+        out_str(&o, "root", str_from_cstr(app->root));
+        json_key(&o.w, "pid");
+        json_write_int(&o.w, (i64)getpid());
+        out_reply(&o, r);
+    } else if (IS("actions")) {
+        ByteBuf b = {0};
+        JsonWriter w = json_writer(&b);
+        json_begin_array(&w);
+        for (u32 i = 0; i < app_action_count(); i++)
+            json_write_str(&w, str_from_cstr(app_action_name(i)));
+        json_end_array(&w);
+        control_reply(g_control.server, r->client, r->id, (Str){(const char *)b.items, b.len});
+        array_free(&b);
+    } else if (IS("action.run")) {
+        Str name = param(r, "name");
+        if (!name.len || name.len > 1000 || memchr(name.ptr, 0, name.len))
+            fail(r, CONTROL_INVALID_PARAMS, S("name has to be an action's name"));
+        else if (!app_run_action(app, str_cstr(arena, name)))
+            fail(r, CONTROL_FAILED, str_fmt(arena, "no action is called %.*s", STR_ARG(name)));
+        else
+            ok(r);
+        app->dirty = true;
+    } else if (IS("query")) {
+        Str value, error = S("");
+        if (!app_query(app, param(r, "query"), arena, &value, &error)) {
+            fail(r, CONTROL_FAILED, error);
+        } else {
+            Out o;
+            out_begin(&o);
+            out_str(&o, "value", value);
+            out_reply(&o, r);
+        }
+    } else if (IS("file.open")) {
+        open_file(app, r, arena);
+    } else if (IS("thread.list")) {
+        control_reply(g_control.server, r->client, r->id, agent_threads_json(app, arena));
+    } else if (IS("thread.new")) {
+        char made[40];
+        if (!agent_thread_new(app, param(r, "agent"), param(r, "worktree"), param(r, "prompt"),
+                              made, arena, &why)) {
+            fail(r, CONTROL_FAILED, why);
+        } else {
+            Out o;
+            out_begin(&o);
+            out_str(&o, "id", str_from_cstr(made));
+            out_reply(&o, r);
+        }
+    } else if (IS("thread.send")) {
+        if (agent_thread_send(app, id, param(r, "text"), arena, &why))
+            ok(r);
+        else
+            fail(r, CONTROL_FAILED, why);
+    } else if (IS("thread.state")) {
+        int state = agent_thread_state(app, id);
+        if (state < 0)
+            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+        else
+            reply_state(r, state, false);
+    } else if (IS("thread.wait")) {
+        int until = -1;
+        Str name = param(r, "until");
+        ThreadState st;
+        if (name.len && !thread_state_parse(name, &st)) {
+            fail(r, CONTROL_INVALID_PARAMS, S("until is idle, working, done, failed or asking"));
+        } else if (agent_thread_state(app, id) < 0) {
+            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+        } else if (g_control.waits.len >= WAITS_MAX || r->id.len >= sizeof((Wait *)0)->request) {
+            fail(r, CONTROL_FAILED, S("too many waits at once"));
+        } else {
+            if (name.len) until = (int)st;
+            i64 ms = json_int(json_get(r->params, "timeout_ms"), 0);
+            Wait w = {.client = r->client,
+                      .until = until,
+                      .deadline_ns =
+                          ms > 0 ? os_now_ns() + (u64)MIN(ms, 86400000) * 1000000ull : 0};
+            memcpy(w.request, r->id.ptr, r->id.len);
+            snprintf(w.thread, sizeof w.thread, "%.*s", (int)MIN(id.len, 39), id.ptr);
+            array_push(&g_control.waits, w);
+        }
+    } else if (IS("thread.read")) {
+        Str text;
+        if (!agent_thread_text(app, id, json_bool(json_get(r->params, "transcript"), false), arena,
+                               &text)) {
+            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+        } else {
+            Out o;
+            out_begin(&o);
+            out_str(&o, "text", text);
+            out_reply(&o, r);
+        }
+    } else if (IS("thread.diff")) {
+        Str diff;
+        if (!agent_thread_diff(app, id, arena, &diff)) {
+            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+        } else {
+            Out o;
+            out_begin(&o);
+            out_str(&o, "diff", diff);
+            out_reply(&o, r);
+        }
+    } else if (IS("thread.stop")) {
+        if (agent_thread_stop(app, id))
+            ok(r);
+        else
+            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+    } else if (IS("thread.answer")) {
+        const JsonValue *allow = json_get(r->params, "allow");
+        if (!allow || allow->type != JSON_BOOL)
+            fail(r, CONTROL_INVALID_PARAMS, S("allow has to be true or false"));
+        else if (agent_thread_answer(app, id, allow->boolean, arena, &why))
+            ok(r);
+        else
+            fail(r, CONTROL_FAILED, why);
+    } else if (IS("thread.mode")) {
+        if (agent_thread_set_mode(app, id, param(r, "mode"), arena, &why))
+            ok(r);
+        else
+            fail(r, CONTROL_FAILED, why);
+    } else {
+        fail(r, CONTROL_NO_METHOD, str_fmt(arena, "no method is called %.*s", STR_ARG(m)));
+    }
+#undef IS
+}
+
+void control_tick(App *app) {
+    if (!g_control.server) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    ControlRequest *reqs;
+    u32 n = control_poll(g_control.server, scratch.arena, &reqs);
+    for (u32 i = 0; i < n; i++) handle(app, &reqs[i], scratch.arena);
+    // Waits whose thread got there, or whose time ran out.
+    u64 now = os_now_ns();
+    for (usize i = g_control.waits.len; i-- > 0;) {
+        Wait *w = &g_control.waits.items[i];
+        ControlRequest r = {.client = w->client, .id = str_from_cstr(w->request)};
+        int state = agent_thread_state(app, str_from_cstr(w->thread));
+        bool done = true;
+        if (!control_client_alive(g_control.server, w->client))
+            ; // gone: nobody to tell
+        else if (state < 0)
+            fail(&r, CONTROL_FAILED, S("the thread was closed"));
+        else if (w->until < 0 ? state != THREAD_WORKING : state == w->until)
+            reply_state(&r, state, false);
+        else if (w->deadline_ns && now >= w->deadline_ns)
+            reply_state(&r, state, true);
+        else
+            done = false;
+        if (done) array_remove(&g_control.waits, i);
+    }
+    // What was answered goes out now rather than at the next request.
+    if (n || g_control.waits.len) control_poll(g_control.server, scratch.arena, &reqs);
+    scratch_end(scratch);
+}
+
+u32 control_wait_ms(App *app, u32 ms) {
+    UNUSED(app);
+    u64 now = os_now_ns();
+    for (usize i = 0; i < g_control.waits.len; i++) {
+        u64 d = g_control.waits.items[i].deadline_ns;
+        if (d) ms = (u32)MIN((u64)ms, d > now ? (d - now) / 1000000 + 1 : 0);
+    }
+    return ms;
+}
+
+// --- wye ctl -----------------------------------------------------------------------------------
+
+static int usage(void) {
+    fprintf(stderr,
+            "usage: wye ctl [--socket PATH | --project DIR] [--json] COMMAND...\n"
+            "  threads | new [--worktree NAME] [--agent NAME] [PROMPT...] | send ID TEXT...\n"
+            "  wait ID [--until STATE] [--timeout SECONDS] | read ID [--transcript] | diff ID\n"
+            "  answer ID yes|no | mode ID ask|auto|plan | stop ID\n"
+            "  action NAME | actions | query QUERY... | open PATH[:LINE] | ping\n"
+            "  call METHOD [JSON] | --skill\n");
+    return 2;
+}
+
+static Str joined(Arena *arena, int argc, char **argv) {
+    Str out = S("");
+    for (int i = 0; i < argc; i++)
+        out = str_fmt(arena, "%.*s%s%s", STR_ARG(out), i ? " " : "", argv[i]);
+    return out;
+}
+
+static Str json_string(Arena *arena, Str s) {
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_write_str(&w, s);
+    Str out = str_dup(arena, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// The socket of the window whose project holds `dir` (or a folder above it).
+static char *find_socket(Arena *arena, const char *dir) {
+    char real[PATH_MAX];
+    if (!realpath(dir, real)) return NULL;
+    Str at = str_from_cstr(real);
+    for (;;) {
+        char *path = str_cstr(arena, control_socket_path(arena, at, false));
+        if (os_file_info(path).exists) return path;
+        usize slash = at.len;
+        while (slash > 0 && at.ptr[slash - 1] != '/') slash--;
+        if (slash <= 1) return NULL;
+        at = str_sub(at, 0, slash - 1);
+    }
+}
+
+int control_main(int argc, char **argv) {
+    Arena *arena = arena_new(0);
+    const char *socket = getenv("WYE_SOCKET"), *project = NULL;
+    bool json = false;
+    int i = 0;
+    for (; i < argc && argv[i][0] == '-'; i++) {
+        if (!strcmp(argv[i], "--socket") && i + 1 < argc) {
+            socket = argv[++i];
+        } else if (!strcmp(argv[i], "--project") && i + 1 < argc) {
+            project = argv[++i];
+            socket = NULL;
+        } else if (!strcmp(argv[i], "--json")) {
+            json = true;
+        } else if (!strcmp(argv[i], "--skill")) {
+            fputs(k_wye_skill, stdout);
+            return 0;
+        } else {
+            return usage();
+        }
+    }
+    if (i >= argc) return usage();
+    const char *cmd = argv[i++];
+    char **args = argv + i;
+    int nargs = argc - i;
+    if (!socket || !*socket) {
+        char cwd[PATH_MAX];
+        const char *from = project ? project : getcwd(cwd, sizeof cwd);
+        socket = from ? find_socket(arena, from) : NULL;
+        if (!socket) {
+            fprintf(stderr, "wye ctl: no Wye window has %s or a folder above it open\n",
+                    from ? from : "this folder");
+            return 3;
+        }
+    }
+    // The request, from the command and its words.
+    Str method = S(""), params = S("{}");
+    const char *id = nargs > 0 ? args[0] : "";
+    Str id_json = json_string(arena, str_from_cstr(id));
+    u32 timeout_ms = 30000;
+    bool wait_cmd = false;
+#define IS(name) !strcmp(cmd, name)
+    if (IS("ping") || IS("actions")) {
+        method = str_from_cstr(cmd);
+    } else if (IS("threads")) {
+        method = S("thread.list");
+    } else if (IS("new")) {
+        Str worktree = S(""), agent = S("");
+        int k = 0;
+        for (; k + 1 < nargs && args[k][0] == '-'; k += 2) {
+            if (!strcmp(args[k], "--worktree"))
+                worktree = str_from_cstr(args[k + 1]);
+            else if (!strcmp(args[k], "--agent"))
+                agent = str_from_cstr(args[k + 1]);
+            else
+                return usage();
+        }
+        method = S("thread.new");
+        params = str_fmt(arena, "{\"worktree\":%.*s,\"agent\":%.*s,\"prompt\":%.*s}",
+                         STR_ARG(json_string(arena, worktree)), STR_ARG(json_string(arena, agent)),
+                         STR_ARG(json_string(arena, joined(arena, nargs - k, args + k))));
+    } else if (IS("send") && nargs >= 2) {
+        method = S("thread.send");
+        params = str_fmt(arena, "{\"id\":%.*s,\"text\":%.*s}", STR_ARG(id_json),
+                         STR_ARG(json_string(arena, joined(arena, nargs - 1, args + 1))));
+    } else if (IS("wait") && nargs >= 1) {
+        Str until = S("");
+        u32 seconds = 0;
+        for (int k = 1; k + 1 < nargs; k += 2) {
+            if (!strcmp(args[k], "--until"))
+                until = str_from_cstr(args[k + 1]);
+            else if (!strcmp(args[k], "--timeout"))
+                seconds = (u32)MAX(atoi(args[k + 1]), 0);
+            else
+                return usage();
+        }
+        method = S("thread.wait");
+        params =
+            str_fmt(arena, "{\"id\":%.*s,\"until\":%.*s,\"timeout_ms\":%llu}", STR_ARG(id_json),
+                    STR_ARG(json_string(arena, until)), (unsigned long long)seconds * 1000);
+        timeout_ms = seconds ? seconds * 1000 + 5000 : 0;
+        wait_cmd = true;
+    } else if (IS("read") && nargs >= 1) {
+        bool whole = nargs > 1 && !strcmp(args[1], "--transcript");
+        method = S("thread.read");
+        params = str_fmt(arena, "{\"id\":%.*s,\"transcript\":%s}", STR_ARG(id_json),
+                         whole ? "true" : "false");
+    } else if ((IS("diff") || IS("stop") || IS("state")) && nargs == 1) {
+        method = str_fmt(arena, "thread.%s", cmd);
+        params = str_fmt(arena, "{\"id\":%.*s}", STR_ARG(id_json));
+    } else if (IS("answer") && nargs == 2 && (!strcmp(args[1], "yes") || !strcmp(args[1], "no"))) {
+        method = S("thread.answer");
+        params = str_fmt(arena, "{\"id\":%.*s,\"allow\":%s}", STR_ARG(id_json),
+                         !strcmp(args[1], "yes") ? "true" : "false");
+    } else if (IS("mode") && nargs == 2) {
+        method = S("thread.mode");
+        params = str_fmt(arena, "{\"id\":%.*s,\"mode\":%.*s}", STR_ARG(id_json),
+                         STR_ARG(json_string(arena, str_from_cstr(args[1]))));
+    } else if (IS("action") && nargs == 1) {
+        method = S("action.run");
+        params = str_fmt(arena, "{\"name\":%.*s}", STR_ARG(id_json));
+    } else if (IS("query") && nargs >= 1) {
+        method = S("query");
+        params = str_fmt(arena, "{\"query\":%.*s}",
+                         STR_ARG(json_string(arena, joined(arena, nargs, args))));
+    } else if (IS("open") && nargs == 1) {
+        Str path = str_from_cstr(args[0]);
+        usize colon = str_find_char(path, ':');
+        long line = 0;
+        if (colon != STR_NPOS && colon + 1 < path.len) {
+            line = atol(path.ptr + colon + 1);
+            if (line > 0) path = str_sub(path, 0, colon);
+        }
+        char cwd[PATH_MAX], *abs = NULL;
+        if (path.ptr[0] != '/' && getcwd(cwd, sizeof cwd))
+            abs = str_cstr(arena, str_fmt(arena, "%s/%.*s", cwd, STR_ARG(path)));
+        method = S("file.open");
+        params = str_fmt(arena, "{\"path\":%.*s,\"line\":%ld}",
+                         STR_ARG(json_string(arena, abs ? str_from_cstr(abs) : path)), line);
+    } else if (IS("call") && nargs >= 1) {
+        method = str_from_cstr(args[0]);
+        params = nargs > 1 ? str_from_cstr(args[1]) : S("{}");
+        json = true;
+    } else {
+        return usage();
+    }
+#undef IS
+    Str result, error;
+    int code;
+    bool done = control_call(socket, method, params, timeout_ms, arena, &result, &error, &code);
+    if (!done) {
+        fprintf(stderr, "wye ctl: %.*s\n", STR_ARG(error));
+        int failed = code == -1 && str_starts_with(error, S("no Wye answers")) ? 3 : 1;
+        arena_free(arena); // error lives in it
+        return failed;
+    }
+    const JsonValue *v = json_parse(arena, result, NULL);
+    int status = 0;
+    if (json) {
+        printf("%.*s\n", STR_ARG(result));
+    } else if (str_eq(method, S("thread.list"))) {
+        for (u32 k = 0; v && k < v->item_count; k++) {
+            const JsonValue *t = v->items[k];
+            printf("%.*s  %-8.*s %.*s%s%.*s  %.*s\n", STR_ARG(json_str(json_get(t, "id"), S(""))),
+                   STR_ARG(json_str(json_get(t, "state"), S(""))),
+                   STR_ARG(json_str(json_get(t, "agent"), S(""))),
+                   json_str(json_get(t, "branch"), S("")).len ? " on " : "",
+                   STR_ARG(json_str(json_get(t, "branch"), S(""))),
+                   STR_ARG(json_str(json_get(t, "title"), S(""))));
+        }
+    } else if (str_eq(method, S("actions"))) {
+        for (u32 k = 0; v && k < v->item_count; k++) printf("%.*s\n", STR_ARG(v->items[k]->string));
+    } else if (json_get(v, "id")) {
+        printf("%.*s\n", STR_ARG(json_str(json_get(v, "id"), S(""))));
+    } else if (json_get(v, "state")) {
+        printf("%.*s%s\n", STR_ARG(json_str(json_get(v, "state"), S(""))),
+               json_bool(json_get(v, "timed_out"), false) ? " (timed out)" : "");
+        if (wait_cmd && json_bool(json_get(v, "timed_out"), false)) status = 1;
+    } else {
+        static const char *const keys[] = {"text", "diff", "value"};
+        for (usize k = 0; k < ARRAY_LEN(keys); k++) {
+            const JsonValue *x = json_get(v, keys[k]);
+            if (!x) continue;
+            Str s = json_str(x, S(""));
+            fwrite(s.ptr, 1, s.len, stdout);
+            if (s.len && s.ptr[s.len - 1] != '\n' && strcmp(keys[k], "diff") != 0) putchar('\n');
+        }
+        if (str_eq(method, S("ping")))
+            printf("%.*s\n", STR_ARG(json_str(json_get(v, "root"), S(""))));
+    }
+    arena_free(arena);
+    return status;
+}

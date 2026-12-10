@@ -148,7 +148,7 @@ Notes on the line commands:
 | --- | --- | --- | --- |
 | `copy` | Cmd+C | Edit > Copy; editor context menu | Copy the selections, one per line. With no text selected, the whole line of each cursor |
 | `cut` | Cmd+X | Edit > Cut; editor context menu | The same, and delete what was copied |
-| `paste` | Cmd+V | Edit > Paste; editor context menu | Paste at every cursor |
+| `paste` | Cmd+V | Edit > Paste; editor context menu | Paste at every cursor. In the agent's message field, a picture on the clipboard with no text is attached to the message instead (see [AI agent](ai-agent.md)) |
 
 When you paste as many lines as there are cursors, each cursor gets one line. Pasted line
 endings become `\n`, and text that is not valid UTF-8 is repaired.

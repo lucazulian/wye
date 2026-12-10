@@ -156,24 +156,24 @@ typedef struct Settings {
     bool cursor_blink;
     f32 cursor_width; // points, of the bar
     bool sidebar_right;
-    u8 panel_dock[PANEL_COUNT]; // DockSide of each panel
-    f32 ui_row_padding;         // points added to a line of text in lists, tabs and bars
-    f32 ui_radius;              // points, of rounded corners
-    f32 border_width;           // points, of the lines between panes and around the docks
-    AreaFont tab_font;          // "tabs": { "font", "font_size" }
-    AreaFont tree_font;         // "file_tree": { "font", "font_size" }
-    AreaFont status_font;       // "status_bar": { "font", "font_size" }
-    AreaFont terminal_font;     // "terminal": { "font", "font_size" }
-    f32 terminal_line_height;   // times the size; 0: the text's
-    u8 terminal_cursor;         // TermCursorSetting, unless the program asks for a shape
-    u32 terminal_scrollback;    // lines kept above the screen of a new terminal
-    u8 tab_close_button;        // TabCloseButton
-    u8 tab_close_position;      // TabClosePosition
-    u8 tab_indicator;           // TabIndicator
-    bool tab_git_status;        // tab names in the colors of their git status
-    f32 tree_indent;            // points per level of the file tree; 0: two spaces
-    f32 active_pane_border;     // points of a line around the focused pane, when split
-    f32 inactive_pane_opacity;  // the other panes are drawn this opaque, 0.2..1
+    u8 panel_dock[PANEL_COUNT];       // DockSide of each panel
+    f32 ui_row_padding;               // points added to a line of text in lists, tabs and bars
+    f32 ui_radius;                    // points, of rounded corners
+    f32 border_width;                 // points, of the lines between panes and around the docks
+    AreaFont tab_font;                // "tabs": { "font", "font_size" }
+    AreaFont tree_font;               // "file_tree": { "font", "font_size" }
+    AreaFont status_font;             // "status_bar": { "font", "font_size" }
+    AreaFont terminal_font;           // "terminal": { "font", "font_size" }
+    f32 terminal_line_height;         // times the size; 0: the text's
+    u8 terminal_cursor;               // TermCursorSetting, unless the program asks for a shape
+    u32 terminal_scrollback;          // lines kept above the screen of a new terminal
+    u8 tab_close_button;              // TabCloseButton
+    u8 tab_close_position;            // TabClosePosition
+    u8 tab_indicator;                 // TabIndicator
+    bool tab_git_status;              // tab names in the colors of their git status
+    f32 tree_indent;                  // points per level of the file tree; 0: two spaces
+    f32 active_pane_border;           // points of a line around the focused pane, when split
+    f32 inactive_pane_opacity;        // the other panes are drawn this opaque, 0.2..1
     u32 wrap_guides[WRAP_GUIDES_MAX]; // columns of vertical lines in the text
     u32 wrap_guide_count;
     bool show_wrap_guides;
@@ -203,6 +203,8 @@ typedef struct Settings {
     bool show_sidebar;
     f32 sidebar_width; // points
     bool restore_session;
+    // A control socket that scripts and agents drive the window through (`wye ctl`).
+    bool control_socket;
     bool format_on_save;
     // Applied when saving, before formatting. Markdown keeps two spaces at the end of a line,
     // since they are a line break there.
@@ -231,6 +233,9 @@ typedef struct Settings {
     u8 theme_mode; // ThemeMode
     char theme_light[64];
     char theme_dark[64];
+    // The icon theme: "wye", the built-in one, or the name of a file in icon_themes/ or of an
+    // extension's icon theme.
+    char icon_theme[64];
 } Settings;
 
 // The theme to use: s->theme, or for a mode the light or the dark one; dark_system tells what
@@ -437,5 +442,7 @@ bool config_is_trusted(Str folder);
 void config_trust(Str folder);
 // Where the session of a project is kept: <config_dir>/sessions/<hash>.json.
 Str config_session_path(Arena *arena, Str project_root);
+// Where the agent threads of a project are kept: <config_dir>/threads/<hash>.
+Str config_threads_dir(Arena *arena, Str project_root);
 
 #endif

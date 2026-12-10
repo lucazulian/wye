@@ -4,6 +4,10 @@
 #   make test       unit tests and fuzz smoke tests under ASan/UBSan, then TSan
 #   make fuzz       run every fuzz target for FUZZ_SECONDS (default 30)
 #   make converge   long convergence run: make converge DURATION=3600
+#   make properties every property test with PROP_SCALE times its cases (default 20)
+#   make mutate     mutation testing: make mutate SRC=src/text/rope.c FILTER=rope_ [MUTATE_ARGS=...]
+#   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
+#                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -18,6 +22,7 @@
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
+#   make smoke-control  a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-ext  an extension brings a language and a command
@@ -33,6 +38,9 @@
 #   make release    optimised build
 #   make format     clang-format the sources (the whole tree)
 #   make format-check  fail if lines changed since BASE (default main) are not clang-formatted
+#   make werror     the debug build with warnings as errors, as CI, in build/werror
+#   make check      everything a change must pass: format-check, werror, test, app-test and
+#                   every smoke target (needs a display); stops at the first failure
 #   make clean
 
 FUZZ_SECONDS ?= 30
@@ -42,7 +50,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check clean
 
 all: debug
 
@@ -62,19 +70,44 @@ sanopt: build/sanopt/build.ninja
 release: build/release/build.ninja
 	cmake --build build/release
 
+# The application tests need a display: they are `make app-test`, not part of this.
 test: debug tsan
-	ctest --test-dir build/debug --output-on-failure
-	ctest --test-dir build/tsan --output-on-failure
+	ctest --test-dir build/debug --output-on-failure -LE app
+	ctest --test-dir build/tsan --output-on-failure -LE app
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm pg sql git telemetry docker voice; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread control; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
 
 converge: sanopt
 	build/sanopt/fuzz_converge --seconds $(DURATION) --replicas 5
+
+# The property tests (tests/test_properties.c) with more cases than `make test` gives them.
+PROP_SCALE ?= 20
+properties: sanopt
+	WYE_PROP_SCALE=$(PROP_SCALE) build/sanopt/wye_tests _prop_
+
+# Mutants of SRC, each tested with `wye_tests FILTER`, in its own build folder build/mutate
+# (configured like sanopt); see tools/mutate.py --help for MUTATE_ARGS.
+SRC ?=
+FILTER ?=
+MUTATE_ARGS ?=
+mutate:
+	@test -n "$(SRC)" || (echo "usage: make mutate SRC=src/x/file.c FILTER=test_filter" && exit 2)
+	python3 tools/mutate.py $(SRC) --filter '$(FILTER)' $(MUTATE_ARGS)
+
+# One process per test, each with a copy of its fixture and its own configuration folder
+# under build/app-test; a failed test leaves its folder there.
+TESTS ?=
+TAGS ?=
+JOBS ?=
+ALL ?=
+app-test: debug
+	build/debug/wye_app_test --wye build/debug/wye --tests tests/app --work build/app-test \
+		$(if $(JOBS),--jobs $(JOBS)) $(foreach t,$(TAGS),--tag $(t)) $(if $(ALL),--all) $(TESTS)
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug
@@ -333,6 +366,41 @@ collab-soak: debug
 
 # Phase 12: a scripted model, no network.
 # The key is the one the scripted model asks for; nothing here is a secret.
+# C5: a shell script starts a thread in a worktree of its own through the control socket, waits
+# for it, and gets its answer and the diff of what it proposed; the project stays as it was.
+smoke-control: debug
+	$(eval CTL_RUN := $(CURDIR)/build/smoke-control/$(shell date +%s))
+	@mkdir -p $(CTL_RUN)/project/sub $(CTL_RUN)/config
+	@seq -f 'line %02g' 1 20 > $(CTL_RUN)/project/a.txt
+	@printf 'alpha\nbeta\ngamma\n' > $(CTL_RUN)/project/sub/b.txt
+	@cd $(CTL_RUN)/project && git init -q -b main && git add -A && \
+		git -c user.name=Wye -c user.email=test@example.invalid -c commit.gpgsign=false \
+		-c core.hooksPath=/dev/null commit -q -m start
+	@printf 'wait-file %s/done\nquit\n' $(CTL_RUN) > $(CTL_RUN)/script
+	@build/debug/fake_model --stay --port-file $(CTL_RUN)/port > /dev/null & model=$$!; \
+	trap "kill $$model" EXIT; \
+	for i in $$(seq 100); do test -s $(CTL_RUN)/port && break; sleep 0.1; done; \
+	printf '{ "ai": { "base_url": "http://127.0.0.1:%s" }, "inline_blame": false }\n' \
+		"$$(cat $(CTL_RUN)/port)" > $(CTL_RUN)/config/settings.json; \
+	ANTHROPIC_API_KEY=test-key WYE_CONFIG_DIR=$(CTL_RUN)/config WYE_DATA_DIR=$(CTL_RUN)/data \
+		build/debug/wye --hidden --no-lsp --no-session --script $(CTL_RUN)/script \
+		$(CTL_RUN)/project 2> $(CTL_RUN)/errors.txt & wye=$$!; \
+	tests/app/control.sh $(CURDIR)/build/debug/wye $(CTL_RUN); status=$$?; \
+	touch $(CTL_RUN)/done; wait $$wye; cat $(CTL_RUN)/errors.txt; \
+	test $$status = 0 && test ! -s $(CTL_RUN)/errors.txt
+	@grep -qxE 'idle|done' $(CTL_RUN)/state.txt \
+		|| { echo "smoke-control: the wait ended as $$(cat $(CTL_RUN)/state.txt)"; exit 1; }
+	@grep -qx 'Done: three files changed.' $(CTL_RUN)/answer.txt
+	@grep -qx '+line 02 changed by the agent' $(CTL_RUN)/diff.txt
+	@grep -qx -- '--- /dev/null' $(CTL_RUN)/diff.txt && grep -qx '+++ b/c.txt' $(CTL_RUN)/diff.txt
+	@grep -q ' on wye/smoke-' $(CTL_RUN)/threads.txt
+	@grep -qx 'ask' $(CTL_RUN)/mode.txt
+	@grep -qx 'send: 1' $(CTL_RUN)/refused.txt && grep -qx 'nobody: 3' $(CTL_RUN)/refused.txt
+	@grep -qx 'name: wye' $(CTL_RUN)/skill.txt
+	@seq -f 'line %02g' 1 20 | cmp - $(CTL_RUN)/project/a.txt
+	@test ! -e $(CTL_RUN)/project/c.txt
+	@echo "smoke-control: ok"
+
 smoke-agent: debug
 	$(eval AGENT_RUN := $(CURDIR)/build/smoke-agent/$(shell date +%s))
 	@mkdir -p $(AGENT_RUN)/project/sub $(AGENT_RUN)/config
@@ -342,6 +410,8 @@ smoke-agent: debug
 	@: > $(AGENT_RUN)/project/copied.txt
 	@: > $(AGENT_RUN)/project/edited.txt
 	@: > $(AGENT_RUN)/project/threads.txt
+	@cp tests/data/png/gray8.png $(AGENT_RUN)/project/pic.png
+	@cp icons/container.svg $(AGENT_RUN)/project/icon.svg
 	@sed "s|@DIR@|$(AGENT_RUN)|" tests/app/agent.script > $(AGENT_RUN)/script
 	@build/debug/fake_model --stay --port-file $(AGENT_RUN)/port > /dev/null & model=$$!; \
 	trap "kill $$model" EXIT; \
@@ -439,7 +509,7 @@ smoke-ext: debug
 	WYE_TRASH_DIR=$(EXT_RUN)/trash WYE_CONFIG_DIR=$(EXT_RUN)/config build/debug/wye --hidden \
 		--no-session --script $(EXT_RUN)/script $(EXT_RUN)/project \
 		2> $(EXT_RUN)/errors.txt; cat $(EXT_RUN)/errors.txt; test ! -s $(EXT_RUN)/errors.txt
-	@printf 'language plain text\nspans 0\nbackground #1e2127\n' | cmp - $(EXT_RUN)/before.txt
+	@printf 'language plain text\nspans 0\nbackground #282c33\n' | cmp - $(EXT_RUN)/before.txt
 	@printf 'language quill\nspans 6\nbackground #101a2c\n' | cmp - $(EXT_RUN)/installed.txt
 	@printf '"a": null}\n{"b": [1, true, "text"],\n' | cmp - $(EXT_RUN)/project/notes.quill
 	@cmp $(EXT_RUN)/before.txt $(EXT_RUN)/removed.txt
@@ -578,6 +648,10 @@ app: release
 	@v=$$(build/release/wye --version | sed "s/^wye //; s/+.*//"); \
 		plutil -replace CFBundleShortVersionString -string $$v build/Wye.app/Contents/Info.plist && \
 		plutil -replace CFBundleVersion -string $$v build/Wye.app/Contents/Info.plist
+	@# The linker signs only the program, and that signature does not bind the
+	@# Info.plist: macOS then sees a process with no bundle identifier and
+	@# refuses its notifications. An ad-hoc signature of the whole bundle binds it.
+	@codesign --force --sign - build/Wye.app
 	@touch build/Wye.app
 	@echo "built build/Wye.app (open it, or drag it to /Applications or the Dock)"
 
@@ -586,6 +660,30 @@ run: release
 
 format:
 	clang-format -i $$(find src tests fuzz -name '*.c' -o -name '*.h')
+
+# The debug build with warnings as errors, as CI builds. A folder of its own: WERROR=ON only
+# reaches a build folder when it is first configured, and switching build/debug back and forth
+# would rebuild it whole each time.
+werror:
+	@[ -f build/werror/build.ninja ] || cmake --preset debug -B build/werror -DWYE_WERROR=ON
+	cmake --build build/werror
+
+SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
+	smoke-terminal smoke-git smoke-review smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
+	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers
+
+# What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
+# first failure. The long runs (fuzz, converge, properties, mutate) and the checks against
+# real programs (lsp, dap, pg, docker, servers) are not part of it.
+check:
+	@$(MAKE) --no-print-directory format-check
+	@$(MAKE) --no-print-directory werror
+	@$(MAKE) --no-print-directory test
+	@$(MAKE) --no-print-directory app-test
+	@for t in $(SMOKE_TARGETS); do \
+		echo "== $$t"; $(MAKE) --no-print-directory $$t || exit 1; \
+	done
+	@echo "check: everything passed"
 
 # Only the lines changed since BASE, uncommitted changes included: the tree is not formatted
 # uniformly, so checking whole files would report lines nobody touched. Needs git-clang-format,

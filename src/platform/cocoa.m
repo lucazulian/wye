@@ -276,6 +276,15 @@ void cocoa_notify(const char *title, const char *body) {
         // report what they chose.
         [center requestAuthorizationWithOptions:UNAuthorizationOptionAlert
                               completionHandler:^(BOOL granted, NSError *error) {
+                                  // An error is not the person's choice but a bundle macOS
+                                  // will not take (unsigned, or signed without its
+                                  // Info.plist); said once, in the system log and on stderr.
+                                  static dispatch_once_t once;
+                                  if (error)
+                                      dispatch_once(&once, ^{
+                                          NSLog(@"wye: no system notifications: %@",
+                                                error.localizedDescription);
+                                      });
                                   if (!granted || error) return;
                                   UNMutableNotificationContent *content =
                                       [[UNMutableNotificationContent alloc] init];
@@ -291,6 +300,103 @@ void cocoa_notify(const char *title, const char *body) {
     }
 }
 
+u8 *cocoa_clipboard_image(usize *len) {
+    @autoreleasepool {
+        *len = 0;
+        NSPasteboard *board = [NSPasteboard generalPasteboard];
+        if ([board canReadObjectForClasses:@[ [NSURL class] ]
+                                   options:@{NSPasteboardURLReadingFileURLsOnlyKey : @YES}])
+            return NULL;
+        NSData *data = [board dataForType:NSPasteboardTypePNG];
+        if (!data) {
+            // Preview, Safari and others copy a TIFF only.
+            NSData *tiff = [board dataForType:NSPasteboardTypeTIFF];
+            NSBitmapImageRep *rep = tiff ? [NSBitmapImageRep imageRepWithData:tiff] : nil;
+            data = rep ? [rep representationUsingType:NSBitmapImageFileTypePNG properties:@{}]
+                       : nil;
+        }
+        if (!data.length) return NULL;
+        u8 *out = malloc(data.length);
+        ASSERT(out);
+        memcpy(out, data.bytes, data.length);
+        *len = data.length;
+        return out;
+    }
+}
+
 void cocoa_beep(void) {
     NSBeep();
+}
+
+void cocoa_set_badge(u32 count) {
+    @autoreleasepool {
+        NSString *label = count ? [NSString stringWithFormat:@"%u", count] : nil;
+        [[NSApp dockTile] setBadgeLabel:label];
+    }
+}
+
+// Whether an event falls on the band of the title bar, past its buttons.
+static bool in_titlebar(NSWindow *w, NSEvent *event) {
+    if (!(w.styleMask & NSWindowStyleMaskFullSizeContentView) ||
+        (w.styleMask & NSWindowStyleMaskFullScreen))
+        return false;
+    NSPoint at = event.locationInWindow;
+    NSButton *zoom = [w standardWindowButton:NSWindowZoomButton];
+    return at.y > NSMaxY(w.contentLayoutRect) && at.y <= NSHeight(w.frame) &&
+           (!zoom || at.x > NSMaxX(zoom.frame));
+}
+
+// What a double click on a title bar does, as chosen in System Settings > Desktop & Dock:
+// zoom ("Maximize", "Fill", or nothing chosen), minimize, or nothing.
+static void titlebar_double_click(NSWindow *w) {
+    NSUserDefaults *defaults = [NSUserDefaults standardUserDefaults];
+    NSString *action = [defaults stringForKey:@"AppleActionOnDoubleClick"];
+    if ([action isEqualToString:@"None"]) return;
+    if ([action isEqualToString:@"Minimize"] ||
+        (!action && [defaults boolForKey:@"AppleMiniaturizeOnDoubleClick"]))
+        [w performMiniaturize:nil];
+    else
+        [w performZoom:nil];
+}
+
+static id g_titlebar_monitor;
+
+void cocoa_unify_titlebar(void *nswindow) {
+    @autoreleasepool {
+        NSWindow *w = (__bridge NSWindow *)nswindow;
+        w.styleMask |= NSWindowStyleMaskFullSizeContentView;
+        w.titlebarAppearsTransparent = YES;
+        // The title stays set, for the Window menu and Mission Control, but the application
+        // draws its own.
+        w.titleVisibility = NSWindowTitleHidden;
+        // With the content under the title bar, the clicks there reach SDL's view and the
+        // system no longer zooms on a double click: it is done here, and the click goes no
+        // further, so that it is never done twice.
+        if (g_titlebar_monitor) return;
+        g_titlebar_monitor = [NSEvent
+            addLocalMonitorForEventsMatchingMask:NSEventMaskLeftMouseDown
+                                         handler:^NSEvent *(NSEvent *event) {
+                                             NSWindow *on = event.window;
+                                             if (event.clickCount != 2 || !on ||
+                                                 !in_titlebar(on, event))
+                                                 return event;
+                                             titlebar_double_click(on);
+                                             return nil;
+                                         }];
+    }
+}
+
+float cocoa_titlebar_height(void *nswindow, float *buttons_end) {
+    @autoreleasepool {
+        NSWindow *w = (__bridge NSWindow *)nswindow;
+        if (buttons_end) *buttons_end = 0;
+        if (!(w.styleMask & NSWindowStyleMaskFullSizeContentView) ||
+            (w.styleMask & NSWindowStyleMaskFullScreen))
+            return 0;
+        // contentLayoutRect is the part of the content no bar covers.
+        CGFloat h = NSHeight(w.frame) - NSHeight(w.contentLayoutRect);
+        NSButton *zoom = [w standardWindowButton:NSWindowZoomButton];
+        if (buttons_end && zoom) *buttons_end = (float)NSMaxX(zoom.frame);
+        return h > 0 ? (float)h : 0;
+    }
 }

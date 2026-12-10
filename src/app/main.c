@@ -19,16 +19,23 @@
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
 //     --script FILE      feed input events from a file (see "scripted input" below)
 //     --hidden           do not show the window (scripts and screenshots)
+//     --test FILE        run an application test: hidden, a header, a controlled clock,
+//                        exit status 0 passed, 1 failed, 2 malformed (see "application tests")
 #include "app/app.h"
 
 #include "app/icon.h"
 #include "base/arena.h"
+#include "base/regex.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 
+#include <ctype.h>
+#include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const char *const k_font_candidates[] = {
 #ifdef __APPLE__
@@ -247,7 +254,7 @@ static void draw_frame(App *app) {
 static void scroll_keep_axis(App *app, f32 *dx, f32 *dy) {
     f32 x = fabsf(*dx), y = fabsf(*dy);
     if (x == 0 && y == 0) return; // the system's "about to scroll"
-    u64 now = os_now_ns();
+    u64 now = app->now_ns;
     if (now - app->scroll_ns > 28000000ull) {
         app->scroll_axis = 0;
         app->scroll_begun = false;
@@ -619,15 +626,31 @@ static void handle_event(App *app, const Event *ev) {
 //   text some words        committed text; \n and \t are understood
 //   text-file PATH         the same, with the first line of a file (an invitation)
 //   click X Y [N] [mods]   a press and release at X,Y (points), N clicks
-//   drag X1 Y1 X2 Y2       press, move, release
+//   click TARGET [mods]    the same at the centre of a target (see app_target), also
+//                          double-click, triple-click, middle-click, rclick and hover
+//   drag X1 Y1 X2 Y2       press, move, release; also drag TARGET to TARGET, drag TARGET by DX DY
 //   rclick X Y             a press of the right button
 //   move X Y               move the pointer
 //   menu File > Save       choose an item of the menu bar
-//   scroll X Y DY          scroll by DY points at X,Y
+//   scroll X Y DY [DX]     scroll by DY points at X,Y; also scroll TARGET by DX DY
 //   action NAME            run a named action directly
-//   wait MS                let time pass (and frames draw)
+//   wait MS                let time pass (and frames draw); not in a test
+//   advance MS             move the controlled clock of a test forward
+//   settle                 draw frames until nothing is pending (after every command of a test)
+//   nosettle               the next command of a test does not settle
+//   expect QUERY VALUE     stop with status 1 unless the query has that value (app_query);
+//                          expect-not, expect-match (a regular expression); a VALUE of <<
+//                          takes the lines up to >>
+//   expect-visible TARGET, expect-hidden TARGET
+//   dump [PATH]            every query and its value, on stdout or to a file
+//   disk-write PATH TEXT, disk-append PATH TEXT, disk-delete PATH, disk-mkdir PATH,
+//   disk-rename FROM TO, disk-touch PATH
+//                          change the project on disk, and tell the editor as its watcher would
+//   restart                shut the workspace down and start it again
 //   wait-for TEXT          wait until the active file contains TEXT (20 s at most);
 //                          \n is understood; a terminal's screen and scrollback count
+//   wait-file PATH         wait until a file exists (120 s at most), while something outside
+//                          drives the editor (make smoke-control)
 //   wait-debug TEXT        wait until the debugger's state, as text, contains TEXT
 //   debug-state PATH       write that text to a file
 //   wait-db TEXT           wait until the Database panel, the active grid and the Output
@@ -637,6 +660,8 @@ static void handle_event(App *app, const Event *ev) {
 //   wait-docker TEXT       wait until the Containers tab's state, as text, contains TEXT
 //   docker-state PATH      write that text to a file
 //   voice-audio PATH       a WAV file that voice input hears instead of the microphone
+//   clipboard-image PATH   the bytes of a picture of the project put on the (private)
+//                          clipboard, as if it had been copied
 //   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
 //   voice-state PATH       write that text to a file
 //   shot PATH              save a screenshot (BMP) of the next frame
@@ -644,19 +669,73 @@ static void handle_event(App *app, const Event *ev) {
 //                          spans its text has, and the theme's background
 //   quit                   exit without asking
 // Lines starting with # are comments.
+//
+// The process exits with 0 when the script ran to its `quit` and every expectation held,
+// 1 when an expectation failed, 2 when the script is malformed (an unknown command or
+// query, a block with no end, a test that ends without `quit`).
+
+// Frames and seconds of real time `settle` allows before it calls the application stuck.
+#define SETTLE_FRAMES 3000
+#define SETTLE_NS 20000000000ull
+// How far one frame of an animation moves the controlled clock while a test settles.
+#define TEST_FRAME_NS 16000000ull
 
 typedef struct Script {
     char *text;
     usize pos;
+    const char *file;
+    u32 line;  // of the command being run
+    bool test; // --test: controlled clock, settles after each command
     u64 wait_until_ns;
-    char expect[128];   // text waited for, until wait_until_ns
-    bool expect_debug;  // in the debugger's state rather than in the active file
-    bool expect_db;     // in the data sources' state
-    bool expect_docker; // in the Containers tab's state
-    bool expect_voice;  // in voice input's state
-    char shot[512];     // screenshot to take after the next frame
+    u64 expect_until_ns; // real time, for wait-for
+    char expect[128];    // text waited for, until expect_until_ns
+    char wait_file[512]; // a file waited for, until expect_until_ns
+    bool expect_debug;   // in the debugger's state rather than in the active file
+    bool expect_db;      // in the data sources' state
+    bool expect_docker;  // in the Containers tab's state
+    bool expect_voice;   // in voice input's state
+    char shot[512];      // screenshot to take after the next frame
     bool active;
+    bool settling, no_settle;
+    u32 settle_frames;
+    u64 settle_until_ns; // real time
 } Script;
+
+static int g_exit_status;
+
+static void script_stop(App *app, Script *s, int status) {
+    if (!g_exit_status) g_exit_status = status;
+    s->active = false;
+    app->quit = true;
+}
+
+// A malformed script: exit status 2.
+static void script_error(App *app, Script *s, const char *fmt, ...) WYE_PRINTF(3, 4);
+static void script_error(App *app, Script *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "%s:%u: ", s->file, s->line);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    script_stop(app, s, 2);
+}
+
+// A failed check: exit status 1, with the whole state after it.
+static void script_failed(App *app, Script *s, const char *fmt, ...) WYE_PRINTF(3, 4);
+static void script_failed(App *app, Script *s, const char *fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    fprintf(stderr, "%s:%u: ", s->file, s->line);
+    vfprintf(stderr, fmt, ap);
+    fputc('\n', stderr);
+    va_end(ap);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str dump = app_query_dump(app, scratch.arena);
+    fprintf(stderr, "state:\n%.*s", STR_ARG(dump));
+    scratch_end(scratch);
+    script_stop(app, s, 1);
+}
 
 static u32 parse_mods(const char *s) {
     u32 mods = 0;
@@ -726,19 +805,55 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
     return true;
 }
 
-static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32 mods) {
-    Event ev = {.kind = kind,
-                .x = x * app->scale,
-                .y = y * app->scale,
-                .button = 1,
-                .clicks = clicks,
-                .mods = mods};
+// A mouse event at a point in pixels.
+static void script_mouse_px(App *app, EventKind kind, f32 x, f32 y, u32 button, u32 clicks,
+                            u32 mods) {
+    Event ev = {.kind = kind, .x = x, .y = y, .button = button, .clicks = clicks, .mods = mods};
     handle_event(app, &ev);
 }
 
+static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32 mods) {
+    script_mouse_px(app, kind, x * app->scale, y * app->scale, 1, clicks, mods);
+}
+
+// The application has nothing left to do: no frame to draw, no animation, no work on the
+// thread pool or waiting for the main thread, no scan, no change on disk not yet looked at, no
+// turn of the agent under way.
+static const char *app_pending(App *app, bool animating) {
+    if (app->dirty) return "a frame to draw";
+    if (animating) return "an animation";
+    if (!pool_idle(app->pool)) return "work on the thread pool";
+    if (app->scanning || app->rescan_wanted) return "a scan of the project";
+    if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
+    if (app->pending_project) return "a project to open";
+    // A turn of the agent ends by itself (a test talks to the scripted model); one that asks
+    // waits for the test to answer.
+    if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";
+    return NULL;
+}
+
 // Whether the script has to wait before its next command.
-static bool script_waits(App *app, Script *s) {
+static bool script_waits(App *app, Script *s, bool animating) {
     if (s->shot[0]) return true;
+    if (s->wait_file[0]) {
+        if (!os_file_info(s->wait_file).exists && os_now_ns() < s->expect_until_ns) return true;
+        if (!os_file_info(s->wait_file).exists)
+            fprintf(stderr, "script: %s never appeared\n", s->wait_file);
+        s->wait_file[0] = 0;
+    }
+    if (s->settling) {
+        const char *pending = s->settle_frames ? app_pending(app, animating) : "a first frame";
+        if (pending) {
+            if (++s->settle_frames > SETTLE_FRAMES || os_now_ns() > s->settle_until_ns) {
+                script_failed(app, s, "the application never became idle: %s", pending);
+                return true;
+            }
+            // Animations run on the controlled clock: a frame of one moves it a frame on.
+            if (s->test && animating) app->now_ns += TEST_FRAME_NS;
+            return true;
+        }
+        s->settling = false;
+    }
     if (s->expect[0]) {
         ArenaMark scratch = scratch_begin(NULL);
         Tab *t = app_active_tab(app);
@@ -751,12 +866,21 @@ static bool script_waits(App *app, Script *s) {
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
-        if (!found && app->now_ns < s->wait_until_ns) return true;
+        if (!found && os_now_ns() < s->expect_until_ns) return true;
+        if (!found && s->test) {
+            script_failed(app, s, "\"%s\" never appeared", s->expect);
+            return true;
+        }
         if (!found) fprintf(stderr, "script: \"%s\" never appeared\n", s->expect);
         s->expect[0] = 0;
-        s->wait_until_ns = 0;
     }
     return app->now_ns < s->wait_until_ns;
+}
+
+static void settle(Script *s) {
+    s->settling = true;
+    s->settle_frames = 0;
+    s->settle_until_ns = os_now_ns() + SETTLE_NS;
 }
 
 // What a person would see of the syntax, as something a test can compare.
@@ -785,16 +909,299 @@ static void script_dump_syntax(App *app, const char *path) {
     fclose(f);
 }
 
+// The next line of the script, without its line break; false at the end.
+static bool script_line(Script *s, Str *out) {
+    if (!s->text[s->pos]) return false;
+    char *line = s->text + s->pos;
+    char *end = strchr(line, '\n');
+    usize len = end ? (usize)(end - line) : strlen(line);
+    s->pos += len + (end ? 1 : 0);
+    s->line++;
+    if (len && line[len - 1] == '\r') len--;
+    *out = (Str){line, len};
+    return true;
+}
+
+// The lines after a `<<`, up to a line that is `>>`; every line ends with a line break.
+static bool script_block(Script *s, Arena *arena, Str *out) {
+    u32 first = s->line;
+    *out = S("");
+    Str line;
+    while (script_line(s, &line)) {
+        if (str_eq(str_trim(line), S(">>"))) return true;
+        *out = str_fmt(arena, "%.*s%.*s\n", STR_ARG(*out), STR_ARG(line));
+    }
+    s->line = first;
+    return false;
+}
+
+// A value written on one line: \n, \t and \\ are understood.
+static Str unescape(Str v, Arena *arena) {
+    char *o = arena_push(arena, v.len + 1, 1);
+    usize n = 0;
+    for (usize i = 0; i < v.len; i++) {
+        if (v.ptr[i] == '\\' && i + 1 < v.len && strchr("nt\\", v.ptr[i + 1])) {
+            char c = v.ptr[++i];
+            o[n++] = c == 'n' ? '\n' : c == 't' ? '\t' : '\\';
+        } else {
+            o[n++] = v.ptr[i];
+        }
+    }
+    return (Str){o, n};
+}
+
+// A value: the rest of the line, or a block when it is `<<`.
+static bool script_value(App *app, Script *s, Str rest, Arena *arena, Str *out) {
+    if (str_eq(str_trim(rest), S("<<"))) {
+        if (script_block(s, arena, out)) return true;
+        script_error(app, s, "a block opened with << has no >>");
+        return false;
+    }
+    *out = unescape(rest, arena);
+    return true;
+}
+
+// Text shown on one line: line breaks and tabs as \n and \t.
+static Str shown(Str v, Arena *arena) {
+    Str out = S("\"");
+    for (usize i = 0; i < v.len; i++) {
+        char c = v.ptr[i];
+        Str piece = c == '\n' ? S("\\n") : c == '\t' ? S("\\t") : (Str){&v.ptr[i], 1};
+        out = str_concat(arena, out, piece);
+    }
+    return str_concat(arena, out, S("\""));
+}
+
+// Splits off the first word of s.
+static Str first_word(Str *s) {
+    while (s->len && s->ptr[0] == ' ') *s = str_sub(*s, 1, s->len);
+    usize end = 0;
+    while (end < s->len && s->ptr[end] != ' ') end++;
+    Str w = str_sub(*s, 0, end);
+    *s = str_sub(*s, end, s->len);
+    if (s->len && s->ptr[0] == ' ') *s = str_sub(*s, 1, s->len);
+    return w;
+}
+
+// Queries that take one word after their name.
+static bool query_takes_arg(Str name) {
+    static const char *const k_with_arg[] = {"line",     "picker.item", "picker.sub",
+                                             "tree.row", "folded",      "file",
+                                             "exists",   "setting",     "binding"};
+    for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
+        if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
+    return false;
+}
+
+static void script_expect(App *app, Script *s, const char *cmd, Str rest) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    Str name = first_word(&rest);
+    Str query = name;
+    if (query_takes_arg(name)) {
+        Str arg = first_word(&rest);
+        query = str_fmt(a, "%.*s %.*s", STR_ARG(name), STR_ARG(arg));
+    }
+    Str want, got, error = {0};
+    if (!name.len) {
+        script_error(app, s, "%s: which query?", cmd);
+    } else if (!script_value(app, s, rest, a, &want)) {
+        // reported
+    } else if (!app_query(app, query, a, &got, &error)) {
+        if (str_starts_with(error, S("unknown query")))
+            script_error(app, s, "%.*s", STR_ARG(error));
+        else
+            script_failed(app, s, "%s %.*s: %.*s", cmd, STR_ARG(query), STR_ARG(error));
+    } else if (!strcmp(cmd, "expect-match")) {
+        const char *why = NULL;
+        Regex *re = regex_compile(want, 0, &why);
+        if (!re) {
+            script_error(app, s, "expect-match: bad regular expression: %s", why ? why : "?");
+        } else {
+            RegexMatch m[1];
+            if (!regex_search(re, got, 0, m, 1))
+                script_failed(app, s, "expect-match %.*s\n  pattern:  %.*s\n  actual:   %.*s",
+                              STR_ARG(query), STR_ARG(want), STR_ARG(shown(got, a)));
+            regex_free(re);
+        }
+    } else {
+        bool equal = str_eq(want, got);
+        bool negate = !strcmp(cmd, "expect-not");
+        if (equal == negate)
+            script_failed(app, s, "%s %.*s\n  expected: %s%.*s\n  actual:   %.*s", cmd,
+                          STR_ARG(query), negate ? "anything but " : "", STR_ARG(shown(want, a)),
+                          STR_ARG(shown(got, a)));
+    }
+    scratch_end(scratch);
+}
+
+// Takes the modifier words at the end of a mouse command.
+static u32 trailing_mods(Str *spec) {
+    u32 mods = 0;
+    for (;;) {
+        Str t = str_trim(*spec);
+        usize sp = t.len;
+        while (sp > 0 && t.ptr[sp - 1] != ' ') sp--;
+        Str word = str_sub(t, sp, t.len);
+        u32 m = str_eq(word, S("shift"))  ? MOD_SHIFT
+                : str_eq(word, S("alt"))  ? MOD_ALT
+                : str_eq(word, S("ctrl")) ? MOD_CTRL
+#ifdef __APPLE__
+                : str_eq(word, S("cmd")) ? MOD_SUPER
+#else
+                : str_eq(word, S("cmd")) ? MOD_CTRL
+#endif
+                                         : 0;
+        if (!m || sp == 0) {
+            *spec = t;
+            return mods;
+        }
+        mods |= m;
+        *spec = str_sub(t, 0, sp);
+    }
+}
+
+// Splits "A word B" at the keyword, outside quotes.
+static bool split_at(Str s, const char *word, Str *a, Str *b) {
+    usize n = strlen(word);
+    bool quoted = false;
+    for (usize i = 0; i + n + 2 <= s.len; i++) {
+        if (s.ptr[i] == '"') quoted = !quoted;
+        if (quoted || s.ptr[i] != ' ' || memcmp(s.ptr + i + 1, word, n) || s.ptr[i + 1 + n] != ' ')
+            continue;
+        *a = str_sub(s, 0, i);
+        *b = str_sub(s, i + n + 2, s.len);
+        return true;
+    }
+    return false;
+}
+
+static bool script_target(App *app, Script *s, Str spec, f32 *x, f32 *y) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str error;
+    bool ok = app_target(app, spec, x, y, scratch.arena, &error);
+    if (!ok) script_failed(app, s, "%.*s", STR_ARG(error));
+    scratch_end(scratch);
+    return ok;
+}
+
+static bool starts_with_number(Str s) {
+    s = str_trim(s);
+    return s.len && (isdigit((u8)s.ptr[0]) || (s.ptr[0] == '-' && s.len > 1));
+}
+
+// click, double-click, triple-click, middle-click, rclick and hover on a target.
+static void script_click_target(App *app, Script *s, const char *cmd, Str spec) {
+    u32 mods = trailing_mods(&spec);
+    f32 x, y;
+    if (!script_target(app, s, spec, &x, &y)) return;
+    if (!strcmp(cmd, "hover")) {
+        script_mouse_px(app, EV_MOUSE_MOVE, x, y, 0, 0, mods);
+        return;
+    }
+    u32 button = !strcmp(cmd, "middle-click") ? 2 : !strcmp(cmd, "rclick") ? 3 : 1;
+    u32 clicks = !strcmp(cmd, "double-click") ? 2 : !strcmp(cmd, "triple-click") ? 3 : 1;
+    script_mouse_px(app, EV_MOUSE_MOVE, x, y, 0, 0, 0);
+    // A double click is two clicks, the second counted as such, as the system sends them.
+    for (u32 n = 1; n <= clicks; n++) {
+        script_mouse_px(app, EV_MOUSE_DOWN, x, y, button, n, mods);
+        script_mouse_px(app, EV_MOUSE_UP, x, y, button, n, mods);
+    }
+}
+
+static void script_drag_target(App *app, Script *s, Str spec) {
+    u32 mods = trailing_mods(&spec);
+    Str from, to;
+    f32 x1, y1, x2, y2;
+    if (split_at(spec, "to", &from, &to)) {
+        if (!script_target(app, s, from, &x1, &y1) || !script_target(app, s, to, &x2, &y2)) return;
+    } else if (split_at(spec, "by", &from, &to)) {
+        f32 dx = 0, dy = 0;
+        char buf[64];
+        snprintf(buf, sizeof buf, "%.*s", STR_ARG(to));
+        if (sscanf(buf, "%f %f", &dx, &dy) != 2) {
+            script_error(app, s, "drag: write \"drag TARGET by DX DY\"");
+            return;
+        }
+        if (!script_target(app, s, from, &x1, &y1)) return;
+        x2 = x1 + dx * app->scale, y2 = y1 + dy * app->scale;
+    } else {
+        script_error(app, s, "drag: write \"drag TARGET to TARGET\" or \"drag TARGET by DX DY\"");
+        return;
+    }
+    script_mouse_px(app, EV_MOUSE_MOVE, x1, y1, 0, 0, 0);
+    script_mouse_px(app, EV_MOUSE_DOWN, x1, y1, 1, 1, mods);
+    for (int i = 1; i <= 4; i++)
+        script_mouse_px(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
+                        y1 + (y2 - y1) * (f32)i / 4, 1, 1, mods);
+    script_mouse_px(app, EV_MOUSE_UP, x2, y2, 1, 1, mods);
+}
+
+static void script_scroll_target(App *app, Script *s, Str spec) {
+    Str where, by;
+    f32 dx = 0, dy = 0, x, y;
+    char buf[64];
+    if (!split_at(spec, "by", &where, &by)) {
+        script_error(app, s, "scroll: write \"scroll TARGET by DX DY\"");
+        return;
+    }
+    snprintf(buf, sizeof buf, "%.*s", STR_ARG(by));
+    if (sscanf(buf, "%f %f", &dx, &dy) != 2) {
+        script_error(app, s, "scroll: write \"scroll TARGET by DX DY\"");
+        return;
+    }
+    if (!script_target(app, s, where, &x, &y)) return;
+    Event ev = {.kind = EV_SCROLL,
+                .x = x,
+                .y = y,
+                .scroll_x = dx * app->scale,
+                .scroll_y = dy * app->scale,
+                .scroll_precise = true};
+    handle_event(app, &ev);
+}
+
+// disk-*: the project changed outside the editor. The editor hears of it as from its watcher.
+static void script_disk(App *app, Script *s, const char *cmd, Str rest) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    Str rel = first_word(&rest);
+    char *path = str_cstr(a, str_fmt(a, "%s/%.*s", app->root, STR_ARG(rel)));
+    bool ok = rel.len > 0;
+    if (!ok) {
+        script_error(app, s, "%s: which path?", cmd);
+    } else if (!strcmp(cmd, "disk-write") || !strcmp(cmd, "disk-append")) {
+        Str text, before = S("");
+        if (!script_value(app, s, rest, a, &text)) {
+            ok = false;
+        } else {
+            if (cmd[5] == 'a' && !os_read_file(a, path, &before)) before = S("");
+            ok = os_write_file(path, str_concat(a, before, text));
+        }
+    } else if (!strcmp(cmd, "disk-delete")) {
+        ok = remove(path) == 0;
+    } else if (!strcmp(cmd, "disk-mkdir")) {
+        ok = os_make_dir(path);
+    } else if (!strcmp(cmd, "disk-rename")) {
+        Str to = first_word(&rest);
+        ok =
+            to.len && rename(path, str_cstr(a, str_fmt(a, "%s/%.*s", app->root, STR_ARG(to)))) == 0;
+    } else if (!strcmp(cmd, "disk-touch")) {
+        // Written again as it is: a new modification time, the same text.
+        Str text;
+        ok = os_read_file(a, path, &text) && os_write_file(path, text);
+    }
+    if (!ok && s->active) script_failed(app, s, "%s %.*s: %s", cmd, STR_ARG(rel), strerror(errno));
+    atomic_store(&app->fs_changed, true);
+    scratch_end(scratch);
+}
+
 // Runs the next command. Returns false when the script is finished.
 static bool script_step(App *app, Script *s) {
     for (;;) {
-        if (!s->text[s->pos]) return false;
-        char *line = s->text + s->pos;
-        char *end = strchr(line, '\n');
-        usize len = end ? (usize)(end - line) : strlen(line);
-        s->pos += len + (end ? 1 : 0);
+        Str whole;
+        if (!script_line(s, &whole)) return false;
         char buf[1024];
-        snprintf(buf, sizeof buf, "%.*s", (int)MIN(len, sizeof buf - 1), line);
+        snprintf(buf, sizeof buf, "%.*s", (int)MIN(whole.len, sizeof buf - 1), whole.ptr);
         char *cmd = buf;
         while (*cmd == ' ') cmd++;
         if (!*cmd || *cmd == '#') continue;
@@ -803,6 +1210,9 @@ static bool script_step(App *app, Script *s) {
             *arg++ = 0;
         else
             arg = cmd + strlen(cmd);
+        Str rest = str_from_cstr(arg);
+        bool settles = s->test && !s->no_settle;
+        s->no_settle = false;
 
         if (!strcmp(cmd, "key")) {
             // "key cmd-shift-7 /": the second word is the character the key makes with Shift
@@ -816,7 +1226,7 @@ static bool script_step(App *app, Script *s) {
             if (script_key(arg, &ev.mods, &ev.key))
                 handle_event(app, &ev);
             else
-                fprintf(stderr, "script: bad key \"%s\"\n", arg);
+                script_error(app, s, "bad key \"%s\"", arg);
         } else if (!strcmp(cmd, "text") || !strcmp(cmd, "text-file")) {
             Event ev = {.kind = EV_TEXT};
             char line_of_file[sizeof ev.text] = "";
@@ -856,14 +1266,14 @@ static bool script_step(App *app, Script *s) {
                 }
                 i = next;
             }
-        } else if (!strcmp(cmd, "click")) {
+        } else if (!strcmp(cmd, "click") && starts_with_number(rest)) {
             f32 x = 0, y = 0;
             int n = 1;
             char mods[64] = "";
             sscanf(arg, "%f %f %d %63s", &x, &y, &n, mods);
             script_mouse(app, EV_MOUSE_DOWN, x, y, (u32)MAX(n, 1), parse_mods(mods));
             script_mouse(app, EV_MOUSE_UP, x, y, (u32)MAX(n, 1), 0);
-        } else if (!strcmp(cmd, "drag")) {
+        } else if (!strcmp(cmd, "drag") && starts_with_number(rest)) {
             f32 x1 = 0, y1 = 0, x2 = 0, y2 = 0;
             char mods[64] = "";
             sscanf(arg, "%f %f %f %f %63s", &x1, &y1, &x2, &y2, mods);
@@ -872,7 +1282,7 @@ static bool script_step(App *app, Script *s) {
                 script_mouse(app, EV_MOUSE_MOVE, x1 + (x2 - x1) * (f32)i / 4,
                              y1 + (y2 - y1) * (f32)i / 4, 1, 0);
             script_mouse(app, EV_MOUSE_UP, x2, y2, 1, parse_mods(mods));
-        } else if (!strcmp(cmd, "rclick")) {
+        } else if (!strcmp(cmd, "rclick") && starts_with_number(rest)) {
             f32 x = 0, y = 0;
             sscanf(arg, "%f %f", &x, &y);
             Event ev = {
@@ -880,13 +1290,11 @@ static bool script_step(App *app, Script *s) {
             handle_event(app, &ev);
             ev.kind = EV_MOUSE_UP;
             handle_event(app, &ev);
-        } else if (!strcmp(cmd, "menu")) {
-            menus_click(app, arg);
-        } else if (!strcmp(cmd, "move")) {
+        } else if (!strcmp(cmd, "move") && starts_with_number(rest)) {
             f32 x = 0, y = 0;
             sscanf(arg, "%f %f", &x, &y);
             script_mouse(app, EV_MOUSE_MOVE, x, y, 0, 0);
-        } else if (!strcmp(cmd, "scroll")) {
+        } else if (!strcmp(cmd, "scroll") && starts_with_number(rest)) {
             f32 x = 0, y = 0, dy = 0, dx = 0; // sideways when a fourth number is given
             sscanf(arg, "%f %f %f %f", &x, &y, &dy, &dx);
             Event ev = {.kind = EV_SCROLL,
@@ -896,10 +1304,85 @@ static bool script_step(App *app, Script *s) {
                         .scroll_y = dy * app->scale,
                         .scroll_precise = true};
             handle_event(app, &ev);
+        } else if (!strcmp(cmd, "click") || !strcmp(cmd, "double-click") ||
+                   !strcmp(cmd, "triple-click") || !strcmp(cmd, "middle-click") ||
+                   !strcmp(cmd, "rclick") || !strcmp(cmd, "hover")) {
+            script_click_target(app, s, cmd, rest);
+        } else if (!strcmp(cmd, "drag")) {
+            script_drag_target(app, s, rest);
+        } else if (!strcmp(cmd, "scroll")) {
+            script_scroll_target(app, s, rest);
+        } else if (!strcmp(cmd, "menu")) {
+            menus_click(app, arg);
         } else if (!strcmp(cmd, "action")) {
-            app_run_action(app, arg);
+            if (!app_action_exists(arg) && !strchr(arg, ':'))
+                script_error(app, s, "unknown action \"%s\"", arg);
+            else
+                app_run_action(app, arg);
         } else if (!strcmp(cmd, "wait")) {
-            s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
+            if (s->test)
+                script_error(app, s, "a test does not wait for real time: use advance or settle");
+            else
+                s->wait_until_ns = app->now_ns + (u64)atoi(arg) * 1000000ull;
+        } else if (!strcmp(cmd, "advance")) {
+            char *end;
+            long ms = strtol(arg, &end, 10);
+            if (!s->test)
+                script_error(app, s, "advance: only a test (--test) has a controlled clock");
+            else if (end == arg || *end || ms < 0)
+                script_error(app, s, "advance: give milliseconds");
+            else
+                app->now_ns += (u64)ms * 1000000ull;
+        } else if (!strcmp(cmd, "settle")) {
+            settles = true;
+        } else if (!strcmp(cmd, "nosettle")) {
+            s->no_settle = true;
+            settles = false;
+        } else if (!strcmp(cmd, "expect") || !strcmp(cmd, "expect-not") ||
+                   !strcmp(cmd, "expect-match")) {
+            script_expect(app, s, cmd, rest);
+        } else if (!strcmp(cmd, "expect-visible") || !strcmp(cmd, "expect-hidden")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            f32 x, y;
+            Str error;
+            bool seen = app_target(app, rest, &x, &y, scratch.arena, &error);
+            if (seen && !strcmp(cmd, "expect-hidden"))
+                script_failed(app, s, "%s %s: it is on screen", cmd, arg);
+            else if (!seen && !strcmp(cmd, "expect-visible"))
+                script_failed(app, s, "%s: %.*s", cmd, STR_ARG(error));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "dump")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            Str dump = app_query_dump(app, scratch.arena);
+            if (*arg)
+                os_write_file(arg, dump);
+            else
+                printf("%.*s", STR_ARG(dump));
+            scratch_end(scratch);
+        } else if (!strncmp(cmd, "disk-", 5) &&
+                   (!strcmp(cmd + 5, "write") || !strcmp(cmd + 5, "append") ||
+                    !strcmp(cmd + 5, "delete") || !strcmp(cmd + 5, "mkdir") ||
+                    !strcmp(cmd + 5, "rename") || !strcmp(cmd + 5, "touch"))) {
+            // A block's lines come from the script itself, past this line.
+            script_disk(app, s, cmd, str_from_cstr(arg));
+        } else if (!strcmp(cmd, "clipboard-image")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            Str bytes;
+            char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", app->root, arg));
+            if (*arg && os_read_file(scratch.arena, path, &bytes))
+                clipboard_set_private_image(bytes);
+            else
+                script_error(app, s, "clipboard-image: cannot read %s", arg);
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "restart")) {
+            app_restart_workspace(app);
+        } else if (!strcmp(cmd, "wait-file")) {
+            if (s->test) {
+                script_error(app, s, "a test does not wait for real time: use advance or settle");
+            } else {
+                snprintf(s->wait_file, sizeof s->wait_file, "%s", arg);
+                s->expect_until_ns = os_now_ns() + 120000000000ull;
+            }
         } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
                    !strcmp(cmd, "wait-voice")) {
@@ -913,7 +1396,7 @@ static bool script_step(App *app, Script *s) {
                 *p = '\n';
                 memmove(p + 1, p + 2, strlen(p + 2) + 1);
             }
-            s->wait_until_ns = app->now_ns + 20000000000ull;
+            s->expect_until_ns = os_now_ns() + 20000000000ull;
         } else if (!strcmp(cmd, "debug-state")) {
             ArenaMark scratch = scratch_begin(NULL);
             os_write_file(arg, debug_state_text(app, scratch.arena));
@@ -942,12 +1425,122 @@ static bool script_step(App *app, Script *s) {
             snprintf(s->shot, sizeof s->shot, "%s", arg);
         } else if (!strcmp(cmd, "quit")) {
             app->quit = true;
+            s->active = false;
+            settles = false;
         } else {
-            fprintf(stderr, "script: unknown command \"%s\"\n", cmd);
+            script_error(app, s, "unknown command \"%s\"", cmd);
         }
+        if (settles && s->active) settle(s);
         app->dirty = true;
         return true;
     }
+}
+
+// --- application tests ------------------------------------------------------------
+// `wye --test FILE PROJECT` runs a test: a header that sets the stage, a line `---`, then
+// the commands of a script. The header (docs/TESTING_PROMPT.md, T3):
+//
+//   project NAME           the fixture tests/app/fixtures/NAME, copied by the runner
+//   tags WORD...           for the runner: slow, visual, macos, needs-emoji-font...
+//   exits N                for the runner: the exit status that passes (tests of the harness)
+//   settings JSON | <<     written as settings.json of WYE_CONFIG_DIR before starting
+//   keymap JSON | <<       likewise keymap.json
+//   open PATH              a file of the project opened before the first command
+//   window W H             the window's size in points (1200 800 when not given)
+//   watcher                the real file watchers run (a test otherwise has none)
+//   git                    for the runner: the project is made a git repository
+//   model                  the agent talks to the scripted model whose address the runner
+//                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address
+
+typedef struct TestSetup {
+    int width, height;
+    char open[8][512];
+    u32 open_count;
+} TestSetup;
+
+// Reads the header; false (after saying why) when it is malformed.
+static bool test_header(Script *s, Options *opt, TestSetup *setup) {
+    setup->width = 1200, setup->height = 800;
+    const char *config = getenv("WYE_CONFIG_DIR");
+    if (!config || !*config) {
+        fprintf(stderr, "%s: a test needs WYE_CONFIG_DIR, a throwaway folder\n", s->file);
+        return false;
+    }
+    os_make_dir(config);
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    bool ok = true, ended = false, model = false, settings = false;
+    const char *model_url = getenv("WYE_TEST_MODEL");
+    Str line;
+    while (ok && !ended && script_line(s, &line)) {
+        Str rest = str_trim(line);
+        if (!rest.len || rest.ptr[0] == '#') continue;
+        Str word = first_word(&rest);
+        if (str_eq(word, S("---"))) {
+            ended = true;
+        } else if (str_eq(word, S("project")) || str_eq(word, S("tags")) ||
+                   str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash"))) {
+            // the runner's
+        } else if (str_eq(word, S("model"))) {
+            if (!model_url || !*model_url) {
+                fprintf(stderr,
+                        "%s:%u: \"model\" needs WYE_TEST_MODEL, the address of "
+                        "tests/fake_model (wye_app_test starts it)\n",
+                        s->file, s->line);
+                ok = false;
+            }
+            model = true;
+        } else if (str_eq(word, S("settings")) || str_eq(word, S("keymap"))) {
+            Str json = rest;
+            if (str_eq(str_trim(rest), S("<<")) && !script_block(s, a, &json)) {
+                fprintf(stderr, "%s:%u: a block opened with << has no >>\n", s->file, s->line);
+                ok = false;
+            }
+            const char *name = str_eq(word, S("settings")) ? "settings.json" : "keymap.json";
+            settings |= str_eq(word, S("settings"));
+            // The scripted model's address, which only the run knows.
+            for (usize at; model_url && (at = str_find(json, S("@MODEL@"))) != STR_NPOS;)
+                json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, model_url,
+                               (int)(json.len - at - 7), json.ptr + at + 7);
+            if (ok && !os_write_file(str_cstr(a, str_fmt(a, "%s/%s", config, name)), json)) {
+                fprintf(stderr, "%s:%u: cannot write %s\n", s->file, s->line, name);
+                ok = false;
+            }
+        } else if (str_eq(word, S("open")) && rest.len && setup->open_count < 8) {
+            snprintf(setup->open[setup->open_count++], sizeof setup->open[0], "%.*s",
+                     STR_ARG(rest));
+        } else if (str_eq(word, S("window"))) {
+            char buf[64];
+            snprintf(buf, sizeof buf, "%.*s", STR_ARG(rest));
+            if (sscanf(buf, "%d %d", &setup->width, &setup->height) != 2 || setup->width < 200 ||
+                setup->height < 150) {
+                fprintf(stderr, "%s:%u: write \"window WIDTH HEIGHT\"\n", s->file, s->line);
+                ok = false;
+            }
+        } else if (str_eq(word, S("watcher"))) {
+            opt->watch = true;
+        } else {
+            fprintf(stderr, "%s:%u: unknown header line \"%.*s\"\n", s->file, s->line,
+                    STR_ARG(word));
+            ok = false;
+        }
+    }
+    if (ok && !ended) {
+        fprintf(stderr, "%s: the header must end with a line \"---\"\n", s->file);
+        ok = false;
+    }
+    if (ok && model) {
+        // Not a key: the scripted model checks that one is sent, never what it is.
+        setenv("ANTHROPIC_API_KEY", "test-key", 1);
+        Str json = str_fmt(a, "{ \"ai\": { \"base_url\": \"%s\" } }\n", model_url);
+        if (!settings &&
+            !os_write_file(str_cstr(a, str_fmt(a, "%s/settings.json", config)), json)) {
+            fprintf(stderr, "%s: cannot write settings.json\n", s->file);
+            ok = false;
+        }
+    }
+    scratch_end(scratch);
+    return ok;
 }
 
 static void save_screenshot(App *app, const char *path) {
@@ -1022,6 +1615,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->screenshot = argv[++i];
         else if (!strcmp(a, "--script") && has_value)
             opt->script = argv[++i];
+        else if (!strcmp(a, "--test") && has_value)
+            opt->script = opt->test = argv[++i], opt->hidden = true;
         else if (!strcmp(a, "--host") && has_value)
             opt->host = argv[++i];
         else if (!strcmp(a, "--join") && has_value)
@@ -1052,8 +1647,9 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
                     "           [--continuous] [--no-vsync] [--bench SECONDS] [--screenshot PATH]\n"
-                    "           [--script FILE] [--host SOCKET] [--join SOCKET] [--no-lsp] [file "
-                    "or folder]\n");
+                    "           [--script FILE] [--test FILE] [--host SOCKET] [--join SOCKET] "
+                    "[--no-lsp]\n"
+                    "           [file or folder]\n");
             return false;
         } else
             opt->path = a;
@@ -1063,6 +1659,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
 }
 
 int main(int argc, char **argv) {
+    // wye ctl ...: a client of a running Wye's control socket; nothing else starts.
+    if (argc >= 2 && !strcmp(argv[1], "ctl")) return control_main(argc - 2, argv + 2);
     // wye --write-icon PATH SIZE: export the logo as a PNG (used to build Wye.app).
     if (argc == 4 && !strcmp(argv[1], "--write-icon")) {
         int size = CLAMP(atoi(argv[3]), 16, 2048);
@@ -1084,9 +1682,27 @@ int main(int argc, char **argv) {
     if (app.opt.bench_seconds > 0 || app.opt.screenshot) app.opt.no_session = true;
     if (app.opt.bench_seconds > 0 && !app.opt.bench_lsp) app.opt.no_lsp = true;
 
+    Script script = {.file = app.opt.script, .test = app.opt.test != NULL};
+    if (app.opt.script) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str text;
+        if (os_read_file(scratch.arena, app.opt.script, &text)) {
+            script.text = malloc(text.len + 1);
+            memcpy(script.text, text.ptr, text.len);
+            script.text[text.len] = 0;
+            script.active = true;
+        } else {
+            fprintf(stderr, "wye: cannot read script %s\n", app.opt.script);
+        }
+        scratch_end(scratch);
+        if (script.test && !script.active) return 2;
+    }
+    TestSetup setup = {.width = 1200, .height = 800};
+    if (script.test && !test_header(&script, &app.opt, &setup)) return 2;
+
     app.window = window_open((WindowOptions){.title = "Wye",
-                                             .width = 1200,
-                                             .height = 800,
+                                             .width = setup.width,
+                                             .height = setup.height,
                                              .hidden = app.opt.hidden,
                                              .vsync = !app.opt.no_vsync});
     if (!app.window) return 1;
@@ -1110,20 +1726,18 @@ int main(int argc, char **argv) {
         return 1;
     }
 
-    Script script = {0};
-    if (app.opt.script) {
-        ArenaMark scratch = scratch_begin(NULL);
-        Str text;
-        if (os_read_file(scratch.arena, app.opt.script, &text)) {
-            script.text = malloc(text.len + 1);
-            memcpy(script.text, text.ptr, text.len);
-            script.text[text.len] = 0;
-            script.active = true;
-        } else {
-            fprintf(stderr, "wye: cannot read script %s\n", app.opt.script);
+    for (u32 i = 0; i < setup.open_count; i++) {
+        char *abs = app_absolute_path(&app, setup.open[i]);
+        Tab *opened = app_open_path(&app, abs);
+        free(abs);
+        if (!opened) {
+            fprintf(stderr, "%s: cannot open %s\n", script.file, setup.open[i]);
+            return 2;
         }
-        scratch_end(scratch);
+        app.focus = FOCUS_EDITOR;
     }
+    // A test starts once the project is scanned and the first frame drawn.
+    if (script.test) settle(&script);
 
     f32 refresh_hz = window_refresh_rate(app.window);
     bool bench = app.opt.bench_seconds > 0;
@@ -1136,6 +1750,7 @@ int main(int argc, char **argv) {
     u64 bench_start = 0;
     u32 frames = 0;
     u64 last_frame_start = os_now_ns();
+    u64 last_frame_clock = app.now_ns; // the controlled clock of a test, at the last frame
     bool animating = false;
 
     while (!app.quit) {
@@ -1147,13 +1762,16 @@ int main(int argc, char **argv) {
         if (!busy) {
             tel_set_activity("waiting for input");
             tel_main_idle();
-            if (window_wait(app.window, &ev,
-                            containers_wait_ms(
-                                &app, agent_wait_ms(
-                                          &app, voice_wait_ms(
-                                                    &app, predict_wait_ms(
-                                                              &app, app.peer.buf ? 100 : 265)))))) {
-                app.now_ns = os_now_ns();
+            if (window_wait(
+                    app.window, &ev,
+                    containers_wait_ms(
+                        &app,
+                        control_wait_ms(
+                            &app, agent_wait_ms(
+                                      &app, voice_wait_ms(
+                                                &app, predict_wait_ms(
+                                                          &app, app.peer.buf ? 100 : 265))))))) {
+                if (!script.test) app.now_ns = os_now_ns();
                 handle_event(&app, &ev);
             } else {
                 app.dirty = true; // blink
@@ -1161,11 +1779,18 @@ int main(int argc, char **argv) {
             tel_main_busy();
         }
         tel_set_activity("input");
-        app.now_ns = os_now_ns();
+        // A test's clock moves only when it says so (advance) or an animation runs.
+        if (!script.test) app.now_ns = os_now_ns();
         while (window_poll(app.window, &ev)) handle_event(&app, &ev);
         pool_run_main(app.pool);
-        if (script.active && !script_waits(&app, &script) && !script_step(&app, &script))
+        if (script.active && !script_waits(&app, &script, animating) &&
+            !script_step(&app, &script)) {
             script.active = false;
+            if (script.test) {
+                script.line++;
+                script_error(&app, &script, "the test ended without \"quit\"");
+            }
+        }
         // In the typing benchmark the tick runs after the keystroke, inside the
         // timed frame, as it does after a real key event.
         tel_set_activity("tick");
@@ -1178,8 +1803,13 @@ int main(int argc, char **argv) {
         tel_set_activity("frame");
 
         u64 frame_start = os_now_ns();
-        app.now_ns = frame_start;
         f64 dt = (f64)(frame_start - last_frame_start) / 1e9;
+        if (script.test) {
+            dt = (f64)(app.now_ns - last_frame_clock) / 1e9;
+            last_frame_clock = app.now_ns;
+        } else {
+            app.now_ns = frame_start;
+        }
         if (dt > 0.1) dt = 0.1; // after sleeping, do not jump
         FontMetrics m = fontset_metrics(app.fonts);
 
@@ -1271,5 +1901,5 @@ int main(int argc, char **argv) {
     fontset_free(app.fonts);
     gfx_free(app.renderer);
     window_close(app.window);
-    return 0;
+    return g_exit_status;
 }

@@ -1,0 +1,6 @@
+# A test that ends without quit is malformed: status 2, so a truncated test cannot pass.
+project basic
+open a.txt
+exits 2
+---
+expect line 1 line one

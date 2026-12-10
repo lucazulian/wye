@@ -1,0 +1,15 @@
+# A cursor added below types on both lines.
+project basic
+open a.txt
+---
+key alt-cmd-down
+expect cursors 2
+text >
+expect text <<
+>line one
+>line two
+line three
+>>
+key escape
+expect cursors 1
+quit

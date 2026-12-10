@@ -1,0 +1,12 @@
+# The command palette lists actions with their keys and runs the one chosen.
+project basic
+open a.txt
+---
+key cmd-shift-p
+text split right
+expect-match picker.item 1 [Ss]plit [Rr]ight
+key enter
+expect panes 2
+expect layout row(tabs:1, tabs:1)
+expect binding split-right cmd-\\
+quit

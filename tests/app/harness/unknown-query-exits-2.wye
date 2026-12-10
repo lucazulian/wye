@@ -1,0 +1,7 @@
+# An unknown query is a malformed test, not a failed one.
+project basic
+open a.txt
+exits 2
+---
+expect no-such-query x
+quit

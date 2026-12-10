@@ -326,6 +326,29 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | New Terminal | `new-terminal` | `cmd-t` |
 | Open in Terminal | `open-in-terminal` |  |
 
+### Agent
+
+| Item | Action | Key on macOS |
+| --- | --- | --- |
+| Agent Panel | `agent-panel` | `cmd-shift-a` |
+| New Thread | `agent-new-thread` |  |
+| New Thread in Worktree… | `agent-new-worktree-thread` |  |
+| Threads… | `agent-threads` |  |
+| Next Thread Needing You | `agent-next-attention` | `alt-cmd-a` |
+| Rename Thread… | `agent-rename-thread` |  |
+| Copy Thread | `agent-copy-thread` |  |
+| Close Thread | `agent-close-thread` |  |
+| Delete Thread… | `agent-delete-thread` |  |
+| Open Worktree in New Window | `agent-open-worktree` |  |
+| Permission Mode… | `agent-permission-mode` |  |
+| Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
+| Let Agents Run Commands Here… | `agent-trust-folder` |  |
+| Review Agent Changes | `agent-review-changes` |  |
+| Accept All Changes | `agent-accept-all` |  |
+| Reject All Changes | `agent-reject-all` |  |
+
+See [Agent threads](agent-threads.md).
+
 ### Database
 
 | Item | Action | Key on macOS |
@@ -448,9 +471,14 @@ is where the action is in the menu bar, when it is there.
 | `agent-add-selection` |  |  | Adds the selection to the agent thread |
 | `agent-add-tree-file` |  |  | Adds the file selected in the file tree to the agent thread |
 | `agent-choose-model` |  |  | Chooses the agent's model |
-| `agent-close-thread` |  |  | Closes the current agent thread |
-| `agent-new-thread` |  |  | Starts a new agent thread |
+| `agent-close-thread` |  | Agent > Close Thread | Closes the current agent thread; it is kept and can be opened again |
+| `agent-delete-thread` |  | Agent > Delete Thread… | Deletes the current agent thread, after asking |
+| `agent-new-thread` |  | Agent > New Thread | Starts a new agent thread |
+| `agent-new-worktree-thread` |  | Agent > New Thread in Worktree… | Starts an agent thread in a git worktree of its own (asks its name) |
+| `agent-next-attention` | `alt-cmd-a` | Agent > Next Thread Needing You | Shows the next agent thread that asks, failed or finished |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
+| `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
+| `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
 | `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
 | `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |
@@ -467,6 +495,9 @@ is where the action is in the menu bar, when it is there.
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
 | `agent-stop` | `ctrl-c` |  | Stops the agent |
+| `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
+| `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
+| `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |
 | `close-all-tabs` |  | File > Close All Tabs | Closes every tab of the pane |
@@ -598,7 +629,7 @@ is where the action is in the menu bar, when it is there.
 | `git-show-change` | `cmd-'` | Git > Show Change | Shows the old text of the changed block |
 | `git-stage-all` | `cmd-y` | Git > Stage All | Stages every change |
 | `git-stage-hunk` | `cmd-y` | Git > Stage Change | Stages the changed block at the cursor |
-| `git-switch-branch` |  | Git > Switch Branch… | Switches to another branch (asks which) |
+| `git-switch-branch` |  | Git > Switch Branch… | Switches to another branch (asks which), creates one, or applies a stash |
 | `git-toggle-staged` | `space` |  | Stages or unstages the selected file |
 | `git-unstage-all` | `cmd-shift-y` |  | Unstages every change |
 | `git-unstage-hunk` | `cmd-shift-y` | Git > Unstage Change | Unstages the changed block at the cursor |
@@ -697,7 +728,9 @@ is where the action is in the menu bar, when it is there.
 | `paste` | `cmd-v` | Edit > Paste | Pastes |
 | `picker-confirm` | `enter` |  | Chooses the selected item of the picker |
 | `picker-next` | `down`, `ctrl-n` |  | Selects the next item of the picker |
+| `picker-next-tab` | `tab` |  | Shows the next tab of a picker that has tabs (the branch picker) |
 | `picker-previous` | `up`, `ctrl-p` |  | Selects the previous item of the picker |
+| `picker-previous-tab` | `shift-tab` |  | Shows the previous tab of a picker that has tabs |
 | `pin-tab` |  | View > Editor Layout > Pin or Unpin Tab | Pins or unpins the tab |
 | `prediction-accept` | `tab`, `alt-tab`, `alt-l` | Edit > Edit Predictions > Accept | Accepts the edit prediction |
 | `prediction-accept-line` | `ctrl-cmd-down` | Edit > Edit Predictions > Accept Line | Accepts the edit prediction up to the end of its line |

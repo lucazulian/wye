@@ -158,8 +158,8 @@ TEST(telemetry_snapshot_round_trip) {
             CHECK(!memcmp(x->recent, y->recent, x->recent_count * sizeof(f32)));
         }
         if (b->event_count)
-            CHECK(!strcmp(b->events[0].text, a->events[0].text) &&
-                  b->events[0].level == TEL_WARN && b->events[0].group == TEL_LSP);
+            CHECK(!strcmp(b->events[0].text, a->events[0].text) && b->events[0].level == TEL_WARN &&
+                  b->events[0].group == TEL_LSP);
         // Encoding it again gives the same text.
         CHECK_STR(tel_snapshot_encode(scratch.arena, b), json);
     }

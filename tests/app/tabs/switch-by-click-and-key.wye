@@ -1,0 +1,12 @@
+# Tabs switch by a click on them and by key.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+click tab "a.txt"
+expect tab a.txt
+key cmd-shift-]
+expect tab b.txt
+quit

@@ -1,0 +1,29 @@
+# In plan mode the agent is offered no tool that changes anything, and its edits are refused.
+project lines
+model
+---
+action agent-panel
+action agent-toggle-plan-mode
+expect agent.mode plan
+expect-match status ^plan mode
+text which tools
+key enter
+expect agent.last tools: list_files,read_file,search
+text edit three
+key enter
+expect agent.last An edit failed.
+expect agent.changes 
+# Out of plan mode, chosen from the list of modes.
+action agent-permission-mode
+expect picker Permission mode of this thread...
+expect picker.item 3 Plan: read, change nothing, answer with a plan  ✓
+click picker 1
+expect agent.mode ask
+text which tools
+key enter
+expect agent.last tools: list_files,read_file,search,edit_file,write_file
+# The mode is the thread's: it is kept with it.
+action agent-toggle-plan-mode
+restart
+expect agent.mode plan
+quit

@@ -41,8 +41,8 @@
 
 typedef struct LayoutCard {
     u32 box;
-    bool fixed;   // keep at (x, y)
-    f32 x, y;     // relative to the box's content origin, when fixed
+    bool fixed; // keep at (x, y)
+    f32 x, y;   // relative to the box's content origin, when fixed
 } LayoutCard;
 
 typedef struct LayoutEdge {
@@ -73,9 +73,9 @@ typedef struct LayoutRoute {
 } LayoutRoute;
 
 typedef struct LayoutResult {
-    LayoutRect *boxes; // box_count, absolute
-    LayoutRect *cards; // card_count, absolute
-    LayoutRect content; // what everything covers
+    LayoutRect *boxes;   // box_count, absolute
+    LayoutRect *cards;   // card_count, absolute
+    LayoutRect content;  // what everything covers
     LayoutRoute *routes; // edge_count; count 0 for an edge from a card to itself or dropped
     LayoutPoint *points;
     u32 point_count;

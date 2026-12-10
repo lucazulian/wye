@@ -1,0 +1,15 @@
+# The harness: queries answer, a value block compares, the clock is controlled.
+project basic
+open a.txt
+---
+expect text <<
+line one
+line two
+line three
+>>
+expect exists a.txt true
+expect exists nothing.txt false
+expect-match status ^$
+advance 5000
+expect focus editor
+quit

@@ -18,6 +18,7 @@ the Docker socket gives root on the machine.
 | Where | What |
 | --- | --- |
 | View > Containers, Containers > Show Containers, the palette (`containers-show`) | Opens the tab, or brings the open one forward (one per window) |
+| The container icon on the left of the status bar | The same; it is in the accent color while the tab is in front |
 | The `31/34 containers` item of the status bar | The same; it appears once the tab has been opened |
 
 ## Where Docker is found

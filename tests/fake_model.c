@@ -6,7 +6,8 @@
 //
 // It prints "PORT n" and serves until its stdin closes (--stay: until killed).
 // What it answers depends on what the last message of the person says:
-// "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp",
+// "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp", "which tools",
+// "run inside", "run outside",
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
 // "hang", "slow", "markdown". Requests are checked, and one that the real service would
 // refuse is refused here with a 400 that says why.
@@ -427,6 +428,36 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         message_start(&b);
         text_block(&b, &index, "Hello, w\xC3\xB6rld \xE2\x9C\x93");
         message_end(&b, "end_turn");
+    } else if (has(said, "which tools")) {
+        // The names of the tools it was offered, in their order.
+        Str names = S("");
+        const JsonValue *tools = json_get(req, "tools");
+        for (u32 i = 0; tools && tools->type == JSON_ARRAY && i < tools->item_count; i++)
+            names = str_fmt(scratch.arena, "%.*s%s%.*s", STR_ARG(names), i ? "," : "",
+                            STR_ARG(json_str(json_get(tools->items[i], "name"), S(""))));
+        message_start(&b);
+        text_block(&b, &index,
+                   str_cstr(scratch.arena, str_fmt(scratch.arena, "tools: %.*s", STR_ARG(names))));
+        message_end(&b, "end_turn");
+    } else if (has(said, "run inside") || has(said, "run outside")) {
+        // A command that writes in the project, or one that tries to write outside it.
+        message_start(&b);
+        if (turn == 0) {
+            const char *cmd = has(said, "run inside")
+                                  ? "{\"command\": \"echo made > made.txt && cat made.txt\"}"
+                                  : "{\"command\": \"echo x > ../escaped.txt; echo status $?\"}";
+            tool_block(&b, &index, "toolu_cmd", "run_command", cmd);
+            message_end(&b, "tool_use");
+        } else {
+            Str first = str_sub(result, 0, MIN(str_find_char(result, '\n'), result.len));
+            Str rest = str_sub(result, MIN(first.len + 1, result.len), result.len);
+            while (rest.len && rest.ptr[rest.len - 1] == '\n') rest.len--;
+            text_block(&b, &index,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%s %.*s | %.*s",
+                                                       failed ? "failed:" : "ran:", STR_ARG(first),
+                                                       (int)MIN(rest.len, 200), rest.ptr)));
+            message_end(&b, "end_turn");
+        }
     } else if (has(said, "bad path")) {
         message_start(&b);
         static const char *const paths[] = {"../outside.txt", "/etc/passwd", "link/secret.txt",

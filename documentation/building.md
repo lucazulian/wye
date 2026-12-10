@@ -14,7 +14,7 @@ before a change is done.
 | Everything | OpenSSL 3 (used for TLS only) |
 | The editor window (`wye`) | SDL3, FreeType and HarfBuzz, found with `pkg-config`, and something to draw with: Metal on macOS (part of the system), OpenGL 3.3 elsewhere |
 | Working on Wye: formatting changes, `make format` | `clang-format` (not needed to build) |
-| `make app` | macOS, with `iconutil` and `plutil` (part of the system) |
+| `make app` | macOS, with `iconutil`, `plutil` and `codesign` (part of the system) |
 
 tree-sitter and its grammars are in the repository (`third_party/`); nothing else is
 downloaded at build time.
@@ -75,11 +75,15 @@ time it runs.
 | `make sanopt` | Optimised build with ASan and UBSan, headless, for long fuzz runs | `build/sanopt` |
 | `make format` | Runs `clang-format -i` on every `.c` and `.h` under `src`, `tests` and `fuzz`. The tree is not formatted uniformly, so this rewrites many lines; to format only your change, use `git clang-format HEAD -- path...` | |
 | `make format-check` | Fails if the lines changed since `BASE` (default `main`, uncommitted changes included) are not formatted, and prints how to fix them. CI runs it on every pull request and push with `clang-format` 23.1.5; use version 23 so the two agree | |
+| `make werror` | The debug build with warnings as errors, as CI builds, in a folder of its own | `build/werror` |
+| `make check` | Everything a change must pass, one after the other, stopping at the first failure: `make format-check`, `make werror`, `make test`, `make app-test` and every `make smoke-*` target. The application tests and the smoke targets need a display. The long runs (`fuzz`, `converge`, `properties`, `mutate`) and the checks against real programs (`lsp`, `dap`, `pg`, `docker`, `servers`) are not part of it | |
 | `make clean` | Removes the whole `build/` folder and `compile_commands.json` | |
 
 Add `WERROR=ON` to any build target to turn warnings into errors, as CI does:
 `make WERROR=ON`. The value is passed to CMake only when a build folder is configured for the
-first time; run `make clean` first if the folder already exists.
+first time; run `make clean` first if the folder already exists. `make werror` avoids that: it
+keeps a debug build with `-Werror` in `build/werror`, configured once and then rebuilt only
+where something changed.
 
 ### Tests
 
@@ -89,6 +93,8 @@ first time; run `make clean` first if the folder already exists.
 | `build/debug/wye_tests [filter]` | Only the unit tests whose name contains `filter` | A `make` first |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` seconds each (default 30), on `build/sanopt` | Nothing else |
 | `make converge DURATION=3600` | The long convergence run of the text buffer, 5 replicas, for `DURATION` seconds (default 3600) | Nothing else |
+| `make properties PROP_SCALE=20` | Every property test (`wye_tests _prop_`) with `PROP_SCALE` times its cases (default 20), on `build/sanopt` | Nothing else |
+| `make mutate SRC=file.c FILTER=words` | Mutation testing of `SRC`: each mutant is tested with `wye_tests FILTER`, in `build/mutate`; `MUTATE_ARGS` passes more options. See [property-and-mutation-tests.md](property-and-mutation-tests.md) | Python 3.8 or later |
 | `make collab-soak DURATION=600` | A relay, a host and three guests as separate processes, typing at each other for `DURATION` seconds | Nothing else |
 
 The fuzz targets are `utf8`, `rope`, `ops`, `converge`, `editor`, `regex`, `json`, `diff`,
@@ -106,6 +112,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 
 | Command | Covers |
 | --- | --- |
+| `make app-test` | The application tests, one behaviour per file in `tests/app/<area>/`, in parallel. `TESTS=words` filters by name, `TAGS=slow` selects by tag, `JOBS=n`, `ALL=1`. See [Application tests](testing.md) |
 | `make smoke` | A tour of the editor and workspace features |
 | `make smoke-lsp` | Language server features, against a scripted server |
 | `make smoke-menus` | The menu bar, context menus, file commands, switching project |
@@ -192,7 +199,12 @@ itself a debug build.
 
 `make app` builds `build/Wye.app`. It draws the icon at every size the icon set needs (the
 editor draws its own logo: `wye --write-icon PATH SIZE`), copies the release `wye` and
-`packaging/macos/Info.plist` into the bundle, and writes the version of the build into it.
+`packaging/macos/Info.plist` into the bundle, writes the version of the build into it
+(`CFBundleShortVersionString` and `CFBundleVersion`, both the version `wye --version` prints;
+the numbers in `packaging/macos/Info.plist` are not used), and signs the whole bundle with an
+ad-hoc signature. That signature is what lets macOS show Wye's notifications: without it the
+system does not know the program as `dev.wye.editor` and refuses them. It is not a Developer ID
+signature: Gatekeeper still warns about a copy downloaded from elsewhere.
 The bundle needs macOS 12 or later. Open it, or drag it to `/Applications` or the Dock.
 
 Started from the Dock or the Finder, Wye has no project folder: it opens with an empty

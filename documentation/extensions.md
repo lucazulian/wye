@@ -4,7 +4,7 @@ An extension is a folder that adds things to Wye while it runs, without rebuildi
 
 - **languages**: file types, indentation, comment markers, and optionally a tree-sitter grammar,
   highlighting and other queries, and a language server;
-- **themes**;
+- **themes** and **icon themes**;
 - **commands**: small programs compiled to WebAssembly, run by Wye's own interpreter in a
   sandbox. They appear in the command palette, in menus and on keys.
 
@@ -174,6 +174,7 @@ Top-level keys:
 | `description` | no | One line, at most 300 bytes |
 | `languages` | no | A list of languages, at most 32 |
 | `themes` | no | A list of themes, at most 64 |
+| `icon_themes` | no | A list of icon themes, at most 16: each a `name` (letters, digits, spaces, `.`, `-` and `_`, at most 48, not `wye`) and the `path` of its file |
 | `module` | with commands | The path of the WebAssembly module, at most 16 MiB. Required when there are commands |
 | `commands` | no | A list of commands, at most 200 |
 
@@ -281,6 +282,15 @@ List it in the manifest with the name people will type in `"theme"`:
 
 ```jsonc
 "themes": [ { "name": "example-dusk", "path": "themes/dusk.json" } ]
+```
+
+An icon theme is listed the same way, under `icon_themes`, with the name people will type in
+`"icon_theme"`. Its file and its SVG drawings are described in [Icon themes](icon-themes.md);
+the drawings' paths are relative to the folder of the icon theme's file. Loading the extension
+checks every drawing, and refuses the extension when one does not pass.
+
+```jsonc
+"icon_themes": [ { "name": "crab-icons", "path": "icons/crab-icons.json" } ]
 ```
 
 ### 5. Adding a command

@@ -60,7 +60,8 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   ones in red. A click on a link opens it: a web address in the browser, a file of the project
   (or `file://` path) in the editor.
 - Pictures are drawn in the conversation, up to 14 lines high: a Markdown image of a file in the
-  project or a whole path, and the images an external agent sends (PNG, JPEG, GIF, WebP, at
+  project or a whole path (an SVG too), the images and SVG files you sent with a message, under
+  its list of what was attached, and the images an external agent sends (PNG, JPEG, GIF, WebP, at
   most 20 MB). Those are written to `$TMPDIR/wye-agent-images`, named after their contents.
   An image at a web address is not fetched: its description is shown instead.
 - What else an external agent sends shows as follows: a link to a resource as a link, an
@@ -91,8 +92,10 @@ Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Send Nex
 Remove Last Queued Message, Clear Queue, Review Changes, Accept All Changes, Reject All Changes,
 and Inline Completions On/Off.
 
-A conversation is kept for the run only. It is sent whole with every request, so a very long
-thread ends when the model's context is full.
+Threads are kept on disk and come back with the project, a thread that finished while you
+looked elsewhere stays marked until you see it, and a thread can work in a git worktree of its
+own: see [agent-threads.md](agent-threads.md). A conversation is sent whole with every request,
+so a very long thread ends when the model's context is full.
 
 ### Queued messages
 
@@ -141,6 +144,10 @@ answer, and Wye's window is not the active one, Wye tells you:
 - On macOS, when Wye runs as `Wye.app` (`make app`), the system shows a notification with the
   thread's name and what happened. macOS asks once whether Wye may show notifications; they
   are then managed in System Settings > Notifications. Clicking one brings Wye to the front.
+  If Wye never appears there, the bundle was not signed by `make app` (a copy made before the
+  signing step, or one whose files were changed afterwards): build it again. When macOS
+  refuses, Wye writes the reason once to the system log (Console, process `wye`) and to
+  stderr.
 
 This holds for every thread, also those not shown. Nothing is said while the window is the
 active one. `"ai.notify": false` turns it off.
@@ -205,9 +212,17 @@ What you add shows as a chip above the text of the message, with a cross to take
 - **A file**: drop it on the panel from the Finder, drag it from the file tree, choose Add to
   Agent Thread in the file tree's context menu (`agent-add-tree-file`), or run `agent-add-file`
   from the command palette to pick one of the project's files.
-- **Images** (PNG, JPEG, GIF, WebP): added the same way as files, at most 8 per message and
+- **Images** (PNG, JPEG, GIF, WebP): added the same way as files, or pasted with Cmd+V
+  (`paste`) in the message field when the clipboard holds a picture and no text: a screenshot
+  copied with Cmd+Ctrl+Shift+4, or an image copied in a browser or Preview (a TIFF is turned
+  into a PNG). A file copied in the Finder is not pasted as its icon. At most 8 per message and
   5 MB each. Only the Anthropic provider and external agents that accept images can take them;
   local models cannot.
+  A pasted picture is kept as `pasted-<hash>.png` in an `images` folder beside the project's
+  threads (`<config>/threads/<hash>/images`), so the conversation can draw it later too.
+  Once the message is sent, each image is drawn under it, and so is an SVG file, which goes to
+  the model as text. Other files are shown by their path only. A picture is drawn while its file
+  is still on disk, also in a thread from an earlier run.
 - **Review comments**: Git > Send Review Comments to Agent (`review-send-comments`) adds the
   comments of the current review to the next message. See [review.md](review.md).
 
@@ -285,7 +300,7 @@ Completions are off while edit predictions are on. `"inline_completions": false`
 
 ## The agent's tools
 
-The built-in agent (Wye Agent) has five tools:
+The built-in agent (Wye Agent) has five tools, and a sixth in a folder you trusted:
 
 | Tool | What it does |
 | --- | --- |
@@ -294,10 +309,13 @@ The built-in agent (Wye Agent) has five tools:
 | `search` | Search every file of the project; text or regular expression, optional globs |
 | `edit_file` | Replace an exact piece of text in a file: a proposed change |
 | `write_file` | Propose the whole text of a file, new or existing |
+| `run_command` | Run a command with `/bin/sh` in the thread's folder; only in a trusted folder |
 
-None of these asks for approval, because none of them changes anything on disk or runs a
+The first five never ask for approval, because none of them changes anything on disk or runs a
 program: reading is confined to the project, and writing only makes proposed changes for you to
-review. **No tool runs a command.**
+review. `run_command` waits for your yes unless the thread's permission mode says otherwise, and
+runs confined by a sandbox where the system has one; in plan mode only the tools that read are
+offered. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
 
 Every path is confined to the project folder: no `..`, nothing inside `.git`, no symbolic link
 that leads outside, and no file that the project's ignore rules leave out. The agent cannot
@@ -331,6 +349,8 @@ turns what it writes into proposed changes, with the same confinement to the pro
 - Other agents are listed in `agents` in your settings, as many as you like.
 - When an external agent asks permission before doing something, Wye shows the question with the
   agent's own options.
+- In a folder you trusted, Wye lends it terminals: its commands run as `run_command`'s do, under
+  the thread's permission mode.
 - What an external agent reads and where it sends it is up to that program, not Wye.
 
 ## Settings
@@ -374,6 +394,12 @@ server or an agent.
         // (only while the window is not the active one) or "always". Any other value means
         // "never". Default: "never".
         "notify_sound": "never",
+        // Threads, commands and modes: see agent-threads.md.
+        "notify_command": ["terminal-notifier", "-message", "{title}: {event}"], // default: none
+        "keep_threads": true,        // default: true
+        "permission_mode": "ask",    // "ask", "auto" or "plan"; default: "ask"
+        "command_network": false,    // default: false
+        "command_timeout": 600,      // seconds, 1..600; default: 600
     },
 
     // Ghost-text completions while typing. Default: true.
@@ -432,18 +458,18 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 - Tried only against scripted stand-ins of the model, MCP servers and external agents, not
   against the real services.
 - `curl` must be installed for `https://` addresses.
-- System notifications exist only on macOS and only when Wye runs as `Wye.app`; started from
-  a terminal, or on Linux, only the Dock icon or the taskbar entry asks for attention. The
-  alert sound is macOS only. Nothing is said while the window is active, even when the agent
-  panel is closed.
+- System notifications exist only on macOS and only when Wye runs as `Wye.app` built by
+  `make app`, which signs it; started from a terminal, or on Linux, only the Dock icon or the
+  taskbar entry asks for attention. The alert sound is macOS only. Nothing is said while the
+  window is active, even when the agent panel is closed.
 - A completion is one line, only in files of the project.
 - The review cannot tell the agent's edits from your own made afterwards in the same file: both
   show as proposed changes until accepted. Proposed changes are kept for the run only.
 - A new file whose changes were all rejected stays open as an empty unsaved tab. The folders of
   a new file are made when its change is accepted.
-- The agent cannot delete or rename files, and cannot run anything.
-- The conversation is not kept between runs. Over it the pointer stays an arrow, not a text
-  cursor.
+- The agent cannot delete or rename files except through a command it runs, and runs commands
+  only in a trusted folder ([agent-threads.md](agent-threads.md)).
+- Over the conversation the pointer stays an arrow, not a text cursor.
 - A queued message cannot be put into the turn under way: it waits for the turn to end, or
   stops it (Send Now). Queued messages cannot be reordered, except by sending one now.
 - With an external agent, Send Now sends the message when the agent has answered that it

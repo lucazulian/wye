@@ -1,0 +1,12 @@
+# Alt+Backspace deletes a word, Cmd+Delete to the end of the line.
+project basic
+open a.txt
+---
+key cmd-right
+key alt-backspace
+expect line 1 line 
+key cmd-left
+key right
+key cmd-delete
+expect line 1 l
+quit

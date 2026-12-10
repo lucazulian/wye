@@ -1,0 +1,8 @@
+# A clean file changed on disk is reloaded.
+project basic
+open a.txt
+---
+disk-write a.txt changed outside\n
+expect text changed outside\n
+expect dirty false
+quit

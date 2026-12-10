@@ -14,9 +14,12 @@ each key with its default and the values it takes. All the keys together are als
 | --- | --- |
 | [Building and running](building.md) | Dependencies, `make` targets, presets, the macOS app, the checks |
 | [Command line](command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables, scripts |
+| [Application tests](testing.md) | `make app-test`, writing a test: header, fixtures, queries, targets, the clock |
+| [Property tests and mutation testing](property-and-mutation-tests.md) | `tests/prop.h`, generators and shrinking, `make properties`, `make mutate` |
 | [Settings](settings.md) | Where the files are, how they are read, the general settings |
 | [Keymap](keymap.md) | `keymap.json`, key syntax, contexts, every default key |
 | [Themes](themes.md) | Built-in themes, theme files, overrides, every color name |
+| [Icon themes](icon-themes.md) | File icons, icon theme files, the rules and the SVG they accept |
 | [Commands and menus](commands-and-menus.md) | The command palette, the menu bar, context menus, every action |
 
 ## Editing
@@ -49,6 +52,7 @@ each key with its default and the values it takes. All the keys together are als
 | --- | --- |
 | [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
 | [AI agent](ai-agent.md) | Model settings, the agent panel, MCP servers, external agents |
+| [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
 | [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |
 | [Extensions](extensions.md) | Languages, themes and commands brought by WebAssembly extensions |

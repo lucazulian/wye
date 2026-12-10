@@ -1,0 +1,9 @@
+# A bracket typed over a selection wraps it.
+project basic
+open a.txt
+---
+double-click text 1:2
+expect selection line
+text (
+expect line 1 (line) one
+quit

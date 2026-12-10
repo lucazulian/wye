@@ -21,6 +21,8 @@ void pool_free(ThreadPool *pool);
 void pool_submit(ThreadPool *pool, JobFn fn, void *arg);
 // Blocks until no job is queued or running.
 void pool_wait_idle(ThreadPool *pool);
+// True when no job is queued or running and no completion waits for the main thread.
+bool pool_idle(ThreadPool *pool);
 
 // Callable from any thread: schedules fn(arg) on the main thread.
 void pool_post_main(ThreadPool *pool, JobFn fn, void *arg);

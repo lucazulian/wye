@@ -131,6 +131,19 @@ void pool_wait_idle(ThreadPool *pool) {
     pthread_mutex_unlock(&pool->mutex);
 }
 
+bool pool_idle(ThreadPool *pool) {
+    // A job posts its completion before it stops counting as running, so once none runs,
+    // what it handed back is already queued.
+    pthread_mutex_lock(&pool->mutex);
+    bool idle = pool->jobs.len == 0 && pool->running == 0;
+    pthread_mutex_unlock(&pool->mutex);
+    if (!idle) return false;
+    pthread_mutex_lock(&pool->main_mutex);
+    idle = pool->completions.len == 0;
+    pthread_mutex_unlock(&pool->main_mutex);
+    return idle;
+}
+
 void pool_post_main(ThreadPool *pool, JobFn fn, void *arg) {
     pthread_mutex_lock(&pool->main_mutex);
     queue_push(&pool->completions, (Job){fn, arg});

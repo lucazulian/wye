@@ -267,7 +267,8 @@ TelSnapshot *tel_snapshot(Arena *arena) {
     pthread_mutex_lock(&g_lock);
     snap->started = g_started;
     snap->series_count = g_series_count;
-    snap->series = arena_push(arena, sizeof(TelSeries) * MAX(1, g_series_count), _Alignof(TelSeries));
+    snap->series =
+        arena_push(arena, sizeof(TelSeries) * MAX(1, g_series_count), _Alignof(TelSeries));
     for (u32 i = 0; i < g_series_count; i++) {
         TelSeries *s = &snap->series[i];
         *s = g_series[i];
@@ -431,10 +432,9 @@ TelSnapshot *tel_snapshot_decode(Arena *arena, Str json, Str *error) {
     for (u32 i = 0; i < n; i++) {
         const JsonValue *v = series->items[i];
         if (v->type != JSON_OBJECT) continue;
-        int group = name_index(json_str(json_get(v, "group"), S("")), k_group_names,
-                               TEL_GROUP_COUNT);
-        int kind =
-            name_index(json_str(json_get(v, "kind"), S("")), k_kind_names, TEL_KIND_COUNT);
+        int group =
+            name_index(json_str(json_get(v, "group"), S("")), k_group_names, TEL_GROUP_COUNT);
+        int kind = name_index(json_str(json_get(v, "kind"), S("")), k_kind_names, TEL_KIND_COUNT);
         Str name = json_str(json_get(v, "name"), S(""));
         if (group < 0 || kind < 0 || !name.len) continue; // from a later version, or broken
         TelSeries *s = &snap->series[snap->series_count++];
@@ -470,8 +470,8 @@ TelSnapshot *tel_snapshot_decode(Arena *arena, Str json, Str *error) {
         e->uptime = (u64)finite_num(json_get(v, "uptime_ns"), 0, 1e18);
         int level =
             name_index(json_str(json_get(v, "level"), S("")), k_level_names, TEL_LEVEL_COUNT);
-        int group = name_index(json_str(json_get(v, "group"), S("")), k_group_names,
-                               TEL_GROUP_COUNT);
+        int group =
+            name_index(json_str(json_get(v, "group"), S("")), k_group_names, TEL_GROUP_COUNT);
         e->level = (u8)(level < 0 ? TEL_INFO : level);
         e->group = (u8)(group < 0 ? TEL_APP : group);
         copy_text(e->text, sizeof e->text, json_str(json_get(v, "text"), S("")));

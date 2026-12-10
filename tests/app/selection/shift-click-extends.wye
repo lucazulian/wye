@@ -1,0 +1,8 @@
+# Shift+click extends the selection from the cursor.
+project basic
+open a.txt
+---
+click text 1:6
+click text 2:5 shift
+expect selection one\nline
+quit

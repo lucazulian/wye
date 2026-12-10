@@ -1,13 +1,17 @@
 // ai/acp: an external agent, a program that speaks the Agent Client Protocol
 // (JSON-RPC over its stdin and stdout). It does its own thinking and brings
 // its own tools; Wye shows what it says, lends it the files of the project,
-// and turns what it writes into proposed changes. Headless.
+// and turns what it writes into proposed changes. In a folder the person
+// trusted it also lends terminals: commands run as run_command's do
+// (ai/tools.h), in the sandbox, after the person's yes in ask mode, never in
+// plan mode. Headless.
 #ifndef WYE_AI_ACP_H
 #define WYE_AI_ACP_H
 
 #include "ai/agent.h"
 
 #define ACP_MAX_OPTIONS 8
+#define ACP_MAX_TERMINALS 16 // commands of one agent alive at once
 
 typedef enum AcpState {
     ACP_STARTING, // the program is being started and a session opened
@@ -52,6 +56,14 @@ typedef struct AcpAgent AcpAgent;
 AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[],
                     const ToolEnv *env, const char *log, void (*wake)(void *user), void *user);
 void acp_stop(AcpAgent *a);
+// Before the first poll, for a thread kept from an earlier run: when the agent says it can
+// load sessions and `session` is not empty, it is asked to load that one and tells the
+// conversation again itself. Otherwise, or when the loading fails, `history` is shown as it
+// was, a note says the agent does not remember it, and a new session is opened. `history` and
+// `queue` are taken over and left empty; what waits in the queue stays held.
+void acp_restore(AcpAgent *a, const char *session, Transcript *history, MessageQueue *queue);
+// The session the agent opened (or loaded); empty until then.
+const char *acp_session(const AcpAgent *a);
 // Main thread: reads what arrived, answers the agent's requests.
 void acp_poll(AcpAgent *a);
 AcpState acp_state(const AcpAgent *a);

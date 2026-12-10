@@ -1,0 +1,9 @@
+# Closing the last tab of a pane removes the pane.
+project basic
+open a.txt
+---
+key cmd-shift-\
+expect layout column(tabs:1, tabs:1)
+key cmd-w
+expect panes 1
+quit

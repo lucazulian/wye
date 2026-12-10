@@ -1,0 +1,9 @@
+# Enter on an indented line starts the new line at the same indentation.
+project code
+open main.c
+---
+click text 5:22
+key enter
+text x
+expect line 6         x
+quit

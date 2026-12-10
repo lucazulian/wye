@@ -1,0 +1,12 @@
+# Tabs and the cursor survive a restart.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key down
+restart
+expect tabs a.txt,*b.txt
+expect cursor 2:1
+quit

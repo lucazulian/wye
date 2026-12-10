@@ -131,6 +131,8 @@ void status_bar_draw(App *app) {
                       "agent-panel", "Agent Panel");
         x = icon_item(app, x, UI_DATABASE, app_side_shown(app, SIDE_DATABASE) ? on : plain,
                       "database-panel", "Database Panel");
+        bool graph = tab && (tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER);
+        x = icon_item(app, x, UI_CONTAINER, graph ? on : plain, "containers-show", "Containers");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
                       "find-in-project", "Find in Project");
     }

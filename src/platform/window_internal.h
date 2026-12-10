@@ -26,6 +26,16 @@ void cocoa_layer_set_vsync(void *layer, bool vsync);
 // or when the person has not allowed them.
 void cocoa_notify(const char *title, const char *body);
 void cocoa_beep(void);
+// The picture on the clipboard as PNG bytes (malloc'd, *len filled), as clipboard_get_image
+// describes; NULL when there is none.
+u8 *cocoa_clipboard_image(usize *len);
+// The title bar made transparent, with the content view reaching the top of the window.
+void cocoa_unify_titlebar(void *nswindow);
+// The height of the title bar over the content, in points, and where its buttons end; 0 in
+// full screen or before cocoa_unify_titlebar.
+float cocoa_titlebar_height(void *nswindow, float *buttons_end);
+// The Dock icon's badge: a number, or none for 0.
+void cocoa_set_badge(u32 count);
 #endif
 
 #endif

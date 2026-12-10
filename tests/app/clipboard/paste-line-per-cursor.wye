@@ -1,0 +1,12 @@
+# Lines pasted into as many cursors go one to each.
+project basic
+open a.txt
+---
+key alt-cmd-down
+key alt-cmd-down
+key cmd-c
+key cmd-down
+text \n
+key cmd-v
+expect line 5 line one
+quit

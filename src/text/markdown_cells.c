@@ -384,9 +384,7 @@ void markdown_cells(Arena *arena, Str text, u32 cols, MdCells *out) {
         Frame f = {.bars = MIN((u32)b->quote, o.cols / 8)};
         u32 most = (o.cols - f.bars * 2) / 2; // of indentation: half the row is for text
         u32 depth = MIN((u32)b->indent, (u32)ARRAY_LEN(text_at) - 1);
-        Str marker = b->task > 0    ? S("\xe2\x98\x91")
-                     : b->task == 0 ? S("\xe2\x98\x90")
-                                    : b->marker;
+        Str marker = b->task > 0 ? S("\xe2\x98\x91") : b->task == 0 ? S("\xe2\x98\x90") : b->marker;
         if (b->marker.len && depth) {
             u32 base = depth > 1 ? text_at[depth - 1] : 0, w = markdown_cells_width(marker);
             if (base + w + 1 <= most) {

@@ -1,0 +1,12 @@
+# A fold hides the lines of a block, and the toggle shows them again.
+project code
+open main.c
+---
+click text 3:5
+action toggle-fold
+expect folded 3 true
+expect rows 13
+action toggle-fold
+expect folded 3 false
+expect rows 17
+quit

@@ -176,4 +176,16 @@ wait 400
 key cmd-v
 key cmd-s
 wait 300
+# a picture and an icon sent with a message are drawn under it, not only named
+action agent-new-thread
+action agent-add-file
+text pic.png
+key enter
+action agent-add-file
+text icon.svg
+key enter
+text look at these\n
+wait 800
+shot @DIR@/attached.bmp
+expect agent.images pic.png,icon.svg
 quit

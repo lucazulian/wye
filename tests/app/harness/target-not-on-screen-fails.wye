@@ -1,0 +1,7 @@
+# A click on something that is not there fails the test, saying so.
+project basic
+open a.txt
+exits 1
+---
+click tab "no-such-file.txt"
+quit

@@ -1100,7 +1100,7 @@ TEST(ai_tools) {
     r = run_tool(w, "write_file", "{\"path\":\"ignored.txt\",\"content\":\"x\"}", &err);
     CHECK(err);
     r = run_tool(w, "run_command", "{\"command\":\"rm -rf /\"}", &err);
-    CHECK(err); // there is no such tool, and there will not be
+    CHECK(err); // the folder is not trusted: no command runs
     world_free(w);
 
     Str out = S("");
@@ -2038,4 +2038,320 @@ TEST(acp_tool_content_as_markdown) {
     CHECK_STR(acp_tool_markdown(a, v, NULL), S("[b.txt](<b.txt>)\n\n```diff\n+x\n```"));
     CHECK_STR(acp_tool_markdown(a, NULL, NULL), S(""));
     arena_free(a);
+}
+
+// --- threads kept from an earlier run ------------------------------------------------------------
+
+#include "ai/thread_file.h"
+
+// A thread written to its file and read back goes on where it was: the model is sent the
+// whole conversation from before, and what waited stays held until the person says.
+TEST(ai_agent_restored_thread_goes_on) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "say hello");
+    ThreadRecord r = {0};
+    thread_new_id(r.id, sizeof r.id);
+    // What the record holds is the agent's own, copied through the file's text.
+    const AiConversation *c = ai_agent_conversation(a);
+    for (usize i = 0; i < c->messages.len; i++) {
+        AiMessage *m = ai_add_message(&r.conversation, c->messages.items[i].assistant);
+        for (usize k = 0; k < c->messages.items[i].blocks.len; k++) {
+            const AiBlock *b = &c->messages.items[i].blocks.items[k];
+            ai_add_block(m, b->kind, str_from_cstr(b->text), str_from_cstr(b->id),
+                         str_from_cstr(b->name), b->is_error);
+        }
+    }
+    Transcript *t = ai_agent_transcript(a);
+    for (usize i = 0; i < t->notes.len; i++)
+        transcript_add(&r.transcript, t->notes.items[i].kind, buf_str(&t->notes.items[i].text));
+    queue_push(&r.queue, S("slow"), S(""), NULL, 0);
+    ai_agent_free(a);
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    thread_record_free(&r);
+    Arena *arena = arena_new(0);
+    Str why;
+    CHECK(thread_decode(buf_str(&json), &r, arena, &why));
+    array_free(&json);
+
+    a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_restore(a, &r.conversation, &r.transcript, &r.queue);
+    CHECK_EQ(r.conversation.messages.len, 0); // taken over
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("Hello, w\xC3\xB6rld \xE2\x9C\x93"));
+    CHECK_EQ(ai_agent_queue(a)->items.len, 1);
+    CHECK(ai_agent_queue(a)->held);
+    ai_agent_poll(a);
+    CHECK(!ai_agent_busy(a)); // held: nothing went by itself
+    CHECK(ai_agent_resume(a));
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("slowly does it"));
+    CHECK_EQ(ai_agent_conversation(a)->messages.len, 4);
+    thread_record_free(&r);
+    arena_free(arena);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+static Transcript history_of(const char *said, const char *answer) {
+    Transcript t = {0};
+    transcript_add(&t, NOTE_USER, str_from_cstr(said));
+    transcript_add(&t, NOTE_ASSISTANT, str_from_cstr(answer));
+    return t;
+}
+
+// An agent that can load sessions tells the conversation again itself; one that cannot, or
+// that has forgotten the session, starts a new one under the copy kept, and says so.
+TEST(ai_external_agent_restored) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    Transcript h = history_of("hello", "kept copy");
+    MessageQueue q = {0};
+    queue_push(&q, S("waiting"), S(""), NULL, 0);
+    acp_restore(a, "sess_1", &h, &q);
+    CHECK_EQ(h.notes.len, 0);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(str_from_cstr(acp_session(a)), S("sess_1"));
+    Transcript *t = acp_transcript(a);
+    CHECK_EQ(t->notes.len, 2); // told again, not the copy
+    CHECK_STR(acp_last(a, NOTE_USER), S("hello"));
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    CHECK(acp_queue(a)->held);
+    CHECK_EQ(acp_queue(a)->items.len, 1);
+    acp_stop(a);
+
+    // A session it no longer has.
+    a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    h = history_of("hello", "kept copy");
+    q = (MessageQueue){0};
+    acp_restore(a, "sess_gone", &h, &q);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(str_from_cstr(acp_session(a)), S("sess_1"));
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("kept copy"));
+    CHECK(str_find(acp_last(a, NOTE_INFO), S("could not load")) != STR_NPOS);
+    acp_stop(a);
+
+    // An agent that cannot load at all.
+    char *no_load[] = {WYE_FAKE_ACP, "--no-load", NULL};
+    a = acp_start("fake", no_load, NULL, &w->env, NULL, NULL, NULL);
+    h = history_of("hello", "kept copy");
+    acp_restore(a, "sess_1", &h, &q);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("kept copy"));
+    CHECK(str_find(acp_last(a, NOTE_INFO), S("cannot load")) != STR_NPOS);
+    // It goes on in the new session.
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    acp_stop(a);
+    world_free(w);
+}
+
+// --- commands, permission modes and plan mode ---------------------------------------------------
+
+#include "platform/command.h"
+
+// Runs the agent until it is idle or asks; true when it asks.
+static bool agent_until_asked(World *w, AiAgent *a) {
+    u64 start = os_now_ns();
+    while (ai_agent_busy(a) && !ai_agent_question(a)->request &&
+           os_now_ns() - start < 30000000000ull) {
+        ai_agent_poll(a);
+        pool_run_main(w->pool);
+        os_sleep_ms(1);
+    }
+    return ai_agent_question(a)->request != 0;
+}
+
+static void remove_made(World *w) {
+    char path[600];
+    snprintf(path, sizeof path, "%s/made.txt", w->root);
+    os_remove_file(path);
+}
+
+TEST(ai_agent_command_waits_for_a_yes) {
+    World *w = world_new(true);
+    w->env.commands = true;
+    w->env.unconfined = !command_sandbox_available();
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    CHECK(ai_agent_send(a, S("run inside"), S("")));
+    CHECK(agent_until_asked(w, a));
+    const AiQuestion *q = ai_agent_question(a);
+    CHECK_STR(str_from_cstr(q->command), S("echo made > made.txt && cat made.txt"));
+    CHECK(str_starts_with(str_from_cstr(q->title), S("Run echo made")));
+    ai_agent_answer(a, q->request + 1, true); // not that question: ignored
+    CHECK(ai_agent_question(a)->request != 0);
+    ai_agent_answer(a, ai_agent_question(a)->request, true);
+    agent_settle(w, a);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("ran: Exit status 0. | made"));
+    char path[600];
+    snprintf(path, sizeof path, "%s/made.txt", w->root);
+    CHECK(os_file_info(path).exists);
+    // Its output is shown under its line.
+    Transcript *t = ai_agent_transcript(a);
+    bool shown = false;
+    for (usize i = 0; i < t->notes.len; i++)
+        shown |= t->notes.items[i].kind == NOTE_TOOL &&
+                 str_find(buf_str(&t->notes.items[i].detail), S("made")) != STR_NPOS;
+    CHECK(shown);
+    remove_made(w);
+
+    // Declined: the model is told, and nothing runs.
+    CHECK(ai_agent_send(a, S("run inside"), S("")));
+    CHECK(agent_until_asked(w, a));
+    ai_agent_answer(a, ai_agent_question(a)->request, false);
+    agent_settle(w, a);
+    CHECK(str_starts_with(last_note(a, NOTE_ASSISTANT), S("failed: The person declined")));
+    CHECK(!os_file_info(path).exists);
+
+    // Stopping while it asks takes the question back.
+    CHECK(ai_agent_send(a, S("run inside"), S("")));
+    CHECK(agent_until_asked(w, a));
+    ai_agent_stop(a);
+    CHECK_EQ(ai_agent_question(a)->request, 0);
+    CHECK(!ai_agent_busy(a));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_command_in_auto_mode_is_confined) {
+    if (!command_sandbox_available()) return; // auto mode asks too where nothing confines
+    World *w = world_new(true);
+    w->env.commands = true;
+    w->env.mode = TOOL_MODE_AUTO;
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    run_agent(w, a, "run inside");
+    CHECK_EQ(ai_agent_question(a)->request, 0); // not asked
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("ran: Exit status 0. | made"));
+    remove_made(w);
+    char escaped[600];
+    snprintf(escaped, sizeof escaped, "%s/../escaped.txt", w->root);
+    run_agent(w, a, "run outside");
+    // Refused: the shell says a status other than 0 (1 for bash, 2 for dash).
+    Str said = last_note(a, NOTE_ASSISTANT);
+    CHECK(str_ends_with(said, S("status 1")) || str_ends_with(said, S("status 2")));
+    CHECK(!os_file_info(escaped).exists);
+    os_remove_file(escaped);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+TEST(ai_agent_tools_by_mode_and_trust) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    // Not trusted: no command.
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("tools: list_files,read_file,search,edit_file,write_file"));
+    w->env.commands = true;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("tools: list_files,read_file,search,edit_file,write_file,run_command"));
+    // Plan mode, chosen in the middle of the thread: it reads, and changes nothing.
+    w->env.mode = TOOL_MODE_PLAN;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("tools: list_files,read_file,search"));
+    run_agent(w, a, "edit three"); // the model asks for edits anyway
+    CHECK_EQ(w->proposed.len, 0);
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("An edit failed."));
+    ToolMode m;
+    CHECK(tool_mode_parse(S("auto"), &m) && m == TOOL_MODE_AUTO);
+    CHECK(!tool_mode_parse(S("full"), &m));
+    CHECK_STR(str_from_cstr(tool_mode_name(TOOL_MODE_PLAN)), S("plan"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// An external agent runs commands through Wye's terminals: only in a trusted folder, never in
+// plan mode, after the person's yes in ask mode, confined like run_command.
+TEST(ai_external_agent_terminal) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_prompt(a, S("terminal"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK(
+        str_starts_with(acp_last(a, NOTE_ASSISTANT), S("no terminal: Wye runs no commands here")));
+    acp_stop(a);
+
+    w->env.commands = true;
+    w->env.unconfined = !command_sandbox_available();
+    a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_prompt(a, S("terminal"), S("")));
+    acp_run(a, ACP_READY, true);
+    const AcpQuestion *q = acp_question(a);
+    CHECK(q->request != 0);
+    CHECK(
+        str_starts_with(str_from_cstr(q->title), S("Run 'sh' '-c' 'echo \"it'\\''s a terminal\"")));
+    CHECK_STR(str_from_cstr(q->options[0].id), S("wye-run"));
+    acp_answer(a, "wye-run");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("exit 0: it's a terminal"));
+    char path[600];
+    snprintf(path, sizeof path, "%s/t.txt", w->root);
+    CHECK(os_file_info(path).exists);
+    os_remove_file(path);
+    Transcript *t = acp_transcript(a);
+    bool shown = false;
+    for (usize i = 0; i < t->notes.len; i++)
+        shown |= t->notes.items[i].kind == NOTE_TOOL &&
+                 str_find(buf_str(&t->notes.items[i].detail), S("it's a terminal")) != STR_NPOS;
+    CHECK(shown);
+
+    // Refused.
+    CHECK(acp_prompt(a, S("terminal"), S("")));
+    acp_run(a, ACP_READY, true);
+    acp_answer(a, "wye-refuse");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT),
+              S("no terminal: the person declined to run this command"));
+    CHECK(!os_file_info(path).exists);
+
+    // Plan mode: refused without asking.
+    w->env.mode = TOOL_MODE_PLAN;
+    CHECK(acp_prompt(a, S("terminal"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, true);
+    CHECK_EQ(acp_question(a)->request, 0);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("no terminal: Wye runs no commands in plan mode"));
+
+    // Auto mode, where a sandbox confines it: no question; its environment is passed on.
+    if (command_sandbox_available()) {
+        w->env.mode = TOOL_MODE_AUTO;
+        CHECK(acp_prompt(a, S("terminal env"), S("")));
+        acp_run(a, ACP_WORKING, false);
+        acp_run(a, ACP_READY, true);
+        CHECK_EQ(acp_question(a)->request, 0);
+        CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("exit 0: it's hi"));
+        os_remove_file(path);
+    }
+    acp_stop(a);
+    world_free(w);
+}
+
+// The agent's plan shows as one list that each new plan replaces.
+TEST(ai_external_agent_plan) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("plan"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    Transcript *t = acp_transcript(a);
+    u32 plans = 0;
+    for (usize i = 0; i < t->notes.len; i++) plans += t->notes.items[i].kind == NOTE_INFO;
+    CHECK_EQ(plans, 1);
+    CHECK_STR(acp_last(a, NOTE_INFO),
+              S("**Plan**\n\n- [x] Read a.txt\n- [ ] Change it *(under way)*"));
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("planned"));
+    acp_stop(a);
+    world_free(w);
 }

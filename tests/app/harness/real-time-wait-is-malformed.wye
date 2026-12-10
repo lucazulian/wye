@@ -1,0 +1,7 @@
+# A test waits for conditions, never for real time.
+project basic
+open a.txt
+exits 2
+---
+wait 100
+quit

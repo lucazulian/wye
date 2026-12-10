@@ -245,13 +245,14 @@ the name of a folder (`"src"`, `"tests"`), which applies to folders of that name
 icon, with `"folder"` for every folder. A folder's own name wins over its kind. The values are
 colors as above. At most 64 entries count.
 
-The kinds are Wye's own icons (archive, audio, build, code, database, file, folder, font, image,
-lean, lock, settings, table, terminal, text, video) and the logos of languages and tools (astro,
-bun, c, clojure, cmake, coffeescript, cplusplus, css, dart, deno, docker, dotnet, elixir, elm,
-erlang, eslint, fsharp, git, gleam, go, gradle, graphql, haskell, html5, javascript, json, julia,
-jupyter, kotlin, latex, lua, markdown, nim, nixos, npm, ocaml, openjdk, perl, php, prettier,
-python, r, react, ruby, rust, sass, scala, svelte, swift, terraform, toml, typescript, vite,
-vuedotjs, webassembly, yaml, zig).
+The kinds are those of [Icon themes](icon-themes.md#wyes-kinds) (archive, audio, build, code,
+database, file, folder, font, image, lean, lock, settings, table, terminal, text, video, and the
+glyphs of languages and tools: astro, bun, c, clojure, cmake, coffeescript, cplusplus, css,
+dart, deno, docker, dotnet, elixir, elm, erlang, eslint, fsharp, git, gleam, go, gradle,
+graphql, haskell, html5, javascript, json, julia, jupyter, kotlin, latex, lua, markdown, nim,
+nixos, npm, ocaml, openjdk, perl, php, prettier, python, r, react, ruby, rust, sass, scala,
+svelte, swift, terraform, toml, typescript, vite, vuedotjs, webassembly, yaml, zig), and any
+kind an icon theme adds.
 
 Icon colors apply only while `file_icon_colors` is `true` (the default). Rows shown as dimmed,
 such as ignored files, dim their icon too, and warnings keep the warning color.

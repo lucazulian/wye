@@ -1,0 +1,7 @@
+# Dragging across text selects it.
+project basic
+open a.txt
+---
+drag text 1:1 to text 1:5
+expect selection line
+quit

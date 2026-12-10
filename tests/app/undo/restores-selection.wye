@@ -1,0 +1,10 @@
+# Undo puts the cursor back where the change was.
+project basic
+open a.txt
+---
+key cmd-down
+text tail
+key cmd-up
+key cmd-z
+expect cursor 4:1
+quit

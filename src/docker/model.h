@@ -18,7 +18,7 @@
 #include "base/base.h"
 #include "base/str.h"
 
-#define DOCKER_MAX_TEXT 256       // a name, a label's key or value, an image
+#define DOCKER_MAX_TEXT 256        // a name, a label's key or value, an image
 #define DOCKER_MAX_CONTAINERS 4096 // in one list
 #define DOCKER_MAX_LABELS 256      // per container
 #define DOCKER_MAX_ENV 1024        // per container
@@ -114,24 +114,24 @@ typedef struct DockerInspect {
     DockerNetwork *networks; // with aliases
     u32 network_count;
     DockerHealth health;
-    Str health_log;      // the output of the last check, cut
-    Str health_test;     // the check's command, joined by spaces; empty without one
-    u64 memory_limit;    // HostConfig.Memory, bytes; 0 none
-    u64 nano_cpus;       // HostConfig.NanoCpus; 0 none
-    Str restart_policy;  // "no", "always", "unless-stopped", "on-failure"
-    Str command;         // Path and Args, joined by spaces
-    Str created;         // as Docker writes it, RFC 3339
-    Str started_at;      // State.StartedAt
-    i32 exit_code;       // State.ExitCode
+    Str health_log;     // the output of the last check, cut
+    Str health_test;    // the check's command, joined by spaces; empty without one
+    u64 memory_limit;   // HostConfig.Memory, bytes; 0 none
+    u64 nano_cpus;      // HostConfig.NanoCpus; 0 none
+    Str restart_policy; // "no", "always", "unless-stopped", "on-failure"
+    Str command;        // Path and Args, joined by spaces
+    Str created;        // as Docker writes it, RFC 3339
+    Str started_at;     // State.StartedAt
+    i32 exit_code;      // State.ExitCode
     bool tty;
 } DockerInspect;
 
 // GET /containers/{id}/stats?stream=false&one-shot=true: the counters.
 typedef struct DockerStats {
-    u64 cpu_total;    // cpu_stats.cpu_usage.total_usage, ns
-    u64 system;       // cpu_stats.system_cpu_usage, ns
-    u32 online_cpus;  // cpu_stats.online_cpus, else the length of percpu_usage, else 1
-    u64 memory_usage; // memory_stats.usage
+    u64 cpu_total;       // cpu_stats.cpu_usage.total_usage, ns
+    u64 system;          // cpu_stats.system_cpu_usage, ns
+    u32 online_cpus;     // cpu_stats.online_cpus, else the length of percpu_usage, else 1
+    u64 memory_usage;    // memory_stats.usage
     u64 memory_inactive; // memory_stats.stats.inactive_file (v2) or total_inactive_file (v1)
     u64 memory_limit;    // memory_stats.limit
     bool valid;          // the reply had cpu and memory counters
@@ -210,8 +210,8 @@ typedef struct DockerEventNote {
 
 // A container as the machine knows it: the last list's entry, its inspect, its stats.
 typedef struct DockerEntry {
-    DockerContainer c; // strings in `arena`
-    Arena *arena;      // the list entry, copied
+    DockerContainer c;      // strings in `arena`
+    Arena *arena;           // the list entry, copied
     DockerInspect *inspect; // NULL until asked and answered; strings in inspect_arena
     Arena *inspect_arena;
     bool inspect_wanted; // to be asked again (new, or an event on it)
@@ -229,7 +229,7 @@ typedef struct DockerEntry {
     bool stats_busy;  // a request is on its way
     // Events.
     DockerFlash flash;
-    u64 flash_ns;           // when it began, os_now_ns
+    u64 flash_ns;            // when it began, os_now_ns
     u64 restarting_since_ns; // DOCKER_RESTARTING: since when, for the card's timer
     DockerEventNote events[DOCKER_EVENT_LOG];
     u32 event_count; // the last DOCKER_EVENT_LOG, the latest last
@@ -238,7 +238,7 @@ typedef struct DockerEntry {
 
 typedef struct DockerMachine {
     Array(DockerEntry *) entries; // sorted by name
-    u64 generation; // bumped when the list or an inspect changes: topology and layout follow
+    u64 generation;       // bumped when the list or an inspect changes: topology and layout follow
     u64 stats_generation; // bumped by every stats sample
 } DockerMachine;
 

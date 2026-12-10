@@ -1,0 +1,12 @@
+# An opening bracket gets its closer, and typing the closer steps over it.
+project basic
+open a.txt
+---
+key cmd-right
+text (
+expect line 1 line one()
+expect cursor 1:10
+text )
+expect line 1 line one()
+expect cursor 1:11
+quit

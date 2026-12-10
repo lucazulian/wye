@@ -93,9 +93,9 @@ const char *tel_activity(void);
 typedef struct TelSeries {
     u8 group, kind;
     char name[TEL_NAME_MAX];
-    u64 count;             // samples, or for a counter the calls that changed it
-    f64 sum, min, max;     // of the samples; a counter's total is in `sum`
-    f64 last;              // the latest sample, the latest gauge value
+    u64 count;         // samples, or for a counter the calls that changed it
+    f64 sum, min, max; // of the samples; a counter's total is in `sum`
+    f64 last;          // the latest sample, the latest gauge value
     u32 buckets[TEL_BUCKETS];
     f32 recent[TEL_RECENT]; // oldest first
     u32 recent_count;
@@ -149,7 +149,7 @@ typedef enum TelReportKind { TEL_REPORT_CRASH, TEL_REPORT_HANG, TEL_REPORT_UNCLE
 typedef struct TelReport {
     u8 kind; // TelReportKind
     int pid;
-    i64 time; // seconds since 1970
+    i64 time;       // seconds since 1970
     char path[512]; // empty for an unclean exit without a report
 } TelReport;
 
@@ -159,8 +159,8 @@ typedef struct TelReport {
 // 100..600000.
 // Earlier sessions that ended without removing their lock are returned in *previous
 // (up to max), newest first; their locks are removed.
-bool tel_diag_start(const char *dir, const char *header, u32 hang_ms, TelReport *previous,
-                    u32 max, u32 *previous_count);
+bool tel_diag_start(const char *dir, const char *header, u32 hang_ms, TelReport *previous, u32 max,
+                    u32 *previous_count);
 // Ends them: stops the watchdog, removes the crash handler and the lock.
 void tel_diag_stop(void);
 bool tel_diag_running(void);

@@ -1,0 +1,10 @@
+# Shift with a motion extends the selection.
+project basic
+open a.txt
+---
+key alt-shift-right
+expect selection line
+expect selections 1:1-1:5
+key shift-down
+expect selection line one\nline
+quit

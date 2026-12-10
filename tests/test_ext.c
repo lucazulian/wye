@@ -989,6 +989,14 @@ TEST(extension_manifest) {
         "{\"id\": \"a\", \"themes\": [{\"name\": \"wye-dark\", \"path\": \"t.json\"}]}"));
     CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"t\"}]}"));
     CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": {}}"));
+    CHECK(manifest_ok(
+        "{\"id\": \"a\", \"icon_themes\": [{\"name\": \"Mine 1.0\", \"path\": \"i/m.json\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"icon_themes\": [{\"name\": \"wye\", \"path\": \"m.json\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"icon_themes\": [{\"name\": \"a/b\", \"path\": \"m.json\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"icon_themes\": [{\"name\": \"m\", \"path\": \"../m.json\"}]}"));
     CHECK(!manifest_ok(
         "{\"id\": \"a\", \"languages\": [{\"name\": \"q\", \"grammar\": \"../../lib/evil\"}]}"));
     CHECK(
@@ -1404,6 +1412,17 @@ TEST(extension_load_checks_files) {
         CHECK_EQ(extension_file(ext, S("../t.json"), NULL).len, 0);
         CHECK_EQ(extension_file(ext, S("missing.json"), NULL).len, 0);
     }
+    extension_free(ext);
+    // Icon themes too, with their drawings read from the folder of the file.
+    write_at(dir, "extension.json",
+             S("{\"id\": \"i\", \"icon_themes\": [{\"name\": \"i\", \"path\": \"i.json\"}]}"));
+    write_at(dir, "i.json", S("{ \"file_icons\": { \"a\": { \"path\": \"a.svg\" } } }"));
+    CHECK(extension_load(dir, error, sizeof error) == NULL);
+    CHECK(strstr(error, "a.svg") != NULL);
+    write_at(dir, "a.svg", S("<svg viewBox=\"0 0 8 8\"><rect width=\"8\" height=\"8\"/></svg>"));
+    ext = extension_load(dir, error, sizeof error);
+    CHECK_STR(str_from_cstr(error), S(""));
+    CHECK(ext && ext->icon_theme_count == 1);
     extension_free(ext);
     write_at(dir, "extension.json",
              S("{\"id\": \"g\", \"languages\": [{\"name\": \"q\", \"grammar\": \"lib/q\"}]}"));

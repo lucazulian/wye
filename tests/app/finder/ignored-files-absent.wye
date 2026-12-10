@@ -1,0 +1,9 @@
+# Files the .gitignore names are not offered.
+project basic
+open a.txt
+---
+key cmd-p
+text ignored
+expect picker.items 0
+key escape
+quit

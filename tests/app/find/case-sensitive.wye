@@ -1,0 +1,10 @@
+# The case option tells LINE from line.
+project basic
+open a.txt
+---
+key cmd-f
+text LINE
+expect find.count 3
+key alt-cmd-c
+expect find.count 0
+quit

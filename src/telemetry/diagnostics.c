@@ -230,8 +230,8 @@ static void find_previous(TelReport *previous, u32 max, u32 *count) {
     if (*count > 1) qsort(previous, *count, sizeof *previous, report_newest_first);
 }
 
-bool tel_diag_start(const char *dir, const char *header, u32 hang_ms, TelReport *previous,
-                    u32 max, u32 *previous_count) {
+bool tel_diag_start(const char *dir, const char *header, u32 hang_ms, TelReport *previous, u32 max,
+                    u32 *previous_count) {
     if (previous_count) *previous_count = 0;
     pthread_mutex_lock(&g_lock);
     if (g_running) {

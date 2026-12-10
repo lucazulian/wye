@@ -1,0 +1,11 @@
+# Go to line moves the cursor; a line past the end goes to the last one.
+project code
+open main.c
+---
+key ctrl-g
+expect-match picker ^.*[Ll]ine
+text 12
+key enter
+expect cursor 12:1
+expect picker closed
+quit

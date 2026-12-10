@@ -1,0 +1,19 @@
+# Replace all is one undo step.
+project basic
+open a.txt
+---
+key cmd-f
+text line
+key tab
+text row
+key cmd-enter
+key escape
+expect text <<
+row one
+row two
+row three
+>>
+key cmd-z
+expect line 1 line one
+expect line 3 line three
+quit

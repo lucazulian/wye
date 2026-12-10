@@ -1,0 +1,39 @@
+# Closing a thread keeps it: the list of threads opens it again with its conversation.
+# Deleting one, after saying yes, removes it from the list for good.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+action agent-new-thread
+text slow
+key enter
+expect agent.threads 2
+action agent-close-thread
+expect agent.threads 1
+expect agent.closed 1
+expect agent.kept 2
+action agent-threads
+expect picker Open a thread...
+expect picker.items 2
+expect picker.item 1 say hello  ✓
+expect picker.item 2 slow
+key down
+key enter
+expect agent.threads 2
+expect agent.thread slow
+expect agent.last slowly does it
+expect agent.closed 0
+# delete it: asked first; "Keep" leaves it alone
+action agent-delete-thread
+expect-match picker Delete the thread "slow"
+key down
+key enter
+expect agent.kept 2
+action agent-delete-thread
+key enter
+expect agent.threads 1
+expect agent.kept 1
+expect agent.thread say hello
+quit

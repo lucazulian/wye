@@ -16,7 +16,7 @@ yet with a real counterpart (see the table). Today Wye is a code editor with a p
 workspace:
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
-  that can be split, dragged and pinned, settings, keymap and themes in files.
+  that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, Python, Elixir,
   Erlang, Go, Zig, Ruby, R, Lua, Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS,
@@ -33,7 +33,7 @@ workspace:
   that cannot read the traffic, an AI agent that proposes multi-file changes reviewed hunk by
   hunk (with MCP servers and external agents), edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
-  WebAssembly that bring languages, themes and commands.
+  WebAssembly that bring languages, themes, icon themes and commands.
 
 | Phase | Document | State |
 | --- | --- | --- |
@@ -54,9 +54,11 @@ workspace:
 | 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | 12b | [Voice input](docs/phase-12b-voice-input.md) | built; checked with a scripted whisper-server, and with real whisper-servers (Homebrew's and one Wye built) and synthetic speech; not yet with a real microphone |
 | 13 | [Extensions](docs/phase-13-extensions.md) | done |
+| C1-C5 | [Agent control plane](docs/phase-c-agent-control-plane.md) | built: threads kept, unseen marks, a worktree per thread, commands with permission modes and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox not run |
 | G1-G4 | [Review](docs/phase-g1-g4-review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
 | 14 | [Data sources](docs/phase-14-data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | 15 | [Containers](docs/phase-15-containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| T1-T3 | [Application tests](docs/phase-t-application-tests.md) | assertions, named targets, runner, fixtures and controlled clock built; 60 tests, not the whole inventory; T4-T10 not started |
 
 ## Documentation
 
@@ -67,9 +69,11 @@ each with its keys, menus and settings. Start from:
 | --- | --- |
 | [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app |
 | [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
+| [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
 | [Keymap](documentation/keymap.md) | `keymap.json` and every default key |
 | [Themes](documentation/themes.md) | Built-in themes, theme files, overrides |
+| [Icon themes](documentation/icon-themes.md) | Wye's file icons, and icon themes that replace them |
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
@@ -98,6 +102,7 @@ make test            # unit tests + fuzz smoke tests under ASan/UBSan, then unde
 make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
+make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -111,6 +116,7 @@ make smoke-share     # two instances editing one file over a socket
 make smoke-debug     # breakpoints, stepping and variables, with a scripted debug adapter
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
+make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-ext       # an extension brings a language, a theme and commands
@@ -125,7 +131,11 @@ make dap             # check the debugger with the installed lldb-dap
 make servers         # download every language server Wye knows and try it
 make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
+make properties      # every property test with 20 times its cases (PROP_SCALE=...)
+make mutate SRC=src/text/rope.c FILTER=rope_   # mutation testing of one file (Python 3)
 make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
+make werror          # the debug build with warnings as errors, as CI -> build/werror
+make check           # format-check, werror, test, app-test and every smoke target, in turn
 make clean           # remove build/
 ```
 
@@ -163,6 +173,7 @@ parse is reported in the status bar.
 | `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`) | [Settings](documentation/settings.md) |
 | `keymap.json` | Your key bindings, which win over the defaults | `open-keymap` | [Keymap](documentation/keymap.md) |
 | `themes/NAME.json` | Your themes | | [Themes](documentation/themes.md) |
+| `icon_themes/NAME.json` | Your icon themes, with their SVG files beside them; `"icon_theme": "NAME"` picks one | | [Icon themes](documentation/icon-themes.md) |
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |
 | `extensions/` | Installed extensions | | [Extensions](documentation/extensions.md) |
 | `containers/layout.json` | Where you dragged cards of the Containers tab (positions only) | | [Containers](documentation/containers.md) |
@@ -251,7 +262,7 @@ src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, 
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`), scripted stand-ins (fake_*.c)
-tests/app      input scripts of the smoke targets
+tests/app      application tests (<area>/*.wye), their fixtures, and the scripts of the smoke targets
 fuzz           fuzz targets, usable with libFuzzer or the bundled driver
 queries        Wye's own tree-sitter queries (folds, indentation, outline)
 extensions     the extension API (wye.h) and an example

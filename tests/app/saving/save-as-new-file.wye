@@ -1,0 +1,12 @@
+# A new file is created on its first save, under the name given.
+project basic
+---
+key cmd-n
+text fresh text
+key cmd-s
+text made.txt
+key enter
+expect file made.txt fresh text
+expect tab made.txt
+expect dirty false
+quit
