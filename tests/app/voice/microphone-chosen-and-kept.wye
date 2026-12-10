@@ -1,0 +1,21 @@
+# The microphone is chosen from the list of the machine's devices, and the choice is kept.
+---
+expect voice.microphone (default)
+action voice-choose-microphone
+expect picker Microphone for voice input
+expect picker.item 1 System Default (in use)
+expect picker.item 2 Test Microphone
+expect picker.item 3 Test Headset
+click picker 3
+expect status voice: recording from Test Headset
+expect voice.microphone Test Headset
+action voice-choose-microphone
+expect picker.item 1 System Default
+expect picker.item 3 Test Headset (in use)
+key escape
+restart
+expect voice.microphone Test Headset
+action voice-choose-microphone
+click picker 1
+expect voice.microphone (default)
+quit

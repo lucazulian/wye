@@ -1,7 +1,7 @@
 # Voice input against a scripted whisper-server (tests/fake_whisper.c), with a WAV file in
 # place of the microphone. Each recording is the file, then silence that ends it. The fake
-# answers, in order: a dictation, "Go to line 3.", "Delete line.", "Save." and words that are
-# no command. Run with `make smoke-voice`; @DIR@ is the folder of the run.
+# answers, in order: a dictation, "Go to line 3.", "Delete line.", "Save.", words that are
+# no command, and words in Italian. Run with `make smoke-voice`; @DIR@ is the folder of the run.
 wait 600
 key cmd-p
 text notes.txt
@@ -27,6 +27,14 @@ wait-voice result save
 action voice-command
 wait-voice heard 5
 wait-voice result palette Make it faster
+key escape
+# Italian chosen from the list goes with the next request.
+action voice-choose-language
+key down
+key enter
+wait-voice language it
+action voice-command
+wait-voice heard 6
 key escape
 # A recording dropped before it ends sends nothing.
 action voice-dictate

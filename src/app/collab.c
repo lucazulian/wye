@@ -878,10 +878,12 @@ void collab_panel_draw(App *app, RectF area) {
         draw_text(r, app->ui_fonts, S("Invitation"), left, y + m.baseline, g_theme.dim, left,
                   right);
         y += lh;
+        // In the text's font, which is monospaced: as many characters fit on every line.
         Str inv = str_from_cstr(c->hosting.shown);
-        usize per_line = (usize)MAX((right - left) / MAX(m.space_width, 1), 8);
+        f32 cell = MAX(fontset_metrics(app->fonts).space_width, 1);
+        usize per_line = (usize)MAX((right - left) / cell, 8);
         for (usize at = 0; at < inv.len; at += per_line, y += lh)
-            draw_text(r, app->ui_fonts, str_sub(inv, at, at + per_line), left, y + m.baseline,
+            draw_text(r, app->fonts, str_sub(inv, at, at + per_line), left, y + m.baseline,
                       g_theme.text, left, right);
         y += px(app, 4);
         c->copy_button =

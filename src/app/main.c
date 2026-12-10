@@ -55,6 +55,23 @@ static const char *const k_font_candidates[] = {
 #endif
 };
 
+// The interface's font when the settings name none: the system's. The first that
+// exists is taken; with none of them the interface keeps the text's font.
+static const char *const k_ui_font_candidates[] = {
+#ifdef __APPLE__
+    "/System/Library/Fonts/SFNS.ttf",
+    "/System/Library/Fonts/HelveticaNeue.ttc",
+#else
+    "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/google-noto/NotoSans-Regular.ttf",
+    "/usr/share/fonts/truetype/ubuntu/Ubuntu-R.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+    "/usr/share/fonts/TTF/DejaVuSans.ttf",
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans.ttf",
+#endif
+};
+
 // What the settings' font names were found as: the text's font and its fallbacks.
 static char g_text_paths[5][1024];
 static u32 g_text_count;
@@ -74,6 +91,28 @@ bool app_resolve_font(App *app, const char *name, char *out, usize cap) {
     if (font_find(name, out, cap) && os_file_info(out).exists) return true;
     app_set_status(app, "font \"%s\" not found; using the built-in one", name);
     return false;
+}
+
+bool app_ui_font_path(App *app, char *out, usize cap) {
+    // A family name is looked for through the font folders: once per name, not at every
+    // change of size.
+    static char last[512] = "\x01", path[1024];
+    static bool found;
+    const char *name = app->settings.ui_font;
+    if (strcmp(name, last) != 0) {
+        snprintf(last, sizeof last, "%s", name);
+        found = false;
+        if (name[0] && strcmp(name, UI_FONT_TEXT) != 0) {
+            found = app_resolve_font(app, name, path, sizeof path);
+        } else if (!name[0]) {
+            for (usize i = 0; i < ARRAY_LEN(k_ui_font_candidates) && !found; i++) {
+                found = os_file_info(k_ui_font_candidates[i]).exists;
+                if (found) snprintf(path, sizeof path, "%s", k_ui_font_candidates[i]);
+            }
+        }
+    }
+    if (found) snprintf(out, cap, "%s", path);
+    return found;
 }
 
 // The sets of the parts of the window that may have a font of their own.
@@ -106,12 +145,15 @@ bool app_update_fonts(App *app) {
     const Settings *s = &app->settings;
     const AreaFont *areas[] = {&s->tab_font, &s->tree_font, &s->status_font, &s->terminal_font};
     bool term_own = area_own(&s->terminal_font) || s->terminal_line_height > 0;
+    // The interface has a set of its own unless it takes the text's font at the text's size.
+    char ui_path[1024];
+    bool ui_found = app_ui_font_path(app, ui_path, sizeof ui_path);
+    bool own_ui = ui_found || s->ui_font_size > 0 || s->ui_font_features[0];
     char now[8192];
     snprintf(now, sizeof now, "%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%s|%d%d%d%d", s->font,
              s->font_fallbacks[0], s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3],
-             s->ui_font, s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0],
-             areas[0]->font, areas[1]->font, areas[2]->font, areas[3]->font, area_own(areas[0]),
-             area_own(areas[1]), area_own(areas[2]), term_own);
+             s->ui_font, own_ui, areas[0]->font, areas[1]->font, areas[2]->font, areas[3]->font,
+             area_own(areas[0]), area_own(areas[1]), area_own(areas[2]), term_own);
     f32 size = s->font_size * app->scale;
     f32 ui_pt = s->ui_font_size > 0 ? s->ui_font_size : s->font_size;
     f32 ui_size = ui_pt * app->scale;
@@ -129,12 +171,9 @@ bool app_update_fonts(App *app) {
         if (!fonts) return app->fonts != NULL;
         free_fonts(app);
         app->fonts = app->ui_fonts = fonts;
-        bool own_ui = s->ui_font_size > 0 || s->ui_font[0] || s->ui_font_features[0];
-        char ui_path[1024];
         const char *ui_paths[1 + ARRAY_LEN(paths)];
         u32 ui_count = 0;
-        if (own_ui && app_resolve_font(app, s->ui_font, ui_path, sizeof ui_path))
-            ui_paths[ui_count++] = ui_path;
+        if (ui_found) ui_paths[ui_count++] = ui_path;
         for (u32 i = 0; i < count; i++) ui_paths[ui_count++] = paths[i];
         if (own_ui) {
             FontSet *ui = fontset_new_shared(fonts, ui_paths, ui_count, ui_size);
@@ -985,9 +1024,9 @@ static Str first_word(Str *s) {
 
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
-    static const char *const k_with_arg[] = {"line",     "picker.item", "picker.sub",
-                                             "tree.row", "folded",      "file",
-                                             "exists",   "setting",     "binding"};
+    static const char *const k_with_arg[] = {"line",      "picker.item", "picker.sub", "tree.row",
+                                             "tree.name", "folded",      "file",       "exists",
+                                             "setting",   "binding"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;

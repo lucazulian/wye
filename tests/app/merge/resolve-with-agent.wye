@@ -1,0 +1,11 @@
+# Resolve with Agent opens a thread that is asked to resolve that conflict in the file.
+project merge
+open ledger.ex
+model
+---
+click conflict agent
+expect agent.threads 2
+expect-match agent.thread ^Please resolve the merge
+expect-match agent.transcript ledger.ex`, lines 5 to 10
+expect-match agent.transcript `HEAD` \(ours\) and `env/prod` \(theirs\)
+quit

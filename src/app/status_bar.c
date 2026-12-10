@@ -253,6 +253,8 @@ void status_bar_draw(App *app) {
             f32 w = MIN(ceilf(text_width(app->status_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
+        // A message longer than the room ends in an ellipsis rather than under the next item.
+        note = text_fit(scratch.arena, app->status_fonts, note, room - 2 * pad);
         draw_text(r, app->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
                   x + room);
     }

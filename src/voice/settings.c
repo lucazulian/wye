@@ -184,7 +184,33 @@ void voice_settings_parse(const JsonValue *o, VoiceSettings *out) {
         snprintf(out->error, sizeof out->error,
                  "\"fallback\" is \"palette\", \"agent\" or \"none\"");
     out->vocabulary = json_bool(json_get(o, "vocabulary"), true);
+    Str microphone = json_str(json_get(o, "microphone"), S(""));
+    if (microphone.len < sizeof out->microphone)
+        copy_str(out->microphone, sizeof out->microphone, microphone);
+    else
+        snprintf(out->error, sizeof out->error, "\"microphone\" is the name of a device");
     parse_phrases(json_get(o, "commands"), out);
+    const JsonValue *models = json_get(o, "models");
+    if (models && models->type != JSON_OBJECT)
+        snprintf(out->error, sizeof out->error, "\"models\" is {\"language\": \"model\"}");
+    for (u32 i = 0; models && models->type == JSON_OBJECT && i < models->member_count; i++) {
+        Str code = models->members[i].key, name = json_str(models->members[i].value, S(""));
+        if (str_eq(code, S("auto")) || !language_ok(code)) {
+            snprintf(out->error, sizeof out->error,
+                     "\"models\" takes languages as codes such as \"it\", not \"%.*s\"",
+                     (int)MIN(code.len, 20), code.ptr);
+        } else if (!voice_model_find(name)) {
+            snprintf(out->error, sizeof out->error, "\"models\": there is no model \"%.*s\"",
+                     (int)MIN(name.len, 40), name.ptr);
+        } else if (out->language_model_count == VOICE_LANGUAGE_MODELS) {
+            snprintf(out->error, sizeof out->error, "\"models\" has more than %d languages",
+                     VOICE_LANGUAGE_MODELS);
+        } else {
+            VoiceLanguageModel *m = &out->language_models[out->language_model_count++];
+            copy_str(m->language, sizeof m->language, code);
+            copy_str(m->model, sizeof m->model, name);
+        }
+    }
 
     if (out->engine == VOICE_ENGINE_WHISPER && !out->model_path[0] &&
         !voice_model_find(str_from_cstr(out->model)))
@@ -211,7 +237,17 @@ void voice_settings_free(VoiceSettings *s) {
     s->phrase_count = 0;
 }
 
+const char *voice_model_for(const VoiceSettings *s, const char *language) {
+    for (u32 i = 0; i < s->language_model_count; i++)
+        if (!strcmp(s->language_models[i].language, language)) return s->language_models[i].model;
+    return s->model;
+}
+
 bool voice_settings_same_server(const VoiceSettings *a, const VoiceSettings *b) {
+    if (a->language_model_count != b->language_model_count ||
+        memcmp(a->language_models, b->language_models,
+               a->language_model_count * sizeof *a->language_models) != 0)
+        return false;
     return a->enabled == b->enabled && a->engine == b->engine && !strcmp(a->model, b->model) &&
            !strcmp(a->language, b->language) && a->download == b->download &&
            !strcmp(a->server_path, b->server_path) && !strcmp(a->model_path, b->model_path) &&

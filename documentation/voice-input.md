@@ -36,6 +36,38 @@ application that started Wye: Wye itself when it runs as `Wye.app`, your termina
 from one. The microphone is open only while Wye records, and the status bar says so in red. A
 hidden window (`--hidden`, the scripted checks) never opens it.
 
+### Choosing the microphone
+
+By default Wye records from the system's default input, the one chosen in System Settings >
+Sound > Input, and follows it when it changes. To record from another device, such as an
+external microphone while the Mac's own stays the system default, choose it from the list:
+click the status bar segment, then **Microphone: …** (it names the device in use), or Edit >
+Voice > Choose Microphone…, or `voice-choose-microphone` from the command palette. The list has
+System Default first, then every recording device connected now, the one in use marked
+"(in use)". A choice made during a recording takes effect at once, and the recording goes on.
+
+The choice is kept in `voice/choices.json` in Wye's data folder, so it survives a restart,
+and it holds until you choose again or change the `"microphone"` setting. A chosen device that
+is not connected when you record (an unplugged USB microphone) is not an error: the default
+microphone records instead, and the status line says so.
+
+### Choosing the language
+
+With `"language": "auto"`, the default, Whisper guesses the language from the first seconds of
+each recording. On short recordings, or with names of code in English, it often guesses
+English, and Italian then comes out badly. Name the language you speak instead: click the
+status bar segment, then **Language: …**, or Edit > Voice > Choose Language…
+(`voice-choose-language`). The list has Automatic, then about twenty common languages; the
+`"language"` setting takes any code Whisper knows. The choice applies from the next
+recording, without restarting the server, and is kept beside the microphone's, holding until
+you choose again or change the `"language"` setting.
+
+The models whose names end in `.en` know only English: with one of them, choosing another
+language is refused by the model, and the status line says so. For dictation in another
+language than English, `"model": "small"` is much better than the default `"base"`, and
+`"large-v3-turbo-q5_0"` better still. `"models"` gives a language its own model (see
+[Models](#models)).
+
 Every download (the model, whisper.cpp's release build or its source) is checked against a
 SHA-256 sum pinned in Wye and deleted when it does not match; nothing is unpacked or built from
 it before. A download that is interrupted resumes next
@@ -60,7 +92,55 @@ else `~/.local/share/wye`.
 | `small.en` | 488 MB | English only |
 | `large-v3-turbo-q5_0` | 574 MB | The most accurate; wants a GPU or Apple silicon |
 
-`model_path` names a ggml model file of your own instead (any file whisper.cpp reads).
+`model_path` names a ggml model file of your own instead (any file whisper.cpp reads), for
+every language.
+
+### A model for each language
+
+`"models"` gives some languages a model of their own, used when that language is the one
+spoken (from the `"language"` setting or Choose Language…). Every other language, and
+`"auto"`, uses `"model"`:
+
+```jsonc
+"voice": {
+    "model": "base",                       // English, Automatic and any other language
+    "models": { "it": "large-v3-turbo-q5_0" }
+}
+```
+
+With Italian chosen, the next recording starts whisper-server again with the Italian model;
+choosing a language whose model is the one running does not. A model that is not there yet is
+downloaded after asking, as the first one was. Each model loaded takes its size in memory again
+while it runs: only one runs at a time.
+
+### Speaking more than one language
+
+If you dictate sometimes in one language and sometimes in another, leave `"language"` out (it
+is `"auto"` by default) and pick the language from the list before you dictate: Language: …
+in the status bar segment's menu, or Edit > Voice > Choose Language…. The choice is not reset
+after a dictation: it stays until you choose again, across restarts too. Automatic still works,
+but on short recordings Whisper may guess the wrong language.
+
+Two ways to set the models:
+
+```jsonc
+// One model for every language: switching language never restarts the server.
+"voice": {
+    "enabled": true,
+    "model": "large-v3-turbo-q5_0"
+}
+```
+
+```jsonc
+// The most accurate model for Italian, a lighter one for English and the rest. Switching
+// between Italian and English restarts the server with the other model, which takes a few
+// seconds before the first dictation after the switch.
+"voice": {
+    "enabled": true,
+    "model": "small",
+    "models": { "it": "large-v3-turbo-q5_0" }
+}
+```
 
 ## Using it
 
@@ -138,6 +218,8 @@ with the words typed in it, so you can pick.
 | `voice-cancel` | Escape while recording | Edit > Voice > Cancel Recording | Drop the recording, or the transcription under way |
 | `voice-restart` | | Edit > Voice > Restart the Voice Server | Start `whisper-server` again |
 | `voice-delete-models` | | Edit > Voice > Delete Downloaded Voice Models… | Delete every downloaded Whisper model (asks first) |
+| `voice-choose-microphone` | | Edit > Voice > Choose Microphone…; Microphone: … in the status bar menu | Choose the recording device from a list |
+| `voice-choose-language` | | Edit > Voice > Choose Language…; Language: … in the status bar menu | Choose the language spoken from a list |
 | `voice-menu` | | Click on the status bar segment | Open the menu below |
 
 ### The status bar
@@ -146,7 +228,9 @@ While voice input is on, a segment on the right of the status bar says what it i
 (dimmed) when idle, `Dictating 0:04` or `Listening 0:04` in red while recording,
 `Transcribing...`, `Voice: downloading 42%`, `Voice: starting`, and `Voice: failed` in red,
 with the reason in the status line. Clicking it opens a menu: Dictate (or Stop and Transcribe),
-Voice Command, Cancel Recording, Restart the Voice Server, Delete Downloaded Voice Models….
+Voice Command, Cancel Recording, Microphone: (the device in use)…, Language: (the language
+in use)…, Restart the Voice Server,
+Delete Downloaded Voice Models….
 
 ## Settings
 
@@ -164,7 +248,11 @@ All keys are optional, under `"voice"` in your own `settings.json`.
         // "large-v3-turbo-q5_0".
         "model": "base",
         // The language spoken: "auto" (default) or a code of two or three letters ("en", "it").
+        // A language chosen from the list (Choose Language…) wins until this setting changes.
         "language": "auto",
+        // A model for some languages, instead of "model" when that language is spoken:
+        // "code": "model name", at most 16. Default: {}.
+        "models": { "it": "large-v3-turbo-q5_0" },
         // false: never download nor build; use only a model already in the data folder and a
         // whisper-server already there. Default: true.
         "download": true,
@@ -192,6 +280,10 @@ All keys are optional, under `"voice"` in your own `settings.json`.
         // Send the names near the cursor (identifiers with "_" or capitals inside) with the
         // audio, so that Whisper spells them as the code does. Default: true.
         "vocabulary": true,
+        // The recording device, by the name the system shows for it, such as "MacBook Pro
+        // Microphone" or "USB Audio Device". "" (default): the system's default input. A
+        // device chosen from the list (Choose Microphone…) wins until this setting changes.
+        "microphone": "",
         // Phrases of your own, looked at before the built-in ones: "phrase": "action".
         // "{text}" at the end takes the words that follow, typed after the action runs.
         // Default: {}.
@@ -219,7 +311,7 @@ where `.env.tpl` holds `OPENAI_API_KEY=op://Company/OpenAI/api-key` and the sett
 
 ## How it works
 
-- **Recording**: the default microphone, converted by SDL to 16-bit mono at 16 kHz. Wye tells
+- **Recording**: the chosen microphone, or the system's default, converted by SDL to 16-bit mono at 16 kHz. Wye tells
   speech from the room by its loudness against the quietest of the last few seconds, so a fan
   heard from the start is not taken for speech. Only the part with speech in it, with 0.3 s
   around it, is sent.
@@ -239,7 +331,10 @@ where `.env.tpl` holds `OPENAI_API_KEY=op://Company/OpenAI/api-key` and the sett
 - On macOS without `cmake`, `whisper-server` has to be installed by hand (Homebrew, offered).
   On systems other than macOS and Linux x86-64 and ARM64, too.
 - A `whisper-server` installed by hand is used as it is: its version is whatever was installed.
-- The default microphone of the system is used; there is no setting to choose another.
+- Devices are known by name: two devices with the same name cannot be told apart, and the
+  first one is used. The list is read when it opens; a device plugged in while it is open
+  appears the next time.
+- There is no level meter to check that the chosen microphone hears you.
 - Each window starts its own server, with its own copy of the model in memory.
 - Dictation types where the keyboard is when the text arrives. If you move the cursor or the
   focus while it is being transcribed, it goes there.

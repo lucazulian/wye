@@ -1,0 +1,13 @@
+start
+<<<<<<< HEAD
+mine one
+=======
+theirs one
+>>>>>>> feature
+middle
+<<<<<<< HEAD
+mine two
+=======
+theirs two
+>>>>>>> feature
+end

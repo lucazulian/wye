@@ -199,7 +199,9 @@ A short `settings.json`:
         "go": { "use_tabs": true, "format_on_save": true },
     },
     "keystrokes": true, // show the keys being pressed, for screencasts
-    "tabs": { "font_size": 12, "close_button": "hover" },
+    "ui_font": "text", // the interface in the text's font; default: the system's
+    "tabs": { "font_size": 12, "git_status": true },
+    "file_tree": { "auto_fold_dirs": false }, // a row for every folder
     "terminal": { "font": "Iosevka" },
     "wrap_guides": [80],
     "theme_overrides": { "tab_bar": "#1e2127", "pane_divider": "#3e4451" },

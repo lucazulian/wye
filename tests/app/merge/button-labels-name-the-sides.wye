@@ -1,0 +1,13 @@
+# The buttons name each side as the markers do, and a diff3 region also offers its base.
+project merge
+open ledger.ex
+---
+expect-visible conflict ours
+expect-visible conflict both
+expect-visible conflict base
+expect-visible conflict agent
+click conflict base
+expect line 4   alias Ecto.Multi
+expect line 5   alias Ledger.Documents
+expect conflicts 0
+quit

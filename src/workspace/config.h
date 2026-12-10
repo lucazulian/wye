@@ -36,6 +36,9 @@ typedef enum LineHighlight {
 } LineHighlight;
 
 // When a tab shows its cross ("tabs": { "close_button" }).
+// "ui_font": "text" draws the interface in the text's font, as before it had one of its own.
+#define UI_FONT_TEXT "text"
+
 typedef enum TabCloseButton { TAB_CLOSE_ALWAYS, TAB_CLOSE_HOVER, TAB_CLOSE_HIDDEN } TabCloseButton;
 
 // Where the active tab of the focused pane has its accent line ("tabs": { "indicator" }).
@@ -149,7 +152,7 @@ typedef struct Settings {
     char font_fallbacks[4][256]; // tried after it, before the built-in ones
     char font_features[256];     // OpenType features, "calt=0,liga=0"; see fontset_set_features
     f32 line_height;             // times the size; 0 for the default
-    char ui_font[512];           // for everything around the text; empty: the same as the text
+    char ui_font[512];           // around the text; empty: the system's; UI_FONT_TEXT: the text's
     f32 ui_font_size;            // points; 0: the same as the text
     char ui_font_features[256];
     u8 cursor_shape; // CursorShape
@@ -218,6 +221,7 @@ typedef struct Settings {
     bool inline_blame;          // who wrote the line of the cursor
     bool tab_icons;             // in the tabs as well
     bool tree_indent_guides;    // a vertical line under each open folder of the file tree
+    bool tree_auto_fold;        // a folder whose only entry is a folder shares its row
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ReviewSettings review;
     TelemetrySettings telemetry;
@@ -358,6 +362,9 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error);
     X(git_added)                    \
     X(git_modified)                 \
     X(git_deleted)                  \
+    X(conflict_ours)                \
+    X(conflict_theirs)              \
+    X(conflict_base)                \
     X(diagnostic_error)             \
     X(diagnostic_warning)           \
     X(diagnostic_info)              \

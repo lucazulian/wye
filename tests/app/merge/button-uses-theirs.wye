@@ -1,0 +1,19 @@
+# The button above a conflict replaces it with their side, in one step that undo takes back.
+project merge
+open ledger.ex
+---
+expect conflicts 1
+expect-visible conflict theirs
+click conflict theirs
+expect line 5   alias Ledger.CashBalance
+expect line 6   alias Ledger.Documents
+expect lines 8
+expect conflicts 0
+expect dirty true
+expect cursor 5:1
+expect-match status ^no conflicts left
+action undo
+expect conflicts 1
+expect line 5 <<<<<<< HEAD
+expect line 10 >>>>>>> env/prod
+quit

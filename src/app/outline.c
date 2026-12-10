@@ -229,10 +229,10 @@ f32 crumbs_height(const App *app) {
 }
 
 static f32 crumb(App *app, Pane *p, Str text, f32 x, f32 baseline, Color color, i64 offset) {
-    f32 w = text_width(app->ui_fonts, text);
+    f32 w = text_width(app->fonts, text);
     RectF r = {x, p->crumbs.y, w, p->crumbs.h};
     array_push(&p->crumb_items, ((Crumb){r, offset}));
-    return draw_text(app->renderer, app->ui_fonts, text, x, baseline, color, p->crumbs.x,
+    return draw_text(app->renderer, app->fonts, text, x, baseline, color, p->crumbs.x,
                      p->crumbs.x + p->crumbs.w);
 }
 
@@ -241,7 +241,8 @@ void crumbs_draw(App *app, Pane *p) {
     if (p->crumbs.h <= 0 || !p->tabs.len) return;
     Tab *tab = p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)];
     Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    // In the text's font: a path and the names of symbols read as code.
+    FontMetrics m = fontset_metrics(app->fonts);
     gfx_rect(r, p->crumbs, g_theme.background);
     gfx_rect(r,
              (RectF){p->crumbs.x, p->crumbs.y + p->crumbs.h - 1, p->crumbs.w, MAX(1, px(app, 1))},
@@ -258,7 +259,7 @@ void crumbs_draw(App *app, Pane *p) {
                                   CRUMB_SYMBOLS)
               : 0;
     for (u32 i = 0; i < n; i++) {
-        x = draw_text(r, app->ui_fonts, sep, x + gap, baseline, g_theme.dim, p->crumbs.x,
+        x = draw_text(r, app->fonts, sep, x + gap, baseline, g_theme.dim, p->crumbs.x,
                       p->crumbs.x + p->crumbs.w);
         const OutlineItem *it = &o->items[path[i]];
         x = crumb(app, p, it->name, x + gap, baseline, i + 1 == n ? g_theme.text : g_theme.dim,

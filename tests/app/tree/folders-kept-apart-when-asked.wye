@@ -1,0 +1,9 @@
+# With "auto_fold_dirs": false every folder keeps a row of its own.
+project folders
+open top.txt
+settings {"file_tree": {"auto_fold_dirs": false}}
+---
+expect tree.rows 3
+expect tree.name 2 docs
+expect tree.row 2 docs
+quit

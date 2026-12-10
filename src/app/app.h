@@ -25,6 +25,7 @@
 //   grid.c         tables and query results as a grid, in panes and in the dock
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   review.c       reviewing a change against any base: files, comments, the guide
+//   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
 //   containers.c   Docker containers as a graph, by Compose project (phase 15)
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
@@ -49,6 +50,7 @@
 #include "text/multibuffer.h"
 #include "ui/layout.h"
 #include "workspace/config.h"
+#include "workspace/conflict.h"
 #include "workspace/git.h"
 #include "workspace/icon_theme.h"
 #include "workspace/ignore.h"
@@ -109,6 +111,15 @@ f32 draw_text_styled(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline,
 // Font variant a SyntaxStyle is drawn in.
 u32 theme_font_style(u8 style);
 f32 text_width(FontSet *fonts, Str text);
+// The text as it fits in `room`: whole, or cut at a character and ended with an ellipsis,
+// allocated in arena. Empty when not even the ellipsis fits.
+Str text_fit(Arena *arena, FontSet *fonts, Str text, f32 room);
+// A cross centred on (cx, cy), each arm reaching `half` from the centre, `thick` wide: drawn
+// one device pixel at a time, so it is the same at every size and in every font.
+void draw_cross(Renderer *r, f32 cx, f32 cy, f32 half, f32 thick, Color color);
+// The width of a digit: what a column of a font is, where the interface's may be
+// proportional and its space narrower than its letters. A space in a monospaced font.
+f32 digit_width(FontSet *fonts);
 // Color of a SyntaxStyle in the current theme.
 Color theme_syntax(u8 style);
 
@@ -134,6 +145,18 @@ typedef struct ViewHooks {
     u32 (*words)(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts, u32 *ends,
                  u32 cap);
 } ViewHooks;
+
+typedef struct ViewBand {
+    u32 row, conflict;
+} ViewBand;
+
+// A button drawn in a band: what it does to which conflict (ConflictAct).
+#define VIEW_BUTTONS 64
+typedef struct ViewButton {
+    RectF rect;
+    u32 conflict;
+    u8 act;
+} ViewButton;
 
 typedef struct EditorView {
     const ViewHooks *hooks; // NULL for none
@@ -170,6 +193,15 @@ typedef struct EditorView {
     Anchor peek_at; // start of the change's first line
     u32 gap_at, gap_rows;
     RectF peek_buttons[3]; // stage or unstage, revert, close
+    // A band of one row above the first line of each conflict, for its buttons (conflicts.c),
+    // in the order of the text: the display row it is above, and the conflict's index.
+    ViewBand *bands;
+    u32 band_count, band_cap;
+    // The buttons of the bands drawn in the last frame, for clicks; for the text they were
+    // drawn for (buf_text_edit_count).
+    ViewButton buttons[VIEW_BUTTONS];
+    u32 button_count;
+    usize button_edits;
     u32 tab_width;
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
@@ -317,6 +349,9 @@ struct OpenDoc {
     bool light;       // loaded for that only: no syntax tree, no language server
     bool want_syntax; // a part of it is on screen
     struct GitDoc *git;
+    // The conflicts of a merge in the text, for the text of conflict_edits (conflicts.c).
+    ConflictRegions conflicts;
+    usize conflict_edits;
     struct Review *review; // this is the tab of a review (review.c)
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
     Outline outline;
@@ -388,6 +423,10 @@ struct Pane {
     RectF preview_button; // empty when the active tab has no preview
     RectF new_button;     // the dock's: a new terminal; empty elsewhere
     Rects tab_rects;
+    // A pane with no tab: the rows that start something, and the actions they run.
+    RectF hints[4];
+    const char *hint_actions[4];
+    u32 hint_count;
     RectF crumbs;       // the breadcrumbs, under the tab bar; empty when there are none
     Crumbs crumb_items; // of the last frame
 };
@@ -554,6 +593,10 @@ typedef struct Picker {
 typedef struct FileTree {
     Map expanded;   // hash of a folder's path -> 1
     U32Array rows;  // visible entries, as indices into the project snapshot
+    // For each row: the first folder of the chain it shows ("a / b / c" when a holds only b
+    // and b only c; the row's entry is the last, c, which every command acts on), and the
+    // level it is drawn at, which is less than its entry's depth below such a chain.
+    U32Array row_first, row_depth;
     u64 rows_stamp; // what the rows were computed from
     u64 revision;   // bumped when folders are opened or closed
     u32 selected;   // index into rows
@@ -868,6 +911,8 @@ void tree_rows(App *app);
 bool tree_is_open(App *app, const ProjectEntry *e);
 void tree_activate(App *app, u32 row);
 bool tree_row_is_file(App *app, u32 row);
+// The name a row shows: the entry's, or "a / b / c" for a chain of folders sharing it.
+Str tree_row_name(App *app, u32 row, Arena *arena);
 // The button went down on the file of a row and comes up at x, y: on the row
 // it opens the file, on the agent panel it adds the file to the message.
 // The button comes up after going down on a row: on the same row it opens it, on the agent
@@ -952,6 +997,9 @@ bool app_update_fonts(App *app);
 // A font of the settings (a family name or a path) into a file path; false, with a word in
 // the status bar, when it is set and cannot be found.
 bool app_resolve_font(App *app, const char *name, char *out, usize cap);
+// The file of the interface's font: the one "ui_font" names, or the system's when it names
+// none. False for UI_FONT_TEXT (the interface in the text's font) and for a font not found.
+bool app_ui_font_path(App *app, char *out, usize cap);
 
 // query.c: for application tests (docs/TESTING_PROMPT.md, T1 and T2).
 // A named question about the current state ("cursor", "line 3", "file a.txt"), answered as
@@ -1054,7 +1102,8 @@ void app_set_language(App *app, OpenDoc *od, const char *name); // by the langua
 void menus_keys(App *app, const char *action, char *out, usize cap);
 void menus_open_servers(App *app, f32 x, f32 y);
 void menus_open_predict(App *app, f32 x, f32 y, bool on);
-void menus_open_voice(App *app, f32 x, f32 y, bool listening);
+void menus_open_voice(App *app, f32 x, f32 y, bool listening, const char *microphone,
+                      const char *language);
 
 // git.c
 void git_tick(App *app);
@@ -1115,6 +1164,32 @@ void act_git(App *app, int what, int b);
 void git_run_change(App *app, const char *const *args, const char *done);
 // Shows the history of a file of the repository in a terminal.
 void git_show_history(App *app, Str rel);
+
+// conflicts.c: the regions a merge left in a file, each with a band of buttons above it.
+typedef enum ConflictAct {
+    CONFLICT_ACT_OURS, // CONFLICT_OURS...CONFLICT_BASE: the same numbers
+    CONFLICT_ACT_THEIRS,
+    CONFLICT_ACT_BOTH,
+    CONFLICT_ACT_BASE,
+    CONFLICT_ACT_AGENT, // a thread of the agent is asked to resolve it
+    CONFLICT_ACT_NEXT,
+    CONFLICT_ACT_PREVIOUS,
+    CONFLICT_ACT_NONE, // the rest of a band: nothing
+} ConflictAct;
+// The conflicts of a document's text as it is now; NULL and 0 for none, and for documents made
+// of excerpts.
+const ConflictRegion *conflicts_of(OpenDoc *od, u32 *count);
+// The band above a conflict, at y, its buttons recorded in view->buttons.
+void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index, f32 y, f32 scale);
+// The color behind a row of a conflict, or false when the offset is in none.
+bool conflict_row_color(const ConflictRegion *regions, u32 count, u32 offset, Color *out);
+// A click on a band; false when it is elsewhere.
+bool conflict_click(App *app, Tab *t, f32 x, f32 y);
+// Whether the cursor is in a conflict, or (for the next and previous) the file has one.
+bool conflict_enabled(App *app, const char *action);
+void act_conflict(App *app, int what, int b);
+// The number of conflicts in the active text tab, for app_query.
+u32 conflict_count(App *app);
 
 // review.c: a change read file by file against a base, with comments and a guide.
 typedef struct Review Review;
@@ -1704,7 +1779,15 @@ enum {
     VOICE_RESTART,
     VOICE_DELETE_MODELS,
     VOICE_MENU,
+    VOICE_MICROPHONE,
+    VOICE_LANGUAGE,
 };
+// The language voice input transcribes: "auto" or a code such as "it".
+const char *voice_language(App *app);
+// The Whisper model for that language: its own from "models", else "model".
+const char *voice_model(App *app);
+// The recording device voice input uses: a name, or "" for the system's default.
+const char *voice_microphone(App *app);
 void act_voice(App *app, int what, int b);
 // A completion is shown as ghost text: Tab and Escape are its keys.
 bool agent_ghost_shown(App *app);
@@ -1941,6 +2024,8 @@ void panels_layout(App *app);
 void panels_draw(App *app);
 // Mouse press outside the text views. True when a panel took it.
 bool panels_mouse_down(App *app, const Event *ev);
+// panels.c: the action of the row under (x, y) in a pane with no tab, or NULL.
+const char *pane_hint_at(const Pane *p, f32 x, f32 y);
 // The pointer's shape at x, y: an arrow, or what says that an edge drags.
 MouseCursor panels_cursor_at(App *app, f32 x, f32 y);
 Pane *pane_at(Pane *pane, f32 x, f32 y);

@@ -1,0 +1,10 @@
+# Another language than English with an English-only model is said to be of no use.
+settings {"voice": {"model": "base.en", "language": "fr"}}
+---
+expect voice.language fr
+action voice-choose-language
+expect picker.item 5 Français (in use)
+click picker 2
+expect-match status knows only English
+expect voice.language it
+quit

@@ -37,7 +37,54 @@ TEST(voice_settings_defaults) {
     CHECK_EQ(s.fallback, VOICE_FALLBACK_PALETTE);
     CHECK(s.vocabulary);
     CHECK_STR(str_from_cstr(s.api_model), S("whisper-1"));
+    CHECK_STR(str_from_cstr(s.microphone), S(""));
     CHECK(!s.error[0]);
+    voice_settings_free(&s);
+}
+
+TEST(voice_settings_models_by_language) {
+    VoiceSettings s = parse_settings("{\"enabled\": true, \"model\": \"base\", \"models\": "
+                                     "{\"it\": \"large-v3-turbo-q5_0\", \"en\": \"base.en\"}}");
+    CHECK(s.enabled && !s.error[0]);
+    CHECK_EQ(s.language_model_count, 2);
+    CHECK_STR(str_from_cstr(voice_model_for(&s, "it")), S("large-v3-turbo-q5_0"));
+    CHECK_STR(str_from_cstr(voice_model_for(&s, "en")), S("base.en"));
+    // A language without its own model, and "auto", take "model".
+    CHECK_STR(str_from_cstr(voice_model_for(&s, "fr")), S("base"));
+    CHECK_STR(str_from_cstr(voice_model_for(&s, "auto")), S("base"));
+    VoiceSettings t = parse_settings("{\"enabled\": true, \"model\": \"base\"}");
+    CHECK(!voice_settings_same_server(&s, &t)); // other models: another server
+    CHECK_STR(str_from_cstr(voice_model_for(&t, "it")), S("base"));
+    voice_settings_free(&s);
+    voice_settings_free(&t);
+    // Mistakes: an unknown model, "auto" or no language as a key, not an object.
+    const char *const wrong[] = {
+        "{\"enabled\": true, \"models\": {\"it\": \"huge\"}}",
+        "{\"enabled\": true, \"models\": {\"auto\": \"small\"}}",
+        "{\"enabled\": true, \"models\": {\"Italian\": \"small\"}}",
+        "{\"enabled\": true, \"models\": [\"small\"]}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(wrong); i++) {
+        s = parse_settings(wrong[i]);
+        CHECK(s.error[0] && !s.enabled);
+        voice_settings_free(&s);
+    }
+}
+
+TEST(voice_settings_microphone) {
+    VoiceSettings s = parse_settings("{\"enabled\": true, \"microphone\": \"USB Audio Device\"}");
+    CHECK_STR(str_from_cstr(s.microphone), S("USB Audio Device"));
+    CHECK(s.enabled && !s.error[0]);
+    VoiceSettings t = parse_settings("{\"enabled\": true}");
+    // Another device is chosen without restarting the server.
+    CHECK(voice_settings_same_server(&s, &t));
+    voice_settings_free(&s);
+    voice_settings_free(&t);
+    char json[400];
+    snprintf(json, sizeof json, "{\"enabled\": true, \"microphone\": \"%0200d\"}", 0);
+    s = parse_settings(json);
+    CHECK(s.error[0] && !s.enabled);
+    CHECK_STR(str_from_cstr(s.microphone), S(""));
     voice_settings_free(&s);
 }
 

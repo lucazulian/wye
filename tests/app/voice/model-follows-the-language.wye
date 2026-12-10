@@ -1,0 +1,19 @@
+# A language with its own model in "models" uses it; any other language, and Automatic, use
+# "model".
+settings {"voice": {"model": "base", "models": {"it": "large-v3-turbo-q5_0"}}}
+---
+expect voice.language auto
+expect voice.model base
+action voice-choose-language
+click picker 2
+expect voice.language it
+expect voice.model large-v3-turbo-q5_0
+expect status voice: transcribing in Italiano, with the model large-v3-turbo-q5_0
+action voice-choose-language
+click picker 4
+expect voice.language es
+expect voice.model base
+action voice-choose-language
+click picker 1
+expect voice.model base
+quit

@@ -1101,6 +1101,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     review_doc_free(app, od); // reads the documents it shows: before they are let go
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
+    array_free(&od->conflicts);
     for (usize i = 0; i < app->docs.len; i++) {
         if (app->docs.items[i] == od) {
             array_remove(&app->docs, i);
@@ -1128,6 +1129,7 @@ static void tab_free(App *app, Tab *t) {
     grid_free(app, t);
     containers_tab_free(app, t);
     free(t->view.runs);
+    free(t->view.bands);
     editor_free(t->ed);
     doc_release(app, t->od);
     free(t);
@@ -1801,26 +1803,86 @@ static void picker_choice(App *app, const char *title, const char *const *choice
 
 // --- file tree ----------------------------------------------------------------
 
+// Whether entry i is a folder whose only entry is a folder, which then shares its row. The
+// project's own folder and added folders keep rows of their own.
+static bool tree_folds_into_child(const ProjectSnapshot *ps, u32 i) {
+    const ProjectEntry *e = &ps->entries[i];
+    if (!e->is_dir || (e->depth == 0 && (e->mount || !e->path.len)) || i + 1 >= ps->count)
+        return false;
+    const ProjectEntry *child = &ps->entries[i + 1];
+    if (!child->is_dir || child->depth != e->depth + 1) return false;
+    // Past the child's own entries, the next one must be outside e.
+    u32 j = i + 2;
+    while (j < ps->count && ps->entries[j].depth > child->depth) j++;
+    return j == ps->count || ps->entries[j].depth <= e->depth;
+}
+
 void tree_rows(App *app) {
     FileTree *t = &app->tree;
     if (!app->project) {
         array_clear(&t->rows);
+        array_clear(&t->row_first);
+        array_clear(&t->row_depth);
         return;
     }
-    u64 stamp = hash_u64(app->project->fingerprint ^ (t->revision * 0x9e3779b97f4a7c15ull)) | 1;
+    bool fold = app->settings.tree_auto_fold;
+    u64 stamp = hash_u64(app->project->fingerprint ^ (t->revision * 0x9e3779b97f4a7c15ull) ^
+                         (fold ? 0x5bd1e995ull : 0)) |
+                1;
     if (stamp == t->rows_stamp) return;
     t->rows_stamp = stamp;
     array_clear(&t->rows);
-    // Entries are in tree order: skip everything below a closed folder.
+    array_clear(&t->row_first);
+    array_clear(&t->row_depth);
+    const ProjectSnapshot *ps = app->project;
+    // Entries are in tree order: skip everything below a closed folder. Below a chain of
+    // folders sharing a row, everything is drawn as many levels up as the chain hides:
+    // `lift` holds, for the chains the entry is inside, the depth of their last folder and
+    // the levels hidden so far.
+    struct TreeLift {
+        u32 depth, levels;
+    } lift[64];
+    u32 lifts = 0;
     u32 hidden_below = UINT32_MAX;
-    for (u32 i = 0; i < app->project->count; i++) {
-        const ProjectEntry *e = &app->project->entries[i];
+    for (u32 i = 0; i < ps->count; i++) {
+        const ProjectEntry *e = &ps->entries[i];
         if (e->depth > hidden_below) continue;
         hidden_below = UINT32_MAX;
+        while (lifts && lift[lifts - 1].depth >= e->depth) lifts--;
+        u32 levels = lifts ? lift[lifts - 1].levels : 0;
+        u32 first = i;
+        while (fold && lifts < ARRAY_LEN(lift) && tree_folds_into_child(ps, i)) i++;
+        const ProjectEntry *last = &ps->entries[i];
         array_push(&t->rows, i);
-        if (e->is_dir && !tree_is_open(app, e)) hidden_below = e->depth;
+        array_push(&t->row_first, first);
+        array_push(&t->row_depth, e->depth - levels);
+        if (i > first) lift[lifts++] = (struct TreeLift){last->depth, levels + (i - first)};
+        if (last->is_dir && !tree_is_open(app, last)) hidden_below = last->depth;
     }
     if (t->selected >= t->rows.len) t->selected = t->rows.len ? (u32)t->rows.len - 1 : 0;
+}
+
+Str tree_row_name(App *app, u32 row, Arena *arena) {
+    tree_rows(app);
+    const FileTree *t = &app->tree;
+    if (row >= t->rows.len) return S("");
+    const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
+    u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
+    if (first == t->rows.items[row]) return e->name;
+    // The path from the first folder of the chain, its slashes spaced.
+    const ProjectEntry *f = &app->project->entries[first];
+    Str rel = str_sub(e->path, f->path.len - f->name.len, e->path.len);
+    char *out = arena_push(arena, rel.len * 3, 1);
+    usize n = 0;
+    for (usize i = 0; i < rel.len; i++) {
+        if (rel.ptr[i] == '/') {
+            memcpy(out + n, " / ", 3);
+            n += 3;
+        } else {
+            out[n++] = rel.ptr[i];
+        }
+    }
+    return (Str){out, n};
 }
 
 static const ProjectEntry *tree_entry(App *app, u32 row) {
@@ -3135,10 +3197,12 @@ static void act_tree_expand(App *app, int expand, int b) {
     if (e->is_dir && open != (expand != 0)) {
         tree_set_expanded(app, e, expand != 0);
     } else if (!expand) {
-        // Left on a file or a closed folder goes to its parent.
-        for (u32 row = app->tree.selected; row-- > 0;) {
-            const ProjectEntry *p = tree_entry(app, row);
-            if (p->is_dir && p->depth + 1 == e->depth) {
+        // Left on a file or a closed folder goes to its parent: the row above, one level up
+        // as drawn, since a chain of folders sharing a row counts as one level.
+        const U32Array *depth = &app->tree.row_depth;
+        u32 at = app->tree.selected;
+        for (u32 row = at; at < depth->len && row-- > 0;) {
+            if (tree_entry(app, row)->is_dir && depth->items[row] + 1 == depth->items[at]) {
                 app->tree.selected = row;
                 break;
             }
@@ -3393,6 +3457,13 @@ static const Action k_actions[] = {
     {"git-file-history", act_git, GIT_HISTORY, 0},
     {"git-restore-file", act_git, GIT_RESTORE, 0},
     {"git-ignore-file", act_git, GIT_IGNORE, 0},
+    {"conflict-use-ours", act_conflict, CONFLICT_ACT_OURS, 0},
+    {"conflict-use-theirs", act_conflict, CONFLICT_ACT_THEIRS, 0},
+    {"conflict-use-both", act_conflict, CONFLICT_ACT_BOTH, 0},
+    {"conflict-use-base", act_conflict, CONFLICT_ACT_BASE, 0},
+    {"conflict-resolve-with-agent", act_conflict, CONFLICT_ACT_AGENT, 0},
+    {"conflict-next", act_conflict, CONFLICT_ACT_NEXT, 0},
+    {"conflict-previous", act_conflict, CONFLICT_ACT_PREVIOUS, 0},
     {"toggle-terminal", act_terminal, TERMINAL_TOGGLE, 0},
     {"new-terminal", act_terminal, TERMINAL_NEW, 0},
     {"open-in-terminal", act_terminal, TERMINAL_HERE, 0},
@@ -3542,6 +3613,8 @@ static const Action k_actions[] = {
     {"voice-restart", act_voice, VOICE_RESTART, 0},
     {"voice-delete-models", act_voice, VOICE_DELETE_MODELS, 0},
     {"voice-menu", act_voice, VOICE_MENU, 0},
+    {"voice-choose-microphone", act_voice, VOICE_MICROPHONE, 0},
+    {"voice-choose-language", act_voice, VOICE_LANGUAGE, 0},
     // Extensions (phase 13).
     {"extensions", act_ext, EXT_PANEL, 0},
     {"outline-panel", act_outline, OUTLINE_PANEL, 0},
@@ -4347,6 +4420,8 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->picker.all);
     map_free(&app->tree.expanded);
     array_free(&app->tree.rows);
+    array_free(&app->tree.row_first);
+    array_free(&app->tree.row_depth);
     array_free(&app->outline_panel.rows);
     for (usize i = 0; i < app->file_clip.len; i++) free(app->file_clip.items[i]);
     array_free(&app->file_clip);

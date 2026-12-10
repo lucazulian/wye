@@ -61,9 +61,7 @@ static FontSet *card_font(App *app, u32 which, f32 zoom) {
         char own[1024];
         const char *paths[40];
         u32 n = 0;
-        if (app->settings.ui_font[0] &&
-            app_resolve_font(app, app->settings.ui_font, own, sizeof own))
-            paths[n++] = own;
+        if (app_ui_font_path(app, own, sizeof own)) paths[n++] = own;
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
         g_fonts[which] = fontset_new_shared(app->fonts, paths, n, size);
         g_font_px[which] = size;

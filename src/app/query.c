@@ -300,6 +300,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         u32 n;
         NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
         *out = str_dup(arena, tree_row_path(app, n - 1));
+    } else if (IS("tree.name")) {
+        // What the row shows: "lib / core" for folders sharing it, where tree.row gives the
+        // path of the last.
+        tree_rows(app);
+        u32 n;
+        NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
+        *out = str_dup(arena, tree_row_name(app, n - 1, arena));
     } else if (IS("tree.selected")) {
         tree_rows(app);
         *out = app->tree.rows.len ? str_dup(arena, tree_row_path(app, app->tree.selected)) : S("");
@@ -350,6 +357,16 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = keys ? str_dup(arena, str_from_cstr(keys)) : S("");
     } else if (str_starts_with(name, S("agent."))) {
         return agent_query(app, name, arg, arena, out, error);
+    } else if (IS("voice.microphone")) {
+        const char *mic = voice_microphone(app);
+        *out = str_dup(arena, str_from_cstr(mic[0] ? mic : "(default)"));
+    } else if (IS("voice.model")) {
+        *out = str_dup(arena, str_from_cstr(voice_model(app)));
+    } else if (IS("voice.language")) {
+        *out = str_dup(arena, str_from_cstr(voice_language(app)));
+    } else if (IS("conflicts")) {
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = number(arena, conflict_count(app));
     } else if (IS("clipboard")) {
         *out = clipboard_get(arena);
     } else if (IS("remote.cursors")) {
@@ -390,12 +407,12 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {
-        "tab",        "tabs",          "panes",     "pane",          "layout",
-        "focus",      "dirty",         "cursor",    "cursors",       "selection",
-        "selections", "lines",         "rows",      "scroll",        "status",
-        "picker",     "picker.items",  "find",      "find.count",    "find.current",
-        "find.error", "find.options",  "tree.rows", "tree.selected", "theme",
-        "clipboard",  "remote.cursors"};
+        "tab",        "tabs",           "panes",     "pane",          "layout",
+        "focus",      "dirty",          "cursor",    "cursors",       "selection",
+        "selections", "lines",          "rows",      "scroll",        "status",
+        "picker",     "picker.items",   "find",      "find.count",    "find.current",
+        "find.error", "find.options",   "tree.rows", "tree.selected", "theme",
+        "clipboard",  "remote.cursors", "conflicts"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -404,8 +421,13 @@ Str app_query_dump(App *app, Arena *arena) {
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "picker.sub %zu", i + 1)));
     }
     tree_rows(app);
-    for (usize i = 0; i < MIN(app->tree.rows.len, 30); i++)
+    for (usize i = 0; i < MIN(app->tree.rows.len, 30); i++) {
         dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.row %zu", i + 1)));
+        // Only where it says more than the path does: a row that folders share.
+        if (!str_eq(tree_row_name(app, (u32)i, arena),
+                    app->project->entries[app->tree.rows.items[i]].name))
+            dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.name %zu", i + 1)));
+    }
     dump_one(app, arena, &out, "text");
     return out;
 }
@@ -548,6 +570,14 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (!parse_index(arg, &n) || n > p->tab_count)
             return fail(arena, error, spec, "there is no such tab");
         r = p->tab_rects[n - 1];
+    } else if (str_eq(kind, S("hint"))) {
+        // A row of a pane with no tab, by the action it runs: "hint find-file [in pane N]".
+        Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
+        u32 i = 0;
+        while (p && i < p->hint_count && !str_eq(str_from_cstr(p->hint_actions[i]), arg)) i++;
+        if (!p || p->tabs.len || i == p->hint_count)
+            return fail(arena, error, spec, "no row of an empty pane runs that action");
+        r = p->hints[i];
     } else if (str_eq(kind, S("title-branch"))) {
         if (!visible(app->title_branch)) return fail(arena, error, spec, "no branch in the title");
         r = app->title_branch;
@@ -592,6 +622,34 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (i == app->status_count)
             return fail(arena, error, spec, "no item of the status bar runs that action");
         r = app->status_items[i].rect;
+    } else if (str_eq(kind, S("conflict"))) {
+        // "conflict ours", or "conflict 2:theirs" for the second band on screen.
+        static const char *const acts[] = {"ours", "theirs", "both", "base", "agent"};
+        u32 nth = 1;
+        usize colon = str_find_char(arg, ':');
+        if (colon != STR_NPOS) {
+            if (!parse_index(str_sub(arg, 0, colon), &nth))
+                return fail(arena, error, spec, "write \"conflict N:BUTTON\"");
+            arg = str_sub(arg, colon + 1, arg.len);
+        }
+        u32 act = ARRAY_LEN(acts);
+        for (u32 i = 0; i < ARRAY_LEN(acts); i++)
+            if (str_eq(arg, str_from_cstr(acts[i]))) act = i;
+        if (act == ARRAY_LEN(acts))
+            return fail(arena, error, spec, "the buttons are ours, theirs, both, base and agent");
+        Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
+        Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
+        if (!t || t->kind != TAB_TEXT) return fail(arena, error, spec, "the pane shows no text");
+        u32 seen = 0, band = UINT32_MAX;
+        for (u32 i = 0; i < t->view.button_count; i++) {
+            const ViewButton *b = &t->view.buttons[i];
+            if (b->act == CONFLICT_ACT_NONE && ++seen == nth) band = b->conflict;
+            if (band != UINT32_MAX && b->conflict == band && b->act == act) r = b->rect;
+        }
+        if (band == UINT32_MAX) return fail(arena, error, spec, "no such conflict on screen");
+        if (!visible(r)) return fail(arena, error, spec, "that conflict has no such button");
+        if (r.y < t->view.area.y || r.y + r.h > t->view.area.y + t->view.area.h)
+            return fail(arena, error, spec, "the band is not on screen; scroll first");
     } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter"))) {
         Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;

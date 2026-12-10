@@ -519,16 +519,20 @@ TEST(config_settings_areas) {
     Str err = {0};
     Settings s;
     settings_default(&s);
-    CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_indicator == TAB_INDICATOR_TOP);
+    // The cross of a tab shows under the pointer.
+    CHECK(s.tab_close_button == TAB_CLOSE_HOVER && s.tab_indicator == TAB_INDICATOR_TOP);
+    CHECK(s.tab_icons);      // file icons in the tabs too
+    CHECK(!s.ui_font[0]);    // the system's interface font
+    CHECK(s.tree_auto_fold); // folders with one folder inside share a row
     CHECK(s.border_width == 1 && s.inactive_pane_opacity == 1 && s.active_pane_border == 0);
     CHECK(s.current_line_highlight == LINE_HIGHLIGHT_ALL && s.show_wrap_guides);
     CHECK(!s.tab_font.font[0] && s.tab_font.size == 0 && s.wrap_guide_count == 0);
     CHECK(settings_load(&s,
                         S("{\"tabs\": {\"font\": \"Inter\", \"font_size\": 99, \"file_icons\": "
-                          "true, \"git_status\": true, \"close_button\": \"hover\","
+                          "false, \"git_status\": true, \"close_button\": \"always\","
                           " \"indicator\": \"bottom\"},"
                           " \"file_tree\": {\"font_size\": 12, \"indent_size\": 50,"
-                          " \"indent_guides\": false},"
+                          " \"indent_guides\": false, \"auto_fold_dirs\": false},"
                           " \"status_bar\": {\"show\": false, \"font\": \"Menlo\"},"
                           " \"terminal\": {\"font\": \"Iosevka\", \"font_size\": 2,"
                           " \"line_height\": 1.2},"
@@ -540,9 +544,10 @@ TEST(config_settings_areas) {
                         a, &err));
     CHECK_STR(str_from_cstr(s.tab_font.font), S("Inter"));
     CHECK(s.tab_font.size == 48); // clamped
-    CHECK(s.tab_icons && s.tab_git_status);
-    CHECK(s.tab_close_button == TAB_CLOSE_HOVER && s.tab_indicator == TAB_INDICATOR_BOTTOM);
+    CHECK(!s.tab_icons && s.tab_git_status);
+    CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_indicator == TAB_INDICATOR_BOTTOM);
     CHECK(s.tree_font.size == 12 && s.tree_indent == 40 && !s.tree_indent_guides);
+    CHECK(!s.tree_auto_fold);
     CHECK(!s.show_status_bar);
     CHECK_STR(str_from_cstr(s.status_font.font), S("Menlo"));
     CHECK_STR(str_from_cstr(s.terminal_font.font), S("Iosevka"));
@@ -557,7 +562,7 @@ TEST(config_settings_areas) {
                         S("{\"tabs\": {\"close_button\": \"never\", \"font_size\": 0},"
                           " \"current_line_highlight\": \"some\"}"),
                         a, &err));
-    CHECK(s.tab_close_button == TAB_CLOSE_HOVER && s.tab_font.size == 0);
+    CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_font.size == 0);
     CHECK(s.current_line_highlight == LINE_HIGHLIGHT_GUTTER);
     CHECK(settings_load(&s, S("{\"highlight_current_line\": true}"), a, &err));
     CHECK(s.current_line_highlight == LINE_HIGHLIGHT_ALL);

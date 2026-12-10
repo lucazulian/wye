@@ -1,0 +1,13 @@
+# Each conflict has its own band; a click on the second one's button changes that one only,
+# and the lines below the bands are where the text targets say.
+project merge
+open two.txt
+---
+click conflict 2:ours
+expect line 8 mine two
+expect line 9 end
+expect line 2 <<<<<<< HEAD
+expect conflicts 1
+click text 7:1
+expect cursor 7:1
+quit

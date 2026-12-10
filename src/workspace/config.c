@@ -53,6 +53,7 @@ void settings_default(Settings *s) {
     copy_str(s->icon_theme, sizeof s->icon_theme, S(ICON_THEME_BUILTIN));
     s->inline_blame = true;
     s->tree_indent_guides = true;
+    s->tree_auto_fold = true;
     keycast_settings_default(&s->keystrokes);
     copy_str(s->review.base, sizeof s->review.base, S("head"));
     s->review.context = 3;
@@ -86,6 +87,8 @@ void settings_default(Settings *s) {
     s->terminal_scrollback = 10000;
     s->current_line_highlight = LINE_HIGHLIGHT_ALL;
     s->show_tab_bar = true;
+    s->tab_close_button = TAB_CLOSE_HOVER;
+    s->tab_icons = true;
     s->breadcrumbs = true;
     s->sticky_scroll = true;
     s->show_status_bar = true;
@@ -115,8 +118,6 @@ static void read_exclusions(const JsonValue *v, char *out, usize cap) {
     }
     out[n] = 0;
 }
-
-static bool parse_color(Str s, u32 *out);
 
 static bool parse_color(Str s, u32 *out);
 
@@ -277,12 +278,13 @@ static void read_areas(const JsonValue *root, Settings *s) {
     static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
     s->scroll_beyond_last_line =
         pick(json_get(root, "scroll_beyond_last_line"), beyond, 3, s->scroll_beyond_last_line);
-    // "file_tree": { "font", "font_size", "indent_size", "indent_guides" }
+    // "file_tree": { "font", "font_size", "indent_size", "indent_guides", "auto_fold_dirs" }
     const JsonValue *tree = json_get(root, "file_tree");
     if (tree && tree->type == JSON_OBJECT) {
         read_area_font(tree, &s->tree_font, 48);
         s->tree_indent = (f32)CLAMP(json_num(json_get(tree, "indent_size"), s->tree_indent), 0, 40);
         s->tree_indent_guides = json_bool(json_get(tree, "indent_guides"), s->tree_indent_guides);
+        s->tree_auto_fold = json_bool(json_get(tree, "auto_fold_dirs"), s->tree_auto_fold);
     }
     // "status_bar": { "show", "font", "font_size" }
     const JsonValue *status = json_get(root, "status_bar");
@@ -710,6 +712,9 @@ static const struct {
     {THEME_git_added, THEME_good, 100},
     {THEME_git_modified, THEME_warn, 100},
     {THEME_git_deleted, THEME_bad, 100},
+    {THEME_conflict_ours, THEME_good, 16},
+    {THEME_conflict_theirs, THEME_accent, 16},
+    {THEME_conflict_base, THEME_warn, 14},
     {THEME_diagnostic_error, THEME_bad, 100},
     {THEME_diagnostic_warning, THEME_warn, 100},
     {THEME_diagnostic_info, THEME_dim, 100},

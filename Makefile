@@ -473,7 +473,7 @@ smoke-voice: debug
 	@mkdir -p $(VOICE_RUN)/project $(VOICE_RUN)/config $(VOICE_RUN)/data
 	@printf 'one\ntwo\nthree\n' > $(VOICE_RUN)/project/notes.txt
 	@cp tests/data/voice/speech.wav $(VOICE_RUN)/speech.wav
-	@printf 'log %s\nload-ms 200\nreply Hello from the microphone.\nreply Go to line 3.\nreply Delete line.\nreply Save.\nreply Make it faster.\n' \
+	@printf 'log %s\nload-ms 200\nreply Hello from the microphone.\nreply Go to line 3.\nreply Delete line.\nreply Save.\nreply Make it faster.\nreply Fallo più veloce.\n' \
 		"$(VOICE_RUN)/requests.log" > $(VOICE_RUN)/model.txt
 	@printf '{ "inline_blame": false, "voice": { "enabled": true, "server_path": "%s", "model_path": "%s", "silence_ms": 500 } }\n' \
 		"$(CURDIR)/build/debug/fake_whisper" "$(VOICE_RUN)/model.txt" > $(VOICE_RUN)/config/settings.json
@@ -483,6 +483,7 @@ smoke-voice: debug
 		2> $(VOICE_RUN)/errors.txt; cat $(VOICE_RUN)/errors.txt; test ! -s $(VOICE_RUN)/errors.txt
 	@printf 'one\ntwo\nHello from the microphone.' | cmp - $(VOICE_RUN)/project/notes.txt
 	@test "$$(grep -c '^inference language=auto' $(VOICE_RUN)/requests.log)" = 5
+	@test "$$(grep -c '^inference language=it' $(VOICE_RUN)/requests.log)" = 1
 	@grep -q '^state idle$$' $(VOICE_RUN)/state.txt
 	@grep -q '^setup ready$$' $(VOICE_RUN)/state.txt
 	@! pgrep -f "$(VOICE_RUN)/model.txt" > /dev/null && echo "smoke-voice: ok"

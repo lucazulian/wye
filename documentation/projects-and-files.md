@@ -227,7 +227,7 @@ does before and after trust.
     "file_icons": true,          // icons in the file tree and the file finder; default: true
     "file_icon_colors": true,    // each kind of file in its own color; default: true
     "tree_indent_guides": true,  // a line under each open folder; default: true
-    "tab_icons": false,          // icons in the tabs as well; default: false
+    "tab_icons": true,           // icons in the tabs as well; default: true
     // Left out of the scan, as .gitignore patterns; replaces the whole list. [] for none.
     "file_scan_exclusions": [
         "**/.git", "**/.svn", "**/.hg", "**/.jj", "**/.sl", "**/.repo", "**/CVS",
@@ -238,11 +238,17 @@ does before and after trust.
     "file_tree": {
         "font": "",              // a family name or a path; default: "" (ui_font)
         "font_size": 0,          // points, 6..48, 0 follows ui_font_size; default: 0
-        "indent_size": 0,        // points per level, 0..40, 0 = two spaces; default: 0
+        "indent_size": 0,        // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,   // the same as tree_indent_guides, and wins; default: true
+        "auto_fold_dirs": true,  // folders holding one folder share a row; default: true
     },
 }
 ```
+
+A folder whose only entry is another folder shares its row with it: `src / main`,
+down a whole chain. The row opens, closes, is renamed and takes new files as its last folder;
+Left from a file under it goes to that row. `"file_tree": { "auto_fold_dirs": false }` gives
+every folder a row of its own.
 
 The tree's rows take the height of `file_tree.font_size` plus `ui.row_padding`. Its colors are
 the theme's `sidebar`, `sidebar_border`, `tree_selection`, `tree_open_file`,

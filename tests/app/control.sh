@@ -7,9 +7,12 @@ set -eu
 wye=$1
 run=$2
 cd "$run/project"
-# Wye is starting: its socket answers once the project is open.
+# Wye is starting: its socket answers once the project is open. Until then a window open on
+# a folder above this run (the repository itself, in which build/ lies) would answer instead
+# and receive every command, so the wait is for this project's window.
+here=$(pwd -P)
 i=0
-until "$wye" ctl ping > /dev/null 2>&1; do
+until [ "$("$wye" ctl ping 2> /dev/null)" = "$here" ]; do
     i=$((i + 1))
     [ $i -lt 200 ] || { echo "control.sh: Wye never answered" >&2; exit 1; }
     sleep 0.1

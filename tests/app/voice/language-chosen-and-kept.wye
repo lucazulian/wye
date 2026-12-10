@@ -1,0 +1,17 @@
+# The language to transcribe is chosen from a list, kept over a restart, and given up when the
+# "language" setting changes it.
+---
+expect voice.language auto
+action voice-choose-language
+expect picker Language for voice input
+expect picker.item 1 Automatic (in use)
+expect picker.item 2 Italiano
+click picker 2
+expect status voice: transcribing in Italiano, with the model base
+expect voice.language it
+action voice-choose-language
+expect picker.item 2 Italiano (in use)
+key escape
+restart
+expect voice.language it
+quit

@@ -3960,12 +3960,7 @@ void agent_panel_draw(App *app, RectF area) {
         // The cross that closes it.
         f32 cx = roundf(b.x + b.w - close_w * 0.5f - px(app, 4)),
             cy = roundf(area.y + head_h * 0.5f);
-        f32 d = px(app, 3.5f);
-        for (int i = -3; i <= 3; i++) {
-            f32 o = d * (f32)i / 3.0f;
-            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy + o), hair, hair}, g_theme.dim);
-            gfx_rect(r, (RectF){roundf(cx + o), roundf(cy - o), hair, hair}, g_theme.dim);
-        }
+        draw_cross(r, cx, cy, px(app, 3.5f), hair, g_theme.dim);
         gfx_rect(r, (RectF){b.x + b.w - hair, b.y, hair, b.h}, g_theme.gutter_line);
         tx += w;
         if (tx > room.x + room.w) break;

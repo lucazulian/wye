@@ -6,6 +6,7 @@
 #include <SDL3/SDL.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
@@ -644,20 +645,65 @@ void window_reveal(Window *w, const char *path) {
 #endif
 }
 
-bool window_audio_open(Window *w, u32 rate, char *error, usize cap) {
+// Audio is started on first use: an editor that never records never opens a device.
+static bool audio_init(char *error, usize cap) {
+    if ((SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) || SDL_InitSubSystem(SDL_INIT_AUDIO))
+        return true;
+    if (error) snprintf(error, cap, "no audio: %s", SDL_GetError());
+    return false;
+}
+
+u32 window_audio_devices(Window *w, char (*names)[WINDOW_DEVICE_NAME], u32 cap) {
+    if (w->hidden) {
+        static const char *const fake[] = {"Test Microphone", "Test Headset"};
+        u32 n = MIN(cap, (u32)ARRAY_LEN(fake));
+        for (u32 i = 0; i < n; i++) snprintf(names[i], WINDOW_DEVICE_NAME, "%s", fake[i]);
+        return n;
+    }
+    if (!audio_init(NULL, 0)) return 0;
+    int count = 0;
+    SDL_AudioDeviceID *ids = SDL_GetAudioRecordingDevices(&count);
+    u32 n = 0;
+    for (int i = 0; ids && i < count && n < cap; i++) {
+        const char *name = SDL_GetAudioDeviceName(ids[i]);
+        if (name && *name) snprintf(names[n++], WINDOW_DEVICE_NAME, "%s", name);
+    }
+    SDL_free(ids);
+    return n;
+}
+
+// The recording device of that name now, or 0. Ids change when devices come and go.
+static SDL_AudioDeviceID device_named(const char *name) {
+    int count = 0;
+    SDL_AudioDeviceID *ids = SDL_GetAudioRecordingDevices(&count), found = 0;
+    for (int i = 0; ids && i < count && !found; i++) {
+        const char *n = SDL_GetAudioDeviceName(ids[i]);
+        if (n && !strncmp(n, name, WINDOW_DEVICE_NAME - 1)) found = ids[i];
+    }
+    SDL_free(ids);
+    return found;
+}
+
+bool window_audio_open(Window *w, u32 rate, const char *device, bool *fell_back, char *error,
+                       usize cap) {
+    *fell_back = false;
     if (w->audio) return true;
     if (w->hidden) {
         snprintf(error, cap, "a hidden window does not record");
         return false;
     }
-    // Audio is started on first use: an editor that never records never opens a device.
-    if (!(SDL_WasInit(SDL_INIT_AUDIO) & SDL_INIT_AUDIO) && !SDL_InitSubSystem(SDL_INIT_AUDIO)) {
-        snprintf(error, cap, "no audio: %s", SDL_GetError());
-        return false;
+    if (!audio_init(error, cap)) return false;
+    SDL_AudioDeviceID id = SDL_AUDIO_DEVICE_DEFAULT_RECORDING;
+    if (device && *device) {
+        SDL_AudioDeviceID named = device_named(device);
+        if (named)
+            id = named;
+        else
+            *fell_back = true;
     }
     // SDL converts whatever the device gives (often 48 kHz stereo float) to this.
     SDL_AudioSpec spec = {.format = SDL_AUDIO_S16, .channels = 1, .freq = (int)rate};
-    w->audio = SDL_OpenAudioDeviceStream(SDL_AUDIO_DEVICE_DEFAULT_RECORDING, &spec, NULL, NULL);
+    w->audio = SDL_OpenAudioDeviceStream(id, &spec, NULL, NULL);
     if (!w->audio) {
         snprintf(error, cap, "cannot open the microphone: %s", SDL_GetError());
         return false;

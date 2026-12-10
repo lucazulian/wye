@@ -79,6 +79,41 @@ f32 text_width(FontSet *fonts, Str text) {
     return text.len ? fontset_shape(fonts, text)->width : 0;
 }
 
+Str text_fit(Arena *arena, FontSet *fonts, Str text, f32 room) {
+    if (text_width(fonts, text) <= room) return text;
+    Str dots = S("\xe2\x80\xa6");
+    room -= text_width(fonts, dots);
+    if (room <= 0) return S("");
+    // The longest prefix that fits, found by halving, then moved back to a character's start
+    // (the whole text does not fit, so the prefix is shorter than it).
+    usize lo = 0, hi = text.len;
+    while (lo < hi) {
+        usize mid = lo + (hi - lo + 1) / 2;
+        if (text_width(fonts, str_sub(text, 0, mid)) <= room)
+            lo = mid;
+        else
+            hi = mid - 1;
+    }
+    while (lo > 0 && (text.ptr[lo] & 0xc0) == 0x80) lo--;
+    // No space before the ellipsis: "a long path …" reads as two words.
+    while (lo > 0 && text.ptr[lo - 1] == ' ') lo--;
+    return str_concat(arena, str_sub(text, 0, lo), dots);
+}
+
+f32 digit_width(FontSet *fonts) {
+    return text_width(fonts, S("0"));
+}
+
+void draw_cross(Renderer *r, f32 cx, f32 cy, f32 half, f32 thick, Color color) {
+    cx = roundf(cx), cy = roundf(cy), half = roundf(half);
+    thick = MAX(1, roundf(thick));
+    f32 off = floorf(thick * 0.5f);
+    for (f32 o = -half; o <= half; o += 1) {
+        gfx_rect(r, (RectF){cx + o - off, cy + o - off, thick, thick}, color);
+        gfx_rect(r, (RectF){cx + o - off, cy - o - off, thick, thick}, color);
+    }
+}
+
 f32 draw_text(Renderer *r, FontSet *fonts, Str text, f32 x, f32 baseline, Color color,
               f32 clip_left, f32 clip_right) {
     return draw_text_styled(r, fonts, text, x, baseline, color, clip_left, clip_right,

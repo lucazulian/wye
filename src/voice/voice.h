@@ -71,6 +71,13 @@ typedef struct VoicePhrase {
     bool has_text;
 } VoicePhrase;
 
+// A model for one language: "models": {"it": "large-v3-turbo-q5_0"}.
+#define VOICE_LANGUAGE_MODELS 16
+typedef struct VoiceLanguageModel {
+    char language[4];
+    char model[48];
+} VoiceLanguageModel;
+
 typedef struct VoiceSettings {
     bool enabled;
     VoiceEngine engine;
@@ -86,6 +93,11 @@ typedef struct VoiceSettings {
     u32 max_seconds;
     VoiceFallback fallback;
     bool vocabulary; // names near the cursor go with the audio, as a hint
+    // The recording device, by the name the system gives it; empty: the system's default.
+    char microphone[128];
+    // Models for some languages, used instead of `model` when that language is spoken.
+    VoiceLanguageModel language_models[VOICE_LANGUAGE_MODELS];
+    u32 language_model_count;
     VoicePhrase *phrases;
     u32 phrase_count;
     char error[200]; // what is wrong with the settings; empty when nothing
@@ -97,6 +109,8 @@ void voice_settings_parse(const JsonValue *object, VoiceSettings *out);
 void voice_settings_free(VoiceSettings *s);
 // Whether two settings run the same server (the rest can change under a running one).
 bool voice_settings_same_server(const VoiceSettings *a, const VoiceSettings *b);
+// The model for a language ("auto" or a code): its own from "models", else "model".
+const char *voice_model_for(const VoiceSettings *s, const char *language);
 
 // --- audio (audio.c) --------------------------------------------------------------------
 

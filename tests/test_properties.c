@@ -10,6 +10,7 @@
 #include "text/buffer.h"
 #include "text/diff.h"
 #include "text/rope.h"
+#include "workspace/conflict.h"
 #include "workspace/git.h"
 
 #include <stdlib.h>
@@ -611,5 +612,175 @@ PROP(git_prop_branches_written_parse_back, 300) {
         PROP_CHECK_STR(got[i].subject, want[i].subject);
         PROP_CHECK(got[i].head == want[i].head);
     }
+    array_free(&text);
+}
+
+// --- Merge conflicts ------------------------------------------------------------------------
+
+// Lines that look like markers and are not: too short, too long, indented, glued to a label.
+static const char *const k_near_markers[] = {
+    "x",         "",         "<<<<<< six", "<<<<<<<< eight", " <<<<<<< in", "<<<<<<<glued",
+    "======= x", "========", "|||||| six", ">>>>>>>> eight", "a =======",   ">>>>>>>b",
+};
+
+static void put_line(ByteBuf *out, Str line) {
+    array_append(out, (const u8 *)line.ptr, line.len);
+    array_push(out, '\n');
+}
+
+static Str put_side(Prop *p, ByteBuf *out) {
+    usize from = out->len;
+    u32 lines = 0;
+    while (prop_more(p, &lines, 2, 5)) put_line(out, prop_one_of(p, k_near_markers, 12));
+    return (Str){(const char *)out->items + from, out->len - from}; // valid until out grows
+}
+
+// A text of plain lines and regions git could have written parses to exactly those regions,
+// with their sides and labels; resolving each one, from the last, gives the text the choices
+// stand for.
+PROP(conflict_prop_written_regions_parse_back, 300) {
+    Arena *a = prop_arena(p);
+    ByteBuf text = {0}, want = {0};
+    typedef struct {
+        usize ours, base, theirs, ours_len, base_len, theirs_len; // offsets into text
+        Str ours_label, base_label, theirs_label;
+        bool has_base;
+        ConflictChoice choice;
+    } Expected;
+    Expected regions[8];
+    u32 count = 0, parts = 0;
+    Str label_chars = S("ab/-_.0");
+    bool last_is_region = false;
+    usize last_chosen_len = 0;
+    while (prop_more(p, &parts, 5, 12)) {
+        if (count == ARRAY_LEN(regions) || prop_chance(p, 50)) {
+            Str line = prop_one_of(p, k_near_markers, 12);
+            put_line(&text, line);
+            put_line(&want, line);
+            last_is_region = false;
+            continue;
+        }
+        Expected *e = &regions[count++];
+        e->ours_label = prop_from(p, label_chars, 6);
+        e->theirs_label = prop_from(p, label_chars, 6);
+        e->base_label = prop_from(p, label_chars, 6);
+        e->has_base = prop_chance(p, 40);
+        e->choice = (ConflictChoice)prop_pick(p, 4);
+        put_line(&text, str_concat(a, S("<<<<<<< "), e->ours_label));
+        e->ours = text.len;
+        e->ours_len = put_side(p, &text).len;
+        if (e->has_base) {
+            put_line(&text, e->base_label.len ? str_concat(a, S("||||||| "), e->base_label)
+                                              : S("|||||||"));
+            e->base = text.len;
+            e->base_len = put_side(p, &text).len;
+        }
+        put_line(&text, S("======="));
+        e->theirs = text.len;
+        e->theirs_len = put_side(p, &text).len;
+        put_line(&text, str_concat(a, S(">>>>>>> "), e->theirs_label));
+        Str t = {(const char *)text.items, text.len};
+        Str ours = str_sub(t, e->ours, e->ours + e->ours_len),
+            theirs = str_sub(t, e->theirs, e->theirs + e->theirs_len);
+        Str chosen = e->choice == CONFLICT_OURS     ? ours
+                     : e->choice == CONFLICT_THEIRS ? theirs
+                     : e->choice == CONFLICT_BOTH   ? str_concat(a, ours, theirs)
+                     : e->has_base                  ? str_sub(t, e->base, e->base + e->base_len)
+                                                    : ours;
+        array_append(&want, (const u8 *)chosen.ptr, chosen.len);
+        last_is_region = true;
+        last_chosen_len = chosen.len;
+    }
+    // The file may end without a newline, after its last marker or its last line.
+    if (text.len && prop_chance(p, 30)) {
+        text.len--;
+        if (!last_is_region || last_chosen_len) want.len--;
+        prop_label(p, "no final newline");
+    }
+    Str t = {(const char *)text.items, text.len};
+    prop_note(p, "text: %.*s", STR_ARG(t));
+    ConflictRegions got = {0};
+    conflict_parse(t, &got);
+    PROP_CHECK_EQ(got.len, count);
+    for (u32 i = 0; i < MIN(got.len, count); i++) {
+        const ConflictRegion *g = &got.items[i];
+        Expected *e = &regions[i];
+        PROP_CHECK_EQ(g->ours.start, e->ours);
+        PROP_CHECK_EQ(g->ours.end - g->ours.start, e->ours_len);
+        PROP_CHECK_EQ(g->theirs.start, e->theirs);
+        PROP_CHECK_EQ(g->theirs.end - g->theirs.start, e->theirs_len);
+        PROP_CHECK_EQ(g->has_base, e->has_base);
+        if (e->has_base) {
+            PROP_CHECK_EQ(g->base.start, e->base);
+            PROP_CHECK_EQ(g->base.end - g->base.start, e->base_len);
+            PROP_CHECK_STR(str_sub(t, g->base_label.start, g->base_label.end), e->base_label);
+        }
+        PROP_CHECK_STR(str_sub(t, g->ours_label.start, g->ours_label.end), e->ours_label);
+        PROP_CHECK_STR(str_sub(t, g->theirs_label.start, g->theirs_label.end), e->theirs_label);
+    }
+    if (got.len == count) {
+        ByteBuf out = {0};
+        array_append(&out, (const u8 *)t.ptr, t.len);
+        for (u32 i = count; i-- > 0;) {
+            const ConflictRegion *g = &got.items[i];
+            Str with = conflict_resolve(t, g, regions[i].choice, a);
+            ByteBuf next = {0};
+            array_append(&next, out.items, g->whole.start);
+            array_append(&next, (const u8 *)with.ptr, with.len);
+            array_append(&next, out.items + g->whole.end, out.len - g->whole.end);
+            array_free(&out);
+            out = next;
+        }
+        PROP_CHECK_STR(((Str){(const char *)out.items, out.len}),
+                       ((Str){(const char *)want.items, want.len}));
+        array_free(&out);
+    }
+    array_free(&got);
+    array_free(&text);
+    array_free(&want);
+}
+
+// Whatever the lines, the regions found are ordered and apart, their parts nested in them and
+// each opened by a marker; the region of an offset is the one a plain search finds.
+PROP(conflict_prop_regions_are_well_formed, 300) {
+    static const char *const vocabulary[] = {
+        "<<<<<<< a", "=======", ">>>>>>> b",   "||||||| o", "x",       "",
+        "<<<<<<<",   ">>>>>>>", "<<<<<<<< no", "=======  ", "|||||||",
+    };
+    ByteBuf text = {0};
+    u32 lines = 0;
+    while (prop_more(p, &lines, 12, 40)) put_line(&text, prop_one_of(p, vocabulary, 11));
+    if (text.len && prop_bool(p)) text.len--;
+    Str t = {(const char *)text.items, text.len};
+    ConflictRegions got = {0};
+    conflict_parse(t, &got);
+    if (got.len) prop_label(p, "has regions");
+    u32 previous_end = 0;
+    for (usize i = 0; i < got.len; i++) {
+        const ConflictRegion *g = &got.items[i];
+        PROP_CHECK(g->whole.start >= previous_end);
+        PROP_CHECK(g->whole.start < g->ours.start && g->ours.start <= g->ours.end);
+        u32 after_ours = g->has_base ? g->base.end : g->ours.end;
+        if (g->has_base) PROP_CHECK(g->ours.end < g->base.start && g->base.start <= g->base.end);
+        PROP_CHECK(after_ours < g->theirs.start && g->theirs.start <= g->theirs.end);
+        PROP_CHECK(g->theirs.end < g->whole.end && g->whole.end <= t.len);
+        PROP_CHECK(str_starts_with(str_sub(t, g->whole.start, t.len), S("<<<<<<<")));
+        PROP_CHECK(str_starts_with(str_sub(t, g->theirs.end, t.len), S(">>>>>>>")));
+        u32 sep = g->theirs.start - 1; // the separator's line ends there
+        while (sep > 0 && t.ptr[sep - 1] != '\n') sep--;
+        PROP_CHECK(str_starts_with(str_sub(t, sep, t.len), S("=======")));
+        PROP_CHECK_EQ(g->open_end, t.ptr[g->whole.end - 1] != '\n');
+        previous_end = g->whole.end;
+    }
+    for (u32 at = 0; at <= t.len; at++) {
+        i32 want = -1;
+        for (usize i = 0; i < got.len; i++) {
+            const ConflictRegion *g = &got.items[i];
+            if ((at >= g->whole.start && at < g->whole.end) || (g->open_end && at == g->whole.end))
+                want = (i32)i;
+        }
+        PROP_CHECK_EQ(conflict_index_at(got.items, (u32)got.len, at), want);
+    }
+    array_free(&got);
     array_free(&text);
 }

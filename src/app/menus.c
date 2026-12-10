@@ -128,6 +128,8 @@ static const MenuDef k_bar[] = {
     {2, "Voice Command", "voice-command"},
     {2, "Stop and Transcribe", "voice-stop"},
     {2, "Cancel Recording", "voice-cancel"},
+    {2, "Choose Microphone…", "voice-choose-microphone"},
+    {2, "Choose Language…", "voice-choose-language"},
     {2, "Restart the Voice Server", "voice-restart"},
     {2, "Delete Downloaded Voice Models…", "voice-delete-models"},
 
@@ -218,6 +220,14 @@ static const MenuDef k_bar[] = {
     {1, "Show Change", "git-show-change"},
     {1, "Next Change", "git-next-change"},
     {1, "Previous Change", "git-previous-change"},
+    {1, "-", NULL},
+    {1, "Next Conflict", "conflict-next"},
+    {1, "Previous Conflict", "conflict-previous"},
+    {1, "Use Ours", "conflict-use-ours"},
+    {1, "Use Theirs", "conflict-use-theirs"},
+    {1, "Use Both", "conflict-use-both"},
+    {1, "Use Base", "conflict-use-base"},
+    {1, "Resolve Conflict with Agent", "conflict-resolve-with-agent"},
     {1, "-", NULL},
     {1, "Stage All", "git-stage-all"},
     {1, "Commit", "git-commit"},
@@ -388,6 +398,16 @@ static const RowDef k_editor_menu[] = {
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
+// Above the editor's own rows when the click is in a merge conflict.
+static const RowDef k_conflict_menu[] = {
+    {"Use Ours", "conflict-use-ours"},
+    {"Use Theirs", "conflict-use-theirs"},
+    {"Use Both", "conflict-use-both"},
+    {"Use Base", "conflict-use-base"},
+    {"Resolve Conflict with Agent", "conflict-resolve-with-agent"},
+    {"-", NULL},
 };
 
 // The review of a change: about the file under the pointer, then the view.
@@ -672,6 +692,7 @@ bool menus_enabled(App *app, const char *action) {
         return git_hunk_here(app);
     if (!strncmp(action, "git-", 4))
         return !strcmp(action, "git-panel") ? !app->no_project : app->git.repo;
+    if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
     if (!strcmp(action, "trust-folder")) return app->lsp && lsp_wants_trust(app->lsp);
@@ -998,11 +1019,19 @@ void menus_open_servers(App *app, f32 x, f32 y) {
 }
 
 // The menu of the status bar's voice input segment.
-void menus_open_voice(App *app, f32 x, f32 y, bool listening) {
+void menus_open_voice(App *app, f32 x, f32 y, bool listening, const char *microphone,
+                      const char *language) {
+    // The device and the language in use, cut to fit a row.
+    char mic[64], lang[64];
+    snprintf(mic, sizeof mic, "Microphone: %.40s…", microphone[0] ? microphone : "Default");
+    snprintf(lang, sizeof lang, "Language: %.40s…", language);
     const RowDef defs[] = {
         {listening ? "Stop and Transcribe" : "Dictate", listening ? "voice-stop" : "voice-dictate"},
         {"Voice Command", "voice-command"},
         {"Cancel Recording", "voice-cancel"},
+        {"-", NULL},
+        {mic, "voice-choose-microphone"},
+        {lang, "voice-choose-language"},
         {"-", NULL},
         {"Restart the Voice Server", "voice-restart"},
         {"Delete Downloaded Voice Models...", "voice-delete-models"},
@@ -1186,6 +1215,13 @@ void menus_context(App *app, const Event *ev) {
         inside |= s.end > s.start && offset >= s.start && offset <= s.end;
     }
     if (!inside) editor_set_cursor(t->ed, offset);
+    if (!t->od->multi && conflict_enabled(app, "conflict-use-ours")) {
+        RowDef rows[ARRAY_LEN(k_conflict_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_conflict_menu, sizeof k_conflict_menu);
+        memcpy(rows + ARRAY_LEN(k_conflict_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
     if (!t->od->multi && console_is_sql(app, t->od)) {
         RowDef rows[ARRAY_LEN(k_sql_menu) + ARRAY_LEN(k_editor_menu)];
         memcpy(rows, k_sql_menu, sizeof k_sql_menu);

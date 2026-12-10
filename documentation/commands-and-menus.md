@@ -200,6 +200,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Voice > Voice Command | `voice-command` | `ctrl-alt-c` |
 | Voice > Stop and Transcribe | `voice-stop` |  |
 | Voice > Cancel Recording | `voice-cancel` |  |
+| Voice > Choose Microphone… | `voice-choose-microphone` |  |
+| Voice > Choose Language… | `voice-choose-language` |  |
 | Voice > Restart the Voice Server | `voice-restart` |  |
 | Voice > Delete Downloaded Voice Models… | `voice-delete-models` |  |
 
@@ -288,6 +290,13 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Show Change | `git-show-change` | `cmd-'` |
 | Next Change | `git-next-change` | `f7` |
 | Previous Change | `git-previous-change` | `shift-f7` |
+| Next Conflict | `conflict-next` |  |
+| Previous Conflict | `conflict-previous` |  |
+| Use Ours | `conflict-use-ours` |  |
+| Use Theirs | `conflict-use-theirs` |  |
+| Use Both | `conflict-use-both` |  |
+| Use Base | `conflict-use-base` |  |
+| Resolve Conflict with Agent | `conflict-resolve-with-agent` |  |
 | Stage All | `git-stage-all` | `cmd-y` |
 | Commit | `git-commit` | `cmd-enter` |
 | Switch Branch… | `git-switch-branch` |  |
@@ -431,6 +440,7 @@ commands are about what was clicked.
 | Where you click | The menu holds |
 | --- | --- |
 | A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References; Rename Symbol…, Format Document, Code Actions…; Show Change, Stage Change, Revert Change; Toggle Breakpoint, Run to Cursor; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A review | Comment on These Lines, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
@@ -515,6 +525,13 @@ is where the action is in the menu bar, when it is there.
 | `collab-share-project` |  | File > Share Project… | Shares the project through the relay |
 | `collab-toggle-read-only` |  |  | Lets guests edit, or not |
 | `command-palette` | `cmd-shift-p` | Go > Command Palette… | Opens the command palette |
+| `conflict-next` |  | Git > Next Conflict | Goes to the next merge conflict of the file |
+| `conflict-previous` |  | Git > Previous Conflict | Goes to the previous merge conflict of the file |
+| `conflict-resolve-with-agent` |  | Git > Resolve Conflict with Agent | Asks a new agent thread to resolve the conflict at the cursor |
+| `conflict-use-base` |  | Git > Use Base | Keeps the common ancestor's lines of the conflict at the cursor |
+| `conflict-use-both` |  | Git > Use Both | Keeps both sides of the conflict at the cursor, ours first |
+| `conflict-use-ours` |  | Git > Use Ours | Keeps our side of the conflict at the cursor |
+| `conflict-use-theirs` |  | Git > Use Theirs | Keeps their side of the conflict at the cursor |
 | `complete` | `ctrl-space` |  | Asks for completions at the cursor |
 | `completion-accept` | `tab` |  | Accepts the selected completion |
 | `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
@@ -879,6 +896,8 @@ is where the action is in the menu bar, when it is there.
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
 | `voice-cancel` | `escape` while recording | Edit > Voice > Cancel Recording | Drops the recording, or the transcription under way |
+| `voice-choose-language` |  | Edit > Voice > Choose Language… | Chooses the language voice input transcribes |
+| `voice-choose-microphone` |  | Edit > Voice > Choose Microphone… | Chooses the recording device for voice input |
 | `voice-command` | `ctrl-alt-c` | Edit > Voice > Voice Command | Starts a spoken command; again, stops and runs it. See [Voice input](voice-input.md) |
 | `voice-delete-models` |  | Edit > Voice > Delete Downloaded Voice Models… | Deletes the downloaded Whisper models (asks first) |
 | `voice-dictate` | `ctrl-alt-d` | Edit > Voice > Dictate | Starts dictating; again, stops and types what was said |

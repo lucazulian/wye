@@ -139,22 +139,54 @@ void eview_scroll_by(EditorView *view, f64 dx, f64 dy, bool smooth) {
     }
 }
 
+// The bands above display rows before `row`, and above `row` itself too when `inclusive`.
+static u32 bands_before(const EditorView *view, u32 row, bool inclusive) {
+    u32 lo = 0, hi = view->band_count;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (view->bands[mid].row < row || (inclusive && view->bands[mid].row == row))
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo;
+}
+
+// Rows drawn above a display row that are not text: the gap of an opened change, and the
+// bands of conflicts. A row's text comes after all those above it.
+static u32 rows_above(const EditorView *view, u32 row) {
+    return (row >= view->gap_at ? view->gap_rows : 0) + bands_before(view, row, true);
+}
+
 f64 eview_row_y(const EditorView *view, u32 row) {
-    return (f64)(row + (row >= view->gap_at ? view->gap_rows : 0)) * view->line_h;
+    return (f64)(row + rows_above(view, row)) * view->line_h;
+}
+
+// Where an opened change's gap starts: above the bands of its row.
+static f64 gap_y(const EditorView *view) {
+    return (f64)(view->gap_at + bands_before(view, view->gap_at, false)) * view->line_h;
 }
 
 u32 eview_row_at(const EditorView *view, f64 y, bool *in_gap) {
-    u32 row = y <= 0 || view->line_h <= 0 ? 0 : (u32)(y / view->line_h);
-    bool gap = row >= view->gap_at && row < view->gap_at + view->gap_rows;
-    if (in_gap) *in_gap = gap;
-    return gap ? view->gap_at : row > view->gap_at ? row - view->gap_rows : row;
+    u32 shown = y <= 0 || view->line_h <= 0 ? 0 : (u32)(y / view->line_h);
+    // The first row whose text is at or below `shown`; the rows drawn are increasing in it.
+    u32 lo = 0, hi = shown;
+    while (lo < hi) {
+        u32 mid = lo + (hi - lo) / 2;
+        if (mid + rows_above(view, mid) < shown)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (in_gap) *in_gap = lo + rows_above(view, lo) != shown;
+    return lo;
 }
 
 // Text that fits in the view has nowhere to go. Longer text scrolls, until its
 // last line is at the top ("one_page"), at the bottom ("off"), or the vertical scroll margin
 // past the bottom.
 f64 eview_max_scroll(EditorView *view) {
-    u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows;
+    u32 rows = dmap_row_count(editor_display(view->ed)) + view->gap_rows + view->band_count;
     if (rows == 0 || (f64)rows * view->line_h <= view->area.h) return 0;
     f64 bottom = (f64)rows * view->line_h - view->area.h;
     switch (g_look.scroll_beyond_last_line) {
@@ -257,10 +289,32 @@ static void update_peek(EditorView *view) {
     if (!view->peek_reveal) return;
     // Bring it into view, whole when it is short.
     view->peek_reveal = false;
-    f64 y = (f64)view->gap_at * view->line_h;
+    f64 y = gap_y(view);
     f64 h = MIN((f64)(view->gap_rows + p.hunk.count + 1) * view->line_h, view->area.h * 0.6);
     if (y + h > view->target_y + view->area.h) view->target_y = y + h - view->area.h;
     if (y < view->target_y) view->target_y = y - view->line_h;
+}
+
+// A band above the first line of each conflict that shows, in display rows. Only for a file's
+// own view: excerpts, the review and fields have none.
+static void update_bands(EditorView *view) {
+    view->band_count = 0;
+    u32 n = 0;
+    const ConflictRegion *c =
+        view->od && !view->hooks && !view->plain ? conflicts_of(view->od, &n) : NULL;
+    if (!n) return;
+    DisplayMap *dm = editor_display(view->ed);
+    const Rope *rope = buf_text(editor_buffer(view->ed));
+    for (u32 i = 0; i < n; i++) {
+        u32 line = rope_offset_to_point(rope, c[i].whole.start).row;
+        if (dmap_is_hidden(dm, line)) continue;
+        if (view->band_count == view->band_cap) {
+            view->band_cap = MAX(view->band_cap * 2, 8);
+            view->bands = realloc(view->bands, view->band_cap * sizeof *view->bands);
+            ASSERT(view->bands);
+        }
+        view->bands[view->band_count++] = (ViewBand){dmap_buffer_row_to_display(dm, line), i};
+    }
 }
 
 bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale, u64 now_ns) {
@@ -299,6 +353,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         }
     }
 
+    update_bands(view);
     update_peek(view);
     if (editor_revision(ed) != view->seen_revision) {
         view->seen_revision = editor_revision(ed);
@@ -827,6 +882,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     bool excerpts = view->od && view->od->multi;
     GitPeek change = {0};
     bool peek = view->peek && view->gap_rows && git_peek(view->od, peek_row(view), &change);
+    u32 nconflicts = 0;
+    const ConflictRegion *conflicts =
+        view->band_count && view->od ? conflicts_of(view->od, &nconflicts) : NULL;
     if (!view->plain) {
         gfx_clip(r, &area);
         gfx_rect(r, (RectF){area.x, area.y, view->gutter_w, area.h}, g_theme.gutter_background);
@@ -854,6 +912,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                               added ? g_theme.diff_word_added : g_theme.diff_word_removed);
             }
         }
+        Color side;
+        if (conflicts && conflict_row_color(conflicts, nconflicts, row->start, &side))
+            gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, side);
         if (peek && row->buffer_row >= change.hunk.row &&
             row->buffer_row < change.hunk.row + change.hunk.count)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
@@ -1087,9 +1148,19 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                          MAX(1, roundf(scale))},
                  g_theme.cursor);
     }
+    // The bands of conflicts, each above its first line.
+    view->button_count = 0;
+    view->button_edits = buf_text_edit_count(buf);
+    for (u32 i = 0; conflicts && i < view->band_count; i++) {
+        u32 row = view->bands[i].row;
+        if (row < first || row > last || view->bands[i].conflict >= nconflicts) continue;
+        gfx_clip(r, &area);
+        f32 y = area.y + (f32)(eview_row_y(view, row) - m.line_height - scroll);
+        conflict_draw_band(view, r, fonts, view->bands[i].conflict, y, scale);
+    }
     if (peek) {
         gfx_clip(r, &area);
-        f32 y = area.y + (f32)((f64)view->gap_at * m.line_height - scroll);
+        f32 y = area.y + (f32)(gap_y(view) - scroll);
         draw_peek(view, r, fonts, &change, &g, y, scale);
     }
     // The headers of the scopes the top of the view is inside, over the text.

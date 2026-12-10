@@ -1,8 +1,10 @@
 // What git and a model say, on arbitrary bytes: the parsers of status, blame, branches,
-// stashes, name-status, numstat, a stored review and a guide never read past their input, and
-// what they return stays inside it; a store that loads writes out to one that loads again the same.
+// stashes, name-status, numstat, a stored review, a guide and the conflict markers of a merge
+// never read past their input, and what they return stays inside it; a store that loads writes
+// out to one that loads again the same.
 #include "base/arena.h"
 #include "base/array.h"
+#include "workspace/conflict.h"
 #include "workspace/git.h"
 #include "workspace/review.h"
 
@@ -17,7 +19,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (!size) return 0;
     Arena *a = arena_new(0);
     Str in = {(const char *)data + 1, size - 1};
-    switch (data[0] % 7) {
+    switch (data[0] % 8) {
     case 0: {
         GitStatus s;
         git_parse_status(in, a, &s);
@@ -98,6 +100,26 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         n = git_parse_stashes(in, a, &s);
         for (u32 i = 0; i < n; i++)
             ASSERT(str_starts_with(s[i].name, S("stash@{")) && inside(in, s[i].subject));
+        break;
+    }
+    case 6: {
+        ConflictRegions r = {0};
+        conflict_parse(in, &r);
+        u32 end = 0;
+        for (usize i = 0; i < r.len; i++) {
+            const ConflictRegion *c = &r.items[i];
+            ASSERT(c->whole.start >= end && c->whole.end <= in.len);
+            ASSERT(c->ours.start <= c->ours.end && c->theirs.start <= c->theirs.end);
+            ASSERT(c->ours.end <= c->theirs.start && c->theirs.end < c->whole.end);
+            ASSERT(c->theirs_label.end <= c->whole.end && c->ours_label.end <= c->ours.start);
+            for (int k = 0; k < 4; k++) {
+                Str with = conflict_resolve(in, c, (ConflictChoice)k, a);
+                ASSERT(with.len < c->whole.end - c->whole.start);
+            }
+            ASSERT(conflict_index_at(r.items, (u32)r.len, c->whole.start) == (i32)i);
+            end = c->whole.end;
+        }
+        array_free(&r);
         break;
     }
     default: {

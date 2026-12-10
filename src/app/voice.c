@@ -16,9 +16,18 @@ typedef enum Mode { MODE_NONE, MODE_DICTATE, MODE_COMMAND } Mode;
 
 enum { ASK_NOTHING, ASK_DOWNLOAD, ASK_DELETE, ASK_BREW };
 
+// A choice made from a list, kept in the data folder: it wins over its setting while the
+// setting is still what it was when the choice was made (`over`), so that editing the setting
+// afterwards takes effect.
+typedef struct Choice {
+    bool set;
+    char value[WINDOW_DEVICE_NAME], over[WINDOW_DEVICE_NAME];
+} Choice;
+
 typedef struct Voice {
     VoiceSettings settings;
     VoiceServer *server; // the whisper engine's, from the first use on
+    char server_model[48]; // the model it was started with
     VoiceSetup setup;
     char url[256];
     // Recording.
@@ -44,6 +53,10 @@ typedef struct Voice {
     char text[512], result[256];
     char status[96];
     int tone;
+    // The microphone and the language chosen from a list, kept in the data folder.
+    Choice mic_choice, lang_choice;
+    char devices[16][WINDOW_DEVICE_NAME]; // as last offered
+    char mic_note[200];                   // why the microphone recording is not the one chosen
 } Voice;
 
 static void wake_window(void *user) {
@@ -62,6 +75,114 @@ static void say(App *app, const char *what) {
     snprintf(app->voice->result, sizeof app->voice->result, "%s", what);
 }
 
+// --- choices: the microphone and the language ----------------------------------------------
+
+static char *choices_path(Arena *arena) {
+    return str_cstr(arena, str_fmt(arena, "%s/voice/choices.json", data_dir(arena)));
+}
+
+static void choice_read(const JsonValue *o, Choice *c) {
+    *c = (Choice){0};
+    if (!o || o->type != JSON_OBJECT) return;
+    Str value = json_str(json_get(o, "value"), S("")), over = json_str(json_get(o, "over"), S(""));
+    if (value.len >= sizeof c->value || over.len >= sizeof c->over) return;
+    c->set = true;
+    memcpy(c->value, value.ptr, value.len);
+    memcpy(c->over, over.ptr, over.len);
+}
+
+static void choices_load(Voice *v) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str json;
+    const JsonValue *o = os_read_file(scratch.arena, choices_path(scratch.arena), &json)
+                             ? json_parse(scratch.arena, json, NULL)
+                             : NULL;
+    choice_read(json_get(o, "microphone"), &v->mic_choice);
+    choice_read(json_get(o, "language"), &v->lang_choice);
+    scratch_end(scratch);
+}
+
+static void choice_write(JsonWriter *w, const char *key, const Choice *c) {
+    if (!c->set) return;
+    json_key(w, key);
+    json_begin_object(w);
+    json_key(w, "value");
+    json_write_str(w, str_from_cstr(c->value));
+    json_key(w, "over");
+    json_write_str(w, str_from_cstr(c->over));
+    json_end_object(w);
+}
+
+static void choices_save(const Voice *v) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *dir = data_dir(scratch.arena);
+    os_make_dir(dir);
+    os_make_dir(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/voice", dir)));
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    choice_write(&w, "microphone", &v->mic_choice);
+    choice_write(&w, "language", &v->lang_choice);
+    json_end_object(&w);
+    os_write_file(choices_path(scratch.arena), (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    scratch_end(scratch);
+}
+
+static void choose(Voice *v, Choice *c, const char *value, const char *setting) {
+    c->set = true;
+    snprintf(c->value, sizeof c->value, "%s", value);
+    snprintf(c->over, sizeof c->over, "%s", setting);
+    choices_save(v);
+}
+
+static const char *chosen(const Choice *c, const char *setting) {
+    return c->set && !strcmp(c->over, setting) ? c->value : setting;
+}
+
+// The device to record from; "" for the system's default.
+static const char *microphone(const Voice *v) {
+    return chosen(&v->mic_choice, v->settings.microphone);
+}
+
+// The language to transcribe: "auto" or a code.
+static const char *language(const Voice *v) {
+    return chosen(&v->lang_choice, v->settings.language);
+}
+
+// The model for the language spoken: its own from "models", else "model".
+static const char *model(const Voice *v) {
+    return voice_model_for(&v->settings, language(v));
+}
+
+// The settings as the server is to run with them: the language chosen, and its model. A copy
+// that shares the phrases: never freed.
+static VoiceSettings current_settings(const Voice *v) {
+    VoiceSettings s = v->settings;
+    snprintf(s.model, sizeof s.model, "%s", model(v));
+    snprintf(s.language, sizeof s.language, "%s", language(v));
+    return s;
+}
+
+// Opens the microphone; false, with the status bar saying why, when it cannot be.
+static bool open_mic(App *app) {
+    Voice *v = app->voice;
+    char error[200];
+    bool fell_back;
+    const char *name = microphone(v);
+    if (!window_audio_open(app->window, VOICE_RATE, name, &fell_back, error, sizeof error)) {
+        app_set_status(app, "voice: %s", error);
+        return false;
+    }
+    v->mic_note[0] = 0;
+    if (fell_back) {
+        snprintf(v->mic_note, sizeof v->mic_note,
+                 "\"%s\" is not connected: the default microphone records", name);
+        app_set_status(app, "voice: %s", v->mic_note);
+    }
+    return true;
+}
+
 // --- the server -------------------------------------------------------------------------
 
 static void stop_server(App *app) {
@@ -70,17 +191,18 @@ static void stop_server(App *app) {
     v->server = NULL;
     v->setup = (VoiceSetup){0};
     v->url[0] = 0;
+    v->server_model[0] = 0;
 }
 
 static void start_server(App *app) {
     Voice *v = app->voice;
     if (v->server || v->settings.engine != VOICE_ENGINE_WHISPER) return;
     ArenaMark scratch = scratch_begin(NULL);
-    VoiceServerOptions o = {.data_dir = data_dir(scratch.arena),
-                            .settings = &v->settings,
-                            .wake = wake_window,
-                            .user = app};
+    VoiceSettings s = current_settings(v);
+    VoiceServerOptions o = {
+        .data_dir = data_dir(scratch.arena), .settings = &s, .wake = wake_window, .user = app};
     v->server = voice_server_start(&o);
+    snprintf(v->server_model, sizeof v->server_model, "%s", s.model);
     scratch_end(scratch);
 }
 
@@ -97,13 +219,14 @@ static bool ask_setup(App *app, Mode mode) {
     Voice *v = app->voice;
     if (v->settings.engine != VOICE_ENGINE_WHISPER || v->download_agreed || v->server) return false;
     ArenaMark scratch = scratch_begin(NULL);
-    VoiceServerOptions o = {.data_dir = data_dir(scratch.arena), .settings = &v->settings};
+    VoiceSettings s = current_settings(v);
+    VoiceServerOptions o = {.data_dir = data_dir(scratch.arena), .settings = &s};
     VoicePlan plan;
     voice_server_plan(&o, &plan);
     bool brew = plan.way == VOICE_WAY_NONE && v->settings.download &&
                 process_find(scratch.arena, "brew") != NULL;
     scratch_end(scratch);
-    const VoiceModel *m = voice_model_find(str_from_cstr(v->settings.model));
+    const VoiceModel *m = voice_model_find(str_from_cstr(s.model));
     char title[300], server[32], model[32];
     megabytes(plan.server_bytes, server, sizeof server);
     megabytes(plan.model_bytes, model, sizeof model);
@@ -199,14 +322,16 @@ static void start(App *app, Mode mode) {
         app_set_status(app, "voice: still transcribing what was said");
         return;
     }
+    // The language spoken wants another model than the server has: a server for that one,
+    // after asking about its download as for the first.
+    if (v->server && !v->settings.model_path[0] && strcmp(v->server_model, model(v)) != 0) {
+        stop_server(app);
+        v->download_agreed = false;
+    }
     if (ask_setup(app, mode)) return;
     start_server(app);
     if (!v->script_audio) {
-        char error[200];
-        if (!window_audio_open(app->window, VOICE_RATE, error, sizeof error)) {
-            app_set_status(app, "voice: %s", error);
-            return;
-        }
+        if (!open_mic(app)) return;
         v->mic = true;
     }
     voice_listener_init(&v->listener, v->settings.silence_ms, v->settings.max_seconds);
@@ -236,7 +361,7 @@ static void send(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     VoiceRequest req = {.engine = v->settings.engine,
                         .model = str_from_cstr(v->settings.api_model),
-                        .language = str_from_cstr(v->settings.language),
+                        .language = str_from_cstr(language(v)),
                         .prompt = vocabulary(app, scratch.arena),
                         .wav = (Str){(const char *)v->wav.items, v->wav.len}};
     if (v->settings.engine == VOICE_ENGINE_API) {
@@ -482,6 +607,7 @@ void voice_init(App *app) {
     ASSERT(v);
     app->voice = v;
     voice_settings_parse(NULL, &v->settings);
+    choices_load(v);
     // The built-in phrases name actions; one that is gone is a mistake of ours.
     for (u32 i = 0; i < voice_builtin_count(); i++) {
         const char *a = voice_builtin_action(i);
@@ -607,9 +733,13 @@ Str voice_state_text(App *app, Arena *arena) {
                         : v->call                 ? "transcribing"
                         : v->wav.len              ? "waiting"
                                                   : "idle";
-    return str_fmt(arena, "state %s\nsetup %s%s%s\nheard %u\ntext %s\nresult %s\n", state,
-                   setups[v->setup.state], v->setup.message[0] ? ": " : "", v->setup.message,
-                   v->heard, v->text, v->result);
+    const char *mic = microphone(v);
+    return str_fmt(arena,
+                   "state %s\nsetup %s%s%s\nheard %u\ntext %s\nresult %s\nmicrophone %s\n"
+                   "language %s\nmodel %s\n",
+                   state, setups[v->setup.state], v->setup.message[0] ? ": " : "", v->setup.message,
+                   v->heard, v->text, v->result, mic[0] ? mic : "(default)", language(v),
+                   v->settings.model_path[0] ? v->settings.model_path : model(v));
 }
 
 static void download_answer(App *app, const PickItem *item, Str text) {
@@ -634,6 +764,134 @@ static void download_answer(App *app, const PickItem *item, Str text) {
         v->download_agreed = false;
         app_set_status(app, "voice: %.0f MB of models deleted", (double)freed / 1e6);
     }
+}
+
+static void microphone_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Voice *v = app->voice;
+    if (item->ref > ARRAY_LEN(v->devices)) return;
+    const char *name = item->ref == 0 ? "" : v->devices[item->ref - 1];
+    choose(v, &v->mic_choice, name, v->settings.microphone);
+    // A recording goes on from the new device.
+    v->mic_note[0] = 0;
+    if (v->mic) {
+        window_audio_close(app->window);
+        v->mic = open_mic(app);
+        if (!v->mic) {
+            cancel(app); // the status bar says why
+            return;
+        }
+    }
+    if (!v->mic_note[0])
+        app_set_status(app, "voice: recording from %s", name[0] ? name : "the default microphone");
+    app->dirty = true;
+}
+
+// The list of recording devices, the one in use marked, as a picker.
+static void choose_microphone(App *app) {
+    Voice *v = app->voice;
+    u32 n = window_audio_devices(app->window, v->devices, ARRAY_LEN(v->devices));
+    const char *current = microphone(v);
+    array_clear(&app->picker.all);
+    PickItem def = {.ref = 0};
+    snprintf(def.label, sizeof def.label, "System Default%s", current[0] ? "" : " (in use)");
+    snprintf(def.detail, sizeof def.detail, "follows the input chosen in the system's settings");
+    array_push(&app->picker.all, def);
+    bool listed = !current[0];
+    for (u32 i = 0; i < n; i++) {
+        PickItem item = {.ref = i + 1};
+        bool here = !strcmp(v->devices[i], current);
+        listed |= here;
+        snprintf(item.label, sizeof item.label, "%s%s", v->devices[i], here ? " (in use)" : "");
+        array_push(&app->picker.all, item);
+    }
+    if (!listed)
+        app_set_status(app, "voice: \"%s\" is not connected; the default microphone records",
+                       current);
+    picker_open_list(app, "Microphone for voice input", microphone_chosen);
+}
+
+// Languages Whisper knows, the ones most likely wanted first; the setting takes any code.
+static const struct {
+    const char *code, *name;
+} k_languages[] = {
+    {"auto", "Automatic"}, {"it", "Italiano"}, {"en", "English"},    {"es", "Español"},
+    {"fr", "Français"},    {"de", "Deutsch"},  {"pt", "Português"},  {"nl", "Nederlands"},
+    {"pl", "Polski"},      {"ro", "Română"},   {"sv", "Svenska"},    {"tr", "Türkçe"},
+    {"el", "Ελληνικά"},    {"ru", "Русский"},  {"uk", "Українська"}, {"ar", "العربية"},
+    {"hi", "हिन्दी"},       {"ja", "日本語"},   {"ko", "한국어"},     {"zh", "中文"},
+};
+
+static const char *spoken_name(const char *code) {
+    for (u32 i = 0; i < ARRAY_LEN(k_languages); i++)
+        if (!strcmp(k_languages[i].code, code)) return k_languages[i].name;
+    return code;
+}
+
+// An English-only model (base.en, small.en) does not transcribe another language.
+static bool english_only(const Voice *v) {
+    const char *name = model(v);
+    usize n = strlen(name);
+    return v->settings.engine == VOICE_ENGINE_WHISPER && !v->settings.model_path[0] && n > 3 &&
+           !strcmp(name + n - 3, ".en");
+}
+
+static void language_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Voice *v = app->voice;
+    if (item->ref >= ARRAY_LEN(k_languages) + 1) return;
+    // ref ARRAY_LEN: the language of the setting, which the table does not have.
+    const char *code =
+        item->ref < ARRAY_LEN(k_languages) ? k_languages[item->ref].code : v->settings.language;
+    choose(v, &v->lang_choice, code, v->settings.language);
+    if (english_only(v) && strcmp(code, "en") != 0)
+        app_set_status(app,
+                       "voice: the model %s knows only English; give this language a "
+                       "multilingual one in \"models\", or change \"model\"",
+                       model(v));
+    else if (v->settings.engine == VOICE_ENGINE_WHISPER && !v->settings.model_path[0])
+        app_set_status(app, "voice: transcribing in %s, with the model %s", spoken_name(code),
+                       model(v));
+    else
+        app_set_status(app, "voice: transcribing in %s", spoken_name(code));
+    app->dirty = true;
+}
+
+static void choose_language(App *app) {
+    Voice *v = app->voice;
+    const char *current = language(v);
+    array_clear(&app->picker.all);
+    bool listed = false;
+    for (u32 i = 0; i < ARRAY_LEN(k_languages); i++) {
+        bool here = !strcmp(k_languages[i].code, current);
+        listed |= here;
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%s%s", k_languages[i].name,
+                 here ? " (in use)" : "");
+        snprintf(item.detail, sizeof item.detail, "%s",
+                 i == 0 ? "Whisper guesses it from the first seconds of each recording"
+                        : k_languages[i].code);
+        array_push(&app->picker.all, item);
+    }
+    if (!listed) {
+        PickItem item = {.ref = ARRAY_LEN(k_languages)};
+        snprintf(item.label, sizeof item.label, "%s (in use)", current);
+        snprintf(item.detail, sizeof item.detail, "from the settings");
+        array_push(&app->picker.all, item);
+    }
+    picker_open_list(app, "Language for voice input", language_chosen);
+}
+
+const char *voice_model(App *app) {
+    return app->voice ? model(app->voice) : "";
+}
+
+const char *voice_language(App *app) {
+    return app->voice ? language(app->voice) : "auto";
+}
+
+const char *voice_microphone(App *app) {
+    return app->voice ? microphone(app->voice) : "";
 }
 
 bool voice_action_enabled(App *app, const char *action) {
@@ -682,11 +940,18 @@ void act_voice(App *app, int what, int b) {
     case VOICE_DELETE_MODELS:
         ask(app, ASK_DELETE, "Delete every downloaded Whisper model?", "Delete");
         break;
+    case VOICE_MICROPHONE:
+        choose_microphone(app);
+        break;
+    case VOICE_LANGUAGE:
+        choose_language(app);
+        break;
     case VOICE_MENU: {
         f32 x = app->status_rect.x + app->status_rect.w - 300 * app->scale;
         for (u32 i = 0; i < app->status_count; i++)
             if (!strcmp(app->status_items[i].action, "voice-menu")) x = app->status_items[i].rect.x;
-        menus_open_voice(app, x, app->status_rect.y, v->mode != MODE_NONE);
+        menus_open_voice(app, x, app->status_rect.y, v->mode != MODE_NONE, microphone(v),
+                         spoken_name(language(v)));
         break;
     }
     }

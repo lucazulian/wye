@@ -359,7 +359,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/review.c
+  src/workspace/config.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/review.c
   src/workspace/worktree.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
@@ -499,7 +499,7 @@ add_executable(wye_tests
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
-  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c
   tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
@@ -666,7 +666,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
                  src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
-                 src/app/terminal.c src/app/git.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c

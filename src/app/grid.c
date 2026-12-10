@@ -579,7 +579,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     // The row numbers are as wide as the largest one.
     char last[24];
     int digits = snprintf(last, sizeof last, "%llu", (unsigned long long)MAX(g->rows, 1));
-    g->rownum_w = (f32)digits * m.space_width * 1.2f + px(app, 14);
+    g->rownum_w = (f32)digits * digit_width(app->ui_fonts) * 1.2f + px(app, 14);
     g->header = (RectF){area.x + g->rownum_w, top, area.w - g->rownum_w, rh};
     g->rownums = (RectF){area.x, top + rh, g->rownum_w, MAX(area.y + area.h - top - rh, 0)};
     g->cells = (RectF){area.x + g->rownum_w, top + rh, area.w - g->rownum_w, g->rownums.h};

@@ -52,6 +52,44 @@ endings, the byte order mark and the file mode the index has. It refuses when:
 The same keys work in the excerpts of a review, where the change at the cursor belongs to the
 file the excerpt comes from.
 
+### Merge conflicts
+
+A merge, rebase, cherry-pick or stash that git cannot finish leaves regions like this in the
+file:
+
+```text
+<<<<<<< HEAD
+  alias Ledger.CostCenters
+||||||| 3c86260a37
+=======
+  alias Ledger.CashBalance
+>>>>>>> env/prod
+```
+
+Wye finds every such region in an open file, whether or not git lists it as conflicted, and
+draws it with each side tinted: ours (`conflict_ours`), the common ancestor when git writes it
+(`merge.conflictStyle` `diff3` or `zdiff3`, `conflict_base`) and theirs (`conflict_theirs`), the
+marker lines a little stronger. A row of buttons above the region's first line chooses:
+
+| Button | Action | What it does |
+| --- | --- | --- |
+| Use HEAD (the label after `<<<<<<<`, else Ours) | `conflict-use-ours` | Keeps our lines |
+| Use env/prod (the label after `>>>>>>>`, else Theirs) | `conflict-use-theirs` | Keeps their lines |
+| Use Both | `conflict-use-both` | Keeps our lines, then theirs |
+| Use Base | `conflict-use-base` | Keeps the common ancestor's lines; only for a region that has them |
+| Resolve with Agent | `conflict-resolve-with-agent` | Opens a new thread of the agent, asked to resolve this region by editing the file |
+
+Each choice replaces the whole region, markers included, in one edit: Cmd+Z brings the region
+back. The same actions act on the region the cursor is in, from the Git menu and from the
+editor's context menu, which lists them first when the click is in a conflict. Git > Next
+Conflict and Previous Conflict (`conflict-next`, `conflict-previous`) move between the regions
+of the file, round its end. When the last region is gone, the status bar says so: stage the
+file in the git panel to mark it resolved.
+
+The agent's thread starts with a message naming the file, the lines and the two sides, with
+the region's text; what the agent changes is reviewed as any change of the agent's is
+([agent.md](agent.md)).
+
 ### Who wrote this line
 
 When the cursor rests on a line for 0.4 s, a note at the end of the line says who last changed
@@ -170,6 +208,13 @@ comments. Enter on a file in the git panel opens the review at that file. See
 | `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
 | `git-next-change` | F7, in the editor | Git > Next Change | Next change in the file |
 | `git-previous-change` | Shift+F7, in the editor | Git > Previous Change | Previous change in the file |
+| `conflict-use-ours` | | Git > Use Ours; editor menu in a conflict; Use HEAD above a conflict | Keeps our side of the conflict at the cursor |
+| `conflict-use-theirs` | | Git > Use Theirs; editor menu in a conflict; Use (their label) above a conflict | Keeps their side |
+| `conflict-use-both` | | Git > Use Both; editor menu in a conflict; Use Both above a conflict | Keeps our side, then theirs |
+| `conflict-use-base` | | Git > Use Base; editor menu in a conflict; Use Base above a conflict | Keeps the common ancestor's lines (diff3 regions only) |
+| `conflict-resolve-with-agent` | | Git > Resolve Conflict with Agent; editor menu in a conflict; Resolve with Agent above a conflict | Asks a new agent thread to resolve the conflict |
+| `conflict-next` | | Git > Next Conflict | Next conflict in the file |
+| `conflict-previous` | | Git > Previous Conflict | Previous conflict in the file |
 | `git-switch-branch` | | Git > Switch Branch…; the branch in the status bar or the title bar | Switches to or creates a branch, or applies a stash |
 | `git-fetch` | | Git > Fetch | Fetches every remote |
 | `git-pull` | | Git > Pull | Pulls, fast-forward only |
@@ -214,8 +259,10 @@ comments. Enter on a file in the git panel opens the review at that file. See
 ## Limits
 
 - Files over 4 MB have no change marks. Files git does not track yet have no marks either.
-- Conflicts are marked in the panel, but there is no help to solve them. Commit from a terminal
-  when a merge leaves nothing staged.
+- Conflicts are solved region by region in the file; there is no three-way merge editor, and
+  no Continue or Abort for a merge or rebase in progress: run those from a terminal. A file
+  over 16 MB is not searched for conflicts, and a region whose markers are longer than seven
+  characters (`conflict-marker-size`) is not recognised.
 - No amend or graph of the history. Stashes are listed and applied, not made, dropped or
   popped. Pull only fast-forwards.
 - Only local branches are listed in Switch Branch; remote ones are not.

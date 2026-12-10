@@ -1,0 +1,14 @@
+# A pane with no tab lists what starts something; a click on a row runs its action.
+project basic
+open a.txt
+---
+key cmd-w
+expect layout tabs:0
+click hint command-palette
+expect focus picker
+expect picker Run a command
+key escape
+click hint new-file
+expect tabs *untitled
+expect focus editor
+quit

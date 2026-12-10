@@ -230,7 +230,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
 | `find.error` | Why the query cannot be searched (an invalid regular expression), or nothing |
 | `tree.rows` | Visible rows of the file tree |
-| `tree.row N` | Path of row `N`, relative to the project |
+| `tree.row N` | Path of row `N`, relative to the project; for folders sharing a row, the last |
+| `tree.name N` | What row `N` shows: its name, or `lib / core` for folders sharing it |
 | `tree.selected` | Path of the selected row |
 | `scroll` | First display row on screen, from 1 |
 | `rows` | Display rows of the active view, soft wrap and folds included |
@@ -242,6 +243,10 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `binding ACTION` | The key bound to an action, as the menus show it |
 | `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |
 | `remote.cursors` | Carets of other replicas in the active file |
+| `conflicts` | Number of merge conflicts in the active file |
+| `voice.model` | The Whisper model for the language in use (`"models"`, else `"model"`) |
+| `voice.language` | The language voice input transcribes: `auto` or a code |
+| `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
 test. An unknown query makes the test malformed.
@@ -259,6 +264,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `picker N` | Item `N` of the picker; in the branch picker with nothing matching, `picker 1` is the row that creates the branch |
 | `picker-tab N` | Tab `N` of the picker, from 1 |
 | `title-branch` | The branch in the title bar (not in a hidden window, which has no title bar) |
+| `hint ACTION` | In a pane with no tab, the row that runs `ACTION`, such as `hint find-file` |
 | `pane N` | The middle of pane `N`. Panes are numbered from 1, the first of each split before the second |
 | `divider N` | The line between the two halves of split `N`, numbered in the same order |
 | `sidebar-edge` | The edge of the file tree's dock that drags |
@@ -266,6 +272,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
+| `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.
 A target that is not on screen fails the test with a message saying so: a test scrolls first,

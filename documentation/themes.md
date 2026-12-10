@@ -203,6 +203,9 @@ follow it change too: a theme that sets `panel_border` also changes `pane_divide
 | `git_added` | Added lines in the gutter; added and untracked files in the tree, the git panel and the tabs | `good` |
 | `git_modified` | Changed lines and modified files | `warn` |
 | `git_deleted` | Removed lines and deleted files | `bad` |
+| `conflict_ours` | Our side of a merge conflict, behind its lines; its marker line twice as strong | `good` at 16% opacity |
+| `conflict_theirs` | Their side, the separator and the last marker | `accent` at 16% opacity |
+| `conflict_base` | The common ancestor's side (diff3 conflicts) | `warn` at 14% opacity |
 | `diagnostic_error` | Errors: the line under the text, the line number, the status bar's count | `bad` |
 | `diagnostic_warning` | Warnings, in the same places | `warn` |
 | `diagnostic_info` | The line under text with an information | `dim` |
@@ -393,6 +396,9 @@ color written here, even with the value it already had, no longer follows its co
         "git_added": "#a1c181",
         "git_modified": "#dec184",
         "git_deleted": "#d07277",
+        "conflict_ours": "#a1c18128",
+        "conflict_theirs": "#74ade828",
+        "conflict_base": "#dec18423",
         "diagnostic_error": "#d07277",
         "diagnostic_warning": "#dec184",
         "diagnostic_info": "#878a98",

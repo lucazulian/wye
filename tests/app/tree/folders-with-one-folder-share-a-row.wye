@@ -1,0 +1,26 @@
+# A folder whose only entry is a folder shares its row with it: "lib / core".
+project folders
+open top.txt
+---
+key cmd-shift-e
+expect focus tree
+expect tree.rows 3
+expect tree.name 2 docs / guide
+expect tree.row 2 docs/guide
+key right
+expect tree.rows 5
+expect tree.name 2 lib / core
+expect tree.row 2 app/lib/core
+key down
+expect tree.selected app/lib/core
+key right
+expect tree.rows 6
+key down
+expect tree.selected app/lib/core/main.c
+key left
+expect tree.selected app/lib/core
+key left
+expect tree.rows 5
+key left
+expect tree.selected app
+quit

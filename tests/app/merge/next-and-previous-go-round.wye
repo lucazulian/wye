@@ -1,0 +1,18 @@
+# Next and previous conflict go from one region to the other, round the end of the file.
+project merge
+open two.txt
+---
+action conflict-next
+expect cursor 2:1
+action conflict-next
+expect cursor 8:1
+action conflict-next
+expect cursor 2:1
+action conflict-previous
+expect cursor 8:1
+action conflict-use-ours
+expect line 8 mine two
+expect line 9 end
+action conflict-use-theirs
+expect-match status ^no conflict here
+quit

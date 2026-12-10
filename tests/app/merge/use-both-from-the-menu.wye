@@ -1,0 +1,14 @@
+# Next Conflict goes to a conflict, and Git > Use Both keeps our lines, then theirs.
+project merge
+open two.txt
+---
+expect conflicts 2
+action conflict-next
+expect cursor 2:1
+menu Git > Use Both
+expect line 2 mine one
+expect line 3 theirs one
+expect line 4 middle
+expect conflicts 1
+expect-match status ^1 conflict left
+quit

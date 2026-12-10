@@ -198,11 +198,20 @@ bool platform_trash(const char *path);
 // Shows a file in the Finder or the file manager. Not for a hidden window.
 void window_reveal(Window *window, const char *path);
 
-// The microphone (voice input): the system's default recording device, converted to 16-bit
-// mono samples at `rate`. Opening it may make the system ask the person for permission. A
-// hidden window never opens it, so a scripted run cannot record the room it runs in. False
-// with the reason in `error` when it cannot be opened.
-bool window_audio_open(Window *window, u32 rate, char *error, usize cap);
+// The microphone (voice input): a recording device, converted to 16-bit mono samples at
+// `rate`. Opening it may make the system ask the person for permission. A hidden window never
+// opens it, so a scripted run cannot record the room it runs in.
+#define WINDOW_DEVICE_NAME 128
+// The recording devices there are now, by name, at most cap of them. A hidden window lists
+// two that do not exist, "Test Microphone" and "Test Headset", so that a script can choose
+// one on any machine.
+u32 window_audio_devices(Window *window, char (*names)[WINDOW_DEVICE_NAME], u32 cap);
+// `device` is a name from window_audio_devices, or NULL or "" for the system's default
+// device, which follows the system's choice. A named device that is not there (unplugged)
+// falls back to the default and sets *fell_back. False with the reason in `error` when no
+// device can be opened.
+bool window_audio_open(Window *window, u32 rate, const char *device, bool *fell_back, char *error,
+                       usize cap);
 // The samples recorded since the last call, at most cap of them; 0 when there are none.
 usize window_audio_read(Window *window, i16 *out, usize cap);
 // Stops recording. Safe when it is not open.

@@ -74,7 +74,7 @@ its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), 
 | `font_features` | An object `{ "tag": true / false / number }`, or a string `"calt=0,ss01"` | none | OpenType features of the text font. Tags are at most 4 letters |
 | `ligatures` | `true`, `false` | `true` | `false` adds `calt=0,liga=0,dlig=0` to the features |
 | `line_height` | 1.0 to 3.0, `"comfortable"`, `"compact"` | `"comfortable"` | Height of a line, as a multiple of the font size. `"compact"` is 1.25 |
-| `ui_font` | A family name or a path | the text font | The font of everything around the text: tabs, panels, lists, bars |
+| `ui_font` | A family name or a path, or `"text"` | `""` | The font of everything around the text: tabs, panels, lists, bars. Empty is the system's interface font (SF Pro on macOS; Noto Sans, Ubuntu or DejaVu Sans on Linux, the first found), `"text"` the text's font. Bold in the interface needs a font with a bold face beside it, which SF Pro, a single variable file, does not have |
 | `ui_font_size` | 6 to 48 | the text size | Its size, in points |
 | `ui_font_features` | Like `font_features` | none | Its OpenType features |
 
@@ -186,7 +186,7 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | `file_icons` | `true`, `false` | `true` | Icons in the file tree and the file finder |
 | `file_icon_colors` | `true`, `false` | `true` | Each kind of file in a color of its own |
 | `icon_theme` | `"wye"` or a name | `"wye"` | The drawings of the file icons; see [Icon themes](icon-themes.md) |
-| `tab_icons` | `true`, `false` | `false` | Icons in the tabs as well |
+| `tab_icons` | `true`, `false` | `true` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
 | `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels, and the agent threads that were open. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
 | `control_socket` | `true`, `false` | `true` | Listen on a private socket that `wye ctl` and agents drive the window through; see [Agent threads](agent-threads.md) |
@@ -203,15 +203,16 @@ is reported in the status bar. File icons keep the size of the text font.
 | --- | --- | --- | --- |
 | `tabs.font` | A family name or a path | `""` | The font of the tab titles. The tab bar takes the height of this font |
 | `tabs.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
-| `tabs.file_icons` | `true`, `false` | `false` | The same as `tab_icons`; this one wins when both are present |
+| `tabs.file_icons` | `true`, `false` | `true` | The same as `tab_icons`; this one wins when both are present |
 | `tabs.git_status` | `true`, `false` | `false` | Tab titles in the colors of their git status, as in the file tree: `git_added`, `git_modified` |
-| `tabs.close_button` | `"always"`, `"hover"`, `"hidden"` | `"always"` | When the cross of a tab shows. With `"hidden"` a click at the right end of a tab no longer closes it; the middle button and Cmd+W still do. The dot of unsaved changes and the pin show in every case |
+| `tabs.close_button` | `"always"`, `"hover"`, `"hidden"` | `"hover"` | When the cross of a tab shows. With `"hidden"` a click at the right end of a tab no longer closes it; the middle button and Cmd+W still do. The pin shows in every case; the dot of unsaved changes gives way to the cross under the pointer, unless it is `"hidden"` |
 | `tabs.close_position` | `"right"`, `"left"` | `"right"` | Which end of a tab has the cross, the dot of unsaved changes and the pin, and closes the tab when clicked. With `"left"` they come before the icon and the name |
 | `tabs.indicator` | `"top"`, `"bottom"`, `"none"` | `"top"` | Where the active tab of the focused pane has its line, in `tab_indicator` |
 | `file_tree.font` | A family name or a path | `""` | The font of the file tree's rows (the row of panel names above it keeps the interface font) |
 | `file_tree.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size`. Rows take the height of this font plus `ui.row_padding` |
-| `file_tree.indent_size` | 0 to 40 | 0 | Points each level of folders is indented by; 0 is the width of two spaces of the tree's font |
+| `file_tree.indent_size` | 0 to 40 | 0 | Points each level of folders is indented by; 0 is the width of two digits of the tree's font |
 | `file_tree.indent_guides` | `true`, `false` | `true` | The same as `tree_indent_guides`; this one wins when both are present |
+| `file_tree.auto_fold_dirs` | `true`, `false` | `true` | A folder whose only entry is a folder shares its row with it: `src / main`. The row acts on the last folder |
 | `status_bar.show` | `true`, `false` | `true` | The same as `show_status_bar`; this one wins when both are present |
 | `status_bar.font` | A family name or a path | `""` | The font of the status bar, which takes the height of this font |
 | `status_bar.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
@@ -262,7 +263,7 @@ need; you do not have to keep the rest.
     "font_features": {},             // { "ss01": true, "cv05": 2 } or "calt=0,ss01"; default: none
     "ligatures": true,               // false turns calt, liga and dlig off; default: true
     "line_height": "comfortable",    // 1.0..3.0, "comfortable" or "compact"; default: "comfortable"
-    "ui_font": "",                   // family name or path; default: "" (the text font)
+    "ui_font": "",                   // family name, path or "text"; default: "" (the system's)
     // "ui_font_size": 13,           // points, 6..48; default: absent, the text size
     "ui_font_features": "",          // like font_features; default: none
 
@@ -347,7 +348,7 @@ need; you do not have to keep the rest.
     "file_icons": true,              // default: true
     "file_icon_colors": true,        // default: true
     "icon_theme": "wye",             // "wye" or an icon theme's name; default: "wye"
-    "tab_icons": false,              // default: false
+    "tab_icons": true,               // default: true
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
     "control_socket": true,          // default: true
@@ -356,17 +357,18 @@ need; you do not have to keep the rest.
     "tabs": {
         "font": "",                  // family name or path; default: "" (the interface font)
         "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
-        "file_icons": false,         // the same as tab_icons; default: false
+        "file_icons": true,          // the same as tab_icons; default: true
         "git_status": false,         // titles in the colors of their git status; default: false
-        "close_button": "always",    // "always", "hover" or "hidden"; default: "always"
+        "close_button": "hover",     // "always", "hover" or "hidden"; default: "hover"
         "close_position": "right",   // "right" or "left"; default: "right"
         "indicator": "top",          // "top", "bottom" or "none"; default: "top"
     },
     "file_tree": {
         "font": "",                  // family name or path; default: "" (the interface font)
         "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
-        "indent_size": 0,            // points per level, 0..40, 0 = two spaces; default: 0
+        "indent_size": 0,            // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,       // the same as tree_indent_guides; default: true
+        "auto_fold_dirs": true,      // folders holding one folder share a row; default: true
     },
     "status_bar": {
         "show": true,                // the same as show_status_bar; default: true

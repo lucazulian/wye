@@ -68,8 +68,15 @@ pair at the cursor is marked.
 `[80, 100]`, behind the text of every editor. `show_wrap_guides: false` hides them.
 
 **Breadcrumbs.** A bar under the tab bar shows the file's path, then the symbols around the
-cursor, outermost first (eight at most). A click on the path selects the file in the file
-tree; a click on a symbol goes to it. Setting `breadcrumbs`.
+cursor, outermost first (eight at most), in the text's font. A click on the path
+selects the file in the file tree; a click on a symbol goes to it. Setting `breadcrumbs`.
+
+**The interface's font.** Tabs, the file tree, panels, lists and bars are drawn in the
+system's interface font by default (SF Pro on macOS; Noto Sans, Ubuntu or DejaVu Sans on
+Linux, the first found), the text in the text's font. `ui_font` names another, and
+`"ui_font": "text"` draws the interface in the text's font, as Wye did before. What reads as
+code stays in the text's font wherever it appears: breadcrumbs, the invitation of a shared
+project, terminals.
 
 **Sticky lines.** When the text is scrolled, the first line of each scope around the top line
 stays pinned at the top of the view, five at most. A click on one goes to it. Setting
@@ -123,10 +130,15 @@ zoom the image instead (see [Previews](previews.md)). Fonts themselves are set i
 - **One file, one buffer.** Two tabs on the same file are two views of one document: each has
   its own cursors, scroll position, folds and wrap; the text and the undo history are shared.
 - **Tab bar.** A dot marks unsaved changes, a cross closes the tab (so does a middle click),
-  and the name turns yellow when the file changed or vanished on disk. Markdown and SVG files
-  have an eye button at the right end of the bar (see [Previews](previews.md)). Setting
-  `show_tab_bar` (or `tab_bar.show`) hides the bar, and `tab_icons` adds file icons to
-  the tabs.
+  and the name turns yellow when the file changed or vanished on disk. By default the cross
+  shows under the pointer, with a light square behind it when the pointer is on the cross
+  itself; on a tab with unsaved changes it takes the place of the dot. The line under the bar
+  stops at the active tab, which opens onto its text. A pane with no tab shows Find a File,
+  New File, Open a File and Command Palette in its middle, with their keys; a click on one
+  runs it. Markdown and SVG
+  files have an eye button at the right end of the bar (see [Previews](previews.md)). Setting
+  `show_tab_bar` (or `tab_bar.show`) hides the bar, and `tab_icons` (on by default)
+  puts file icons in the tabs.
 - **How tabs look.** The `tabs` setting gives their titles a font and a size of their own
   (the bar takes its height from them), colors titles by git status (`git_status`), shows the
   cross always, only under the pointer or never (`close_button`), on the right or before the
@@ -178,7 +190,7 @@ text. Escape also returns to the text.
 
 On macOS the window's title bar is drawn by Wye: after the window's three buttons
 it shows the project's folder and, when the folder is in a git repository, the branch checked
-out, with a branch icon, in the interface font (`ui.font`). Its colors are the status bar's
+out, with a branch icon, in the interface font (`ui_font`). Its colors are the status bar's
 (`status_bar` and `status_bar_border`). The window can still be dragged there, and a double
 click does what System Settings > Desktop & Dock > "Double-click a window's title bar to" says:
 zoom (the default), minimize, or nothing. A click on the branch opens the branch picker under
@@ -195,7 +207,7 @@ Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_tex
 | Where | Items |
 | --- | --- |
 | Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, the Containers tab, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
-| Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes |
+| Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes. Cut with an ellipsis when it does not fit |
 | Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; CPU and memory; the frame-time meter |
 
 For an image, the right side shows its size in points, its size on disk and the zoom.
@@ -273,14 +285,14 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "sticky_scroll": true,             // scope headers stay at the top; default: true
     "show_tab_bar": true,              // default: true
     "tab_bar": { "show": true },       // another form of show_tab_bar, and wins; default: true
-    "tab_icons": false,                // file icons in the tabs; default: false
+    "tab_icons": true,                 // file icons in the tabs; default: true
     "show_status_bar": true,           // default: true
     "tabs": {
         "font": "",                    // family name or path; default: "" (ui_font)
         "font_size": 0,                // points, 6..48, 0 follows ui_font_size; default: 0
-        "file_icons": false,           // the same as tab_icons, and wins; default: false
+        "file_icons": true,            // the same as tab_icons, and wins; default: true
         "git_status": false,           // titles in their git status colors; default: false
-        "close_button": "always",      // "always", "hover" or "hidden"; default: "always"
+        "close_button": "hover",       // "always", "hover" or "hidden"; default: "hover"
         "close_position": "right",     // "right" or "left"; default: "right"
         "indicator": "top",            // "top", "bottom" or "none"; default: "top"
     },

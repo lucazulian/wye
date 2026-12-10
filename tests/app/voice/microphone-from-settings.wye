@@ -1,0 +1,11 @@
+# The "microphone" setting names the device; one that is not connected is said so.
+settings {"voice": {"microphone": "Studio Mic"}}
+---
+expect voice.microphone Studio Mic
+action voice-choose-microphone
+expect-match status Studio Mic" is not connected
+expect picker.item 1 System Default
+expect picker.item 2 Test Microphone
+click picker 2
+expect voice.microphone Test Microphone
+quit
