@@ -33,7 +33,7 @@ containers are built and tested by machine, some not yet with a real counterpart
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
 - **Project**: file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project
-  search and replace in one editable tab, image, Markdown and SVG previews.
+  search and replace in one editable tab, image, Markdown, SVG and PDF previews.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change

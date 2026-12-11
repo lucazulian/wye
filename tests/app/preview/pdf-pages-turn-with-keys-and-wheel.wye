@@ -1,0 +1,19 @@
+# Page Down, the wheel and Cmd+Up and Cmd+Down move through the pages. The second page is
+# turned by the file (/Rotate 90): it is shown wider than it is high.
+tags macos
+project pdf
+open guide.pdf
+window 1000 700
+---
+expect-match preview ^page 1 of 3
+key pagedown
+expect-match preview ^page 2 of 3   792 x 612
+key cmd-down
+expect-match preview ^page 3 of 3   595 x 842
+key cmd-up
+expect-match preview ^page 1 of 3
+scroll pane 1 by 0 4000
+expect-match preview ^page 3 of 3
+key home
+expect-match preview ^page 1 of 3
+quit

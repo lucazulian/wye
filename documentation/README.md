@@ -33,7 +33,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, sessions, trusting a folder |
 | [Local history](local-history.md) | Revisions of every file apart from git, labels, deleted files brought back, undo kept across restarts |
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
-| [Previews](previews.md) | Markdown preview, images and SVG |
+| [Previews](previews.md) | Markdown preview, images, SVG and PDF |
 | [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |
 | [Language servers](language-servers.md) | Completion, diagnostics, navigation, formatting; servers and their settings |
 | [Snippets](snippets.md) | Your own snippets in the `.code-snippets` format: files, prefixes, tab stops, several cursors |
