@@ -1,0 +1,9 @@
+# Clearing the telemetry is said in the status bar, panel open or not.
+project basic
+open a.txt
+---
+action toggle-telemetry
+action telemetry-clear
+expect status telemetry cleared
+expect telemetry metrics
+quit

@@ -85,6 +85,30 @@ void ai_config_load(AiConfig *c, const JsonValue *ai) {
     }
 }
 
+void ai_config_write(JsonWriter *w, const AiConfig *c) {
+    json_key(w, "provider");
+    json_write_str(w, c->provider == AI_OPENAI ? S("openai") : S("anthropic"));
+    json_key(w, "model");
+    json_write_str(w, str_from_cstr(c->model));
+    json_key(w, "completion_model");
+    json_write_str(w, str_from_cstr(c->completion_model));
+    json_key(w, "base_url");
+    json_write_str(w, str_from_cstr(c->base_url));
+    json_key(w, "api_key_env");
+    json_write_str(w, str_from_cstr(c->api_key_env));
+    json_key(w, "effort");
+    json_write_str(w, str_from_cstr(c->effort));
+    json_key(w, "refusal_fallback");
+    json_write_bool(w, c->refusal_fallback);
+    json_key(w, "max_tokens");
+    json_write_int(w, c->max_tokens);
+    json_key(w, "notify");
+    json_write_bool(w, c->notify);
+    static const char *const sounds[] = {"never", "when_hidden", "always"};
+    json_key(w, "notify_sound");
+    json_write_str(w, str_from_cstr(sounds[c->notify_sound < 3 ? c->notify_sound : 0]));
+}
+
 void ai_config_free(AiConfig *c) {
     if (c->api_key) memset(c->api_key, 0, strlen(c->api_key));
     free(c->api_key);
@@ -581,7 +605,8 @@ static void openai_event(ModelStream *s, const JsonValue *v) {
     for (u32 i = 0; calls && calls->type == JSON_ARRAY && i < calls->item_count; i++) {
         const JsonValue *call = calls->items[i];
         i64 index = json_int(json_get(call, "index"), i);
-        AiPartial *p = index >= 0 ? partial_at(s, index + 1) : NULL;
+        // Bounded before it is added to: the number is the server's, as large as it likes.
+        AiPartial *p = index >= 0 && index < AI_MAX_BLOCKS ? partial_at(s, index + 1) : NULL;
         if (!p) {
             stream_error(s, S("malformed answer: too many tool calls"));
             return;

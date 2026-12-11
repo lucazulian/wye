@@ -1,0 +1,14 @@
+# A binding of two keys, "ctrl-x ctrl-e": the first waits and says so in the status bar, the
+# second runs the action.
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"ctrl-x ctrl-e": "move-line-end"}}]
+---
+expect cursor 1:1
+key ctrl-x
+expect status ctrl-x ...
+expect cursor 1:1
+key ctrl-e
+expect cursor 1:9
+expect status 
+quit

@@ -1,0 +1,13 @@
+# The performance panel and the telemetry panel take the same place: opening one closes the
+# other.
+project basic
+open a.txt
+---
+action toggle-performance
+action toggle-telemetry
+expect performance closed
+expect telemetry metrics
+action toggle-performance
+expect performance open
+expect telemetry closed
+quit

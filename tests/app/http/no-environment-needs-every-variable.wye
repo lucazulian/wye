@@ -1,0 +1,10 @@
+# Without an environment, a variable only an environment defines is missing.
+project http
+model
+open api.http
+---
+click text 4:1
+action http-send-request
+expect-match status no variable \{\{user\}\}
+expect http idle
+quit

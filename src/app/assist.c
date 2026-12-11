@@ -450,6 +450,10 @@ static bool apply_workspace_edit(App *app, const LspWorkspaceEdit *we, u32 *plac
     return ok;
 }
 
+bool assist_apply_edit(App *app, const LspWorkspaceEdit *we, u32 *places) {
+    return apply_workspace_edit(app, we, places);
+}
+
 static bool host_apply_edit(void *user, const LspWorkspaceEdit *edit) {
     u32 places;
     return apply_workspace_edit(user, edit, &places);
@@ -517,6 +521,13 @@ static void rename_answer(App *app, const PickItem *item, Str text) {
                         (LspExtra){"newName", {(const char *)b.items, b.len}}, on_rename, app, 0))
         app_set_status(app, "the language server is not ready");
     array_free(&b);
+}
+
+void assist_ask_rename(App *app, Str name) {
+    picker_open(app, PICK_INPUT, "Rename to", rename_answer);
+    array_clear(&app->picker.items);
+    editor_insert(app->picker.query, name);
+    editor_select_all(app->picker.query);
 }
 
 // --- code actions -----------------------------------------------------------------
@@ -604,7 +615,7 @@ static void on_code_actions(void *user, u64 tag, LspReply *reply) {
 
 static OpenDoc *od_of(App *app, const LspDoc *doc) {
     for (usize i = 0; i < app->docs.len; i++)
-        if (app->docs.items[i]->lsp == doc) return app->docs.items[i];
+        if (app->docs.items[i]->lsp == lsp_doc_primary((LspDoc *)doc)) return app->docs.items[i];
     return NULL;
 }
 
@@ -1034,7 +1045,7 @@ static void on_hover(void *user, u64 tag, LspReply *reply) {
     if (!p->tab || tag_of(p->tab) != tag) return;
     ArenaMark scratch = scratch_begin(NULL);
     LspDiagnostic *d;
-    u32 n = lsp_diagnostics(reply->doc, scratch.arena, &d);
+    u32 n = lsp_diagnostics(lsp_doc_primary(reply->doc), scratch.arena, &d);
     bool markdown;
     Str info = lsp_parse_markup_rich(json_get(reply->result, "contents"), scratch.arena, &markdown);
     show_hover(app, d, n, info, markdown);
@@ -1187,6 +1198,7 @@ void assist_typed(App *app, Str text) {
     }
     if (!remote && !sql && text.len == 1 && lsp_doc_trigger(t->od->lsp, "signatureHelpProvider", c))
         request_signature(app);
+    if (!remote && !sql && text.len == 1) lspx_typed(app, t, c);
 }
 
 void assist_close(App *app) {
@@ -1425,9 +1437,23 @@ void assist_init(App *app) {
     scratch_end(scratch);
 }
 
+// The folders added to the project, told to the servers whenever they change.
+static void follow_folders(App *app) {
+    static const LspManager *told;
+    static u64 told_hash;
+    u64 h = 14695981039346656037ull ^ app->folder_count;
+    for (u32 i = 0; i < app->folder_count; i++)
+        for (const char *c = app->folders[i]; *c; c++) h = (h ^ (u8)*c) * 1099511628211ull;
+    if (told == app->lsp && told_hash == h) return;
+    told = app->lsp;
+    told_hash = h;
+    lsp_set_folders(app->lsp, (const char *const *)app->folders, app->folder_count);
+}
+
 void assist_attach(App *app, OpenDoc *od) {
     const Language *lang = syntax_language(od->syntax);
     if (!app->lsp || !od->path || !lang) return;
+    follow_folders(app); // a file of an added folder needs to know it is one
     od->lsp = lsp_doc_open(app->lsp, language_name(lang), od->path, od->doc->buf);
     od->token_edits = buf_text_edit_count(od->doc->buf);
     od->token_due_ns = od->lsp ? 1 : 0; // as soon as the server is ready
@@ -1443,9 +1469,12 @@ void assist_detach(App *app, OpenDoc *od) {
     od->lsp = NULL;
     od->token_request = od->format_request = 0;
     drop_tokens(od);
+    lspx_doc_free(od); // its requests went with the document
 }
 
-static void group_forget(App *app, const OpenDoc *od) {
+// A group outlives the tabs of its files: the "Changes" tab holds the ones nobody looks at, and
+// lets go of them when it closes.
+void assist_doc_dropped(App *app, const OpenDoc *od) {
     for (usize i = 0; i < app->assist.groups.len; i++)
         for (u32 k = 0; k < app->assist.groups.items[i].count; k++)
             if (app->assist.groups.items[i].parts[k].od == od)
@@ -1456,7 +1485,6 @@ void assist_tab_closed(App *app, Tab *t) {
     Assist *as = &app->assist;
     if (as->menu.tab == t || as->hover.tab == t || as->signature.tab == t) assist_close(app);
     lsp_cancel(t->od->lsp, t->hint_request);
-    if (t->od->views == 1 && t->od->refs == 0) group_forget(app, t->od);
 }
 
 void assist_configure(App *app, const JsonValue *settings) {
@@ -1487,6 +1515,7 @@ void assist_configure(App *app, const JsonValue *settings) {
 void assist_tick(App *app) {
     if (!app->lsp) return;
     Assist *as = &app->assist;
+    follow_folders(app);
     if (lsp_poll(app->lsp)) app->dirty = true;
     if (!as->trust_asked && !app->picker.open && lsp_wants_trust(app->lsp)) {
         as->trust_asked = true;
@@ -1501,6 +1530,7 @@ void assist_tick(App *app) {
         }
     }
     hint_panes(app, app->root_pane);
+    lspx_tick(app);
     if (app->focus != FOCUS_EDITOR) assist_close(app);
     if (as->menu.open && editor_revision(as->menu.tab->ed) != as->menu.seen_revision)
         menu_filter(app);
@@ -1677,12 +1707,10 @@ void act_lsp(App *app, int what, int b) {
         ArenaMark scratch = scratch_begin(NULL);
         Str word = read_text(rope, scratch.arena, editor_word_start(t->ed, head_of(t)),
                              word_end(rope, head_of(t)));
-        if (word.len) {
-            picker_open(app, PICK_INPUT, "Rename to", rename_answer);
-            array_clear(&app->picker.items);
-            editor_insert(app->picker.query, word);
-            editor_select_all(app->picker.query);
-        } else {
+        if (word.len) assist_ask_rename(app, word);
+        // A server that prepares renames says whether this can be renamed, and to start from what.
+        bool asked = lspx_prepare_rename(app, t, source, head, word);
+        if (!word.len && !asked) {
             app_set_status(app, "put the cursor on a name to rename it");
         }
         scratch_end(scratch);

@@ -1,0 +1,12 @@
+# A built-in theme modelled on tuicr's is chosen by its name in the settings.
+settings { "theme": "catppuccin-mocha" }
+project basic
+open a.txt
+---
+expect theme catppuccin-mocha
+expect theme.color background #1e1e2eff
+expect theme.color text #cdd6f4ff
+expect theme.color syn_keyword #cba6f7ff
+# A derived color follows the theme's own.
+expect theme.color tab_indicator #89b4faff
+quit

@@ -53,7 +53,7 @@ static void remember_disk(Document *doc) {
     doc->disk_size = info.size;
     doc->disk_mtime_ns = info.mtime_ns;
     version_free(&doc->saved_version);
-    doc->saved_version = version_clone(buf_version(doc->buf));
+    doc->saved_version = version_clone(buf_edit_version(doc->buf));
 }
 
 Document *doc_new(u32 replica) {
@@ -119,7 +119,8 @@ bool doc_save(Document *doc, const char *path) {
 
 bool doc_is_dirty(const Document *doc) {
     if (!doc->path) return buf_len(doc->buf) > 0;
-    return !version_eq(&doc->saved_version, buf_version(doc->buf));
+    // Cursors are operations too, and say nothing about the file.
+    return !version_eq(&doc->saved_version, buf_edit_version(doc->buf));
 }
 
 DiskState doc_disk_state(const Document *doc) {

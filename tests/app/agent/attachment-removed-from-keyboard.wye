@@ -1,0 +1,14 @@
+# What is attached to the next message can be taken off without the mouse: the last one goes.
+project pictures
+model
+---
+action agent-panel
+expect agent.attached
+clipboard-image pic.png
+key cmd-v
+expect-match agent.attached ^pasted-.*\.png$
+action agent-remove-attachment
+expect agent.attached
+action agent-remove-attachment
+expect-match status nothing is attached
+quit

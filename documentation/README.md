@@ -33,6 +33,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Previews](previews.md) | Markdown preview, images and SVG |
 | [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |
 | [Language servers](language-servers.md) | Completion, diagnostics, navigation, formatting; servers and their settings |
+| [Spell checking](spell-checking.md) | Misspelled words in comments, strings and text; suggestions; dictionaries |
 
 ## Tools
 
@@ -42,7 +43,8 @@ each key with its default and the values it takes. All the keys together are als
 | [Git](git.md) | Change marks, staging, the git panel, commits, branches, blame |
 | [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
-| [Data sources](data-sources.md) | PostgreSQL connections, tables, the SQL console |
+| [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console |
+| [HTTP client](http-client.md) | Request files (`.http`, `.rest`): sending requests, variables, environments, the answer |
 | [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |
 | [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |
 
@@ -51,6 +53,7 @@ each key with its default and the values it takes. All the keys together are als
 | Page | What it covers |
 | --- | --- |
 | [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
+| [Remote development](remote-development.md) | A folder over ssh or in a container, edited from this window |
 | [AI agent](ai-agent.md) | Model settings, the agent panel, MCP servers, external agents |
 | [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |

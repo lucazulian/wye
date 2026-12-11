@@ -117,11 +117,12 @@ static void command_work(void *arg) {
 static bool run(GitJob *j) {
     if (j->app->git.busy) {
         app_set_status(j->app, "git is still busy");
+        if (j->remove) os_remove_file(j->remove); // written for a command that will not run
         job_free(j);
         return false;
     }
     j->app->git.busy = true;
-    pool_submit(j->app->pool, command_work, j);
+    pool_submit_named(j->app->pool, "Git", command_work, j);
     return true;
 }
 
@@ -217,7 +218,7 @@ static void refresh(App *app) {
     ASSERT(j);
     j->app = app;
     snprintf(j->root, sizeof j->root, "%s", app->root);
-    pool_submit(app->pool, status_work, j);
+    pool_submit_named(app->pool, "Git", status_work, j);
 }
 
 void git_refresh(App *app) {
@@ -313,7 +314,7 @@ static void load_base(App *app, OpenDoc *od) {
     b->j = job_new(app);
     b->j->path = strdup(od->path);
     b->j->rel = str_dup(b->j->arena, rel);
-    pool_submit(app->pool, base_work, b);
+    pool_submit_named(app->pool, "Git", base_work, b);
 }
 
 static void watch_doc(App *app, OpenDoc *od) {
@@ -392,7 +393,7 @@ static void update_hunks(App *app, OpenDoc *od, bool now) {
         h->text = rope_clone(buf_text(od->doc->buf));
         h->edits = edits;
         h->base = d->base;
-        pool_submit(app->pool, hunks_work, h);
+        pool_submit_named(app->pool, "Git", hunks_work, h);
         return;
     }
     // Files git does not know yet have nothing to compare with.
@@ -552,6 +553,8 @@ static void stage_work(void *arg) {
     pool_post_main(j->app->pool, command_done, j);
 }
 
+static void stage_text(App *app, OpenDoc *od, GitJob *j, Str next, const char *done);
+
 static void stage_hunk(App *app, bool stage) {
     OpenDoc *od = NULL;
     GitHunk *h = hunk_at_cursor(app, &od);
@@ -566,7 +569,46 @@ static void stage_hunk(App *app, bool stage) {
     GitJob *j = job_new(app);
     GitDoc *d = od->git;
     Str text = rope_to_str(buf_text(od->doc->buf), j->arena);
-    Str next = git_stage_hunk(j->arena, d->head, d->index, text, *h, stage);
+    stage_text(app, od, j, git_stage_hunk(j->arena, d->head, d->index, text, *h, stage),
+               stage ? "staged" : "unstaged");
+}
+
+// The changed lines of the selection, the cursor's line when nothing is selected.
+static void stage_lines(App *app) {
+    Tab *t = app_text_tab(app);
+    if (!t) return;
+    SelRange sel = editor_primary(t->ed);
+    u32 from, to;
+    OpenDoc *od = multi_source_at(app, t, sel.start, &from);
+    // A selection that ends at the start of a line does not hold that line.
+    u32 end = sel.end > sel.start ? sel.end - 1 : sel.end;
+    OpenDoc *last = multi_source_at(app, t, end, &to);
+    if (!od || od != last || !od->git || !od->git->loaded) {
+        app_set_status(app, "no change here");
+        return;
+    }
+    if (od->doc->lossy || od->git->index_odd) {
+        app_set_status(app, "this file is not UTF-8: stage it whole, from the panel");
+        return;
+    }
+    const Rope *rope = buf_text(od->doc->buf);
+    u32 first = rope_offset_to_point(rope, from).row, upto = rope_offset_to_point(rope, to).row;
+    GitJob *j = job_new(app);
+    GitDoc *d = od->git;
+    Str text = rope_to_str(rope, j->arena);
+    Str next = git_stage_lines(j->arena, d->index, text, first, MAX(first, upto));
+    if (str_eq(next, d->index)) {
+        app_set_status(app, "no unstaged change in the selected lines");
+        job_free(j);
+        return;
+    }
+    u32 lines = MAX(first, upto) - first + 1;
+    stage_text(app, od, j, next, lines == 1 ? "staged the line" : "staged the lines");
+}
+
+// Gives git the new content of a file's index entry.
+static void stage_text(App *app, OpenDoc *od, GitJob *j, Str next, const char *done) {
+    GitDoc *d = od->git;
     // With the line endings and the byte order mark the index has.
     ByteBuf out = {0};
     j->expected = str_dup(j->arena, d->index);
@@ -587,9 +629,9 @@ static void stage_hunk(App *app, bool stage) {
         job_free(j);
         return;
     }
-    j->done = stage ? "staged" : "unstaged";
+    j->done = done;
     app->git.busy = true;
-    pool_submit(app->pool, stage_work, j);
+    pool_submit_named(app->pool, "Git", stage_work, j);
 }
 
 static void revert_hunk(App *app) {
@@ -705,7 +747,7 @@ static void blame_tick(App *app) {
         GitJob *j = job_new(app);
         j->path = strdup(t->od->path);
         j->rel = str_dup(j->arena, repo_path(app, t->od));
-        pool_submit(app->pool, blame_work, j);
+        pool_submit_named(app->pool, "Git", blame_work, j);
         return;
     }
     // The committed line this one was, if it was one.
@@ -836,7 +878,9 @@ static void committed(App *app, GitJob *j) {
     app_set_status(app, "committed %.*s", (int)MIN(line.len, 200), line.ptr);
 }
 
-static void commit(App *app) {
+// A commit of what is staged, or with amend, the last commit made again with it: with the
+// message written, or the one it had when none is.
+static void commit(App *app, bool amend) {
     Git *g = &app->git;
     need_message(app);
     u32 staged = 0;
@@ -844,20 +888,30 @@ static void commit(App *app) {
     GitJob *j = job_new(app);
     Str message = str_trim(rope_to_str(buf_text(g->message_buf), j->arena));
     char tmp[] = "/tmp/wye-commit-XXXXXX";
-    if (!staged || !message.len) {
+    if (amend && !g->status.head.len) {
+        app_set_status(app, "there is no commit to amend yet");
+        job_free(j);
+        return;
+    }
+    if (!amend && (!staged || !message.len)) {
         app_set_status(app, staged ? "write a message first" : "nothing is staged");
         job_free(j);
         return;
     }
-    if (!os_temp_file(tmp) || !os_write_file(tmp, message)) {
-        app_set_status(app, "cannot write to /tmp");
-        job_free(j);
-        return;
+    if (amend && !message.len) {
+        add(j, "commit", "--amend", "--no-edit", NULL, NULL);
+    } else {
+        if (!os_temp_file(tmp) || !os_write_file(tmp, message)) {
+            app_set_status(app, "cannot write to /tmp");
+            job_free(j);
+            return;
+        }
+        j->remove = str_cstr(j->arena, str_from_cstr(tmp));
+        add(j, "commit", amend ? "--amend" : "-F", amend ? "-F" : j->remove,
+            amend ? j->remove : NULL, NULL);
     }
-    j->remove = str_cstr(j->arena, str_from_cstr(tmp));
-    add(j, "commit", "-F", j->remove, NULL, NULL);
     j->after = committed;
-    if (run(j)) app_set_status(app, "committing...");
+    if (run(j)) app_set_status(app, amend ? "amending..." : "committing...");
 }
 
 void git_panel_draw(App *app, RectF area) {
@@ -948,7 +1002,7 @@ void git_panel_click(App *app, f32 x, f32 y, u32 clicks) {
     Git *g = &app->git;
     if (!g->repo) return;
     if (rect_contains(g->button, x, y)) {
-        commit(app);
+        commit(app, false);
     } else if (rect_contains(g->box, x, y)) {
         app->focus = FOCUS_COMMIT;
         eview_mouse_down(&g->message_view, x, y, clicks, false, false);
@@ -1153,6 +1207,318 @@ static void pick_branch(App *app) {
     load_branches(app);
 }
 
+// --- stashes -------------------------------------------------------------------------------
+
+// Git stashes what is on disk: what is only in the editor is saved first, so it goes too.
+static u32 save_all_in_repo(App *app) {
+    Str top = str_from_cstr(app->git.top);
+    u32 saved = 0;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        Str path = str_from_cstr(od->path ? od->path : "");
+        if (path.len <= top.len || !str_starts_with(path, top) || path.ptr[top.len] != '/')
+            continue;
+        saved += doc_is_dirty(od->doc);
+        save_before(app, od->path);
+    }
+    return saved;
+}
+
+// After a command that rewrote files of the work tree: the open ones that are not being edited
+// show what is on disk now, without waiting for the watcher.
+static void reload_repo_docs(App *app, GitJob *j) {
+    UNUSED(j);
+    Str top = str_from_cstr(app->git.top);
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        Str path = str_from_cstr(od->path ? od->path : "");
+        if (od->multi || !path.len || doc_is_dirty(od->doc) || path.len <= top.len ||
+            !str_starts_with(path, top) || path.ptr[top.len] != '/')
+            continue;
+        if (doc_disk_state(od->doc) == DISK_MODIFIED && doc_reload(od->doc)) od->conflict = false;
+    }
+}
+
+static void stash_changes(App *app) {
+    if (!app->git.status.head.len) {
+        app_set_status(app, "there is no commit yet to stash against");
+        return;
+    }
+    if (!save_all_in_repo(app) && !app->git.status.count) {
+        app_set_status(app, "nothing to stash");
+        return;
+    }
+    GitJob *j = job_new(app);
+    add(j, "stash", "push", "--include-untracked", NULL, NULL);
+    j->done = "stashed the changes";
+    j->after = reload_repo_docs;
+    run(j);
+}
+
+static void stash_run(App *app, const char *verb, u32 number) {
+    GitJob *j = job_new(app);
+    if (strcmp(verb, "drop") != 0) save_all_in_repo(app);
+    add(j, "stash", verb, str_cstr(j->arena, str_fmt(j->arena, "stash@{%u}", number)), NULL, NULL);
+    j->done = !strcmp(verb, "pop")     ? "applied and dropped the stash"
+              : !strcmp(verb, "apply") ? "applied the stash"
+                                       : "dropped the stash";
+    j->after = reload_repo_docs;
+    run(j);
+}
+
+static void drop_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref == 1) stash_run(app, "drop", app->git.stash_chosen);
+}
+
+static void stash_list_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (!item->icon) return;
+    Git *g = &app->git;
+    if (g->stash_mode != GIT_STASH_DROP) {
+        stash_run(app, g->stash_mode == GIT_STASH_POP ? "pop" : "apply", item->ref);
+        return;
+    }
+    static const char *const choices[] = {"Cancel", "Drop the stash"};
+    g->stash_chosen = item->ref;
+    char title[200];
+    snprintf(title, sizeof title, "Drop stash@{%u}? Its changes are lost.", item->ref);
+    app_ask(app, title, choices, 2, drop_answer);
+}
+
+static void stash_list_ready(App *app, GitJob *j) {
+    GitStash *s;
+    u32 n = git_parse_stashes(j->result.out, j->arena, &s);
+    if (!n) {
+        app_set_status(app, "there are no stashes");
+        return;
+    }
+    u32 mode = app->git.stash_mode;
+    picker_open_list(app,
+                     mode == GIT_STASH_POP     ? "Pop a stash\xe2\x80\xa6"
+                     : mode == GIT_STASH_APPLY ? "Apply a stash\xe2\x80\xa6"
+                                               : "Drop a stash\xe2\x80\xa6",
+                     stash_list_answer);
+    array_clear(&app->picker.all); // what an earlier list left
+    Picker *p = &app->picker;
+    p->two_lines = true;
+    for (u32 i = 0; i < n; i++) {
+        u32 number =
+            (u32)strtoul(str_cstr(j->arena, str_sub(s[i].name, 7, s[i].name.len - 1)), NULL, 10);
+        PickItem item = {.ref = number, .icon = UI_STASH + 1};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(s[i].subject.len, 300),
+                 s[i].subject.ptr);
+        Str parts[] = {s[i].name, s[i].when};
+        join_dots(item.sub, sizeof item.sub, parts, ARRAY_LEN(parts));
+        array_push(&p->all, item);
+    }
+    list_ready(app);
+}
+
+static void list_stashes(App *app, u32 mode) {
+    app->git.stash_mode = mode;
+    GitJob *j = job_new(app);
+    add(j, "stash", "list", "--format=" GIT_STASH_FORMAT, NULL, NULL);
+    j->after = stash_list_ready;
+    run(j);
+}
+
+// --- merges, rebases and the like under way ---------------------------------------------------
+
+// What git is in the middle of, from the files it keeps while it is: "merge", "rebase",
+// "cherry-pick", "revert", or NULL.
+static const char *under_way(const App *app) {
+    static const struct {
+        const char *file, *verb;
+    } k_states[] = {{"rebase-merge", "rebase"},
+                    {"rebase-apply", "rebase"},
+                    {"MERGE_HEAD", "merge"},
+                    {"CHERRY_PICK_HEAD", "cherry-pick"},
+                    {"REVERT_HEAD", "revert"}};
+    if (!app->git.repo) return NULL;
+    for (usize i = 0; i < ARRAY_LEN(k_states); i++) {
+        char path[4300];
+        snprintf(path, sizeof path, "%s/%s", app->git.git_dir, k_states[i].file);
+        if (os_file_info(path).exists) return k_states[i].verb;
+    }
+    return NULL;
+}
+
+static void mark_resolved(App *app) {
+    Tab *t = app_text_tab(app);
+    OpenDoc *od = t && !t->od->multi ? t->od : NULL;
+    Str rel = od ? repo_path(app, od) : S("");
+    if (!rel.len) {
+        app_set_status(app, "open a file of the repository first");
+        return;
+    }
+    u32 left = conflict_count(app);
+    if (left) {
+        app_set_status(app, "%u conflict%s left in this file", left, left == 1 ? "" : "s");
+        return;
+    }
+    save_before(app, od->path);
+    GitJob *j = job_new(app);
+    add(j, "add", "--", str_cstr(j->arena, rel), NULL, NULL);
+    j->done = "marked resolved";
+    run(j);
+}
+
+static void abort_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    const char *verb = under_way(app);
+    if (item->ref != 1 || !verb) return;
+    GitJob *j = job_new(app);
+    add(j, verb, "--abort", NULL, NULL, NULL);
+    j->done = "aborted";
+    j->after = reload_repo_docs;
+    run(j);
+}
+
+static void go_on_or_abort(App *app, bool abort) {
+    const char *verb = under_way(app);
+    if (!verb) {
+        app_set_status(app, "no merge, rebase, cherry-pick or revert is under way");
+        return;
+    }
+    if (abort) {
+        static const char *const choices[] = {"Cancel", "Abort"};
+        char title[160];
+        snprintf(title, sizeof title, "Abort the %s? The changes it made are given up.", verb);
+        app_ask(app, title, choices, 2, abort_answer);
+        return;
+    }
+    save_all_in_repo(app);
+    // In a terminal: hooks may print, and a rebase may stop again. The message is git's own.
+    static char *const env[] = {"GIT_EDITOR=true", NULL};
+    char command[80], label[40];
+    snprintf(command, sizeof command, "git %s --continue", verb);
+    snprintf(label, sizeof label, "git %s", verb);
+    terminal_run(app, label, str_from_cstr(command), app->git.top, env);
+}
+
+// --- the log --------------------------------------------------------------------------------
+
+#define LOG_MAX_COMMITS "3000"
+
+bool git_is_log(App *app, const OpenDoc *od) {
+    return od && od == app->git.log_doc;
+}
+
+static bool refuse_log_edit(void *user, u32 start, u32 end, Str text) {
+    UNUSED(start);
+    UNUSED(end);
+    UNUSED(text);
+    app_set_status(user, "the log is read-only: Enter shows the commit of the line");
+    return false;
+}
+
+static void log_ready(App *app, GitJob *j) {
+    Git *g = &app->git;
+    GitCommit *c;
+    u32 n = git_parse_log(j->result.out, j->arena, &c);
+    GitGraphRow *rows = arena_alloc_n(j->arena, GitGraphRow, n + 1);
+    git_log_graph(c, n, j->arena, rows);
+    if (g->log_arena) arena_free(g->log_arena);
+    g->log_arena = arena_new(0);
+    g->log_hashes = arena_alloc_n(g->log_arena, Str, n + 1);
+    g->log_count = n;
+    // The graph, the short hash, the branches and tags, the subject, the author and the day.
+    u32 graph_w = 0;
+    for (u32 i = 0; i < n; i++) graph_w = MAX(graph_w, rows[i].width);
+    ByteBuf text = {0};
+    for (u32 i = 0; i < n; i++) {
+        g->log_hashes[i] = str_dup(g->log_arena, c[i].hash);
+        Str graph = git_graph_text(&rows[i], j->arena);
+        char day[32] = "";
+        time_t when = (time_t)c[i].time;
+        struct tm tm;
+        if (localtime_r(&when, &tm)) strftime(day, sizeof day, "%Y-%m-%d", &tm);
+        Str line = str_fmt(j->arena, "%.*s%*s  %.*s  %s%.*s%s%.*s  \xe2\x80\x94 %.*s, %s\n",
+                           STR_ARG(graph), (int)((graph_w - rows[i].width) * 2), "",
+                           (int)MIN(c[i].hash.len, 7), c[i].hash.ptr, c[i].refs.len ? "(" : "",
+                           STR_ARG(c[i].refs), c[i].refs.len ? ") " : "", STR_ARG(c[i].subject),
+                           STR_ARG(c[i].author), day);
+        array_append(&text, (const u8 *)line.ptr, line.len);
+    }
+    Str all = {(const char *)text.items, text.len};
+    if (!n) all = S("no commits\n");
+    OpenDoc *od = g->log_doc;
+    if (od) {
+        buf_set_edit_filter(od->doc->buf, NULL, NULL);
+        Replacement rep = {0, buf_len(od->doc->buf), all};
+        app_edit_doc(app, od, &rep, 1);
+    } else {
+        od = g->log_doc = app_add_revision(app, all, "Git Log", "log.txt");
+    }
+    buf_set_edit_filter(od->doc->buf, refuse_log_edit, app);
+    array_free(&text);
+    app_show_doc(app, od);
+    Tab *t = app_text_tab(app);
+    if (t && t->od == od) editor_set_cursor(t->ed, 0);
+    app->focus = FOCUS_EDITOR;
+    app_set_status(app, "%u commit%s; Enter shows the commit of the line", n, n == 1 ? "" : "s");
+}
+
+static void open_log(App *app) {
+    if (!app->git.status.head.len) {
+        app_set_status(app, "there are no commits yet");
+        return;
+    }
+    GitJob *j = job_new(app);
+    const char *const args[] = {
+        "log",        "--topo-order", "-n",     LOG_MAX_COMMITS, "--format=" GIT_LOG_FORMAT,
+        "--branches", "--remotes",    "--tags", "HEAD",          NULL};
+    for (u32 i = 0; args[i]; i++) j->commands[0][i] = args[i];
+    j->count = 1;
+    j->after = log_ready;
+    run(j);
+}
+
+// The commit of the cursor's line in the log; empty when the log is not the tab.
+static Str log_commit(App *app) {
+    Tab *t = app_text_tab(app);
+    if (!t || !git_is_log(app, t->od)) return S("");
+    u32 row = rope_offset_to_point(buf_text(t->od->doc->buf), sel_head(editor_primary(t->ed))).row;
+    return row < app->git.log_count ? app->git.log_hashes[row] : S("");
+}
+
+static void log_act(App *app, int what) {
+    Str hash = log_commit(app);
+    if (!hash.len) {
+        app_set_status(app, "put the cursor on a commit of the Git Log");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    if (what == GIT_LOG_SHOW) {
+        review_open(app, str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s^!", STR_ARG(hash))),
+                    S(""));
+    } else if (what == GIT_LOG_COPY_HASH) {
+        clipboard_set(hash);
+        app_set_status(app, "copied %.*s", STR_ARG(hash));
+    } else {
+        GitJob *j = job_new(app);
+        add(j, "cherry-pick", str_cstr(j->arena, hash), NULL, NULL, NULL);
+        j->done = "cherry-picked the commit";
+        j->after = reload_repo_docs;
+        run(j);
+    }
+    scratch_end(scratch);
+}
+
+bool git_enabled(App *app, const char *action) {
+    if (!app->git.repo) return false;
+    if (!strcmp(action, "git-continue") || !strcmp(action, "git-abort")) return under_way(app);
+    if (!strncmp(action, "git-log-", 8)) return log_commit(app).len > 0;
+    if (!strcmp(action, "git-amend") || !strcmp(action, "git-log") || !strcmp(action, "git-stash"))
+        return app->git.status.head.len > 0;
+    if (!strcmp(action, "git-mark-resolved")) {
+        Tab *t = app_text_tab(app);
+        return t && !t->od->multi && repo_path(app, t->od).len && !conflict_count(app);
+    }
+    return true;
+}
+
 // --- actions --------------------------------------------------------------------------------
 
 static void restored(App *app, GitJob *j) {
@@ -1225,13 +1591,15 @@ void act_git(App *app, int what, int b) {
         stage_all(app, what == GIT_STAGE_ALL);
         break;
     case GIT_COMMIT:
-        commit(app);
+    case GIT_AMEND:
+        commit(app, what == GIT_AMEND);
         break;
     case GIT_DIFF:
         open_diff(app, S(""));
         break;
     case GIT_STAGE_HUNK:
     case GIT_UNSTAGE_HUNK:
+    case GIT_STAGE_LINES:
         g->wanted = what;
         break;
     case GIT_REVERT_HUNK:
@@ -1268,6 +1636,29 @@ void act_git(App *app, int what, int b) {
         in_terminal(app, "git log", str_cstr(scratch.arena, cmd));
         break;
     }
+    case GIT_STASH:
+        stash_changes(app);
+        break;
+    case GIT_STASH_POP:
+    case GIT_STASH_APPLY:
+    case GIT_STASH_DROP:
+        list_stashes(app, (u32)what);
+        break;
+    case GIT_MARK_RESOLVED:
+        mark_resolved(app);
+        break;
+    case GIT_CONTINUE:
+    case GIT_ABORT:
+        go_on_or_abort(app, what == GIT_ABORT);
+        break;
+    case GIT_LOG:
+        open_log(app);
+        break;
+    case GIT_LOG_SHOW:
+    case GIT_LOG_CHERRY_PICK:
+    case GIT_LOG_COPY_HASH:
+        log_act(app, what);
+        break;
     case GIT_RESTORE: {
         static const char *const choices[] = {"Cancel", "Discard the changes"};
         if (!rel.len || is_dir) break;
@@ -1318,9 +1709,12 @@ void git_tick(App *app) {
         OpenDoc *here = NULL;
         hunk_at_cursor(app, &here);
         if (!here || !here->git->loading) {
-            bool stage = g->wanted == GIT_STAGE_HUNK;
+            int wanted = g->wanted;
             g->wanted = 0;
-            stage_hunk(app, stage);
+            if (wanted == GIT_STAGE_LINES)
+                stage_lines(app);
+            else
+                stage_hunk(app, wanted == GIT_STAGE_HUNK);
         }
     }
     for (usize i = 0; i < app->docs.len; i++) {
@@ -1338,6 +1732,7 @@ void git_closing(App *app) {
 void git_shutdown(App *app) {
     Git *g = &app->git;
     if (g->arena) arena_free(g->arena);
+    if (g->log_arena) arena_free(g->log_arena);
     editor_free(g->message);
     buf_free(g->message_buf);
 }

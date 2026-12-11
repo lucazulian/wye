@@ -64,23 +64,20 @@ void fontset_set_line_height(FontSet *fs, f32 factor);
 void fontset_set_features(FontSet *fs, const char *features);
 
 // Finds an installed font by family name ("JetBrains Mono"), in its regular
-// style when there is one, among the usual font folders of the system and the
-// person's. A name with a '/' is a path and is returned as it is. False when
-// nothing matches.
-bool font_find(const char *name, char *out, usize cap);
+// style when there is one, in the `count` folders given, which the platform
+// knows (os_font_dirs). A name with a '/' is a path and is returned as it is.
+// False when nothing matches.
+bool font_find(const char *name, const char (*dirs)[512], u32 count, char *out, usize cap);
 FontMetrics fontset_metrics(const FontSet *fs);
-u32 fontset_font_count(const FontSet *fs);
 
 // Call once per frame: ages the shaping cache.
 void fontset_begin_frame(FontSet *fs);
 // Shapes one line (no newlines; must be valid UTF-8). The result is cached
-// and stays valid until the next fontset_begin_frame or fontset_set_size.
+// and stays valid until the next fontset_begin_frame, fontset_set_size or
+// fontset_set_features.
 const ShapedLine *fontset_shape(FontSet *fs, Str text);
 // The same in a variant of the primary font (FONT_BOLD, ...).
 const ShapedLine *fontset_shape_styled(FontSet *fs, Str text, u32 style);
-// Which of the three variants were found beside the primary font: bit n is
-// set for style n.
-u32 fontset_variants(const FontSet *fs);
 // Rasterises (or finds) a glyph at a horizontal subpixel offset of
 // bin / FONT_SUBPIXEL_BINS pixels.
 AtlasGlyph fontset_glyph(FontSet *fs, u32 font, u32 glyph_id, u32 bin);

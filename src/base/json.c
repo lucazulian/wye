@@ -433,12 +433,21 @@ static void put_cstr(JsonWriter *w, const char *cstr) {
     put(w, cstr, strlen(cstr));
 }
 
+// A new line indented to `depth`, when the writer is pretty.
+static void new_line(JsonWriter *w, u32 depth) {
+    if (!w->indent) return;
+    put(w, "\n", 1);
+    for (u32 i = 0; i < depth * w->indent; i++) put(w, " ", 1);
+}
+
 // Emits the separator a value needs at the current position.
 static void before_value(JsonWriter *w) {
-    if (w->after_key)
+    if (w->after_key) {
         w->after_key = false; // the key already wrote the comma
-    else if (w->need_comma)
-        put(w, ",", 1);
+    } else {
+        if (w->need_comma) put(w, ",", 1);
+        if (w->depth) new_line(w, w->depth);
+    }
     w->need_comma = true;
 }
 
@@ -488,6 +497,10 @@ JsonWriter json_writer(ByteBuf *out) {
     return (JsonWriter){.out = out};
 }
 
+JsonWriter json_writer_pretty(ByteBuf *out, u32 indent) {
+    return (JsonWriter){.out = out, .indent = indent};
+}
+
 static void begin(JsonWriter *w, const char *open) {
     before_value(w);
     put(w, open, 1);
@@ -498,6 +511,7 @@ static void begin(JsonWriter *w, const char *open) {
 static void end(JsonWriter *w, const char *close) {
     ASSERT(w->depth > 0 && !w->after_key);
     w->depth--;
+    if (w->need_comma) new_line(w, w->depth); // an empty one closes on its line
     put(w, close, 1);
     w->need_comma = true;
 }
@@ -521,8 +535,10 @@ void json_end_array(JsonWriter *w) {
 static void write_key(JsonWriter *w, Str key) {
     ASSERT(w->depth > 0 && !w->after_key);
     if (w->need_comma) put(w, ",", 1);
+    new_line(w, w->depth);
     put_string(w, key);
     put(w, ":", 1);
+    if (w->indent) put(w, " ", 1);
     w->after_key = true;
 }
 

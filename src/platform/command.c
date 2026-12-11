@@ -180,15 +180,17 @@ static void keep(Command *c, const u8 *data, usize n) {
     pthread_mutex_unlock(&c->lock);
 }
 
-// Reads what it writes until it has ended and nothing more comes; kills it at its deadline.
+// Reads what it writes until it has ended and nothing more comes; kills it at its deadline,
+// also when it closed its output and runs on.
 static void *reader(void *arg) {
     Command *c = arg;
     u8 buf[16384];
     bool exited = false, eof = false;
     int st = 0;
     u64 exited_ns = 0;
-    while (!eof) {
-        struct pollfd p = {.fd = c->out_fd, .events = POLLIN};
+    while (!eof || !exited) {
+        // Once the output has ended, poll only waits between two looks at the child.
+        struct pollfd p = {.fd = eof ? -1 : c->out_fd, .events = POLLIN};
         int r = poll(&p, 1, 50);
         if (r > 0) {
             ssize_t n = read(c->out_fd, buf, sizeof buf);
@@ -209,7 +211,6 @@ static void *reader(void *arg) {
             kill(-c->pid, SIGKILL);
         }
     }
-    if (!exited) waitpid(c->pid, &st, 0);
     // What it started goes with it.
     kill(-c->pid, SIGKILL);
     c->status = !c->timed_out && WIFEXITED(st) ? WEXITSTATUS(st) : -1;

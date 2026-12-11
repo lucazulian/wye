@@ -253,3 +253,209 @@ Str git_stage_hunk(Arena *arena, Str head, Str index, Str text, GitHunk hunk, bo
     array_free(&diff);
     return result;
 }
+
+// --- log and its graph ----------------------------------------------------------------------
+
+static bool full_hash(Str s) {
+    if (s.len != 40 && s.len != 64) return false;
+    for (usize i = 0; i < s.len; i++) {
+        char c = s.ptr[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    return true;
+}
+
+u32 git_parse_log(Str text, Arena *arena, GitCommit **out) {
+    *out = arena_alloc_n(arena, GitCommit, count_lines(text));
+    u32 n = 0;
+    while (text.len) {
+        Str f[6];
+        if (!nul_fields(cut(&text, '\n'), f, 6) || !full_hash(f[0])) continue;
+        // The time: digits only, and few enough to fit.
+        if (!f[3].len || f[3].len > 15) continue;
+        i64 time = 0;
+        bool digits = true;
+        for (usize i = 0; i < f[3].len && digits; i++) {
+            digits = f[3].ptr[i] >= '0' && f[3].ptr[i] <= '9';
+            time = time * 10 + (f[3].ptr[i] - '0');
+        }
+        if (!digits) continue;
+        // A count too small would write past it into the arena, which ASan does not see.
+        u32 words = f[1].len ? 1 : 0; // mutate: ignore, see above
+        for (usize i = 0; i < f[1].len; i++) words += f[1].ptr[i] == ' '; // mutate: ignore
+        Str *parents = arena_alloc_n(arena, Str, words + 1);              // mutate: ignore
+        u32 count = 0;
+        bool good = true;
+        for (Str rest = f[1]; rest.len && good;) {
+            Str p = cut(&rest, ' ');
+            good = full_hash(p);
+            parents[count++] = p;
+        }
+        if (!good) continue;
+        (*out)[n++] = (GitCommit){.hash = f[0],
+                                  .parents = parents,
+                                  .parent_count = count,
+                                  .author = f[2],
+                                  .time = time,
+                                  .refs = f[4],
+                                  .subject = f[5]};
+    }
+    return n;
+}
+
+static i32 lane_of(const Str *lanes, u32 width, Str hash) {
+    for (u32 i = 0; i < width; i++)
+        if (lanes[i].len && str_eq(lanes[i], hash)) return (i32)i;
+    return -1;
+}
+
+// A free lane, the leftmost; -1 when there are already as many as are drawn.
+static i32 free_lane(Str *lanes, u32 *width) {
+    for (u32 i = 0; i < *width; i++)
+        if (!lanes[i].len) return (i32)i;
+    if (*width == GIT_GRAPH_MAX_LANES) return -1;
+    return (i32)(*width)++;
+}
+
+// A line along the row from the node's cell to another, both ends included.
+static void join(u8 *cells, u32 from, u32 to, u8 end) {
+    if (from == to) return;
+    u32 lo = MIN(from, to), hi = MAX(from, to);
+    cells[lo] |= GRAPH_RIGHT;
+    cells[hi] |= GRAPH_LEFT;
+    for (u32 i = lo + 1; i < hi; i++) cells[i] |= GRAPH_LEFT | GRAPH_RIGHT;
+    cells[to] |= end;
+}
+
+void git_log_graph(const GitCommit *commits, u32 count, Arena *arena, GitGraphRow *out) {
+    // What each lane waits for: the hash of a commit further down, or empty.
+    Str lanes[GIT_GRAPH_MAX_LANES] = {0};
+    u32 width = 0; // mutate: ignore (an empty lane more changes nothing drawn)
+    for (u32 r = 0; r < count; r++) {
+        const GitCommit *c = &commits[r];
+        u8 cells[GIT_GRAPH_MAX_LANES] = {0};
+        bool before[GIT_GRAPH_MAX_LANES] = {0};
+        for (u32 i = 0; i < width; i++) before[i] = lanes[i].len > 0;
+        i32 col = lane_of(lanes, width, c->hash);
+        bool awaited = col >= 0;
+        if (col < 0) col = free_lane(lanes, &width);
+        if (col < 0) {
+            // No room: the commit is drawn in the last lane, which goes on as it was.
+            col = GIT_GRAPH_MAX_LANES - 1;
+        }
+        u32 node = (u32)col;
+        // Other lanes waiting for this commit end in it.
+        // Lane 0, or the node's own, waiting for it is the node: nothing to end there.
+        for (u32 i = 0; i < width; i++) { // mutate: ignore, see above
+            if (i == node || !lanes[i].len || !str_eq(lanes[i], c->hash))
+                continue; // mutate: ignore
+            cells[i] |= GRAPH_UP;
+            join(cells, node, i, 0); // mutate: ignore (GRAPH_UP is set already)
+            lanes[i] = (Str){0};
+        }
+        cells[node] |=
+            GRAPH_NODE | (awaited ? GRAPH_UP : 0) | (c->parent_count > 1 ? GRAPH_MERGE : 0);
+        bool took = awaited || !before[node]; // not when there was no room
+        if (took) lanes[node] = c->parent_count ? c->parents[0] : (Str){0};
+        if (took && c->parent_count) cells[node] |= GRAPH_DOWN;
+        // The other parents: a lane already waiting for one, or a new one.
+        for (u32 p = 1; p < c->parent_count; p++) {
+            i32 k = lane_of(lanes, width, c->parents[p]);
+            if (k == (i32)node) continue;
+            if (k >= 0) {
+                join(cells, node, (u32)k, 0);
+                continue;
+            }
+            k = free_lane(lanes, &width);
+            if (k < 0) continue;
+            lanes[k] = c->parents[p];
+            join(cells, node, (u32)k, GRAPH_DOWN);
+        }
+        // Lanes that go on past this row, joined from the node or not.
+        for (u32 i = 0; i < width; i++)
+            if (i != node && before[i] && lanes[i].len && !(cells[i] & GRAPH_UP))
+                cells[i] |= GRAPH_UP | GRAPH_DOWN;
+        while (width && !lanes[width - 1].len) width--;
+        u32 drawn = 0; // mutate: ignore (the node's cell is never empty)
+        for (u32 i = 0; i < GIT_GRAPH_MAX_LANES; i++)
+            if (cells[i]) drawn = i + 1;
+        out[r].column = node;
+        out[r].width = drawn;
+        out[r].cells = arena_alloc_n(arena, u8, drawn + 1); // mutate: ignore (arena, as above)
+        memcpy(out[r].cells, cells, drawn);
+    }
+}
+
+Str git_graph_text(const GitGraphRow *row, Arena *arena) {
+    // Indexed by GRAPH_UP | GRAPH_DOWN | GRAPH_LEFT | GRAPH_RIGHT, in that order of bits: a
+    // cell with lines up and left is "╯", one with all four "┼".
+    static const char *const k_box[16] = {" ", "│", "│", "│", "─", "╯", "╮", "┤",
+                                          "─", "╰", "╭", "├", "─", "┴", "┬", "┼"};
+    ByteBuf b = {0};
+    for (u32 i = 0; i < row->width; i++) {
+        u8 c = row->cells[i];
+        const char *s = c & GRAPH_NODE ? (c & GRAPH_MERGE ? "◎" : "●") : k_box[c & 15];
+        array_append(&b, (const u8 *)s, strlen(s));
+        const char *gap = (c & GRAPH_RIGHT) ? "─" : " ";
+        if (i + 1 < row->width) array_append(&b, (const u8 *)gap, strlen(gap));
+    }
+    Str s = str_dup(arena, (Str){(char *)b.items, b.len});
+    array_free(&b);
+    return s;
+}
+
+// --- staging lines --------------------------------------------------------------------------
+
+Str git_stage_lines(Arena *arena, Str index, Str text, u32 first, u32 last) {
+    DiffHunks diff = {0};
+    diff_lines(index, text, &diff);
+    Lines old = {0}, now = {0};
+    split_lines(index, &old);
+    split_lines(text, &now);
+    ByteBuf out = {0};
+    usize row = 0;
+    for (usize i = 0; i <= diff.len; i++) {
+        // After the last change, the rest of the index; only old_start is read.
+        DiffHunk h =
+            i < diff.len ? diff.items[i] : (DiffHunk){(u32)old.len, 0, 0, 0}; // mutate: ignore
+        for (; row < h.old_start && row < old.len; row++) { // mutate: ignore (a guard)
+            if (out.len && array_last(&out) != '\n') array_push(&out, '\n');
+            array_append(&out, (const u8 *)old.items[row].ptr, old.items[row].len);
+        }
+        if (i == diff.len) break;
+        row = h.old_start + h.old_count;
+        // The removed lines beyond the text's go with the change's last line, or with the line
+        // that follows a removal, where its mark is.
+        u32 end = h.new_count ? h.new_start + h.new_count - 1 : h.new_start;
+        bool tail = first <= end && end <= last;
+        // One turn more finds neither line, and is skipped.
+        for (u32 k = 0; k < MAX(h.old_count, h.new_count); k++) { // mutate: ignore
+            u32 at = h.new_start + k;
+            bool chosen = k < h.new_count && at >= first && at <= last; // mutate: ignore
+            Str l;
+            // The diff's rows are inside both texts: the bounds below only guard against it.
+            if (chosen)
+                l = at < now.len ? now.items[at] : S(""); // mutate: ignore
+            else if (k < h.old_count && (k < h.new_count || !tail))
+                l = h.old_start + k < old.len ? old.items[h.old_start + k]
+                                              : S(""); // mutate: ignore
+            else
+                continue;
+            if (out.len && array_last(&out) != '\n') array_push(&out, '\n');
+            array_append(&out, (const u8 *)l.ptr, l.len);
+        }
+    }
+    // The lines compare without the newline at the end of the file: it goes with the last line,
+    // and with the place after it, where a removal at the end is marked.
+    if (now.len && first <= now.len && now.len - 1 <= last && last >= first && out.len) {
+        bool want = text.ptr[text.len - 1] == '\n', has = array_last(&out) == '\n';
+        if (want && !has) array_push(&out, '\n');
+        if (!want && has) out.len--;
+    }
+    Str result = str_dup(arena, (Str){(char *)out.items, out.len});
+    array_free(&out);
+    array_free(&old);
+    array_free(&now);
+    array_free(&diff);
+    return result;
+}

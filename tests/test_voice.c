@@ -929,3 +929,41 @@ TEST(voice_server_builds_from_source) {
     remove_tree(f.dir);
     voice_settings_free(&f.settings);
 }
+
+static Str voice_written(Arena *a, const VoiceSettings *s) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    voice_settings_write(&w, s);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+TEST(voice_settings_write_reads_back) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    const char *const cases[] = {
+        NULL,
+        "{\"enabled\": true, \"model\": \"small\", \"language\": \"it\", \"models\": {\"en\": "
+        "\"base.en\"}, \"download\": false, \"silence_ms\": 0, \"max_seconds\": 120, "
+        "\"fallback\": \"agent\", \"vocabulary\": false, \"microphone\": \"USB\", \"commands\": "
+        "{\"Build it!\": \"run-last-task\", \"note {text}\": \"agent-panel\"}}",
+        "{\"engine\": \"api\", \"api_url\": \"https://api.example.com/v1/audio\", \"api_model\": "
+        "\"whisper-2\", \"api_key_env\": \"VOICE_KEY\", \"fallback\": \"none\"}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        VoiceSettings first = parse_settings(cases[i]), second;
+        CHECK(!first.error[0]);
+        Str text = voice_written(a, &first);
+        voice_settings_parse(json_parse(a, text, NULL), &second);
+        CHECK(!second.error[0]);
+        CHECK(voice_settings_same_server(&first, &second));
+        CHECK_STR(voice_written(a, &second), text);
+        CHECK_EQ(second.phrase_count, first.phrase_count);
+        voice_settings_free(&first);
+        voice_settings_free(&second);
+    }
+    scratch_end(scratch);
+}

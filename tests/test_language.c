@@ -241,6 +241,62 @@ TEST(syntax_makefile_runnables) {
     arena_free(a);
 }
 
+// The runnables of a file as "row name parent results debug?" lines.
+static Str runnables_of(const char *path, Str source, Arena *a) {
+    Buffer *b = buf_new(1, source);
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), str_from_cstr(path)), NULL);
+    syntax_parse_now(syn);
+    Runnables runs = {0};
+    syntax_runnables(syn, a, &runs);
+    Str out = S("");
+    for (usize i = 0; i < runs.len; i++) {
+        Runnable *r = &runs.items[i];
+        out = str_fmt(a, "%.*s%u %.*s %.*s %.*s%s\n", STR_ARG(out), r->row, STR_ARG(r->name),
+                      STR_ARG(r->parent.len ? r->parent : S("-")),
+                      STR_ARG(r->results.len ? r->results : S("-")), r->debug.len ? " debug" : "");
+    }
+    array_free(&runs);
+    syntax_free(syn);
+    buf_free(b);
+    return out;
+}
+
+TEST(syntax_test_runnables) {
+    Arena *a = arena_new(0);
+    CHECK_STR(runnables_of("t/test_math.py",
+                           S("import pytest\n\ndef test_add():\n    assert 1\n\n"
+                             "@pytest.mark.slow\ndef test_slow():\n    pass\n\n"
+                             "def helper():\n    pass\n\n"
+                             "class TestCalc:\n    def test_sub(self):\n        pass\n\n"
+                             "    def setup_method(self):\n        pass\n\n"
+                             "class Other:\n    def test_not(self):\n        pass\n\n"
+                             "if __name__ == \"__main__\":\n    main()\n"),
+                           a),
+              S("2 test_add - junit debug\n"
+                "5 test_slow - junit debug\n"
+                "12 TestCalc - junit debug\n"
+                "13 test_sub TestCalc junit debug\n"
+                "23 __name__ - - debug\n"));
+    CHECK_STR(runnables_of("src/lib.rs",
+                           S("fn helper() {}\n\n#[cfg(test)]\nmod tests {\n    #[test]\n"
+                             "    fn adds() {}\n\n    #[test]\n    #[should_panic]\n"
+                             "    fn panics() {}\n\n    #[tokio::test]\n    async fn later() {}\n\n"
+                             "    fn not_a_test() {}\n}\n\nfn main() {}\n"),
+                           a),
+              S("3 tests - libtest\n"
+                "5 adds - libtest\n"
+                "9 panics - libtest\n"
+                "12 later - libtest\n"
+                "17 main - -\n"));
+    CHECK_STR(runnables_of("math_test.go",
+                           S("package math\n\nfunc TestAdd(t *testing.T) {}\n\n"
+                             "func Testify() {}\n\nfunc BenchmarkAdd(b *testing.B) {}\n\n"
+                             "func main() {}\n"),
+                           a),
+              S("2 TestAdd - gotest\n6 BenchmarkAdd - -\n8 main - -\n"));
+    arena_free(a);
+}
+
 TEST(syntax_cmake) {
     Buffer *b = buf_new(1, S("# build\nproject(demo C)\nfunction(helper name)\n  if(WIN32)\n"
                              "    message(STATUS \"hi\")\n  endif()\nendfunction()\n"
@@ -302,6 +358,20 @@ TEST(language_comment_markers) {
     CHECK_STR(language_name(syntax_language_at(syn, 30, has_comments)), S("python"));
     // In a paragraph the inline layer has no comments: the document's language.
     CHECK_STR(language_name(syntax_language_at(syn, 10, has_comments)), S("markdown"));
+    syntax_free(syn);
+    buf_free(b);
+    // HTML: its own block comment, and the languages of <script> and <style> inside.
+    LanguageSettings html = language_settings(registry_find(reg(), S("html")));
+    CHECK(!html.line_comment[0] && !strcmp(html.block_comment[0], "<!--"));
+    Str page =
+        S("<p>a</p>\n<script>\nlet x = 1;\n</script>\n<style>\np { color: red; }\n</style>\n");
+    b = buf_new(1, page);
+    syn = syntax_new(b, reg(), registry_find(reg(), S("html")), NULL);
+    syntax_parse_now(syn);
+    u32 in_script = (u32)str_find(page, S("let")), in_style = (u32)str_find(page, S("color"));
+    CHECK_STR(language_name(syntax_language_at(syn, in_script, has_comments)), S("javascript"));
+    CHECK_STR(language_name(syntax_language_at(syn, in_style, has_comments)), S("css"));
+    CHECK_STR(language_name(syntax_language_at(syn, 1, has_comments)), S("html"));
     syntax_free(syn);
     buf_free(b);
 }
@@ -892,6 +962,11 @@ TEST(language_all_queries_compile) {
                                      {"Makefile", "makefile"},
                                      {"a.mk", "makefile"},
                                      {"site.css", "css"},
+                                     {"App.tsx", "tsx"},
+                                     {"theme.scss", "scss"},
+                                     {"theme.less", "less"},
+                                     {"index.html", "html"},
+                                     {"old.htm", "html"},
                                      {"a/package.json", "json"},
                                      {"a/.wye/tasks.json", "jsonc"},
                                      {".zed/settings.json", "jsonc"},
@@ -1065,6 +1140,30 @@ TEST(syntax_more_languages) {
          {"/* note", "color", "42", "\"hi\"", "@media"},
          {SYN_comment, SYN_property, SYN_number, SYN_string, SYN_keyword},
          ".box > a:hover"},
+        {"tsx",
+         "// note\ninterface Props { name: string }\n\nexport function Hello(p: Props) {\n"
+         "  return (\n    <div className=\"box\">\n      <Title size={42} />\n    </div>\n  "
+         ");\n}\n",
+         {"// note", "interface", "div", "className", "Title", "42"},
+         {SYN_comment, SYN_keyword, SYN_tag, SYN_attribute, SYN_type, SYN_number},
+         "Props"},
+        {"scss",
+         "// note\n$size: 42px;\n@mixin pad($n) {\n  padding: $n;\n}\n.box {\n  color: #fff;\n"
+         "  &:hover { @include pad(2px); }\n}\n",
+         {"// note", "@mixin", "color", "42"},
+         {SYN_comment, SYN_keyword, SYN_property, SYN_number},
+         "pad"},
+        {"less",
+         "// note\n@size: 42px;\n.box {\n  color: #fff;\n  .inner { margin: @size; }\n}\n",
+         {"// note", "color", "42", "margin"},
+         {SYN_comment, SYN_property, SYN_number, SYN_property},
+         ".box"},
+        {"html",
+         "<!DOCTYPE html>\n<!-- note -->\n<html>\n  <body>\n    <h1>Title</h1>\n"
+         "    <div id=\"main\" class=\"a\">\n      <p>Text</p>\n    </div>\n  </body>\n</html>\n",
+         {"<!-- note", "body", "class", "main\"", "DOCTYPE"},
+         {SYN_comment, SYN_tag, SYN_attribute, SYN_string, SYN_constant},
+         "Title"},
     };
     Arena *a = arena_new(0);
     for (usize i = 0; i < ARRAY_LEN(cases); i++) {
@@ -1219,4 +1318,28 @@ TEST(language_options_reset) {
     CHECK_EQ(language_settings(registry_find(r, S("python"))).indent_width, before);
     CHECK_EQ(language_settings(registry_find(r, S("c"))).use_tabs, -1);
     registry_free(r);
+}
+
+// tree-sitter's allocations are counted once asked: a tree adds to them, and freeing it gives
+// them back. The allocator stays in place for the tests after this one; it only counts.
+TEST(syntax_memory_counts_trees) {
+    syntax_count_memory();
+    Buffer *b = buf_new(1, str_from_cstr(k_c_source));
+    u64 before = syntax_memory();
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+    u64 with = syntax_memory();
+    CHECK(with > before + 1000); // a tree of a few hundred nodes, its parser and cursors
+    syntax_free(syn);
+    u64 after = syntax_memory();
+    CHECK(after < with);
+    // What a tree and its parser took is all given back: a second one ends where the first did
+    // (what stays is the language's compiled queries, made once).
+    for (int i = 0; i < 2; i++) {
+        syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+        buf_edit(b, 0, 0, S("int x;\n")); // an edit: the tree is parsed again, reallocated
+        syntax_update(syn);
+        syntax_free(syn);
+        CHECK_EQ(syntax_memory(), after);
+    }
+    buf_free(b);
 }

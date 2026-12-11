@@ -39,6 +39,7 @@ typedef struct AiProcess AiProcess;
 AiProcess *ai_process_start(char *const argv[], char *const env[], const char *cwd, const char *log,
                             void (*wake)(void *user), void *user);
 Channel *ai_process_channel(AiProcess *p);
+int ai_process_pid(const AiProcess *p);
 void ai_process_stop(AiProcess *p, u32 grace_ms);
 
 #endif

@@ -1151,6 +1151,7 @@ bool dap_start(DapSession *s, const DapLaunch *launch) {
         set_status(s, "cannot start %s: %s", launch->argv[0], strerror(errno));
         return false;
     }
+    os_child_named(process_pid(s->process), "Debug adapter");
     begin(s, launch);
     return true;
 }

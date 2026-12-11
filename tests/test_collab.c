@@ -70,3 +70,70 @@ TEST(share_converges_over_a_socket) {
     buf_check(a);
     buf_free(a);
 }
+
+#include "collab/hosting.h"
+
+#include <string.h>
+
+// A folder offered without a window: its files open as buffers, are saved and told dirty
+// through the callbacks a session uses.
+TEST(project_host_serves_a_folder) {
+    char dir[] = "/tmp/wye-host-test-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char file[160], error[128] = "";
+    snprintf(file, sizeof file, "%s/a.txt", dir);
+    CHECK(os_write_file(file, S("one\n")));
+    ProjectHost *p = project_host_new(dir, false);
+    CHECK(p != NULL);
+    if (!p) return;
+    CHECK(os_file_info(project_host_root(p)).is_dir);
+    SessionHostOps ops = project_host_ops(p);
+    Arena *a = arena_new(0);
+
+    // A file that is not there is refused with why.
+    CHECK(ops.open(ops.user, S("missing.txt"), error, sizeof error) == NULL);
+    CHECK(error[0] != 0);
+    Buffer *buf = ops.open(ops.user, S("a.txt"), error, sizeof error);
+    CHECK(buf != NULL);
+    if (buf) {
+        CHECK_STR(rope_to_str(buf_text(buf), a), S("one\n"));
+        CHECK(!ops.dirty(ops.user, S("a.txt"), buf));
+        CHECK(ops.lsp(ops.user, S("a.txt"), buf) == NULL); // started without servers
+        // Opened again it is the same document.
+        CHECK(ops.open(ops.user, S("a.txt"), error, sizeof error) == buf);
+        ops.release(ops.user, S("a.txt"), buf);
+
+        buf_edit(buf, 0, 0, S("x"));
+        CHECK(ops.dirty(ops.user, S("a.txt"), buf));
+        CHECK(ops.save(ops.user, S("a.txt"), buf, error, sizeof error));
+        CHECK(!ops.dirty(ops.user, S("a.txt"), buf));
+        Str disk;
+        CHECK(os_read_file(a, file, &disk));
+        CHECK_STR(disk, S("xone\n"));
+
+        // Released with changes not saved, it stays until they are.
+        buf_edit(buf, 0, 0, S("y"));
+        ops.release(ops.user, S("a.txt"), buf);
+        CHECK_EQ(project_host_save_all(p), 1);
+        CHECK(os_read_file(a, file, &disk));
+        CHECK_STR(disk, S("yxone\n"));
+        CHECK_EQ(project_host_save_all(p), 0);
+        CHECK(project_host_buffer(p, "a.txt") == buf);
+        ops.release(ops.user, S("a.txt"), buf); // nobody holds it: nothing happens
+    }
+    // A buffer that is none of its documents.
+    Buffer *stranger = buf_new(1, S("s"));
+    CHECK(!ops.save(ops.user, S("s.txt"), stranger, error, sizeof error));
+    CHECK(strstr(error, "not open") != NULL);
+    CHECK(!ops.dirty(ops.user, S("s.txt"), stranger));
+    CHECK(ops.lsp(ops.user, S("s.txt"), stranger) == NULL);
+    ops.release(ops.user, S("s.txt"), stranger);
+    buf_free(stranger);
+    CHECK(project_host_buffer(p, "missing.txt") == NULL);
+
+    project_host_free(p);
+    arena_free(a);
+    unlink(file);
+    rmdir(dir);
+    CHECK(project_host_new("/no/such/folder/for/wye", false) == NULL);
+}

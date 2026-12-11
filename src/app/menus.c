@@ -31,10 +31,16 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Settings", NULL},
     {2, "Open Settings", "open-settings"},
+    {2, "Open Default Settings", "open-default-settings"},
     {2, "Open Keymap", "open-keymap"},
+    {2, "Open Default Keymap", "open-default-keymap"},
     {1, "Extensions", NULL},
     {2, "Show Extensions", "extensions"},
     {2, "Install Extension from Folder…", "install-extension"},
+    {2, "Browse Registry…", "browse-extensions"},
+    {2, "Check for Updates", "check-extension-updates"},
+    {2, "Update Extension", "update-extension"},
+    {2, "Turn Extension Off or On", "toggle-extension"},
     {2, "Reload Extensions", "reload-extensions"},
     {2, "@extensions", NULL},
     {1, "-", NULL},
@@ -50,6 +56,7 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Open File…", "open-file"},
     {1, "Open Folder…", "open-folder"},
+    {1, "Open Remote Project…", "open-remote-project"},
     {1, "Add Folder to Project…", "add-folder-to-project"},
     {1, "Open Recent", NULL},
     {2, "@recent", NULL},
@@ -110,7 +117,16 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Rename Symbol…", "rename"},
     {1, "Format Document", "format-document"},
+    {1, "Format Selection", "format-selection"},
     {1, "Code Actions…", "code-actions"},
+    {1, "Code Lens…", "code-lens"},
+    {1, "Spelling", NULL},
+    {2, "Spelling Suggestions…", "spell-suggest"},
+    {2, "Add to Dictionary", "spell-add-word"},
+    {2, "Add to Project Dictionary", "spell-add-word-to-project"},
+    {2, "Next Misspelling", "spell-next"},
+    {2, "Previous Misspelling", "spell-previous"},
+    {2, "Check Spelling", "toggle-spell-check"},
     {1, "-", NULL},
     {1, "Edit Predictions", NULL},
     {2, "Accept", "prediction-accept"},
@@ -205,6 +221,11 @@ static const MenuDef k_bar[] = {
     {1, "Go to Type Definition", "go-to-type-definition"},
     {1, "Go to Implementation", "go-to-implementation"},
     {1, "Find All References", "find-references"},
+    {1, "Show Callers", "show-incoming-calls"},
+    {1, "Show Calls", "show-outgoing-calls"},
+    {1, "Show Supertypes", "show-supertypes"},
+    {1, "Show Subtypes", "show-subtypes"},
+    {1, "Open Link", "open-link"},
     {1, "-", NULL},
     {1, "Next Problem", "next-problem"},
     {1, "Previous Problem", "previous-problem"},
@@ -215,6 +236,7 @@ static const MenuDef k_bar[] = {
 
     {0, "Git", NULL},
     {1, "Stage Change", "git-stage-hunk"},
+    {1, "Stage Selected Lines", "git-stage-lines"},
     {1, "Unstage Change", "git-unstage-hunk"},
     {1, "Revert Change", "git-revert-hunk"},
     {1, "Show Change", "git-show-change"},
@@ -228,10 +250,24 @@ static const MenuDef k_bar[] = {
     {1, "Use Both", "conflict-use-both"},
     {1, "Use Base", "conflict-use-base"},
     {1, "Resolve Conflict with Agent", "conflict-resolve-with-agent"},
+    {1, "Mark Resolved", "git-mark-resolved"},
+    {1, "Continue Merge or Rebase", "git-continue"},
+    {1, "Abort Merge or Rebase…", "git-abort"},
     {1, "-", NULL},
     {1, "Stage All", "git-stage-all"},
     {1, "Commit", "git-commit"},
+    {1, "Amend Last Commit", "git-amend"},
     {1, "Switch Branch…", "git-switch-branch"},
+    {1, "-", NULL},
+    {1, "Stash Changes", "git-stash"},
+    {1, "Pop Stash…", "git-stash-pop"},
+    {1, "Apply Stash…", "git-stash-apply"},
+    {1, "Drop Stash…", "git-stash-drop"},
+    {1, "-", NULL},
+    {1, "Log", "git-log"},
+    {1, "Show Commit", "git-log-show-commit"},
+    {1, "Cherry-Pick Commit", "git-log-cherry-pick"},
+    {1, "Copy Commit Hash", "git-log-copy-hash"},
     {1, "-", NULL},
     {1, "Review Changes", "git-project-diff"},
     {1, "Review Against Default Branch", "review-open:merge-base"},
@@ -251,6 +287,13 @@ static const MenuDef k_bar[] = {
     {1, "Run Last Task Again", "run-last-task"},
     {1, "Edit Project Tasks", "edit-tasks"},
     {1, "-", NULL},
+    {1, "Run at Cursor", "run-at-cursor"},
+    {1, "Debug at Cursor", "debug-at-cursor"},
+    {1, "Run Last Tests Again", "test-run-again"},
+    {1, "Run Failed Tests Again", "test-run-failed"},
+    {1, "Test Results…", "test-results"},
+    {1, "Show Test Failures", "test-show-failures"},
+    {1, "-", NULL},
     {1, "Start Debugging", "debug-start"},
     {1, "Continue", "debug-continue"},
     {1, "Pause", "debug-pause"},
@@ -266,6 +309,10 @@ static const MenuDef k_bar[] = {
     {1, "Clear All Breakpoints", "debug-clear-breakpoints"},
     {1, "Add Watch…", "debug-add-watch"},
     {1, "Edit Debug Configurations", "debug-edit-configurations"},
+    {1, "-", NULL},
+    {1, "Send HTTP Request", "http-send-request"},
+    {1, "Stop HTTP Request", "http-cancel-request"},
+    {1, "HTTP Environment…", "http-choose-environment"},
     {1, "-", NULL},
     {1, "New Terminal", "new-terminal"},
     {1, "Open in Terminal", "open-in-terminal"},
@@ -309,6 +356,11 @@ static const MenuDef k_bar[] = {
     {1, "Show DDL", "db-show-ddl"},
     {1, "Properties", "db-properties"},
     {1, "Export Data…", "grid-export"},
+    {1, "-", NULL},
+    {1, "Edit Cell", "grid-edit-cell"},
+    {1, "Set NULL", "grid-set-null"},
+    {1, "Revert Changes", "grid-revert-changes"},
+    {1, "Submit Changes…", "grid-submit-changes"},
     {1, "-", NULL},
     {1, "Output", "db-output"},
 
@@ -370,17 +422,24 @@ static const RowDef k_editor_menu[] = {
     {"Go to Type Definition", "go-to-type-definition"},
     {"Go to Implementation", "go-to-implementation"},
     {"Find All References", "find-references"},
+    {"Show Callers", "show-incoming-calls"},
+    {"Show Supertypes", "show-supertypes"},
     {"-", NULL},
     {"Rename Symbol…", "rename"},
     {"Format Document", "format-document"},
+    {"Format Selection", "format-selection"},
     {"Code Actions…", "code-actions"},
+    {"Code Lens…", "code-lens"},
     {"-", NULL},
     {"Show Change", "git-show-change"},
     {"Stage Change", "git-stage-hunk"},
+    {"Stage Selected Lines", "git-stage-lines"},
     {"Revert Change", "git-revert-hunk"},
     {"-", NULL},
     {"Toggle Breakpoint", "debug-toggle-breakpoint"},
     {"Run to Cursor", "debug-run-to-cursor"},
+    {"Run This Line's Test or Program", "run-at-cursor"},
+    {"Debug This Line's Test or Program", "debug-at-cursor"},
     {"-", NULL},
     {"Add to Agent Thread", "agent-add-selection"},
     {"-", NULL},
@@ -400,6 +459,22 @@ static const RowDef k_editor_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
 };
 
+// Above the editor's own rows when the click is on a misspelled word.
+static const RowDef k_spell_menu[] = {
+    {"Spelling Suggestions…", "spell-suggest"},
+    {"Add to Dictionary", "spell-add-word"},
+    {"Add to Project Dictionary", "spell-add-word-to-project"},
+    {"-", NULL},
+};
+
+// Above the editor's own rows in the git log.
+static const RowDef k_log_menu[] = {
+    {"Show Commit", "git-log-show-commit"},
+    {"Cherry-Pick Commit", "git-log-cherry-pick"},
+    {"Copy Commit Hash", "git-log-copy-hash"},
+    {"-", NULL},
+};
+
 // Above the editor's own rows when the click is in a merge conflict.
 static const RowDef k_conflict_menu[] = {
     {"Use Ours", "conflict-use-ours"},
@@ -413,6 +488,12 @@ static const RowDef k_conflict_menu[] = {
 // The review of a change: about the file under the pointer, then the view.
 static const RowDef k_review_menu[] = {
     {"Comment on These Lines", "review-comment"},
+    {"Next Comment", "review-next-comment"},
+    {"Reply to Comment", "review-comment-reply"},
+    {"Resolve or Reopen Comment", "review-comment-resolve"},
+    {"Delete Comment", "review-comment-delete"},
+    {"Show What Is Folded Here", "review-show-hidden"},
+    {"Mark Step Reviewed", "review-toggle-step-reviewed"},
     {"Mark File Reviewed", "review-toggle-reviewed"},
     {"Fold File", "review-toggle-file"},
     {"-", NULL},
@@ -442,6 +523,14 @@ static const RowDef k_sql_menu[] = {
     {"-", NULL},
 };
 
+// First in the menu of a request file (.http, .rest).
+static const RowDef k_http_menu[] = {
+    {"Send Request", "http-send-request"},
+    {"Stop Request", "http-cancel-request"},
+    {"Environment…", "http-choose-environment"},
+    {"-", NULL},
+};
+
 // A table or a query result.
 static const RowDef k_grid_menu[] = {
     {"Copy", "grid-copy"},
@@ -452,6 +541,10 @@ static const RowDef k_grid_menu[] = {
     {"Export Data…", "grid-export"},
     {"-", NULL},
     {"View Value", "grid-view-value"},
+    {"Edit Cell", "grid-edit-cell"},
+    {"Set NULL", "grid-set-null"},
+    {"Revert Changes", "grid-revert-changes"},
+    {"Submit Changes…", "grid-submit-changes"},
     {"-", NULL},
     {"Refresh", "grid-refresh"},
     {"Count Rows", "grid-count-rows"},
@@ -464,9 +557,13 @@ static const RowDef k_grid_menu[] = {
 };
 
 static const RowDef k_terminal_menu[] = {
-    {"Copy", "terminal-copy"},        {"Paste", "terminal-paste"},
-    {"Clear", "terminal-clear"},      {"-", NULL},
-    {"New Terminal", "new-terminal"}, {"Rename…", "terminal-rename"},
+    {"Copy", "terminal-copy"},
+    {"Paste", "terminal-paste"},
+    {"Find", "find"},
+    {"Clear", "terminal-clear"},
+    {"-", NULL},
+    {"New Terminal", "new-terminal"},
+    {"Rename…", "terminal-rename"},
     {"Close", "close-tab"},
 };
 
@@ -580,7 +677,14 @@ bool menus_enabled(App *app, const char *action) {
                {"hover", "hoverProvider"},
                {"signature-help", "signatureHelpProvider"},
                {"complete", "completionProvider"},
-               {"language-server-symbols", "documentSymbolProvider"}};
+               {"language-server-symbols", "documentSymbolProvider"},
+               {"show-incoming-calls", "callHierarchyProvider"},
+               {"show-outgoing-calls", "callHierarchyProvider"},
+               {"show-supertypes", "typeHierarchyProvider"},
+               {"show-subtypes", "typeHierarchyProvider"},
+               {"format-selection", "documentRangeFormattingProvider"},
+               {"code-lens", "codeLensProvider"},
+               {"open-link", "documentLinkProvider"}};
     static const char *const needs_tab[] = {"save",
                                             "save-as",
                                             "close-tab",
@@ -652,11 +756,16 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
+    if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
+        !strcmp(action, "debug-at-cursor"))
+        return tests_enabled(app, action);
     if (!strncmp(action, "db-", 3) || !strcmp(action, "database-panel"))
         return database_enabled(app, action);
     if (!strncmp(action, "debug-", 6) || !strcmp(action, "debugger-panel"))
         return debug_enabled(app, action);
-    if (!strncmp(action, "collab-", 7)) return collab_enabled(app, action);
+    if (!strncmp(action, "collab-", 7) || !strcmp(action, "open-remote-project"))
+        return collab_enabled(app, action);
+    if (!strncmp(action, "http-", 5)) return http_client_enabled(app, action);
     if (!strcmp(action, "prediction-dismiss") || !strncmp(action, "prediction-accept", 17))
         return predict_visible(app);
     if (!strncmp(action, "voice-", 6)) return voice_action_enabled(app, action);
@@ -667,6 +776,10 @@ bool menus_enabled(App *app, const char *action) {
         if (!strcmp(action, lsp[i].action))
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
     if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
+    // A terminal's output can be searched.
+    static const char *const in_terminal[] = {"find", "find-next", "find-previous"};
+    if (tab && tab->kind == TAB_TERMINAL && one_of(action, in_terminal, ARRAY_LEN(in_terminal)))
+        return true;
     if (one_of(action, needs_tab, ARRAY_LEN(needs_tab)))
         return tab && (tab->kind == TAB_TEXT || one_of(action, any_tab, ARRAY_LEN(any_tab)));
     // A Markdown preview has text to select and copy, and nothing to edit.
@@ -690,8 +803,11 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "git-stage-hunk") || !strcmp(action, "git-unstage-hunk") ||
         !strcmp(action, "git-revert-hunk") || !strcmp(action, "git-show-change"))
         return git_hunk_here(app);
+    if (!strcmp(action, "git-stage-lines")) return git_hunk_here(app);
+    if (!strncmp(action, "spell-", 6) || !strcmp(action, "toggle-spell-check"))
+        return spell_enabled(app, action);
     if (!strncmp(action, "git-", 4))
-        return !strcmp(action, "git-panel") ? !app->no_project : app->git.repo;
+        return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
@@ -893,7 +1009,7 @@ static f32 px(const App *app, f32 points) {
 }
 
 // "alt-cmd-left" as the platform writes shortcuts.
-static void keys_label(const char *keys, char *out, usize cap) {
+static void press_label(const char *keys, char *out, usize cap) {
 #ifdef __APPLE__
     static const char *const mods[] = {"ctrl", "⌃", "alt", "⌥", "shift", "⇧", "cmd", "⌘"};
     static const char *const names[] = {
@@ -933,6 +1049,21 @@ static void keys_label(const char *keys, char *out, usize cap) {
         text = upper;
     }
     if (o < cap) snprintf(out + o, cap - o, "%s", text);
+}
+
+// A press, or a sequence of two, "cmd-k cmd-s": each press labelled, a space between them.
+static void keys_label(const char *keys, char *out, usize cap) {
+    const char *space = strchr(keys, ' ');
+    if (!space) {
+        press_label(keys, out, cap);
+        return;
+    }
+    char first[40], label[32];
+    snprintf(first, sizeof first, "%.*s", (int)(space - keys), keys);
+    press_label(first, out, cap);
+    press_label(space + 1, label, sizeof label);
+    usize o = strlen(out);
+    if (o < cap) snprintf(out + o, cap - o, " %s", label);
 }
 
 void menus_close(App *app) {
@@ -1226,6 +1357,28 @@ void menus_context(App *app, const Event *ev) {
         RowDef rows[ARRAY_LEN(k_sql_menu) + ARRAY_LEN(k_editor_menu)];
         memcpy(rows, k_sql_menu, sizeof k_sql_menu);
         memcpy(rows + ARRAY_LEN(k_sql_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    u32 miss_start, miss_end;
+    if (!t->od->multi && spell_misspelled_at(app, t, offset, &miss_start, &miss_end)) {
+        RowDef rows[ARRAY_LEN(k_spell_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_spell_menu, sizeof k_spell_menu);
+        memcpy(rows + ARRAY_LEN(k_spell_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    if (git_is_log(app, t->od)) {
+        RowDef rows[ARRAY_LEN(k_log_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_log_menu, sizeof k_log_menu);
+        memcpy(rows + ARRAY_LEN(k_log_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    if (http_client_is_request_file(t->od)) {
+        RowDef rows[ARRAY_LEN(k_http_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_http_menu, sizeof k_http_menu);
+        memcpy(rows + ARRAY_LEN(k_http_menu), k_editor_menu, sizeof k_editor_menu);
         ctx_open(app, x, y, rows, ARRAY_LEN(rows));
         return;
     }

@@ -1,0 +1,14 @@
+# The telemetry panel opens on its metrics; "telemetry-reports" shows the reports, and the
+# toggle closes it.
+project basic
+open a.txt
+---
+expect telemetry closed
+action toggle-telemetry
+expect telemetry metrics
+advance 1200
+action telemetry-reports
+expect telemetry reports
+action toggle-telemetry
+expect telemetry closed
+quit

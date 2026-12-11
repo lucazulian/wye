@@ -41,6 +41,7 @@ from `keymap.json`, from a script, or by their menu item.
 | --- | --- |
 | `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
+| `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
 | `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
@@ -79,9 +80,15 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | --- | --- | --- |
 | About Wye | `about` |  |
 | Settings > Open Settings | `open-settings` | `cmd-,` |
+| Settings > Open Default Settings | `open-default-settings` |  |
 | Settings > Open Keymap | `open-keymap` |  |
+| Settings > Open Default Keymap | `open-default-keymap` |  |
 | Extensions > Show Extensions | `extensions` |  |
 | Extensions > Install Extension from Folder… | `install-extension` |  |
+| Extensions > Browse Registry… | `browse-extensions` |  |
+| Extensions > Check for Updates | `check-extension-updates` |  |
+| Extensions > Update Extension | `update-extension` |  |
+| Extensions > Turn Extension Off or On | `toggle-extension` |  |
 | Extensions > Reload Extensions | `reload-extensions` |  |
 | Extensions > (commands of extensions) | `ext:...` | |
 | Hide Wye | (system) | `cmd-h` |
@@ -97,6 +104,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | New Window | `new-window` | `cmd-shift-n` |
 | Open File… | `open-file` | `cmd-o` |
 | Open Folder… | `open-folder` | `alt-cmd-o` |
+| Open Remote Project… | `open-remote-project` |  |
 | Add Folder to Project… | `add-folder-to-project` |  |
 | Open Recent > (a recent folder) | `open-project:PATH` | |
 | Save | `save` | `cmd-s` |
@@ -185,7 +193,15 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Transform > kebab-case | `convert-to-kebab-case` |  |
 | Rename Symbol… | `rename` | `f2` |
 | Format Document | `format-document` | `alt-shift-f` |
+| Format Selection | `format-selection` |  |
 | Code Actions… | `code-actions` | `cmd-.` |
+| Code Lens… | `code-lens` |  |
+| Spelling > Spelling Suggestions… | `spell-suggest` | `cmd-shift-;` |
+| Spelling > Add to Dictionary | `spell-add-word` |  |
+| Spelling > Add to Project Dictionary | `spell-add-word-to-project` |  |
+| Spelling > Next Misspelling | `spell-next` | `cmd-;` |
+| Spelling > Previous Misspelling | `spell-previous` |  |
+| Spelling > Check Spelling | `toggle-spell-check` |  |
 | Edit Predictions > Accept | `prediction-accept` | `tab` |
 | Edit Predictions > Accept Word | `prediction-accept-word` | `ctrl-cmd-right` |
 | Edit Predictions > Accept Line | `prediction-accept-line` | `ctrl-cmd-down` |
@@ -274,6 +290,11 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Go to Type Definition | `go-to-type-definition` |  |
 | Go to Implementation | `go-to-implementation` | `cmd-f12` |
 | Find All References | `find-references` | `shift-f12` |
+| Show Callers | `show-incoming-calls` |  |
+| Show Calls | `show-outgoing-calls` |  |
+| Show Supertypes | `show-supertypes` |  |
+| Show Subtypes | `show-subtypes` |  |
+| Open Link | `open-link` |  |
 | Next Problem | `next-problem` | `f8` |
 | Previous Problem | `previous-problem` | `shift-f8` |
 | Go to Matching Bracket | `jump-to-bracket` | `cmd-m` |
@@ -285,6 +306,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Item | Action | Key on macOS |
 | --- | --- | --- |
 | Stage Change | `git-stage-hunk` | `cmd-y` |
+| Stage Selected Lines | `git-stage-lines` |  |
 | Unstage Change | `git-unstage-hunk` | `cmd-shift-y` |
 | Revert Change | `git-revert-hunk` | `alt-cmd-z` |
 | Show Change | `git-show-change` | `cmd-'` |
@@ -297,9 +319,21 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Use Both | `conflict-use-both` |  |
 | Use Base | `conflict-use-base` |  |
 | Resolve Conflict with Agent | `conflict-resolve-with-agent` |  |
+| Mark Resolved | `git-mark-resolved` |  |
+| Continue Merge or Rebase | `git-continue` |  |
+| Abort Merge or Rebase… | `git-abort` |  |
 | Stage All | `git-stage-all` | `cmd-y` |
 | Commit | `git-commit` | `cmd-enter` |
+| Amend Last Commit | `git-amend` |  |
 | Switch Branch… | `git-switch-branch` |  |
+| Stash Changes | `git-stash` |  |
+| Pop Stash… | `git-stash-pop` |  |
+| Apply Stash… | `git-stash-apply` |  |
+| Drop Stash… | `git-stash-drop` |  |
+| Log | `git-log` |  |
+| Show Commit | `git-log-show-commit` | `enter` (in the log) |
+| Cherry-Pick Commit | `git-log-cherry-pick` |  |
+| Copy Commit Hash | `git-log-copy-hash` |  |
 | Review Changes | `git-project-diff` | `ctrl-shift-d` |
 | Review Against Default Branch | `review-open:merge-base` |  |
 | Review Against… | `review-open` |  |
@@ -319,6 +353,12 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Spawn Task… | `spawn-task` | `alt-shift-t` |
 | Run Last Task Again | `run-last-task` | `alt-cmd-r` |
 | Edit Project Tasks | `edit-tasks` |  |
+| Run at Cursor | `run-at-cursor` | `ctrl-shift-r` |
+| Debug at Cursor | `debug-at-cursor` | `alt-f5` |
+| Run Last Tests Again | `test-run-again` |  |
+| Run Failed Tests Again | `test-run-failed` |  |
+| Test Results… | `test-results` |  |
+| Show Test Failures | `test-show-failures` |  |
 | Start Debugging | `debug-start` | `f5` |
 | Continue | `debug-continue` |  |
 | Pause | `debug-pause` |  |
@@ -332,6 +372,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Clear All Breakpoints | `debug-clear-breakpoints` |  |
 | Add Watch… | `debug-add-watch` |  |
 | Edit Debug Configurations | `debug-edit-configurations` |  |
+| Send HTTP Request | `http-send-request` | `cmd-enter` (in a request file) |
+| Stop HTTP Request | `http-cancel-request` | `cmd-.` (in a request file) |
+| HTTP Environment… | `http-choose-environment` |  |
 | New Terminal | `new-terminal` | `cmd-t` |
 | Open in Terminal | `open-in-terminal` |  |
 
@@ -377,6 +420,10 @@ See [Agent threads](agent-threads.md).
 | Show DDL | `db-show-ddl` |  |
 | Properties | `db-properties` |  |
 | Export Data… | `grid-export` |  |
+| Edit Cell | `grid-edit-cell` | `f2` (in a grid) |
+| Set NULL | `grid-set-null` | `cmd-alt-n` (in a grid) |
+| Revert Changes | `grid-revert-changes` | `cmd-alt-z` (in a grid) |
+| Submit Changes… | `grid-submit-changes` | `cmd-enter` (in a grid) |
 | Output | `db-output` |  |
 
 ### Containers
@@ -439,15 +486,18 @@ commands are about what was clicked.
 
 | Where you click | The menu holds |
 | --- | --- |
-| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References; Rename Symbol…, Format Document, Code Actions…; Show Change, Stage Change, Revert Change; Toggle Breakpoint, Run to Cursor; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
+| The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
+| A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
 | A review | Comment on These Lines, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
-| A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
+| A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
-| A terminal, or a terminal's tab | Copy, Paste, Clear; New Terminal, Rename…, Close |
+| A terminal, or a terminal's tab | Copy, Paste, Find, Clear; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
@@ -495,12 +545,14 @@ is where the action is in the menu bar, when it is there.
 | `agent-copy-thread` |  |  | Copies the whole agent thread as Markdown |
 | `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
 | `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
+| `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
 | `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |
 | `agent-queue-remove` |  |  | Takes the last queued message out of the agent's queue |
 | `agent-queue-send-now` | `cmd-enter` |  | Stops the agent's turn and sends the first queued message |
 | `agent-reject-all` |  |  | Rejects every change the agent proposed |
 | `agent-reject-change` | `alt-cmd-n` |  | Rejects the agent's proposed change at the cursor |
+| `agent-remove-attachment` |  |  | Removes the last attachment from the next message to the agent |
 | `agent-rename-thread` |  |  | Renames the current agent thread |
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
@@ -508,13 +560,16 @@ is where the action is in the menu bar, when it is there.
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
+| `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
+| `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
 | `choose-language` |  | View > Change Language… | Chooses the language of the current file |
 | `close-all-tabs` |  | File > Close All Tabs | Closes every tab of the pane |
 | `close-other-tabs` |  | File > Close Other Tabs | Closes every other tab of the pane |
 | `close-tab` | `cmd-w`, `ctrl-shift-w` (not macOS) | File > Close Tab | Closes the current tab |
 | `close-tabs-to-the-right` |  |  | Closes the tabs right of the current one |
 | `code-actions` | `cmd-.` | Edit > Code Actions… | Shows the language server's code actions here |
+| `code-lens` |  | Edit > Code Lens… | Runs one of the language server's code lenses of the line (asks which) |
 | `collab-copy-invitation` |  | File > Copy Invitation | Copies the invitation of the shared project |
 | `collab-follow` | `enter` |  | Follows the selected person, or stops following |
 | `collab-join` |  | File > Join… | Joins a shared project (asks for the invitation) |
@@ -574,6 +629,7 @@ is where the action is in the menu bar, when it is there.
 | `debug-add-watch` |  | Run > Add Watch… | Adds a watch expression |
 | `debug-clear-breakpoints` |  | Run > Clear All Breakpoints | Removes every breakpoint |
 | `debug-console` |  |  | Opens the debugger's console |
+| `debug-at-cursor` | `alt-f5` | Run > Debug at Cursor | Debugs the test or program of the cursor's line, with its ▶'s debug configuration |
 | `debug-continue` |  | Run > Continue | Continues the paused program |
 | `debug-edit-configurations` |  | Run > Edit Debug Configurations | Opens the project's debug configurations |
 | `debug-evaluate` | `enter` |  | Evaluates the console's line |
@@ -608,7 +664,7 @@ is where the action is in the menu bar, when it is there.
 | `extension-next` | `down` |  | Selects the next extension |
 | `extension-previous` | `up` |  | Selects the previous extension |
 | `extensions` |  | Wye > Extensions > Show Extensions | Shows or focuses the Extensions panel |
-| `find` | `cmd-f` | Edit > Find | Opens the find bar |
+| `find` | `cmd-f`; `ctrl-shift-f` in a terminal (not macOS) | Edit > Find; terminal menu | Opens the find bar, over a file or a terminal's output |
 | `find-confirm` | `enter` |  | Goes to the next match; in the replace field, replaces the current one |
 | `find-file` | `cmd-p` | Go > Go to File… | Opens a file of the project by name |
 | `find-in-folder` |  |  | Searches in the folder selected in the file tree |
@@ -627,11 +683,20 @@ is where the action is in the menu bar, when it is there.
 | `font-reset` | `cmd-0` | View > Reset Zoom | Sets the text size back to 13 points |
 | `font-smaller` | `cmd--` | View > Zoom Out | Makes the text smaller |
 | `format-document` | `alt-shift-f` | Edit > Format Document | Formats the file with the language server |
+| `format-selection` |  | Edit > Format Selection | Formats the selection with the language server |
+| `git-abort` |  | Git > Abort Merge or Rebase… | Gives up the merge, rebase, cherry-pick or revert under way, after asking |
+| `git-amend` |  | Git > Amend Last Commit | Puts the staged changes, and the message if one is written, into the last commit |
 | `git-commit` | `cmd-enter` | Git > Commit | Commits the staged changes |
 | `git-commit-message` | `tab` |  | Moves between the file list and the commit message |
+| `git-continue` |  | Git > Continue Merge or Rebase | Continues the merge, rebase, cherry-pick or revert under way, in a terminal |
 | `git-fetch` |  | Git > Fetch | Fetches from the remote |
 | `git-file-history` |  |  | Shows the history of the file |
 | `git-ignore-file` |  |  | Adds the file to `.gitignore` |
+| `git-log` |  | Git > Log | Opens the history with its graph |
+| `git-log-cherry-pick` |  | Git > Cherry-Pick Commit | Cherry-picks the commit of the log's line |
+| `git-log-copy-hash` |  | Git > Copy Commit Hash | Copies the hash of the commit of the log's line |
+| `git-log-show-commit` | `enter` (in the log) | Git > Show Commit | Reviews the commit of the log's line |
+| `git-mark-resolved` |  | Git > Mark Resolved | Stages the file once no merge conflict is left in it |
 | `git-next-change` | `f7` | Git > Next Change | Goes to the next changed block of the file |
 | `git-next-file` | `down` |  | Selects the next file of the Git panel |
 | `git-open-file-diff` | `enter` |  | Opens the diff of the selected file |
@@ -646,6 +711,11 @@ is where the action is in the menu bar, when it is there.
 | `git-show-change` | `cmd-'` | Git > Show Change | Shows the old text of the changed block |
 | `git-stage-all` | `cmd-y` | Git > Stage All | Stages every change |
 | `git-stage-hunk` | `cmd-y` | Git > Stage Change | Stages the changed block at the cursor |
+| `git-stage-lines` |  | Git > Stage Selected Lines | Stages the changed lines of the selection |
+| `git-stash` |  | Git > Stash Changes | Stashes every change, untracked files included |
+| `git-stash-apply` |  | Git > Apply Stash… | Applies a stash and keeps it (asks which) |
+| `git-stash-drop` |  | Git > Drop Stash… | Drops a stash (asks which, then asks again) |
+| `git-stash-pop` |  | Git > Pop Stash… | Applies a stash and drops it (asks which) |
 | `git-switch-branch` |  | Git > Switch Branch… | Switches to another branch (asks which), creates one, or applies a stash |
 | `git-toggle-staged` | `space` |  | Stages or unstages the selected file |
 | `git-unstage-all` | `cmd-shift-y` |  | Unstages every change |
@@ -665,6 +735,7 @@ is where the action is in the menu bar, when it is there.
 | `grid-copy-json` |  |  | Copies the selected cells as JSON |
 | `grid-count-rows` |  |  | Counts the rows of the table |
 | `grid-down` | `down` |  | Moves down a row |
+| `grid-edit-cell` | `f2` | Database > Edit Cell | Changes the value of the current cell (a writable source's table with a primary key) |
 | `grid-export` |  | Database > Export Data… | Exports the data to a file (asks the format and the file) |
 | `grid-fetch-all` |  |  | Fetches every row |
 | `grid-filter` | `cmd-f` |  | Edits the filter (WHERE) of the table |
@@ -679,15 +750,21 @@ is where the action is in the menu bar, when it is there.
 | `grid-page-down` | `pagedown` |  | Moves down a page |
 | `grid-page-up` | `pageup` |  | Moves up a page |
 | `grid-refresh` | `cmd-r` |  | Reloads the table |
+| `grid-revert-changes` | `cmd-alt-z` | Database > Revert Changes | Takes back the changed cells under the selection, or all of them |
 | `grid-right` | `right` |  | Moves right a column |
 | `grid-select-all` | `cmd-a` |  | Selects every cell |
 | `grid-select-down` | `shift-down` |  | Extends the selection down |
 | `grid-select-left` | `shift-left` |  | Extends the selection left |
 | `grid-select-right` | `shift-right` |  | Extends the selection right |
 | `grid-select-up` | `shift-up` |  | Extends the selection up |
+| `grid-set-null` | `cmd-alt-n` | Database > Set NULL | Sets the selected cells to NULL |
+| `grid-submit-changes` | `cmd-enter` | Database > Submit Changes… | Shows the UPDATE statements of the changed cells, then runs them once confirmed |
 | `grid-up` | `up` |  | Moves up a row |
 | `grid-view-value` | `enter` |  | Shows the whole value of the cell |
 | `hover` | `cmd-i` |  | Shows information about the symbol |
+| `http-cancel-request` | `cmd-.` | Run > Stop HTTP Request | Stops the HTTP request on its way |
+| `http-choose-environment` |  | Run > HTTP Environment… | Chooses the environment of `http-client.env.json` for the session |
+| `http-send-request` | `cmd-enter`, `ctrl-enter` | Run > Send HTTP Request | Sends the request under the cursor of a `.http` or `.rest` file |
 | `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image at its actual size |
 | `image-fit` | `cmd-shift-0` |  | Fits the image to the view |
 | `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image |
@@ -728,12 +805,16 @@ is where the action is in the menu bar, when it is there.
 | `newline` | `shift-enter`, `enter` |  | Inserts a line break |
 | `next-problem` | `f8` | Go > Next Problem | Goes to the next diagnostic |
 | `next-tab` | `cmd-shift-]`, `ctrl-tab` | Go > Next Tab | Switches to the next tab |
+| `open-default-keymap` |  | Wye > Settings > Open Default Keymap | Shows the built-in key bindings, read-only |
+| `open-default-settings` |  | Wye > Settings > Open Default Settings | Shows every setting with its default value, read-only |
 | `open-excerpt` | `alt-enter` |  | Opens the file of the excerpt at this line |
 | `open-file` | `cmd-o` | File > Open File… | Opens a file (system dialog) |
 | `open-folder` | `alt-cmd-o` | File > Open Folder… | Opens a folder as the project (system dialog) |
 | `open-in-terminal` |  | Run > Open in Terminal | Opens a terminal in the file's folder |
 | `open-keymap` |  | Wye > Settings > Open Keymap | Opens `keymap.json` |
+| `open-link` |  | Go > Open Link | Opens the language server's link at the cursor |
 | `open-recent` | `ctrl-r` |  | Opens a recent folder |
+| `open-remote-project` |  | File > Open Remote Project… | Opens a folder over ssh or in a container (asks for it) |
 | `open-settings` | `cmd-,` | Wye > Settings > Open Settings | Opens `settings.json` |
 | `outdent` | `shift-tab` |  | Removes one level of indentation |
 | `outline-erase` | `backspace` |  | Erases the last character of the outline's filter |
@@ -809,6 +890,9 @@ is where the action is in the menu bar, when it is there.
 | `review-next-file` | `alt-down` |  | Goes to the next file of the review |
 | `review-next-step` |  |  | Goes to the next step of the guide |
 | `review-next-unreviewed` |  | Git > Next Unreviewed File | Goes to the next file not yet marked reviewed |
+| `review-comment-delete` |  |  | Deletes the review comment the cursor is on |
+| `review-comment-reply` |  |  | Starts a reply to the review comment the cursor is on |
+| `review-comment-resolve` |  |  | Resolves the review comment the cursor is on, or opens it again |
 | `review-compare` |  | Git > Compare Branches… | Reviews one branch against another (asks for both) |
 | `review-open` |  | Git > Review Against… | Reviews the changes against a base (asks which) |
 | `review-open-file` | `alt-enter` |  | Opens the file under the cursor |
@@ -821,8 +905,11 @@ is where the action is in the menu bar, when it is there.
 | `review-send-comments` |  | Git > Send Review Comments to Agent | Sends the review's comments to the agent |
 | `review-stage-file` |  |  | Stages the file under the cursor |
 | `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
+| `review-show-hidden` |  |  | Shows the unchanged lines or the resolved comments folded where the cursor is |
 | `review-toggle-files` |  |  | Shows or hides the list of files |
 | `review-toggle-reviewed` | `space` |  | Marks the file reviewed, or not |
+| `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
+| `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |
 | `run-last-task` | `alt-cmd-r` | Run > Run Last Task Again | Runs the last task again |
 | `save` | `cmd-s` | File > Save | Saves the file |
 | `save-all` | `alt-cmd-s` | File > Save All | Saves every changed file |
@@ -850,15 +937,28 @@ is where the action is in the menu bar, when it is there.
 | `select-up` | `shift-up` |  | Selects up a line |
 | `select-word-left` | `alt-shift-left` |  | Selects to the previous word |
 | `select-word-right` | `alt-shift-right` |  | Selects to the next word |
+| `show-incoming-calls` |  | Go > Show Callers | Lists the functions that call the one at the cursor |
+| `show-outgoing-calls` |  | Go > Show Calls | Lists the functions the one at the cursor calls |
+| `show-subtypes` |  | Go > Show Subtypes | Lists the subtypes of the type at the cursor |
+| `show-supertypes` |  | Go > Show Supertypes | Lists the supertypes of the type at the cursor |
 | `signature-help` | `cmd-shift-space` |  | Shows the parameters of the call |
 | `sort-lines` |  | Edit > Lines > Sort Lines | Sorts the selected lines |
 | `sort-lines-case-insensitive` |  | Edit > Lines > Sort Lines, Ignoring Case | Sorts the selected lines, ignoring case |
 | `spawn-task` | `alt-shift-t` | Run > Spawn Task… | Runs a task (asks which) |
+| `spell-add-word` |  | Edit > Spelling > Add to Dictionary | Adds the misspelled word at the cursor to your dictionary |
+| `spell-add-word-to-project` |  | Edit > Spelling > Add to Project Dictionary | Adds it to the project's dictionary |
+| `spell-next` | `cmd-;` | Edit > Spelling > Next Misspelling | Selects the next misspelled word |
+| `spell-previous` |  | Edit > Spelling > Previous Misspelling | Selects the previous misspelled word |
+| `spell-suggest` | `cmd-shift-;` | Edit > Spelling > Spelling Suggestions… | Lists corrections of the word at the cursor (asks which) |
 | `split-down` | `cmd-shift-\` | View > Editor Layout > Split Down | Splits the pane, the new one below |
 | `split-right` | `cmd-\` | View > Editor Layout > Split Right | Splits the pane, the new one on the right |
 | `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
 | `telemetry-export` |  | The telemetry panel's Export button | Writes everything measured to a JSON file and opens it |
 | `telemetry-reports` |  |  | Opens the telemetry panel on its Reports page |
+| `test-results` |  | Run > Test Results… | Lists the results of the last test run, failures first |
+| `test-run-again` |  | Run > Run Last Tests Again | Runs the last test run again |
+| `test-run-failed` |  | Run > Run Failed Tests Again | Runs again only the tests that failed |
+| `test-show-failures` |  | Run > Show Test Failures | Opens the failures of the last run as excerpts |
 | `terminal-clear` | `cmd-k` (macOS), `ctrl-shift-k` (not macOS) |  | Clears the terminal |
 | `terminal-copy` | `cmd-c` (macOS), `ctrl-shift-c` (not macOS) |  | Copies the terminal's selection |
 | `terminal-page-down` | `shift-pagedown` |  | Scrolls the terminal down a page |
@@ -867,6 +967,7 @@ is where the action is in the menu bar, when it is there.
 | `terminal-rename` |  |  | Renames the terminal tab |
 | `toggle-block-comment` | `alt-cmd-/` | Edit > Toggle Block Comment | Comments or uncomments the selection as a block |
 | `toggle-comment` | `cmd-/` | Edit > Toggle Comment | Comments or uncomments the lines |
+| `toggle-extension` |  | Wye > Extensions > Turn Extension Off or On | Turns the selected extension off, or on again |
 | `toggle-file-tree` |  |  | Shows or hides the file tree (status bar button) |
 | `toggle-fold` | `alt-cmd-[` | View > Toggle Fold | Folds or unfolds the block at the cursor |
 | `toggle-git-panel` |  |  | Shows or hides the Git panel (status bar button) |
@@ -874,6 +975,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
+| `toggle-spell-check` |  | Edit > Spelling > Check Spelling | Turns spell checking on or off for this run |
 | `toggle-telemetry` |  | View > Telemetry | Shows or hides the telemetry panel |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
@@ -895,6 +997,7 @@ is where the action is in the menu bar, when it is there.
 | `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |
 | `unique-lines` |  | Edit > Lines > Remove Duplicate Lines | Removes duplicate lines from the selection |
+| `update-extension` |  | Wye > Extensions > Update Extension | Installs the registry's newer version of the selected extension |
 | `voice-cancel` | `escape` while recording | Edit > Voice > Cancel Recording | Drops the recording, or the transcription under way |
 | `voice-choose-language` |  | Edit > Voice > Choose Language… | Chooses the language voice input transcribes |
 | `voice-choose-microphone` |  | Edit > Voice > Choose Microphone… | Chooses the recording device for voice input |

@@ -1,0 +1,19 @@
+# Stage Selected Lines stages the changed lines of the selection, and leaves the other changes
+# of the same block unstaged.
+project lines
+git
+open a.txt
+---
+key down
+text X
+key down
+key home
+text Y
+action save
+key up
+advance 1000
+action git-stage-lines
+expect status staged the line
+expect-match git "show :a.txt" line 01\nXline 02\nline 03\n
+expect-match git "diff --stat a.txt" 1 insertion
+quit

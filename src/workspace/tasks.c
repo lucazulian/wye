@@ -49,6 +49,17 @@ bool tasks_load(Tasks *tasks, Str json, bool project, Arena *arena, Str *error) 
     return true;
 }
 
+const Task *tasks_find(const Tasks *tasks, Str label, bool typed) {
+    const Task *theirs = NULL;
+    for (usize i = 0; i < tasks->len; i++) {
+        const Task *t = &tasks->items[i];
+        if (!str_eq(t->label, label)) continue;
+        if (!t->project) return t;
+        if (!theirs) theirs = t;
+    }
+    return typed ? NULL : theirs;
+}
+
 void tasks_free(Tasks *tasks) {
     for (usize i = 0; i < tasks->len; i++) array_free(&tasks->items[i].env);
     array_free(tasks);

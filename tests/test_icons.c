@@ -96,6 +96,24 @@ TEST(svg_shapes_and_styles) {
              4);
 }
 
+// A viewBox so small that the scale is infinite, and an arc whose end points nearly meet: both
+// gave coordinates that are not numbers, which the rasteriser turned into integers.
+TEST(svg_degenerate_numbers_draw_nothing_wrong) {
+    char zeros[321], svg[2048];
+    memset(zeros, '0', 320);
+    zeros[320] = 0;
+    snprintf(svg, sizeof svg,
+             "<svg viewBox=\"0 0 0.%s1 0.%s1\"><path d=\"M1 1L5 9L9 1Z\"/>"
+             "<path stroke=\"#000\" d=\"M1 1L5 9\"/></svg>",
+             zeros, zeros);
+    CHECK_EQ(area(str_from_cstr(svg), 16), 0);
+    snprintf(svg, sizeof svg,
+             "<svg viewBox=\"0 0 16 16\"><path d=\"M0 0A1 1 0 0 0 1e-200 0\"/>"
+             "<path stroke=\"#000\" d=\"M0 0A1 1 0 0 0 0.%s1 0\"/></svg>",
+             zeros);
+    CHECK(area(str_from_cstr(svg), 16) <= 16);
+}
+
 TEST(svg_check_refuses) {
     Arena *a = arena_new(0);
     Str why = {0};

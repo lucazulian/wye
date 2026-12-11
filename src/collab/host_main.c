@@ -2,18 +2,26 @@
 //
 //   wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] [--read-only]
 //            [--no-servers] [--invite-file FILE] FOLDER
+//   wye-host --stdio [--no-servers] FOLDER
 //
 // Prints the invitation to give to the guests (or writes it to FILE, readable
 // by this user only), then serves until it is interrupted. Guests open,
 // edit and save the folder's files from their own Wye; language servers run
 // here. A relay's password comes from WYE_RELAY_PASSWORD.
+//
+// With --stdio it is the far side of Open Remote Project (collab/remote.h): ssh or docker exec
+// started it, the first line of stdin is the invitation, and stdin and stdout are then the
+// connection to the editor's own relay. It ends when they close.
+#include "base/secret.h"
 #include "collab/hosting.h"
+#include "collab/remote.h"
 #include "platform/os.h"
 
 #include <fcntl.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 static volatile sig_atomic_t g_stop;
@@ -23,10 +31,82 @@ static void on_signal(int sig) {
     g_stop = 1;
 }
 
+// Waits for the session to end, then saves what guests left unsaved.
+static int serve(Session *session, ProjectHost *project, bool stdio) {
+    struct sigaction sa = {.sa_handler = on_signal};
+    sigaction(SIGINT, &sa, NULL);
+    sigaction(SIGTERM, &sa, NULL);
+    SessionState last = SESSION_CONNECTING;
+    u32 people = 1;
+    while (!g_stop && session_state(session) != SESSION_ENDED) {
+        session_poll(session);
+        project_host_tick(project, session);
+        SessionState state = session_state(session);
+        if (state != last && state != SESSION_ONLINE)
+            fprintf(stderr, "wye-host: %s\n", session_error(session));
+        last = state;
+        const Participant *list;
+        u32 online = 0, n = session_participants(session, &list);
+        for (u32 i = 0; i < n; i++) online += list[i].online;
+        if (online != people && !stdio)
+            printf("wye-host: %u guest%s\n", online - 1, online == 2 ? "" : "s");
+        people = online;
+        fflush(stdout);
+        os_sleep_ms(5);
+    }
+    int code = 0;
+    // Over stdio the end of the connection is the end of the work, not a failure.
+    if (session_state(session) == SESSION_ENDED && !stdio) {
+        fprintf(stderr, "wye-host: %s\n", session_error(session));
+        code = 1;
+    }
+    session_free(session);
+    // What guests typed and nobody saved is not thrown away.
+    u32 unsaved = project_host_save_all(project);
+    if (unsaved)
+        fprintf(stdio ? stderr : stdout, "wye-host: saved %u file%s with unsaved changes\n",
+                unsaved, unsaved == 1 ? "" : "s");
+    return code;
+}
+
+static int serve_stdio(const char *folder, const char *name, bool servers) {
+    Invitation inv;
+    if (!remote_read_invitation(0, &inv)) {
+        fprintf(stderr, "wye-host: the first line of stdin is not an invitation\n");
+        return 2;
+    }
+    // stdin and stdout are the connection from now on: nothing else may read or write them.
+    int in = dup(0), out = dup(1);
+    int null_fd = open("/dev/null", O_RDONLY);
+    if (in < 0 || out < 0 || null_fd < 0 || dup2(null_fd, 0) < 0 || dup2(2, 1) < 0) {
+        fprintf(stderr, "wye-host: cannot take over stdin and stdout\n");
+        return 1;
+    }
+    close(null_fd);
+    ProjectHost *project = project_host_new(folder, servers);
+    if (!project) {
+        fprintf(stderr, "wye-host: cannot read %s\n", folder);
+        return 1;
+    }
+    Session *session = session_new(&(SessionConfig){.host = true,
+                                                    .invitation = inv,
+                                                    .name = name,
+                                                    .root = project_host_root(project),
+                                                    .ops = project_host_ops(project),
+                                                    .link_fds = true,
+                                                    .link_read_fd = in,
+                                                    .link_write_fd = out});
+    crypto_wipe(&inv, sizeof inv);
+    project_host_publish(project, session);
+    int code = serve(session, project, true);
+    project_host_free(project);
+    return code;
+}
+
 int main(int argc, char **argv) {
     const char *relay = NULL, *name = "host", *invite_file = NULL, *folder = NULL;
     long listen_port = 0;
-    bool read_only = false, servers = true;
+    bool read_only = false, servers = true, stdio = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--relay") && i + 1 < argc) {
             relay = argv[++i];
@@ -40,6 +120,8 @@ int main(int argc, char **argv) {
             read_only = true;
         } else if (!strcmp(argv[i], "--no-servers")) {
             servers = false;
+        } else if (!strcmp(argv[i], "--stdio")) {
+            stdio = true;
         } else if (argv[i][0] != '-' && !folder) {
             folder = argv[i];
         } else {
@@ -47,11 +129,14 @@ int main(int argc, char **argv) {
             break;
         }
     }
-    if (!folder || listen_port < 0 || listen_port > 65535) {
+    if (!folder || listen_port < 0 || listen_port > 65535 ||
+        (stdio && (relay || listen_port || invite_file))) {
         fprintf(stderr, "usage: wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] "
-                        "[--read-only] [--no-servers] [--invite-file FILE] FOLDER\n");
+                        "[--read-only] [--no-servers] [--invite-file FILE] FOLDER\n"
+                        "       wye-host --stdio [--no-servers] FOLDER\n");
         return 2;
     }
+    if (stdio) return serve_stdio(folder, name, servers);
     ProjectHost *project = project_host_new(folder, servers);
     if (!project) {
         fprintf(stderr, "wye-host: cannot read %s\n", folder);
@@ -73,8 +158,9 @@ int main(int argc, char **argv) {
     project_host_publish(project, session);
     if (invite_file) {
         int fd = open(invite_file, O_WRONLY | O_CREAT | O_TRUNC, 0600);
-        bool ok = fd >= 0 && write(fd, hosting.shown, strlen(hosting.shown)) > 0 &&
-                  write(fd, "\n", 1) == 1;
+        // The mode given to open only counts for a new file: one that was there is closed too.
+        bool ok = fd >= 0 && fchmod(fd, 0600) == 0 &&
+                  write(fd, hosting.shown, strlen(hosting.shown)) > 0 && write(fd, "\n", 1) == 1;
         if (fd >= 0) close(fd);
         if (!ok) {
             fprintf(stderr, "wye-host: cannot write %s\n", invite_file);
@@ -87,37 +173,7 @@ int main(int argc, char **argv) {
                project_host_root(project), hosting.shown);
     }
     fflush(stdout);
-    struct sigaction sa = {.sa_handler = on_signal};
-    sigaction(SIGINT, &sa, NULL);
-    sigaction(SIGTERM, &sa, NULL);
-    SessionState last = SESSION_CONNECTING;
-    u32 people = 1;
-    while (!g_stop && session_state(session) != SESSION_ENDED) {
-        session_poll(session);
-        project_host_tick(project, session);
-        SessionState state = session_state(session);
-        if (state != last && state != SESSION_ONLINE)
-            fprintf(stderr, "wye-host: %s\n", session_error(session));
-        last = state;
-        const Participant *list;
-        u32 online = 0, n = session_participants(session, &list);
-        for (u32 i = 0; i < n; i++) online += list[i].online;
-        if (online != people) printf("wye-host: %u guest%s\n", online - 1, online == 2 ? "" : "s");
-        people = online;
-        fflush(stdout);
-        os_sleep_ms(5);
-    }
-    int code = 0;
-    if (session_state(session) == SESSION_ENDED) {
-        fprintf(stderr, "wye-host: %s\n", session_error(session));
-        code = 1;
-    }
-    session_free(session);
-    // What guests typed and nobody saved is not thrown away.
-    u32 unsaved = project_host_save_all(project);
-    if (unsaved)
-        printf("wye-host: saved %u file%s with unsaved changes\n", unsaved,
-               unsaved == 1 ? "" : "s");
+    int code = serve(session, project, false);
     hosting_stop(&hosting);
     project_host_free(project);
     return code;

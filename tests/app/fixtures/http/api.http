@@ -1,0 +1,14 @@
+@base = {{$env WYE_TEST_MODEL}}
+
+### echo
+POST {{base}}/echo
+Content-Type: application/json
+X-Who: {{user}}
+
+{"hello": "{{user}}"}
+
+### missing
+GET {{base}}/nothing-here
+
+### unknown variable
+GET {{nobody}}/x

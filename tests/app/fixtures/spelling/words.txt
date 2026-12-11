@@ -1,0 +1,12 @@
+the
+quick
+brown
+fox
+jump/S
+over
+lazy
+dog
+count
+lines
+return
+see

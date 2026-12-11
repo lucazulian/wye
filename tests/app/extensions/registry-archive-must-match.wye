@@ -1,0 +1,9 @@
+# An archive whose digest is not the one the registry lists is not installed.
+project registry
+settings {"extension_registry": "index.json"}
+---
+action browse-extensions
+key enter
+expect status not installed: the archive is not the one the registry lists: its SHA-256 differs
+expect extensions 
+quit

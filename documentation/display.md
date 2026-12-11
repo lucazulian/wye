@@ -34,6 +34,17 @@ its own folds; they are not saved with the session.
 inferred types, drawn in the theme's `inlay` color. They are off by default (`inlay_hints`).
 The toggle lasts until the settings are next read.
 
+**Uses of a name and code lenses.** Resting the cursor on a name tints its other uses, as the
+language server reports them (`document_highlights`). Code lenses, a server's notes about a
+line such as "3 references", are drawn dimmed after the end of their line (`code_lens`); the
+blame note of the cursor's line takes their place there. See
+[Language servers](language-servers.md).
+
+For a language without a grammar in Wye, whose language server reports folding ranges, folds
+come from the server rather than from indentation.
+
+**Misspelled words** have a dotted line under them; see [Spell checking](spell-checking.md).
+
 **Tabs and invisible characters.** A tab character reaches the next multiple of `tab_width`
 columns. `show_whitespace` marks blanks: a dot for a space, an arrow for a tab, and `¬` at the
 end of a line (that one only with `"all"` and `"selection"`).
@@ -56,7 +67,7 @@ holds the git change bars, breakpoints and run marks, described in [Git](git.md)
 | `relative_line_numbers` | Every number is the distance from the cursor's line, which keeps its own number. In a multibuffer the numbers stay those of the files |
 | `gutter.line_numbers` | The numbers; wins over `line_numbers`. Without them the gutter keeps a narrow strip for the change bars |
 | `gutter.folds` | The `+` of a folded line (the `...` after its text stays) |
-| `gutter.runnables` | The triangle of a test or `main` that can be run; hidden, it cannot be clicked either |
+| `gutter.runnables` | The triangle of a test or `main` that can be run, green or red once a test run said how it went; hidden, it cannot be clicked either (Run > Run at Cursor still runs it) |
 | `gutter.min_line_number_digits` | The gutter is at least this many digits wide, so it does not widen as a file grows |
 | `git.git_gutter` | `"hide"` removes the bars of lines changed since the last commit |
 
@@ -133,9 +144,11 @@ zoom the image instead (see [Previews](previews.md)). Fonts themselves are set i
   and the name turns yellow when the file changed or vanished on disk. By default the cross
   shows under the pointer, with a light square behind it when the pointer is on the cross
   itself; on a tab with unsaved changes it takes the place of the dot. The line under the bar
-  stops at the active tab, which opens onto its text. A pane with no tab shows Find a File,
-  New File, Open a File and Command Palette in its middle, with their keys; a click on one
-  runs it. Markdown and SVG
+  stops at the active tab, which opens onto its text. A pane with no tab shows in its middle
+  Wye's logo, Find a File, New File, Open a File, Find in Project, New Agent Thread, Terminal
+  and Command Palette with their keys, and under Recent the last five projects opened (but
+  this one), with their folders; a click on a row runs it or opens the project. What does not
+  fit leaves out the projects first, then the logo. Markdown and SVG
   files have an eye button at the right end of the bar (see [Previews](previews.md)). Setting
   `show_tab_bar` (or `tab_bar.show`) hides the bar, and `tab_icons` (on by default)
   puts file icons in the tabs.
@@ -208,7 +221,7 @@ Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_tex
 | --- | --- |
 | Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, the Containers tab, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
 | Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes. Cut with an ellipsis when it does not fit |
-| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; CPU and memory; the frame-time meter |
+| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; telemetry (`Input` and its time); CPU and memory; the frame-time meter. These last three keep the width of their widest usual reading, so they and the items left of them do not move as the numbers change |
 
 For an image, the right side shows its size in points, its size on disk and the zoom.
 
@@ -237,8 +250,39 @@ The right end of the status bar has two small meters: Wye's CPU and memory, and 
 taken by each frame. Left of them, while `telemetry` is on, is the Telemetry button: see
 [Telemetry](telemetry.md). A click on either opens a panel with the last two minutes in four charts:
 frame time (with the 8 ms budget line), frames drawn per second, CPU (as a percentage of one
-core, so it can pass 100%) and memory. Programs Wye started, such as language servers and
-terminals, are not counted. Escape, or a click elsewhere, closes it.
+core, so it can pass 100%) and memory. Those charts are Wye's own: programs it started, such as
+language servers and terminals, are not counted in them. Escape, or a click elsewhere, closes it.
+
+Under the charts, **CPU by part** says who used the processor over the last two seconds, the
+largest first, each with a bar and its share of one core (up to ten rows):
+
+| Part | What it is |
+| --- | --- |
+| Drawing | Wye's main thread drawing frames |
+| Main thread | The rest of the main thread's work: keys, mouse, messages from servers, the agent |
+| Syntax, Project search, Git, Project scan, Review, Images, Agent, Language servers | Background jobs, by what they are for |
+| Other threads | Wye's other threads: file watching, the network, servers' pipes, the database |
+| A program's name, marked `program` | A program Wye started, with everything it started in turn: a language server by its name, `Claude Agent`, `Edit predictions` (llama-server, also when another window started it), `Voice input`, `Terminal` or a task's name, `MCP: name`, `Debug adapter`, `SSH tunnel`; others by their program's name |
+
+Its header adds them up: Wye's own and the programs it started.
+
+Beside it, **Memory by part** says what holds memory now, the largest first (up to ten rows).
+A value marked `≈` is an estimate, counted from what the part holds rather than measured:
+
+| Part | What it is |
+| --- | --- |
+| Documents | ≈ The open files: their text, text an edit removed (kept for undo and for collaborators), their undo history |
+| Syntax | The syntax trees, the parsers and the compiled queries: every byte tree-sitter asks for is counted |
+| Images | ≈ Pictures shown in a tab, as decoded pixels |
+| Terminals | ≈ The terminals in the dock: their screens and scrollback |
+| Fonts | ≈ The glyph atlases: the image in memory and its copy on the graphics card |
+| Agent | ≈ The agent's threads: their conversations and the rows laid out from them |
+| Other | ≈ What Wye's memory holds beyond the parts above: the program itself, its libraries, the file tree, language server data, allocator overhead |
+| A program's name, marked `program` | A program Wye started, with everything it started in turn, as for the CPU; measured by the system (its footprint on macOS, resident memory on Linux) |
+
+Its header gives Wye's memory, as the RAM meter shows it, and that of the programs it started,
+which the meter does not count. Both breakdowns are measured only while the panel is open, so
+they show "Measuring…" for a moment after it opens.
 
 ## Settings
 
@@ -281,6 +325,8 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     // false means "none". Default: "none".
     "show_whitespace": "none",
     "inlay_hints": false,              // from language servers; default: false
+    "document_highlights": true,       // uses of the name at the cursor; default: true
+    "code_lens": true,                 // a server's notes after a line; default: true
     "breadcrumbs": true,               // path and symbols under the tab bar; default: true
     "sticky_scroll": true,             // scope headers stay at the top; default: true
     "show_tab_bar": true,              // default: true
@@ -317,7 +363,8 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
                                        // afterwards the session keeps the size you dragged to.
     "sidebar_position": "left",        // "left" or "right"; default: "left"
     // Where each panel goes: "left", "right", "top" or "bottom" ("up" and "down" work too).
-    // A panel left out follows "sidebar_position"; the terminal goes to the bottom.
+    // A panel left out, or "default", follows "sidebar_position"; the terminal goes to the
+    // bottom.
     "panel_positions": {
         "files": "left",
         "git": "left",

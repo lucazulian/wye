@@ -43,6 +43,16 @@
       }
     },
     {
+      "name": "coverage",
+      "displayName": "Debug with clang's coverage instrumentation, for make coverage",
+      "generator": "Ninja",
+      "binaryDir": "build/coverage",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "Debug",
+        "WYE_COVERAGE": "ON"
+      }
+    },
+    {
       "name": "fuzz",
       "displayName": "libFuzzer + ASan + UBSan (upstream clang)",
       "generator": "Ninja",

@@ -72,11 +72,10 @@ Str control_socket_path(Arena *arena, Str root, bool make) {
     usize n = strlen(base);
     while (n > 1 && base[n - 1] == '/') n--;
     Str dir = str_fmt(arena, "%.*s/wye-%u", (int)n, base, (unsigned)getuid());
-    if (make) {
-        char *d = str_cstr(arena, dir);
-        mkdir(d, 0700);
-        chmod(d, 0700);
-    }
+    // In a shared /tmp anybody can make the folder first, and then owns what is in it.
+    char *d = str_cstr(arena, dir);
+    struct stat st;
+    if (!os_private_dir(d, make) && (make || lstat(d, &st) == 0)) return S("");
     return str_fmt(arena, "%.*s/%016llx.sock", STR_ARG(dir), (unsigned long long)str_hash(root));
 }
 
@@ -115,9 +114,9 @@ static void *watch(void *arg) {
         fds[n++] = (struct pollfd){.fd = s->listen_fd, .events = POLLIN};
         for (u32 i = 0; i < CONTROL_CLIENTS_MAX; i++)
             if (s->clients[i].fd >= 0)
-                fds[n++] =
-                    (struct pollfd){.fd = s->clients[i].fd,
-                                    .events = POLLIN | (atomic_load(&s->clients[i].writing) ? POLLOUT : 0)};
+                fds[n++] = (struct pollfd){
+                    .fd = s->clients[i].fd,
+                    .events = POLLIN | (atomic_load(&s->clients[i].writing) ? POLLOUT : 0)};
         pthread_mutex_unlock(&s->lock);
         int r = poll(fds, n, 100);
         if (r > 0 && !atomic_load(&s->stop)) {
@@ -188,7 +187,8 @@ static Client *client_of(const ControlServer *s, u32 ref) {
     u32 i = ref & 0xff;
     if (i >= CONTROL_CLIENTS_MAX) return NULL;
     Client *c = (Client *)&s->clients[i];
-    return c->fd >= 0 && c->generation == ref >> 8 ? c : NULL;
+    // A reference keeps the low 24 bits of the generation: compared as kept.
+    return c->fd >= 0 && (c->generation & 0xffffff) == ref >> 8 ? c : NULL;
 }
 
 bool control_client_alive(const ControlServer *s, u32 client) {
@@ -279,6 +279,9 @@ u32 control_poll(ControlServer *s, Arena *arena, ControlRequest **out) {
             ssize_t n = read(c->fd, buf, sizeof buf);
             if (n > 0) {
                 array_append(&c->in, buf, (usize)n);
+                // A client that never stops writing is not read for ever: past the longest
+                // line there is enough to answer, or to refuse below.
+                if (c->in.len > CONTROL_LINE_MAX) break;
                 continue;
             }
             gone = n == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR);
@@ -316,7 +319,7 @@ u32 control_poll(ControlServer *s, Arena *arena, ControlRequest **out) {
         if (gone && c->fd >= 0) drop(s, c);
     }
     ControlRequest *list = arena_alloc_n(arena, ControlRequest, got.len + 1);
-    memcpy(list, got.items, got.len * sizeof *list);
+    if (got.len) memcpy(list, got.items, got.len * sizeof *list);
     u32 n = (u32)got.len;
     array_free(&got);
     *out = list;

@@ -1924,3 +1924,15 @@ TEST(docker_demo_topology) {
     docker_engine_free(e);
     fake_stop(&f);
 }
+
+// A name the engine gives goes on a command line: one that begins with a dash would be read
+// as an option of docker, whatever the quoting.
+TEST(docker_names_that_read_as_options_are_refused) {
+    CHECK(docker_argument_ok(S("backend")));
+    CHECK(docker_argument_ok(S("shop-backend-1")));
+    CHECK(docker_argument_ok(S("4f2a9c")));
+    CHECK(!docker_argument_ok(S("")));
+    CHECK(!docker_argument_ok(S("--privileged")));
+    CHECK(!docker_argument_ok(S("-v/:/host")));
+    CHECK(!docker_argument_ok(S("a\nb")));
+}

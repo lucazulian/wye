@@ -283,6 +283,24 @@ TEST(editor_toggle_block_comment) {
     buf_free(b);
 }
 
+// A NUL byte is text like any other: lines that hold one are moved, copied and wrapped whole.
+TEST(editor_lines_with_a_nul_byte_stay_whole) {
+    Buffer *b = buf_new(1, S("ab\0cd\nxyz\n"));
+    Editor *ed = editor_new(b);
+    ArenaMark scratch = scratch_begin(NULL);
+    editor_set_cursor(ed, 1);
+    editor_move_lines(ed, true);
+    CHECK_STR(rope_to_str(buf_text(b), scratch.arena), S("xyz\nab\0cd\n"));
+    editor_duplicate_lines(ed, true);
+    CHECK_STR(rope_to_str(buf_text(b), scratch.arena), S("xyz\nab\0cd\nab\0cd\n"));
+    editor_select(ed, 4, 9); // the first "ab\0cd"
+    editor_type(ed, S("("));
+    CHECK_STR(rope_to_str(buf_text(b), scratch.arena), S("xyz\n(ab\0cd)\nab\0cd\n"));
+    scratch_end(scratch);
+    editor_free(ed);
+    buf_free(b);
+}
+
 TEST(editor_move_lines) {
     Buffer *b;
     Editor *ed = make("a\nbb\nccc\nd\n", &b);

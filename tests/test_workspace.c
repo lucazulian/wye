@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <sys/stat.h>
+#include <math.h>
 #include <unistd.h>
 
 static bool rect_is(RectF r, f32 x, f32 y, f32 w, f32 h) {
@@ -418,6 +419,46 @@ TEST(config_containers_settings) {
     arena_free(a);
 }
 
+TEST(config_http_client_and_remote_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.http_client.timeout_ms, 30000);
+    CHECK_EQ(s.http_client.max_response_mb, 16);
+    CHECK_EQ(s.http_client.environment[0], 0);
+    CHECK_STR(str_from_cstr(s.remote.ssh), S("ssh"));
+    CHECK_STR(str_from_cstr(s.remote.docker), S("docker"));
+    CHECK_STR(str_from_cstr(s.remote.host_command), S("wye-host"));
+    CHECK(s.remote.servers);
+    CHECK(settings_load(&s,
+                        S("{\"http_client\": {\"timeout_ms\": 5, \"max_response_mb\": 4096, "
+                          "\"environment\": \" dev \"}, \"remote\": {\"ssh\": "
+                          "\"/opt/bin/ssh\", \"docker\": \"podman\", \"host_command\": "
+                          "\"~/bin/wye-host\", \"servers\": false}}"),
+                        a, &err));
+    CHECK_EQ(s.http_client.timeout_ms, 1000);      // clamped
+    CHECK_EQ(s.http_client.max_response_mb, 1024); // clamped
+    CHECK_STR(str_from_cstr(s.http_client.environment), S("dev"));
+    CHECK_STR(str_from_cstr(s.remote.ssh), S("/opt/bin/ssh"));
+    CHECK_STR(str_from_cstr(s.remote.docker), S("podman"));
+    CHECK_STR(str_from_cstr(s.remote.host_command), S("~/bin/wye-host"));
+    CHECK(!s.remote.servers);
+    // An empty program, one that reads as an option, or one of the wrong type keeps the
+    // previous value.
+    CHECK(settings_load(&s,
+                        S("{\"remote\": {\"ssh\": \"\", \"docker\": \"-oops\", "
+                          "\"host_command\": 3}, \"http_client\": {\"timeout_ms\": 9999999}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.remote.ssh), S("/opt/bin/ssh"));
+    CHECK_STR(str_from_cstr(s.remote.docker), S("podman"));
+    CHECK_STR(str_from_cstr(s.remote.host_command), S("~/bin/wye-host"));
+    CHECK_EQ(s.http_client.timeout_ms, 600000);
+    CHECK(settings_load(&s, S("{\"http_client\": {\"environment\": \"\"}}"), a, &err));
+    CHECK_EQ(s.http_client.environment[0], 0);
+    arena_free(a);
+}
+
 TEST(config_keystrokes_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -510,6 +551,57 @@ TEST(config_settings_control_socket) {
     CHECK(!s.control_socket);
     CHECK(settings_load(&s, S("{\"control_socket\": \"yes\"}"), a, &err));
     CHECK(!s.control_socket); // not a boolean: the value before stays
+    arena_free(a);
+}
+
+TEST(config_settings_language_server_extras) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.document_highlights && s.code_lens && s.format_on_type);
+    CHECK(settings_load(&s,
+                        S("{\"document_highlights\": false, \"code_lens\": false, "
+                          "\"format_on_type\": false}"),
+                        a, &err));
+    CHECK(!s.document_highlights && !s.code_lens && !s.format_on_type);
+    CHECK(settings_load(&s, S("{\"code_lens\": 1}"), a, &err));
+    CHECK(!s.code_lens); // not a boolean: the value before stays
+    arena_free(a);
+}
+
+TEST(config_settings_extension_registry) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(!s.extension_registry[0]);
+    CHECK(settings_load(&s, S("{\"extension_registry\": \"https://r.org/index.json\"}"), a, &err));
+    CHECK(!strcmp(s.extension_registry, "https://r.org/index.json"));
+    CHECK(settings_load(&s, S("{\"extension_registry\": 3}"), a, &err));
+    CHECK(!strcmp(s.extension_registry, "https://r.org/index.json")); // not a string: kept
+    CHECK(settings_load(&s, S("{\"extension_registry\": \"\"}"), a, &err));
+    CHECK(!s.extension_registry[0]);
+    arena_free(a);
+}
+
+TEST(config_settings_spell_check) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.spell.enabled && !s.spell.names && s.spell.dictionary_count == 0);
+    CHECK(settings_load(&s, S("{\"spell_check\": false}"), a, &err));
+    CHECK(!s.spell.enabled);
+    CHECK(settings_load(&s,
+                        S("{\"spell_check\": {\"enabled\": true, \"names\": true, "
+                          "\"dictionaries\": [\"words.txt\", \"\", 3, \"~/en.dic\", \"a\", "
+                          "\"b\", \"c\", \"d\", \"e\", \"f\", \"g\"]}}"),
+                        a, &err));
+    CHECK(s.spell.enabled && s.spell.names);
+    CHECK_EQ(s.spell.dictionary_count, SPELL_DICTIONARIES_MAX);
+    CHECK(!strcmp(s.spell.dictionaries[0], "words.txt"));
+    CHECK(!strcmp(s.spell.dictionaries[1], "~/en.dic"));
     arena_free(a);
 }
 
@@ -685,6 +777,147 @@ TEST(config_theme_derived) {
     arena_free(a);
 }
 
+// WCAG's relative luminance of a 0xRRGGBBAA color, opacity left out.
+static double theme_luminance(u32 c) {
+    double v[3];
+    for (int i = 0; i < 3; i++) {
+        double x = ((c >> (24 - 8 * i)) & 0xff) / 255.0;
+        v[i] = x <= 0.03928 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4);
+    }
+    return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2];
+}
+
+static double theme_contrast(u32 a, u32 b) {
+    double la = theme_luminance(a), lb = theme_luminance(b);
+    return (MAX(la, lb) + 0.05) / (MIN(la, lb) + 0.05);
+}
+
+// The themes modelled on tuicr's: each one is found by its name, the names are distinct, and
+// every one is readable and as light or dark as its name says.
+TEST(config_theme_builtins) {
+    static const char *const expected[] = {"wye-dark",
+                                           "wye-light",
+                                           "tuicr-dark",
+                                           "tuicr-light",
+                                           "ayu-light",
+                                           "ayu-mirage",
+                                           "onedark",
+                                           "github-light",
+                                           "github-dark",
+                                           "github-dark-colorblind",
+                                           "catppuccin-latte",
+                                           "catppuccin-frappe",
+                                           "catppuccin-macchiato",
+                                           "catppuccin-mocha",
+                                           "gruvbox-dark",
+                                           "gruvbox-light",
+                                           "nord-dark",
+                                           "nord-light",
+                                           "nord-dark-high-contrast",
+                                           "nord-light-high-contrast",
+                                           "solarized-light",
+                                           "solarized-dark",
+                                           "tokyo-night-storm",
+                                           "tokyo-night-day",
+                                           "everforest-dark",
+                                           "everforest-light"};
+    u32 count = 0;
+    while (theme_builtin_name(count)) count++;
+    CHECK_EQ(count, ARRAY_LEN(expected));
+    for (u32 i = 0; i < count && i < ARRAY_LEN(expected); i++)
+        CHECK_STR(str_from_cstr(theme_builtin_name(i)), str_from_cstr(expected[i]));
+    for (u32 i = 0; i < count; i++) {
+        Str name = str_from_cstr(theme_builtin_name(i));
+        for (u32 j = i + 1; j < count; j++)
+            CHECK(!str_eq(name, str_from_cstr(theme_builtin_name(j))));
+        ThemeSpec t;
+        CHECK(theme_builtin(&t, name));
+        CHECK_STR(str_from_cstr(t.name), name);
+        u32 bg = t.colors[THEME_background];
+        bool light = str_ends_with(name, S("light")) || str_eq(name, S("tokyo-night-day")) ||
+                     str_eq(name, S("catppuccin-latte")) ||
+                     str_eq(name, S("nord-light-high-contrast"));
+        CHECK(theme_luminance(bg) > 0.5 == light);
+        // WCAG AA for the text; secondary text and comments quieter, but visible.
+        CHECK(theme_contrast(t.colors[THEME_text], bg) >= 4.4);
+        CHECK(theme_contrast(t.colors[THEME_dim], bg) >= 2.4);
+        CHECK(theme_contrast(t.colors[THEME_syn_comment], bg) >= 2.0);
+        CHECK(theme_contrast(t.colors[THEME_syn_keyword], bg) >= 2.0);
+        // Every color has a value, and those drawn over text let it show through.
+        for (u32 k = 0; k < THEME_COLOR_COUNT; k++) CHECK(t.colors[k] & 0xff);
+        CHECK_EQ(bg & 0xff, 0xffu);
+        CHECK_EQ(t.colors[THEME_text] & 0xff, 0xffu);
+        CHECK((t.colors[THEME_selection] & 0xff) < 0xff);
+        CHECK((t.colors[THEME_find_match] & 0xff) < 0xff);
+        CHECK((t.colors[THEME_line_highlight] & 0xff) < 0xff);
+        // Derived colors follow, as in wye-dark.
+        CHECK_EQ(t.colors[THEME_tab_bar], t.colors[THEME_tab_inactive]);
+        CHECK_EQ(t.colors[THEME_terminal_ansi_magenta], t.colors[THEME_syn_keyword]);
+        CHECK(!t.named[THEME_tab_bar]);
+        CHECK(t.named[THEME_background]);
+    }
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("catppuccin-mocha")));
+    CHECK_EQ(t.colors[THEME_background], 0x1e1e2effu);
+    CHECK_EQ(t.colors[THEME_syn_keyword], 0xcba6f7ffu);
+    CHECK_EQ(t.colors[THEME_accent], 0x89b4faffu);
+    CHECK(theme_builtin(&t, S("gruvbox-light")));
+    CHECK_EQ(t.colors[THEME_background], 0xf9f5d7ffu);
+    CHECK_EQ(t.colors[THEME_bad], 0x9d0006ffu);
+    // Colors drawn over others keep the palette's hue at a set opacity, lighter on a dark
+    // background than on a light one.
+    static const struct {
+        const char *theme;
+        u32 color, value;
+    } translucent[] = {
+        {"catppuccin-mocha", THEME_scrollbar, 0x7f849c4c},
+        {"catppuccin-mocha", THEME_selection, 0x89b4fa3d},
+        {"catppuccin-mocha", THEME_line_highlight, 0x313244bf},
+        {"catppuccin-mocha", THEME_find_match, 0x5f5854b3},
+        {"catppuccin-mocha", THEME_find_current, 0xfab38766},
+        {"catppuccin-mocha", THEME_bracket, 0x7f849c40},
+        {"catppuccin-mocha", THEME_prediction_added, 0xa6e3a140},
+        {"catppuccin-mocha", THEME_prediction_removed, 0xf38ba840},
+        {"catppuccin-mocha", THEME_diff_word_added, 0xa6e3a159},
+        {"catppuccin-mocha", THEME_diff_word_removed, 0xf38ba859},
+        {"catppuccin-mocha", THEME_graph_dot, 0xffffff17},
+        {"catppuccin-latte", THEME_scrollbar, 0x8c8fa159},
+        {"catppuccin-latte", THEME_selection, 0x1e66f540},
+        {"catppuccin-latte", THEME_line_highlight, 0xccd0dab3},
+        {"catppuccin-latte", THEME_find_match, 0xead3b4b3},
+        {"catppuccin-latte", THEME_find_current, 0xfe640b80},
+        {"catppuccin-latte", THEME_diff_word_added, 0x40a02b4d},
+        {"catppuccin-latte", THEME_diff_word_removed, 0xd20f394d},
+        {"catppuccin-latte", THEME_graph_dot, 0x0000001f},
+    };
+    for (usize i = 0; i < ARRAY_LEN(translucent); i++) {
+        CHECK(theme_builtin(&t, str_from_cstr(translucent[i].theme)));
+        CHECK_EQ(t.colors[translucent[i].color], translucent[i].value);
+    }
+    // Names are exact.
+    CHECK(!theme_builtin(&t, S("Catppuccin-Mocha")));
+    CHECK(!theme_builtin(&t, S("catppuccin")));
+    CHECK(!theme_builtin(&t, S("")));
+}
+
+// theme_overrides by name work for the new themes as for wye-dark.
+TEST(config_theme_builtin_overrides) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("nord-dark")));
+    JsonValue *over = json_parse(
+        a, S("{\"nord-dark\": {\"accent\": \"#123456\"}, \"wye-dark\": {\"text\": \"#fff\"}}"),
+        NULL);
+    u32 text = t.colors[THEME_text];
+    CHECK(theme_apply_overrides(&t, over, S("nord-dark"), a, &err));
+    theme_resolve(&t);
+    CHECK_EQ(t.colors[THEME_accent], 0x123456ffu);
+    CHECK_EQ(t.colors[THEME_tab_indicator], 0x123456ffu);
+    CHECK_EQ(t.colors[THEME_text], text);
+    arena_free(a);
+}
+
 TEST(config_settings_review) {
     Arena *a = arena_new(0);
     Str err = {0};
@@ -849,6 +1082,17 @@ TEST(config_settings_keymap_theme) {
     CHECK_STR(str_from_cstr(km.items[2].context), S(""));
     CHECK(!keymap_load(&km, S("{}"), a, &err));
     array_free(&km);
+    // A key, a context or an action too long for its field is left out, not cut: an action
+    // cut short is another action ("open-project:" with the start of a path).
+    km = (Keymap){0};
+    CHECK(keymap_load(&km,
+                      S("[ {\"bindings\": {\"cmd-1\": "
+                        "\"open-project:/Users/someone/projects/a-client/the-backend\", "
+                        "\"cmd-2\": \"save\"}} ]"),
+                      a, &err));
+    CHECK_EQ(km.len, 1);
+    if (km.len == 1) CHECK_STR(str_from_cstr(km.items[0].keys), S("cmd-2"));
+    array_free(&km);
 
     ThemeSpec t;
     CHECK(theme_builtin(&t, S("wye-dark")));
@@ -921,6 +1165,26 @@ TEST(config_settings_keymap_theme) {
     CHECK_STR(str_from_cstr(look.font), S("JetBrains Mono"));
     CHECK_STR(str_from_cstr(look.font_fallbacks[0]), S("Noto Sans"));
     CHECK_STR(str_from_cstr(look.font_features), S("ss01=1,calt=0,liga=0,dlig=0"));
+    // Features past the room there is are left out whole, never cut inside a number.
+    {
+        ByteBuf json = {0};
+        array_append(&json, "{\"font_features\": {", 19);
+        for (int i = 0; i < 40; i++) {
+            char one[48];
+            // The first two are longer, so that one starts 17 bytes before the end.
+            int len = snprintf(one, sizeof one, "%s\"c%03d\": 1000000000000%s", i ? "," : "", i,
+                               i < 2 ? "000000" : "");
+            array_append(&json, one, (usize)len);
+        }
+        array_append(&json, "}}", 2);
+        Settings many;
+        settings_default(&many);
+        CHECK(settings_load(&many, (Str){(const char *)json.items, json.len}, a, &err));
+        usize len = strlen(many.font_features);
+        CHECK(len > 100 && len >= 13);
+        if (len >= 13) CHECK_STR(str_from_cstr(many.font_features + len - 13), S("1000000000000"));
+        array_free(&json);
+    }
     CHECK(look.line_height == 1.6f && look.ui_font_size == 12);
     CHECK_STR(str_from_cstr(look.ui_font), S("Inter"));
     CHECK(look.cursor_shape == CURSOR_BLOCK && !look.cursor_blink);
@@ -964,5 +1228,219 @@ TEST(config_settings_keymap_theme) {
     Str p1 = config_session_path(a, S("/a/b")), p2 = config_session_path(a, S("/a/c"));
     CHECK(str_starts_with(p1, S("/tmp/wye-cfg/sessions/")) && !str_eq(p1, p2));
     unsetenv("WYE_CONFIG_DIR");
+    arena_free(a);
+}
+
+// The settings as settings_write gives them, in an object of their own.
+static Str settings_text(Arena *a, const Settings *s) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer_pretty(&out, 4);
+    json_begin_object(&w);
+    settings_write(&w, s);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+TEST(config_settings_write_reads_back_the_example) {
+    Arena *a = arena_new(0);
+    Str json, err = {0};
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    Settings first, second;
+    settings_default(&first);
+    CHECK(settings_load(&first, json, a, &err));
+    Str text = settings_text(a, &first);
+    settings_default(&second);
+    CHECK(settings_load(&second, text, a, &err));
+    CHECK(memcmp(&first, &second, sizeof first) == 0);
+    CHECK_STR(settings_text(a, &second), text);
+    arena_free(a);
+}
+
+TEST(config_settings_write_defaults_put_everything_back) {
+    Arena *a = arena_new(0);
+    Str json, err = {0};
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    Settings d, s;
+    settings_default(&d);
+    settings_default(&s);
+    CHECK(settings_load(&s, json, a, &err));
+    // And what the example leaves at its default: a theme by mode, panels moved, sizes.
+    CHECK(settings_load(&s,
+                        S("{\"theme\": {\"mode\": \"dark\"}, \"ui_font_size\": 20,"
+                          " \"panel_positions\": {\"terminal\": \"top\"},"
+                          " \"git\": {\"git_gutter\": \"hide\"},"
+                          " \"scrollbar\": {\"show\": \"never\"},"
+                          " \"line_height\": \"compact\", \"wrap_guides\": [72]}"),
+                        a, &err));
+    Str defaults = settings_text(a, &d);
+    CHECK(!str_eq(settings_text(a, &s), defaults));
+    CHECK(settings_load(&s, defaults, a, &err));
+    CHECK_STR(settings_text(a, &s), defaults);
+    CHECK_EQ(s.theme_mode, THEME_MODE_FIXED);
+    CHECK_EQ(s.panel_dock[PANEL_TERMINAL], DOCK_DEFAULT);
+    CHECK(s.ui_font_size == 0 && s.line_height == 0 && s.wrap_guide_count == 0);
+    CHECK(s.git_gutter && s.scrollbar_show == SCROLLBAR_AUTO);
+    arena_free(a);
+}
+
+// The keys of settings.json that other modules read and write.
+static const char *const k_other_settings[] = {
+    "languages", "theme_overrides",  "lsp",         "collab", "ai",          "inline_completions",
+    "voice",     "edit_predictions", "mcp_servers", "agents", "data_sources"};
+
+static bool other_settings_key(Str key) {
+    for (usize i = 0; i < ARRAY_LEN(k_other_settings); i++)
+        if (str_eq(key, str_from_cstr(k_other_settings[i]))) return true;
+    return false;
+}
+
+// Every key of `want` is in `have`, at any depth, but under an object `have` writes empty: a
+// map of names the person chooses.
+static bool keys_present(Arena *a, const JsonValue *want, const JsonValue *have, Str path) {
+    if (want->type != JSON_OBJECT || have->type != JSON_OBJECT || !have->member_count) return true;
+    bool ok = true;
+    for (u32 i = 0; i < want->member_count; i++) {
+        Str key = want->members[i].key;
+        Str at = path.len ? str_fmt(a, "%.*s.%.*s", STR_ARG(path), STR_ARG(key)) : key;
+        if (!path.len && other_settings_key(key)) continue;
+        const JsonValue *got = NULL;
+        for (u32 k = 0; k < have->member_count && !got; k++)
+            if (str_eq(have->members[k].key, key)) got = have->members[k].value;
+        if (!got) {
+            fprintf(stderr, "settings_write leaves out \"%.*s\"\n", STR_ARG(at));
+            ok = false;
+        } else if (!keys_present(a, want->members[i].value, got, at)) {
+            ok = false;
+        }
+    }
+    return ok;
+}
+
+TEST(config_settings_write_has_every_key_of_the_example) {
+    Arena *a = arena_new(0);
+    Str json, err = {0};
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    JsonValue *example = json_parse(a, json, &err);
+    Settings d;
+    settings_default(&d);
+    JsonValue *written = json_parse(a, settings_text(a, &d), &err);
+    CHECK(example && written);
+    if (example && written) CHECK(keys_present(a, example, written, S("")));
+    // And nothing the other modules own.
+    for (u32 i = 0; written && i < written->member_count; i++)
+        CHECK(!other_settings_key(written->members[i].key));
+    arena_free(a);
+}
+
+TEST(config_settings_write_default_values) {
+    Arena *a = arena_new(0);
+    Settings d;
+    settings_default(&d);
+    JsonValue *v = json_parse(a, settings_text(a, &d), NULL);
+    CHECK(v != NULL);
+    CHECK_EQ(json_int(json_get(v, "font_size"), 0), 13);
+    CHECK_STR(json_str(json_get(v, "line_height"), S("")), S("comfortable"));
+    CHECK(json_num(json_path(v, "cursor.width"), 0) == 1.5);
+    CHECK(json_num(json_path(v, "keystrokes.fade_duration"), 0) == 0.2);
+    CHECK_STR(json_str(json_path(v, "keystrokes.background"), S("")), S("#000000cc"));
+    CHECK_STR(json_str(json_path(v, "keystrokes.text"), S("")), S("#ffffff")); // opaque
+    CHECK_STR(json_str(json_path(v, "panel_positions.terminal"), S("")), S("default"));
+    CHECK_STR(json_str(json_get(v, "theme"), S("")), S("wye-dark"));
+    CHECK_EQ(json_get(v, "file_scan_exclusions")->item_count, 11);
+    CHECK_EQ(json_path(v, "containers.mask_env")->item_count, 8);
+    arena_free(a);
+}
+
+TEST(config_settings_ui_font_size_zero_follows_the_text) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(settings_load(&s, S("{\"ui_font_size\": 3}"), a, &err));
+    CHECK(s.ui_font_size == 6); // clamped
+    CHECK(settings_load(&s, S("{\"ui_font_size\": 0}"), a, &err));
+    CHECK(s.ui_font_size == 0);
+    CHECK(settings_load(&s, S("{\"panel_positions\": {\"git\": \"right\"}}"), a, &err));
+    CHECK_EQ(s.panel_dock[PANEL_GIT], DOCK_RIGHT);
+    CHECK(settings_load(&s, S("{\"panel_positions\": {\"git\": \"default\"}}"), a, &err));
+    CHECK_EQ(s.panel_dock[PANEL_GIT], DOCK_DEFAULT);
+    arena_free(a);
+}
+
+// A value that needs all nine digits of an f32 (the float just above 0.1) is written with them,
+// and one that needs few with few.
+TEST(config_settings_write_numbers_read_back_exactly) {
+    Arena *a = arena_new(0);
+    Settings first, second;
+    settings_default(&first);
+    Str err = {0};
+    CHECK(settings_load(
+        &first, S("{\"keystrokes\": {\"fade_delay\": 0.100000024, \"margin_x\": 0.1}}"), a, &err));
+    CHECK(first.keystrokes.fade_delay > 0.1f);
+    Str text = settings_text(a, &first);
+    CHECK(str_find(text, S("\"fade_delay\": 0.100000024")) != STR_NPOS);
+    CHECK(str_find(text, S("\"margin_x\": 0.1,")) != STR_NPOS);
+    settings_default(&second);
+    CHECK(settings_load(&second, text, a, &err));
+    CHECK(second.keystrokes.fade_delay == first.keystrokes.fade_delay);
+    CHECK(memcmp(&first, &second, sizeof first) == 0);
+    arena_free(a);
+}
+
+// A theme by mode is written as the object it was read from, with both of its themes.
+TEST(config_settings_write_theme_by_mode) {
+    Arena *a = arena_new(0);
+    const char *const modes[] = {"system", "light", "dark"};
+    for (usize i = 0; i < ARRAY_LEN(modes); i++) {
+        Settings first, second;
+        settings_default(&first);
+        Str err = {0};
+        CHECK(settings_load(&first,
+                            str_fmt(a,
+                                    "{\"theme\": {\"mode\": \"%s\", \"light\": \"paper\","
+                                    " \"dark\": \"night\"}}",
+                                    modes[i]),
+                            a, &err));
+        CHECK_EQ(first.theme_mode, THEME_MODE_SYSTEM + i);
+        Str text = settings_text(a, &first);
+        CHECK(str_find(text, str_fmt(a, "\"mode\": \"%s\"", modes[i])) != STR_NPOS);
+        settings_default(&second);
+        CHECK(settings_load(&second, text, a, &err));
+        CHECK(memcmp(&first, &second, sizeof first) == 0);
+        CHECK_STR(str_from_cstr(second.theme_light), S("paper"));
+        CHECK_STR(str_from_cstr(second.theme_dark), S("night"));
+    }
+    arena_free(a);
+}
+
+// Each value of the settings that take a name is written by its name, and read back.
+TEST(config_settings_write_names_read_back) {
+    Arena *a = arena_new(0);
+    const char *const cases[] = {
+        "{\"scrollbar\": {\"show\": \"never\"}}",
+        "{\"git\": {\"git_gutter\": \"hide\"}}",
+        "{\"tabs\": {\"close_button\": \"hidden\", \"close_position\": \"left\", "
+        "\"indicator\": \"none\"}}",
+        "{\"scroll_beyond_last_line\": \"vertical_scroll_margin\", "
+        "\"current_line_highlight\": \"gutter\", \"show_whitespace\": \"trailing\"}",
+        "{\"cursor\": \"hollow\", \"terminal\": {\"cursor_shape\": \"underline\"}, "
+        "\"sidebar_position\": \"right\", \"panel_positions\": {\"git\": \"bottom\"}}",
+        "{\"keystrokes\": {\"mode\": \"all\", \"position\": \"top-right\"}, "
+        "\"containers\": {\"actions\": \"project\"}}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        Settings d, first, second;
+        settings_default(&d);
+        settings_default(&first);
+        Str err = {0};
+        CHECK(settings_load(&first, str_from_cstr(cases[i]), a, &err));
+        Str text = settings_text(a, &first);
+        CHECK(!str_eq(text, settings_text(a, &d)));
+        settings_default(&second);
+        CHECK(settings_load(&second, text, a, &err));
+        CHECK(memcmp(&first, &second, sizeof first) == 0);
+    }
     arena_free(a);
 }

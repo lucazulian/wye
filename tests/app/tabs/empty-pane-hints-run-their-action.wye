@@ -11,4 +11,8 @@ key escape
 click hint new-file
 expect tabs *untitled
 expect focus editor
+key cmd-w
+click hint find-in-project
+expect tabs *Project Search
+expect focus project-find
 quit

@@ -116,7 +116,7 @@ static void load(App *app, Image *im) {
     ASSERT(job);
     job->app = app;
     job->path = strdup(im->path);
-    pool_submit(app->pool, image_work, job);
+    pool_submit_named(app->pool, "Images", image_work, job);
 }
 
 static Image *image_new(App *app, const char *path, bool from_text) {
@@ -159,7 +159,7 @@ const Image *image_get_text(App *app, const char *path, const Rope *text, u64 ve
         job->from_text = true;
         job->arena = arena_new(0);
         if (im->bytes <= IMAGE_MAX_BYTES) job->text = rope_to_str(text, job->arena);
-        pool_submit(app->pool, image_work, job);
+        pool_submit_named(app->pool, "Images", image_work, job);
     }
     return im;
 }

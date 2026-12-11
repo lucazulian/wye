@@ -1,0 +1,49 @@
+# The ▶ of Go tests: run one, see it fail, run the failures again, run another, the results.
+# Run with `make smoke-tests` (needs go); @DIR@ is the folder of the run.
+wait 300
+key cmd-p
+text math_test.go
+key enter
+wait 500
+expect runnables 5 TestAdd; 11 TestSub; 15 TestLater
+# a failing test: its failure opens beside, with its message
+action go-to-line
+text 11\n
+action run-at-cursor
+expect tests running
+wait-tests failed
+expect tests 0 passed, 1 failed, 0 skipped
+expect tab Test Failures
+expect-match status ^tests: 0 passed, 1 failed
+# only what failed, again
+action test-run-failed
+expect tests running
+wait-tests failed
+expect tests 0 passed, 1 failed, 0 skipped
+# a passing one, then a skipped one, from the menu
+key cmd-p
+text math_test.go
+key enter
+wait 200
+action go-to-line
+text 5\n
+menu Run > Run at Cursor
+wait-tests passed,
+expect tests 1 passed, 0 failed, 0 skipped
+action go-to-line
+text 15\n
+action run-at-cursor
+wait-tests skipped
+expect tests 0 passed, 0 failed, 1 skipped
+action test-run-again
+wait-tests skipped
+expect tests 0 passed, 0 failed, 1 skipped
+# the results, as a list that leads to the test
+action test-results
+expect picker Test results
+expect picker.items 1
+key enter
+wait 200
+expect cursor 16:1
+shot @DIR@/tests.bmp
+quit

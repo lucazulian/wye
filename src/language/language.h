@@ -116,6 +116,8 @@ const Language *registry_at(const LanguageRegistry *reg, u32 index);
 
 Str language_name(const Language *lang);
 LanguageSettings language_settings(const Language *lang);
+// What the language sets before the person's settings: its own tab width, tabs...
+LanguageSettings language_default_settings(const Language *lang);
 // False for languages that only carry settings (no grammar).
 bool language_has_grammar(const Language *lang);
 
@@ -134,6 +136,11 @@ typedef Array(OutlineItem) Outline;
 u32 outline_enclosing(const OutlineItem *items, usize count, u32 offset, u32 *out, u32 max);
 
 typedef struct Syntax Syntax;
+
+// Counts what tree-sitter allocates (trees, parsers, queries) from now on: called once, before
+// anything is parsed. syntax_memory is then the bytes it holds, from any thread; 0 without it.
+void syntax_count_memory(void);
+u64 syntax_memory(void);
 
 // lang may be NULL or grammarless: the Syntax then exists but answers nothing.
 // With a pool, parsing happens in the background on a snapshot of the text;
@@ -180,9 +187,13 @@ bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u3
 void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);
 
 // A row that can be run, from the language's runnables.scm: @item is where,
-// @name what, and (#set! run.command "...") how, with {name} in it.
+// @name what, @parent what contains it (a class; optional), and (#set! run.command "...")
+// how, with {name}, {parent}, {file} and {junit} in it. (#set! run.results "junit") says
+// what the run reports (workspace/test_results.h), and (#set! debug.config "{...}") how to
+// debug it instead, as a debug configuration in JSON with the same placeholders.
 typedef struct Runnable {
-    Str name, command; // arena-owned; the command is the template, not yet filled
+    Str name, parent, command; // arena-owned; the command is the template, not yet filled
+    Str results, debug;        // "" when the pattern says nothing
     u32 row;
 } Runnable;
 typedef Array(Runnable) Runnables;

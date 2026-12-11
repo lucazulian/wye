@@ -166,13 +166,14 @@ bool x25519(u8 out[32], const u8 scalar[32], const u8 point[32]) {
     fe_from_bytes(&x1, point);
     x3 = x1;
     u64 swap = 0;
+    // Outside the loop, to be wiped after it with the rest of the ladder.
+    Fe a, aa, b, bb, e, c, d, da, cb, t0;
     for (int t = 254; t >= 0; t--) {
         u64 bit = (k[t / 8] >> (t % 8)) & 1;
         swap ^= bit;
         fe_cswap(&x2, &x3, swap);
         fe_cswap(&z2, &z3, swap);
         swap = bit;
-        Fe a, aa, b, bb, e, c, d, da, cb, t0;
         fe_add(&a, &x2, &z2);
         fe_sq(&aa, &a);
         fe_sub(&b, &x2, &z2);
@@ -198,6 +199,9 @@ bool x25519(u8 out[32], const u8 scalar[32], const u8 point[32]) {
     fe_mul(&x2, &x2, &z2);
     fe_to_bytes(out, &x2);
     crypto_wipe(k, sizeof k);
+    // The ladder's state is the shared secret in another form: it goes with the scalar.
+    Fe *state[] = {&x2, &z2, &x3, &z3, &a, &aa, &b, &bb, &e, &c, &d, &da, &cb, &t0};
+    for (usize i = 0; i < ARRAY_LEN(state); i++) crypto_wipe(state[i], sizeof *state[i]);
     u8 zero[32] = {0};
     return !crypto_equal(out, zero, 32);
 }

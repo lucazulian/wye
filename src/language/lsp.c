@@ -30,6 +30,8 @@ typedef Array(char *) Strings;
 
 typedef struct ServerConfig {
     char *language;
+    bool extra;   // one of "additional_servers": beside the language's own server
+    u32 features; // FEATURE_ bits it is asked first for; 0: only what the others lack
     Strings argv;                  // without the final NULL
     char *init_options, *settings; // JSON, or NULL
     bool enabled;
@@ -54,6 +56,7 @@ static const struct {
     {"python", "pyright", false, NULL, NULL},
     {"typescript", "typescript", false, NULL, NULL},
     {"javascript", "typescript", false, NULL, NULL},
+    {"tsx", "typescript", false, NULL, NULL},
     {"bash", "bash-language-server", false, NULL, NULL},
     {"awk", "awk-language-server", false, NULL, NULL},
     {"elixir", "expert", true, NULL, NULL},
@@ -77,6 +80,9 @@ static const struct {
     {"cmake", "neocmakelsp", false, NULL, NULL},
     {"css", "css-language-server", false,
      "{\"css\":{\"validate\":true,\"lint\":{\"unknownAtRules\":\"ignore\"}}}", NULL}, // Tailwind's
+    {"scss", "css-language-server", false, "{\"scss\":{\"validate\":true}}", NULL},
+    {"less", "css-language-server", false, "{\"less\":{\"validate\":true}}", NULL},
+    {"html", "html-language-server", false, NULL, "{\"provideFormatter\":true}"},
     {"json", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
     {"jsonc", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
 };
@@ -111,8 +117,19 @@ typedef struct ParseJob {
     void *user;
 } ParseJob;
 
+// A pattern of files the server asked to be told about (workspace/didChangeWatchedFiles).
+typedef struct Watcher {
+    char *id;   // of its registration
+    char *glob; // matched against the path from base, or the absolute path when base is empty
+    char *base;
+    u8 kinds; // 1 created, 2 changed, 4 deleted
+} Watcher;
+
 typedef struct LspServer {
     LspManager *mgr;
+    char *root;      // the folder it was started in; NULL for the project's
+    bool folders_ok; // it takes workspace folders, and hears when they change
+    Array(Watcher) watchers;
     char *name;    // last part of the program's path
     char *command; // the whole command line: what tells servers apart
     Strings argv;
@@ -126,7 +143,6 @@ typedef struct LspServer {
     usize in_pos;
     ParseJob *parsing;
     Array(Pending) pending;
-    u64 next_id;
     Arena *caps_arena;
     const JsonValue *caps;
     bool utf8;
@@ -145,6 +161,10 @@ typedef struct VersionedSnapshot {
 
 struct LspDoc {
     LspServer *server;
+    // A file has one document per server: the first, the language's own, holds the others.
+    LspDoc *primary; // NULL for the language's own
+    Array(LspDoc *) extras;
+    u32 features; // of an extra: FEATURE_ bits it is asked first for
     char *path, *language;
     Buffer *buf;
     bool open; // the server has been told about it
@@ -176,6 +196,8 @@ typedef struct FileDiagnostics {
 struct LspManager {
     LspHost host;
     char *root, *log_dir, *data_dir;
+    Strings folders; // added to the project, absolute
+    u64 next_id;     // of requests, for every server
     bool allow_downloads, trusted;
     ThreadPool *pool;
     Array(ServerConfig) configs;
@@ -334,6 +356,7 @@ static void doc_send_open(LspDoc *doc) {
     if (!strcmp(id, "ocaml_interface")) id = "ocaml.interface";
     if (!strcmp(id, "lean")) id = "lean4";
     if (!strcmp(id, "gomod")) id = "go.mod";
+    if (!strcmp(id, "tsx")) id = "typescriptreact";
     write_member(&m.w, "languageId", id);
     json_key(&m.w, "version");
     json_write_int(&m.w, doc->version);
@@ -399,10 +422,151 @@ static void flush_all(LspManager *mgr) {
     for (usize i = 0; i < mgr->docs.len; i++) doc_flush(mgr->docs.items[i]);
 }
 
+// The language's own document of a file: the one the editor holds.
 static LspDoc *find_doc(const LspManager *mgr, Str path) {
     for (usize i = 0; i < mgr->docs.len; i++)
-        if (str_eq(str_from_cstr(mgr->docs.items[i]->path), path)) return mgr->docs.items[i];
+        if (!mgr->docs.items[i]->primary && str_eq(str_from_cstr(mgr->docs.items[i]->path), path))
+            return mgr->docs.items[i];
     return NULL;
+}
+
+// The document of a file that one server has.
+static LspDoc *find_doc_of(const LspManager *mgr, const LspServer *s, Str path) {
+    for (usize i = 0; i < mgr->docs.len; i++)
+        if (mgr->docs.items[i]->server == s &&
+            str_eq(str_from_cstr(mgr->docs.items[i]->path), path))
+            return mgr->docs.items[i];
+    return NULL;
+}
+
+// --- which server answers ------------------------------------------------------
+
+// What "features" names in the settings, and the capabilities each covers.
+static const struct {
+    const char *name, *capability;
+} k_features[] = {
+    {"completion", "completionProvider"},
+    {"hover", "hoverProvider"},
+    {"signature_help", "signatureHelpProvider"},
+    {"definition", "definitionProvider"},
+    {"type_definition", "typeDefinitionProvider"},
+    {"implementation", "implementationProvider"},
+    {"references", "referencesProvider"},
+    {"symbols", "documentSymbolProvider"},
+    {"rename", "renameProvider"},
+    {"formatting", "documentFormattingProvider"},
+    {"formatting", "documentRangeFormattingProvider"},
+    {"formatting", "documentOnTypeFormattingProvider"},
+    {"code_actions", "codeActionProvider"},
+    {"inlay_hints", "inlayHintProvider"},
+    {"semantic_tokens", "semanticTokensProvider"},
+    {"highlights", "documentHighlightProvider"},
+    {"code_lens", "codeLensProvider"},
+    {"links", "documentLinkProvider"},
+    {"folding", "foldingRangeProvider"},
+    {"selection", "selectionRangeProvider"},
+    {"hierarchy", "callHierarchyProvider"},
+    {"hierarchy", "typeHierarchyProvider"},
+};
+
+// The bit of a feature name, or of the feature a capability ("renameProvider.prepareProvider")
+// belongs to; 0 for none.
+static u32 feature_bit(Str name, bool capability) {
+    if (capability) {
+        usize dot = str_find_char(name, '.');
+        if (dot != STR_NPOS) name = str_sub(name, 0, dot);
+    }
+    for (usize i = 0; i < ARRAY_LEN(k_features); i++) {
+        if (!str_eq(name,
+                    str_from_cstr(capability ? k_features[i].capability : k_features[i].name)))
+            continue;
+        // Bits by name: the first row of a name gives it.
+        for (usize k = 0; k <= i; k++)
+            if (!strcmp(k_features[k].name, k_features[i].name)) return 1u << k;
+    }
+    return 0;
+}
+
+// The capability a request needs: what decides which server it goes to. NULL for requests
+// that go to the document they are made on.
+static const char *capability_of(const char *method) {
+    static const struct {
+        const char *method, *capability;
+    } k_methods[] = {
+        {"textDocument/completion", "completionProvider"},
+        {"completionItem/resolve", "completionProvider"},
+        {"textDocument/hover", "hoverProvider"},
+        {"textDocument/signatureHelp", "signatureHelpProvider"},
+        {"textDocument/definition", "definitionProvider"},
+        {"textDocument/typeDefinition", "typeDefinitionProvider"},
+        {"textDocument/implementation", "implementationProvider"},
+        {"textDocument/references", "referencesProvider"},
+        {"textDocument/documentSymbol", "documentSymbolProvider"},
+        {"textDocument/rename", "renameProvider"},
+        {"textDocument/prepareRename", "renameProvider"},
+        {"textDocument/formatting", "documentFormattingProvider"},
+        {"textDocument/rangeFormatting", "documentRangeFormattingProvider"},
+        {"textDocument/onTypeFormatting", "documentOnTypeFormattingProvider"},
+        {"textDocument/codeAction", "codeActionProvider"},
+        {"codeAction/resolve", "codeActionProvider"},
+        {"textDocument/inlayHint", "inlayHintProvider"},
+        {"textDocument/semanticTokens/full", "semanticTokensProvider"},
+        {"textDocument/documentHighlight", "documentHighlightProvider"},
+        {"textDocument/codeLens", "codeLensProvider"},
+        {"codeLens/resolve", "codeLensProvider"},
+        {"textDocument/documentLink", "documentLinkProvider"},
+        {"documentLink/resolve", "documentLinkProvider"},
+        {"textDocument/foldingRange", "foldingRangeProvider"},
+        {"textDocument/selectionRange", "selectionRangeProvider"},
+        {"textDocument/prepareCallHierarchy", "callHierarchyProvider"},
+        {"callHierarchy/incomingCalls", "callHierarchyProvider"},
+        {"callHierarchy/outgoingCalls", "callHierarchyProvider"},
+        {"textDocument/prepareTypeHierarchy", "typeHierarchyProvider"},
+        {"typeHierarchy/supertypes", "typeHierarchyProvider"},
+        {"typeHierarchy/subtypes", "typeHierarchyProvider"},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_methods); i++)
+        if (!strcmp(method, k_methods[i].method)) return k_methods[i].capability;
+    return NULL;
+}
+
+// Whether this document's own server offers something.
+static bool server_can(const LspDoc *doc, const char *capability) {
+    if (!doc || !doc->open || doc->server->state != SERVER_READY) return false;
+    const JsonValue *v = json_path(doc->server->caps, capability);
+    return v && v->type != JSON_NULL && !(v->type == JSON_BOOL && !v->boolean);
+}
+
+// The document, of a file's several, whose server answers for a capability: an extra server
+// asked first for its feature; else the language's own server if it can; else an extra server
+// that can, for what the others lack. A request made on an extra goes to it.
+static LspDoc *route(LspDoc *doc, const char *capability) {
+    if (!doc || doc->primary || !doc->extras.len || !capability) return doc;
+    u32 bit = feature_bit(str_from_cstr(capability), true);
+    for (usize i = 0; bit && i < doc->extras.len; i++) {
+        LspDoc *e = doc->extras.items[i];
+        if ((e->features & bit) && server_can(e, capability)) return e;
+    }
+    if (server_can(doc, capability)) return doc;
+    for (usize i = 0; i < doc->extras.len; i++) {
+        LspDoc *e = doc->extras.items[i];
+        if (!e->features && server_can(e, capability)) return e;
+    }
+    return doc;
+}
+
+// workspace/executeCommand goes to the server that lists the command.
+static LspDoc *route_command(LspDoc *doc, const JsonValue *params) {
+    if (!doc || doc->primary || !doc->extras.len) return doc;
+    Str command = json_str(json_get(params, "command"), S(""));
+    for (usize i = 0; i <= doc->extras.len; i++) {
+        LspDoc *d = i ? doc->extras.items[i - 1] : doc;
+        if (!server_can(d, "executeCommandProvider")) continue;
+        const JsonValue *list = json_path(d->server->caps, "executeCommandProvider.commands");
+        for (u32 k = 0; list && list->type == JSON_ARRAY && k < list->item_count; k++)
+            if (str_eq(json_str(list->items[k], S("")), command)) return d;
+    }
+    return doc;
 }
 
 // --- requests -----------------------------------------------------------------
@@ -445,7 +609,7 @@ Arena *lsp_reply_keep(LspReply *reply) {
 static bool request_begin(LspDoc *doc, const char *method, Message *m, u64 *id) {
     if (!doc || doc->server->state != SERVER_READY || !doc->open) return false;
     flush_all(doc->server->mgr);
-    *id = ++doc->server->next_id;
+    *id = ++doc->server->mgr->next_id; // unique across servers: a file may have several
     message_begin(m, method, *id);
     return true;
 }
@@ -479,6 +643,7 @@ u64 lsp_request_doc(LspDoc *doc, const char *method, LspExtra extra, LspCallback
                     u64 tag) {
     Message m;
     u64 id;
+    doc = route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
@@ -492,6 +657,7 @@ u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, 
                    void *user, u64 tag) {
     Message m;
     u64 id;
+    doc = route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
@@ -503,10 +669,30 @@ u64 lsp_request_at(LspDoc *doc, const char *method, u32 offset, LspExtra extra, 
     return request_end(doc, method, &m, id, fn, user, tag);
 }
 
+u64 lsp_request_on_type(LspDoc *doc, u32 offset, char ch, Str options, LspCallback fn, void *user,
+                        u64 tag) {
+    Message m;
+    u64 id;
+    doc = route(doc, "documentOnTypeFormattingProvider");
+    if (!request_begin(doc, "textDocument/onTypeFormatting", &m, &id)) return 0;
+    json_begin_object(&m.w);
+    begin_text_document(&m.w, doc);
+    json_end_object(&m.w);
+    json_key(&m.w, "position");
+    write_position(&m.w, buf_text(doc->buf), offset, doc->server->utf8);
+    json_key(&m.w, "ch");
+    json_write_str(&m.w, (Str){&ch, 1});
+    json_key(&m.w, "options");
+    json_write_raw(&m.w, options);
+    json_end_object(&m.w);
+    return request_end(doc, "textDocument/onTypeFormatting", &m, id, fn, user, tag);
+}
+
 u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspExtra extra,
                       LspCallback fn, void *user, u64 tag) {
     Message m;
     u64 id;
+    doc = route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
@@ -522,6 +708,8 @@ u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, 
                       void *user, u64 tag) {
     Message m;
     u64 id;
+    doc = !strcmp(method, "workspace/executeCommand") ? route_command(doc, params)
+                                                      : route(doc, capability_of(method));
     if (!request_begin(doc, method, &m, &id)) return 0;
     json_write_value(&m.w, params);
     return request_end(doc, method, &m, id, fn, user, tag);
@@ -529,9 +717,23 @@ u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, 
 
 void lsp_cancel(LspDoc *doc, u64 id) {
     if (!doc || !id) return;
+    // The request may have gone to another server of the file: ids are per server, so the
+    // pending entry of this document is the one.
+    LspDoc *top = doc->primary ? doc->primary : doc;
+    for (usize f = 0; f <= top->extras.len; f++) {
+        LspDoc *d = f ? top->extras.items[f - 1] : top;
+        LspServer *srv = d->server;
+        for (usize i = 0; i < srv->pending.len; i++)
+            if (srv->pending.items[i].id == id && srv->pending.items[i].doc == d) {
+                doc = d;
+                goto found;
+            }
+    }
+    return;
+found:;
     LspServer *s = doc->server;
     for (usize i = 0; i < s->pending.len; i++) {
-        if (s->pending.items[i].id != id) continue;
+        if (s->pending.items[i].id != id || s->pending.items[i].doc != doc) continue;
         pending_free(&s->pending.items[i]);
         array_remove(&s->pending, i);
         Message m;
@@ -553,9 +755,12 @@ static void file_diagnostics_clear(FileDiagnostics *f) {
     f->count = 0;
 }
 
-static FileDiagnostics *find_file(const LspManager *mgr, Str path) {
+// What one server reports about a file; each server of a file keeps its own.
+static FileDiagnostics *find_file(const LspManager *mgr, const LspServer *s, Str path) {
     for (usize i = 0; i < mgr->files.len; i++)
-        if (str_eq(str_from_cstr(mgr->files.items[i].path), path)) return &mgr->files.items[i];
+        if (mgr->files.items[i].server == s &&
+            str_eq(str_from_cstr(mgr->files.items[i].path), path))
+            return &mgr->files.items[i];
     return NULL;
 }
 
@@ -571,9 +776,9 @@ static int stored_cmp(const void *a_, const void *b_) {
 static void store_diagnostics(LspServer *s, Str path, const JsonValue *list,
                               const BufferSnapshot *snap, Arena **arena) {
     LspManager *mgr = s->mgr;
-    FileDiagnostics *f = find_file(mgr, path);
+    FileDiagnostics *f = find_file(mgr, s, path);
     if (!f) {
-        FileDiagnostics fresh = {.path = dup_str(path)};
+        FileDiagnostics fresh = {.path = dup_str(path), .server = s};
         array_push(&mgr->files, fresh);
         f = &array_last(&mgr->files);
     }
@@ -607,8 +812,7 @@ static void publish_diagnostics(LspServer *s, const JsonValue *params, Arena **a
     Str path = lsp_uri_to_path(*arena, json_str(json_get(params, "uri"), S("")));
     const JsonValue *list = json_get(params, "diagnostics");
     if (!path.len) return;
-    LspDoc *doc = find_doc(mgr, path);
-    if (doc && doc->server != s) return;
+    LspDoc *doc = find_doc_of(mgr, s, path);
     // Positions refer to the version they were computed for. A version too old
     // to be remembered will be followed by diagnostics for a newer one.
     const JsonValue *version = json_get(params, "version");
@@ -631,20 +835,41 @@ static LspDiagnostic resolve_diagnostic(const LspDoc *doc, const StoredDiagnosti
     return d;
 }
 
+static int diagnostic_cmp(const void *a_, const void *b_) {
+    const LspDiagnostic *a = a_, *b = b_;
+    if (a->start != b->start) return a->start < b->start ? -1 : 1;
+    return (int)a->severity - (int)b->severity;
+}
+
+// What every server reports about the file of a document, in text order.
 u32 lsp_diagnostics(const LspDoc *doc, Arena *arena, LspDiagnostic **out) {
-    const FileDiagnostics *f = doc ? find_file(doc->server->mgr, str_from_cstr(doc->path)) : NULL;
-    u32 n = f ? f->count : 0;
+    const LspManager *mgr = doc ? doc->server->mgr : NULL;
+    Str path = doc ? str_from_cstr(doc->path) : S("");
+    u32 n = 0;
+    for (usize i = 0; mgr && i < mgr->files.len; i++)
+        if (str_eq(str_from_cstr(mgr->files.items[i].path), path)) n += mgr->files.items[i].count;
     *out = arena_alloc_n(arena, LspDiagnostic, MAX(n, 1));
-    for (u32 i = 0; i < n; i++) (*out)[i] = resolve_diagnostic(doc, &f->items[i]);
-    return n;
+    u32 k = 0;
+    for (usize i = 0; mgr && i < mgr->files.len; i++) {
+        const FileDiagnostics *f = &mgr->files.items[i];
+        if (!str_eq(str_from_cstr(f->path), path)) continue;
+        for (u32 j = 0; j < f->count; j++) (*out)[k++] = resolve_diagnostic(doc, &f->items[j]);
+    }
+    if (k > 1) qsort(*out, k, sizeof **out, diagnostic_cmp);
+    return k;
 }
 
 void lsp_diagnostic_counts(const LspDoc *doc, u32 *errors, u32 *warnings) {
     *errors = *warnings = 0;
-    const FileDiagnostics *f = doc ? find_file(doc->server->mgr, str_from_cstr(doc->path)) : NULL;
-    for (u32 i = 0; f && i < f->count; i++) {
-        *errors += f->items[i].severity == LSP_ERROR;
-        *warnings += f->items[i].severity == LSP_WARNING;
+    const LspManager *mgr = doc ? doc->server->mgr : NULL;
+    Str path = doc ? str_from_cstr(doc->path) : S("");
+    for (usize i = 0; mgr && i < mgr->files.len; i++) {
+        const FileDiagnostics *f = &mgr->files.items[i];
+        if (!str_eq(str_from_cstr(f->path), path)) continue;
+        for (u32 k = 0; k < f->count; k++) {
+            *errors += f->items[k].severity == LSP_ERROR;
+            *warnings += f->items[k].severity == LSP_WARNING;
+        }
     }
 }
 
@@ -683,13 +908,15 @@ u32 lsp_problems(const LspManager *mgr, Arena *arena, LspProblem **out) {
 }
 
 u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag) {
+    doc = route(doc, "codeActionProvider");
     if (!doc) return 0;
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
     json_begin_object(&w);
     json_key(&w, "diagnostics");
     json_begin_array(&w);
-    const FileDiagnostics *f = find_file(doc->server->mgr, str_from_cstr(doc->path));
+    // The problems this server found: it knows what its own fixes are for.
+    const FileDiagnostics *f = find_file(doc->server->mgr, doc->server, str_from_cstr(doc->path));
     for (u32 i = 0; f && i < f->count; i++) {
         LspDiagnostic d = resolve_diagnostic(doc, &f->items[i]);
         if (d.start > end || d.end < start) continue;
@@ -724,7 +951,9 @@ static const char k_client_capabilities[] =
     "\"offsetEncoding\":[\"utf-8\",\"utf-16\"]," // clangd's older name for it
     "\"window\":{\"workDoneProgress\":true},"
     "\"workspace\":{\"applyEdit\":true,\"configuration\":true,\"workspaceFolders\":true,"
-    "\"workspaceEdit\":{\"documentChanges\":true}},"
+    "\"workspaceEdit\":{\"documentChanges\":true},"
+    "\"didChangeWatchedFiles\":{\"dynamicRegistration\":true,\"relativePatternSupport\":true},"
+    "\"fileOperations\":{\"willRename\":true,\"didRename\":true}},"
     "\"textDocument\":{"
     "\"synchronization\":{\"didSave\":true},"
     "\"publishDiagnostics\":{\"versionSupport\":true},"
@@ -742,7 +971,10 @@ static const char k_client_capabilities[] =
     "\"resolveSupport\":{\"properties\":[\"edit\"]},"
     "\"codeActionLiteralSupport\":{\"codeActionKind\":{\"valueSet\":"
     "[\"quickfix\",\"refactor\",\"source\"]}}},"
-    "\"rename\":{\"prepareSupport\":false},\"formatting\":{},"
+    "\"rename\":{\"prepareSupport\":true},\"formatting\":{},\"rangeFormatting\":{},"
+    "\"onTypeFormatting\":{},\"documentHighlight\":{},\"codeLens\":{},"
+    "\"documentLink\":{\"tooltipSupport\":true},\"foldingRange\":{\"lineFoldingOnly\":true},"
+    "\"selectionRange\":{},\"callHierarchy\":{},\"typeHierarchy\":{},"
     "\"inlayHint\":{},"
     "\"semanticTokens\":{\"requests\":{\"full\":true},\"formats\":[\"relative\"],"
     "\"tokenTypes\":[\"namespace\",\"type\",\"class\",\"enum\",\"interface\",\"struct\","
@@ -770,6 +1002,24 @@ static bool server_find(LspServer *s) {
     return false;
 }
 
+static void write_folder(JsonWriter *w, const char *path) {
+    json_begin_object(w);
+    json_key(w, "uri");
+    write_uri(w, path);
+    write_member(w, "name", path);
+    json_end_object(w);
+}
+
+// A server's workspace folders: the one it was started in; the project's server also has the
+// folders added to the project.
+static void write_folders(JsonWriter *w, const LspServer *s) {
+    json_begin_array(w);
+    write_folder(w, s->root ? s->root : s->mgr->root);
+    for (usize i = 0; !s->root && i < s->mgr->folders.len; i++)
+        write_folder(w, s->mgr->folders.items[i]);
+    json_end_array(w);
+}
+
 static void server_start(LspServer *s) {
     LspManager *mgr = s->mgr;
     if (!server_find(s)) return;
@@ -779,7 +1029,8 @@ static void server_start(LspServer *s) {
     char *log = mgr->log_dir ? str_cstr(scratch.arena,
                                         str_fmt(scratch.arena, "%s/%s.log", mgr->log_dir, s->name))
                              : NULL;
-    s->process = process_start(argv, mgr->root, log, mgr->host.wake, mgr->host.user);
+    const char *root = s->root ? s->root : mgr->root;
+    s->process = process_start(argv, root, log, mgr->host.wake, mgr->host.user);
     s->started_ns = os_now_ns();
     if (!s->process) {
         s->state = SERVER_FAILED;
@@ -787,9 +1038,10 @@ static void server_start(LspServer *s) {
         scratch_end(scratch);
         return;
     }
+    os_child_named(process_pid(s->process), s->name);
     s->state = SERVER_STARTING;
     Message m;
-    u64 id = ++s->next_id;
+    u64 id = ++s->mgr->next_id;
     message_begin(&m, "initialize", id);
     json_begin_object(&m.w);
     json_key(&m.w, "processId");
@@ -797,15 +1049,9 @@ static void server_start(LspServer *s) {
     json_key(&m.w, "clientInfo");
     json_write_raw(&m.w, S("{\"name\":\"Wye\"}"));
     json_key(&m.w, "rootUri");
-    write_uri(&m.w, mgr->root);
+    write_uri(&m.w, root);
     json_key(&m.w, "workspaceFolders");
-    json_begin_array(&m.w);
-    json_begin_object(&m.w);
-    json_key(&m.w, "uri");
-    write_uri(&m.w, mgr->root);
-    write_member(&m.w, "name", mgr->root);
-    json_end_object(&m.w);
-    json_end_array(&m.w);
+    write_folders(&m.w, s);
     json_key(&m.w, "capabilities");
     json_write_raw(&m.w, S(k_client_capabilities));
     if (s->init_options) {
@@ -837,8 +1083,20 @@ static void parse_abandon(LspServer *s) {
 }
 
 // Everything that belongs to one run of the process goes with it.
+static void watchers_clear(LspServer *s, Str id) {
+    for (usize i = s->watchers.len; i-- > 0;) {
+        Watcher *w = &s->watchers.items[i];
+        if (id.ptr && !str_eq(str_from_cstr(w->id), id)) continue;
+        free(w->id);
+        free(w->glob);
+        free(w->base);
+        array_remove(&s->watchers, i);
+    }
+}
+
 static void server_reset(LspServer *s, u32 grace_ms) {
     LspManager *mgr = s->mgr;
+    watchers_clear(s, (Str){0});
     process_stop(s->process, grace_ms);
     s->process = NULL;
     parse_abandon(s);
@@ -911,7 +1169,7 @@ static void server_crashed(LspServer *s) {
 static void shutdown_server(LspServer *s) {
     if (s->state == SERVER_READY) {
         Message m;
-        message_begin(&m, "shutdown", ++s->next_id);
+        message_begin(&m, "shutdown", ++s->mgr->next_id);
         json_write_null(&m.w);
         message_send(s, &m);
         message_begin(&m, "exit", 0);
@@ -930,6 +1188,10 @@ static void initialized(LspServer *s, const JsonValue *result, Arena **arena) {
     s->utf8 = str_eq(encoding, S("utf-8"));
     const JsonValue *sync = json_get(s->caps, "textDocumentSync");
     s->sync_kind = (int)json_int(sync, json_int(json_get(sync, "change"), 0));
+    const JsonValue *folders = json_path(s->caps, "workspace.workspaceFolders");
+    const JsonValue *notify = json_get(folders, "changeNotifications");
+    s->folders_ok = json_bool(json_get(folders, "supported"), false) && notify &&
+                    notify->type != JSON_NULL && !(notify->type == JSON_BOOL && !notify->boolean);
     s->state = SERVER_READY;
     Message m;
     message_begin(&m, "initialized", 0);
@@ -1022,14 +1284,48 @@ static void on_request(LspServer *s, const JsonValue *id, Str method, const Json
                                                : settings);
         }
         json_end_array(&m.w);
+    } else if (str_eq(method, S("workspace/workspaceFolders"))) {
+        json_key(&m.w, "result");
+        write_folders(&m.w, s);
     } else if (str_eq(method, S("vscode/content"))) {
         // A schema that allows everything.
         write_member(&m.w, "result", "{}");
+    } else if (str_eq(method, S("client/registerCapability")) ||
+               str_eq(method, S("client/unregisterCapability"))) {
+        bool add = str_eq(method, S("client/registerCapability"));
+        const JsonValue *list =
+            json_get(params, add ? "registrations" : "unregisterations"); // sic, in the protocol
+        for (u32 i = 0; list && list->type == JSON_ARRAY && i < list->item_count; i++) {
+            const JsonValue *r = list->items[i];
+            if (!str_eq(json_str(json_get(r, "method"), S("")),
+                        S("workspace/didChangeWatchedFiles")))
+                continue;
+            Str rid = json_str(json_get(r, "id"), S(""));
+            if (!add) {
+                watchers_clear(s, rid);
+                continue;
+            }
+            const JsonValue *ws = json_path(r, "registerOptions.watchers");
+            for (u32 k = 0; ws && ws->type == JSON_ARRAY && k < ws->item_count && k < 256; k++) {
+                const JsonValue *pattern = json_get(ws->items[k], "globPattern");
+                Str glob = json_str(pattern, S("")), base = S("");
+                if (!glob.len) { // a RelativePattern
+                    glob = json_str(json_get(pattern, "pattern"), S(""));
+                    const JsonValue *b = json_get(pattern, "baseUri");
+                    Str uri = json_str(b, json_str(json_get(b, "uri"), S("")));
+                    base = lsp_uri_to_path(arena, uri);
+                    if (!base.len) continue;
+                }
+                if (!glob.len || glob.len > 1000) continue;
+                Watcher w = {dup_str(rid), dup_str(glob), dup_str(base),
+                             (u8)CLAMP(json_int(json_get(ws->items[k], "kind"), 7), 0, 7)};
+                array_push(&s->watchers, w);
+            }
+        }
+        json_key(&m.w, "result");
+        json_write_null(&m.w);
     } else if (str_eq(method, S("window/workDoneProgress/create")) ||
-               str_eq(method, S("client/registerCapability")) ||
-               str_eq(method, S("client/unregisterCapability")) ||
-               str_eq(method, S("window/showMessageRequest")) ||
-               str_eq(method, S("workspace/workspaceFolders"))) {
+               str_eq(method, S("window/showMessageRequest"))) {
         json_key(&m.w, "result");
         json_write_null(&m.w);
     } else {
@@ -1124,7 +1420,7 @@ static void server_poll(LspServer *s) {
             job->wake = s->mgr->host.wake;
             job->user = s->mgr->host.user;
             s->parsing = job;
-            pool_submit(s->mgr->pool, parse_work, job);
+            pool_submit_named(s->mgr->pool, "Language servers", parse_work, job);
         } else {
             finish_message(s, arena, json_parse(arena, body, NULL));
         }
@@ -1170,7 +1466,7 @@ static void on_pulled(void *user, u64 tag, LspReply *reply) {
 static void pull_diagnostics(LspDoc *doc) {
     if (!doc->pull_due_ns || os_now_ns() < doc->pull_due_ns || !lsp_doc_ready(doc)) return;
     doc->pull_due_ns = 0;
-    if (!lsp_doc_can(doc, "diagnosticProvider")) return;
+    if (!server_can(doc, "diagnosticProvider")) return;
     lsp_cancel(doc, doc->pull_request);
     doc->pull_request =
         lsp_request_doc(doc, "textDocument/diagnostic", (LspExtra){0}, on_pulled, NULL, 0);
@@ -1217,10 +1513,13 @@ static void server_free(LspServer *s) {
     free_strings(&s->argv);
     free(s->name);
     free(s->command);
+    free(s->root);
     free(s->init_options);
     free(s->settings);
     array_free(&s->in);
     array_free(&s->pending);
+    watchers_clear(s, (Str){0});
+    array_free(&s->watchers);
     free(s);
 }
 
@@ -1239,6 +1538,7 @@ void lsp_free(LspManager *mgr) {
     array_free(&mgr->configs);
     free(mgr->config_text);
     free(mgr->root);
+    free_strings(&mgr->folders);
     free(mgr->log_dir);
     free(mgr->data_dir);
     free(mgr);
@@ -1254,15 +1554,34 @@ static char *value_text(const JsonValue *v) {
     return text;
 }
 
+// The language's own server; its additional ones are the other configs of the language.
 static ServerConfig *config_for(LspManager *mgr, Str language) {
     for (usize i = 0; i < mgr->configs.len; i++)
-        if (str_eq(str_from_cstr(mgr->configs.items[i].language), language))
+        if (!mgr->configs.items[i].extra &&
+            str_eq(str_from_cstr(mgr->configs.items[i].language), language))
             return &mgr->configs.items[i];
     return NULL;
 }
 
-static LspServer *server_for(LspManager *mgr, Str language) {
-    const ServerConfig *c = config_for(mgr, language);
+// The added folder of the project that holds a path, the innermost; NULL for none.
+static const char *folder_of(const LspManager *mgr, const char *path) {
+    const char *best = NULL;
+    usize best_len = 0, n = strlen(path);
+    for (usize i = 0; i < mgr->folders.len; i++) {
+        const char *f = mgr->folders.items[i];
+        usize len = strlen(f);
+        if (len < n && !strncmp(path, f, len) && path[len] == '/' && len > best_len) {
+            best = f;
+            best_len = len;
+        }
+    }
+    return best;
+}
+
+// The server of a config for a file. A file in a folder added to the project goes to the
+// project's server when it is known to take workspace folders; else to an instance started in
+// that folder.
+static LspServer *server_with(LspManager *mgr, const ServerConfig *c, const char *path) {
     if (!c || !c->enabled || !c->argv.len) return NULL;
     ArenaMark scratch = scratch_begin(NULL);
     Str command = S("");
@@ -1270,14 +1589,24 @@ static LspServer *server_for(LspManager *mgr, Str language) {
         command = str_fmt(scratch.arena, "%.*s%s\n", STR_ARG(command), c->argv.items[i]);
     command = str_fmt(scratch.arena, "%.*s%s\n%s", STR_ARG(command),
                       c->init_options ? c->init_options : "", c->settings ? c->settings : "");
+    const char *folder = path ? folder_of(mgr, path) : NULL;
     LspServer *s = NULL;
-    for (usize i = 0; i < mgr->servers.len && !s; i++)
-        if (str_eq(str_from_cstr(mgr->servers.items[i]->command), command))
-            s = mgr->servers.items[i];
+    for (usize i = 0; folder && i < mgr->servers.len && !s; i++) {
+        LspServer *t = mgr->servers.items[i];
+        if (!t->root && t->folders_ok && t->state == SERVER_READY &&
+            str_eq(str_from_cstr(t->command), command))
+            s = t;
+    }
+    for (usize i = 0; i < mgr->servers.len && !s; i++) {
+        LspServer *t = mgr->servers.items[i];
+        bool same_root = folder ? t->root && !strcmp(t->root, folder) : !t->root;
+        if (same_root && str_eq(str_from_cstr(t->command), command)) s = t;
+    }
     if (!s && (c->recipe || process_find(scratch.arena, c->argv.items[0]))) {
         s = calloc(1, sizeof *s);
         ASSERT(s);
         s->mgr = mgr;
+        s->root = folder ? dup_cstr(folder) : NULL;
         s->command = dup_str(command);
         s->recipe = c->recipe;
         s->runs_code = c->runs_code;
@@ -1340,6 +1669,29 @@ bool lsp_configure(LspManager *mgr, const JsonValue *config) {
             free(c->settings);
             c->settings = value_text(json_get(v, "settings"));
         }
+        // More servers for the language, each with the features it is asked first for.
+        const JsonValue *more = json_get(v, "additional_servers");
+        Str language = config->members[i].key;
+        for (u32 k = 0; more && more->type == JSON_ARRAY && k < more->item_count && k < 8; k++) {
+            const JsonValue *e = more->items[k];
+            const JsonValue *cmd = json_get(e, "command");
+            if (!cmd || cmd->type != JSON_ARRAY || !cmd->item_count) continue;
+            ServerConfig x = {.language = dup_str(language),
+                              .extra = true,
+                              .enabled = json_bool(json_get(e, "enabled"), true),
+                              .runs_code = true};
+            for (u32 a = 0; a < cmd->item_count; a++)
+                array_push(&x.argv, dup_str(json_str(cmd->items[a], S(""))));
+            if (json_get(e, "initialization_options"))
+                x.init_options = value_text(json_get(e, "initialization_options"));
+            if (json_get(e, "settings")) x.settings = value_text(json_get(e, "settings"));
+            const JsonValue *features = json_get(e, "features");
+            for (u32 a = 0; features && features->type == JSON_ARRAY && a < features->item_count;
+                 a++)
+                x.features |= feature_bit(json_str(features->items[a], S("")), false);
+            array_push(&mgr->configs, x);
+            c = config_for(mgr, language); // the array may have moved
+        }
     }
     return true;
 }
@@ -1358,9 +1710,7 @@ void lsp_restart(LspManager *mgr) {
     mgr->changed = true;
 }
 
-LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *buf) {
-    LspServer *s = server_for(mgr, language);
-    if (!s || find_doc(mgr, str_from_cstr(path))) return NULL;
+static LspDoc *doc_new(LspManager *mgr, LspServer *s, Str language, const char *path, Buffer *buf) {
     LspDoc *doc = calloc(1, sizeof *doc);
     ASSERT(doc);
     doc->server = s;
@@ -1372,8 +1722,29 @@ LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *bu
     return doc;
 }
 
+LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *buf) {
+    LspServer *s = server_with(mgr, config_for(mgr, language), path);
+    if (!s || find_doc(mgr, str_from_cstr(path))) return NULL;
+    LspDoc *doc = doc_new(mgr, s, language, path, buf);
+    // The language's additional servers each get the file too.
+    for (usize i = 0; i < mgr->configs.len; i++) {
+        const ServerConfig *c = &mgr->configs.items[i];
+        if (!c->extra || !str_eq(str_from_cstr(c->language), language)) continue;
+        LspServer *t = server_with(mgr, c, path);
+        if (!t || t == s) continue;
+        LspDoc *e = doc_new(mgr, t, language, path, buf);
+        e->primary = doc;
+        e->features = c->features;
+        array_push(&doc->extras, e);
+    }
+    return doc;
+}
+
 void lsp_doc_close(LspDoc *doc) {
     if (!doc) return;
+    // The file's other servers first: they share its buffer.
+    for (usize i = 0; i < doc->extras.len; i++) lsp_doc_close(doc->extras.items[i]);
+    array_free(&doc->extras);
     LspServer *s = doc->server;
     LspManager *mgr = s->mgr;
     for (usize i = s->pending.len; i-- > 0;) {
@@ -1392,7 +1763,7 @@ void lsp_doc_close(LspDoc *doc) {
         message_send(s, &m);
     }
     // What is still reported about the file is kept by row and column.
-    FileDiagnostics *f = find_file(mgr, str_from_cstr(doc->path));
+    FileDiagnostics *f = find_file(mgr, s, str_from_cstr(doc->path));
     for (u32 i = 0; f && i < f->count; i++) f->items[i].anchored = false;
     for (usize i = 0; i < mgr->docs.len; i++) {
         if (mgr->docs.items[i] != doc) continue;
@@ -1443,7 +1814,11 @@ Str lsp_doc_status(const LspDoc *doc, Arena *arena) {
     if (!doc) return S("");
     const LspServer *s = doc->server;
     const char *what = server_doing(s);
-    return str_fmt(arena, "%s%s%s", s->name, *what ? ": " : "", what);
+    // "pyright + ruff: indexing"
+    Str names = str_from_cstr(s->name);
+    for (usize i = 0; i < doc->extras.len; i++)
+        names = str_fmt(arena, "%.*s + %s", STR_ARG(names), doc->extras.items[i]->server->name);
+    return str_fmt(arena, "%.*s%s%s", STR_ARG(names), *what ? ": " : "", what);
 }
 
 const JsonValue *lsp_doc_capabilities(const LspDoc *doc) {
@@ -1453,16 +1828,211 @@ bool lsp_doc_utf8(const LspDoc *doc) {
     return !doc || doc->server->utf8;
 }
 
+// Through the server that would answer: any server of the file that offers it.
 bool lsp_doc_can(const LspDoc *doc, const char *capability) {
     if (!lsp_doc_ready(doc)) return false;
-    const JsonValue *v = json_path(doc->server->caps, capability);
-    return v && v->type != JSON_NULL && !(v->type == JSON_BOOL && !v->boolean);
+    return server_can(route((LspDoc *)doc, capability), capability);
 }
 
 bool lsp_doc_trigger(const LspDoc *doc, const char *provider, char c) {
     if (!lsp_doc_ready(doc)) return false;
+    doc = route((LspDoc *)doc, provider);
+    if (!server_can(doc, provider)) return false;
     const JsonValue *list = json_get(json_get(doc->server->caps, provider), "triggerCharacters");
     for (u32 i = 0; list && i < list->item_count; i++)
         if (str_eq(json_str(list->items[i], S("")), (Str){&c, 1})) return true;
     return false;
+}
+
+// --- the files of the project ------------------------------------------------------
+
+static bool watched(const LspServer *s, Str path, LspFileChangeKind kind) {
+    for (usize i = 0; i < s->watchers.len; i++) {
+        const Watcher *w = &s->watchers.items[i];
+        if (!(w->kinds & (1u << (kind - 1)))) continue;
+        Str base = str_from_cstr(w->base), p = path;
+        if (base.len) {
+            if (!str_starts_with(path, base) || path.len <= base.len) continue;
+            p = str_sub(path, base.len + (path.ptr[base.len] == '/'), path.len);
+        }
+        if (lsp_glob_match(str_from_cstr(w->glob), p)) return true;
+        // A pattern written from the project's folder, not from the root of the disk.
+        Str root = str_from_cstr(s->mgr->root);
+        if (!base.len && str_starts_with(path, root) && path.len > root.len + 1 &&
+            path.ptr[root.len] == '/' &&
+            lsp_glob_match(str_from_cstr(w->glob), str_sub(path, root.len + 1, path.len)))
+            return true;
+    }
+    return false;
+}
+
+static bool in_git_folder(Str path) {
+    return str_find(path, S("/.git/")) != STR_NPOS || str_ends_with(path, S("/.git"));
+}
+
+void lsp_files_changed(LspManager *mgr, const LspFileChange *changes, u32 count) {
+    for (usize i = 0; mgr && i < mgr->servers.len; i++) {
+        LspServer *s = mgr->servers.items[i];
+        if (s->state != SERVER_READY || !s->watchers.len) continue;
+        Message m;
+        message_begin(&m, "workspace/didChangeWatchedFiles", 0);
+        json_begin_object(&m.w);
+        json_key(&m.w, "changes");
+        json_begin_array(&m.w);
+        u32 sent = 0;
+        for (u32 k = 0; k < count; k++) {
+            if (in_git_folder(changes[k].path) || changes[k].kind < LSP_FILE_CREATED ||
+                changes[k].kind > LSP_FILE_DELETED || !watched(s, changes[k].path, changes[k].kind))
+                continue;
+            ArenaMark scratch = scratch_begin(NULL);
+            json_begin_object(&m.w);
+            json_key(&m.w, "uri");
+            json_write_str(&m.w, lsp_path_to_uri(scratch.arena, changes[k].path));
+            json_key(&m.w, "type");
+            json_write_int(&m.w, changes[k].kind);
+            json_end_object(&m.w);
+            scratch_end(scratch);
+            sent++;
+        }
+        json_end_array(&m.w);
+        json_end_object(&m.w);
+        if (sent)
+            message_send(s, &m);
+        else
+            array_free(&m.body);
+    }
+}
+
+// Whether a server's filters for a file operation take this path (workspace.fileOperations).
+static bool operation_wanted(const LspServer *s, const char *operation, Str path, bool folder) {
+    const JsonValue *op = json_get(json_path(s->caps, "workspace.fileOperations"), operation);
+    const JsonValue *filters = json_get(op, "filters");
+    if (!op || !filters || filters->type != JSON_ARRAY) return false;
+    for (u32 i = 0; i < filters->item_count; i++) {
+        const JsonValue *f = filters->items[i];
+        Str scheme = json_str(json_get(f, "scheme"), S("file"));
+        const JsonValue *pattern = json_get(f, "pattern");
+        Str glob = json_str(json_get(pattern, "glob"), S(""));
+        Str matches = json_str(json_get(pattern, "matches"), S(""));
+        if (!str_eq(scheme, S("file")) || !glob.len) continue;
+        if ((str_eq(matches, S("file")) && folder) || (str_eq(matches, S("folder")) && !folder))
+            continue;
+        if (lsp_glob_match(glob, path)) return true;
+        Str root = str_from_cstr(s->mgr->root);
+        if (str_starts_with(path, root) && path.len > root.len + 1 && path.ptr[root.len] == '/' &&
+            lsp_glob_match(glob, str_sub(path, root.len + 1, path.len)))
+            return true;
+    }
+    return false;
+}
+
+static void write_rename(JsonWriter *w, Str from, Str to) {
+    ArenaMark scratch = scratch_begin(NULL);
+    json_begin_object(w);
+    json_key(w, "files");
+    json_begin_array(w);
+    json_begin_object(w);
+    json_key(w, "oldUri");
+    json_write_str(w, lsp_path_to_uri(scratch.arena, from));
+    json_key(w, "newUri");
+    json_write_str(w, lsp_path_to_uri(scratch.arena, to));
+    json_end_object(w);
+    json_end_array(w);
+    json_end_object(w);
+    scratch_end(scratch);
+}
+
+u32 lsp_will_rename_files(LspManager *mgr, Str from, Str to, bool folder, LspCallback fn,
+                          void *user, u64 tag) {
+    u32 sent = 0;
+    for (usize i = 0; mgr && i < mgr->servers.len; i++) {
+        LspServer *s = mgr->servers.items[i];
+        if (s->state != SERVER_READY || !operation_wanted(s, "willRename", from, folder)) continue;
+        LspDoc *doc = NULL;
+        for (usize k = 0; k < mgr->docs.len && !doc; k++)
+            if (mgr->docs.items[k]->server == s && mgr->docs.items[k]->open)
+                doc = mgr->docs.items[k];
+        if (!doc) continue;
+        Message m;
+        u64 id;
+        if (!request_begin(doc, "workspace/willRenameFiles", &m, &id)) continue;
+        write_rename(&m.w, from, to);
+        request_end(doc, "workspace/willRenameFiles", &m, id, fn, user, tag);
+        sent++;
+    }
+    return sent;
+}
+
+void lsp_did_rename_files(LspManager *mgr, Str from, Str to, bool folder) {
+    for (usize i = 0; mgr && i < mgr->servers.len; i++) {
+        LspServer *s = mgr->servers.items[i];
+        if (s->state != SERVER_READY || !operation_wanted(s, "didRename", from, folder)) continue;
+        Message m;
+        message_begin(&m, "workspace/didRenameFiles", 0);
+        write_rename(&m.w, from, to);
+        message_send(s, &m);
+    }
+}
+
+bool lsp_doc_on_type_trigger(const LspDoc *doc, char c) {
+    if (!lsp_doc_ready(doc)) return false;
+    doc = route((LspDoc *)doc, "documentOnTypeFormattingProvider");
+    if (!server_can(doc, "documentOnTypeFormattingProvider")) return false;
+    const JsonValue *p = json_get(doc->server->caps, "documentOnTypeFormattingProvider");
+    if (str_eq(json_str(json_get(p, "firstTriggerCharacter"), S("")), (Str){&c, 1})) return true;
+    const JsonValue *more = json_get(p, "moreTriggerCharacter");
+    for (u32 i = 0; more && more->type == JSON_ARRAY && i < more->item_count; i++)
+        if (str_eq(json_str(more->items[i], S("")), (Str){&c, 1})) return true;
+    return false;
+}
+
+// --- folders added to the project ------------------------------------------------------
+
+static bool has_folder(const Strings *list, const char *path) {
+    for (usize i = 0; i < list->len; i++)
+        if (!strcmp(list->items[i], path)) return true;
+    return false;
+}
+
+void lsp_set_folders(LspManager *mgr, const char *const *folders, u32 count) {
+    Strings now = {0};
+    for (u32 i = 0; i < count; i++)
+        if (folders[i] && folders[i][0] == '/' && !has_folder(&now, folders[i]))
+            array_push(&now, dup_cstr(folders[i]));
+    // The project's servers that take folders hear what changed; the others kept theirs, and
+    // files of a new folder get an instance of their own.
+    for (usize k = 0; k < mgr->servers.len; k++) {
+        LspServer *s = mgr->servers.items[k];
+        if (s->root || !s->folders_ok || s->state != SERVER_READY) continue;
+        Message m;
+        message_begin(&m, "workspace/didChangeWorkspaceFolders", 0);
+        json_begin_object(&m.w);
+        json_key(&m.w, "event");
+        json_begin_object(&m.w);
+        u32 changes = 0;
+        for (int added = 1; added >= 0; added--) {
+            json_key(&m.w, added ? "added" : "removed");
+            json_begin_array(&m.w);
+            const Strings *from = added ? &now : &mgr->folders,
+                          *other = added ? &mgr->folders : &now;
+            for (usize i = 0; i < from->len; i++)
+                if (!has_folder(other, from->items[i])) {
+                    write_folder(&m.w, from->items[i]);
+                    changes++;
+                }
+            json_end_array(&m.w);
+        }
+        json_end_object(&m.w);
+        json_end_object(&m.w);
+        if (changes)
+            message_send(s, &m);
+        else
+            array_free(&m.body);
+    }
+    free_strings(&mgr->folders);
+    mgr->folders = now;
+}
+
+LspDoc *lsp_doc_primary(LspDoc *doc) {
+    return doc && doc->primary ? doc->primary : doc;
 }

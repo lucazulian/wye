@@ -1,4 +1,4 @@
-# Phase 8: a shell in the dock, a program using the whole screen, a task.
+# Phase 8: a shell in the dock, a program using the whole screen, find in the output, a task.
 # Run with `make smoke-terminal`; @DIR@ is the folder of the run.
 wait 400
 key ctrl-`
@@ -18,6 +18,25 @@ text :wq\n
 wait 700
 text echo size $(stty size) > size.txt\n
 wait 400
+# find in the output: the typed command and the three lines it prints
+text for w in a b c; do echo needle-$w; done\n
+wait-for needle-c
+menu Edit > Find
+text needle-
+wait 300
+expect find open
+expect find.count 4
+expect find.current 4
+key shift-enter
+wait 100
+expect find.current 3
+key enter
+key enter
+wait 100
+expect find.current 1
+key escape
+wait 100
+expect find closed
 # a task of the project
 key alt-shift-t
 wait 300

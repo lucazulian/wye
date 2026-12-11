@@ -4,6 +4,7 @@
 #include "base/md5.h"
 #include "base/secret.h"
 #include "base/sha256.h"
+#include "platform/os.h"
 
 #include <stdio.h>
 #include <string.h>
@@ -475,7 +476,7 @@ Str pg_scram_first(PgScram *s, Arena *arena, Str user, const char *nonce) {
         snprintf(s->nonce, sizeof s->nonce, "%s", nonce);
     } else {
         u8 raw[18];
-        crypto_random(raw, sizeof raw);
+        os_random(raw, sizeof raw);
         ArenaMark scratch = scratch_begin(arena);
         Str enc = base64_encode(scratch.arena, (Str){(const char *)raw, sizeof raw});
         snprintf(s->nonce, sizeof s->nonce, "%.*s", STR_ARG(enc));
@@ -547,6 +548,7 @@ bool pg_scram_final(PgScram *s, Arena *arena, Str server_first, Str password, St
     sha256_init(&h);
     sha256_update(&h, client_key, 32);
     sha256_final(&h, stored_key);
+    crypto_wipe(&h, sizeof h); // it took the client key in
     hmac_sha256(server_key, salted, 32, "Server Key", 10);
     Str without_proof = str_fmt(scratch.arena, "c=biws,r=%.*s", STR_ARG(nonce));
     Str auth = str_fmt(scratch.arena, "%s,%.*s,%.*s", s->first_bare, STR_ARG(server_first),

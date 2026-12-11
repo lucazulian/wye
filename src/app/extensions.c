@@ -3,10 +3,12 @@
 // What an extension is and how its commands run is in ext/extension.h. Here:
 // the installed ones (folders of <config>/extensions), their languages put in
 // the registry, their commands as the actions "ext:<extension>.<command>",
-// installing and removing, and the panel that lists them.
+// installing and removing, turning them off, the registry they are installed and updated from
+// (ext/registry.h), and the panel that lists them.
 #include "app/app.h"
 
 #include "ext/extension.h"
+#include "ext/registry.h"
 #include "platform/os.h"
 
 #include <dirent.h>
@@ -18,6 +20,8 @@ typedef struct Installed {
     char id[64];     // the folder's name
     Extension *ext;  // NULL when it could not be loaded
     char error[240]; // then why; or what part of a loaded one does not work
+    bool disabled;   // turned off: listed, its languages, themes and commands not loaded
+    char update[64]; // the registry's newer version; empty for none
     Array(const Language *) languages;
     RectF rect; // in the panel, last frame
 } Installed;
@@ -37,7 +41,16 @@ struct Extensions {
     u64 asked_ns;       // when the folder dialog was opened; 0 when it is not awaited
     char pending[4096]; // a folder with a grammar, while the person is asked
     char removing[64];
+    // The registry: its entries as last read, and what is on its way.
+    Arena *registry_arena;
+    RegistryEntry *registry;
+    u32 registry_count;
+    bool fetching;
+    char unpacked[4096]; // an archive unpacked for installing, removed once it is done
 };
+
+#define MAX_INDEX_BYTES MB(4)
+#define MAX_ARCHIVE_BYTES MB(64)
 
 static f32 px(const App *app, f32 points) {
     return roundf(points * app->scale);
@@ -45,6 +58,16 @@ static f32 px(const App *app, f32 points) {
 
 static char *extensions_dir(Arena *arena) {
     return str_cstr(arena, str_fmt(arena, "%.*s/extensions", STR_ARG(config_dir(arena))));
+}
+
+// <config>/extensions.json: which installed extensions are turned off.
+static char *state_file(Arena *arena) {
+    return str_cstr(arena, str_fmt(arena, "%.*s/extensions.json", STR_ARG(config_dir(arena))));
+}
+
+// The extension as the rest of the editor sees it: none when it is turned off.
+static const Extension *active(const Installed *it) {
+    return it->disabled ? NULL : it->ext;
 }
 
 // --- loading --------------------------------------------------------------------
@@ -104,11 +127,19 @@ static void load_all(App *app) {
         array_push(&x->items, it);
     }
     if (d) closedir(d);
+    Str state, *off = NULL;
+    u32 offs = os_read_file(scratch.arena, state_file(scratch.arena), &state)
+                   ? ext_disabled_parse(state, scratch.arena, &off)
+                   : 0;
+    for (usize i = 0; i < x->items.len; i++)
+        for (u32 k = 0; k < offs; k++)
+            if (str_eq(off[k], str_from_cstr(x->items.items[i].id)))
+                x->items.items[i].disabled = true;
     scratch_end(scratch);
     if (x->items.len) qsort(x->items.items, x->items.len, sizeof(Installed), name_cmp);
     for (usize i = 0; i < x->items.len; i++) {
         Installed *it = &x->items.items[i];
-        if (!it->ext) continue;
+        if (!active(it)) continue;
         register_languages(app, it);
         for (u32 k = 0; k < it->ext->command_count; k++) {
             Command c = {(u32)i, k, ""};
@@ -178,6 +209,8 @@ void ext_shutdown(App *app) {
     }
     array_free(&x->items);
     array_free(&x->commands);
+    if (x->unpacked[0]) ext_registry_remove_tree(x->unpacked);
+    if (x->registry_arena) arena_free(x->registry_arena);
     free(x);
     app->ext = NULL;
 }
@@ -200,7 +233,7 @@ const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena) {
     struct Extensions *x = app->ext;
     u32 count = 0;
     for (usize i = 0; x && i < x->items.len; i++) {
-        const Extension *ext = x->items.items[i].ext;
+        const Extension *ext = active(&x->items.items[i]);
         for (u32 k = 0; ext && k < ext->language_count; k++) count += ext->languages[k].lsp != NULL;
     }
     if (!count) return user;
@@ -210,7 +243,7 @@ const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena) {
     merged->type = JSON_OBJECT;
     merged->members = arena_alloc_n(arena, JsonMember, count + theirs);
     for (usize i = 0; i < x->items.len; i++) {
-        const Extension *ext = x->items.items[i].ext;
+        const Extension *ext = active(&x->items.items[i]);
         for (u32 k = 0; ext && k < ext->language_count; k++) {
             if (!ext->languages[k].lsp) continue;
             merged->members[merged->member_count++] =
@@ -224,7 +257,7 @@ const JsonValue *ext_lsp_config(App *app, const JsonValue *user, Arena *arena) {
 static bool theme_path(App *app, Str name, bool icons, char *out, usize cap) {
     struct Extensions *x = app->ext;
     for (usize i = 0; x && i < x->items.len; i++) {
-        Extension *ext = x->items.items[i].ext;
+        Extension *ext = x->items.items[i].disabled ? NULL : x->items.items[i].ext;
         u32 count = !ext ? 0 : icons ? ext->icon_theme_count : ext->theme_count;
         for (u32 k = 0; k < count; k++) {
             const ExtTheme *theme = icons ? &ext->icon_themes[k] : &ext->themes[k];
@@ -348,10 +381,22 @@ bool ext_run_action(App *app, const char *name) {
 
 static void install_from(App *app, const char *folder, bool allow_native);
 
+// The archive unpacked for an installation from the registry, once it is not needed.
+static void forget_download(struct Extensions *x) {
+    if (!x->unpacked[0]) return;
+    ext_registry_remove_tree(x->unpacked);
+    x->unpacked[0] = 0;
+}
+
 static void native_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (item->ref == 0) install_from(app, app->ext->pending, true);
+    if (item->ref == 0)
+        install_from(app, app->ext->pending, true);
+    else
+        forget_download(app->ext);
 }
+
+static void mark_updates(App *app);
 
 static void install_from(App *app, const char *folder, bool allow_native) {
     struct Extensions *x = app->ext;
@@ -359,8 +404,13 @@ static void install_from(App *app, const char *folder, bool allow_native) {
     const char *dir = extensions_dir(scratch.arena);
     char id[64], error[300];
     bool native = false, replaced = false;
+    // The version installed before, to say what changed.
+    char before[64] = "";
     bool ok =
         extension_install(folder, dir, allow_native, id, sizeof id, &native, error, sizeof error);
+    for (usize i = 0; id[0] && i < x->items.len; i++)
+        if (!strcmp(x->items.items[i].id, id) && x->items.items[i].ext)
+            snprintf(before, sizeof before, "%.*s", STR_ARG(x->items.items[i].ext->version));
     char *target = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", dir, id));
     if (!ok && native && !allow_native) {
         // A grammar is a shared library and a language server a program: both run
@@ -384,17 +434,27 @@ static void install_from(App *app, const char *folder, bool allow_native) {
                                    sizeof error);
         }
     }
+    forget_download(x);
     if (!ok) {
         app_set_status(app, "not installed: %s", error);
         scratch_end(scratch);
         return;
     }
     reload(app);
+    mark_updates(app);
     for (usize i = 0; i < x->items.len; i++)
         if (!strcmp(x->items.items[i].id, id)) x->selected = (u32)i;
     const Installed *it = x->items.len ? &x->items.items[x->selected] : NULL;
+    Str now = it && it->ext ? it->ext->version : S("");
+    int order = ext_version_compare(now, str_from_cstr(before));
     if (it && it->error[0])
         app_set_status(app, "installed %s, but %s", id, it->error);
+    else if (replaced && before[0] && order < 0)
+        app_set_status(app, "replaced %s %s with the older %.*s; the previous copy is in the Trash",
+                       id, before, STR_ARG(now));
+    else if (replaced && before[0] && order > 0)
+        app_set_status(app, "updated %s from %s to %.*s; the previous copy is in the Trash", id,
+                       before, STR_ARG(now));
     else
         app_set_status(
             app, replaced ? "updated %s; the previous copy is in the Trash" : "installed %s", id);
@@ -412,6 +472,14 @@ bool ext_take_folder(App *app, const char *path) {
 }
 
 void ext_install_folder(App *app, const char *path) {
+    // A relative folder is one of the project's.
+    if (path[0] != '/' && app->root) {
+        ArenaMark scratch = scratch_begin(NULL);
+        install_from(app, str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", app->root, path)),
+                     false);
+        scratch_end(scratch);
+        return;
+    }
     install_from(app, path, false);
 }
 
@@ -436,12 +504,24 @@ static const Installed *selected(App *app) {
     return x->selected < x->items.len ? &x->items.items[x->selected] : NULL;
 }
 
+enum { FETCH_BROWSE, FETCH_CHECK, FETCH_UPDATE };
+static void fetch_index(App *app, int purpose, const char *id);
+static void toggle(App *app);
+
 bool ext_enabled(App *app, const char *action) {
     if (!strncmp(action, "ext:", 4)) return command_tab(app) != NULL;
     if (!strcmp(action, "remove-extension"))
         return app_side_shown(app, SIDE_EXTENSIONS) && selected(app) != NULL;
     if (!strcmp(action, "extension-next") || !strcmp(action, "extension-previous"))
         return app->focus == FOCUS_EXTENSIONS;
+    if (!strcmp(action, "toggle-extension"))
+        return app_side_shown(app, SIDE_EXTENSIONS) && selected(app) != NULL;
+    if (!strcmp(action, "update-extension")) {
+        const Installed *it = selected(app);
+        return app_side_shown(app, SIDE_EXTENSIONS) && it && it->update[0];
+    }
+    if (!strcmp(action, "browse-extensions") || !strcmp(action, "check-extension-updates"))
+        return app->settings.extension_registry[0] != 0;
     return true;
 }
 
@@ -488,8 +568,319 @@ void act_ext(App *app, int what, int b) {
         if (!x->items.len) break;
         x->selected = (u32)CLAMP((i64)x->selected + b, 0, (i64)x->items.len - 1);
         break;
+    case EXT_BROWSE:
+        fetch_index(app, FETCH_BROWSE, NULL);
+        break;
+    case EXT_CHECK_UPDATES:
+        fetch_index(app, FETCH_CHECK, NULL);
+        break;
+    case EXT_UPDATE: {
+        const Installed *it = selected(app);
+        if (!it || !app_side_shown(app, SIDE_EXTENSIONS)) {
+            app_set_status(app, "choose an extension in the Extensions panel first");
+            break;
+        }
+        // The index again: what it says now is what gets installed.
+        fetch_index(app, FETCH_UPDATE, it->id);
+        break;
+    }
+    case EXT_TOGGLE:
+        toggle(app);
+        break;
     }
     app->dirty = true;
+}
+
+// --- turning off ------------------------------------------------------------------
+
+static void toggle(App *app) {
+    struct Extensions *x = app->ext;
+    const Installed *sel = selected(app);
+    if (!sel || !app_side_shown(app, SIDE_EXTENSIONS)) {
+        app_set_status(app, "choose an extension in the Extensions panel first");
+        return;
+    }
+    char id[64];
+    snprintf(id, sizeof id, "%s", sel->id);
+    bool off = !sel->disabled;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str *ids = arena_alloc_n(scratch.arena, Str, x->items.len + 1);
+    u32 n = 0;
+    for (usize i = 0; i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        bool is = !strcmp(it->id, id) ? off : it->disabled;
+        if (is && extension_id_ok(str_from_cstr(it->id)))
+            ids[n++] = str_dup(scratch.arena, str_from_cstr(it->id));
+    }
+    if (!os_write_file(state_file(scratch.arena), ext_disabled_write(scratch.arena, ids, n))) {
+        app_set_status(app, "cannot write %s", state_file(scratch.arena));
+        scratch_end(scratch);
+        return;
+    }
+    scratch_end(scratch);
+    reload(app);
+    mark_updates(app);
+    app_set_status(app, off ? "turned %s off" : "turned %s on", id);
+}
+
+// --- the registry ----------------------------------------------------------------------
+
+// The index's address: relative paths from the project's folder.
+static Str registry_url(App *app, Arena *arena) {
+    Str url = str_from_cstr(app->settings.extension_registry);
+    if (!url.len || url.ptr[0] == '/' || str_find(url, S("://")) != STR_NPOS) return url;
+    if (url.len > 1 && url.ptr[0] == '~' && url.ptr[1] == '/' && getenv("HOME"))
+        return str_fmt(arena, "%s%.*s", getenv("HOME"), (int)(url.len - 1), url.ptr + 1);
+    return str_fmt(arena, "%s/%.*s", app->root ? app->root : ".", STR_ARG(url));
+}
+
+static const RegistryEntry *entry_of(struct Extensions *x, const char *id) {
+    for (u32 i = 0; i < x->registry_count; i++)
+        if (str_eq(x->registry[i].id, str_from_cstr(id))) return &x->registry[i];
+    return NULL;
+}
+
+// What the registry has that is newer than what is installed.
+static void mark_updates(App *app) {
+    struct Extensions *x = app->ext;
+    for (usize i = 0; i < x->items.len; i++) {
+        Installed *it = &x->items.items[i];
+        it->update[0] = 0;
+        const RegistryEntry *e = entry_of(x, it->id);
+        if (e && it->ext && ext_version_compare(e->version, it->ext->version) > 0)
+            snprintf(it->update, sizeof it->update, "%.*s", STR_ARG(e->version));
+    }
+}
+
+typedef struct FetchJob {
+    App *app;
+    int purpose;
+    char id[64]; // FETCH_UPDATE: which one
+    char url[1200];
+    Arena *arena;
+    RegistryEntry *entries;
+    u32 count;
+    bool ok;
+    char error[300];
+} FetchJob;
+
+static void install_entry(App *app, const RegistryEntry *e);
+
+static void browse_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct Extensions *x = app->ext;
+    if (item->ref < x->registry_count) install_entry(app, &x->registry[item->ref]);
+}
+
+static void browse(App *app) {
+    struct Extensions *x = app->ext;
+    picker_open_list(app, "Install an extension from the registry\xe2\x80\xa6", browse_answer);
+    array_clear(&app->picker.all); // what an earlier list left
+    app->picker.two_lines = true;
+    for (u32 i = 0; i < x->registry_count; i++) {
+        const RegistryEntry *e = &x->registry[i];
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(e->name.len, 200), e->name.ptr);
+        snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(e->version.len, 60),
+                 e->version.ptr);
+        // What is installed of it, then what it is.
+        char state[96] = "";
+        for (usize k = 0; k < x->items.len; k++) {
+            const Installed *it = &x->items.items[k];
+            if (!str_eq(e->id, str_from_cstr(it->id)) || !it->ext) continue;
+            int order = ext_version_compare(e->version, it->ext->version);
+            snprintf(state, sizeof state,
+                     order > 0 ? "installed %.*s, update available \xe2\x80\xa2 "
+                               : "installed \xe2\x80\xa2 ",
+                     STR_ARG(it->ext->version));
+        }
+        snprintf(item.sub, sizeof item.sub, "%s%s%.*s", state,
+                 e->native ? "native code \xe2\x80\xa2 " : "", (int)MIN(e->description.len, 150),
+                 e->description.ptr);
+        array_push(&app->picker.all, item);
+    }
+    app->picker.seen_edits = (usize)-1;
+    if (!x->registry_count) {
+        picker_close(app);
+        app_set_status(app, "the registry lists no extensions");
+    }
+}
+
+static void fetch_done(void *arg) {
+    FetchJob *j = arg;
+    App *app = j->app;
+    struct Extensions *x = app->ext;
+    if (!x) { // the workspace went away meanwhile
+        arena_free(j->arena);
+        free(j);
+        return;
+    }
+    x->fetching = false;
+    if (!j->ok) {
+        app_set_status(app, "registry: %s", j->error);
+        arena_free(j->arena);
+        free(j);
+        return;
+    }
+    if (x->registry_arena) arena_free(x->registry_arena);
+    x->registry_arena = j->arena;
+    x->registry = j->entries;
+    x->registry_count = j->count;
+    mark_updates(app);
+    app_set_status(app, "");
+    if (j->purpose == FETCH_BROWSE) {
+        browse(app);
+    } else if (j->purpose == FETCH_CHECK) {
+        char list[300] = "";
+        u32 n = 0;
+        usize len = 0;
+        for (usize i = 0; i < x->items.len; i++) {
+            const Installed *it = &x->items.items[i];
+            if (!it->update[0]) continue;
+            n++;
+            int k = snprintf(list + len, sizeof list - len, "%s%s %s", len ? ", " : "", it->id,
+                             it->update);
+            if (k > 0) len = MIN(len + (usize)k, sizeof list - 1);
+        }
+        if (n)
+            app_set_status(app, "%u update%s: %s", n, n == 1 ? "" : "s", list);
+        else
+            app_set_status(app, "every extension is up to date");
+    } else {
+        const RegistryEntry *e = entry_of(x, j->id);
+        if (e)
+            install_entry(app, e);
+        else
+            app_set_status(app, "the registry does not list %s", j->id);
+    }
+    app->dirty = true;
+    free(j);
+}
+
+static void fetch_work(void *arg) {
+    FetchJob *j = arg;
+    char tmp[] = "/tmp/wye-index-XXXXXX";
+    j->arena = arena_new(0);
+    if (!os_temp_file(tmp)) {
+        snprintf(j->error, sizeof j->error, "cannot write to /tmp");
+    } else {
+        Str text;
+        j->ok =
+            ext_registry_fetch(j->url, tmp, MAX_INDEX_BYTES, j->error, sizeof j->error) &&
+            os_read_file(j->arena, tmp, &text) &&
+            ext_registry_parse(text, j->arena, &j->entries, &j->count, j->error, sizeof j->error);
+        os_remove_file(tmp);
+    }
+    pool_post_main(j->app->pool, fetch_done, j);
+}
+
+static void fetch_index(App *app, int purpose, const char *id) {
+    struct Extensions *x = app->ext;
+    if (!app->settings.extension_registry[0]) {
+        app_set_status(app, "no registry: set \"extension_registry\" in settings.json");
+        return;
+    }
+    if (x->fetching) {
+        app_set_status(app, "the registry is still being read");
+        return;
+    }
+    FetchJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    j->purpose = purpose;
+    snprintf(j->id, sizeof j->id, "%s", id ? id : "");
+    ArenaMark scratch = scratch_begin(NULL);
+    Str url = registry_url(app, scratch.arena);
+    snprintf(j->url, sizeof j->url, "%.*s", (int)MIN(url.len, sizeof j->url - 1), url.ptr);
+    scratch_end(scratch);
+    x->fetching = true;
+    app_set_status(app, "reading the registry\xe2\x80\xa6");
+    pool_submit_named(app->pool, "Extension registry", fetch_work, j);
+}
+
+typedef struct InstallJob {
+    App *app;
+    char id[64], version[64], sha256[65], url[2100];
+    char unpacked[4096], folder[4096];
+    bool ok;
+    char error[300];
+} InstallJob;
+
+static void download_done(void *arg) {
+    InstallJob *j = arg;
+    App *app = j->app;
+    struct Extensions *x = app->ext;
+    if (!x) {
+        if (j->unpacked[0]) ext_registry_remove_tree(j->unpacked);
+        free(j);
+        return;
+    }
+    x->fetching = false;
+    if (!j->ok) {
+        if (j->unpacked[0]) ext_registry_remove_tree(j->unpacked);
+        app_set_status(app, "not installed: %s", j->error);
+    } else {
+        forget_download(x);
+        snprintf(x->unpacked, sizeof x->unpacked, "%s", j->unpacked);
+        install_from(app, j->folder, false); // asks about native code, as from a folder
+    }
+    free(j);
+}
+
+static void download_work(void *arg) {
+    InstallJob *j = arg;
+    char tmp[] = "/tmp/wye-extension-XXXXXX";
+    if (!os_temp_file(tmp)) {
+        snprintf(j->error, sizeof j->error, "cannot write to /tmp");
+    } else {
+        j->ok =
+            ext_registry_fetch(j->url, tmp, MAX_ARCHIVE_BYTES, j->error, sizeof j->error) &&
+            ext_registry_unpack(tmp, str_from_cstr(j->sha256), str_from_cstr(j->id),
+                                str_from_cstr(j->version), "/tmp", j->unpacked, sizeof j->unpacked,
+                                j->folder, sizeof j->folder, j->error, sizeof j->error);
+        os_remove_file(tmp);
+    }
+    pool_post_main(j->app->pool, download_done, j);
+}
+
+static void install_entry(App *app, const RegistryEntry *e) {
+    struct Extensions *x = app->ext;
+    if (x->fetching) {
+        app_set_status(app, "the registry is still being read");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str url = ext_registry_resolve(scratch.arena, registry_url(app, scratch.arena), e->archive);
+    if (!url.len) {
+        app_set_status(app, "the registry gives %.*s an address Wye does not fetch",
+                       STR_ARG(e->id));
+        scratch_end(scratch);
+        return;
+    }
+    InstallJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    j->app = app;
+    snprintf(j->id, sizeof j->id, "%.*s", STR_ARG(e->id));
+    snprintf(j->version, sizeof j->version, "%.*s", STR_ARG(e->version));
+    snprintf(j->sha256, sizeof j->sha256, "%.*s", STR_ARG(e->sha256));
+    snprintf(j->url, sizeof j->url, "%.*s", (int)MIN(url.len, sizeof j->url - 1), url.ptr);
+    scratch_end(scratch);
+    x->fetching = true;
+    app_set_status(app, "downloading %s %s\xe2\x80\xa6", j->id, j->version);
+    pool_submit_named(app->pool, "Extension download", download_work, j);
+}
+
+Str ext_summary(App *app, Arena *arena) {
+    struct Extensions *x = app->ext;
+    Str out = S("");
+    for (usize i = 0; x && i < x->items.len; i++) {
+        const Installed *it = &x->items.items[i];
+        Str version = it->ext ? it->ext->version : S("?");
+        out = str_fmt(arena, "%.*s%s%s %.*s%s%s%s%s", STR_ARG(out), i ? ", " : "", it->id,
+                      STR_ARG(version), it->disabled ? " (off)" : "",
+                      it->update[0] ? " (update " : "", it->update, it->update[0] ? ")" : "");
+    }
+    return out;
 }
 
 // --- the panel ----------------------------------------------------------------------
@@ -539,8 +930,17 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
         f32 after = draw_text_styled(r, app->ui_fonts, name, x, y + m.baseline,
                                      ext ? g_theme.text : g_theme.bad, x, x + w, FONT_BOLD);
         if (ext && ext->version.len)
-            draw_text(r, app->ui_fonts, ext->version, after + m.space_width, y + m.baseline,
-                      g_theme.dim, x, x + w);
+            after = draw_text(r, app->ui_fonts, ext->version, after + m.space_width, y + m.baseline,
+                              g_theme.dim, x, x + w);
+        if (it->disabled)
+            after = draw_text(r, app->ui_fonts, S("off"), after + m.space_width, y + m.baseline,
+                              g_theme.warn, x, x + w);
+        if (it->update[0]) {
+            char note[96];
+            snprintf(note, sizeof note, "update: %s", it->update);
+            draw_text(r, app->ui_fonts, str_from_cstr(note), after + m.space_width, y + m.baseline,
+                      g_theme.accent, x, x + w);
+        }
     }
     y += m.line_height;
     if (ext && ext->description.len)
@@ -658,8 +1058,12 @@ void ext_panel_scroll(App *app, f64 dy) {
 
 void ext_panel_context(App *app, const Event *ev) {
     static const MenuRowDef rows[] = {
+        {"Turn Extension Off or On", "toggle-extension"},
+        {"Update Extension", "update-extension"},
         {"Remove Extension", "remove-extension"},
         {"-", NULL},
+        {"Browse Registry…", "browse-extensions"},
+        {"Check for Updates", "check-extension-updates"},
         {"Reload Extensions", "reload-extensions"},
         {"Install Extension from Folder…", "install-extension"},
     };

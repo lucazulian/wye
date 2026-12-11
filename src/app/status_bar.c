@@ -344,6 +344,7 @@ void act_status(App *app, int what, int b) {
 
 void perf_toggle(App *app) {
     app->perf_open = !app->perf_open;
+    usage_parts_reset(&app->usage);
     if (app->perf_open) app->tel.open = false; // the two panels take the same place
     app->dirty = true;
 }
@@ -444,6 +445,183 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
     }
 }
 
+// The rows of "CPU by part" and "Memory by part": at most this many each.
+#define PERF_PARTS 10
+
+// A row of a breakdown: its name, a bar filled to its share of the largest, its value.
+typedef struct PartRow {
+    const char *name;
+    bool program;   // a program Wye started, told apart by a dim note after its name
+    f32 fill;       // 0..1
+    char value[24]; // with "≈ " before it when it is an estimate
+    Color color;
+} PartRow;
+
+// A breakdown in box: its title, a dim note at its right (the totals), then the rows, or empty
+// when there are none.
+static void draw_part_rows(App *app, RectF box, const char *title, const char *note,
+                           const PartRow *rows, u32 n, const char *empty) {
+    Renderer *r = app->renderer;
+    FontSet *fonts = app->ui_fonts;
+    FontMetrics m = fontset_metrics(fonts);
+    f32 row_h = m.line_height + px(app, 6);
+    f32 baseline = box.y + m.baseline;
+    f32 tw = draw_text(r, fonts, str_from_cstr(title), box.x, baseline, g_theme.text, box.x,
+                       box.x + box.w) -
+             box.x;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str fit = text_fit(scratch.arena, fonts, str_from_cstr(note), box.w - tw - px(app, 12));
+    f32 lw = text_width(fonts, fit);
+    draw_text(r, fonts, fit, box.x + box.w - lw, baseline, g_theme.dim, box.x, box.x + box.w);
+    f32 y = box.y + m.line_height + px(app, 8);
+    if (!n) {
+        draw_text(r, fonts, str_from_cstr(empty), box.x, y + m.baseline, g_theme.dim, box.x,
+                  box.x + box.w);
+        scratch_end(scratch);
+        return;
+    }
+    f32 value_w = 0;
+    for (u32 i = 0; i < n; i++)
+        value_w = MAX(value_w, ceilf(text_width(fonts, str_from_cstr(rows[i].value))));
+    f32 name_w = MIN(box.w * 0.42f, px(app, 220));
+    f32 bar_x = box.x + name_w + px(app, 8), bar_w = MAX(0, box.w - name_w - value_w - px(app, 16));
+    f32 note_w = ceilf(text_width(fonts, S("  program")));
+    for (u32 i = 0; i < n; i++, y += row_h) {
+        const PartRow *row = &rows[i];
+        f32 b = y + roundf((row_h - m.line_height) * 0.5f) + m.baseline;
+        Str name = text_fit(scratch.arena, fonts, str_from_cstr(row->name),
+                            name_w - (row->program ? note_w : 0));
+        f32 after = draw_text(r, fonts, name, box.x, b, g_theme.text, box.x, box.x + name_w);
+        if (row->program)
+            draw_text(r, fonts, S("  program"), after, b, g_theme.dim, box.x, box.x + name_w);
+        f32 bh = roundf(row_h * 0.45f), by = y + roundf((row_h - bh) * 0.5f);
+        Color ground = color_alpha(g_theme.background, 0.6f);
+        gfx_rect_styled(r, (RectF){bar_x, by, bar_w, bh}, ground, px(app, 2), 0, ground);
+        f32 fill = MAX(1, roundf(bar_w * CLAMP(row->fill, 0, 1)));
+        gfx_rect_styled(r, (RectF){bar_x, by, fill, bh}, row->color, px(app, 2), 0, row->color);
+        f32 vw = text_width(fonts, str_from_cstr(row->value));
+        draw_text(r, fonts, str_from_cstr(row->value), box.x + box.w - vw, b, g_theme.dim, box.x,
+                  box.x + box.w);
+    }
+    scratch_end(scratch);
+}
+
+// Who used the processor over the last two seconds: the parts of Wye and the programs it
+// started, the largest first, each with a bar on the scale of the largest (or of one core).
+static void draw_cpu_parts(App *app, RectF box) {
+    const UsageMeter *u = &app->usage;
+    PartRow rows[PERF_PARTS];
+    u32 n = 0;
+    f32 full = u->share_count ? MAX(100, u->shares[0].percent) : 100;
+    for (u32 i = 0; i < u->share_count && n < PERF_PARTS; i++) {
+        const CpuShare *s = &u->shares[i];
+        if (s->percent < 0.1f) break; // sorted: the rest are smaller
+        PartRow *row = &rows[n++];
+        *row = (PartRow){.name = s->name,
+                         .program = s->group == CPU_PROCESS,
+                         .fill = s->percent / full,
+                         .color = s->group == CPU_PROCESS ? g_theme.syn_type : g_theme.accent};
+        snprintf(row->value, sizeof row->value, s->percent < 10 ? "%.1f%%" : "%.0f%%",
+                 (double)s->percent);
+    }
+    char note[96];
+    snprintf(note, sizeof note, "Wye %.0f%%   programs %.0f%%", (double)u->wye_percent,
+             (double)u->processes_percent);
+    draw_part_rows(app, box, "CPU by part", note, rows, n,
+                   u->parts_count > 1 ? "Nothing busy." : "Measuring\xe2\x80\xa6");
+}
+
+// Sizes as the Memory chart writes them: kilobytes, megabytes, gigabytes.
+static void format_bytes(char *out, usize cap, u64 bytes) {
+    f64 mb = (f64)bytes / (1024.0 * 1024.0);
+    if (mb >= 1024)
+        snprintf(out, cap, "%.2f GB", mb / 1024);
+    else if (mb >= 10)
+        snprintf(out, cap, "%.0f MB", mb);
+    else if (mb >= 1)
+        snprintf(out, cap, "%.1f MB", mb);
+    else
+        snprintf(out, cap, "%.0f KB", (f64)bytes / 1024);
+}
+
+// What holds the memory now: the parts of Wye, mostly estimated, what its footprint holds
+// beyond them as "Other", and the programs it started, measured.
+static void draw_memory_parts(App *app, RectF box) {
+    const UsageMeter *u = &app->usage;
+    PartRow rows[PERF_PARTS];
+    u32 n = 0;
+    u64 full = u->memory_count ? MAX(1, u->memory_parts[0].bytes) : 1;
+    for (u32 i = 0; i < u->memory_count && n < PERF_PARTS; i++) {
+        const MemoryPart *p = &u->memory_parts[i];
+        PartRow *row = &rows[n++];
+        *row = (PartRow){.name = p->name,
+                         .program = p->group == MEMORY_PROCESS,
+                         .fill = (f32)((f64)p->bytes / (f64)full),
+                         .color = p->group == MEMORY_PROCESS ? g_theme.syn_type : g_theme.accent};
+        char size[20];
+        format_bytes(size, sizeof size, p->bytes);
+        snprintf(row->value, sizeof row->value, "%s%s", p->estimated ? "\xe2\x89\x88 " : "", size);
+    }
+    char wye[20], programs[20], note[96];
+    format_bytes(wye, sizeof wye, u->last_memory);
+    format_bytes(programs, sizeof programs, u->memory_programs);
+    snprintf(note, sizeof note, "Wye %s   programs %s", wye, programs);
+    draw_part_rows(app, box, "Memory by part", note, rows, n, "Measuring\xe2\x80\xa6");
+}
+
+void perf_sample_memory(App *app) {
+    UsageMeter *u = &app->usage;
+    MemoryPart parts[MEMORY_PARTS_MAX];
+    u32 n = 0;
+    // Wye's own, each counted from what it holds: an estimate, but for the syntax trees, whose
+    // allocations are counted.
+    u64 docs = 0, images = 0, fonts = 0;
+    for (usize i = 0; i < app->docs.len; i++) docs += buf_memory(app->docs.items[i]->doc->buf);
+    for (usize i = 0; i < app->images.len; i++) {
+        const Image *im = app->images.items[i];
+        if (im->state == IMAGE_READY) images += (u64)im->w * (u64)im->h * 4;
+    }
+    // The glyph atlases, once each however many sets draw into them: an image in memory and its
+    // copy on the graphics card.
+    FontSet *sets[] = {app->fonts,      app->ui_fonts,     app->tab_fonts,
+                       app->tree_fonts, app->status_fonts, app->term_fonts};
+    const u8 *seen[ARRAY_LEN(sets)];
+    u32 seen_count = 0;
+    for (u32 i = 0; i < ARRAY_LEN(sets); i++) {
+        if (!sets[i]) continue;
+        int w, h, y0, y1;
+        const u8 *atlas = fontset_atlas(sets[i], &w, &h, &y0, &y1);
+        bool again = false;
+        for (u32 k = 0; k < seen_count && !again; k++) again = seen[k] == atlas;
+        if (!atlas || again) continue;
+        seen[seen_count++] = atlas;
+        fonts += (u64)w * (u64)h * 4 * 2;
+    }
+    const struct {
+        const char *name;
+        u64 bytes;
+        bool estimated;
+    } wye[] = {
+        {"Documents", docs, true}, {"Syntax", syntax_memory(), false},
+        {"Images", images, true},  {"Terminals", terminal_memory(app), true},
+        {"Fonts", fonts, true},    {"Agent", agent_memory(app), true},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(wye); i++) {
+        parts[n] =
+            (MemoryPart){.group = MEMORY_WYE, .bytes = wye[i].bytes, .estimated = wye[i].estimated};
+        snprintf(parts[n++].name, MEMORY_NAME_MAX, "%s", wye[i].name);
+    }
+    // The programs it started, measured by the system.
+    u->memory_programs = 0;
+    for (u32 i = 0; i < u->child_count && n < MEMORY_PARTS_MAX; i++) {
+        parts[n] = (MemoryPart){.group = MEMORY_PROCESS, .bytes = u->children[i].memory};
+        snprintf(parts[n++].name, MEMORY_NAME_MAX, "%s", u->children[i].name);
+        u->memory_programs += u->children[i].memory;
+    }
+    u->memory_count =
+        memory_parts(parts, n, u->last_memory, u->memory_parts, ARRAY_LEN(u->memory_parts));
+}
+
 void perf_draw(App *app) {
     if (!app->perf_open) {
         app->perf_rect = (RectF){0};
@@ -461,9 +639,10 @@ void perf_draw(App *app) {
         {"Memory", "MB", u->memory, NULL, 64, 0, g_theme.syn_type, 0},
     };
     u32 count = ARRAY_LEN(charts);
-    f32 w = MIN(px(app, 640), (f32)app->fb_w - px(app, 16));
-    f32 h =
-        2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 + px(app, 8);
+    f32 w = MIN(px(app, 720), (f32)app->fb_w - px(app, 16));
+    f32 parts_h = gap + m.line_height + px(app, 8) + PERF_PARTS * (m.line_height + px(app, 6));
+    f32 h = 2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 +
+            px(app, 8) + parts_h;
     f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
     f32 y = app->status_rect.y - px(app, 6) - h;
     if (y < px(app, 8)) y = px(app, 8);
@@ -496,4 +675,9 @@ void perf_draw(App *app) {
     f32 now_w = text_width(app->ui_fonts, S("now"));
     draw_text(r, app->ui_fonts, S("now"), x + w - pad - now_w, cy + m.baseline, g_theme.dim, x,
               x + w);
+    cy += m.line_height + gap;
+    // The two breakdowns side by side.
+    f32 col_gap = px(app, 24), col_w = floorf((w - 2 * pad - col_gap) * 0.5f);
+    draw_cpu_parts(app, (RectF){x + pad, cy, col_w, parts_h - gap});
+    draw_memory_parts(app, (RectF){x + w - pad - col_w, cy, col_w, parts_h - gap});
 }

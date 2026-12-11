@@ -1,6 +1,7 @@
 // Everything around the text views: layout of the window, tab bars, the file
 // tree, the picker, the find bar and the status bar.
 #include "app/app.h"
+#include "app/icon.h"
 
 #include "base/arena.h"
 
@@ -372,8 +373,55 @@ static void draw_pane_modifiers(App *app, Pane *p) {
 
 static void draw_pane(App *app, Pane *p);
 
-// A pane with no tab: what starts something, with its keys, in the middle. Each row
-// can be clicked.
+// Wye's logo for the empty pane, kept in the atlas and made again when the atlas or the scale
+// changes; drawn faint, as the pane only waits.
+static AtlasGlyph empty_logo(App *app, f32 size) {
+    static AtlasGlyph logo;
+    static u32 generation;
+    static f32 made_at;
+    if (logo.w && generation == fontset_atlas_generation(app->fonts) && made_at == size)
+        return logo;
+    int n = (int)size;
+    u8 *rgba = malloc((usize)n * (usize)n * 4);
+    ASSERT(rgba);
+    icon_render(rgba, n);
+    // The atlas is premultiplied; the alpha is lowered first, so the logo stays in the back.
+    for (int i = 0; i < n * n; i++) {
+        u8 a = (u8)(rgba[i * 4 + 3] * 0.45f);
+        rgba[i * 4 + 3] = a;
+        for (int c = 0; c < 3; c++) rgba[i * 4 + c] = (u8)(rgba[i * 4 + c] * a / 255);
+    }
+    logo = fontset_add_image(app->fonts, rgba, n, n);
+    free(rgba);
+    generation = fontset_atlas_generation(app->fonts);
+    made_at = size;
+    return logo;
+}
+
+// A path that fits in room: whole, or with its first folders given up for "…/", since its end
+// says most. Cut at the end as a last resort.
+static Str path_fit(Arena *arena, FontSet *fonts, Str path, f32 room) {
+    if (text_width(fonts, path) <= room) return path;
+    for (usize i = 1; i < path.len; i++) {
+        if (path.ptr[i - 1] != '/') continue;
+        Str tail = str_concat(arena, S("\xe2\x80\xa6/"), str_sub(path, i, path.len));
+        if (text_width(fonts, tail) <= room) return tail;
+    }
+    return text_fit(arena, fonts, path, room);
+}
+
+// A folder as a person writes it: ~ for the home folder.
+static Str home_short(Arena *arena, const char *path) {
+    const char *home = getenv("HOME");
+    usize n = home ? strlen(home) : 0;
+    if (n > 1 && !strncmp(path, home, n) && (path[n] == '/' || !path[n]))
+        return str_fmt(arena, "~%s", path + n);
+    return str_from_cstr(path);
+}
+
+// A pane with no tab, in its middle: the logo, what starts something with its keys,
+// and the projects opened lately. Each row can be clicked. What does not fit is left out,
+// the recent projects first, then the logo.
 static void draw_empty_pane(App *app, Pane *p) {
     static const struct {
         const char *label, *action;
@@ -381,13 +429,18 @@ static void draw_empty_pane(App *app, Pane *p) {
         {"Find a File", "find-file"},
         {"New File", "new-file"},
         {"Open a File", "open-file"},
+        {"Find in Project", "find-in-project"},
+        {"New Agent Thread", "agent-new-thread"},
+        {"Terminal", "toggle-terminal"},
         {"Command Palette", "command-palette"},
     };
-    _Static_assert(ARRAY_LEN(k_hints) <= ARRAY_LEN(p->hints), "room for every hint");
+    enum { RECENT_MAX = 5 };
+    _Static_assert(ARRAY_LEN(k_hints) + RECENT_MAX <= ARRAY_LEN(p->hints), "room for every row");
     RectF area = p->content;
     Renderer *r = app->renderer;
     FontSet *fonts = app->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
+    ArenaMark scratch = scratch_begin(NULL);
     char keys[ARRAY_LEN(k_hints)][32];
     f32 label_w = 0, keys_w = 0, gap = px(app, 32), row_h = m.line_height + px(app, 10);
     f32 pad = px(app, 10);
@@ -396,34 +449,87 @@ static void draw_empty_pane(App *app, Pane *p) {
         label_w = MAX(label_w, ceilf(text_width(fonts, str_from_cstr(k_hints[i].label))));
         keys_w = MAX(keys_w, ceilf(text_width(fonts, str_from_cstr(keys[i]))));
     }
-    f32 w = label_w + gap + keys_w, h = row_h * (f32)ARRAY_LEN(k_hints);
-    if (w + 2 * pad > area.w - px(app, 32) || h > area.h - px(app, 32)) return;
+    // The recent projects, but the one open.
+    const char *recent[RECENT_MAX];
+    u32 recents = 0;
+    for (usize i = 0; i < app->recent.len && recents < RECENT_MAX; i++)
+        if (strcmp(app->recent.items[i], app->root) != 0) recent[recents++] = app->recent.items[i];
+    f32 w = MAX(label_w + gap + keys_w, px(app, 300));
+    f32 logo_size = px(app, 64), logo_h = logo_size + px(app, 28);
+    f32 section = px(app, 18), head_h = m.line_height + px(app, 6);
+    f32 actions_h = row_h * (f32)ARRAY_LEN(k_hints);
+    f32 recent_h = recents ? section + head_h + row_h * (f32)recents : 0;
+    f32 room = area.h - px(app, 32);
+    if (w + 2 * pad > area.w - px(app, 32) || actions_h > room) {
+        scratch_end(scratch);
+        return;
+    }
+    if (actions_h + recent_h > room) recents = 0, recent_h = 0;
+    bool logo = actions_h + recent_h + logo_h <= room;
+    f32 h = actions_h + recent_h + (logo ? logo_h : 0);
     f32 x = roundf(area.x + (area.w - w) * 0.5f);
     // A little above the middle, where the eye falls first.
     f32 y = roundf(area.y + (area.h - h) * 0.42f);
-    for (usize i = 0; i < ARRAY_LEN(k_hints); i++) {
-        RectF row = {x - pad, y + row_h * (f32)i, w + 2 * pad, row_h};
+    if (logo) {
+        AtlasGlyph g = empty_logo(app, logo_size);
+        if (g.w)
+            gfx_glyph(r, roundf(area.x + (area.w - g.w) * 0.5f), y, g.w, g.h, g.x, g.y,
+                      g_theme.text, true);
+        y += logo_h;
+    }
+    Color shade = color_alpha(g_theme.dim, 0.15f), faint = color_alpha(g_theme.dim, 0.7f);
+    for (usize i = 0; i < ARRAY_LEN(k_hints); i++, y += row_h) {
+        RectF row = {x - pad, y, w + 2 * pad, row_h};
         p->hints[p->hint_count] = row;
+        p->hint_project[p->hint_count] = false;
         p->hint_actions[p->hint_count++] = k_hints[i].action;
         bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y);
-        if (hover) {
-            Color shade = color_alpha(g_theme.dim, 0.15f);
-            gfx_rect_styled(r, row, shade, px(app, 4), 0, shade);
-        }
+        if (hover) gfx_rect_styled(r, row, shade, px(app, 4), 0, shade);
         f32 baseline = row.y + roundf((row_h - m.line_height) * 0.5f) + m.baseline;
         draw_text(r, fonts, str_from_cstr(k_hints[i].label), x, baseline,
                   hover ? g_theme.text : g_theme.dim, area.x, area.x + area.w);
         Str k = str_from_cstr(keys[i]);
-        draw_text(r, fonts, k, x + w - ceilf(text_width(fonts, k)), baseline,
-                  color_alpha(g_theme.dim, 0.7f), area.x, area.x + area.w);
+        draw_text(r, fonts, k, x + w - ceilf(text_width(fonts, k)), baseline, faint, area.x,
+                  area.x + area.w);
     }
+    if (recents) {
+        y += section;
+        draw_text(r, fonts, S("Recent"), x, y + m.baseline, faint, area.x, area.x + area.w);
+        y += head_h;
+        for (u32 i = 0; i < recents; i++, y += row_h) {
+            RectF row = {x - pad, y, w + 2 * pad, row_h};
+            p->hints[p->hint_count] = row;
+            p->hint_project[p->hint_count] = true;
+            p->hint_actions[p->hint_count++] = recent[i];
+            bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y);
+            if (hover) gfx_rect_styled(r, row, shade, px(app, 4), 0, shade);
+            f32 baseline = row.y + roundf((row_h - m.line_height) * 0.5f) + m.baseline;
+            // The folder's name, and where it is.
+            Str path = str_from_cstr(recent[i]);
+            usize slash = path.len;
+            while (slash > 0 && path.ptr[slash - 1] != '/') slash--;
+            Str name = str_sub(path, slash, path.len);
+            f32 name_w = ceilf(text_width(fonts, name));
+            draw_text(r, fonts, name, x, baseline, hover ? g_theme.text : g_theme.dim, area.x,
+                      area.x + area.w);
+            Str where = path_fit(scratch.arena, fonts, home_short(scratch.arena, recent[i]),
+                                 w - name_w - gap);
+            draw_text(r, fonts, where, x + w - ceilf(text_width(fonts, where)), baseline, faint,
+                      area.x, area.x + area.w);
+        }
+    }
+    scratch_end(scratch);
 }
 
-// The action of the hint under (x, y) in a pane with no tab, or NULL.
-const char *pane_hint_at(const Pane *p, f32 x, f32 y) {
+// The action of the row under (x, y) in a pane with no tab, or NULL. A recent project's row
+// gives "open-project:FOLDER", in arena.
+const char *pane_hint_at(const Pane *p, f32 x, f32 y, Arena *arena) {
     if (!p || p->tabs.len) return NULL;
-    for (u32 i = 0; i < p->hint_count; i++)
-        if (rect_contains(p->hints[i], x, y)) return p->hint_actions[i];
+    for (u32 i = 0; i < p->hint_count; i++) {
+        if (!rect_contains(p->hints[i], x, y)) continue;
+        if (!p->hint_project[i]) return p->hint_actions[i];
+        return str_cstr(arena, str_fmt(arena, "open-project:%s", p->hint_actions[i]));
+    }
     return NULL;
 }
 
@@ -849,13 +955,15 @@ static void draw_find_bar(App *app) {
     f32 field_h = m.line_height + px(app, 8);
     f32 w = MIN(px(app, 520), area.w - 4 * pad);
     if (w < px(app, 160)) return;
-    f32 h = 2 * field_h + 3 * pad;
+    // A terminal is only searched: one row, without the replace field.
+    bool term = tab->kind == TAB_TERMINAL;
+    f32 h = term ? field_h + 2 * pad : 2 * field_h + 3 * pad;
     f32 x = area.x + area.w - w - px(app, 22), y = area.y + pad;
     gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.popup, px(app, 6), MAX(1, px(app, 1)),
                     g_theme.popup_border);
     char info[96];
-    u32 count = editor_find_count(tab->ed);
-    i32 current = editor_find_current(tab->ed);
+    u32 count = term ? terminal_find_count(tab) : editor_find_count(tab->ed);
+    i32 current = term ? terminal_find_current(tab) : editor_find_current(tab->ed);
     if (f->error)
         snprintf(info, sizeof info, "%s", f->error);
     else if (current >= 0)
@@ -869,16 +977,20 @@ static void draw_find_bar(App *app) {
     f32 info_w = ceilf(MAX(text_width(app->ui_fonts, S("0000/0000 found")),
                            text_width(app->ui_fonts, str_from_cstr(flags)))) +
                  px(app, 4);
-    RectF q = {x + pad, y + pad, w - 3 * pad - info_w, field_h};
+    f32 flags_w = term ? ceilf(text_width(app->ui_fonts, str_from_cstr(flags))) + pad : 0;
+    RectF q = {x + pad, y + pad, w - 3 * pad - info_w - flags_w, field_h};
     RectF rp = {x + pad, y + 2 * pad + field_h, q.w, field_h};
-    field_draw(r, app->ui_fonts, f->query, q, app->focus == FOCUS_FIND, S("Find"), app->now_ns);
-    field_draw(r, app->ui_fonts, f->replace, rp, app->focus == FOCUS_REPLACE, S("Replace"),
-               app->now_ns);
+    field_draw(r, app->ui_fonts, f->query, q, app->focus == FOCUS_FIND,
+               term ? S("Find in terminal") : S("Find"), app->now_ns);
+    if (!term)
+        field_draw(r, app->ui_fonts, f->replace, rp, app->focus == FOCUS_REPLACE, S("Replace"),
+                   app->now_ns);
     f32 tx = q.x + q.w + pad;
     draw_text(r, app->ui_fonts, str_from_cstr(info), tx, q.y + px(app, 4) + m.baseline,
               f->error ? g_theme.bad : g_theme.dim, tx, x + w - pad);
-    draw_text(r, app->ui_fonts, str_from_cstr(flags), tx, rp.y + px(app, 4) + m.baseline,
-              g_theme.dim, tx, x + w - pad);
+    f32 fx = term ? tx + info_w : tx;
+    draw_text(r, app->ui_fonts, str_from_cstr(flags), fx,
+              (term ? q.y : rp.y) + px(app, 4) + m.baseline, g_theme.dim, fx, x + w - pad);
 }
 
 // --- title bar ----------------------------------------------------------------
@@ -1134,13 +1246,16 @@ bool panels_mouse_down(App *app, const Event *ev) {
     f32 slop = px(app, 4);
     // The bars of changed lines touch the divider on their left: they come first.
     Pane *under = app_pane_at(app, x, y);
-    const char *hint = ev->button == 1 ? pane_hint_at(under, x, y) : NULL;
+    ArenaMark hint_scratch = scratch_begin(NULL);
+    const char *hint = ev->button == 1 ? pane_hint_at(under, x, y, hint_scratch.arena) : NULL;
     if (hint) {
         app_activate(app, under, 0);
         app->focus = FOCUS_EDITOR;
         app_run_action(app, hint);
+        scratch_end(hint_scratch);
         return true;
     }
+    scratch_end(hint_scratch);
     Tab *text = under && under->tabs.len ? under->tabs.items[under->active] : NULL;
     if (review_is(text)) text = NULL; // its gutter starts comments
     // The buttons above a conflict.
@@ -1160,12 +1275,8 @@ bool panels_mouse_down(App *app, const Event *ev) {
                              ? eview_run_at(&text->view, x, y, app->scale)
                              : NULL;
     if (run && text->od->path) {
-        char dir[4096], label[160];
-        snprintf(dir, sizeof dir, "%s", text->od->path);
-        char *slash = strrchr(dir, '/');
-        if (slash) *slash = 0;
-        snprintf(label, sizeof label, "%.150s", run->command);
-        terminal_run(app, label, str_from_cstr(run->command), slash ? dir : app->root, NULL);
+        ViewRun copy = *run; // running may refresh the view's list
+        tests_run(app, text->od->path, &copy);
         return true;
     }
     // The rest of the gutter sets breakpoints.

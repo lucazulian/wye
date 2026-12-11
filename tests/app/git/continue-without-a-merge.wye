@@ -1,0 +1,9 @@
+# Continue and Abort say so when no merge, rebase, cherry-pick or revert is under way.
+project lines
+git
+---
+action git-continue
+expect status no merge, rebase, cherry-pick or revert is under way
+action git-abort
+expect status no merge, rebase, cherry-pick or revert is under way
+quit

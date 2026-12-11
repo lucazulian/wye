@@ -989,6 +989,7 @@ TEST(ai_path_confinement) {
         "link",
         ".git/config",
         "sub/.git/hooks/pre-commit",
+        ".GIT/hooks/pre-commit", // the same folder where names ignore case
         "",
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/secret.txt", w->outside)),
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%s-other/a.txt", w->root)),
@@ -2152,6 +2153,45 @@ TEST(ai_external_agent_restored) {
     world_free(w);
 }
 
+// A message written while a restored session is still being loaded: the conversation told
+// again comes first, the message after it, kept whole, and it is answered.
+TEST(ai_external_agent_message_while_loading) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    Transcript h = history_of("hello", "kept copy");
+    MessageQueue q = {0};
+    acp_restore(a, "sess_1", &h, &q);
+    CHECK(acp_state(a) == ACP_STARTING);
+    CHECK(acp_prompt(a, S("hello again"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    Transcript *t = acp_transcript(a);
+    CHECK(t->notes.len >= 4); // the answer may think aloud before it says
+    if (t->notes.len >= 4) {
+        CHECK_STR(buf_str(&t->notes.items[0].text), S("hello"));
+        CHECK_STR(buf_str(&t->notes.items[1].text), S("Hello from the agent"));
+        CHECK(t->notes.items[2].kind == NOTE_USER);
+        CHECK_STR(buf_str(&t->notes.items[2].text), S("hello again"));
+        CHECK(array_last(&t->notes).kind == NOTE_ASSISTANT);
+    }
+    CHECK_EQ(acp_queue(a)->items.len, 0);
+    acp_stop(a);
+
+    // A session the agent no longer has: the message is not wiped with what it told again.
+    a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    h = history_of("hello", "kept copy");
+    acp_restore(a, "sess_gone", &h, &q);
+    CHECK(acp_prompt(a, S("hello again"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_USER), S("hello again"));
+    t = acp_transcript(a);
+    CHECK(t->notes.len && array_last(&t->notes).kind == NOTE_ASSISTANT);
+    acp_stop(a);
+    world_free(w);
+}
+
 // --- commands, permission modes and plan mode ---------------------------------------------------
 
 #include "platform/command.h"
@@ -2354,4 +2394,58 @@ TEST(ai_external_agent_plan) {
     CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("planned"));
     acp_stop(a);
     world_free(w);
+}
+
+// The estimate of what a transcript holds: at least the text and details of its notes.
+TEST(ai_transcript_memory) {
+    Transcript t = {0};
+    usize empty = transcript_memory(&t);
+    char big[3000];
+    memset(big, 'a', sizeof big);
+    transcript_add(&t, NOTE_USER, (Str){big, sizeof big});
+    Note *n = transcript_add(&t, NOTE_TOOL, S("Reading a.txt"));
+    array_append(&n->detail, (const u8 *)big, 1000);
+    usize got = transcript_memory(&t);
+    CHECK(got >= empty + sizeof big + 1000 + 2 * sizeof(Note));
+    CHECK(got <= empty + 2 * (sizeof big + 1000 + 16) + 16 * sizeof(Note));
+    transcript_clear(&t);
+}
+
+static Str ai_written(Arena *a, const AiConfig *c) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    ai_config_write(&w, c);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+TEST(ai_config_write_reads_back_and_never_writes_the_key) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    setenv("WYE_TEST_WRITE_KEY", "sk-never-in-a-file", 1);
+    const char *const cases[] = {
+        "{\"api_key_env\": \"WYE_TEST_WRITE_KEY\"}",
+        "{\"provider\": \"ollama\", \"model\": \"qwen\", \"base_url\": \"http://h:1/v1/\", "
+        "\"effort\": \"high\", \"refusal_fallback\": false, \"max_tokens\": 1000, "
+        "\"notify\": false, \"notify_sound\": \"always\", \"api_key_env\": "
+        "\"WYE_TEST_WRITE_KEY\"}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        AiConfig first = {0}, second = {0};
+        ai_config_load(&first, json_parse(a, str_from_cstr(cases[i]), NULL));
+        CHECK(first.api_key != NULL);
+        Str text = ai_written(a, &first);
+        CHECK(str_find(text, S("sk-never-in-a-file")) == STR_NPOS);
+        ai_config_load(&second, json_parse(a, text, NULL));
+        CHECK_STR(ai_written(a, &second), text);
+        CHECK_EQ(second.provider, first.provider);
+        CHECK_EQ(second.max_tokens, first.max_tokens);
+        ai_config_free(&first);
+        ai_config_free(&second);
+    }
+    unsetenv("WYE_TEST_WRITE_KEY");
+    scratch_end(scratch);
 }

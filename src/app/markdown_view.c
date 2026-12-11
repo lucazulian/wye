@@ -202,6 +202,7 @@ static void put_word(Flow *f, Str word, const MdSpan *s, u8 font, u8 style, u8 t
 static void put_image(Flow *f, const MdSpan *s, u8 font) {
     App *app = f->app;
     const Image *im = NULL;
+    const char *file = NULL; // in the view's arena: the cache may let the image itself go
     if (s->src.len && str_find(s->src, S("://")) == STR_NPOS &&
         !str_starts_with(s->src, S("data:"))) {
         Str path = s->src.ptr[0] == '/'
@@ -209,7 +210,8 @@ static void put_image(Flow *f, const MdSpan *s, u8 font) {
                        : str_fmt(f->v->arena, "%.*s/%.*s", STR_ARG(f->dir), STR_ARG(s->src));
         usize query = str_find_char(path, '?');
         if (query != STR_NPOS) path = str_sub(path, 0, query);
-        im = image_get(app, str_cstr(f->v->arena, path));
+        file = str_cstr(f->v->arena, path);
+        im = image_get(app, file);
     }
     if (!im || im->state != IMAGE_READY) {
         MdSpan alt = *s;
@@ -224,7 +226,7 @@ static void put_image(Flow *f, const MdSpan *s, u8 font) {
     f32 h = roundf(w * (f32)im->h / (f32)im->w);
     if (f->pen > 0 && f->pen + w > f->w) end_line(f, font);
     Op *op = add_op(f->v, O_IMAGE, f->x + f->pen, 0, w, h);
-    op->text = str_from_cstr(im->path);
+    op->text = str_from_cstr(file);
     op->href = s->href;
     f->pen += w;
     f->line_h = MAX(f->line_h, h + px(app, 6));

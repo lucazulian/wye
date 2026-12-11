@@ -136,6 +136,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
     query->cap_indent = capture_id(q, "indent");
     query->cap_item = capture_id(q, "item");
     query->cap_name = capture_id(q, "name");
+    query->cap_parent = capture_id(q, "parent");
     query->cap_content = capture_id(q, "injection.content");
     query->cap_language = capture_id(q, "injection.language");
 
@@ -200,6 +201,8 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
                     if (str_eq((Str){k, kl}, S("injection.language")))
                         info->injection_language = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("run.command"))) info->run_command = (Str){v, vl};
+                    if (str_eq((Str){k, kl}, S("run.results"))) info->run_results = (Str){v, vl};
+                    if (str_eq((Str){k, kl}, S("debug.config"))) info->debug_config = (Str){v, vl};
                 }
                 if (str_eq(name, S("set!")) && argc == 2 && ARG_STR(1)) {
                     u32 kl;
@@ -288,6 +291,10 @@ GRAMMAR(gomod)
 GRAMMAR(dockerfile)
 GRAMMAR(make)
 GRAMMAR(css)
+GRAMMAR(tsx)
+GRAMMAR(scss)
+GRAMMAR(less)
+GRAMMAR(html)
 GRAMMAR(cmake)
 GRAMMAR(awk)
 GRAMMAR(latex)
@@ -329,6 +336,14 @@ Q(makefile, injections)
 QUERIES(cmake)
 QUERIES(awk)
 QUERIES(css)
+QUERIES(scss)
+QUERIES(less)
+QUERIES(html)
+Q(html, injections)
+Q(jsx, highlights)
+Q(tsx, folds)
+Q(tsx, indents)
+Q(tsx, outline)
 QUERIES(latex)
 QUERIES(query)
 Q(latex, injections)
@@ -363,10 +378,20 @@ typedef struct Builtin {
 // What can be run from the gutter, for the languages that say.
 extern const char k_query_makefile_runnables[];
 extern const char k_query_latex_runnables[];
+extern const char k_query_python_runnables[];
+extern const char k_query_rust_runnables[];
+extern const char k_query_go_runnables[];
 static const char *builtin_runnables(const char *name) {
     if (!strcmp(name, "makefile")) return k_query_makefile_runnables;
     if (!strcmp(name, "latex")) return k_query_latex_runnables;
+    if (!strcmp(name, "python")) return k_query_python_runnables;
+    if (!strcmp(name, "rust")) return k_query_rust_runnables;
+    if (!strcmp(name, "go")) return k_query_go_runnables;
     return "";
+}
+// Highlight patterns after the language's own: JSX's, for the grammars that have its nodes.
+static const char *builtin_highlights_more(const char *name) {
+    return !strcmp(name, "javascript") || !strcmp(name, "tsx") ? k_query_jsx_highlights : "";
 }
 #define UNSET {.use_tabs = -1}
 
@@ -400,6 +425,16 @@ static const Builtin k_builtin[] = {
      k_query_typescript_highlights,
      k_query_javascript_injections,
      STD(typescript),
+     {.indent_width = 2, .use_tabs = 0}},
+    // TypeScript with JSX: its own grammar, TypeScript's queries and JSX's colors.
+    {"tsx",
+     tree_sitter_tsx,
+     "tsx",
+     "",
+     k_query_javascript_highlights,
+     k_query_typescript_highlights,
+     k_query_javascript_injections,
+     STD(tsx),
      {.indent_width = 2, .use_tabs = 0}},
     {"python",
      tree_sitter_python,
@@ -577,6 +612,34 @@ static const Builtin k_builtin[] = {
      "",
      STD(css),
      {.indent_width = 2, .use_tabs = 0}},
+    // SCSS's and Less's highlight queries add to CSS's, as their grammars extend it.
+    {"scss",
+     tree_sitter_scss,
+     "scss",
+     "",
+     k_query_css_highlights,
+     k_query_scss_highlights,
+     "",
+     STD(scss),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"less",
+     tree_sitter_less,
+     "less",
+     "",
+     k_query_css_highlights,
+     k_query_less_highlights,
+     "",
+     STD(less),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"html",
+     tree_sitter_html,
+     "html htm xhtml",
+     "",
+     "",
+     k_query_html_highlights,
+     k_query_html_injections,
+     STD(html),
+     {.indent_width = 2, .use_tabs = 0}},
     {"cmake",
      tree_sitter_cmake,
      "cmake",
@@ -637,15 +700,19 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
     pthread_mutex_lock(&reg->mutex);
     if (!lang->ready) {
         const Builtin *b = &k_builtin[lang->builtin];
-        // Base and own highlights are one query: base patterns first.
-        usize base_len = strlen(b->highlights_base), own_len = strlen(b->highlights);
-        char *joined = malloc(base_len + own_len + 2);
+        // Base, own and further highlights are one query, in that order.
+        const char *more = builtin_highlights_more(b->name);
+        usize base_len = strlen(b->highlights_base), own_len = strlen(b->highlights),
+              more_len = strlen(more);
+        char *joined = malloc(base_len + own_len + more_len + 3);
         ASSERT(joined);
         memcpy(joined, b->highlights_base, base_len);
         joined[base_len] = '\n';
-        memcpy(joined + base_len + 1, b->highlights, own_len + 1);
-        bool ok = query_compile(lang, &lang->highlights, (Str){joined, base_len + own_len + 1},
-                                "highlights");
+        memcpy(joined + base_len + 1, b->highlights, own_len);
+        joined[base_len + 1 + own_len] = '\n';
+        memcpy(joined + base_len + own_len + 2, more, more_len + 1);
+        bool ok = query_compile(lang, &lang->highlights,
+                                (Str){joined, base_len + own_len + more_len + 2}, "highlights");
         free(joined);
         ok &= query_compile(lang, &lang->injections, str_from_cstr(b->injections), "injections");
         ok &= query_compile(lang, &lang->folds, str_from_cstr(b->folds), "folds");
@@ -669,6 +736,10 @@ static const struct {
     {"rust", "//", "/*", "*/"},
     {"javascript", "//", "/*", "*/"},
     {"typescript", "//", "/*", "*/"},
+    {"tsx", "//", "/*", "*/"},
+    {"scss", "//", "/*", "*/"},
+    {"less", "//", "/*", "*/"},
+    {"html", "", "<!--", "-->"},
     {"go", "//", "/*", "*/"},
     {"jsonc", "//", "/*", "*/"},
     {"css", "", "/*", "*/"},
@@ -883,6 +954,9 @@ Str language_name(const Language *lang) {
 LanguageSettings language_settings(const Language *lang) {
     return lang->settings;
 }
+LanguageSettings language_default_settings(const Language *lang) {
+    return lang->defaults;
+}
 bool language_has_grammar(const Language *lang) {
     return lang->ts != NULL;
 }
@@ -981,8 +1055,11 @@ static bool load_one(LanguageRegistry *reg, const char *dir, Arena *arena) {
     spec.library = str_cstr(arena, str_fmt(arena, "%s/%.*s", dir, STR_ARG(lib)));
     spec.queries_dir = str_cstr(arena, str_fmt(arena, "%s/queries", dir));
     spec.settings.use_tabs = -1;
-    spec.settings.tab_width = (u32)json_int(json_get(root, "tab_width"), 0);
-    spec.settings.indent_width = (u32)json_int(json_get(root, "indent_width"), 0);
+    // 0 is "not said"; anything else within what the settings allow.
+    i64 tab_width = json_int(json_get(root, "tab_width"), 0);
+    i64 indent_width = json_int(json_get(root, "indent_width"), 0);
+    spec.settings.tab_width = tab_width ? (u32)CLAMP(tab_width, 1, 16) : 0;
+    spec.settings.indent_width = indent_width ? (u32)CLAMP(indent_width, 1, 16) : 0;
     const JsonValue *tabs = json_get(root, "use_tabs");
     if (tabs && tabs->type == JSON_BOOL) spec.settings.use_tabs = tabs->boolean ? 1 : 0;
     language_read_comments(&spec.settings, root);

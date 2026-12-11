@@ -1,0 +1,21 @@
+# Cmd+Enter in a request file sends the request under the cursor; the answer opens in the dock,
+# its JSON pretty printed, and the keyboard stays in the file.
+project http
+model
+open api.http
+settings {"http_client": {"environment": "dev"}}
+---
+expect http.response
+click text 4:1
+key cmd-enter
+expect http idle
+expect-match status ^200 from echo in [0-9]+ ms$
+expect tab api.http
+expect focus editor
+expect-match http.response ^HTTP/1.1 200 OK  \([0-9]+ ms, [0-9]+ bytes\)
+expect-match http.response POST http://127.0.0.1:[0-9]+/echo
+expect-match http.response Content-Type: application/json
+expect-match http.response   "method": "POST",
+expect-match http.response X-Who: ada
+expect-match http.response hello.*ada
+quit

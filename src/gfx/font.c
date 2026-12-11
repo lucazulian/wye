@@ -159,13 +159,6 @@ static void load_variants(FontSet *fs, const char *path, f32 size_px) {
     }
 }
 
-u32 fontset_variants(const FontSet *fs) {
-    u32 bits = 0;
-    for (u32 i = 1; i < 4; i++)
-        if (fs->variant[i]) bits |= 1u << i;
-    return bits;
-}
-
 // --- caches ------------------------------------------------------------------
 
 static void atlas_reset(FontSet *fs) {
@@ -291,10 +284,6 @@ void fontset_set_features(FontSet *fs, const char *features) {
 
 FontMetrics fontset_metrics(const FontSet *fs) {
     return fs->metrics;
-}
-
-u32 fontset_font_count(const FontSet *fs) {
-    return fs->face_count;
 }
 
 void fontset_begin_frame(FontSet *fs) {
@@ -702,7 +691,7 @@ static void search_dir(FontSearch *s, const char *dir, int depth) {
     closedir(d);
 }
 
-bool font_find(const char *name, char *out, usize cap) {
+bool font_find(const char *name, const char (*dirs)[512], u32 n, char *out, usize cap) {
     if (!name || !*name) return false;
     if (strchr(name, '/')) {
         snprintf(out, cap, "%s", name);
@@ -715,29 +704,14 @@ bool font_find(const char *name, char *out, usize cap) {
         free(s);
         return false;
     }
-    const char *home = getenv("HOME");
-    char dirs[8][512];
-    u32 n = 0;
-#ifdef __APPLE__
-    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/Library/Fonts", home);
-    snprintf(dirs[n++], sizeof dirs[0], "/Library/Fonts");
-    snprintf(dirs[n++], sizeof dirs[0], "/System/Library/Fonts");
-#else
-    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/.local/share/fonts", home);
-    if (home) snprintf(dirs[n++], sizeof dirs[0], "%s/.fonts", home);
-    snprintf(dirs[n++], sizeof dirs[0], "/usr/local/share/fonts");
-    snprintf(dirs[n++], sizeof dirs[0], "/usr/share/fonts");
-#endif
     // By file name first, which is quick; then by the family the files declare.
     for (u32 i = 0; i < n && s->best_rank != 1; i++) search_dir(s, dirs[i], 0);
     if (!s->best_rank || s->best_rank > 3) {
         if (FT_Init_FreeType(&s->lib) == 0) {
-            int before = s->best_rank;
             s->by_family = true;
             s->visited = 0;
             for (u32 i = 0; i < n && s->best_rank != 2; i++) search_dir(s, dirs[i], 0);
             FT_Done_FreeType(s->lib);
-            UNUSED(before);
         }
     }
     bool found = s->best_rank != 0;

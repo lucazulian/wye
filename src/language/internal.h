@@ -33,6 +33,8 @@ typedef struct PatternInfo {
     Str injection_language;  // from (#set! injection.language "...")
     bool injection_combined; // (#set! injection.combined): one tree for all matches
     Str run_command;         // runnables: (#set! run.command "make {name}")
+    Str run_results;         // (#set! run.results "junit"): what the run reports, and how
+    Str debug_config;        // (#set! debug.config "{...}"): a debug configuration, as JSON
 } PatternInfo;
 
 #define STYLE_IGNORED 0xFF
@@ -43,7 +45,7 @@ typedef struct Query {
     u32 pattern_count;
     u8 *capture_style; // SyntaxStyle per capture id, or STYLE_IGNORED
     // Ids of the captures with a fixed meaning, or UINT32_MAX.
-    u32 cap_fold, cap_indent, cap_item, cap_name, cap_content, cap_language;
+    u32 cap_fold, cap_indent, cap_item, cap_name, cap_parent, cap_content, cap_language;
 } Query;
 
 typedef Array(char *) Words;

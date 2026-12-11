@@ -358,6 +358,18 @@ void console_link_lost(App *app, Console *c, const char *why) {
     c->schema_sent = false;
 }
 
+void console_source_gone(App *app, const char *source, const char *why) {
+    Database *d = database_of(app);
+    for (usize i = 0; d && i < d->consoles.len; i++) {
+        Console *c = d->consoles.items[i];
+        if (strcmp(c->source, source)) continue;
+        if (c->link.conn || c->runs.len) console_link_lost(app, c, why);
+        database_link_close(app, &c->link);
+        free(c->queued);
+        c->queued = NULL;
+    }
+}
+
 void console_fetch(App *app, Grid *g) {
     Console *c = console_find(app, grid_console(g));
     if (c && c->link.conn) db_fetch(c->link.conn, grid_request(g));

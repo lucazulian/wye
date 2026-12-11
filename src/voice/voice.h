@@ -106,6 +106,8 @@ typedef struct VoiceSettings {
 // `object` is the value of "voice" in the settings, or NULL. Always leaves usable values; a
 // mistake is described in `error` and turns voice input off.
 void voice_settings_parse(const JsonValue *object, VoiceSettings *out);
+// Writes the members of "voice" for *s: parsing them gives *s back, when *s has no error.
+void voice_settings_write(JsonWriter *w, const VoiceSettings *s);
 void voice_settings_free(VoiceSettings *s);
 // Whether two settings run the same server (the rest can change under a running one).
 bool voice_settings_same_server(const VoiceSettings *a, const VoiceSettings *b);

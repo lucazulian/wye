@@ -1,0 +1,15 @@
+# Closing a tab to the left of the one being read leaves that one in front.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key cmd-p
+text notes.md
+key enter
+click tab "b.txt"
+expect tabs a.txt,*b.txt,notes.md
+middle-click tab "a.txt"
+expect tabs *b.txt,notes.md
+quit

@@ -30,6 +30,12 @@ enum {
     MAX_PARAMS = 1000,
     MAX_LOCALS = 50000,
     MAX_EXPORTS = 4096,
+    // More than any real module declares; each is memory taken before anything runs.
+    MAX_IMPORTS = 1 << 16,
+    MAX_FUNCTIONS = 1 << 20,
+    MAX_GLOBALS = 1 << 16,
+    MAX_SEGMENTS = 1 << 16, // of elements, and of data
+    MAX_ELEMENTS = 1 << 20, // in one segment
 };
 
 // Instructions as they run. Most keep the number of their opcode; the ones of
@@ -316,6 +322,7 @@ static void section_types(Parser *p) {
 static void section_imports(Parser *p) {
     WasmModule *m = p->m;
     u32 n = rd_count(p);
+    if (n > MAX_IMPORTS) fail(p, "too many imports");
     m->imports = arena_alloc_n(m->arena, ImportDef, n);
     m->func_types = arena_alloc_n(m->arena, u32, n);
     for (u32 i = 0; i < n; i++) {
@@ -332,6 +339,7 @@ static void section_imports(Parser *p) {
 static void section_functions(Parser *p) {
     WasmModule *m = p->m;
     u32 n = rd_count(p);
+    if (n > MAX_FUNCTIONS) fail(p, "too many functions");
     u32 *types = arena_alloc_n(m->arena, u32, m->import_count + n);
     if (m->import_count) memcpy(types, m->func_types, m->import_count * sizeof(u32));
     for (u32 i = 0; i < n; i++) {
@@ -365,6 +373,7 @@ static void section_memories(Parser *p) {
 static void section_globals(Parser *p) {
     WasmModule *m = p->m;
     u32 n = rd_count(p);
+    if (n > MAX_GLOBALS) fail(p, "too many globals");
     m->globals = arena_alloc_n(m->arena, Global, n);
     for (u32 i = 0; i < n; i++) {
         Global *g = &m->globals[i];
@@ -411,6 +420,7 @@ static void section_start(Parser *p) {
 static void section_elements(Parser *p) {
     WasmModule *m = p->m;
     u32 n = rd_count(p);
+    if (n > MAX_SEGMENTS) fail(p, "too many element segments");
     m->elems = arena_alloc_n(m->arena, Elem, n);
     for (u32 i = 0; i < n; i++) {
         u32 flags = rd_u32(p);
@@ -428,6 +438,7 @@ static void section_elements(Parser *p) {
             if (kind != (exprs ? 0x70 : 0x00)) fail(p, "elements that are not functions");
         }
         u32 count = rd_count(p);
+        if (count > MAX_ELEMENTS) fail(p, "too many elements in a segment");
         u32 *funcs = arena_alloc_n(m->arena, u32, count);
         for (u32 k = 0; k < count; k++) {
             if (!exprs) {
@@ -454,6 +465,7 @@ static void section_elements(Parser *p) {
 static void section_data(Parser *p) {
     WasmModule *m = p->m;
     u32 n = rd_count(p);
+    if (n > MAX_SEGMENTS) fail(p, "too many data segments");
     if (m->has_data_count && n != m->declared_data)
         fail(p, "the data count does not match the data");
     m->datas = arena_alloc_n(m->arena, Data, n);

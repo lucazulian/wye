@@ -8,6 +8,7 @@
 #include "base/sha256.h"
 #include "db/catalog.h"
 #include "db/db.h"
+#include "db/edit.h"
 #include "db/export.h"
 #include "db/pg.h"
 #include "db/pg_proto.h"
@@ -618,6 +619,14 @@ TEST(sql_split_statements) {
     CHECK(str_starts_with(piece(text, r[3]), S("CREATE FUNCTION")));
     CHECK(str_ends_with(piece(text, r[3]), S("END; END")));
     CHECK_STR(piece(text, r[4]), S("SELECT (1;2)"));
+    // BEGIN ATOMIC is those two words side by side: columns of those names, or a BEGIN that
+    // ended a statement before, open no body.
+    CHECK_EQ(sql_split(S("SELECT 1; SELECT begin, atomic FROM t; DROP TABLE x"), r, 8), 3);
+    CHECK_EQ(sql_split(S("BEGIN; atomic; DROP TABLE x"), r, 8), 3);
+    // A comment ends at a carriage return too, as the server reads it.
+    text = S("SELECT 2 --\r; DROP TABLE x\n; SELECT 3");
+    CHECK_EQ(sql_split(text, r, 8), 3);
+    CHECK_STR(piece(text, r[1]), S("DROP TABLE x"));
 }
 
 TEST(sql_statement_under_cursor) {
@@ -656,6 +665,7 @@ TEST(sql_classify_kinds) {
     CHECK_EQ(kind_of("EXPLAIN ANALYZE DELETE FROM t"), SQL_WRITE);
     CHECK_EQ(kind_of("EXPLAIN (ANALYZE, BUFFERS) UPDATE t SET a = 1"), SQL_WRITE);
     CHECK_EQ(kind_of("EXPLAIN (ANALYZE false) UPDATE t SET a = 1"), SQL_READ);
+    CHECK_EQ(kind_of("EXPLAIN (ANALYSE) DELETE FROM t"), SQL_WRITE); // the other spelling
     CHECK_EQ(kind_of("EXPLAIN ANALYZE SELECT 1"), SQL_READ);
     CHECK_EQ(kind_of("WITH x AS (SELECT 1) SELECT * FROM x"), SQL_READ);
     CHECK_EQ(kind_of("WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x"), SQL_WRITE);
@@ -1372,4 +1382,136 @@ TEST(db_export_formats_by_name) {
         CHECK(db_export_parse(str_from_cstr(db_export_extension((DbExportFormat)i)), &f));
         CHECK_EQ(f, i);
     }
+}
+
+// --- changed cells -------------------------------------------------------------------------
+
+// A grid of three rows: id, name, note; the note of row 1 is NULL.
+static bool grid_cell(void *user, u64 row, u32 col, Str *value) {
+    UNUSED(user);
+    static const char *const k_cells[3][3] = {
+        {"1", "ada", "first"}, {"2", "o'brien", NULL}, {"3", "back\\slash", "x"}};
+    if (row >= 3 || col >= 3 || !k_cells[row][col]) return false;
+    *value = str_from_cstr(k_cells[row][col]);
+    return true;
+}
+
+TEST(db_edit_changes_are_kept_per_cell) {
+    DbChangeSet cs = {0};
+    Str v;
+    grid_cell(NULL, 0, 1, &v);
+    db_changes_set(&cs, 0, 1, S("grace"), false, v, false);
+    db_changes_set(&cs, 0, 2, S(""), true, S("first"), false);
+    db_changes_set(&cs, 1, 2, S("now set"), false, S(""), true);
+    CHECK_EQ(cs.items.len, 3);
+    CHECK_EQ(db_changes_rows(&cs), 2);
+    const DbCellChange *c = db_changes_get(&cs, 0, 1);
+    CHECK(c && !c->null);
+    CHECK_STR(((Str){c->value, c->len}), S("grace"));
+    CHECK(db_changes_get(&cs, 0, 2)->null);
+    CHECK(db_changes_get(&cs, 2, 0) == NULL);
+    // Set again: the last value counts; set back to what was read: no change at all.
+    db_changes_set(&cs, 0, 1, S("hopper"), false, v, false);
+    CHECK_EQ(cs.items.len, 3);
+    CHECK_STR(((Str){db_changes_get(&cs, 0, 1)->value, db_changes_get(&cs, 0, 1)->len}),
+              S("hopper"));
+    db_changes_set(&cs, 0, 1, S("ada"), false, v, false);
+    CHECK(db_changes_get(&cs, 0, 1) == NULL);
+    db_changes_set(&cs, 1, 2, S(""), true, S(""), true); // NULL back to NULL
+    CHECK(db_changes_get(&cs, 1, 2) == NULL);
+    // An empty string is a value, not NULL.
+    db_changes_set(&cs, 1, 2, S(""), false, S(""), true);
+    CHECK(db_changes_get(&cs, 1, 2) && !db_changes_get(&cs, 1, 2)->null);
+    CHECK(db_changes_revert(&cs, 1, 2));
+    CHECK(!db_changes_revert(&cs, 1, 2));
+    CHECK_EQ(db_changes_rows(&cs), 1);
+    db_changes_clear(&cs);
+    CHECK_EQ(cs.items.len, 0);
+    CHECK_EQ(db_changes_rows(&cs), 0);
+}
+
+TEST(db_edit_updates_by_primary_key) {
+    Arena *a = arena_new(0);
+    DbChangeSet cs = {0};
+    Str names[3] = {S("id"), S("name"), S("note")};
+    u32 key = 0;
+    Str sql, error;
+    // Changes made out of order come out by row, then by column.
+    db_changes_set(&cs, 2, 2, S(""), true, S("x"), false);
+    db_changes_set(&cs, 1, 1, S("it's"), false, S("o'brien"), false);
+    db_changes_set(&cs, 2, 1, S("a\\b"), false, S("back\\slash"), false);
+    db_changes_set(&cs, 1, 0, S("20"), false, S("2"), false); // the key itself
+    CHECK(db_changes_sql(a, &cs, S("public"), S("my \"users\""), names, 3, &key, 1, grid_cell, NULL,
+                         &sql, &error));
+    CHECK_STR(sql, S("UPDATE \"public\".\"my \"\"users\"\"\" SET \"id\" = E'20', \"name\" = "
+                     "E'it''s' WHERE \"id\" = E'2';\n"
+                     "UPDATE \"public\".\"my \"\"users\"\"\" SET \"name\" = E'a\\\\b', "
+                     "\"note\" = NULL WHERE \"id\" = E'3';\n"));
+    // A key of two columns, one of them NULL in the row.
+    u32 keys[2] = {0, 2};
+    db_changes_clear(&cs);
+    db_changes_set(&cs, 1, 1, S("x"), false, S("o'brien"), false);
+    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, keys, 2, grid_cell, NULL, &sql, &error));
+    CHECK_STR(sql, S("UPDATE \"s\".\"t\" SET \"name\" = E'x' WHERE \"id\" = E'2' AND \"note\" "
+                     "IS NULL;\n"));
+    db_changes_clear(&cs);
+    // Made backwards, they come out forwards: rows, and the columns of a row.
+    for (u32 r = 3; r-- > 0;)
+        for (u32 c = 3; c-- > 1;) db_changes_set(&cs, r, c, S("v"), false, S("x"), true);
+    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK_STR(sql, S("UPDATE \"s\".\"t\" SET \"name\" = E'v', \"note\" = E'v' WHERE \"id\" = "
+                     "E'1';\n"
+                     "UPDATE \"s\".\"t\" SET \"name\" = E'v', \"note\" = E'v' WHERE \"id\" = "
+                     "E'2';\n"
+                     "UPDATE \"s\".\"t\" SET \"name\" = E'v', \"note\" = E'v' WHERE \"id\" = "
+                     "E'3';\n"));
+    db_changes_clear(&cs);
+    arena_free(a);
+}
+
+TEST(db_edit_refuses_what_it_cannot_submit) {
+    Arena *a = arena_new(0);
+    DbChangeSet cs = {0};
+    Str names[3] = {S("id"), S("name"), S("note")};
+    u32 key = 0, bad_key = 7;
+    Str sql, error;
+    CHECK(
+        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(str_find(error, S("no changes")) != STR_NPOS);
+    db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
+    CHECK(
+        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 0, grid_cell, NULL, &sql, &error));
+    CHECK(str_find(error, S("primary key")) != STR_NPOS);
+    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &bad_key, 1, grid_cell, NULL, &sql,
+                          &error));
+    // The bounds are exact, and every column of the key is looked at.
+    u32 edge_key = 3, two_keys[2] = {0, 3};
+    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &edge_key, 1, grid_cell, NULL, &sql,
+                          &error));
+    CHECK(!db_changes_sql(a, &cs, S("s"), S("t"), names, 3, two_keys, 2, grid_cell, NULL, &sql,
+                          &error));
+    CHECK(str_find(error, S("primary key")) != STR_NPOS);
+    // A changed column at the edge, alone or sorted first.
+    db_changes_clear(&cs);
+    db_changes_set(&cs, 0, 3, S("x"), false, S(""), true);
+    db_changes_set(&cs, 1, 1, S("x"), false, S("o'brien"), false);
+    CHECK(
+        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(str_find(error, S("not in the grid")) != STR_NPOS);
+    db_changes_clear(&cs);
+    db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
+    db_changes_set(&cs, 0, 9, S("x"), false, S(""), true);
+    CHECK(
+        !db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    CHECK(str_find(error, S("not in the grid")) != STR_NPOS);
+    CHECK_EQ(sql.len, 0);
+    // What is submitted is a write, as the console's safety rules see it.
+    db_changes_clear(&cs);
+    db_changes_set(&cs, 0, 1, S("x"), false, S("ada"), false);
+    CHECK(db_changes_sql(a, &cs, S("s"), S("t"), names, 3, &key, 1, grid_cell, NULL, &sql, &error));
+    SqlInfo info = sql_classify(sql);
+    CHECK_EQ(info.kind, SQL_WRITE);
+    CHECK(!info.dangerous); // it has a WHERE
+    db_changes_clear(&cs);
+    arena_free(a);
 }

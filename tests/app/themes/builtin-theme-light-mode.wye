@@ -1,0 +1,9 @@
+# Built-in themes can be the light and the dark one of the appearance modes.
+settings { "theme": { "mode": "light", "light": "gruvbox-light", "dark": "nord-dark" } }
+project basic
+open a.txt
+---
+expect theme gruvbox-light
+expect theme.color background #f9f5d7ff
+expect theme.color bad #9d0006ff
+quit

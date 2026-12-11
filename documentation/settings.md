@@ -18,6 +18,14 @@ Cmd+, (Ctrl+, on Linux), the action `open-settings`, or Wye > Settings > Open Se
 `settings.json`, and creates it with a few common keys when it does not exist yet.
 `open-keymap` does the same for `keymap.json`.
 
+Wye > Settings > Open Default Settings (`open-default-settings`) shows every key with the value
+Wye uses when `settings.json` leaves it out, in the same form, in a tab of its own. The tab is
+read-only: copy a key from it into `settings.json` to change it. It is written from the values
+in the code each time it is opened, so it is always the defaults of the version running, and
+your own settings never show in it. Some values depend on where Wye runs: `collab.name` is your
+user name, and `languages` lists the languages of the installed extensions too. `lsp` is empty:
+the built-in language servers are not settings (see [Languages](languages.md)).
+
 What the configuration folder holds:
 
 | Path | What it is |
@@ -75,7 +83,7 @@ its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), 
 | `ligatures` | `true`, `false` | `true` | `false` adds `calt=0,liga=0,dlig=0` to the features |
 | `line_height` | 1.0 to 3.0, `"comfortable"`, `"compact"` | `"comfortable"` | Height of a line, as a multiple of the font size. `"compact"` is 1.25 |
 | `ui_font` | A family name or a path, or `"text"` | `""` | The font of everything around the text: tabs, panels, lists, bars. Empty is the system's interface font (SF Pro on macOS; Noto Sans, Ubuntu or DejaVu Sans on Linux, the first found), `"text"` the text's font. Bold in the interface needs a font with a bold face beside it, which SF Pro, a single variable file, does not have |
-| `ui_font_size` | 6 to 48 | the text size | Its size, in points |
+| `ui_font_size` | 6 to 48, or 0 | 0 | Its size, in points; 0 follows the text size |
 | `ui_font_features` | Like `font_features` | none | Its OpenType features |
 
 Tabs, the file tree, the status bar and terminals can each have a font and a size of their own:
@@ -176,8 +184,9 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 
 `panel_positions` maps a panel to a side. The panels are `files`, `git`, `debug`, `collab`,
 `agent`, `extensions`, `outline`, `database` and `terminal`. The sides are `"left"`,
-`"right"`, `"top"` and `"bottom"` (`"up"` and `"down"` work too). A panel not named goes where
-`sidebar_position` says; the terminal goes below the editors.
+`"right"`, `"top"` and `"bottom"` (`"up"` and `"down"` work too), or `"default"`. A panel not
+named, or named with `"default"`, goes where `sidebar_position` says; the terminal goes below
+the editors.
 
 ### Files and the session
 
@@ -264,7 +273,7 @@ need; you do not have to keep the rest.
     "ligatures": true,               // false turns calt, liga and dlig off; default: true
     "line_height": "comfortable",    // 1.0..3.0, "comfortable" or "compact"; default: "comfortable"
     "ui_font": "",                   // family name, path or "text"; default: "" (the system's)
-    // "ui_font_size": 13,           // points, 6..48; default: absent, the text size
+    "ui_font_size": 0,               // points, 6..48, 0 follows the text size; default: 0
     "ui_font_features": "",          // like font_features; default: none
 
     // --- Cursor ---
@@ -315,7 +324,8 @@ need; you do not have to keep the rest.
     "show_sidebar": true,            // default: true
     "sidebar_width": 240,            // points, 120..800; default: 240
     "sidebar_position": "left",      // "left" or "right"; default: "left"
-    "panel_positions": {             // "left", "right", "top", "bottom"; default: none
+    "panel_positions": {             // "left", "right", "top", "bottom", "default"; default:
+                                     // "default" for each
         "files": "left",
         "git": "left",
         "outline": "right",
@@ -403,7 +413,9 @@ need; you do not have to keep the rest.
     },
 
     // --- Theme (see themes.md) ---
-    // "wye-dark", "wye-light", a file in themes/, or an extension's theme; default: "wye-dark"
+    // "wye-dark", "wye-light", another built-in theme ("catppuccin-mocha", "gruvbox-light",
+    // "tokyo-night-storm"..., see themes.md), a file in themes/, or an extension's theme;
+    // default: "wye-dark"
     "theme": "wye-dark",
     // Or one theme per appearance; "mode": "system" (default), "light" or "dark":
     // "theme": { "mode": "system", "light": "wye-light", "dark": "wye-dark" },
@@ -415,8 +427,10 @@ need; you do not have to keep the rest.
 | Key | See |
 | --- | --- |
 | `theme`, `theme_overrides` | [Themes](themes.md) |
-| `lsp`, `download_language_servers`, `inlay_hints`, `semantic_highlighting`, `format_on_save` | [Language servers](language-servers.md) |
+| `lsp`, `download_language_servers`, `inlay_hints`, `semantic_highlighting`, `format_on_save`, `document_highlights`, `code_lens`, `format_on_type` | [Language servers](language-servers.md) |
 | `inline_blame` | [Git](git.md) |
+| `spell_check` | [Spell checking](spell-checking.md) |
+| `extension_registry` | [Extensions](extensions.md#installing-from-a-registry) |
 | `file_scan_exclusions`, `file_scan_inclusions` | [Projects and files](projects-and-files.md#what-the-project-hides) |
 | `review` | [Review](review.md) |
 | `collab` | [Collaboration](collaboration.md) |
@@ -426,6 +440,8 @@ need; you do not have to keep the rest.
 | `data_sources` | [Data sources](data-sources.md) |
 | `telemetry` | [Telemetry](telemetry.md) |
 | `containers` | [Containers](containers.md) |
+| `http_client` | [HTTP client](http-client.md) |
+| `remote` | [Remote development](remote-development.md) |
 
 The debugger, tasks and extensions have no keys in `settings.json`; their configuration is in
 files of their own (see the table of the configuration folder above).
@@ -433,6 +449,8 @@ files of their own (see the table of the configuration folder above).
 ## Limits
 
 - There is no settings editor; settings are edited as JSON.
+- Open Default Settings shows values, not what they mean: the meanings and ranges are on this
+  page and the pages of each feature.
 - Unknown and misspelt keys are ignored without a message.
 - Settings apply to every project. Only the files of a project's `.wye/` folder named above
   differ between projects.

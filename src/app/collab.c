@@ -5,11 +5,16 @@
 // A guest shows the host's files in the file tree, opens them as documents
 // whose buffers the session feeds, and sends Save and the questions for the
 // language server to the host.
+//
+// A remote project (Open Remote Project) is a session joined as a guest whose host is a
+// wye-host started over ssh or docker exec (collab/remote.h): the same guest, a relay of our
+// own on 127.0.0.1, and terminals that open through the same program.
 #include "app/app.h"
 
 #include "base/utf8.h"
 #include "collab/crypto.h"
 #include "collab/hosting.h"
+#include "collab/remote.h"
 #include "platform/os.h"
 
 #include <errno.h>
@@ -58,6 +63,13 @@ typedef struct Collab {
     u64 follow_retry_ns;
     u32 unfollowed;
     u64 unfollowed_ns;
+
+    // A remote project: the transport and where it leads. The invitation is wiped once joined.
+    RemoteLink *remote_link;
+    RemoteTarget remote_target;
+    char remote_label[300];
+    Invitation remote_inv;
+    bool remote_joined;
 
     // The panel.
     u32 selected; // a replica
@@ -404,13 +416,25 @@ static void wake(void *user) {
     window_wake(((App *)user)->window);
 }
 
+static void remote_drop(Collab *c) {
+    remote_stop(c->remote_link);
+    c->remote_link = NULL;
+    c->remote_joined = false;
+    c->remote_label[0] = 0;
+    crypto_wipe(&c->remote_inv, sizeof c->remote_inv);
+}
+
 static void stop(App *app) {
     Collab *c = app->collab;
-    if (!c->session) return;
+    if (!c->session) {
+        if (c->remote_link) remote_drop(c);
+        return;
+    }
     session_free(c->session); // a host's documents come back through host_release
     c->session = NULL;
     if (c->hosting_live) hosting_stop(&c->hosting);
     c->hosting_live = false;
+    if (c->remote_link) remote_drop(c); // ends the far side, which saves what was left unsaved
     // A guest keeps what it had open, as copies of its own.
     array_clear(&c->remote);
     array_clear(&c->held);
@@ -487,6 +511,8 @@ static void share(App *app) {
     app->focus = FOCUS_EDITOR;
 }
 
+static void join_with(App *app, Invitation *inv);
+
 static void join_answer(App *app, const PickItem *item, Str text) {
     UNUSED(item);
     Collab *c = app->collab;
@@ -496,6 +522,13 @@ static void join_answer(App *app, const PickItem *item, Str text) {
         app_set_status(app, "not an invitation: it starts with wye://");
         return;
     }
+    join_with(app, &inv);
+}
+
+static void join_with(App *app, Invitation *inv_in) {
+    Collab *c = app->collab;
+    Invitation inv = *inv_in;
+    crypto_wipe(inv_in, sizeof *inv_in);
     c->host = false;
     c->note[0] = 0;
     c->session = session_new(&(SessionConfig){.invitation = inv,
@@ -513,11 +546,102 @@ static void join_answer(App *app, const PickItem *item, Str text) {
 }
 
 static void join(App *app) {
-    if (app->collab->session) {
+    if (app->collab->session || app->collab->remote_link) {
         app_set_status(app, "leave the session first");
         return;
     }
     picker_open(app, PICK_INPUT, "Invitation (wye://...)", join_answer);
+}
+
+// --- remote projects ----------------------------------------------------------------------
+
+void collab_open_remote(App *app, const char *text) {
+    Collab *c = app->collab;
+    if (c->session || c->remote_link) {
+        app_set_status(app, "leave the shared or remote project first");
+        return;
+    }
+    RemoteTarget t;
+    const char *why;
+    if (!remote_parse(str_from_cstr(text), &t, &why)) {
+        app_set_status(app, "%s", why);
+        return;
+    }
+    const RemoteSettings *rs = &app->settings.remote;
+    RemoteConfig rc = {.ssh = rs->ssh,
+                       .docker = rs->docker,
+                       .host_command = rs->host_command,
+                       .servers = rs->servers};
+    ArenaMark scratch = scratch_begin(NULL);
+    Str logs = str_fmt(scratch.arena, "%.*s/logs", STR_ARG(config_dir(scratch.arena)));
+    os_make_dir(str_cstr(scratch.arena, config_dir(scratch.arena)));
+    os_make_dir(str_cstr(scratch.arena, logs));
+    char *log = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/remote.log", STR_ARG(logs)));
+    char error[300];
+    c->remote_link = remote_start(&t, &rc, log, &c->remote_inv, error, sizeof error);
+    scratch_end(scratch);
+    if (!c->remote_link) {
+        app_set_status(app, "cannot open the remote project: %s", error);
+        return;
+    }
+    c->remote_target = t;
+    remote_label(&t, c->remote_label, sizeof c->remote_label);
+    c->remote_joined = false;
+    c->note[0] = 0;
+    app_set_status(app, "connecting to %s", c->remote_label);
+    if (!app_side_shown(app, SIDE_COLLAB)) app_toggle_side(app, SIDE_COLLAB, FOCUS_COLLAB);
+    app->focus = FOCUS_EDITOR;
+}
+
+static void remote_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    ArenaMark scratch = scratch_begin(NULL);
+    collab_open_remote(app, str_cstr(scratch.arena, str_trim(text)));
+    scratch_end(scratch);
+}
+
+static void ask_remote(App *app) {
+    if (app->collab->session || app->collab->remote_link) {
+        app_set_status(app, "leave the shared or remote project first");
+        return;
+    }
+    picker_open(app, PICK_INPUT,
+                "Remote folder: ssh://user@host/path, host:path, docker://name/path",
+                remote_answer);
+}
+
+// The transport: once the far side is there, join it; when it ends, so does the project.
+static void remote_tick(App *app) {
+    Collab *c = app->collab;
+    if (!c->remote_link) return;
+    char why[300];
+    RemoteState state = remote_poll(c->remote_link, why, sizeof why);
+    if (state == REMOTE_ENDED) {
+        snprintf(c->note, sizeof c->note, "%s: %s", c->remote_label, why);
+        app_set_status(app, "remote project closed: %s", why);
+        stop(app);
+        app->dirty = true;
+        return;
+    }
+    if (state == REMOTE_READY && !c->remote_joined) {
+        c->remote_joined = true;
+        join_with(app, &c->remote_inv);
+        app_set_status(app, "logged in to %s", c->remote_label);
+    }
+}
+
+bool collab_remote_shell(App *app, Arena *arena, Str command, char ***argv) {
+    Collab *c = app->collab;
+    if (!c || !c->remote_link || !c->session) return false;
+    const RemoteSettings *rs = &app->settings.remote;
+    RemoteConfig rc = {.ssh = rs->ssh, .docker = rs->docker, .host_command = rs->host_command};
+    *argv = remote_shell_argv(arena, &c->remote_target, &rc, command);
+    return true;
+}
+
+const char *collab_remote_label(App *app) {
+    Collab *c = app->collab;
+    return c && c->remote_link && c->remote_label[0] ? c->remote_label : NULL;
 }
 
 // --- following ----------------------------------------------------------------------------
@@ -630,8 +754,12 @@ static void toggle_read_only(App *app) {
     } else if (!p || p->host) {
         app_set_status(app, "choose a guest in the collab panel");
     } else {
-        session_set_read_only(c->session, p->replica, !p->read_only);
-        app_set_status(app, p->read_only ? "%s may edit" : "%s may only read", p->name);
+        // Read before the change: the list `p` points into is made again by it.
+        bool was = p->read_only;
+        char name[sizeof p->name];
+        snprintf(name, sizeof name, "%s", p->name);
+        session_set_read_only(c->session, p->replica, !was);
+        app_set_status(app, was ? "%s may edit" : "%s may only read", name);
     }
 }
 
@@ -739,6 +867,7 @@ static void publish_one(App *app, Tab *t) {
 
 void collab_tick(App *app) {
     Collab *c = app->collab;
+    if (c) remote_tick(app);
     if (!c || !c->session) return;
     session_poll(c->session);
     SessionEvent ev;
@@ -776,7 +905,9 @@ void collab_tick(App *app) {
     }
     SessionState state = session_state(c->session);
     if (state != c->state_seen) {
-        if (state == SESSION_ONLINE)
+        if (state == SESSION_ONLINE && c->remote_link)
+            app_set_status(app, "opened %s", c->remote_label);
+        else if (state == SESSION_ONLINE)
             app_set_status(app, c->host ? "sharing: guests can join" : "joined");
         else if (state == SESSION_OFFLINE)
             app_set_status(app, "connection lost (%s); trying again", session_error(c->session));
@@ -828,6 +959,17 @@ void collab_panel_draw(App *app, RectF area) {
     f32 y = area.y + px(app, 4), button_h = lh + px(app, 10);
     c->share_button = c->join_button = c->copy_button = c->leave_button = c->list = (RectF){0};
     gfx_clip(r, &area);
+    if (!c->session && c->remote_link) {
+        draw_text_styled(r, app->ui_fonts, S("Remote project"), left, y + m.baseline, g_theme.text,
+                         left, right, FONT_BOLD);
+        y += lh;
+        char line[400];
+        snprintf(line, sizeof line, "connecting to %s", c->remote_label);
+        draw_text(r, app->ui_fonts, str_from_cstr(line), left, y + m.baseline, g_theme.dim, left,
+                  right);
+        gfx_clip(r, NULL);
+        return;
+    }
     if (!c->session) {
         draw_text_styled(r, app->ui_fonts, S("Not sharing"), left, y + m.baseline, g_theme.text,
                          left, right, FONT_BOLD);
@@ -853,9 +995,16 @@ void collab_panel_draw(App *app, RectF area) {
     }
     SessionState state = session_state(c->session);
     draw_text_styled(r, app->ui_fonts,
-                     c->host ? S("Sharing this project") : S("In a shared project"), left,
-                     y + m.baseline, g_theme.text, left, right, FONT_BOLD);
+                     c->host          ? S("Sharing this project")
+                     : c->remote_link ? S("Remote project")
+                                      : S("In a shared project"),
+                     left, y + m.baseline, g_theme.text, left, right, FONT_BOLD);
     y += lh;
+    if (c->remote_link) {
+        draw_text(r, app->ui_fonts, str_from_cstr(c->remote_label), left, y + m.baseline,
+                  g_theme.dim, left, right);
+        y += lh;
+    }
     char line[240];
     if (state == SESSION_ONLINE)
         snprintf(line, sizeof line, "%s",
@@ -1008,9 +1157,11 @@ Editor *collab_editor(App *app) {
 bool collab_enabled(App *app, const char *action) {
     Collab *c = app->collab;
     const Participant *p = c->session ? participant(c, c->selected) : NULL;
-    if (!strcmp(action, "collab-share-project")) return !c->session && !app->no_project;
-    if (!strcmp(action, "collab-join")) return !c->session;
-    if (!strcmp(action, "collab-leave")) return c->session != NULL;
+    if (!strcmp(action, "collab-share-project"))
+        return !c->session && !c->remote_link && !app->no_project;
+    if (!strcmp(action, "collab-join") || !strcmp(action, "open-remote-project"))
+        return !c->session && !c->remote_link;
+    if (!strcmp(action, "collab-leave")) return c->session != NULL || c->remote_link != NULL;
     if (!strcmp(action, "collab-copy-invitation")) return c->session && c->host;
     if (!strcmp(action, "collab-follow")) return c->following || (p && !p->self && p->online);
     if (!strcmp(action, "collab-toggle-read-only")) return c->session && c->host && p && !p->host;
@@ -1047,11 +1198,16 @@ void act_collab(App *app, int what, int b) {
     case COLLAB_JOIN:
         join(app);
         break;
+    case COLLAB_OPEN_REMOTE:
+        ask_remote(app);
+        break;
     case COLLAB_LEAVE:
-        if (!c->session) {
+        if (!c->session && !c->remote_link) {
             app_set_status(app, "not in a shared project");
         } else {
-            app_set_status(app, c->host ? "stopped sharing" : "left the shared project");
+            app_set_status(app, c->remote_link ? "closed the remote project"
+                                : c->host      ? "stopped sharing"
+                                               : "left the shared project");
             c->note[0] = 0;
             stop(app);
         }

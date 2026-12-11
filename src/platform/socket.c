@@ -246,6 +246,16 @@ void socket_local_address(char *out, usize cap) {
     freeifaddrs(list);
 }
 
+bool socket_pair(int fds[2]) {
+    if (socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) return false;
+    for (int i = 0; i < 2; i++) fcntl(fds[i], F_SETFD, FD_CLOEXEC);
+#ifdef SO_NOSIGPIPE
+    int one = 1;
+    for (int i = 0; i < 2; i++) setsockopt(fds[i], SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one);
+#endif
+    return true;
+}
+
 int socket_listen_unix(const char *path) {
     signal(SIGPIPE, SIG_IGN);
     struct sockaddr_un addr = {0};

@@ -1,7 +1,7 @@
 // What git and a model say, on arbitrary bytes: the parsers of status, blame, branches,
-// stashes, name-status, numstat, a stored review, a guide and the conflict markers of a merge
-// never read past their input, and what they return stays inside it; a store that loads writes
-// out to one that loads again the same.
+// stashes, a log and its graph, name-status, numstat, a stored review, a guide and the conflict
+// markers of a merge never read past their input, and what they return stays inside it; a store
+// that loads writes out to one that loads again the same.
 #include "base/arena.h"
 #include "base/array.h"
 #include "workspace/conflict.h"
@@ -100,6 +100,18 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         n = git_parse_stashes(in, a, &s);
         for (u32 i = 0; i < n; i++)
             ASSERT(str_starts_with(s[i].name, S("stash@{")) && inside(in, s[i].subject));
+        // A log, and its graph: every row has its node inside the lanes drawn.
+        GitCommit *c;
+        n = git_parse_log(in, a, &c);
+        GitGraphRow *rows = arena_alloc_n(a, GitGraphRow, n + 1);
+        git_log_graph(c, n, a, rows);
+        for (u32 i = 0; i < n; i++) {
+            ASSERT((c[i].hash.len == 40 || c[i].hash.len == 64) && inside(in, c[i].subject));
+            for (u32 k = 0; k < c[i].parent_count; k++) ASSERT(inside(in, c[i].parents[k]));
+            ASSERT(rows[i].column < rows[i].width && rows[i].width <= GIT_GRAPH_MAX_LANES);
+            ASSERT(rows[i].cells[rows[i].column] & GRAPH_NODE);
+            git_graph_text(&rows[i], a);
+        }
         break;
     }
     case 6: {

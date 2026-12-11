@@ -91,7 +91,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine` |
 | `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
-| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. A test with it waits while a turn of the agent is under way, as it waits for anything pending |
+| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `# ...` | A comment |
@@ -205,6 +205,7 @@ values.
 | `agent.states` | The state of every open thread, comma separated, the shown one marked with `*` |
 | `agent.attention` | Number of threads that ask, failed or finished unseen |
 | `agent.draft` | What is typed in the thread's message box |
+| `agent.attached` | The names of what is attached to the next message, comma separated |
 | `agent.last` | The agent's last answer |
 | `agent.transcript` | The whole conversation, as Copy Thread writes it |
 | `agent.queued` | Number of messages waiting |
@@ -221,12 +222,15 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `picker.items` | Number of items |
 | `picker.item N` | Label of item `N`, from 1 |
 | `picker.sub N` | Second line of item `N` (the branch picker's author, date and subject) |
+| `picker.detail N` | What item `N` shows beside its name (a task's command, what an agent's option is set to) |
 | `picker.tab` | Name of the picker's tab shown, empty when it has none |
 | `picker.header` | The header above the list, empty when there is none |
 | `picker.selected` | Number of the selected item |
 | `find` | `open` or `closed` |
-| `find.count` | Matches in the active file |
+| `find.count` | Matches in the active file, or in the output of the terminal in front |
 | `find.current` | Number of the selected match, 0 for none |
+| `runnables` | The lines of the active file that have a ▶, from 1, with their names: `5 TestAdd; 11 TestSub` |
+| `tests` | The last test run: `none`, `running`, or `N passed, N failed, N skipped` |
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
 | `find.error` | Why the query cannot be searched (an invalid regular expression), or nothing |
 | `tree.rows` | Visible rows of the file tree |
@@ -238,15 +242,28 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
+| `git ARGS` | What git prints, trimmed, run in the project's repository with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save` |
 | `theme` | Name of the theme in use |
+| `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
 | `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |
 | `remote.cursors` | Carets of other replicas in the active file |
 | `conflicts` | Number of merge conflicts in the active file |
+| `extensions` | The installed extensions with their versions, `example 1.0.0 (off), quill 0.1.0 (update 0.2.0)` |
+| `misspelled` | The misspelled words of the active file, comma separated, in order |
+| `highlights` | Number of uses of the name at the cursor the language server pointed out |
+| `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
+| `about` | `open` or `closed`: the About panel |
+| `performance` | `open` or `closed`: the performance panel |
+| `performance.cpu` | The rows of "CPU by part", the largest first: `Main thread, Drawing`; empty while it measures |
+| `performance.memory` | The rows of "Memory by part", the largest first: `Other, Fonts, Documents` |
+| `telemetry` | `closed`, or the page the telemetry panel shows: `metrics`, `events`, `reports` |
 | `voice.model` | The Whisper model for the language in use (`"models"`, else `"model"`) |
 | `voice.language` | The language voice input transcribes: `auto` or a code |
 | `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
+| `http` | `idle`, or `sending NAME` while a request of a request file is on its way |
+| `http.response` | The text of the Response tab of the HTTP client; empty when there is none |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
 test. An unknown query makes the test malformed.
@@ -264,7 +281,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `picker N` | Item `N` of the picker; in the branch picker with nothing matching, `picker 1` is the row that creates the branch |
 | `picker-tab N` | Tab `N` of the picker, from 1 |
 | `title-branch` | The branch in the title bar (not in a hidden window, which has no title bar) |
-| `hint ACTION` | In a pane with no tab, the row that runs `ACTION`, such as `hint find-file` |
+| `hint ACTION` | In a pane with no tab, the row that runs `ACTION`, such as `hint find-file`; `hint recent:NAME` is the recent project whose folder is called `NAME` |
 | `pane N` | The middle of pane `N`. Panes are numbered from 1, the first of each split before the second |
 | `divider N` | The line between the two halves of split `N`, numbered in the same order |
 | `sidebar-edge` | The edge of the file tree's dock that drags |

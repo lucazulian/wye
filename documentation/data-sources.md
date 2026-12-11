@@ -42,6 +42,12 @@ Right-click a source for: Connect, Disconnect, Refresh, New Query Console, Copy 
 New Data Source…. Right-click an object for: Open Table, Show DDL, New Query Console, Refresh,
 Copy Name, Copy Qualified Name, Properties.
 
+When a source is disconnected, changed in the settings or removed from them, its connections
+are closed, its consoles' too: a grid that was still loading says so, and a statement that was
+waiting is not run. Nothing keeps talking to the server the old settings named. The same holds
+when the server asks for a password after a statement was sent: run the statement again once
+connected.
+
 - **Show DDL** opens a SQL tab with the definition. For a table, Wye builds the `CREATE TABLE`
   from its columns, constraints and indexes. For a view it uses `pg_get_viewdef`, and for a
   function `pg_get_functiondef`.
@@ -66,6 +72,39 @@ and quotes, comments and parentheses must be closed.
 A click on a column header sorts by that column. A second click sorts descending, and a third
 removes the sort. Sorting writes the `ORDER BY` field.
 
+### Changing cells
+
+The cells of a table can be changed when its source is writable (`"read_only": false`) and the
+table has a primary key. Changes are kept in the grid until you submit them, as DataGrip does:
+
+1. Edit Cell (F2) asks for the current cell's value in a field above the grid; Enter sets it.
+   Set NULL (Cmd+Alt+N) sets every selected cell to NULL. A changed cell is tinted, and shows
+   its new value.
+2. Revert Changes (Cmd+Alt+Z) takes back the changes under the selection, or all of them when
+   none is under it. Setting a cell back to the value read takes its change away too.
+3. Submit Changes… (Cmd+Enter in the grid) opens the statements in a SQL tab, then asks
+   `Submit 2 changed rows of users to dev?` (with `(PRODUCTION)` for a production source).
+   Submit runs them; Cancel keeps the changes.
+
+There is one `UPDATE` per changed row, which finds the row by its primary key as it was read,
+so a key can be changed as well:
+
+```sql
+UPDATE "public"."users" SET "email" = E'new@example.com' WHERE "id" = E'1';
+UPDATE "public"."users" SET "email" = NULL WHERE "id" = E'2';
+```
+
+They go to the server as one simple query, which PostgreSQL runs as one transaction: all of
+them happen, or none. The Output tab says how many rows were updated, and whether a row was not
+found because someone changed or removed it meanwhile. The grid then loads its first page again.
+On an error nothing is changed, the changes stay, and the status bar gives the server's message.
+
+While changes wait, Refresh, sorting and the `WHERE` and `ORDER BY` fields are refused, since a
+change knows its row by its position in the grid. Values are typed on one line: a value of
+several lines is changed with `UPDATE` in a console. Set NULL changes at most 10,000 cells at
+once. A read-only source, a view, a table without a primary key and a console's result say why
+their cells cannot be changed.
+
 ### Results of a console
 
 A result grid's toolbar shows the command tag, the number of rows, and the time the statement
@@ -86,6 +125,10 @@ A click on a result's column header selects the column.
 | Shift+click on a table's header | Select columns instead of sorting |
 | A drag on a header's right border | Resize the column |
 | Enter, a double click | Open the value in a text tab (JSON is pretty printed) |
+| F2 | Edit the current cell |
+| Cmd+Alt+N | Set the selected cells to NULL |
+| Cmd+Alt+Z | Revert the changes under the selection, or all of them |
+| Cmd+Enter | Submit the changes: shows the `UPDATE` statements, then asks |
 | Cmd+C | Copy the selection as tab-separated values, without the column names |
 | Cmd+Shift+C | Copy as CSV, with the column names |
 | Cmd+R | Refresh |
@@ -194,6 +237,10 @@ replaces an existing file.
 | `grid-fetch-all` | | Grid menu | Fetch every remaining row |
 | `grid-filter` | Cmd+F in a grid | Grid menu | Go to the `WHERE` field |
 | `grid-order-by` | | Grid menu | Go to the `ORDER BY` field |
+| `grid-edit-cell` | F2 in a grid | Database; grid menu | Change the current cell's value |
+| `grid-set-null` | Cmd+Alt+N in a grid | Database; grid menu | Set the selected cells to NULL |
+| `grid-revert-changes` | Cmd+Alt+Z in a grid | Database; grid menu | Take back changes not submitted |
+| `grid-submit-changes` | Cmd+Enter in a grid | Database; grid menu | Show the `UPDATE` statements, then run them |
 | `pin-tab` | | Grid menu (Pin Result) | Keep a result from being reused |
 
 The panel keys are the actions `db-panel-up`, `db-panel-down`, `db-panel-expand`,
@@ -369,7 +416,9 @@ name in your own settings, yours wins.
 ## Limits
 
 - PostgreSQL only. There are no client certificates, no GSSAPI and no SCRAM-SHA-256-PLUS.
-- No cell editing, no import, no explain plans, and no `LISTEN`.
+- No import, no explain plans, and no `LISTEN`. Rows cannot be added or deleted from a grid,
+  only changed; a table without a primary key, a view and a console's result cannot be changed.
+- Changed cells are lost when the grid's tab is closed before they are submitted.
 - Each statement runs on its own, unless the script you run contains `BEGIN`.
 - A statement Wye does not recognise counts as a write. A typo such as `SELEC`, or a `CALL`, is
   refused on a read-only source instead of reaching the server.

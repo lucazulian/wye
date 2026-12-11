@@ -1,0 +1,9 @@
+# theme_overrides has a part for a built-in theme, which applies only while it is chosen.
+settings { "theme": "tokyo-night-storm", "theme_overrides": { "tokyo-night-storm": { "accent": "#ff00aa" }, "wye-dark": { "text": "#ffffff" } } }
+project basic
+open a.txt
+---
+expect theme tokyo-night-storm
+expect theme.color accent #ff00aaff
+expect theme.color text #c0caf5ff
+quit

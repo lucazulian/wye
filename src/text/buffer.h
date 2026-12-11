@@ -139,6 +139,8 @@ u32 buf_replica(const Buffer *buf);
 const Rope *buf_text(const Buffer *buf);
 u32 buf_len(const Buffer *buf);
 const Version *buf_version(const Buffer *buf);
+// The same without the operations that only move cursors: what the text is made of.
+const Version *buf_edit_version(const Buffer *buf);
 // The text the buffer was created with: base text plus every operation (below)
 // rebuilds the buffer anywhere.
 Str buf_base_text(const Buffer *buf);
@@ -217,6 +219,11 @@ const Selection *buf_selections(const Buffer *buf, u32 replica, u32 *count);
 // Every edit and undo operation applied so far, in application order.
 usize buf_op_count(const Buffer *buf);
 const Operation *buf_op(const Buffer *buf, usize index);
+
+// About how many bytes the buffer holds: its text, the text it hides, the history of its edits
+// and undo, and the pieces that track them. An estimate for the performance panel: the nodes of
+// its trees are counted by their contents, not by what the allocator adds.
+usize buf_memory(const Buffer *buf);
 
 // Verifies every internal invariant; aborts on violation. Slow: tests only.
 void buf_check(const Buffer *buf);

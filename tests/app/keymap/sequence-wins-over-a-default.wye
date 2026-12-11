@@ -1,0 +1,13 @@
+# A user's sequence that starts with a key the defaults use (cmd-k, focus-next-pane) wins over
+# it, and the second press is taken even when it is a default shortcut itself (cmd-s).
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"cmd-k cmd-s": "move-line-end"}}]
+---
+text x
+key cmd-k
+key cmd-s
+expect cursor 1:10
+expect line 1 xline one
+expect dirty true
+quit

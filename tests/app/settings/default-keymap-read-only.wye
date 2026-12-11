@@ -1,0 +1,16 @@
+# Wye > Settings > Open Default Keymap shows the built-in keys, grouped by context in the order
+# they are tried, read-only; a key the person rebinds in keymap.json is still shown with its
+# default there.
+project basic
+open a.txt
+keymap [{"bindings": {"cmd-a": "move-line-end"}}]
+---
+menu Wye > Settings > Open Default Keymap
+expect tab Default Keymap
+expect line 4 [
+expect-match text "context": "editor",
+expect-match text "cmd-a": "select-all"
+text x
+expect dirty false
+expect status the defaults are read-only: copy what you want to change into your file
+quit

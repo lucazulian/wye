@@ -1321,3 +1321,41 @@ TEST(predict_server_of_the_persons_own_needs_nothing) {
     CHECK(!setup.sleeps);
     predict_server_stop(s);
 }
+
+static Str predict_written(Arena *a, const PredictSettings *s) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    predict_settings_write(&w, s);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+TEST(predict_settings_write_reads_back) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    const char *const cases[] = {
+        NULL,
+        "{\"enabled\": true, \"mode\": \"subtle\", \"model\": \"sweep-1.5b\", \"download\": "
+        "false, \"server_path\": \"/opt/llama-server\", \"disabled_languages\": [\"markdown\"], "
+        "\"disabled_globs\": []}",
+        "{\"model\": \"custom\", \"custom\": {\"prompt_format\": \"zeta2_1\", "
+        "\"max_prompt_tokens\": 4000, \"debounce_ms\": 0, \"api_url\": "
+        "\"http://127.0.0.1:8080/\", \"model\": \"mine\"}}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(cases); i++) {
+        PredictSettings first, second;
+        predict_settings_parse(cases[i] ? json_parse(a, str_from_cstr(cases[i]), NULL) : NULL,
+                               &first);
+        CHECK(!first.error[0]);
+        Str text = predict_written(a, &first);
+        predict_settings_parse(json_parse(a, text, NULL), &second);
+        CHECK(predict_settings_same(&first, &second));
+        CHECK_STR(predict_written(a, &second), text);
+        predict_settings_free(&first);
+        predict_settings_free(&second);
+    }
+    scratch_end(scratch);
+}

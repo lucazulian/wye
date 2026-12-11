@@ -1,0 +1,11 @@
+# While the About panel is open, what is typed does not reach the file under it.
+project basic
+open a.txt
+---
+action about
+text hello
+expect about open
+expect dirty false
+key escape
+expect line 1 line one
+quit

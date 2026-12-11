@@ -43,6 +43,8 @@ Note *transcript_add(Transcript *t, NoteKind kind, Str text);
 void transcript_append(Transcript *t, NoteKind kind, Str text);
 Note *transcript_find(Transcript *t, Str id);
 void transcript_clear(Transcript *t);
+// About how many bytes the transcript holds: its notes, their text and details.
+usize transcript_memory(const Transcript *t);
 
 // A place in a transcript: a note, and a byte offset in its text.
 typedef struct TranscriptPoint {

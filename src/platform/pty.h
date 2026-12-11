@@ -21,5 +21,7 @@ void pty_resize(Pty *p, u32 cols, u32 rows);
 int pty_exit_code(const Pty *p);
 // Hangs up, as closing a terminal window does, and ends what does not react.
 void pty_free(Pty *p);
+// The shell's (or the program's) process id.
+int pty_pid(const Pty *p);
 
 #endif

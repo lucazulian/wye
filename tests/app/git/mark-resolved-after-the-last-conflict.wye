@@ -1,0 +1,16 @@
+# Mark Resolved stages a file once its last conflict is solved, and says how many are left
+# before that.
+project merge
+git
+open ledger.ex
+---
+action git-mark-resolved
+expect status 1 conflict left in this file
+action conflict-next
+action conflict-use-theirs
+expect conflicts 0
+action git-mark-resolved
+expect status marked resolved
+expect dirty false
+expect git "diff --cached --name-only" ledger.ex
+quit

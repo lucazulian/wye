@@ -17,6 +17,18 @@ key cmd-enter
 wait 300
 shot @DIR@/comment.bmp
 wait 50
+# from the keyboard: to the comment, a reply, resolved; its folded row opened again
+action review-next-comment
+action review-comment-reply
+text Agreed.
+key cmd-enter
+wait 200
+action review-next-comment
+action review-comment-resolve
+wait 200
+action review-next-comment
+action review-show-hidden
+wait 200
 # an edit on the newer side of util.c, which is the working tree
 action review-focus-files
 text util
@@ -33,8 +45,11 @@ action review-guide
 wait 500
 shot @DIR@/guide.bmp
 wait 50
+# the step at the cursor marked from the keyboard: its last file, old.txt, is reviewed with it
+action review-toggle-step-reviewed
+wait 100
 action review-export-comments
-wait-for - [ ] `old.txt` line 1 (removed lines, as they were), Ada Test:\n  This should stay zero.
+wait-for - [x] `old.txt` line 1 (removed lines, as they were), Ada Test:\n  This should stay zero.\n  - Ada Test: Agreed.
 # two branches chosen in turn: topic, against main; its first file marked in its own state
 action review-compare
 wait 800

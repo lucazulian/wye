@@ -63,11 +63,23 @@ LspManager *lsp_new(LspHost host, const char *root, const char *log_dir, ThreadP
 void lsp_free(LspManager *mgr);
 // Replaces the configuration: the built-in servers, overridden by
 //   { "c": { "command": ["clangd", "--log=error"], "enabled": true,
-//            "initialization_options": {}, "settings": {} } }
+//            "initialization_options": {}, "settings": {},
+//            "additional_servers": [ { "command": ["ruff", "server"],
+//                                      "features": ["formatting", "code_actions"],
+//                                      "settings": {}, "initialization_options": {} } ] } }
+// A file then has a document on each server of its language. Its problems are those of every
+// server. A request goes to an additional server that names its feature, else to the
+// language's own server if it offers it, else to an additional server without "features" that
+// does: lsp_doc_can and the requests follow the same choice, and a reply's `doc` is the
+// document of the server that answered (lsp_doc_primary gives the file's own).
 // `config` may be NULL. True when it changed: documents must then be closed
 // and opened again to reach their new servers, and lsp_restart called.
 bool lsp_configure(LspManager *mgr, const JsonValue *config);
 void lsp_restart(LspManager *mgr);
+// The folders added to the project (absolute). The project's servers that take workspace
+// folders are told of the change; files in a folder go to such a server, or else to an
+// instance of their server started in that folder.
+void lsp_set_folders(LspManager *mgr, const char *const *folders, u32 count);
 // Where the servers Wye downloads by itself are kept, and whether it may
 // download any (see language/install.h). Without a folder, only servers found
 // in PATH are used.
@@ -84,6 +96,8 @@ bool lsp_poll(LspManager *mgr);
 // language.
 LspDoc *lsp_doc_open(LspManager *mgr, Str language, const char *path, Buffer *buf);
 void lsp_doc_close(LspDoc *doc);
+// The file's own document of one of its servers' documents: what the editor holds.
+LspDoc *lsp_doc_primary(LspDoc *doc);
 void lsp_doc_saved(LspDoc *doc);
 // The server has the document and answers requests.
 bool lsp_doc_ready(const LspDoc *doc);
@@ -95,6 +109,8 @@ bool lsp_doc_can(const LspDoc *doc, const char *capability);
 // Whether typing c asks for completion or signature help (by provider name).
 bool lsp_doc_trigger(const LspDoc *doc, const char *provider, char c);
 bool lsp_doc_utf8(const LspDoc *doc);
+// Whether typing c asks for on-type formatting (documentOnTypeFormattingProvider).
+bool lsp_doc_on_type_trigger(const LspDoc *doc, char c);
 
 // --- diagnostics ---
 
@@ -164,9 +180,37 @@ u64 lsp_request_range(LspDoc *doc, const char *method, u32 start, u32 end, LspEx
 // With a value taken from an earlier reply as parameters (".../resolve").
 u64 lsp_request_value(LspDoc *doc, const char *method, const JsonValue *params, LspCallback fn,
                       void *user, u64 tag);
+// textDocument/onTypeFormatting: the character just typed before offset, and the
+// FormattingOptions as JSON.
+u64 lsp_request_on_type(LspDoc *doc, u32 offset, char ch, Str options, LspCallback fn, void *user,
+                        u64 tag);
 // Code actions for a range, with the diagnostics it touches as context.
 u64 lsp_request_code_actions(LspDoc *doc, u32 start, u32 end, LspCallback fn, void *user, u64 tag);
 void lsp_cancel(LspDoc *doc, u64 id);
+
+// --- the files of the project ---
+
+typedef enum LspFileChangeKind {
+    LSP_FILE_CREATED = 1,
+    LSP_FILE_CHANGED = 2,
+    LSP_FILE_DELETED = 3,
+} LspFileChangeKind;
+typedef struct LspFileChange {
+    Str path; // absolute
+    LspFileChangeKind kind;
+} LspFileChange;
+// Tells the servers that asked to watch files (workspace/didChangeWatchedFiles, registered
+// with client/registerCapability) about the changes that match their patterns. Changes inside
+// a .git folder are never sent.
+void lsp_files_changed(LspManager *mgr, const LspFileChange *changes, u32 count);
+// Asks the servers that take part in renames (workspace.fileOperations.willRename) for the
+// edits a rename needs, such as imports: one request per server whose filters match, sent
+// through an open document of that server. Returns how many were sent; each reply comes to fn
+// with a WorkspaceEdit, or none.
+u32 lsp_will_rename_files(LspManager *mgr, Str from, Str to, bool folder, LspCallback fn,
+                          void *user, u64 tag);
+// Once the rename is made: workspace/didRenameFiles, to the servers that want it.
+void lsp_did_rename_files(LspManager *mgr, Str from, Str to, bool folder);
 
 // --- reading replies (lsp_parse.c) ---
 // Strings point into the reply or the arena.
@@ -229,6 +273,66 @@ bool lsp_parse_text_edits(const JsonValue *v, bool utf8, Arena *arena, LspTextEd
 // they overlap or are malformed.
 bool lsp_resolve_edits(const Rope *text, const LspTextEdit *edits, u32 count, Arena *arena,
                        Replacement **out);
+
+// textDocument/documentHighlight, selectionRange: ranges of the snapshot of the request.
+// kind is 1 text, 2 read, 3 write (0 when the server did not say).
+typedef struct LspRange {
+    u32 start, end;
+    u8 kind;
+} LspRange;
+u32 lsp_parse_highlights(const LspReply *reply, Arena *arena, LspRange **out);
+// The ranges around the position asked for, the innermost first, each holding the one before.
+u32 lsp_parse_selection_ranges(const LspReply *reply, Arena *arena, LspRange **out);
+
+// textDocument/codeLens: a title and a command above a line, or none until resolved.
+typedef struct LspLens {
+    u32 offset; // its range's start, in the snapshot of the request
+    Str title;  // empty when the lens still has to be resolved
+    Str command;
+    const JsonValue *arguments; // NULL for none
+    const JsonValue *raw;       // for codeLens/resolve
+} LspLens;
+u32 lsp_parse_lenses(const LspReply *reply, Arena *arena, LspLens **out);
+
+// textDocument/documentLink.
+typedef struct LspLink {
+    u32 start, end; // in the snapshot of the request
+    Str target;     // a URI; empty when the link still has to be resolved
+    Str tooltip;
+    const JsonValue *raw; // for documentLink/resolve
+} LspLink;
+u32 lsp_parse_links(const LspReply *reply, Arena *arena, LspLink **out);
+
+// textDocument/foldingRange: rows, the first one staying visible.
+typedef struct LspFold {
+    u32 start_row, end_row;
+} LspFold;
+// Ranges of fewer than two rows, or whose end is before their start, are left out.
+u32 lsp_parse_folds(const JsonValue *v, Arena *arena, LspFold **out);
+
+// textDocument/prepareRename: the range of the name and what to start the new name with. False
+// when the server says the place cannot be renamed. default_behavior: the server leaves the
+// name to the client (the word at the cursor).
+typedef struct LspPrepared {
+    u32 start, end; // in the snapshot of the request
+    Str placeholder;
+    bool default_behavior;
+} LspPrepared;
+bool lsp_parse_prepare_rename(const LspReply *reply, Arena *arena, LspPrepared *out);
+
+// callHierarchy and typeHierarchy items, from prepare, or from the "from" or "to" member of
+// the calls (key: "from" for incomingCalls, "to" for outgoingCalls, NULL for a list of items).
+typedef struct LspHierarchyItem {
+    Str name, detail, path;
+    LspPos start; // of its selectionRange: where its name is
+    const JsonValue *raw;
+} LspHierarchyItem;
+u32 lsp_parse_hierarchy(const LspDoc *doc, const JsonValue *v, const char *key, Arena *arena,
+                        LspHierarchyItem **out);
+
+// The glob patterns of the protocol: * and ? within a name, ** across folders, {a,b}
+// alternatives and [a-z] classes ([!a] for the others).
+bool lsp_glob_match(Str glob, Str path);
 
 Str lsp_path_to_uri(Arena *arena, Str path);
 // Empty for anything but a file:// URI.

@@ -1,0 +1,12 @@
+# Who used the processor is told from two samples on: before, the panel only measures.
+project basic
+open a.txt
+---
+action toggle-performance
+advance 600
+expect performance.cpu
+advance 600
+text some typing to give the main thread work
+advance 600
+expect-match performance.cpu Main thread|Drawing
+quit

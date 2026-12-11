@@ -101,6 +101,9 @@ typedef struct DockerContainer {
 
 // A label's value; false when the container has no such label.
 bool docker_label(const DockerContainer *c, const char *key, Str *value);
+// Whether a name or an id the engine gave can stand as an argument of the docker program: not
+// empty, not beginning with a dash (an option, even quoted), no control characters.
+bool docker_argument_ok(Str word);
 
 typedef struct DockerEnv {
     Str name, value; // value: in memory only, see the top of this file

@@ -5,7 +5,11 @@
 //
 // Every "BAD" is an error; hover returns the word; completion offers a few
 // items; rename replaces a word in every open document; formatting strips
-// trailing spaces; "fake/text" returns the document and "fake/crash" exits.
+// trailing spaces; "fake/text" returns the document and "fake/crash" exits. It also asks to
+// watch *.c files, keeps the watched-file and renamed-file notifications it gets for
+// "fake/log", and answers the requests of highlights, lenses, links, folding and selection
+// ranges, prepared renames, call and type hierarchies, range and on-type formatting and file
+// renames, with simple rules written beside each.
 #include "base/json.h"
 #include "language/lsp.h"
 #include "language/rpc.h"
@@ -23,9 +27,15 @@ typedef struct Doc {
 
 static Array(Doc) g_docs;
 static bool g_utf8 = true, g_full, g_pull;
+static bool g_bare;            // --bare: only document sync, hover and diagnostics
+static bool g_folders;         // --folders: takes workspace folders
+static const char *g_tag = ""; // --tag NAME: in hovers and problems, to tell servers apart
+static char *g_root;           // what initialize said
+static ByteBuf g_log;          // notifications about files, one per line
 
 static Doc *doc_of(const JsonValue *params) {
     Str uri = json_str(json_path(params, "textDocument.uri"), S(""));
+    if (!uri.len) uri = json_str(json_path(params, "item.uri"), S("")); // a hierarchy's
     for (usize i = 0; i < g_docs.len; i++)
         if (str_eq(str_from_cstr(g_docs.items[i].uri), uri)) return &g_docs.items[i];
     return NULL;
@@ -91,8 +101,11 @@ static Str each(Arena *a, const Rope *rope, Str needle, const char *before, cons
 }
 
 static Str problems(Arena *a, const Doc *d) {
-    return each(a, &d->text, S("BAD"),
-                "{\"range\":", ",\"severity\":1,\"code\":\"bad\",\"message\":\"this is bad\"}");
+    return each(a, &d->text, S("BAD"), str_cstr(a, str_fmt(a, "{\"range\":")),
+                str_cstr(a, str_fmt(a,
+                                    ",\"severity\":1,\"code\":\"bad\",\"message\":\"%sthis is "
+                                    "bad\"}",
+                                    g_tag)));
 }
 
 static void publish(Arena *a, const Doc *d) {
@@ -144,11 +157,37 @@ static Str format_edits(Arena *a, const Rope *rope) {
 }
 
 static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
+    if (str_eq(method, S("initialize"))) {
+        ByteBuf b = {0};
+        JsonWriter w = json_writer(&b);
+        json_begin_object(&w);
+        json_key(&w, "root");
+        json_write_value(&w, json_get(params, "rootUri"));
+        json_key(&w, "folders");
+        json_write_value(&w, json_get(params, "workspaceFolders"));
+        json_end_object(&w);
+        g_root = strndup((const char *)b.items, b.len);
+        array_free(&b);
+    }
+    if (str_eq(method, S("fake/root"))) return str_from_cstr(g_root ? g_root : "null");
+    if (str_eq(method, S("initialize")) && g_bare)
+        return str_fmt(a,
+                       "{\"capabilities\":{\"positionEncoding\":\"%s\",\"textDocumentSync\":"
+                       "{\"openClose\":true,\"change\":2},\"hoverProvider\":true}}",
+                       g_utf8 ? "utf-8" : "utf-16");
+    if (str_eq(method, S("initialize")) && g_folders)
+        return str_fmt(a,
+                       "{\"capabilities\":{\"positionEncoding\":\"%s\",\"textDocumentSync\":"
+                       "{\"openClose\":true,\"change\":2},\"hoverProvider\":true,"
+                       "\"workspace\":{\"workspaceFolders\":{\"supported\":true,"
+                       "\"changeNotifications\":true}}}}",
+                       g_utf8 ? "utf-8" : "utf-16");
     if (str_eq(method, S("initialize")))
         return str_fmt(
             a,
             "{\"capabilities\":{%s\"positionEncoding\":\"%s\",\"textDocumentSync\":{\"openClose\":"
-            "true,\"change\":%d},\"hoverProvider\":true,\"renameProvider\":true,"
+            "true,\"change\":%d},\"hoverProvider\":true,\"renameProvider\":{\"prepareProvider\":"
+            "true},"
             "\"definitionProvider\":true,\"referencesProvider\":true,"
             "\"documentFormattingProvider\":true,\"codeActionProvider\":true,"
             "\"documentSymbolProvider\":true,\"inlayHintProvider\":true,"
@@ -156,9 +195,40 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
             "\"signatureHelpProvider\":{\"triggerCharacters\":[\"(\",\",\"]},"
             "\"completionProvider\":{\"triggerCharacters\":[\".\"],\"resolveProvider\":true},"
             "\"semanticTokensProvider\":{\"full\":true,\"legend\":{\"tokenTypes\":[\"macro\"],"
-            "\"tokenModifiers\":[]}}}}",
+            "\"tokenModifiers\":[]}},\"documentHighlightProvider\":true,"
+            "\"codeLensProvider\":{\"resolveProvider\":true},\"documentLinkProvider\":{},"
+            "\"foldingRangeProvider\":true,\"selectionRangeProvider\":true,"
+            "\"callHierarchyProvider\":true,\"typeHierarchyProvider\":true,"
+            "\"documentRangeFormattingProvider\":true,"
+            "\"documentOnTypeFormattingProvider\":{\"firstTriggerCharacter\":\";\"},"
+            "\"workspace\":{\"fileOperations\":{"
+            "\"willRename\":{\"filters\":[{\"pattern\":{\"glob\":\"**/*.c\"}}]},"
+            "\"didRename\":{\"filters\":[{\"pattern\":{\"glob\":\"**/*.c\"}}]}}}}}",
             g_pull ? "\"diagnosticProvider\":{\"identifier\":\"x\"}," : "",
             g_utf8 ? "utf-8" : "utf-16", g_full ? 1 : 2);
+    if (str_eq(method, S("fake/log")))
+        return str_fmt(a, "{\"log\":%.*s}",
+                       STR_ARG(quoted(a, (Str){(const char *)g_log.items, g_log.len})));
+    if (str_eq(method, S("codeLens/resolve")))
+        return str_fmt(a,
+                       "{\"range\":%s,\"command\":{\"title\":\"1 reference\","
+                       "\"command\":\"shout\",\"arguments\":[\"%s\"]}}",
+                       json_get(params, "range") ? "{\"start\":{\"line\":0,\"character\":0},"
+                                                   "\"end\":{\"line\":0,\"character\":0}}"
+                                                 : "null",
+                       g_docs.len ? g_docs.items[0].uri : "");
+    // Every open document gets a first line saying where the file went.
+    if (str_eq(method, S("workspace/willRenameFiles"))) {
+        Str to = json_str(json_path(json_at(json_get(params, "files"), 0), "newUri"), S(""));
+        Str out = S("");
+        for (usize i = 0; i < g_docs.len; i++)
+            out = str_fmt(a,
+                          "%.*s%s\"%s\":[{\"range\":{\"start\":{\"line\":0,\"character\":0},"
+                          "\"end\":{\"line\":0,\"character\":0}},\"newText\":%.*s}]",
+                          STR_ARG(out), i ? "," : "", g_docs.items[i].uri,
+                          STR_ARG(quoted(a, str_fmt(a, "// moved to %.*s\n", STR_ARG(to)))));
+        return str_fmt(a, "{\"changes\":{%.*s}}", STR_ARG(out));
+    }
     if (!d) return S("null");
     Str uri = str_from_cstr(d->uri);
     u32 at = json_get(params, "position") ? offset_of(&d->text, json_get(params, "position")) : 0;
@@ -178,8 +248,8 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
                  "8. eight\\n9. nine\\n10. ten\\n11. eleven\\n12. twelve\\n13. thirteen\\n"
                  "14. fourteen\\n15. fifteen\\n16. the last line\"}}");
     if (str_eq(method, S("textDocument/hover")))
-        return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"word %.*s\"}}",
-                       STR_ARG(word_at(a, &d->text, at)));
+        return str_fmt(a, "{\"contents\":{\"kind\":\"plaintext\",\"value\":\"%sword %.*s\"}}",
+                       g_tag, STR_ARG(word_at(a, &d->text, at)));
     if (str_eq(method, S("textDocument/completion"))) {
         u32 start = at - (u32)word_at(a, &d->text, at).len;
         Str r = range(a, &d->text, start, at);
@@ -249,6 +319,125 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
         array_free(&b);
         return out;
     }
+    Str word = word_at(a, &d->text, at);
+    u32 word_start = at;
+    while (word_start > 0 && word_start - 1 < rope_len(&d->text)) {
+        char c;
+        rope_read(&d->text, word_start - 1, word_start, &c);
+        if (!is_word(c)) break;
+        word_start--;
+    }
+    Str word_range = range(a, &d->text, word_start, word_start + (u32)word.len);
+    // Every use of the word under the cursor, the first one written to.
+    if (str_eq(method, S("textDocument/documentHighlight"))) {
+        Str list = each(a, &d->text, word, "{\"range\":", ",\"kind\":2}");
+        return str_fmt(a, "[%.*s]", STR_ARG(list));
+    }
+    // A lens on every "int", resolved later to a command.
+    if (str_eq(method, S("textDocument/codeLens"))) {
+        Str list = each(a, &d->text, S("int "), "{\"range\":", ",\"data\":7}");
+        return str_fmt(a, "[%.*s]", STR_ARG(list));
+    }
+    // Every "LINK" leads to two.c.
+    if (str_eq(method, S("textDocument/documentLink"))) {
+        Str list = each(a, &d->text, S("LINK"),
+                        "{\"range\":", ",\"target\":\"file:///tmp/two.c\",\"tooltip\":\"two\"}");
+        return str_fmt(a, "[%.*s]", STR_ARG(list));
+    }
+    // From each "{" to the next "}".
+    if (str_eq(method, S("textDocument/foldingRange"))) {
+        Str t = rope_to_str(&d->text, a), out = S("");
+        for (usize i = 0; i < t.len; i++) {
+            if (t.ptr[i] != '{') continue;
+            usize close = str_find_char(str_sub(t, i, t.len), '}');
+            if (close == STR_NPOS) break;
+            out = str_fmt(a, "%.*s%s{\"startLine\":%u,\"endLine\":%u}", STR_ARG(out),
+                          out.len ? "," : "", rope_offset_to_point(&d->text, (u32)i).row,
+                          rope_offset_to_point(&d->text, (u32)(i + close)).row);
+        }
+        return str_fmt(a, "[%.*s]", STR_ARG(out));
+    }
+    // The word, its line, then the whole text.
+    if (str_eq(method, S("textDocument/selectionRange"))) {
+        const JsonValue *pos = json_at(json_get(params, "positions"), 0);
+        u32 o = offset_of(&d->text, pos);
+        Str w = word_at(a, &d->text, o);
+        u32 ws = o;
+        Str t = rope_to_str(&d->text, a);
+        while (ws > 0 && is_word(t.ptr[ws - 1])) ws--;
+        u32 row = rope_offset_to_point(&d->text, o).row;
+        return str_fmt(a,
+                       "[{\"range\":%.*s,\"parent\":{\"range\":%.*s,\"parent\":{\"range\":%.*s}}}]",
+                       STR_ARG(range(a, &d->text, ws, ws + (u32)w.len)),
+                       STR_ARG(range(a, &d->text, rope_line_start(&d->text, row),
+                                     rope_line_end(&d->text, row))),
+                       STR_ARG(range(a, &d->text, 0, rope_len(&d->text))));
+    }
+    // Names only, not "int".
+    if (str_eq(method, S("textDocument/prepareRename"))) {
+        if (!word.len || str_eq(word, S("int"))) return S("null");
+        return str_fmt(a, "{\"range\":%.*s,\"placeholder\":%.*s}", STR_ARG(word_range),
+                       STR_ARG(quoted(a, word)));
+    }
+    // The word as an item; it is called from "main" and calls "helper"; its supertype is
+    // "Base" and its subtype "Derived", wherever those are in the text.
+    if (str_eq(method, S("textDocument/prepareCallHierarchy")) ||
+        str_eq(method, S("textDocument/prepareTypeHierarchy"))) {
+        if (!word.len) return S("null");
+        return str_fmt(a,
+                       "[{\"name\":%.*s,\"kind\":12,\"uri\":\"%.*s\",\"range\":%.*s,"
+                       "\"selectionRange\":%.*s,\"data\":1}]",
+                       STR_ARG(quoted(a, word)), STR_ARG(uri), STR_ARG(word_range),
+                       STR_ARG(word_range));
+    }
+    if (str_eq(method, S("callHierarchy/incomingCalls")) ||
+        str_eq(method, S("callHierarchy/outgoingCalls")) ||
+        str_eq(method, S("typeHierarchy/supertypes")) ||
+        str_eq(method, S("typeHierarchy/subtypes"))) {
+        bool in = str_ends_with(method, S("incomingCalls")),
+             out = str_ends_with(method, S("outgoingCalls"));
+        Str name = in                                       ? S("main")
+                   : out                                    ? S("helper")
+                   : str_ends_with(method, S("supertypes")) ? S("Base")
+                                                            : S("Derived");
+        Str t = rope_to_str(&d->text, a);
+        usize found = str_find(t, name);
+        if (found == STR_NPOS) return S("[]");
+        Str r = range(a, &d->text, (u32)found, (u32)(found + name.len));
+        Str item = str_fmt(a,
+                           "{\"name\":\"%.*s\",\"kind\":12,\"detail\":\"d\",\"uri\":\"%.*s\","
+                           "\"range\":%.*s,\"selectionRange\":%.*s}",
+                           STR_ARG(name), STR_ARG(uri), STR_ARG(r), STR_ARG(r));
+        if (!in && !out) return str_fmt(a, "[%.*s]", STR_ARG(item));
+        return str_fmt(a, "[{\"%s\":%.*s,\"fromRanges\":[%.*s]}]", in ? "from" : "to",
+                       STR_ARG(item), STR_ARG(r));
+    }
+    // Trailing spaces, only those of the range.
+    if (str_eq(method, S("textDocument/rangeFormatting")) ||
+        str_eq(method, S("textDocument/onTypeFormatting"))) {
+        u32 lo, hi;
+        if (json_get(params, "range")) {
+            lo = offset_of(&d->text, json_path(params, "range.start"));
+            hi = offset_of(&d->text, json_path(params, "range.end"));
+        } else { // the line of the character typed
+            u32 row = rope_offset_to_point(&d->text, at).row;
+            lo = rope_line_start(&d->text, row);
+            hi = rope_line_end(&d->text, row);
+        }
+        JsonValue *all = json_parse(a, format_edits(a, &d->text), NULL);
+        Str out = S("");
+        for (u32 i = 0; all && i < all->item_count; i++) {
+            u32 s0 = offset_of(&d->text, json_path(all->items[i], "range.start"));
+            if (s0 < lo || s0 > hi) continue;
+            ByteBuf b = {0};
+            JsonWriter w = json_writer(&b);
+            json_write_value(&w, all->items[i]);
+            out = str_fmt(a, "%.*s%s%.*s", STR_ARG(out), out.len ? "," : "", (int)b.len,
+                          (const char *)b.items);
+            array_free(&b);
+        }
+        return str_fmt(a, "[%.*s]", STR_ARG(out));
+    }
     if (str_eq(method, S("textDocument/semanticTokens/full"))) {
         // Every "MACRO".
         Str t = rope_to_str(&d->text, a), out = S("");
@@ -274,6 +463,28 @@ static void handle(Arena *a, const JsonValue *v) {
     const JsonValue *params = json_get(v, "params"), *id = json_get(v, "id");
     if (!method.len) return;
     if (str_eq(method, S("exit"))) exit(0);
+    // Asks to be told about C files, as rust-analyzer and pyright ask about theirs.
+    if (str_eq(method, S("initialized"))) {
+        send_json(S("{\"jsonrpc\":\"2.0\",\"id\":\"reg-1\",\"method\":"
+                    "\"client/registerCapability\",\"params\":{\"registrations\":[{\"id\":"
+                    "\"w\",\"method\":\"workspace/didChangeWatchedFiles\",\"registerOptions\":"
+                    "{\"watchers\":[{\"globPattern\":\"**/*.c\"},{\"globPattern\":{"
+                    "\"baseUri\":\"file:///tmp\",\"pattern\":\"*.h\"},\"kind\":4}]}}]}}"));
+        return;
+    }
+    if (str_eq(method, S("workspace/didChangeWatchedFiles")) ||
+        str_eq(method, S("workspace/didRenameFiles")) ||
+        str_eq(method, S("workspace/didChangeWorkspaceFolders"))) {
+        ByteBuf b = {0};
+        JsonWriter w = json_writer(&b);
+        json_write_value(&w, params);
+        array_append(&g_log, (const u8 *)method.ptr + 10, method.len - 10);
+        array_push(&g_log, ' ');
+        array_append(&g_log, b.items, b.len);
+        array_push(&g_log, '\n');
+        array_free(&b);
+        return;
+    }
     if (str_eq(method, S("textDocument/didOpen"))) {
         const JsonValue *td = json_get(params, "textDocument");
         Doc d = {.uri = str_cstr(a, json_str(json_get(td, "uri"), S(""))),
@@ -319,6 +530,9 @@ int main(int argc, char **argv) {
         if (!strcmp(argv[i], "--utf16")) g_utf8 = false;
         if (!strcmp(argv[i], "--full")) g_full = true;
         if (!strcmp(argv[i], "--pull")) g_pull = true; // problems only when asked
+        if (!strcmp(argv[i], "--bare")) g_bare = true;
+        if (!strcmp(argv[i], "--folders")) g_folders = true;
+        if (!strcmp(argv[i], "--tag") && i + 1 < argc) g_tag = argv[++i];
     }
     ByteBuf in = {0};
     static u8 chunk[65536];

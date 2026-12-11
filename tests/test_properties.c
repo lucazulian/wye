@@ -6,13 +6,28 @@
 #include "base/array.h"
 #include "base/base64.h"
 #include "base/json.h"
+#include "ai/provider.h"
+#include "collab/remote.h"
+#include "db/edit.h"
+#include "net/http_file.h"
 #include "base/utf8.h"
+#include "telemetry/cpu.h"
+#include "telemetry/memory.h"
+#include "predict/predict.h"
+#include "term/term.h"
 #include "text/buffer.h"
 #include "text/diff.h"
 #include "text/rope.h"
+#include "voice/voice.h"
+#include "workspace/config.h"
 #include "workspace/conflict.h"
 #include "workspace/git.h"
+#include "workspace/spell.h"
+#include "ext/registry.h"
+#include "workspace/test_results.h"
 
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -165,6 +180,38 @@ static bool json_same(const JsonValue *a, const JsonValue *b) {
         return true;
     }
     return false;
+}
+
+// The same value written for people and for programs reads back the same, and the pretty
+// text is the compact one with blanks between the tokens.
+PROP(json_prop_pretty_reads_like_compact, 300) {
+    u32 indent = prop_u32(p, 8) + 1;
+    ByteBuf compact = {0}, pretty = {0};
+    JsonWriter w = json_writer(&compact);
+    gen_json(p, &w, 4);
+    Str text = {(const char *)compact.items, compact.len};
+    prop_note(p, "json %.*s, indent %u", STR_ARG(text), indent);
+    JsonValue *v = json_parse(prop_arena(p), text, NULL);
+    PROP_CHECK(v != NULL);
+    if (v) {
+        JsonWriter wp = json_writer_pretty(&pretty, indent);
+        json_write_value(&wp, v);
+        PROP_CHECK_EQ(wp.depth, 0);
+        Str again = {(const char *)pretty.items, pretty.len};
+        JsonValue *v2 = json_parse(prop_arena(p), again, NULL);
+        PROP_CHECK(v2 != NULL && json_same(v, v2));
+        // Written again compactly, the pretty value gives the compact text of the first.
+        ByteBuf back = {0}, first = {0};
+        JsonWriter wb = json_writer(&back), wf = json_writer(&first);
+        if (v2) json_write_value(&wb, v2);
+        json_write_value(&wf, v);
+        PROP_CHECK_STR(((Str){(const char *)back.items, back.len}),
+                       ((Str){(const char *)first.items, first.len}));
+        array_free(&back);
+        array_free(&first);
+    }
+    array_free(&compact);
+    array_free(&pretty);
 }
 
 PROP(json_prop_written_values_parse_back, 300) {
@@ -615,6 +662,128 @@ PROP(git_prop_branches_written_parse_back, 300) {
     array_free(&text);
 }
 
+// A hash git could write: 40 hexadecimal digits, the first few drawn.
+static Str prop_hash(Prop *p, Arena *a) {
+    Str head = prop_from(p, S("0123456789abcdef"), 6);
+    return str_fmt(a, "%.*s%.*s", STR_ARG(head), (int)(40 - head.len),
+                   "0000000000000000000000000000000000000000");
+}
+
+// What git log writes for a list of commits, with lines of the wrong shape among them, parses
+// back to the same commits, in the same order.
+PROP(git_prop_log_written_parse_back, 300) {
+    Arena *a = prop_arena(p);
+    Str chars = S("ab /-_'*.:{}@>,\t");
+    GitCommit want[12];
+    Str parents[12][3];
+    u32 lines = 0, count = 0;
+    ByteBuf text = {0};
+    while (prop_more(p, &lines, 5, ARRAY_LEN(want))) {
+        if (prop_chance(p, 20)) {
+            // Six fields, one of them broken: a short hash, a letter in the time.
+            Str junk[6] = {prop_hash(p, a), S(""), S("x"), S("1"), S(""), S("s")};
+            static const u32 field[] = {0, 1, 3};
+            static const char *const bad[] = {"abc", "xyz", "1x"};
+            u32 broken = prop_u32(p, 2);
+            junk[field[broken]] = str_from_cstr(bad[broken]);
+            put_fields(&text, junk, 6);
+            continue;
+        }
+        GitCommit *c = &want[count];
+        c->hash = prop_hash(p, a);
+        c->parents = parents[count];
+        c->parent_count = prop_u32(p, 3);
+        Str list = S("");
+        for (u32 i = 0; i < c->parent_count; i++) {
+            c->parents[i] = prop_hash(p, a);
+            list = str_fmt(a, "%.*s%s%.*s", STR_ARG(list), i ? " " : "", STR_ARG(c->parents[i]));
+        }
+        c->author = prop_from(p, chars, 8);
+        c->time = prop_u32(p, 2000000000);
+        c->refs = prop_from(p, chars, 12);
+        c->subject = prop_from(p, chars, 12);
+        Str fields[6] = {c->hash, list,      c->author, str_fmt(a, "%lld", (long long)c->time),
+                         c->refs, c->subject};
+        put_fields(&text, fields, 6);
+        count++;
+    }
+    if (text.len && prop_bool(p)) text.len--; // the last newline is optional
+    GitCommit *got;
+    u32 n = git_parse_log((Str){(const char *)text.items, text.len}, a, &got);
+    PROP_CHECK_EQ(n, count);
+    for (u32 i = 0; i < MIN(n, count); i++) {
+        PROP_CHECK_STR(got[i].hash, want[i].hash);
+        PROP_CHECK_EQ(got[i].parent_count, want[i].parent_count);
+        for (u32 k = 0; k < MIN(got[i].parent_count, want[i].parent_count); k++)
+            PROP_CHECK_STR(got[i].parents[k], want[i].parents[k]);
+        PROP_CHECK_STR(got[i].author, want[i].author);
+        PROP_CHECK_EQ(got[i].time, want[i].time);
+        PROP_CHECK_STR(got[i].refs, want[i].refs);
+        PROP_CHECK_STR(got[i].subject, want[i].subject);
+    }
+    array_free(&text);
+}
+
+// The graph of any history, newest first, is drawn with lines that meet: a line going down
+// from a cell goes on in the cell below, a line going right in the cell on the right. Every row
+// has its commit, and the last commit of the history ends every lane.
+PROP(git_prop_graph_lines_meet, 300) {
+    Arena *a = prop_arena(p);
+    GitCommit c[24];
+    Str parents[24][3];
+    u32 n = 0;
+    while (prop_more(p, &n, 10, ARRAY_LEN(c))) {
+    }
+    if (!n) return;
+    for (u32 i = 0; i < n; i++)
+        c[i] = (GitCommit){.hash = str_fmt(a, "%u", i), .parents = parents[i]};
+    // Parents come later in the list; the last commit has none.
+    for (u32 i = 0; i + 1 < n; i++) {
+        c[i].parent_count = 1 + (prop_chance(p, 25) ? prop_u32(p, 2) : 0);
+        for (u32 k = 0; k < c[i].parent_count; k++) {
+            u32 to = prop_range_u32(p, i + 1, n - 1);
+            parents[i][k] = c[to].hash;
+            prop_note(p, "%u -> %u", i, to);
+        }
+    }
+    GitGraphRow rows[24];
+    git_log_graph(c, n, a, rows);
+    for (u32 r = 0; r < n; r++) {
+        const GitGraphRow *row = &rows[r];
+        PROP_CHECK(row->column < row->width);
+        u32 nodes = 0;
+        for (u32 i = 0; i < row->width; i++) {
+            u8 cell = row->cells[i];
+            nodes += (cell & GRAPH_NODE) != 0;
+            u8 right = i + 1 < row->width ? row->cells[i + 1] : 0;
+            PROP_CHECK(((cell & GRAPH_RIGHT) != 0) == ((right & GRAPH_LEFT) != 0));
+            const GitGraphRow *below = r + 1 < n ? &rows[r + 1] : NULL;
+            u8 under = below && i < below->width ? below->cells[i] : 0;
+            PROP_CHECK(((cell & GRAPH_DOWN) != 0) == ((under & GRAPH_UP) != 0));
+        }
+        if (row->column < row->width) PROP_CHECK(row->cells[row->column] & GRAPH_NODE);
+        PROP_CHECK_EQ(nodes, 1);
+        PROP_CHECK(git_graph_text(row, a).len >= row->width);
+    }
+}
+
+// Staging lines: none leaves the index as it is, all of them make it the text, and so do the
+// lines up to any row followed by the rest.
+PROP(git_prop_stage_lines_in_two_parts, 300) {
+    Arena *a = prop_arena(p);
+    Str alphabet = S("ab\n\n");
+    Str index = prop_from(p, alphabet, 24), text = prop_from(p, alphabet, 24);
+    u32 rows = 1;
+    for (usize i = 0; i < text.len; i++) rows += text.ptr[i] == '\n';
+    PROP_CHECK_STR(git_stage_lines(a, index, text, 1, 0), index);
+    PROP_CHECK_STR(git_stage_lines(a, index, text, 0, rows), text);
+    u32 cut = prop_u32(p, rows);
+    prop_note(p, "index \"%.*s\", text \"%.*s\", first part: rows 0 to %u", STR_ARG(index),
+              STR_ARG(text), cut);
+    Str half = git_stage_lines(a, index, text, 0, cut);
+    PROP_CHECK_STR(git_stage_lines(a, half, text, cut + 1, rows), text);
+}
+
 // --- Merge conflicts ------------------------------------------------------------------------
 
 // Lines that look like markers and are not: too short, too long, indented, glued to a label.
@@ -783,4 +952,828 @@ PROP(conflict_prop_regions_are_well_formed, 300) {
     }
     array_free(&got);
     array_free(&text);
+}
+
+// --- processor time by part ----------------------------------------------------------------------
+
+// Shares agree with a plain sum: every part's time that grew, over the time between the samples,
+// the largest first, none negative, none of a part that was not there before.
+PROP(telemetry_prop_cpu_shares_add_up, 300) {
+    CpuSample a = {.at_ns = 1 + prop_u64(p, 1000000000ull)}, b = a;
+    b.at_ns = a.at_ns + 1 + prop_u64(p, 2000000000ull);
+    b.count = 0;
+    f64 want = 0;
+    u32 parts = 0, grown = 0;
+    while (prop_more(p, &parts, 8, CPU_PARTS_MAX)) {
+        char name[16];
+        snprintf(name, sizeof name, "p%u", parts);
+        bool process = prop_bool(p), there = prop_u32(p, 4) > 0;
+        u64 then = prop_u64(p, 1000000000ull), now = prop_u64(p, 2000000000ull);
+        if (process) {
+            if (there) cpu_sample_add_process(&a, (int)parts, name, then);
+            cpu_sample_add_process(&b, (int)parts, name, now);
+        } else {
+            if (there) cpu_sample_add(&a, CPU_WYE, name, then);
+            cpu_sample_add(&b, CPU_WYE, name, now);
+        }
+        if (there && now > then) {
+            want += (f64)(now - then) / (f64)(b.at_ns - a.at_ns) * 100.0;
+            grown++;
+        }
+    }
+    prop_note(p, "%u parts, %u grew", parts, grown);
+    CpuShare s[CPU_PARTS_MAX];
+    u32 n = cpu_shares(&a, &b, s, CPU_PARTS_MAX);
+    PROP_CHECK_EQ(n, grown);
+    f64 got = 0;
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(s[i].percent > 0);
+        if (i) PROP_CHECK(s[i - 1].percent >= s[i].percent);
+        got += s[i].percent;
+    }
+    PROP_CHECK(fabs(got - want) <= 1e-3 * (want + 1));
+}
+
+// Wye's parts and "Other" add up to its footprint whenever the parts fit in it, the programs are
+// kept as they are, and the list goes from the largest down.
+PROP(telemetry_prop_memory_parts_add_up, 300) {
+    MemoryPart in[MEMORY_PARTS_MAX];
+    u32 count = 0;
+    u64 wye = 0, programs = 0;
+    while (prop_more(p, &count, 8, MEMORY_PARTS_MAX)) {
+        MemoryPart *m = &in[count - 1]; // prop_more has counted it
+        *m = (MemoryPart){.group = prop_bool(p) ? MEMORY_PROCESS : MEMORY_WYE,
+                          .bytes = prop_u64(p, 1ull << 32)};
+        snprintf(m->name, sizeof m->name, "p%u", count);
+        *(m->group == MEMORY_WYE ? &wye : &programs) += m->bytes;
+    }
+    u64 footprint = prop_u64(p, 1ull << 36);
+    prop_note(p, "%u parts, Wye's %llu, footprint %llu", count, (unsigned long long)wye,
+              (unsigned long long)footprint);
+    MemoryPart out[MEMORY_PARTS_MAX + 1];
+    u32 n = memory_parts(in, count, footprint, out, ARRAY_LEN(out));
+    u64 got_wye = 0, got_programs = 0;
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(out[i].bytes > 0);
+        if (i) PROP_CHECK(out[i - 1].bytes >= out[i].bytes);
+        *(out[i].group == MEMORY_WYE ? &got_wye : &got_programs) += out[i].bytes;
+    }
+    PROP_CHECK_EQ(got_programs, programs);
+    PROP_CHECK_EQ(got_wye, MAX(wye, footprint));
+}
+
+// --- Settings ---------------------------------------------------------------------------------
+
+// Words some settings take, so that random values often mean something.
+static const char *const k_setting_words[] = {"left",
+                                              "right",
+                                              "top",
+                                              "bottom",
+                                              "default",
+                                              "all",
+                                              "none",
+                                              "hover",
+                                              "always",
+                                              "hidden",
+                                              "bar",
+                                              "block",
+                                              "underline",
+                                              "hollow",
+                                              "system",
+                                              "light",
+                                              "dark",
+                                              "one_page",
+                                              "off",
+                                              "vertical_scroll_margin",
+                                              "auto",
+                                              "never",
+                                              "gutter",
+                                              "line",
+                                              "selection",
+                                              "boundary",
+                                              "trailing",
+                                              "commands",
+                                              "modified",
+                                              "top-right",
+                                              "comfortable",
+                                              "compact",
+                                              "tracked_files",
+                                              "hide",
+                                              "project",
+                                              "head",
+                                              "merge-base",
+                                              "unix:///tmp/docker.sock",
+                                              "tcp://host:2375",
+                                              "#123",
+                                              "#11223344",
+                                              "wye-light",
+                                              "calt=0,ss01=1",
+                                              ""};
+
+static void gen_setting_string(Prop *p, JsonWriter *w) {
+    if (prop_chance(p, 70))
+        json_write_str(w, prop_one_of(p, k_setting_words, ARRAY_LEN(k_setting_words)));
+    else
+        json_write_str(w, prop_utf8(p, 20));
+}
+
+// The settings written for the defaults, with values changed at random along the way: every key
+// settings_write knows is a key this can change, with no list of them kept here.
+static void gen_settings_like(Prop *p, JsonWriter *w, const JsonValue *v, Str key) {
+    switch (v->type) {
+    case JSON_OBJECT:
+        json_begin_object(w);
+        for (u32 i = 0; i < v->member_count; i++) {
+            if (prop_chance(p, 20)) continue; // left at its default
+            json_key(w, str_cstr(prop_arena(p), v->members[i].key));
+            gen_settings_like(p, w, v->members[i].value, v->members[i].key);
+        }
+        json_end_object(w);
+        break;
+    case JSON_ARRAY: {
+        json_begin_array(w);
+        u32 n = 0;
+        bool numbers = str_eq(key, S("wrap_guides"));
+        while (prop_more(p, &n, 3, 12)) {
+            if (numbers)
+                json_write_int(w, prop_i64(p, -2, 1200));
+            else
+                gen_setting_string(p, w);
+        }
+        json_end_array(w);
+        break;
+    }
+    case JSON_BOOL:
+        json_write_bool(w, prop_chance(p, 50) ? v->boolean : prop_bool(p));
+        break;
+    case JSON_NUMBER:
+        if (prop_chance(p, 30))
+            json_write_num(w, v->number);
+        else if (prop_bool(p))
+            json_write_int(w, prop_i64(p, -5, 200000));
+        else
+            json_write_num(w, (f64)prop_i64(p, -40, 4000) / 8);
+        break;
+    case JSON_STRING:
+        if (prop_chance(p, 30))
+            json_write_str(w, v->string);
+        else
+            gen_setting_string(p, w);
+        break;
+    default:
+        json_write_value(w, v);
+        break;
+    }
+}
+
+static Str settings_written(Arena *a, const Settings *s) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, s);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+// Whatever settings were read, writing them and reading that gives them back, to the byte.
+PROP(config_prop_written_settings_read_back, 200) {
+    Arena *a = prop_arena(p);
+    Settings d, first, second;
+    settings_default(&d);
+    JsonValue *defaults = json_parse(a, settings_written(a, &d), NULL);
+    PROP_CHECK(defaults != NULL);
+    if (!defaults) return;
+    ByteBuf changed = {0};
+    JsonWriter w = json_writer(&changed);
+    gen_settings_like(p, &w, defaults, S(""));
+    Str input = str_dup(a, (Str){(const char *)changed.items, changed.len});
+    array_free(&changed);
+    prop_note(p, "settings %.*s", STR_ARG(input));
+    settings_default(&first);
+    PROP_CHECK(settings_load(&first, input, a, NULL));
+    // A host refused is a report about the file read, not a setting.
+    first.containers.host_refused = false;
+    Str text = settings_written(a, &first);
+    settings_default(&second);
+    PROP_CHECK(settings_load(&second, text, a, NULL));
+    PROP_CHECK(memcmp(&first, &second, sizeof first) == 0);
+    PROP_CHECK_STR(settings_written(a, &second), text);
+}
+
+// The settings other modules read: each parsed, written, parsed again gives the same text.
+typedef enum { PART_PREDICT, PART_VOICE, PART_AI } SettingsPart;
+
+static Str part_written(Arena *a, SettingsPart part, const void *s) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    if (part == PART_PREDICT) predict_settings_write(&w, s);
+    if (part == PART_VOICE) voice_settings_write(&w, s);
+    if (part == PART_AI) ai_config_write(&w, s);
+    json_end_object(&w);
+    Str text = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+// Parses into *s; returns its error, "" when there is none.
+static const char *part_parse(SettingsPart part, const JsonValue *v, void *s) {
+    if (part == PART_PREDICT) {
+        predict_settings_parse(v, s);
+        return ((PredictSettings *)s)->error;
+    }
+    if (part == PART_VOICE) {
+        voice_settings_parse(v, s);
+        return ((VoiceSettings *)s)->error;
+    }
+    *(AiConfig *)s = (AiConfig){0};
+    ai_config_load(s, v);
+    return "";
+}
+
+static void part_free(SettingsPart part, void *s) {
+    if (part == PART_PREDICT) predict_settings_free(s);
+    if (part == PART_VOICE) voice_settings_free(s);
+    if (part == PART_AI) ai_config_free(s);
+}
+
+PROP(settings_prop_module_settings_read_back, 300) {
+    Arena *a = prop_arena(p);
+    SettingsPart part = (SettingsPart)prop_pick(p, 3);
+    union {
+        PredictSettings predict;
+        VoiceSettings voice;
+        AiConfig ai;
+    } defaults, first, second;
+    part_parse(part, NULL, &defaults);
+    JsonValue *shape = json_parse(a, part_written(a, part, &defaults), NULL);
+    part_free(part, &defaults);
+    PROP_CHECK(shape != NULL);
+    if (!shape) return;
+    ByteBuf changed = {0};
+    JsonWriter w = json_writer(&changed);
+    gen_settings_like(p, &w, shape, S(""));
+    Str input = str_dup(a, (Str){(const char *)changed.items, changed.len});
+    array_free(&changed);
+    prop_note(p, "part %d: %.*s", (int)part, STR_ARG(input));
+    bool fine = !part_parse(part, json_parse(a, input, NULL), &first)[0];
+    // Settings with a mistake are reported, not written: only those without one round-trip.
+    prop_label(p, fine ? "accepted" : "refused");
+    if (fine) {
+        Str text = part_written(a, part, &first);
+        PROP_CHECK(!part_parse(part, json_parse(a, text, NULL), &second)[0]);
+        PROP_CHECK_STR(part_written(a, part, &second), text);
+        part_free(part, &second);
+    }
+    part_free(part, &first);
+}
+
+// Any built-in theme, written out as a theme file, loads back to the same colors: a theme file
+// can say everything a built-in one does. And a color a theme_overrides part names for that
+// theme takes the value given, while every other color the theme names keeps its own.
+PROP(config_prop_builtin_theme_written_loads_back, 100) {
+    Arena *a = prop_arena(p);
+    u32 count = 0;
+    while (theme_builtin_name(count)) count++;
+    Str name = str_from_cstr(theme_builtin_name(prop_pick(p, count)));
+    prop_note(p, "theme %.*s", STR_ARG(name));
+    ThemeSpec want, got;
+    PROP_CHECK(theme_builtin(&want, name));
+    Str json = S("{\"colors\": {");
+    for (u32 i = 0; i < THEME_COLOR_COUNT; i++)
+        if (want.named[i])
+            json = str_fmt(a, "%.*s\"%s\": \"#%08x\", ", STR_ARG(json), theme_color_name(i),
+                           want.colors[i]);
+    json = str_fmt(a, "%.*s}}", STR_ARG(json));
+    Str err = {0};
+    PROP_CHECK(theme_builtin(&got, S("wye-dark")));
+    PROP_CHECK(theme_load(&got, json, a, &err));
+    theme_resolve(&got);
+    PROP_CHECK(memcmp(got.colors, want.colors, sizeof got.colors) == 0);
+
+    u32 color = prop_pick(p, THEME_COLOR_COUNT);
+    u32 value = (prop_u32(p, 0xffffff) << 8) | 0xff;
+    prop_note(p, "%s = #%08x", theme_color_name(color), value);
+    JsonValue *over = json_parse(a,
+                                 str_fmt(a, "{\"%.*s\": {\"%s\": \"#%08x\"}}", STR_ARG(name),
+                                         theme_color_name(color), value),
+                                 NULL);
+    PROP_CHECK(over != NULL);
+    got = want;
+    PROP_CHECK(theme_apply_overrides(&got, over, name, a, &err));
+    theme_resolve(&got);
+    PROP_CHECK_EQ(got.colors[color], value);
+    for (u32 i = 0; i < THEME_COLOR_COUNT; i++)
+        if (i != color && want.named[i]) PROP_CHECK_EQ(got.colors[i], want.colors[i]);
+}
+
+// --- request files, remote projects, changed cells -----------------------------------------
+
+static Str http_word(Prop *p, Arena *a, u32 max) {
+    static const char k_chars[] = "abcdefghijklmnopqrstuvwxyz0123456789-_";
+    u32 n = 1 + prop_u32(p, max - 1);
+    char *s = arena_push(a, n, 1);
+    for (u32 i = 0; i < n; i++) s[i] = k_chars[prop_u32(p, (u32)sizeof k_chars - 2)];
+    return (Str){s, n};
+}
+
+// Requests written in the format come back as they were written.
+PROP(http_file_prop_written_requests_parse_back, 300) {
+    static const char *const k_methods[] = {"GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"};
+    Arena *a = arena_new(0);
+    u32 count = 1 + prop_u32(p, 4);
+    Str text = S("");
+    struct {
+        Str method, url, name, header_name, header_value, body;
+        bool header;
+    } want[5];
+    for (u32 i = 0; i < count; i++) {
+        want[i].method = str_from_cstr(k_methods[prop_u32(p, ARRAY_LEN(k_methods) - 1)]);
+        want[i].url = str_fmt(a, "http://%.*s/%.*s", STR_ARG(http_word(p, a, 10)),
+                              STR_ARG(http_word(p, a, 10)));
+        want[i].name = prop_bool(p) ? http_word(p, a, 12) : S("");
+        want[i].header = prop_bool(p);
+        want[i].header_name = http_word(p, a, 8);
+        want[i].header_value = http_word(p, a, 8);
+        want[i].body = prop_bool(p) ? str_fmt(a, "{\"%.*s\":\n %u}", STR_ARG(http_word(p, a, 6)),
+                                              prop_u32(p, 1000))
+                                    : S("");
+        text =
+            str_fmt(a, "%.*s###%s%.*s\n%s%.*s %.*s\n", STR_ARG(text), want[i].name.len ? " " : "",
+                    STR_ARG(want[i].name), prop_bool(p) ? "# a comment\n" : "",
+                    STR_ARG(want[i].method), STR_ARG(want[i].url));
+        if (want[i].header)
+            text = str_fmt(a, "%.*s%.*s: %.*s\n", STR_ARG(text), STR_ARG(want[i].header_name),
+                           STR_ARG(want[i].header_value));
+        if (want[i].body.len)
+            text = str_fmt(a, "%.*s\n%.*s\n", STR_ARG(text), STR_ARG(want[i].body));
+        if (prop_bool(p)) text = str_fmt(a, "%.*s\n\n", STR_ARG(text));
+    }
+    prop_note(p, "%.*s", STR_ARG(text));
+    HttpFile f = http_file_parse(a, text);
+    PROP_CHECK_EQ(f.count, count);
+    for (u32 i = 0; i < MIN(count, f.count); i++) {
+        const HttpFileRequest *r = &f.requests[i];
+        PROP_CHECK_STR(r->method, want[i].method);
+        PROP_CHECK_STR(r->url, want[i].url);
+        PROP_CHECK_STR(r->name, want[i].name);
+        PROP_CHECK_EQ(r->header_count, want[i].header ? 1u : 0u);
+        if (want[i].header && r->header_count) {
+            PROP_CHECK_STR(r->headers[0].name, want[i].header_name);
+            PROP_CHECK_STR(r->headers[0].value, want[i].header_value);
+        }
+        PROP_CHECK_STR(r->body, want[i].body);
+        PROP_CHECK(http_file_request_at(&f, r->request_line) == r);
+    }
+    arena_free(a);
+}
+
+static void http_random_json(Prop *p, Arena *a, ByteBuf *b, u32 depth) {
+    u32 kind = prop_u32(p, depth < 3 ? 4 : 2);
+    char tmp[64];
+    if (kind == 0) {
+        snprintf(tmp, sizeof tmp, "%llu", (unsigned long long)prop_u32(p, 100000) * 1000003ull);
+        array_append(b, (const u8 *)tmp, strlen(tmp));
+    } else if (kind == 1) {
+        Str w = http_word(p, a, 6);
+        array_append(b, (const u8 *)"\"", 1);
+        array_append(b, (const u8 *)w.ptr, w.len);
+        if (prop_bool(p)) array_append(b, (const u8 *)"\\\" ,:{}[]", 9);
+        array_append(b, (const u8 *)"\"", 1);
+    } else if (kind == 2) {
+        array_append(b, (const u8 *)"true", 4);
+    } else {
+        bool object = kind == 4;
+        array_push(b, object ? '{' : '[');
+        u32 n = prop_u32(p, 3);
+        for (u32 i = 0; i < n; i++) {
+            const char *gap = prop_bool(p) ? " , " : ",";
+            if (i) array_append(b, (const u8 *)gap, strlen(gap));
+            if (object) {
+                snprintf(tmp, sizeof tmp, "\"k%u\" :", i);
+                array_append(b, (const u8 *)tmp, strlen(tmp));
+            }
+            http_random_json(p, a, b, depth + 1);
+        }
+        array_push(b, object ? '}' : ']');
+    }
+}
+
+static Str http_compact(Arena *a, const JsonValue *v) {
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_write_value(&w, v);
+    Str out = str_dup(a, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// Pretty printing changes only the space between the tokens.
+PROP(http_file_prop_pretty_json_is_the_same_json, 300) {
+    Arena *a = arena_new(0);
+    ByteBuf b = {0};
+    array_push(&b, '[');
+    http_random_json(p, a, &b, 0);
+    array_push(&b, ']');
+    Str body = {(const char *)b.items, b.len};
+    prop_note(p, "%.*s", STR_ARG(body));
+    Str out = http_file_format_response(a, S("GET"), S("u"), 200,
+                                        S("HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"),
+                                        body, 0, false);
+    usize blank = str_find(out, S("\n\n"));
+    PROP_CHECK(blank != STR_NPOS);
+    if (blank != STR_NPOS) {
+        Str pretty = str_sub(out, blank + 2, out.len);
+        JsonValue *x = json_parse(a, body, NULL), *y = json_parse(a, pretty, NULL);
+        PROP_CHECK(x && y);
+        if (x && y) PROP_CHECK_STR(http_compact(a, x), http_compact(a, y));
+        // Every line but the first and the last is indented by two spaces a level.
+        PROP_CHECK(str_find(pretty, S("\n\n")) == STR_NPOS);
+    }
+    array_free(&b);
+    arena_free(a);
+}
+
+// Every target written back by remote_format is read back the same.
+PROP(remote_prop_format_parses_back, 300) {
+    static const char k_name[] = "abcdefghijklmnopqrstuvwxyz0123456789._-";
+    RemoteTarget t = {0};
+    t.kind = prop_bool(p) ? REMOTE_DOCKER : REMOTE_SSH;
+    Str host = prop_from(p, S(k_name), 20);
+    if (!prop_assume(p, host.len && host.ptr[0] != '-')) return;
+    snprintf(t.host, sizeof t.host, "%.*s", STR_ARG(host));
+    if (t.kind == REMOTE_SSH && prop_bool(p)) {
+        Str user = prop_from(p, S(k_name), 10);
+        if (user.len && user.ptr[0] != '-') snprintf(t.user, sizeof t.user, "%.*s", STR_ARG(user));
+    }
+    if (t.kind == REMOTE_SSH && prop_bool(p)) t.port = (u16)prop_range_u32(p, 1, 65535);
+    static const char *const prefixes[] = {".", "/", "~", "~/"};
+    u32 kind = prop_u32(p, t.kind == REMOTE_SSH ? 3 : 1);
+    Str rest = prop_from(p, S("abc /._-'$"), 20);
+    if (kind == 0)
+        snprintf(t.path, sizeof t.path, ".");
+    else if (kind == 1)
+        snprintf(t.path, sizeof t.path, "/%.*s", STR_ARG(rest));
+    else if (kind == 2)
+        snprintf(t.path, sizeof t.path, "~");
+    else
+        snprintf(t.path, sizeof t.path, "%s%.*s", prefixes[3], STR_ARG(rest));
+    char text[1400];
+    remote_format(&t, text, sizeof text);
+    prop_note(p, "%s", text);
+    RemoteTarget back;
+    const char *why;
+    PROP_CHECK(remote_parse(str_from_cstr(text), &back, &why));
+    PROP_CHECK_EQ(back.kind, t.kind);
+    PROP_CHECK_STR(str_from_cstr(back.host), str_from_cstr(t.host));
+    PROP_CHECK_STR(str_from_cstr(back.user), str_from_cstr(t.user));
+    PROP_CHECK_EQ(back.port, t.port);
+    PROP_CHECK_STR(str_from_cstr(back.path), str_from_cstr(t.path));
+}
+
+// The far side's shell gives back exactly what was quoted.
+PROP(remote_prop_shell_quote_round_trips, 40) {
+    Arena *a = prop_arena(p);
+    Str s = prop_from(p, S("ab '\"$`\\!*?;&|<>(){}~#\t"), 24);
+    if (!prop_assume(p, !str_starts_with(s, S("~")))) return;
+    prop_note(p, "[%.*s]", STR_ARG(s));
+    Str cmd = str_fmt(a, "printf %%s %.*s", STR_ARG(remote_shell_quote(a, s)));
+    FILE *f = popen(str_cstr(a, cmd), "r");
+    PROP_CHECK(f != NULL);
+    if (!f) return;
+    char out[256];
+    usize n = fread(out, 1, sizeof out, f);
+    pclose(f);
+    PROP_CHECK_STR(((Str){out, n}), s);
+}
+
+// A change set against a model: the last value set for each cell, minus the cells set back to
+// what was read. The UPDATEs name every changed row once, by its key as it was read.
+static bool edit_original(void *user, u64 row, u32 col, Str *value) {
+    UNUSED(user);
+    if (col == 2 && row % 3 == 0) return false; // some NULLs
+    static char text[4][8];
+    snprintf(text[col % 4], sizeof text[0], "r%uc%u", (unsigned)row, (unsigned)col);
+    *value = str_from_cstr(text[col % 4]);
+    return true;
+}
+
+PROP(db_edit_prop_changes_follow_a_model, 300) {
+    Arena *a = prop_arena(p);
+    DbChangeSet cs = {0};
+    // model[row][col]: 0 unchanged, 1 a value, 2 NULL
+    u8 kind[6][3] = {{0}};
+    char value[6][3][8];
+    u32 count = 0;
+    while (prop_more(p, &count, 12, 40)) {
+        u32 row = prop_u32(p, 5), col = prop_u32(p, 2);
+        Str original;
+        bool original_null = !edit_original(NULL, row, col, &original);
+        u32 what = prop_u32(p, 3);
+        if (what == 3) {
+            db_changes_revert(&cs, row, col);
+            kind[row][col] = 0;
+            continue;
+        }
+        bool null = what == 2;
+        // Sometimes the value read: the change goes away.
+        char v[8];
+        if (what == 1)
+            snprintf(v, sizeof v, "%.*s", STR_ARG(original));
+        else
+            snprintf(v, sizeof v, "v%u", prop_u32(p, 9));
+        db_changes_set(&cs, row, col, str_from_cstr(v), null, original, original_null);
+        bool same = null ? original_null : (!original_null && str_eq(str_from_cstr(v), original));
+        kind[row][col] = same ? 0 : null ? 2 : 1;
+        snprintf(value[row][col], sizeof value[0][0], "%s", v);
+    }
+    u32 rows = 0;
+    for (u32 r = 0; r < 6; r++) {
+        bool any = false;
+        for (u32 c = 0; c < 3; c++) {
+            const DbCellChange *ch = db_changes_get(&cs, r, c);
+            PROP_CHECK_EQ(ch != NULL, kind[r][c] != 0);
+            if (ch && kind[r][c] == 2) PROP_CHECK(ch->null);
+            if (ch && kind[r][c] == 1)
+                PROP_CHECK_STR(((Str){ch->value, ch->len}), str_from_cstr(value[r][c]));
+            any |= kind[r][c] != 0;
+        }
+        rows += any;
+    }
+    PROP_CHECK_EQ(db_changes_rows(&cs), rows);
+    Str names[3] = {S("id"), S("name"), S("note")};
+    u32 key = 0;
+    Str sql, error;
+    bool ok = db_changes_sql(a, &cs, S("public"), S("t"), names, 3, &key, 1, edit_original, NULL,
+                             &sql, &error);
+    PROP_CHECK_EQ(ok, rows > 0);
+    u32 updates = 0;
+    for (usize i = 0; ok && i + 6 < sql.len; i++) updates += !memcmp(sql.ptr + i, "UPDATE ", 7);
+    if (ok) PROP_CHECK_EQ(updates, rows);
+    db_changes_clear(&cs);
+}
+
+// --- terminal -------------------------------------------------------------------------------
+
+static Str term_all_text(const Term *t, Arena *arena) {
+    ByteBuf b = {0};
+    term_copy_text(t, -(i32)term_scrollback_count(t), 0, (i32)term_rows(t) - 1, term_cols(t) - 1,
+                   &b);
+    while (b.len && b.items[b.len - 1] == '\n') b.len--;
+    Str s = str_dup(arena, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return s;
+}
+
+// Lines written at one width and read at others are the same lines, and the cursor stays at the
+// end of the last one: typing goes on there.
+PROP(term_prop_reflow_keeps_the_text, 300) {
+    static const char *const k_bits[] = {"a", "b", " ", "\xe4\xb8\xad", "\xc3\xa9", "-"};
+    Arena *arena = prop_arena(p);
+    ByteBuf fed = {0}, want = {0};
+    u32 lines = 0;
+    while (prop_more(p, &lines, 4, 10)) {
+        if (lines > 1) {
+            array_append(&fed, (const u8 *)"\r\n", 2);
+            array_push(&want, '\n');
+        }
+        u32 bits = 0, start = (u32)want.len;
+        while (prop_more(p, &bits, 8, 30)) {
+            Str bit = str_from_cstr(k_bits[prop_pick(p, ARRAY_LEN(k_bits))]);
+            array_append(&fed, (const u8 *)bit.ptr, bit.len);
+            array_append(&want, (const u8 *)bit.ptr, bit.len);
+        }
+        // Blanks at the end of a line are not kept by a terminal.
+        while (want.len > start && want.items[want.len - 1] == ' ') want.len--, fed.len--;
+    }
+    array_append(&want, (const u8 *)"X", 1);
+    u32 cols = prop_range_u32(p, 2, 12), rows = prop_range_u32(p, 1, 6);
+    Term *t = term_new(cols, rows, 1000, (TermCallbacks){0});
+    term_feed(t, fed.items, fed.len);
+    u32 resizes = 0;
+    while (prop_more(p, &resizes, 2, 4)) {
+        u32 c = prop_range_u32(p, 2, 30), r = prop_range_u32(p, 1, 6);
+        prop_note(p, "resize to %ux%u", c, r);
+        term_resize(t, c, r);
+    }
+    term_feed(t, (const u8 *)"X", 1);
+    Str expect = {(const char *)want.items, want.len};
+    prop_note(p, "written at %ux%u: \"%.*s\"", cols, rows, (int)fed.len, (const char *)fed.items);
+    Str got = term_all_text(t, arena);
+    PROP_CHECK_STR(got, expect);
+    term_free(t);
+    array_free(&fed);
+    array_free(&want);
+}
+
+// --- test results ---------------------------------------------------------------------------
+
+static void xml_escaped(ByteBuf *out, Str s) {
+    for (usize i = 0; i < s.len; i++) {
+        switch (s.ptr[i]) {
+        case '<':
+            array_append(out, (const u8 *)"&lt;", 4);
+            break;
+        case '>':
+            array_append(out, (const u8 *)"&gt;", 4);
+            break;
+        case '&':
+            array_append(out, (const u8 *)"&amp;", 5);
+            break;
+        case '"':
+            array_append(out, (const u8 *)"&quot;", 6);
+            break;
+        case '\'':
+            array_append(out, (const u8 *)"&#39;", 5);
+            break;
+        default:
+            array_push(out, (u8)s.ptr[i]);
+        }
+    }
+}
+
+// Results written as JUnit XML, the way any runner would, read back the same.
+PROP(testresults_prop_junit_written_reads_back, 300) {
+    Arena *arena = prop_arena(p);
+    ByteBuf xml = {0};
+    array_append(&xml, (const u8 *)"<?xml version=\"1.0\"?><testsuites><testsuite name=\"s\">", 54);
+    Array(TestResult) want = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 4, 12)) {
+        TestResult r = {.status = (TestStatus)prop_pick(p, 3), .seconds = -1};
+        r.name = str_trim(prop_utf8(p, 20));
+        r.suite = str_trim(prop_ascii(p, 12));
+        // Line breaks inside an attribute are turned into spaces by XML readers; keep to one line.
+        r.message = r.status == TEST_PASSED ? S("") : str_trim(prop_from(p, S("ab <>&\"'x"), 30));
+        array_append(&xml, (const u8 *)"<testcase name=\"", 16);
+        xml_escaped(&xml, r.name);
+        array_append(&xml, (const u8 *)"\" classname=\"", 13);
+        xml_escaped(&xml, r.suite);
+        array_append(&xml, (const u8 *)"\">", 2);
+        if (r.status != TEST_PASSED) {
+            bool as_text = prop_bool(p);
+            const char *tag = r.status == TEST_FAILED ? "failure" : "skipped";
+            Str open = str_fmt(arena, "<%s%s", tag, as_text ? ">" : " message=\"");
+            array_append(&xml, (const u8 *)open.ptr, open.len);
+            xml_escaped(&xml, r.message);
+            Str close = str_fmt(arena, as_text ? "</%s>" : "\"/>", tag);
+            array_append(&xml, (const u8 *)close.ptr, close.len);
+        }
+        array_append(&xml, (const u8 *)"</testcase>", 11);
+        array_push(&want, r);
+    }
+    array_append(&xml, (const u8 *)"</testsuite></testsuites>", 25);
+    Str doc = {(const char *)xml.items, xml.len};
+    prop_note(p, "%.*s", STR_ARG(doc));
+    TestResults got = {0};
+    PROP_CHECK(test_results_junit(doc, arena, &got));
+    PROP_CHECK_EQ(got.len, want.len);
+    for (usize i = 0; i < got.len && i < want.len; i++) {
+        PROP_CHECK_STR(got.items[i].name, want.items[i].name);
+        PROP_CHECK_STR(got.items[i].suite, want.items[i].suite);
+        PROP_CHECK_EQ(got.items[i].status, want.items[i].status);
+        PROP_CHECK_STR(got.items[i].message, want.items[i].message);
+    }
+    array_free(&got);
+    array_free(&want);
+    array_free(&xml);
+}
+
+// --- Spell checking ---------------------------------------------------------------------------
+
+static Str prop_word(Prop *p, Arena *a) {
+    Str tail = prop_from(p, S("abcdefghijklmnopqrstuvwxyz"), 7);
+    Str head = prop_from(p, S("bcdfghjklmnpqrstvwxz"), 1);
+    return str_fmt(a, "%.*sq%.*sx", STR_ARG(head), STR_ARG(tail)); // never a common word
+}
+
+// Every word added is known, whatever its case; a word made of other letters is not.
+PROP(spell_prop_added_words_are_known, 200) {
+    Arena *a = prop_arena(p);
+    SpellDict *d = spell_new();
+    Str words[12];
+    u32 n = 0;
+    while (prop_more(p, &n, 6, ARRAY_LEN(words))) words[n - 1] = prop_word(p, a);
+    Str list = S("");
+    for (u32 i = 0; i < n; i++)
+        list =
+            str_fmt(a, "%.*s%.*s%s\n", STR_ARG(list), STR_ARG(words[i]), prop_bool(p) ? "/XY" : "");
+    spell_add_list(d, list);
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(spell_known(d, words[i]));
+        Str upper = str_dup(a, words[i]);
+        for (usize k = 0; k < upper.len; k++) ((char *)upper.ptr)[k] = (char)(upper.ptr[k] - 32);
+        PROP_CHECK(spell_known(d, upper));
+    }
+    PROP_CHECK(!spell_known(d, S("zzzqqqzzz")));
+    spell_free(d);
+}
+
+// The words of any text are inside it, in order, apart, and at least three letters long.
+PROP(spell_prop_words_inside_the_text, 300) {
+    Str text = prop_utf8(p, 120);
+    bool names = prop_bool(p);
+    SpellWord w[64];
+    u32 n = spell_words(text, names, w, 64);
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(w[i].start < w[i].end && w[i].end <= text.len);
+        PROP_CHECK(i == 0 || w[i - 1].end <= w[i].start);
+        PROP_CHECK(w[i].end - w[i].start >= 3);
+        PROP_CHECK(utf8_valid(str_sub(text, w[i].start, w[i].end)));
+    }
+}
+
+// A known word with one typo in it (a letter added, removed, changed, two swapped) has the
+// word among its suggestions.
+PROP(spell_prop_one_typo_is_suggested, 300) {
+    Arena *a = prop_arena(p);
+    SpellDict *d = spell_new();
+    Str words[10];
+    u32 n = 0;
+    while (prop_more(p, &n, 5, ARRAY_LEN(words))) {
+        words[n - 1] = prop_word(p, a);
+        spell_add_word(d, words[n - 1]);
+    }
+    if (!n) {
+        spell_free(d);
+        return;
+    }
+    Str right = words[prop_u32(p, n - 1)];
+    char typo[80];
+    usize len = right.len;
+    memcpy(typo, right.ptr, len);
+    u32 at = prop_u32(p, (u32)len - 1), kind = prop_u32(p, 3);
+    if (kind == 0) { // a letter added
+        memmove(typo + at + 1, typo + at, len - at);
+        typo[at] = 'k';
+        len++;
+    } else if (kind == 1) { // removed
+        memmove(typo + at, typo + at + 1, len - at - 1);
+        len--;
+    } else if (kind == 2) { // changed
+        typo[at] = typo[at] == 'e' ? 'o' : 'e';
+    } else if (at + 1 < len) { // two swapped
+        char c = typo[at];
+        typo[at] = typo[at + 1];
+        typo[at + 1] = c;
+    }
+    Str wrong = str_dup(a, (Str){typo, len});
+    prop_note(p, "%.*s written %.*s", STR_ARG(right), STR_ARG(wrong));
+    if (!spell_known(d, wrong)) {
+        Str s[64];
+        u32 m = spell_suggest(d, wrong, a, s, 64);
+        bool found = false;
+        for (u32 i = 0; i < m; i++) found |= str_eq(s[i], right);
+        PROP_CHECK(found);
+    }
+    spell_free(d);
+}
+
+// --- Versions of extensions -------------------------------------------------------------------
+
+static Str prop_version(Prop *p, Arena *a) {
+    u32 parts = 1 + prop_u32(p, 3);
+    Str v = prop_bool(p) ? S("v") : S("");
+    for (u32 i = 0; i < parts; i++)
+        v = str_fmt(a, "%.*s%s%u", STR_ARG(v), i ? "." : "", prop_u32(p, 12));
+    if (prop_chance(p, 30)) {
+        static const char *const pre[] = {"alpha", "beta", "rc", "1", "2", "10", "a"};
+        v = str_fmt(a, "%.*s-%s", STR_ARG(v), pre[prop_u32(p, 6)]);
+        if (prop_bool(p)) v = str_fmt(a, "%.*s.%u", STR_ARG(v), prop_u32(p, 11));
+    }
+    if (prop_chance(p, 10)) v = str_concat(a, v, S("+build"));
+    return v;
+}
+
+// Comparing versions is an order: each equals itself, swapping the two turns the answer
+// around, and it is transitive.
+PROP(registry_prop_versions_are_ordered, 500) {
+    Arena *a = prop_arena(p);
+    Str x = prop_version(p, a), y = prop_version(p, a), z = prop_version(p, a);
+    prop_note(p, "%.*s %.*s %.*s", STR_ARG(x), STR_ARG(y), STR_ARG(z));
+    PROP_CHECK(ext_version_valid(x) && ext_version_valid(y) && ext_version_valid(z));
+    PROP_CHECK_EQ(ext_version_compare(x, x), 0);
+    PROP_CHECK_EQ(ext_version_compare(x, y), -ext_version_compare(y, x));
+    if (ext_version_compare(x, y) <= 0 && ext_version_compare(y, z) <= 0)
+        PROP_CHECK(ext_version_compare(x, z) <= 0);
+}
+
+// The extensions turned off, written and read back, are the same.
+PROP(registry_prop_disabled_round_trip, 200) {
+    Arena *a = prop_arena(p);
+    Str ids[8];
+    u32 n = 0;
+    while (prop_more(p, &n, 3, ARRAY_LEN(ids))) {
+        Str id = str_concat(a, S("x"), prop_from(p, S("abc019-"), 8));
+        bool seen = false;
+        for (u32 i = 0; i + 1 < n; i++) seen |= str_eq(ids[i], id);
+        if (seen) id = str_fmt(a, "%.*s%u", STR_ARG(id), n);
+        ids[n - 1] = id;
+    }
+    Str *back;
+    u32 m = ext_disabled_parse(ext_disabled_write(a, ids, n), a, &back);
+    PROP_CHECK_EQ(m, n);
+    for (u32 i = 0; i < MIN(m, n); i++) PROP_CHECK_STR(back[i], ids[i]);
 }

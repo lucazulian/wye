@@ -1,0 +1,18 @@
+# Browse Registry lists the registry's extensions; the one chosen is downloaded, checked against
+# its digest and installed, and the list then says it is installed.
+project registry
+settings {"extension_registry": "index.json"}
+---
+expect extensions 
+action browse-extensions
+expect picker Install an extension from the registry…
+expect picker.items 2
+expect picker.item 1 Broken
+expect picker.item 2 Example
+key down
+key enter
+expect status installed example
+expect extensions example 1.1.0
+action browse-extensions
+expect-match picker.sub 2 ^installed •
+quit

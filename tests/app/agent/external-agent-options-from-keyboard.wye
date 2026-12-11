@@ -1,0 +1,31 @@
+# The options an external agent brings are reached without the mouse: a list of them with
+# what each is set to, then the values of the one chosen.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+# Wye's own model has none
+action agent-options
+expect picker closed
+expect-match status has no options of its own
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+action agent-options
+expect picker Options of Scripted
+expect picker.items 1
+expect picker.item 1 Mode
+expect picker.detail 1 Ask
+key enter
+expect picker Mode of Scripted
+expect picker.item 1 Ask
+expect picker.item 2 Auto
+key down
+key enter
+expect picker closed
+action agent-options
+expect picker.detail 1 Auto
+key escape
+expect picker closed
+quit

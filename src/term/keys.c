@@ -1,10 +1,10 @@
 #include "term/keys.h"
 
-#include "platform/window.h"
+#include "base/keys.h"
 
 #include <stdio.h>
 
-u32 term_encode_key(u32 key, u32 mods, bool app_cursor, char out[TERM_KEY_MAX]) {
+u32 term_encode_key(u32 key, u32 mods, bool app_cursor, bool alt_is_meta, char out[TERM_KEY_MAX]) {
     bool shift = mods & MOD_SHIFT, alt = mods & MOD_ALT, ctrl = mods & MOD_CTRL;
     u32 m = 1 + (shift ? 1 : 0) + (alt ? 2 : 0) + (ctrl ? 4 : 0);
     u32 n = 0;
@@ -92,14 +92,11 @@ u32 term_encode_key(u32 key, u32 mods, bool app_cursor, char out[TERM_KEY_MAX]) 
         out[n++] = c;
         return n;
     }
-#ifndef __APPLE__
-    // On macOS Option types characters of its own.
-    if (alt) {
+    if (alt && alt_is_meta) {
         out[n++] = 0x1b;
         out[n++] = (char)(shift && key >= 'a' && key <= 'z' ? key - 32 : key);
         return n;
     }
-#endif
     return 0;
 }
 

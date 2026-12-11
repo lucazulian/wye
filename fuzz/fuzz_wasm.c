@@ -1,4 +1,4 @@
-// WebAssembly modules and extension manifests on arbitrary bytes.
+// WebAssembly modules, extension manifests and registry indexes on arbitrary bytes.
 //
 // Random bytes almost never get past the header of a module, so the input is
 // used three ways: as a module as it is; as choices that assemble a module
@@ -9,6 +9,7 @@
 #include "base/arena.h"
 #include "base/utf8.h"
 #include "ext/extension.h"
+#include "ext/registry.h"
 #include "ext/wasm.h"
 #include "wasm_build.h"
 
@@ -543,6 +544,35 @@ static void run_as_command(WasmModule *m) {
     extension_free(ext);
 }
 
+// A registry's index, and versions: entries valid and sorted; versions ordered consistently.
+static void check_index(Str text) {
+    Arena *a = arena_new(0);
+    RegistryEntry *e;
+    u32 n;
+    char error[200];
+    if (ext_registry_parse(text, a, &e, &n, error, sizeof error)) {
+        for (u32 i = 0; i < n; i++) {
+            ASSERT(extension_id_ok(e[i].id) && ext_version_valid(e[i].version));
+            ASSERT(e[i].sha256.len == 64 && e[i].archive.len);
+            if (i) ASSERT(!str_eq(e[i - 1].id, e[i].id));
+            Str url = ext_registry_resolve(a, S("/r/index.json"), e[i].archive);
+            ASSERT(!url.len || str_find(url, S("/../")) == STR_NPOS);
+        }
+    }
+    Str *ids;
+    u32 m = ext_disabled_parse(text, a, &ids);
+    for (u32 i = 0; i < m; i++) ASSERT(extension_id_ok(ids[i]));
+    // Versions from the text, against each other.
+    usize cut1 = text.len / 3, cut2 = 2 * text.len / 3;
+    Str v[3] = {str_sub(text, 0, cut1), str_sub(text, cut1, cut2), str_sub(text, cut2, text.len)};
+    for (int i = 0; i < 3; i++) {
+        ASSERT(ext_version_compare(v[i], v[i]) == 0);
+        for (int k = 0; k < 3; k++)
+            ASSERT(ext_version_compare(v[i], v[k]) == -ext_version_compare(v[k], v[i]));
+    }
+    arena_free(a);
+}
+
 static void check_manifest(Str text) {
     char error[200];
     Extension *ext = extension_parse(text, error, sizeof error);
@@ -667,6 +697,8 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     ByteBuf text = {0};
     manifest_from_tokens(data, size, &text);
     check_manifest((Str){(const char *)text.items, text.len});
+    check_index((Str){(const char *)data, size});
+    check_index((Str){(const char *)text.items, text.len});
     array_free(&text);
     return 0;
 }

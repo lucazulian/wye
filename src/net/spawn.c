@@ -142,6 +142,10 @@ AiProcess *ai_process_start(char *const argv[], char *const env[], const char *c
     return p;
 }
 
+int ai_process_pid(const AiProcess *p) {
+    return p ? (int)p->pid : 0;
+}
+
 Channel *ai_process_channel(AiProcess *p) {
     return p->channel;
 }

@@ -123,6 +123,8 @@ int http_status(const HttpCall *c); // 0 while the head has not arrived
 // NULL when the response arrived whole (whatever its status).
 const char *http_error(const HttpCall *c);
 bool http_header(const HttpCall *c, const char *name, Str *value);
+// The status line and the headers as they arrived; empty until the head is complete.
+Str http_head(const HttpCall *c);
 // Stops the request and frees it. Safe at any time.
 void http_free(HttpCall *c);
 

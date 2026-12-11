@@ -19,6 +19,16 @@ ThreadPool *pool_new(u32 threads);
 void pool_free(ThreadPool *pool);
 
 void pool_submit(ThreadPool *pool, JobFn fn, void *arg);
+// The same, with what the job is for ("Syntax", "Git"...): the processor time of jobs is added
+// up by that name, which must outlive the pool (a literal). pool_submit's jobs are "Other".
+void pool_submit_named(ThreadPool *pool, const char *name, JobFn fn, void *arg);
+typedef struct PoolCpu {
+    const char *name;
+    u64 cpu_ns; // used so far by the jobs of that name
+} PoolCpu;
+#define POOL_CPU_NAMES 32
+// The processor time of the jobs by name, up to cap names. Returns how many.
+u32 pool_cpu(ThreadPool *pool, PoolCpu *out, u32 cap);
 // Blocks until no job is queued or running.
 void pool_wait_idle(ThreadPool *pool);
 // True when no job is queued or running and no completion waits for the main thread.

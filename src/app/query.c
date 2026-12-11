@@ -8,6 +8,7 @@
 
 #include "base/utf8.h"
 #include "platform/os.h"
+#include "workspace/git.h"
 
 #include <stddef.h>
 #include <stdio.h>
@@ -265,6 +266,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(app->picker.open, "the picker is closed");
         NEEDS(parse_index(arg, &n) && n <= app->picker.items.len, "there is no such item");
         *out = str_dup(arena, str_from_cstr(app->picker.items.items[n - 1].sub));
+    } else if (IS("picker.detail")) {
+        u32 n;
+        NEEDS(app->picker.open, "the picker is closed");
+        NEEDS(parse_index(arg, &n) && n <= app->picker.items.len, "there is no such item");
+        *out = str_dup(arena, str_from_cstr(app->picker.items.items[n - 1].detail));
     } else if (IS("picker.tab")) {
         NEEDS(app->picker.open, "the picker is closed");
         *out = app->picker.tab_count
@@ -276,8 +282,27 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("picker.selected")) {
         NEEDS(app->picker.open, "the picker is closed");
         *out = number(arena, app->picker.items.len ? app->picker.selected + 1 : 0);
+    } else if (IS("tests")) {
+        *out = tests_summary(app, arena);
+    } else if (IS("runnables")) {
+        // The rows of the active file that have a ▶, from 1, and what each would run.
+        NEEDS(text_tab, "the active tab holds no text");
+        Str all = S("");
+        u32 rows = rope_line_count(buf_text(text_tab->od->doc->buf));
+        for (u32 row = 0; row < rows; row++) {
+            const ViewRun *run = eview_run_on_row(&text_tab->view, row);
+            if (run)
+                all = str_fmt(arena, "%.*s%s%u %s", STR_ARG(all), all.len ? "; " : "", row + 1,
+                              run->name);
+        }
+        *out = all;
     } else if (IS("find")) {
         *out = app->find.open ? S("open") : S("closed");
+    } else if (IS("find.count") && tab && tab->kind == TAB_TERMINAL) {
+        *out = number(arena, app->find.open ? terminal_find_count(tab) : 0);
+    } else if (IS("find.current") && tab && tab->kind == TAB_TERMINAL) {
+        i32 cur = app->find.open ? terminal_find_current(tab) : -1;
+        *out = number(arena, cur < 0 ? 0 : (u64)cur + 1);
     } else if (IS("find.count")) {
         NEEDS(ed, "the active tab holds no text");
         *out = number(arena, app->find.open ? editor_find_count(ed) : 0);
@@ -325,6 +350,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(arg.len, "give a path in the project");
         if (!os_read_file(arena, str_cstr(arena, project_path(app, arg, arena)), out))
             *out = S("(missing)");
+    } else if (IS("git")) {
+        // What git says in the project's repository: "git log -1 --format=%s", "git show :a.txt".
+        NEEDS(arg.len, "give git's arguments");
+        NEEDS(app->git.repo, "the project is not in a git repository");
+        const char *words[16];
+        u32 n = 0;
+        for (Str rest = arg; rest.len && n + 1 < ARRAY_LEN(words);) {
+            usize sp = MIN(str_find_char(rest, ' '), rest.len);
+            if (sp) words[n++] = str_cstr(arena, str_sub(rest, 0, sp));
+            rest = str_sub(rest, MIN(sp + 1, rest.len), rest.len);
+        }
+        words[n] = NULL;
+        GitResult r = git_run(arena, app->git.top, words);
+        *out = str_trim(r.code == 0 ? r.out : r.err);
     } else if (IS("exists")) {
         NEEDS(arg.len, "give a path in the project");
         *out = boolean(os_file_info(str_cstr(arena, project_path(app, arg, arena))).exists);
@@ -351,6 +390,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(false, "no such setting is known to the tests");
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
+    } else if (IS("theme.color")) {
+        NEEDS(arg.len, "give a color name, such as background");
+        u32 i = 0;
+        while (i < THEME_COLOR_COUNT && !str_eq(arg, str_from_cstr(theme_color_name(i)))) i++;
+        NEEDS(i < THEME_COLOR_COUNT, "no theme color has that name");
+        *out = str_fmt(arena, "#%08x", g_theme_spec.colors[i]);
     } else if (IS("binding")) {
         NEEDS(arg.len, "give an action");
         const char *keys = app_binding_for(app, str_cstr(arena, arg));
@@ -364,6 +409,45 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_dup(arena, str_from_cstr(voice_model(app)));
     } else if (IS("voice.language")) {
         *out = str_dup(arena, str_from_cstr(voice_language(app)));
+    } else if (IS("http")) {
+        *out = http_client_state(app, arena);
+    } else if (IS("http.response")) {
+        *out = http_client_response(app, arena);
+    } else if (IS("about")) {
+        *out = app->about_open ? S("open") : S("closed");
+    } else if (IS("performance")) {
+        *out = app->perf_open ? S("open") : S("closed");
+    } else if (IS("performance.cpu") || IS("performance.memory")) {
+        // The rows of a breakdown as the panel lists them, the largest first.
+        const UsageMeter *u = &app->usage;
+        bool cpu = IS("performance.cpu");
+        u32 count = cpu ? u->share_count : u->memory_count;
+        Str list = S("");
+        for (u32 i = 0; i < count; i++) {
+            const char *part = cpu ? u->shares[i].name : u->memory_parts[i].name;
+            list = str_fmt(arena, "%.*s%s%s", STR_ARG(list), i ? ", " : "", part);
+        }
+        *out = list;
+    } else if (IS("telemetry")) {
+        static const char *const pages[] = {"metrics", "events", "reports"};
+        *out = !app->tel.open ? S("closed")
+                              : str_from_cstr(pages[MIN(app->tel.page, ARRAY_LEN(pages) - 1)]);
+    } else if (IS("extensions")) {
+        *out = ext_summary(app, arena);
+    } else if (IS("misspelled")) {
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = spell_misspelled_list(app, arena);
+    } else if (IS("highlights")) {
+        NEEDS(text_tab, "the active tab holds no text");
+        u32 n;
+        lspx_highlights(text_tab->od, &n);
+        *out = number(arena, n);
+    } else if (IS("lens")) {
+        NEEDS(text_tab, "the active tab holds no text");
+        u32 n;
+        NEEDS(parse_index(arg, &n), "give a line number, from 1");
+        const char *lens = lspx_lens(text_tab->od, n - 1);
+        *out = str_from_cstr(lens ? lens : "");
     } else if (IS("conflicts")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, conflict_count(app));
@@ -412,7 +496,8 @@ Str app_query_dump(App *app, Arena *arena) {
         "selections", "lines",          "rows",      "scroll",        "status",
         "picker",     "picker.items",   "find",      "find.count",    "find.current",
         "find.error", "find.options",   "tree.rows", "tree.selected", "theme",
-        "clipboard",  "remote.cursors", "conflicts"};
+        "clipboard",  "remote.cursors", "conflicts", "about",         "performance",
+        "telemetry"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -571,10 +656,19 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             return fail(arena, error, spec, "there is no such tab");
         r = p->tab_rects[n - 1];
     } else if (str_eq(kind, S("hint"))) {
-        // A row of a pane with no tab, by the action it runs: "hint find-file [in pane N]".
+        // A row of a pane with no tab, by the action it runs ("hint find-file [in pane N]"), or
+        // a recent project's by its folder's name ("hint recent:wye").
         Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
         u32 i = 0;
-        while (p && i < p->hint_count && !str_eq(str_from_cstr(p->hint_actions[i]), arg)) i++;
+        for (; p && i < p->hint_count; i++) {
+            Str what = str_from_cstr(p->hint_actions[i]);
+            if (p->hint_project[i]) {
+                usize slash = what.len;
+                while (slash > 0 && what.ptr[slash - 1] != '/') slash--;
+                what = str_concat(arena, S("recent:"), str_sub(what, slash, what.len));
+            }
+            if (str_eq(what, arg)) break;
+        }
         if (!p || p->tabs.len || i == p->hint_count)
             return fail(arena, error, spec, "no row of an empty pane runs that action");
         r = p->hints[i];

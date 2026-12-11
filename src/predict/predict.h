@@ -66,6 +66,9 @@ typedef struct PredictSettings {
 // `object` is the value of "edit_predictions" in the settings, or NULL. Always leaves
 // usable values; a mistake is described in `error` and turns predictions off.
 void predict_settings_parse(const JsonValue *object, PredictSettings *out);
+// Writes the members of "edit_predictions" for *s: parsing them gives *s back, when *s has no
+// error. The "custom" object is written whatever the model, with its values.
+void predict_settings_write(JsonWriter *w, const PredictSettings *s);
 void predict_settings_free(PredictSettings *s);
 bool predict_settings_same(const PredictSettings *a, const PredictSettings *b);
 // Whether a file may be sent to the model: its language and its path are not turned off.

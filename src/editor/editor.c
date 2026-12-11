@@ -639,7 +639,10 @@ void editor_type(Editor *ed, Str s) {
         if (closer && r.start != r.end) {
             // Wrap the selection in the pair and keep it selected.
             Str inner = read_range(ed, scratch.arena, r.start, r.end);
-            Str wrapped = str_fmt(scratch.arena, "%c%.*s%c", typed, STR_ARG(inner), closer);
+            // By length, not through a format: text may hold a NUL byte, which ends one.
+            Str wrapped =
+                str_concat(scratch.arena, str_concat(scratch.arena, (Str){&typed, 1}, inner),
+                           (Str){&closer, 1});
             edit_at(ed, i, r.start, r.end, wrapped, 1, (u32)inner.len);
             continue;
         }
@@ -705,7 +708,6 @@ void editor_newline(Editor *ed) {
     end_edit(ed, EDIT_OTHER);
 }
 
-// Rows touched by the selections, each once, highest first.
 void editor_apply(Editor *ed, const Replacement *edits, u32 count) {
     begin_edit(ed, EDIT_OTHER);
     for (u32 i = count; i-- > 0;) buf_edit(ed->buf, edits[i].start, edits[i].end, edits[i].text);
@@ -816,6 +818,7 @@ bool editor_snippet_next(Editor *ed, bool backward) {
     return true;
 }
 
+// Rows touched by the selections, each once, highest first.
 static void selected_rows(Editor *ed, U32Array *rows) {
     for (usize i = ed->sels.len; i-- > 0;) {
         SelRange r = resolve(ed, &ed->sels.items[i]);
@@ -987,8 +990,8 @@ void editor_move_lines(Editor *ed, bool down) {
         u32 os = rope_line_start(text(ed), o.first), oe = rope_line_end(text(ed), o.last);
         Str block = read_range(ed, scratch.arena, bs, be);
         Str line = read_range(ed, scratch.arena, os, oe);
-        Str swapped = down ? str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(line), STR_ARG(block))
-                           : str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(block), STR_ARG(line));
+        Str first = str_concat(scratch.arena, down ? line : block, S("\n"));
+        Str swapped = str_concat(scratch.arena, first, down ? block : line);
         buf_edit(ed->buf, down ? bs : os, down ? oe : be, swapped);
     }
     restore_folds(ed, &folds);
@@ -1023,7 +1026,7 @@ void editor_duplicate_lines(Editor *ed, bool down) {
         RowBlock b = blocks.items[k];
         u32 bs = rope_line_start(text(ed), b.first), be = rope_line_end(text(ed), b.last);
         Str block = read_range(ed, scratch.arena, bs, be);
-        buf_edit(ed->buf, be, be, str_fmt(scratch.arena, "\n%.*s", STR_ARG(block)));
+        buf_edit(ed->buf, be, be, str_concat(scratch.arena, S("\n"), block));
     }
     for (usize i = 0; i < ed->sels.len; i++) {
         usize k = block_of(&blocks, points[i].start);

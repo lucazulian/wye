@@ -543,6 +543,7 @@ static bool spawn(VoiceServer *s) {
         set_state(s, VOICE_SETUP_FAILED, "cannot start whisper-server");
         return false;
     }
+    os_child_named((int)pid, "Voice input");
     setpgid(pid, pid); // also here: whichever of the two runs first
     s->pid = pid;
     return true;

@@ -1,0 +1,17 @@
+# Check for Updates finds the registry's newer version of an installed extension; Update
+# Extension installs it, and says from which version to which.
+project registry
+settings {"extension_registry": "index.json"}
+---
+action install-extension:old/example
+expect status installed example
+expect extensions example 1.0.0
+action check-extension-updates
+expect status 1 update: example 1.1.0
+expect extensions example 1.0.0 (update 1.1.0)
+action update-extension
+expect status updated example from 1.0.0 to 1.1.0; the previous copy is in the Trash
+expect extensions example 1.1.0
+action check-extension-updates
+expect status every extension is up to date
+quit

@@ -146,6 +146,32 @@ typedef struct ContainersSettings {
     u32 mask_count;
 } ContainersSettings;
 
+// "http_client": request files (.http, .rest) sent from the editor.
+typedef struct HttpClientSettings {
+    u32 timeout_ms;       // nothing arrives for this long: the request fails; 1000..600000
+    u32 max_response_mb;  // of a body kept for the answer tab; more is cut; 1..1024
+    char environment[64]; // of http-client.env.json; "" for none
+} HttpClientSettings;
+
+// "remote": Open Remote Project, over ssh or in a container.
+typedef struct RemoteSettings {
+    char ssh[512];          // the ssh program
+    char docker[512];       // the docker program
+    char host_command[512]; // wye-host on the far side, a name in its PATH or a path
+    bool servers;           // language servers run on the far side
+} RemoteSettings;
+
+#define SPELL_DICTIONARIES_MAX 8
+// "spell_check": true, or { "enabled": true, "names": false, "dictionaries": ["words.txt"] }.
+typedef struct SpellSettings {
+    bool enabled;
+    bool names; // also the names of code, split into their words
+    // Word lists or Hunspell .dic files, absolute, from ~ or from the project's folder. When
+    // there are none, the system's are used.
+    char dictionaries[SPELL_DICTIONARIES_MAX][512];
+    u32 dictionary_count;
+} SpellSettings;
+
 typedef struct Settings {
     f32 font_size;  // points
     char font[512]; // the primary font: a family name or a path; empty for the built-in choice
@@ -215,6 +241,13 @@ typedef struct Settings {
     bool ensure_final_newline_on_save;
     bool inlay_hints;
     bool semantic_highlighting;
+    bool document_highlights; // the other uses of the name at the cursor, from the server
+    bool code_lens;           // the servers' notes after a line: "3 references", "Run test"
+    bool format_on_type;      // the server formats as its trigger characters are typed
+    SpellSettings spell;      // "spell_check"
+    // The index of a registry of extensions: https://, file:// or a path (from the project's
+    // folder when relative). Empty: none.
+    char extension_registry[1024];
     bool download_language_servers;
     bool file_icons;            // in the file tree and the file finder
     bool file_icon_colors;      // each kind in a color of its own
@@ -226,6 +259,8 @@ typedef struct Settings {
     ReviewSettings review;
     TelemetrySettings telemetry;
     ContainersSettings containers;
+    HttpClientSettings http_client;
+    RemoteSettings remote;
     // Left out of the project scan, in .gitignore syntax, one pattern per line; see
     // PROJECT_DEFAULT_EXCLUSIONS.
     char file_scan_exclusions[4096];
@@ -249,6 +284,10 @@ const char *settings_theme_name(const Settings *s, bool dark_system);
 void settings_default(Settings *s);
 // Applies the keys present in json on top of *s.
 bool settings_load(Settings *s, Str json, Arena *arena, Str *error);
+// Writes every key of *s, as members of the object `w` is in, in the form settings_load reads:
+// loading what it writes over the defaults gives *s back. The keys other modules read ("ai",
+// "voice", "languages"...) are theirs to write.
+void settings_write(JsonWriter *w, const Settings *s);
 
 typedef struct KeyBinding {
     char keys[40];    // "cmd-shift-p"
@@ -416,8 +455,11 @@ typedef struct ThemeSpec {
     u32 icon_count;
 } ThemeSpec;
 
-// Built-in themes: "wye-dark" and "wye-light". False for an unknown name.
+// Built-in themes: "wye-dark", "wye-light" and the palettes of theme_palettes.c
+// ("catppuccin-mocha", "gruvbox-light"...). False for an unknown name.
 bool theme_builtin(ThemeSpec *t, Str name);
+// The name of the index-th built-in theme, wye-dark first; NULL past the last.
+const char *theme_builtin_name(u32 index);
 // Applies { "name": "...", "colors": { "background": "#1e2127", ... },
 // "styles": { "syn_keyword": "bold", "syn_comment": "italic" },
 // "icons": { "rust": "#dea584", "src": "#..." } } on top of *t.

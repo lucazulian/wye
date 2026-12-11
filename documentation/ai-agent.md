@@ -62,7 +62,7 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
 - Pictures are drawn in the conversation, up to 14 lines high: a Markdown image of a file in the
   project or a whole path (an SVG too), the images and SVG files you sent with a message, under
   its list of what was attached, and the images an external agent sends (PNG, JPEG, GIF, WebP, at
-  most 20 MB). Those are written to `$TMPDIR/wye-agent-images`, named after their contents.
+  most 20 MB). Those are written to `$TMPDIR/wye-agent-images-UID`, named after their contents.
   An image at a web address is not fetched: its description is shown instead.
 - What else an external agent sends shows as follows: a link to a resource as a link, an
   embedded resource as its text in a code block, audio as its type.
@@ -272,6 +272,8 @@ Proposed changes stay when you start a new thread.
 | `agent-add-selection` | | Editor context menu: Add to Agent Thread | Add the selection to the next message |
 | `agent-add-tree-file` | | File tree context menu: Add to Agent Thread | Add the file to the next message |
 | `agent-add-file` | | | Pick a project file to add to the next message |
+| `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
+| `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
 | `agent-review-changes` | | Panel context menu: Review Changes | Open the Agent Changes tab |
 | `agent-accept-change` | Alt+Cmd+Y (editor) | | Accept the proposed change at the cursor |
 | `agent-reject-change` | Alt+Cmd+N (editor) | | Reject the proposed change at the cursor |

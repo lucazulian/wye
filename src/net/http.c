@@ -845,6 +845,11 @@ bool http_header(const HttpCall *c, const char *name, Str *value) {
     return http_parser_header(&c->parser, name, value);
 }
 
+Str http_head(const HttpCall *c) {
+    if (!c->parser.status) return S("");
+    return (Str){(const char *)c->parser.head.items, c->parser.head.len};
+}
+
 void http_free(HttpCall *c) {
     if (!c) return;
     if (c->started) {

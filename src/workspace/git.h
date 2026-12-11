@@ -64,6 +64,45 @@ typedef struct GitStash {
 // Lines without exactly the three fields, or with a name that is not stash@{N}, are skipped.
 u32 git_parse_stashes(Str text, Arena *arena, GitStash **out);
 
+// A commit, as "git log --format=" GIT_LOG_FORMAT lists it: one per line, its fields separated
+// by NUL.
+#define GIT_LOG_FORMAT "%H%x00%P%x00%an%x00%at%x00%D%x00%s"
+typedef struct GitCommit {
+    Str hash;     // in full, hexadecimal: 40 digits, or 64 in a SHA-256 repository
+    Str *parents; // the first is the one the branch came from
+    u32 parent_count;
+    Str author;
+    i64 time; // seconds since 1970
+    Str refs; // "HEAD -> main, origin/main, tag: v1", or empty
+    Str subject;
+} GitCommit;
+// Lines without exactly the six fields, or whose hashes or time are not what git writes, are
+// skipped.
+u32 git_parse_log(Str text, Arena *arena, GitCommit **out);
+
+// The graph of a log, one row per commit, drawn in columns ("lanes"): a lane holds the line of
+// one branch down to the commit it waits for. Each cell says where its lines go, so a row is
+// drawn from the cells alone, and the lines of two rows meet: a cell with GRAPH_DOWN has a
+// cell with GRAPH_UP below it, and one with GRAPH_RIGHT a cell with GRAPH_LEFT on its right.
+enum {
+    GRAPH_UP = 1,
+    GRAPH_DOWN = 2,
+    GRAPH_LEFT = 4,
+    GRAPH_RIGHT = 8,
+    GRAPH_NODE = 16,  // the commit of the row
+    GRAPH_MERGE = 32, // with the node: a commit with more than one parent
+};
+#define GIT_GRAPH_MAX_LANES 64 // branches past this many are not drawn
+typedef struct GitGraphRow {
+    u32 column, width; // the node's lane, and the lanes drawn
+    u8 *cells;         // width of them
+} GitGraphRow;
+// Commits come newest first, as git log writes them; a parent missing from the list keeps its
+// lane open to the end.
+void git_log_graph(const GitCommit *commits, u32 count, Arena *arena, GitGraphRow *out);
+// A row drawn with box-drawing characters, two columns per lane: "│ ● ─╮".
+Str git_graph_text(const GitGraphRow *row, Arena *arena);
+
 // A change between the last commit and the text being edited.
 typedef struct GitHunk {
     u32 row, count;         // lines in the text
@@ -75,5 +114,10 @@ typedef Array(GitHunk) GitHunks;
 void git_hunks(Str head, Str index, Str text, GitHunks *out);
 // What the index has to become to hold this hunk, or to hold it no more.
 Str git_stage_hunk(Arena *arena, Str head, Str index, Str text, GitHunk hunk, bool stage);
+// What the index has to become to hold the changes of the text's lines first..last (rows of
+// the text), and only those. Within a change, the n-th line of the text replaces the n-th line
+// of the index; lines the index has beyond the text's are removed when the selection holds the
+// change's last line, or the place of a removal.
+Str git_stage_lines(Arena *arena, Str index, Str text, u32 first, u32 last);
 
 #endif

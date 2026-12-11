@@ -463,3 +463,230 @@ u32 lsp_parse_tokens(const LspReply *reply, Arena *arena, LspToken **out) {
     }
     return n;
 }
+
+// --- what more the servers say ------------------------------------------------
+
+// A range of the request's snapshot; false when it is malformed or backwards.
+static bool snapshot_range(const LspReply *reply, const JsonValue *v, u32 *start, u32 *end) {
+    LspPos a, b;
+    if (!parse_range(v, lsp_doc_utf8(reply->doc), &a, &b)) return false;
+    *start = lsp_pos_offset(&reply->at.text, a);
+    *end = lsp_pos_offset(&reply->at.text, b);
+    return *start <= *end;
+}
+
+static int range_cmp(const void *a_, const void *b_) {
+    const LspRange *a = a_, *b = b_;
+    return a->start != b->start ? (a->start < b->start ? -1 : 1)
+                                : (a->end < b->end ? -1 : a->end > b->end);
+}
+
+u32 lsp_parse_highlights(const LspReply *reply, Arena *arena, LspRange **out) {
+    const JsonValue *v = as_array(reply->result);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspRange, MAX(count, 1));
+    for (u32 i = 0; i < count; i++) {
+        LspRange r = {.kind = (u8)CLAMP(json_int(json_get(v->items[i], "kind"), 0), 0, 3)};
+        if (snapshot_range(reply, json_get(v->items[i], "range"), &r.start, &r.end) &&
+            r.end > r.start)
+            (*out)[n++] = r;
+    }
+    qsort(*out, n, sizeof(LspRange), range_cmp);
+    return n;
+}
+
+u32 lsp_parse_selection_ranges(const LspReply *reply, Arena *arena, LspRange **out) {
+    // One SelectionRange per position asked for: only one is.
+    const JsonValue *v = as_array(reply->result) ? json_at(reply->result, 0) : NULL;
+    *out = arena_alloc_n(arena, LspRange, MAX_DEPTH);
+    u32 n = 0;
+    for (; v && n < MAX_DEPTH; v = json_get(v, "parent")) {
+        LspRange r = {0};
+        if (!snapshot_range(reply, json_get(v, "range"), &r.start, &r.end)) break;
+        // Each one holds the one before; a server that says otherwise is not followed further.
+        if (n && (r.start > (*out)[n - 1].start || r.end < (*out)[n - 1].end)) break;
+        if (n && r.start == (*out)[n - 1].start && r.end == (*out)[n - 1].end) continue;
+        (*out)[n++] = r;
+    }
+    return n;
+}
+
+static int lens_cmp(const void *a_, const void *b_) {
+    const LspLens *a = a_, *b = b_;
+    return a->offset < b->offset ? -1 : a->offset > b->offset;
+}
+
+// A Command: its title and name, empty when it is not one.
+static void read_command(const JsonValue *c, Str *title, Str *command, const JsonValue **args) {
+    *title = json_str(json_get(c, "title"), S(""));
+    *command = json_str(json_get(c, "command"), S(""));
+    const JsonValue *a = json_get(c, "arguments");
+    *args = as_array(a);
+}
+
+u32 lsp_parse_lenses(const LspReply *reply, Arena *arena, LspLens **out) {
+    const JsonValue *v = as_array(reply->result);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspLens, MAX(count, 1));
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *it = v->items[i];
+        u32 start, end;
+        if (!snapshot_range(reply, json_get(it, "range"), &start, &end)) continue;
+        LspLens l = {.offset = start, .raw = it};
+        read_command(json_get(it, "command"), &l.title, &l.command, &l.arguments);
+        if (str_find_char(l.title, '\n') != STR_NPOS) continue;
+        (*out)[n++] = l;
+    }
+    qsort(*out, n, sizeof(LspLens), lens_cmp);
+    return n;
+}
+
+u32 lsp_parse_links(const LspReply *reply, Arena *arena, LspLink **out) {
+    const JsonValue *v = as_array(reply->result);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspLink, MAX(count, 1));
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *it = v->items[i];
+        LspLink l = {.target = json_str(json_get(it, "target"), S("")),
+                     .tooltip = json_str(json_get(it, "tooltip"), S("")),
+                     .raw = it};
+        if (!snapshot_range(reply, json_get(it, "range"), &l.start, &l.end) || l.end == l.start)
+            continue;
+        (*out)[n++] = l;
+    }
+    return n;
+}
+
+u32 lsp_parse_folds(const JsonValue *v, Arena *arena, LspFold **out) {
+    v = as_array(v);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspFold, MAX(count, 1));
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *s = json_get(v->items[i], "startLine"),
+                        *e = json_get(v->items[i], "endLine");
+        if (!s || s->type != JSON_NUMBER || !e || e->type != JSON_NUMBER) continue;
+        LspFold f = {to_u32(s), to_u32(e)};
+        if (f.end_row > f.start_row) (*out)[n++] = f;
+    }
+    return n;
+}
+
+bool lsp_parse_prepare_rename(const LspReply *reply, Arena *arena, LspPrepared *out) {
+    UNUSED(arena);
+    memset(out, 0, sizeof *out);
+    const JsonValue *v = reply->result;
+    if (!v || reply->error.len) return false;
+    if (json_bool(json_get(v, "defaultBehavior"), false)) {
+        out->default_behavior = true;
+        return true;
+    }
+    // A Range, or { range, placeholder }.
+    const JsonValue *range = json_get(v, "range") ? json_get(v, "range") : v;
+    if (!snapshot_range(reply, range, &out->start, &out->end)) return false;
+    out->placeholder = json_str(json_get(v, "placeholder"), S(""));
+    if (str_find_char(out->placeholder, '\n') != STR_NPOS) out->placeholder = S("");
+    return true;
+}
+
+u32 lsp_parse_hierarchy(const LspDoc *doc, const JsonValue *v, const char *key, Arena *arena,
+                        LspHierarchyItem **out) {
+    v = as_array(v);
+    u32 count = v ? v->item_count : 0, n = 0;
+    *out = arena_alloc_n(arena, LspHierarchyItem, MAX(count, 1));
+    for (u32 i = 0; i < count; i++) {
+        const JsonValue *it = key ? json_get(v->items[i], key) : v->items[i];
+        LspHierarchyItem h = {.name = json_str(json_get(it, "name"), S("")),
+                              .detail = json_str(json_get(it, "detail"), S("")),
+                              .path = lsp_uri_to_path(arena, json_str(json_get(it, "uri"), S(""))),
+                              .raw = it};
+        LspPos end;
+        if (!h.name.len || !h.path.len ||
+            !parse_range(json_get(it, "selectionRange"), lsp_doc_utf8(doc), &h.start, &end))
+            continue;
+        (*out)[n++] = h;
+    }
+    return n;
+}
+
+// --- glob patterns -------------------------------------------------------------
+
+// The end of a {...} or [...] that starts at i, or STR_NPOS.
+static usize closing(Str g, usize i, char close) {
+    for (usize k = i + 1; k < g.len; k++)
+        if (g.ptr[k] == close) return k;
+    return STR_NPOS;
+}
+
+// budget: calls left; patterns from a server must not take long whatever they are.
+static bool glob_at(Str g, usize gi, Str p, usize pi, u32 *budget) {
+    if (!*budget) return false;
+    --*budget;
+    while (gi < g.len) {
+        char c = g.ptr[gi];
+        if (c == '*' && gi + 1 < g.len && g.ptr[gi + 1] == '*') {
+            // "**/" matches no folder or any number of them; a plain "**" anything.
+            usize rest = gi + 2;
+            bool slash = rest < g.len && g.ptr[rest] == '/';
+            if (slash && glob_at(g, rest + 1, p, pi, budget)) return true;
+            for (usize k = pi; k <= p.len; k++) {
+                if (!slash && glob_at(g, rest, p, k, budget)) return true;
+                if (slash && k < p.len && p.ptr[k] == '/' && glob_at(g, rest + 1, p, k + 1, budget))
+                    return true;
+            }
+            return false;
+        }
+        if (c == '*') {
+            for (usize k = pi; k <= p.len; k++) {
+                if (glob_at(g, gi + 1, p, k, budget)) return true;
+                if (k < p.len && p.ptr[k] == '/') break;
+            }
+            return false;
+        }
+        if (c == '{') {
+            usize end = closing(g, gi, '}');
+            if (end == STR_NPOS) return false;
+            Str rest = str_sub(g, end + 1, g.len);
+            for (usize a = gi + 1; a <= end;) {
+                usize b = a;
+                while (b < end && g.ptr[b] != ',') b++;
+                // The alternative, then what follows the braces.
+                ArenaMark scratch = scratch_begin(NULL);
+                Str one =
+                    str_fmt(scratch.arena, "%.*s%.*s", (int)(b - a), g.ptr + a, STR_ARG(rest));
+                bool hit = glob_at(one, 0, p, pi, budget);
+                scratch_end(scratch);
+                if (hit) return true;
+                a = b + 1;
+            }
+            return false;
+        }
+        if (pi >= p.len) return false;
+        if (c == '[') {
+            usize end = closing(g, gi, ']');
+            if (end == STR_NPOS) return false;
+            bool negate = gi + 1 < end && (g.ptr[gi + 1] == '!' || g.ptr[gi + 1] == '^');
+            bool in = false;
+            for (usize k = gi + 1 + negate; k < end; k++) {
+                if (k + 2 < end && g.ptr[k + 1] == '-') {
+                    in |= p.ptr[pi] >= g.ptr[k] && p.ptr[pi] <= g.ptr[k + 2];
+                    k += 2;
+                } else {
+                    in |= p.ptr[pi] == g.ptr[k];
+                }
+            }
+            if (in == negate || p.ptr[pi] == '/') return false;
+            gi = end + 1;
+            pi++;
+            continue;
+        }
+        if (c == '?' ? p.ptr[pi] == '/' : c != p.ptr[pi]) return false;
+        gi++;
+        pi++;
+    }
+    return pi == p.len;
+}
+
+bool lsp_glob_match(Str glob, Str path) {
+    u32 budget = 20000;
+    return glob_at(glob, 0, path, 0, &budget);
+}

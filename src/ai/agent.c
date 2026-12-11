@@ -77,7 +77,16 @@ void transcript_append(Transcript *t, NoteKind kind, Str text) {
     t->revision++;
 }
 
+usize transcript_memory(const Transcript *t) {
+    usize n = sizeof *t + t->notes.cap * sizeof *t->notes.items;
+    for (usize i = 0; i < t->notes.len; i++)
+        n += t->notes.items[i].text.cap + t->notes.items[i].detail.cap;
+    return n;
+}
+
 Note *transcript_find(Transcript *t, Str id) {
+    // A note keeps the start of a longer id: looked for as it was kept.
+    id = str_sub(id, 0, MIN(id.len, sizeof t->notes.items[0].id - 1));
     for (usize i = t->notes.len; i-- > 0;)
         if (t->notes.items[i].kind == NOTE_TOOL && str_eq(str_from_cstr(t->notes.items[i].id), id))
             return &t->notes.items[i];

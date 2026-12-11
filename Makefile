@@ -14,12 +14,14 @@
 #   make smoke-preview  the image viewer, the Markdown preview and the SVG preview
 #   make smoke-keycast  the keystrokes overlay: the keys shown, toggled, faded, its settings and font
 #   make smoke-search  a replacement across 20 files, reviewed in one tab
-#   make smoke-terminal  a shell, vi and a task in the dock
+#   make smoke-terminal  a shell, vi, find in the output and a task in the dock
+#   make smoke-tests  Go tests run from the gutter: a failure, run again, results (needs go)
 #   make smoke-git  staging, commits and branches on a temporary repository
 #   make smoke-review  a branch reviewed: files marked, a comment, the guide, an edit through it
 #   make smoke-share  two instances editing one file over a socket
 #   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
+#   make smoke-remote  a folder opened over a scripted ssh and in a scripted container
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
 #   make smoke-agent  a scripted model proposes a change to several files, accepted in parts
 #   make smoke-control  a shell script drives a running Wye with `wye ctl`: a thread in a worktree
@@ -39,6 +41,8 @@
 #   make format     clang-format the sources (the whole tree)
 #   make format-check  fail if lines changed since BASE (default main) are not clang-formatted
 #   make werror     the debug build with warnings as errors, as CI, in build/werror
+#   make coverage   which lines the tests run: unit tests, application tests and smoke targets
+#                   on a build with clang's coverage, a table per file and build/coverage/html
 #   make check      everything a change must pass: format-check, werror, test, app-test and
 #                   every smoke target (needs a display); stops at the first failure
 #   make clean
@@ -50,7 +54,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-git smoke-review smoke-debug smoke-collab collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
 
 all: debug
 
@@ -77,7 +81,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread control; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread control http_file testresults spell; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -259,6 +263,20 @@ smoke-terminal: debug
 	@grep -Eq 'size [1-9][0-9]* [1-9][0-9]+' $(TERM_RUN)/project/size.txt
 	@grep -q task $(TERM_RUN)/project/task.txt && echo "smoke-terminal: ok"
 
+# Tests run from the gutter, on a Go module made for the run. Go's cache stays in the run's
+# folder, and no toolchain is downloaded. Without go there is nothing to run: it says so.
+smoke-tests: debug
+	$(eval TESTS_RUN := $(CURDIR)/build/smoke-tests/$(shell date +%s))
+	@if ! command -v go >/dev/null; then echo "smoke-tests: skipped, go is not installed"; \
+		exit 0; fi; \
+	mkdir -p $(TESTS_RUN)/project $(TESTS_RUN)/config $(TESTS_RUN)/gocache && \
+	printf 'module example.com/m\n\ngo 1.21\n' > $(TESTS_RUN)/project/go.mod && \
+	cp tests/data/tests/math_test.go $(TESTS_RUN)/project/ && \
+	sed "s|@DIR@|$(TESTS_RUN)|" tests/app/tests.script > $(TESTS_RUN)/script && \
+	GOCACHE=$(TESTS_RUN)/gocache GOTOOLCHAIN=local GOFLAGS=-mod=mod SHELL=/bin/sh \
+		WYE_CONFIG_DIR=$(TESTS_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(TESTS_RUN)/script $(TESTS_RUN)/project && echo "smoke-tests: ok"
+
 # Phase 9's exit criterion, on a repository made for the run.
 GIT_PLAIN := GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 smoke-git: debug
@@ -297,7 +315,8 @@ smoke-review: debug
 		cat $(REVIEW_RUN)/errors.txt; test ! -s $(REVIEW_RUN)/errors.txt
 	@grep -q 'helper(int x) { // checked' $(REVIEW_RUN)/project/src/util.c
 	@cat $(REVIEW_RUN)/config/data/review/*.json > $(REVIEW_RUN)/store.json
-	@grep -q '"paths":\["a.c","src/util.c"\]' $(REVIEW_RUN)/store.json
+	@grep -q '"paths":\["a.c","src/util.c","old.txt"\]' $(REVIEW_RUN)/store.json
+	@grep -q '"resolved":true,"replies":\[{"author":"Ada Test","text":"Agreed."' $(REVIEW_RUN)/store.json
 	@grep -q '"path":"old.txt","side":"old"' $(REVIEW_RUN)/store.json
 	@grep -q '"text":"This should stay zero."' $(REVIEW_RUN)/store.json
 	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json
@@ -357,6 +376,29 @@ smoke-collab: debug
 	@test $$(grep -c 'host line' $(COLLAB_RUN)/host/shared.txt) -eq 24 && test $$(grep -c 'guest line' $(COLLAB_RUN)/host/shared.txt) -eq 24
 	@grep -q 'the guest was here' $(COLLAB_RUN)/host/notes.txt && test ! -e $(COLLAB_RUN)/guest/shared.txt
 	@cmp $(COLLAB_RUN)/host/shared.txt $(COLLAB_RUN)/guest/guest-copy.txt && echo "smoke-collab: ok"
+
+# Remote development (Open Remote Project) against tests/fake_remote, which stands in for ssh
+# and docker and runs wye-host --stdio here. The file must be saved on the far side by both
+# transports, the terminal must open in the far folder, and the invitation, which carries the
+# secret, must never be on a command line.
+smoke-remote: debug
+	$(eval REMOTE_RUN := $(CURDIR)/build/smoke-remote/$(shell date +%s))
+	@mkdir -p $(REMOTE_RUN)/far $(REMOTE_RUN)/project $(REMOTE_RUN)/config
+	@printf 'far away\n' > $(REMOTE_RUN)/far/code.txt
+	@printf '{"remote": {"ssh": "%s", "docker": "%s", "host_command": "%s", "servers": false}}\n' \
+		$(CURDIR)/build/debug/fake_remote $(CURDIR)/build/debug/fake_remote \
+		$(CURDIR)/build/debug/wye-host > $(REMOTE_RUN)/config/settings.json
+	@sed "s|@DIR@|$(REMOTE_RUN)|" tests/app/remote.script > $(REMOTE_RUN)/script
+	@SHELL=/bin/sh WYE_FAKE_REMOTE_LOG=$(REMOTE_RUN)/transport-args.txt \
+		WYE_CONFIG_DIR=$(REMOTE_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(REMOTE_RUN)/script $(REMOTE_RUN)/project 2> $(REMOTE_RUN)/errors.txt; \
+	cat $(REMOTE_RUN)/errors.txt; test ! -s $(REMOTE_RUN)/errors.txt
+	@test "$$(head -1 $(REMOTE_RUN)/far/code.txt)" = "edited from here"
+	@grep -q '^container line$$' $(REMOTE_RUN)/far/code.txt
+	@test "$$(cat $(REMOTE_RUN)/terminal-pwd.txt)" = "$(REMOTE_RUN)/far"
+	@grep -q '^BatchMode=yes$$' $(REMOTE_RUN)/transport-args.txt \
+		&& grep -q '^--stdio$$' $(REMOTE_RUN)/transport-args.txt
+	@! grep -q 'wye://' $(REMOTE_RUN)/transport-args.txt && echo "smoke-remote: ok"
 
 # The long version without windows: a relay, a host and three guests as five
 # processes, random edits, undo and redo on three files, the relay and the
@@ -554,6 +596,10 @@ smoke-db: debug
 	@grep -q 'ERROR 57014: canceling statement' $(DB_RUN)/final.txt
 	@grep -q 'scratch> DELETE FROM users  —  not run' $(DB_RUN)/final.txt
 	@grep -q 'scratch> UPDATE users SET email = NULL WHERE id = 1  —  UPDATE 0' $(DB_RUN)/final.txt
+	@grep -q '^changes=2 rows=2$$' $(DB_RUN)/edited.txt \
+		&& grep -q '^1	new@example.com	' $(DB_RUN)/edited.txt \
+		&& grep -q '^2	NULL	' $(DB_RUN)/edited.txt
+	@grep -q 'scratch> 2 rows updated$$' $(DB_RUN)/final.txt
 	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
 	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
@@ -670,8 +716,8 @@ werror:
 	cmake --build build/werror
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
-	smoke-terminal smoke-git smoke-review smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
-	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers
+	smoke-terminal smoke-tests smoke-git smoke-review smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
+	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
 # first failure. The long runs (fuzz, converge, properties, mutate) and the checks against
@@ -685,6 +731,40 @@ check:
 		echo "== $$t"; $(MAKE) --no-print-directory $$t || exit 1; \
 	done
 	@echo "check: everything passed"
+
+# Which lines the tests run. The unit tests always; the application tests and the smoke
+# targets too where the application is built (they need a display), run from a copy of this
+# file that names build/coverage where it names build/debug. A smoke target that fails here is
+# said and left out: this build has no sanitizers and is not a check. Needs clang, and
+# llvm-cov and llvm-profdata (with Xcode, through xcrun).
+LLVM_TOOL = $(shell command -v llvm-$(1) >/dev/null 2>&1 && echo llvm-$(1) || echo xcrun llvm-$(1))
+COVERAGE_SMOKES ?= $(SMOKE_TARGETS)
+COVERAGE_IGNORE := (third_party|tests|fuzz|build)/
+coverage: build/coverage/build.ninja
+	cmake --build build/coverage
+	@rm -rf build/coverage/prof build/coverage/html && mkdir -p build/coverage/prof
+	@echo "coverage: unit tests"
+	@LLVM_PROFILE_FILE=$(CURDIR)/build/coverage/prof/unit-%p.profraw build/coverage/wye_tests \
+		> build/coverage/unit.log 2>&1 || (tail -20 build/coverage/unit.log; exit 1)
+	@if [ -x build/coverage/wye ]; then \
+		sed -e 's|build/debug|build/coverage|g' \
+			-e 's|@ln -sf build/coverage/compile_commands.json compile_commands.json|@true|' \
+			Makefile > build/coverage/Makefile.app; \
+		export LLVM_PROFILE_FILE=$(CURDIR)/build/coverage/prof/app-%p.profraw; \
+		for t in app-test $(COVERAGE_SMOKES); do \
+			echo "coverage: $$t"; \
+			$(MAKE) --no-print-directory -f build/coverage/Makefile.app $$t \
+				> build/coverage/$$t.log 2>&1 || echo "coverage: $$t failed, see build/coverage/$$t.log"; \
+		done; \
+	else echo "coverage: the application is not built here: unit tests only"; fi
+	@$(call LLVM_TOOL,profdata) merge -sparse build/coverage/prof/*.profraw -o build/coverage/wye.profdata
+	@objects="build/coverage/wye_tests"; \
+	for o in wye wye-relay wye-host; do [ -x build/coverage/$$o ] && objects="$$objects -object build/coverage/$$o"; done; \
+	$(call LLVM_TOOL,cov) show $$objects -instr-profile=build/coverage/wye.profdata \
+		-ignore-filename-regex='$(COVERAGE_IGNORE)' -format=html -output-dir=build/coverage/html > /dev/null; \
+	$(call LLVM_TOOL,cov) report $$objects -instr-profile=build/coverage/wye.profdata \
+		-ignore-filename-regex='$(COVERAGE_IGNORE)' | tee build/coverage/report.txt | tail -1
+	@echo "coverage: per file in build/coverage/report.txt, per line in build/coverage/html/index.html"
 
 # Only the lines changed since BASE, uncommitted changes included: the tree is not formatted
 # uniformly, so checking whole files would report lines nobody touched. Needs git-clang-format,

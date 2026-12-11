@@ -365,6 +365,50 @@ TEST(json_writer_output) {
     array_free(&out);
 }
 
+TEST(json_writer_pretty_output) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer_pretty(&out, 4);
+    json_begin_object(&w);
+    json_key(&w, "a");
+    json_write_int(&w, 1);
+    json_key(&w, "empty");
+    json_begin_object(&w);
+    json_end_object(&w);
+    json_key(&w, "none");
+    json_begin_array(&w);
+    json_end_array(&w);
+    json_key(&w, "list");
+    json_begin_array(&w);
+    json_write_str(&w, S("x"));
+    json_begin_object(&w);
+    json_key(&w, "b");
+    json_write_bool(&w, true);
+    json_end_object(&w);
+    json_end_array(&w);
+    json_end_object(&w);
+    CHECK_EQ(w.depth, 0);
+    CHECK_STR(((Str){(const char *)out.items, out.len}), S("{\n"
+                                                           "    \"a\": 1,\n"
+                                                           "    \"empty\": {},\n"
+                                                           "    \"none\": [],\n"
+                                                           "    \"list\": [\n"
+                                                           "        \"x\",\n"
+                                                           "        {\n"
+                                                           "            \"b\": true\n"
+                                                           "        }\n"
+                                                           "    ]\n"
+                                                           "}"));
+    array_free(&out);
+}
+
+TEST(json_writer_pretty_scalar_alone) {
+    ByteBuf out = {0};
+    JsonWriter w = json_writer_pretty(&out, 2);
+    json_write_str(&w, S("only"));
+    CHECK_STR(((Str){(const char *)out.items, out.len}), S("\"only\""));
+    array_free(&out);
+}
+
 static Str write_num(Arena *a, f64 n) {
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);

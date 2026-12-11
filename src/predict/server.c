@@ -428,8 +428,9 @@ static bool get_model(PredictServer *s) {
                            &s->cancel, &s->percent, error, sizeof error);
         if (!ok && !cancelled(s)) set_state(s, PREDICT_SETUP_FAILED, "%s", error);
     }
+    // The lock's file stays: removed, a window already waiting for it and one that comes
+    // after would each hold a lock of their own, and download the same file at once.
     close(fd);
-    unlink(lock);
     return ok;
 }
 
@@ -535,7 +536,10 @@ static bool start_server(PredictServer *s) {
     if (lock < 0) return false;
     // Another window's server, or one that was started and is not listening yet: joined,
     // never doubled. Two servers would leave one that nothing knows how to stop.
-    bool ok = health(s->socket_path) >= 0 || recorded_server(s->pid_path) > 0;
+    pid_t recorded = recorded_server(s->pid_path);
+    bool ok = health(s->socket_path) >= 0 || recorded > 0;
+    // Started apart, it is no child of this window: named, it is counted with it all the same.
+    if (recorded > 0) os_child_named((int)recorded, "Edit predictions");
     if (!ok) {
         unlink(s->socket_path); // left by a server that is gone
         char *argv[] = {s->server_bin,
@@ -561,6 +565,7 @@ static bool start_server(PredictServer *s) {
                         NULL};
         pid_t pid = spawn_server(argv, s->log_path);
         ok = pid > 0;
+        if (ok) os_child_named((int)pid, "Edit predictions");
         if (ok) {
             FILE *f = fopen(s->pid_path, "w");
             if (f) {
@@ -726,10 +731,6 @@ void predict_server_unreachable(PredictServer *s) {
     atomic_store(&s->unreachable, true);
     pthread_cond_signal(&s->cond);
     pthread_mutex_unlock(&s->mutex);
-}
-
-const char *predict_server_log(const PredictServer *s) {
-    return s->log_path;
 }
 
 void predict_server_stop(PredictServer *s) {

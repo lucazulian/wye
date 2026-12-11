@@ -456,7 +456,7 @@ PredictVerdict predict_parse(Arena *arena, const PredictInput *in, const Predict
         while (answer.len &&
                (answer.ptr[answer.len - 1] == '\n' || answer.ptr[answer.len - 1] == ' '))
             answer.len--;
-        usize from, to = 0;
+        usize from = 0, to = 0;
         u32 first = marker_at(answer, 0, &from), last = 0;
         usize tail = answer.len;
         while (tail > from && answer.ptr[tail - 1] != '<') tail--;

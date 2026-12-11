@@ -155,6 +155,7 @@ static bool tunnel_start(App *app, DbSource *s, char *error, usize cap) {
         snprintf(error, cap, "cannot start ssh: %s", strerror(errno));
         return false;
     }
+    os_child_named(process_pid(s->tunnel), "SSH tunnel");
     s->tunnel_port = port;
     return true;
 }
@@ -276,6 +277,10 @@ static bool node_pending(DbLink *link, u64 serial) {
         if (link->pending.items[i].kind == WAIT_CATALOG && link->pending.items[i].serial == serial)
             return true;
     return false;
+}
+
+bool database_node_pending(DbSource *s, u64 serial) {
+    return node_pending(&s->link, serial);
 }
 
 // The password picker: every link of the source that waits for it gets it.
@@ -439,6 +444,10 @@ static void ddl_event(App *app, DbSource *s, const PgEvent *e, DbPending *p) {
 static void grid_event(App *app, const PgEvent *e, DbPending *p) {
     Grid *g = grid_find(app, p->grid);
     if (!g) return;
+    if (p->kind == WAIT_EDIT) {
+        grid_edit_event(app, g, e);
+        return;
+    }
     if (p->kind == WAIT_COUNT) {
         if (e->kind == PG_EV_ROWS && e->page->rows && e->page->cols) {
             char v[32];
@@ -475,7 +484,7 @@ static void grid_event(App *app, const PgEvent *e, DbPending *p) {
 static void link_lost(App *app, DbSource *s, DbLink *link, Console *console, const char *why) {
     for (usize i = 0; i < link->pending.len; i++) {
         DbPending *p = &link->pending.items[i];
-        if (p->kind == WAIT_GRID || p->kind == WAIT_COUNT) {
+        if (p->kind == WAIT_GRID || p->kind == WAIT_COUNT || p->kind == WAIT_EDIT) {
             Grid *g = grid_find(app, p->grid);
             if (g) grid_lost(g, why);
         } else if (p->kind == WAIT_CATALOG && s) {
@@ -512,6 +521,8 @@ void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console) {
             // The connection fails right after this: ask, and connect again with the answer.
             db_close(link->conn);
             link->conn = NULL;
+            // What was sent to that connection is not sent again to the next one.
+            link_lost(app, s, link, console, "the server asked for a password: run it again");
             link->asked = true;
             ask_password(app, s, link);
             return;
@@ -561,6 +572,7 @@ void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console) {
             break;
         case WAIT_GRID:
         case WAIT_COUNT:
+        case WAIT_EDIT:
             grid_event(app, &e, p);
             break;
         case WAIT_CONSOLE:
@@ -602,6 +614,13 @@ static void project_file(App *app, char *out, usize cap) {
 
 // The sources of the settings and of the project; those whose settings did not change keep
 // their connection.
+// A source that is replaced or taken away: its grids and its consoles hear it, and no console
+// is left talking to the server the old settings named.
+static void source_gone(App *app, DbSource *s, const char *why) {
+    link_lost(app, s, &s->link, NULL, why);
+    console_source_gone(app, s->cfg.name, why);
+}
+
 static void apply_sources(App *app, const DataSources *list) {
     Database *d = app->db;
     Array(DbSource *) next = {0};
@@ -611,10 +630,12 @@ static void apply_sources(App *app, const DataSources *list) {
         for (usize k = 0; k < d->sources.len; k++) {
             DbSource *old = d->sources.items[k];
             if (!old || strcmp(old->cfg.name, cfg->name)) continue;
-            if (!memcmp(&old->cfg, cfg, sizeof *cfg))
+            if (!memcmp(&old->cfg, cfg, sizeof *cfg)) {
                 keep = old;
-            else
+            } else {
+                source_gone(app, old, "its settings changed: disconnected");
                 source_free(app, old);
+            }
             d->sources.items[k] = NULL;
             break;
         }
@@ -626,8 +647,11 @@ static void apply_sources(App *app, const DataSources *list) {
         }
         array_push(&next, keep);
     }
-    for (usize k = 0; k < d->sources.len; k++)
-        if (d->sources.items[k]) source_free(app, d->sources.items[k]);
+    for (usize k = 0; k < d->sources.len; k++) {
+        if (!d->sources.items[k]) continue;
+        source_gone(app, d->sources.items[k], "it is no longer in the settings: disconnected");
+        source_free(app, d->sources.items[k]);
+    }
     array_free(&d->sources);
     d->sources.items = next.items;
     d->sources.len = next.len;
@@ -1416,6 +1440,7 @@ void act_database(App *app, int what, int b) {
         break;
     case DB_DISCONNECT:
         if (!s) break;
+        link_lost(app, s, &s->link, NULL, "disconnected");
         database_link_close(app, &s->link);
         tunnel_stop(s);
         if (s->typed) {

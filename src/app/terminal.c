@@ -39,6 +39,15 @@ struct TermView {
     TermPlace from, to;
     u32 held; // mouse button reported to the program, + 1
     u32 cols, rows;
+    // Find: the query and options the find bar last gave, its matches as places, and the one
+    // chosen (-1 for none). Matches are found again when the output changes.
+    char find[256];
+    u32 find_flags;
+    TermPlace (*hits)[2]; // first and last cell of each match
+    u32 hit_count;
+    i32 hit;
+    u64 hits_generation;
+    u32 watch; // a test run waiting for the end of this one (tests.c), or 0
 };
 
 static f32 px(const App *app, f32 points) {
@@ -65,8 +74,10 @@ static void wake(void *user) {
 void terminal_free(Tab *t) {
     TermView *v = t->term;
     if (!v) return;
+    if (v->watch) tests_finished(NULL, v->watch, -1, S("")); // closed before it ended
     pty_free(v->pty);
     term_free(v->term);
+    free(v->hits);
     array_free(&v->pending);
     free(v->label);
     free(v);
@@ -96,10 +107,11 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
     v->cols = 80;
     v->rows = 24;
     v->label = label ? strdup(label) : NULL;
-    snprintf(v->cwd, sizeof v->cwd, "%s", cwd);
+    snprintf(v->cwd, sizeof v->cwd, "%s", cwd ? cwd : "");
     v->term = term_new(v->cols, v->rows, app->settings.terminal_scrollback,
                        (TermCallbacks){.user = v, .write = on_write, .title = on_title});
     v->pty = pty_start(argv, cwd, env, v->cols, v->rows, wake, app);
+    if (v->pty) os_child_named(pty_pid(v->pty), label ? label : "Terminal");
     if (!v->pty) {
         char text[256];
         int n = snprintf(text, sizeof text, "cannot start %s: %s\r\n", argv[0], strerror(errno));
@@ -111,11 +123,29 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
 }
 
 static Tab *new_shell(App *app, const char *cwd) {
+    // In a remote project the shell is the far side's, in its folder.
+    ArenaMark scratch = scratch_begin(NULL);
+    char **remote;
+    if (collab_remote_shell(app, scratch.arena, S(""), &remote)) {
+        Tab *t = start(app, collab_remote_label(app), remote, NULL, NULL);
+        scratch_end(scratch);
+        return t;
+    }
+    scratch_end(scratch);
     char *argv[] = {(char *)shell_path(), "-l", NULL};
     return start(app, NULL, argv, cwd, NULL);
 }
 
-void terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]) {
+usize terminal_memory(App *app) {
+    usize n = 0;
+    for (usize i = 0; app->dock && i < app->dock->tabs.len; i++) {
+        TermView *v = app->dock->tabs.items[i]->term;
+        if (v && v->term) n += sizeof *v + term_memory(v->term);
+    }
+    return n;
+}
+
+Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]) {
     // Running a task again takes the place of its last run.
     Pane *d = app->dock;
     for (usize i = 0; i < d->tabs.len; i++) {
@@ -126,10 +156,101 @@ void terminal_run(App *app, const char *label, Str command, const char *cwd, cha
     }
     ArenaMark scratch = scratch_begin(NULL);
     char *argv[] = {(char *)shell_path(), "-lc", str_cstr(scratch.arena, command), NULL};
-    Tab *t = start(app, label, argv, cwd, env);
+    char **remote;
+    Tab *t = collab_remote_shell(app, scratch.arena, command, &remote)
+                 ? start(app, label, remote, NULL, env)
+                 : start(app, label, argv, cwd, env);
     Str echo = str_fmt(scratch.arena, "\x1b[2m$ %.*s\x1b[0m\r\n", STR_ARG(command));
     term_feed(t->term->term, (const u8 *)echo.ptr, echo.len);
     scratch_end(scratch);
+    return t;
+}
+
+void terminal_watch(Tab *t, u32 serial) {
+    if (t && t->term) t->term->watch = serial;
+}
+
+// --- find -------------------------------------------------------------------------------
+
+static Str selected_text(const TermView *v, Arena *arena);
+
+#define FIND_MAX 10000
+
+static bool place_before(TermPlace a, TermPlace b) {
+    return a.line < b.line || (a.line == b.line && a.col < b.col);
+}
+
+// Moves the view so the chosen match is on screen, in the middle when it was not.
+static void show_hit(TermView *v) {
+    if (v->hit < 0 || (u32)v->hit >= v->hit_count) return;
+    i64 sb = term_scrollback_count(v->term), line = v->hits[v->hit][0].line;
+    i64 top = sb - v->scroll;
+    if (line >= top && line < top + v->rows) return;
+    v->scroll = (i32)CLAMP(sb - (line - (i64)v->rows / 2), 0, sb);
+}
+
+// Finds v->find again. The match chosen stays the one at the same place, or the next one after
+// it; with `jump`, the newest match is chosen and shown.
+static bool find_again(TermView *v, bool jump, const char **error) {
+    TermPlace kept =
+        v->hit >= 0 && (u32)v->hit < v->hit_count ? v->hits[v->hit][0] : (TermPlace){-1, 0};
+    v->hits_generation = term_generation(v->term);
+    v->hit_count = 0;
+    v->hit = -1;
+    if (!v->find[0]) return true;
+    TermMatches found = {0};
+    bool ok = term_search(v->term, str_from_cstr(v->find), v->find_flags, FIND_MAX, &found, error);
+    i64 sb = term_scrollback_count(v->term);
+    v->hits = realloc(v->hits, MAX(found.len, 1) * sizeof *v->hits);
+    ASSERT(v->hits);
+    for (usize i = 0; i < found.len; i++) {
+        TermMatch m = found.items[i];
+        v->hits[i][0] = (TermPlace){sb + m.row, m.col};
+        v->hits[i][1] = (TermPlace){sb + m.end_row, m.end_col};
+    }
+    v->hit_count = (u32)found.len;
+    array_free(&found);
+    if (!v->hit_count) return ok;
+    if (jump || kept.line < 0) {
+        v->hit = (i32)v->hit_count - 1;
+    } else {
+        v->hit = 0;
+        while ((u32)v->hit + 1 < v->hit_count && place_before(v->hits[v->hit][0], kept)) v->hit++;
+    }
+    if (jump) show_hit(v);
+    return ok;
+}
+
+void terminal_find(Tab *t, Str query, u32 flags, bool jump, const char **error) {
+    TermView *v = t->term;
+    if (error) *error = NULL;
+    if (!v) return;
+    snprintf(v->find, sizeof v->find, "%.*s", (int)MIN(query.len, sizeof v->find - 1), query.ptr);
+    v->find_flags = flags;
+    find_again(v, jump, error);
+}
+
+bool terminal_find_step(Tab *t, bool backward) {
+    TermView *v = t->term;
+    if (!v || !v->hit_count) return false;
+    if (v->hit < 0)
+        v->hit = backward ? (i32)v->hit_count - 1 : 0;
+    else
+        v->hit = (i32)((v->hit + (backward ? (i32)v->hit_count - 1 : 1)) % (i32)v->hit_count);
+    show_hit(v);
+    return true;
+}
+
+u32 terminal_find_count(const Tab *t) {
+    return t->term ? t->term->hit_count : 0;
+}
+
+i32 terminal_find_current(const Tab *t) {
+    return t->term ? t->term->hit : -1;
+}
+
+Str terminal_selected_text(const Tab *t, Arena *arena) {
+    return t->term ? selected_text(t->term, arena) : S("");
 }
 
 void terminal_tick(App *app) {
@@ -157,6 +278,9 @@ void terminal_tick(App *app) {
             v->generation = term_generation(v->term);
             app->dirty = true;
         }
+        // Not while a flood of output is still being fed: once it has all arrived.
+        if (v->find[0] && v->hits_generation != term_generation(v->term) && !v->pending.len)
+            find_again(v, false, NULL);
         if (v->name[0])
             set_title(t, v->name);
         else if (!v->label && v->title[0])
@@ -176,6 +300,13 @@ void terminal_tick(App *app) {
         snprintf(text, sizeof text, "%s %s", code ? "x" : "ok", v->label ? v->label : t->od->title);
         set_title(t, text);
         if (v->label) app_set_status(app, "%s: %s (%d)", v->label, code ? "failed" : "done", code);
+        if (v->watch) {
+            u32 serial = v->watch;
+            v->watch = 0;
+            ArenaMark scratch = scratch_begin(NULL);
+            tests_finished(app, serial, code, terminal_screen_text(t, scratch.arena));
+            scratch_end(scratch);
+        }
     }
 }
 
@@ -195,6 +326,8 @@ void terminal_layout(App *app, Tab *t, RectF area) {
     u32 cols = (u32)CLAMP((area.w - px(app, 20)) / cw, 2, 1000);
     u32 rows = (u32)CLAMP((area.h - px(app, 8)) / ch, 1, 500);
     if (cols == v->cols && rows == v->rows) return;
+    // A new width lays the lines out again: places in the old layout mean nothing now.
+    if (cols != v->cols) v->has_selection = v->selecting = false, v->scroll = 0;
     v->cols = cols;
     v->rows = rows;
     term_resize(v->term, cols, rows);
@@ -377,6 +510,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         shape = k_shapes[setting < ARRAY_LEN(k_shapes) ? setting : 0];
         hollow = setting == TERM_CURSOR_HOLLOW;
     }
+    u32 h0 = 0; // the first match not above the row being drawn
     for (u32 row = 0; row < v->rows; row++) {
         const TermCell *cells = term_row(v->term, (i32)row - v->scroll);
         if (!cells) continue;
@@ -400,6 +534,16 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             u32 a = line == sa.line ? sa.col : 0, b = line == sb.line ? sb.col + 1 : v->cols;
             gfx_rect(r, (RectF){roundf(left + (f32)a * cw), y, roundf((f32)(b - a) * cw), ch},
                      g_theme.selection);
+        }
+        // Matches of the find bar, the chosen one stronger.
+        while (h0 < v->hit_count && v->hits[h0][1].line < line) h0++;
+        for (u32 h = h0; h < v->hit_count && v->hits[h][0].line <= line; h++) {
+            const TermPlace *hit = v->hits[h];
+            u32 a = line == hit[0].line ? hit[0].col : 0;
+            u32 b = line == hit[1].line ? MIN(hit[1].col + 1, v->cols) : v->cols;
+            if (b > a)
+                gfx_rect(r, (RectF){roundf(left + (f32)a * cw), y, roundf((f32)(b - a) * cw), ch},
+                         (i32)h == v->hit ? g_theme.find_current : g_theme.find_match);
         }
         bool here = cursor_on && row == crow + (u32)v->scroll;
         bool block = here && focused && shape <= 2 && !hollow;
@@ -487,7 +631,8 @@ void terminal_text(Tab *t, Str text) {
 
 bool terminal_key(Tab *t, u32 mods, u32 key) {
     char out[TERM_KEY_MAX];
-    u32 n = term_encode_key(key, mods, term_app_cursor_keys(t->term->term), out);
+    u32 n =
+        term_encode_key(key, mods, term_app_cursor_keys(t->term->term), !os_alt_types_text(), out);
     send(t->term, out, n);
     return n > 0;
 }
@@ -662,13 +807,16 @@ static char **task_env(App *app, Arena *arena, const Task *task) {
     return env;
 }
 
-static void run_task(App *app, Str label) {
+// `row` is the row chosen in the list, or negative: the label was typed, or is run again.
+static void run_task(App *app, Str label, int row, bool typed) {
     ArenaMark scratch = scratch_begin(NULL);
     Tasks tasks = {0};
     load_tasks(app, scratch.arena, &tasks);
-    const Task *task = NULL;
-    for (usize i = 0; i < tasks.len && !task; i++)
-        if (str_eq(tasks.items[i].label, label)) task = &tasks.items[i];
+    // The row that was chosen, when the files still say what the list showed.
+    const Task *task = row >= 0 && (usize)row < tasks.len && str_eq(tasks.items[row].label, label)
+                           ? &tasks.items[row]
+                           : tasks_find(&tasks, label, typed);
+    app->last_task_typed = typed;
     Str cwd = task ? task->cwd : S("");
     if (!cwd.len)
         cwd = str_from_cstr(app->root);
@@ -684,7 +832,10 @@ static void run_task(App *app, Str label) {
 }
 
 static void task_answer(App *app, const PickItem *item, Str text) {
-    run_task(app, item->label[0] ? str_from_cstr(item->label) : str_trim(text));
+    if (item->label[0])
+        run_task(app, str_from_cstr(item->label), (int)item->ref, false);
+    else
+        run_task(app, str_trim(text), -1, true);
 }
 
 static void pick_task(App *app) {
@@ -794,7 +945,7 @@ void act_terminal(App *app, int what, int b) {
         break;
     case TASK_AGAIN:
         if (app->last_task[0])
-            run_task(app, str_from_cstr(app->last_task));
+            run_task(app, str_from_cstr(app->last_task), -1, app->last_task_typed);
         else
             pick_task(app);
         break;

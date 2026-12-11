@@ -36,6 +36,7 @@ typedef enum WaitKind {
     WAIT_COUNT,   // the exact count of a table grid
     WAIT_CONSOLE, // a statement run from a console
     WAIT_QUIET,   // a session statement (SET search_path) whose result nobody shows
+    WAIT_EDIT,    // the UPDATEs that submit a table grid's changed cells
 } WaitKind;
 
 typedef struct DbPending {
@@ -43,7 +44,7 @@ typedef struct DbPending {
     WaitKind kind;
     u64 serial; // WAIT_CATALOG, WAIT_DDL: the node
     CatQuery query;
-    u64 grid;    // WAIT_GRID, WAIT_COUNT: the grid's id
+    u64 grid;    // WAIT_GRID, WAIT_COUNT, WAIT_EDIT: the grid's id
     char *error; // what the server said, until DONE
 } DbPending;
 
@@ -116,6 +117,8 @@ void database_link_close(App *app, DbLink *link);
 u64 database_link_run(App *app, DbLink *link, const PgQuery *q, DbPending pending);
 // Dispatches the events of a link (the console's too).
 void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console);
+// Whether the catalog of a node was asked for and its answer has not begun to arrive.
+bool database_node_pending(DbSource *s, u64 serial);
 // Opens a read-only kind of text tab: DDL, a cell's value.
 Tab *database_show_text(App *app, const char *title, Str text, bool sql);
 // Appends a line to the Output tab of the dock.
@@ -146,6 +149,8 @@ void grid_complete(Grid *g, Str tag, u64 rows, bool truncated, u64 elapsed_ns);
 void grid_error(Grid *g, Str message);
 void grid_done(App *app, Grid *g, WaitKind kind);
 void grid_count(Grid *g, u64 count, Str error);
+// The events of the UPDATEs that submit changed cells.
+void grid_edit_event(App *app, Grid *g, const PgEvent *e);
 // The connection under a grid is gone: what it waited for will not come.
 void grid_lost(Grid *g, const char *why);
 bool grid_waiting(const Grid *g); // a request of its own is on its way
@@ -167,6 +172,8 @@ DbSource *console_source(App *app, Console *c);
 u64 console_id(const Console *c);
 void console_event(App *app, Console *c, const PgEvent *e, DbPending *p);
 void console_link_lost(App *app, Console *c, const char *why);
+// The source of that name was changed or removed: its consoles are disconnected.
+void console_source_gone(App *app, const char *source, const char *why);
 void console_free(App *app, Console *c);
 // Fetches more rows of the result a grid shows, on the console's connection.
 void console_fetch(App *app, Grid *g);

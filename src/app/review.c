@@ -155,6 +155,7 @@ struct Review {
     // A comment being written: on a range of a document, or a reply.
     bool composing;
     u32 c_file;
+    char *revert_path; // the file "Put it back" was asked about
     OpenDoc *c_od;
     Anchor c_start, c_end;
     u64 c_reply;
@@ -285,7 +286,7 @@ static Str readable(Arena *arena, Str s) {
 }
 
 static bool looks_binary(Str s) {
-    return memchr(s.ptr, 0, MIN(s.len, (usize)8000)) != NULL;
+    return s.len && memchr(s.ptr, 0, MIN(s.len, (usize)8000)) != NULL; // no text: no pointer
 }
 
 // --- what is kept ---------------------------------------------------------------------------
@@ -594,7 +595,7 @@ static void list_start(Review *rv) {
     j->base = rv->base;
     j->ignore_space = settings(app)->ignore_whitespace;
     j->want_store = !rv->store_loaded;
-    pool_submit(app->pool, list_work, j);
+    pool_submit_named(app->pool, "Review", list_work, j);
 }
 
 // A revision's document: the one made before for the same text, or a new one.
@@ -706,6 +707,17 @@ static void list_apply(Review *rv, ListJob *j) {
         }
         file_hunks(rv, &f);
         array_push(&rv->files, f);
+    }
+    // A comment being written stays on its file, wherever that is in the new list.
+    if (rv->composing && !rv->c_reply) {
+        u32 now = UINT32_MAX;
+        for (usize k = 0; rv->c_file < old.len && k < rv->files.len; k++) {
+            const RvFile *f = &rv->files.items[k];
+            if (str_eq(f->f.path, old.items[rv->c_file].f.path) &&
+                (f->before == rv->c_od || f->after == rv->c_od))
+                now = (u32)k;
+        }
+        rv->c_file = now;
     }
     for (usize k = 0; k < old.len; k++) {
         array_free(&old.items[k].hunks);
@@ -1498,8 +1510,10 @@ static void draw_file_header(Review *rv, RvFile *f, RectF row, bool sticky) {
     x += px(app, 4);
     f32 limit = h.counts_x - px(app, 90);
     if (f->f.from.len) {
-        Str from = str_fmt(rv->rows_arena, "%.*s → ", STR_ARG(f->f.from));
+        ArenaMark scratch = scratch_begin(NULL);
+        Str from = str_fmt(scratch.arena, "%.*s → ", STR_ARG(f->f.from));
         x = draw_text(r, app->ui_fonts, from, x, base, g_theme.dim, row.x, limit);
+        scratch_end(scratch);
     }
     x = draw_text_styled(r, app->ui_fonts, base_name(f->f.path), x, base, name_color(f), row.x,
                          limit, FONT_BOLD);
@@ -1819,19 +1833,23 @@ static void draw_bar(Review *rv) {
                  g_theme.accent);
     x += px(app, 22);
     Str branch = app->git.status.branch.len ? app->git.status.branch : S("HEAD");
+    // Drawn and forgotten: the rows' arena lives until the next rebuild, and this runs each
+    // frame.
+    ArenaMark scratch = scratch_begin(NULL);
     // Two revisions: the newer one is what is read, its base follows the arrow.
     if (rv->base.kind == REVIEW_RANGE) {
-        branch = str_fmt(rv->rows_arena, "%s", rv->base.b);
+        branch = str_fmt(scratch.arena, "%s", rv->base.b);
     } else if (rv->sides.new_rev[0]) {
         char spec[256];
         review_base_spec(&rv->base, spec, sizeof spec);
-        branch = str_fmt(rv->rows_arena, "%s", spec);
+        branch = str_fmt(scratch.arena, "%s", spec);
     }
     x = draw_text_styled(r, app->ui_fonts, branch, x, base, g_theme.text, bar.x, bar.x + bar.w,
                          FONT_BOLD);
     Str against =
-        str_fmt(rv->rows_arena, "  ←  %s", rv->sides.label[0] ? rv->sides.label : rv->spec);
+        str_fmt(scratch.arena, "  ←  %s", rv->sides.label[0] ? rv->sides.label : rv->spec);
     x = draw_text(r, app->ui_fonts, against, x, base, g_theme.dim, bar.x, bar.x + bar.w * 0.7f);
+    scratch_end(scratch);
     u32 added, removed;
     totals(rv, &added, &removed);
     char counts[48];
@@ -2448,6 +2466,48 @@ static void expand(Review *rv, Row *row, int how) {
     rv->build_due = true;
 }
 
+// What the buttons of a comment do, and the rows that open: from a click, or from the actions
+// of the same names on the row the cursor is in.
+static void comment_resolve(Review *rv, ReviewComment *c) {
+    c->resolved = !c->resolved;
+    if (!c->resolved) array_push(&rv->open_resolved, c->id);
+    rv->store_dirty = rv->build_due = true;
+    count_comments(rv);
+}
+
+static void comment_delete(Review *rv, u64 id) {
+    review_remove_comment(&rv->store, id);
+    for (usize i = 0; i < rv->marks.len; i++)
+        if (rv->marks.items[i].id == id) {
+            array_remove(&rv->marks, i);
+            break;
+        }
+    rv->store_dirty = rv->build_due = true;
+    count_comments(rv);
+}
+
+// All the resolved threads of the line of a "resolved comments" row open.
+static void resolved_show(Review *rv, const Row *row) {
+    for (usize i = 0; i < rv->store.comments.len; i++) {
+        ReviewComment *c = &rv->store.comments.items[i];
+        RvMark *m = mark_of(rv, c->id), *first = mark_of(rv, row->id);
+        if (c->resolved && m && first && m->od == first->od &&
+            mark_row(m, true) == mark_row(first, true))
+            array_push(&rv->open_resolved, c->id);
+    }
+    rv->build_due = true;
+}
+
+// The row of the review the cursor is in: a comment, "N unchanged lines"... NULL in the text
+// of a file.
+static Row *cursor_row(Review *rv, Tab *t) {
+    if (!t) return NULL;
+    i32 p = multi_excerpt_at(rv->od->multi, sel_head(editor_primary(t->ed)));
+    if (p < 0 || (usize)p >= rv->parts.len) return NULL;
+    u32 row = rv->parts.items[p].row;
+    return row < rv->rows.len ? &rv->rows.items[row] : NULL;
+}
+
 static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f32 row_y) {
     App *app = rv->app;
     EditorView *view = &t->view;
@@ -2478,15 +2538,7 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
         return true;
     }
     case ROW_RESOLVED: {
-        // All the resolved threads of that line open.
-        for (usize i = 0; i < rv->store.comments.len; i++) {
-            ReviewComment *c = &rv->store.comments.items[i];
-            RvMark *m = mark_of(rv, c->id), *first = mark_of(rv, row->id);
-            if (c->resolved && m && first && m->od == first->od &&
-                mark_row(m, true) == mark_row(first, true))
-                array_push(&rv->open_resolved, c->id);
-        }
-        rv->build_due = true;
+        resolved_show(rv, row);
         return true;
     }
     case ROW_THREAD: {
@@ -2495,23 +2547,12 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
         ThreadButtons b = thread_buttons(rv, box, row_y, lh);
         ReviewComment *c = review_find_comment(&rv->store, row->id);
         if (!c) return true;
-        if (rect_contains(b.resolve, x, y)) {
-            c->resolved = !c->resolved;
-            if (!c->resolved) array_push(&rv->open_resolved, c->id);
-            rv->store_dirty = rv->build_due = true;
-            count_comments(rv);
-        } else if (rect_contains(b.reply, x, y)) {
+        if (rect_contains(b.resolve, x, y))
+            comment_resolve(rv, c);
+        else if (rect_contains(b.reply, x, y))
             composer_open(rv, row->file, NULL, 0, 0, c->id);
-        } else if (rect_contains(b.del, x, y)) {
-            review_remove_comment(&rv->store, c->id);
-            for (usize i = 0; i < rv->marks.len; i++)
-                if (rv->marks.items[i].id == row->id) {
-                    array_remove(&rv->marks, i);
-                    break;
-                }
-            rv->store_dirty = rv->build_due = true;
-            count_comments(rv);
-        }
+        else if (rect_contains(b.del, x, y))
+            comment_delete(rv, c->id);
         return true;
     }
     case ROW_COMPOSER: {
@@ -3127,7 +3168,7 @@ static void ask_start(App *app, bool compare) {
     j->arena = arena_new(0);
     j->compare = compare;
     snprintf(j->top, sizeof j->top, "%s", app->git.top);
-    pool_submit(app->pool, ask_work, j);
+    pool_submit_named(app->pool, "Review", ask_work, j);
 }
 
 void review_open(App *app, const char *spec, Str jump) {
@@ -3206,6 +3247,7 @@ void review_doc_free(App *app, OpenDoc *od) {
     array_free(&rv->files);
     array_free(&rv->docs);
     array_free(&rv->marks);
+    free(rv->revert_path);
     array_free(&rv->open_resolved);
     array_free(&rv->rows);
     array_free(&rv->parts);
@@ -3255,11 +3297,16 @@ static void comments_text(Review *rv, bool unresolved, ByteBuf *out) {
 static void revert_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Review *rv = active_review(app);
-    u32 fi = rv ? current_file(rv) : UINT32_MAX;
-    if (!rv || fi == UINT32_MAX || item->ref != 1) return;
-    RvFile *f = &rv->files.items[fi];
+    // The file the question named, not the one the cursor is in by now.
+    if (!rv || !rv->revert_path) return;
     ArenaMark scratch = scratch_begin(NULL);
-    char *path = str_cstr(scratch.arena, f->f.path);
+    char *path = str_cstr(scratch.arena, str_from_cstr(rv->revert_path));
+    free(rv->revert_path);
+    rv->revert_path = NULL;
+    if (item->ref != 1) {
+        scratch_end(scratch);
+        return;
+    }
     if (rv->sides.old_index) {
         git_run_change(app, (const char *[]){"restore", "--worktree", "--", path, NULL},
                        "put back as staged");
@@ -3376,6 +3423,44 @@ void act_review(App *app, int what, int b) {
     case REVIEW_COMMENT_SAVE:
         composer_save(rv);
         break;
+    case REVIEW_COMMENT_RESOLVE:
+    case REVIEW_COMMENT_REPLY:
+    case REVIEW_COMMENT_DELETE: {
+        Row *row = cursor_row(rv, t);
+        ReviewComment *c =
+            row && row->kind == ROW_THREAD ? review_find_comment(&rv->store, row->id) : NULL;
+        if (!c) {
+            app_set_status(app, "put the cursor on a comment first (review-next-comment)");
+        } else if (what == REVIEW_COMMENT_RESOLVE) {
+            comment_resolve(rv, c);
+            app_set_status(app, c->resolved ? "comment resolved" : "comment open again");
+        } else if (what == REVIEW_COMMENT_REPLY) {
+            composer_open(rv, row->file, NULL, 0, 0, c->id);
+        } else {
+            comment_delete(rv, c->id);
+            app_set_status(app, "comment deleted");
+        }
+        break;
+    }
+    case REVIEW_SHOW_HIDDEN: {
+        Row *row = cursor_row(rv, t);
+        if (row && row->kind == ROW_EXPAND)
+            expand(rv, row, 0);
+        else if (row && row->kind == ROW_RESOLVED)
+            resolved_show(rv, row);
+        else
+            app_set_status(app, "nothing is folded where the cursor is");
+        break;
+    }
+    case REVIEW_TOGGLE_STEP: {
+        i32 p = t ? multi_excerpt_at(rv->od->multi, sel_head(editor_primary(t->ed))) : -1;
+        u32 step = p >= 0 && (usize)p < rv->parts.len ? rv->parts.items[p].step : UINT32_MAX;
+        if (rv->mode != MODE_GUIDE || step >= rv->guide.step_count)
+            app_set_status(app, "put the cursor in a step of the guide first");
+        else
+            toggle_step(rv, step);
+        break;
+    }
     case REVIEW_COMMENT_CANCEL:
         composer_close(rv);
         break;
@@ -3512,10 +3597,11 @@ void act_review(App *app, int what, int b) {
             RvFile *f = &rv->files.items[fi];
             u32 at = 0;
             OpenDoc *src = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
-            char *abs =
-                str_cstr(scratch_begin(NULL).arena, str_fmt(scratch_begin(NULL).arena, "%s/%.*s",
-                                                            rv->top, STR_ARG(f->f.path)));
+            ArenaMark scratch = scratch_begin(NULL);
+            char *abs = str_cstr(scratch.arena,
+                                 str_fmt(scratch.arena, "%s/%.*s", rv->top, STR_ARG(f->f.path)));
             Tab *opened = app_open_path(app, abs);
+            scratch_end(scratch);
             if (opened && src == f->after && f->live) editor_set_cursor(opened->ed, at);
         }
         break;
@@ -3549,6 +3635,9 @@ void act_review(App *app, int what, int b) {
                  "Put %.*s back as it is in %s? Its changes in the working tree are lost%s",
                  (int)MIN(f->f.path.len, 150), f->f.path.ptr, rv->sides.label,
                  rv->sides.old_index ? "." : "; committed versions stay in the history.");
+        free(rv->revert_path);
+        rv->revert_path = strndup(f->f.path.ptr, f->f.path.len);
+        ASSERT(rv->revert_path);
         app_ask(app, title, choices, 2, revert_answer);
         break;
     }

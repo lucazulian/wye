@@ -1,0 +1,20 @@
+# With telemetry turned on in the settings the panel has something to show: its metrics, and
+# the reports page from its action. Clearing empties it without closing it.
+project basic
+open a.txt
+settings {"telemetry": true}
+---
+text some typing so that there is something measured
+advance 1200
+action toggle-telemetry
+expect telemetry metrics
+advance 1200
+action telemetry-reports
+expect telemetry reports
+advance 600
+action telemetry-clear
+expect status telemetry cleared
+expect telemetry reports
+action toggle-telemetry
+expect telemetry closed
+quit

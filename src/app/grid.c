@@ -7,9 +7,15 @@
 // key), by OFFSET otherwise, a page at a time as the person scrolls towards the end; nothing
 // stays open on the server between pages. A result grid shows what a console ran; more rows
 // come from the console's open portal.
+//
+// The cells of a table grid can be changed (Edit Cell, Set NULL): the changes are kept in the
+// grid, drawn over what was read, and sent as UPDATE statements by primary key once submitted,
+// after the person has seen them. Until then nothing reloads the rows, since a change is known
+// by the position of its row.
 #include "app/database.h"
 
 #include "base/json.h"
+#include "db/edit.h"
 #include "db/export.h"
 #include "db/sql.h"
 #include "platform/os.h"
@@ -22,7 +28,8 @@
 
 #define GRID_PAGE 500
 #define GRID_MAX_KEYS 32
-#define GRID_CELL_BYTES 256 // drawn of a value; the value viewer shows all of it
+#define GRID_CELL_BYTES 256     // drawn of a value; the value viewer shows all of it
+#define GRID_MAX_SET_NULL 10000 // cells Set NULL changes at once
 
 struct Grid {
     u64 id;
@@ -79,6 +86,12 @@ struct Grid {
     bool dragging;
     int sort_col; // column + 1, 0 for none
     bool sort_desc;
+    // Changes to cells, not yet submitted, and the submission on its way.
+    DbChangeSet changes;
+    u64 edit_request;
+    u64 edit_updated; // rows the UPDATEs changed, from their command tags
+    u32 edit_missed;  // UPDATEs that found no row
+    char edit_error[256];
 };
 
 static f32 px(const App *app, f32 points) {
@@ -129,6 +142,7 @@ Grid *grid_new(App *app, GridKind kind, const char *source) {
 }
 
 static void drop_rows(Grid *g) {
+    db_changes_clear(&g->changes); // they name rows by position
     for (usize i = 0; i < g->pages.len; i++) pg_page_free(g->pages.items[i]);
     array_clear(&g->pages);
     array_clear(&g->page_start);
@@ -141,6 +155,7 @@ static void drop_columns(Grid *g) {
     g->col_arena = NULL;
     g->cols = NULL;
     g->col_count = 0;
+    g->resizing = 0; // a border being dragged was of a column that is gone
     free(g->width);
     g->width = NULL;
 }
@@ -223,6 +238,14 @@ static bool cell(const Grid *g, u64 row, u32 col, Str *out) {
 static void export_tick(App *app, Grid *g);
 static void export_ask(App *app, Grid *g);
 
+// Rows are not loaded again while changes wait: they would land on other rows.
+static bool changes_wait(App *app, const Grid *g) {
+    if (!g->changes.items.len && !g->edit_request) return false;
+    app_set_status(app, g->edit_request ? "the changes are being submitted"
+                                        : "submit or revert the changes to the cells first");
+    return true;
+}
+
 // --- loading -----------------------------------------------------------------------------
 
 static void request_page(App *app, Grid *g) {
@@ -272,6 +295,7 @@ static void request_page(App *app, Grid *g) {
 void grid_reload(App *app, Grid *g) {
     if (g->kind != GRID_TABLE) return;
     if (g->loading) return; // the answer to the request on its way would mix with the new one
+    if (changes_wait(app, g)) return;
     drop_rows(g);
     g->complete = g->truncated = g->has_more = false;
     g->error[0] = 0;
@@ -401,6 +425,10 @@ void grid_count(Grid *g, u64 count, Str error) {
 }
 
 void grid_lost(Grid *g, const char *why) {
+    // A submission cut off by a lost connection was rolled back by the server: the changes
+    // are kept, to be submitted again.
+    if (g->edit_request) snprintf(g->edit_error, sizeof g->edit_error, "%s", why);
+    g->edit_request = 0;
     g->loading = g->counting = g->suspended = false;
     g->has_more = false;
     g->request = 0;
@@ -416,8 +444,10 @@ void grid_tick(App *app) {
         if (g->key_node) {
             DbSource *s = database_source(app, str_from_cstr(g->source));
             CatNode *n = s && s->catalog_ready ? catalog_find(&s->catalog, g->key_node) : NULL;
-            bool waiting = n && !n->loaded && !n->error && s->link.state != LINK_FAILED &&
-                           (n->loading || s->link.state != LINK_READY);
+            // Asked for counts as loading: the node says so only once its answer begins.
+            bool waiting =
+                n && !n->loaded && !n->error && s->link.state != LINK_FAILED &&
+                (n->loading || database_node_pending(s, n->serial) || s->link.state != LINK_READY);
             if (waiting) continue;
             g->key_node = 0;
             if (n && n->loaded) {
@@ -631,6 +661,12 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
             if (row >= r0 && row <= r1 && c >= c0 && c <= c1) gfx_rect(r, box, sel);
             Str v;
             bool null = !cell(g, row, c, &v);
+            const DbCellChange *changed = db_changes_get(&g->changes, row, c);
+            if (changed) {
+                gfx_rect(r, box, color_alpha(g_theme.git_modified, 0.25f));
+                null = changed->null;
+                v = null ? S("") : (Str){changed->value, changed->len};
+            }
             f32 base = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
             f32 right = sx + w - pad;
             if (null) {
@@ -783,7 +819,7 @@ static void keep_in_view(Grid *g, const App *app) {
 }
 
 static bool hit_cell(const App *app, const Grid *g, f32 x, f32 y, u64 *row, u32 *col) {
-    if (!g->cols || g->row_h <= 0) return false;
+    if (!g->cols || !g->col_count || g->row_h <= 0) return false;
     f64 fx = (f64)(x - g->cells.x) + g->scroll_x;
     f64 acc = 0;
     u32 c = 0;
@@ -807,6 +843,7 @@ static int border_at(const App *app, const Grid *g, f32 x) {
 }
 
 static void apply_filter(App *app, Grid *g) {
+    if (changes_wait(app, g)) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str where = str_trim(rope_to_str(buf_text(g->field_buf[0]), scratch.arena));
     Str order = str_trim(rope_to_str(buf_text(g->field_buf[1]), scratch.arena));
@@ -826,7 +863,7 @@ static void apply_filter(App *app, Grid *g) {
 }
 
 static void sort_by(App *app, Grid *g, u32 c) {
-    if (g->kind != GRID_TABLE) return;
+    if (g->kind != GRID_TABLE || changes_wait(app, g)) return;
     if (g->sort_col == (int)c + 1 && !g->sort_desc) {
         g->sort_desc = true;
     } else if (g->sort_col == (int)c + 1) {
@@ -1003,7 +1040,7 @@ static void json_string(ByteBuf *b, Str v) {
 // The selection in a format: TSV (values only, as a spreadsheet pastes them), or CSV (with a
 // header), JSON (an array of objects) or INSERT statements, written as an export writes them.
 static void copy_selection(App *app, Grid *g, int format) {
-    if (!g->cols || !g->rows) return;
+    if (!g->cols || !g->col_count || !g->rows) return;
     u64 r0, r1;
     u32 c0, c1;
     sel_bounds(g, &r0, &r1, &c0, &c1);
@@ -1318,11 +1355,239 @@ static void view_value(App *app, Grid *g) {
     scratch_end(scratch);
 }
 
-// --- actions -----------------------------------------------------------------------------
+// --- changing cells ------------------------------------------------------------------------
+
+// What a question about a grid's cells is about while it is open.
+static struct {
+    u64 grid;
+    u64 row;
+    u32 col;
+    char *sql; // the statements waiting for "Submit"
+} g_edit;
 
 static Grid *active_grid(App *app) {
     Tab *t = app_active_tab(app);
     return t && t->kind == TAB_GRID ? t->grid : NULL;
+}
+
+// Why the cells of this grid cannot be changed, or NULL.
+static const char *not_editable(App *app, const Grid *g, DbSource **source) {
+    if (g->kind != GRID_TABLE) return "only the cells of a table can be changed, not a result's";
+    DbSource *s = database_source(app, str_from_cstr(g->source));
+    if (!s) return "the data source is no longer in the settings";
+    if (s->cfg.read_only)
+        return "the data source is read-only: \"read_only\": false in its settings allows changes";
+    if (!g->key_count) return "the table has no primary key: its rows cannot be told apart";
+    for (u32 k = 0; k < g->key_count; k++)
+        if (g->key_col[k] < 0) return "a column of the primary key is not in the grid";
+    if (g->edit_request) return "the changes are being submitted";
+    if (source) *source = s;
+    return NULL;
+}
+
+// The value of the current cell as the grid shows it: changed, or as it was read.
+static bool shown_value(const Grid *g, u64 row, u32 col, Str *v) {
+    const DbCellChange *c = db_changes_get(&g->changes, row, col);
+    if (!c) return cell(g, row, col, v);
+    *v = c->null ? S("") : (Str){c->value, c->len};
+    return !c->null;
+}
+
+static void set_cell(Grid *g, u64 row, u32 col, Str value, bool null) {
+    Str original;
+    bool original_null = !cell(g, row, col, &original);
+    db_changes_set(&g->changes, row, col, value, null, original, original_null);
+}
+
+static void edit_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    Grid *g = grid_find(app, g_edit.grid);
+    if (!g || g_edit.row >= g->rows || g_edit.col >= g->col_count || not_editable(app, g, NULL))
+        return;
+    set_cell(g, g_edit.row, g_edit.col, text, false);
+    app_set_status(app, "%u changed row%s: Cmd+Enter submits them", db_changes_rows(&g->changes),
+                   db_changes_rows(&g->changes) == 1 ? "" : "s");
+    app->dirty = true;
+}
+
+static void edit_cell(App *app, Grid *g) {
+    const char *why = not_editable(app, g, NULL);
+    if (why || !g->rows || g->cur_col >= g->col_count) {
+        app_set_status(app, "%s", why ? why : "no cell to change");
+        return;
+    }
+    Str v;
+    bool present = shown_value(g, g->cur_row, g->cur_col, &v);
+    if (present && (str_find_char(v, '\n') != STR_NPOS || str_find_char(v, '\r') != STR_NPOS)) {
+        app_set_status(app, "a value of several lines: change it with UPDATE in a console");
+        return;
+    }
+    g_edit.grid = g->id;
+    g_edit.row = g->cur_row;
+    g_edit.col = g->cur_col;
+    char title[160];
+    snprintf(title, sizeof title, "%.*s, row %llu (Enter sets it; Set NULL for NULL)",
+             (int)MIN(g->cols[g->cur_col].name.len, 60), g->cols[g->cur_col].name.ptr,
+             (unsigned long long)g->cur_row + 1);
+    picker_open(app, PICK_INPUT, title, edit_answer);
+    if (present) editor_insert(app->picker.query, v);
+}
+
+static void set_null(App *app, Grid *g) {
+    const char *why = not_editable(app, g, NULL);
+    if (why || !g->rows) {
+        app_set_status(app, "%s", why ? why : "no cell to change");
+        return;
+    }
+    u64 r0, r1;
+    u32 c0, c1;
+    sel_bounds(g, &r0, &r1, &c0, &c1);
+    r1 = MIN(r1, g->rows - 1);
+    if ((r1 - r0 + 1) * (u64)(c1 - c0 + 1) > GRID_MAX_SET_NULL) {
+        app_set_status(app, "too many cells at once: select fewer than %u", GRID_MAX_SET_NULL);
+        return;
+    }
+    for (u64 row = r0; row <= r1; row++)
+        for (u32 c = c0; c <= c1; c++) set_cell(g, row, c, S(""), true);
+    app_set_status(app, "%u changed row%s: Cmd+Enter submits them", db_changes_rows(&g->changes),
+                   db_changes_rows(&g->changes) == 1 ? "" : "s");
+}
+
+static void revert(App *app, Grid *g) {
+    if (!g->changes.items.len) {
+        app_set_status(app, "no changes to revert");
+        return;
+    }
+    u64 r0, r1;
+    u32 c0, c1;
+    sel_bounds(g, &r0, &r1, &c0, &c1);
+    u32 n = 0;
+    for (usize i = g->changes.items.len; i-- > 0;) {
+        const DbCellChange *c = &g->changes.items.items[i];
+        if (c->row >= r0 && c->row <= r1 && c->col >= c0 && c->col <= c1)
+            n += db_changes_revert(&g->changes, c->row, c->col);
+    }
+    // Nothing changed under the selection: everything goes.
+    if (!n) {
+        n = (u32)g->changes.items.len;
+        db_changes_clear(&g->changes);
+    }
+    app_set_status(app, "%u change%s reverted", n, n == 1 ? "" : "s");
+}
+
+static bool original_of(void *user, u64 row, u32 col, Str *value) {
+    return cell(user, row, col, value);
+}
+
+static void submit_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Grid *g = grid_find(app, g_edit.grid);
+    char *sql = g_edit.sql;
+    g_edit.sql = NULL;
+    DbSource *s = NULL;
+    if (item->ref != 0 || !g || !sql || not_editable(app, g, &s)) {
+        if (item->ref != 0) app_set_status(app, "not submitted: the changes are kept");
+        free(sql);
+        return;
+    }
+    if (s->link.state != LINK_READY && s->link.state != LINK_CONNECTING &&
+        !database_link_start(app, s, &s->link)) {
+        app_set_status(app, "%s", s->link.error);
+        free(sql);
+        return;
+    }
+    PgQuery q = {.sql = str_from_cstr(sql), .simple = true};
+    g->edit_updated = 0;
+    g->edit_missed = 0;
+    g->edit_error[0] = 0;
+    g->edit_request =
+        database_link_run(app, &s->link, &q, (DbPending){.kind = WAIT_EDIT, .grid = g->id});
+    if (!g->edit_request) {
+        app_set_status(app, "not submitted: %s is not connected yet; the changes are kept",
+                       s->cfg.name);
+        free(sql);
+        return;
+    }
+    database_output(app, "%s> %s.%s: %u changed rows", s->cfg.name, g->schema, g->table,
+                    db_changes_rows(&g->changes));
+    free(sql);
+}
+
+static void submit(App *app, Grid *g) {
+    DbSource *s = NULL;
+    const char *why = not_editable(app, g, &s);
+    if (why || !g->changes.items.len) {
+        app_set_status(app, "%s", why ? why : "no changes to submit");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str *names = arena_alloc_n(scratch.arena, Str, g->col_count);
+    for (u32 c = 0; c < g->col_count; c++) names[c] = g->cols[c].name;
+    u32 keys[GRID_MAX_KEYS];
+    for (u32 k = 0; k < g->key_count; k++) keys[k] = (u32)g->key_col[k];
+    Str sql, error;
+    if (!db_changes_sql(scratch.arena, &g->changes, str_from_cstr(g->schema),
+                        str_from_cstr(g->table), names, g->col_count, keys, g->key_count,
+                        original_of, g, &sql, &error)) {
+        app_set_status(app, "%.*s", STR_ARG(error));
+        scratch_end(scratch);
+        return;
+    }
+    // What will run is shown first, in a tab of its own.
+    u32 rows = db_changes_rows(&g->changes);
+    char title[300];
+    snprintf(title, sizeof title, "Changes to %s.%s", g->schema, g->table);
+    database_show_text(app, title, sql, true);
+    free(g_edit.sql);
+    g_edit.sql = strndup(sql.ptr, sql.len);
+    g_edit.grid = g->id;
+    char question[160];
+    snprintf(question, sizeof question, "Submit %u changed row%s of %s to %s%s?", rows,
+             rows == 1 ? "" : "s", g->table, s->cfg.name, s->cfg.production ? " (PRODUCTION)" : "");
+    static const char *const choices[] = {"Submit", "Cancel"};
+    app_ask(app, question, choices, 2, submit_answer);
+    scratch_end(scratch);
+}
+
+// The events of a submission.
+void grid_edit_event(App *app, Grid *g, const PgEvent *e) {
+    switch (e->kind) {
+    case PG_EV_COMPLETE: {
+        // "UPDATE n"
+        char tag[64];
+        snprintf(tag, sizeof tag, "%.*s", (int)MIN(e->text.len, 63), e->text.ptr);
+        const char *sp = strrchr(tag, ' ');
+        u64 n = sp ? strtoull(sp + 1, NULL, 10) : 0;
+        g->edit_updated += n;
+        g->edit_missed += n == 0;
+        break;
+    }
+    case PG_EV_ERROR: {
+        Str msg = e->has_notice && e->notice.message.len ? e->notice.message : e->text;
+        snprintf(g->edit_error, sizeof g->edit_error, "%.*s", (int)MIN(msg.len, 255), msg.ptr);
+        break;
+    }
+    case PG_EV_DONE:
+        g->edit_request = 0;
+        if (g->edit_error[0]) {
+            // Nothing was changed: the statements ran as one transaction.
+            database_output(app, "%s> ERROR: %s; nothing was changed", g->source, g->edit_error);
+            app_set_status(app, "not submitted: %s", g->edit_error);
+            break;
+        }
+        database_output(
+            app, "%s> %llu row%s updated%s", g->source, (unsigned long long)g->edit_updated,
+            g->edit_updated == 1 ? "" : "s",
+            g->edit_missed ? "; a row was not found: it was changed or removed meanwhile" : "");
+        app_set_status(app, "%llu row%s updated", (unsigned long long)g->edit_updated,
+                       g->edit_updated == 1 ? "" : "s");
+        db_changes_clear(&g->changes);
+        grid_reload(app, g);
+        break;
+    default:
+        break;
+    }
+    app->dirty = true;
 }
 
 bool grid_enabled(App *app, const char *action) {
@@ -1333,6 +1598,10 @@ bool grid_enabled(App *app, const char *action) {
         return g->kind == GRID_TABLE;
     if (!strcmp(action, "grid-fetch-all")) return g->has_more || g->suspended;
     if (!strcmp(action, "grid-export")) return g->cols != NULL;
+    if (!strcmp(action, "grid-edit-cell") || !strcmp(action, "grid-set-null"))
+        return g->rows > 0 && !not_editable(app, g, NULL);
+    if (!strcmp(action, "grid-submit-changes")) return g->changes.items.len > 0;
+    if (!strcmp(action, "grid-revert-changes")) return g->changes.items.len > 0;
     return g->rows > 0;
 }
 
@@ -1427,6 +1696,18 @@ void act_grid(App *app, int what, int b) {
     case GRID_NEXT_FIELD:
         if (g->kind == GRID_TABLE) g->field_focus = g->field_focus == 0 ? 1 : 0;
         break;
+    case GRID_EDIT_CELL:
+        edit_cell(app, g);
+        break;
+    case GRID_SET_NULL:
+        set_null(app, g);
+        break;
+    case GRID_REVERT:
+        revert(app, g);
+        break;
+    case GRID_SUBMIT:
+        submit(app, g);
+        break;
     default:
         break;
     }
@@ -1458,6 +1739,11 @@ Str grid_state_text(App *app, Tab *t, Arena *arena) {
         snprintf(head, sizeof head, "error: %s\n", g->field_error[0] ? g->field_error : g->error);
         put_c(&b, head);
     }
+    if (g->changes.items.len) {
+        snprintf(head, sizeof head, "changes=%u rows=%u\n", (u32)g->changes.items.len,
+                 db_changes_rows(&g->changes));
+        put_c(&b, head);
+    }
     for (u32 c = 0; c < g->col_count; c++) {
         if (c) array_push(&b, '\t');
         put(&b, g->cols[c].name);
@@ -1467,7 +1753,7 @@ Str grid_state_text(App *app, Tab *t, Arena *arena) {
         for (u32 c = 0; c < g->col_count; c++) {
             Str v;
             if (c) array_push(&b, '\t');
-            if (cell(g, row, c, &v))
+            if (shown_value(g, row, c, &v))
                 put(&b, v);
             else
                 put_c(&b, "NULL");

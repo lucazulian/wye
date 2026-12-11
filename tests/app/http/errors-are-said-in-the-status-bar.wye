@@ -1,0 +1,18 @@
+# A request that cannot be sent says why; an answer that is an error is still shown.
+project http
+model
+open api.http
+settings {"http_client": {"environment": "dev"}}
+---
+click text 14:1
+key cmd-enter
+expect-match status no variable \{\{nobody\}\}
+expect http.response
+click text 11:1
+key cmd-enter
+expect-match status ^404 from missing
+expect-match http.response ^HTTP/1.1 404
+click text 1:1
+key cmd-enter
+expect-match status the cursor is not in a request
+quit

@@ -1,0 +1,11 @@
+# The About panel opens from its action and Escape closes it.
+project basic
+open a.txt
+---
+expect about closed
+action about
+expect about open
+key escape
+expect about closed
+expect focus editor
+quit

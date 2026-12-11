@@ -204,7 +204,8 @@ secret does that.
 ## Hosting without a window: `wye-host`
 
 `wye-host` shares a folder from a machine nobody sits at, language servers included. Guests join
-it from their editor. This is a form of remote development.
+it from their editor. File > Open Remote Project… does the same over ssh or `docker exec`
+without a relay or an invitation to pass around: see [Remote development](remote-development.md).
 
 ```sh
 wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] [--read-only] [--no-servers]

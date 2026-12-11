@@ -16,6 +16,9 @@ wait-db users
 action db-panel-down
 action db-panel-activate
 wait-db grid public.users rows=500
+# The cells of a read-only source cannot be changed, and the reason names the setting.
+action grid-edit-cell
+expect-match status read-only: "read_only": false
 # The end of the first page asks for the second; the count is on demand.
 action grid-last-row
 wait-db grid public.users rows=1000
@@ -109,6 +112,66 @@ key cmd-enter
 wait 200
 key enter
 wait-db UPDATE 0
+# Cells of a table on the writable source: changes are kept and drawn over the rows, shown
+# as UPDATE statements by primary key once submitted, and run when confirmed.
+action database-panel
+text scratch
+action db-panel-activate
+wait-db source scratch [connected]
+action db-panel-escape
+text users
+wait 300
+# The scratch source's rows come last: its table is above its view, at the end.
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-down
+action db-panel-up
+action db-panel-up
+action db-panel-activate
+wait-db grid public.users rows=500
+expect tab users · scratch
+action grid-right
+action grid-edit-cell
+wait 200
+expect-match picker email, row 1
+key cmd-a
+text new@example.com
+key enter
+wait-db changes=1 rows=1
+action grid-down
+action grid-set-null
+wait-db changes=2 rows=2
+db-state @DIR@/edited.txt
+# Reloading would put the changes on other rows: it waits for them.
+action grid-refresh
+expect-match status submit or revert the changes
+action grid-submit-changes
+wait-for UPDATE "public"."users" SET "email" = NULL WHERE "id" = E'2';
+expect-match picker Submit 2 changed rows of users to scratch \(PRODUCTION\)
+key enter
+wait-db scratch> 2 rows updated
+expect-match status 2 rows updated
+# The panel's filter is cleared, and the keyboard goes back to the editor.
+action database-panel
+action db-panel-escape
+action db-panel-escape
 # A source without a password asks for one; what is typed is drawn as dots.
 action database-panel
 text ask

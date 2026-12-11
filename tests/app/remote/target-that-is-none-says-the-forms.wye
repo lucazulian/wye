@@ -1,0 +1,12 @@
+# File > Open Remote Project… asks for the folder; text that is no target says which forms
+# there are, and nothing is started.
+project basic
+---
+action open-remote-project
+expect-match picker ssh://user@host/path, host:path, docker://name/path
+text devbox
+key enter
+expect-match status write ssh://host/path, host:path or docker://container/path
+action open-remote-project:ssh://-oProxyCommand=evil/x
+expect-match status no host, or a host name with characters ssh would not take
+quit

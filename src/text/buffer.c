@@ -555,16 +555,49 @@ static void move_text(Buffer *b, bool show, u32 vis, u32 del, u32 len) {
         log_text_edit(b, vis, len, 0, sum.lines, 0, sum.last_line_bytes, 0);
 }
 
-static void apply_edit(Buffer *b, const Operation *op) {
-    if (b->needs_relabel) relabel(b);
-
-    const Version *v = &op->version;
+// A seek in the coordinates of a version: the text its author had seen.
+static VersionSeek version_seek(const Buffer *b, const Version *v) {
     VersionSeek seek = {.version = v, .threshold = UINT32_MAX};
     seek.all = version_includes(v, &b->edits);
     for (u32 r = 0; r < b->edits.len; r++) {
         u32 seen = version_get(v, r);
         if (seen < b->edits.values[r]) seek.threshold = MIN(seek.threshold, seen);
     }
+    return seek;
+}
+
+// Whether an offset of a version's text is between two characters. Fragments begin and end
+// between characters, so only an offset inside one has to be looked at; the bytes of an
+// insertion are the same on every replica, and so is the answer.
+static bool on_character(const Buffer *b, const Version *v, u32 at) {
+    VersionSeek seek = version_seek(b, v);
+    seek.target = at;
+    TreeCursor c;
+    cursor_init(&c, &b->cur.fragments);
+    cursor_seek(&c, seek_version, &seek);
+    const Fragment *f = cursor_item(&c);
+    if (!f || !(seek.all || version_observed(v, f->ins))) return true;
+    if (seek.pos >= at || seek.pos + f->len <= at) return true;
+    const FragSummary *before = cursor_start(&c);
+    u32 where = (f->visible ? before->visible : before->deleted) + (at - seek.pos);
+    char byte = 0;
+    rope_read(f->visible ? &b->cur.text : &b->deleted, where, where + 1, &byte);
+    return ((u8)byte & 0xC0) != 0x80;
+}
+
+// An edit whose range cuts a character would leave text that is not UTF-8. No replica makes
+// one (buf_edit clips), so one that arrives is refused, by everyone alike.
+static bool edit_on_characters(const Buffer *b, const Operation *op) {
+    if (op->kind != OP_EDIT) return true;
+    return on_character(b, &op->version, op->start) &&
+           (op->end == op->start || on_character(b, &op->version, op->end));
+}
+
+static void apply_edit(Buffer *b, const Operation *op) {
+    if (b->needs_relabel) relabel(b);
+
+    const Version *v = &op->version;
+    VersionSeek seek = version_seek(b, v);
 #define OBSERVED(f) (seek.all || version_observed(v, (f)->ins))
 
     // 1. Split the fragments at the start of the range. `left` receives every
@@ -775,6 +808,9 @@ static void apply_op(Buffer *b, Operation *op) {
 
 static bool op_valid(const Operation *op) {
     if (op->id.replica == 0 || op->id.replica > REPLICA_MAX || op->id.value == 0) return false;
+    // The last number would leave none for the operation after it: this replica's next one
+    // would be numbered 0, which every other refuses.
+    if (op->id.value == UINT32_MAX) return false;
     if (op->version.len > REPLICA_MAX + 1) return false;
     // An operation always follows everything its author had seen.
     for (u32 i = 0; i < op->version.len; i++)
@@ -785,8 +821,11 @@ static bool op_valid(const Operation *op) {
         if (op->start == op->end && op->text_len == 0) return false;
         return utf8_valid((Str){op->text, op->text_len});
     case OP_UNDO:
-        for (u32 i = 0; i < op->count_len; i++)
+        for (u32 i = 0; i < op->count_len; i++) {
             if (!version_observed(&op->version, op->counts[i].edit)) return false;
+            // As for the id: the count after the last one would be 0.
+            if (op->counts[i].count == UINT32_MAX) return false;
+        }
         return true;
     case OP_SELECTIONS:
         return true;
@@ -812,6 +851,7 @@ ApplyResult buf_apply(Buffer *b, const Operation *op) {
         array_push(&b->deferred, op_clone(op));
         return APPLY_DEFERRED;
     }
+    if (!edit_on_characters(b, op)) return APPLY_INVALID;
     apply_op(b, op_clone(op));
     // Applying one operation may unblock others.
     bool progress = b->deferred.len > 0;
@@ -824,6 +864,10 @@ ApplyResult buf_apply(Buffer *b, const Operation *op) {
                 array_remove(&b->deferred, i);
             } else if (version_includes(&b->cur.version, &d->version)) {
                 array_remove(&b->deferred, i);
+                if (!edit_on_characters(b, d)) {
+                    op_free(d); // what it waited for has come, and shows it cuts a character
+                    continue;
+                }
                 apply_op(b, d);
                 progress = true;
             } else {
@@ -1162,6 +1206,10 @@ const Version *buf_version(const Buffer *b) {
     return &b->cur.version;
 }
 
+const Version *buf_edit_version(const Buffer *b) {
+    return &b->edits;
+}
+
 BufferSnapshot buf_snapshot(const Buffer *b) {
     BufferSnapshot s;
     s.text = rope_clone(&b->cur.text);
@@ -1188,6 +1236,44 @@ u32 buf_debug_relabel_count(const Buffer *b) {
 }
 u32 buf_debug_fragment_count(const Buffer *b) {
     return frags_summary(&b->cur.fragments)->count;
+}
+
+// Estimates: the text is pinned by tests, the bookkeeping around it (a few bytes an entry) is
+// not, so its lines are left out of mutation testing.
+static usize op_memory(const Operation *op) {
+    usize n = sizeof *op + op->text_len;
+    n += op->count_len * sizeof *op->counts;         // mutate: ignore (estimate)
+    n += op->selection_len * sizeof *op->selections; // mutate: ignore (estimate)
+    n += op->version.cap * sizeof(u32);              // mutate: ignore (estimate)
+    return n;
+}
+
+// Undo or redo steps: an edit id for each edit they hold.
+static usize steps_memory(const Transaction *steps, usize count) {
+    usize n = count * sizeof *steps;                                    // mutate: ignore (estimate)
+    for (usize i = 0; i < count; i++) n += steps[i].cap * sizeof(OpId); // mutate: ignore (estimate)
+    return n;                                                           // mutate: ignore (estimate)
+}
+
+usize buf_memory(const Buffer *b) {
+    usize n = sizeof *b + rope_len(&b->cur.text) + rope_len(&b->deleted) + b->base_len;
+    // A fragment sits in two trees: in order, and in the index by insertion.
+    usize fragments = frags_summary(&b->cur.fragments)->count;
+    n += fragments * (sizeof(Fragment) + sizeof(FragSummary)) * 2;      // mutate: ignore (estimate)
+    n += b->dels.cap * sizeof *b->dels.items;                           // mutate: ignore (estimate)
+    n += b->ranges.cap * sizeof *b->ranges.items;                       // mutate: ignore (estimate)
+    n += b->undo_entries.cap * sizeof *b->undo_entries.items;           // mutate: ignore (estimate)
+    n += b->text_edits.cap * sizeof *b->text_edits.items;               // mutate: ignore (estimate)
+    n += b->selections.cap * sizeof *b->selections.items;               // mutate: ignore (estimate)
+    for (usize i = 0; i < b->ranges.len; i++)                           // mutate: ignore (estimate)
+        n += b->ranges.items[i].cap * sizeof *b->ranges.items[i].items; // mutate: ignore (estimate)
+    for (usize i = 0; i < b->log.len; i++) n += sizeof(Operation *) + op_memory(b->log.items[i]);
+    // Operations waiting for one they depend on: only from another replica.
+    for (usize i = 0; i < b->deferred.len; i++)                     // mutate: ignore (estimate)
+        n += sizeof(Operation *) + op_memory(b->deferred.items[i]); // mutate: ignore (estimate)
+    n += steps_memory(b->undo_stack.items, b->undo_stack.len);      // mutate: ignore (estimate)
+    n += steps_memory(b->redo_stack.items, b->redo_stack.len);      // mutate: ignore (estimate)
+    return n;
 }
 
 // ---------------------------------------------------------------------------

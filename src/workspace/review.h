@@ -10,7 +10,7 @@
 //   ReviewSides sides;
 //   review_resolve(arena, top, &base, &sides, &error);
 //   ReviewFile *files;
-//   u32 n = review_list(arena, top, &sides, false, &files, &error);
+//   u32 n = review_list(arena, top, &sides, false, &files, &total, &error);
 #ifndef WYE_REVIEW_H
 #define WYE_REVIEW_H
 

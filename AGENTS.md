@@ -56,6 +56,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
 | `make properties PROP_SCALE=20` | Every property test with 20 times its cases, on `build/sanopt` |
 | `make mutate SRC=file.c FILTER=words` | Mutation testing of one file with `wye_tests FILTER` (`tools/mutate.py`, Python 3) |
+| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): unit tests, then application tests and smoke targets where there is a display; `build/coverage/report.txt` per file, `build/coverage/html` per line. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets |
 | `make release` / `make run FILE=path` | Optimised build without sanitizers, `build/release/wye` |
 | `make app` | macOS: `build/Wye.app` |
 | `make format` | `clang-format -i` on every `.c`/`.h` under `src`, `tests`, `fuzz`; rewrites the whole tree, so only when asked (see C conventions) |
@@ -73,12 +74,14 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-preview` | Image viewer and Markdown preview |
 | `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
 | `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
-| `make smoke-terminal` | A shell, vi and a task (phase 8) |
+| `make smoke-terminal` | A shell, vi, find in the output and a task (phase 8) |
+| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures again, the results list (needs `go`) |
 | `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
 | `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit (G1-G4) |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
+| `make smoke-remote` | Open Remote Project over a scripted ssh and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
 | `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff (C5) |
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
@@ -100,8 +103,10 @@ Checks that need something outside the repository:
 | `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
-ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang).
-Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_APP` (`AUTO`/`ON`/`OFF`),
+ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang),
+`coverage` (clang's coverage instrumentation, no sanitizers).
+Options: `WYE_SANITIZE`, `WYE_WERROR`, `WYE_LIBFUZZER`, `WYE_COVERAGE`, `WYE_APP`
+(`AUTO`/`ON`/`OFF`),
 `WYE_RENDERER` (`AUTO`/`METAL`/`OPENGL`; `AUTO` is Metal on macOS and OpenGL elsewhere).
 `make ... WERROR=ON` turns warnings into errors, as CI does, in a build folder configured
 for the first time; `make werror` keeps such a build in `build/werror`.
@@ -168,16 +173,19 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations                       (phase 10)
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
-               relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11)
+               relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11),
+               remote.c: remote projects over ssh and docker exec
 src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15),
-               the control socket's protocol and client (control.c)       (C5)
+               the control socket's protocol and client (control.c)       (C5),
+               request files .http/.rest (http_file.c)
 src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12),
                threads kept on disk (thread_file.c)                      (C1)
 src/ext        WebAssembly interpreter, extension loader                  (phase 13)
 src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
                requests, spoken commands and dictation, whisper-server (12b)
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14)
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14),
+               changed cells turned into UPDATEs (edit.c)
 src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
                graph layout (pure geometry)                             (phase 15)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
@@ -338,7 +346,7 @@ TEST(rope_insert_at_end) {
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,
-  `fake_whisper`), which run as real child processes; their paths reach the tests as compile
+  `fake_whisper`, `fake_remote`), which run as real child processes; their paths reach the tests as compile
   definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
@@ -395,6 +403,7 @@ too, plus those of the previous section):
 | `wait-db TEXT` | The same on the data sources' state text (panel, grids, Output tab) |
 | `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
 | `wait-voice TEXT` | The same on voice input's state text |
+| `wait-tests TEXT` | The same on the last test run's summary (`running`, `N passed, N failed, N skipped`) |
 | `wait-file PATH` | Waits (up to 120 s) until a file exists, while a shell drives Wye through `wye ctl` (refused in a test) |
 | `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
 | `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |

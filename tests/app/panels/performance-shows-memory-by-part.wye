@@ -1,0 +1,16 @@
+# The performance panel opens above the status bar and, once a sample is taken, lists what
+# holds the memory: Wye's own parts and "Other" for the rest of its footprint.
+project basic
+open a.txt
+---
+expect performance closed
+action toggle-performance
+expect performance open
+expect performance.memory
+advance 600
+expect-match performance.memory Other
+expect-match performance.memory Fonts
+expect-match performance.memory Documents
+action toggle-performance
+expect performance closed
+quit

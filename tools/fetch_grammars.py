@@ -55,8 +55,9 @@ GRAMMARS = {
     ),
     "tree-sitter-typescript": (
         "tree-sitter/tree-sitter-typescript", "75b3874edb2dc714fb1fd77a32013d0f8699989f",
-        ["LICENSE", "typescript/src/parser.c", "typescript/src/scanner.c", "common/scanner.h",
-         "queries/highlights.scm"] + ["typescript/" + h for h in HEADERS],
+        ["LICENSE", "common/scanner.h", "queries/highlights.scm"]
+        + [f"{sub}/{f}" for sub in ("typescript", "tsx")
+           for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
     ),
     "tree-sitter-bash": (
         "tree-sitter/tree-sitter-bash", "a06c2e4415e9bc0346c6b86d401879ffb44058f7",
@@ -142,6 +143,19 @@ GRAMMARS = {
     "tree-sitter-css": (
         "tree-sitter/tree-sitter-css", "dda5cfc5722c429eaba1c910ca32c2c0c5bb1a3f",
         ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-scss": (
+        "tree-sitter-grammars/tree-sitter-scss", "5da5ba71a558b007b352c505bfcd9095ae337022",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-less": (
+        "jimliang/tree-sitter-less", "e5ae6245f841b5778c79ac93b28fa4f56b679c5d",
+        ["LICENSE.md", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-html": (
+        "tree-sitter/tree-sitter-html", "73a3947324f6efddf9e17c0ea58d454843590cc0",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "src/tag.h", "queries/highlights.scm",
+         "queries/injections.scm"] + HEADERS,
     ),
     # v0.7.2. Wye's queries are its own, in queries/awk/.
     "tree-sitter-awk": (

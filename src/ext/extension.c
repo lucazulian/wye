@@ -192,6 +192,13 @@ static void parse_language(Check *c, Extension *ext, const JsonValue *v, ExtLang
     }
 }
 
+// A built-in theme wins over an extension's of the same name, which would never be seen.
+static bool theme_name_builtin(Str name) {
+    for (u32 i = 0; theme_builtin_name(i); i++)
+        if (str_eq(name, str_from_cstr(theme_builtin_name(i)))) return true;
+    return false;
+}
+
 static void parse_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
     theme->name = member(c, v, "name", "a theme", true);
     theme->path = member(c, v, "path", "a theme", true);
@@ -204,7 +211,7 @@ static void parse_theme(Check *c, const JsonValue *v, ExtTheme *theme) {
     }
     if (!ok)
         bad(c, "a theme's name must be made of letters, digits, spaces, - and _");
-    else if (str_eq(theme->name, S("wye-dark")) || str_eq(theme->name, S("wye-light")))
+    else if (theme_name_builtin(theme->name))
         bad(c, "the theme name \"%.*s\" is taken", STR_ARG(theme->name));
     else if (!extension_path_ok(theme->path))
         bad(c, "theme %.*s: its path leaves the extension's folder", STR_ARG(theme->name));
@@ -850,8 +857,19 @@ bool extension_install(const char *from, const char *extensions_dir, bool allow_
         Budget budget = {0};
         remove_tree(staging, 0);
         char *source = str_cstr(ext->arena, ext->dir);
-        if (copy_tree(source, staging, 0, &budget, &c) && rename(staging, target) != 0)
-            bad(&c, "cannot move the extension into %s", extensions_dir);
+        if (copy_tree(source, staging, 0, &budget, &c)) {
+            // What was checked is the source, which may have changed since; what stays is the
+            // copy. So the copy is checked too, and has to be the extension that was asked for.
+            char why[256] = "";
+            Extension *copy = extension_load(staging, why, sizeof why);
+            if (!copy)
+                bad(&c, "the folder changed while it was copied: %s", why);
+            else if (!str_eq(copy->id, ext->id) || (copy->native && !ext->native))
+                bad(&c, "the folder changed while it was copied");
+            extension_free(copy);
+            if (!c.failed && rename(staging, target) != 0)
+                bad(&c, "cannot move the extension into %s", extensions_dir);
+        }
         if (c.failed) remove_tree(staging, 0);
     }
     extension_free(ext);

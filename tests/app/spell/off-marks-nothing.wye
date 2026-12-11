@@ -1,0 +1,12 @@
+# With spell checking off, from the settings or by the menu for this run, nothing is marked.
+project spelling
+settings {"spell_check": {"enabled": false, "dictionaries": ["words.txt"]}}
+open notes.txt
+---
+expect misspelled 
+action spell-suggest
+expect status spell checking is off
+action toggle-spell-check
+expect status spell checking on
+expect misspelled brwn,dgo
+quit

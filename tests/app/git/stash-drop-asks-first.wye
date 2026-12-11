@@ -1,0 +1,19 @@
+# Drop Stash asks before a stash is lost; Cancel keeps it, the other answer drops it.
+project lines
+stash a.txt
+---
+action git-stash-drop
+expect picker Drop a stash…
+expect picker.item 1 On main: kept for later
+key enter
+expect-match picker ^Drop stash@\{0\}\?
+key enter
+expect-match git "stash list" kept for later
+action git-stash-drop
+expect picker.items 1
+key enter
+key down
+key enter
+expect status dropped the stash
+expect git "stash list"
+quit

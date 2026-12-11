@@ -10,6 +10,12 @@ file, how keys are written, which binding a key press finds, and lists every def
 Wye > Settings > Open Keymap, or the action `open-keymap`, opens the file and creates it when
 it does not exist. It is reloaded when it changes, like `settings.json`.
 
+Wye > Settings > Open Default Keymap (`open-default-keymap`) shows the built-in bindings of the
+system Wye runs on, in the form of `keymap.json`, in a read-only tab: one group for each run of
+bindings with the same context, in the order they are tried, so the text read as a
+`keymap.json` finds what the defaults find. Your own bindings and those of extensions are not
+in it. Copy a binding from it into `keymap.json` to change it.
+
 The file is a JSON array (comments and trailing commas allowed) of groups. Each group has an
 optional `context` and an object of `bindings` from keys to action names:
 
@@ -75,6 +81,36 @@ On keyboards where a character needs Shift (`/` is Shift+7 on an Italian keyboar
 that is not bound itself is also looked up by the character it typed, without Shift. So
 `cmd-/` works there as Cmd+Shift+7, unless `cmd-shift-7` is bound to something.
 
+### Sequences of two keys
+
+Two keys separated by one space are pressed one after the other: `"ctrl-c ctrl-a"`,
+`"cmd-k cmd-s"`, `"ctrl-x w"`.
+
+```jsonc
+[
+    {
+        "bindings": {
+            "ctrl-c ctrl-a": "toggle-sidebar",
+            "ctrl-x ctrl-s": "save",
+            "ctrl-x w": "close-tab",
+        },
+    },
+]
+```
+
+- The first key waits for the second, and the status bar shows it (`ctrl-c ...`). There is no
+  time limit.
+- The second key runs the action. A key that ends no sequence of the first one does nothing
+  but say so (`ctrl-c q is not bound`); Escape ends the wait without a message. Modifier keys
+  pressed on the way to the second key do not end it.
+- The character of the second key is not typed: `ctrl-x w` does not write a `w`.
+- The first key of a sequence is a key like any other: the first binding that uses it, in the
+  order below, decides. A sequence in your `keymap.json` that starts with a key the defaults
+  use (`cmd-k`) takes it, and `"cmd-k": null` turns off the sequences that start with it.
+- The second key is found the same way, among the sequences that start with the first: it can
+  be a key with a binding of its own (`cmd-k cmd-s` does not save).
+
+
 ## Contexts
 
 A context says where a binding applies. Wye works out the context from what has the keyboard:
@@ -108,6 +144,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `outline` | The Outline panel |
 | `database` | The Database panel |
 | `console` | A SQL file or query console |
+| `http` | A request file (`.http`, `.rest`) |
+| `git-log` | The Git Log tab |
 | `grid` | A table or query result |
 | `grid-field` | The filter or ordering field of a grid |
 | `containers` | The Containers tab (the graph) |
@@ -130,10 +168,11 @@ Wye tries these steps in order and stops at the first that handles the key:
    at the start of a line.
 6. In a terminal tab: `terminal` bindings. Then, only while Command (the Super key outside
    macOS) is held, every binding without a context. Any other key goes to the program running
-   in the terminal.
+   in the terminal. The second key of a sequence started there is the keymap's, whatever the
+   modifiers.
 7. Some contexts first try their own bindings and then fall back to another context:
-   `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console` and
-   `console` to `editor`.
+   `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console`,
+   `console`, `http` and `git-log` to `editor`.
 8. Otherwise: the bindings of the current context and the bindings without a context, in the
    order of the table, your `keymap.json` first. The first match wins.
 
@@ -288,6 +327,8 @@ context, an earlier row wins over a later one with the same key.
 | `alt-cmd-n` | `agent-reject-change` |  |
 | `cmd-y` | `git-stage-hunk` |  |
 | `cmd-shift-y` | `git-unstage-hunk` |  |
+| `cmd-;` | `spell-next` |  |
+| `cmd-shift-;` | `spell-suggest` |  |
 | `alt-cmd-z` | `git-revert-hunk` |  |
 | `cmd-'` | `git-show-change` |  |
 | `f7` | `git-next-change` |  |
@@ -328,6 +369,8 @@ context, an earlier row wins over a later one with the same key.
 | `alt-shift-up` | `duplicate-line-up` |  |
 | `alt-shift-down` | `duplicate-line-down` |  |
 | `cmd-shift-k` | `delete-line` |  |
+| `ctrl-shift-r` | `run-at-cursor` |  |
+| `alt-f5` | `debug-at-cursor` |  |
 | `ctrl-j` | `join-lines` |  |
 | `cmd-shift-enter` | `insert-line-above` |  |
 | `cmd-enter` | `insert-line-below` |  |
@@ -514,6 +557,7 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-k` | `terminal-clear` | macOS only |
 | `cmd-t` | `new-terminal` | macOS only |
 | `cmd-n` | `new-terminal` | macOS only |
+| `ctrl-shift-f` | `find` | not on macOS |
 | `ctrl-shift-c` | `terminal-copy` | not on macOS |
 | `ctrl-shift-v` | `terminal-paste` | not on macOS |
 | `ctrl-shift-k` | `terminal-clear` | not on macOS |
@@ -598,6 +642,24 @@ context, an earlier row wins over a later one with the same key.
 | `ctrl-enter` | `db-run` |  |
 | `cmd-.` | `db-stop` |  |
 
+### http
+
+See [HTTP client](http-client.md).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-enter` | `http-send-request` |  |
+| `ctrl-enter` | `http-send-request` |  |
+| `cmd-.` | `http-cancel-request` |  |
+
+### git-log
+
+See [Git](git.md#the-log).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `git-log-show-commit` |  |
+
 ### grid
 
 | Key | Action | Note |
@@ -622,6 +684,10 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-shift-c` | `grid-copy-csv` |  |
 | `enter` | `grid-view-value` |  |
 | `cmd-r` | `grid-refresh` |  |
+| `f2` | `grid-edit-cell` |  |
+| `cmd-alt-n` | `grid-set-null` |  |
+| `cmd-alt-z` | `grid-revert-changes` |  |
+| `cmd-enter` | `grid-submit-changes` |  |
 | `cmd-f` | `grid-filter` |  |
 
 ### containers
@@ -681,6 +747,16 @@ See [Containers](containers.md).
 
 ## Limits
 
-- A binding is one key press; there are no sequences of keys (chords such as Cmd+K Cmd+S).
+- A binding is one key or a sequence of two; there are no sequences of three keys.
+- A sequence waits for its second key as long as it takes; there is no time after which the
+  first key runs a binding of its own when a key both is bound and starts a
+  sequence.
+- The menu bar of macOS shows one key for each item: an item whose only binding is a sequence
+  shows none. Context menus and the command palette show the sequence.
+- In a terminal, a sequence can start only with a key the keymap takes there: a `terminal`
+  binding, or one with Command held. `ctrl-c` there goes to the program, not to a sequence.
+- Extensions cannot ask for a sequence.
 - There is no editor for key bindings; they are edited as JSON.
 - An action name that does not exist is not reported until its key is pressed.
+- An action with its argument holds at most 47 bytes, a key 39 and a context 15. A binding
+  with a longer one is skipped: `open-project:` with a long path does not fit.

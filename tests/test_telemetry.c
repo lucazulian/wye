@@ -390,3 +390,129 @@ TEST(telemetry_crash_report) {
     tel_diag_stop();
     remove_dir(dir);
 }
+
+// --- processor time by part --------------------------------------------------------------------
+
+#include "telemetry/cpu.h"
+
+TEST(telemetry_cpu_shares) {
+    CpuSample a = {.at_ns = 1000000000ull}, b = {.at_ns = 1500000000ull};
+    cpu_sample_add(&a, CPU_WYE, "Drawing", 100000000ull);
+    cpu_sample_add(&a, CPU_WYE, "Syntax", 50000000ull);
+    cpu_sample_add_process(&a, 42, "llama-server", 1000000000ull);
+    cpu_sample_add_process(&a, 43, "zsh", 7000000ull);
+    // Half a second later: drawing used 50 ms (10%), syntax nothing, the server 400 ms (80%),
+    // zsh's id went back (another process has it), and clangd is new.
+    cpu_sample_add(&b, CPU_WYE, "Drawing", 150000000ull);
+    cpu_sample_add(&b, CPU_WYE, "Syntax", 50000000ull);
+    cpu_sample_add_process(&b, 42, "llama-server", 1400000000ull);
+    cpu_sample_add_process(&b, 43, "zsh", 1000000ull);
+    cpu_sample_add_process(&b, 44, "clangd", 900000000ull);
+    CpuShare s[8];
+    u32 n = cpu_shares(&a, &b, s, ARRAY_LEN(s));
+    CHECK_EQ(n, 2);
+    if (n == 2) {
+        CHECK_STR(str_from_cstr(s[0].name), S("llama-server"));
+        CHECK(s[0].group == CPU_PROCESS && fabsf(s[0].percent - 80) < 0.01f);
+        CHECK_STR(str_from_cstr(s[1].name), S("Drawing"));
+        CHECK(s[1].group == CPU_WYE && fabsf(s[1].percent - 10) < 0.01f);
+    }
+    // Room for one: the largest.
+    CHECK_EQ(cpu_shares(&a, &b, s, 1), 1);
+    CHECK_STR(str_from_cstr(s[0].name), S("llama-server"));
+    // A part of Wye and a process of the same name are told apart.
+    CpuSample c = {.at_ns = 1}, d = {.at_ns = 2};
+    cpu_sample_add(&c, CPU_WYE, "x", 0);
+    cpu_sample_add_process(&c, 7, "x", 0);
+    cpu_sample_add(&d, CPU_WYE, "x", 1);
+    cpu_sample_add_process(&d, 7, "x", 0);
+    CHECK_EQ(cpu_shares(&c, &d, s, ARRAY_LEN(s)), 1);
+    CHECK(s[0].group == CPU_WYE);
+    // No time between them, or the other way round: nothing.
+    CHECK_EQ(cpu_shares(&b, &b, s, ARRAY_LEN(s)), 0);
+    CHECK_EQ(cpu_shares(&b, &a, s, ARRAY_LEN(s)), 0);
+    // Two parts with the same share: Wye's first, then by name.
+    CpuSample e = {.at_ns = 0}, f = {.at_ns = 1000};
+    cpu_sample_add_process(&e, 9, "b", 0);
+    cpu_sample_add(&e, CPU_WYE, "z", 0);
+    cpu_sample_add(&e, CPU_WYE, "a", 0);
+    cpu_sample_add_process(&f, 9, "b", 500);
+    cpu_sample_add(&f, CPU_WYE, "z", 500);
+    cpu_sample_add(&f, CPU_WYE, "a", 500);
+    CHECK_EQ(cpu_shares(&e, &f, s, ARRAY_LEN(s)), 3);
+    CHECK_STR(str_from_cstr(s[0].name), S("a"));
+    CHECK_STR(str_from_cstr(s[1].name), S("z"));
+    CHECK_STR(str_from_cstr(s[2].name), S("b"));
+    // No sample before, or none now; or both at the same moment though time was used.
+    CHECK_EQ(cpu_shares(NULL, &f, s, ARRAY_LEN(s)), 0);
+    CHECK_EQ(cpu_shares(&e, NULL, s, ARRAY_LEN(s)), 0);
+    CpuSample same = f;
+    same.at_ns = e.at_ns;
+    CHECK_EQ(cpu_shares(&e, &same, s, ARRAY_LEN(s)), 0);
+    // A full sample refuses more.
+    CpuSample full = {0};
+    for (u32 i = 0; i < CPU_PARTS_MAX; i++) CHECK(cpu_sample_add_process(&full, (int)i, "p", 0));
+    CHECK(!cpu_sample_add(&full, CPU_WYE, "one more", 0));
+}
+
+#include "telemetry/memory.h"
+
+static MemoryPart part(MemoryGroup group, const char *name, u64 bytes, bool estimated) {
+    MemoryPart p = {.group = (u8)group, .bytes = bytes, .estimated = estimated};
+    snprintf(p.name, sizeof p.name, "%s", name);
+    return p;
+}
+
+TEST(telemetry_memory_parts) {
+    MemoryPart in[] = {
+        part(MEMORY_WYE, "Documents", 30 << 20, true),
+        part(MEMORY_WYE, "Syntax", 50 << 20, false),
+        part(MEMORY_WYE, "Images", 0, true), // nothing: left out
+        part(MEMORY_PROCESS, "clangd", 400 << 20, false),
+    };
+    MemoryPart out[8];
+    // A footprint of 200 MB: 120 MB of it in no part, as "Other", an estimate.
+    u32 n = memory_parts(in, ARRAY_LEN(in), 200 << 20, out, ARRAY_LEN(out));
+    CHECK_EQ(n, 4);
+    if (n == 4) {
+        CHECK_STR(str_from_cstr(out[0].name), S("clangd"));
+        CHECK(out[0].group == MEMORY_PROCESS && !out[0].estimated);
+        CHECK_STR(str_from_cstr(out[1].name), S("Other"));
+        CHECK(out[1].group == MEMORY_WYE && out[1].estimated && out[1].bytes == 120 << 20);
+        CHECK_STR(str_from_cstr(out[2].name), S("Syntax"));
+        CHECK(!out[2].estimated);
+        CHECK_STR(str_from_cstr(out[3].name), S("Documents"));
+    }
+    // Room for two: the largest.
+    CHECK_EQ(memory_parts(in, ARRAY_LEN(in), 200 << 20, out, 2), 2);
+    CHECK_STR(str_from_cstr(out[1].name), S("Other"));
+    // Parts of Wye that add up to its footprint or more leave no "Other"; programs do not count
+    // against it.
+    CHECK_EQ(memory_parts(in, ARRAY_LEN(in), 80 << 20, out, ARRAY_LEN(out)), 3);
+    CHECK_EQ(memory_parts(in, ARRAY_LEN(in), 10 << 20, out, ARRAY_LEN(out)), 3);
+    CHECK_EQ(memory_parts(in, ARRAY_LEN(in), (80 << 20) + 1, out, ARRAY_LEN(out)), 4);
+    CHECK_EQ(out[3].bytes, 1);
+    // The same size: Wye's first, then by name.
+    MemoryPart tie[] = {part(MEMORY_PROCESS, "b", 5, false), part(MEMORY_WYE, "z", 5, true),
+                        part(MEMORY_WYE, "a", 5, true)};
+    CHECK_EQ(memory_parts(tie, ARRAY_LEN(tie), 0, out, ARRAY_LEN(out)), 3);
+    CHECK_STR(str_from_cstr(out[0].name), S("a"));
+    CHECK_STR(str_from_cstr(out[1].name), S("z"));
+    CHECK_STR(str_from_cstr(out[2].name), S("b"));
+    // Nothing at all.
+    CHECK_EQ(memory_parts(NULL, 0, 0, out, ARRAY_LEN(out)), 0);
+    // Only the first count parts are read.
+    CHECK_EQ(memory_parts(in, 1, 0, out, ARRAY_LEN(out)), 1);
+    // A full list, and "Other" after it.
+    MemoryPart full[MEMORY_PARTS_MAX], all[MEMORY_PARTS_MAX + 1];
+    for (u32 i = 0; i < MEMORY_PARTS_MAX; i++) full[i] = part(MEMORY_WYE, "p", 10 + i, true);
+    CHECK_EQ(memory_parts(full, MEMORY_PARTS_MAX, 1 << 20, all, ARRAY_LEN(all)),
+             MEMORY_PARTS_MAX + 1);
+    CHECK_STR(str_from_cstr(all[0].name), S("Other"));
+    CHECK_EQ(all[MEMORY_PARTS_MAX].bytes, 10);
+    // More parts than it keeps: the first MEMORY_PARTS_MAX, and "Other".
+    MemoryPart more[MEMORY_PARTS_MAX + 1], kept[MEMORY_PARTS_MAX + 2];
+    for (u32 i = 0; i <= MEMORY_PARTS_MAX; i++) more[i] = part(MEMORY_WYE, "p", 10, true);
+    CHECK_EQ(memory_parts(more, MEMORY_PARTS_MAX + 1, 1 << 20, kept, ARRAY_LEN(kept)),
+             MEMORY_PARTS_MAX + 1);
+}

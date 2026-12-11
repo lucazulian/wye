@@ -80,6 +80,13 @@ static bool is_num(const JsonValue *v) {
     return v && v->type == JSON_NUMBER;
 }
 
+bool docker_argument_ok(Str word) {
+    if (!word.len || word.ptr[0] == '-') return false;
+    for (usize i = 0; i < word.len; i++)
+        if ((u8)word.ptr[i] < 32 || word.ptr[i] == 127) return false;
+    return true;
+}
+
 bool docker_label(const DockerContainer *c, const char *key, Str *value) {
     Str k = str_from_cstr(key);
     for (u32 i = 0; i < c->label_count; i++) {

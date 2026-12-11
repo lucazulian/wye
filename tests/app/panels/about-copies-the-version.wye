@@ -1,0 +1,11 @@
+# In the About panel, Cmd+C copies the version and closes it.
+project basic
+open a.txt
+---
+action about
+key cmd-c
+expect about closed
+expect status version copied
+expect-match clipboard ^Wye [0-9]
+expect-match clipboard Commit:
+quit

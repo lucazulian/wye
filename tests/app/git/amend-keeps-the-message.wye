@@ -1,0 +1,16 @@
+# Amend Last Commit puts what is staged into the last commit; with no message written, the
+# commit keeps its own.
+project lines
+git
+open a.txt
+---
+text X
+action save
+action git-stage-all
+expect-match git "show :a.txt" ^Xline 01
+action git-amend
+expect-match status ^committed
+expect git "rev-list --count HEAD" 1
+expect git "log -1 --format=%s" fixture
+expect-match git "show HEAD:a.txt" ^Xline 01
+quit

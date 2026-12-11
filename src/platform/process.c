@@ -92,6 +92,11 @@ static bool make_pipe(int fds[2]) {
         int moved = fcntl(fds[i], F_DUPFD, 3);
         close(fds[i]);
         fds[i] = moved;
+        if (moved < 0) {
+            // Out of descriptors: the other end goes too, moved already or not.
+            close(fds[1 - i]);
+            return false;
+        }
         fcntl(fds[i], F_SETFD, FD_CLOEXEC);
     }
     return true;
@@ -175,6 +180,10 @@ fail_in:
     return NULL;
 }
 
+int process_pid(const Process *p) {
+    return p ? (int)p->pid : 0;
+}
+
 Channel *process_channel(Process *p) {
     return p->channel;
 }
@@ -213,7 +222,14 @@ bool process_spawn_detached(char *const argv[], const char *cwd) {
     pid_t pid = fork();
     if (pid == 0) {
         setsid();
-        if (fork() != 0) _exit(0);
+        pid_t grandchild = fork();
+        if (grandchild < 0) {
+            // Said as a failed exec is: nothing runs.
+            int why = errno;
+            ssize_t n = write(status[1], &why, sizeof why);
+            _exit(n == sizeof why ? 127 : 126);
+        }
+        if (grandchild != 0) _exit(0);
         int null = open("/dev/null", O_RDWR);
         if (null >= 0) dup2(null, 0), dup2(null, 1);
         if (null > 1) close(null);
@@ -240,6 +256,91 @@ bool process_spawn_detached(char *const argv[], const char *cwd) {
     scratch_end(scratch);
     errno = err;
     return err == 0;
+}
+
+int process_start_on(char *const argv[], int fd, const char *log_path) {
+    ArenaMark scratch = scratch_begin(NULL);
+    char *program = process_find(scratch.arena, argv[0]);
+    char **env = process_environment(scratch.arena, NULL, NULL);
+    int status[2];
+    if (!program) {
+        scratch_end(scratch);
+        errno = ENOENT;
+        return -1;
+    }
+    process_lock();
+    // Opened here rather than in the child, so that the log is emptied before the child runs
+    // and a failure to open it is an error, not a log that keeps an earlier run's lines.
+    int log =
+        open(log_path ? log_path : "/dev/null", O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC, 0600);
+    if (log < 0 || !make_pipe(status)) {
+        int err = errno;
+        if (log >= 0) close(log);
+        process_unlock();
+        scratch_end(scratch);
+        errno = err;
+        return -1;
+    }
+    pid_t pid = fork();
+    if (pid == 0) {
+        // Child: only async-signal-safe calls until exec.
+        setpgid(0, 0);
+        dup2(log, 2);
+        struct sigaction dfl = {0};
+        dfl.sa_handler = SIG_DFL;
+        sigaction(SIGPIPE, &dfl, NULL);
+        // The socket is non-blocking on our side; the child expects ordinary descriptors.
+        if (dup2(fd, 0) >= 0 && dup2(fd, 1) >= 0 &&
+            fcntl(0, F_SETFL, fcntl(0, F_GETFL) & ~O_NONBLOCK) >= 0) {
+            if (fd > 2) close(fd);
+            execve(program, argv, env);
+        }
+        int err = errno;
+        ssize_t n = write(status[1], &err, sizeof err);
+        _exit(n == sizeof err ? 127 : 126);
+    }
+    int err = pid < 0 ? errno : 0;
+    // Closed before the lock is let go, so no other fork takes a copy of them along.
+    close(log);
+    close(status[1]);
+    process_unlock();
+    if (pid > 0) {
+        ssize_t n;
+        do n = read(status[0], &err, sizeof err);
+        while (n < 0 && errno == EINTR);
+        if (n != sizeof err) err = 0;
+        if (err) waitpid(pid, NULL, 0);
+    }
+    close(status[0]);
+    scratch_end(scratch);
+    if (err || pid < 0) {
+        errno = err;
+        return -1;
+    }
+    return (int)pid;
+}
+
+bool process_ended(int pid, int *code) {
+    int status = 0;
+    pid_t r;
+    do r = waitpid((pid_t)pid, &status, WNOHANG);
+    while (r < 0 && errno == EINTR);
+    // Only "no such child" means it is gone; any other failure says nothing.
+    if (r == 0 || (r < 0 && errno != ECHILD)) return false;
+    if (code) *code = r == (pid_t)pid && WIFEXITED(status) ? WEXITSTATUS(status) : -1;
+    return true;
+}
+
+static bool wait_exit(pid_t pid, u32 ms, int *status);
+
+void process_end(int pid, u32 grace_ms) {
+    if (pid <= 0) return;
+    int status;
+    kill(-(pid_t)pid, SIGTERM);
+    if (!wait_exit((pid_t)pid, grace_ms, &status)) {
+        kill(-(pid_t)pid, SIGKILL);
+        waitpid((pid_t)pid, NULL, 0);
+    }
 }
 
 static bool wait_exit(pid_t pid, u32 ms, int *status) {

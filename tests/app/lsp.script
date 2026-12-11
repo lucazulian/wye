@@ -16,6 +16,43 @@ key left
 key left
 key left
 key left
+# the uses of the name, the lenses after lines, who calls it, and its supertypes
+wait 600
+expect highlights 2
+expect lens 1 1 reference | 1 reference
+expect lens 3 1 reference
+action show-incoming-calls
+wait 300
+expect-match tab ^Callers of helper
+key cmd-w
+action show-supertypes
+wait 300
+expect status Supertypes of helper: none
+# a keyword cannot be renamed: the server says so and the question goes away
+key cmd-up
+key f2
+wait 300
+expect picker closed
+expect status this cannot be renamed
+# the lenses of a line, to choose from
+action code-lens
+expect picker Code lens
+expect picker.items 2
+key escape
+# the first line's trailing spaces, and only those of the selection
+key cmd-up
+key shift-down
+action format-selection
+wait 300
+expect line 1 int helper(int a);
+key ctrl-g
+text 4
+key enter
+key cmd-right
+key left
+key left
+key left
+key left
 key f2
 text assist
 key enter

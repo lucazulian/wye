@@ -207,7 +207,12 @@ f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h) {
     char count[16] = "";
     if (t->unseen) snprintf(count, sizeof count, "%u", MIN(t->unseen, 999u));
     f32 pad = px(app, 6), icon = t->unseen ? px(app, 18) : 0;
-    f32 w = ceilf(text_width(fonts, str_from_cstr(label))) + 2 * pad;
+    // As wide as the widest reading format_ms gives under ten seconds, so the button and what
+    // is left of it stay still while the number changes.
+    f32 label_w =
+        MAX(text_width(fonts, str_from_cstr(label)),
+            MAX(text_width(fonts, S("Input 88.88 ms")), text_width(fonts, S("Input 8888 ms"))));
+    f32 w = ceilf(label_w) + 2 * pad;
     if (t->unseen) w += icon + ceilf(text_width(fonts, str_from_cstr(count))) + pad / 2;
     RectF box = {right - w, top, w, h};
     gfx_rect_styled(app->renderer, box, g_theme.panel, px(app, 5), MAX(1, px(app, 1)),

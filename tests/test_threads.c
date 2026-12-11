@@ -249,6 +249,60 @@ TEST(threads_ids_differ) {
     CHECK(!thread_id_valid(S("a.json")));
 }
 
+// A thread's title, when it has no name: the first line of what the person wrote that holds
+// words. An agent telling a session again may start a message with blank lines and a picture.
+static void title_of(const char *const *users, u32 n, const char *name, char *out, usize cap) {
+    Transcript t = {0};
+    for (u32 i = 0; i < n; i++) transcript_add(&t, NOTE_USER, str_from_cstr(users[i]));
+    thread_title(str_from_cstr(name), &t, out, cap);
+    transcript_clear(&t);
+}
+
+TEST(threads_title_from_first_words) {
+    char out[96];
+    title_of(NULL, 0, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("New Thread"));
+    const char *plain[] = {"fix the build"};
+    title_of(plain, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("fix the build"));
+    title_of(plain, 1, "Mine", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("Mine"));
+    const char *picture[] = {"\n\n![image](</tmp/a.png>)\n\n  what is this?\nmore"};
+    title_of(picture, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("what is this?"));
+    // Only a picture in the first message: the next one's words.
+    const char *then[] = {"\n\n![image](</tmp/a.png>)", "[Request interrupted]\n\nok"};
+    title_of(then, 2, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("[Request interrupted]"));
+    const char *only[] = {"\n![image](</tmp/a.png>)\n"};
+    title_of(only, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("Image"));
+    const char *blank[] = {"\n   \n"};
+    title_of(blank, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("New Thread"));
+    // Long: cut at a character, with an ellipsis.
+    const char *longer[] = {"\nun messaggio molto più lungo di ventotto caratteri"};
+    title_of(longer, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("un messaggio molto più lung\xe2\x80\xa6"));
+    // The cut falls inside a character: it goes back to the character's start.
+    const char *accent[] = {"aaaaaaaaaaaaaaaaaaaaaaaaaaa\xc3\xa8\xc3\xa8"};
+    title_of(accent, 1, "", out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("aaaaaaaaaaaaaaaaaaaaaaaaaaa\xe2\x80\xa6"));
+    // A small room keeps space for the ellipsis and the end of the string.
+    char small[8];
+    title_of(plain, 1, "", small, sizeof small);
+    CHECK_STR(str_from_cstr(small), S("fix \xe2\x80\xa6"));
+    char tiny[5];
+    const char *wide[] = {"\xc3\xa8x"};
+    title_of(wide, 1, "", tiny, sizeof tiny);
+    CHECK_STR(str_from_cstr(tiny), S("\xe2\x80\xa6"));
+    // No room for a character at all, on text that does not start with one.
+    char least[4];
+    const char *broken[] = {"\x80x"};
+    title_of(broken, 1, "", least, sizeof least);
+    CHECK_STR(str_from_cstr(least), S("\xe2\x80\xa6"));
+}
+
 TEST(threads_states) {
     ThreadState s;
     for (u32 i = 0; i < THREAD_STATE_COUNT; i++) {
@@ -358,6 +412,9 @@ TEST(worktree_add_check_remove) {
     git_ok(arena, paths[0], (const char *const[]){"commit", "--quiet", "-am", "t0", NULL});
     const char *unsafe = worktree_unsafe(arena, paths[0], "main");
     CHECK(unsafe && strstr(unsafe, "neither"));
+    // A base that git would read as an option ("--all" counts no commit) is never safe.
+    CHECK(worktree_unsafe(arena, paths[0], "--all") != NULL);
+    CHECK(worktree_unsafe(arena, paths[0], "") != NULL);
     CHECK(!worktree_remove(arena, top, paths[1], &why)); // git refuses too
     git_ok(arena, top, (const char *const[]){"merge", "--quiet", "--ff-only", "wye/t0", NULL});
     CHECK(worktree_unsafe(arena, paths[0], "main") == NULL);
@@ -428,6 +485,11 @@ TEST(command_runs_and_collects) {
     // Past its time it is killed, with what it started.
     spec = (CommandSpec){.command = "sleep 30 & sleep 30", .cwd = dir, .timeout_ms = 200};
     u64 start = os_now_ns();
+    CHECK_EQ(run_cmd(&spec, arena, &out), -1);
+    CHECK(os_now_ns() - start < 5000000000ull);
+    // Also when it wrote nowhere: its output closed at once, and it still runs.
+    spec = (CommandSpec){.command = "exec sleep 30 >/dev/null 2>&1", .cwd = dir, .timeout_ms = 200};
+    start = os_now_ns();
     CHECK_EQ(run_cmd(&spec, arena, &out), -1);
     CHECK(os_now_ns() - start < 5000000000ull);
     // A folder that is not there.
@@ -677,5 +739,43 @@ TEST(control_server_and_client) {
     call_thread(&none);
     CHECK(!none.ok && none.code == -1);
     rm_tree(dir);
+    arena_free(arena);
+}
+
+// In a shared /tmp anybody can make the folder first: one that is not this user's own private
+// folder is not where a socket goes, nor where one is looked for.
+TEST(control_socket_folder_has_to_be_private) {
+    Arena *arena = arena_new(0);
+    char base[] = "/tmp/wye_ctl_XXXXXX", other[] = "/tmp/wye_ctl_other_XXXXXX";
+    CHECK(mkdtemp(base) != NULL && mkdtemp(other) != NULL);
+    char *was_run = getenv("XDG_RUNTIME_DIR") ? strdup(getenv("XDG_RUNTIME_DIR")) : NULL;
+    setenv("XDG_RUNTIME_DIR", base, 1);
+    char *dir = str_cstr(arena, str_fmt(arena, "%s/wye-%u", base, (unsigned)getuid()));
+
+    // Not there yet: made private.
+    Str path = control_socket_path(arena, S("/a/project"), true);
+    struct stat st;
+    CHECK(path.len && stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+    // Open to others: put right by the one who makes it, refused by the one who only looks.
+    chmod(dir, 0755);
+    CHECK_EQ(control_socket_path(arena, S("/a/project"), false).len, 0);
+    CHECK(control_socket_path(arena, S("/a/project"), true).len > 0);
+    CHECK(stat(dir, &st) == 0 && (st.st_mode & 0777) == 0700);
+    // A link to somewhere else, as another user would leave.
+    rmdir(dir);
+    CHECK_EQ(symlink(other, dir), 0);
+    CHECK_EQ(control_socket_path(arena, S("/a/project"), true).len, 0);
+    CHECK_EQ(control_socket_path(arena, S("/a/project"), false).len, 0);
+    unlink(dir);
+    // No folder: nothing to find, and nothing wrong.
+    CHECK(control_socket_path(arena, S("/a/project"), false).len > 0);
+
+    if (was_run)
+        setenv("XDG_RUNTIME_DIR", was_run, 1);
+    else
+        unsetenv("XDG_RUNTIME_DIR");
+    free(was_run);
+    rmdir(base);
+    rmdir(other);
     arena_free(arena);
 }

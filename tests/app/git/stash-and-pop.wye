@@ -1,0 +1,20 @@
+# Stash Changes saves what is typed and puts it away, the file goes back to its commit; Pop
+# Stash lists the stashes, and the one chosen comes back and leaves the list.
+project lines
+git
+open a.txt
+---
+text X
+action git-stash
+expect status stashed the changes
+expect line 1 line 01
+expect dirty false
+expect-match git "stash list" ^stash@\{0\}: WIP on main
+action git-stash-pop
+expect picker Pop a stash…
+expect picker.items 1
+key enter
+expect status applied and dropped the stash
+expect line 1 Xline 01
+expect git "stash list"
+quit

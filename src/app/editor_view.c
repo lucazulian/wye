@@ -2,6 +2,8 @@
 // mouse input into editor commands.
 #include "app/app.h"
 
+#include "workspace/spell.h"
+
 #include "base/utf8.h"
 
 #include "base/arena.h"
@@ -34,6 +36,71 @@ static void shell_word(char *out, usize cap, Str s) {
     out[n] = 0;
 }
 
+// A value inside a JSON string: quotes, backslashes and control characters escaped.
+static void json_word(char *out, usize cap, Str s) {
+    usize n = 0;
+    for (usize i = 0; i < s.len && n + 7 < cap; i++) {
+        u8 c = (u8)s.ptr[i];
+        if (c == '"' || c == '\\')
+            out[n++] = '\\', out[n++] = (char)c;
+        else if (c < 0x20)
+            n += (usize)snprintf(out + n, cap - n, "\\u%04x", c);
+        else
+            out[n++] = (char)c;
+    }
+    out[n] = 0;
+}
+
+// Fills a template's {name}, {parent}, {file}, {path} and {dir}, each made a shell word or a
+// JSON string's inside. {junit} is left for the run, which gives every run a file of its own.
+static void fill(char *out, usize cap, Str tmpl, const char *const values[5], bool json) {
+    static const char *const keys[5] = {"{name}", "{parent}", "{file}", "{path}", "{dir}"};
+    usize n = 0;
+    for (usize k = 0; k < tmpl.len && n + 1 < cap;) {
+        Str rest = str_sub(tmpl, k, tmpl.len);
+        int key = -1;
+        for (int i = 0; i < 5 && key < 0; i++)
+            if (str_starts_with(rest, str_from_cstr(keys[i]))) key = i;
+        if (key < 0) {
+            out[n++] = tmpl.ptr[k++];
+            continue;
+        }
+        char word[1200];
+        if (json)
+            json_word(word, sizeof word, str_from_cstr(values[key]));
+        else
+            shell_word(word, sizeof word, str_from_cstr(values[key]));
+        n += (usize)snprintf(out + n, cap - n, "%s", word);
+        n = MIN(n, cap - 1);
+        k += strlen(keys[key]);
+    }
+    out[n] = 0;
+}
+
+void eview_fill_run(const Runnable *f, const char *path, ViewRun *v) {
+    memset(v, 0, sizeof *v);
+    const char *slash = strrchr(path, '/');
+    char dir[1024];
+    snprintf(dir, sizeof dir, "%.*s", slash ? (int)(slash - path) : 0, path);
+    char name[96], parent[96];
+    snprintf(name, sizeof name, "%.*s", (int)MIN(f->name.len, 95), f->name.ptr);
+    snprintf(parent, sizeof parent, "%.*s", (int)MIN(f->parent.len, 95), f->parent.ptr);
+    const char *values[5] = {name, parent, slash ? slash + 1 : path, path, dir};
+    v->row = f->row;
+    memcpy(v->name, name, sizeof name);
+    memcpy(v->parent, parent, sizeof parent);
+    v->results = (u8)test_format_named(f->results);
+    fill(v->command, sizeof v->command, f->command, values, false);
+    if (f->debug.len) fill(v->debug, sizeof v->debug, f->debug, values, true);
+    // The file make reads anyway needs no -f.
+    static const char *const usual[] = {"make -f GNUmakefile ", "make -f makefile ",
+                                        "make -f Makefile "};
+    for (usize u = 0; u < ARRAY_LEN(usual); u++)
+        if (!strncmp(v->command, usual[u], strlen(usual[u])))
+            memmove(v->command + 5, v->command + strlen(usual[u]),
+                    strlen(v->command + strlen(usual[u])) + 1);
+}
+
 // Brings view->runs up to date with the syntax tree.
 static void refresh_runs(EditorView *view) {
     Syntax *syn = view->syntax;
@@ -50,41 +117,8 @@ static void refresh_runs(EditorView *view) {
     syntax_runnables(syn, scratch.arena, &found);
     view->runs = realloc(view->runs, MAX(found.len, 1) * sizeof *view->runs);
     ASSERT(view->runs);
-    const char *path = view->od->path, *slash = strrchr(path, '/');
-    char file[400];
-    shell_word(file, sizeof file, str_from_cstr(slash ? slash + 1 : path));
-    for (usize i = 0; i < found.len; i++) {
-        ViewRun *v = &view->runs[i];
-        Runnable *f = &found.items[i];
-        v->row = f->row;
-        snprintf(v->name, sizeof v->name, "%.*s", (int)MIN(f->name.len, 95), f->name.ptr);
-        char name[300];
-        shell_word(name, sizeof name, f->name);
-        // {name} and {file} in the template.
-        usize n = 0;
-        for (usize k = 0; k < f->command.len && n + 1 < sizeof v->command;) {
-            Str rest = str_sub(f->command, k, f->command.len);
-            const char *put = NULL;
-            if (str_starts_with(rest, S("{name}")))
-                put = name, k += 6;
-            else if (str_starts_with(rest, S("{file}")))
-                put = file, k += 6;
-            if (put) {
-                n += (usize)snprintf(v->command + n, sizeof v->command - n, "%s", put);
-                n = MIN(n, sizeof v->command - 1);
-            } else {
-                v->command[n++] = f->command.ptr[k++];
-            }
-        }
-        v->command[n] = 0;
-        // The file make reads anyway needs no -f.
-        static const char *const usual[] = {"make -f GNUmakefile ", "make -f makefile ",
-                                            "make -f Makefile "};
-        for (usize u = 0; u < ARRAY_LEN(usual); u++)
-            if (!strncmp(v->command, usual[u], strlen(usual[u])))
-                memmove(v->command + 5, v->command + strlen(usual[u]),
-                        strlen(v->command + strlen(usual[u])) + 1);
-    }
+    for (usize i = 0; i < found.len; i++)
+        eview_fill_run(&found.items[i], view->od->path, &view->runs[i]);
     view->run_count = (u32)found.len;
     array_free(&found);
     scratch_end(scratch);
@@ -106,6 +140,12 @@ static const ViewRun *run_of_row(const EditorView *view, u32 row) {
 static RectF run_button(RectF line, f32 scale) {
     f32 side = roundf(MIN(14 * scale, line.h));
     return (RectF){line.x + roundf(5 * scale), line.y + roundf((line.h - side) * 0.5f), side, side};
+}
+
+const ViewRun *eview_run_on_row(EditorView *view, u32 row) {
+    // Hidden from the gutter by the settings, a runnable still runs from the menus.
+    refresh_runs(view);
+    return run_of_row(view, row);
 }
 
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale) {
@@ -629,9 +669,13 @@ static void draw_header(EditorView *view, Renderer *r, FontSet *fonts, const Dis
         return;
     }
     gfx_rect(r, (RectF){area.x, y, area.w, fm.line_height}, g_theme.panel);
-    f32 x = draw_text(r, fonts, str_from_cstr(od->path ? od->path + view->path_skip : ""),
-                      area.x + roundf(10 * scale), y + fm.baseline, g_theme.text, area.x,
-                      area.x + area.w);
+    // Relative to the project when the file is in it; a file elsewhere (a definition in a
+    // system header) may be shorter than the project's own path, and is named whole.
+    const char *shown = od->path ? od->path : "";
+    u32 skip = view->path_skip;
+    if (skip && strlen(shown) > skip && shown[skip - 1] == '/') shown += skip;
+    f32 x = draw_text(r, fonts, str_from_cstr(shown), area.x + roundf(10 * scale), y + fm.baseline,
+                      g_theme.text, area.x, area.x + area.w);
     if (doc_is_dirty(od->doc))
         draw_text(r, fonts, S("  *"), x, y + fm.baseline, g_theme.warn, area.x, area.x + area.w);
 }
@@ -850,6 +894,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             array_push(&carets, c);
         }
     }
+    // The other uses of the name at the cursor, from the language server.
+    u32 nuses = 0;
+    const MarkRange *uses = view->focused ? lspx_highlights(view->od, &nuses) : NULL;
+    for (u32 i = 0; i < nuses; i++) {
+        u32 s = buf_anchor_offset(buf, uses[i].start), e = buf_anchor_offset(buf, uses[i].end);
+        if (e <= vis_start || s >= vis_end || e <= s) continue;
+        Span sp = {s, e, color_alpha(g_theme.selection, 0.5f)};
+        array_push(&spans, sp);
+    }
     for (usize i = 0; view->od && i < view->od->marks.len; i++) {
         MarkRange mr = view->od->marks.items[i];
         u32 s = buf_anchor_offset(buf, mr.start), e = buf_anchor_offset(buf, mr.end);
@@ -1009,7 +1062,11 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (g_look.gutter_runnables && !(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) &&
             !row->fold_marker && od == view->od && run_of_row(view, line)) {
             RectF b = run_button((RectF){area.x, y, area.w, m.line_height}, scale);
-            Color c = g_theme.dim;
+            // Green or red once the last run said how its tests went.
+            TestMark verdict = tests_mark(view->od->path, run_of_row(view, line));
+            Color c = verdict == TEST_MARK_FAILED   ? g_theme.bad
+                      : verdict == TEST_MARK_PASSED ? g_theme.good
+                                                    : g_theme.dim;
             // A triangle made of bars that get shorter, like the debugger's arrow.
             f32 h = roundf(b.h * 0.72f), w = roundf(h * 0.8f);
             f32 x0 = b.x + roundf((b.w - w) * 0.5f), y0 = b.y + roundf((b.h - h) * 0.5f);
@@ -1074,8 +1131,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (g_look.show_whitespace != WHITESPACE_NONE &&
             (!excerpts || row_source(view, row, &ws_od, &ws_line, &ws_kind)))
             draw_whitespace(r, fonts, row, &g, ws_sels, ws_nsels, buf_len(buf));
-        if (view->note[0] && view->focused && row->buffer_row == view->note_row && row->line_end)
+        bool noted = view->note[0] && view->focused && row->buffer_row == view->note_row;
+        if (noted && row->line_end)
             draw_text(r, fonts, str_from_cstr(view->note), col_x(&g, row->width + 4), g.baseline,
+                      g_theme.dim, g.clip_l, g.clip_r);
+        // A server's notes about the line (code lenses), where blame says nothing.
+        const char *lens =
+            !noted && row->line_end && !excerpts ? lspx_lens(view->od, row->buffer_row) : NULL;
+        if (lens)
+            draw_text(r, fonts, str_from_cstr(lens), col_x(&g, row->width + 4), g.baseline,
                       g_theme.dim, g.clip_l, g.clip_r);
         if (row->fold_marker) {
             f32 x = col_x(&g, row->width + 1);
@@ -1098,6 +1162,26 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             if (x1 > x0)
                 gfx_rect(r, (RectF){x0, ROW_Y(k) + m.line_height - thick, x1 - x0, thick},
                          severity_color(diags[i].severity));
+        }
+    }
+    // Misspelled words: a dotted line under them.
+    if (nrows) {
+        SpellWord *miss;
+        u32 typing = view->focused ? sel_head(primary) : UINT32_MAX;
+        u32 nmiss = spell_marks(view, buf_text(buf), vis_start, MIN(vis_end, buf_len(buf)),
+                                styles.bytes && styles.end > styles.start ? styles.bytes : NULL,
+                                typing, scratch.arena, &miss);
+        f32 dot = MAX(1, roundf(1.5f * scale));
+        for (u32 i = 0; i < nmiss; i++) {
+            for (u32 k = 0; k < nrows; k++) {
+                u32 c0, c1;
+                if (!row_span(&drows[k], miss[i].start, miss[i].end, &c0, &c1)) continue;
+                f32 x0 = MAX(col_x(&g, c0), g.clip_l), x1 = MIN(col_x(&g, c1), g.clip_r);
+                for (f32 x = x0; x < x1; x += dot * 3)
+                    gfx_rect(r,
+                             (RectF){x, ROW_Y(k) + m.line_height - dot, MIN(dot * 2, x1 - x), dot},
+                             g_theme.diagnostic_info);
+            }
         }
     }
     f32 caret_w = MAX(1, roundf(g_look.cursor_width * scale));

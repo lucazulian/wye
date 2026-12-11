@@ -227,6 +227,50 @@ void voice_settings_parse(const JsonValue *o, VoiceSettings *out) {
     if (out->error[0]) out->enabled = false;
 }
 
+static void write_key_str(JsonWriter *w, const char *key, const char *value) {
+    json_key(w, key);
+    json_write_str(w, str_from_cstr(value));
+}
+
+void voice_settings_write(JsonWriter *w, const VoiceSettings *s) {
+    json_key(w, "enabled");
+    json_write_bool(w, s->enabled);
+    write_key_str(w, "engine", s->engine == VOICE_ENGINE_API ? "api" : "whisper");
+    write_key_str(w, "model", s->model);
+    write_key_str(w, "language", s->language);
+    json_key(w, "models");
+    json_begin_object(w);
+    for (u32 i = 0; i < s->language_model_count; i++)
+        write_key_str(w, s->language_models[i].language, s->language_models[i].model);
+    json_end_object(w);
+    json_key(w, "download");
+    json_write_bool(w, s->download);
+    write_key_str(w, "server_path", s->server_path);
+    write_key_str(w, "model_path", s->model_path);
+    write_key_str(w, "api_url", s->api_url);
+    write_key_str(w, "api_model", s->api_model);
+    write_key_str(w, "api_key_env", s->api_key_env);
+    json_key(w, "silence_ms");
+    json_write_int(w, s->silence_ms);
+    json_key(w, "max_seconds");
+    json_write_int(w, s->max_seconds);
+    static const char *const fallbacks[] = {"palette", "agent", "none"};
+    write_key_str(w, "fallback", fallbacks[s->fallback < 3 ? s->fallback : 0]);
+    json_key(w, "vocabulary");
+    json_write_bool(w, s->vocabulary);
+    write_key_str(w, "microphone", s->microphone);
+    // A phrase is kept normalised, without the "{text}" that ends it.
+    json_key(w, "commands");
+    json_begin_object(w);
+    for (u32 i = 0; i < s->phrase_count; i++) {
+        char phrase[256];
+        snprintf(phrase, sizeof phrase, "%s%s", s->phrases[i].phrase,
+                 s->phrases[i].has_text ? " {text}" : "");
+        write_key_str(w, phrase, s->phrases[i].action);
+    }
+    json_end_object(w);
+}
+
 void voice_settings_free(VoiceSettings *s) {
     for (u32 i = 0; i < s->phrase_count; i++) {
         free(s->phrases[i].phrase);

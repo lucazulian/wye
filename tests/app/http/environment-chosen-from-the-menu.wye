@@ -1,0 +1,19 @@
+# Run > HTTP Environment… lists the environments of http-client.env.json; the one chosen gives
+# the variables of the next request.
+project http
+model
+open api.http
+settings {"http_client": {"environment": "dev"}}
+---
+action http-choose-environment
+expect picker.items 3
+expect picker.item 1 No environment
+expect picker.item 2 dev
+expect picker.item 3 prod
+text prod
+key enter
+expect-match status environment prod
+click text 4:1
+key cmd-enter
+expect-match http.response X-Who: grace
+quit

@@ -11,6 +11,7 @@
 #include "text/patch.h"
 
 #include <stdlib.h>
+#include <unistd.h>
 
 typedef struct Fixture {
     LspManager *mgr;
@@ -169,7 +170,7 @@ TEST(lsp_requests) {
     Fixture *f = setup("--utf16", S("日 alpha(BAD) MACRO\n🙂 alpha MACRO\n"));
     WAIT_FOR(f, lsp_doc_ready(f->doc));
     CHECK(lsp_doc_can(f->doc, "hoverProvider"));
-    CHECK(!lsp_doc_can(f->doc, "codeLensProvider"));
+    CHECK(!lsp_doc_can(f->doc, "declarationProvider"));
     CHECK(lsp_doc_trigger(f->doc, "completionProvider", '.'));
     CHECK(!lsp_doc_trigger(f->doc, "completionProvider", 'x'));
 
@@ -540,5 +541,284 @@ TEST(lsp_markup_kinds) {
     CHECK(md);
     CHECK_STR(lsp_parse_markup_rich(NULL, a, &md), S(""));
     CHECK(!md);
+    arena_free(a);
+}
+
+// The requests beyond the first ones: highlights, lenses, links, folds, selection ranges,
+// prepared renames, hierarchies, and formatting a range or as one types.
+TEST(lsp_more_requests) {
+    Fixture *f =
+        setup("--utf16", S("int helper(int a);   \nint main(void) {\n  return helper(1);  \n"
+                           "}\n// LINK Base Derived\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    Str text = rope_to_str(buf_text(f->buf), f->arena);
+    u32 helper = (u32)str_find(text, S("helper")) + 2;
+
+    LspRange *r;
+    ASK(f,
+        lsp_request_at(f->doc, "textDocument/documentHighlight", helper, NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_highlights(&f->reply, f->arena, &r), 2);
+    CHECK_STR(str_sub(text, r[1].start, r[1].end), S("helper"));
+    CHECK_EQ(r[0].kind, 2);
+
+    LspLens *lens;
+    ASK(f, lsp_request_doc(f->doc, "textDocument/codeLens", NO_EXTRA, on_reply, f, 0));
+    u32 n = lsp_parse_lenses(&f->reply, f->arena, &lens);
+    CHECK_EQ(n, 3);
+    CHECK_EQ(lens[0].title.len, 0); // to be resolved
+    CHECK_EQ(lens[1].offset, (u32)str_find(text, S("int a")));
+    Arena *keep = f->kept;
+    f->kept = NULL;
+    ASK(f, lsp_request_value(f->doc, "codeLens/resolve", lens[0].raw, on_reply, f, 0));
+    arena_free(keep);
+    CHECK_STR(json_str(json_path(f->reply.result, "command.title"), S("")), S("1 reference"));
+
+    LspLink *links;
+    ASK(f, lsp_request_doc(f->doc, "textDocument/documentLink", NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_links(&f->reply, f->arena, &links), 1);
+    CHECK_STR(links[0].target, S("file:///tmp/two.c"));
+    CHECK_STR(str_sub(text, links[0].start, links[0].end), S("LINK"));
+
+    LspFold *folds;
+    ASK(f, lsp_request_doc(f->doc, "textDocument/foldingRange", NO_EXTRA, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_folds(f->reply.result, f->arena, &folds), 1);
+    CHECK(folds[0].start_row == 1 && folds[0].end_row == 3);
+
+    Arena *pa = f->arena;
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    json_begin_array(&w);
+    json_begin_object(&w);
+    json_key(&w, "line");
+    json_write_int(&w, 2);
+    json_key(&w, "character");
+    json_write_int(&w, 11);
+    json_end_object(&w);
+    json_end_array(&w);
+    Str positions = str_dup(pa, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    ASK(f, lsp_request_doc(f->doc, "textDocument/selectionRange",
+                           (LspExtra){"positions", positions}, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_selection_ranges(&f->reply, f->arena, &r), 3);
+    CHECK_STR(str_sub(text, r[0].start, r[0].end), S("helper"));
+    CHECK_STR(str_sub(text, r[1].start, r[1].end), S("  return helper(1);  "));
+    CHECK(r[2].start == 0 && r[2].end == text.len);
+
+    LspPrepared prep;
+    ASK(f, lsp_request_at(f->doc, "textDocument/prepareRename", helper, NO_EXTRA, on_reply, f, 0));
+    CHECK(lsp_parse_prepare_rename(&f->reply, f->arena, &prep));
+    CHECK_STR(prep.placeholder, S("helper"));
+    CHECK_STR(str_sub(text, prep.start, prep.end), S("helper"));
+    ASK(f, lsp_request_at(f->doc, "textDocument/prepareRename", 1, NO_EXTRA, on_reply, f, 0));
+    CHECK(!lsp_parse_prepare_rename(&f->reply, f->arena, &prep)); // "int"
+
+    LspHierarchyItem *items;
+    ASK(f, lsp_request_at(f->doc, "textDocument/prepareCallHierarchy", helper, NO_EXTRA, on_reply,
+                          f, 0));
+    CHECK_EQ(lsp_parse_hierarchy(f->doc, f->reply.result, NULL, f->arena, &items), 1);
+    CHECK_STR(items[0].name, S("helper"));
+    keep = f->kept;
+    f->kept = NULL;
+    const JsonValue *item = items[0].raw;
+    ByteBuf ib = {0};
+    JsonWriter iw = json_writer(&ib);
+    json_write_value(&iw, item);
+    Str item_json = str_dup(pa, (Str){(const char *)ib.items, ib.len});
+    array_free(&ib);
+    arena_free(keep);
+    JsonValue *params = json_parse(pa, str_fmt(pa, "{\"item\":%.*s}", STR_ARG(item_json)), NULL);
+    ASK(f, lsp_request_value(f->doc, "callHierarchy/incomingCalls", params, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_hierarchy(f->doc, f->reply.result, "from", f->arena, &items), 1);
+    CHECK_STR(items[0].name, S("main"));
+    CHECK_EQ(items[0].start.row, 1);
+    CHECK_STR(items[0].path, S("/tmp/a b.c"));
+    ASK(f, lsp_request_value(f->doc, "typeHierarchy/supertypes", params, on_reply, f, 0));
+    CHECK_EQ(lsp_parse_hierarchy(f->doc, f->reply.result, NULL, f->arena, &items), 1);
+    CHECK_STR(items[0].name, S("Base"));
+
+    // The trailing spaces of the first line only, then of the line typed on.
+    u32 line2 = (u32)str_find(text, S("  return"));
+    Str options = S("{\"tabSize\":4,\"insertSpaces\":true}");
+    ASK(f,
+        lsp_request_range(f->doc, "textDocument/rangeFormatting", 0, (u32)str_find(text, S("\n")),
+                          (LspExtra){"options", options}, on_reply, f, 0));
+    LspTextEdit *edits;
+    CHECK(lsp_parse_text_edits(f->reply.result, false, f->arena, &edits, &n));
+    CHECK_EQ(n, 1);
+    CHECK_EQ(edits[0].start.row, 0);
+    ASK(f, lsp_request_on_type(f->doc, line2 + 18, ';', options, on_reply, f, 0));
+    CHECK(lsp_parse_text_edits(f->reply.result, false, f->arena, &edits, &n));
+    CHECK_EQ(n, 1);
+    CHECK_EQ(edits[0].start.row, 2);
+    teardown(f);
+}
+
+static Str server_log(Fixture *f) {
+    ASK(f, lsp_request_doc(f->doc, "fake/log", NO_EXTRA, on_reply, f, 0));
+    return json_str(json_get(f->reply.result, "log"), S("?"));
+}
+
+// Servers hear about the files that change on disk when they asked to, and take part in
+// renames.
+TEST(lsp_files_of_the_project) {
+    Fixture *f = setup("--utf8", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    server_text(f); // the registration has arrived by the time this is answered
+    LspFileChange changes[] = {{S("/tmp/x/new.c"), LSP_FILE_CREATED},
+                               {S("/tmp/notes.txt"), LSP_FILE_CHANGED},
+                               {S("/tmp/.git/index.c"), LSP_FILE_CHANGED},
+                               {S("/tmp/y.h"), LSP_FILE_CHANGED},
+                               {S("/tmp/z.h"), LSP_FILE_DELETED}};
+    lsp_files_changed(f->mgr, changes, ARRAY_LEN(changes));
+    lsp_files_changed(f->mgr, changes + 1, 1); // nothing they watch: not sent at all
+    Str log = server_log(f);
+    CHECK_STR(log, S("didChangeWatchedFiles {\"changes\":[{\"uri\":\"file:///tmp/x/new.c\","
+                     "\"type\":1},{\"uri\":\"file:///tmp/z.h\",\"type\":3}]}\n"));
+    // A rename: the edits first, from every server that wants to see it, then the news.
+    CHECK_EQ(
+        lsp_will_rename_files(f->mgr, S("/tmp/notes.txt"), S("/tmp/n.txt"), false, on_reply, f, 0),
+        0);
+    ASK(f, lsp_will_rename_files(f->mgr, S("/tmp/a b.c"), S("/tmp/c.c"), false, on_reply, f, 0));
+    LspWorkspaceEdit we;
+    CHECK(lsp_parse_workspace_edit(f->reply.result, true, f->arena, &we));
+    CHECK_EQ(we.count, 1);
+    CHECK_STR(we.files[0].edits[0].text, S("// moved to file:///tmp/c.c\n"));
+    lsp_did_rename_files(f->mgr, S("/tmp/a b.c"), S("/tmp/c.c"), false);
+    log = server_log(f);
+    CHECK(str_ends_with(log, S("didRenameFiles {\"files\":[{\"oldUri\":\"file:///tmp/a%20b.c\","
+                               "\"newUri\":\"file:///tmp/c.c\"}]}\n")));
+    teardown(f);
+}
+
+TEST(lsp_glob_patterns) {
+    CHECK(lsp_glob_match(S("**/*.c"), S("/tmp/a/b.c")));
+    CHECK(lsp_glob_match(S("**/*.c"), S("b.c")));
+    CHECK(!lsp_glob_match(S("*.c"), S("a/b.c")));
+    CHECK(lsp_glob_match(S("*.c"), S("b.c")));
+    CHECK(lsp_glob_match(S("src/**"), S("src/a/b/c")));
+    CHECK(lsp_glob_match(S("**/*.{ts,tsx}"), S("x/y.tsx")));
+    CHECK(!lsp_glob_match(S("**/*.{ts,tsx}"), S("x/y.js")));
+    CHECK(lsp_glob_match(S("file[0-9].?s"), S("file7.js")));
+    CHECK(!lsp_glob_match(S("file[!0-9].js"), S("file7.js")));
+    CHECK(!lsp_glob_match(S("a?c"), S("a/c")));
+    CHECK(lsp_glob_match(S("**/Cargo.toml"), S("/w/crates/x/Cargo.toml")));
+    CHECK(!lsp_glob_match(S("{a,b"), S("a")));
+    // Patterns that would take long give up instead.
+    CHECK(!lsp_glob_match(S("**/**/**/**/**/**/**/**/**/**/x"),
+                          S("/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/a/y")));
+}
+
+static Fixture *setup_config(Str config, const char *path, Str text) {
+    Fixture *f = calloc(1, sizeof *f);
+    f->arena = arena_new(0);
+    f->pool = pool_new(1);
+    f->mgr = lsp_new((LspHost){.user = f, .message = on_message, .apply_edit = on_apply}, "/tmp",
+                     NULL, f->pool);
+    CHECK(lsp_configure(f->mgr, json_parse(f->arena, config, NULL)));
+    f->buf = buf_new(1, text);
+    f->doc = lsp_doc_open(f->mgr, S("c"), path, f->buf);
+    CHECK(f->doc != NULL);
+    return f;
+}
+
+// Three servers for one file: the language's own offers only hover; one more is asked first
+// for hover; the third answers what the others lack. Problems come from all three.
+TEST(lsp_several_servers) {
+    Arena *a = arena_new(0);
+    Str config = str_fmt(a,
+                         "{\"c\":{\"command\":[\"%s\",\"--utf8\",\"--bare\",\"--tag\",\"own \"],"
+                         "\"additional_servers\":["
+                         "{\"command\":[\"%s\",\"--utf8\",\"--tag\",\"ruff "
+                         "\"],\"features\":[\"hover\",\"nonsense\"]},"
+                         "{\"command\":[\"%s\",\"--utf16\",\"--tag\",\"third \"]},"
+                         "{\"command\":[]},{\"enabled\":false,\"command\":[\"%s\"]}]}}",
+                         WYE_FAKE_LSP, WYE_FAKE_LSP, WYE_FAKE_LSP, WYE_FAKE_LSP);
+    Fixture *f = setup_config(config, "/tmp/several.c", S("日 alpha BAD\nalpha\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    u32 errors, warnings;
+    WAIT_FOR(f, (lsp_diagnostic_counts(f->doc, &errors, &warnings), errors == 3));
+    LspDiagnostic *d;
+    CHECK_EQ(lsp_diagnostics(f->doc, f->arena, &d), 3);
+    Str all = S("");
+    for (u32 i = 0; i < 3; i++) all = str_fmt(a, "%.*s|%.*s", STR_ARG(all), STR_ARG(d[i].message));
+    CHECK(str_find(all, S("own this")) != STR_NPOS && str_find(all, S("ruff this")) != STR_NPOS &&
+          str_find(all, S("third this")) != STR_NPOS);
+    // Every server's copy of the text follows the edits, in its own encoding.
+    buf_edit(f->buf, 0, 0, S("🙂 "));
+    WAIT_FOR(f, lsp_doc_can(f->doc, "referencesProvider"));
+    // Hover: the server asked first for it, not the language's own.
+    ASK(f, lsp_request_at(f->doc, "textDocument/hover", 9, NO_EXTRA, on_reply, f, 0));
+    CHECK_STR(lsp_parse_markup(json_get(f->reply.result, "contents"), f->arena),
+              S("ruff word alpha"));
+    CHECK(f->reply.doc != f->doc && lsp_doc_primary(f->reply.doc) == f->doc);
+    // References: neither of the first two offers them; the third does, in UTF-16.
+    ASK(f, lsp_request_at(f->doc, "textDocument/references", 9, NO_EXTRA, on_reply, f, 0));
+    LspDoc *third = f->reply.doc;
+    CHECK(third != f->doc && !lsp_doc_utf8(third));
+    LspLocation *loc;
+    CHECK_EQ(lsp_parse_locations(third, f->reply.result, f->arena, &loc), 2);
+    CHECK_EQ(lsp_pos_offset(buf_text(f->buf), loc[0].start), 9);
+    ASK(f, lsp_request_doc(third, "fake/text", NO_EXTRA, on_reply, f, 0));
+    CHECK_STR(json_str(json_get(f->reply.result, "text"), S("?")),
+              rope_to_str(buf_text(f->buf), f->arena));
+    CHECK(lsp_doc_can(f->doc, "codeLensProvider") && !lsp_doc_can(f->doc, "declarationProvider"));
+    CHECK(lsp_doc_trigger(f->doc, "completionProvider", '.'));
+    CHECK_STR(lsp_doc_status(f->doc, a), S("fake_lsp + fake_lsp + fake_lsp"));
+    // A request that went to another server is cancelled through the file's document.
+    u32 before = f->replies;
+    lsp_cancel(f->doc, lsp_request_at(f->doc, "textDocument/hover", 9, NO_EXTRA, on_reply, f, 0));
+    server_text(f);
+    CHECK_EQ(f->replies, before + 1);
+    teardown(f);
+    arena_free(a);
+}
+
+// Folders added to the project: a server that does not take workspace folders gets an
+// instance of its own in the folder; one that does hears of the change and keeps the file.
+TEST(lsp_added_folders) {
+    Arena *a = arena_new(0);
+    char dir[] = "/tmp/wye-folder-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    const char *folders[] = {dir};
+    char *inside = str_cstr(a, str_fmt(a, "%s/b.c", dir));
+
+    Fixture *f = setup_config(str_fmt(a, "{\"c\":{\"command\":[\"%s\",\"--utf8\"]}}", WYE_FAKE_LSP),
+                              "/tmp/main.c", S("int a;\n"));
+    lsp_set_folders(f->mgr, folders, 1);
+    f->buf2 = buf_new(1, S("int b;\n"));
+    f->doc2 = lsp_doc_open(f->mgr, S("c"), inside, f->buf2);
+    CHECK(f->doc2 != NULL);
+    WAIT_FOR(f, lsp_doc_ready(f->doc) && lsp_doc_ready(f->doc2));
+    LspServerInfo *info;
+    CHECK_EQ(lsp_servers(f->mgr, a, &info), 2);
+    ASK(f, lsp_request_doc(f->doc2, "fake/root", NO_EXTRA, on_reply, f, 0));
+    CHECK_STR(json_str(json_get(f->reply.result, "root"), S("")),
+              lsp_path_to_uri(a, str_from_cstr(dir)));
+    ASK(f, lsp_request_doc(f->doc, "fake/root", NO_EXTRA, on_reply, f, 0));
+    const JsonValue *listed = json_get(f->reply.result, "folders");
+    CHECK(listed && listed->item_count == 2);
+    teardown(f);
+
+    f = setup_config(
+        str_fmt(a, "{\"c\":{\"command\":[\"%s\",\"--utf8\",\"--folders\"]}}", WYE_FAKE_LSP),
+        "/tmp/main.c", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    lsp_set_folders(f->mgr, folders, 1);
+    lsp_set_folders(f->mgr, folders, 1); // nothing changed: nothing sent
+    f->buf2 = buf_new(1, S("int b;\n"));
+    f->doc2 = lsp_doc_open(f->mgr, S("c"), inside, f->buf2);
+    WAIT_FOR(f, lsp_doc_ready(f->doc2));
+    CHECK_EQ(lsp_servers(f->mgr, a, &info), 1);
+    lsp_set_folders(f->mgr, NULL, 0);
+    Str log = server_log(f);
+    Str uri = lsp_path_to_uri(a, str_from_cstr(dir));
+    CHECK_STR(log, str_fmt(a,
+                           "didChangeWorkspaceFolders {\"event\":{\"added\":[{\"uri\":\"%.*s\","
+                           "\"name\":\"%s\"}],\"removed\":[]}}\n"
+                           "didChangeWorkspaceFolders {\"event\":{\"added\":[],\"removed\":[{"
+                           "\"uri\":\"%.*s\",\"name\":\"%s\"}]}}\n",
+                           STR_ARG(uri), dir, STR_ARG(uri), dir));
+    teardown(f);
+    rmdir(dir);
     arena_free(a);
 }

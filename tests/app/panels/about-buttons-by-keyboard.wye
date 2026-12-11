@@ -1,0 +1,14 @@
+# Tab moves between the two buttons of the About panel, Enter presses the one chosen: the
+# second copies the version.
+project basic
+open a.txt
+---
+action about
+key tab
+key enter
+expect about closed
+expect status version copied
+action about
+key enter
+expect about closed
+quit

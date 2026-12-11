@@ -3,6 +3,9 @@
 #include "base/pool.h"
 
 #include <stdatomic.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
 
 typedef struct SumJob {
     ThreadPool *pool;
@@ -63,4 +66,65 @@ TEST(pool_free_finishes_queued_jobs) {
     for (int i = 0; i < 500; i++) pool_submit(pool, nop, &ran);
     pool_free(pool);
     CHECK_EQ(atomic_load(&ran), 500);
+}
+
+// A job that keeps the processor busy for about 20 ms of its own time.
+static void spin(void *arg) {
+    UNUSED(arg);
+    struct timespec ts;
+    clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+    u64 start = (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec, now = start;
+    volatile u64 x = 0;
+    while (now - start < 20000000ull) {
+        x += now;
+        clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
+        now = (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+    }
+}
+
+static u64 cpu_of(ThreadPool *pool, const char *name) {
+    PoolCpu parts[POOL_CPU_NAMES];
+    u32 n = pool_cpu(pool, parts, ARRAY_LEN(parts));
+    for (u32 i = 0; i < n; i++)
+        if (!strcmp(parts[i].name, name)) return parts[i].cpu_ns;
+    return 0;
+}
+
+// The processor time of jobs is added up under the name they were given; unnamed ones are
+// "Other".
+TEST(pool_cpu_by_name) {
+    ThreadPool *pool = pool_new(2);
+    CHECK_EQ(cpu_of(pool, "Syntax"), 0);
+    // The workers are asleep by now: a job must wake one.
+    struct timespec nap = {0, 50000000};
+    nanosleep(&nap, NULL);
+    for (int i = 0; i < 3; i++) pool_submit_named(pool, "Syntax", spin, NULL);
+    pool_submit(pool, spin, NULL);
+    pool_wait_idle(pool);
+    CHECK(cpu_of(pool, "Syntax") >= 60000000ull);
+    CHECK(cpu_of(pool, "Other") >= 20000000ull);
+    CHECK(cpu_of(pool, "Other") < 60000000ull);
+    pool_free(pool);
+}
+
+static void nothing(void *arg) {
+    UNUSED(arg);
+}
+
+// More names than places: those that find none are counted under "Other", none lost.
+TEST(pool_cpu_names_past_the_last_place) {
+    static char names[POOL_CPU_NAMES + 8][16];
+    ThreadPool *pool = pool_new(1);
+    for (int i = 0; i < POOL_CPU_NAMES + 8; i++) {
+        snprintf(names[i], sizeof names[i], "job %d", i);
+        pool_submit_named(pool, names[i], i == POOL_CPU_NAMES + 7 ? spin : nothing, NULL);
+    }
+    pool_wait_idle(pool);
+    PoolCpu parts[POOL_CPU_NAMES + 8];
+    u32 n = pool_cpu(pool, parts, ARRAY_LEN(parts));
+    CHECK_EQ(n, POOL_CPU_NAMES);
+    CHECK_STR(str_from_cstr(parts[n - 1].name), S("Other"));
+    CHECK(cpu_of(pool, "Other") >= 20000000ull); // the last job's, which spun
+    CHECK_EQ(cpu_of(pool, "job 40"), 0);
+    pool_free(pool);
 }

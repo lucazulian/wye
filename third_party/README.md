@@ -14,7 +14,7 @@ naming the repository and the exact commit.
 | `tree-sitter-cpp/` | Generated C++ parser, scanner and queries (25 MB) | MIT |
 | `tree-sitter-rust/` | Generated Rust parser, scanner and queries | MIT |
 | `tree-sitter-javascript/` | Generated JavaScript parser, scanner and queries | MIT |
-| `tree-sitter-typescript/` | Generated TypeScript parser, scanner and highlight query | MIT |
+| `tree-sitter-typescript/` | Generated TypeScript and TSX parsers, scanners and highlight query | MIT |
 | `tree-sitter-bash/` | Generated Bash parser, scanner and highlight query | MIT |
 | `tree-sitter-yaml/` | Generated YAML parser, scanner and highlight query | MIT |
 | `tree-sitter-toml/` | Generated TOML parser, scanner and highlight query | MIT |
@@ -35,6 +35,9 @@ naming the repository and the exact commit.
 | `tree-sitter-make/` | Generated Makefile parser and highlight query | MIT |
 | `tree-sitter-cmake/` | Generated CMake parser, scanner and highlight query (`#lua-match?` turned into `#match?`) | MIT |
 | `tree-sitter-css/` | Generated CSS parser, scanner and highlight query | MIT |
+| `tree-sitter-scss/` | Generated SCSS parser, scanner and highlight query (added to CSS's) | MIT |
+| `tree-sitter-less/` | Generated Less parser, scanner and highlight query (added to CSS's), from jimliang/tree-sitter-less | MIT |
+| `tree-sitter-html/` | Generated HTML parser, scanner and its tag table, highlight and injection queries | MIT |
 | `tree-sitter-latex/` | Generated LaTeX parser and scanner (v0.6.0, 44 MB), from the package its authors publish: the repository does not hold the generated parser; Wye has its own queries | MIT |
 | `tree-sitter-awk/` | Generated AWK parser and scanner (v0.7.2); Wye has its own queries | MIT |
 | `tree-sitter-query/` | Generated parser of tree-sitter's query language, the `.scm` files (v0.8.0); Wye has its own queries | Apache 2.0 |

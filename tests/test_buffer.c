@@ -7,6 +7,7 @@
 
 #include <pthread.h>
 #include <stdlib.h>
+#include <string.h>
 
 static bool text_is(const Buffer *b, const char *want) {
     ArenaMark scratch = scratch_begin(NULL);
@@ -392,6 +393,10 @@ TEST(op_codec_roundtrip_and_garbage) {
     CHECK_EQ(buf_apply(b, &bad), APPLY_INVALID); // not UTF-8
     bad.text = "ok";
     bad.text_len = 2;
+    // The last number there is leaves none for the edit after it.
+    bad.id = (OpId){2, UINT32_MAX};
+    CHECK_EQ(buf_apply(b, &bad), APPLY_INVALID);
+    bad.id = (OpId){2, 1};
     bad.start = 500, bad.end = 900; // beyond the text: clamped, not fatal
     CHECK_EQ(buf_apply(b, &bad), APPLY_OK);
     buf_check(b);
@@ -414,4 +419,70 @@ TEST(convergence_random_scripts) {
         converge_run(script, len, i % 3 == 0 ? 5 : 0);
     }
     free(script);
+}
+
+// The estimate of what a buffer holds: its text (visible, hidden by an edit, and as loaded),
+// each operation kept with the text it carries, and each undo and redo step; bookkeeping adds
+// a little, never kilobytes an edit.
+TEST(buffer_memory_counts_text_and_history) {
+    char big[4096];
+    memset(big, 'x', sizeof big);
+    Buffer *b = buf_new(1, (Str){big, sizeof big});
+    usize start = buf_memory(b);
+    // The text as loaded and the visible one.
+    CHECK(start >= 2 * sizeof big && start < 2 * sizeof big + 4096);
+    // One edit of 4 KB: the text and the operation that carries it.
+    buf_edit(b, 5, 5, (Str){big, sizeof big});
+    usize grown = buf_memory(b);
+    CHECK(grown >= start + 2 * sizeof big + sizeof(Operation));
+    CHECK(grown <= start + 2 * sizeof big + 2048);
+    // Deleted text is kept, hidden, for undo and for other replicas.
+    buf_edit(b, 0, buf_len(b), S(""));
+    usize hidden = buf_memory(b);
+    CHECK(hidden >= grown + sizeof(Operation));
+    CHECK(hidden <= grown + 2048);
+    // A hundred edits of 1 KB: the text, and an operation that carries it, each.
+    for (u32 i = 0; i < 100; i++) buf_edit(b, buf_len(b), buf_len(b), (Str){big, 1024});
+    usize many = buf_memory(b);
+    CHECK(many >= hidden + 100 * (2 * 1024 + sizeof(Operation)));
+    CHECK(many <= hidden + 100 * (2 * 1024 + 1024));
+    // Undone, they move to the redo steps and their text is hidden: still held.
+    while (buf_can_undo(b)) buf_undo(b);
+    usize undone = buf_memory(b);
+    CHECK(undone >= many + 100 * sizeof(OpId));
+    CHECK(undone <= many + 100 * 1024);
+    buf_free(b);
+}
+
+// A peer may send an edit that cuts a character in two: the text would stop being UTF-8.
+TEST(buffer_refuses_an_edit_inside_a_character) {
+    Arena *a = arena_new(0);
+    Buffer *b = buf_new(1, S("a\xC3\xA9z")); // a, e acute, z
+    buf_edit(b, 4, 4, S("\xE2\x82\xAC"));    // a euro sign at the end, as an insertion
+    Operation in = {.kind = OP_EDIT, .id = {2, 5}, .start = 2, .end = 2};
+    in.version = version_clone(buf_version(b));
+    in.text = "x";
+    in.text_len = 1;
+    CHECK_EQ(buf_apply(b, &in), APPLY_INVALID); // inserts inside the e acute
+    in.start = 1, in.end = 2;
+    in.text_len = 0;
+    CHECK_EQ(buf_apply(b, &in), APPLY_INVALID); // removes its first byte
+    in.start = 3, in.end = 5;
+    CHECK_EQ(buf_apply(b, &in), APPLY_INVALID); // ends inside the euro sign
+    CHECK_STR(rope_to_str(buf_text(b), a), S("a\xC3\xA9z\xE2\x82\xAC"));
+    in.start = 1, in.end = 3;
+    CHECK_EQ(buf_apply(b, &in), APPLY_OK); // the whole character
+    CHECK_STR(rope_to_str(buf_text(b), a), S("az\xE2\x82\xAC"));
+    // The removed character is still there for an author who had not seen it go.
+    Operation late = {.kind = OP_EDIT, .id = {3, 5}, .start = 2, .end = 2};
+    late.version = version_clone(&in.version);
+    late.text = "y";
+    late.text_len = 1;
+    CHECK_EQ(buf_apply(b, &late), APPLY_INVALID);
+    CHECK_STR(rope_to_str(buf_text(b), a), S("az\xE2\x82\xAC"));
+    buf_check(b);
+    version_free(&in.version);
+    version_free(&late.version);
+    buf_free(b);
+    arena_free(a);
 }

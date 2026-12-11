@@ -48,8 +48,10 @@ Term *term_new(u32 cols, u32 rows, u32 scrollback_lines, TermCallbacks callbacks
 void term_free(Term *t);
 // Output of the child process; sequences and UTF-8 may be split across calls.
 void term_feed(Term *t, const u8 *data, usize len);
-// Keeps content (no reflow) and clamps the cursor. Rows that no longer fit
-// above the cursor move into scrollback and come back when the screen grows.
+// A new width lays the main screen and its scrollback out again (reflow): rows joined by
+// autowrap are one line, cut again at the new width, and the cursor stays on its character.
+// The alternate screen is only cut or extended. Rows that no longer fit above the cursor move
+// into scrollback and come back when the screen grows.
 void term_resize(Term *t, u32 cols, u32 rows);
 u32 term_cols(const Term *t);
 u32 term_rows(const Term *t);
@@ -61,6 +63,9 @@ const TermCell *term_row(const Term *t, i32 row);
 bool term_row_wrapped(const Term *t, i32 row);
 // Lines available above the screen (0 on the alternate screen).
 u32 term_scrollback_count(const Term *t);
+// About how many bytes the terminal holds: both screens and its scrollback, as cells of the
+// present width (a line scrolled off a wider screen keeps its own).
+usize term_memory(const Term *t);
 void term_cursor(const Term *t, u32 *col, u32 *row, bool *visible);
 // DECSCUSR value: 0/1 blinking block, 2 block, 3/4 underline, 5/6 bar.
 u32 term_cursor_shape(const Term *t);
@@ -81,5 +86,23 @@ u64 term_generation(const Term *t);
 // out, trimming trailing blanks per line and joining lines with '\n' (no
 // newline between rows that were soft-wrapped).
 void term_copy_text(const Term *t, i32 row0, u32 col0, i32 row1, u32 col1, ByteBuf *out);
+
+// Searching the screen and the scrollback, from the oldest line down. A match never crosses a
+// real line break, but it does cross rows joined by autowrap. Flags have the values of
+// text/search.h's FIND_ flags.
+enum { TERM_FIND_CASE = 1, TERM_FIND_WORD = 2, TERM_FIND_REGEX = 4 };
+// The first and last cell of a match (inclusive), with term_row's row numbers.
+typedef struct TermMatch {
+    i32 row;
+    u32 col;
+    i32 end_row;
+    u32 end_col;
+} TermMatch;
+typedef Array(TermMatch) TermMatches;
+// Appends up to `max` matches of needle in order to out. Returns false on an invalid regular
+// expression, with *error (may be NULL) a static message; an empty needle matches nothing.
+// ASCII letters only are folded when TERM_FIND_CASE is not set.
+bool term_search(const Term *t, Str needle, u32 flags, u32 max, TermMatches *out,
+                 const char **error);
 
 #endif

@@ -170,7 +170,7 @@ void secure_init(NetSecure *s, bool host, const u8 secret[NET_SECRET_LEN]) {
     memset(s, 0, sizeof *s);
     s->host = host;
     memcpy(s->secret, secret, NET_SECRET_LEN);
-    crypto_random(s->eph_secret, 32);
+    os_random(s->eph_secret, 32);
     x25519_public(s->eph_public, s->eph_secret);
 }
 
@@ -417,16 +417,25 @@ struct NetLink {
     u64 heard_ns, ping_ns;
 };
 
+static void link_put(NetLink *l, const RelayMsg *msg);
+
 NetLink *link_open(const NetLinkConfig *config) {
     NetLink *l = calloc(1, sizeof *l);
     ASSERT(l);
     l->cfg = *config;
-    l->host = strdup(config->host);
+    l->host = strdup(config->host ? config->host : "");
     l->password = strdup(config->password ? config->password : "");
     l->hello.type = RL_HELLO;
     l->hello.role = config->role;
     memcpy(l->hello.room, config->room, NET_ROOM_LEN);
     if (config->role == ROLE_HOST) memcpy(l->hello.bytes, config->claim, 32);
+    if (config->use_fds) {
+        l->ch = channel_open(config->read_fd, config->write_fd, config->wake, config->user);
+        l->step = STEP_HELLO;
+        l->heard_ns = l->ping_ns = os_now_ns();
+        link_put(l, &l->hello);
+        return l;
+    }
     l->connecting = socket_connect(l->host, config->port, 8000, config->wake, config->user);
     if (!l->connecting) {
         l->step = STEP_CLOSED;

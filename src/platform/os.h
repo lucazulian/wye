@@ -26,6 +26,18 @@ bool os_read_file(Arena *arena, const char *path, Str *out);
 // so readers never see a half-written file. Keeps the target's permissions.
 bool os_write_file(const char *path, Str data);
 bool os_remove_file(const char *path);
+// Whether Alt with a key types a character of its own (Option on macOS), so that it cannot
+// also be a terminal's Meta.
+bool os_alt_types_text(void);
+// Whether `path` is a folder of this user alone: a real folder, not a link, owned by the user,
+// closed to everybody else. With `make` it is made when missing, and the user's own is closed
+// to the others. For what is kept under a /tmp that everybody can write to.
+bool os_private_dir(const char *path, bool make);
+// Bytes nobody can guess, from the operating system's generator. Aborts when there is none.
+void os_random(void *out, usize len);
+// The folders fonts are installed in, the person's before the system's. Returns how many.
+#define OS_FONT_DIRS 8
+u32 os_font_dirs(char dirs[OS_FONT_DIRS][512]);
 // Makes an empty private file; path ends in "XXXXXX", which is replaced.
 bool os_temp_file(char *path);
 // True also when it is there already.
@@ -44,5 +56,27 @@ typedef struct OsUsage {
     u64 cpu_ns; // processor time used so far, all threads, user and system
 } OsUsage;
 bool os_process_usage(OsUsage *out);
+
+// The bytes malloc gave a block, at least what was asked: to count what a library allocates.
+usize os_alloc_size(const void *p);
+
+// The processor time this thread has used so far, user and system.
+u64 os_thread_cpu_ns(void);
+
+// The programs this process started, as a person would name them. A name given here wins over
+// the program's own ("Claude Agent" rather than "node"), and a process named here is counted
+// even when it is not this one's child: a server started apart, to outlive a window. A name
+// goes when its process has ended, or with os_child_forget. Safe from any thread.
+void os_child_named(int pid, const char *name);
+void os_child_forget(int pid);
+
+typedef struct OsChildUsage {
+    int pid;
+    char name[48];
+    u64 cpu_ns; // used so far by the process and by every process it started in turn
+    u64 memory; // bytes they hold now: their footprints on macOS, resident elsewhere
+} OsChildUsage;
+// The children of this process and the processes named above, up to cap. Returns how many.
+u32 os_children_usage(OsChildUsage *out, u32 cap);
 
 #endif

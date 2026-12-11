@@ -5,6 +5,7 @@
 // CSI sub-states are folded into one state with an "ignore" flag.
 #include "term/term.h"
 
+#include "base/regex.h"
 #include "base/utf8.h"
 
 #include <stdarg.h>
@@ -1271,16 +1272,163 @@ static void screen_set_rows(Term *t, u32 s, u32 rows, u32 *cy) {
     t->screen[s] = lines;
 }
 
+// Reflow: the main screen and its scrollback laid out again for a new width. Rows joined by
+// autowrap form one logical line, which is cut again at the new width; rows that ended with a
+// real line break stay separate. Lines are rebuilt one at a time into `out`.
+typedef struct Reflow {
+    Line *out;
+    u32 len, cap;
+    u32 cols; // the new width
+    u32 x;    // where the next cell goes in the last row of out
+} Reflow;
+
+static bool cell_pristine(const TermCell *c) {
+    return c->cp == 0 && c->combining[0] == 0 && c->attrs == 0;
+}
+
+static void reflow_row(Reflow *rf) {
+    if (rf->len == rf->cap) {
+        rf->cap = rf->cap ? rf->cap * 2 : 64; // mutate: ignore (any growth that grows will do)
+        rf->out = xrealloc(rf->out, rf->cap, sizeof(Line));
+    }
+    rf->out[rf->len++] = line_new(rf->cols);
+    rf->x = 0;
+}
+
+// Where a logical offset of the line being laid out ended up.
+typedef struct ReflowMark {
+    i64 offset; // in cells of the logical line; negative when not in this line
+    u32 row, col;
+    bool found;
+    bool past_edge; // the offset is beyond the last column: col is the last one
+} ReflowMark;
+
+// Lays out one logical line of n cells, starting a new row. Marks at an offset past the
+// cells stay on the line's last row, as far right as fits.
+static void reflow_line(Reflow *rf, const TermCell *cells, u32 n, ReflowMark *marks, u32 nmarks) {
+    reflow_row(rf);
+    for (u32 i = 0; i < n; i++) {
+        TermCell c = cells[i];
+        u32 w = 1;
+        if (c.attrs & TERM_WIDE_TAIL) continue; // placed with its head
+        if (c.attrs & TERM_WIDE) {
+            if (i + 1 < n && (cells[i + 1].attrs & TERM_WIDE_TAIL))
+                w = 2;
+            else
+                c.attrs &= (u8)~TERM_WIDE;
+        }
+        if (w > rf->cols) continue; // a wide character has no room in one column
+        if (rf->x + w > rf->cols) {
+            rf->out[rf->len - 1].wrapped = true;
+            reflow_row(rf);
+        }
+        for (u32 m = 0; m < nmarks; m++)
+            if (!marks[m].found && marks[m].offset >= 0 && (u64)marks[m].offset <= i) {
+                marks[m] = (ReflowMark){marks[m].offset, rf->len - 1, rf->x, true, false};
+            }
+        Line *l = &rf->out[rf->len - 1];
+        l->cells[rf->x] = c;
+        if (w == 2) l->cells[rf->x + 1] = cells[i + 1];
+        rf->x += w;
+    }
+    for (u32 m = 0; m < nmarks; m++) {
+        if (marks[m].found || marks[m].offset < 0) continue;
+        u64 col = rf->x + ((u64)marks[m].offset - MIN((u64)marks[m].offset, n));
+        marks[m] = (ReflowMark){marks[m].offset, rf->len - 1, (u32)MIN(col, (u64)rf->cols - 1),
+                                true, col >= rf->cols};
+    }
+}
+
+static Line *main_line(Term *t, u32 i) {
+    return i < t->sb_count ? &t->sb[(t->sb_head + i) % t->sb_cap] : &t->screen[0][i - t->sb_count];
+}
+
+// Re-wraps the main screen and the scrollback to `cols`. *cx, *cy, *pending is the main screen's
+// cursor, which stays on the character it was on (or just after it, for a pending wrap). The
+// screen keeps the line that was at its top at its top, unless the cursor would leave it.
+static void reflow_main(Term *t, u32 cols, u32 *cx, u32 *cy, bool *pending) {
+    u32 old = t->cols, rows = t->rows, total = t->sb_count + rows;
+    u32 cursor = t->sb_count + MIN(*cy, rows - 1), top = t->sb_count;
+    Reflow rf = {.cols = cols};
+    TermCell *logical = NULL;
+    u32 lcap = 0;
+    u32 cur_row = 0, cur_col = 0, top_row = 0;
+    bool cur_past = false;
+    for (u32 i = 0; i < total;) {
+        u32 j = i;
+        while (j + 1 < total && main_line(t, j)->wrapped) j++;
+        u32 n = 0;
+        ReflowMark marks[2] = {{-1, 0, 0, false, false}, {-1, 0, 0, false, false}};
+        for (u32 k = i; k <= j; k++) {
+            Line *l = main_line(t, k);
+            u32 len = old;
+            if (k == j) {
+                while (len > 0 && cell_pristine(&l->cells[len - 1])) len--;
+            } else if (cell_pristine(&l->cells[old - 1]) &&
+                       (main_line(t, k + 1)->cells[0].attrs & TERM_WIDE)) {
+                len--; // the cell a wide character did not fit in, at the edge
+            }
+            if (k == cursor) marks[0].offset = (i64)n + MIN(*cx, old - 1) + (*pending ? 1 : 0);
+            if (k == top) marks[1].offset = n;
+            if (n + len > lcap) {
+                lcap = MAX(n + len, lcap * 2);
+                logical = xrealloc(logical, lcap, sizeof(TermCell));
+            }
+            memcpy(logical + n, l->cells, len * sizeof(TermCell));
+            n += len;
+            free(l->cells);
+            l->cells = NULL;
+        }
+        reflow_line(&rf, logical, n, marks, 2);
+        if (marks[0].found)
+            cur_row = marks[0].row, cur_col = marks[0].col, cur_past = marks[0].past_edge;
+        if (marks[1].found) top_row = marks[1].row;
+        i = j + 1;
+    }
+    free(logical);
+    // Blank rows below the cursor are dropped.
+    u32 end = rf.len;
+    while (end > cur_row + 1) {
+        const Line *l = &rf.out[end - 1];
+        bool blank = !l->wrapped;
+        for (u32 x = 0; blank && x < cols; x++) blank = cell_pristine(&l->cells[x]);
+        if (!blank) break;
+        free(rf.out[--end].cells);
+    }
+    u32 start = MIN(top_row, cur_row);
+    if (cur_row - start >= rows) start = cur_row - rows + 1;
+    // The screen, then what is left below it (only text after the cursor, when the screen
+    // cannot hold it all).
+    for (u32 y = 0; y < rows; y++)
+        t->screen[0][y] = start + y < end ? rf.out[start + y] : line_new(cols);
+    for (u32 i = start + rows; i < end; i++) free(rf.out[i].cells);
+    // The rows above become the scrollback, the newest ones if they do not all fit.
+    u32 keep = MIN(start, t->sb_cap);
+    for (u32 i = 0; i < start - keep; i++) free(rf.out[i].cells);
+    for (u32 i = 0; i < t->sb_cap; i++) t->sb[i] = (Line){0};
+    for (u32 i = 0; i < keep; i++) t->sb[i] = rf.out[start - keep + i];
+    t->sb_head = 0;
+    t->sb_count = keep;
+    free(rf.out); // mutate: ignore (a leak, seen by ASan only)
+    *cx = cur_col;
+    *cy = cur_row - start;
+    *pending = cur_past;
+}
+
 void term_resize(Term *t, u32 cols, u32 rows) {
     cols = CLAMP(cols, 1u, TERM_MAX_DIM);
     rows = CLAMP(rows, 1u, TERM_MAX_DIM);
     if (cols == t->cols && rows == t->rows) return;
+    bool alt_width = t->on_alt && cols != t->cols;
     if (cols != t->cols) {
-        // Scrollback lines are resized too, so every row has term_cols() cells.
-        for (u32 s = 0; s < 2; s++)
-            for (u32 y = 0; y < t->rows; y++) line_set_cols(t, &t->screen[s][y], cols);
-        for (u32 i = 0; i < t->sb_count; i++)
-            line_set_cols(t, &t->sb[(t->sb_head + i) % t->sb_cap], cols);
+        // The main screen and its history are laid out again; the alternate screen belongs to
+        // a full-screen program, which draws it again for the new size, so it is only cut or
+        // extended.
+        if (t->on_alt)
+            reflow_main(t, cols, &t->saved[0].x, &t->saved[0].y, &t->saved[0].wrap_pending);
+        else
+            reflow_main(t, cols, &t->cx, &t->cy, &t->wrap_pending);
+        for (u32 y = 0; y < t->rows; y++) line_set_cols(t, &t->screen[1][y], cols);
         t->tabs = xrealloc(t->tabs, cols, 1);
         if (cols > t->cols) tabs_default(t->tabs, t->cols, cols);
         t->cols = cols;
@@ -1294,9 +1442,11 @@ void term_resize(Term *t, u32 cols, u32 rows) {
     t->lines = t->screen[t->on_alt];
     t->top = 0;
     t->bot = t->rows;
+    // A pending wrap survives where the cursor is still just after the last column's character:
+    // the main screen's reflow says so, and the alternate screen keeps it only at the same width.
+    t->wrap_pending &= !alt_width && t->cx == t->cols - 1;
     t->cx = MIN(t->cx, t->cols - 1);
     t->cy = MIN(t->cy, t->rows - 1);
-    t->wrap_pending = false;
     t->generation++;
 }
 
@@ -1320,6 +1470,12 @@ bool term_row_wrapped(const Term *t, i32 row) {
 
 u32 term_scrollback_count(const Term *t) {
     return t->on_alt ? 0 : t->sb_count;
+}
+
+usize term_memory(const Term *t) {
+    usize lines = (usize)t->sb_count + 2 * (usize)t->rows;
+    return sizeof *t + lines * t->cols * sizeof(TermCell) +
+           ((usize)t->sb_cap + 2 * (usize)t->rows) * sizeof(Line) + t->cols;
 }
 
 void term_cursor(const Term *t, u32 *col, u32 *row, bool *visible) {
@@ -1398,4 +1554,88 @@ void term_copy_text(const Term *t, i32 row0, u32 col0, i32 row1, u32 col1, ByteB
         }
         if (r < row1 && !l->wrapped) array_push(out, '\n');
     }
+}
+
+// ---------------------------------------------------------------------------
+// Search
+
+static bool word_byte(u8 c) {
+    return c >= 0x80 || c == '_' || (c >= '0' && c <= '9') || ((c | 32) >= 'a' && (c | 32) <= 'z');
+}
+
+// Each logical line is searched as UTF-8 text; `at` gives the cell of every byte of it.
+typedef struct CellAt {
+    i32 row;
+    u32 col;
+} CellAt;
+
+bool term_search(const Term *t, Str needle, u32 flags, u32 max, TermMatches *out,
+                 const char **error) {
+    if (error) *error = NULL;
+    if (!needle.len) return true;
+    // A literal is a pattern with every punctuation character escaped.
+    ByteBuf pattern = {0};
+    if (flags & TERM_FIND_REGEX) {
+        array_append(&pattern, (const u8 *)needle.ptr, needle.len);
+    } else {
+        for (usize i = 0; i < needle.len; i++) {
+            u8 c = (u8)needle.ptr[i];
+            if (c < 0x80 && c > ' ' && !word_byte(c)) array_push(&pattern, '\\');
+            array_push(&pattern, c);
+        }
+    }
+    Regex *re = regex_compile((Str){(const char *)pattern.items, pattern.len},
+                              flags & TERM_FIND_CASE ? 0 : REGEX_ICASE, error);
+    array_free(&pattern);
+    if (!re) return false;
+    ByteBuf text = {0};
+    Array(CellAt) at = {0};
+    i32 lo = -(i32)term_scrollback_count(t), hi = (i32)t->rows;
+    for (i32 r = lo; r < hi && out->len < max;) {
+        array_clear(&text);
+        array_clear(&at);
+        for (;; r++) {
+            const Line *l = line_at(t, r);
+            u32 len = t->cols;
+            // As copied: blanks at the end of the line are not part of it.
+            if (!l->wrapped)
+                while (len > 0 && (l->cells[len - 1].cp == 0 || l->cells[len - 1].cp == ' ') &&
+                       !l->cells[len - 1].combining[0])
+                    len--;
+            for (u32 x = 0; x < len; x++) {
+                const TermCell *c = &l->cells[x];
+                if (c->attrs & TERM_WIDE_TAIL) continue;
+                u32 cps[3] = {c->cp ? c->cp : ' ', c->combining[0], c->combining[1]};
+                for (u32 k = 0; k < 3 && cps[k]; k++) {
+                    u8 enc[4];
+                    u32 n = utf8_encode(cps[k], enc);
+                    array_append(&text, enc, n);
+                    for (u32 b = 0; b < n; b++) array_push(&at, ((CellAt){r, x}));
+                }
+            }
+            if (!l->wrapped || r + 1 >= hi) break;
+        }
+        r++;
+        Str line = {(const char *)text.items, text.len};
+        RegexMatch m;
+        for (usize from = 0;
+             from <= line.len && out->len < max && regex_search(re, line, from, &m, 1);) {
+            bool word = !(flags & TERM_FIND_WORD) ||
+                        ((m.start == 0 || !word_byte((u8)line.ptr[m.start - 1])) &&
+                         (m.end >= line.len || !word_byte((u8)line.ptr[m.end])));
+            if (m.end > m.start && word) {
+                CellAt a = at.items[m.start], b = at.items[m.end - 1];
+                const TermCell *last = &line_at(t, b.row)->cells[b.col];
+                u32 end_col = (last->attrs & TERM_WIDE) && b.col + 1 < t->cols ? b.col + 1 : b.col;
+                TermMatch hit = {a.row, a.col, b.row, end_col};
+                array_push(out, hit);
+            }
+            from = m.end > m.start ? m.end : m.end + 1;
+            while (from < line.len && !utf8_is_boundary((u8)line.ptr[from])) from++;
+        }
+    }
+    array_free(&text);
+    array_free(&at); // mutate: ignore (a leak, seen by ASan only)
+    regex_free(re);
+    return true;
 }

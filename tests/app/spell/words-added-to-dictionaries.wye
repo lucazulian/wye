@@ -1,0 +1,24 @@
+# A word added to the project's dictionary is known at once and kept in .wye/dictionary.txt;
+# one added to the personal dictionary too, and both are read again after a restart.
+project spelling
+settings {"spell_check": {"dictionaries": ["words.txt"]}}
+open notes.txt
+---
+action spell-next
+action spell-add-word-to-project
+expect status added "brwn" to the project's dictionary
+expect file .wye/dictionary.txt brwn\n
+expect misspelled dgo
+action spell-next
+action spell-suggest
+key up
+key up
+key enter
+expect status added "dgo" to the personal dictionary
+expect misspelled 
+restart
+action find-file
+text notes.txt
+key enter
+expect misspelled 
+quit

@@ -1,7 +1,8 @@
 // Everything a language server can send, and the patch that keeps it in step.
 //  - framing and snippets never crash on arbitrary bytes;
 //  - any JSON goes through every reply parser without crashing, and edits that
-//    are accepted are sorted and inside the text;
+//    are accepted are sorted and inside the text, as are highlights, lenses, links and
+//    selection ranges; any string is a glob pattern that ends quickly;
 //  - a patch built from random edits turns the old text into the new one.
 #include "base/arena.h"
 #include "base/json.h"
@@ -55,6 +56,38 @@ static void check_parsers(Arena *a, Str s) {
     if (lsp_parse_signature(v, a, &sig))
         ASSERT(sig.param_start <= sig.param_end && sig.param_end <= sig.label.len);
     lsp_parse_markup(v, a);
+    LspRange *ranges;
+    n = lsp_parse_highlights(&reply, a, &ranges);
+    for (u32 i = 0; i < n; i++) ASSERT(ranges[i].start < ranges[i].end && ranges[i].end <= len);
+    n = lsp_parse_selection_ranges(&reply, a, &ranges);
+    for (u32 i = 0; i < n; i++) {
+        ASSERT(ranges[i].start <= ranges[i].end && ranges[i].end <= len);
+        if (i) ASSERT(ranges[i].start <= ranges[i - 1].start && ranges[i].end >= ranges[i - 1].end);
+    }
+    LspLens *lenses;
+    n = lsp_parse_lenses(&reply, a, &lenses);
+    for (u32 i = 0; i < n; i++)
+        ASSERT(lenses[i].offset <= len && (!i || lenses[i - 1].offset <= lenses[i].offset));
+    LspLink *links;
+    n = lsp_parse_links(&reply, a, &links);
+    for (u32 i = 0; i < n; i++) ASSERT(links[i].start < links[i].end && links[i].end <= len);
+    LspFold *folds;
+    n = lsp_parse_folds(v, a, &folds);
+    for (u32 i = 0; i < n; i++) ASSERT(folds[i].start_row < folds[i].end_row);
+    LspPrepared prep;
+    if (lsp_parse_prepare_rename(&reply, a, &prep) && !prep.default_behavior)
+        ASSERT(prep.start <= prep.end && prep.end <= len);
+    LspHierarchyItem *hier;
+    static const char *const keys[] = {NULL, "from", "to"};
+    for (int k = 0; k < 3; k++) {
+        n = lsp_parse_hierarchy(NULL, v, keys[k], a, &hier);
+        for (u32 i = 0; i < n; i++) ASSERT(hier[i].name.len && hier[i].path.len);
+    }
+    // Any string as a glob, against a few paths: never slow, never out of bounds.
+    if (v->type == JSON_STRING) {
+        lsp_glob_match(v->string, S("/tmp/a/b.c"));
+        lsp_glob_match(v->string, S("src/x.rs"));
+    }
     for (int utf8 = 0; utf8 < 2; utf8++) {
         LspWorkspaceEdit we;
         lsp_parse_workspace_edit(v, utf8, a, &we);
@@ -142,7 +175,18 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         "\"documentChanges\":",
         "\"textDocument\":",
         "{\"range\":{\"start\":{\"line\":0,\"character\":1},\"end\":{\"line\":1}},\"label\":\"h\"}",
-        "{\"line\":1,\"character\":1}"};
+        "{\"line\":1,\"character\":1}",
+        "\"parent\":",
+        "\"kind\":2",
+        "\"command\":{\"title\":\"t\",\"command\":\"c\"}",
+        "\"target\":\"file:///x\"",
+        "\"startLine\":1,\"endLine\":3",
+        "\"placeholder\":\"p\"",
+        "\"defaultBehavior\":true",
+        "\"from\":",
+        "\"to\":",
+        "\"**/*.{c,h}\"",
+        "\"[!a-z]?*\""};
     ByteBuf b = {0};
     for (usize i = 0; i < size && i < 64; i++) {
         const char *p = parts[data[i] % ARRAY_LEN(parts)];

@@ -1,0 +1,28 @@
+# Git > Log opens the history, newest first, with the graph, the branch and the subject; Enter
+# on a line opens that commit in the review.
+project lines
+git
+open a.txt
+---
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text Second commit
+action git-commit
+expect git "rev-list --count HEAD" 2
+action git-log
+expect tab Git Log
+expect lines 3
+expect-match line 1 ^●  [0-9a-f]{7}  \(HEAD -> main\) Second commit  — Wye Test, 
+expect-match line 2 ^●  [0-9a-f]{7}  fixture  — Wye Test, 
+text x
+expect lines 3
+key down
+key enter
+expect-match tab ^Review: [0-9a-f]{40}\^!$
+action git-log
+expect tab Git Log
+expect-match status ^2 commits
+quit

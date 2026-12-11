@@ -88,7 +88,9 @@ u32 app_font_paths(App *app, const char **out, u32 max) {
 // Finds a font of the settings, saying so when it is not there.
 bool app_resolve_font(App *app, const char *name, char *out, usize cap) {
     if (!name[0]) return false;
-    if (font_find(name, out, cap) && os_file_info(out).exists) return true;
+    char dirs[OS_FONT_DIRS][512];
+    u32 count = os_font_dirs(dirs);
+    if (font_find(name, dirs, count, out, cap) && os_file_info(out).exists) return true;
     app_set_status(app, "font \"%s\" not found; using the built-in one", name);
     return false;
 }
@@ -431,16 +433,20 @@ static void handle_event(App *app, const Event *ev) {
         // The action may have closed or replaced the tab: look it up again. A shortcut written
         // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
         // Cmd+Shift+7) is found through that character, if the key itself is not bound.
-        if ((app_dispatch_key(app, ev->mods, ev->key) ||
-             (ev->key_char && app_dispatch_key(app, ev->mods & ~MOD_SHIFT, ev->key_char))) &&
+        if (app_key_press(app, ev->mods, ev->key, ev->key_char) &&
             (tab = app_active_tab(app)) != NULL)
             tab->view.composing[0] = 0;
         voice_key_dispatched(app);
         break;
     case EV_TEXT:
         telemetry_input(app);
-        // Shortcuts arrive as key events; text only when no command key is held.
+        // Shortcuts arrive as key events; text only when no command key is held, and not the
+        // text of a key a sequence of keys took (the w of "ctrl-x w").
         if (ev->mods & (MOD_SUPER | MOD_CTRL)) break;
+        if (app->chord.eat_text) {
+            app->chord.eat_text = false;
+            break;
+        }
         if (tab) tab->view.composing[0] = 0;
         app_type_text(app, str_from_cstr(ev->text));
         break;
@@ -702,6 +708,8 @@ static void handle_event(App *app, const Event *ev) {
 //   clipboard-image PATH   the bytes of a picture of the project put on the (private)
 //                          clipboard, as if it had been copied
 //   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
+//   wait-tests TEXT        wait until the last test run's summary (the query "tests")
+//                          contains TEXT
 //   voice-state PATH       write that text to a file
 //   shot PATH              save a screenshot (BMP) of the next frame
 //   dump-syntax PATH       write the active file's language, how many colored
@@ -733,6 +741,7 @@ typedef struct Script {
     bool expect_db;      // in the data sources' state
     bool expect_docker;  // in the Containers tab's state
     bool expect_voice;   // in voice input's state
+    bool expect_tests;   // in the summary of the last test run
     char shot[512];      // screenshot to take after the next frame
     bool active;
     bool settling, no_settle;
@@ -785,33 +794,8 @@ static u32 parse_mods(const char *s) {
     return mods;
 }
 
-// Mirrors the key names of the keymap, for synthetic key events.
+// The key names of the keymap, for synthetic key events.
 static bool script_key(const char *keys, u32 *mods, u32 *key) {
-    static const struct {
-        const char *name;
-        u32 key;
-    } names[] = {{"left", KEY_LEFT},
-                 {"right", KEY_RIGHT},
-                 {"up", KEY_UP},
-                 {"down", KEY_DOWN},
-                 {"home", KEY_HOME},
-                 {"end", KEY_END},
-                 {"pageup", KEY_PAGE_UP},
-                 {"pagedown", KEY_PAGE_DOWN},
-                 {"enter", KEY_ENTER},
-                 {"tab", KEY_TAB},
-                 {"backspace", KEY_BACKSPACE},
-                 {"delete", KEY_DELETE},
-                 {"escape", KEY_ESCAPE},
-                 {"space", ' '},
-                 {"f2", KEY_F2},
-                 {"f5", KEY_F5},
-                 {"f9", KEY_F9},
-                 {"f10", KEY_F10},
-                 {"f11", KEY_F11},
-                 {"f7", KEY_F7},
-                 {"f8", KEY_F8},
-                 {"f12", KEY_F12}};
     *mods = 0;
     const char *p = keys;
     for (;;) {
@@ -833,15 +817,8 @@ static bool script_key(const char *keys, u32 *mods, u32 *key) {
             return false;
         p = dash + 1;
     }
-    for (usize i = 0; i < ARRAY_LEN(names); i++) {
-        if (!strcmp(p, names[i].name)) {
-            *key = names[i].key;
-            return true;
-        }
-    }
-    if (strlen(p) != 1) return false;
-    *key = (u8)p[0];
-    return true;
+    *key = key_from_name(str_from_cstr(p));
+    return *key != KEY_UNKNOWN;
 }
 
 // A mouse event at a point in pixels.
@@ -868,6 +845,8 @@ static const char *app_pending(App *app, bool animating) {
     // A turn of the agent ends by itself (a test talks to the scripted model); one that asks
     // waits for the test to answer.
     if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";
+    if (agent_starting(app)) return "an external agent starting";
+    if (http_client_busy(app)) return "an HTTP request on its way";
     return NULL;
 }
 
@@ -903,6 +882,7 @@ static bool script_waits(App *app, Script *s, bool animating) {
         if (s->expect_db) text = database_state_text(app, scratch.arena);
         if (s->expect_docker) text = containers_state_text(app, scratch.arena);
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
+        if (s->expect_tests) text = tests_summary(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
         if (!found && os_now_ns() < s->expect_until_ns) return true;
@@ -1024,9 +1004,9 @@ static Str first_word(Str *s) {
 
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
-    static const char *const k_with_arg[] = {"line",      "picker.item", "picker.sub", "tree.row",
-                                             "tree.name", "folded",      "file",       "exists",
-                                             "setting",   "binding"};
+    static const char *const k_with_arg[] = {
+        "line", "picker.item", "picker.sub", "picker.detail", "tree.row",    "tree.name", "folded",
+        "file", "exists",      "setting",    "binding",       "theme.color", "lens"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1040,6 +1020,13 @@ static void script_expect(App *app, Script *s, const char *cmd, Str rest) {
     if (query_takes_arg(name)) {
         Str arg = first_word(&rest);
         query = str_fmt(a, "%.*s %.*s", STR_ARG(name), STR_ARG(arg));
+    } else if (str_eq(name, S("git")) && rest.len && rest.ptr[0] == '"') {
+        // git "log -1 --format=%s": the words up to the closing quote.
+        usize close = str_find_char(str_sub(rest, 1, rest.len), '"');
+        if (close != STR_NPOS) {
+            query = str_fmt(a, "git %.*s", (int)close, rest.ptr + 1);
+            rest = str_trim(str_sub(rest, close + 2, rest.len));
+        }
     }
     Str want, got, error = {0};
     if (!name.len) {
@@ -1424,12 +1411,13 @@ static bool script_step(App *app, Script *s) {
             }
         } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
-                   !strcmp(cmd, "wait-voice")) {
+                   !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
             s->expect_docker = !strcmp(cmd, "wait-docker");
             s->expect_voice = !strcmp(cmd, "wait-voice");
+            s->expect_tests = !strcmp(cmd, "wait-tests");
             // "\n" is a line break here too, as in `text`.
             for (char *p = s->expect; (p = strstr(p, "\\n")) != NULL; p++) {
                 *p = '\n';
@@ -1490,6 +1478,8 @@ static bool script_step(App *app, Script *s) {
 //   git                    for the runner: the project is made a git repository
 //   model                  the agent talks to the scripted model whose address the runner
 //                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address
+// "@BIN@" in settings is the folder of the scripted stand-ins (fake_acp...), which the runner
+// puts in WYE_TEST_BIN.
 
 typedef struct TestSetup {
     int width, height;
@@ -1541,6 +1531,11 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
             for (usize at; model_url && (at = str_find(json, S("@MODEL@"))) != STR_NPOS;)
                 json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, model_url,
                                (int)(json.len - at - 7), json.ptr + at + 7);
+            // Where the stand-ins were built, which only the run knows too.
+            const char *bin = getenv("WYE_TEST_BIN");
+            for (usize at; bin && (at = str_find(json, S("@BIN@"))) != STR_NPOS;)
+                json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, bin, (int)(json.len - at - 5),
+                               json.ptr + at + 5);
             if (ok && !os_write_file(str_cstr(a, str_fmt(a, "%s/%s", config, name)), json)) {
                 fprintf(stderr, "%s:%u: cannot write %s\n", s->file, s->line, name);
                 ok = false;
@@ -1715,6 +1710,8 @@ int main(int argc, char **argv) {
         printf("wye %s\n", version);
         return 0;
     }
+    // Before anything is parsed, so the panel's "Memory by part" counts every syntax tree.
+    syntax_count_memory();
     static App app; // large, and zero-initialised
     if (!parse_args(argc, argv, &app.opt)) return 2;
     // Benchmarks and screenshots must not depend on, or disturb, a real session.
@@ -1890,7 +1887,9 @@ int main(int argc, char **argv) {
         animating = update_views(&app, app.root_pane, dt, m);
         // The dock's views glide too, and need the frames that takes.
         if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
+        u64 draw_from = os_thread_cpu_ns();
         draw_frame(&app);
+        app.usage.draw_cpu_ns += os_thread_cpu_ns() - draw_from;
         if (bench) gfx_finish(app.renderer); // include the GPU's share in the measurement
         u64 frame_end = os_now_ns();
         frames++;
@@ -1936,8 +1935,7 @@ int main(int argc, char **argv) {
     telemetry_shutdown(&app);
     files_shutdown(&app);
     pool_free(app.pool);
-    markdown_shutdown();
-    fontset_free(app.fonts);
+    free_fonts(&app);
     gfx_free(app.renderer);
     window_close(app.window);
     return g_exit_status;

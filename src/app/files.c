@@ -164,12 +164,18 @@ static void rename_answer(App *app, const PickItem *item, Str text) {
         app_set_status(app, "give a name, not a path");
     } else if (os_file_info(to).exists) {
         app_set_status(app, "%.*s already exists", STR_ARG(text));
-    } else if (rename(g_path, to) != 0) {
-        app_set_status(app, "cannot rename: %s", strerror(errno));
     } else {
-        app_path_renamed(app, g_path, to);
-        app_rescan(app);
-        app_set_status(app, "renamed to %.*s", STR_ARG(text));
+        // Language servers that update imports see the old names first.
+        bool folder = os_file_info(g_path).is_dir;
+        lspx_will_rename(app, g_path, to, folder);
+        if (rename(g_path, to) != 0) {
+            app_set_status(app, "cannot rename: %s", strerror(errno));
+        } else {
+            lspx_did_rename(app, g_path, to, folder);
+            app_path_renamed(app, g_path, to);
+            app_rescan(app);
+            app_set_status(app, "renamed to %.*s", STR_ARG(text));
+        }
     }
     scratch_end(scratch);
 }
@@ -249,15 +255,21 @@ bool files_transfer(App *app, const char *from, const char *dir, bool copy) {
         char *to = str_cstr(scratch.arena,
                             str_fmt(scratch.arena, "%.*s/%.*s", STR_ARG(into), STR_ARG(name)));
         Str label = shown(app, scratch.arena, str_from_cstr(to));
+        char *old_path = str_cstr(scratch.arena, src);
+        bool folder = os_file_info(old_path).is_dir;
         if (os_file_info(to).exists) {
             app_set_status(app, "%.*s already exists", STR_ARG(label));
-        } else if (rename(str_cstr(scratch.arena, src), to) != 0) {
-            app_set_status(app, "cannot move %.*s: %s", STR_ARG(name), strerror(errno));
         } else {
-            ok = true;
-            app_path_renamed(app, str_cstr(scratch.arena, src), to);
-            expand_to(app, label);
-            app_set_status(app, "moved to %.*s", STR_ARG(label));
+            lspx_will_rename(app, old_path, to, folder);
+            if (rename(old_path, to) != 0) {
+                app_set_status(app, "cannot move %.*s: %s", STR_ARG(name), strerror(errno));
+            } else {
+                ok = true;
+                lspx_did_rename(app, old_path, to, folder);
+                app_path_renamed(app, old_path, to);
+                expand_to(app, label);
+                app_set_status(app, "moved to %.*s", STR_ARG(label));
+            }
         }
     }
     if (ok) app_rescan(app);

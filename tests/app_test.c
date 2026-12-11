@@ -14,7 +14,8 @@
 // `tags WORD...`, `exits N` (the status that passes, for tests of the harness itself), and
 // `model`: the runner then starts one tests/fake_model (found beside --wye) for the whole run
 // and gives its address to every test as WYE_TEST_MODEL; `git`: the copy of the fixture is made
-// a git repository, everything in it committed on "main". Tests
+// a git repository, everything in it committed on "main". Every test also gets WYE_TEST_BIN,
+// the folder of the editor and of the stand-ins built beside it ("@BIN@" in its settings). Tests
 // tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
 // where a colour emoji font is installed. FILTER words select the tests whose name contains one of
 // them.
@@ -162,9 +163,14 @@ static bool git_in(const char *dir, const char *const *args) {
 }
 
 // git init, and one commit of everything, with an author of the test's own and none of the
-// person's hooks or signing.
+// person's hooks or signing; the repository keeps them, for the commits the editor makes.
 static bool make_repository(const char *dir) {
     return git_in(dir, (const char *const[]){"init", "--quiet", "-b", "main", NULL}) &&
+           git_in(dir, (const char *const[]){"config", "user.name", "Wye Test", NULL}) &&
+           git_in(dir,
+                  (const char *const[]){"config", "user.email", "test@example.invalid", NULL}) &&
+           git_in(dir, (const char *const[]){"config", "commit.gpgsign", "false", NULL}) &&
+           git_in(dir, (const char *const[]){"config", "core.hooksPath", "/dev/null", NULL}) &&
            git_in(dir, (const char *const[]){"add", "-A", NULL}) &&
            git_in(dir, (const char *const[]){
                            "-c", "user.name=Wye Test", "-c", "user.email=test@example.invalid",
@@ -378,6 +384,11 @@ int main(int argc, char **argv) {
         return 2;
     }
     g_wye = wye_abs, g_tests_dir = tests_abs, g_work_dir = work_abs;
+    // The stand-ins (fake_acp...) are built beside the editor: "@BIN@" in a test's settings.
+    static char bin[1024];
+    snprintf(bin, sizeof bin, "%s", wye_abs);
+    if (strrchr(bin, '/')) *strrchr(bin, '/') = 0;
+    setenv("WYE_TEST_BIN", bin, 1);
 
     find_tests(g_tests_dir, "");
     qsort(g_tests, g_count, sizeof g_tests[0], by_name);

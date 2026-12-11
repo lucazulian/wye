@@ -1,0 +1,14 @@
+# The second key of a sequence without a modifier, "ctrl-x w", runs the action and does not
+# type its letter.
+project basic
+open a.txt
+keymap [{"bindings": {"ctrl-x w": "move-line-end"}}]
+---
+key ctrl-x
+key w
+text w
+expect cursor 1:9
+expect line 1 line one
+text !
+expect line 1 line one!
+quit

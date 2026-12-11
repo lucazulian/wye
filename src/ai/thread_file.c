@@ -476,22 +476,40 @@ bool thread_delete(const char *dir, const char *id) {
     return ok;
 }
 
+// A line that is only a picture, as Markdown writes it: ![...](...).
+static bool picture_line(Str line) {
+    return line.len > 4 && line.ptr[0] == '!' && line.ptr[1] == '[' &&
+           line.ptr[line.len - 1] == ')';
+}
+
 void thread_title(Str name, const Transcript *t, char *out, usize cap) {
     if (name.len) {
         snprintf(out, cap, "%.*s", STR_ARG(name));
         return;
     }
+    // The first line with words, in the first message that has one: a message told again by
+    // an agent may start with blank lines and a picture.
+    bool pictures = false;
     for (usize i = 0; t && i < t->notes.len; i++) {
         const Note *n = &t->notes.items[i];
-        if (n->kind != NOTE_USER || !n->text.len) continue;
-        usize len = 0, max = MIN(cap - 4, 28);
-        while (len < n->text.len && len < max && n->text.items[len] != '\n') len++;
-        while (len < n->text.len && len > 0 && !utf8_is_boundary(n->text.items[len])) len--;
-        snprintf(out, cap, "%.*s%s", (int)len, (const char *)n->text.items,
-                 len < n->text.len && n->text.items[len] != '\n' ? "\xe2\x80\xa6" : "");
-        return;
+        if (n->kind != NOTE_USER) continue;
+        Str rest = {(const char *)n->text.items, n->text.len};
+        while (rest.len) {
+            usize nl = str_find_char(rest, '\n');
+            Str line = str_trim(str_sub(rest, 0, nl == STR_NPOS ? rest.len : nl));
+            rest = nl == STR_NPOS ? S("") : str_sub(rest, nl + 1, rest.len);
+            if (!line.len) continue;
+            if (picture_line(line)) {
+                pictures = true;
+                continue;
+            }
+            usize len = MIN(line.len, MIN(cap - 4, 28));
+            while (len < line.len && len > 0 && !utf8_is_boundary((u8)line.ptr[len])) len--;
+            snprintf(out, cap, "%.*s%s", (int)len, line.ptr, len < line.len ? "\xe2\x80\xa6" : "");
+            return;
+        }
     }
-    snprintf(out, cap, "New Thread");
+    snprintf(out, cap, "%s", pictures ? "Image" : "New Thread");
 }
 
 static int by_update(const void *x, const void *y) {

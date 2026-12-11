@@ -82,36 +82,10 @@ void keycast_toggle(App *app) {
     app->dirty = true;
 }
 
-// The name keymap.json uses for a key.
-static bool key_name(u32 key, char *out, usize cap) {
-    static const struct {
-        u32 key;
-        const char *name;
-    } names[] = {{KEY_LEFT, "left"},
-                 {KEY_RIGHT, "right"},
-                 {KEY_UP, "up"},
-                 {KEY_DOWN, "down"},
-                 {KEY_HOME, "home"},
-                 {KEY_END, "end"},
-                 {KEY_PAGE_UP, "pageup"},
-                 {KEY_PAGE_DOWN, "pagedown"},
-                 {KEY_ENTER, "enter"},
-                 {KEY_TAB, "tab"},
-                 {KEY_BACKSPACE, "backspace"},
-                 {KEY_DELETE, "delete"},
-                 {KEY_ESCAPE, "escape"},
-                 {' ', "space"}};
-    for (usize i = 0; i < ARRAY_LEN(names); i++)
-        if (names[i].key == key) return snprintf(out, cap, "%s", names[i].name) > 0;
-    if (key >= KEY_F1 && key <= KEY_F12) return snprintf(out, cap, "f%u", key - KEY_F1 + 1) > 0;
-    if (key > ' ' && key < 127) return snprintf(out, cap, "%c", (char)key) > 0;
-    return false;
-}
-
 void keycast_key_event(App *app, u32 mods, u32 key) {
     if (!shown(app)) return;
     char name[16];
-    if (!key_name(key, name, sizeof name)) return;
+    if (!key_to_name(key, name, sizeof name)) return;
     KeycastSettings s = settings_of(app);
     if (keycast_key(&app->keycast.state, &s, app->now_ns, mods, str_from_cstr(name)))
         app->dirty = true;

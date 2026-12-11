@@ -58,6 +58,11 @@ typedef struct SessionConfig {
     // Called from another thread when session_poll has something to do.
     void (*wake)(void *user);
     void *wake_user;
+    // The relay is reached over these descriptors (taken over) rather than by connecting to the
+    // invitation's address: wye-host --stdio, at the far end of ssh or docker exec. There is no
+    // reconnecting: when they close, the session ends.
+    bool link_fds;
+    int link_read_fd, link_write_fd;
 } SessionConfig;
 
 typedef enum SessionState {

@@ -1,0 +1,10 @@
+# null on the first key of a sequence turns the sequences it starts off: the key does nothing.
+project basic
+open a.txt
+keymap [{"bindings": {"ctrl-x": null}}, {"bindings": {"ctrl-x ctrl-e": "move-line-end"}}]
+---
+key ctrl-x
+expect-not status ctrl-x ...
+key ctrl-e
+expect cursor 1:1
+quit

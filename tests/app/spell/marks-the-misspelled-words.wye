@@ -1,0 +1,24 @@
+# Words of a text file that the dictionary does not know are misspelled; in code, only those of
+# comments and strings, never the code itself or a name written in a comment.
+project spelling
+settings {"spell_check": {"dictionaries": ["words.txt"]}}
+open notes.txt
+---
+expect misspelled brwn,dgo
+action spell-next
+expect selection brwn
+action spell-next
+expect selection dgo
+action spell-next
+expect selection brwn
+action spell-previous
+expect selection dgo
+action find-file
+text code.c
+key enter
+expect misspelled teh,brwn,dgo
+action find-file
+text notes.md
+key enter
+expect misspelled dgo
+quit

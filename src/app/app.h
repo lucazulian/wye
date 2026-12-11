@@ -8,12 +8,17 @@
 //   files.c        file commands: new, rename, trash, open dialogs, recent folders
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
-//   git.c          change marks, staging, blame, the git panel
+//   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
+//   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
 //   preview.c      image files; markdown_view.c  Markdown as it reads
 //   about.c        the About panel
+//   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion, hover, navigation...
+//   lsp_more.c     more of it: highlights, code lenses, links, hierarchies, file renames...
+//   spell.c        spell checking: dictionaries, the words each view marks, suggestions
 //   debug.c        the debugger: breakpoints, stack, variables, console
-//   collab.c       sharing a project with other people, and joining one
+//   collab.c       sharing a project with other people, and joining one; remote projects
+//                  over ssh and in containers (collab/remote.h)
 //   agent.c        inline completions and the agent panel
 //   control.c      the control socket, and its client `wye ctl`
 //   predict.c      edit predictions: what a local model would change next
@@ -24,6 +29,7 @@
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
 //   console.c      SQL consoles: running statements, safety questions, results, history
+//   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
 //   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
@@ -43,8 +49,11 @@
 #include "gfx/font.h"
 #include "gfx/gfx.h"
 #include "language/lsp.h"
+#include "platform/os.h"
 #include "platform/watch.h"
 #include "platform/window.h"
+#include "telemetry/cpu.h"
+#include "telemetry/memory.h"
 #include "telemetry/telemetry.h"
 #include "text/document.h"
 #include "text/multibuffer.h"
@@ -55,6 +64,7 @@
 #include "workspace/icon_theme.h"
 #include "workspace/ignore.h"
 #include "workspace/project.h"
+#include "workspace/test_results.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -130,8 +140,11 @@ typedef struct EditorView EditorView;
 
 // A row of the view that can be run, with its command filled in.
 typedef struct ViewRun {
-    u32 row; // in the buffer
-    char name[96], command[512];
+    u32 row;    // in the buffer
+    u8 results; // TestFormat: what a run reports
+    char name[96], parent[96];
+    char command[512]; // a shell command; {junit} is still to be filled
+    char debug[1024];  // a debug configuration as JSON, or ""
 } ViewRun;
 
 // What a view of excerpts lets its owner draw (the review, review.c). Offsets are the view's.
@@ -219,6 +232,10 @@ typedef struct EditorView {
 void eview_init(EditorView *view, Editor *ed);
 // The runnable row whose ▶ is at x, y in the window, or NULL.
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale);
+// The runnable of a buffer row, or NULL.
+const ViewRun *eview_run_on_row(EditorView *view, u32 row);
+// A runnable of the file at path, its templates filled for that file.
+void eview_fill_run(const Runnable *f, const char *path, ViewRun *out);
 // Lays out, follows the cursor and advances animations. True while moving.
 bool eview_update(EditorView *view, f64 dt, FontMetrics metrics, RectF area, f32 scale, u64 now_ns);
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns);
@@ -259,6 +276,9 @@ void meter_push(FrameMeter *m, f32 work_ms, f32 interval_ms);
 #define USAGE_SAMPLES 60
 #define USAGE_HISTORY 240
 #define USAGE_PERIOD_S 0.5
+// The shares of the processor are taken over this many samples (two seconds), so they read
+// steadily.
+#define USAGE_PARTS_SPAN 4
 typedef struct UsageMeter {
     f32 cpu[USAGE_HISTORY];    // percent of one core; above 100 with several threads busy
     f32 memory[USAGE_HISTORY]; // megabytes
@@ -266,9 +286,30 @@ typedef struct UsageMeter {
     f32 frame_ms[USAGE_HISTORY], frame_max_ms[USAGE_HISTORY]; // mean and longest frame
     u32 head, count;                                          // ring over USAGE_HISTORY
     u64 last_ns, last_cpu_ns;
+    // Who used the processor, while the performance panel is open: a sample of each part's
+    // time every period, the shares over the last USAGE_PARTS_SPAN of them.
+    u64 draw_cpu_ns; // the main thread's time spent drawing frames
+    CpuSample parts[USAGE_PARTS_SPAN + 1];
+    u32 parts_head, parts_count;
+    CpuShare shares[CPU_PARTS_MAX];
+    u32 share_count;
+    f32 wye_percent, processes_percent; // over the same span
+    // What holds the memory, sampled with the parts (perf_sample_memory).
+    u64 last_memory;           // bytes: Wye's footprint at the last sample
+    OsChildUsage children[24]; // the programs it started, at the last sample of the parts
+    u32 child_count;
+    MemoryPart memory_parts[MEMORY_PARTS_MAX + 1];
+    u32 memory_count;
+    u64 memory_programs; // bytes the programs it started hold
 } UsageMeter;
-// Takes a sample when half a second has passed; returns whether it did.
+// Takes a sample when half a second has passed; returns whether it did. With pool, it also
+// samples who used the processor (usage_sample_parts).
 bool usage_sample(UsageMeter *u, FrameMeter *frames, u64 now_ns);
+// The processor time of the parts of Wye and of the programs it started, and the shares since
+// USAGE_PARTS_SPAN samples ago. Called on the main thread, after usage_sample took a sample.
+void usage_sample_parts(UsageMeter *u, ThreadPool *pool, u64 now_ns);
+// Forgets the parts: they are sampled again from nothing (when the panel opens).
+void usage_parts_reset(UsageMeter *u);
 // The i-th of the last n samples (0 the oldest of them); n <= count.
 f32 usage_at(const UsageMeter *u, const f32 *series, u32 n, u32 i);
 f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale);
@@ -349,6 +390,7 @@ struct OpenDoc {
     bool light;       // loaded for that only: no syntax tree, no language server
     bool want_syntax; // a part of it is on screen
     struct GitDoc *git;
+    struct LspMore *more; // highlights, lenses, links and folds from its server (lsp_more.c)
     // The conflicts of a merge in the text, for the text of conflict_edits (conflicts.c).
     ConflictRegions conflicts;
     usize conflict_edits;
@@ -423,9 +465,11 @@ struct Pane {
     RectF preview_button; // empty when the active tab has no preview
     RectF new_button;     // the dock's: a new terminal; empty elsewhere
     Rects tab_rects;
-    // A pane with no tab: the rows that start something, and the actions they run.
-    RectF hints[4];
-    const char *hint_actions[4];
+    // A pane with no tab: the rows that start something, and the actions they run; a row of a
+    // recent project holds its folder (an entry of App.recent) and opens it.
+    RectF hints[12];
+    const char *hint_actions[12];
+    bool hint_project[12];
     u32 hint_count;
     RectF crumbs;       // the breadcrumbs, under the tab bar; empty when there are none
     Crumbs crumb_items; // of the last frame
@@ -514,7 +558,7 @@ typedef struct GitMark {
 typedef struct Git {
     bool checked, repo, refreshing, refresh_again, busy, closing;
     bool bases_stale;   // the commit or the index is not the one the documents were compared with
-    int wanted;         // GIT_STAGE_HUNK or GIT_UNSTAGE_HUNK, as soon as what we know is current
+    int wanted; // GIT_STAGE_HUNK, _UNSTAGE_HUNK or _STAGE_LINES, as soon as what we know is current
     char git_dir[4096]; // HEAD and index are in it
     i64 stamp;          // of those two files
     bool blame_anew;
@@ -532,6 +576,13 @@ typedef struct Git {
     Buffer *message_buf;
     Editor *message;
     EditorView message_view;
+    u32 stash_mode; // GIT_STASH_POP, _APPLY or _DROP: what the list of stashes is for
+    u32 stash_chosen;
+    // The log: its read-only tab, and the commit of each of its lines.
+    OpenDoc *log_doc;
+    Arena *log_arena;
+    Str *log_hashes;
+    u32 log_count;
 } Git;
 
 typedef enum PickerKind {
@@ -591,8 +642,8 @@ typedef struct Picker {
 } Picker;
 
 typedef struct FileTree {
-    Map expanded;   // hash of a folder's path -> 1
-    U32Array rows;  // visible entries, as indices into the project snapshot
+    Map expanded;  // hash of a folder's path -> 1
+    U32Array rows; // visible entries, as indices into the project snapshot
     // For each row: the first folder of the chain it shows ("a / b / c" when a holds only b
     // and b only c; the row's entry is the last, c, which every command acts on), and the
     // level it is drawn at, which is less than its entry's depth below such a chain.
@@ -645,7 +696,10 @@ typedef struct ContextMenu {
     f32 row_h, keys_w;
 } ContextMenu;
 
+// One key press, or a sequence of two ("cmd-k cmd-s"): then mods1 and key1 are the first press
+// and mods and key the second; key1 is 0 for a single press.
 typedef struct Binding {
+    u32 mods1, key1;
     u32 mods, key;
     char context[16];
     char action[48];
@@ -755,6 +809,13 @@ struct App {
     Settings settings;
     LanguageRegistry *languages;
     Array(Binding) keymap;
+    // The first press of a sequence of keys, waiting for the second (key 0 when none). The text
+    // of a key the sequence took is not typed: eat_text drops the text event that follows it.
+    struct {
+        u32 mods, key;
+        char keys[40];
+        bool eat_text;
+    } chord;
     i64 settings_mtime, keymap_mtime, theme_mtime;
     // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
     // extension's or there is none. The generation changes with every load, for the drawings
@@ -776,6 +837,8 @@ struct App {
     // The exclusions, for the watchers' threads to tell changes the scan would not see.
     IgnoreSet *watch_exclude;
     pthread_mutex_t watch_lock;
+    // Paths that changed below the project's folder, for the language servers; under watch_lock.
+    Array(char *) changed_paths;
     bool scanning, rescan_wanted;
 
     Array(OpenDoc *) docs;
@@ -785,6 +848,7 @@ struct App {
     bool dock_visible;
     f32 dock_h; // pixels: its height below or above the editors, its width beside them
     char last_task[256];
+    bool last_task_typed; // a command typed in the list, not one of its tasks
     Focus focus;
     FindBar find;
     ProjectFind pfind;
@@ -803,6 +867,7 @@ struct App {
     OpenDoc *share_od;
     ShareState share_state;
     struct Debug *debug;           // debug.c
+    struct Tests *tests;           // tests.c
     struct Collab *collab;         // collab.c
     struct Agent *agent;           // agent.c
     struct Extensions *ext;        // extensions.c
@@ -893,7 +958,10 @@ void app_activate(App *app, Pane *pane, u32 tab_index);
 void app_close_tab(App *app, Pane *pane, u32 tab_index, bool force);
 void app_type_text(App *app, Str text);
 bool app_run_action(App *app, const char *name);
-bool app_dispatch_key(App *app, u32 mods, u32 key);
+// A key press through the keymap. key_char is the character the key makes with Shift on this
+// layout (0 if none): a key not bound itself is looked up by it, without Shift. Returns whether
+// a binding took the key, as the first or second press of a sequence too.
+bool app_key_press(App *app, u32 mods, u32 key, u32 key_char);
 // Once per loop: finished scans, files changed on disk, config files, the find field.
 void app_tick(App *app);
 void app_save_session(App *app);
@@ -937,6 +1005,11 @@ void app_restart_workspace(App *app);
 void app_request_project(App *app, const char *path);
 // The shortcut the keymap shows for an action.
 bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key);
+// The built-in key table, in the order its bindings are tried; context is NULL for anywhere.
+u32 app_default_binding_count(void);
+void app_default_binding_at(u32 i, const char **keys, const char **context, const char **action);
+// defaults.c: Open Default Settings (0) and Open Default Keymap (1), read-only tabs.
+void act_open_defaults(App *app, int which, int b);
 bool app_key_bound(App *app, u32 mods, u32 key);
 bool app_action_exists(const char *name);
 void app_rescan(App *app);
@@ -1025,6 +1098,9 @@ void status_bar_mouse_move(App *app, f32 x, f32 y);
 void perf_draw(App *app);                     // the performance panel, when open
 bool perf_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
 void perf_toggle(App *app);
+// What holds Wye's memory and that of the programs it started, for the panel's "Memory by part".
+// Called after usage_sample_parts, whose programs it takes.
+void perf_sample_memory(App *app);
 
 // telemetry.c
 // Applies the "telemetry" settings: the switches, diagnostics started or stopped.
@@ -1157,8 +1233,25 @@ enum {
     GIT_HISTORY,
     GIT_RESTORE,
     GIT_IGNORE,
+    GIT_AMEND,           // the staged changes and the message, into the last commit
+    GIT_STAGE_LINES,     // the changed lines of the selection
+    GIT_STASH,           // every change, untracked files included, into a new stash
+    GIT_STASH_POP,       // a stash chosen from a list: applied, then dropped
+    GIT_STASH_APPLY,     // applied, and kept
+    GIT_STASH_DROP,      // dropped, after asking
+    GIT_MARK_RESOLVED,   // the file of a merge conflict, staged once its markers are gone
+    GIT_CONTINUE,        // the merge, rebase, cherry-pick or revert under way
+    GIT_ABORT,           // the same, given up after asking
+    GIT_LOG,             // the history with its graph, in a tab
+    GIT_LOG_SHOW,        // in the log: the commit of the cursor's line, in the review
+    GIT_LOG_CHERRY_PICK, // in the log: that commit, onto the branch checked out
+    GIT_LOG_COPY_HASH,   // in the log: its hash, to the clipboard
 };
 void act_git(App *app, int what, int b);
+// Whether a git action can run now, for the menus.
+bool git_enabled(App *app, const char *action);
+// The tab is the history of git_log: a context of its own for keys and its menu.
+bool git_is_log(App *app, const OpenDoc *od);
 // A command that changes the repository, run after the ones before it; `done` is said when it
 // worked. The arguments end with NULL.
 void git_run_change(App *app, const char *const *args, const char *done);
@@ -1247,13 +1340,22 @@ enum {
     REVIEW_STAGE_FILE,
     REVIEW_REVERT_FILE,
     REVIEW_FILE_HISTORY,
+    REVIEW_COMMENT_RESOLVE,
+    REVIEW_COMMENT_REPLY,
+    REVIEW_COMMENT_DELETE,
+    REVIEW_SHOW_HIDDEN,
+    REVIEW_TOGGLE_STEP,
 };
 void act_review(App *app, int what, int b);
 
 // terminal.c
 // Runs a command line in a terminal named after it.
-void terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
+Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
+// When the program of a terminal tab ends, tests_finished(serial) gets its output.
+void terminal_watch(Tab *t, u32 serial);
 void terminal_free(Tab *t);
+// About how many bytes the terminals in the dock hold: their screens and scrollback.
+usize terminal_memory(App *app);
 void terminal_tick(App *app);
 void terminal_layout(App *app, Tab *t, RectF area);
 void terminal_draw(App *app, Tab *t, bool focused);
@@ -1262,6 +1364,14 @@ void terminal_text(Tab *t, Str text);
 bool terminal_key(Tab *t, u32 mods, u32 key);
 void terminal_mouse(App *app, Tab *t, const Event *ev);
 bool terminal_has_selection(const Tab *t);
+Str terminal_selected_text(const Tab *t, Arena *arena);
+// The find bar on a terminal: query and FIND_ flags, the matches in its screen and scrollback.
+// With jump, the newest match is chosen and scrolled to. An empty query clears the matches.
+void terminal_find(Tab *t, Str query, u32 flags, bool jump, const char **error);
+// Chooses the next match down (or up, backward), wrapping around, and scrolls to it.
+bool terminal_find_step(Tab *t, bool backward);
+u32 terminal_find_count(const Tab *t);
+i32 terminal_find_current(const Tab *t); // -1 when none is chosen
 // Everything a terminal tab holds, its scrollback and its screen, as text (scripted tests).
 Str terminal_screen_text(const Tab *t, Arena *arena);
 enum {
@@ -1457,6 +1567,8 @@ void assist_draw(App *app);
 void assist_configure(App *app, const JsonValue *settings);
 void assist_attach(App *app, OpenDoc *od);
 void assist_detach(App *app, OpenDoc *od);
+// The document is about to be freed: nothing of the assistant names it after.
+void assist_doc_dropped(App *app, const OpenDoc *od);
 void assist_tab_closed(App *app, Tab *tab);
 // After typing in the active editor.
 void assist_typed(App *app, Str text);
@@ -1499,6 +1611,69 @@ enum {
     LSP_TRUST,
     LSP_PROJECT_SYMBOLS,
 };
+// Applies an edit a server sent; places: how many edits were made. False when it was refused.
+bool assist_apply_edit(App *app, const LspWorkspaceEdit *we, u32 *places);
+// The rename picker, with a name to start from.
+void assist_ask_rename(App *app, Str name);
+
+// lsp_more.c: what more the language servers offer. The other uses of the name at the cursor,
+// a server's notes after lines (code lenses) and its links, folds and wider selections from the
+// server where the language has no grammar, who calls a function and what it calls,
+// supertypes and subtypes, formatting a selection or as one types, renames the server prepares,
+// and the servers told about files that change on disk or are renamed.
+typedef struct LspMore LspMore; // per document, behind OpenDoc.more
+void lspx_tick(App *app);
+void lspx_doc_free(OpenDoc *od);
+// The ranges to tint: the uses of the name at the cursor.
+const MarkRange *lspx_highlights(const OpenDoc *od, u32 *count);
+// What the code lenses of a row say, "1 reference | Run"; NULL when it has none.
+const char *lspx_lens(const OpenDoc *od, u32 row);
+// After a character was typed in a tab: formatting by the server if it asks for that one.
+void lspx_typed(App *app, Tab *t, char c);
+// The fold of the cursor's line from the server's ranges; false when it has none for this file
+// (the language has a grammar, or the server gave none) and the editor's own folding applies.
+bool lspx_toggle_fold(App *app, Tab *t);
+// A wider (or narrower) selection from the server's ranges; false as for folds.
+bool lspx_select(App *app, Tab *t, bool smaller);
+// Asks a server that prepares renames whether the name at offset can be renamed, while the
+// rename picker shows `word`: the answer closes the picker, or puts the server's name in it.
+// False when nothing was asked.
+bool lspx_prepare_rename(App *app, Tab *t, OpenDoc *od, u32 offset, Str word);
+// Before a file or folder of the project is renamed or moved: the edits servers want (imports),
+// waited for a moment. After: the servers are told.
+void lspx_will_rename(App *app, const char *from, const char *to, bool folder);
+void lspx_did_rename(App *app, const char *from, const char *to, bool folder);
+// From a watcher's thread: paths below the project's folder changed.
+void lspx_paths_changed(App *app, const char *const *paths, u32 count);
+// Opens the link the server reports at an offset of a tab; false when there is none.
+bool lspx_open_link_at(App *app, Tab *t, u32 offset);
+void act_lspx(App *app, int what, int b);
+
+// spell.c: spell checking of comments, strings and text (workspace/spell.h does the words).
+struct SpellWord;
+// Reads the dictionaries again, in the background, after the settings were read.
+void spell_configure(App *app);
+void spell_shutdown(App *app);
+// The misspelled words of the bytes [start, end) of a view's text, with their styles (NULL for
+// none), except the one ending at `typing`, which is still being written.
+u32 spell_marks(const EditorView *view, const Rope *rope, u32 start, u32 end, const u8 *styles,
+                u32 typing, Arena *arena, struct SpellWord **out);
+// Whether the word at offset of a tab is misspelled, and where it is.
+bool spell_misspelled_at(App *app, Tab *t, u32 offset, u32 *start, u32 *end);
+// The misspelled words of the active tab, comma separated (the test query "misspelled").
+Str spell_misspelled_list(App *app, Arena *arena);
+bool spell_enabled(App *app, const char *action);
+void act_spell(App *app, int what, int b);
+enum { SPELL_SUGGEST, SPELL_ADD, SPELL_ADD_PROJECT, SPELL_NEXT, SPELL_PREVIOUS, SPELL_TOGGLE };
+enum {
+    LSPX_INCOMING_CALLS,
+    LSPX_OUTGOING_CALLS,
+    LSPX_SUPERTYPES,
+    LSPX_SUBTYPES,
+    LSPX_FORMAT_SELECTION,
+    LSPX_CODE_LENS,
+    LSPX_OPEN_LINK,
+};
 
 // The side panels of phases 10 to 13 share one shape. Each file keeps its
 // state behind the pointer of its name in App, and offers:
@@ -1515,10 +1690,42 @@ enum {
 //   X_enabled             whether one of its actions can do something now
 //   act_X                 its actions, by the numbers below
 
+// tests.c: running what the gutter's ▶ stands for, and what a test run reports.
+typedef enum TestMark {
+    TEST_MARK_NONE,
+    TEST_MARK_PASSED,
+    TEST_MARK_FAILED,
+    TEST_MARK_SKIPPED
+} TestMark;
+void tests_init(App *app);
+void tests_shutdown(App *app);
+// How the tests a ▶ stands for went in the last run; NONE when it said nothing about them.
+TestMark tests_mark(const char *path, const ViewRun *run);
+// Runs a runnable of the file at path in the dock, keeping what it reports.
+void tests_run(App *app, const char *path, const ViewRun *run);
+// Debugs it with its debug configuration, when it has one.
+void tests_debug(App *app, const char *path, const ViewRun *run);
+// The end of a run watched with terminal_watch: its exit code and everything it printed.
+void tests_finished(App *app, u32 serial, int code, Str output);
+// "running", "none", or "N passed, N failed, N skipped" for the last run (application tests).
+Str tests_summary(App *app, Arena *arena);
+bool tests_enabled(App *app, const char *action);
+enum {
+    TESTS_RUN_HERE,
+    TESTS_DEBUG_HERE,
+    TESTS_AGAIN,
+    TESTS_FAILED_AGAIN,
+    TESTS_RESULTS,
+    TESTS_FAILURES,
+};
+void act_tests(App *app, int what, int b);
+
 // debug.c: the debugger (phase 10).
 void debug_init(App *app);
 void debug_shutdown(App *app);
 void debug_configure(App *app, const JsonValue *settings);
+// Starts a debug configuration given as JSON (a ▶'s), as if chosen from the list.
+bool debug_start_json(App *app, Str json);
 void debug_tick(App *app);
 void debug_panel_draw(App *app, RectF area);
 void debug_panel_click(App *app, const Event *ev);
@@ -1553,6 +1760,8 @@ enum {
 void act_debug(App *app, int what, int b);
 // The console's document: Enter evaluates there.
 bool debug_is_console(App *app, const OpenDoc *od);
+// The document is about to be freed: its breakpoints become rows again.
+void debug_doc_dropped(App *app, const OpenDoc *od);
 // A click beside the line numbers sets or removes a breakpoint.
 bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y);
 // What the gutter shows on a row of a file, and the drawing of it.
@@ -1589,8 +1798,16 @@ enum {
     COLLAB_COPY_INVITE,
     COLLAB_TOGGLE_READ_ONLY,
     COLLAB_SELECT, // b: 1 the next person, -1 the previous
+    COLLAB_OPEN_REMOTE,
 };
 void act_collab(App *app, int what, int b);
+// "open-remote-project:TARGET" (collab/remote.h): opens it without asking.
+void collab_open_remote(App *app, const char *target);
+// In a remote project, the program a terminal runs instead of a local shell: a login shell
+// in the remote folder, or one that runs `command`. False when the project is not remote.
+bool collab_remote_shell(App *app, Arena *arena, Str command, char ***argv);
+// "user@host:/path" while a remote project is open, else NULL.
+const char *collab_remote_label(App *app);
 // A guest's documents are the host's files: these are where the rest of the
 // application asks. All are harmless when nothing is shared.
 bool collab_is_guest(const App *app);
@@ -1621,6 +1838,9 @@ void agent_configure(App *app, const JsonValue *settings);
 // under config_threads_dir). Call once the settings are read.
 void agent_restore_threads(App *app);
 void agent_tick(App *app);
+// About how many bytes the agent's threads hold: their conversations and the rows laid out
+// from them. For the performance panel.
+usize agent_memory(App *app);
 // What the agent's threads are doing, the most pressing first: one that asks
 // outranks one at work. For marks outside the panel.
 typedef enum AgentActivity { AGENT_IDLE, AGENT_WORKING, AGENT_ASKING } AgentActivity;
@@ -1701,6 +1921,8 @@ enum {
     AGENT_TOGGLE_COMPLETIONS,
     AGENT_DISMISS_COMPLETION,
     AGENT_CHOOSE,
+    AGENT_REMOVE_ATTACHMENT,
+    AGENT_OPTIONS,
 };
 void act_agent(App *app, int what, int b);
 
@@ -1791,6 +2013,9 @@ const char *voice_microphone(App *app);
 void act_voice(App *app, int what, int b);
 // A completion is shown as ghost text: Tab and Escape are its keys.
 bool agent_ghost_shown(App *app);
+// Whether the external agent of the thread shown is still opening its session: it ends by
+// itself, ready or failed, and a test waits for it.
+bool agent_starting(App *app);
 // Something else set the inlays of a view; the ghost text is put back.
 void agent_inlays_replaced(App *app, Tab *t);
 
@@ -1825,7 +2050,11 @@ enum {
     EXT_INSTALL,
     EXT_RELOAD,
     EXT_REMOVE,
-    EXT_MOVE, // the panel's selection, by b
+    EXT_MOVE,          // the panel's selection, by b
+    EXT_BROWSE,        // the registry's extensions, to install one
+    EXT_CHECK_UPDATES, // the registry asked for newer versions of the installed ones
+    EXT_UPDATE,        // the panel's extension, to the registry's version
+    EXT_TOGGLE,        // the panel's extension, turned off or on
 };
 void act_ext(App *app, int what, int b);
 // An extension's command, "ext:<extension>.<command>" without the prefix.
@@ -1850,10 +2079,30 @@ bool ext_icon_theme_path(App *app, Str name, char *out, usize cap);
 // A folder chosen in the dialog of "install-extension": true when it was
 // taken as the extension to install.
 bool ext_take_folder(App *app, const char *path);
+// The installed extensions, "example 1.0.0, quill 0.1.0 (off) (update 0.2.0)", for the test
+// query "extensions".
+Str ext_summary(App *app, Arena *arena);
 // "install-extension:<folder>": the same without a dialog.
 void ext_install_folder(App *app, const char *path);
 // workspace.c: reads settings, keymap and theme again now (extensions add to them).
 void app_reload_config(App *app);
+
+// http_client.c: request files (.http, .rest) sent from the editor.
+bool http_client_is_request_file(const OpenDoc *od);
+// A request is on its way (tests wait for it to end).
+bool http_client_busy(App *app);
+void http_client_tick(App *app);
+void http_client_shutdown(App *app);
+bool http_client_enabled(App *app, const char *action);
+// For application tests: "idle" or "sending <request>"; the Response tab's text, "" without one.
+Str http_client_state(App *app, Arena *arena);
+Str http_client_response(App *app, Arena *arena);
+enum {
+    HTTP_SEND,        // the request under the cursor
+    HTTP_CANCEL,      // the one on its way
+    HTTP_ENVIRONMENT, // which environment of http-client.env.json the variables come from
+};
+void act_http(App *app, int what, int b);
 
 // database.c: data sources (phase 14), the Database panel, connections and passwords.
 void database_init(App *app);
@@ -1923,6 +2172,10 @@ enum {
     GRID_LEAVE,  // the field, back to the cells
     GRID_NEXT_FIELD,
     GRID_EXPORT, // asks for a format and a file
+    GRID_EDIT_CELL,
+    GRID_SET_NULL, // the selected cells
+    GRID_REVERT,   // the changes under the selection, or all of them
+    GRID_SUBMIT,   // shows the UPDATEs, then asks
 };
 void act_grid(App *app, int what, int b);
 // "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
@@ -2024,8 +2277,9 @@ void panels_layout(App *app);
 void panels_draw(App *app);
 // Mouse press outside the text views. True when a panel took it.
 bool panels_mouse_down(App *app, const Event *ev);
-// panels.c: the action of the row under (x, y) in a pane with no tab, or NULL.
-const char *pane_hint_at(const Pane *p, f32 x, f32 y);
+// panels.c: the action of the row under (x, y) in a pane with no tab, or NULL; a recent
+// project's row gives "open-project:FOLDER", in arena.
+const char *pane_hint_at(const Pane *p, f32 x, f32 y, Arena *arena);
 // The pointer's shape at x, y: an arrow, or what says that an edge drags.
 MouseCursor panels_cursor_at(App *app, f32 x, f32 y);
 Pane *pane_at(Pane *pane, f32 x, f32 y);

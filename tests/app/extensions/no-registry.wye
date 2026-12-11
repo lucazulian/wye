@@ -1,0 +1,6 @@
+# Without a registry in the settings, browsing says how to set one.
+project registry
+---
+action browse-extensions
+expect status no registry: set "extension_registry" in settings.json
+quit

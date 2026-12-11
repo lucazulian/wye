@@ -21,10 +21,12 @@ Keys are written for macOS. On Linux, Cmd is Control.
 
 Wye checks the extension, copies the folder to `<config>/extensions/<id>/` and loads it at once.
 The Extensions panel opens with the new extension selected. Installing an extension that is
-already installed replaces it, and moves the previous copy to the Trash.
+already installed replaces it, and moves the previous copy to the Trash; the status bar says
+from which version to which ("updated quill from 0.1.0 to 0.2.0"), and says so when the new one
+is older.
 
-The action `install-extension:PATH` installs from PATH without the folder dialog, for example
-from a script or a key binding:
+The action `install-extension:PATH` installs from PATH without the folder dialog (a relative
+PATH is in the project's folder), for example from a script or a key binding:
 
 ```json
 [ { "bindings": { "alt-cmd-e": "install-extension:/Users/me/code/my-extension" } } ]
@@ -32,6 +34,67 @@ from a script or a key binding:
 
 The configuration folder `<config>` is `$WYE_CONFIG_DIR`, else `$XDG_CONFIG_HOME/wye`, else
 `~/.config/wye` (see [settings.md](settings.md)).
+
+### Installing from a registry
+
+A registry is a list of extensions, with their versions and where to download each, that you or
+your team publish: an `index.json` on a web server (https only), or a file on disk. Name it in
+`settings.json`:
+
+```jsonc
+{
+    // https://, file:// or a path (from the project's folder when relative). Default: "" (none).
+    "extension_registry": "https://extensions.example.com/wye/index.json",
+}
+```
+
+Then:
+
+- **Wye > Extensions > Browse Registry…** lists what the registry offers: the name and the
+  version, then whether it is installed (and an update is available), whether it brings native
+  code, and the description. Choose one to install it.
+- **Wye > Extensions > Check for Updates** compares the installed extensions with the registry
+  and says which have a newer version; the panel marks them "update: VERSION".
+- **Update Extension** (Wye > Extensions, or the panel's context menu) reads the registry again
+  and installs the newer version of the selected extension.
+
+Installing from the registry downloads the archive, checks its SHA-256 against the index, checks
+that it holds only files and folders inside its own folder (no links, no absolute paths, no
+`..`), unpacks it, checks that its `extension.json` has the id and the version the index lists,
+and then installs it as a folder is installed: native code still asks first.
+
+The index:
+
+```jsonc
+{
+    "extensions": [
+        {
+            "id": "quill",                       // as in its extension.json
+            "name": "Quill",
+            "version": "0.2.0",                  // as in its extension.json
+            "description": "The Quill language.",
+            // https://, file://, a path, or a name beside the index.
+            "archive": "quill-0.2.0.tar.gz",
+            // shasum -a 256 quill-0.2.0.tar.gz
+            "sha256": "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08",
+            "native": false                      // it brings a grammar or a language server
+        }
+    ]
+}
+```
+
+The archive is a `.tar.gz` of the extension's folder: `tar -czf quill-0.2.0.tar.gz quill`, with
+`extension.json` at its top or in its one folder. An entry of the wrong shape (an id that is not
+one, a version that is not a version, a digest that is not 64 lowercase hexadecimal digits) is
+left out; for an id listed twice, the higher version is offered. Versions compare as semantic
+versions: `1.10.0` after `1.9.2`, `1.0.0-rc.1` before `1.0.0`.
+
+### Turning an extension off
+
+**Turn Extension Off or On** (Wye > Extensions, or the panel's context menu) turns the selected
+extension off without removing it: it stays in the panel, marked "off", and its languages,
+themes and commands go until it is turned on again. Which extensions are off is kept in
+`<config>/extensions.json`.
 
 ### Native code asks first
 
@@ -59,7 +122,10 @@ with the commands' keys). An extension that failed to load stays in the list wit
 | Up, Down | Select an extension |
 | Click | Select an extension |
 | Cmd+Backspace | Remove the selected extension: asks, then moves its folder to the Trash |
-| Right click | Remove Extension, Reload Extensions, Install Extension from Folder… |
+| Right click | Turn Extension Off or On, Update Extension, Remove Extension; Browse Registry…, Check for Updates; Reload Extensions, Install Extension from Folder… |
+
+Each extension shows its version, "off" when it is turned off, and "update: VERSION" when the
+registry has a newer one.
 
 ### Using what an extension brings
 
@@ -86,6 +152,10 @@ with the commands' keys). An extension that failed to load stays in the list wit
 | `install-extension` | | Wye > Extensions > Install Extension from Folder… | Choose a folder and install it |
 | `install-extension:PATH` | | | Install from PATH, without the dialog |
 | `reload-extensions` | | Wye > Extensions > Reload Extensions | Read every extension again |
+| `browse-extensions` | | Wye > Extensions > Browse Registry… | Install an extension from the registry |
+| `check-extension-updates` | | Wye > Extensions > Check for Updates | Say which installed extensions the registry has newer |
+| `update-extension` | | Wye > Extensions > Update Extension; panel context menu | Install the registry's newer version of the selected extension |
+| `toggle-extension` | | Wye > Extensions > Turn Extension Off or On; panel context menu | Turn the selected extension off, or on again |
 | `remove-extension` | Cmd+Backspace (panel) | Panel context menu: Remove Extension | Move the selected extension to the Trash |
 | `extension-next` | Down (panel) | | Select the next extension |
 | `extension-previous` | Up (panel) | | Select the previous extension |
@@ -199,7 +269,7 @@ Keys of a theme:
 
 | Key | Required | Meaning |
 | --- | --- | --- |
-| `name` | yes | The name typed in `"theme"`. 1 to 48 of letters, digits, spaces, `-` and `_`. Not `wye-dark` or `wye-light`. Each name once per extension |
+| `name` | yes | The name typed in `"theme"`. 1 to 48 of letters, digits, spaces, `-` and `_`. Not the name of a built-in theme (`wye-dark`, `wye-light`, `catppuccin-mocha`... see [Themes](themes.md#built-in-themes)). Each name once per extension |
 | `path` | yes | The theme file, at most 1 MiB, checked when the extension loads |
 
 Keys of a command:
@@ -498,8 +568,11 @@ the offset of the problem.
 - A command cannot keep state between runs.
 - A grammar's library is not unloaded. After removing or updating an extension, a new library of
   the same path may only be used at the next start.
-- No registry, no versions, no dependencies between extensions, no way to disable one without
-  removing it.
+- No registry is published for Wye yet: `extension_registry` names one you host. Indexes and
+  archives are not signed beyond the SHA-256 the index gives, so the index's server is the one
+  trusted; an index over plain http is refused.
+- No dependencies between extensions, no automatic updates: Check for Updates is asked for.
+- Downloads use `curl`, unpacking `tar`, as for language servers.
 - When two extensions bring a language for the same file extension, the one whose id sorts later
   wins; for two themes of the same name, the first. Nothing says so.
 - An extension's theme is not reloaded when its file changes: use Reload Extensions.

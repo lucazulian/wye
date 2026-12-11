@@ -87,7 +87,14 @@ Pty *pty_start(char *const argv[], const char *cwd, char *const env[], u32 cols,
     int copy = pid > 0 ? fcntl(master, F_DUPFD_CLOEXEC, 3) : -1;
     Channel *ch = copy >= 0 ? channel_open(copy, copy, wake, user) : NULL;
     if (!ch) {
+        if (copy >= 0) close(copy);
         if (master >= 0) close(master);
+        // The shell was started all the same: it goes, and is waited for.
+        if (pid > 0) {
+            kill(-pid, SIGKILL);
+            kill(pid, SIGKILL);
+            waitpid(pid, NULL, 0);
+        }
         errno = err;
         return NULL;
     }
@@ -140,4 +147,8 @@ void pty_free(Pty *p) {
         waitpid(p->pid, &p->status, 0);
     }
     free(p);
+}
+
+int pty_pid(const Pty *p) {
+    return p ? (int)p->pid : 0;
 }

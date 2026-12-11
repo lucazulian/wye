@@ -41,7 +41,7 @@ const char *worktree_unsafe(Arena *arena, const char *path, const char *base);
 bool worktree_remove(Arena *arena, const char *repo, const char *path, Str *error);
 
 // The lines of a .agents/linked file: paths relative to the repository's top, one per line,
-// "#" starting a comment. Absolute paths, paths with a ".." part and empty lines are left
+// "#" starting a comment. Absolute paths, paths with a "." or ".." part and empty lines are left
 // out. Returns how many were kept (at most `max`), in arena.
 u32 worktree_parse_links(Arena *arena, Str text, Str *out, u32 max);
 

@@ -211,7 +211,7 @@ static void copy_text(Event *ev, const char *text) {
 static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     // Clear everything but the (large) text buffer, which only needs a terminator.
     ev->kind = EV_NONE;
-    ev->key = 0;
+    ev->key = ev->key_char = 0;
     ev->repeat = false;
     ev->text[0] = 0;
     ev->x = ev->y = ev->scroll_x = ev->scroll_y = 0;

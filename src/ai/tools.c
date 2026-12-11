@@ -109,6 +109,12 @@ bool tools_is_builtin(Str name) {
 
 // --- paths ------------------------------------------------------------------------------
 
+// ".git" in any letter case: one folder where the file system ignores case, as macOS does.
+static bool is_dot_git(Str part) {
+    return part.len == 4 && part.ptr[0] == '.' && (part.ptr[1] | 0x20) == 'g' &&
+           (part.ptr[2] | 0x20) == 'i' && (part.ptr[3] | 0x20) == 't';
+}
+
 static bool inside(const char *path, const char *root) {
     usize n = strlen(root);
     return !strncmp(path, root, n) && (path[n] == 0 || path[n] == '/');
@@ -144,7 +150,7 @@ char *tool_resolve(const char *root, Str path, Arena *arena, const char **error)
         if (!part.len || str_eq(part, S("."))) continue;
         if (str_eq(part, S(".."))) {
             *error = "a path cannot go up with ..";
-        } else if (str_eq(part, S(".git"))) {
+        } else if (is_dot_git(part)) {
             *error = "the repository's own files are not available";
         }
         if (*error) {

@@ -513,7 +513,7 @@ int main(int argc, char **argv) {
     snprintf(g_dir, sizeof g_dir, "%s", argv[1]);
     os_make_dir(g_dir);
     u8 random[16];
-    crypto_random(random, sizeof random);
+    os_random(random, sizeof random);
     for (int i = 0; i < 16; i++) snprintf(g_password + 2 * i, 3, "%02x", random[i]);
     u16 port = 0;
     if (!start_cluster(&port)) {

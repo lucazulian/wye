@@ -1,0 +1,24 @@
+# Wye > Settings > Open Default Settings shows every setting with its default value, whatever
+# settings.json says, in a tab that cannot be edited; opening it again shows the same tab.
+project basic
+open a.txt
+settings {"font_size": 20, "tab_width": 2}
+---
+menu Wye > Settings > Open Default Settings
+expect tab Default Settings
+expect focus editor
+expect line 4 {
+expect line 5     "font_size": 13,
+expect-match text "tab_width": 4,
+expect-match text "edit_predictions": \{
+expect-match text "voice": \{
+text x
+key backspace
+key cmd-v
+expect line 1 // Wye's default settings, read-only. To change one, copy it into settings.json
+expect dirty false
+expect status the defaults are read-only: copy what you want to change into your file
+click tab "a.txt"
+action open-default-settings
+expect tabs a.txt,*Default Settings
+quit

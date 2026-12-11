@@ -257,6 +257,9 @@ McpServer *mcp_start(const char *name, char *const argv[], char *const env[], co
         server_failed(s, "the program cannot be started");
         return s;
     }
+    char named[64];
+    snprintf(named, sizeof named, "MCP: %s", name);
+    os_child_named(ai_process_pid(s->peer.process), named);
     s->init_id = rpc_peer_request(&s->peer, "initialize",
                                   S("{\"protocolVersion\":\"" MCP_VERSION "\",\"capabilities\":{},"
                                     "\"clientInfo\":{\"name\":\"wye\",\"version\":\"0.9\"}}"));

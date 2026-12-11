@@ -18,19 +18,26 @@ workspace:
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
-  indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, Python, Elixir,
-  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, CSS,
-  Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL and tree-sitter queries.
-  Completion, diagnostics, navigation, rename and formatting from language servers, which Wye
-  downloads by itself.
+  indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, TSX, Python, Elixir,
+  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, CSS,
+  SCSS, Less, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL and tree-sitter
+  queries.
+  Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
+  lenses and the uses of a name from language servers, which Wye downloads by itself; several
+  servers for one language, and folders added to the project, are supported. Spell
+  checking of comments, strings and text, with the system's word lists.
 - **Project**: file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown and SVG previews.
-- **Tools**: a terminal, tasks, git (staging, commits, branches, blame), a review of a change
+- **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
+  run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
+  with its graph, conflicts solved in the file, blame), a review of a change
   against any base with comments, a debugger (Debug Adapter Protocol), PostgreSQL data sources
-  (a Database panel, table grids, SQL consoles), and the Docker containers of the machine as a
-  graph by Compose project, with their links, stats, logs, shells and actions.
+  (a Database panel, table grids whose cells can be changed and submitted, SQL consoles), an
+  HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
+  Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
-  that cannot read the traffic, an AI agent that proposes multi-file changes reviewed hunk by
+  that cannot read the traffic, a remote folder edited over ssh or inside a container
+  (`wye-host` on the far side), an AI agent that proposes multi-file changes reviewed hunk by
   hunk (with MCP servers and external agents), edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
   WebAssembly that bring languages, themes, icon themes and commands.
@@ -109,12 +116,14 @@ make smoke-menus     # menu bar, context menus, file commands, switching project
 make smoke-preview   # the image viewer, the Markdown preview and the SVG preview
 make smoke-keycast   # the keystrokes overlay: keys shown, toggled, faded, its settings
 make smoke-search    # a replacement across 20 files, reviewed in one tab
-make smoke-terminal  # a shell, vi and a task
+make smoke-terminal  # a shell, vi, find in the output and a task
+make smoke-tests     # Go tests run from the gutter: a failure, run again, results (needs go)
 make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-review    # a branch reviewed: files marked, a comment, the guide, an edit through it
 make smoke-share     # two instances editing one file over a socket
 make smoke-debug     # breakpoints, stepping and variables, with a scripted debug adapter
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
+make smoke-remote    # a folder opened over a scripted ssh and in a scripted container
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
 make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
@@ -133,6 +142,7 @@ make fuzz            # every fuzz target for 30 s (FUZZ_SECONDS=...)
 make converge        # the long CRDT convergence run (DURATION=seconds, default one hour)
 make properties      # every property test with 20 times its cases (PROP_SCALE=...)
 make mutate SRC=src/text/rope.c FILTER=rope_   # mutation testing of one file (Python 3)
+make coverage        # which lines the tests run: a table per file, build/coverage/html (clang)
 make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
 make werror          # the debug build with warnings as errors, as CI -> build/werror
 make check           # format-check, werror, test, app-test and every smoke target, in turn
@@ -190,7 +200,7 @@ A short `settings.json`:
 {
     "font_size": 14,
     "font": "JetBrains Mono",
-    "theme": "wye-light",
+    "theme": "wye-light",           // or "catppuccin-mocha", "gruvbox-dark", "nord-light"...
     "soft_wrap": true,
     "remove_trailing_whitespace_on_save": true,
     "ensure_final_newline_on_save": true,
@@ -218,7 +228,8 @@ see [documentation/settings.md](documentation/settings.md#parts-of-the-window) a
 [documentation/themes.md](documentation/themes.md#derived-colors).
 
 [docs/settings.example.jsonc](docs/settings.example.jsonc) lists every key with its default and
-its range. Settings of one feature are on its page: language servers (`lsp`), git
+its range. Settings of one feature are on its page: language servers (`lsp`,
+`document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
 (`inline_blame`), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources

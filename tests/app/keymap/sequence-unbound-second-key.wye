@@ -1,0 +1,18 @@
+# A second key that ends no sequence does nothing but say so, and is not typed; Escape ends the
+# wait quietly. After either, keys work as before.
+project basic
+open a.txt
+keymap [{"bindings": {"ctrl-x a": "move-line-end"}}]
+---
+key ctrl-x
+key b
+text b
+expect status ctrl-x b is not bound
+expect line 1 line one
+expect cursor 1:1
+key ctrl-x
+key escape
+expect status 
+text z
+expect line 1 zline one
+quit

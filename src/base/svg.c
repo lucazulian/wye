@@ -12,6 +12,8 @@
 #define MAX_DEPTH 16                // nested elements
 #define MAX_ATTRS 32                // per element; more are not read
 #define MAX_COORD 1e6
+// Where a coordinate may fall once scaled to the picture, in pixels.
+#define MAX_PIXEL 1e15
 
 typedef struct Segment {
     f64 x0, y0, x1, y1; // in pixels
@@ -48,8 +50,8 @@ static bool is_digit(char c) {
     return c >= '0' && c <= '9';
 }
 
-// "1.5.5-2" is three numbers. Values are kept within MAX_COORD, so that what
-// follows never meets an infinity.
+// "1.5.5-2" is three numbers. Values are kept within MAX_COORD; what a viewBox scales
+// them to is checked again in push.
 static f64 number(Path *s) {
     skip(s);
     f64 sign = 1, v = 0, unit = 1;
@@ -88,6 +90,13 @@ static void push(Path *s, f64 x, f64 y, bool implicit) {
     const View *v = s->view;
     Segment seg = {s->x * v->scale + v->dx, s->y * v->scale + v->dy, x * v->scale + v->dx,
                    y * v->scale + v->dy, implicit};
+    // A tiny viewBox or a degenerate arc gives coordinates that are infinite or not numbers:
+    // none may reach the rasteriser, whose arithmetic and conversions assume finite pixels.
+    if (!(fabs(seg.x0) < MAX_PIXEL && fabs(seg.y0) < MAX_PIXEL && fabs(seg.x1) < MAX_PIXEL &&
+          fabs(seg.y1) < MAX_PIXEL)) {
+        s->limits->exceeded = true;
+        return;
+    }
     array_push(&s->segments, seg);
 }
 
@@ -122,6 +131,11 @@ static void arc_to(Path *s, f64 rx, f64 ry, f64 angle, bool large, bool sweep, f
     f64 k = sqrt(MAX((rx * rx * ry * ry - den) / den, 0)) * (large == sweep ? -1 : 1);
     f64 cx = k * rx * py / ry, cy = -k * ry * px / rx;
     f64 a0 = atan2((py - cy) / ry, (px - cx) / rx), a1 = atan2((-py - cy) / ry, (-px - cx) / rx);
+    // End points so close that the centre cannot be told: a line, as for no radius.
+    if (!isfinite(a0) || !isfinite(a1)) {
+        line_to(s, x, y);
+        return;
+    }
     if (sweep && a1 < a0) a1 += 2 * PI;
     if (!sweep && a1 > a0) a1 -= 2 * PI;
     f64 ox = c * cx - n * cy + (s->x + x) / 2, oy = n * cx + c * cy + (s->y + y) / 2;

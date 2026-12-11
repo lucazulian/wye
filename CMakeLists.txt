@@ -13,6 +13,7 @@ endif()
 set(WYE_SANITIZE "" CACHE STRING "Sanitizers to enable, e.g. 'address,undefined' or 'thread'")
 option(WYE_WERROR "Treat warnings as errors" OFF)
 option(WYE_LIBFUZZER "Link fuzz targets against libFuzzer (needs upstream clang)" OFF)
+option(WYE_COVERAGE "Record which lines the tests run, for make coverage (clang)" OFF)
 set(WYE_APP "AUTO" CACHE STRING "Build the graphical application: AUTO, ON or OFF")
 set(WYE_RENDERER "AUTO" CACHE STRING
     "What the application draws with: AUTO (Metal on macOS, OpenGL elsewhere), METAL or OPENGL")
@@ -26,6 +27,12 @@ endif()
 if(WYE_SANITIZE)
   add_compile_options(-fsanitize=${WYE_SANITIZE} -fno-sanitize-recover=all)
   add_link_options(-fsanitize=${WYE_SANITIZE})
+endif()
+
+if(WYE_COVERAGE)
+  # clang's source-based coverage; the vendored code below opts out, it is not ours to test.
+  add_compile_options(-fprofile-instr-generate -fcoverage-mapping)
+  add_link_options(-fprofile-instr-generate)
 endif()
 
 if(WYE_LIBFUZZER)
@@ -57,6 +64,7 @@ add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
   src/base/utf8.c src/base/grapheme.c src/base/pool.c
   src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/secret.c
+  src/base/keys.c
   src/base/md5.c src/base/base64.c
   src/base/png.c src/base/svg.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
@@ -73,7 +81,8 @@ endif()
 
 # What the editor measures about itself, and its crash and hang reports: every module
 # above can record into it.
-add_library(wye_telemetry STATIC src/telemetry/telemetry.c src/telemetry/diagnostics.c)
+add_library(wye_telemetry STATIC src/telemetry/telemetry.c src/telemetry/diagnostics.c
+  src/telemetry/cpu.c src/telemetry/memory.c)
 target_link_libraries(wye_telemetry PUBLIC wye_os)
 
 add_library(wye_text STATIC
@@ -89,6 +98,9 @@ add_library(tree_sitter STATIC third_party/tree-sitter/src/lib.c)
 target_include_directories(tree_sitter PRIVATE third_party/tree-sitter/src
                            PUBLIC third_party/tree-sitter/include)
 target_compile_options(tree_sitter PRIVATE -w)
+if(WYE_COVERAGE)
+  target_compile_options(tree_sitter PRIVATE -fno-profile-instr-generate -fno-coverage-mapping)
+endif()
 
 set(MD third_party/tree-sitter-markdown)
 add_library(wye_grammars STATIC
@@ -102,6 +114,8 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-javascript/src/parser.c third_party/tree-sitter-javascript/src/scanner.c
   third_party/tree-sitter-typescript/typescript/src/parser.c
   third_party/tree-sitter-typescript/typescript/src/scanner.c
+  third_party/tree-sitter-typescript/tsx/src/parser.c
+  third_party/tree-sitter-typescript/tsx/src/scanner.c
   third_party/tree-sitter-bash/src/parser.c third_party/tree-sitter-bash/src/scanner.c
   third_party/tree-sitter-yaml/src/parser.c third_party/tree-sitter-yaml/src/scanner.c
   third_party/tree-sitter-toml/src/parser.c third_party/tree-sitter-toml/src/scanner.c
@@ -129,12 +143,20 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-cmake/src/parser.c third_party/tree-sitter-cmake/src/scanner.c
   third_party/tree-sitter-awk/src/parser.c third_party/tree-sitter-awk/src/scanner.c
   third_party/tree-sitter-css/src/parser.c third_party/tree-sitter-css/src/scanner.c
+  third_party/tree-sitter-scss/src/parser.c third_party/tree-sitter-scss/src/scanner.c
+  third_party/tree-sitter-less/src/parser.c third_party/tree-sitter-less/src/scanner.c
+  third_party/tree-sitter-html/src/parser.c third_party/tree-sitter-html/src/scanner.c
   third_party/tree-sitter-query/src/parser.c)
 target_compile_options(wye_grammars PRIVATE -w)
-# Scanners that expect their own headers on the path: TypeScript's, Gleam's and OCaml's two.
-set_source_files_properties(third_party/tree-sitter-typescript/typescript/src/scanner.c
-  PROPERTIES INCLUDE_DIRECTORIES
-  ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-typescript/typescript/src)
+# Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's and
+# OCaml's two.
+foreach(part typescript tsx)
+  set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
+    PROPERTIES INCLUDE_DIRECTORIES
+    ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-typescript/${part}/src)
+endforeach()
+set_source_files_properties(third_party/tree-sitter-html/src/scanner.c
+  PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-html/src)
 set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
@@ -146,6 +168,9 @@ foreach(part ocaml interface)
 endforeach()
 # The generated parsers are large tables: sanitizing them only slows the tests.
 target_compile_options(wye_grammars PRIVATE -fno-sanitize=all)
+if(WYE_COVERAGE)
+  target_compile_options(wye_grammars PRIVATE -fno-profile-instr-generate -fno-coverage-mapping)
+endif()
 
 include(cmake/embed.cmake)
 set(Q ${CMAKE_SOURCE_DIR}/queries)
@@ -163,6 +188,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_python_folds ${Q}/python/folds.scm
   k_query_python_indents ${Q}/python/indents.scm
   k_query_python_outline ${Q}/python/outline.scm
+  k_query_python_runnables ${Q}/python/runnables.scm
   k_query_cpp_highlights ${TP}/tree-sitter-cpp/queries/highlights.scm
   k_query_cpp_injections ${TP}/tree-sitter-cpp/queries/injections.scm
   k_query_cpp_folds ${Q}/cpp/folds.scm
@@ -173,6 +199,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_rust_folds ${Q}/rust/folds.scm
   k_query_rust_indents ${Q}/rust/indents.scm
   k_query_rust_outline ${Q}/rust/outline.scm
+  k_query_rust_runnables ${Q}/rust/runnables.scm
   k_query_javascript_highlights ${TP}/tree-sitter-javascript/queries/highlights.scm
   k_query_javascript_injections ${Q}/javascript/injections.scm
   k_query_javascript_folds ${Q}/javascript/folds.scm
@@ -182,6 +209,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_typescript_folds ${Q}/typescript/folds.scm
   k_query_typescript_indents ${Q}/typescript/indents.scm
   k_query_typescript_outline ${Q}/typescript/outline.scm
+  k_query_jsx_highlights ${Q}/jsx/highlights.scm
+  k_query_tsx_folds ${Q}/tsx/folds.scm
+  k_query_tsx_indents ${Q}/tsx/indents.scm
+  k_query_tsx_outline ${Q}/tsx/outline.scm
   k_query_bash_highlights ${TP}/tree-sitter-bash/queries/highlights.scm
   k_query_bash_folds ${Q}/bash/folds.scm
   k_query_bash_indents ${Q}/bash/indents.scm
@@ -259,6 +290,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_go_folds ${Q}/go/folds.scm
   k_query_go_indents ${Q}/go/indents.scm
   k_query_go_outline ${Q}/go/outline.scm
+  k_query_go_runnables ${Q}/go/runnables.scm
   k_query_gomod_highlights ${TP}/tree-sitter-go-mod/queries/highlights.scm
   k_query_gomod_folds ${Q}/gomod/folds.scm
   k_query_gomod_indents ${Q}/gomod/indents.scm
@@ -286,6 +318,19 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_css_folds ${Q}/css/folds.scm
   k_query_css_indents ${Q}/css/indents.scm
   k_query_css_outline ${Q}/css/outline.scm
+  k_query_scss_highlights ${TP}/tree-sitter-scss/queries/highlights.scm
+  k_query_scss_folds ${Q}/scss/folds.scm
+  k_query_scss_indents ${Q}/scss/indents.scm
+  k_query_scss_outline ${Q}/scss/outline.scm
+  k_query_less_highlights ${TP}/tree-sitter-less/queries/highlights.scm
+  k_query_less_folds ${Q}/less/folds.scm
+  k_query_less_indents ${Q}/less/indents.scm
+  k_query_less_outline ${Q}/less/outline.scm
+  k_query_html_highlights ${TP}/tree-sitter-html/queries/highlights.scm
+  k_query_html_injections ${TP}/tree-sitter-html/queries/injections.scm
+  k_query_html_folds ${Q}/html/folds.scm
+  k_query_html_indents ${Q}/html/indents.scm
+  k_query_html_outline ${Q}/html/outline.scm
   k_query_query_highlights ${Q}/query/highlights.scm
   k_query_query_folds ${Q}/query/folds.scm
   k_query_query_indents ${Q}/query/indents.scm
@@ -359,7 +404,8 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/review.c
+  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/spell.c src/workspace/review.c
+  src/workspace/test_results.c
   src/workspace/worktree.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
@@ -368,7 +414,7 @@ target_link_libraries(wye_workspace PUBLIC wye_text)
 # network needs around it.
 add_library(wye_collab STATIC src/collab/share.c
   src/collab/net.c src/collab/crypto.c src/collab/relay.c src/collab/session.c
-  src/collab/hosting.c)
+  src/collab/hosting.c src/collab/remote.c)
 target_link_libraries(wye_collab PUBLIC wye_language wye_workspace)
 # The relay, and a host without a window (remote development). Headless: they
 # build on a server that has neither a display nor the graphics libraries.
@@ -387,7 +433,7 @@ target_link_libraries(wye_debug PUBLIC wye_language)
 
 # The HTTP client and child processes with pipes (phase 12, moved out of wye_ai in phase 15 so
 # that wye_docker can use them). Over base and platform only.
-add_library(wye_net STATIC src/net/http.c src/net/spawn.c src/net/control.c)
+add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
 # Model providers, tools, MCP, the agent loop and ACP (phase 12).
@@ -398,7 +444,7 @@ target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader (phase 13).
 add_library(wye_ext STATIC
-  src/ext/wasm.c src/ext/extension.c)
+  src/ext/wasm.c src/ext/extension.c src/ext/registry.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
 
 # Edit predictions from a local model (phase 12a).
@@ -418,7 +464,7 @@ target_link_libraries(wye_voice PUBLIC wye_predict)
 # tokenizer the safety rules go by. Over base and platform only.
 add_library(wye_db STATIC
   src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
-  src/db/export.c)
+  src/db/export.c src/db/edit.c)
 target_link_libraries(wye_db PUBLIC wye_os)
 
 # Containers (phase 15): where Docker listens, the Engine API, the model of the machine, the
@@ -473,6 +519,10 @@ target_link_libraries(fake_pg PRIVATE wye_db)
 add_executable(fake_docker tests/fake_docker.c)
 target_link_libraries(fake_docker PRIVATE wye_net)
 
+# ssh and docker exec for remote projects: runs the command here (tests/fake_remote.c).
+add_executable(fake_remote tests/fake_remote.c)
+target_link_libraries(fake_remote PRIVATE wye_base)
+
 # `make docker`: phase 15 against the real daemon, on a throwaway Compose project.
 add_executable(docker_check tests/docker_check.c)
 target_link_libraries(docker_check PRIVATE wye_docker)
@@ -499,12 +549,13 @@ add_executable(wye_tests
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
-  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c
+  tests/test_test_results.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_spell.c
   tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
   tests/test_ai.c tests/test_threads.c
-  tests/test_ext.c
+  tests/test_ext.c tests/test_registry.c
   tests/test_predict.c
   tests/test_telemetry.c
   tests/test_tls.c
@@ -512,6 +563,7 @@ add_executable(wye_tests
   tests/test_docker.c
   tests/test_voice.c
   tests/test_icons.c
+  tests/test_http_file.c tests/test_remote.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
@@ -527,11 +579,14 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
   WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
   WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
+  WYE_FAKE_REMOTE="$<TARGET_FILE:fake_remote>"
+  WYE_HOST_BIN="$<TARGET_FILE:wye-host>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
 add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
+add_dependencies(wye_tests fake_remote wye-host)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -547,7 +602,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread control)
+        dap net http wasm pg sql git telemetry docker voice icons thread control http_file testresults spell)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -664,9 +719,9 @@ if(WYE_BUILD_APP)
                  ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
 
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
-                 src/app/panels.c src/app/assist.c src/app/menus.c src/app/files.c
-                 src/app/about.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
-                 src/app/terminal.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
+                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c
@@ -677,6 +732,7 @@ if(WYE_BUILD_APP)
                  src/app/extensions.c
                  src/app/outline.c
                  src/app/database.c src/app/grid.c src/app/console.c
+                 src/app/http_client.c
                  src/app/containers.c src/app/container_detail.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c
                  src/app/icon.c)

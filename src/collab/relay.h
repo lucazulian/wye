@@ -30,6 +30,10 @@ void relay_step(Relay *relay, int timeout_ms);
 // The same on a thread of its own, until relay_free.
 void relay_start(Relay *relay);
 
+// Serves a connection that did not come through the listening socket: one end of a socketpair
+// whose other end is a transport's stdin and stdout (ssh, docker exec). Only before relay_start.
+void relay_adopt(Relay *relay, int fd);
+
 // From any thread. Hangs up on everybody at the next round; rooms are kept,
 // so hosts and guests can come back. The test hook for a lost connection.
 void relay_drop_all(Relay *relay);

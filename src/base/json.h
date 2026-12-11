@@ -65,16 +65,20 @@ bool json_bool(const JsonValue *v, bool fallback);
 //   json_path(v, "capabilities.textDocumentSync.change")
 JsonValue *json_path(const JsonValue *v, const char *dotted);
 
-// Writer: appends compact JSON to a ByteBuf. It tracks where it is itself, so
+// Writer: appends JSON to a ByteBuf. It tracks where it is itself, so
 // commas and colons are emitted automatically.
 typedef struct JsonWriter {
     ByteBuf *out;
     u32 depth;
+    u32 indent;      // spaces per level, each member on its own line; 0 for compact JSON
     bool need_comma; // a value was written at this level
     bool after_key;  // the next value belongs to the key just written
 } JsonWriter;
 
+// Compact JSON, for protocols and files only programs read.
 JsonWriter json_writer(ByteBuf *out);
+// JSON for people: each member and item on a line of its own, `indent` spaces per level.
+JsonWriter json_writer_pretty(ByteBuf *out, u32 indent);
 void json_begin_object(JsonWriter *w);
 void json_end_object(JsonWriter *w);
 void json_begin_array(JsonWriter *w);

@@ -32,10 +32,12 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `go` | `go` | | tabs | `//`, `/* */` |
 | `gomod` | | `go.mod` | tabs | `//` |
 | `haskell` | `hs lhs hsc` | | 2 spaces | `--`, `{- -}` |
+| `html` | `html htm xhtml` | | 2 spaces | `<!-- -->` |
 | `javascript` | `js mjs cjs jsx` | | 2 spaces | `//`, `/* */` |
 | `json` | `json` | | | none |
 | `jsonc` | `jsonc code-workspace` | `jsconfig.json devcontainer.json .eslintrc.json .swcrc` | | `//`, `/* */` |
 | `latex` | `tex sty cls ltx dtx` | | | `%` |
+| `less` | `less` | | 2 spaces | `//`, `/* */` |
 | `lean` | `lean` | | 2 spaces | `--`, `/- -/` |
 | `lua` | `lua rockspec luau` | `.luacheckrc` | 4 spaces | `--`, `--[[ ]]` |
 | `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
@@ -48,13 +50,20 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `roc` | `roc` | | 4 spaces | `#` |
 | `ruby` | `rb rake gemspec ru podspec` | `Gemfile Rakefile Guardfile Vagrantfile Podfile Brewfile .irbrc .pryrc` | 2 spaces | `#` |
 | `rust` | `rs` | | 4 spaces | `//`, `/* */` |
+| `scss` | `scss` | | 2 spaces | `//`, `/* */` |
 | `sql` | `sql psql pgsql` | | | `--`, `/* */` |
 | `toml` | `toml` | `Cargo.lock` | | `#` |
+| `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
 | `yaml` | `yml yaml` | | 2 spaces | `#` |
 | `zig` | `zig zon` | | 4 spaces | `//` |
 
 `query` is tree-sitter's own query language, for editing `.scm` files like the ones below.
+`tsx` is TypeScript with JSX, a grammar of its own; JSX elements are colored in `.tsx` and
+`.jsx` files alike: lower-case tags as tags, components as types, attributes as attributes.
+SCSS's and Less's colors add to CSS's. In HTML, `<script>` is JavaScript and `<style>` is CSS,
+and the outline lists headings, by their text, and elements with an `id`. Code blocks marked
+`html` in Markdown are colored too.
 Markdown also uses a second, internal grammar for the text inside paragraphs; it does not
 appear in the language list.
 
@@ -123,7 +132,7 @@ reads and the captures it uses:
 | `folds.scm` | `@fold` | Blocks that Toggle Fold folds. Of the nodes starting on the cursor's line, the one that reaches furthest is folded |
 | `indents.scm` | `@indent` | A new line typed inside such a node (after its first character, before its last) is indented one level deeper than the line where the node starts. The innermost node wins |
 | `outline.scm` | `@item` (the whole symbol), `@name` (its name) | Go to Symbol, the outline panel, breadcrumbs and sticky lines. Nesting comes from items inside items |
-| `runnables.scm` | `@item`, `@name`, `(#set! run.command "...")` | A ▶ in the gutter that runs the command in the terminal dock |
+| `runnables.scm` | `@item`, `@name`, optional `@parent`; `(#set! run.command "...")`, optional `(#set! run.results "...")` and `(#set! debug.config "...")` | A ▶ in the gutter that runs the command in the terminal dock, and what its run reports |
 
 The predicates `#eq?`, `#match?` and `#any-of?` work, with their `#not-` forms. `#match?` uses
 Wye's regular expressions (see [Editing](editing.md#find-and-replace-in-a-file)).
@@ -163,11 +172,34 @@ Other names, such as `@spell` or helper captures starting with `_`, leave the co
 When a language server sends semantic colors, they are painted over these (setting
 `semantic_highlighting`, see [Language servers](language-servers.md)).
 
-**Run marks.** In `run.command`, `{name}` is replaced by the text of `@name` and `{file}` by the
-file's name, both quoted for the shell. At most one ▶ per line. A click runs the command in a
-terminal of the dock, from the file's folder (see [Terminal and tasks](terminal-and-tasks.md)).
-The built-in ones are Makefile targets (`make TARGET`) and LaTeX documents (a ▶ beside
-`\documentclass` runs `latexmk -pdf`).
+**Run marks.** In `run.command`, `{name}` is replaced by the text of `@name`, `{parent}` by the
+text of `@parent` (what contains it, such as a test's class), `{file}` by the file's name,
+`{path}` by its absolute path and `{dir}` by its folder, each quoted for the shell. `{junit}`
+becomes the path of a temporary file for a JUnit XML report. At most one ▶ per line. A click runs
+the command in a terminal of the dock, from the file's folder (see
+[Terminal and tasks](terminal-and-tasks.md)).
+
+`run.results` says what a run reports, so the gutter and Run > Test Results can show it:
+`"junit"` (the file given as `{junit}`), `"libtest"` (the text of Rust's `cargo test`) or
+`"gotest"` (the text of `go test -v`). A result belongs to a ▶ when the last part of its name
+(after `::` or `.`, without `[parameters]` or `/subtests`) is the ▶'s name, and its class is the
+▶'s `@parent` when there is one; a ▶ whose name is a result's class stands for all its tests.
+
+`debug.config` is a debug configuration in JSON, as in `.wye/debug.json` (see
+[Debugger](debugger.md)), with the same placeholders, written inside JSON strings. Run > Debug
+at Cursor starts it.
+
+```scheme
+((function_definition name: (identifier) @name) @item
+ (#match? @name "^test")
+ (#set! run.command "python3 -m pytest {file}::{name} --junitxml={junit}")
+ (#set! run.results "junit")
+ (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"]}"))
+```
+
+The built-in ones are tests and entry points of Python, Rust and Go, Makefile targets
+(`make TARGET`) and LaTeX documents (a ▶ beside `\documentclass` runs `latexmk -pdf`); see
+[Terminal and tasks](terminal-and-tasks.md#run-buttons-in-the-gutter).
 
 ## Adding a grammar of your own
 
@@ -241,8 +273,10 @@ changes the colors (see [Themes](themes.md)).
 
 - No detection by content or by the first line of a file.
 - File extensions are compared case-sensitively (`.R` is listed for R; `.C` is not C).
-- `.tsx` files have no language: TypeScript covers `.ts`, `.mts` and `.cts` only.
-- BibTeX (`.bib`) is not highlighted. HTML has no built-in grammar.
+- BibTeX (`.bib`) is not highlighted.
+- HTML templates (Jinja, ERB, Handlebars) are colored as plain HTML, their own tags left as text.
+  `<script type="module">` is JavaScript like any other script; other script types are not
+  told apart.
 - For SQL, PL/pgSQL statements inside function bodies (`IF`, `LOOP`, `RAISE`) are not
   understood and lose their colors.
 - In a very large file, a string or comment left open recolors the rest of the file in the

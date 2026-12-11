@@ -1,7 +1,8 @@
 # Themes
 
-A theme gives Wye its colors: the interface, the text, and syntax highlighting. Wye has two
-built-in themes. You can write your own as a JSON file, take one from an extension, or change
+A theme gives Wye its colors: the interface, the text, and syntax highlighting. Wye has 26
+built-in themes: its own `wye-dark` and `wye-light`, and 24 whose palettes follow the themes
+of [tuicr](https://tuicr.dev/) (Catppuccin, Gruvbox, Nord, Tokyo Night...). You can write your own as a JSON file, take one from an extension, or change
 a few colors of any theme from `settings.json`.
 
 ## Choosing a theme
@@ -16,10 +17,85 @@ Set `theme` in `settings.json` (see [Settings](settings.md)):
 | --- | --- |
 | `"wye-dark"` | The built-in dark theme (the default), with the colors of One Dark |
 | `"wye-light"` | The built-in light theme |
+| One of the [other built-in themes](#built-in-themes) | That theme, such as `"catppuccin-mocha"` |
 | Any other name | The file `themes/NAME.json` in the configuration folder; if there is no such file, a theme of that name from an installed extension (see [Extensions](extensions.md)) |
 
 There is no theme picker: the theme changes when the settings are saved. A name that is found
 nowhere leaves the colors of `wye-dark`, and the status bar says `theme "NAME" not found`.
+
+### Built-in themes
+
+Besides `wye-dark` and `wye-light`, these themes are built in. Their palettes follow tuicr's
+themes of the same names; each palette (background, panels, text, accent, cursor and seven
+hues) is spread over all of Wye's colors in the same way, so every theme colors the same parts
+alike. Names are written exactly as below, in lower case.
+
+| Name | Appearance | Background | Text | Accent |
+| --- | --- | --- | --- | --- |
+| `tuicr-dark` | Dark | `#18181c` | `#d2d2d2` | `#5ac8ff` |
+| `tuicr-light` | Light | `#f5f3e8` | `#1e1e1e` | `#003c8c` |
+| `ayu-light` | Light | `#fafafa` | `#5c6773` | `#36a3d9` |
+| `ayu-mirage` | Dark | `#1f2430` | `#cccac2` | `#ffa659` |
+| `onedark` | Dark | `#282c34` | `#abb2bf` | `#61afef` |
+| `github-light` | Light | `#ffffff` | `#1f2328` | `#0969da` |
+| `github-dark` | Dark | `#0d1117` | `#e6edf3` | `#58a6ff` |
+| `github-dark-colorblind` | Dark | `#0d1117` | `#f0f6fc` | `#4493f8` |
+| `catppuccin-latte` | Light | `#eff1f5` | `#4c4f69` | `#1e66f5` |
+| `catppuccin-frappe` | Dark | `#303446` | `#c6d0f5` | `#8caaee` |
+| `catppuccin-macchiato` | Dark | `#24273a` | `#cad3f5` | `#8aadf4` |
+| `catppuccin-mocha` | Dark | `#1e1e2e` | `#cdd6f4` | `#89b4fa` |
+| `gruvbox-dark` | Dark | `#1d2021` | `#d4be98` | `#8ec07c` |
+| `gruvbox-light` | Light | `#f9f5d7` | `#654735` | `#427b58` |
+| `nord-dark` | Dark | `#2e3440` | `#d8dee9` | `#88c0d0` |
+| `nord-light` | Light | `#eceff4` | `#2e3440` | `#5e81ac` |
+| `nord-dark-high-contrast` | Dark | `#2e3440` | `#eceff4` | `#88c0d0` |
+| `nord-light-high-contrast` | Light | `#eceff4` | `#2e3440` | `#5e81ac` |
+| `solarized-light` | Light | `#fdf6e3` | `#586e75` | `#268bd2` |
+| `solarized-dark` | Dark | `#002b36` | `#839496` | `#268bd2` |
+| `tokyo-night-storm` | Dark | `#24283b` | `#c0caf5` | `#7aa2f7` |
+| `tokyo-night-day` | Light | `#e1e2e7` | `#3760bf` | `#2e7de9` |
+| `everforest-dark` | Dark | `#2d353b` | `#d3c6aa` | `#83c092` |
+| `everforest-light` | Light | `#fdf6e3` | `#5c6a72` | `#35a77c` |
+
+How a palette becomes Wye's colors:
+
+| Wye's colors | From the palette |
+| --- | --- |
+| `background`, `tab_active` | The background |
+| `panel`, `sidebar`, `tab_inactive`, `graph_background` | The surface (tuicr's status bar) |
+| `text`, `syn_punctuation` | The text |
+| `dim`, `link_other` | The secondary text; `scrollbar` and `bracket` are it, translucent |
+| `syn_comment`, `inlay` | The comments' color |
+| `gutter_line`, `panel_border` | A quiet line color and the border color |
+| `accent`; `selection` | The accent; the accent at about 25% opacity |
+| `cursor`; `find_current` | The cursor's color; the same, translucent |
+| `line_highlight`, `find_match` | The cursor line's band and tuicr's search match, translucent |
+| `bad`, `syn_property`, `syn_tag`, `remote0` | Red |
+| `syn_number`, `syn_constant`, `syn_strong`, `link_cache` | Orange |
+| `warn`, `syn_type`, `syn_attribute`, `meter_cpu` | Yellow |
+| `good`, `syn_string`, `syn_literal`, `link_proxy` | Green |
+| `syn_operator`, `syn_escape`, `syn_link` | Cyan |
+| `syn_function`, `syn_label`, `syn_title`, `link_database` | Blue |
+| `syn_keyword`, `syn_emphasis`, `meter_memory` | Magenta |
+
+The other colors of the [table](#all-colors) take the hue of the same role (the six `remote`,
+`graph_box` and `container_` colors, `prediction_` and `diff_word_` colors), and the
+[derived colors](#derived-colors) follow as in every theme. tuicr gives its syntax colors
+through separate syntax themes; Wye takes them from the palette, so the code looks close to
+tuicr's but not identical. A few colors are Wye's own choice where tuicr's palette did not
+give one or would be hard to read in an editor: the orange of `tuicr-dark` (Base16 Eighties'),
+the secondary text of the Nord and Tokyo Night themes, the keyword color (mauve) of the
+Catppuccin themes, and darker hues in `nord-light` and `nord-light-high-contrast`.
+
+Any color of a built-in theme can be changed with `theme_overrides`, in a part named after the
+theme:
+
+```jsonc
+"theme": "catppuccin-mocha",
+"theme_overrides": {
+    "catppuccin-mocha": { "cursor": "#f5e0dc" },
+},
+```
 
 ### Light and dark
 
@@ -28,7 +104,7 @@ nowhere leaves the colors of `wye-dark`, and the status bar says `theme "NAME" n
 ```jsonc
 "theme": {
     "mode": "system",      // "system", "light" or "dark"; default: "system"
-    "light": "wye-light",  // any name `theme` accepts; default: "wye-light"
+    "light": "wye-light",  // any name `theme` accepts, such as "gruvbox-light"; default: "wye-light"
     "dark": "wye-dark",    // default: "wye-dark"
 }
 ```
@@ -73,7 +149,8 @@ be there:
 ```
 
 A theme file starts from `wye-dark`: every color it does not name keeps the value of
-`wye-dark`. Write a light theme in full, or most of it will stay dark.
+`wye-dark`. Write a light theme in full, or most of it will stay dark. A file named after a
+built-in theme is not read: the built-in theme wins.
 
 Wye reloads the theme file when it changes. If you create the file after setting its name in
 `theme`, save `settings.json` again so that Wye looks for it.
@@ -298,7 +375,8 @@ color written here, even with the value it already had, no longer follows its co
 
 ```jsonc
 {
-    // "wye-dark", "wye-light", a file themes/NAME.json, or an extension's theme;
+    // "wye-dark", "wye-light", another built-in theme ("catppuccin-mocha", "nord-dark"...,
+    // see "Built-in themes"), a file themes/NAME.json, or an extension's theme;
     // default: "wye-dark"
     "theme": "wye-dark",
     "theme_overrides": {           // default: none
@@ -447,6 +525,10 @@ color written here, even with the value it already had, no longer follows its co
 ## Limits
 
 - There is no command to choose a theme, and no preview; the theme is set in `settings.json`.
+- The built-in themes cannot be replaced by a file or an extension's theme of the same name.
+- The themes modelled on tuicr's take their syntax colors from the palette, not from the
+  syntax themes tuicr uses, and do not carry tuicr's own diff backgrounds: Wye's diff colors
+  come from the palette's green and red.
 - A theme cannot change fonts, sizes or spacing; those are settings (see [Settings](settings.md)),
   including the fonts of tabs, the file tree, the status bar and terminals.
 - A derived color follows one color only; a color computed from two (a mix) is not possible.

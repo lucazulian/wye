@@ -144,3 +144,143 @@ TEST(git_stage_hunks) {
     array_free(&h);
     arena_free(a);
 }
+
+#define H(c) c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c c
+#define HA H("a")
+#define HB H("b")
+#define HC H("c")
+#define HD H("d")
+
+TEST(git_log_parsing) {
+    Arena *a = arena_new(0);
+    GitCommit *c;
+    u32 n = git_parse_log(S(HA "\0" HB " " HC "\0Ada L\0"
+                               "1700000000\0HEAD -> main\0Merge x\n" HB "\0" HD "\0Bob\0"
+                               "1600000000\0\0Second\n"
+                               "short\0\0x\0"
+                               "1\0\0bad hash\n" HC "\0nothex\0x\0"
+                               "1\0\0bad parent\n" HC "\0\0x\0"
+                               "12a\0\0bad time\n" HC "\0\0x\0"
+                               "1\0\0too\0many\n" HD "\0\0Cy\0"
+                               "1\0tag: v1\0First"),
+                          a, &c);
+    CHECK_EQ(n, 3);
+    CHECK_STR(c[0].hash, S(HA));
+    CHECK_EQ(c[0].parent_count, 2);
+    CHECK_STR(c[0].parents[1], S(HC));
+    CHECK_STR(c[0].author, S("Ada L"));
+    CHECK_EQ(c[0].time, 1700000000);
+    CHECK_STR(c[0].refs, S("HEAD -> main"));
+    CHECK_STR(c[0].subject, S("Merge x"));
+    CHECK_EQ(c[1].parent_count, 1);
+    CHECK_EQ(c[2].parent_count, 0);
+    CHECK_STR(c[2].refs, S("tag: v1"));
+    // SHA-256 hashes; hashes with a letter that is not hexadecimal, at the start or in capitals;
+    // a time too long to be one, or none.
+    Str h64 = S("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef");
+    Str bad = S("g123456789abcdef0123456789abcdef01234567");
+    Str caps = S("0123456789abcdef0123456789Abcdef01234567");
+    const Str lines[][6] = {{h64, h64, S("x"), S("123456789012345"), S(""), S("long ok")},
+                            {bad, S(""), S("x"), S("1"), S(""), S("bad first")},
+                            {caps, S(""), S("x"), S("1"), S(""), S("capital")},
+                            {h64, S(""), S("x"), S("1234567890123456"), S(""), S("too long")},
+                            {h64, S(""), S("x"), S(""), S(""), S("no time")}};
+    ByteBuf b = {0};
+    for (usize i = 0; i < ARRAY_LEN(lines); i++)
+        for (u32 k = 0; k < 6; k++) {
+            array_append(&b, (const u8 *)lines[i][k].ptr, lines[i][k].len);
+            array_push(&b, k < 5 ? 0 : '\n');
+        }
+    Str text = str_dup(a, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    CHECK_EQ(git_parse_log(text, a, &c), 1);
+    CHECK_STR(c[0].hash, h64);
+    CHECK_EQ(c[0].time, 123456789012345);
+    CHECK_STR(c[0].subject, S("long ok"));
+    arena_free(a);
+}
+
+static Str graph_lines(Arena *a, const char *spec) {
+    // spec: one commit per line, "hash:parent,parent"; hashes are single letters.
+    GitCommit c[32];
+    Str parents[32][4];
+    u32 n = 0;
+    Str s = str_from_cstr(spec);
+    while (s.len && n < 32) {
+        usize nl = MIN(str_find_char(s, '\n'), s.len);
+        Str line = str_sub(s, 0, nl);
+        s = str_sub(s, MIN(nl + 1, s.len), s.len);
+        c[n] = (GitCommit){.hash = str_sub(line, 0, 1), .parents = parents[n]};
+        for (usize i = 2; i < line.len; i += 2)
+            parents[n][c[n].parent_count++] = str_sub(line, i, i + 1);
+        n++;
+    }
+    GitGraphRow rows[32];
+    git_log_graph(c, n, a, rows);
+    Str out = S("");
+    for (u32 i = 0; i < n; i++)
+        out = str_fmt(a, "%.*s%.*s\n", STR_ARG(out), STR_ARG(git_graph_text(&rows[i], a)));
+    return out;
+}
+
+TEST(git_log_graph_shapes) {
+    Arena *a = arena_new(0);
+    // A line.
+    CHECK_STR(graph_lines(a, "c:b\nb:a\na"), S("●\n●\n●\n"));
+    // A branch merged back: the merge opens a lane for its second parent, which ends in the
+    // commit both started from.
+    CHECK_STR(graph_lines(a, "m:a,b\nb:o\na:o\no"), S("◎─╮\n│ ●\n● │\n●─╯\n"));
+    // Two branch tips over one parent.
+    CHECK_STR(graph_lines(a, "x:o\ny:o\no"), S("●\n│ ●\n●─╯\n"));
+    // A merge whose second parent a lane already waits for joins that lane.
+    CHECK_STR(graph_lines(a, "x:b\nm:a,b\na:o\nb:o\no"), S("●\n├─◎\n│ ●\n● │\n●─╯\n"));
+    // Three parents: a lane for each.
+    CHECK_STR(graph_lines(a, "m:a,b,c\nc:o\nb:o\na:o\no"),
+              S("◎─┬─╮\n│ │ ●\n│ ● │\n● │ │\n●─┴─╯\n"));
+    // A lane that has ended is taken again by the next branch, before a new one is opened.
+    CHECK_STR(graph_lines(a, "x:o\ny:p\no\nz:q\np\nq"), S("●\n│ ●\n● │\n● │\n│ ●\n●\n"));
+    CHECK_STR(graph_lines(a, "x:o\ny:m\no\nm:q,r\nq\nr"), S("●\n│ ●\n● │\n╭─◎\n│ ●\n●\n"));
+    // The first free lane is taken, even between two busy ones.
+    Str middle = graph_lines(a, "x:o\ny:p\nz:q\np\nw:r\no\nq\nr");
+    CHECK(str_find(middle, S("\n│ ● │\n│ ● │\n")) != STR_NPOS);
+    // A commit whose parent is not listed keeps its lane to the end.
+    CHECK_STR(graph_lines(a, "b:z\na"), S("●\n│ ●\n"));
+    // More branches than lanes: the last lane holds the rest, and every row its commit.
+    GitCommit many[80];
+    Str missing[80];
+    for (u32 i = 0; i < 80; i++) {
+        missing[i] = str_fmt(a, "p%u", i);
+        many[i] =
+            (GitCommit){.hash = str_fmt(a, "c%u", i), .parents = &missing[i], .parent_count = 1};
+    }
+    GitGraphRow rows[80];
+    git_log_graph(many, 80, a, rows);
+    CHECK_EQ(rows[70].column, GIT_GRAPH_MAX_LANES - 1);
+    for (u32 i = 0; i < 80; i++)
+        CHECK(rows[i].width <= GIT_GRAPH_MAX_LANES && (rows[i].cells[rows[i].column] & GRAPH_NODE));
+    arena_free(a);
+}
+
+TEST(git_stage_lines_examples) {
+    Arena *a = arena_new(0);
+    Str index = S("a\nb\nc\nd\n");
+    // b and c changed to B and C: only the first.
+    CHECK_STR(git_stage_lines(a, index, S("a\nB\nC\nd\n"), 1, 1), S("a\nB\nc\nd\n"));
+    CHECK_STR(git_stage_lines(a, index, S("a\nB\nC\nd\n"), 2, 3), S("a\nb\nC\nd\n"));
+    // Two lines added: the second.
+    CHECK_STR(git_stage_lines(a, index, S("a\nx\ny\nb\nc\nd\n"), 2, 2), S("a\ny\nb\nc\nd\n"));
+    // b and c became one line: the removal of c goes with it.
+    CHECK_STR(git_stage_lines(a, index, S("a\nBC\nd\n"), 1, 1), S("a\nBC\nd\n"));
+    // A removal is taken where it was.
+    CHECK_STR(git_stage_lines(a, index, S("a\nd\n"), 1, 1), S("a\nd\n"));
+    CHECK_STR(git_stage_lines(a, index, S("a\nd\n"), 0, 0), S("a\nb\nc\nd\n"));
+    // Nothing selected that changed.
+    CHECK_STR(git_stage_lines(a, index, S("a\nB\nc\nd\n"), 3, 3), index);
+    // A last line without its newline.
+    CHECK_STR(git_stage_lines(a, S("a"), S("a\nb"), 1, 1), S("a\nb"));
+    // The newline at the end goes with the last line, and only with it.
+    CHECK_STR(git_stage_lines(a, S("a\nb"), S("a\nb\n"), 1, 1), S("a\nb\n"));
+    CHECK_STR(git_stage_lines(a, S("a\nb\n"), S("a\nb"), 1, 1), S("a\nb"));
+    CHECK_STR(git_stage_lines(a, S("a\nb"), S("a\nb\n"), 0, 0), S("a\nb"));
+    arena_free(a);
+}

@@ -107,6 +107,7 @@ test what happens when a connection is lost.
 ```
 wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] [--read-only] [--no-servers]
          [--invite-file FILE] FOLDER
+wye-host --stdio [--name NAME] [--no-servers] FOLDER
 ```
 
 Shares `FOLDER` without a window, for remote development: guests open, edit and save its
@@ -121,6 +122,7 @@ invitation to give to the guests, then serves until it is stopped.
 | `--read-only` | Guests can read but not edit |
 | `--no-servers` | Start no language servers |
 | `--invite-file FILE` | Write the invitation to `FILE` (readable by you only) instead of printing it |
+| `--stdio` | The far side of Open Remote Project: read the invitation from the first line of stdin, then talk to the editor's relay over stdin and stdout, and end when they close. Not with `--relay`, `--listen` or `--invite-file`. See [Remote development](remote-development.md) |
 
 Whoever has the invitation can join. A relay's password comes from `WYE_RELAY_PASSWORD`, as
 for `wye-relay`.
@@ -216,6 +218,7 @@ after each command are a test's only.
 | `docker-state PATH` | Writes that state as text to a file |
 | `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that voice input hears instead of the microphone, from the next recording on |
 | `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
+| `wait-tests TEXT` | The same, on the last test run's summary (the query `tests`) |
 | `voice-state PATH` | Writes voice input's state as text to a file |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
 | `shot PATH` | Saves a screenshot (BMP) of the next frame once nothing is moving |

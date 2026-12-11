@@ -4,11 +4,14 @@
 #include "base/array.h"
 
 #include <pthread.h>
+#include <string.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef struct Job {
     JobFn fn;
     void *arg;
+    const char *name; // what the job is for; NULL: "Other"
 } Job;
 
 // FIFO of jobs in a growable ring buffer; callers hold the owning mutex.
@@ -54,7 +57,34 @@ struct ThreadPool {
     JobQueue completions;
     void (*wake)(void *user);
     void *wake_user;
+
+    // Processor time by the name of the jobs that used it; under `mutex`.
+    PoolCpu cpu[POOL_CPU_NAMES];
+    u32 cpu_count;
 };
+
+static u64 thread_cpu_ns(void) {
+    struct timespec ts;
+    if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts) != 0) return 0;
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+}
+
+// Adds a job's time under its name; caller holds `mutex`. The last place is kept for "Other",
+// where the names that find no place of their own go, so no time is lost.
+static void add_cpu(ThreadPool *pool, const char *name, u64 ns) {
+    if (!name) name = "Other";
+    u32 i = 0;
+    while (i < pool->cpu_count && strcmp(pool->cpu[i].name, name) != 0) i++;
+    if (i == pool->cpu_count) {
+        bool other = !strcmp(name, "Other");
+        if (!other && pool->cpu_count >= POOL_CPU_NAMES - 1) {
+            add_cpu(pool, "Other", ns);
+            return;
+        }
+        pool->cpu[pool->cpu_count++] = (PoolCpu){name, 0}; // mutate: ignore (1 ns at the start)
+    }
+    pool->cpu[i].cpu_ns += ns;
+}
 
 static void *worker_main(void *arg) {
     ThreadPool *pool = arg;
@@ -67,9 +97,12 @@ static void *worker_main(void *arg) {
         pool->running++;
         pthread_mutex_unlock(&pool->mutex);
 
+        u64 before = thread_cpu_ns();
         job.fn(job.arg);
+        u64 used = thread_cpu_ns() - before;
 
         pthread_mutex_lock(&pool->mutex);
+        add_cpu(pool, job.name, used);
         pool->running--;
         if (pool->running == 0 && pool->jobs.len == 0) pthread_cond_broadcast(&pool->idle_cond);
     }
@@ -116,12 +149,24 @@ void pool_free(ThreadPool *pool) {
     free(pool);
 }
 
-void pool_submit(ThreadPool *pool, JobFn fn, void *arg) {
-    pthread_mutex_lock(&pool->mutex);
+void pool_submit_named(ThreadPool *pool, const char *name, JobFn fn, void *arg) {
+    pthread_mutex_lock(&pool->mutex); // mutate: ignore (a race: TSan sees it, make test runs it)
     ASSERT(!pool->shutdown);
-    queue_push(&pool->jobs, (Job){fn, arg});
+    queue_push(&pool->jobs, (Job){fn, arg, name});
     pthread_cond_signal(&pool->work_cond);
     pthread_mutex_unlock(&pool->mutex);
+}
+
+void pool_submit(ThreadPool *pool, JobFn fn, void *arg) {
+    pool_submit_named(pool, NULL, fn, arg);
+}
+
+u32 pool_cpu(ThreadPool *pool, PoolCpu *out, u32 cap) {
+    pthread_mutex_lock(&pool->mutex); // mutate: ignore (a race: TSan sees it, make test runs it)
+    u32 n = MIN(cap, pool->cpu_count);
+    memcpy(out, pool->cpu, n * sizeof *out);
+    pthread_mutex_unlock(&pool->mutex);
+    return n;
 }
 
 void pool_wait_idle(ThreadPool *pool) {
@@ -146,7 +191,7 @@ bool pool_idle(ThreadPool *pool) {
 
 void pool_post_main(ThreadPool *pool, JobFn fn, void *arg) {
     pthread_mutex_lock(&pool->main_mutex);
-    queue_push(&pool->completions, (Job){fn, arg});
+    queue_push(&pool->completions, (Job){fn, arg, NULL});
     void (*wake)(void *) = pool->wake;
     void *user = pool->wake_user;
     pthread_mutex_unlock(&pool->main_mutex);

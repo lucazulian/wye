@@ -464,7 +464,8 @@ static void on_row(PgConn *c, Str body) {
     }
     c->result_rows++;
     if (c->dropping) return;
-    usize bytes = 0;
+    // A row costs something even with no column, so that rows of nothing meet the cap too.
+    usize bytes = sizeof(Str);
     for (u32 i = 0; i < c->ncols; i++) bytes += c->cells[i].len + sizeof(Str) + 1;
     if (c->result_bytes + bytes > result_cap(c)) {
         // Past the cap the rows are read and let go: the result says it is incomplete.

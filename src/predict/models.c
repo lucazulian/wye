@@ -146,6 +146,43 @@ void predict_settings_parse(const JsonValue *o, PredictSettings *out) {
     if (out->error[0]) out->enabled = false;
 }
 
+static void write_list(JsonWriter *w, const char *key, char **list, u32 count) {
+    json_key(w, key);
+    json_begin_array(w);
+    for (u32 i = 0; i < count; i++) json_write_str(w, str_from_cstr(list[i]));
+    json_end_array(w);
+}
+
+void predict_settings_write(JsonWriter *w, const PredictSettings *s) {
+    json_key(w, "enabled");
+    json_write_bool(w, s->enabled);
+    json_key(w, "mode");
+    json_write_str(w, s->subtle ? S("subtle") : S("eager"));
+    json_key(w, "model");
+    json_write_str(w, str_from_cstr(s->model));
+    json_key(w, "download");
+    json_write_bool(w, s->download);
+    json_key(w, "server_path");
+    json_write_str(w, str_from_cstr(s->server_path));
+    write_list(w, "disabled_languages", s->disabled_languages, s->language_count);
+    write_list(w, "disabled_globs", s->disabled_globs, s->glob_count);
+    json_key(w, "custom");
+    json_begin_object(w);
+    json_key(w, "prompt_format");
+    json_write_str(w, str_from_cstr(predict_format_name(s->custom_format)));
+    json_key(w, "max_prompt_tokens");
+    json_write_int(w, s->custom_max_prompt_tokens);
+    json_key(w, "debounce_ms");
+    json_write_int(w, s->custom_debounce_ms);
+    json_key(w, "model_path");
+    json_write_str(w, str_from_cstr(s->custom_model_path));
+    json_key(w, "api_url");
+    json_write_str(w, str_from_cstr(s->custom_api_url));
+    json_key(w, "model");
+    json_write_str(w, str_from_cstr(s->custom_model));
+    json_end_object(w);
+}
+
 void predict_settings_free(PredictSettings *s) {
     for (u32 i = 0; i < s->language_count; i++) free(s->disabled_languages[i]);
     for (u32 i = 0; i < s->glob_count; i++) free(s->disabled_globs[i]);

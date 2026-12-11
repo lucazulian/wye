@@ -4,6 +4,7 @@
 #include "platform/os.h"
 #include "workspace/icon_theme.h"
 #include "workspace/project.h"
+#include "workspace/theme_palettes.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -19,15 +20,16 @@ const char *const k_panel_names[PANEL_COUNT] = {
     "files", "git", "debug", "collab", "agent", "extensions", "outline", "database", "terminal"};
 
 // "panel_positions": { "git": "right", "terminal": "top", ... }; a side is
-// "left", "right", "top" or "bottom" ("up" and "down" work too).
+// "left", "right", "top" or "bottom" ("up" and "down" work too), or "default": where
+// "sidebar_position" puts a side panel, below the editors for the terminal.
 static void read_panel_positions(const JsonValue *v, u8 *dock) {
     if (!v || v->type != JSON_OBJECT) return;
     static const struct {
         const char *name;
         u8 dock;
     } sides[] = {
-        {"left", DOCK_LEFT}, {"right", DOCK_RIGHT},   {"top", DOCK_TOP},
-        {"up", DOCK_TOP},    {"bottom", DOCK_BOTTOM}, {"down", DOCK_BOTTOM},
+        {"left", DOCK_LEFT},     {"right", DOCK_RIGHT}, {"top", DOCK_TOP},         {"up", DOCK_TOP},
+        {"bottom", DOCK_BOTTOM}, {"down", DOCK_BOTTOM}, {"default", DOCK_DEFAULT},
     };
     for (u32 i = 0; i < PANEL_COUNT; i++) {
         const JsonValue *side = json_get(v, k_panel_names[i]);
@@ -47,6 +49,10 @@ void settings_default(Settings *s) {
     s->restore_session = true;
     s->control_socket = true;
     s->semantic_highlighting = true;
+    s->document_highlights = true;
+    s->code_lens = true;
+    s->format_on_type = true;
+    s->spell.enabled = true;
     s->download_language_servers = true;
     s->file_icons = true;
     s->file_icon_colors = true;
@@ -63,6 +69,12 @@ void settings_default(Settings *s) {
     s->review.comments = true;
     s->telemetry.hang_ms = 2000;
     s->telemetry.status_bar = true;
+    s->http_client.timeout_ms = 30000;
+    s->http_client.max_response_mb = 16;
+    copy_str(s->remote.ssh, sizeof s->remote.ssh, S("ssh"));
+    copy_str(s->remote.docker, sizeof s->remote.docker, S("docker"));
+    copy_str(s->remote.host_command, sizeof s->remote.host_command, S("wye-host"));
+    s->remote.servers = true;
     s->containers.stats = true;
     s->containers.stats_interval_ms = 2000;
     s->containers.show_stopped = true;
@@ -120,6 +132,21 @@ static void read_exclusions(const JsonValue *v, char *out, usize cap) {
 }
 
 static bool parse_color(Str s, u32 *out);
+
+static void read_spell(const JsonValue *v, SpellSettings *sp) {
+    if (v && v->type == JSON_BOOL) sp->enabled = v->boolean;
+    if (!v || v->type != JSON_OBJECT) return;
+    sp->enabled = json_bool(json_get(v, "enabled"), sp->enabled);
+    sp->names = json_bool(json_get(v, "names"), sp->names);
+    const JsonValue *list = json_get(v, "dictionaries");
+    if (!list || list->type != JSON_ARRAY) return;
+    sp->dictionary_count = 0;
+    for (u32 i = 0; i < list->item_count && sp->dictionary_count < SPELL_DICTIONARIES_MAX; i++) {
+        Str path = json_str(list->items[i], S(""));
+        if (!path.len || path.len >= sizeof sp->dictionaries[0]) continue;
+        copy_str(sp->dictionaries[sp->dictionary_count++], sizeof sp->dictionaries[0], path);
+    }
+}
 
 // "keystrokes": true, or { "show": true, "mode": "all", "position": "top-right", ... }
 static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
@@ -191,6 +218,34 @@ static void read_containers(const JsonValue *v, ContainersSettings *c) {
             copy_str(c->mask_env[c->mask_count++], 64, m->string);
         }
     }
+}
+
+// "http_client": { "timeout_ms": 30000, "max_response_mb": 16, "environment": "" }
+static void read_http_client(const JsonValue *v, HttpClientSettings *h) {
+    if (!v || v->type != JSON_OBJECT) return;
+    h->timeout_ms = (u32)CLAMP(json_int(json_get(v, "timeout_ms"), h->timeout_ms), 1000, 600000);
+    h->max_response_mb =
+        (u32)CLAMP(json_int(json_get(v, "max_response_mb"), h->max_response_mb), 1, 1024);
+    const JsonValue *env = json_get(v, "environment");
+    if (env && env->type == JSON_STRING && env->string.len < sizeof h->environment)
+        copy_str(h->environment, sizeof h->environment, str_trim(env->string));
+}
+
+// "remote": { "ssh": "ssh", "docker": "docker", "host_command": "wye-host", "servers": true }
+static void read_remote(const JsonValue *v, RemoteSettings *r) {
+    if (!v || v->type != JSON_OBJECT) return;
+    struct {
+        const char *key;
+        char *out;
+    } programs[] = {{"ssh", r->ssh}, {"docker", r->docker}, {"host_command", r->host_command}};
+    for (u32 i = 0; i < ARRAY_LEN(programs); i++) {
+        const JsonValue *p = json_get(v, programs[i].key);
+        Str t = p && p->type == JSON_STRING ? str_trim(p->string) : S("");
+        // An empty one, or one that could be read as an option, keeps the previous value.
+        if (t.len && t.len < sizeof r->ssh && t.ptr[0] != '-')
+            copy_str(programs[i].out, sizeof r->ssh, t);
+    }
+    r->servers = json_bool(json_get(v, "servers"), r->servers);
 }
 
 // "review": { "base": "merge-base", "context": 3, ... }
@@ -347,7 +402,13 @@ static void read_features(const JsonValue *v, const JsonValue *ligatures, char *
             const JsonValue *val = v->members[i].value;
             long value = val->type == JSON_BOOL ? val->boolean : (long)json_int(val, 1);
             if (!tag.len || tag.len > 4) continue;
-            n += (usize)snprintf(out + n, cap - n, "%s%.*s=%ld", n ? "," : "", STR_ARG(tag), value);
+            int len = snprintf(out + n, cap - n, "%s%.*s=%ld", n ? "," : "", STR_ARG(tag), value);
+            // One that does not fit whole is left out, and ends the list.
+            if (len < 0 || (usize)len >= cap - n) {
+                out[n] = 0;
+                break;
+            }
+            n += (usize)len;
         }
     }
     if (ligatures && ligatures->type == JSON_BOOL && !ligatures->boolean && n + 24 < cap)
@@ -380,6 +441,10 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
     s->semantic_highlighting =
         json_bool(json_get(root, "semantic_highlighting"), s->semantic_highlighting);
+    s->document_highlights =
+        json_bool(json_get(root, "document_highlights"), s->document_highlights);
+    s->code_lens = json_bool(json_get(root, "code_lens"), s->code_lens);
+    s->format_on_type = json_bool(json_get(root, "format_on_type"), s->format_on_type);
     s->download_language_servers =
         json_bool(json_get(root, "download_language_servers"), s->download_language_servers);
     s->file_icons = json_bool(json_get(root, "file_icons"), s->file_icons);
@@ -392,9 +457,16 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         copy_str(s->icon_theme, sizeof s->icon_theme, icon_theme->string);
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
+    read_spell(json_get(root, "spell_check"), &s->spell);
+    const JsonValue *registry = json_get(root, "extension_registry");
+    if (registry && registry->type == JSON_STRING &&
+        registry->string.len < sizeof s->extension_registry)
+        copy_str(s->extension_registry, sizeof s->extension_registry, registry->string);
     read_review(json_get(root, "review"), &s->review);
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
     read_containers(json_get(root, "containers"), &s->containers);
+    read_http_client(json_get(root, "http_client"), &s->http_client);
+    read_remote(json_get(root, "remote"), &s->remote);
     read_exclusions(json_get(root, "file_scan_exclusions"), s->file_scan_exclusions,
                     sizeof s->file_scan_exclusions);
     read_exclusions(json_get(root, "file_scan_inclusions"), s->file_scan_inclusions,
@@ -427,7 +499,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         copy_str(s->ui_font, sizeof s->ui_font, ui_font->string);
     JsonValue *ui_size = json_get(root, "ui_font_size");
     if (ui_size && ui_size->type == JSON_NUMBER)
-        s->ui_font_size = (f32)CLAMP(ui_size->number, 6, 48);
+        s->ui_font_size = ui_size->number <= 0 ? 0 : (f32)CLAMP(ui_size->number, 6, 48);
     // "cursor": "block", or { "shape": "block", "blink": false, "width": 2 }
     JsonValue *cursor = json_get(root, "cursor");
     JsonValue *shape = cursor && cursor->type == JSON_OBJECT ? json_get(cursor, "shape") : cursor;
@@ -493,6 +565,326 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     return true;
 }
 
+// The shortest decimal that reads back as the same f32: 0.2 rather than 0.200000003.
+static void write_f32(JsonWriter *w, f32 v) {
+    char buf[32];
+    for (int digits = 6; digits <= 9; digits++) {
+        snprintf(buf, sizeof buf, "%.*g", digits, (f64)v);
+        if ((f32)strtod(buf, NULL) == v) break;
+    }
+    json_write_raw(w, str_from_cstr(buf));
+}
+
+static void key_f32(JsonWriter *w, const char *key, f32 v) {
+    json_key(w, key);
+    write_f32(w, v);
+}
+
+static void key_u32(JsonWriter *w, const char *key, u32 v) {
+    json_key(w, key);
+    json_write_int(w, v);
+}
+
+static void key_bool(JsonWriter *w, const char *key, bool v) {
+    json_key(w, key);
+    json_write_bool(w, v);
+}
+
+static void key_str(JsonWriter *w, const char *key, const char *v) {
+    json_key(w, key);
+    json_write_str(w, str_from_cstr(v));
+}
+
+// One of names, by index; the first when the index is out of range.
+static void key_name(JsonWriter *w, const char *key, const char *const *names, u8 count, u8 v) {
+    key_str(w, key, names[v < count ? v : 0]);
+}
+
+static void key_color(JsonWriter *w, const char *key, u32 rgba) {
+    char hex[16];
+    if ((rgba & 0xff) == 0xff)
+        snprintf(hex, sizeof hex, "#%06x", rgba >> 8);
+    else
+        snprintf(hex, sizeof hex, "#%08x", rgba);
+    key_str(w, key, hex);
+}
+
+// A list kept one pattern per line, as read_exclusions makes it.
+static void key_lines(JsonWriter *w, const char *key, const char *lines) {
+    json_key(w, key);
+    json_begin_array(w);
+    for (const char *p = lines; *p;) {
+        const char *nl = strchr(p, '\n');
+        usize n = nl ? (usize)(nl - p) : strlen(p);
+        if (n) json_write_str(w, (Str){p, n});
+        p += n + (nl != NULL);
+    }
+    json_end_array(w);
+}
+
+static void key_area_font(JsonWriter *w, const AreaFont *f) {
+    key_str(w, "font", f->font);
+    key_f32(w, "font_size", f->size);
+}
+
+void settings_write(JsonWriter *w, const Settings *s) {
+    // Fonts
+    key_f32(w, "font_size", s->font_size);
+    key_str(w, "font", s->font);
+    json_key(w, "font_fallbacks");
+    json_begin_array(w);
+    for (usize i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
+        if (s->font_fallbacks[i][0]) json_write_str(w, str_from_cstr(s->font_fallbacks[i]));
+    json_end_array(w);
+    key_str(w, "font_features", s->font_features);
+    key_bool(w, "ligatures", true); // false only adds features, which font_features holds
+    json_key(w, "line_height");
+    if (s->line_height == 0)
+        json_write_str(w, S("comfortable"));
+    else
+        write_f32(w, s->line_height);
+    key_str(w, "ui_font", s->ui_font);
+    key_f32(w, "ui_font_size", s->ui_font_size);
+    key_str(w, "ui_font_features", s->ui_font_features);
+
+    // Cursor
+    static const char *const shapes[] = {"bar", "block", "underline", "hollow"};
+    json_key(w, "cursor");
+    json_begin_object(w);
+    key_name(w, "shape", shapes, 4, s->cursor_shape);
+    key_bool(w, "blink", s->cursor_blink);
+    key_f32(w, "width", s->cursor_width);
+    json_end_object(w);
+
+    // Editor
+    key_u32(w, "tab_width", s->tab_width);
+    key_u32(w, "indent_width", s->indent_width);
+    key_bool(w, "use_tabs", s->use_tabs);
+    key_bool(w, "soft_wrap", s->soft_wrap);
+    key_bool(w, "line_numbers", s->line_numbers);
+    key_bool(w, "relative_line_numbers", s->relative_line_numbers);
+    json_key(w, "gutter");
+    json_begin_object(w);
+    key_bool(w, "line_numbers", s->line_numbers);
+    key_bool(w, "folds", s->gutter_folds);
+    key_bool(w, "runnables", s->gutter_runnables);
+    key_u32(w, "min_line_number_digits", s->min_line_number_digits);
+    json_end_object(w);
+    json_key(w, "git");
+    json_begin_object(w);
+    key_str(w, "git_gutter", s->git_gutter ? "tracked_files" : "hide");
+    json_end_object(w);
+    key_u32(w, "vertical_scroll_margin", s->vertical_scroll_margin);
+    key_u32(w, "horizontal_scroll_margin", s->horizontal_scroll_margin);
+    static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
+    key_name(w, "scroll_beyond_last_line", beyond, 3, s->scroll_beyond_last_line);
+    static const char *const scrollbar[] = {"auto", "never"};
+    json_key(w, "scrollbar");
+    json_begin_object(w);
+    key_name(w, "show", scrollbar, 2, s->scrollbar_show);
+    json_end_object(w);
+    static const char *const highlight[] = {"none", "gutter", "line", "all"};
+    key_name(w, "current_line_highlight", highlight, 4, s->current_line_highlight);
+    json_key(w, "wrap_guides");
+    json_begin_array(w);
+    for (u32 i = 0; i < s->wrap_guide_count && i < WRAP_GUIDES_MAX; i++)
+        json_write_int(w, s->wrap_guides[i]);
+    json_end_array(w);
+    key_bool(w, "show_wrap_guides", s->show_wrap_guides);
+    static const char *const ws[] = {"none", "selection", "boundary", "trailing", "all"};
+    key_name(w, "show_whitespace", ws, 5, s->show_whitespace);
+    key_bool(w, "format_on_save", s->format_on_save);
+    key_bool(w, "remove_trailing_whitespace_on_save", s->remove_trailing_whitespace_on_save);
+    key_bool(w, "ensure_final_newline_on_save", s->ensure_final_newline_on_save);
+    key_bool(w, "inlay_hints", s->inlay_hints);
+    key_bool(w, "semantic_highlighting", s->semantic_highlighting);
+    key_bool(w, "document_highlights", s->document_highlights);
+    key_bool(w, "code_lens", s->code_lens);
+    key_bool(w, "format_on_type", s->format_on_type);
+    key_str(w, "extension_registry", s->extension_registry);
+    json_key(w, "spell_check");
+    json_begin_object(w);
+    key_bool(w, "enabled", s->spell.enabled);
+    key_bool(w, "names", s->spell.names);
+    json_key(w, "dictionaries");
+    json_begin_array(w);
+    for (u32 i = 0; i < s->spell.dictionary_count; i++)
+        json_write_str(w, str_from_cstr(s->spell.dictionaries[i]));
+    json_end_array(w);
+    json_end_object(w);
+    key_bool(w, "inline_blame", s->inline_blame);
+
+    // Layout
+    key_bool(w, "show_sidebar", s->show_sidebar);
+    key_f32(w, "sidebar_width", s->sidebar_width);
+    key_str(w, "sidebar_position", s->sidebar_right ? "right" : "left");
+    static const char *const sides[] = {"default", "left", "right", "top", "bottom"};
+    json_key(w, "panel_positions");
+    json_begin_object(w);
+    for (u32 i = 0; i < PANEL_COUNT; i++)
+        key_name(w, k_panel_names[i], sides, ARRAY_LEN(sides), s->panel_dock[i]);
+    json_end_object(w);
+    key_bool(w, "show_tab_bar", s->show_tab_bar);
+    key_bool(w, "breadcrumbs", s->breadcrumbs);
+    key_bool(w, "sticky_scroll", s->sticky_scroll);
+    key_bool(w, "show_status_bar", s->show_status_bar);
+    json_key(w, "ui");
+    json_begin_object(w);
+    key_f32(w, "row_padding", s->ui_row_padding);
+    key_f32(w, "radius", s->ui_radius);
+    key_f32(w, "scrollbar_width", s->scrollbar_width);
+    key_f32(w, "border_width", s->border_width);
+    json_end_object(w);
+    json_key(w, "active_pane_modifiers");
+    json_begin_object(w);
+    key_f32(w, "border_size", s->active_pane_border);
+    key_f32(w, "inactive_opacity", s->inactive_pane_opacity);
+    json_end_object(w);
+    json_key(w, "scroll");
+    json_begin_object(w);
+    key_bool(w, "invert_vertical", s->scroll_invert_vertical);
+    key_bool(w, "invert_horizontal", s->scroll_invert_horizontal);
+    json_end_object(w);
+
+    // Files
+    key_bool(w, "file_icons", s->file_icons);
+    key_bool(w, "file_icon_colors", s->file_icon_colors);
+    key_str(w, "icon_theme", s->icon_theme);
+    key_bool(w, "tab_icons", s->tab_icons);
+    key_bool(w, "tree_indent_guides", s->tree_indent_guides);
+    key_bool(w, "restore_session", s->restore_session);
+    key_bool(w, "control_socket", s->control_socket);
+    key_lines(w, "file_scan_exclusions", s->file_scan_exclusions);
+    key_lines(w, "file_scan_inclusions", s->file_scan_inclusions);
+
+    // Parts of the window
+    json_key(w, "tabs");
+    json_begin_object(w);
+    key_area_font(w, &s->tab_font);
+    key_bool(w, "file_icons", s->tab_icons);
+    key_bool(w, "git_status", s->tab_git_status);
+    static const char *const close[] = {"always", "hover", "hidden"};
+    key_name(w, "close_button", close, 3, s->tab_close_button);
+    static const char *const close_side[] = {"right", "left"};
+    key_name(w, "close_position", close_side, 2, s->tab_close_position);
+    static const char *const indicator[] = {"top", "bottom", "none"};
+    key_name(w, "indicator", indicator, 3, s->tab_indicator);
+    json_end_object(w);
+    json_key(w, "file_tree");
+    json_begin_object(w);
+    key_area_font(w, &s->tree_font);
+    key_f32(w, "indent_size", s->tree_indent);
+    key_bool(w, "indent_guides", s->tree_indent_guides);
+    key_bool(w, "auto_fold_dirs", s->tree_auto_fold);
+    json_end_object(w);
+    json_key(w, "status_bar");
+    json_begin_object(w);
+    key_bool(w, "show", s->show_status_bar);
+    key_area_font(w, &s->status_font);
+    json_end_object(w);
+    json_key(w, "terminal");
+    json_begin_object(w);
+    key_area_font(w, &s->terminal_font);
+    key_f32(w, "line_height", s->terminal_line_height);
+    static const char *const term_cursor[] = {"block", "bar", "underline", "hollow"};
+    key_name(w, "cursor_shape", term_cursor, 4, s->terminal_cursor);
+    key_u32(w, "max_scroll_history_lines", s->terminal_scrollback);
+    json_end_object(w);
+
+    // Keystrokes
+    const KeycastSettings *k = &s->keystrokes;
+    static const char *const modes[] = {"commands", "modified", "all"};
+    json_key(w, "keystrokes");
+    json_begin_object(w);
+    key_bool(w, "show", k->show);
+    key_name(w, "mode", modes, 3, k->mode);
+    key_name(w, "position", k_keycast_positions, KEYCAST_POSITION_COUNT, k->position);
+    key_f32(w, "margin_x", k->margin_x);
+    key_f32(w, "margin_y", k->margin_y);
+    key_f32(w, "font_size", k->font_size);
+    key_str(w, "font", k->font);
+    key_f32(w, "fade_delay", k->fade_delay);
+    key_f32(w, "fade_duration", k->fade_duration);
+    key_f32(w, "keystroke_delay", k->keystroke_delay);
+    key_bool(w, "mouse_clicks", k->mouse);
+    key_color(w, "background", k->background);
+    key_color(w, "text", k->text);
+    json_end_object(w);
+
+    // Theme: a name, or the object of a mode.
+    json_key(w, "theme");
+    if (s->theme_mode == THEME_MODE_FIXED) {
+        json_write_str(w, str_from_cstr(s->theme));
+    } else {
+        static const char *const theme_modes[] = {"system", "light", "dark"};
+        json_begin_object(w);
+        key_name(w, "mode", theme_modes, 3, (u8)(s->theme_mode - THEME_MODE_SYSTEM));
+        key_str(w, "light", s->theme_light);
+        key_str(w, "dark", s->theme_dark);
+        json_end_object(w);
+    }
+
+    key_bool(w, "download_language_servers", s->download_language_servers);
+
+    // Review
+    const ReviewSettings *r = &s->review;
+    json_key(w, "review");
+    json_begin_object(w);
+    key_str(w, "base", r->base);
+    key_str(w, "base_branch", r->base_branch);
+    key_u32(w, "context", r->context);
+    key_bool(w, "word_diff", r->word_diff);
+    key_bool(w, "ignore_whitespace", r->ignore_whitespace);
+    key_bool(w, "collapse_reviewed", r->collapse_reviewed);
+    key_bool(w, "file_list", r->file_list);
+    key_bool(w, "comments", r->comments);
+    key_bool(w, "guide", r->guide);
+    json_end_object(w);
+
+    // Telemetry
+    json_key(w, "telemetry");
+    json_begin_object(w);
+    key_bool(w, "metrics", s->telemetry.metrics);
+    key_bool(w, "diagnostics", s->telemetry.diagnostics);
+    key_u32(w, "hang_ms", s->telemetry.hang_ms);
+    key_bool(w, "status_bar", s->telemetry.status_bar);
+    json_end_object(w);
+
+    // Containers
+    const ContainersSettings *c = &s->containers;
+    static const char *const actions[] = {"all", "project", "none"};
+    json_key(w, "containers");
+    json_begin_object(w);
+    key_str(w, "host", c->host);
+    key_bool(w, "stats", c->stats);
+    key_u32(w, "stats_interval_ms", c->stats_interval_ms);
+    key_name(w, "actions", actions, 3, c->actions);
+    key_bool(w, "show_stopped", c->show_stopped);
+    json_key(w, "mask_env");
+    json_begin_array(w);
+    for (u32 i = 0; i < c->mask_count && i < CONTAINERS_MASK_MAX; i++)
+        json_write_str(w, str_from_cstr(c->mask_env[i]));
+    json_end_array(w);
+    json_end_object(w);
+
+    // HTTP client
+    json_key(w, "http_client");
+    json_begin_object(w);
+    key_u32(w, "timeout_ms", s->http_client.timeout_ms);
+    key_u32(w, "max_response_mb", s->http_client.max_response_mb);
+    key_str(w, "environment", s->http_client.environment);
+    json_end_object(w);
+
+    // Remote development
+    json_key(w, "remote");
+    json_begin_object(w);
+    key_str(w, "ssh", s->remote.ssh);
+    key_str(w, "docker", s->remote.docker);
+    key_str(w, "host_command", s->remote.host_command);
+    key_bool(w, "servers", s->remote.servers);
+    json_end_object(w);
+}
+
 const char *settings_theme_name(const Settings *s, bool dark_system) {
     switch (s->theme_mode) {
     case THEME_MODE_SYSTEM:
@@ -520,10 +912,16 @@ bool keymap_load(Keymap *km, Str json, Arena *arena, Str *error) {
         Str context = json_str(json_get(group, "context"), S(""));
         for (u32 k = 0; k < bindings->member_count; k++) {
             KeyBinding b = {0};
-            copy_str(b.keys, sizeof b.keys, bindings->members[k].key);
-            copy_str(b.context, sizeof b.context, context);
             // null unbinds: the entry stays, with an empty action.
-            copy_str(b.action, sizeof b.action, json_str(bindings->members[k].value, S("")));
+            Str keys = bindings->members[k].key;
+            Str action = json_str(bindings->members[k].value, S(""));
+            // Left out rather than cut: an action cut short is another action.
+            if (keys.len >= sizeof b.keys || context.len >= sizeof b.context ||
+                action.len >= sizeof b.action)
+                continue;
+            copy_str(b.keys, sizeof b.keys, keys);
+            copy_str(b.context, sizeof b.context, context);
+            copy_str(b.action, sizeof b.action, action);
             array_push(km, b);
         }
     }
@@ -754,16 +1152,23 @@ void theme_resolve(ThemeSpec *t) {
     }
 }
 
+const char *theme_builtin_name(u32 index) {
+    if (index == 0) return "wye-dark";
+    if (index == 1) return "wye-light";
+    return theme_palette_name(index - 2);
+}
+
 bool theme_builtin(ThemeSpec *t, Str name) {
-    const u32 *src = NULL;
+    u32 colors[THEME_COLOR_COUNT];
     if (str_eq(name, S("wye-dark")))
-        src = k_dark;
+        memcpy(colors, k_dark, sizeof colors);
     else if (str_eq(name, S("wye-light")))
-        src = k_light;
-    if (!src) return false;
+        memcpy(colors, k_light, sizeof colors);
+    else if (!theme_palette_colors(name, colors))
+        return false;
     memset(t, 0, sizeof *t);
     copy_str(t->name, sizeof t->name, name);
-    memcpy(t->colors, src, sizeof t->colors);
+    memcpy(t->colors, colors, sizeof t->colors);
     // The built-in tables give every color but the derived ones.
     memset(t->named, 1, sizeof t->named);
     for (usize i = 0; i < ARRAY_LEN(k_derived); i++) t->named[k_derived[i].color] = false;

@@ -203,7 +203,51 @@ bool usage_sample(UsageMeter *u, FrameMeter *frames, u64 now_ns) {
     frames->period_work_ms = frames->period_max_ms = 0;
     u->last_ns = now_ns;
     u->last_cpu_ns = now.cpu_ns;
+    u->last_memory = now.memory;
     return true;
+}
+
+void usage_parts_reset(UsageMeter *u) {
+    u->parts_head = u->parts_count = u->share_count = u->memory_count = 0;
+    u->wye_percent = u->processes_percent = 0;
+    u->memory_programs = 0;
+}
+
+void usage_sample_parts(UsageMeter *u, ThreadPool *pool, u64 now_ns) {
+    CpuSample *s = &u->parts[u->parts_head];
+    *s = (CpuSample){.at_ns = now_ns};
+    // Wye's main thread: drawing, and everything else it does (input, messages, the agent).
+    u64 main_ns = os_thread_cpu_ns(), draw_ns = MIN(u->draw_cpu_ns, main_ns);
+    cpu_sample_add(s, CPU_WYE, "Drawing", draw_ns);
+    cpu_sample_add(s, CPU_WYE, "Main thread", main_ns - draw_ns);
+    // The thread pool's jobs, by what they are for.
+    PoolCpu jobs[POOL_CPU_NAMES];
+    u32 n = pool ? pool_cpu(pool, jobs, ARRAY_LEN(jobs)) : 0;
+    u64 pool_ns = 0;
+    for (u32 i = 0; i < n; i++) {
+        cpu_sample_add(s, CPU_WYE, jobs[i].name, jobs[i].cpu_ns);
+        pool_ns += jobs[i].cpu_ns;
+    }
+    // The rest of the process's time: threads of its own that are not the pool's (watching
+    // files, the network, servers' pipes, the database).
+    u64 known = main_ns + pool_ns;
+    cpu_sample_add(s, CPU_WYE, "Other threads",
+                   u->last_cpu_ns > known ? u->last_cpu_ns - known : 0);
+    // The programs it started, each with what they started in turn.
+    OsChildUsage *kids = u->children;
+    u32 k = u->child_count = os_children_usage(kids, ARRAY_LEN(u->children));
+    for (u32 i = 0; i < k; i++)
+        cpu_sample_add_process(s, kids[i].pid, kids[i].name, kids[i].cpu_ns);
+    // The shares since the oldest sample kept.
+    u32 ring = ARRAY_LEN(u->parts);
+    if (u->parts_count < ring) u->parts_count++;
+    const CpuSample *oldest = &u->parts[(u->parts_head + ring - (u->parts_count - 1)) % ring];
+    u->parts_head = (u->parts_head + 1) % ring;
+    u->share_count = u->parts_count > 1 ? cpu_shares(oldest, s, u->shares, CPU_PARTS_MAX) : 0;
+    u->wye_percent = u->processes_percent = 0;
+    for (u32 i = 0; i < u->share_count; i++)
+        *(u->shares[i].group == CPU_PROCESS ? &u->processes_percent : &u->wye_percent) +=
+            u->shares[i].percent;
 }
 
 f32 usage_at(const UsageMeter *u, const f32 *series, u32 n, u32 i) {
@@ -233,7 +277,13 @@ f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 
     int nm = mem >= 1024 ? snprintf(mem_label, sizeof mem_label, "RAM %.2f GB", (double)mem / 1024)
                          : snprintf(mem_label, sizeof mem_label, "RAM %.0f MB", (double)mem);
     Str cs = {cpu_label, (usize)nc}, ms = {mem_label, (usize)nm};
-    f32 cw = ceilf(fontset_shape(fonts, cs)->width), mw = ceilf(fontset_shape(fonts, ms)->width);
+    // As wide as the widest values in their usual range, so the box and the items left of it
+    // stay still while the numbers change: a proportional font draws "1" narrower than "8".
+    f32 cw =
+        ceilf(MAX(fontset_shape(fonts, cs)->width, fontset_shape(fonts, S("CPU 888%"))->width));
+    f32 mw = ceilf(
+        MAX(fontset_shape(fonts, ms)->width, MAX(fontset_shape(fonts, S("RAM 888 MB"))->width,
+                                                 fontset_shape(fonts, S("RAM 88.88 GB"))->width)));
     f32 w = cw + mw + 2 * graph_w + 6 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;
@@ -267,7 +317,9 @@ f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 
     char label[64];
     int n = snprintf(label, sizeof label, "%.2f ms %3.0f fps", (double)m->shown_work_ms,
                      (double)m->shown_fps);
-    f32 label_w = ceilf(fontset_shape(fonts, (Str){label, (usize)n})->width);
+    // As wide as the widest usual reading, so the box does not move as the numbers change.
+    f32 label_w = ceilf(MAX(fontset_shape(fonts, (Str){label, (usize)n})->width,
+                            fontset_shape(fonts, S("88.88 ms 888 fps"))->width));
     f32 w = graph_w + label_w + 3 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;

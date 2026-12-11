@@ -29,7 +29,12 @@ was shown in front. Messages that were waiting stay held: Enter in an empty box 
 - **An external agent** is started when you send the thread its next message. When the agent
   says it can load sessions, it is asked to load the one it had and tells the conversation again
   itself. Otherwise the conversation is shown as it was and a note says that the agent starts a
-  new session and does not remember it.
+  new session and does not remember it. The message you send waits in the queue under the field
+  while the session loads, and goes once the agent has told the conversation again: it comes
+  after it, and is not lost when the agent no longer has the session.
+
+A tab is named by Rename Thread…; without a name it shows the first line of your messages that
+has words, skipping blank lines and pasted pictures ("Image" when there are only pictures).
 
 **Closing a thread keeps it.** Threads… (`agent-threads`) lists the open threads, those that
 need you first, then the closed ones, the last updated first; choosing one shows it or opens it

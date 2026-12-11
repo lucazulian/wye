@@ -114,10 +114,11 @@ static void show_path(const DockerLookup *l, const char *path, char *out, usize 
         snprintf(out, cap, "%s", path);
 }
 
+// `path` may be out->path itself, already filled: it is then left as it is.
 static bool found(DockerEndpoint *out, DockerRule rule, const char *path) {
     out->rule = rule;
     out->ok = true;
-    snprintf(out->path, sizeof out->path, "%s", path);
+    if (path != out->path) snprintf(out->path, sizeof out->path, "%s", path);
     return true;
 }
 

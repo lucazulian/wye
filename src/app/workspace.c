@@ -140,6 +140,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-j", NULL, "database-panel"},
     {"cmd-enter", "console", "db-run"},
     {"ctrl-enter", "console", "db-run"},
+    {"cmd-enter", "http", "http-send-request"},
+    {"ctrl-enter", "http", "http-send-request"},
+    {"cmd-.", "http", "http-cancel-request"},
     {"cmd-.", "console", "db-stop"},
     {"cmd-.", "grid", "db-stop"},
     // Phase 15: the container graph. Only inside its tab; typing filters, and while nothing is
@@ -176,6 +179,10 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-c", "grid", "grid-copy-csv"},
     {"enter", "grid", "grid-view-value"},
     {"cmd-r", "grid", "grid-refresh"},
+    {"f2", "grid", "grid-edit-cell"},
+    {"cmd-alt-n", "grid", "grid-set-null"},
+    {"cmd-alt-z", "grid", "grid-revert-changes"},
+    {"cmd-enter", "grid", "grid-submit-changes"},
     {"cmd-f", "grid", "grid-filter"},
     {"enter", "grid-field", "grid-apply"},
     {"escape", "grid-field", "grid-leave"},
@@ -263,6 +270,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-t", "terminal", "new-terminal"},
     {"cmd-n", "terminal", "new-terminal"},
 #else // Control belongs to the program in the terminal
+    {"ctrl-shift-f", "terminal", "find"},
     {"ctrl-shift-c", "terminal", "terminal-copy"},
     {"ctrl-shift-v", "terminal", "terminal-paste"},
     {"ctrl-shift-k", "terminal", "terminal-clear"},
@@ -284,6 +292,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-y", "git", "git-stage-all"},
     {"cmd-shift-y", "git", "git-unstage-all"},
     {"cmd-y", "editor", "git-stage-hunk"},
+    {"enter", "git-log", "git-log-show-commit"},
+    {"cmd-;", "editor", "spell-next"},
+    {"cmd-shift-;", "editor", "spell-suggest"},
     {"cmd-shift-y", "editor", "git-unstage-hunk"},
     {"alt-cmd-z", "editor", "git-revert-hunk"},
     {"cmd-'", "editor", "git-show-change"},
@@ -333,6 +344,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-r", "find", "find-toggle-regex"},
     // After the find bar's: there the key toggles regular expressions.
     {"alt-cmd-r", NULL, "run-last-task"},
+    {"ctrl-shift-r", "editor", "run-at-cursor"},
+    {"alt-f5", "editor", "debug-at-cursor"},
     {"enter", "editor", "newline"},
     {"tab", "editor", "indent"},
     {"shift-tab", "editor", "outdent"},
@@ -458,37 +471,19 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-q", NULL, "quit"},
 };
 
-// Parses "alt-cmd-left" into modifiers and a key.
-static bool parse_keys(const char *keys, u32 *mods, u32 *key) {
-    static const struct {
-        const char *name;
-        u32 key;
-    } names[] = {{"left", KEY_LEFT},
-                 {"right", KEY_RIGHT},
-                 {"up", KEY_UP},
-                 {"down", KEY_DOWN},
-                 {"home", KEY_HOME},
-                 {"end", KEY_END},
-                 {"pageup", KEY_PAGE_UP},
-                 {"pagedown", KEY_PAGE_DOWN},
-                 {"enter", KEY_ENTER},
-                 {"tab", KEY_TAB},
-                 {"backspace", KEY_BACKSPACE},
-                 {"delete", KEY_DELETE},
-                 {"escape", KEY_ESCAPE},
-                 {"space", ' '},
-                 {"f1", KEY_F1},
-                 {"f2", KEY_F2},
-                 {"f3", KEY_F3},
-                 {"f4", KEY_F4},
-                 {"f5", KEY_F5},
-                 {"f6", KEY_F6},
-                 {"f7", KEY_F7},
-                 {"f8", KEY_F8},
-                 {"f9", KEY_F9},
-                 {"f10", KEY_F10},
-                 {"f11", KEY_F11},
-                 {"f12", KEY_F12}};
+u32 app_default_binding_count(void) {
+    return ARRAY_LEN(k_default_keymap);
+}
+
+void app_default_binding_at(u32 i, const char **keys, const char **context, const char **action) {
+    ASSERT(i < ARRAY_LEN(k_default_keymap));
+    *keys = k_default_keymap[i].keys;
+    *context = k_default_keymap[i].context;
+    *action = k_default_keymap[i].action;
+}
+
+// Parses one press, "alt-cmd-left", into modifiers and a key.
+static bool parse_press(const char *keys, u32 *mods, u32 *key) {
 #ifdef __APPLE__
     const u32 cmd = MOD_SUPER;
 #else
@@ -513,20 +508,27 @@ static bool parse_keys(const char *keys, u32 *mods, u32 *key) {
             return false;
         p = dash + 1;
     }
-    for (usize i = 0; i < ARRAY_LEN(names); i++) {
-        if (!strcmp(p, names[i].name)) {
-            *key = names[i].key;
-            return true;
-        }
-    }
-    if (strlen(p) != 1) return false;
-    *key = (u8)p[0];
-    return true;
+    *key = key_from_name(str_from_cstr(p));
+    return *key != KEY_UNKNOWN;
+}
+
+// Parses "cmd-shift-p", or a sequence of two presses separated by one space, "cmd-k cmd-s".
+static bool parse_keys(const char *keys, Binding *b) {
+    b->mods1 = b->key1 = 0;
+    const char *space = strchr(keys, ' ');
+    if (!space) return parse_press(keys, &b->mods, &b->key);
+    char first[sizeof b->keys];
+    usize n = (usize)(space - keys);
+    if (n == 0 || n >= sizeof first || strchr(space + 1, ' ')) return false;
+    memcpy(first, keys, n);
+    first[n] = 0;
+    return parse_press(first, &b->mods1, &b->key1) && b->key1 &&
+           parse_press(space + 1, &b->mods, &b->key);
 }
 
 static void keymap_add(App *app, const char *keys, const char *context, const char *action) {
     Binding b = {0};
-    if (!parse_keys(keys, &b.mods, &b.key)) {
+    if (!parse_keys(keys, &b)) {
         app_set_status(app, "keymap: cannot read \"%s\"", keys);
         return;
     }
@@ -567,7 +569,7 @@ static void load_keymap(App *app) {
     ExtCommandInfo ext_cmd;
     for (u32 i = 0; ext_command_at(app, i, &ext_cmd); i++) {
         u32 mods, key;
-        if (ext_cmd.keys[0] && parse_keys(ext_cmd.keys, &mods, &key) &&
+        if (ext_cmd.keys[0] && parse_press(ext_cmd.keys, &mods, &key) &&
             !app_key_bound(app, mods, key))
             keymap_add(app, ext_cmd.keys, "editor", ext_cmd.action);
     }
@@ -578,7 +580,8 @@ static void load_keymap(App *app) {
 bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
     for (usize i = 0; i < app->keymap.len; i++) {
         const Binding *b = &app->keymap.items[i];
-        if (strcmp(b->action, action) != 0) continue;
+        // A menu shows one press: a sequence is not a shortcut it can show.
+        if (b->key1 || strcmp(b->action, action) != 0) continue;
         *mods = b->mods;
         *key = b->key;
         return true;
@@ -586,10 +589,14 @@ bool app_binding_keys(App *app, const char *action, u32 *mods, u32 *key) {
     return false;
 }
 
+// The press a binding starts with: its only one, or the first of a sequence.
+static bool binding_starts_with(const Binding *b, u32 mods, u32 key) {
+    return b->key1 ? b->key1 == key && b->mods1 == mods : b->key == key && b->mods == mods;
+}
+
 bool app_key_bound(App *app, u32 mods, u32 key) {
     for (usize i = 0; i < app->keymap.len; i++)
-        if (app->keymap.items[i].mods == mods && app->keymap.items[i].key == key &&
-            app->keymap.items[i].action[0])
+        if (binding_starts_with(&app->keymap.items[i], mods, key) && app->keymap.items[i].action[0])
             return true;
     return false;
 }
@@ -752,6 +759,7 @@ static void load_settings(App *app) {
         ext_configure(app, NULL);
         database_configure(app, NULL);
     }
+    spell_configure(app);
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
     if (app->opt.wrap) app->settings.soft_wrap = true;
@@ -910,7 +918,7 @@ static void start_scan(App *app) {
     job->inclusions = dup_cstr(app->settings.file_scan_inclusions);
     app->scanning = true;
     app->rescan_wanted = false;
-    pool_submit(app->pool, scan_work, job);
+    pool_submit_named(app->pool, "Project scan", scan_work, job);
 }
 
 void app_rescan(App *app) {
@@ -930,6 +938,12 @@ static void on_fs_change(void *user, const char *const *paths, u32 count) {
     pthread_mutex_unlock(&app->watch_lock);
     atomic_store(shown ? &app->fs_changed : &app->git_changed, true);
     window_wake(app->window);
+}
+
+// The project's own folder: its changes also go to the language servers.
+static void on_root_change(void *user, const char *const *paths, u32 count) {
+    lspx_paths_changed(user, paths, count);
+    on_fs_change(user, paths, count);
 }
 
 // --- folders added to the project ----------------------------------------------
@@ -1098,9 +1112,12 @@ void app_drop_doc(App *app, OpenDoc *od) {
     if (app->peer.od == od) peer_stop(app);
     if (app->share_od == od) share_stop(app);
     assist_detach(app, od);
+    assist_doc_dropped(app, od);
+    debug_doc_dropped(app, od);
     review_doc_free(app, od); // reads the documents it shows: before they are let go
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
+    if (app->git.log_doc == od) app->git.log_doc = NULL;
     array_free(&od->conflicts);
     for (usize i = 0; i < app->docs.len; i++) {
         if (app->docs.items[i] == od) {
@@ -1121,8 +1138,15 @@ static void doc_release(App *app, OpenDoc *od) {
     if (--od->views == 0 && od->refs == 0) app_drop_doc(app, od);
 }
 
+// The tab a question about closing is open on. Tabs move and close while it waits, so it is
+// looked for again when the answer comes.
+static Tab *g_close_tab;
+
 static void tab_free(App *app, Tab *t) {
     if (app->drag_tab == t) app->drag_tab = NULL;
+    // A tab closed while it is dragged (its shell ended) is not drawn under the pointer after.
+    if (app->tab_drag.tab == t) memset(&app->tab_drag, 0, sizeof app->tab_drag);
+    if (g_close_tab == t) g_close_tab = NULL;
     assist_tab_closed(app, t);
     markdown_view_free(t);
     terminal_free(t);
@@ -1173,7 +1197,10 @@ void app_activate(App *app, Pane *pane, u32 tab_index) {
     Tab *now = app_active_tab(app);
     if (before != now) {
         assist_close(app);
-        if (before && !before->od->search_results) editor_find_set(before->ed, S(""), 0, NULL);
+        if (before && before->kind == TAB_TERMINAL)
+            terminal_find(before, S(""), 0, false, NULL);
+        else if (before && !before->od->search_results)
+            editor_find_set(before->ed, S(""), 0, NULL);
         find_reset(app);
     }
     if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_PICKER && app->focus != FOCUS_FIND &&
@@ -1457,8 +1484,12 @@ static void pane_collapse(App *app, Pane *p) {
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
                           PickAccept accept);
 
-static Pane *g_close_pane;
-static u32 g_close_index;
+static Pane *close_place(App *app, u32 *index) {
+    if (!g_close_tab) return NULL;
+    Pane *pane = pane_of(app->root_pane, g_close_tab, index);
+    if (!pane && app->dock) pane = pane_of(app->dock, g_close_tab, index);
+    return pane;
+}
 
 // Files that would go with these excerpts, changes and all.
 static u32 orphans(const OpenDoc *od) {
@@ -1472,27 +1503,29 @@ static u32 orphans(const OpenDoc *od) {
 
 static void close_excerpts_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    Pane *pane = g_close_pane;
-    if (item->ref == 2 || !pane || g_close_index >= pane->tabs.len) return;
-    OpenDoc *od = pane->tabs.items[g_close_index]->od;
+    u32 index;
+    Pane *pane = close_place(app, &index);
+    if (item->ref == 2 || !pane) return;
+    OpenDoc *od = pane->tabs.items[index]->od;
     for (usize i = 0; item->ref == 0 && i < od->sources.len; i++)
         if (needs_saving(od->sources.items[i]) && !app_save_now(app, od->sources.items[i])) return;
-    app_close_tab(app, pane, g_close_index, true);
+    app_close_tab(app, pane, index, true);
 }
 
 static void close_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    Pane *pane = g_close_pane;
-    if (!pane || g_close_index >= pane->tabs.len) return;
-    Tab *t = pane->tabs.items[g_close_index];
+    u32 index;
+    Pane *pane = close_place(app, &index);
+    if (!pane) return;
+    Tab *t = pane->tabs.items[index];
     if (item->ref == 0) {
         if (!t->od->path || !app_save_now(app, t->od)) {
             app_set_status(app, "not saved: use Save As first");
             return;
         }
-        app_close_tab(app, pane, g_close_index, true);
+        app_close_tab(app, pane, index, true);
     } else if (item->ref == 1) {
-        app_close_tab(app, pane, g_close_index, true);
+        app_close_tab(app, pane, index, true);
     }
 }
 
@@ -1504,8 +1537,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     u32 lost = !force && t->od->views == 1 ? orphans(t->od) : 0;
     if (lost) {
         static const char *const answers[] = {"Save all and close", "Discard changes", "Cancel"};
-        g_close_pane = pane;
-        g_close_index = index;
+        g_close_tab = t;
         char what[96];
         snprintf(what, sizeof what, "%u file%s unsaved changes", lost,
                  lost == 1 ? " has" : "s have");
@@ -1514,8 +1546,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     }
     if (!force && t->od->views == 1 && t->od->refs == 0 && needs_saving(t->od)) {
         static const char *const choices[] = {"Save and close", "Discard changes", "Cancel"};
-        g_close_pane = pane;
-        g_close_index = index;
+        g_close_tab = t;
         ArenaMark scratch = scratch_begin(NULL);
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
         char title[160];
@@ -1528,7 +1559,9 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     if (was_active_pane) find_reset(app);
     array_remove(&pane->tabs, index);
     tab_free(app, t);
-    if (pane->active >= pane->tabs.len && pane->active > 0) pane->active--;
+    // The tab in front stays in front when one before it goes.
+    if (index < pane->active || (pane->active >= pane->tabs.len && pane->active > 0))
+        pane->active--;
     if (pane->tabs.len == 0 && pane == app->dock) {
         app->dock_visible = false;
         app_leave_dock(app);
@@ -2435,8 +2468,10 @@ static void find_refresh(App *app, bool jump) {
     if (!tab) return;
     ArenaMark scratch = scratch_begin(NULL);
     f->error = NULL;
-    if (editor_find_set(tab->ed, field_text(f->query, scratch.arena), f->flags, &f->error) &&
-        jump) {
+    if (tab->kind == TAB_TERMINAL) {
+        terminal_find(tab, field_text(f->query, scratch.arena), f->flags, jump, &f->error);
+    } else if (editor_find_set(tab->ed, field_text(f->query, scratch.arena), f->flags, &f->error) &&
+               jump) {
         editor_set_cursor(tab->ed, f->origin);
         editor_find_next(tab->ed, false);
     }
@@ -2446,13 +2481,32 @@ static void find_refresh(App *app, bool jump) {
 }
 
 static void find_open(App *app, Focus focus) {
-    NEED_TAB();
+    Tab *term = app_active_tab(app);
+    if (term && term->kind != TAB_TERMINAL) term = NULL;
+    Tab *tab = term ? term : app_text_tab(app);
+    if (!tab) return;
     FindBar *f = &app->find;
     if (!f->query) {
         f->query_buf = buf_new(1, S(""));
         f->replace_buf = buf_new(1, S(""));
         f->query = editor_new(f->query_buf);
         f->replace = editor_new(f->replace_buf);
+    }
+    if (term) {
+        // A terminal is searched, not edited: the bar has no replace field there. A selection of
+        // one line becomes the query.
+        ArenaMark scratch = scratch_begin(NULL);
+        Str s = terminal_selected_text(term, scratch.arena);
+        if (s.len && s.len < 200 && str_find_char(s, '\n') == STR_NPOS) {
+            editor_select_all(f->query);
+            editor_insert(f->query, s);
+        }
+        scratch_end(scratch);
+        editor_select_all(f->query);
+        f->open = true;
+        app->focus = FOCUS_FIND;
+        find_refresh(app, true);
+        return;
     }
     SelRange sel = editor_primary(tab->ed);
     f->origin = sel.start;
@@ -2484,7 +2538,10 @@ static void act_escape(App *app, int a, int b) {
         picker_close(app);
     } else if (app->find.open) {
         Tab *tab = app_active_tab(app);
-        if (tab) editor_find_set(tab->ed, S(""), 0, NULL);
+        if (tab && tab->kind == TAB_TERMINAL)
+            terminal_find(tab, S(""), 0, false, NULL);
+        else if (tab)
+            editor_find_set(tab->ed, S(""), 0, NULL);
         find_reset(app);
     } else if (app->focus == FOCUS_TREE || app->focus == FOCUS_PROJECT_FIND ||
                app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT || app->focus >= FOCUS_DEBUG) {
@@ -2506,6 +2563,15 @@ static void act_find(App *app, int replace, int b) {
     find_open(app, replace ? FOCUS_REPLACE : FOCUS_FIND);
 }
 static void act_find_next(App *app, int backward, int b) {
+    Tab *term = app_active_tab(app);
+    if (term && term->kind == TAB_TERMINAL) {
+        if (!app->find.open)
+            find_open(app, FOCUS_FIND);
+        else if (!terminal_find_step(term, backward != 0))
+            app_set_status(app, "no matches");
+        app->dirty = true;
+        return;
+    }
     NEED_TAB();
     if (!app->find.open) {
         find_open(app, FOCUS_FIND);
@@ -2515,6 +2581,14 @@ static void act_find_next(App *app, int backward, int b) {
     app->find.origin = editor_primary(tab->ed).start;
 }
 static void act_find_enter(App *app, int all, int b) {
+    Tab *term = app_active_tab(app);
+    if (term && term->kind == TAB_TERMINAL) {
+        if (all)
+            app_set_status(app, "a terminal's output cannot be replaced");
+        else
+            act_find_next(app, 0, 0);
+        return;
+    }
     NEED_TAB();
     FindBar *f = &app->find;
     if (!f->open) return;
@@ -2542,7 +2616,8 @@ static void act_find_select_all(App *app, int a, int b) {
     if (n == EDITOR_MAX_SELECTIONS) app_set_status(app, "selected the first %u matches", n);
 }
 static void act_find_switch(App *app, int a, int b) {
-    if (!app->find.open) return;
+    Tab *tab = app_active_tab(app);
+    if (!app->find.open || (tab && tab->kind == TAB_TERMINAL)) return;
     app->focus = app->focus == FOCUS_FIND ? FOCUS_REPLACE : FOCUS_FIND;
     editor_select_all(app_focused_editor(app));
 }
@@ -2552,6 +2627,7 @@ static void act_find_toggle(App *app, int flag, int b) {
 }
 static void act_fold(App *app, int a, int b) {
     NEED_TAB();
+    if (lspx_toggle_fold(app, tab)) return; // the server's folds, where there is no grammar
     editor_toggle_fold(tab->ed);
 }
 static void act_bracket(App *app, int a, int b) {
@@ -2572,8 +2648,11 @@ static void act_scroll(App *app, int direction, int b) {
 // Saving.
 static void config_changed(App *app, const char *path) {
     ArenaMark scratch = scratch_begin(NULL);
-    Str dir = config_dir(scratch.arena);
-    if (str_starts_with(str_from_cstr(path), dir)) {
+    Str dir = config_dir(scratch.arena), file = str_from_cstr(path);
+    // The files the settings are read from, not everything kept beside them (consoles, logs).
+    Str rest = str_starts_with(file, dir) ? str_sub(file, dir.len, file.len) : S("");
+    if (str_eq(rest, S("/settings.json")) || str_eq(rest, S("/keymap.json")) ||
+        str_starts_with(rest, S("/themes/")) || str_starts_with(rest, S("/icon_themes/"))) {
         load_settings(app);
         load_keymap(app);
         app_apply_settings(app);
@@ -3161,6 +3240,7 @@ static void act_go_to_symbol(App *app, int a, int b) {
 }
 static void act_select_node(App *app, int smaller, int b) {
     NEED_TAB();
+    if (lspx_select(app, tab, smaller != 0)) return; // the server's ranges, without a grammar
     if (smaller)
         editor_select_smaller_node(tab->ed);
     else
@@ -3226,7 +3306,8 @@ static void act_open_config(App *app, int which, int b) {
         "    \"format_on_save\": false,\n    \"inlay_hints\": false,\n"
         "    \"semantic_highlighting\": true,\n"
         "    \"download_language_servers\": true,\n"
-        "    // \"wye-dark\", \"wye-light\", or the name of a file in themes/\n"
+        "    // \"wye-dark\", \"wye-light\", another built-in theme (\"catppuccin-mocha\",\n"
+        "    // \"gruvbox-light\", \"tokyo-night-storm\"...; see themes.md), or a file in themes/\n"
         "    \"theme\": \"wye-dark\"\n}\n",
         "// Wye keymap. Bindings here win over the defaults; null unbinds.\n"
         "// Contexts: editor, find, picker, tree. Leave it out for anywhere.\n[\n"
@@ -3407,6 +3488,8 @@ static const Action k_actions[] = {
     {"tree-open", act_tree_open, 0, 0},
     {"open-settings", act_open_config, 0, 0},
     {"open-keymap", act_open_config, 1, 0},
+    {"open-default-settings", act_open_defaults, 0, 0},
+    {"open-default-keymap", act_open_defaults, 1, 0},
     {"font-bigger", act_font, 1, 0},
     {"font-smaller", act_font, -1, 0},
     {"font-reset", act_font, 0, 0},
@@ -3457,6 +3540,19 @@ static const Action k_actions[] = {
     {"git-file-history", act_git, GIT_HISTORY, 0},
     {"git-restore-file", act_git, GIT_RESTORE, 0},
     {"git-ignore-file", act_git, GIT_IGNORE, 0},
+    {"git-amend", act_git, GIT_AMEND, 0},
+    {"git-stage-lines", act_git, GIT_STAGE_LINES, 0},
+    {"git-stash", act_git, GIT_STASH, 0},
+    {"git-stash-pop", act_git, GIT_STASH_POP, 0},
+    {"git-stash-apply", act_git, GIT_STASH_APPLY, 0},
+    {"git-stash-drop", act_git, GIT_STASH_DROP, 0},
+    {"git-mark-resolved", act_git, GIT_MARK_RESOLVED, 0},
+    {"git-continue", act_git, GIT_CONTINUE, 0},
+    {"git-abort", act_git, GIT_ABORT, 0},
+    {"git-log", act_git, GIT_LOG, 0},
+    {"git-log-show-commit", act_git, GIT_LOG_SHOW, 0},
+    {"git-log-cherry-pick", act_git, GIT_LOG_CHERRY_PICK, 0},
+    {"git-log-copy-hash", act_git, GIT_LOG_COPY_HASH, 0},
     {"conflict-use-ours", act_conflict, CONFLICT_ACT_OURS, 0},
     {"conflict-use-theirs", act_conflict, CONFLICT_ACT_THEIRS, 0},
     {"conflict-use-both", act_conflict, CONFLICT_ACT_BOTH, 0},
@@ -3475,6 +3571,12 @@ static const Action k_actions[] = {
     {"terminal-page-down", act_terminal, TERMINAL_PAGE_DOWN, 0},
     {"spawn-task", act_terminal, TASK_SPAWN, 0},
     {"run-last-task", act_terminal, TASK_AGAIN, 0},
+    {"run-at-cursor", act_tests, TESTS_RUN_HERE, 0},
+    {"debug-at-cursor", act_tests, TESTS_DEBUG_HERE, 0},
+    {"test-run-again", act_tests, TESTS_AGAIN, 0},
+    {"test-run-failed", act_tests, TESTS_FAILED_AGAIN, 0},
+    {"test-results", act_tests, TESTS_RESULTS, 0},
+    {"test-show-failures", act_tests, TESTS_FAILURES, 0},
     {"edit-tasks", act_terminal, TASK_EDIT, 0},
     {"find-in-project", act_project_find, PFIND_OPEN, 0},
     {"replace-in-project", act_project_find, PFIND_OPEN, 1},
@@ -3489,6 +3591,19 @@ static const Action k_actions[] = {
     {"open-excerpt", act_multi, MULTI_OPEN, 0},
     {"expand-excerpt", act_multi, MULTI_EXPAND, 0},
     {"go-to-project-symbol", act_lsp, LSP_PROJECT_SYMBOLS, 0},
+    {"show-incoming-calls", act_lspx, LSPX_INCOMING_CALLS, 0},
+    {"show-outgoing-calls", act_lspx, LSPX_OUTGOING_CALLS, 0},
+    {"show-supertypes", act_lspx, LSPX_SUPERTYPES, 0},
+    {"show-subtypes", act_lspx, LSPX_SUBTYPES, 0},
+    {"format-selection", act_lspx, LSPX_FORMAT_SELECTION, 0},
+    {"code-lens", act_lspx, LSPX_CODE_LENS, 0},
+    {"open-link", act_lspx, LSPX_OPEN_LINK, 0},
+    {"spell-suggest", act_spell, SPELL_SUGGEST, 0},
+    {"spell-add-word", act_spell, SPELL_ADD, 0},
+    {"spell-add-word-to-project", act_spell, SPELL_ADD_PROJECT, 0},
+    {"spell-next", act_spell, SPELL_NEXT, 0},
+    {"spell-previous", act_spell, SPELL_PREVIOUS, 0},
+    {"toggle-spell-check", act_spell, SPELL_TOGGLE, 0},
     {"markdown-preview", act_preview, PREVIEW_OPEN, 0},
     {"markdown-preview-to-the-side", act_preview, PREVIEW_OPEN_SIDE, 0},
     {"preview-up", act_preview, PREVIEW_UP, 0},
@@ -3557,6 +3672,12 @@ static const Action k_actions[] = {
     {"collab-toggle-read-only", act_collab, COLLAB_TOGGLE_READ_ONLY, 0},
     {"collab-next-person", act_collab, COLLAB_SELECT, 1},
     {"collab-previous-person", act_collab, COLLAB_SELECT, -1},
+    // Remote development: a folder over ssh or in a container.
+    {"open-remote-project", act_collab, COLLAB_OPEN_REMOTE, 0},
+    // Request files (.http, .rest).
+    {"http-send-request", act_http, HTTP_SEND, 0},
+    {"http-cancel-request", act_http, HTTP_CANCEL, 0},
+    {"http-choose-environment", act_http, HTTP_ENVIRONMENT, 0},
     // Inline completions and the agent (phase 12).
     {"agent-panel", act_agent, AGENT_PANEL, 0},
     {"agent-new-thread", act_agent, AGENT_NEW_THREAD, 0},
@@ -3594,6 +3715,8 @@ static const Action k_actions[] = {
     {"toggle-inline-completions", act_agent, AGENT_TOGGLE_COMPLETIONS, 0},
     {"dismiss-inline-completion", act_agent, AGENT_DISMISS_COMPLETION, 0},
     {"agent-choose-model", act_agent, AGENT_CHOOSE, 0},
+    {"agent-remove-attachment", act_agent, AGENT_REMOVE_ATTACHMENT, 0},
+    {"agent-options", act_agent, AGENT_OPTIONS, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},
     {"prediction-accept-word", act_predict, PREDICT_ACCEPT_WORD, 0},
     {"prediction-accept-line", act_predict, PREDICT_ACCEPT_LINE, 0},
@@ -3632,6 +3755,10 @@ static const Action k_actions[] = {
     {"remove-extension", act_ext, EXT_REMOVE, 0},
     {"extension-next", act_ext, EXT_MOVE, 1},
     {"extension-previous", act_ext, EXT_MOVE, -1},
+    {"browse-extensions", act_ext, EXT_BROWSE, 0},
+    {"check-extension-updates", act_ext, EXT_CHECK_UPDATES, 0},
+    {"update-extension", act_ext, EXT_UPDATE, 0},
+    {"toggle-extension", act_ext, EXT_TOGGLE, 0},
     // Data sources (phase 14): the panel, grids, SQL files.
     {"database-panel", act_database, DB_PANEL, 0},
     {"db-panel-up", act_database, DB_UP, 0},
@@ -3681,6 +3808,10 @@ static const Action k_actions[] = {
     {"grid-count-rows", act_grid, GRID_COUNT_ROWS, 0},
     {"grid-fetch-all", act_grid, GRID_FETCH_ALL, 0},
     {"grid-export", act_grid, GRID_EXPORT, 0},
+    {"grid-edit-cell", act_grid, GRID_EDIT_CELL, 0},
+    {"grid-set-null", act_grid, GRID_SET_NULL, 0},
+    {"grid-revert-changes", act_grid, GRID_REVERT, 0},
+    {"grid-submit-changes", act_grid, GRID_SUBMIT, 0},
     {"grid-filter", act_grid, GRID_FILTER, 0},
     {"grid-order-by", act_grid, GRID_FILTER, 1},
     {"grid-apply", act_grid, GRID_APPLY, 0},
@@ -3720,6 +3851,11 @@ static const Action k_actions[] = {
     {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
     {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
     {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
+    {"review-comment-resolve", act_review, REVIEW_COMMENT_RESOLVE, 0},
+    {"review-comment-reply", act_review, REVIEW_COMMENT_REPLY, 0},
+    {"review-comment-delete", act_review, REVIEW_COMMENT_DELETE, 0},
+    {"review-show-hidden", act_review, REVIEW_SHOW_HIDDEN, 0},
+    {"review-toggle-step-reviewed", act_review, REVIEW_TOGGLE_STEP, 0},
     {"containers-show", act_containers, CONTAINERS_SHOW, 0},
     {"containers-fit", act_containers, CONTAINERS_FIT, 0},
     {"containers-fit-project", act_containers, CONTAINERS_FIT_PROJECT, 0},
@@ -3767,7 +3903,8 @@ bool app_action_exists(const char *name) {
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
            !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
            !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
-           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17);
+           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
+           !strncmp(name, "open-remote-project:", 20);
 }
 
 u32 app_action_count(void) {
@@ -3809,6 +3946,11 @@ bool app_run_action(App *app, const char *name) {
     }
     if (!strncmp(name, "open-project:", 13)) {
         app_request_project(app, name + 13);
+        return true;
+    }
+    if (!strncmp(name, "open-remote-project:", 20)) {
+        app->dirty = true;
+        collab_open_remote(app, name + 20);
         return true;
     }
     if (!strncmp(name, "add-folder-to-project:", 22)) {
@@ -3893,27 +4035,52 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
         if (review_is(t)) return "review";
+        if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
         if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
             return "console";
+        if (t && t->kind == TAB_TEXT && http_client_is_request_file(t->od)) return "http";
         return !t || t->kind == TAB_TEXT ? "editor" : t->kind == TAB_IMAGE ? "image" : "preview";
     }
     }
 }
 
+// Whether a press finds the binding: with no sequence started, a single press or the first of a
+// sequence; with one started, only the sequences that start with it and go on with this press.
+static bool binding_matches(const App *app, const Binding *b, u32 mods, u32 key) {
+    if (app->chord.key)
+        return b->key1 == app->chord.key && b->mods1 == app->chord.mods && b->key == key &&
+               b->mods == mods;
+    return binding_starts_with(b, mods, key);
+}
+
+// Runs what a press found: the action, or for the first press of a sequence, the wait for the
+// second.
+static bool binding_run(App *app, const Binding *b) {
+    if (!b->action[0]) return false; // unbound by the user
+    if (b->key1 && !app->chord.key) {
+        app->chord.mods = b->mods1;
+        app->chord.key = b->key1;
+        snprintf(app->chord.keys, sizeof app->chord.keys, "%.*s",
+                 (int)(strchr(b->keys, ' ') - b->keys), b->keys);
+        app_set_status(app, "%s ...", app->chord.keys);
+        return true;
+    }
+    return app_run_action(app, b->action);
+}
+
 static bool dispatch_in(App *app, const char *context, bool only, u32 mods, u32 key) {
     for (usize i = 0; i < app->keymap.len; i++) {
         const Binding *b = &app->keymap.items[i];
-        if (b->key != key || b->mods != mods) continue;
+        if (!binding_matches(app, b, mods, key)) continue;
         if ((b->context[0] || only) && strcmp(b->context, context) != 0) continue;
-        if (!b->action[0]) return false; // unbound by the user
-        return app_run_action(app, b->action);
+        return binding_run(app, b);
     }
     return false;
 }
 
-bool app_dispatch_key(App *app, u32 mods, u32 key) {
+static bool dispatch_key(App *app, u32 mods, u32 key) {
     // An open context menu takes the keyboard; any other key dismisses it.
     if (app->ctx.open) {
         if (!dispatch_in(app, "menu", true, mods, key)) menus_close(app);
@@ -3933,14 +4100,16 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
         for (usize i = 0; i < app->keymap.len; i++) {
             const Binding *b = &app->keymap.items[i];
-            if (b->key != key || b->mods != mods || strcmp(b->context, "prediction") != 0) continue;
+            if (!binding_matches(app, b, mods, key) || strcmp(b->context, "prediction") != 0)
+                continue;
             if (b->action[0] && predict_key_applies(app, b->action, mods))
-                return app_run_action(app, b->action);
+                return binding_run(app, b);
             break;
         }
     }
     // A password being typed: only these keys touch it, and nothing reaches a Buffer.
-    if (app->picker.open && app->focus == FOCUS_PICKER && app->picker.kind == PICK_SECRET) {
+    if (app->picker.open && app->focus == FOCUS_PICKER && app->picker.kind == PICK_SECRET &&
+        !app->chord.key) {
         Picker *p = &app->picker;
         if (key == KEY_BACKSPACE) {
             if (mods & (MOD_SUPER | MOD_ALT | MOD_CTRL)) p->secret_len = 0;
@@ -3964,7 +4133,9 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
     if (!strcmp(context, "terminal")) {
         // What the terminal does not keep for itself goes to the program.
         if (dispatch_in(app, context, true, mods, key)) return true;
-        if (mods & MOD_SUPER) return dispatch_in(app, context, false, mods, key);
+        // The second press of a sequence is the keymap's, whatever the modifiers.
+        if ((mods & MOD_SUPER) || app->chord.key)
+            return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
     }
     // A review is excerpts with keys of its own; its comment and filter are fields.
@@ -3977,12 +4148,47 @@ bool app_dispatch_key(App *app, u32 mods, u32 key) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
-    // So is the debug console, and a SQL file.
-    if (!strcmp(context, "debug-console") || !strcmp(context, "console")) {
+    // So is the debug console, a SQL file, a request file and the git log.
+    if (!strcmp(context, "debug-console") || !strcmp(context, "console") ||
+        !strcmp(context, "http") || !strcmp(context, "git-log")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
     return dispatch_in(app, context, false, mods, key);
+}
+
+bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
+    // Text comes as an event of its own after a printable key: one a sequence took does not
+    // type it. Escape, arrows and the like bring none, so nothing is waited for after them.
+    bool types = !(mods & (MOD_SUPER | MOD_CTRL)) && key >= 32 && key < 127;
+    app->chord.eat_text = false;
+    if (!app->chord.key) {
+        bool found = dispatch_key(app, mods, key) ||
+                     (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
+        if (app->chord.key) app->chord.eat_text = types; // the first press of a sequence
+        return found;
+    }
+    // A modifier pressed on its way to the second key.
+    if (key == KEY_UNKNOWN) return true;
+    app_set_status(app, ""); // the first press, shown while waiting
+    bool found = dispatch_key(app, mods, key) ||
+                 (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
+    if (!found && key != KEY_ESCAPE) {
+        char name[32];
+        if (!key_to_name(key, name, sizeof name)) snprintf(name, sizeof name, "?");
+#ifdef __APPLE__
+        const char *cmd = mods & MOD_SUPER ? "cmd-" : "", *ctrl = mods & MOD_CTRL ? "ctrl-" : "";
+#else
+        const char *cmd = mods & MOD_CTRL ? "cmd-" : "", *ctrl = "";
+#endif
+        // The keys as keymap.json writes them.
+        app_set_status(app, "%s %s%s%s%s%s is not bound", app->chord.keys, ctrl,
+                       mods & MOD_ALT ? "alt-" : "", mods & MOD_SHIFT ? "shift-" : "", cmd, name);
+    }
+    // The sequence ends with this press, found or not; Escape only ends it.
+    app->chord.key = 0;
+    app->chord.eat_text = types;
+    return true;
 }
 
 void app_type_text(App *app, Str s) {
@@ -4214,7 +4420,14 @@ void app_path_renamed(App *app, const char *from, const char *to) {
 void app_tick(App *app) {
     project_tick(app);
     keycast_tick_app(app);
-    if (usage_sample(&app->usage, &app->meter, app->now_ns)) app->dirty = true;
+    if (usage_sample(&app->usage, &app->meter, app->now_ns)) {
+        // Who used the processor is looked at only while the performance panel shows it.
+        if (app->perf_open) {
+            usage_sample_parts(&app->usage, app->pool, app->now_ns);
+            perf_sample_memory(app);
+        }
+        app->dirty = true;
+    }
     telemetry_tick(app);
     static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
@@ -4262,6 +4475,7 @@ void app_tick(App *app) {
     ext_tick(app);
     database_tick(app);
     containers_tick(app);
+    http_client_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
     if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
@@ -4300,6 +4514,7 @@ void app_init_workspace(App *app, const char *path) {
     // Extensions first: they bring languages and themes the rest may ask for.
     ext_init(app);
     debug_init(app);
+    tests_init(app);
     collab_init(app);
     agent_init(app);
     predict_init(app);
@@ -4355,7 +4570,7 @@ void app_init_workspace(App *app, const char *path) {
     // An application test changes files with its disk-* commands, which say so themselves;
     // a watcher's late notice would arrive at a moment the test does not control.
     bool watch = !app->opt.test || app->opt.watch;
-    if (!app->no_project && watch) app->watcher = watch_start(app->root, on_fs_change, app);
+    if (!app->no_project && watch) app->watcher = watch_start(app->root, on_root_change, app);
     for (u32 i = 0; i < app->folder_count && watch; i++)
         if (!app->folder_watchers[i])
             app->folder_watchers[i] = watch_start(app->folders[i], on_fs_change, app);
@@ -4384,6 +4599,8 @@ void app_shutdown_workspace(App *app) {
     app_save_session(app);
     watch_stop(app->watcher);
     folders_free(app);
+    for (usize i = 0; i < app->changed_paths.len; i++) free(app->changed_paths.items[i]);
+    array_free(&app->changed_paths);
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
     pool_wait_idle(app->pool);
@@ -4391,14 +4608,17 @@ void app_shutdown_workspace(App *app) {
     peer_stop(app);
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);
+    spell_shutdown(app);
     voice_shutdown(app);
     control_shutdown(app); // its waits name threads
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
+    http_client_shutdown(app);
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
+    tests_shutdown(app);      // after the terminals, which may be waited for
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine
     share_stop(app);

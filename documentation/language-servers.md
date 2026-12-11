@@ -1,7 +1,8 @@
 # Language servers
 
 Wye talks to language servers to give completion, problems, hover, navigation, rename, code
-actions, formatting, inlay hints and semantic colors. Most servers need no setup. The first time
+actions, formatting, inlay hints, semantic colors, the uses of a name, code lenses, links, call
+and type hierarchies, and imports updated when files move. Most servers need no setup. The first time
 a file needs a server, Wye finds it on your system or downloads it.
 
 In this document "Cmd" means Command on macOS and Control on Linux, unless a key is marked as
@@ -26,9 +27,16 @@ busy (indexing, for example) the status bar says what it is doing.
 | Type definition, implementation | From the Go menu or the palette; Cmd+F12 for implementation. |
 | References | Shift+F12. They open together in a "References" tab, as excerpts of each file. |
 | Back and forward | Ctrl+- and Ctrl+Shift+- (Ctrl+Alt+- and Ctrl+Shift+- on Linux) move through the places you jumped from. |
-| Rename | F2, then type the new name. |
+| Rename | F2, then type the new name. A server that prepares renames is asked at the same time whether the name at the cursor can be renamed: if not, the question closes and the status bar says so; if the server suggests the name to start from, it replaces the word in the question, unless you already typed. |
 | Code actions | Cmd+. shows the fixes and refactorings the server offers at the cursor. |
-| Format | Alt+Shift+F formats the whole document. |
+| Format | Alt+Shift+F formats the whole document. Edit > Format Selection formats the selected lines only. A server that formats as you type (after `;` or `}`, as it says) does so when you type that character, unless `format_on_type` is false. |
+| Uses of a name | Rest the cursor on a name: its other uses in the file are tinted, writes and reads alike. `document_highlights` turns it off. |
+| Code lenses | Notes a server writes about a line, such as "3 references" or "Run test", shown dimmed after the line. Edit > Code Lens… lists those of the cursor's line; choosing one runs its command on the server. Commands meant for another editor are not run, and the status bar says so. `code_lens` turns them off. |
+| Links | A server's links (an `#include`, a URL in a comment): Go > Open Link opens the one at the cursor, a file in Wye, a web address in the browser. |
+| Callers and calls | Go > Show Callers lists the functions that call the one at the cursor; Go > Show Calls those it calls. They open as excerpts in a tab, as references do. |
+| Supertypes and subtypes | Go > Show Supertypes and Show Subtypes, the same way, for the type at the cursor. |
+| Folds and wider selections | Where the language has no grammar in Wye, Toggle Fold folds the server's ranges, and Expand Selection and Shrink Selection follow the server's. |
+| Moving files | Renaming or moving a file or folder in the file tree first asks the servers that update imports (TypeScript, rust-analyzer...) for the edits it needs, waiting at most 1.5 s; they are made unsaved, as a rename's are. Servers that watch files hear about the files that change on disk, from git or another program. |
 | Symbols | "Language server symbols" in the palette lists the symbols of the file. Cmd+T (Go to Symbol in Project) asks the server for symbols across the project. |
 | Inlay hints | Types and parameter names shown in the text. Off by default; turn on with View > Toggle Inlay Hints or the `inlay_hints` setting. |
 | Semantic colors | The server colors names (types, functions, macros, members) on top of the grammar's colors. On by default. |
@@ -63,6 +71,13 @@ features, open the file first with Alt+Enter.
 | `rename` | F2 | Edit > Rename Symbol…; editor context menu | Renames the name at the cursor |
 | `code-actions` | Cmd+. | Edit > Code Actions…; editor context menu | Fixes and refactorings |
 | `format-document` | Alt+Shift+F | Edit > Format Document; editor context menu | Formats the file |
+| `format-selection` | | Edit > Format Selection; editor context menu | Formats the selection |
+| `code-lens` | | Edit > Code Lens…; editor context menu | Runs one of the code lenses of the line |
+| `show-incoming-calls` | | Go > Show Callers; editor context menu | The functions that call the one at the cursor |
+| `show-outgoing-calls` | | Go > Show Calls | The functions it calls |
+| `show-supertypes` | | Go > Show Supertypes; editor context menu | The supertypes of the type at the cursor |
+| `show-subtypes` | | Go > Show Subtypes | Its subtypes |
+| `open-link` | | Go > Open Link | Opens the link the server reports at the cursor |
 | `next-problem` | F8 | Go > Next Problem | Next problem in the file, wrapping around |
 | `previous-problem` | Shift+F8 | Go > Previous Problem | Previous problem in the file |
 | `problems` | Cmd+Shift+M | View > Problems | Errors and warnings of the project, as excerpts |
@@ -100,7 +115,7 @@ Each language has at most one server. The keys are the language names used in th
 | C, C++ (`c`, `cpp`) | clangd | Download from GitHub; not on Linux on ARM, use the package manager there | No |
 | Rust (`rust`) | rust-analyzer | Download from GitHub | Yes |
 | Python (`python`) | pyright | npm | No |
-| TypeScript, JavaScript (`typescript`, `javascript`) | The server built into TypeScript 7 (`tsc --lsp`) | npm | No |
+| TypeScript, TSX, JavaScript (`typescript`, `tsx`, `javascript`) | The server built into TypeScript 7 (`tsc --lsp`) | npm | No |
 | Bash (`bash`) | bash-language-server | npm | No |
 | AWK (`awk`) | awk-language-server | npm | No |
 | Elixir (`elixir`) | Expert, the official server | Download from GitHub; needs Elixir installed | Yes |
@@ -119,7 +134,8 @@ Each language has at most one server. The keys are the language names used in th
 | Go, go.mod (`go`, `gomod`) | gopls | Not downloaded: `go install golang.org/x/tools/gopls@latest` | Yes |
 | Dockerfile (`dockerfile`) | dockerfile-language-server | npm | No |
 | CMake (`cmake`) | neocmakelsp | Download from GitHub | No |
-| CSS (`css`) | `vscode-css-language-server` | npm | No |
+| CSS, SCSS, Less (`css`, `scss`, `less`) | `vscode-css-language-server` | npm | No |
+| HTML (`html`) | `vscode-html-language-server` | npm | No |
 | JSON (`json`, `jsonc`) | `vscode-json-language-server` | npm | No |
 
 A language added by an extension can bring its own server (see [extensions.md](extensions.md));
@@ -207,6 +223,15 @@ where it is and how it is read.
     // Colors from the language server on top of the grammar's. Default: true.
     "semantic_highlighting": true,
 
+    // The other uses of the name at the cursor, tinted. Default: true.
+    "document_highlights": true,
+
+    // A server's notes after a line ("3 references", "Run test"). Default: true.
+    "code_lens": true,
+
+    // The server formats as you type its trigger characters (";", "}"...). Default: true.
+    "format_on_type": true,
+
     // Download missing servers into the data folder. false: use only what is in PATH
     // or was downloaded before. Default: true.
     "download_language_servers": true,
@@ -239,6 +264,20 @@ where it is and how it is read.
         "python": {
             // Sent as they are with the initialize request. Default: none.
             "initialization_options": {},
+            // More servers for the language, at most 8, each with the keys above (but this
+            // one) and "features", what it is asked first for. Default: none.
+            "additional_servers": [
+                {
+                    "command": ["ruff", "server"],
+                    // completion, hover, signature_help, definition, type_definition,
+                    // implementation, references, symbols, rename, formatting,
+                    // code_actions, inlay_hints, semantic_tokens, highlights, code_lens,
+                    // links, folding, selection, hierarchy. Default: [] (only what the
+                    // other servers of the file lack).
+                    "features": ["formatting", "code_actions"],
+                    "settings": {},
+                },
+            ],
         },
         // A language without a default server (YAML here) gets one only with
         // "command". It waits until the folder is trusted.
@@ -258,8 +297,19 @@ Notes:
 
 ## How it works
 
-- Servers are started from the project folder, one per language, and only once a file of that
-  language is open.
+- Servers are started from the project folder, one per language and per entry of
+  `additional_servers`, and only once a file of that language is open.
+- **Several servers for a file.** Each server of the language gets the file. Its problems are
+  those of every server, together. Each request goes to one server: an additional server whose
+  `features` name it first, else the language's own server if it offers it, else an additional
+  server without `features` that does. So pyright with ruff for formatting and code actions is
+  `"python": { "additional_servers": [ { "command": ["ruff", "server"], "features":
+  ["formatting", "code_actions"] } ] }`. The status bar names them all, "pyright + ruff". Like any
+  server Wye does not know, an additional one starts only in a trusted folder.
+- **Folders added to the project** (File > Add Folder to Project…) are workspace folders of the
+  project's servers that take them: they are named at the start, and told when they come and go
+  (`workspace/didChangeWorkspaceFolders`). For a server that does not take workspace folders,
+  the files of an added folder go to an instance of their own, started in that folder.
 - Wye sends only what changed in a file, not the whole text, as you type.
 - A problem that arrives late still lands on the right text, and then moves with your edits.
 - When a server crashes, its pending requests fail, its problems are cleared, and it is started
@@ -268,7 +318,11 @@ Notes:
 - Format on save: the file is written when the formatter has answered, or after two seconds
   without an answer. Quitting does not wait for the formatter.
 - Semantic colors and inlay hints are asked for a quarter of a second after typing stops. Inlay
-  hints are asked for the visible rows and a margin around them.
+  hints are asked for the visible rows and a margin around them. Code lenses, links and folding
+  ranges are asked for 0.4 s after typing stops, the uses of a name 0.15 s after the cursor
+  rests on it. An answer for text that has changed since is dropped.
+- Servers that ask to watch files (`workspace/didChangeWatchedFiles`) are told about the changes
+  that match their patterns, never about what changes inside `.git`.
 - Servers that only report problems when asked (TypeScript 7) are asked after each pause in
   typing.
 - In a shared project, a guest's hover, completion and go to definition are answered by the
@@ -276,12 +330,23 @@ Notes:
 
 ## Limits
 
-- One server per language, and one project folder per server.
+- Code actions, completion and the like come from one server per request, not merged from
+  several: only problems are.
+- Whether a server takes workspace folders is known once it has started: a file of an added
+  folder opened before the project's server is ready gets an instance of its own even if it
+  would have taken the folder.
 - Files over 16 MB get no language server; files over 400 KB keep the grammar's colors only.
 - ELP is chosen for the Erlang found on your system; a project on another major version may need
   `command`.
 - There is no command to update servers at once: delete their folder in `servers/`.
 - Changes that create, rename or delete files (in rename or code actions) are refused.
+- Code lenses show after their line, not above it, and give way to the blame note on the
+  cursor's line. Links are opened from the menu, not by a click, and are not underlined.
+- The server's folds and selection ranges are used only for languages without a grammar in Wye;
+  their folds have no marks in the gutter.
+- Only the project's own folder is watched for the servers, not folders added to the project,
+  and a new file is reported as changed. A server with no file of its language open is not asked
+  about a rename.
 - Links in hover and completion documentation cannot be followed, and code in them is not
   highlighted. Signature help is plain text.
 - Snippet transformations are ignored, and snippet placeholders only work with a single cursor.

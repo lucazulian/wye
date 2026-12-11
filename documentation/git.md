@@ -2,7 +2,8 @@
 
 When the project folder is inside a git repository, Wye shows what changed since the last
 commit, lets you stage and revert single changes, and has a panel to stage files and commit.
-Branches, fetch, pull, push, blame and file history are in the menus.
+Branches, stashes, amend, the log with its graph, fetch, pull, push, blame and file history
+are in the menus.
 
 Wye runs the `git` command for all of this, so git must be installed. Your hooks, commit signing,
 worktrees and configuration apply as usual. Repositories that use SHA-256 object names work like
@@ -34,6 +35,7 @@ Put the cursor in a change, then:
 | F7, Shift+F7 | `git-next-change`, `git-previous-change` | Moves to the next or previous change in the file, wrapping around |
 | Cmd+' | `git-show-change` | Opens the change in place, or closes it |
 | Cmd+Y | `git-stage-hunk` | Stages this change only |
+| | `git-stage-lines` | Stages the changed lines of the selection only (Git > Stage Selected Lines, editor menu) |
 | Cmd+Shift+Y | `git-unstage-hunk` | Unstages it |
 | Alt+Cmd+Z | `git-revert-hunk` | Puts the lines back as they are in the last commit; Cmd+Z brings the change back |
 
@@ -48,6 +50,13 @@ endings, the byte order mark and the file mode the index has. It refuses when:
 - the file is not UTF-8;
 - the file has a git filter, such as Git LFS or git-crypt. Stage such a file whole, from the
   panel.
+
+**Staging lines.** Select some lines of a change, or put the cursor on one, and choose Git >
+Stage Selected Lines. Only those lines go into the index: within a change, the first selected
+line of the text replaces the first line the index had there, and so on; when the change has
+fewer lines than before, the lines it lost go with its last line, and lines that were only
+removed go with the line under their red mark. The rest of the change stays unstaged. A
+selection that holds no unstaged change says so.
 
 The same keys work in the excerpts of a review, where the change at the cursor belongs to the
 file the excerpt comes from.
@@ -83,8 +92,15 @@ Each choice replaces the whole region, markers included, in one edit: Cmd+Z brin
 back. The same actions act on the region the cursor is in, from the Git menu and from the
 editor's context menu, which lists them first when the click is in a conflict. Git > Next
 Conflict and Previous Conflict (`conflict-next`, `conflict-previous`) move between the regions
-of the file, round its end. When the last region is gone, the status bar says so: stage the
-file in the git panel to mark it resolved.
+of the file, round its end. When the last region is gone, the status bar says so.
+
+Git > Mark Resolved (`git-mark-resolved`) stages the file once no region is left in it, which is
+how git learns that the conflict is solved; with regions left it says how many. When every file
+is resolved, Git > Continue Merge or Rebase (`git-continue`) finishes what was under way (a
+merge, a rebase, a cherry-pick or a revert, as git's own files say) in a terminal tab, with git's
+own message and no editor opened. Git > Abort Merge or Rebase… (`git-abort`) asks first, then
+gives it up with `git merge --abort` (or `rebase`, `cherry-pick`, `revert`) and reloads the open
+files. Both are greyed out when nothing is under way.
 
 The agent's thread starts with a message naming the file, the lines and the two sides, with
 the region's text; what the agent changes is reviewed as any change of the agent's is
@@ -132,6 +148,11 @@ The Commit button says how many files are staged and on which branch. Committing
 one staged file and a message. Wye runs `git commit` with your message; the status bar then shows
 the new commit, and the message field is cleared.
 
+Git > Amend Last Commit (`git-amend`) puts what is staged into the last commit instead of a new
+one. With a message in the field, the commit takes it; with the field empty, it keeps its own
+(`git commit --amend --no-edit`). Nothing needs to be staged to change only the message. Amending
+a commit that was already pushed rewrites history: push it then with care, from a terminal.
+
 Press Ctrl+Shift+G again while in the panel to go back to the file tree when they share a side,
 or to hide the panel.
 
@@ -155,8 +176,44 @@ to it. Type a name that matches none and press Enter (or click the row "Create b
 create that branch and switch to it.
 
 Stashes lists the stashes, newest first: the stash's message, then its name (`stash@{N}`) and
-when it was made. Choose one to apply it with `git stash apply`; the stash is kept. Dropping or
-popping a stash is done in a terminal.
+when it was made. Choose one to apply it with `git stash apply`; the stash is kept.
+
+### Stashes
+
+| Menu | Action | What it does |
+| --- | --- | --- |
+| Git > Stash Changes | `git-stash` | Saves the open files of the repository that have unsaved changes, then puts every change away, untracked files included (`git stash push --include-untracked`). The files go back to the last commit |
+| Git > Pop Stash… | `git-stash-pop` | Lists the stashes; the one chosen is applied and dropped (`git stash pop`) |
+| Git > Apply Stash… | `git-stash-apply` | The same, and the stash is kept (`git stash apply`) |
+| Git > Drop Stash… | `git-stash-drop` | Lists the stashes; the one chosen is dropped after a question with Cancel first |
+
+The open files that have no unsaved changes show what is on disk once the command is done. A
+stash that does not apply cleanly leaves conflict regions, solved as above.
+
+## The log
+
+Git > Log (`git-log`) opens a read-only tab, "Git Log", with the history of every local
+branch, remote branch and tag, and of `HEAD`, newest first and parents after their children
+(`git log --topo-order`), at most 3,000 commits. Each line has the graph, the short hash, the
+branches and tags that point at the commit in parentheses, the subject, the author and the day:
+
+```text
+◎─╮  3c86260  (HEAD -> main) Merge branch 'parser'  — Ada, 2026-12-10
+│ ●  9f1e2aa  (parser) Read the header first  — Bob, 2026-12-09
+● │  51b7d0c  Fix the status bar  — Ada, 2026-12-08
+●─╯  0a2bd11  First  — Ada, 2026-12-01
+```
+
+`●` is a commit, `◎` a merge. Each branch has a column; a line joins a commit to its parents.
+The log is text: find, select and copy work as in any tab.
+
+| Key (in the log) | Action | Menu | What it does |
+| --- | --- | --- | --- |
+| Enter | `git-log-show-commit` | Git > Show Commit; the log's context menu | Opens the commit of the cursor's line in the review view (`HASH^!`) |
+| | `git-log-cherry-pick` | Git > Cherry-Pick Commit; the log's context menu | Applies that commit to the branch checked out |
+| | `git-log-copy-hash` | Git > Copy Commit Hash; the log's context menu | Copies its full hash |
+
+Choosing Git > Log again reads the history again into the same tab.
 
 Fetch, Pull and Push run in a terminal tab (see [terminal-and-tasks.md](terminal-and-tasks.md)),
 from the top folder of the repository, so that git can ask for a password or a passphrase there:
@@ -202,7 +259,9 @@ comments. Enter on a file in the git panel opens the review at that file. See
 | `git-stage-all` | Cmd+Y, in the panel | Git > Stage All | Stages every change |
 | `git-unstage-all` | Cmd+Shift+Y, in the panel | | Unstages everything |
 | `git-commit` | Cmd+Enter, in the panel or the message | Git > Commit | Commits what is staged |
+| `git-amend` | | Git > Amend Last Commit | Puts what is staged, and the message if one is written, into the last commit |
 | `git-stage-hunk` | Cmd+Y, in the editor | Git > Stage Change; editor menu | Stages the change at the cursor |
+| `git-stage-lines` | | Git > Stage Selected Lines; editor menu | Stages the changed lines of the selection |
 | `git-unstage-hunk` | Cmd+Shift+Y, in the editor | Git > Unstage Change | Unstages the change at the cursor |
 | `git-revert-hunk` | Alt+Cmd+Z, in the editor | Git > Revert Change; editor menu | Reverts the change at the cursor |
 | `git-show-change` | Cmd+', in the editor | Git > Show Change; editor menu | Opens or closes the change in place |
@@ -215,6 +274,17 @@ comments. Enter on a file in the git panel opens the review at that file. See
 | `conflict-resolve-with-agent` | | Git > Resolve Conflict with Agent; editor menu in a conflict; Resolve with Agent above a conflict | Asks a new agent thread to resolve the conflict |
 | `conflict-next` | | Git > Next Conflict | Next conflict in the file |
 | `conflict-previous` | | Git > Previous Conflict | Previous conflict in the file |
+| `git-mark-resolved` | | Git > Mark Resolved | Stages the file once no conflict is left in it |
+| `git-continue` | | Git > Continue Merge or Rebase | Continues the merge, rebase, cherry-pick or revert under way, in a terminal |
+| `git-abort` | | Git > Abort Merge or Rebase… | Gives it up, after asking |
+| `git-stash` | | Git > Stash Changes | Stashes every change, untracked files included |
+| `git-stash-pop` | | Git > Pop Stash… | Applies a stash and drops it |
+| `git-stash-apply` | | Git > Apply Stash… | Applies a stash and keeps it |
+| `git-stash-drop` | | Git > Drop Stash… | Drops a stash, after asking |
+| `git-log` | | Git > Log | The history with its graph |
+| `git-log-show-commit` | Enter, in the log | Git > Show Commit; log menu | Reviews the commit of the cursor's line |
+| `git-log-cherry-pick` | | Git > Cherry-Pick Commit; log menu | Cherry-picks it |
+| `git-log-copy-hash` | | Git > Copy Commit Hash; log menu | Copies its hash |
 | `git-switch-branch` | | Git > Switch Branch…; the branch in the status bar or the title bar | Switches to or creates a branch, or applies a stash |
 | `git-fetch` | | Git > Fetch | Fetches every remote |
 | `git-pull` | | Git > Pull | Pulls, fast-forward only |
@@ -255,16 +325,25 @@ comments. Enter on a file in the git panel opens the review at that file. See
   changes close together count once. Once a second Wye also checks whether `HEAD`, the index or
   the branch's log changed, so commits and `git add` made in a terminal show up too.
 - Opening a folder runs `git status` in it.
+- Staging lines builds the new content of the index from the selected lines, the same way a
+  change is staged, with the same refusals.
+- The log is read with `git log --format` and its fields separated by NUL; lines of any other
+  shape are skipped. The graph is laid out by Wye from the parents of each commit, a column per
+  branch, at most 64 columns: branches beyond that are drawn in the last one.
 
 ## Limits
 
 - Files over 4 MB have no change marks. Files git does not track yet have no marks either.
-- Conflicts are solved region by region in the file; there is no three-way merge editor, and
-  no Continue or Abort for a merge or rebase in progress: run those from a terminal. A file
-  over 16 MB is not searched for conflicts, and a region whose markers are longer than seven
-  characters (`conflict-marker-size`) is not recognised.
-- No amend or graph of the history. Stashes are listed and applied, not made, dropped or
-  popped. Pull only fast-forwards.
+- Conflicts are solved region by region in the file; there is no three-way merge editor with
+  the two sides and the result side by side. A file over 16 MB is not searched for conflicts,
+  and a region whose markers are longer than seven characters (`conflict-marker-size`) is not
+  recognised.
+- Lines are staged, not unstaged: unstage a whole change with Cmd+Shift+Y.
+- The log shows at most 3,000 commits, has no search of its own beyond Find, and does not
+  compare two commits or start an interactive rebase. The graph is drawn with characters, in
+  the text's color.
+- Stash Changes takes no message: git names the stash after the branch and the last commit.
+- Pull only fast-forwards.
 - Only local branches are listed in Switch Branch; remote ones are not.
 - Git runs the filters that the repository's own `.git/config` defines when it reads the status.
   A cloned repository has none; a `.git` folder copied from somebody else might.

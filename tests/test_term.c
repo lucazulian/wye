@@ -644,21 +644,24 @@ TEST(term_resize) {
     Term *t = make(6, 4, 10, NULL);
     feed(t, "aaaaaa\r\nbbb\r\nccc\r\nddd");
     u64 gen = term_generation(t);
-    // Narrower and shorter: rows above the cursor move into history.
+    // Narrower and shorter: the long line wraps, rows above the cursor move into history.
     term_resize(t, 4, 2);
     CHECK(term_generation(t) > gen);
     CHECK_EQ(term_cols(t), 4);
     CHECK_EQ(term_rows(t), 2);
     CHECK_STR(row_text(t, 0), S("ccc"));
     CHECK_STR(row_text(t, 1), S("ddd"));
-    CHECK_EQ(term_scrollback_count(t), 2);
+    CHECK_EQ(term_scrollback_count(t), 3);
     CHECK_STR(row_text(t, -1), S("bbb"));
-    CHECK_STR(row_text(t, -2), S("aaaa"));
+    CHECK_STR(row_text(t, -2), S("aa"));
+    CHECK_STR(row_text(t, -3), S("aaaa"));
+    CHECK(term_row_wrapped(t, -3));
     CHECK_CURSOR(t, 3, 1);
-    // Bigger again: history comes back, the cut columns do not.
+    // Bigger again: history comes back, and the line is whole.
     term_resize(t, 8, 5);
     CHECK_EQ(term_scrollback_count(t), 0);
-    CHECK_STR(row_text(t, 0), S("aaaa"));
+    CHECK_STR(row_text(t, 0), S("aaaaaa"));
+    CHECK(!term_row_wrapped(t, 0));
     CHECK_STR(row_text(t, 1), S("bbb"));
     CHECK_STR(row_text(t, 3), S("ddd"));
     CHECK_STR(row_text(t, 4), S(""));
@@ -669,11 +672,14 @@ TEST(term_resize) {
     term_resize(t, 20, 5);
     feed(t, "\x1b[5;1H\t\tq");
     CHECK_CURSOR(t, 17, 4);
-    // A wide character cut in half by the new edge is dropped.
+    // A wide character the new edge would cut in half goes to the next row.
     feed(t, "\x1b[2J\x1b[1;3H\xe4\xb8\xad");
     term_resize(t, 3, 5);
     CHECK_EQ(term_row(t, 0)[2].cp, 0);
     CHECK_EQ(term_row(t, 0)[2].attrs, 0);
+    CHECK(term_row_wrapped(t, 0));
+    CHECK_EQ(term_row(t, 1)[0].cp, 0x4E2D);
+    CHECK(term_row(t, 1)[1].attrs & TERM_WIDE_TAIL);
     // The scroll region is reset and the terminal keeps working at 1x1.
     feed(t, "\x1b[2;3r");
     term_resize(t, 1, 1);
@@ -693,6 +699,186 @@ TEST(term_resize) {
     CHECK_STR(row_text(t, 1), S("3"));
     CHECK_STR(row_text(t, -1), S("1"));
     CHECK_CURSOR(t, 1, 1);
+    term_free(t);
+}
+
+// Text of everything the terminal holds, history included, without the blank rows at the end.
+static Str all_text(const Term *t) {
+    static ByteBuf b;
+    array_clear(&b);
+    term_copy_text(t, -(i32)term_scrollback_count(t), 0, (i32)term_rows(t) - 1, term_cols(t) - 1,
+                   &b);
+    while (b.len && b.items[b.len - 1] == '\n') b.len--;
+    return (Str){(const char *)b.items, b.len};
+}
+
+TEST(term_reflow) {
+    Term *t = make(10, 6, 100, NULL);
+    feed(t, "0123456789abcde\r\nxy");
+    CHECK(term_row_wrapped(t, 0));
+    // Wider: the rows autowrap joined become one.
+    term_resize(t, 20, 6);
+    CHECK_STR(row_text(t, 0), S("0123456789abcde"));
+    CHECK(!term_row_wrapped(t, 0));
+    CHECK_STR(row_text(t, 1), S("xy"));
+    CHECK_CURSOR(t, 2, 1);
+    // Narrower: cut again at the new width; the real line break stays.
+    term_resize(t, 5, 6);
+    CHECK_STR(row_text(t, 0), S("01234"));
+    CHECK_STR(row_text(t, 1), S("56789"));
+    CHECK_STR(row_text(t, 2), S("abcde"));
+    CHECK_STR(row_text(t, 3), S("xy"));
+    CHECK(term_row_wrapped(t, 0) && term_row_wrapped(t, 1) && !term_row_wrapped(t, 2));
+    CHECK_CURSOR(t, 2, 3);
+    CHECK_STR(all_text(t), S("0123456789abcde\nxy"));
+    // Typing goes on where the cursor stayed.
+    feed(t, "z");
+    CHECK_STR(row_text(t, 3), S("xyz"));
+    term_resize(t, 10, 6);
+    CHECK_STR(all_text(t), S("0123456789abcde\nxyz"));
+    CHECK_CURSOR(t, 3, 2);
+    term_free(t);
+
+    // A pending wrap is kept: the next character goes after the last one, not over it.
+    t = make(2, 2, 10, NULL);
+    feed(t, "aa");
+    term_resize(t, 2, 1);
+    feed(t, "X");
+    CHECK_STR(all_text(t), S("aaX"));
+    term_resize(t, 3, 1);
+    feed(t, "Y");
+    CHECK_STR(all_text(t), S("aaXY"));
+    term_free(t);
+
+    // On the alternate screen a new width drops a pending wrap: the program draws again.
+    t = make(2, 2, 10, NULL);
+    feed(t, "\x1b[?1049haa");
+    term_resize(t, 3, 2);
+    feed(t, "X");
+    CHECK_STR(row_text(t, 0), S("aX"));
+    term_free(t);
+
+    // The line at the top of the screen stays there when the cursor allows it.
+    t = make(4, 2, 10, NULL);
+    feed(t, "11112222\r\n3\r\n4\x1b[H");
+    term_resize(t, 8, 2);
+    CHECK_STR(row_text(t, 0), S("3"));
+    CHECK_STR(row_text(t, 1), S("4"));
+    CHECK_EQ(term_scrollback_count(t), 1);
+    CHECK_STR(row_text(t, -1), S("11112222"));
+    CHECK_CURSOR(t, 0, 0);
+    term_free(t);
+
+    // Lines that ended with a line break are never joined.
+    t = make(8, 3, 10, NULL);
+    feed(t, "abc\r\ndef");
+    term_resize(t, 20, 3);
+    CHECK_STR(row_text(t, 0), S("abc"));
+    CHECK_STR(row_text(t, 1), S("def"));
+    term_free(t);
+
+    // A wide character that did not fit at the edge joins its line again when there is room.
+    t = make(5, 3, 10, NULL);
+    feed(t, "abcd\xe4\xb8\xad");
+    CHECK(term_row_wrapped(t, 0));
+    term_resize(t, 6, 3);
+    CHECK_STR(row_text(t, 0), S("abcd\xe4\xb8\xad"));
+    CHECK_EQ(term_row(t, 0)[4].cp, 0x4E2D);
+    CHECK(term_row(t, 0)[5].attrs & TERM_WIDE_TAIL);
+    CHECK_CURSOR(t, 5, 0);
+    term_free(t);
+
+    // History takes part: a line split between history and screen is whole again.
+    t = make(4, 2, 10, NULL);
+    feed(t, "aaaabbbbcccc\r\nd");
+    CHECK_EQ(term_scrollback_count(t), 2);
+    term_resize(t, 12, 2);
+    CHECK_EQ(term_scrollback_count(t), 0);
+    CHECK_STR(row_text(t, 0), S("aaaabbbbcccc"));
+    CHECK_STR(row_text(t, 1), S("d"));
+    CHECK_CURSOR(t, 1, 1);
+    // Narrower than the history can hold: the oldest rows go.
+    term_resize(t, 1, 2);
+    CHECK_EQ(term_scrollback_count(t), 10);
+    CHECK_STR(row_text(t, 1), S("d"));
+    CHECK_STR(row_text(t, 0), S("c"));
+    CHECK_STR(row_text(t, -10), S("a"));
+    CHECK_STR(row_text(t, -7), S("b"));
+    CHECK_STR(row_text(t, -3), S("c"));
+    term_free(t);
+
+    // On the alternate screen, the main screen is laid out again behind it.
+    t = make(6, 3, 10, NULL);
+    feed(t, "abcdefgh\x1b[?1049h");
+    term_resize(t, 10, 3);
+    feed(t, "\x1b[?1049l");
+    CHECK_STR(row_text(t, 0), S("abcdefgh"));
+    CHECK_CURSOR(t, 8, 0);
+    term_free(t);
+
+    // Colored blanks at the end of a line are not content to carry over.
+    t = make(6, 3, 10, NULL);
+    feed(t, "ab\x1b[41m\x1b[K\x1b[0m\r\nc");
+    term_resize(t, 3, 3);
+    CHECK_STR(row_text(t, 0), S("ab"));
+    CHECK_STR(row_text(t, 1), S("c"));
+    term_free(t);
+}
+
+static Str found(const Term *t, Str needle, u32 flags, TermMatches *m) {
+    static char buf[256];
+    array_clear(m);
+    const char *error = NULL;
+    if (!term_search(t, needle, flags, 100, m, &error)) return str_from_cstr(error);
+    usize n = 0;
+    for (usize i = 0; i < m->len && n + 40 < sizeof buf; i++)
+        n +=
+            (usize)snprintf(buf + n, sizeof buf - n, "%s%d:%u-%d:%u", i ? " " : "", m->items[i].row,
+                            m->items[i].col, m->items[i].end_row, m->items[i].end_col);
+    return (Str){buf, n};
+}
+
+TEST(term_search) {
+    Term *t = make(8, 3, 10, NULL);
+    feed(t, "Hello world\r\nhello\r\nsay hello.");
+    // History: "Hello wo" (wrapped), "rld"; screen: "hello", "say hell" (wrapped), "o.".
+    CHECK_EQ(term_scrollback_count(t), 2);
+    TermMatches m = {0};
+    CHECK_STR(found(t, S("hello"), 0, &m), S("-2:0--2:4 0:0-0:4 1:4-2:0"));
+    CHECK_STR(found(t, S("hello"), TERM_FIND_CASE, &m), S("0:0-0:4 1:4-2:0"));
+    // A match may cross rows joined by autowrap.
+    CHECK_STR(found(t, S("world"), 0, &m), S("-2:6--1:2"));
+    CHECK_STR(found(t, S("o."), 0, &m), S("2:0-2:1"));
+    // Punctuation is literal unless it is a regular expression.
+    CHECK_STR(found(t, S("o.*"), 0, &m), S(""));
+    CHECK_STR(found(t, S("l+o"), TERM_FIND_REGEX, &m), S("-2:2--2:4 0:2-0:4 1:6-2:0"));
+    CHECK_STR(found(t, S("hell"), TERM_FIND_WORD, &m), S(""));
+    CHECK_STR(found(t, S("say"), TERM_FIND_WORD, &m), S("1:0-1:2"));
+    CHECK_STR(found(t, S("(x"), TERM_FIND_REGEX, &m), S("missing )"));
+    CHECK_STR(found(t, S(""), 0, &m), S(""));
+    // Words: a letter, a digit or an underscore before or after breaks one.
+    feed(t, "\x1b[2J\x1b[Hx1 _x x-y");
+    CHECK_STR(found(t, S("x"), TERM_FIND_WORD, &m), S("0:6-0:6"));
+    CHECK_STR(found(t, S("y"), TERM_FIND_WORD, &m), S("1:0-1:0"));
+    CHECK_STR(found(t, S("ello"), TERM_FIND_WORD, &m), S(""));
+    // Blanks at the end of a line are not text.
+    feed(t, "\x1b[2J\x1b[Hab   ");
+    CHECK_STR(found(t, S("b "), 0, &m), S(""));
+    // Real line breaks are not part of the text searched.
+    CHECK_STR(found(t, S("rldhello"), 0, &m), S(""));
+    // Wide characters: the match covers both cells.
+    feed(t, "\x1b[2J\x1b[Ha\xe4\xb8\xad"
+            "b");
+    CHECK_STR(found(t,
+                    S("\xe4\xb8\xad"
+                      "b"),
+                    0, &m),
+              S("0:1-0:3"));
+    // The limit is kept.
+    array_clear(&m);
+    CHECK(term_search(t, S("Hello"), 0, 1, &m, NULL));
+    CHECK_EQ(m.len, 1);
+    array_free(&m);
     term_free(t);
 }
 
@@ -803,5 +989,33 @@ TEST(term_fullscreen_session) {
     CHECK_CURSOR(t, 0, 1);
     CHECK_EQ(cap.written.len, 0);
     array_free(&cap.written);
+    term_free(t);
+}
+
+// The estimate of what a terminal holds: both screens and its scrollback as cells, a few bytes
+// a line and a column beside them.
+TEST(term_memory_grows_with_scrollback) {
+    usize cell = sizeof(TermCell);
+    Term *t = make(80, 24, 1000, NULL);
+    usize empty = term_memory(t);
+    CHECK(empty >= 2 * 24 * 80 * cell); // both screens
+    // Lines scrolled off: a line of cells each, nothing more.
+    for (int i = 0; i < 200; i++) feed(t, "line\r\n");
+    CHECK_EQ(term_scrollback_count(t), 200 - 24 + 1);
+    CHECK_EQ(term_memory(t), empty + 177 * 80 * cell);
+    // Taller: a line of cells for each screen, and its place.
+    Term *tall = make(80, 48, 1000, NULL);
+    usize rows = term_memory(tall) - empty;
+    CHECK_EQ(rows, 2 * 24 * 80 * cell + 2 * 24 * 2 * sizeof(void *)); // a line: cells, a flag
+    // Wider: a cell for each line of both screens, and a tab stop.
+    Term *wide = make(160, 24, 1000, NULL);
+    CHECK_EQ(term_memory(wide) - empty, 2 * 24 * 80 * cell + 80);
+    // A longer scrollback: room for a line each, filled or not.
+    Term *deep = make(80, 24, 2000, NULL);
+    usize places = term_memory(deep) - empty;
+    CHECK(places >= 1000 * sizeof(void *) && places <= 1000 * 64);
+    term_free(deep);
+    term_free(wide);
+    term_free(tall);
     term_free(t);
 }

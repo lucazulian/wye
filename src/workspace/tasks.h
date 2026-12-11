@@ -18,6 +18,10 @@ typedef Array(Task) Tasks;
 // Appends the tasks of a file: a list of
 //   { "label": "test", "command": "make", "args": ["test"], "cwd": "", "env": {} }
 bool tasks_load(Tasks *tasks, Str json, bool project, Arena *arena, Str *error);
+// The task a label names: the person's own before a project's of the same name. For a label
+// that was typed, not chosen from the list, a project's task is no answer: what was typed is
+// then a command.
+const Task *tasks_find(const Tasks *tasks, Str label, bool typed);
 void tasks_free(Tasks *tasks);
 // A word as the shell must see it to take it literally.
 Str tasks_quote(Arena *arena, Str word);

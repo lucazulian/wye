@@ -41,8 +41,6 @@ typedef struct AcpModels {
     } items[ACP_MAX_MODELS];
 } AcpModels;
 
-#define ACP_MAX_OPTIONS 8
-
 // Another choice the agent offers beside the model: a mode, an effort...
 typedef struct AcpOption {
     char id[64], name[64], category[32];

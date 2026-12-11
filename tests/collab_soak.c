@@ -218,8 +218,8 @@ int main(int argc, char **argv) {
     if (listen_fd < 0) return 2;
     Invitation inv = {.port = port};
     snprintf(inv.host, sizeof inv.host, "127.0.0.1");
-    crypto_random(inv.room, sizeof inv.room);
-    crypto_random(inv.secret, sizeof inv.secret);
+    os_random(inv.room, sizeof inv.room);
+    os_random(inv.secret, sizeof inv.secret);
     u64 stop_ns = os_now_ns() + (u64)seconds * 1000000000ull;
     printf("collab_soak: %ld s, %ld guests, seed %llu, in %s\n", seconds, guests,
            (unsigned long long)seed, base);

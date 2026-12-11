@@ -13,7 +13,7 @@ const char *const k_cat_group_names[GROUP_COUNT] = {
 static char *dup_str(Str s) {
     char *p = malloc(s.len + 1);
     ASSERT(p);
-    memcpy(p, s.ptr, s.len);
+    if (s.len) memcpy(p, s.ptr, s.len); // a NULL cell has no bytes to point at
     p[s.len] = 0;
     return p;
 }

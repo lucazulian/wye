@@ -615,6 +615,39 @@ TEST(dap_configurations) {
     CHECK(str_find(error, S("nobody-has-this")) != STR_NPOS);
     dap_configs_free(&configs);
 
+    // A command given by name is looked for in PATH, and said missing when it is not there.
+    CHECK(dap_configs_load(&configs,
+                           S("[{\"program\": \"p\", \"command\": [\"sh\", \"-c\", \"x\"]},"
+                             " {\"program\": \"p\", \"command\": [\"wye-no-such-adapter\"]},"
+                             " {\"program\": \"p\", \"adapter\": \"lldb\"},"
+                             " {\"program\": \"p\", \"adapter\": \"gdb\"},"
+                             " {\"program\": \"p\", \"adapter\": \"python\"}]"),
+                           false, a, &error));
+    CHECK_EQ(configs.len, 5);
+    if (configs.len == 5) {
+        argv = dap_adapter_command(&configs.items[0], a, &error);
+        CHECK(argv && argv[0][0] == '/' && str_ends_with(str_from_cstr(argv[0]), S("/sh")));
+        CHECK(!dap_adapter_command(&configs.items[1], a, &error));
+        CHECK_STR(error, S("wye-no-such-adapter is not installed"));
+        // The adapters built in: their command where the program is installed, and why not
+        // where it is not. Which of the two depends on the machine; neither may be silent.
+        static const char *const missing[] = {"lldb-dap is not installed", "gdb is not installed",
+                                              "python3 is not installed"};
+        for (u32 i = 0; i < 3; i++) {
+            error = S("");
+            argv = dap_adapter_command(&configs.items[2 + i], a, &error);
+            if (argv)
+                CHECK(argv[0] && argv[0][0] == '/');
+            else
+                CHECK_STR(error, str_from_cstr(missing[i]));
+        }
+        argv = dap_adapter_command(&configs.items[3], a, NULL); // no room for the reason
+        if (argv) CHECK(argv[1] && !strcmp(argv[1], "--interpreter=dap"));
+        argv = dap_adapter_command(&configs.items[4], a, NULL);
+        if (argv) CHECK(argv[2] && !strcmp(argv[2], "debugpy.adapter"));
+    }
+    dap_configs_free(&configs);
+
     // The other shape, and files that are no list of configurations.
     CHECK(dap_configs_load(&configs, S("{\"configurations\":[{\"program\":\"p\"}]}"), false, a,
                            &error));

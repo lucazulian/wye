@@ -47,8 +47,8 @@ void control_init(App *app) {
     const char *root = realpath(app->root, real) ? real : app->root;
     char *path =
         str_cstr(scratch.arena, control_socket_path(scratch.arena, str_from_cstr(root), true));
-    Str why = S("");
-    g_control.server = control_listen(path, wake, app, &why, scratch.arena);
+    Str why = S("its folder is not a private folder of yours");
+    if (path[0]) g_control.server = control_listen(path, wake, app, &why, scratch.arena);
     if (!g_control.server) app_set_status(app, "no control socket: %.*s", STR_ARG(why));
     scratch_end(scratch);
 }
@@ -344,6 +344,7 @@ static char *find_socket(Arena *arena, const char *dir) {
     Str at = str_from_cstr(real);
     for (;;) {
         char *path = str_cstr(arena, control_socket_path(arena, at, false));
+        if (!path[0]) return NULL; // the folder is not this user's own
         if (os_file_info(path).exists) return path;
         usize slash = at.len;
         while (slash > 0 && at.ptr[slash - 1] != '/') slash--;

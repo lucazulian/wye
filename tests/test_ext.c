@@ -987,6 +987,11 @@ TEST(extension_manifest) {
     CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"a/b\", \"path\": \"t.json\"}]}"));
     CHECK(!manifest_ok(
         "{\"id\": \"a\", \"themes\": [{\"name\": \"wye-dark\", \"path\": \"t.json\"}]}"));
+    // Every built-in theme's name is taken, not only Wye's own two.
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"themes\": [{\"name\": \"catppuccin-mocha\", \"path\": \"t.json\"}]}"));
+    CHECK(!manifest_ok(
+        "{\"id\": \"a\", \"themes\": [{\"name\": \"everforest-light\", \"path\": \"t.json\"}]}"));
     CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": [{\"name\": \"t\"}]}"));
     CHECK(!manifest_ok("{\"id\": \"a\", \"themes\": {}}"));
     CHECK(manifest_ok(
@@ -1633,4 +1638,32 @@ TEST(extension_brings_a_language) {
     registry_free(reg);
     arena_free(a);
     extension_free(ext);
+}
+
+static void raw_leb(ByteBuf *b, u32 v) {
+    do {
+        u8 byte = v & 0x7F;
+        v >>= 7;
+        array_push(b, (u8)(byte | (v ? 0x80 : 0)));
+    } while (v);
+}
+
+// A module with one section: `count` globals, each an i32 constant.
+static ByteBuf module_of_globals(u32 count) {
+    ByteBuf body = {0}, out = {0};
+    raw_leb(&body, count);
+    for (u32 i = 0; i < count; i++) array_append(&body, (const u8 *)"\x7F\x00\x41\x00\x0B", 5);
+    array_append(&out, (const u8 *)"\0asm\1\0\0\0", 8);
+    array_push(&out, 6);
+    raw_leb(&out, (u32)body.len);
+    array_append(&out, body.items, body.len);
+    array_free(&body);
+    return out;
+}
+
+// What a module declares is paid for in memory before any of it runs: more than a real
+// module has is refused, however many bytes the file can afford.
+TEST(wasm_counts_have_a_ceiling) {
+    CHECK(!rejected(module_of_globals(1000)));
+    CHECK(rejected(module_of_globals(70000)));
 }

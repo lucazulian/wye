@@ -51,6 +51,24 @@ static void check(const Term *t, ByteBuf *text) {
             if (c->combining[0]) ASSERT(c->cp && !tail);
         }
     }
+    // Every match of a search is inside what the terminal holds, and in order.
+    TermMatches found = {0};
+    static const char *const k_needles[] = {"a", "x.", "[a-z]+", "\xe4\xb8\xad", "(", " "};
+    static u32 next;
+    const char *needle = k_needles[next++ % ARRAY_LEN(k_needles)];
+    bool ok = term_search(t, str_from_cstr(needle), next & 7, 50, &found, NULL);
+    ASSERT(ok || (next & 4));
+    ASSERT(found.len <= 50);
+    for (usize i = 0; i < found.len; i++) {
+        TermMatch m = found.items[i];
+        ASSERT(m.row >= -history && m.end_row < (i32)rows && m.col < cols && m.end_col < cols);
+        ASSERT(m.row < m.end_row || (m.row == m.end_row && m.col <= m.end_col));
+        if (i) {
+            TermMatch prev = found.items[i - 1];
+            ASSERT(prev.row < m.row || (prev.row == m.row && prev.col < m.col));
+        }
+    }
+    array_free(&found);
     array_clear(text);
     term_copy_text(t, -history, 0, (i32)rows - 1, cols - 1, text);
     // At most 3 code points of 4 bytes per cell, plus a newline per row.

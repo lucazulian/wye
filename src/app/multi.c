@@ -378,6 +378,7 @@ void act_project_find(App *app, int what, int b) {
         run_search(app);
         return;
     case PFIND_NEXT_FIELD:
+        need_fields(f); // the action may run before the panel was ever opened
         f->active = (f->active + 3 + (b ? -1 : 1)) % 3;
         editor_select_all(f->field[f->active]);
         return;

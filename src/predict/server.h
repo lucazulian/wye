@@ -34,8 +34,6 @@ void predict_server_poll(PredictServer *s, PredictSetup *setup, PredictConfig *c
 void predict_server_unreachable(PredictServer *s);
 // Leaves. The server is stopped when no other window uses it.
 void predict_server_stop(PredictServer *s);
-// Where the server writes what goes wrong (never prompts).
-const char *predict_server_log(const PredictServer *s);
 
 // Downloads url to dest: resumes dest.part, checks the SHA-256, then renames. `need` is
 // the space to have free beforehand (0: do not check); `free_space` replaces the measured

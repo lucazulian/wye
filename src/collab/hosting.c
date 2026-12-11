@@ -15,8 +15,8 @@
 
 bool hosting_start(Hosting *h, const char *relay_address, u16 listen_port, char *error, usize cap) {
     memset(h, 0, sizeof *h);
-    crypto_random(h->invitation.room, sizeof h->invitation.room);
-    crypto_random(h->invitation.secret, sizeof h->invitation.secret);
+    os_random(h->invitation.room, sizeof h->invitation.room);
+    os_random(h->invitation.secret, sizeof h->invitation.secret);
     Invitation shown = h->invitation;
     if (relay_address) {
         if (!socket_parse_address(relay_address, h->invitation.host, sizeof h->invitation.host,

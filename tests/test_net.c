@@ -142,8 +142,8 @@ TEST(crypto_hmac_hkdf_rfc5869) {
                  "9d201395faa4b61a96c8"));
     CHECK(crypto_equal("same", "same", 4) && !crypto_equal("same", "sane", 4));
     u8 a[32], b[32];
-    crypto_random(a, 32);
-    crypto_random(b, 32);
+    os_random(a, 32);
+    os_random(b, 32);
     CHECK(memcmp(a, b, 32) != 0);
 }
 
@@ -177,7 +177,7 @@ static void pair_free(Pair *p) {
 
 TEST(secure_channel_carries_messages) {
     u8 secret[32];
-    crypto_random(secret, 32);
+    os_random(secret, 32);
     Pair p;
     CHECK(pair_handshake(&p, secret, secret));
     // Small, empty, and one that takes several records; fed a byte at a time.
@@ -229,7 +229,7 @@ TEST(secure_channel_takes_empty_input) {
 
 TEST(secure_channel_refuses_strangers_and_tampering) {
     u8 secret[32], other[32];
-    crypto_random(secret, 32);
+    os_random(secret, 32);
     memcpy(other, secret, 32);
     other[31] ^= 1;
     Pair p;
@@ -319,6 +319,51 @@ TEST(secure_channel_refuses_strangers_and_tampering) {
     array_free(&two);
 }
 
+// An address others on the network can use is one of this machine's, never empty.
+TEST(socket_local_address_is_an_ipv4_address) {
+    char address[64] = "";
+    socket_local_address(address, sizeof address);
+    unsigned a, b, c, d;
+    char rest;
+    CHECK_EQ(sscanf(address, "%u.%u.%u.%u%c", &a, &b, &c, &d, &rest), 4);
+    CHECK(a < 256 && b < 256 && c < 256 && d < 256);
+    char tiny[4] = "zzz";
+    socket_local_address(tiny, sizeof tiny); // cut, and still a string
+    CHECK(strlen(tiny) < sizeof tiny);
+}
+
+// A connection is made in the background and found by polling; one given up before it ends
+// leaves nothing behind (the sanitizers say so).
+TEST(socket_connects_and_gives_up) {
+    u16 port = 0;
+    int listener = socket_listen("127.0.0.1", 0, &port);
+    CHECK(listener >= 0 && port != 0);
+    SocketConnect *c = socket_connect("127.0.0.1", port, 2000, NULL, NULL);
+    CHECK(c != NULL);
+    int fd = -1, state = 0;
+    for (int i = 0; c && i < 2000 && (state = socket_connect_poll(c, &fd)) == 0; i++)
+        os_sleep_ms(1);
+    CHECK_EQ(state, 1);
+    CHECK(fd >= 0);
+    int accepted = -1;
+    for (int i = 0; i < 2000 && (accepted = socket_accept(listener)) < 0; i++) os_sleep_ms(1);
+    CHECK(accepted >= 0);
+    if (fd >= 0) close(fd);
+    if (accepted >= 0) close(accepted);
+    // Given up at once, then after it has had time to connect.
+    socket_connect_cancel(socket_connect("127.0.0.1", port, 2000, NULL, NULL));
+    c = socket_connect("127.0.0.1", port, 2000, NULL, NULL);
+    os_sleep_ms(50);
+    socket_connect_cancel(c);
+    close(listener);
+    // Nobody listens there any more: the attempt fails, it does not hang.
+    c = socket_connect("127.0.0.1", port, 2000, NULL, NULL);
+    state = 0;
+    for (int i = 0; c && i < 4000 && (state = socket_connect_poll(c, &fd)) == 0; i++)
+        os_sleep_ms(1);
+    CHECK_EQ(state, -1);
+}
+
 TEST(relay_frames_and_invitations) {
     ByteBuf b = {0};
     RelayMsg hello = {.type = RL_HELLO, .role = ROLE_GUEST}, m;
@@ -351,8 +396,8 @@ TEST(relay_frames_and_invitations) {
 
     Invitation inv = {.port = 4455}, back;
     snprintf(inv.host, sizeof inv.host, "relay.example.org");
-    crypto_random(inv.room, sizeof inv.room);
-    crypto_random(inv.secret, sizeof inv.secret);
+    os_random(inv.room, sizeof inv.room);
+    os_random(inv.secret, sizeof inv.secret);
     char text[INVITATION_MAX];
     invitation_format(&inv, text, sizeof text);
     CHECK(invitation_parse(str_from_cstr(text), &back));
@@ -607,8 +652,8 @@ static void world_start(World *w, const char *password, bool guests_read_only) {
     project_init(&w->project);
     snprintf(w->inv.host, sizeof w->inv.host, "127.0.0.1");
     w->inv.port = w->port;
-    crypto_random(w->inv.room, sizeof w->inv.room);
-    crypto_random(w->inv.secret, sizeof w->inv.secret);
+    os_random(w->inv.room, sizeof w->inv.room);
+    os_random(w->inv.secret, sizeof w->inv.secret);
     w->host = session_new(&(SessionConfig){.host = true,
                                            .invitation = w->inv,
                                            .name = "host",

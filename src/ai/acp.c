@@ -8,6 +8,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 
 #define START_TIMEOUT_NS 60000000000ull
 
@@ -45,9 +46,12 @@ struct AcpAgent {
     bool can_load;      // agentCapabilities.loadSession
     i64 init_id, session_id, prompt_id, load_id;
     u64 started_ns;
-    char *queued, *queued_shown;     // said before the session was open: the prompt, as JSON
-    MessageQueue queue;              // said while a prompt was being answered
-    bool go_on;                      // the turn was cancelled to send the next message at once
+    char *queued, *queued_shown; // said before the session was open: the prompt, as JSON
+    MessageQueue queue;          // said while a prompt was being answered
+    bool go_on;                  // the turn was cancelled to send the next message at once
+    // A message was sent while an earlier session was being loaded: it waits in the queue,
+    // and goes once the agent has told the conversation again, so it comes after it.
+    bool after_load;
     bool images_known, takes_images; // promptCapabilities.image, once initialize answered
     Transcript transcript;
     AcpQuestion question;
@@ -111,14 +115,16 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
     a->models.current = -1;
     a->model_wanted = -1;
     const char *tmp = getenv("TMPDIR");
-    snprintf(a->image_dir, sizeof a->image_dir, "%s/wye-agent-images",
-             tmp && tmp[0] ? tmp : "/tmp");
-    if (!os_make_dir(a->image_dir)) a->image_dir[0] = 0;
+    // Pictures of a conversation: in a folder of this user alone, also under a shared /tmp.
+    snprintf(a->image_dir, sizeof a->image_dir, "%s/wye-agent-images-%u",
+             tmp && tmp[0] ? tmp : "/tmp", (unsigned)getuid());
+    if (!os_private_dir(a->image_dir, true)) a->image_dir[0] = 0;
     if (!argv || !argv[0] ||
         !rpc_peer_start(&a->peer, argv, env_vars, env->root, log, wake, user)) {
         failed(a, "the agent's program cannot be started");
         return a;
     }
+    os_child_named(ai_process_pid(a->peer.process), name); // "Claude Agent", not "node"
     // Wye lends its files, and terminals in a folder the person trusted.
     a->init_id = rpc_peer_request(
         &a->peer, "initialize",
@@ -312,23 +318,7 @@ static void read_config_options(AcpAgent *a, const JsonValue *options) {
         if (!str_eq(json_str(json_get(o, "category"), S("")), S("model"))) continue;
         Str id = json_str(json_get(o, "id"), S(""));
         if (!id.len || id.len >= sizeof a->model_option) continue;
-        AcpModels m = {.current = -1};
-        const JsonValue *list = json_get(o, "options");
-        for (u32 k = 0; list && list->type == JSON_ARRAY && k < list->item_count; k++) {
-            const JsonValue *item = list->items[k];
-            const JsonValue *group = json_get(item, "options");
-            if (group && group->type == JSON_ARRAY) {
-                for (u32 g = 0; g < group->item_count; g++)
-                    add_model(&m, json_get(group->items[g], "value"),
-                              json_get(group->items[g], "name"),
-                              json_get(group->items[g], "description"));
-            } else {
-                add_model(&m, json_get(item, "value"), json_get(item, "name"),
-                          json_get(item, "description"));
-            }
-        }
-        set_current(&m, json_str(json_get(o, "currentValue"), S("")));
-        a->models = m;
+        read_choices(o, &a->models);
         a->model_way = MODELS_CONFIG;
         copy(a->model_option, sizeof a->model_option, id);
         a->transcript.revision++;
@@ -455,7 +445,13 @@ static bool can_prompt(const AcpAgent *a) {
 // The first message waiting becomes the prompt.
 static void take_next(AcpAgent *a) {
     Queued q;
-    if (!can_prompt(a) || !queue_pop(&a->queue, &q)) return;
+    if (!can_prompt(a) || !a->queue.items.len) return;
+    if (a->state == ACP_STARTING && a->load[0]) { // mutate: ignore (ids are long: load[1])
+        // What the loaded session tells again would come after the message, and into it.
+        a->after_load = true;
+        return;
+    }
+    if (!queue_pop(&a->queue, &q)) return;
     queue_hold(&a->queue, false);
     transcript_add(&a->transcript, NOTE_USER, q.shown.len ? q.shown : q.text);
     a->plan_note = 0; // a new turn, a new plan
@@ -1349,6 +1345,19 @@ static void open_session(AcpAgent *a, bool load) {
     array_free(&params);
 }
 
+// The session is open: the prompt said before it goes, or the message that waited for a
+// loaded session to be told again.
+static void send_queued(AcpAgent *a) {
+    if (a->queued) {
+        send_prompt(a, a->queued);
+        free(a->queued);
+        a->queued = NULL;
+    } else if (a->after_load) {
+        a->after_load = false; // mutate: ignore (a session opens once: this runs once)
+        take_next(a);
+    }
+}
+
 static void on_response(AcpAgent *a, const JsonValue *msg) {
     i64 id = json_int(json_get(msg, "id"), 0);
     const JsonValue *result = json_get(msg, "result"), *error = json_get(msg, "error");
@@ -1389,11 +1398,7 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         read_config_options(a, json_get(result, "configOptions"));
         read_models_list(a, json_get(result, "models"));
         a->transcript.revision++;
-        if (a->queued) {
-            send_prompt(a, a->queued);
-            free(a->queued);
-            a->queued = NULL;
-        }
+        send_queued(a);
     } else if (id && id == a->session_id) {
         a->session_id = 0;
         Str session = json_str(json_get(result, "sessionId"), S(""));
@@ -1412,11 +1417,7 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
                                   "above.");
         read_config_options(a, json_get(result, "configOptions"));
         read_models_list(a, json_get(result, "models"));
-        if (a->queued) {
-            send_prompt(a, a->queued);
-            free(a->queued);
-            a->queued = NULL;
-        }
+        send_queued(a);
     } else if (id && id == a->option_request) {
         a->option_request = 0;
         if (error) {

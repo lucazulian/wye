@@ -1503,6 +1503,8 @@ static Str compose_command(App *app, Arena *arena, const DockerProject *p, const
             cmd = str_fmt(arena, "%.*s -f %.*s", STR_ARG(cmd), STR_ARG(containers_quote(arena, f)));
     }
     cmd = str_fmt(arena, "%.*s %s", STR_ARG(cmd), verb);
+    // Last on the line, where a dash would make it an option.
+    if (service.len && !docker_argument_ok(service)) return S("");
     if (service.len)
         cmd = str_fmt(arena, "%.*s %.*s", STR_ARG(cmd), STR_ARG(containers_quote(arena, service)));
     return cmd;
@@ -1677,6 +1679,11 @@ void containers_open_logs(App *app, const DockerEntry *e, bool shell) {
         scratch_end(scratch);
         return;
     }
+    if (!docker_argument_ok(e->c.id)) {
+        app_set_status(app, "the container's id would be read as an option of docker: not run");
+        scratch_end(scratch);
+        return;
+    }
     Str d = containers_quote(scratch.arena, str_from_cstr(docker));
     Str id = containers_quote(scratch.arena, e->c.id);
     Str cmd = shell ? str_fmt(scratch.arena,
@@ -1796,6 +1803,10 @@ static void service_compose(App *app, const char *verb) {
     Str service;
     if (!docker_label(&e->c, "com.docker.compose.service", &service)) {
         app_set_status(app, "%.*s is not a Compose service", STR_ARG(e->c.name));
+        return;
+    }
+    if (!docker_argument_ok(service)) {
+        app_set_status(app, "the service's name would be read as an option of docker: not run");
         return;
     }
     compose(app, &c->topo.projects[p], verb, service, false);

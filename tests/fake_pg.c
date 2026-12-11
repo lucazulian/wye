@@ -18,6 +18,7 @@
 //                              (3 columns, a primary key, an index), a view and a function
 //   SELECT * FROM "public"."users" ...   the users, 1000 of them, with LIMIT and a WHERE
 //                              "id > N" honoured
+//   UPDATE ... WHERE "id" = E'n'   "UPDATE 1": a changed cell of a grid, found by its key
 //   anything else              one row "1", or "UPDATE 0" for a statement that writes
 #include "base/arena.h"
 #include "base/array.h"
@@ -240,7 +241,8 @@ static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
         SqlInfo info = sql_classify(str_from_cstr(sql));
         if (info.kind == SQL_WRITE) {
             r->writes = true;
-            snprintf(r->tag, sizeof r->tag, "%s 0", info.verb[0] ? info.verb : "UPDATE");
+            bool by_key = !strcmp(info.verb, "UPDATE") && strstr(sql, "WHERE \"id\" = E'");
+            snprintf(r->tag, sizeof r->tag, "%s %d", info.verb[0] ? info.verb : "UPDATE", by_key);
             return;
         }
         const char *n[] = {"?column?"};

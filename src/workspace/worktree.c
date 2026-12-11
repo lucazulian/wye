@@ -120,7 +120,10 @@ const char *worktree_unsafe(Arena *arena, const char *path, const char *base) {
                 (const char *const[]){"status", "--porcelain", "--untracked-files=normal", NULL});
     if (r.code != 0) return "git cannot tell what changed in it";
     if (str_trim(r.out).len) return "it has changes that are not committed";
-    // Commits that are only here: neither on the base nor pushed.
+    // Commits that are only here: neither on the base nor pushed. A base git would read as an
+    // option ("--all" leaves no commit to count) cannot say so.
+    if (!base || !base[0] || base[0] == '-')
+        return "git cannot tell whether its commits are kept elsewhere";
     const char *range[] = {"rev-list", "--count", "HEAD", "--not", base, "--remotes", NULL};
     r = git_run(arena, path, range);
     if (r.code != 0) return "git cannot tell whether its commits are kept elsewhere";

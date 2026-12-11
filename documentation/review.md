@@ -295,7 +295,12 @@ Stage File and Revert File… work only when the new side is the working tree.
 | `review-comment` | Alt+Cmd+M | Card menu: Comment on These Lines | Start a comment |
 | `review-comment-save` | Cmd+Enter in a comment | | Save the comment |
 | `review-comment-cancel` | Escape in a comment | | Drop it |
-| `review-next-comment` | | | Go to the next comment |
+| `review-next-comment` | | Card menu: Next Comment | Go to the next comment |
+| `review-comment-reply` | | Card menu: Reply to Comment | Reply to the comment the cursor is on |
+| `review-comment-resolve` | | Card menu: Resolve or Reopen Comment | Resolve the comment the cursor is on, or open it again |
+| `review-comment-delete` | | Card menu: Delete Comment | Delete the comment the cursor is on |
+| `review-show-hidden` | | Card menu: Show What Is Folded Here | With the cursor on "N unchanged lines" or "N resolved comments": show them |
+| `review-toggle-step-reviewed` | | Card menu: Mark Step Reviewed | In the guide: mark the step the cursor is in, or unmark it |
 | `review-export-comments` | | Git; card menu | Comments as a Markdown checklist, in a tab and on the clipboard |
 | `review-send-comments` | | Git; card menu | Unresolved comments to the agent |
 | `review-guide`, `review-diff` | | Git: Review Guide | Switch to the Guide or the Diff |

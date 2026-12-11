@@ -37,6 +37,10 @@ int socket_connect_unix(const char *path);
 // replaced; one a live process answers on is not (errno EADDRINUSE). Non-blocking; -1 on failure.
 int socket_listen_unix(const char *path);
 
+// Two connected Unix-domain stream sockets, close-on-exec, blocking. False on failure (errno).
+// One end serves a child's stdin and stdout (platform/process.h, process_start_on).
+bool socket_pair(int fds[2]);
+
 // An address of this machine that others on its network can use: the first
 // IPv4 one that is not the loopback, or "127.0.0.1".
 void socket_local_address(char *out, usize cap);

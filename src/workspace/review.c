@@ -305,7 +305,8 @@ bool review_read_side(Arena *arena, const char *dir, const ReviewSides *sides, b
     if (!old_side && !sides->new_rev[0]) return false;
     const char *rev = old_side ? sides->old_rev : sides->new_rev;
     const char *spec = sides->old_index && old_side
-                           ? str_cstr(arena, str_fmt(arena, ":%.*s", STR_ARG(path)))
+                           // Stage 0 by name: ":1:notes" alone would be stage 1 of "notes".
+                           ? str_cstr(arena, str_fmt(arena, ":0:%.*s", STR_ARG(path)))
                            : str_cstr(arena, str_fmt(arena, "%s:%.*s", rev, STR_ARG(path)));
     GitResult size = git_run(arena, dir, (const char *[]){"cat-file", "-s", spec, NULL});
     if (size.code != 0) return false;

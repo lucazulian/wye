@@ -127,7 +127,7 @@ struct Session {
     Arena *files_arena;
     Array(SessionFile) files;
     bool files_truncated;
-    Map file_set; // hash of a path -> 1 (host)
+    Map file_set; // hash of a path -> its place in `files`, plus one (host)
 
     Array(Participant) people;
     char path[SESSION_MAX_PATH]; // where this side is
@@ -463,6 +463,19 @@ static void send_files(Session *s, Peer *only) {
     array_free(&m);
 }
 
+// Whether a path names a file the host shares. The hash only finds it: a guest that made
+// another path with the same hash would otherwise read a file the host left out.
+static bool file_shared(const Session *s, Str path) {
+    u64 place = 0;
+    if (!map_get(&s->file_set, str_hash(path), &place)) return false;
+    if (place && place <= s->files.len && str_eq(s->files.items[place - 1].path, path))
+        return !s->files.items[place - 1].is_dir;
+    // Two shared files with one hash: the map holds the later one.
+    for (usize i = 0; i < s->files.len; i++)
+        if (!s->files.items[i].is_dir && str_eq(s->files.items[i].path, path)) return true;
+    return false;
+}
+
 void session_set_files(Session *s, const SessionFile *files, u32 count, bool truncated) {
     if (!s->cfg.host) return;
     files_clear(s);
@@ -471,7 +484,7 @@ void session_set_files(Session *s, const SessionFile *files, u32 count, bool tru
         if (!path_ok(files[i].path) || !utf8_valid(files[i].path)) continue;
         SessionFile f = {str_dup(s->files_arena, files[i].path), files[i].is_dir};
         array_push(&s->files, f);
-        if (!f.is_dir) map_put(&s->file_set, str_hash(f.path), 1);
+        if (!f.is_dir) map_put(&s->file_set, str_hash(f.path), s->files.len);
     }
     s->files_revision++;
     send_files(s, NULL);
@@ -646,7 +659,7 @@ static void open_failed(Session *s, Peer *p, u64 request, const char *reason) {
 }
 
 static void host_open(Session *s, Peer *p, u64 request, Str path) {
-    if (!path_ok(path) || !map_get(&s->file_set, str_hash(path), NULL)) {
+    if (!path_ok(path) || !file_shared(s, path)) {
         open_failed(s, p, request, "not a file of the shared project");
         return;
     }
@@ -815,7 +828,7 @@ static void host_lsp_reply(void *user, u64 tag, LspReply *reply) {
             bool inside = root.len && str_starts_with(path, root) && path.len > root.len &&
                           path.ptr[root.len] == '/';
             if (inside) path = str_sub(path, root.len + 1, path.len);
-            inside = inside && map_get(&s->file_set, str_hash(path), NULL);
+            inside = inside && file_shared(s, path);
             w_u8(&m, inside);
             w_u32(&m, loc[i].start.row);
             w_u32(&m, loc[i].start.col);
@@ -962,7 +975,7 @@ static void host_hello(Session *s, HostConn *c, Reader *r) {
         ASSERT(p);
         p->replica = s->next_replica++;
         p->read_only = s->cfg.guests_read_only;
-        crypto_random(p->token, sizeof p->token);
+        os_random(p->token, sizeof p->token);
         array_push(&s->peers, p);
     }
     copy_name(p->name, sizeof p->name, name.len ? name : S("guest"));
@@ -1544,7 +1557,10 @@ static void link_start(Session *s) {
                         .role = s->cfg.host ? ROLE_HOST : ROLE_GUEST,
                         .password = s->password,
                         .wake = s->cfg.wake,
-                        .user = s->cfg.wake_user};
+                        .user = s->cfg.wake_user,
+                        .use_fds = s->cfg.link_fds,
+                        .read_fd = s->cfg.link_read_fd,
+                        .write_fd = s->cfg.link_write_fd};
     memcpy(lc.room, s->cfg.invitation.room, NET_ROOM_LEN);
     if (s->cfg.host) invitation_claim(&s->cfg.invitation, lc.claim);
     s->link = link_open(&lc);
@@ -1589,7 +1605,7 @@ static void go_offline(Session *s, const char *why) {
     u64 wait_ms = MIN(15000u, 500u << MIN(s->attempts, 5u));
     if (s->fast_retry) wait_ms = 20;
     u8 spread;
-    crypto_random(&spread, 1);
+    os_random(&spread, 1);
     wait_ms += wait_ms * spread / 1024;
     s->attempts++;
     s->retry_at_ns = os_now_ns() + wait_ms * 1000000ull;
@@ -1600,6 +1616,8 @@ static void link_lost(Session *s, RelayError error) {
     bool fatal = error == RELAY_BAD_PASSWORD || error == RELAY_ROOM_TAKEN;
     // A first attempt that finds nobody is a wrong or stale invitation.
     if (!s->cfg.host && !s->ever_online && s->attempts >= 4) fatal = true;
+    // Descriptors handed over once cannot be connected again.
+    if (s->cfg.link_fds) fatal = true;
     if (fatal)
         end_session(s, relay_error_text(error));
     else

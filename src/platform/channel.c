@@ -20,7 +20,8 @@ struct Channel {
     pthread_mutex_t mutex;
     ByteBuf in, out; // guarded by mutex
     usize out_pos, limit;
-    bool ended, stop; // guarded by mutex
+    bool ended, stop;  // guarded by mutex
+    bool write_failed; // guarded by mutex: the peer takes no more, what is sent is dropped
     void (*wake)(void *user);
     void *user;
 };
@@ -68,6 +69,7 @@ static void *channel_thread(void *arg) {
                 ch->out_pos += (usize)n;
             else if (n < 0 && !would_block())
                 writable = false; // what it already sent us is still worth reading
+            ch->write_failed = !writable;
             if (!writable || ch->out_pos == ch->out.len) {
                 array_clear(&ch->out);
                 ch->out_pos = 0;
@@ -125,7 +127,7 @@ void channel_send(Channel *ch, const void *data, usize len) {
     if (!len) return;
     pthread_mutex_lock(&ch->mutex);
     bool idle = ch->out_pos == ch->out.len;
-    if (!ch->ended) array_append(&ch->out, (const u8 *)data, len);
+    if (!ch->ended && !ch->write_failed) array_append(&ch->out, (const u8 *)data, len);
     pthread_mutex_unlock(&ch->mutex);
     if (idle) poke(ch);
 }

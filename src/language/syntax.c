@@ -21,6 +21,46 @@ typedef struct Layer {
     bool dirty; // an edit touched it since it was parsed
 } Layer;
 
+// tree-sitter's allocations, counted by what malloc gave each block. A block it freed that was
+// not counted (allocated before the counting began, or freed by a caller with free) would make
+// the sum fall short; it is clamped at 0 when read.
+static _Atomic i64 g_ts_bytes;
+
+static void *ts_count_malloc(size_t n) {
+    void *p = malloc(n);
+    atomic_fetch_add_explicit(&g_ts_bytes, (i64)os_alloc_size(p), memory_order_relaxed);
+    return p;
+}
+
+static void *ts_count_calloc(size_t n, size_t size) {
+    void *p = calloc(n, size);
+    atomic_fetch_add_explicit(&g_ts_bytes, (i64)os_alloc_size(p), memory_order_relaxed);
+    return p;
+}
+
+static void *ts_count_realloc(void *old, size_t n) {
+    i64 was = (i64)os_alloc_size(old);
+    void *p = realloc(old, n);
+    // A failed realloc leaves the old block where it was.
+    if (p || !n) // mutate: ignore (malloc does not fail in a test)
+        atomic_fetch_add_explicit(&g_ts_bytes, (i64)os_alloc_size(p) - was, memory_order_relaxed);
+    return p;
+}
+
+static void ts_count_free(void *p) {
+    atomic_fetch_sub_explicit(&g_ts_bytes, (i64)os_alloc_size(p), memory_order_relaxed);
+    free(p); // mutate: ignore (a leak: the sanitizers' leak check finds it)
+}
+
+void syntax_count_memory(void) {
+    ts_set_allocator(ts_count_malloc, ts_count_calloc, ts_count_realloc, ts_count_free);
+}
+
+u64 syntax_memory(void) {
+    i64 n = atomic_load_explicit(&g_ts_bytes, memory_order_relaxed);
+    return n > 0 ? (u64)n : 0; // mutate: ignore (the clamp: n is not below 0 in a test)
+}
+
 typedef Array(Layer) Layers;
 
 typedef struct Parsed {
@@ -489,7 +529,7 @@ static void start_job(Syntax *syn) {
     if (syn->has_tree) parsed_copy(&job->old, &syn->cur);
     job->edit_index = buf_text_edit_count(syn->buf);
     syn->job_running = true;
-    pool_submit(syn->pool, job_work, job);
+    pool_submit_named(syn->pool, "Syntax", job_work, job);
 }
 
 static void install(Syntax *syn, Parsed *fresh, usize edit_index) {
@@ -1240,7 +1280,17 @@ void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out) {
         char buf[NODE_TEXT_MAX];
         Str text = str_trim(node_text(rope, name, buf));
         if (!text.len || text.len > 200 || str_find_char(text, '\n') != STR_NPOS) continue;
-        Runnable r = {str_dup(arena, text), command, ts_node_start_point(item).row};
+        const PatternInfo *info = &query->patterns[m.pattern_index];
+        Runnable r = {.name = str_dup(arena, text),
+                      .command = command,
+                      .results = info->run_results,
+                      .debug = info->debug_config,
+                      .row = ts_node_start_point(item).row};
+        TSNode parent;
+        if (capture_node(&m, query->cap_parent, &parent)) {
+            Str p = str_trim(node_text(rope, parent, buf));
+            if (p.len <= 200 && str_find_char(p, '\n') == STR_NPOS) r.parent = str_dup(arena, p);
+        }
         array_push(out, r);
     }
     usize count = out->len - first;

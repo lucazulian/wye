@@ -170,8 +170,12 @@ static void flow(Arena *arena, MdSpans spans, u8 base, u32 room, Lines *out) {
             }
             space = false;
             // Longer than a whole line: the line was ended above, so it starts one.
-            while (markdown_cells_width(word) > room) {
+            // fitting stops where the room ends, so a long word is measured once over, not
+            // again from each cut; what it takes whole is measured to tell a word that fits
+            // from one wide character alone.
+            for (;;) {
                 usize cut = fitting(word, room);
+                if (cut == word.len && markdown_cells_width(word) <= room) break;
                 line_put(&cur, str_sub(word, 0, cut), flags, href);
                 word = str_sub(word, cut, word.len);
                 array_push(out, line_done(arena, &cur, join));
@@ -245,7 +249,8 @@ static void emit_code(Layout *o, Frame *f, const MdBlock *b) {
         u8 join = MDC_NEW_LINE;
         do {
             Str rest = str_sub(code, at, eol);
-            usize cut = markdown_cells_width(rest) > room ? fitting(rest, room) : rest.len;
+            // All of it when it fits: fitting stops only where the room ends.
+            usize cut = fitting(rest, room);
             frame_begin(&l, f);
             u32 pad = (u32)l.text.len;
             array_append(&l.text, (const u8 *)rest.ptr, cut);

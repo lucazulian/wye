@@ -1,0 +1,15 @@
+# A message written in the git panel replaces the last commit's when amending, and the box
+# empties.
+project lines
+git
+---
+action git-panel
+action git-commit-message
+expect focus commit
+text Better subject
+action git-amend
+expect git "log -1 --format=%s" Better subject
+expect git "rev-list --count HEAD" 1
+action git-amend
+expect git "log -1 --format=%s" Better subject
+quit

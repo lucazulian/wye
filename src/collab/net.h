@@ -139,6 +139,10 @@ typedef struct NetLinkConfig {
     const char *password; // of the relay; NULL for none
     void (*wake)(void *user);
     void *user;
+    // Talk to the relay over these descriptors instead of connecting to host and port: a
+    // wye-host at the far end of ssh, whose stdin and stdout lead to the relay. Taken over.
+    bool use_fds;
+    int read_fd, write_fd;
 } NetLinkConfig;
 
 typedef enum LinkEventKind {

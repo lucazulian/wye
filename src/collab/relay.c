@@ -16,6 +16,8 @@
 
 #define HANDSHAKE_NS 10000000000ull // to say hello and answer the challenge
 #define STALL_NS 30000000000ull     // a full queue that does not move
+// An adopted connection's hello comes after ssh has logged in and started wye-host.
+#define ADOPTED_HANDSHAKE_NS 60000000000ull
 
 typedef struct Room Room;
 
@@ -33,6 +35,7 @@ typedef struct Conn {
     u64 since_ns, heard_ns, moved_ns;
     bool closing; // flush, then hang up
     bool dead;
+    bool adopted; // relay_adopt: a transport's pipe, not a TCP connection
 } Conn;
 
 struct Room {
@@ -190,7 +193,7 @@ static bool conn_message(Relay *r, Conn *c, const RelayMsg *m) {
     case CONN_HELLO:
         if (m->type != RL_HELLO) return false;
         c->hello = *m;
-        crypto_random(c->nonce, 32);
+        os_random(c->nonce, 32);
         RelayMsg challenge = {.type = RL_CHALLENGE};
         memcpy(challenge.bytes, c->nonce, 32);
         conn_put(c, &challenge);
@@ -223,6 +226,9 @@ static bool conn_message(Relay *r, Conn *c, const RelayMsg *m) {
             return false;
         }
         if (m->type != RL_DATA) return false;
+        // Sent on with the guest's number before it: what would no longer fit in a frame is
+        // refused here, where it is a guest's mistake, not found later by an assertion.
+        if (m->len > NET_MAX_FRAME - 5) return false;
         conn_put(c->room->host,
                  &(RelayMsg){.type = RL_HOST_DATA, .conn = c->id, .data = m->data, .len = m->len});
         return true;
@@ -282,8 +288,10 @@ static void conn_write(Relay *r, Conn *c) {
 // behind, so that queues stay bounded however fast a sender is.
 static bool conn_may_read(const Relay *r, const Conn *c) {
     if (c->closing) return false;
-    if (c->step != CONN_OPEN || !c->room) return true;
     usize limit = r->cfg.queue_bytes;
+    // Its own answers too: one that asks (a ping has a pong) and never reads fills no memory.
+    if (conn_queued(c) >= limit) return false;
+    if (c->step != CONN_OPEN || !c->room) return true;
     if (c->room->host != c) return !c->room->host || conn_queued(c->room->host) < limit;
     for (usize i = 0; i < c->room->guests.len; i++)
         if (conn_queued(c->room->guests.items[i]) >= limit) return false;
@@ -296,7 +304,8 @@ static void sweep(Relay *r, u64 now) {
     for (usize i = 0; i < r->conns.len; i++) {
         Conn *c = r->conns.items[i];
         if (c->dead) continue;
-        bool slow_start = c->step != CONN_OPEN && now - c->since_ns > HANDSHAKE_NS;
+        bool slow_start = c->step != CONN_OPEN &&
+                          now - c->since_ns > (c->adopted ? ADOPTED_HANDSHAKE_NS : HANDSHAKE_NS);
         bool silent = now - c->heard_ns > (u64)r->cfg.silence_ms * 1000000ull;
         bool stalled = conn_queued(c) > 0 && now - c->moved_ns > STALL_NS;
         if (slow_start || silent || stalled) conn_kill(r, c);
@@ -372,6 +381,19 @@ void relay_step(Relay *r, int timeout_ms) {
         if (!c->dead && conn_queued(c)) conn_write(r, c);
     }
     sweep(r, os_now_ns()); // later than every time stamp taken in this round
+}
+
+void relay_adopt(Relay *r, int fd) {
+    ASSERT(!r->threaded);
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    fcntl(fd, F_SETFL, fcntl(fd, F_GETFL) | O_NONBLOCK);
+    Conn *c = calloc(1, sizeof *c);
+    ASSERT(c);
+    c->fd = fd;
+    c->adopted = true;
+    c->since_ns = c->heard_ns = c->moved_ns = os_now_ns();
+    array_push(&r->conns, c);
+    atomic_store(&r->conn_count, (u32)r->conns.len);
 }
 
 static void *relay_thread(void *arg) {

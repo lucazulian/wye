@@ -72,7 +72,8 @@ SqlToken sql_token(Str text, u32 at) {
         return (SqlToken){SQLT_SPACE, at, i};
     }
     if (c == '-' && i + 1 < n && p[i + 1] == '-') {
-        while (i < n && p[i] != '\n') i++;
+        // To the end of the line as the server sees it: a carriage return ends one too.
+        while (i < n && p[i] != '\n' && p[i] != '\r') i++;
         return (SqlToken){SQLT_COMMENT, at, i};
     }
     if (c == '/' && i + 1 < n && p[i + 1] == '*') {
@@ -190,7 +191,7 @@ static u32 split(Str text, Piece *out, u32 max) {
     u32 atomic = 0, cases = 0;
     bool open = false;
     Piece cur = {{0, 0}, 0};
-    SqlToken prev_word = {SQLT_END, 0, 0};
+    SqlToken prev = {SQLT_END, 0, 0}; // the token before, within the statement
     for (;;) {
         SqlToken t = sql_token(text, at);
         bool ends = t.kind == SQLT_END || (is_punct(text, t, ';') && depth <= 0 && atomic == 0);
@@ -203,6 +204,7 @@ static u32 split(Str text, Piece *out, u32 max) {
             if (t.kind == SQLT_END) break;
             open = false;
             depth = 0;
+            prev = (SqlToken){SQLT_END, 0, 0};
             at = t.end;
             continue;
         }
@@ -214,7 +216,7 @@ static u32 split(Str text, Piece *out, u32 max) {
             cur.range.end = t.end;
             if (is_punct(text, t, '(')) depth++;
             if (is_punct(text, t, ')')) depth--;
-            if (sql_is_word(text, t, "ATOMIC") && sql_is_word(text, prev_word, "BEGIN")) atomic++;
+            if (sql_is_word(text, t, "ATOMIC") && sql_is_word(text, prev, "BEGIN")) atomic++;
             if (atomic && sql_is_word(text, t, "CASE")) cases++;
             if (atomic && sql_is_word(text, t, "END")) {
                 if (cases)
@@ -222,7 +224,7 @@ static u32 split(Str text, Piece *out, u32 max) {
                 else
                     atomic--;
             }
-            if (t.kind == SQLT_WORD) prev_word = t;
+            prev = t;
         }
         at = t.end;
     }
@@ -333,7 +335,8 @@ static SqlInfo classify_explain(Str text, Walker *w, int nesting) {
             if (t.kind == SQLT_END) return info;
             if (is_punct(text, t, '(')) depth++;
             if (is_punct(text, t, ')')) depth--;
-            if (depth == 1 && sql_is_word(text, t, "ANALYZE")) {
+            if (depth == 1 &&
+                (sql_is_word(text, t, "ANALYZE") || sql_is_word(text, t, "ANALYSE"))) {
                 Walker peek = *w;
                 SqlToken v = next_sig(&peek);
                 analyze = !(sql_is_word(text, v, "FALSE") || sql_is_word(text, v, "OFF") ||

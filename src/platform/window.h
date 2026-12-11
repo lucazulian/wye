@@ -9,6 +9,7 @@
 
 #include "base/arena.h"
 #include "base/base.h"
+#include "base/keys.h"
 #include "base/str.h"
 
 typedef enum EventKind {
@@ -32,38 +33,6 @@ typedef enum EventKind {
     EV_ACTION,        // chosen from the menu bar: text is the action's name
     EV_APPEARANCE,    // the system switched between light and dark
 } EventKind;
-
-// Printable keys use their lowercase ASCII code; the rest are listed here.
-typedef enum Key {
-    KEY_UNKNOWN = 0,
-    KEY_BACKSPACE = 8,
-    KEY_TAB = 9,
-    KEY_ENTER = 13,
-    KEY_ESCAPE = 27,
-    KEY_DELETE = 127,
-    KEY_LEFT = 256,
-    KEY_RIGHT,
-    KEY_UP,
-    KEY_DOWN,
-    KEY_PAGE_UP,
-    KEY_PAGE_DOWN,
-    KEY_HOME,
-    KEY_END,
-    KEY_F1,
-    KEY_F2,
-    KEY_F3,
-    KEY_F4,
-    KEY_F5,
-    KEY_F6,
-    KEY_F7,
-    KEY_F8,
-    KEY_F9,
-    KEY_F10,
-    KEY_F11,
-    KEY_F12,
-} Key;
-
-enum { MOD_SHIFT = 1, MOD_CTRL = 2, MOD_ALT = 4, MOD_SUPER = 8 };
 
 typedef struct Event {
     EventKind kind;

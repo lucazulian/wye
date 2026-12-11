@@ -330,6 +330,23 @@ static void attach_files(App *app) {
     }
 }
 
+void debug_doc_dropped(App *app, const OpenDoc *od) {
+    struct Debug *d = app->debug;
+    if (!d || d->closing) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    for (usize i = d->attached.len; i-- > 0;) {
+        Attached *a = &d->attached.items[i];
+        if (a->buf != od->doc->buf) continue;
+        // The rows as the text has them now, while it can still be asked.
+        u32 *rows;
+        dap_break_rows(d->dap, a->path, scratch.arena, &rows);
+        dap_breaks_detach(d->dap, a->path);
+        free(a->path);
+        array_remove(&d->attached, i);
+    }
+    scratch_end(scratch);
+}
+
 // --- launching ---------------------------------------------------------------------
 
 static const char *project_file(App *app, Arena *arena) {
@@ -389,6 +406,25 @@ static void start_config(App *app, const DapConfig *c) {
         app_set_status(app, "%s", dap_status(d->dap));
     scratch_end(scratch);
     app->dirty = true;
+}
+
+bool debug_start_json(App *app, Str json) {
+    struct Debug *d = app->debug;
+    if (!d || app->no_project) return false;
+    Arena *a = arena_new(0);
+    DapConfigs one = {0};
+    Str error = {0};
+    // One configuration, read as the files' lists are.
+    Str list = str_fmt(a, "[%.*s]", STR_ARG(json));
+    bool ok = dap_configs_load(&one, list, false, a, &error) && one.len;
+    if (ok)
+        start_config(app, &one.items[0]);
+    else
+        app_set_status(app, "cannot debug: %.*s",
+                       STR_ARG(error.len ? error : S("no configuration")));
+    dap_configs_free(&one);
+    arena_free(a);
+    return ok;
 }
 
 static const DapConfig *config_named(struct Debug *d, const char *label) {

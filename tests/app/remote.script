@@ -1,0 +1,43 @@
+# Remote development, against tests/fake_remote standing in for ssh and docker: it runs
+# here the command it is given, so the far side is wye-host --stdio on this machine. A folder
+# is opened over "ssh", a file of it edited and saved there, and a terminal opened in it; then
+# the same folder in a "container"; then a host that cannot be reached says why.
+action open-remote-project:ssh://tester@devbox@DIR@/far
+wait 3000
+expect-match status opened devbox:
+key cmd-p
+text code.txt
+key enter
+wait-for far away
+key cmd-up
+text edited from here\n
+key cmd-s
+wait 1000
+# The terminal is the far side's shell, in the folder.
+action new-terminal
+wait 1000
+text pwd > @DIR@/terminal-pwd.txt\n
+wait-file @DIR@/terminal-pwd.txt
+wait 300
+action collab-leave
+expect-match status closed the remote project
+wait 1000
+action open-remote-project:docker://box@DIR@/far
+wait 3000
+expect-match status opened box:
+key cmd-p
+text code.txt
+key enter
+wait-for edited from here
+key cmd-down
+text container line\n
+key cmd-s
+wait 1000
+action collab-leave
+wait 500
+action open-remote-project:ssh://unreachable/x
+wait 3000
+expect-match status remote project closed: ssh: connect to host unreachable
+action open-remote-project:not a target
+expect-match status write ssh://host/path, host:path or docker://container/path
+quit

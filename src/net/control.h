@@ -39,7 +39,8 @@ bool control_parse(Arena *arena, Str line, ControlRequest *out, int *code, Str *
 
 // Where the control socket of the project in `root` is: <runtime>/wye-<uid>/<hash>.sock, where
 // <runtime> is $XDG_RUNTIME_DIR, else $TMPDIR, else /tmp. The folder is made, private, when
-// `make` is true.
+// `make` is true. Empty when the folder is there and is not this user's own private folder
+// (a link, another user's, open to others): no socket is made or looked for in it.
 Str control_socket_path(Arena *arena, Str root, bool make);
 
 typedef struct ControlServer ControlServer;

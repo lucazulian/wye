@@ -1,0 +1,15 @@
+# An extension turned off stays listed, without its commands, and stays off after a restart
+# until it is turned on again.
+project registry
+---
+action install-extension:old/example
+action toggle-extension
+expect status turned example off
+expect extensions example 1.0.0 (off)
+restart
+expect extensions example 1.0.0 (off)
+action extensions
+action toggle-extension
+expect status turned example on
+expect extensions example 1.0.0
+quit

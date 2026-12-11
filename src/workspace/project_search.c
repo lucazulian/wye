@@ -157,7 +157,7 @@ ProjectSearch *psearch_start(ThreadPool *pool, const ProjectSnapshot *project, S
     // One thread stays free for the rest of the editor.
     u32 jobs = MAX(pool_thread_count(pool), 2) - 1;
     atomic_store(&ps->users, jobs + 1);
-    for (u32 i = 0; i < jobs; i++) pool_submit(pool, work, ps);
+    for (u32 i = 0; i < jobs; i++) pool_submit_named(pool, "Project search", work, ps);
     return ps;
 }
 

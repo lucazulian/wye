@@ -1,0 +1,16 @@
+# Spelling Suggestions lists the known words close to the misspelled one at the cursor; the one
+# chosen replaces it, in one step that undo takes back.
+project spelling
+settings {"spell_check": {"dictionaries": ["words.txt"]}}
+open notes.txt
+---
+action spell-next
+action spell-suggest
+expect picker Spelling of "brwn"
+expect picker.item 1 brown
+key enter
+expect line 1 The quick brown fox jumps over the lazy dgo.
+expect misspelled dgo
+action undo
+expect misspelled brwn,dgo
+quit

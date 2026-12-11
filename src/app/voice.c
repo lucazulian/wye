@@ -26,7 +26,7 @@ typedef struct Choice {
 
 typedef struct Voice {
     VoiceSettings settings;
-    VoiceServer *server; // the whisper engine's, from the first use on
+    VoiceServer *server;   // the whisper engine's, from the first use on
     char server_model[48]; // the model it was started with
     VoiceSetup setup;
     char url[256];

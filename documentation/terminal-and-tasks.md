@@ -14,6 +14,9 @@ Press Ctrl+\` to show the terminal panel. If it has no terminal yet, a new shell
 project folder. Press Ctrl+\` again to hide the panel. The terminal icon on the right of the
 status bar and View > Terminal Panel do the same.
 
+In a [remote project](remote-development.md) a new terminal is a shell on the far side, in the
+remote folder, opened through `ssh -t` or `docker exec -it`; tasks run there too.
+
 Each terminal is a tab of the panel. Its title is the one the program sets (usually the current
 folder or command), or a name you give it with Rename… in its context menu. Typing `exit` in a
 shell closes its tab. When a program ends with an error, or a task ends, the tab stays open with
@@ -35,6 +38,7 @@ context menus of the editor, the tabs, the file tree and the previews, and in th
 | Shift+PageUp, Shift+PageDown | Shift+PageUp, Shift+PageDown | Scroll back and forward by a screen |
 | Alt+Shift+T | Alt+Shift+T | Run a task |
 | Cmd+click | Ctrl+click | Open a file or a web address under the pointer |
+| Cmd+F | Ctrl+Shift+F | Find in the output (see below) |
 
 Every other key goes to the program in the terminal. On macOS, keys with Command go to Wye
 instead, so the usual Wye shortcuts keep working there. On Linux, Control keys go to the program,
@@ -52,9 +56,36 @@ except the ones in the table.
   browser. On a path such as `src/a.c:12:3` it opens the file at that line and column. Relative
   paths are taken from the folder the terminal was started in, not the shell's current folder.
 
+### Finding in the output
+
+Cmd+F (Ctrl+Shift+F on Linux; Edit > Find, or Find in the terminal's context menu) opens the
+find bar over the terminal. It searches the screen and the whole scrollback as you type. The
+bar has no replace field there. A selection of one line becomes the query.
+
+- Every match is highlighted; the chosen one is stronger, and the bar shows its number and the
+  count (`3/7`).
+- The newest match, nearest the end of the output, is chosen first, and the view scrolls to it.
+- Enter (or Cmd+G) goes to the next match down, Shift+Enter (or Cmd+Shift+G) to the one above,
+  wrapping around at either end.
+- The bar's options work as in the editor: Alt+Cmd+C matches case, Alt+Cmd+W whole words,
+  Alt+Cmd+R takes the query as a regular expression (see [Editing](editing.md)). Without the
+  case option, only ASCII letters are matched without regard to case.
+- A match can run across rows the terminal wrapped, but never across a real line break.
+- The matches follow new output: they are found again once the output stops arriving.
+- Escape in the find field closes the bar. At most 10,000 matches are shown.
+
+### Resizing
+
+When the terminal gets narrower or wider, its lines are laid out again for the new width
+(reflow): a line the terminal had wrapped becomes one row again when there is room, and a long
+line is cut again at the new edge, in the scrollback as well. The cursor stays on the character
+it was on. Lines that ended with a real line break stay separate. A full-screen program (vi,
+htop) gets the new size and draws its screen again; what it showed is only cut or extended. A
+selection is cleared, and the view goes back to the end of the output.
+
 ### Context menu
 
-Right-click in a terminal for Copy, Paste, Clear, New Terminal, Rename… and Close.
+Right-click in a terminal for Copy, Paste, Find, Clear, New Terminal, Rename… and Close.
 
 ### Actions
 
@@ -69,10 +100,18 @@ Right-click in a terminal for Copy, Paste, Clear, New Terminal, Rename… and Cl
 | `terminal-rename` | | Terminal menu: Rename… | Names the terminal; an empty name gives back the program's title |
 | `terminal-page-up` | Shift+PageUp in a terminal | | Scrolls back a screen |
 | `terminal-page-down` | Shift+PageDown in a terminal | | Scrolls forward a screen |
+| `find` | Cmd+F (Linux, in a terminal: Ctrl+Shift+F) | Edit > Find; terminal menu: Find | Finds in the output of the terminal in front |
+| `find-next`, `find-previous` | Cmd+G, Cmd+Shift+G; Enter, Shift+Enter in the bar | | The next match down, or up |
 | `close-tab` | Cmd+W (Linux, in a terminal: Ctrl+Shift+W) | Terminal menu: Close | Closes the terminal and ends what runs in it |
 | `spawn-task` | Alt+Shift+T | Run > Spawn Task… | Chooses a task, or types a command, to run |
 | `run-last-task` | Alt+Cmd+R | Run > Run Last Task Again | Runs the last task again |
 | `edit-tasks` | | Run > Edit Project Tasks | Opens the project's `tasks.json` |
+| `run-at-cursor` | Ctrl+Shift+R in the editor | Run > Run at Cursor; editor menu | Runs what the ▶ of the cursor's line stands for (see below) |
+| `debug-at-cursor` | Alt+F5 in the editor | Run > Debug at Cursor; editor menu | Debugs it, when it can be debugged |
+| `test-run-again` | | Run > Run Last Tests Again | Runs the last test run again |
+| `test-run-failed` | | Run > Run Failed Tests Again | Runs only the tests that failed in the last run |
+| `test-results` | | Run > Test Results… | Lists the results of the last run; choosing one goes to the test |
+| `test-show-failures` | | Run > Show Test Failures | Opens the failures of the last run again |
 
 ### The shell and its environment
 
@@ -110,7 +149,9 @@ Tasks are read from two files, each time the list opens:
    every project.
 
 The project's tasks come first in the list. When both files have a task with the same label,
-the project's one runs.
+the list shows both, each with its command, and the one you choose runs. Text you type and run
+with Enter is a command: it runs one of your own tasks when it is the label of one, and never a
+project's task of that name.
 
 The file is a JSON list. Comments and trailing commas are allowed.
 
@@ -161,15 +202,57 @@ only repeats what you chose in the current session.
 
 ## Run buttons in the gutter
 
-Some files show a ▶ in the gutter, beside a line that can be run. Clicking it runs the command in
-a new terminal tab, from the file's folder.
+Some files show a ▶ in the gutter, beside a line that can be run: a test, a group of tests, a
+program's entry point, a Makefile target. Clicking it runs the command in a terminal tab of the
+dock, from the file's folder. With the cursor on such a line, Ctrl+Shift+R (Run > Run at
+Cursor, or the editor's context menu) does the same from the keyboard, and Alt+F5 (Run > Debug
+at Cursor) starts the debugger on it instead, where that is possible.
 
-| File | Where the ▶ is | What runs |
-| --- | --- | --- |
-| Makefile | Each target, except special targets (starting with `.`), pattern rules (with `%`) and targets made of variables | `make TARGET`, or `make -f FILE TARGET` when the file is not named `Makefile`, `makefile` or `GNUmakefile` |
-| LaTeX | The `\documentclass` line | `latexmk -pdf -interaction=nonstopmode -halt-on-error FILE` |
+| File | Where the ▶ is | What runs | Results | Debug |
+| --- | --- | --- | --- | --- |
+| Python | Functions named `test…` at the top of a module, `Test…` classes and their `test…` methods (decorated or not); `if __name__ == "__main__":` | `python3 -m pytest FILE::NAME` (`FILE::CLASS::NAME` for a method), with a JUnit report; `python3 FILE` for the entry point | Yes, JUnit XML | With debugpy: pytest on that test, or the script |
+| Rust | Functions with `#[test]` or an attribute ending in `test` (`#[tokio::test]`); a module after `#[cfg(test)]`; `fn main` at the top of a file | `cargo test NAME`, `cargo test MODULE::`, `cargo run` | Yes, from cargo test's output | No |
+| Go | `func TestX`, `func BenchmarkX`, `func main` | `go test -v -run '^TestX$' .`, `go test -run '^$' -bench '^BenchmarkX$' .`, `go run .` | Yes, from `go test -v`'s output | No |
+| Makefile | Each target, except special targets (starting with `.`), pattern rules (with `%`) and targets made of variables | `make TARGET`, or `make -f FILE TARGET` when the file is not named `Makefile`, `makefile` or `GNUmakefile` | No | No |
+| LaTeX | The `\documentclass` line | `latexmk -pdf -interaction=nonstopmode -halt-on-error FILE` | No | No |
 
-A language added by an extension can bring its own `runnables.scm` query with run commands (see
+The test runners themselves (pytest, cargo, go) are not part of Wye: they must be installed and
+on the `PATH` of the shell. `cargo test NAME` runs every test whose path contains NAME, as cargo
+does.
+
+### Test results
+
+A run that reports results (a test, not a program) is watched until it ends. The keyboard stays
+in the editor; the run's terminal tab shows in the dock. Then:
+
+- The status bar says how it went: "tests: 3 passed, 1 failed, 0 skipped", or "tests: no
+  results (exit code N)" when the runner reported nothing (it is not installed, or the file
+  does not build).
+- The ▶ of each test in the run turns green when it passed and red when it failed (a class or
+  module is red when one of its tests failed). They go back to gray when a new run starts.
+- When something failed, a "Test Failures" tab opens with the lines of each failure and its
+  message after the line. The place is the one the runner names (an assertion's line, from Rust
+  and Go), else the test's own line. Alt+Enter in it opens the file there (see
+  [Search](search.md)).
+- Run > Test Results… lists every result, failures first, with the first line of its message
+  or its duration; choosing one moves the cursor to the test.
+- Run > Run Failed Tests Again runs, one after the other in one terminal, the ▶ commands of the
+  tests that failed, found by their names in the files of the run. Run > Run Last Tests Again
+  repeats the last run as it was.
+
+Only the last run is kept. pytest writes its JUnit report to a temporary file (`--junitxml`),
+which Wye reads and removes when the run ends.
+
+### Debugging from the gutter
+
+Debug at Cursor uses the ▶'s debug configuration, as if it were one of `.wye/debug.json` (see
+[Debugger](debugger.md)): for Python, `debugpy` running pytest on the test, or the script, from
+the file's folder. Rust and Go have none built in: use a configuration of your own there.
+
+### Your own
+
+A language added by an extension, or a grammar of your own, can bring its own `runnables.scm`
+query, with run commands, a results format and a debug configuration (see
 [extensions.md](extensions.md) and [languages.md](languages.md)). The `WYE_` variables are not
 set for these commands.
 

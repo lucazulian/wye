@@ -50,6 +50,7 @@ struct Predict {
     Tab *tab;
     bool visible, ghost;
     u32 start, end, cursor;
+    usize edits; // of the tab's text when the change was read: the offsets hold for that text
     char *text;
     Tab *inlay_tab;
     u32 inlay_at;
@@ -409,6 +410,7 @@ static bool refresh_shown(App *app, Tab *t, const PredictDoc *doc) {
         drop_inlay(app);
         return was;
     }
+    p->edits = buf_text_edit_count(doc->buf);
     bool same = was && p->tab == t && p->start == shown.start && p->end == shown.end && p->text &&
                 strlen(p->text) == shown.text.len &&
                 !memcmp(p->text, shown.text.ptr, shown.text.len);
@@ -502,7 +504,9 @@ bool predict_enabled(App *app) {
 
 bool predict_visible(App *app) {
     Predict *p = app->predict;
-    return p && p->visible && tab_alive(app, p->tab) && app_text_tab(app) == p->tab;
+    if (!p || !p->visible || !tab_alive(app, p->tab) || app_text_tab(app) != p->tab) return false;
+    // An edit of this frame, before the engine was asked again: the change is of another text.
+    return p->tab->kind == TAB_TEXT && buf_text_edit_count(p->tab->od->doc->buf) == p->edits;
 }
 
 const char *predict_status_text(App *app, bool narrow, int *tone) {

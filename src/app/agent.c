@@ -830,6 +830,23 @@ static const Transcript *slot_transcript(const Slot *s) {
     return s->thread ? ai_agent_transcript(s->thread) : NULL;
 }
 
+usize agent_memory(App *app) {
+    Agent *a = app->agent;
+    if (!a) return 0;
+    usize n = sizeof *a + (a->rows_arena ? arena_used(a->rows_arena) : 0) +
+              a->rows.cap * sizeof *a->rows.items + a->laid.cap * sizeof *a->laid.items;
+    if (!a->slots.len) {
+        const Transcript *t = transcript(a);
+        return n + (t ? transcript_memory(t) : 0);
+    }
+    for (u32 k = 0; k < a->slots.len; k++) {
+        Slot s = slot_at(a, k);
+        const Transcript *t = slot_transcript(&s);
+        n += sizeof s + (t ? transcript_memory(t) : 0);
+    }
+    return n;
+}
+
 static bool slot_busy(const Slot *s) {
     if (s->chosen >= 0) return s->acp && acp_state(s->acp) == ACP_WORKING;
     return s->thread && ai_agent_busy(s->thread);
@@ -842,23 +859,9 @@ static bool slot_asking(const Slot *s) {
 }
 
 // What a thread is called: the start of its first message, or what it talks to.
-static void slot_title(const Agent *a, const Slot *s, char *out, usize cap) {
-    if (s->name[0]) {
-        snprintf(out, cap, "%s", s->name);
-        return;
-    }
-    const Transcript *t = slot_transcript(s);
-    for (usize i = 0; t && i < t->notes.len; i++) {
-        const Note *n = &t->notes.items[i];
-        if (n->kind != NOTE_USER || !n->text.len) continue;
-        usize len = 0, max = MIN(cap - 1, 28);
-        while (len < n->text.len && len < max && n->text.items[len] != '\n') len++;
-        while (len < n->text.len && len > 0 && !utf8_is_boundary(n->text.items[len])) len--;
-        snprintf(out, cap, "%.*s%s", (int)len, (const char *)n->text.items,
-                 len < n->text.len && n->text.items[len] != '\n' ? "\xe2\x80\xa6" : "");
-        return;
-    }
-    snprintf(out, cap, "New Thread");
+// The same as the list of closed threads gives it (thread_title).
+static void slot_title(const Slot *s, char *out, usize cap) {
+    thread_title(str_from_cstr(s->name), slot_transcript(s), out, cap);
 }
 
 // What a thread is doing, as its marks show it. A thread that asks is also at
@@ -1212,7 +1215,7 @@ static void threads_list_open(App *app) {
             if (state_rank(st) != rank) continue;
             PickItem item = {.ref = (u32)g_listed.len};
             char title[96];
-            slot_title(a, &s, title, sizeof title);
+            slot_title(&s, title, sizeof title);
             snprintf(item.label, sizeof item.label, "%s%s", title,
                      k == a->current ? "  \xe2\x9c\x93" : "");
             snprintf(item.detail, sizeof item.detail, "%s%s%s%s%s", thread_state_name(st),
@@ -1304,10 +1307,17 @@ static bool next_attention(App *app) {
     return false;
 }
 
+static char g_delete_id[40]; // the thread "Delete" was asked about
+
 static void delete_answered(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Agent *a = app->agent;
     if (item->ref != 0) return;
+    // Another thread came to the front while the question was open: that one was not asked about.
+    if (strcmp(a->meta.id, g_delete_id) != 0) {
+        app_set_status(app, "the thread in front changed: nothing was deleted");
+        return;
+    }
     if (a->threads_dir) thread_delete(a->threads_dir, a->meta.id);
     a->meta.saved = 0;
     a->meta.id[0] = 0; // nothing is written for it any more
@@ -1431,7 +1441,7 @@ static void thread_scan(App *app, ThreadMeta *m) {
     memcpy(j->id, m->id, sizeof j->id);
     j->root = strdup(m->root);
     m->scanning = true;
-    pool_submit(app->pool, thread_scan_work, j);
+    pool_submit_named(app->pool, "Agent", thread_scan_work, j);
 }
 
 typedef struct WorktreeJob {
@@ -1537,16 +1547,18 @@ static void worktree_made(void *arg) {
         app->dirty = true;
         return;
     }
+    // Before the folder is written: an environment made while there was none borrows the
+    // project's own, which is not this thread's to free.
+    bool owned_root = m->root[0] != 0;
     snprintf(m->root, sizeof m->root, "%s", j->folder);
     snprintf(m->worktree, sizeof m->worktree, "%s", j->path);
     memcpy(m->branch, j->branch, sizeof m->branch);
     memcpy(m->base, j->base, sizeof m->base);
-    // Its tools were not given anything yet: no agent of it has started.
     project_snapshot_free(m->project);
     m->project = j->snap;
     j->snap = NULL;
     if (m->env) {
-        if (m->root[0] && m->env->root) free((char *)m->env->root);
+        if (owned_root) free((char *)m->env->root);
         m->env->root = strdup(m->root);
         m->env->project = m->project;
     }
@@ -1600,7 +1612,7 @@ static void worktree_named(App *app, const PickItem *item, Str text) {
     scratch_end(scratch);
     j->trusted = config_is_trusted(str_from_cstr(app->root));
     slot_load(app, k);
-    pool_submit(app->pool, worktree_work, j);
+    pool_submit_named(app->pool, "Agent", worktree_work, j);
     app_show_side(app, SIDE_AGENT);
     app->focus = FOCUS_AGENT;
     app_set_status(app, "making a worktree for the thread...");
@@ -1667,7 +1679,7 @@ static void worktree_cleanup(App *app, const ThreadMeta *m) {
     j->path = strdup(path);
     j->base = strdup(m->base);
     j->branch = strdup(m->branch);
-    pool_submit(app->pool, remove_work, j);
+    pool_submit_named(app->pool, "Agent", remove_work, j);
 }
 
 static void open_worktree_window(App *app) {
@@ -1726,7 +1738,7 @@ static void draw_asking(App *app, f32 cx, f32 cy, f32 size, Color under) {
 // before it.
 static void tab_label(const Agent *a, u32 k, char *out, usize cap) {
     Slot s = slot_at(a, k);
-    slot_title(a, &s, out, cap);
+    slot_title(&s, out, cap);
 }
 
 static f32 tab_mark_width(App *app, const Agent *a, u32 k) {
@@ -1907,7 +1919,7 @@ static void slot_rename(App *app) {
     Agent *a = app->agent;
     Slot s = live(a);
     char title[96];
-    slot_title(a, &s, title, sizeof title);
+    slot_title(&s, title, sizeof title);
     picker_open(app, PICK_INPUT, "Rename thread (empty: from its first message)", renamed);
     if (a->thread_name[0]) editor_insert(app->picker.query, str_from_cstr(title));
 }
@@ -1943,7 +1955,7 @@ static void run_notify_command(App *app, const Slot *s, const char *event) {
     if (!a->notify_command) return;
     ArenaMark scratch = scratch_begin(NULL);
     char title[96];
-    slot_title(a, s, title, sizeof title);
+    slot_title(s, title, sizeof title);
     const char *keys[] = {"{event}", "{title}", "{thread}", "{project}"};
     const char *values[] = {event, title, s->meta.id, app->root};
     u32 n = 0;
@@ -2005,7 +2017,7 @@ static void notify_tick(App *app) {
             window_beep(app->window);
         if (!a->config.notify || !away) continue;
         char title[96], body[260];
-        slot_title(a, &s, title, sizeof title);
+        slot_title(&s, title, sizeof title);
         const Transcript *t = slot_transcript(&s);
         const Note *last = t && t->notes.len ? &t->notes.items[t->notes.len - 1] : NULL;
         if (notice == AI_NOTICE_ASKING) {
@@ -2149,7 +2161,7 @@ static void send(App *app) {
         if (was_busy || !waiting_count(a))
             app_set_status(app, was_busy ? "the agent is still working; Stop ends its turn"
                                          : "write something to send first");
-        else if (!(a->chosen >= 0 ? acp_resume(a->acp) : ai_agent_resume(a->thread)))
+        else if (!(a->chosen >= 0 ? a->acp && acp_resume(a->acp) : ai_agent_resume(a->thread)))
             app_set_status(app, "%s cannot be asked now", agent_name(a));
         else
             a->follow = true;
@@ -2288,7 +2300,9 @@ static void queue_send_now(App *app, int which) {
     Agent *a = app->agent;
     u32 index;
     if (!queue_pick(app, which, true, &index)) return;
-    if (!(a->chosen >= 0 ? acp_send_now(a->acp, index) : ai_agent_send_now(a->thread, index)))
+    // A thread restored with its queue has no agent running yet.
+    if (!(a->chosen >= 0 ? a->acp && acp_send_now(a->acp, index)
+                         : ai_agent_send_now(a->thread, index)))
         app_set_status(app, "%s cannot be asked now", agent_name(a));
     else
         a->follow = true;
@@ -2443,6 +2457,56 @@ static void choose_option(App *app, u32 which) {
     char title[96];
     snprintf(title, sizeof title, "%s of %s", o->name, agent_name(a));
     picker_open_list(app, title, chosen);
+}
+
+// One of the agent's own options is used: "on" and "off" flip at once, and
+// the others open their list.
+static int toggle_on(const AcpOption *o);
+
+static void use_option(App *app, u32 which) {
+    Agent *a = app->agent;
+    u32 count = 0;
+    const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+    if (!opts || which >= count) return;
+    const AcpOption *o = &opts[which];
+    int on = toggle_on(o);
+    if (on < 0) {
+        choose_option(app, which);
+        return;
+    }
+    u32 to = o->choices.current == on ? 1 - (u32)on : (u32)on;
+    if (!acp_set_option(a->acp, o->id, o->choices.items[to].value))
+        app_set_status(app, "%s cannot change that now", agent_name(a));
+}
+
+static void option_picked(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->label[0]) use_option(app, item->ref);
+}
+
+// Every option of the agent in use, each with what it is set to: the way to them without
+// the mouse.
+static void pick_option(App *app) {
+    Agent *a = app->agent;
+    u32 count = 0;
+    const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+    if (!opts || !count) {
+        app_set_status(app, "%s has no options of its own", agent_name(a));
+        return;
+    }
+    array_clear(&app->picker.all);
+    for (u32 i = 0; i < count; i++) {
+        const AcpOption *o = &opts[i];
+        PickItem item = {.ref = i};
+        snprintf(item.label, sizeof item.label, "%s", o->name);
+        if (o->choices.current >= 0 && (u32)o->choices.current < o->choices.count)
+            snprintf(item.detail, sizeof item.detail, "%s",
+                     o->choices.items[o->choices.current].name);
+        array_push(&app->picker.all, item);
+    }
+    char title[96];
+    snprintf(title, sizeof title, "Options of %s", agent_name(a));
+    picker_open_list(app, title, option_picked);
 }
 
 // What = CHOOSE_ALL: the agent's models, Wye's, the other agents. CHOOSE_MODEL: the
@@ -3021,7 +3085,8 @@ void agent_tick(App *app) {
     a->env.project = app->project;
     for (u32 i = 0; i < a->server_count; i++) mcp_poll(a->servers[i]);
     if (a->thread) ai_agent_poll(a->thread);
-    if (a->chosen >= 0 && !a->acp && a->externals.items[a->chosen].installer) {
+    // Not while its worktree is being made: it would start in the project's folder.
+    if (a->chosen >= 0 && !a->acp && !a->meta.making && a->externals.items[a->chosen].installer) {
         char before[96];
         snprintf(before, sizeof before, "%s", a->externals.items[a->chosen].progress);
         start_external(app);
@@ -4518,7 +4583,7 @@ void agent_panel_click(App *app, const Event *ev) {
     } else if (rect_contains(a->stop_button, x, y)) {
         act_agent(app, AGENT_STOP, 0);
     } else if (chip_close_at(a, x, y) >= 0) {
-        attached_remove(a, (usize)chip_close_at(a, x, y));
+        act_agent(app, AGENT_REMOVE_ATTACHMENT, chip_close_at(a, x, y) + 1);
     } else if (rect_contains(a->attach_button, x, y)) {
         app_run_action(app, "agent-add-file");
     } else if (rect_contains(a->chooser, x, y)) {
@@ -4528,18 +4593,7 @@ void agent_panel_click(App *app, const Event *ev) {
     } else if (rect_contains(a->mode_button, x, y)) {
         act_agent(app, AGENT_PERMISSION_MODE, 0);
     } else if (option_at(a, x, y) >= 0) {
-        u32 which = (u32)option_at(a, x, y), count = 0;
-        const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
-        int on = opts && which < count ? toggle_on(&opts[which]) : -1;
-        if (on >= 0) {
-            // Flipped at once, as Zed's toggles.
-            const AcpOption *o = &opts[which];
-            u32 to = o->choices.current == on ? 1 - (u32)on : (u32)on;
-            if (!acp_set_option(a->acp, o->id, o->choices.items[to].value))
-                app_set_status(app, "%s cannot change that now", agent_name(a));
-        } else {
-            choose_option(app, which);
-        }
+        act_agent(app, AGENT_OPTIONS, option_at(a, x, y) + 1);
     } else if (ev->button == 1 && rect_contains(a->edit_button, x, y)) {
         act_agent(app, AGENT_EDIT_MESSAGE, (int)a->edit_note + 1);
     } else if (rect_contains(a->review, x, y)) {
@@ -4585,6 +4639,8 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Delete Thread...", "agent-delete-thread"},
         {"Stop", "agent-stop"},
         {"Choose Model or Agent...", "agent-choose-model"},
+        {"Agent Options...", "agent-options"},
+        {"Remove Last Attachment", "agent-remove-attachment"},
         {"Permission Mode...", "agent-permission-mode"},
         {"Plan Mode On/Off", "agent-toggle-plan-mode"},
         {"-", ""},
@@ -4714,8 +4770,9 @@ void act_agent(App *app, int what, int b) {
         static const char *const choices[] = {"Delete", "Keep"};
         char title[160], name[96];
         Slot s = live(a);
-        slot_title(a, &s, name, sizeof name);
+        slot_title(&s, name, sizeof name);
         snprintf(title, sizeof title, "Delete the thread \"%s\"? Its conversation is lost.", name);
+        snprintf(g_delete_id, sizeof g_delete_id, "%s", a->meta.id);
         app_ask(app, title, choices, 2, delete_answered);
         break;
     }
@@ -4785,6 +4842,22 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_CHOOSE:
         choose(app);
+        break;
+    case AGENT_REMOVE_ATTACHMENT:
+        // b: which one, counted from 1; without it, the last one added.
+        if (!a->attached.len)
+            app_set_status(app, "nothing is attached to the next message");
+        else if (b <= 0 || (usize)b > a->attached.len)
+            attached_remove(a, a->attached.len - 1);
+        else
+            attached_remove(a, (usize)b - 1);
+        break;
+    case AGENT_OPTIONS:
+        // b: which one, counted from 1; without it, a list of them all.
+        if (b > 0)
+            use_option(app, (u32)b - 1);
+        else
+            pick_option(app);
         break;
     default:
         break;
@@ -4926,6 +4999,11 @@ bool agent_add_file(App *app, const char *path) {
 
 // --- queries, for tests and scripts -------------------------------------------------------------
 
+bool agent_starting(App *app) {
+    Agent *a = app->agent;
+    return a && a->acp && acp_state(a->acp) == ACP_STARTING;
+}
+
 bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error) {
     Agent *a = app->agent;
 #define IS(literal) str_eq(name, S(literal))
@@ -4958,7 +5036,7 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         *out = str_fmt(arena, "%zu", a->slots.len);
     } else if (IS("agent.thread")) {
         char title[96];
-        slot_title(a, &s, title, sizeof title);
+        slot_title(&s, title, sizeof title);
         *out = str_dup(arena, str_from_cstr(title));
     } else if (IS("agent.state")) {
         *out = str_dup(arena, str_from_cstr(thread_state_name(slot_state(&s))));
@@ -4991,6 +5069,12 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
                                             t->notes.items[i].text.len});
                 break;
             }
+    } else if (IS("agent.attached")) {
+        Str list = S("");
+        for (usize i = 0; i < a->attached.len; i++)
+            list = str_fmt(arena, "%.*s%s%s", STR_ARG(list), i ? "," : "",
+                           a->attached.items[i].name ? a->attached.items[i].name : "");
+        *out = list;
     } else if (IS("agent.images")) {
         // The pictures drawn in the conversation shown, as of its last frame.
         Str list = S("");
@@ -5059,7 +5143,7 @@ Str agent_threads_json(App *app, Arena *arena) {
     for (u32 k = 0; k < a->slots.len; k++) {
         Slot s = slot_at(a, k);
         char title[96];
-        slot_title(a, &s, title, sizeof title);
+        slot_title(&s, title, sizeof title);
         json_begin_object(&w);
         json_key(&w, "id");
         json_write_str(&w, str_from_cstr(s.meta.id));
@@ -5140,7 +5224,10 @@ bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
     }
     // An external agent that has not started is started as the thread shown.
     Slot peek = slot_at(a, (u32)k);
-    if (peek.chosen >= 0 && !peek.acp) slot_switch(app, (u32)k);
+    if (peek.chosen >= 0 && !peek.acp) {
+        slot_switch(app, (u32)k);
+        m = meta_at(a, (u32)k); // the thread shown keeps its own elsewhere
+    }
     bool current = (u32)k == a->current;
     Slot *s = current ? NULL : &a->slots.items[k];
     int chosen = current ? a->chosen : s->chosen;

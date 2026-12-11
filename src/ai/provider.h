@@ -44,6 +44,9 @@ void ai_config_default(AiConfig *c);
 // Applies the "ai" object of the settings (may be NULL), then reads the key
 // from the environment. A key written in the settings is ignored.
 void ai_config_load(AiConfig *c, const JsonValue *ai);
+// Writes the members of "ai" that the configuration holds, in the form ai_config_load reads.
+// Never the key: it has no place in a file.
+void ai_config_write(JsonWriter *w, const AiConfig *c);
 void ai_config_free(AiConfig *c);
 // Whether requests can be made: a hosted provider needs a key.
 bool ai_config_usable(const AiConfig *c);
