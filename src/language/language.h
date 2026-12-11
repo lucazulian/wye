@@ -43,7 +43,9 @@
     X(emphasis)          \
     X(strong)            \
     X(link)              \
-    X(literal)
+    X(literal)           \
+    X(inserted)          \
+    X(deleted)
 // clang-format on
 
 typedef enum SyntaxStyle {

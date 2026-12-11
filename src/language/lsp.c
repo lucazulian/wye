@@ -47,6 +47,23 @@ typedef struct ServerConfig {
 #define K_XML_SETTINGS "{\"xml\":{\"downloadExternalResources\":{\"enabled\":false}}}"
 #define K_XML_OPTIONS "{\"settings\":" K_XML_SETTINGS "}"
 
+const char *lsp_language_id(const char *language, const char *path) {
+    static const struct {
+        const char *language, *id;
+    } k_ids[] = {
+        {"bash", "shellscript"},    {"ocaml_interface", "ocaml.interface"},
+        {"lean", "lean4"},          {"gomod", "go.mod"},
+        {"tsx", "typescriptreact"}, {"objc", "objective-c"},
+        {"arduino", "cpp"},
+    };
+    // terraform-ls reads variable definitions apart from modules.
+    if (!strcmp(language, "terraform") && str_ends_with(str_from_cstr(path), S(".tfvars")))
+        return "terraform-vars";
+    for (usize i = 0; i < ARRAY_LEN(k_ids); i++)
+        if (!strcmp(language, k_ids[i].language)) return k_ids[i].id;
+    return language;
+}
+
 static const struct {
     const char *language, *recipe;
     bool runs_code;
@@ -55,8 +72,26 @@ static const struct {
 } k_default_servers[] = {
     {"c", "clangd", false, NULL, NULL},
     {"cpp", "clangd", false, NULL, NULL},
+    {"arduino", "clangd", false, NULL, NULL},
     {"rust", "rust-analyzer", true, NULL, NULL},
     {"python", "pyright", false, NULL, NULL},
+    {"php", "intelephense", false, NULL, NULL},
+    {"objc", "clangd", false, NULL, NULL},
+    // Gradle, Maven, MSBuild, SwiftPM and nimsuggest run the project's build scripts.
+    {"java", "jdtls", true, NULL, NULL},
+    {"kotlin", "kotlin-lsp", true, NULL, NULL},
+    {"csharp", "csharp-ls", true, NULL, NULL},
+    {"fsharp", "fsautocomplete", true, NULL, NULL},
+    {"swift", "sourcekit-lsp", true, NULL, NULL},
+    {"nim", "nimlangserver", true, NULL, NULL},
+    {"elm", "elm-language-server", false, NULL, NULL},
+    {"ada", "ada_language_server", false, NULL, NULL},
+    // Metals imports the build (sbt, Mill), terraform-ls runs terraform and its providers,
+    // and a GraphQL configuration can be a JavaScript or TypeScript file.
+    {"scala", "metals", true, NULL, NULL},
+    {"terraform", "terraform-ls", true, NULL, NULL},
+    {"graphql", "graphql-lsp", true, NULL, NULL},
+    {"openscad", "openscad-lsp", false, NULL, NULL},
     {"typescript", "typescript", false, NULL, NULL},
     {"javascript", "typescript", false, NULL, NULL},
     {"tsx", "typescript", false, NULL, NULL},
@@ -75,6 +110,8 @@ static const struct {
     // nil runs `nix flake archive`, which fetches the inputs a flake names.
     {"nix", "nil", true, NULL, NULL},
     {"gleam", "gleam", true, NULL, NULL},
+    // Its diagnostics come from running the assembler or compiler the project names.
+    {"asm", "asm-lsp", true, NULL, NULL},
     {"r", "r-languageserver", true, NULL, NULL}, // R runs the project's .Rprofile
     {"roc", "roc_language_server", true, NULL, NULL},
     {"ruby", "ruby-lsp", true, NULL, NULL},
@@ -358,14 +395,7 @@ static void doc_send_open(LspDoc *doc) {
     message_begin(&m, "textDocument/didOpen", 0);
     json_begin_object(&m.w);
     begin_text_document(&m.w, doc);
-    // Some languages go by another name in the protocol.
-    const char *id = doc->language;
-    if (!strcmp(id, "bash")) id = "shellscript";
-    if (!strcmp(id, "ocaml_interface")) id = "ocaml.interface";
-    if (!strcmp(id, "lean")) id = "lean4";
-    if (!strcmp(id, "gomod")) id = "go.mod";
-    if (!strcmp(id, "tsx")) id = "typescriptreact";
-    write_member(&m.w, "languageId", id);
+    write_member(&m.w, "languageId", lsp_language_id(doc->language, doc->path));
     json_key(&m.w, "version");
     json_write_int(&m.w, doc->version);
     json_key(&m.w, "text");

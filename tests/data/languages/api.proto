@@ -1,0 +1,23 @@
+syntax = "proto3";
+
+package demo.v1;
+
+import "google/protobuf/empty.proto";
+
+// A user.
+message User {
+  string name = 1;
+  repeated int32 ids = 2;
+  oneof contact {
+    string email = 3;
+  }
+}
+
+enum Role {
+  ROLE_UNSPECIFIED = 0;
+  ROLE_ADMIN = 1;
+}
+
+service Users {
+  rpc Get(User) returns (User);
+}

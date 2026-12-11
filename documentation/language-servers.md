@@ -112,10 +112,23 @@ Each language has at most one server. The keys are the language names used in th
 
 | Language (settings name) | Server | How Wye gets it | Waits for trust |
 | --- | --- | --- | --- |
-| C, C++ (`c`, `cpp`) | clangd | Download from GitHub; not on Linux on ARM, use the package manager there | No |
+| C, C++, Objective-C, Arduino (`c`, `cpp`, `objc`, `arduino`) | clangd | Download from GitHub; not on Linux on ARM, use the package manager there | No |
 | Rust (`rust`) | rust-analyzer | Download from GitHub | Yes |
 | Python (`python`) | pyright | npm | No |
+| Java (`java`) | Eclipse JDT Language Server, as `jdtls` | Not downloaded: `brew install jdtls`, or your system's package | Yes |
+| Kotlin (`kotlin`) | JetBrains' kotlin-lsp, run as `kotlin-lsp --stdio` | Not downloaded: `brew install JetBrains/utils/kotlin-lsp`, or from its releases | Yes |
+| C# (`csharp`) | csharp-ls | Not downloaded: `dotnet tool install --global csharp-ls` | Yes |
+| F# (`fsharp`) | FsAutoComplete | Not downloaded: `dotnet tool install --global fsautocomplete` | Yes |
+| Swift (`swift`) | sourcekit-lsp | Comes with Swift (Xcode on macOS) | Yes |
+| Nim (`nim`) | nimlangserver | Not downloaded: `nimble install nimlangserver` | Yes |
+| OpenSCAD (`openscad`) | openscad-lsp, run as `openscad-lsp --stdio` | Not downloaded: `cargo install openscad-lsp` | No |
+| Scala (`scala`) | Metals | Not downloaded: `cs install metals` (Coursier) | Yes |
+| Elm (`elm`) | elm-language-server; needs `elm` on the `PATH` | npm | No |
+| Ada (`ada`) | Ada Language Server, as `ada_language_server` | Not downloaded: with Alire, or from AdaCore's releases | No |
+| PHP (`php`) | Intelephense: free to use, not open source; its premium features ask for a licence key | npm | No |
 | TypeScript, TSX, JavaScript (`typescript`, `tsx`, `javascript`) | The server built into TypeScript 7 (`tsc --lsp`) | npm | No |
+| GraphQL (`graphql`) | graphql-language-service-cli, run as `graphql-lsp server -m stream`; it needs a GraphQL configuration (`graphql.config.yml`, `.graphqlrc`...) naming the schema | npm | Yes: the configuration can be a JavaScript or TypeScript file |
+| Terraform (`terraform`) | terraform-ls, run as `terraform-ls serve`; `terraform` on the `PATH` for providers' schemas | Not downloaded: `brew install hashicorp/tap/terraform-ls`, or from HashiCorp's releases | Yes: it runs `terraform` |
 | Bash (`bash`) | bash-language-server | npm | No |
 | AWK (`awk`) | awk-language-server | npm | No |
 | Elixir (`elixir`) | Expert, the official server | Download from GitHub; needs Elixir installed | Yes |
@@ -128,6 +141,7 @@ Each language has at most one server. The keys are the language names used in th
 | Racket (`racket`) | racket-langserver, run as `racket -l racket-langserver` | Not downloaded: install Racket, then `raco pkg install racket-langserver` | Yes |
 | Nix (`nix`) | nil | Not downloaded: `nix profile install nixpkgs#nil` | Yes |
 | Gleam (`gleam`) | `gleam lsp` | Comes with Gleam | Yes |
+| Assembly (`asm`) | asm-lsp | Not downloaded: `cargo install asm-lsp` | Yes |
 | R (`r`) | languageserver | Not downloaded: in R, `install.packages("languageserver")` | Yes |
 | Roc (`roc`) | roc_language_server | Comes with Roc | Yes |
 | Ruby (`ruby`) | ruby-lsp | Not downloaded: `gem install ruby-lsp` | Yes |
@@ -140,6 +154,7 @@ Each language has at most one server. The keys are the language names used in th
 | HTML (`html`) | `vscode-html-language-server` | npm | No |
 | JSON (`json`, `jsonc`) | `vscode-json-language-server` | npm | No |
 | JSON Lines (`jsonl`) | None: JSON's server would report every line after the first | | |
+| Julia (`julia`), Protocol Buffers (`proto`), Prolog (`prolog`), INI (`ini`), `.env` (`dotenv`), diff (`diff`), commit messages (`gitcommit`), CSV (`csv`, `tsv`), HCL (`hcl`), STL (`stl`), PIO assembly (`pio`), Common Lisp (`commonlisp`), Emacs Lisp (`elisp`), other Lisps (`lisp`) | None built in; one can be set with `command` | | |
 | XML (`xml`) | LemMinX | Download from GitHub (a native program, no Java needed) | No |
 
 A language added by an extension can bring its own server (see [extensions.md](extensions.md));
@@ -211,7 +226,8 @@ How downloads behave:
 
 Set the environment variable `WYE_IGNORE_INSTALLED_SERVERS` to skip the copies in `PATH` and use
 the downloaded ones. Servers that come with a language's own tools (Haskell, OCaml, Lean, Gleam,
-R, Roc, Ruby, Zig, Go) are still taken from `PATH`.
+R, Roc, Ruby, Zig, Go, assembly, Java, Kotlin, Scala, C#, F#, Swift, Nim, Ada, Terraform,
+OpenSCAD) are still taken from `PATH`.
 
 ## Settings
 
@@ -285,9 +301,17 @@ where it is and how it is read.
                 },
             ],
         },
-        // A language without a default server (YAML here) gets one only with
-        // "command". It waits until the folder is trusted.
+        // A language without a default server (YAML here, or Julia with LanguageServer.jl:
+        // ["julia", "--startup-file=no", "-e", "using LanguageServer; runserver()"]) gets one
+        // only with "command". It waits until the folder is trusted.
         "yaml": { "command": ["yaml-language-server", "--stdio"] },
+        // Arduino's own server instead of clangd, for sketches: it needs arduino-cli, its
+        // configuration file and the board (FQBN), and runs clangd itself.
+        "arduino": {
+            "command": ["arduino-language-server", "-cli", "arduino-cli", "-cli-config",
+                        "/path/to/arduino-cli.yaml", "-clangd", "clangd",
+                        "-fqbn", "arduino:avr:uno"],
+        },
     },
 }
 ```

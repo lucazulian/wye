@@ -66,6 +66,10 @@ static const Color *syntax_slot(u8 style) {
         return &g_theme.syn_link;
     case SYN_literal:
         return &g_theme.syn_literal;
+    case SYN_inserted:
+        return &g_theme.git_added;
+    case SYN_deleted:
+        return &g_theme.git_deleted;
     default:
         return &g_theme.text;
     }

@@ -534,6 +534,845 @@ TEST(syntax_racket) {
     CHECK_STR(str_from_cstr(set.block_comment[0]), S("#|"));
 }
 
+// Assembly: GNU as for x86-64 and AArch64, Intel syntax, labels, directives, constants.
+TEST(syntax_asm) {
+    Buffer *b = buf_new(1, S("# Exit with a code.\n"
+                             "    .globl _start\n"
+                             "    .section .text\n"
+                             "_start:\n"
+                             "    mov $60, %rax       # exit\n"
+                             "    movq 8(%rsp), %rdi\n"
+                             "    syscall\n"
+                             "/* A block\n"
+                             "   comment. */\n"
+                             ".Lloop:\n"
+                             "    ldr x0, [sp, #16]\n"
+                             "    add x1, x1, #0x1f   // aarch64\n"
+                             "    mov EAX, dword ptr [ebx + 4]\n"
+                             "msg:\n"
+                             "    .asciz \"hi\"\n"
+                             "    .float 1.5\n"
+                             "const SIZE 4 * 8\n"
+                             "label done\n"));
+    const Language *lang = registry_for_path(reg(), S("arch/x86/start.S"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("asm"));
+    CHECK(registry_for_path(reg(), S("boot.s")) == lang);
+    CHECK(registry_for_path(reg(), S("hello.asm")) == lang);
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "# Exit"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, ".globl"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "_start\n"), SYN_variable); // a symbol, not a register
+    CHECK_EQ(style_of(syn, b, "_start:"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "mov $"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "$60"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "%rax"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "# exit"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "8(%rsp)"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "(%rsp)"), SYN_punctuation);
+    CHECK_EQ(style_of(syn, b, "syscall"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "comment. */"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, ".Lloop"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "x0,"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "sp,"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "#16"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "#0x1f"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "// aarch64"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "EAX"), SYN_constant); // upper case too
+    CHECK_EQ(style_of(syn, b, "dword"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "ptr"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "ebx"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "+ 4"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "msg:"), SYN_label);
+    CHECK_EQ(style_of(syn, b, "\"hi\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "1.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "const"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "SIZE"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "* 8"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "label done"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "done"), SYN_label);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 7, &end) && end == 8); // the block comment
+    CHECK(!syntax_fold_at(syn, 3, &end));            // a label opens nothing
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(!syntax_indent_parent(syn, rope_line_end(rope, 4), &row));
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"_start", ".Lloop", "msg", "SIZE", "done"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S("#"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("/*"));
+    CHECK_STR(str_from_cstr(set.block_comment[1]), S("*/"));
+}
+
+// Common Lisp: definitions, lambda lists, loop, format directives, packages.
+TEST(syntax_commonlisp) {
+    Buffer *b = buf_new(1, S(";;; A file.\n"
+                             "(defpackage :demo (:use :cl))\n"
+                             "(in-package :demo)\n"
+                             "#| block |#\n"
+                             "(defun add (a &optional (b 1))\n"
+                             "  \"Adds.\"\n"
+                             "  (let ((s (+ a b)))\n"
+                             "    (format t \"~a~%\" s)))\n"
+                             "(defmacro twice (x) `(progn ,x ,x))\n"
+                             "(defvar *count* 0)\n"
+                             "(defparameter +max+ 10)\n"
+                             "(defclass point () ((x :initarg :x)))\n"
+                             "(defmethod area ((p point)) (loop for i from 1 to 3 collect i))\n"
+                             "(defstruct pair a b)\n"
+                             "(cl:list 'a #\\b nil t 1.5 #'car)\n"));
+    const Language *lang = registry_for_path(reg(), S("src/demo.lisp"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("commonlisp"));
+    CHECK(registry_for_path(reg(), S("demo.asd")) == lang);
+    CHECK(registry_for_path(reg(), S(".sbclrc")) == lang);
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, ";;; A"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "defpackage"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, ":demo"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "in-package"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "#| block"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "defun"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "add ("), SYN_function);
+    CHECK_EQ(style_of(syn, b, "&optional"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "1))"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "\"Adds"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "let"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "+ a"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "format"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "t \""), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "~a"), SYN_escape);
+    CHECK_EQ(style_of(syn, b, "defmacro"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "twice"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "progn"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "defvar"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "*count*"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "point ()"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "loop"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "for i"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "from"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "collect"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "list '"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "#\\b"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "nil"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "1.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "car)"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "("), SYN_punctuation);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 4, &end) && end == 7); // the defun
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 4), &row) && row == 4);
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {":demo", "add",   "twice", "*count*",
+                                  "+max+", "point", "area",  "pair"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S(";"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("#|"));
+    CHECK_STR(str_from_cstr(set.block_comment[1]), S("|#"));
+    CHECK_EQ(set.indent_width, 2);
+}
+
+// Emacs Lisp: upstream's colors, with Wye's folds, indentation and outline.
+TEST(syntax_elisp) {
+    Buffer *b = buf_new(1, S(";;; init.el --- Setup  -*- lexical-binding: t -*-\n"
+                             "(defun my-add (a &optional b)\n"
+                             "  \"Add.\"\n"
+                             "  (interactive)\n"
+                             "  (let ((s (+ a b)))\n"
+                             "    (message \"%d\" s)))\n"
+                             "(defmacro my-twice (x) `(progn ,x ,x))\n"
+                             "(defvar my-count 0 \"Count.\")\n"
+                             "(defcustom my-opt nil \"Opt.\" :type 'boolean)\n"
+                             "(setq a ?a)\n"
+                             "(use-package magit :ensure t)\n"
+                             "(provide 'init)\n"));
+    const Language *lang = registry_for_path(reg(), S(".emacs.d/init.el"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("elisp"));
+    CHECK(registry_for_path(reg(), S(".emacs")) == lang);
+    CHECK(registry_for_path(reg(), S("Cask")) == lang);
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, ";;; init"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "defun"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "my-add"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "&optional"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "\"Add"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "interactive"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "let"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "defvar"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "0 \""), SYN_number);
+    CHECK_EQ(style_of(syn, b, "nil"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, ":type"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "?a"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "t)"), SYN_constant);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 5); // the defun
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 1), &row) && row == 1);
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"my-add", "my-twice", "my-count", "my-opt"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S(";"));
+    CHECK_EQ(set.indent_width, 2);
+}
+
+// The Lisp family's other dialects, read by Scheme's grammar: Scheme itself, then Fennel, whose
+// tables in braces Scheme does not read.
+TEST(syntax_lisp) {
+    Buffer *b = buf_new(1, S(";; Scheme.\n"
+                             "(define-library (demo) (export add))\n"
+                             "#| block |#\n"
+                             "(define (add a b)\n"
+                             "  \"Adds.\"\n"
+                             "  (let ((s (+ a b)))\n"
+                             "    (display s)))\n"
+                             "(define count 0)\n"
+                             "(define-syntax swap! (syntax-rules () ((_ a b) (set! a b))))\n"
+                             "#;(ignored)\n"
+                             "(list 'a `(b ,c) #\\x #t 1.5 \"s\\n\" #(1 2) [x y] :key)\n"));
+    const Language *lang = registry_for_path(reg(), S("lib/demo.sld"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("lisp"));
+    static const char *paths[] = {"a.ss", "a.sls", "a.sps", "a.fnl",
+                                  "a.hy", "a.lfe", "a.arc", "a.sexp"};
+    for (usize i = 0; i < ARRAY_LEN(paths); i++)
+        CHECK(registry_for_path(reg(), str_from_cstr(paths[i])) == lang);
+    CHECK_STR(language_name(registry_for_path(reg(), S("highlights.scm"))), S("query"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, ";; Scheme"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "define-library"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "export"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "#| block"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "define (add"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "add a"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "\"Adds"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "let"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "+ a"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "display"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "count"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "0)"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "swap!"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "syntax-rules"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "set!"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "#;("), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "ignored"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "list '"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "'a"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, ",c"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "#\\x"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "#t"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "1.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "\\n"), SYN_escape);
+    CHECK_EQ(style_of(syn, b, "[x"), SYN_punctuation);
+    CHECK_EQ(style_of(syn, b, ":key"), SYN_constant);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 3, &end) && end == 6); // the define
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 3), &row) && row == 3);
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"demo", "add", "count", "swap!"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S(";"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("#|"));
+    CHECK_EQ(set.indent_width, 2);
+
+    b = buf_new(1, S("(fn greet [name] (print (.. \"hi \" name)))\n"
+                     "(local t {:a 1})\n"
+                     "(lambda f [x] x)\n"));
+    syn = syntax_new(b, reg(), lang, NULL);
+    CHECK_EQ(style_of(syn, b, "fn"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "greet"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "print"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "local"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "lambda"), SYN_keyword); // after the braces, colors go on
+    outline = (Outline){0};
+    syntax_outline(syn, a, &outline);
+    CHECK(outline.len >= 1);
+    if (outline.len) CHECK_STR(outline.items[0].name, S("greet"));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+}
+
+// PHP inside HTML: the code's colors and outline, the HTML around it, SQL in a heredoc.
+TEST(syntax_php) {
+    Buffer *b = buf_new(1, S("<!DOCTYPE html>\n"
+                             "<title><?= $title ?></title>\n"
+                             "<?php\n"
+                             "namespace App\\Models;\n"
+                             "\n"
+                             "use Foo\\Bar;\n"
+                             "\n"
+                             "/** A user. */\n"
+                             "final class User extends Model implements JsonSerializable\n"
+                             "{\n"
+                             "    const TABLE = 'users';\n"
+                             "    private ?string $name = null;\n"
+                             "\n"
+                             "    public function __construct(string $name)\n"
+                             "    {\n"
+                             "        $this->name = $name;\n"
+                             "    }\n"
+                             "\n"
+                             "    public static function find(int $id): ?self\n"
+                             "    {\n"
+                             "        $sql = <<<SQL\n"
+                             "            SELECT * FROM users WHERE id = 1\n"
+                             "            SQL;\n"
+                             "        return new static();\n"
+                             "    }\n"
+                             "}\n"
+                             "\n"
+                             "enum Suit: string\n"
+                             "{\n"
+                             "    case Hearts = 'H';\n"
+                             "}\n"
+                             "\n"
+                             "function helper(array $xs): int\n"
+                             "{\n"
+                             "    return count($xs) + 0x1F; // a comment\n"
+                             "}\n"
+                             "?>\n"
+                             "<p>Bye</p>\n"));
+    const Language *lang = registry_for_path(reg(), S("public/index.php"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("php"));
+    CHECK(registry_for_path(reg(), S("views/list.phtml")) == lang);
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "<title>"), SYN_punctuation);
+    CHECK_EQ(style_of(syn, b, "title>"), SYN_tag);
+    CHECK_EQ(style_of(syn, b, "title ?>"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "namespace"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "/** A user"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "final"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "class"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "User"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "extends"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "Model"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "TABLE"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "'users'"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "private"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "string $name"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "null"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "function __"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "__construct"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "this->"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "Suit"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "find"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "SELECT"), SYN_keyword); // SQL, injected
+    CHECK_EQ(style_of(syn, b, "return new"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "enum"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "Hearts"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "helper"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "count"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "0x1F"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "// a comment"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "p>Bye"), SYN_tag);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 9, &end) && end == 24);  // the class body
+    CHECK(syntax_fold_at(syn, 14, &end) && end == 15); // a method body
+    CHECK(syntax_fold_at(syn, 20, &end) && end == 22); // the heredoc
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 14), &row) && row == 14);
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"App\\Models", "User", "TABLE",  "$name", "__construct",
+                                  "find",        "Suit", "Hearts", "helper"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S("//"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("/*"));
+    CHECK_EQ(set.indent_width, 4);
+}
+
+// The languages read from one sample file each, in tests/data/languages: the file's language
+// by its path, a parse without errors, a few colors, the outline and the comment markers.
+typedef struct LanguageCase {
+    const char *file, *path, *language;
+    struct {
+        const char *needle;
+        int style;
+    } styles[8];
+    const char *outline; // the names, separated by commas; NULL: not checked
+    const char *line_comment;
+} LanguageCase;
+
+static const LanguageCase k_language_cases[] = {
+    {"App.m",
+     "Sources/App.m",
+     "objc",
+     {{"@interface", SYN_keyword},
+      {"NSObject", SYN_type},
+      {"// A greeter", SYN_comment},
+      {"\"Hello", SYN_string},
+      {"for (", SYN_keyword},
+      {"0;", SYN_number}},
+     "Greeter,greet,Greeter,greet,main",
+     "//"},
+    {"Lib.fs",
+     "src/Lib.fs",
+     "fsharp",
+     {{"module", SYN_keyword},
+      {"/// A shape", SYN_comment},
+      {"Circle of", SYN_type},
+      {"match", SYN_keyword},
+      {"3.14", SYN_number},
+      {"\"Hello", SYN_string}},
+     "Demo.Lib,Shape,Point,area,answer,greet",
+     "//"},
+    {"main.jl",
+     "src/main.jl",
+     "julia",
+     {{"module", SYN_keyword},
+      {"# A point", SYN_comment},
+      {"struct", SYN_keyword},
+      {"function", SYN_keyword},
+      {"return", SYN_keyword},
+      {"#= block", SYN_comment}},
+     "Demo,Point{T},Shape,norm,twice",
+     "#"},
+    {"app.nim",
+     "src/app.nim",
+     "nim",
+     {{"## A module", SYN_comment},
+      {"import", SYN_keyword},
+      {"proc", SYN_keyword},
+      {"#[ block", SYN_comment},
+      {"2\n", SYN_number}},
+     "Point,Color,add,double,twice",
+     "#"},
+    {"Main.elm",
+     "src/Main.elm",
+     "elm",
+     {{"module", SYN_keyword},
+      {"-- A view", SYN_comment},
+      {"case", SYN_keyword},
+      {"1 }", SYN_number}},
+     "Main,Model,Msg,send,update,view",
+     "--"},
+    {"api.proto",
+     "proto/api.proto",
+     "proto",
+     {{"syntax", SYN_keyword},
+      {"\"google", SYN_string},
+      {"// A user", SYN_comment},
+      {"message", SYN_keyword},
+      {"string name", SYN_type},
+      {"1;\n  repeated", SYN_number}},
+     "User,Role,Users,Get",
+     "//"},
+    {"main.adb",
+     "src/main.adb",
+     "ada",
+     {{"with", SYN_keyword},
+      {"--  A greeting", SYN_comment},
+      {"procedure", SYN_keyword},
+      {"\"Hello", SYN_string},
+      {"3 loop", SYN_number}},
+     "Greet,Color,Hello,Double",
+     "--"},
+    {"setup.cfg",
+     "setup.cfg",
+     "ini",
+     {{"; Settings", SYN_comment},
+      {"metadata", SYN_type},
+      {"name =", SYN_property},
+      {"demo", SYN_string}},
+     "metadata,options",
+     ";"},
+    {"env.local",
+     "app/.env.local",
+     "dotenv",
+     {{"# Database", SYN_comment}, {"\"postgres", SYN_string}, {"export", SYN_keyword}},
+     NULL,
+     "#"},
+    {"fix.patch",
+     "fix.patch",
+     "diff",
+     {{"return 1", SYN_deleted}, {"return 0", SYN_inserted}, {"More text", SYN_inserted}},
+     "b/src/main.c,@@ -1,3 +1,3 @@,b/README.md,@@ -10,2 +10,3 @@ Intro",
+     ""},
+    {"COMMIT_EDITMSG",
+     "repo/.git/COMMIT_EDITMSG",
+     "gitcommit",
+     {{"# Please", SYN_comment},
+      {"feat", SYN_keyword},
+      {"Signed-off-by", SYN_label},
+      {"int a = 1", SYN_deleted},
+      {"int a = 2", SYN_inserted}},
+     NULL,
+     "#"},
+    {"data.csv",
+     "data.csv",
+     "csv",
+     {{"36", SYN_number}, {"9.5", SYN_number}, {"true", SYN_constant}, {"Ada", SYN_string}},
+     NULL,
+     ""},
+    {"data.tsv", "data.tsv", "tsv", {{"36", SYN_number}, {"Ada", SYN_string}}, NULL, ""},
+    {"Main.java",
+     "src/demo/Main.java",
+     "java",
+     {{"package", SYN_keyword},
+      {"/** A greeter", SYN_comment},
+      {"class", SYN_keyword},
+      {"MAX", SYN_constant},
+      {"String name", SYN_type},
+      {"\"Hello", SYN_string},
+      {"println", SYN_function},
+      {"3;", SYN_number}},
+     "Main,MAX,name,Main,greet,Color,RED,GREEN,Point,Shape,area",
+     "//"},
+    {"Main.kt",
+     "src/Main.kt",
+     "kotlin",
+     {{"object", SYN_keyword},
+      {"/** A point", SYN_comment},
+      {"class", SYN_keyword},
+      {"fun norm", SYN_keyword},
+      {"42", SYN_number},
+      {"\"yes\"", SYN_string}},
+     "Point,Registry,items,Name,norm,answer,main",
+     "//"},
+    {"Program.cs",
+     "src/Program.cs",
+     "csharp",
+     {{"using", SYN_keyword},
+      {"/// <summary>", SYN_comment},
+      {"class", SYN_keyword},
+      {"Greeter\n", SYN_type},
+      {"WriteLine", SYN_function},
+      {"3;", SYN_number}},
+     "Demo,Greeter,Name,Greeter,Greet,Color,Red,Green,Point,IShape,Area",
+     "//"},
+    {"main.swift",
+     "Sources/main.swift",
+     "swift",
+     {{"import", SYN_keyword},
+      {"/// A shape", SYN_comment},
+      {"protocol", SYN_keyword},
+      {"struct", SYN_keyword},
+      {"func area", SYN_keyword},
+      {"\"Hello", SYN_string}},
+     "Shape,area,Circle,radius,label,init,area,Color,red,green,Box,items,Name,greet",
+     "//"},
+    {"family.pl",
+     "src/family.pl",
+     "prolog",
+     {{"% Family", SYN_comment},
+      {"parent(tom", SYN_function},
+      {"tom", SYN_constant},
+      {"X, Z", SYN_variable},
+      {"/* A block", SYN_comment},
+      {"!", SYN_keyword}},
+     "parent,parent,grandparent,count,greet",
+     "%"},
+    {"Blink.ino",
+     "Blink/Blink.ino",
+     "arduino",
+     {{"// Blinks", SYN_comment},
+      {"Serial.begin", SYN_constant},
+      {"OUTPUT", SYN_constant},
+      {"HIGH", SYN_constant},
+      {"A0", SYN_constant},
+      {"pinMode", SYN_function},
+      {"9600", SYN_number},
+      {"void loop", SYN_type}},
+     "setup,loop",
+     "//"},
+    {"bracket.scad",
+     "models/bracket.scad",
+     "openscad",
+     {{"// A wall", SYN_comment},
+      {"include", SYN_keyword},
+      {"module", SYN_keyword},
+      {"plate(w", SYN_function},
+      {"cube", SYN_function},
+      {"$fn", SYN_constant},
+      {"32", SYN_number},
+      {"\"half\"", SYN_string}},
+     "width,holes,plate,half",
+     "//"},
+    {"blink.pio",
+     "src/blink.pio",
+     "pio",
+     {{"; Blinks", SYN_comment},
+      {"pull", SYN_function},
+      {"31", SYN_number},
+      {"lp1:", SYN_variable},
+      {"static inline", SYN_keyword}, // C, in the c-sdk block
+      {"uint sm", SYN_type},
+      {"def blink_init", SYN_keyword}}, // Python, in the python block
+     "blink,DELAY,lp1,lp2,c-sdk,python",
+     ";"},
+    {"tri.stl",
+     "models/tri.stl",
+     "stl",
+     {{"solid", SYN_keyword},
+      {"tri", SYN_type},
+      {"normal", SYN_keyword},
+      {"loop", SYN_keyword},
+      {"vertex 1.5", SYN_keyword},
+      {"1.5", SYN_number},
+      {"1.000000e+00", SYN_number},
+      {"-2.5E-1", SYN_number}},
+     "tri,second part",
+     ""},
+    {"Shapes.scala",
+     "src/Shapes.scala",
+     "scala",
+     {{"sealed", SYN_keyword},
+      {"/** A shape", SYN_comment},
+      {"def area", SYN_keyword},
+      {"match", SYN_keyword},
+      {"try Registry", SYN_keyword},
+      {"42", SYN_number},
+      {"\"something else\"", SYN_string}},
+     "Shape,area,Circle,area,Registry,items,register,Color,Name,describe,run",
+     "//"},
+    {"shop.graphql",
+     "src/shop.graphql",
+     "graphql",
+     {{"# The schema", SYN_comment},
+      {"type Product", SYN_keyword},
+      {"Product implements", SYN_type},
+      {"\"\"\"A product", SYN_comment},
+      {"10", SYN_number},
+      {"query Cheap", SYN_keyword}},
+     "schema,Product,id,name,price,Node,id,Currency,ProductFilter,Query,products,Cheap,Basics",
+     "#"},
+    {"job.hcl",
+     "deploy/job.hcl",
+     "hcl",
+     {{"# A job", SYN_comment},
+      {"job \"web\"", SYN_type},
+      {"datacenters", SYN_property},
+      {"\"dc1\"", SYN_string},
+      {"2", SYN_number},
+      {"true", SYN_constant},
+      {"null", SYN_constant},
+      {"DEBUG", SYN_property}},
+     "web,app,server,config",
+     "#"},
+    {"main.tf",
+     "infra/main.tf",
+     "terraform",
+     {{"# Web", SYN_comment},
+      {"resource", SYN_keyword},
+      {"aws_instance\"", SYN_type},
+      {"var.region", SYN_constant},
+      {"count ", SYN_keyword},
+      {"upper", SYN_function},
+      {"lifecycle", SYN_keyword},
+      {"\"t3.micro\"", SYN_string}},
+     "terraform,region,locals,web,lifecycle,ids",
+     "#"},
+    {"prod.tfvars",
+     "infra/prod.tfvars",
+     "terraform",
+     {{"region", SYN_property}, {"\"eu-west-1\"", SYN_string}, {"team", SYN_property}},
+     "region,tags",
+     "#"},
+};
+
+// Blocks, objects and lists of HCL fold and indent what they hold, in Terraform's files too.
+TEST(syntax_hcl_folds_and_indents) {
+    const char *paths[] = {"job.hcl", "main.tf"};
+    for (usize i = 0; i < ARRAY_LEN(paths); i++) {
+        Buffer *b = buf_new(1, S("job \"web\" {\n"
+                                 "  env = {\n"
+                                 "    DEBUG = true\n"
+                                 "  }\n"
+                                 "  ports = [\n"
+                                 "    \"http\",\n"
+                                 "  ]\n"
+                                 "}\n"));
+        const Language *lang = registry_for_path(reg(), str_from_cstr(paths[i]));
+        CHECK(lang != NULL);
+        if (!lang) {
+            buf_free(b);
+            continue;
+        }
+        Syntax *syn = syntax_new(b, reg(), lang, NULL);
+        u32 end = 0;
+        CHECK(syntax_fold_at(syn, 0, &end) && end == 6); // the block
+        CHECK(syntax_fold_at(syn, 1, &end) && end == 2); // the object
+        CHECK(syntax_fold_at(syn, 4, &end) && end == 5); // the list
+        const Rope *rope = buf_text(b);
+        u32 row = 0;
+        CHECK(syntax_indent_parent(syn, rope_line_end(rope, 0), &row) && row == 0);
+        CHECK(syntax_indent_parent(syn, rope_line_end(rope, 1), &row) && row == 1);
+        CHECK(syntax_indent_parent(syn, rope_line_end(rope, 4), &row) && row == 4);
+        syntax_free(syn);
+        buf_free(b);
+    }
+}
+
+// Scala 3 bodies without braces fold as those with them.
+TEST(syntax_scala_folds_and_indents) {
+    Buffer *b = buf_new(1, S("object A {\n"
+                             "  def f(x: Int): Int =\n"
+                             "    x match\n"
+                             "      case 1 => 2\n"
+                             "      case _ => 3\n"
+                             "}\n"
+                             "trait B:\n"
+                             "  def g: Int\n"
+                             "  def h: Int\n"));
+    const Language *lang = registry_find(reg(), S("scala"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    u32 end = 0;
+    CHECK(syntax_fold_at(syn, 0, &end) && end == 4); // the object's body
+    CHECK(syntax_fold_at(syn, 2, &end) && end == 4); // the cases
+    CHECK(syntax_fold_at(syn, 6, &end) && end == 8); // the trait's body, by indentation
+    const Rope *rope = buf_text(b);
+    u32 row = 0;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 0), &row) && row == 0);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// A module's body, a list and a call's arguments fold and indent in OpenSCAD.
+TEST(syntax_openscad_folds_and_indents) {
+    Buffer *b = buf_new(1, S("module m() {\n"
+                             "    cube([\n"
+                             "        1,\n"
+                             "        2,\n"
+                             "    ]);\n"
+                             "}\n"));
+    const Language *lang = registry_find(reg(), S("openscad"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    u32 end = 0;
+    CHECK(syntax_fold_at(syn, 0, &end) && end == 4); // the body
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 3); // the list
+    const Rope *rope = buf_text(b);
+    u32 row = 0;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 0), &row) && row == 0);
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 1), &row) && row == 1);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+TEST(syntax_sample_files) {
+    for (usize c = 0; c < ARRAY_LEN(k_language_cases); c++) {
+        const LanguageCase *lc = &k_language_cases[c];
+        char file[1024];
+        snprintf(file, sizeof file, "%s/languages/%s", WYE_TEST_DATA_DIR, lc->file);
+        Arena *a = arena_new(0);
+        Str text;
+        bool read = os_read_file(a, file, &text);
+        CHECK(read);
+        const Language *lang = registry_for_path(reg(), str_from_cstr(lc->path));
+        CHECK(lang != NULL);
+        if (!read || !lang) {
+            fprintf(stderr, "    case %s\n", lc->file);
+            arena_free(a);
+            continue;
+        }
+        CHECK_STR(language_name(lang), str_from_cstr(lc->language));
+        Buffer *b = buf_new(1, text);
+        Syntax *syn = syntax_new(b, reg(), lang, NULL);
+        char *sexp = syntax_sexp(syn);
+        CHECK(sexp && !strstr(sexp, "ERROR") && !strstr(sexp, "MISSING"));
+        if (sexp && (strstr(sexp, "ERROR") || strstr(sexp, "MISSING")))
+            fprintf(stderr, "    case %s: %s\n", lc->file, sexp);
+        free(sexp);
+        for (usize i = 0; i < ARRAY_LEN(lc->styles) && lc->styles[i].needle; i++) {
+            int got = style_of(syn, b, lc->styles[i].needle);
+            CHECK_EQ(got, lc->styles[i].style);
+            if (got != lc->styles[i].style)
+                fprintf(stderr, "    case %s, \"%s\"\n", lc->file, lc->styles[i].needle);
+        }
+        if (lc->outline) {
+            Outline outline = {0};
+            syntax_outline(syn, a, &outline);
+            Str got = {0};
+            for (usize i = 0; i < outline.len; i++)
+                got = str_fmt(a, "%.*s%s%.*s", STR_ARG(got), i ? "," : "",
+                              STR_ARG(outline.items[i].name));
+            CHECK_STR(got, str_from_cstr(lc->outline));
+            array_free(&outline);
+        }
+        LanguageSettings set = language_settings(lang);
+        CHECK_STR(str_from_cstr(set.line_comment), str_from_cstr(lc->line_comment));
+        syntax_free(syn);
+        buf_free(b);
+        arena_free(a);
+    }
+}
+
 // Nix: attribute sets, functions with formals, let, strings with interpolation and paths.
 TEST(syntax_nix) {
     Buffer *b = buf_new(1, S("# A package.\n"
@@ -1386,12 +2225,37 @@ TEST(syntax_parses_wye_sources) {
     arena_free(a);
 }
 
+// A name that starts with a dot keeps its language with something added: ".bashrc.local" is
+// Bash as ".bashrc" is, as "Dockerfile.dev" is a Dockerfile.
+TEST(language_dotfile_with_suffix) {
+    const Language *bash = registry_find(reg(), S("bash"));
+    CHECK(bash != NULL);
+    CHECK(registry_for_path(reg(), S("home/.bashrc.local")) == bash);
+    CHECK(registry_for_path(reg(), S(".zshrc.bak")) == bash);
+    CHECK(registry_for_path(reg(), S(".unknown.local")) == NULL);
+    CHECK(registry_for_path(reg(), S(".nothing")) == NULL);
+    CHECK(registry_for_path(reg(), S("..")) == NULL);
+}
+
 TEST(language_all_queries_compile) {
     LanguageRegistry *r = registry_new(true);
     CHECK_EQ(registry_query_errors(r), 0);
     CHECK(registry_count(r) >= 20);
     static const char *paths[][2] = {{"a.cpp", "cpp"},
                                      {"a.hpp", "cpp"},
+                                     {"a.c++", "cpp"},
+                                     {"a.h++", "cpp"},
+                                     {"math.cppm", "cpp"},
+                                     {"math.ixx", "cpp"},
+                                     {"math.ccm", "cpp"},
+                                     {"math.cxxm", "cpp"},
+                                     {"math.c++m", "cpp"},
+                                     {"math.mpp", "cpp"},
+                                     {"vec.ipp", "cpp"},
+                                     {"vec.tpp", "cpp"},
+                                     {"vec.txx", "cpp"},
+                                     {"vec.inl", "cpp"},
+                                     {"Blink.ino", "arduino"},
                                      {"lib.rs", "rust"},
                                      {"app.js", "javascript"},
                                      {"app.jsx", "javascript"},
@@ -1437,6 +2301,41 @@ TEST(language_all_queries_compile) {
                                      {"index.html", "html"},
                                      {"old.htm", "html"},
                                      {"main.rkt", "racket"},
+                                     {"start.S", "asm"},
+                                     {"util.lisp", "commonlisp"},
+                                     {"init.el", "elisp"},
+                                     {"main.ss", "lisp"},
+                                     {"index.php", "php"},
+                                     {"App.m", "objc"},
+                                     {"Lib.fs", "fsharp"},
+                                     {"main.jl", "julia"},
+                                     {"app.nim", "nim"},
+                                     {"Main.elm", "elm"},
+                                     {"api.proto", "proto"},
+                                     {"main.adb", "ada"},
+                                     {"setup.cfg", "ini"},
+                                     {".editorconfig", "ini"},
+                                     {".env", "dotenv"},
+                                     {".env.local", "dotenv"},
+                                     {"fix.patch", "diff"},
+                                     {".git/COMMIT_EDITMSG", "gitcommit"},
+                                     {"data.csv", "csv"},
+                                     {"data.tsv", "tsv"},
+                                     {"Main.java", "java"},
+                                     {"Main.kt", "kotlin"},
+                                     {"Program.cs", "csharp"},
+                                     {"main.swift", "swift"},
+                                     {"family.pl", "prolog"},
+                                     {"a.scala", "scala"},
+                                     {"a.scad", "openscad"},
+                                     {"a.stl", "stl"},
+                                     {"ws2812.pio", "pio"},
+                                     {"build.sbt", "scala"},
+                                     {"a.graphql", "graphql"},
+                                     {"a.gql", "graphql"},
+                                     {"a.hcl", "hcl"},
+                                     {"a.tf", "terraform"},
+                                     {"a.tfvars", "terraform"},
                                      {"doc.scrbl", "racket"},
                                      {"flake.nix", "nix"},
                                      {"feed.xml", "xml"},

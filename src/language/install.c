@@ -228,6 +228,66 @@ static const Recipe k_recipes[] = {
      .check = "--version",
      .source = FROM_TOOLCHAIN,
      .how = "install it with \"gem install ruby-lsp\""},
+    {.name = "asm-lsp",
+     .program = "asm-lsp",
+     .args = "",
+     .check = "--version",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"cargo install asm-lsp\""},
+    {.name = "fsautocomplete",
+     .program = "fsautocomplete",
+     .args = "",
+     .check = "--version",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"dotnet tool install --global fsautocomplete\""},
+    {.name = "csharp-ls",
+     .program = "csharp-ls",
+     .args = "",
+     .check = "--version",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"dotnet tool install --global csharp-ls\""},
+    {.name = "nimlangserver",
+     .program = "nimlangserver",
+     .args = "",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"nimble install nimlangserver\""},
+    {.name = "ada_language_server",
+     .program = "ada_language_server",
+     .args = "",
+     .source = FROM_TOOLCHAIN,
+     .how = "install the Ada Language Server, with Alire or from its releases"},
+    {.name = "jdtls",
+     .program = "jdtls",
+     .args = "",
+     .source = FROM_TOOLCHAIN,
+     .how = "install Eclipse JDT Language Server, as \"jdtls\" (\"brew install jdtls\")"},
+    // JetBrains' server; without --stdio it listens on a TCP port instead.
+    {.name = "kotlin-lsp",
+     .program = "kotlin-lsp",
+     .args = "--stdio",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"brew install JetBrains/utils/kotlin-lsp\""},
+    {.name = "sourcekit-lsp",
+     .program = "sourcekit-lsp",
+     .args = "",
+     .source = FROM_TOOLCHAIN,
+     .how = "install Swift (Xcode on macOS), which comes with sourcekit-lsp"},
+    {.name = "metals",
+     .program = "metals",
+     .args = "",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with Coursier: \"cs install metals\""},
+    {.name = "openscad-lsp",
+     .program = "openscad-lsp",
+     .args = "--stdio",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"cargo install openscad-lsp\""},
+    {.name = "terraform-ls",
+     .program = "terraform-ls",
+     .args = "serve",
+     .check = "--version",
+     .source = FROM_TOOLCHAIN,
+     .how = "install it with \"brew install hashicorp/tap/terraform-ls\""},
     {.name = "nil",
      .program = "nil",
      .args = "",
@@ -259,6 +319,25 @@ static const Recipe k_recipes[] = {
      .source = FROM_NPM,
      .package = "typescript@>=7",
      .entry = "node_modules/typescript/lib/tsc.js"},
+    // Intelephense is free to use, not open source; its premium features want a licence key.
+    {.name = "intelephense",
+     .program = "intelephense",
+     .args = "--stdio",
+     .source = FROM_NPM,
+     .package = "intelephense",
+     .entry = "node_modules/intelephense/lib/intelephense.js"},
+    {.name = "elm-language-server",
+     .program = "elm-language-server",
+     .args = "--stdio",
+     .source = FROM_NPM,
+     .package = "@elm-tooling/elm-language-server",
+     .entry = "node_modules/@elm-tooling/elm-language-server/out/node/index.js"},
+    {.name = "graphql-lsp",
+     .program = "graphql-lsp",
+     .args = "server -m stream",
+     .source = FROM_NPM,
+     .package = "graphql-language-service-cli",
+     .entry = "node_modules/graphql-language-service-cli/bin/graphql.js"},
     {.name = "bash-language-server",
      .program = "bash-language-server",
      .args = "start",
@@ -727,6 +806,13 @@ static bool download_github(Installer *in, Arena *arena, const char *tmp) {
     return adopt(in, arena, tmp, a.version, NULL);
 }
 
+Str install_npm_name(Str package) {
+    // A version follows an '@' after the first character; a scope's '@' is the first.
+    if (!package.len) return package;
+    usize at = str_find_char(str_sub(package, 1, package.len), '@');
+    return at == STR_NPOS ? package : str_sub(package, 0, at + 1);
+}
+
 static bool download_npm(Installer *in, Arena *arena, const char *tmp) {
     const Recipe *r = in->recipe;
     Node node;
@@ -749,8 +835,7 @@ static bool download_npm(Installer *in, Arena *arena, const char *tmp) {
         report(in, INSTALL_FAILED, "npm could not install it");
         return false;
     }
-    Str name = str_from_cstr(r->package), json;
-    name = str_sub(name, 0, MIN(str_find_char(name, '@'), name.len));
+    Str name = install_npm_name(str_from_cstr(r->package)), json;
     if (!os_read_file(arena,
                       str_cstr(arena, str_fmt(arena, "%s/node_modules/%.*s/package.json", tmp,
                                               STR_ARG(name))),

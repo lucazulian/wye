@@ -135,13 +135,13 @@ Rust, for example, indents by 4 with spaces whatever `indent_width` and `use_tab
 "languages": {
     "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false },
     "go": { "use_tabs": true, "format_on_save": true },
-    "proto": { "indent_width": 2 }
+    "thrift": { "indent_width": 2 }
 }
 ```
 
 Each key is the name of a language, as listed in [Languages](languages.md) (`c`, `cpp`,
 `rust`, `python`, `makefile`, ...), or of a language an extension adds. Any other name applies
-to files whose extension is that name: `"proto"` applies to `*.proto`.
+to files whose extension is that name: `"thrift"` applies to `*.thrift`.
 
 | Key | Values | Meaning |
 | --- | --- | --- |

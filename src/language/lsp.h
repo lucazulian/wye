@@ -338,6 +338,11 @@ u32 lsp_parse_hierarchy(const LspDoc *doc, const JsonValue *v, const char *key, 
 // alternatives and [a-z] classes ([!a] for the others).
 bool lsp_glob_match(Str glob, Str path);
 
+// The languageId a server is told for a file of a Wye language: most are the same name,
+// some go by another in the protocol ("bash" is "shellscript", a .tfvars file is
+// "terraform-vars").
+const char *lsp_language_id(const char *language, const char *path);
+
 Str lsp_path_to_uri(Arena *arena, Str path);
 // Empty for anything but a file:// URI.
 Str lsp_uri_to_path(Arena *arena, Str uri);
