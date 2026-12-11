@@ -493,6 +493,8 @@ static void handle(Arena *a, const JsonValue *v) {
                  .text = rope_from_str(json_str(json_get(td, "text"), S(""))),
                  .version = json_int(json_get(td, "version"), 0)};
         if (doc_of(params)) exit(7); // opened twice
+        // The protocol requires the language; a server may not guess it from the name.
+        if (!json_str(json_get(td, "languageId"), S("")).len) exit(10);
         d.uri = strdup(d.uri);
         array_push(&g_docs, d);
         publish(a, &array_last(&g_docs));

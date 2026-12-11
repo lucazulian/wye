@@ -24,10 +24,14 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
-  indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, TSX, Python, Elixir,
-  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Racket, Gleam, Roc, Haskell, OCaml, Lean, Bash,
-  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML,
-  Markdown (and Livebook's `.livemd`), LaTeX, SQL and tree-sitter queries.
+  indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin,
+  Scala, C#, F#, Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang, Go, Zig, Ruby,
+  R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs Lisp, the other Lisps
+  (Scheme, Fennel, Hy, LFE, Arc), Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, XML, DTD, CSS,
+  SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env` files, CSV and
+  TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry Pi Pico PIO
+  assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git commit
+  messages, assembly and tree-sitter queries.
   Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell

@@ -176,6 +176,139 @@ GRAMMARS = {
         + [f"{sub}/{f}" for sub in ("xml", "dtd")
            for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
     ),
+    # After v0.24.0: assembly of several architectures (x86 in AT&T and Intel syntax, ARM,
+    # AArch64, RISC-V) in one loose grammar, without a scanner. The upstream highlight query
+    # uses captures of another editor; Wye's queries are its own, in queries/asm/.
+    "tree-sitter-asm": (
+        "RubixDev/tree-sitter-asm", "839741fef4dab5128952334624905c82b40c7133",
+        ["LICENSE", "src/parser.c"] + HEADERS,
+    ),
+    # After v0.4.1. Built on tree-sitter-clojure's reader, with Common Lisp's own shapes (defun,
+    # loop, format directives). There is no upstream highlight query; Wye's queries are its own,
+    # in queries/commonlisp/.
+    "tree-sitter-commonlisp": (
+        "theHamsta/tree-sitter-commonlisp", "32323509b3d9fe96607d151c2da2c9009eb13a2f",
+        ["LICENSE.md", "src/parser.c"] + HEADERS,
+    ),
+    # After 1.7.2 (ABI 15). Its highlight query is used as it is; folds, indents and the
+    # outline are Wye's, in queries/elisp/.
+    "tree-sitter-elisp": (
+        "Wilfred/tree-sitter-elisp", "0cbf0906d9ee707c8c109422fba9cdd17ae13dcf",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # After v0.25.0 (ABI 15): Scheme's reader, which reads the s-expressions of most Lisps.
+    # Wye uses it for the dialects without a grammar of their own (language "lisp"); the
+    # upstream highlight query is Scheme's alone, Wye's queries are in queries/lisp/.
+    "tree-sitter-scheme": (
+        "6cdh/tree-sitter-scheme", "45c72463ac4260ef6e07d1c0642ed43d4e9957b4",
+        ["LICENSE", "src/parser.c"] + HEADERS,
+    ),
+    # v0.25.2: PHP inside HTML (the php grammar, not php_only), with a scanner header shared by
+    # the two. Its highlight query is used as it is; injections (HTML around the code, heredocs),
+    # folds, indents and the outline are Wye's, in queries/php/.
+    "tree-sitter-php": (
+        "tree-sitter/tree-sitter-php", "c1e13490bd656b8869cd47e6f74997ed46750a08",
+        ["LICENSE", "common/scanner.h", "queries/highlights.scm"]
+        + [f"php/{f}" for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
+    ),
+    # Objective-C, built on tree-sitter-c. The highlight query adds to C's; Wye's copy, in
+    # queries/objc/, drops a pattern that needs #has-ancestor?, which Wye does not have.
+    "tree-sitter-objc": (
+        "tree-sitter-grammars/tree-sitter-objc", "181a81b8f23a2d593e7ab4259981f50122909fda",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # F# source files; the grammar of signature files (.fsi) is left out. A scanner header is
+    # shared by the two.
+    "tree-sitter-fsharp": (
+        "ionide/tree-sitter-fsharp", "2e040feeae1044d9b763b592d83f829de5b4ec82",
+        ["LICENSE", "common/scanner.h", "queries/highlights.scm"]
+        + [f"fsharp/{f}" for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
+    ),
+    # v0.25.0.
+    "tree-sitter-julia": (
+        "tree-sitter/tree-sitter-julia", "e0f9dcd180fdcfcfa8d79a3531e11d99e79321d3",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-nim": (
+        "alaviss/tree-sitter-nim", "ac72ba30d16edf0be021588a9301ede4accd6cf4",
+        ["LICENSE.txt", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-elm": (
+        "elm-tooling/tree-sitter-elm", "e1e8fea161a1e66f3997855d316be2a43e4e956f",
+        ["LICENSE.md", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # 0.6.1: Protocol Buffers.
+    "tree-sitter-proto": (
+        "coder3101/tree-sitter-proto", "68a898a1715f1b0fce0d21ae6d1f4e24c60fcb2c",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-ada": (
+        "briot/tree-sitter-ada", "b1d2035a83c43c0c66bf249ef8188ddfd12b9ca0",
+        ["LICENSE.txt", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-ini": (
+        "justinmk/tree-sitter-ini", "e4018b5176132b4f3c5d6e61cea383f42288d0f5",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # v0.2.0.
+    "tree-sitter-diff": (
+        "the-mikedavis/tree-sitter-diff", "ada384ac7bfc1307f32de474620120add29998fb",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-gitcommit": (
+        "gbprod/tree-sitter-gitcommit", "55a265cf763ec15d6e2d96bb206e3f5e30d82bae",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm",
+         "queries/injections.scm"] + HEADERS,
+    ),
+    # CSV and TSV, two grammars of the same repository, without queries.
+    "tree-sitter-csv": (
+        "tree-sitter-grammars/tree-sitter-csv", "f6bf6e35eb0b95fbadea4bb39cb9709507fcb181",
+        ["LICENSE"] + [f"{sub}/{f}" for sub in ("csv", "tsv") for f in ["src/parser.c"] + HEADERS],
+    ),
+    "tree-sitter-java": (
+        "tree-sitter/tree-sitter-java", "e10607b45ff745f5f876bfa3e94fbcc6b44bdc11",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-kotlin": (
+        "fwcd/tree-sitter-kotlin", "d6af96d2e23ef0a8ff5ab512864378cf08fba311",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    "tree-sitter-c-sharp": (
+        "tree-sitter/tree-sitter-c-sharp", "e3971fcb53bf5573a7e0d4ff6db46d2a77a4bf71",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # Prolog, ISO and SWI-Prolog's syntax, without queries.
+    "tree-sitter-prolog": (
+        "Rukiza/tree-sitter-prolog", "c246cf2bf36590a3cb4de380205376d3c46208e8",
+        ["LICENSE.md", "src/parser.c"] + HEADERS[:1],
+    ),
+    # v0.26.9.
+    "tree-sitter-scala": (
+        "tree-sitter/tree-sitter-scala", "854efe86bd888c11f3eef8c8a3c0a805555b7802",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # Generated with an older tree-sitter (ABI 13), which the runtime still reads.
+    "tree-sitter-graphql": (
+        "bkegley/tree-sitter-graphql", "5e66e961eee421786bdda8495ed1db045e06b5fe",
+        ["LICENSE", "src/parser.c", "queries/graphql/highlights.scm"] + HEADERS[:1],
+    ),
+    # HCL, and Terraform's files with it: the repository's terraform dialect is the same grammar
+    # under another name. No queries upstream; Wye's are in queries/hcl/.
+    "tree-sitter-hcl": (
+        "tree-sitter-grammars/tree-sitter-hcl", "64ad62785d442eb4d45df3a1764962dafd5bc98b",
+        ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
+    # v0.7.1.
+    "tree-sitter-openscad": (
+        "openscad/tree-sitter-openscad", "4c36a4fb569688c97cfa28090031e039a6079244",
+        ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
+    ),
+    # The PIO assembly of the RP2040 and RP2350 (Raspberry Pi Pico), as pioasm reads it.
+    "tree-sitter-pio": (
+        "nmetschke/tree-sitter-pio", "0049414f3a0d1e72b063328ef743ebd1463114fa",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm",
+         "queries/injections.scm"] + HEADERS,
+    ),
     # v0.8.0: tree-sitter's own query language, the .scm files. The upstream highlight query
     # is written for another editor (#lua-match?); Wye's queries are its own, in queries/query/.
     "tree-sitter-query": (
@@ -194,6 +327,13 @@ PACKAGES = {
         "https://registry.npmjs.org/@pfoerster/tree-sitter-latex/-/tree-sitter-latex-0.6.0.tgz",
         "j9V0Zh5bFoEu6ZLqbLAB+2+NWm/gsPkoKgtOf2Gbn6mikuJ5MyxMmKgwQvPIxPYC57tHcIj9oKaT4jBdN86R1Q==",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
+    # v0.7.1. Its highlight query has #lua-match? removed already.
+    "tree-sitter-swift": (
+        "alex-pinkus/tree-sitter-swift", "88bfd19a89be9d0481b14566fb6160cccea2fe0a",
+        "https://registry.npmjs.org/tree-sitter-swift/-/tree-sitter-swift-0.7.1.tgz",
+        "pneKVTuGamaBsqqqfB9BvNQjktzh/0IVPR54jLB5Fq/JTDQwYHd0Wo6pVyZ5jAYpbztzq+rJ/rpL9ruxTmSoKw==",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "queries/highlights.scm"] + HEADERS,
     ),
     # v0.3.13. The scanner reads PostgreSQL's dollar-quoted strings. Wye's folds, indents,
     # outline and a few colors added to the highlight query are in queries/sql/.

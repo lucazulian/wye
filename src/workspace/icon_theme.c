@@ -74,7 +74,7 @@ static const Builtin k_names[] = {
 
 static const Builtin k_suffixes[] = {
     {"c", "c h"},
-    {"cplusplus", "cc cpp cxx hpp hh hxx ino"},
+    {"cplusplus", "cc cpp cxx c++ hpp hh hxx h++ cppm ixx ccm cxxm c++m mpp ipp tpp txx inl ino"},
     {"rust", "rs"},
     {"javascript", "js mjs cjs"},
     {"typescript", "ts mts cts"},
@@ -103,7 +103,7 @@ static const Builtin k_suffixes[] = {
     {"kotlin", "kt kts"},
     {"openjdk", "java jar class"},
     {"gradle", "gradle"},
-    {"scala", "scala sbt"},
+    {"scala", "scala sc sbt"},
     {"clojure", "clj cljs cljc cljd edn bb"},
     {"racket", "rkt rktl rktd scrbl"},
     {"dart", "dart"},
@@ -119,8 +119,8 @@ static const Builtin k_suffixes[] = {
     {"julia", "jl"},
     {"perl", "pl pm"},
     {"nixos", "nix"},
-    {"terraform", "tf tfvars hcl"},
-    {"graphql", "graphql gql"},
+    {"terraform", "tf tfvars hcl nomad"},
+    {"graphql", "graphql graphqls gql"},
     {"webassembly", "wasm wat"},
     {"latex", "tex bib sty cls ltx dtx"},
     {"cmake", "cmake"},
@@ -136,7 +136,8 @@ static const Builtin k_suffixes[] = {
     {"table", "csv tsv xls xlsx parquet"},
     {"lean", "lean"},
     {"docker", "dockerfile"},
-    {"code", "roc xml dtd ent scm m mm s asm proto vim el lisp v vhd glsl frag vert wgsl"},
+    {"code", "roc xml dtd ent scm m mm s asm proto vim el lisp lsp cl asd ss sls sld sps fnl hy "
+             "lfe sexp v vhd glsl frag vert wgsl scad pio"},
     {"text", "txt log rst adoc org pdf doc docx rtf"},
 };
 

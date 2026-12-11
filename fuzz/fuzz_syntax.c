@@ -1,6 +1,6 @@
-// Random edits to C, Markdown, Racket, XML and DTD buffers: the incrementally maintained
-// tree must equal a fresh parse, and highlighting must stay inside its buffer. Racket's,
-// XML's and DTD's grammars have external scanners of their own, also fed hostile text here.
+// Random edits to buffers of the languages whose grammars have external scanners of their own,
+// which are fed hostile text here, and of a few without: the incrementally maintained tree must
+// equal a fresh parse, and highlighting must stay inside its buffer.
 #include "language/language.h"
 
 #include <stdlib.h>
@@ -40,8 +40,64 @@ static const char *k_bits[] = {"int x;\n",
                                "<!ATTLIST a id ID #REQUIRED>\n",
                                "<![INCLUDE[",
                                "(define-syntax-rule (m x) x)\n",
-                               "(m 1)\n"};
-static const char *k_languages[] = {"markdown", "c", "racket", "xml", "dtd"};
+                               "(m 1)\n",
+                               "_start:\n",
+                               "mov %rax, 8(%rsp)\n",
+                               "ldr x0, [sp, #16]!\n",
+                               "{r0-r3}",
+                               "dword ptr [ebx + 4]",
+                               "const N 1 << 2\n",
+                               ".asciz \"",
+                               "/* ",
+                               "(defun f (a &optional b) \"doc\" (loop for i from 1 collect i))\n",
+                               "#|",
+                               "#\\",
+                               "(format t \"~a~%\")",
+                               "(defvar v 1 \"doc\")\n",
+                               "?\\(",
+                               "`(a ,b ,@c)",
+                               "#;",
+                               "{:a 1}",
+                               "#u8(1 2)",
+                               "(define (f x) x)\n",
+                               "<?php ",
+                               "?>",
+                               "<?=",
+                               "<<<EOT\n",
+                               "EOT;\n",
+                               "<<<'N'\n",
+                               "\"{$a->b}\"",
+                               "#[Attr]",
+                               "\"\"\"",
+                               "$\"{x}\"",
+                               "@\"",
+                               "(* ",
+                               "#= ",
+                               "#[ ",
+                               "{- ",
+                               "\\(x)",
+                               "    ",
+                               "\n\t",
+                               "end\n",
+                               "# comment\n",
+                               "diff --git a/x b/x\n",
+                               "s\"${x}\"",
+                               ":\n  ",
+                               "<<EOT\n",
+                               "<<-EOT\n",
+                               "%{ if x }",
+                               "%{ endif }",
+                               "$fn = 32;",
+                               "facet normal 0 0 1\n",
+                               "vertex 1e-3 -2 3\n",
+                               "% c-sdk {\n",
+                               "%}\n",
+                               ".program p\n",
+                               "jmp x-- l [3]\n"};
+static const char *k_languages[] = {
+    "markdown", "c",     "racket", "xml",     "dtd", "asm",      "commonlisp", "elisp",
+    "lisp",     "php",   "fsharp", "julia",   "nim", "elm",      "gitcommit",  "kotlin",
+    "csharp",   "swift", "scala",  "graphql", "hcl", "openscad", "stl",        "pio"};
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {

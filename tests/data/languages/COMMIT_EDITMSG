@@ -1,0 +1,19 @@
+feat(parser): add Prolog
+
+Prolog files are colored now.
+
+Signed-off-by: A Person <a@example.com>
+# Please enter the commit message for your changes.
+# On branch languages
+# Changes to be committed:
+#	modified:   src/language/language.c
+#
+# ------------------------ >8 ------------------------
+# Do not modify or remove the line above.
+# Everything below it will be ignored.
+diff --git a/src/a.c b/src/a.c
+--- a/src/a.c
++++ b/src/a.c
+@@ -1 +1 @@
+-int a = 1;
++int a = 2;

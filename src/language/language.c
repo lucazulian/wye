@@ -23,13 +23,14 @@ static const struct {
     SyntaxStyle style;
 } k_capture_styles[] = {
     {"keyword", SYN_keyword},
-    // Older nvim-treesitter names, still used by the queries of SQL (and of Lua, for parameters).
+    // Older nvim-treesitter names, still used by the queries of SQL, Scala, Kotlin and others.
     {"storageclass", SYN_keyword},
     {"type.qualifier", SYN_keyword},
     {"parameter", SYN_variable},
     {"include", SYN_keyword},
     {"conditional", SYN_keyword},
     {"repeat", SYN_keyword},
+    {"exception", SYN_keyword},
     {"string.escape", SYN_escape},
     {"string.special.key", SYN_property},
     {"string.special.symbol", SYN_constant}, // atoms
@@ -66,6 +67,11 @@ static const struct {
     {"text.uri", SYN_link},
     {"text.reference", SYN_link},
     {"text.literal", SYN_literal},
+    // Lines a diff adds and removes, in the theme's colors for git.
+    {"diff.plus", SYN_inserted},
+    {"inserted", SYN_inserted},
+    {"diff.minus", SYN_deleted},
+    {"deleted", SYN_deleted},
     {"embedded", SYN_none},
     {"none", SYN_none},
 };
@@ -336,6 +342,33 @@ GRAMMAR(awk)
 GRAMMAR(latex)
 GRAMMAR(query)
 GRAMMAR(racket)
+GRAMMAR(asm)
+GRAMMAR(commonlisp)
+GRAMMAR(elisp)
+GRAMMAR(scheme)
+GRAMMAR(php)
+GRAMMAR(objc)
+GRAMMAR(fsharp)
+GRAMMAR(julia)
+GRAMMAR(nim)
+GRAMMAR(elm)
+GRAMMAR(proto)
+GRAMMAR(ada)
+GRAMMAR(ini)
+GRAMMAR(diff)
+GRAMMAR(gitcommit)
+GRAMMAR(csv)
+GRAMMAR(tsv)
+GRAMMAR(java)
+GRAMMAR(kotlin)
+GRAMMAR(c_sharp)
+GRAMMAR(swift)
+GRAMMAR(prolog)
+GRAMMAR(scala)
+GRAMMAR(graphql)
+GRAMMAR(hcl)
+GRAMMAR(openscad)
+GRAMMAR(pio)
 GRAMMAR(xml)
 GRAMMAR(dtd)
 #undef GRAMMAR
@@ -386,6 +419,82 @@ Q(tsx, outline)
 QUERIES(latex)
 QUERIES(query)
 QUERIES(racket)
+QUERIES(asm)
+QUERIES(commonlisp)
+QUERIES(elisp)
+QUERIES(lisp)
+QUERIES(php)
+Q(php, injections)
+Q(php_upstream, highlights)
+Q(ini_upstream, highlights)
+Q(objc, highlights)
+Q(objc, outline)
+Q(fsharp, highlights)
+Q(fsharp, folds)
+Q(fsharp, indents)
+Q(fsharp, outline)
+Q(julia, highlights)
+Q(julia, folds)
+Q(julia, indents)
+Q(julia, outline)
+Q(nim, highlights)
+Q(nim, folds)
+Q(nim, indents)
+Q(nim, outline)
+Q(elm, highlights)
+Q(elm, folds)
+Q(elm, indents)
+Q(elm, outline)
+Q(proto, highlights)
+Q(proto, folds)
+Q(proto, indents)
+Q(proto, outline)
+Q(ada, highlights)
+Q(ada, folds)
+Q(ada, indents)
+Q(ada, outline)
+Q(ini, highlights)
+Q(ini, folds)
+Q(ini, outline)
+Q(diff, highlights)
+Q(diff, folds)
+Q(diff, outline)
+Q(gitcommit, highlights)
+Q(gitcommit, injections)
+Q(csv, highlights)
+Q(tsv, highlights)
+Q(java, highlights)
+Q(java, folds)
+Q(java, indents)
+Q(java, outline)
+Q(kotlin, highlights)
+Q(kotlin, folds)
+Q(kotlin, indents)
+Q(kotlin, outline)
+Q(csharp, highlights)
+Q(csharp, folds)
+Q(csharp, indents)
+Q(csharp, outline)
+Q(swift, highlights)
+Q(swift, folds)
+Q(swift, indents)
+Q(swift, outline)
+Q(prolog, highlights)
+Q(prolog, folds)
+Q(prolog, indents)
+Q(prolog, outline)
+QUERIES(scala)
+QUERIES(graphql)
+QUERIES(hcl)
+Q(terraform, highlights)
+Q(arduino, highlights)
+QUERIES(openscad)
+Q(stl, highlights)
+Q(stl, outline)
+Q(pio, highlights)
+Q(pio, injections)
+Q(pio, folds)
+Q(pio, outline)
 QUERIES(xml)
 QUERIES(dtd)
 Q(latex, injections)
@@ -438,14 +547,27 @@ static const char *builtin_locals(const char *name) {
 }
 // Highlight patterns after the language's own: JSX's, for the grammars that have its nodes.
 static const char *builtin_highlights_more(const char *name) {
+    if (!strcmp(name, "arduino")) return k_query_arduino_highlights;
     return !strcmp(name, "javascript") || !strcmp(name, "tsx") ? k_query_jsx_highlights : "";
 }
 #define UNSET {.use_tabs = -1}
 
 static const Builtin k_builtin[] = {
     {"c", tree_sitter_c, "c h", "", "", k_query_c_highlights, "", STD(c), UNSET},
-    {"cpp", tree_sitter_cpp, "cc cpp cxx hpp hh hxx", "", k_query_c_highlights,
-     k_query_cpp_highlights, k_query_cpp_injections, STD(cpp), UNSET},
+    {"cpp", tree_sitter_cpp,
+     "cc cpp cxx c++ hpp hh hxx h++ cppm ixx ccm cxxm c++m mpp ipp tpp txx inl", "",
+     k_query_c_highlights, k_query_cpp_highlights, k_query_cpp_injections, STD(cpp), UNSET},
+    // A sketch is C++ that the Arduino tools complete with the core's header and prototypes;
+    // C++'s colors, with Arduino's over them (builtin_highlights_more).
+    {"arduino",
+     tree_sitter_cpp,
+     "ino",
+     "",
+     k_query_c_highlights,
+     k_query_cpp_highlights,
+     k_query_cpp_injections,
+     STD(cpp),
+     {.indent_width = 2, .use_tabs = 0}},
     {"rust",
      tree_sitter_rust,
      "rs",
@@ -729,6 +851,253 @@ static const Builtin k_builtin[] = {
      "",
      STD(racket),
      {.indent_width = 2, .use_tabs = 0}},
+    // One loose grammar for the assemblers of several architectures; the comment Toggle Comment
+    // writes is GNU as's, which `.s` and `.S` files use.
+    {"asm", tree_sitter_asm, "s S asm", "", "", k_query_asm_highlights, "", STD(asm), UNSET},
+    {"commonlisp",
+     tree_sitter_commonlisp,
+     "lisp lsp cl asd",
+     ".sbclrc",
+     "",
+     k_query_commonlisp_highlights,
+     "",
+     STD(commonlisp),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"elisp",
+     tree_sitter_elisp,
+     "el",
+     ".emacs _emacs Cask Eask",
+     "",
+     k_query_elisp_highlights,
+     "",
+     STD(elisp),
+     {.indent_width = 2, .use_tabs = 0}},
+    // The Lisp family's dialects without a grammar of their own, read as Scheme reads them.
+    {"lisp",
+     tree_sitter_scheme,
+     "ss sls sld sps fnl hy lfe arc sexp",
+     "",
+     "",
+     k_query_lisp_highlights,
+     "",
+     STD(lisp),
+     {.indent_width = 2, .use_tabs = 0}},
+    // PHP inside HTML: the text around <?php ... ?> is injected as HTML.
+    {"php",
+     tree_sitter_php,
+     "php phtml php3 php4 php5 php7 phps",
+     "",
+     k_query_php_upstream_highlights,
+     k_query_php_highlights,
+     k_query_php_injections,
+     STD(php),
+     {.indent_width = 4, .use_tabs = 0}},
+    // KEY=value files, read as the shell would read them.
+    {"dotenv", tree_sitter_bash, "env", ".env", "", k_query_bash_highlights, "", STD(bash), UNSET},
+    {"objc", tree_sitter_objc, "m mm", "", k_query_c_highlights, k_query_objc_highlights, "",
+     k_query_c_folds, k_query_c_indents, k_query_objc_outline, UNSET},
+    {"fsharp",
+     tree_sitter_fsharp,
+     "fs fsx",
+     "",
+     "",
+     k_query_fsharp_highlights,
+     "",
+     k_query_fsharp_folds,
+     k_query_fsharp_indents,
+     k_query_fsharp_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"julia",
+     tree_sitter_julia,
+     "jl",
+     "",
+     "",
+     k_query_julia_highlights,
+     "",
+     k_query_julia_folds,
+     k_query_julia_indents,
+     k_query_julia_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"nim",
+     tree_sitter_nim,
+     "nim nims nimble",
+     "",
+     "",
+     k_query_nim_highlights,
+     "",
+     k_query_nim_folds,
+     k_query_nim_indents,
+     k_query_nim_outline,
+     {.indent_width = 2, .use_tabs = 0}},
+    {"elm",
+     tree_sitter_elm,
+     "elm",
+     "",
+     "",
+     k_query_elm_highlights,
+     "",
+     k_query_elm_folds,
+     k_query_elm_indents,
+     k_query_elm_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"proto",
+     tree_sitter_proto,
+     "proto",
+     "",
+     "",
+     k_query_proto_highlights,
+     "",
+     k_query_proto_folds,
+     k_query_proto_indents,
+     k_query_proto_outline,
+     {.indent_width = 2, .use_tabs = 0}},
+    {"ada",
+     tree_sitter_ada,
+     "adb ads ada",
+     "",
+     "",
+     k_query_ada_highlights,
+     "",
+     k_query_ada_folds,
+     k_query_ada_indents,
+     k_query_ada_outline,
+     {.indent_width = 3, .use_tabs = 0}},
+    {"ini", tree_sitter_ini, "ini cfg",
+     ".editorconfig .gitconfig .gitmodules .npmrc .flake8 .pylintrc .coveragerc",
+     k_query_ini_upstream_highlights, k_query_ini_highlights, "", k_query_ini_folds, "",
+     k_query_ini_outline, UNSET},
+    {"diff", tree_sitter_diff, "diff patch", "", "", k_query_diff_highlights, "",
+     k_query_diff_folds, "", k_query_diff_outline, UNSET},
+    {"gitcommit", tree_sitter_gitcommit, "", "COMMIT_EDITMSG MERGE_MSG TAG_EDITMSG SQUASH_MSG", "",
+     k_query_gitcommit_highlights, k_query_gitcommit_injections, "", "", "", UNSET},
+    {"csv", tree_sitter_csv, "csv", "", "", k_query_csv_highlights, "", "", "", "", UNSET},
+    {"tsv", tree_sitter_tsv, "tsv", "", "", k_query_tsv_highlights, "", "", "", "", UNSET},
+    {"java",
+     tree_sitter_java,
+     "java",
+     "",
+     "",
+     k_query_java_highlights,
+     "",
+     k_query_java_folds,
+     k_query_java_indents,
+     k_query_java_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"kotlin",
+     tree_sitter_kotlin,
+     "kt kts",
+     "",
+     "",
+     k_query_kotlin_highlights,
+     "",
+     k_query_kotlin_folds,
+     k_query_kotlin_indents,
+     k_query_kotlin_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"csharp",
+     tree_sitter_c_sharp,
+     "cs csx",
+     "",
+     "",
+     k_query_csharp_highlights,
+     "",
+     k_query_csharp_folds,
+     k_query_csharp_indents,
+     k_query_csharp_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"swift",
+     tree_sitter_swift,
+     "swift",
+     "",
+     "",
+     k_query_swift_highlights,
+     "",
+     k_query_swift_folds,
+     k_query_swift_indents,
+     k_query_swift_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"prolog",
+     tree_sitter_prolog,
+     "pl prolog",
+     "",
+     "",
+     k_query_prolog_highlights,
+     "",
+     k_query_prolog_folds,
+     k_query_prolog_indents,
+     k_query_prolog_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    {"scala",
+     tree_sitter_scala,
+     "scala sc sbt",
+     "",
+     "",
+     k_query_scala_highlights,
+     "",
+     k_query_scala_folds,
+     k_query_scala_indents,
+     k_query_scala_outline,
+     {.indent_width = 2, .use_tabs = 0}},
+    {"graphql",
+     tree_sitter_graphql,
+     "graphql graphqls gql",
+     "",
+     "",
+     k_query_graphql_highlights,
+     "",
+     k_query_graphql_folds,
+     k_query_graphql_indents,
+     k_query_graphql_outline,
+     {.indent_width = 2, .use_tabs = 0}},
+    {"hcl",
+     tree_sitter_hcl,
+     "hcl nomad",
+     ".terraformrc terraform.rc",
+     "",
+     k_query_hcl_highlights,
+     "",
+     k_query_hcl_folds,
+     k_query_hcl_indents,
+     k_query_hcl_outline,
+     {.indent_width = 2, .use_tabs = 0}},
+    {"openscad",
+     tree_sitter_openscad,
+     "scad",
+     "",
+     "",
+     k_query_openscad_highlights,
+     "",
+     k_query_openscad_folds,
+     k_query_openscad_indents,
+     k_query_openscad_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    // The PIO assembly of the Raspberry Pi Pico, with the C or Python of "% c-sdk {" blocks.
+    {"pio",
+     tree_sitter_pio,
+     "pio",
+     "",
+     "",
+     k_query_pio_highlights,
+     k_query_pio_injections,
+     k_query_pio_folds,
+     "",
+     k_query_pio_outline,
+     {.indent_width = 4, .use_tabs = 0}},
+    // ASCII STL, a line per command to Bash's grammar: "facet normal 0 0 1", "vertex 1 2 3".
+    {"stl", tree_sitter_bash, "stl", "", "", k_query_stl_highlights, "", "", "",
+     k_query_stl_outline, UNSET},
+    // Terraform's files are HCL; its own colors go over HCL's.
+    {"terraform",
+     tree_sitter_hcl,
+     "tf tfvars",
+     "",
+     k_query_hcl_highlights,
+     k_query_terraform_highlights,
+     "",
+     k_query_hcl_folds,
+     k_query_hcl_indents,
+     k_query_hcl_outline,
+     {.indent_width = 2, .use_tabs = 0}},
     {"xml",
      tree_sitter_xml,
      "xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl "
@@ -815,6 +1184,7 @@ static const struct {
 } k_comments[] = {
     {"c", "//", "/*", "*/"},
     {"cpp", "//", "/*", "*/"},
+    {"arduino", "//", "/*", "*/"},
     {"rust", "//", "/*", "*/"},
     {"javascript", "//", "/*", "*/"},
     {"typescript", "//", "/*", "*/"},
@@ -846,6 +1216,32 @@ static const struct {
     {"clojure", ";", "", ""},
     {"query", ";", "", ""},
     {"racket", ";", "#|", "|#"},
+    {"asm", "#", "/*", "*/"},
+    {"commonlisp", ";", "#|", "|#"},
+    {"elisp", ";", "", ""},
+    {"lisp", ";", "#|", "|#"},
+    {"php", "//", "/*", "*/"},
+    {"objc", "//", "/*", "*/"},
+    {"fsharp", "//", "(*", "*)"},
+    {"julia", "#", "#=", "=#"},
+    {"nim", "#", "#[", "]#"},
+    {"elm", "--", "{-", "-}"},
+    {"proto", "//", "/*", "*/"},
+    {"ada", "--", "", ""},
+    {"ini", ";", "", ""},
+    {"gitcommit", "#", "", ""},
+    {"java", "//", "/*", "*/"},
+    {"kotlin", "//", "/*", "*/"},
+    {"csharp", "//", "/*", "*/"},
+    {"swift", "//", "/*", "*/"},
+    {"prolog", "%", "/*", "*/"},
+    {"scala", "//", "/*", "*/"},
+    {"graphql", "#", "", ""},
+    {"hcl", "#", "/*", "*/"},
+    {"terraform", "#", "/*", "*/"},
+    {"openscad", "//", "/*", "*/"},
+    {"pio", ";", "/*", "*/"},
+    {"dotenv", "#", "", ""},
     {"lua", "--", "--[[", "]]"},
     {"haskell", "--", "{-", "-}"},
     {"lean", "--", "/-", "-/"},
@@ -973,8 +1369,13 @@ static const Language *for_path(const LanguageRegistry *reg, Str path) {
             return lang;
         }
     }
-    // "Dockerfile.dev", "Makefile.am": a known name with something added.
+    // "Dockerfile.dev", "Makefile.am": a known name with something added. For a name that
+    // starts with a dot, the known name ends at the next one: ".env.local", ".bashrc.bak".
     usize first = str_find_char(file, '.');
+    if (first == 0) {
+        usize next = str_find_char(str_sub(file, 1, file.len), '.');
+        first = next == STR_NPOS ? STR_NPOS : next + 1;
+    }
     for (usize i = first == 0 || first >= file.len ? 0 : reg->langs.len; i-- > 0;) {
         const Language *lang = reg->langs.items[i];
         for (usize k = 0; k < lang->filenames.len; k++) {

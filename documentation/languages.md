@@ -18,33 +18,60 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 
 | Language | File extensions | File names | Indent | Comments |
 | --- | --- | --- | --- | --- |
+| `ada` | `adb ads ada` | | 3 spaces | `--` |
+| `arduino` | `ino` | | 2 spaces | `//`, `/* */` |
+| `asm` | `s S asm` | | | `#`, `/* */` |
 | `awk` | `awk gawk mawk nawk` | | 4 spaces | `#` |
 | `bash` | `sh bash zsh` | `.bashrc .bash_profile .zshrc .profile` | | `#` |
 | `c` | `c h` | | | `//`, `/* */` |
 | `clojure` | `clj cljs cljc cljd edn bb` | | 2 spaces | `;` |
 | `cmake` | `cmake` | `CMakeLists.txt` | 2 spaces | `#`, `#[[ ]]` |
-| `cpp` | `cc cpp cxx hpp hh hxx` | | | `//`, `/* */` |
+| `commonlisp` | `lisp lsp cl asd` | `.sbclrc` | 2 spaces | `;`, `#| |#` |
+| `cpp` | `cc cpp cxx c++ hpp hh hxx h++ cppm ixx ccm cxxm c++m mpp ipp tpp txx inl` | | | `//`, `/* */` |
+| `csharp` | `cs csx` | | 4 spaces | `//`, `/* */` |
 | `css` | `css` | | 2 spaces | `/* */` |
+| `csv` | `csv` | | | none |
+| `diff` | `diff patch` | | | none |
 | `dockerfile` | `dockerfile docker` | `Dockerfile Containerfile` | | `#` |
+| `dotenv` | `env` | `.env` | | `#` |
+| `dtd` | `dtd ent` | | 2 spaces | `<!-- -->` |
+| `elisp` | `el` | `.emacs _emacs Cask Eask` | 2 spaces | `;` |
 | `elixir` | `ex exs` | `mix.lock` | 2 spaces | `#` |
+| `elm` | `elm` | | 4 spaces | `--`, `{- -}` |
 | `erlang` | `erl hrl escript` | | 4 spaces | `%` |
+| `fsharp` | `fs fsx` | | 4 spaces | `//`, `(* *)` |
+| `gitcommit` | | `COMMIT_EDITMSG MERGE_MSG TAG_EDITMSG SQUASH_MSG` | | `#` |
 | `gleam` | `gleam` | | 2 spaces | `//` |
 | `go` | `go` | | tabs | `//`, `/* */` |
 | `gomod` | | `go.mod` | tabs | `//` |
+| `graphql` | `graphql graphqls gql` | | 2 spaces | `#` |
 | `haskell` | `hs lhs hsc` | | 2 spaces | `--`, `{- -}` |
+| `hcl` | `hcl nomad` | `.terraformrc terraform.rc` | 2 spaces | `#`, `/* */` |
 | `html` | `html htm xhtml` | | 2 spaces | `<!-- -->` |
+| `ini` | `ini cfg` | `.editorconfig .gitconfig .gitmodules .npmrc .flake8 .pylintrc .coveragerc` | | `;` |
+| `java` | `java` | | 4 spaces | `//`, `/* */` |
 | `javascript` | `js mjs cjs jsx` | | 2 spaces | `//`, `/* */` |
 | `json` | `json` | | | none |
-| `jsonl` | `jsonl ndjson` | | | none |
 | `jsonc` | `jsonc code-workspace` | `jsconfig.json devcontainer.json .eslintrc.json .swcrc` | | `//`, `/* */` |
+| `jsonl` | `jsonl ndjson` | | | none |
+| `julia` | `jl` | | 4 spaces | `#`, `#= =#` |
+| `kotlin` | `kt kts` | | 4 spaces | `//`, `/* */` |
 | `latex` | `tex sty cls ltx dtx` | | | `%` |
-| `less` | `less` | | 2 spaces | `//`, `/* */` |
 | `lean` | `lean` | | 2 spaces | `--`, `/- -/` |
+| `less` | `less` | | 2 spaces | `//`, `/* */` |
+| `lisp` | `ss sls sld sps fnl hy lfe arc sexp` | | 2 spaces | `;`, `#| |#` |
 | `lua` | `lua rockspec luau` | `.luacheckrc` | 4 spaces | `--`, `--[[ ]]` |
 | `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
 | `markdown` | `md markdown livemd` | | | `<!-- -->` |
+| `nim` | `nim nims nimble` | | 2 spaces | `#`, `#[ ]#` |
+| `objc` | `m mm` | | | `//`, `/* */` |
 | `ocaml` | `ml` | `.ocamlinit` | 2 spaces | `(* *)` |
 | `ocaml_interface` | `mli` | | 2 spaces | `(* *)` |
+| `openscad` | `scad` | | 4 spaces | `//`, `/* */` |
+| `pio` | `pio` | | 4 spaces | `;`, `/* */` |
+| `php` | `php phtml php3 php4 php5 php7 phps` | | 4 spaces | `//`, `/* */` |
+| `prolog` | `pl prolog` | | 4 spaces | `%`, `/* */` |
+| `proto` | `proto` | | 2 spaces | `//`, `/* */` |
 | `python` | `py pyi` | | 4 spaces | `#` |
 | `query` | `scm` | | 2 spaces | `;` |
 | `r` | `r R` | `.Rprofile` | 2 spaces | `#` |
@@ -52,16 +79,27 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `roc` | `roc` | | 4 spaces | `#` |
 | `ruby` | `rb rake gemspec ru podspec` | `Gemfile Rakefile Guardfile Vagrantfile Podfile Brewfile .irbrc .pryrc` | 2 spaces | `#` |
 | `rust` | `rs` | | 4 spaces | `//`, `/* */` |
+| `scala` | `scala sc sbt` | | 2 spaces | `//`, `/* */` |
 | `scss` | `scss` | | 2 spaces | `//`, `/* */` |
 | `sql` | `sql psql pgsql` | | | `--`, `/* */` |
+| `stl` | `stl` | | | none |
+| `swift` | `swift` | | 4 spaces | `//`, `/* */` |
+| `terraform` | `tf tfvars` | | 2 spaces | `#`, `/* */` |
 | `toml` | `toml` | `Cargo.lock` | | `#` |
+| `tsv` | `tsv` | | | none |
 | `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
-| `dtd` | `dtd ent` | | 2 spaces | `<!-- -->` |
 | `xml` | `xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl xib storyboard` | `pom.xml` | 2 spaces | `<!-- -->` |
 | `yaml` | `yml yaml` | | 2 spaces | `#` |
 | `zig` | `zig zon` | | 4 spaces | `//` |
 
+C++ (`cpp`) also covers module units (`cppm`, `ixx`, `ccm`, `cxxm`, `c++m`, `mpp`), the files
+that hold the bodies of templates (`ipp`, `tpp`, `txx`, `inl`).
+`arduino` is an Arduino sketch (`.ino`): C++, read with C++'s grammar, folded, indented and
+outlined as C++, with C++'s colors and, over them, the objects the Arduino core and its
+libraries give every sketch (`Serial`, `Wire`, `SPI`, `EEPROM`...) as constants; the core's
+constants (`HIGH`, `OUTPUT`, `LED_BUILTIN`, `A0`) are in capitals, colored as constants
+like any such name in C++.
 `query` is tree-sitter's own query language, for editing `.scm` files like the ones below.
 `tsx` is TypeScript with JSX, a grammar of its own; JSX elements are colored in `.tsx` and
 `.jsx` files alike: lower-case tags as tags, components as types, attributes as attributes.
@@ -76,6 +114,82 @@ In Racket, which list is a definition is told by its first symbol: the outline l
 forms, `struct` and modules, by the name they define, with what a module defines under it. A
 macro the file defines (`define-syntax`, `define-syntax-rule`, `define-simple-macro` and the
 like) is colored as a keyword wherever it heads a list in that file.
+In PHP, the text outside `<?php ... ?>` is HTML, colored as HTML with its scripts and styles,
+and a heredoc or nowdoc whose label names a language (`<<<SQL`, `<<<HTML`) is colored as that
+language. The outline lists namespaces, classes, interfaces, traits, enums and their cases,
+functions, methods, constants and properties.
+Java, Kotlin, C#, Swift, Objective-C, F#, Julia, Nim, Elm, Ada and Protocol Buffers are colored
+by their grammars' own queries; Objective-C's add to C's. Their outlines list the declarations
+by name: namespaces, modules and packages, classes, structs, interfaces, protocols, records,
+enums and their cases, functions and methods, constructors, and the properties and fields
+that classes declare (in Kotlin and Swift, the properties; in Protocol Buffers, messages,
+enums, services and their methods). An Objective-C method is listed by the first part of its
+selector (`greet` for `greet:times:`).
+Scala is colored by its grammar's own query, Scala 2 and Scala 3 alike, with or without
+braces; the outline lists classes, objects, traits, enums, types, methods, and the values of
+a class or of the file. In GraphQL, the outline lists the schema, types, interfaces, inputs,
+enums, unions, scalars and directives, the fields of each type under it, and the queries,
+mutations, subscriptions and fragments by name.
+`hcl` is HashiCorp's configuration language (Nomad, Packer, Vault). It colors the type of a
+block, attributes and object keys, functions, strings with their `${...}` and `%{...}`
+templates, and heredocs; a block, an object, a list or a heredoc folds. The outline lists
+the blocks, by their last label (`"web"` in `job "web"`) or, without labels, by their type,
+and the attributes at the top of the file. `terraform` is HCL with Terraform's colors over
+it: the kinds of top-level block (`resource`, `variable`, `module`...) and the
+meta-arguments (`count`, `for_each`, `lifecycle`...) as keywords, the type of a resource or
+data source as a type, and `var`, `local`, `module`, `data`, `each`... as constants. A
+`.tfvars` file is `terraform` too, and is given to terraform-ls as variable definitions.
+`openscad` is OpenSCAD's language: modules, functions, the built-in modules (`cube`,
+`translate`, `difference`...), special variables (`$fn`) and `include <...>` are colored by
+its grammar's own query, and the outline lists the modules, the functions and the variables
+of the file (the ones the Customizer shows).
+`pio` is the assembly of the PIO blocks (programmable I/O) of the RP2040 and RP2350, the
+chips of the Raspberry Pi Pico, as `pioasm` reads it. It is colored by its grammar's own
+query: instructions, directives (`.program`, `.define`, `.wrap`), labels, delays and
+side-sets; the code of a `% c-sdk { ... %}` block is colored as C, and that of a
+`% python { ... %}` block as Python. The outline lists the programs, the `.define`s, the
+labels and the code blocks, one after the other: a program's labels are not under it.
+`stl` is the text form of STL, the 3D models exported for printing (`solid`, `facet normal`,
+`outer loop`, `vertex`...). Each line is read as a command of Bash's grammar: the keywords
+and the numbers are colored, the name of a solid too, and the outline lists the solids by
+name.
+`dotenv` is a file of `KEY=value` lines, read with Bash's grammar and colored as Bash.
+`ini` colors section names, keys and values, folds a section, and lists the sections in the
+outline. `csv` and `tsv` color numbers, booleans and text; there is no color per column.
+`diff` colors the lines a patch adds and removes in the theme's colors for git (`git_added`,
+`git_deleted`); the outline lists each file, by its new name, and its hunks. `gitcommit` is
+the message git asks for (`COMMIT_EDITMSG`): the subject, the trailers, the comments git
+writes, and the diff that `git commit -v` adds, colored as a diff.
+`prolog` colors a clause's head and the predicates it calls as functions, variables, atoms,
+the cut and directives (`:- module(...)`); the outline lists the clauses by the name of
+their head.
+`commonlisp` is Common Lisp, the language plain "Lisp" usually means. Which list is a special
+form or a definition is told by its first symbol: `defun`, `let`, `loop`, `with-open-file` and
+the like are keywords, the first symbol of any other list is colored as what it calls, and the
+words of `loop` (`for`, `from`, `collect`...) and `format`'s directives (`~a`) have colors of
+their own. The outline lists the top-level `defun`, `defmacro`, `defgeneric`, `defmethod`,
+`defvar`, `defparameter`, `defconstant`, `defclass`, `defstruct`, `define-condition`, `deftype`
+and `defpackage` forms, by the name they define.
+`lisp` is the rest of the Lisp family: the dialects without a grammar of their own, Scheme
+(`.ss`, `.sls`, `.sld`, `.sps`), Fennel (`.fnl`), Hy (`.hy`), LFE (`.lfe`) and Arc (`.arc`),
+and plain s-expressions (`.sexp`). They are read with Scheme's grammar. Which list is a
+definition or a special form is told by its first symbol, with the names these dialects share
+(`define`, `def...`, `lambda`, `fn`, `let`, `if`, `cond`...); the first symbol of any other
+list is colored as what it calls, and a datum commented out with `#;` is colored as a comment.
+The outline lists the top-level `define...`, `def...`, `fn`, `macro`, `local`, `var` and
+`global` forms, by the name they define. Common Lisp, Emacs Lisp, Clojure and Racket have
+grammars of their own, above.
+`elisp` is Emacs Lisp, colored by its grammar's own query: special forms, `defun` and
+`defmacro` with their names and parameters, `nil`, `t` and keywords as constants, docstrings.
+The outline lists the top-level `defun`, `defmacro`, `defvar`, `defconst`, `defcustom`,
+`defface`, `defgroup`, `defvar-local`, the `define-...-mode` forms and the `cl-def...` forms.
+`asm` is assembly, with one grammar for the assemblers of x86 (AT&T and Intel syntax), ARM,
+AArch64 and RISC-V. Mnemonics are colored as functions, directives (`.globl`, `.section`) as
+keywords, labels as labels and registers as constants: with their `%` in AT&T syntax, and
+without it when the name is one of those architectures' usual registers (`rax`, `x0`, `sp`,
+`a0`...), in lower or upper case. Comments may start with `#`, `//` or `;`, or be `/* */`. The
+outline lists the labels and the constants defined with `const`, in the order of the file.
+Toggle Comment writes `#`, the comment of GNU as, which `.s` and `.S` files use.
 `jsonl` is JSON Lines, one value per line, colored and folded as JSON; it has no language
 server, since JSON's would report every value after the first as an error.
 A `.livemd` file is a Livebook notebook: Markdown, with its `elixir` code cells colored as
@@ -92,7 +206,9 @@ The "Comments" column is what Toggle Comment and Toggle Block Comment use (see
    case-sensitive. When two languages claim a file, the one registered last wins, so a grammar
    you install or an extension can take over a built-in one.
 2. **A known name with something added**: `Dockerfile.dev` or `Makefile.am` take the language
-   of `Dockerfile` or `Makefile`, from the part before the first dot.
+   of `Dockerfile` or `Makefile`, from the part before the first dot. A name that starts with a
+   dot is cut at the second one: `.env.local` and `.env.production` take the language of
+   `.env`, `.bashrc.bak` that of `.bashrc`.
 3. **JSON with comments**: a `.json` file inside a `.wye/`, `.vscode/`, `.zed/`,
    `.config/wye/` or `.config/zed/` folder, or named `tsconfig.*`, is `jsonc`.
 4. Otherwise the file is plain text.
@@ -127,8 +243,8 @@ language's built-in convention. They apply as soon as the file is saved.
         "python": { "format_on_save": true },
         "makefile": { "use_tabs": true },
         // A name that is not a known language applies to the files with that
-        // extension: here *.proto files.
-        "proto": { "indent_width": 2 },
+        // extension: here *.thrift files.
+        "thrift": { "indent_width": 2 },
     },
 }
 ```
@@ -168,7 +284,7 @@ extension: a Markdown code block marked `py` or `h` finds Python or C.
 
 | Captures | Theme color |
 | --- | --- |
-| `keyword`, `include`, `conditional`, `repeat`, `storageclass`, `type.qualifier` | `syn_keyword` |
+| `keyword`, `include`, `conditional`, `repeat`, `exception`, `storageclass`, `type.qualifier` | `syn_keyword` |
 | `string`, `character` | `syn_string` |
 | `string.escape`, `escape` | `syn_escape` |
 | `string.special.key` | `syn_property` |
@@ -188,6 +304,8 @@ extension: a Markdown code block marked `py` or `h` finds Python or C.
 | `text.strong` | `syn_strong` (bold) |
 | `text.uri`, `text.reference` | `syn_link` |
 | `text.literal` | `syn_literal` |
+| `diff.plus`, `inserted` | `git_added` |
+| `diff.minus`, `deleted` | `git_deleted` |
 | `variable`, `variable.parameter`, `parameter` | the text color |
 | `embedded`, `none` | no color of their own |
 
@@ -233,9 +351,9 @@ Without rebuilding Wye, put a folder per language in `grammars/` in the configur
 
 ```
 grammars/
-  proto/
+  thrift/
     language.json
-    proto.dylib            the compiled grammar (proto.so on Linux)
+    thrift.dylib           the compiled grammar (thrift.so on Linux)
     queries/
       highlights.scm       each query file is optional
       injections.scm
@@ -250,10 +368,10 @@ grammars/
 
 ```jsonc
 {
-    "name": "proto",                  // required, under 32 bytes; the name used everywhere
-    "extensions": ["proto"],          // without the dot
+    "name": "thrift",                 // required, under 32 bytes; the name used everywhere
+    "extensions": ["thrift"],         // without the dot
     "filenames": [],                  // whole file names
-    "library": "proto.dylib",         // default: <name>.dylib on macOS, <name>.so on Linux
+    "library": "thrift.dylib",        // default: <name>.dylib on macOS, <name>.so on Linux
     "tab_width": 0,                   // 0 or absent: not set
     "indent_width": 2,                // 0 or absent: not set
     "use_tabs": false,                // absent: not set
@@ -262,7 +380,7 @@ grammars/
 }
 ```
 
-- The library must export `tree_sitter_<name>()` (for example `tree_sitter_proto`) and be built
+- The library must export `tree_sitter_<name>()` (for example `tree_sitter_thrift`) and be built
   for tree-sitter ABI 13 to 15. The usual way is `tree-sitter generate`, then compiling
   `src/parser.c` (and `src/scanner.c` if there is one) into a shared library.
 - A grammar loaded this way is native code and runs inside Wye. Install only grammars you
@@ -307,4 +425,54 @@ changes the colors (see [Themes](themes.md)).
 - In a very large file, a string or comment left open recolors the rest of the file in the
   background.
 - The outline, breadcrumbs and sticky lines use the outline query only, not a language server.
+- A `.h` file is always C: a C++ header named `.h` is colored as C until you choose C++ with
+  View > Change Language….
+- An Arduino sketch is given to clangd as C++ (`languageId` `cpp`), as it is: without the
+  Arduino core's headers in its `compile_commands.json`, and without the `#include
+  <Arduino.h>` and the prototypes the Arduino tools add before compiling, the board's
+  functions and those used before their definition are reported as unknown. Arduino's own
+  server (see [Language servers](language-servers.md)) does that work, and is set with
+  `command`. The core's functions (`pinMode`, `digitalWrite`, `delay`) are colored as calls,
+  like any other function; Wye does not tell them apart.
+- In PHP, `#` comments are colored but Toggle Comment writes `//`. A file named `.inc` is not
+  PHP: choose it with View > Change Language…. The HTML around the code is one document, so a
+  tag opened in one HTML part and closed in another after some PHP is still understood, but
+  HTML written inside a PHP string is a plain string.
+- A `.h` file is C, even in an Objective-C project; `.m` is Objective-C, not MATLAB, and
+  `.mm` (Objective-C++) is read as Objective-C, so its C++ loses colors.
+- `.pl` is Prolog, not Perl, which Wye does not have. The Prolog grammar does not know the
+  priority of operators: `Head :- A, B` is read as `(Head :- A), B`. Colors do not depend on
+  it, but the outline finds a clause's head only in the simplest shapes, and a string
+  followed by a list in the arguments of a call (`f("a", [b])`) is a syntax error to it.
+- F# signature files (`.fsi`) are not colored: their grammar is not built in.
+- `cfg` files are taken for INI, which most are.
+- A `.pio` file is PIO assembly: PlatformIO, whose name it recalls, has no such files. PIO
+  assembly has no indentation rules of its own in Wye, and no language server is built in.
+- Only the text form of STL is colored. Most `.stl` files are binary, which is not text:
+  Wye does not show the model, in this form or the other. An STL file has nothing to fold,
+  and a solid's name with Bash's special characters (`(`, `;`, `&`, a quote) loses its color.
+- A Terraform file named `.hcl` (a test, `.tftest.hcl`, or Terragrunt's `terragrunt.hcl`) is
+  plain HCL, without Terraform's colors or server: choose `terraform` with View > Change
+  Language…. A `.sc` file is Scala (a script); SuperCollider's, which use the same extension,
+  are not told apart.
+- GraphQL written in another language's strings (`gql` template literals in JavaScript) is
+  not colored as GraphQL. In Scala, a name is colored as a type when it starts with a capital
+  letter, wherever it is.
+- `gitcommit` does not tell a message's subject that is too long.
+- In Common Lisp and Emacs Lisp, a macro is known only by name: one of your own is colored
+  as a call, and its body is indented as a list. Indentation is one level inside the innermost
+  list, not the alignment of arguments Emacs's Lisp modes give; `defstruct` with options
+  (`(defstruct (name ...) ...)`) is not in the outline.
+- `lisp` reads every dialect as Scheme: Fennel's and Hy's tables in braces (`{:a 1}`) are
+  not understood and lose their colors, though what follows them is colored again; Hy's
+  `~` unquote is read as part of a symbol. A datum commented out with `#;` is a comment to
+  four levels of nesting; deeper, it keeps its colors. `.scm` files are tree-sitter queries,
+  not Scheme: choose `lisp` with View > Change Language… for a Scheme file named `.scm`.
+- Emacs Lisp does not color function calls, only the forms its grammar knows.
+- A `.cl` file is Common Lisp; OpenCL kernels, which use the same extension, are not told apart.
+- Assembly is one loose grammar for every assembler, not each one's own: NASM and MASM macros
+  (`%define`, `%macro`, `MACRO`), data declared after a name without a colon (`msg db "hi"`)
+  and the C preprocessor's lines in a `.S` file are not understood, and lose their colors. A
+  symbol named like a register (`a0`, `sp`) is colored as one. Toggle Comment writes `#` in
+  `.asm` files too, where NASM and MASM want `;`. A label opens no fold and no indentation.
 - A grammar library is loaded once and stays loaded until Wye quits.

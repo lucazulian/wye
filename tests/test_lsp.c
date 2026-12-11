@@ -513,6 +513,16 @@ TEST(sha256_vectors) {
     arena_free(a);
 }
 
+TEST(install_npm_name_keeps_a_scope) {
+    CHECK_STR(install_npm_name(S("pyright")), S("pyright"));
+    CHECK_STR(install_npm_name(S("typescript@>=7")), S("typescript"));
+    CHECK_STR(install_npm_name(S("@elm-tooling/elm-language-server")),
+              S("@elm-tooling/elm-language-server"));
+    CHECK_STR(install_npm_name(S("@scope/name@1.2")), S("@scope/name"));
+    CHECK_STR(install_npm_name(S("@")), S("@"));
+    CHECK_STR(install_npm_name(S("")), S(""));
+}
+
 TEST(install_picks_a_settled_release) {
     Arena *a = arena_new(0);
 #define D "\"digest\":\"sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\""
@@ -855,4 +865,15 @@ TEST(lsp_added_folders) {
     teardown(f);
     rmdir(dir);
     arena_free(a);
+}
+
+TEST(lsp_language_id_names_in_the_protocol) {
+    CHECK(!strcmp(lsp_language_id("rust", "/p/main.rs"), "rust"));
+    CHECK(!strcmp(lsp_language_id("bash", "/p/run.sh"), "shellscript"));
+    CHECK(!strcmp(lsp_language_id("objc", "/p/App.m"), "objective-c"));
+    CHECK(!strcmp(lsp_language_id("tsx", "/p/App.tsx"), "typescriptreact"));
+    CHECK(!strcmp(lsp_language_id("arduino", "/p/Blink.ino"), "cpp"));
+    CHECK(!strcmp(lsp_language_id("terraform", "/p/main.tf"), "terraform"));
+    CHECK(!strcmp(lsp_language_id("terraform", "/p/prod.tfvars"), "terraform-vars"));
+    CHECK(!strcmp(lsp_language_id("terraform", "/p/tfvars"), "terraform"));
 }

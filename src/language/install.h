@@ -53,4 +53,8 @@ typedef struct ReleaseAsset {
 bool install_pick_release(const JsonValue *releases, Str before, Arena *arena, const char *prefix,
                           const char *suffix, ReleaseAsset *out);
 
+// The name an npm package has under node_modules: what is asked for, without a version
+// ("typescript@>=7"), keeping the "@" that starts a scope ("@scope/name@1").
+Str install_npm_name(Str package);
+
 #endif

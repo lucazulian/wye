@@ -1,0 +1,16 @@
+[
+  (struct_definition)
+  (function_definition)
+  (macro_definition)
+  (if_statement)
+  (for_statement)
+  (while_statement)
+  (try_statement)
+  (let_statement)
+  (quote_statement)
+  (compound_statement)
+  (do_clause)
+  (argument_list)
+  (vector_expression)
+  (tuple_expression)
+] @indent

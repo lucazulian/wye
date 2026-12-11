@@ -277,9 +277,9 @@ follow it change too: a theme that sets `panel_border` also changes `pane_divide
 | `line_number_active` | The number of the cursor's line (`current_line_highlight`) | `text` |
 | `whitespace` | Marks of blank characters (`show_whitespace`) | `dim` at 75% opacity |
 | `wrap_guide` | The lines of `wrap_guides` | `gutter_line` |
-| `git_added` | Added lines in the gutter; added and untracked files in the tree, the git panel and the tabs | `good` |
+| `git_added` | Added lines in the gutter and in diff and patch files; added and untracked files in the tree, the git panel and the tabs | `good` |
 | `git_modified` | Changed lines and modified files | `warn` |
-| `git_deleted` | Removed lines and deleted files | `bad` |
+| `git_deleted` | Removed lines, also in diff and patch files, and deleted files | `bad` |
 | `conflict_ours` | Our side of a merge conflict, behind its lines; its marker line twice as strong | `good` at 16% opacity |
 | `conflict_theirs` | Their side, the separator and the last marker | `accent` at 16% opacity |
 | `conflict_base` | The common ancestor's side (diff3 conflicts) | `warn` at 14% opacity |

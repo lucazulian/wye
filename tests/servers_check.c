@@ -19,6 +19,7 @@ static const Sample k_samples[] = {
     {"rust", "src/main.rs", "fn main() { let x: i32 = ; }\n", "Cargo.toml",
      "[package]\nname = \"sample\"\nversion = \"0.1.0\"\nedition = \"2021\"\n"},
     {"python", "main.py", "print(missing)\n", NULL, NULL},
+    {"php", "main.php", "<?php\nmissing();\n", NULL, NULL},
     {"typescript", "main.ts", "const a: number = \"text\";\n", NULL, NULL},
     {"bash", "main.sh", "#!/bin/bash\nif true; then\n", NULL, NULL},
     {"elixir", "lib/main.ex", "defmodule Main do\n  def a, do: missing(1)\nend\n", "mix.exs",

@@ -1,0 +1,28 @@
+; Blinks a pin at a rate set by the C side.
+.program blink
+.define public DELAY 31
+.side_set 1 opt
+
+    pull block
+    out y, 32
+.wrap_target
+    mov x, y
+    set pins, 1 [DELAY]
+lp1:
+    jmp x-- lp1
+    mov x, y
+    set pins, 0
+lp2:
+    jmp x-- lp2
+.wrap
+
+% c-sdk {
+static inline void blink_program_init(PIO pio, uint sm, uint offset, uint pin) {
+    pio_gpio_init(pio, pin);
+}
+%}
+
+% python {
+def blink_init(sm):
+    return sm
+%}

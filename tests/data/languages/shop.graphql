@@ -1,0 +1,40 @@
+# The schema of a small shop.
+schema {
+  query: Query
+}
+
+"""A product on sale."""
+type Product implements Node {
+  id: ID!
+  name: String
+  price(currency: Currency = EUR): Float
+}
+
+interface Node {
+  id: ID!
+}
+
+enum Currency {
+  EUR
+  USD
+}
+
+input ProductFilter {
+  maxPrice: Float
+}
+
+type Query {
+  products(filter: ProductFilter, first: Int = 10): [Product!]!
+}
+
+query Cheap($max: Float) {
+  products(filter: { maxPrice: $max }) {
+    ...Basics
+    price
+  }
+}
+
+fragment Basics on Product {
+  id
+  name
+}

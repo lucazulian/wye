@@ -1,0 +1,15 @@
+diff --git a/src/main.c b/src/main.c
+index 1111111..2222222 100644
+--- a/src/main.c
++++ b/src/main.c
+@@ -1,3 +1,3 @@
+ int main(void) {
+-    return 1;
++    return 0;
+ }
+diff --git a/README.md b/README.md
+--- a/README.md
++++ b/README.md
+@@ -10,2 +10,3 @@ Intro
+ Text.
++More text.
