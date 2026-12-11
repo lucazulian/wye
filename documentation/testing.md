@@ -108,6 +108,7 @@ place.
 | `basic` | `a.txt` (three lines), `b.txt`, `notes.md`, `sub/c.txt`, a `.gitignore` that ignores `ignored.txt` |
 | `unicode` | `wide.txt`: CJK, a combining accent, an emoji, a tab |
 | `code` | `main.c`: nested blocks for folds, brackets and indentation |
+| `pdf` | `guide.pdf` (three pages: Letter, Letter turned by `/Rotate 90`, A4), `square.pdf` (one page of 400 x 400 points), `broken.pdf` (not a PDF) |
 | `lines` | `a.txt` (twenty lines `line 01`...), `sub/b.txt`, an ignored `.env`, and `.agents/linked` naming it: what the scripted model's "edit three" changes |
 
 `basic/ignored.txt` is ignored by the fixture's own `.gitignore`, and so by Git too: add it with
@@ -203,6 +204,7 @@ values.
 | `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
 | `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
 | `status` | The status bar's message |
+| `preview` | What the status bar says about the image or PDF of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown` |
 | `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
 | `agent.images` | The pictures drawn in the agent panel's conversation, as paths from the project, comma separated |
 | `agent.threads` | Number of open agent threads |

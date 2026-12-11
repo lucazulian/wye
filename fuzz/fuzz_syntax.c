@@ -93,11 +93,20 @@ static const char *k_bits[] = {"int x;\n",
                                "% c-sdk {\n",
                                "%}\n",
                                ".program p\n",
-                               "jmp x-- l [3]\n"};
+                               "jmp x-- l [3]\n",
+                               "''",
+                               "''$",
+                               "${",
+                               "./a/b",
+                               "<nixpkgs>",
+                               "https://x.org/a",
+                               "{ a ? 1, ... }: a",
+                               "let x = 1; in x\n",
+                               "\\${"};
 static const char *k_languages[] = {
-    "markdown", "c",     "racket", "xml",     "dtd", "asm",      "commonlisp", "elisp",
-    "lisp",     "php",   "fsharp", "julia",   "nim", "elm",      "gitcommit",  "kotlin",
-    "csharp",   "swift", "scala",  "graphql", "hcl", "openscad", "stl",        "pio"};
+    "markdown", "c",     "racket",  "nix",   "xml",      "dtd", "asm",       "commonlisp", "elisp",
+    "lisp",     "php",   "fsharp",  "julia", "nim",      "elm", "gitcommit", "kotlin",     "csharp",
+    "swift",    "scala", "graphql", "hcl",   "openscad", "stl", "pio"};
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {

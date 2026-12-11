@@ -1,7 +1,7 @@
 # Previews
 
 Some files are better seen than read as text. Wye shows Markdown as it reads, image files in a
-viewer, and SVG files as the picture their text draws.
+viewer, SVG files as the picture their text draws, and PDF files as their pages.
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 
@@ -109,12 +109,43 @@ context menu has Edit SVG, which goes back to the text.
 SVG pictures are drawn by the system, on macOS only. Elsewhere the preview says that the SVG
 cannot be drawn, and SVG images inside Markdown are shown as their description.
 
+### PDF files
+
+Opening a `.pdf` file shows its pages one under the other, the first at the top, fitted to the
+width of the pane. Pages are shown as the file turns them (`/Rotate`), cropped to their crop box.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `preview-up`, `preview-down` | Up, Down | | Scroll a little |
+| `preview-page-up`, `preview-page-down` | Page Up, Page Down, Shift+Space, Space | | Scroll most of the pane's height |
+| `preview-top`, `preview-bottom` | Cmd+Up, Cmd+Down, Home, End | | Go to the first page or the end of the last |
+| `image-zoom-in` | Cmd+=, Cmd+Shift+= | PDF context menu > Zoom In | Zoom in, by a tenth each time |
+| `image-zoom-out` | Cmd+- | PDF context menu > Zoom Out | Zoom out |
+| `image-actual-size` | Cmd+0, Cmd+1 | PDF context menu > Actual Size | Show at 100%: a point of the page is a point on screen |
+| `image-fit` | Cmd+Shift+0 | PDF context menu > Fit to View | Fit the widest page to the width of the pane |
+
+- The wheel and the trackpad scroll the pages; Cmd with the wheel zooms around the pointer,
+  from 10% to 800%. Dragging moves the pages. Zooming with the keys keeps the page being read
+  in view.
+- Pages are drawn at the size they are shown, in the background, a few at a time; a page not
+  drawn yet is white. Only the pages near the view are kept drawn.
+- The status bar shows the page being read (the one a third of the way down the pane), the
+  number of pages, that page's size in points, the size of the file and the zoom.
+- When the file changes on disk, for example after `latexmk -pdf`, the new pages replace the
+  old ones; until each is drawn again the old picture stays. A change that leaves a file the
+  system cannot read keeps the last pages shown.
+- A PDF cannot be edited or saved from Wye.
+
+**Who draws them.** On macOS, the system reads and draws the pages (Core Graphics). Elsewhere,
+and for a file the system cannot read or that is locked by a password, the tab says "this PDF
+cannot be shown". Files over 256 MB, or with more than 20000 pages, are not opened.
+
 ### Context menus
 
 | Where | Items |
 | --- | --- |
 | Markdown preview | Edit Markdown, Copy, Select All, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
-| Image | Zoom In, Zoom Out, Actual Size, Fit to View, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
+| Image, PDF | Zoom In, Zoom Out, Actual Size, Fit to View, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
 | SVG picture | Edit SVG, then the same as an image |
 
 A tab showing a preview is restored as a preview with the session.
@@ -126,7 +157,15 @@ A tab showing a preview is restored as a preview with the session.
 - Text in a Markdown preview cannot be searched. Its selection has no keyboard movement and is
   dropped when the page is laid out again (the text changed, the pane was resized, an image
   arrived). Checkboxes and images are left out of a copy.
-- On Linux only PNG images can be shown, and SVG cannot be drawn.
+- On Linux only PNG images can be shown, and SVG and PDF files cannot be drawn.
+- In a PDF, text cannot be selected, copied or searched; links, the outline, forms and
+  annotations do nothing, and there is no way to go to a page by its number. A password is
+  never asked for.
+- A PDF page is never drawn with more than 8192 pixels on a side or 24 million pixels: beyond,
+  zooming in stretches it.
+- The PDF viewer is drawing code in `src/app` over the system's renderer: it is checked by
+  application tests on macOS, not by property tests, mutation testing or a fuzz target (the
+  file is parsed by the system, not by Wye).
 - An SVG is drawn again in full after each change, one drawing at a time.
 - The preview's fonts are the system's proportional fonts (Helvetica on macOS, DejaVu Sans or
   Liberation Sans on Linux), sized from the editor's font.

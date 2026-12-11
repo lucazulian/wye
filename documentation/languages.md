@@ -64,6 +64,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
 | `markdown` | `md markdown livemd` | | | `<!-- -->` |
 | `nim` | `nim nims nimble` | | 2 spaces | `#`, `#[ ]#` |
+| `nix` | `nix` | | 2 spaces | `#`, `/* */` |
 | `objc` | `m mm` | | | `//`, `/* */` |
 | `ocaml` | `ml` | `.ocamlinit` | 2 spaces | `(* *)` |
 | `ocaml_interface` | `mli` | | 2 spaces | `(* *)` |
@@ -190,6 +191,10 @@ without it when the name is one of those architectures' usual registers (`rax`, 
 `a0`...), in lower or upper case. Comments may start with `#`, `//` or `;`, or be `/* */`. The
 outline lists the labels and the constants defined with `const`, in the order of the file.
 Toggle Comment writes `#`, the comment of GNU as, which `.s` and `.S` files use.
+In Nix, the outline lists every attribute that is bound, in a set or a `let`, by its whole
+path (`meta.platforms`), with the attributes of the set it holds under it. An attribute bound
+to a function and what is called are colored as functions, `builtins` as a namespace, and the
+functions the language has without it (`import`, `throw`, `toString`...) as functions too.
 `jsonl` is JSON Lines, one value per line, colored and folded as JSON; it has no language
 server, since JSON's would report every value after the first as an error.
 A `.livemd` file is a Livebook notebook: Markdown, with its `elixir` code cells colored as
@@ -475,4 +480,6 @@ changes the colors (see [Themes](themes.md)).
   and the C preprocessor's lines in a `.S` file are not understood, and lose their colors. A
   symbol named like a register (`a0`, `sp`) is colored as one. Toggle Comment writes `#` in
   `.asm` files too, where NASM and MASM want `;`. A label opens no fold and no indentation.
+- In Nix, folding an indented string (`'' ... ''`) hides its closing line too; `inherit`ed
+  attributes are not in the outline.
 - A grammar library is loaded once and stays loaded until Wye quits.

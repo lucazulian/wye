@@ -139,6 +139,7 @@ Each language has at most one server. The keys are the language names used in th
 | Lean (`lean`) | `lake serve` | Not downloaded: install Lean with elan | Yes |
 | Clojure (`clojure`) | clojure-lsp | Download from GitHub | Yes |
 | Racket (`racket`) | racket-langserver, run as `racket -l racket-langserver` | Not downloaded: install Racket, then `raco pkg install racket-langserver` | Yes |
+| Nix (`nix`) | nil | Not downloaded: `nix profile install nixpkgs#nil` | Yes |
 | Gleam (`gleam`) | `gleam lsp` | Comes with Gleam | Yes |
 | Assembly (`asm`) | asm-lsp | Not downloaded: `cargo install asm-lsp` | Yes |
 | R (`r`) | languageserver | Not downloaded: in R, `install.packages("languageserver")` | Yes |

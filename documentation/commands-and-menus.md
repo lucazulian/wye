@@ -771,10 +771,10 @@ is where the action is in the menu bar, when it is there.
 | `http-cancel-request` | `cmd-.` | Run > Stop HTTP Request | Stops the HTTP request on its way |
 | `http-choose-environment` |  | Run > HTTP Environment… | Chooses the environment of `http-client.env.json` for the session |
 | `http-send-request` | `cmd-enter`, `ctrl-enter` | Run > Send HTTP Request | Sends the request under the cursor of a `.http` or `.rest` file |
-| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image at its actual size |
-| `image-fit` | `cmd-shift-0` |  | Fits the image to the view |
-| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image |
-| `image-zoom-out` | `cmd--` |  | Zooms out of the image |
+| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image or PDF at its actual size |
+| `image-fit` | `cmd-shift-0` |  | Fits the image to the view, or a PDF to its width |
+| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image or PDF |
+| `image-zoom-out` | `cmd--` |  | Zooms out of the image or PDF |
 | `indent` | `tab` |  | Indents (Tab) |
 | `insert-line-above` | `cmd-shift-enter` | Edit > Lines > Insert Line Above | Inserts a line above |
 | `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
@@ -850,12 +850,12 @@ is where the action is in the menu bar, when it is there.
 | `prediction-show` |  | Edit > Edit Predictions > Predict Here | Asks for a prediction at the cursor now |
 | `prediction-stats` |  | Edit > Edit Predictions > Show Statistics | Shows statistics of edit predictions |
 | `prediction-toggle` |  | Edit > Edit Predictions > Turn On or Off | Turns edit predictions on or off |
-| `preview-bottom` | `cmd-down`, `end` |  | Goes to the end of the preview |
-| `preview-down` | `down` |  | Scrolls the preview down |
-| `preview-page-down` | `pagedown`, `space` |  | Scrolls the preview down a page |
-| `preview-page-up` | `pageup`, `shift-space` |  | Scrolls the preview up a page |
-| `preview-top` | `cmd-up`, `home` |  | Goes to the top of the preview |
-| `preview-up` | `up` |  | Scrolls the preview up |
+| `preview-bottom` | `cmd-down`, `end` |  | Goes to the end of the preview or PDF |
+| `preview-down` | `down` |  | Scrolls the preview or PDF down |
+| `preview-page-down` | `pagedown`, `space` |  | Scrolls the preview or PDF down a page |
+| `preview-page-up` | `pageup`, `shift-space` |  | Scrolls the preview or PDF up a page |
+| `preview-top` | `cmd-up`, `home` |  | Goes to the top of the preview or PDF |
+| `preview-up` | `up` |  | Scrolls the preview or PDF up |
 | `previous-problem` | `shift-f8` | Go > Previous Problem | Goes to the previous diagnostic |
 | `previous-tab` | `cmd-shift-[`, `ctrl-shift-tab` | Go > Previous Tab | Switches to the previous tab |
 | `problems` | `cmd-shift-m` | View > Problems | Lists the diagnostics of the project |

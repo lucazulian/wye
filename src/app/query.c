@@ -314,6 +314,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                           : str_dup(arena, project);
     } else if (IS("status")) {
         *out = str_dup(arena, str_from_cstr(app->status));
+    } else if (IS("preview")) {
+        // What the status bar says about an image or a PDF: size, zoom, the page.
+        NEEDS(tab && tab->kind == TAB_IMAGE, "the active tab shows no picture");
+        char line[256];
+        preview_status(app, tab, line, sizeof line);
+        *out = str_dup(arena, str_from_cstr(line));
     } else if (IS("completion")) {
         // The labels the menu shows, the selected one starred; snippets end in " (snippet)".
         const Completion *m = &app->assist.menu;

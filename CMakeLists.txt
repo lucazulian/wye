@@ -175,11 +175,12 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-openscad/src/parser.c
   third_party/tree-sitter-pio/src/parser.c third_party/tree-sitter-pio/src/scanner.c
   third_party/tree-sitter-hcl/src/parser.c third_party/tree-sitter-hcl/src/scanner.c
+  third_party/tree-sitter-nix/src/parser.c third_party/tree-sitter-nix/src/scanner.c
   third_party/tree-sitter-xml/xml/src/parser.c third_party/tree-sitter-xml/xml/src/scanner.c
   third_party/tree-sitter-xml/dtd/src/parser.c third_party/tree-sitter-xml/dtd/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
-# OCaml's two, Racket's, XML's, DTD's, PHP's and F#'s (the last four through a shared
+# OCaml's two, Racket's, Nix's, XML's, DTD's, PHP's and F#'s (the last four through a shared
 # common/scanner.h, which looks for them too), and Git commit messages'.
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
@@ -192,7 +193,7 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
-foreach(part racket xml/xml xml/dtd php/php fsharp/fsharp gitcommit)
+foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp gitcommit)
   set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
 endforeach()
@@ -484,6 +485,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_pio_injections ${TP}/tree-sitter-pio/queries/injections.scm
   k_query_pio_folds ${Q}/pio/folds.scm
   k_query_pio_outline ${Q}/pio/outline.scm
+  k_query_nix_highlights ${Q}/nix/highlights.scm
+  k_query_nix_folds ${Q}/nix/folds.scm
+  k_query_nix_indents ${Q}/nix/indents.scm
+  k_query_nix_outline ${Q}/nix/outline.scm
   k_query_xml_highlights ${Q}/xml/highlights.scm
   k_query_xml_folds ${Q}/xml/folds.scm
   k_query_xml_indents ${Q}/xml/indents.scm
@@ -880,7 +885,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c

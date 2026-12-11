@@ -647,6 +647,27 @@ u8 *platform_decode_image(Str data, int *width, int *height) {
 #endif
 }
 
+f32 *platform_pdf_pages(Str data, u32 *count) {
+    *count = 0;
+#ifdef __APPLE__
+    return cocoa_pdf_pages(data.ptr, data.len, count);
+#else
+    return NULL;
+#endif
+}
+
+u8 *platform_pdf_render(Str data, u32 page, int width, int height) {
+#ifdef __APPLE__
+    return cocoa_pdf_render(data.ptr, data.len, page, width, height);
+#else
+    UNUSED(data);
+    UNUSED(page);
+    UNUSED(width);
+    UNUSED(height);
+    return NULL;
+#endif
+}
+
 void window_open_url(Window *w, const char *url) {
     bool web =
         !strncmp(url, "http://", 7) || !strncmp(url, "https://", 8) || !strncmp(url, "mailto:", 7);

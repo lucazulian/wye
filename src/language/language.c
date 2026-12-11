@@ -369,6 +369,7 @@ GRAMMAR(graphql)
 GRAMMAR(hcl)
 GRAMMAR(openscad)
 GRAMMAR(pio)
+GRAMMAR(nix)
 GRAMMAR(xml)
 GRAMMAR(dtd)
 #undef GRAMMAR
@@ -495,6 +496,7 @@ Q(pio, highlights)
 Q(pio, injections)
 Q(pio, folds)
 Q(pio, outline)
+QUERIES(nix)
 QUERIES(xml)
 QUERIES(dtd)
 Q(latex, injections)
@@ -1098,6 +1100,15 @@ static const Builtin k_builtin[] = {
      k_query_hcl_indents,
      k_query_hcl_outline,
      {.indent_width = 2, .use_tabs = 0}},
+    {"nix",
+     tree_sitter_nix,
+     "nix",
+     "",
+     "",
+     k_query_nix_highlights,
+     "",
+     STD(nix),
+     {.indent_width = 2, .use_tabs = 0}},
     {"xml",
      tree_sitter_xml,
      "xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl "
@@ -1208,6 +1219,7 @@ static const struct {
     {"r", "#", "", ""},
     {"roc", "#", "", ""},
     {"ruby", "#", "", ""},
+    {"nix", "#", "/*", "*/"},
     {"dockerfile", "#", "", ""},
     {"awk", "#", "", ""},
     {"makefile", "#", "", ""},

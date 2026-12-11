@@ -27,17 +27,17 @@ containers are built and tested by machine, some not yet with a real counterpart
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin,
   Scala, C#, F#, Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang, Go, Zig, Ruby,
   R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs Lisp, the other Lisps
-  (Scheme, Fennel, Hy, LFE, Arc), Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, XML, DTD, CSS,
-  SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env` files, CSV and
-  TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry Pi Pico PIO
-  assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git commit
-  messages, assembly and tree-sitter queries.
+  (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, XML, DTD,
+  CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env` files,
+  CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry Pi
+  Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git
+  commit messages, assembly and tree-sitter queries.
   Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
 - **Project**: file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project
-  search and replace in one editable tab, image, Markdown and SVG previews.
+  search and replace in one editable tab, image, Markdown, SVG and PDF previews.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
@@ -88,7 +88,7 @@ each with its keys, menus and settings. Start from:
 
 | Page | What it covers |
 | --- | --- |
-| [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app |
+| [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app, Nix |
 | [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
 | [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
@@ -109,7 +109,8 @@ graphical application also needs SDL3, FreeType and HarfBuzz; without them only 
 modules and tests are built. Working on Wye also needs `clang-format`, which formats every
 change. tree-sitter and its grammars are vendored in `third_party/`. On
 macOS the build takes Homebrew's `openssl@3` even when a newer `openssl` is linked; set
-`OPENSSL_ROOT_DIR` to use another. The details are in
+`OPENSSL_ROOT_DIR` to use another. Without Homebrew, `nix-build` builds the editor with Nix
+(`default.nix`, see [Nix](documentation/building.md#nix)). The details are in
 [documentation/building.md](documentation/building.md).
 
 ```sh

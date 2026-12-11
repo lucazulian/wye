@@ -13,7 +13,7 @@
 //   terminal.c     terminals in the dock below the editors, tasks
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
 //   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
-//   preview.c      image files; markdown_view.c  Markdown as it reads
+//   preview.c      image files; markdown_view.c  Markdown as it reads; pdf_view.c  PDF pages
 //   about.c        the About panel
 //   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion (with user snippets), hover...
@@ -915,6 +915,7 @@ struct App {
     ContextMenu ctx;
     Array(Image *) images;
     u32 image_revision; // changes when an image has been loaded
+    Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
     bool about_open;
     int about_button; // 0 OK, 1 Copy
     Share *share;     // a buffer shared with another Wye on this machine
@@ -1532,7 +1533,9 @@ f32 file_icon_width(const App *app);
 void preview_icon_draw(App *app, bool editing, RectF box, Color color);
 
 // preview.c
+// A file shown as a picture, never read as text: an image or a PDF.
 bool preview_is_image(const char *path);
+bool preview_is_pdf(const char *path);
 // An SVG file, open as text: its preview is the picture the text draws.
 bool preview_is_svg(const OpenDoc *od);
 // The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG, else TAB_MARKDOWN.
@@ -1568,6 +1571,21 @@ enum {
     PREVIEW_BOTTOM,
 };
 void act_preview(App *app, int what, int b);
+// A line of text in the middle of a tab, such as "loading...".
+void preview_draw_message(App *app, RectF area, Str text);
+
+// pdf_view.c: a PDF file as its pages, one under the other, drawn by the system on the
+// thread pool. The tab's zoom 0 fits the widest page to the pane; pan_y is how far the pages
+// have moved up, pan_x how far right.
+void pdf_draw(App *app, Tab *t, RectF area);
+void pdf_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
+// A zoom of 0 fits the width, keeping the page at the top of the pane in view.
+void pdf_set_zoom(App *app, Tab *t, f32 zoom);
+// PREVIEW_UP, PREVIEW_DOWN, PREVIEW_PAGE_UP, PREVIEW_PAGE_DOWN, PREVIEW_TOP, PREVIEW_BOTTOM.
+void pdf_move(App *app, Tab *t, int what);
+void pdf_status(App *app, Tab *t, char *out, usize cap);
+void pdfs_tick(App *app);
+void pdfs_shutdown(App *app);
 
 // markdown_view.c
 bool markdown_update(App *app, Tab *t, f64 dt, RectF area);

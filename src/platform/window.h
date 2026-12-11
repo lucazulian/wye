@@ -170,6 +170,16 @@ void window_open_dialog(Window *window, bool folder, const char *start_dir);
 // alpha. PNG everywhere; on macOS also what the system knows (JPEG, GIF, WebP,
 // HEIC, TIFF, SVG...). NULL when it cannot. Safe from any thread.
 u8 *platform_decode_image(Str data, int *width, int *height);
+// PDF documents, read and drawn by the system: on macOS only, elsewhere both fail.
+// The most pages a document may have; one with more is refused.
+#define PLATFORM_PDF_MAX_PAGES 20000
+// The size of each page in points as it is shown (its crop box, turned by its rotation):
+// malloc'd pairs of width and height, `*count` pairs. NULL when the data is not a PDF that
+// can be drawn, or is locked by a password. Safe from any thread.
+f32 *platform_pdf_pages(Str data, u32 *count);
+// Draws page `page` (from 0) on white to fill width x height pixels: malloc'd RGBA with
+// premultiplied alpha, top row first. NULL when it cannot. Safe from any thread.
+u8 *platform_pdf_render(Str data, u32 page, int width, int height);
 // Opens a web address in the browser. Only http, https and mailto, and not
 // for a hidden window.
 void window_open_url(Window *window, const char *url);

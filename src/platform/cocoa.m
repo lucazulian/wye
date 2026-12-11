@@ -260,6 +260,100 @@ u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height) {
     }
 }
 
+// A document opened from bytes that stay the caller's; NULL when it is not a PDF, or is locked
+// by a password other than the empty one.
+static CGPDFDocumentRef pdf_open(const void *data, usize len) {
+    CFDataRef bytes = CFDataCreateWithBytesNoCopy(NULL, data, (CFIndex)len, kCFAllocatorNull);
+    CGDataProviderRef provider = bytes ? CGDataProviderCreateWithCFData(bytes) : NULL;
+    CGPDFDocumentRef doc = provider ? CGPDFDocumentCreateWithProvider(provider) : NULL;
+    if (provider) CGDataProviderRelease(provider);
+    if (bytes) CFRelease(bytes);
+    if (doc && !CGPDFDocumentIsUnlocked(doc) && !CGPDFDocumentUnlockWithPassword(doc, "")) {
+        CGPDFDocumentRelease(doc);
+        doc = NULL;
+    }
+    return doc;
+}
+
+// Quarter turns clockwise, as the page asks to be shown.
+static int pdf_turns(CGPDFPageRef page) {
+    int angle = CGPDFPageGetRotationAngle(page) % 360;
+    return (angle < 0 ? angle + 360 : angle) / 90;
+}
+
+static CGRect pdf_box(CGPDFPageRef page) {
+    CGRect box = CGRectStandardize(CGPDFPageGetBoxRect(page, kCGPDFCropBox));
+    if (box.size.width < 1 || box.size.height < 1)
+        box = CGRectStandardize(CGPDFPageGetBoxRect(page, kCGPDFMediaBox));
+    return box;
+}
+
+f32 *cocoa_pdf_pages(const void *data, usize len, u32 *count) {
+    *count = 0;
+    @autoreleasepool {
+        CGPDFDocumentRef doc = pdf_open(data, len);
+        size_t n = doc ? CGPDFDocumentGetNumberOfPages(doc) : 0;
+        f32 *sizes = n && n <= PLATFORM_PDF_MAX_PAGES ? malloc(n * 2 * sizeof *sizes) : NULL;
+        for (size_t i = 0; sizes && i < n; i++) {
+            CGPDFPageRef page = CGPDFDocumentGetPage(doc, i + 1);
+            CGRect box = page ? pdf_box(page) : CGRectZero;
+            bool sideways = page && pdf_turns(page) % 2;
+            // Nonsense sizes become a sheet of paper rather than a picture of no pixels.
+            f32 w = (f32)box.size.width, h = (f32)box.size.height;
+            if (!(w >= 1 && w <= 14400 && h >= 1 && h <= 14400)) w = 612, h = 792;
+            sizes[2 * i] = sideways ? h : w;
+            sizes[2 * i + 1] = sideways ? w : h;
+        }
+        if (doc) CGPDFDocumentRelease(doc);
+        if (sizes) *count = (u32)n;
+        return sizes;
+    }
+}
+
+u8 *cocoa_pdf_render(const void *data, usize len, u32 index, int width, int height) {
+    if (width <= 0 || height <= 0 || width > 16384 || height > 16384) return NULL;
+    @autoreleasepool {
+        CGPDFDocumentRef doc = pdf_open(data, len);
+        CGPDFPageRef page = doc && index < CGPDFDocumentGetNumberOfPages(doc)
+                                ? CGPDFDocumentGetPage(doc, index + 1)
+                                : NULL;
+        u8 *out = page ? calloc((size_t)width * (size_t)height, 4) : NULL;
+        CGColorSpaceRef space = out ? CGColorSpaceCreateWithName(kCGColorSpaceSRGB) : NULL;
+        CGContextRef ctx =
+            space ? CGBitmapContextCreate(
+                        out, (size_t)width, (size_t)height, 8, (size_t)width * 4, space,
+                        (CGBitmapInfo)kCGImageAlphaPremultipliedLast | kCGBitmapByteOrder32Big)
+                  : NULL;
+        if (ctx) {
+            CGContextSetRGBFillColor(ctx, 1, 1, 1, 1);
+            CGContextFillRect(ctx, CGRectMake(0, 0, width, height));
+            CGRect box = pdf_box(page);
+            CGFloat x0 = box.origin.x, y0 = box.origin.y, w = box.size.width, h = box.size.height;
+            int turns = pdf_turns(page);
+            CGFloat shown_w = turns % 2 ? h : w, shown_h = turns % 2 ? w : h;
+            CGContextScaleCTM(ctx, width / shown_w, height / shown_h);
+            // The crop box, turned clockwise, onto (0, 0, shown_w, shown_h); y points up.
+            CGAffineTransform turn[4] = {
+                {1, 0, 0, 1, -x0, -y0},
+                {0, -1, 1, 0, -y0, x0 + w},
+                {-1, 0, 0, -1, x0 + w, y0 + h},
+                {0, 1, -1, 0, y0 + h, -x0},
+            };
+            CGContextConcatCTM(ctx, turn[turns]);
+            CGContextClipToRect(ctx, box);
+            CGContextSetInterpolationQuality(ctx, kCGInterpolationHigh);
+            CGContextDrawPDFPage(ctx, page);
+            CGContextRelease(ctx);
+        } else {
+            free(out);
+            out = NULL;
+        }
+        if (space) CGColorSpaceRelease(space);
+        if (doc) CGPDFDocumentRelease(doc);
+        return out;
+    }
+}
+
 void cocoa_layer_set_vsync(void *layer, bool vsync) {
     ((__bridge CAMetalLayer *)layer).displaySyncEnabled = vsync;
 }

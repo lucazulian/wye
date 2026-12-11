@@ -1,0 +1,15 @@
+# The image viewer's zoom keys work on a PDF: 100% shows a point of the page as a point.
+tags macos
+project pdf
+open guide.pdf
+---
+key cmd-0
+expect-match preview 100%$
+key cmd-=
+expect-match preview 110%$
+key cmd--
+key cmd--
+expect-match preview 91%$
+key cmd-shift-0
+expect-not preview 91%
+quit

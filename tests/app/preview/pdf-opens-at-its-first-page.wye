@@ -1,0 +1,12 @@
+# A PDF opens as its pages, the first at the top, fitted to the width of the pane.
+tags macos
+project pdf
+open guide.pdf
+---
+expect tab guide.pdf
+expect-match preview ^page 1 of 3   612 x 792   1\.[0-9] KB   [0-9]+%$
+# nothing to type into, nothing to save
+text typed at a PDF
+key cmd-s
+expect status images cannot be edited
+quit

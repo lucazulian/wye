@@ -1,0 +1,9 @@
+[
+  (attrset_expression)
+  (rec_attrset_expression)
+  (let_attrset_expression)
+  (let_expression)
+  (list_expression)
+  (parenthesized_expression)
+  (formals)
+] @indent

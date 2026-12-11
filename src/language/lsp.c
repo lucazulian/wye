@@ -107,6 +107,8 @@ static const struct {
     {"clojure", "clojure-lsp", true, NULL, NULL},
     // Expanding a module's macros runs them.
     {"racket", "racket-langserver", true, NULL, NULL},
+    // nil runs `nix flake archive`, which fetches the inputs a flake names.
+    {"nix", "nil", true, NULL, NULL},
     {"gleam", "gleam", true, NULL, NULL},
     // Its diagnostics come from running the assembler or compiler the project names.
     {"asm", "asm-lsp", true, NULL, NULL},
