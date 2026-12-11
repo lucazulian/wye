@@ -1,4 +1,4 @@
-# Phase 11, the host: shares its folder, then types at the end of a file while
+# Collaboration, the host: shares its folder, then types at the end of a file while
 # the guest types at its top and the relay hangs up on both. Run with
 # `make smoke-collab`; @DIR@ is the folder of the run.
 wait 600

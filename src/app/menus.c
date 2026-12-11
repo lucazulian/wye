@@ -209,6 +209,7 @@ static const MenuDef k_bar[] = {
     {1, "Language Servers", "language-servers"},
     {1, "Change Language…", "choose-language"},
     {1, "-", NULL},
+    {1, "Zen Mode", "toggle-zen-mode"},
     {1, "Enter Full Screen", "native:fullscreen"},
 
     {0, "Go", NULL},

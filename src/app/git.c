@@ -10,6 +10,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 #define MAX_DIFF_BYTES MB(4)
@@ -977,6 +978,7 @@ void git_panel_draw(App *app, RectF area) {
         draw_text(r, app->ui_fonts, str_sub(f.path, 0, slash), x + m.space_width, base, g_theme.dim,
                   area.x, area.x + area.w - pad);
     }
+    scrollbar_draw(app, g, g->list, g->scroll, max, 0, 0);
     gfx_clip(r, NULL);
     if (!g->status.count)
         draw_text(r, app->ui_fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
@@ -1419,6 +1421,79 @@ static bool refuse_log_edit(void *user, u32 start, u32 end, Str text) {
     return false;
 }
 
+// The log's text and its colors, written together: each piece in the style it is drawn in.
+typedef Array(LspToken) LogTokens;
+typedef struct LogText {
+    ByteBuf text;
+    LogTokens tokens;
+} LogText;
+
+static void log_put(LogText *t, Str s, u8 style) {
+    if (!s.len) return;
+    if (style != SYN_none) {
+        u32 start = (u32)t->text.len, end = start + (u32)s.len;
+        // A piece that goes on in the same style lengthens the last token.
+        if (t->tokens.len && array_last(&t->tokens).end == start &&
+            array_last(&t->tokens).style == style)
+            t->tokens.items[t->tokens.len - 1].end = end;
+        else
+            array_push(&t->tokens, ((LspToken){start, end, style}));
+    }
+    array_append(&t->text, (const u8 *)s.ptr, s.len);
+}
+
+// Each lane of the graph in a color of its own, as "git log --graph" draws them.
+static const u8 k_lane_styles[] = {SYN_keyword, SYN_string, SYN_function, SYN_type,
+                                   SYN_number,  SYN_tag,    SYN_constant, SYN_property};
+
+static void log_graph(LogText *t, const GitGraphRow *row, Arena *arena) {
+    // The text has the box of each lane, then a space or the line to the next.
+    Str graph = git_graph_text(row, arena);
+    usize at = 0;
+    for (u32 i = 0; i < row->width && at < graph.len; i++) {
+        usize end = at;
+        for (u32 k = 0; k < 2 && end < graph.len; k++) {
+            u32 cp;
+            bool valid;
+            end += utf8_decode((const u8 *)graph.ptr + end, graph.len - end, &cp, &valid);
+        }
+        log_put(t, str_sub(graph, at, MIN(end, graph.len)),
+                k_lane_styles[i % ARRAY_LEN(k_lane_styles)]);
+        at = end;
+    }
+}
+
+static void log_refs(LogText *t, Str refs, Arena *arena) {
+    GitRef *r;
+    u32 n = git_parse_refs(refs, arena, &r);
+    if (!n) return;
+    log_put(t, S("("), SYN_punctuation);
+    for (u32 i = 0; i < n; i++) {
+        if (i) log_put(t, S(", "), SYN_punctuation);
+        if (r[i].checked_out) {
+            log_put(t, S("HEAD"), SYN_keyword);
+            log_put(t, S(" -> "), SYN_punctuation);
+        }
+        switch (r[i].kind) {
+        case GIT_REF_HEAD:
+            log_put(t, r[i].name, SYN_keyword);
+            break;
+        case GIT_REF_REMOTE:
+            log_put(t, r[i].name, SYN_string);
+            break;
+        case GIT_REF_TAG:
+            log_put(t, S("tag: "), SYN_constant);
+            log_put(t, r[i].name, SYN_constant);
+            break;
+        case GIT_REF_BRANCH:
+        case GIT_REF_OTHER:
+            log_put(t, r[i].name, SYN_function);
+            break;
+        }
+    }
+    log_put(t, S(") "), SYN_punctuation);
+}
+
 static void log_ready(App *app, GitJob *j) {
     Git *g = &app->git;
     GitCommit *c;
@@ -1432,21 +1507,26 @@ static void log_ready(App *app, GitJob *j) {
     // The graph, the short hash, the branches and tags, the subject, the author and the day.
     u32 graph_w = 0;
     for (u32 i = 0; i < n; i++) graph_w = MAX(graph_w, rows[i].width);
-    ByteBuf text = {0};
+    LogText lt = {0};
     for (u32 i = 0; i < n; i++) {
         g->log_hashes[i] = str_dup(g->log_arena, c[i].hash);
-        Str graph = git_graph_text(&rows[i], j->arena);
+        log_graph(&lt, &rows[i], j->arena);
         char day[32] = "";
         time_t when = (time_t)c[i].time;
         struct tm tm;
         if (localtime_r(&when, &tm)) strftime(day, sizeof day, "%Y-%m-%d", &tm);
-        Str line = str_fmt(j->arena, "%.*s%*s  %.*s  %s%.*s%s%.*s  \xe2\x80\x94 %.*s, %s\n",
-                           STR_ARG(graph), (int)((graph_w - rows[i].width) * 2), "",
-                           (int)MIN(c[i].hash.len, 7), c[i].hash.ptr, c[i].refs.len ? "(" : "",
-                           STR_ARG(c[i].refs), c[i].refs.len ? ") " : "", STR_ARG(c[i].subject),
-                           STR_ARG(c[i].author), day);
-        array_append(&text, (const u8 *)line.ptr, line.len);
+        log_put(&lt, str_fmt(j->arena, "%*s  ", (int)((graph_w - rows[i].width) * 2), ""),
+                SYN_none);
+        log_put(&lt, str_sub(c[i].hash, 0, MIN(c[i].hash.len, 7)), SYN_number);
+        log_put(&lt, S("  "), SYN_none);
+        log_refs(&lt, c[i].refs, j->arena);
+        log_put(&lt, c[i].subject, SYN_none);
+        log_put(&lt, S("  "), SYN_none);
+        log_put(&lt, str_fmt(j->arena, "\xe2\x80\x94 %.*s, %s", STR_ARG(c[i].author), day),
+                SYN_comment);
+        log_put(&lt, S("\n"), SYN_none);
     }
+    ByteBuf text = lt.text;
     Str all = {(const char *)text.items, text.len};
     if (!n) all = S("no commits\n");
     OpenDoc *od = g->log_doc;
@@ -1459,6 +1539,14 @@ static void log_ready(App *app, GitJob *j) {
     }
     buf_set_edit_filter(od->doc->buf, refuse_log_edit, app);
     array_free(&text);
+    // The colors, as a language server's would be: the tokens of the text just set.
+    if (od->token_arena) arena_free(od->token_arena);
+    od->token_arena = arena_new(0);
+    od->token_count = (u32)lt.tokens.len;
+    od->tokens = arena_alloc_n(od->token_arena, LspToken, lt.tokens.len + 1);
+    if (lt.tokens.len) memcpy(od->tokens, lt.tokens.items, lt.tokens.len * sizeof(LspToken));
+    od->token_edits = buf_text_edit_count(od->doc->buf);
+    array_free(&lt.tokens);
     app_show_doc(app, od);
     Tab *t = app_text_tab(app);
     if (t && t->od == od) editor_set_cursor(t->ed, 0);
@@ -1472,9 +1560,18 @@ static void open_log(App *app) {
         return;
     }
     GitJob *j = job_new(app);
-    const char *const args[] = {
-        "log",        "--topo-order", "-n",     LOG_MAX_COMMITS, "--format=" GIT_LOG_FORMAT,
-        "--branches", "--remotes",    "--tags", "HEAD",          NULL};
+    // Full names tell a branch from a remote one, whatever their names.
+    const char *const args[] = {"log",
+                                "--topo-order",
+                                "--decorate=full",
+                                "-n",
+                                LOG_MAX_COMMITS,
+                                "--format=" GIT_LOG_FORMAT,
+                                "--branches",
+                                "--remotes",
+                                "--tags",
+                                "HEAD",
+                                NULL};
     for (u32 i = 0; args[i]; i++) j->commands[0][i] = args[i];
     j->count = 1;
     j->after = log_ready;

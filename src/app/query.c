@@ -1,5 +1,5 @@
 // query.c: what the application holds, as text, and where its parts are on screen, for the
-// scripts of the application tests (docs/TESTING_PROMPT.md, phases T1 and T2).
+// scripts of the application tests (documentation/testing.md).
 //
 // app_query is the only place tests read state from: each case of it is a query of the
 // vocabulary in documentation/testing.md. app_target turns a name ("tab \"a.txt\"",
@@ -10,9 +10,11 @@
 #include "platform/os.h"
 #include "workspace/git.h"
 
+#include <math.h>
 #include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static const char *const k_focus_names[] = {
     [FOCUS_EDITOR] = "editor",   [FOCUS_FIND] = "find",
@@ -51,6 +53,8 @@ static const struct {
     {"sidebar_width", SET_F32, offsetof(Settings, sidebar_width)},
     {"restore_session", SET_BOOL, offsetof(Settings, restore_session)},
     {"format_on_save", SET_BOOL, offsetof(Settings, format_on_save)},
+    {"zen_mode.center_layout", SET_BOOL, offsetof(Settings, zen.center_layout)},
+    {"zen_mode.max_width", SET_U32, offsetof(Settings, zen.max_width)},
 };
 
 static f32 px(const App *app, f32 points) {
@@ -162,6 +166,31 @@ static bool parse_index(Str s, u32 *out) {
     return true;
 }
 
+// A line as it is colored: each run in a style written "{style:text}", plain text as it is.
+static Str line_colors(const OpenDoc *od, u32 start, u32 end, Arena *arena) {
+    static const char *const k_names[] = {
+#define X(name) #name,
+        SYNTAX_STYLES(X)
+#undef X
+    };
+    Str text = rope_range(buf_text(od->doc->buf), start, end, arena);
+    u8 *styles = arena_push_zero(arena, text.len + 1, 1);
+    if (od->syntax && text.len) syntax_highlight(od->syntax, start, end, styles);
+    lsp_paint_tokens(od->tokens, od->token_count, start, end, styles); // as the view paints
+    Str out = S("");
+    for (usize i = 0; i < text.len;) {
+        usize j = i + 1;
+        while (j < text.len && styles[j] == styles[i]) j++;
+        Str run = str_sub(text, i, j);
+        if (styles[i] && styles[i] < ARRAY_LEN(k_names))
+            out = str_fmt(arena, "%.*s{%s:%.*s}", STR_ARG(out), k_names[styles[i]], STR_ARG(run));
+        else
+            out = str_fmt(arena, "%.*s%.*s", STR_ARG(out), STR_ARG(run));
+        i = j;
+    }
+    return out;
+}
+
 bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     query = str_trim(query);
     usize space = str_find_char(query, ' ');
@@ -192,6 +221,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(parse_index(arg, &n), "give a line number, from 1");
         NEEDS(n <= rope_line_count(rope), "there is no such line");
         *out = rope_range(rope, rope_line_start(rope, n - 1), rope_line_end(rope, n - 1), arena);
+    } else if (IS("colors")) {
+        NEEDS(rope, "the active tab holds no text");
+        u32 n;
+        NEEDS(parse_index(arg, &n), "give a line number, from 1");
+        NEEDS(n <= rope_line_count(rope), "there is no such line");
+        *out = line_colors(text_tab->od, rope_line_start(rope, n - 1), rope_line_end(rope, n - 1),
+                           arena);
     } else if (IS("lines")) {
         NEEDS(rope, "the active tab holds no text");
         *out = number(arena, rope_line_count(rope));
@@ -239,6 +275,21 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         for (u32 i = 0; i < n; i++)
             if (all[i] == app->active_pane) at = i + 1;
         *out = at ? number(arena, at) : S("dock");
+    } else if (IS("scrollbars")) {
+        // Whether each pane's tab shows its scroll bars now, in the order of `pane N`.
+        Pane *all[64];
+        u32 n = 0;
+        leaves(app->root_pane, all, &n, ARRAY_LEN(all));
+        *out = S("");
+        for (u32 i = 0; i < n; i++) {
+            const Pane *p = all[i];
+            const Tab *shown =
+                p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
+            const char *s = !shown                                ? "empty"
+                            : app_scrollbar_alpha(app, shown) > 0 ? "shown"
+                                                                  : "hidden";
+            *out = str_fmt(arena, "%.*s%s%s", STR_ARG(*out), i ? ", " : "", s);
+        }
     } else if (IS("layout")) {
         *out = S("");
         layout_text(app->root_pane, arena, out);
@@ -359,6 +410,29 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("tree.selected")) {
         tree_rows(app);
         *out = app->tree.rows.len ? str_dup(arena, tree_row_path(app, app->tree.selected)) : S("");
+    } else if (IS("tree.scroll")) {
+        // The first row of the file tree on screen, from 1, as "scroll" is for the editor.
+        const FileTree *t = &app->tree;
+        *out = number(arena, t->row_h > 0 ? (u64)(t->scroll / t->row_h) + 1 : 1);
+    } else if (IS("scroll-x")) {
+        // How far the active editor is scrolled sideways, in points.
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = number(arena, (u64)(text_tab->view.scroll_x / app->scale + 0.5));
+    } else if (IS("tree.scroll-x")) {
+        // How far the file tree is scrolled sideways, in points.
+        *out = number(arena, (u64)(app->tree.scroll_x / app->scale + 0.5));
+    } else if (IS("scrollbars.side")) {
+        // The scroll bars the side panel shows now: "down", "sideways", both, or "hidden".
+        *out = S("hidden");
+        for (u32 i = 0; i < app->bars.seen_count; i++) {
+            const ScrollArea *s = &app->bars.seen[i];
+            if (!app_dock_at(app, s->area.x + 1, s->area.y + 1) ||
+                app_scrollbar_alpha(app, s->what) <= 0 || (!s->down && !s->sideways))
+                continue;
+            *out = s->down && s->sideways ? S("down, sideways")
+                   : s->down              ? S("down")
+                                          : S("sideways");
+        }
     } else if (IS("scroll")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, eview_row_at(&text_tab->view, text_tab->view.scroll_y, NULL) + 1);
@@ -453,6 +527,15 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = http_client_response(app, arena);
     } else if (IS("about")) {
         *out = app->about_open ? S("open") : S("closed");
+    } else if (IS("zen")) {
+        *out = app->zen.on ? S("on") : S("off");
+    } else if (IS("zen.margin")) {
+        // Points between the active pane's left edge and its text: the column zen mode centres.
+        NEEDS(text_tab, "the active tab holds no text");
+        Pane *p = app->active_pane;
+        *out = number(arena, (u64)roundf((p->content.x - p->rect.x) / app->scale));
+    } else if (IS("line-numbers")) {
+        *out = boolean(g_look.line_numbers);
     } else if (IS("performance")) {
         *out = app->perf_open ? S("open") : S("closed");
     } else if (IS("performance.cpu") || IS("performance.memory")) {
@@ -529,13 +612,13 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {
-        "tab",         "tabs",         "panes",          "pane",          "layout",
-        "focus",       "dirty",        "cursor",         "cursors",       "selection",
-        "selections",  "lines",        "rows",           "scroll",        "status",
-        "picker",      "picker.items", "find",           "find.count",    "find.current",
-        "find.error",  "find.options", "tree.rows",      "tree.selected", "tree.marked",
-        "theme",       "clipboard",    "remote.cursors", "conflicts",     "about",
-        "performance", "telemetry"};
+        "tab",          "tabs",        "panes",        "pane",           "layout",
+        "scrollbars",   "focus",       "dirty",        "cursor",         "cursors",
+        "selection",    "selections",  "lines",        "rows",           "scroll",
+        "status",       "picker",      "picker.items", "find",           "find.count",
+        "find.current", "find.error",  "find.options", "tree.rows",      "tree.selected",
+        "tree.marked",  "theme",       "clipboard",    "remote.cursors", "conflicts",
+        "about",        "performance", "telemetry"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -717,6 +800,32 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         u32 n;
         if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
         r = panes[n - 1]->content;
+    } else if (str_eq(kind, S("scrollbar"))) {
+        // The edge of pane N its scroll bar is drawn on, where the pointer shows it.
+        u32 n;
+        f32 w = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
+        const ScrollArea *side = NULL;
+        for (u32 i = 0; i < app->bars.seen_count; i++)
+            if (app_dock_at(app, app->bars.seen[i].area.x + 1, app->bars.seen[i].area.y + 1))
+                side = &app->bars.seen[i];
+        if (str_eq(arg, S("side")) || str_eq(arg, S("side-bottom"))) {
+            // The right edge, or the bottom one, of the side panel's list.
+            if (!side) return fail(arena, error, spec, "the side panel shows no list");
+            RectF a = side->area;
+            r = str_eq(arg, S("side")) ? (RectF){a.x + a.w - w - px(app, 3), a.y, w, a.h}
+                                       : (RectF){a.x, a.y + a.h - w - px(app, 3), a.w, w};
+        } else {
+            if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
+            RectF c = panes[n - 1]->content;
+            r = (RectF){c.x + c.w - w - px(app, 3), c.y, w, c.h};
+        }
+    } else if (str_eq(kind, S("scrollbar-bottom"))) {
+        // The bottom edge of pane N, where an editor's sideways scroll bar is drawn.
+        u32 n;
+        if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
+        RectF c = panes[n - 1]->content;
+        f32 w = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
+        r = (RectF){c.x, c.y + c.h - w - px(app, 3), c.w, w};
     } else if (str_eq(kind, S("divider"))) {
         Pane *all[64];
         u32 n = 0, which;

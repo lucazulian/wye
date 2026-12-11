@@ -1,4 +1,4 @@
-# Phase 11, the guest: joins with the invitation the host wrote, opens the
+# Collaboration, the guest: joins with the invitation the host wrote, opens the
 # host's file from the tree's list and types at its top. Then a second file,
 # saved on the host; at the end its copy of the first is kept for comparison.
 wait 600

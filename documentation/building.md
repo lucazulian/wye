@@ -95,11 +95,13 @@ where something changed.
 | `make converge DURATION=3600` | The long convergence run of the text buffer, 5 replicas, for `DURATION` seconds (default 3600) | Nothing else |
 | `make properties PROP_SCALE=20` | Every property test (`wye_tests _prop_`) with `PROP_SCALE` times its cases (default 20), on `build/sanopt` | Nothing else |
 | `make mutate SRC=file.c FILTER=words` | Mutation testing of `SRC`: each mutant is tested with `wye_tests FILTER`, in `build/mutate`; `MUTATE_ARGS` passes more options. See [property-and-mutation-tests.md](property-and-mutation-tests.md) | Python 3.8 or later |
+| `make coverage` | Which lines the tests run, on `build/coverage` (clang's coverage, no sanitizers): the unit tests, then `make app-test` and every smoke target where the editor is built. `COVERAGE_SMOKES="smoke-db"` narrows the smoke targets; one that fails is said and left out. Writes `build/coverage/report.txt` (per file) and `build/coverage/html/index.html` (per line) | clang, `llvm-cov` and `llvm-profdata` (through `xcrun` with Xcode) |
 | `make collab-soak DURATION=600` | A relay, a host and three guests as separate processes, typing at each other for `DURATION` seconds | Nothing else |
 
 The fuzz targets are `utf8`, `rope`, `ops`, `converge`, `editor`, `regex`, `json`, `diff`,
-`term`, `syntax`, `lsp`, `preview`, `multi`, `dap`, `net`, `http`, `wasm`, `pg`, `sql` and
-`git`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
+`term`, `syntax`, `lsp`, `snippets`, `preview`, `multi`, `dap`, `net`, `http`, `wasm`, `pg`,
+`sql`, `git`, `telemetry`, `docker`, `voice`, `icons`, `thread`, `history`, `control`,
+`http_file`, `testresults` and `spell`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
 `build/sanopt/fuzz_json --seconds 60`; a failure prints the line that reproduces it
 (`--seed N --iters 1`).
 
@@ -118,14 +120,17 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-menus` | The menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | The image viewer, the Markdown preview and the SVG preview |
 | `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
+| `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures run again, the results list. Needs `go`; without it, it says so and passes |
 | `make smoke-search` | A replacement across 20 files, reviewed in one tab |
 | `make smoke-terminal` | A shell, `vi` and a task in the terminal panel |
 | `make smoke-git` | Staging, commits and branches on a temporary repository |
 | `make smoke-review` | A branch reviewed: files marked, a comment, the guide, an edit through it |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping and variables, against a scripted debug adapter |
+| `make smoke-remote` | Open Remote Project over a scripted `ssh` and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
+| `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
 | `make smoke-predict` | Edit predictions from a scripted local model |
 | `make smoke-voice` | Dictation and spoken commands, from a scripted `whisper-server` and a WAV file |
 | `make smoke-ext` | An extension brings a language, a theme and a command |
@@ -157,6 +162,7 @@ The presets are in `CMakePresets.json`. All use Ninja.
 | `sanopt` | `build/sanopt` | RelWithDebInfo | address, undefined | no |
 | `release` | `build/release` | RelWithDebInfo | none | when the libraries are found |
 | `fuzz` | `build/fuzz` | RelWithDebInfo | address, undefined, and libFuzzer | no |
+| `coverage` | `build/coverage` | Debug | none (clang's coverage instead) | when the libraries are found |
 
 The `fuzz` preset needs upstream clang; Apple's clang has no libFuzzer. There is no `make`
 target for it:
@@ -176,6 +182,7 @@ To build a single target: `cmake --build build/debug --target wye_tests`.
 | --- | --- | --- | --- |
 | `WYE_SANITIZE` | A list for `-fsanitize=`, for example `address,undefined` or `thread` | empty | Builds with those sanitizers; any report stops the program |
 | `WYE_WERROR` | `ON`, `OFF` | `OFF` | Warnings are errors |
+| `WYE_COVERAGE` | `ON`, `OFF` | `OFF` | Records which lines run (clang's `-fprofile-instr-generate -fcoverage-mapping`), for `make coverage`; the vendored code is left out |
 | `WYE_LIBFUZZER` | `ON`, `OFF` | `OFF` | Links the fuzz targets with libFuzzer (needs upstream clang) |
 | `WYE_APP` | `AUTO`, `ON`, `OFF` | `AUTO` | `AUTO` builds the editor when SDL3, FreeType, HarfBuzz and (for an OpenGL build) OpenGL are found; `ON` fails without them; `OFF` never builds it |
 | `WYE_RENDERER` | `AUTO`, `METAL`, `OPENGL` | `AUTO` | What the editor draws with. `AUTO` is Metal on macOS and OpenGL elsewhere. `OPENGL` also works on macOS; `METAL` only there |

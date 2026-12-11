@@ -1,4 +1,4 @@
-// Phase 10's exit criterion, as far as a machine can take it: the debug
+// `make dap`, the debugger as far as a machine can take it: the debug
 // adapter client against a real lldb-dap.
 //
 //   1. tests/dap_crash.c, built for the purpose: a breakpoint, the stack,

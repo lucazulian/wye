@@ -2,7 +2,8 @@
 
 How Wye lays out the window and the text: soft wrap, folds, inlay hints, tabs and invisible
 characters, line numbers, breadcrumbs and sticky lines, scrolling, zoom, panes and tabs, the
-side panels and docks, the status bar, the keystrokes overlay and the performance panel.
+side panels and docks, the status bar, zen mode, the keystrokes overlay and the performance
+panel.
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 "Ctrl" is always Control.
@@ -106,8 +107,18 @@ There is no minimap.
 - How far the text scrolls past its end is `scroll_beyond_last_line`: until the last line is
   at the top of the view (`"one_page"`, the default), at the bottom (`"off"`), or
   `vertical_scroll_margin` lines past the bottom (`"vertical_scroll_margin"`).
-- `scrollbar.show: "never"` hides the scroll bars of editors and terminals; `"auto"` shows
-  them when there is somewhere to scroll.
+- `scrollbar.show` says when scroll bars show, always only where there is somewhere to scroll.
+  `"auto"` shows them as macOS does: on the view that scrolls (wheel, trackpad, keyboard, a
+  jump or a search) or that has the pointer over the edge a bar is drawn on, for a second after
+  the last scroll or after the pointer leaves, then they fade. Other views, and a window another
+  application is in front of, show none. `"always"` shows them in every view all the time, and
+  `"never"` hides the scroll bars of editors, terminals, tables, previews and the side panels.
+- Scroll bars run down the right edge, and along the bottom where a view also scrolls sideways:
+  an editor without soft wrap whose longest line is wider than the view, a table wider than
+  its pane, and the file tree when a name is wider than the panel. The tree, the Git, Debug,
+  Collaboration, Agent, Outline, Extensions and Database panels all have them. A gesture on a
+  trackpad keeps to the axis it began on, so the tree does not slide sideways while it is read
+  down.
 - `scrollbar.git_diff: false` removes the marks of lines changed since the last commit from an
   editor's scroll bar (see [Git](git.md)).
 - Inverting the direction, and the width of scroll bars, are in [Settings](settings.md)
@@ -121,6 +132,14 @@ The zoom is not written to the settings: when `settings.json` changes, its `font
 again. `--size` on the command line sets the size for the session. In an image tab these keys
 zoom the image instead (see [Previews](previews.md)). Fonts themselves are set in
 [Settings](settings.md).
+
+### Resizing the window
+
+While an edge or a corner of the window is dragged, Wye draws each new size as it comes: the
+text keeps its size and the panels, the wrapped lines and the terminal follow the window. On
+macOS the frame appears together with the window's new outline. Animations, such as smooth
+scrolling, wait until the drag ends. If the next frame is late, the last one stays at its size
+in the top left corner, with the theme's background around it, instead of being stretched.
 
 ### Panes and tabs
 
@@ -222,25 +241,23 @@ Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_tex
 | Where | Items |
 | --- | --- |
 | Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, the Containers tab, and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
-| Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes. Cut with an ellipsis when it does not fit |
-| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); the edit prediction model; voice input, red while it records (see [Voice input](voice-input.md)); the terminal button; telemetry (`Input` and its time); CPU and memory; the frame-time meter. These last three keep the width of their widest usual reading, so they and the items left of them do not move as the numbers change |
+| Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes, and for a large file what is off for it in parentheses (`large file: read-only`, or `loading 42%, read-only until loaded`). Cut with an ellipsis when it does not fit |
+| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; in a SQL file or console, its data source and schema and whether it is connecting, running or has more rows (`no data source` when it has none; a click chooses one, see [Data sources](data-sources.md)); the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); voice input, red while it records (see [Voice input](voice-input.md)); the edit prediction model; the zen mode button (lit while it is on, see [Zen mode](zen-mode.md)); the terminal button; telemetry (`Input` and its time); CPU and memory; the frame-time meter. These last three keep the width of their widest usual reading, so they and the items left of them do not move as the numbers change |
 
 For an image, the right side shows its size in points, its size on disk and the zoom.
 
 ### Keystrokes overlay
 
-For screencasts and presentations, Wye can show the keys you press in bubbles over a corner
-of the window, the way KeyCastr does.
+View > Toggle Keystrokes (`toggle-keystrokes`, Ctrl+Alt+Cmd+K) shows the keys you press in
+bubbles over a corner of the window, for screencasts and presentations. See
+[Keystrokes overlay](keystrokes.md).
 
-| Action | Default key | Menu | What it does |
-| --- | --- | --- | --- |
-| `toggle-keystrokes` | Ctrl+Alt+Cmd+K | View > Toggle Keystrokes | Show or hide the keys being pressed |
+### Zen mode
 
-The toggle wins until the `keystrokes` setting changes. On macOS keys are written with the
-system's symbols (⌃⌥⇧⌘); on Linux as words (`Ctrl+Alt+Shift+Super+`). `keystrokes.font`
-chooses the font of the bubbles, as `font` does for the text; the system fonts still give it
-the symbols it lacks. A font that is not found is said in the status bar, and the system's
-proportional font is used.
+View > Zen Mode (`toggle-zen-mode`, Ctrl+Cmd+Z), or the zen button in the status bar, leaves
+only the text: the docks and the terminal are put away, the tab bar, the status bar and the line
+numbers are hidden, and the text stands in a column in the middle of the window. See
+[Zen mode](zen-mode.md).
 
 ### Performance panel
 
@@ -314,8 +331,10 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     // "vertical_scroll_margin"; default: "one_page".
     "scroll_beyond_last_line": "one_page",
     "scrollbar": {
-        "show": "auto",                // "auto" or "never" ("always" and "system" are
-                                       // "auto"); default: "auto"
+        "show": "auto",                // "auto" (while scrolling or pointed at, then
+                                       // they fade; none while the window is not
+                                       // focused), "always" or "never";
+                                       // "system" is "auto". Default: "auto"
         "git_diff": true,              // the changes since the last commit; default: true
     },
     // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
@@ -422,3 +441,5 @@ stays. Numbers out of range are clamped.
 - There is no minimap.
 - File icons keep the size of the text font, whatever font size tabs or the file tree have.
 - Wrap guides are the same for every language.
+- Drawing during a drag of the window's edge depends on the system telling SDL: macOS does;
+  elsewhere the window may show the last frame, unstretched, until the drag ends.

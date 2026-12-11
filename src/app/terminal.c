@@ -602,12 +602,14 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         }
     }
     u32 total = term_scrollback_count(v->term);
-    if (v->scroll > 0 && total && g_look.scrollbar_show != SCROLLBAR_NEVER) {
+    f32 alpha = app_scrollbar_alpha(app, t);
+    if (v->scroll > 0 && total && alpha > 0) {
         f32 thumb = MAX(px(app, 24), area.h * (f32)v->rows / (f32)(total + v->rows)),
             w = px(app, 8);
         f32 at = (area.h - thumb) * (1 - (f32)v->scroll / (f32)total);
-        gfx_rect_styled(r, (RectF){area.x + area.w - w - px(app, 3), area.y + at, w, thumb},
-                        g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
+        Color c = color_alpha(g_theme.scrollbar, alpha);
+        gfx_rect_styled(r, (RectF){area.x + area.w - w - px(app, 3), area.y + at, w, thumb}, c,
+                        w * 0.5f, 0, c);
     }
     if (focused && cursor_on) {
         t->view.cursor_x = left + (f32)ccol * cw;

@@ -1,5 +1,5 @@
 // docker/layout: where the boxes and cards of the container graph go, and the routes of the
-// links between them (phase 15). Pure geometry: plain arrays in, rectangles and segments out;
+// links between them. Pure geometry: plain arrays in, rectangles and segments out;
 // nothing of Docker. Headless.
 //
 // Units are points at zoom 1; y grows downwards. A card is LAYOUT_CARD_W x LAYOUT_CARD_H; a box

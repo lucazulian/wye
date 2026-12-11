@@ -146,6 +146,7 @@ void outline_panel_draw(App *app, RectF area) {
             draw_text(r, app->ui_fonts, (Str){line, (usize)n}, list.x + list.w - pad - w, base,
                       g_theme.dim, list.x, list.x + list.w);
     }
+    scrollbar_draw(app, p, list, p->scroll, MAX((f64)p->rows.len * rh - list.h, 0), 0, 0);
     gfx_clip(r, NULL);
 }
 

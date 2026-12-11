@@ -1,0 +1,11 @@
+# A view scrolled by the keyboard shows its scroll bar as the wheel does.
+settings { "font_size": 14 }
+window 800 300
+project code
+open main.c
+---
+expect scrollbars hidden
+key cmd-down
+expect-not scroll 1
+expect scrollbars shown
+quit

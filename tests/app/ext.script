@@ -1,4 +1,4 @@
-# Phase 13's exit criterion: an extension brings a language Wye does not know.
+# Extensions: an extension brings a language Wye does not know.
 # Run with `make smoke-ext`, which checks the files this writes.
 wait 400
 key cmd-p

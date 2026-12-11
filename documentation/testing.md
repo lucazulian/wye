@@ -2,9 +2,7 @@
 
 Application tests drive the real editor, hidden, with keys, clicks, scrolling and typing, and
 check what it holds after each step. Each test is a small file, `tests/app/<area>/<name>.wye`,
-that tests one behaviour. They are the suite of [docs/TESTING_PROMPT.md](../docs/TESTING_PROMPT.md),
-phases T1 to T3 (and the targets of T2); [docs/phase-t-application-tests.md](../docs/phase-t-application-tests.md)
-describes what is built and what is not.
+that tests one behaviour. What the suite does not do yet is under [Limits](#limits).
 
 They need a window server (a desktop session on macOS). They never show a window and never
 touch your settings, your session or your clipboard.
@@ -185,6 +183,7 @@ values.
 | --- | --- |
 | `text` | Text of the active tab: its buffer, or a terminal's screen |
 | `line N` | Text of line `N` of the active tab, from 1, without its line break |
+| `colors N` | Line `N` as it is colored: each run of a style written `{style:text}` (`{number:e4236de}`), plain text as it is |
 | `lines` | Number of lines |
 | `cursor` | `row:col` of the primary cursor, from 1:1. The column counts characters |
 | `cursors` | Number of selections |
@@ -197,6 +196,8 @@ values.
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
+| `scrollbars` | For each pane, in the order of `pane N`, whether its tab shows its scroll bars now (`scrollbar.show`; with `"auto"` they fade 1.3 s after the last scroll): `shown`, `hidden` or `empty`, comma separated: `hidden, shown` |
+| `scrollbars.side` | The scroll bars the side panel's list shows now: `down`, `sideways`, `down, sideways`, or `hidden` |
 | `dirty` | `true` or `false` for the active tab's document |
 | `loading` | `true` while the active tab's file is still being read in the background, else `false` |
 | `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
@@ -242,15 +243,18 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `tree.row N` | Path of row `N`, relative to the project; for folders sharing a row, the last |
 | `tree.name N` | What row `N` shows: its name, or `lib / core` for folders sharing it |
 | `tree.selected` | Path of the selected row |
+| `tree.scroll` | First row of the file tree on screen, from 1 |
+| `tree.scroll-x` | How far the file tree is scrolled sideways, in points |
 | `tree.marked` | How many entries are selected together (Cmd or Shift clicks); 0 for one row |
 | `scroll` | First display row on screen, from 1 |
+| `scroll-x` | How far the active editor is scrolled sideways, in points |
 | `rows` | Display rows of the active view, soft wrap and folds included |
 | `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the project's repository with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
-| `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save` |
+| `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
 | `theme` | Name of the theme in use |
 | `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
@@ -263,6 +267,9 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
 | `about` | `open` or `closed`: the About panel |
 | `performance` | `open` or `closed`: the performance panel |
+| `zen` | `on` or `off`: zen mode |
+| `zen.margin` | Points between the active pane's left edge and its text: 0 unless zen mode centres the text |
+| `line-numbers` | `true` or `false`: whether the gutter shows line numbers, zen mode included |
 | `performance.cpu` | The rows of "CPU by part", the largest first: `Main thread, Drawing`; empty while it measures |
 | `performance.memory` | The rows of "Memory by part", the largest first: `Other, Fonts, Documents` |
 | `telemetry` | `closed`, or the page the telemetry panel shows: `metrics`, `events`, `reports` |
@@ -290,6 +297,8 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `title-branch` | The branch in the title bar (not in a hidden window, which has no title bar) |
 | `hint ACTION` | In a pane with no tab, the row that runs `ACTION`, such as `hint find-file`; `hint recent:NAME` is the recent project whose folder is called `NAME` |
 | `pane N` | The middle of pane `N`. Panes are numbered from 1, the first of each split before the second |
+| `scrollbar N` | The right edge of pane `N`, where its scroll bar is drawn; `hover scrollbar 1` shows it. `scrollbar side` is the right edge of the side panel's list, `scrollbar side-bottom` its bottom edge |
+| `scrollbar-bottom N` | The bottom edge of pane `N`, where an editor that scrolls sideways draws its other bar |
 | `divider N` | The line between the two halves of split `N`, numbered in the same order |
 | `sidebar-edge` | The edge of the file tree's dock that drags |
 | `status` | The status bar |
@@ -320,7 +329,7 @@ A sanitizer report keeps its own status.
 - Fonts are the machine's. The suite does not ship a font of its own yet.
 - Targets are read from the geometry the panels keep for their own hit testing; there is no
   target for the find bar's fields yet.
-- Images are not compared (phase T4), events do not go through SDL (T5), CI runs the suite on
-  macOS only and does not stop on its failures yet (T6). There is no `--record` (T7).
+- Images are not compared, events do not go through SDL, CI runs the suite on macOS only and
+  does not stop on its failures yet. There is no `--record`.
 - Background work that runs on the system clock (language servers, terminals, the agent) does
   not follow the test's clock.

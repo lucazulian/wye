@@ -200,6 +200,50 @@ TEST(git_log_parsing) {
     arena_free(a);
 }
 
+TEST(git_refs_parsing) {
+    Arena *a = arena_new(0);
+    GitRef *r;
+    u32 n = git_parse_refs(S("HEAD -> refs/heads/main, refs/remotes/origin/main, "
+                             "refs/remotes/origin/HEAD, tag: refs/tags/v1.0, refs/heads/wye/x"),
+                           a, &r);
+    CHECK_EQ(n, 5);
+    CHECK_EQ(r[0].kind, GIT_REF_BRANCH);
+    CHECK_STR(r[0].name, S("main"));
+    CHECK(r[0].checked_out);
+    CHECK_EQ(r[1].kind, GIT_REF_REMOTE);
+    CHECK_STR(r[1].name, S("origin/main"));
+    CHECK(!r[1].checked_out);
+    CHECK_EQ(r[2].kind, GIT_REF_REMOTE);
+    CHECK_STR(r[2].name, S("origin/HEAD"));
+    CHECK_EQ(r[3].kind, GIT_REF_TAG);
+    CHECK_STR(r[3].name, S("v1.0"));
+    CHECK_EQ(r[4].kind, GIT_REF_BRANCH);
+    CHECK_STR(r[4].name, S("wye/x"));
+    // Detached, and names that are not full.
+    n = git_parse_refs(S("HEAD, main, tag: v2, refs/stash"), a, &r);
+    CHECK_EQ(n, 4);
+    CHECK_EQ(r[0].kind, GIT_REF_HEAD);
+    CHECK_STR(r[0].name, S("HEAD"));
+    CHECK_EQ(r[1].kind, GIT_REF_OTHER);
+    CHECK_STR(r[1].name, S("main"));
+    CHECK_EQ(r[2].kind, GIT_REF_TAG);
+    CHECK_STR(r[2].name, S("v2"));
+    CHECK_EQ(r[3].kind, GIT_REF_OTHER);
+    CHECK_STR(r[3].name, S("refs/stash"));
+    // Nothing, and empty entries.
+    CHECK_EQ(git_parse_refs(S(""), a, &r), 0);
+    n = git_parse_refs(S(", refs/heads/a,, "), a, &r);
+    CHECK_EQ(n, 1);
+    CHECK_STR(r[0].name, S("a"));
+    // The arrow without the space after it.
+    CHECK_EQ(git_parse_refs(S("HEAD ->main"), a, &r), 1);
+    CHECK_STR(r[0].name, S("main"));
+    CHECK(r[0].checked_out);
+    // "HEAD -> " with nothing after it is not a branch.
+    CHECK_EQ(git_parse_refs(S("HEAD -> "), a, &r), 0);
+    arena_free(a);
+}
+
 static Str graph_lines(Arena *a, const char *spec) {
     // spec: one commit per line, "hash:parent,parent"; hashes are single letters.
     GitCommit c[32];

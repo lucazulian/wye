@@ -1,4 +1,4 @@
-// Collaboration: sharing a project, joining one, who is there (phase 11).
+// Collaboration: sharing a project, joining one, who is there.
 //
 // The protocol is collab/session.h; this file is what the application puts
 // around it. A host answers the session's questions with its own documents.
@@ -1080,6 +1080,7 @@ void collab_panel_draw(App *app, RectF area) {
         draw_text(r, app->ui_fonts, str_from_cstr(line), left + side + px(app, 8), base + lh,
                   g_theme.dim, left, right);
     }
+    scrollbar_draw(app, c, c->list, c->scroll, max, 0, 0);
     gfx_clip(r, &area);
     button(app, c->leave_button, c->host ? "Stop Sharing" : "Leave", false);
     gfx_clip(r, NULL);

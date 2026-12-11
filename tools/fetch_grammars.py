@@ -162,6 +162,20 @@ GRAMMARS = {
         "Beaglefoot/tree-sitter-awk", "34bbdc7cce8e803096f47b625979e34c1be38127",
         ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
     ),
+    # v0.25.0. The upstream highlight query is written for another editor (#lua-match?, #any-of? on
+    # long lists); Wye's queries are its own, in queries/racket/.
+    "tree-sitter-racket": (
+        "6cdh/tree-sitter-racket", "b3cbbde75ce2de3079e33c7fe90bd41b1d45be48",
+        ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
+    # v0.7.0: XML and DTD, two grammars sharing one scanner header. Wye's queries are its
+    # own, in queries/xml/ and queries/dtd/.
+    "tree-sitter-xml": (
+        "tree-sitter-grammars/tree-sitter-xml", "4b64dd3a03ec002258d6268d712fd93716d6ab57",
+        ["LICENSE", "common/scanner.h"]
+        + [f"{sub}/{f}" for sub in ("xml", "dtd")
+           for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
+    ),
     # v0.8.0: tree-sitter's own query language, the .scm files. The upstream highlight query
     # is written for another editor (#lua-match?); Wye's queries are its own, in queries/query/.
     "tree-sitter-query": (

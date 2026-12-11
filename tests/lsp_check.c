@@ -1,4 +1,4 @@
-// Phase 6's exit criterion, run against a real clangd on Wye's own sources:
+// `make lsp`: the language server client against a real clangd on Wye's own sources:
 // completion, diagnostics and rename (and the rest while we are there).
 // Nothing is written to the sources: edits stay in memory.
 //

@@ -1,0 +1,14 @@
+# Only the pane that scrolled shows its scroll bar, whichever pane has the focus.
+settings { "font_size": 14 }
+window 800 300
+project code
+open main.c
+---
+key cmd-shift-\
+expect pane 2
+expect scrollbars hidden, hidden
+scroll pane 1 by 0 200
+expect scrollbars shown, hidden
+scroll pane 2 by 0 200
+expect scrollbars hidden, shown
+quit

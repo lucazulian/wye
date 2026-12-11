@@ -1,4 +1,4 @@
-# Phase 10: breakpoints, a stop, a step, variables, a watch, the console.
+# The debugger: breakpoints, a stop, a step, variables, a watch, the console.
 # Run with `make smoke-debug`; @DIR@ is the folder of the run. The adapter is
 # tests/fake_dap.c: the "program" is prog.c, run one line after the other.
 wait 600

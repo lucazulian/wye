@@ -81,8 +81,9 @@ Files: archive, astro, audio, build, bun, c, clojure, cmake, code, coffeescript,
 dart, database, deno, docker, dotnet, elixir, elm, erlang, eslint, file, font, fsharp, git,
 gleam, go, gradle, graphql, haskell, html5, image, javascript, json, julia, jupyter, kotlin,
 latex, lean, lock, lua, markdown, nim, nixos, npm, ocaml, openjdk, perl, php, prettier, python,
-r, react, ruby, rust, sass, scala, settings, svelte, swift, table, terminal, terraform, text,
-toml, typescript, video, vite, vuedotjs, webassembly, yaml, zig. Folders: folder, folder_open.
+r, racket, react, ruby, rust, sass, scala, settings, svelte, swift, table, terminal, terraform,
+text, toml, typescript, video, vite, vuedotjs, webassembly, yaml, zig. Folders: folder,
+folder_open.
 
 The interface's own icons can be replaced the same way, through `file_icons`: ui_bolt,
 ui_branch, ui_bug, ui_check, ui_database, ui_error, ui_people, ui_puzzle, ui_search,

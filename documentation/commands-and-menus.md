@@ -156,44 +156,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Transform > lowercase | `convert-to-lowercase` |  |
 | Transform > Title Case | `convert-to-title-case` |  |
 | Transform > snake_case | `convert-to-snake-case` |  |
-| Transform > camelCase | `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
-| `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
-| `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
-| `compose-up` |  | Containers > Compose Up | Brings the chosen Compose project up |
-| `container-config` |  | Containers > Detail > Config | Shows the detail's Config view |
-| `container-copy-id` |  | Containers > Copy ID | Copies the container's id |
-| `container-copy-name` |  | Containers > Copy Name | Copies the container's name |
-| `container-env` |  | Containers > Detail > Env | Shows the detail's Env view |
-| `container-info` |  | Containers > Detail > Info | Shows the detail's Info view |
-| `container-logs` |  | Containers > Show Logs | Follows the container's logs in a terminal tab |
-| `container-open-compose-file` |  | Containers > Open Compose File | Opens the project's first Compose file |
-| `container-open-port` |  | Containers > Open Port in Browser | Opens the first published port in the browser |
-| `container-rebuild` |  | Containers > Rebuild | Rebuilds and recreates the service with Compose |
-| `container-recreate` |  | Containers > Recreate | Recreates the service with Compose |
-| `container-remove` |  | Containers > Remove… | Removes the container, after asking (never its volumes) |
-| `container-restart` |  | Containers > Restart | Restarts the container |
-| `container-shell` |  | Containers > Open Shell | Opens a shell in the container, in a terminal tab |
-| `container-start` |  | Containers > Start | Starts the container |
-| `container-stats` |  | Containers > Detail > Stats | Shows the detail's Stats view |
-| `container-stop` |  | Containers > Stop | Stops the container |
-| `containers-choose-projects` |  | Containers > Choose Projects… | Shows or hides Compose projects in the graph |
-| `containers-context-menu` | `shift-f10` |  | Opens the menu of the selected card or box |
-| `containers-down` | `down` |  | Selects the nearest card below |
-| `containers-erase` | `backspace` |  | Erases a character of the graph's filter |
-| `containers-escape` | `escape` |  | Clears the graph's filter, then the selection |
-| `containers-fit` | `cmd-0` | Containers > Fit | Fits the graph, or the selection's box |
-| `containers-fit-project` |  |  | Fits the chosen project's box |
-| `containers-left` | `left` |  | Selects the nearest card to the left |
-| `containers-lock` |  | Containers > Lock Layout | Locks or unlocks the layout |
-| `containers-open` | `enter` |  | Opens the selected container's detail, then its logs |
-| `containers-refresh` | `cmd-r` | Containers > Refresh | Asks Docker for the list again |
-| `containers-reset-layout` |  | Containers > Reset Layout | Forgets the pinned cards and kept layouts |
-| `containers-right` | `right` |  | Selects the nearest card to the right |
-| `containers-show` |  | View > Containers | Opens the Containers tab |
-| `containers-up` | `up` |  | Selects the nearest card above |
-| `containers-zoom-in` | `cmd-=` | Containers > Zoom In | Zooms the graph in |
-| `containers-zoom-out` | `cmd--` | Containers > Zoom Out | Zooms the graph out |
-| `convert-to-camel-case` |  |
+| Transform > camelCase | `convert-to-camel-case` |  |
 | Transform > kebab-case | `convert-to-kebab-case` |  |
 | Rename Symbol… | `rename` | `f2` |
 | Format Document | `format-document` | `alt-shift-f` |
@@ -277,6 +240,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Problems | `problems` | `cmd-shift-m` |
 | Language Servers | `language-servers` |  |
 | Change Language… | `choose-language` |  |
+| Zen Mode | `toggle-zen-mode` | `ctrl-cmd-z` |
 | Enter Full Screen | (system) | `ctrl-cmd-f` |
 
 ### Go
@@ -496,7 +460,7 @@ commands are about what was clicked.
 | The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
-| A review | Comment on These Lines, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A review | Comment on These Lines, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
@@ -597,6 +561,43 @@ is where the action is in the menu bar, when it is there.
 | `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
 | `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
 | `configure-snippets` |  | Wye > Settings > Configure Snippets | Opens your snippets file of the file's language (`snippets/<language>.json`), made if missing. See [Snippets](snippets.md) |
+| `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
+| `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
+| `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
+| `compose-up` |  | Containers > Compose Up | Brings the chosen Compose project up |
+| `container-config` |  | Containers > Detail > Config | Shows the detail's Config view |
+| `container-copy-id` |  | Containers > Copy ID | Copies the container's id |
+| `container-copy-name` |  | Containers > Copy Name | Copies the container's name |
+| `container-env` |  | Containers > Detail > Env | Shows the detail's Env view |
+| `container-info` |  | Containers > Detail > Info | Shows the detail's Info view |
+| `container-logs` |  | Containers > Show Logs | Follows the container's logs in a terminal tab |
+| `container-open-compose-file` |  | Containers > Open Compose File | Opens the project's first Compose file |
+| `container-open-port` |  | Containers > Open Port in Browser | Opens the first published port in the browser |
+| `container-rebuild` |  | Containers > Rebuild | Rebuilds and recreates the service with Compose |
+| `container-recreate` |  | Containers > Recreate | Recreates the service with Compose |
+| `container-remove` |  | Containers > Remove… | Removes the container, after asking (never its volumes) |
+| `container-restart` |  | Containers > Restart | Restarts the container |
+| `container-shell` |  | Containers > Open Shell | Opens a shell in the container, in a terminal tab |
+| `container-start` |  | Containers > Start | Starts the container |
+| `container-stats` |  | Containers > Detail > Stats | Shows the detail's Stats view |
+| `container-stop` |  | Containers > Stop | Stops the container |
+| `containers-choose-projects` |  | Containers > Choose Projects… | Shows or hides Compose projects in the graph |
+| `containers-context-menu` | `shift-f10` |  | Opens the menu of the selected card or box |
+| `containers-down` | `down` |  | Selects the nearest card below |
+| `containers-erase` | `backspace` |  | Erases a character of the graph's filter |
+| `containers-escape` | `escape` |  | Clears the graph's filter, then the selection |
+| `containers-fit` | `cmd-0` | Containers > Fit | Fits the graph, or the selection's box |
+| `containers-fit-project` |  |  | Fits the chosen project's box |
+| `containers-left` | `left` |  | Selects the nearest card to the left |
+| `containers-lock` |  | Containers > Lock Layout | Locks or unlocks the layout |
+| `containers-open` | `enter` |  | Opens the selected container's detail, then its logs |
+| `containers-refresh` | `cmd-r` | Containers > Refresh | Asks Docker for the list again |
+| `containers-reset-layout` |  | Containers > Reset Layout | Forgets the pinned cards and kept layouts |
+| `containers-right` | `right` |  | Selects the nearest card to the right |
+| `containers-show` |  | View > Containers | Opens the Containers tab |
+| `containers-up` | `up` |  | Selects the nearest card above |
+| `containers-zoom-in` | `cmd-=`, `cmd-shift-=` | Containers > Zoom In | Zooms the graph in |
+| `containers-zoom-out` | `cmd--` | Containers > Zoom Out | Zooms the graph out |
 | `convert-to-camel-case` |  | Edit > Transform > camelCase | Converts the selection to camelCase |
 | `convert-to-kebab-case` |  | Edit > Transform > kebab-case | Converts the selection to kebab-case |
 | `convert-to-lowercase` |  | Edit > Transform > lowercase | Converts the selection to lowercase |
@@ -988,6 +989,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
 | `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
+| `toggle-zen-mode` | `ctrl-cmd-z` (`alt-shift-cmd-z` outside macOS) | View > Zen Mode, status bar button | Turns zen mode on or off: the text alone, in a column in the middle |
 | `tree-collapse` | `left` |  | Collapses the selected folder |
 | `tree-copy` | `cmd-c` |  | Copies the selected file |
 | `tree-cut` | `cmd-x` |  | Cuts the selected file |

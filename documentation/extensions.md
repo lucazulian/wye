@@ -320,6 +320,7 @@ markers, like the example's `todo` language:
    | `indents.scm` | Automatic indentation |
    | `outline.scm` | The outline panel, breadcrumbs and symbols |
    | `runnables.scm` | Runnable regions |
+   | `locals.scm` | Names the file defines, for `#defined?` in the highlights |
 
    Wye's own queries, in `queries/<language>/` of its source, are examples of each.
 3. Optionally name a language server with `lsp`. It starts in trusted folders only.

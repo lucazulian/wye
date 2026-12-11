@@ -29,6 +29,7 @@
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
+//   zen.c          zen mode: the text alone, in a column in the middle of the window
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
 //   console.c      SQL consoles: running statements, safety questions, results, history
@@ -36,7 +37,7 @@
 //   review.c       reviewing a change against any base: files, comments, the guide
 //   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
-//   containers.c   Docker containers as a graph, by Compose project (phase 15)
+//   containers.c   Docker containers as a graph, by Compose project
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
 //   query.c        what the application holds and where its parts are, for application tests
@@ -73,7 +74,7 @@
 #include <pthread.h>
 #include <stdatomic.h>
 
-// Target from docs/PROMPT.md, phase 2: a frame is produced in under 8 ms.
+// The target: a frame is produced in under 8 ms.
 #define FRAME_BUDGET_MS 8.0f
 
 // One Color per name in THEME_COLORS, in the same order as ThemeSpec.colors.
@@ -195,6 +196,7 @@ typedef struct EditorView {
     u32 token_count;
     f64 scroll_x, scroll_y; // current, pixels
     f64 target_x, target_y; // where smooth scrolling is heading
+    f64 max_x;              // how far it goes sideways, as last updated (0: it fits)
     // Cells of the longest line, which is how far the text goes sideways;
     // looked for again when the text changes (wide_key 0: never looked for).
     usize wide_key;
@@ -224,6 +226,7 @@ typedef struct EditorView {
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
     bool focused;
+    f32 scrollbar_alpha;   // 1 drawn, 0 hidden, between while fading (app_scrollbar_alpha)
     int drag;              // 0 none, 1 by character, 2 by word, 3 by line, 4 by column
     DisplayPoint col_tail; // where an Alt-drag column selection started
     f32 drag_x, drag_y;
@@ -497,7 +500,7 @@ typedef enum Focus {
     FOCUS_PROJECT_FIND,
     FOCUS_GIT,    // the list of changed files
     FOCUS_COMMIT, // the message
-    // The side panels of phases 10 to 13. Each keeps track by itself of which
+    // The side panels of the later features. Each keeps track by itself of which
     // of its parts has the keyboard.
     FOCUS_DEBUG,
     FOCUS_COLLAB,
@@ -661,6 +664,14 @@ typedef struct Picker {
     f32 row_h;
 } Picker;
 
+// A panel's scrolling area as drawn in a frame (scrollbar_draw).
+typedef struct ScrollArea {
+    const void *what;
+    RectF area;
+    f64 y, x;            // where it is scrolled to
+    bool down, sideways; // it can scroll that way
+} ScrollArea;
+
 typedef struct FileTree {
     Map expanded;  // hash of a folder's path -> 1
     U32Array rows; // visible entries, as indices into the project snapshot
@@ -678,6 +689,14 @@ typedef struct FileTree {
     Array(char *) marked;
     u32 anchor; // the row a Shift click or Shift and an arrow extends the selection from
     f64 scroll;
+    f64 target;             // where a wheel notch is taking `scroll`, which glides there
+    f64 scroll_x, target_x; // sideways, for names wider than the panel
+    // The width of the widest row, kept until the rows or their font change.
+    f32 content_w;
+    u64 content_key;
+    // The row last scrolled into view: the view follows the selection when it moves, and is
+    // otherwise left where the wheel or the trackpad put it.
+    u32 followed;
     RectF rect;
     f32 row_h;
 } FileTree;
@@ -881,6 +900,15 @@ struct App {
     Git git;
     Picker picker;
     FileTree tree;
+    struct {
+        const void *what; // the Tab, or panel, whose scroll bars show (app_scrollbar_alpha)
+        u64 at_ns;        // when it last scrolled, or the pointer left its scroll bar
+        bool hover;       // the pointer is over the edge its scroll bar is drawn on
+        // What scrollbar_draw drew this frame and the last: a change of position between
+        // the two shows the bars, and the pointer over an edge finds its owner here.
+        ScrollArea seen[16], last[16];
+        u32 seen_count, last_count;
+    } bars;
     DemoPeer peer;
     LspManager *lsp;
     Assist assist;
@@ -902,7 +930,14 @@ struct App {
     struct Voice *voice;           // voice.c
     struct Database *db;           // database.c, grid.c, console.c
     struct Containers *containers; // containers.c, container_detail.c
-    FrameMeter meter;              // everything from `settings` to here belongs to the open project
+    struct {
+        bool on;
+        bool reveal;            // the hidden status bar is shown under the pointer
+        bool docks[SIDE_DOCKS]; // which docks were visible when it began
+        bool terminal;          // and whether the terminals were
+        bool made_full_screen;  // it made the window full screen, and undoes that
+    } zen;                      // zen.c
+    FrameMeter meter;           // everything from `settings` to here belongs to the open project
     struct {
         Keycast state;
         bool on;
@@ -979,6 +1014,22 @@ void app_set_status(App *app, const char *fmt, ...) WYE_PRINTF(2, 3);
 Tab *app_active_tab(App *app);
 // The active tab when it holds text to edit, not a preview; NULL otherwise.
 Tab *app_text_tab(App *app);
+// How much the scroll bars of `what` (a Tab, or &app->tree) show, from 0 to 1
+// ("scrollbar.show"). With "auto", as macOS does: only in what was last scrolled or has the
+// pointer over its scroll bar's edge, in a focused window, fading a moment after.
+f32 app_scrollbar_alpha(App *app, const void *what);
+// `what` scrolled: its scroll bars show again.
+void app_scrollbar_touch(App *app, const void *what);
+// The pointer moved: shows the scroll bars of what it is over the edge of (panels.c).
+void app_scrollbar_hover(App *app, f32 x, f32 y);
+// The wheel turned over a panel: shows the scroll bars of the one drawn under x, y.
+void app_scrollbar_touch_at(App *app, f32 x, f32 y);
+// Draws the scroll bars of panel `what` over `area`, scrolled to y of max_y down and x of
+// max_x sideways (0 when it does not scroll that way), as app_scrollbar_alpha says; and keeps
+// the area for the pointer and the wheel. Called after the panel's rows.
+void scrollbar_draw(App *app, const void *what, RectF area, f64 y, f64 max_y, f64 x, f64 max_x);
+// ms, or less when scroll bars have to fade before then.
+u32 app_scrollbar_wait_ms(App *app, u32 ms);
 // The editor that receives typing: a field of the picker or find bar, or the active tab's.
 Editor *app_focused_editor(App *app);
 Tab *app_open_path(App *app, const char *path);
@@ -1004,6 +1055,9 @@ void picker_close(App *app);
 void picker_accept(App *app);
 void picker_move(App *app, int delta);
 void tree_rows(App *app);
+// The file tree under the pointer scrolled; a wheel notch glides in tree_update.
+void tree_scroll(App *app, const Event *ev);
+bool tree_update(App *app, f64 dt);
 // Folders are closed until opened, except the top-level ones (the project
 // folder and those added to it), which are open until closed: those are
 // remembered under their path's hash mixed with this.
@@ -1119,7 +1173,7 @@ bool app_resolve_font(App *app, const char *name, char *out, usize cap);
 // none. False for UI_FONT_TEXT (the interface in the text's font) and for a font not found.
 bool app_ui_font_path(App *app, char *out, usize cap);
 
-// query.c: for application tests (docs/TESTING_PROMPT.md, T1 and T2).
+// query.c: for application tests (documentation/testing.md).
 // A named question about the current state ("cursor", "line 3", "file a.txt"), answered as
 // text in `arena`. False with the reason in `error` for an unknown query or one that has no
 // answer now.
@@ -1140,6 +1194,7 @@ void status_bar_draw(App *app);
 void status_bar_draw_tip(App *app);
 void status_bar_click(App *app, f32 x, f32 y);
 void status_bar_mouse_move(App *app, f32 x, f32 y);
+f32 status_bar_height(const App *app);        // in pixels, when it is shown (panels.c)
 void perf_draw(App *app);                     // the performance panel, when open
 bool perf_mouse_down(App *app, f32 x, f32 y); // true when the click was its own
 void perf_toggle(App *app);
@@ -1197,7 +1252,7 @@ typedef enum UiIcon {
     UI_SPARK,
     UI_PUZZLE,
     UI_DATABASE,
-    // The container graph's (phase 15).
+    // The container graph's.
     UI_CONTAINER,
     UI_DB,
     UI_CACHE,
@@ -1209,6 +1264,7 @@ typedef enum UiIcon {
     UI_LOCK,
     UI_FIT_VIEW,
     UI_STASH,
+    UI_ZEN,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
@@ -1545,6 +1601,20 @@ void keycast_toggle(App *app);
 Str keycast_state_text(App *app, Arena *arena);
 void keycast_shutdown(void); // frees its font, before the fonts it shares an atlas with
 
+// zen.c
+void act_zen(App *app, int a, int b);
+// Leaves zen mode, putting the docks and the window back as they were; nothing when it is off.
+void zen_leave(App *app);
+// What the settings say, and what zen mode takes away from it while it is on.
+bool zen_tab_bar_shown(const App *app);
+bool zen_status_bar_shown(const App *app);
+// The settings' look, less what zen mode hides: line numbers and the gutter's marks.
+void zen_apply_look(App *app);
+// The part of a pane's content a text view takes: all of it, or the column in the middle.
+RectF zen_text_rect(App *app, const Pane *p, RectF content);
+// The status bar hidden by zen mode comes back while the pointer is at the bottom of the window.
+void zen_mouse_move(App *app, f32 x, f32 y);
+
 // about.c
 void act_about(App *app, int a, int b);
 void about_draw(App *app);
@@ -1764,7 +1834,7 @@ enum {
     LSPX_OPEN_LINK,
 };
 
-// The side panels of phases 10 to 13 share one shape. Each file keeps its
+// The debugger, collaboration, agent and extensions panels share one shape. Each file keeps its
 // state behind the pointer of its name in App, and offers:
 //
 //   X_init, X_shutdown    with the workspace (a project switch runs both)
@@ -1809,7 +1879,7 @@ enum {
 };
 void act_tests(App *app, int what, int b);
 
-// debug.c: the debugger (phase 10).
+// debug.c: the debugger.
 void debug_init(App *app);
 void debug_shutdown(App *app);
 void debug_configure(App *app, const JsonValue *settings);
@@ -1867,7 +1937,7 @@ Color debug_icon_color(App *app, Color normal);
 // Everything the debugger shows, as text (scripted tests).
 Str debug_state_text(App *app, Arena *arena);
 
-// collab.c: sharing a project over the network (phase 11).
+// collab.c: sharing a project over the network.
 void collab_init(App *app);
 void collab_shutdown(App *app);
 void collab_configure(App *app, const JsonValue *settings);
@@ -1919,7 +1989,7 @@ void assist_remote_hover(App *app, u64 request, Str text);
 void assist_remote_completion(App *app, u64 request, const struct SessionCompletion *items,
                               u32 count, bool incomplete);
 
-// agent.c: inline completions and the agent panel (phase 12).
+// agent.c: inline completions and the agent panel.
 void agent_init(App *app);
 void agent_shutdown(App *app);
 void agent_configure(App *app, const JsonValue *settings);
@@ -2108,7 +2178,7 @@ bool agent_starting(App *app);
 // Something else set the inlays of a view; the ghost text is put back.
 void agent_inlays_replaced(App *app, Tab *t);
 
-// extensions.c: extensions (phase 13).
+// extensions.c: extensions.
 void ext_init(App *app);
 void ext_shutdown(App *app);
 void ext_configure(App *app, const JsonValue *settings);
@@ -2193,7 +2263,7 @@ enum {
 };
 void act_http(App *app, int what, int b);
 
-// database.c: data sources (phase 14), the Database panel, connections and passwords.
+// database.c: data sources, the Database panel, connections and passwords.
 void database_init(App *app);
 void database_shutdown(App *app);
 // The person's settings ("data_sources"), and the project's .wye/data_sources.json once the
@@ -2292,7 +2362,7 @@ bool console_complete(App *app, Tab *t, Arena *arena, LspCompletionItem **items,
 void console_tick(App *app);
 void console_shutdown(App *app);
 
-// containers.c: the Docker containers of the machine as a graph (phase 15). Nothing talks to
+// containers.c: the Docker containers of the machine as a graph. Nothing talks to
 // Docker before the tab opens, and everything stops when it closes.
 void containers_init(App *app);
 void containers_shutdown(App *app);

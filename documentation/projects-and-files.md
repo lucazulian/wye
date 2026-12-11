@@ -86,6 +86,10 @@ With the mouse:
   folder.
 - Drag a file onto the agent panel to give it to the agent.
 - A file or folder dropped from the system's file manager onto the tree is copied in.
+- The wheel or the trackpad scrolls the tree down, and sideways when a name is wider than the
+  panel, as far as the widest row. A trackpad gesture keeps to the axis it began on, so the
+  tree does not slide sideways while it is read down. Its scroll bars, on the right and along
+  the bottom, follow `scrollbar.show` (see [Display](display.md)).
 
 Rules for changing files:
 

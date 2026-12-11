@@ -1,4 +1,4 @@
-// Data sources (phase 14): hashes, the PostgreSQL protocol, the session state machine, the SQL
+// Data sources: hashes, the PostgreSQL protocol, the session state machine, the SQL
 // tokenizer and its safety rules, data source settings, passwords and the catalog.
 #include "test.h"
 

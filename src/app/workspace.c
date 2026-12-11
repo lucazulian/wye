@@ -40,6 +40,37 @@ Tab *app_active_tab(App *app) {
     return p && p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
 }
 
+// How long scroll bars stay after the last scroll, then how long they take to fade.
+#define SCROLLBAR_LINGER_NS 1000000000ull
+#define SCROLLBAR_FADE_NS 300000000ull
+
+f32 app_scrollbar_alpha(App *app, const void *what) {
+    if (g_look.scrollbar_show != SCROLLBAR_AUTO) return g_look.scrollbar_show == SCROLLBAR_ALWAYS;
+    if (!what || what != app->bars.what) return 0;
+    // A hidden window never has the focus; a test or script counts as looking at it.
+    if (!app->opt.hidden && !window_has_focus(app->window)) return 0;
+    if (app->bars.hover || app->now_ns <= app->bars.at_ns) return 1;
+    u64 since = app->now_ns - app->bars.at_ns;
+    if (since < SCROLLBAR_LINGER_NS) return 1;
+    if (since >= SCROLLBAR_LINGER_NS + SCROLLBAR_FADE_NS) return 0;
+    return 1 - (f32)(since - SCROLLBAR_LINGER_NS) / (f32)SCROLLBAR_FADE_NS;
+}
+
+void app_scrollbar_touch(App *app, const void *what) {
+    app->bars.what = what;
+    app->bars.at_ns = app->now_ns;
+    app->dirty = true;
+}
+
+u32 app_scrollbar_wait_ms(App *app, u32 ms) {
+    if (g_look.scrollbar_show != SCROLLBAR_AUTO || !app->bars.what || app->bars.hover) return ms;
+    u64 since = app->now_ns > app->bars.at_ns ? app->now_ns - app->bars.at_ns : 0;
+    if (since < SCROLLBAR_LINGER_NS)
+        return MIN(ms, (u32)((SCROLLBAR_LINGER_NS - since) / 1000000) + 1);
+    // A frame at a time while fading.
+    return since < SCROLLBAR_LINGER_NS + SCROLLBAR_FADE_NS ? MIN(ms, 16) : ms;
+}
+
 Tab *app_text_tab(App *app) {
     Tab *t = app_active_tab(app);
     return t && t->kind == TAB_TEXT ? t : NULL;
@@ -87,7 +118,7 @@ typedef struct DefaultBinding {
 // Bindings for a context come before the general ones: first match wins.
 // "cmd" is Command on macOS and Control elsewhere.
 static const DefaultBinding k_default_keymap[] = {
-    // The debugger (phase 10).
+    // The debugger.
     {"up", "debug", "debug-panel-up"},
     {"down", "debug", "debug-panel-down"},
     {"left", "debug", "debug-panel-collapse"},
@@ -102,7 +133,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"f10", NULL, "debug-step-over"},
     {"f11", NULL, "debug-step-into"},
     {"shift-f11", NULL, "debug-step-out"},
-    // Phase 12: the agent's field, a completion shown as ghost text, proposed changes.
+    // The agent: its field, a completion shown as ghost text, proposed changes.
     {"enter", "agent", "agent-send"},
     {"shift-enter", "agent", "newline"},
     {"ctrl-c", "agent", "agent-stop"},
@@ -129,7 +160,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"escape", "voice", "voice-cancel"},
     {"alt-cmd-y", "editor", "agent-accept-change"},
     {"alt-cmd-n", "editor", "agent-reject-change"},
-    // Phase 14: the Database panel, grids and SQL files.
+    // Data sources: the Database panel, grids and SQL files.
     {"up", "database", "db-panel-up"},
     {"down", "database", "db-panel-down"},
     {"left", "database", "db-panel-collapse"},
@@ -145,7 +176,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-.", "http", "http-cancel-request"},
     {"cmd-.", "console", "db-stop"},
     {"cmd-.", "grid", "db-stop"},
-    // Phase 15: the container graph. Only inside its tab; typing filters, and while nothing is
+    // Containers: the graph. Only inside its tab; typing filters, and while nothing is
     // typed + - 0 zoom and fit (containers_type).
     {"left", "containers", "containers-left"},
     {"right", "containers", "containers-right"},
@@ -187,7 +218,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"enter", "grid-field", "grid-apply"},
     {"escape", "grid-field", "grid-leave"},
     {"tab", "grid-field", "grid-next-field"},
-    // Phase 13: the extensions panel.
+    // The extensions panel.
     {"up", "outline", "outline-previous"},
     {"down", "outline", "outline-next"},
     {"enter", "outline", "outline-open"},
@@ -199,7 +230,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"up", "extensions", "extension-previous"},
     {"down", "extensions", "extension-next"},
     {"cmd-backspace", "extensions", "remove-extension"},
-    // Phase 11: the collaboration panel.
+    // The collaboration panel.
     {"up", "collab", "collab-previous-person"},
     {"down", "collab", "collab-next-person"},
     {"enter", "collab", "collab-follow"},
@@ -451,6 +482,13 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-enter", "editor", "insert-line-above"},
     {"cmd-enter", "editor", "insert-line-below"},
     {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
+#ifdef __APPLE__
+    // Not cmd-k z: cmd-k alone is focus-next-pane here.
+    {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
+#else
+    // Here ctrl-cmd-z would be Ctrl+Z, and alt-cmd-z reverts a change.
+    {"alt-shift-cmd-z", NULL, "toggle-zen-mode"},
+#endif
     {"cmd-o", NULL, "open-file"},
     {"alt-cmd-o", NULL, "open-folder"},
     {"ctrl-r", NULL, "open-recent"},
@@ -627,6 +665,7 @@ static void load_theme(App *app) {
                     .row_padding = s->ui_row_padding,
                     .scrollbar_width = s->scrollbar_width,
                     .sticky_scroll = s->sticky_scroll};
+    zen_apply_look(app); // less what zen mode hides
     if (s->show_wrap_guides) {
         memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
         g_look.wrap_guide_count = s->wrap_guide_count;
@@ -1156,6 +1195,7 @@ static void tab_free(App *app, Tab *t) {
     // A tab closed while it is dragged (its shell ended) is not drawn under the pointer after.
     if (app->tab_drag.tab == t) memset(&app->tab_drag, 0, sizeof app->tab_drag);
     if (g_close_tab == t) g_close_tab = NULL;
+    if (app->bars.what == t) app->bars.what = NULL;
     assist_tab_closed(app, t);
     markdown_view_free(t);
     terminal_free(t);
@@ -3661,6 +3701,7 @@ static const Action k_actions[] = {
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
+    {"toggle-zen-mode", act_zen, 0, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
     {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
     {"telemetry-reports", act_telemetry, TELEMETRY_REPORTS, 0},
@@ -3847,7 +3888,7 @@ static const Action k_actions[] = {
     {"copy-relative-path", act_file, FILE_COPY_RELATIVE_PATH, 0},
     {"reveal-in-file-manager", act_file, FILE_REVEAL, 0},
     {"reveal-in-file-tree", act_file, FILE_REVEAL_IN_TREE, 0},
-    // The debugger (phase 10).
+    // The debugger.
     {"debugger-panel", act_debug, DEBUG_PANEL, 0},
     {"debug-start", act_debug, DEBUG_START, 0},
     {"debug-continue", act_debug, DEBUG_CONTINUE, 0},
@@ -3870,7 +3911,7 @@ static const Action k_actions[] = {
     {"debug-panel-activate", act_debug, DEBUG_PANEL_ACTIVATE, 0},
     {"debug-panel-remove", act_debug, DEBUG_PANEL_REMOVE, 0},
     {"debug-evaluate", act_debug, DEBUG_EVALUATE, 0},
-    // Collaboration over the network (phase 11).
+    // Collaboration over the network.
     {"collab-panel", act_collab, COLLAB_PANEL, 0},
     {"collab-share-project", act_collab, COLLAB_SHARE, 0},
     {"collab-join", act_collab, COLLAB_JOIN, 0},
@@ -3886,7 +3927,7 @@ static const Action k_actions[] = {
     {"http-send-request", act_http, HTTP_SEND, 0},
     {"http-cancel-request", act_http, HTTP_CANCEL, 0},
     {"http-choose-environment", act_http, HTTP_ENVIRONMENT, 0},
-    // Inline completions and the agent (phase 12).
+    // Inline completions and the agent.
     {"agent-panel", act_agent, AGENT_PANEL, 0},
     {"agent-new-thread", act_agent, AGENT_NEW_THREAD, 0},
     {"agent-close-thread", act_agent, AGENT_CLOSE_THREAD, 0},
@@ -3946,7 +3987,7 @@ static const Action k_actions[] = {
     {"voice-menu", act_voice, VOICE_MENU, 0},
     {"voice-choose-microphone", act_voice, VOICE_MICROPHONE, 0},
     {"voice-choose-language", act_voice, VOICE_LANGUAGE, 0},
-    // Extensions (phase 13).
+    // Extensions.
     {"extensions", act_ext, EXT_PANEL, 0},
     {"outline-panel", act_outline, OUTLINE_PANEL, 0},
     {"move-tab-left", act_tab_move, 0, 0},
@@ -3967,7 +4008,7 @@ static const Action k_actions[] = {
     {"check-extension-updates", act_ext, EXT_CHECK_UPDATES, 0},
     {"update-extension", act_ext, EXT_UPDATE, 0},
     {"toggle-extension", act_ext, EXT_TOGGLE, 0},
-    // Data sources (phase 14): the panel, grids, SQL files.
+    // Data sources: the panel, grids, SQL files.
     {"database-panel", act_database, DB_PANEL, 0},
     {"db-panel-up", act_database, DB_UP, 0},
     {"db-panel-down", act_database, DB_DOWN, 0},
@@ -4527,6 +4568,7 @@ static void share_tick(App *app) {
 // --- switching project ----------------------------------------------------------
 
 static void switch_project(App *app, const char *path) {
+    zen_leave(app); // the window leaves full screen; the docks are made again anyway
     app_shutdown_workspace(app);
     usize from = offsetof(App, settings), to = offsetof(App, meter);
     memset((char *)app + from, 0, to - from);

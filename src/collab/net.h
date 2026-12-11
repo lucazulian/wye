@@ -1,4 +1,4 @@
-// collab/net: the encrypted connection between Wye instances (phase 11). Headless.
+// collab/net: the encrypted connection between Wye instances. Headless.
 //
 // Three layers, each usable by itself:
 //
@@ -10,7 +10,7 @@
 //            A state machine over bytes, with no socket in it.
 //   NetLink  a connection to a relay as the host of a room or as a guest.
 //
-// The construction is described in docs/phase-11-collaboration.md. It is
+// The construction is described in documentation/collaboration.md. It is
 // written by hand and has not been audited.
 #ifndef WYE_NET_H
 #define WYE_NET_H

@@ -1,4 +1,4 @@
-# Phase 10, with a real debugger: a program that writes through NULL is run
+# The debugger, with a real adapter: a program that writes through NULL is run
 # from the editor, and the crash is looked at. Run with `make dap`; @DIR@ is
 # the folder of the run.
 wait 600

@@ -168,6 +168,7 @@ void eview_init(EditorView *view, Editor *ed) {
     memset(view, 0, sizeof *view);
     view->ed = ed;
     view->focused = true;
+    view->scrollbar_alpha = 1;
     view->seen_revision = editor_revision(ed);
 }
 
@@ -436,6 +437,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
     view->target_x = clampd(view->target_x, 0, max_x);
     view->scroll_y = clampd(view->scroll_y, 0, max_y);
     view->scroll_x = clampd(view->scroll_x, 0, max_x);
+    view->max_x = max_x;
     // Exponential ease-out, independent of the frame rate.
     f64 k = 1.0 - exp(-dt * 24.0);
     f64 dx = view->target_x - view->scroll_x, dy = view->target_y - view->scroll_y;
@@ -601,21 +603,9 @@ static Color severity_color(LspSeverity s) {
                               : g_theme.diagnostic_hint;
 }
 
-// Paints the language server's colors over the grammar's.
+// Paints the language server's colors over the grammar's, keywords excepted.
 static void paint_tokens(const EditorView *view, u32 start, u32 end, u8 *styles) {
-    u32 lo = 0, hi = view->token_count;
-    while (lo < hi) {
-        u32 mid = (lo + hi) / 2;
-        if (view->tokens[mid].end <= start)
-            lo = mid + 1;
-        else
-            hi = mid;
-    }
-    for (; lo < view->token_count && view->tokens[lo].start < end; lo++) {
-        LspToken t = view->tokens[lo];
-        u32 a = MAX(t.start, start), b = MIN(t.end, end);
-        if (b > a) memset(styles + (a - start), t.style, b - a);
-    }
+    lsp_paint_tokens(view->tokens, view->token_count, start, end, styles);
 }
 
 // The document and line a row of the view shows: its own, or for excerpts the
@@ -882,7 +872,7 @@ usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max) {
 
 // What changed since the last commit, as marks on the scroll bar's track under the thumb.
 // Staged changes are fainter, as in the gutter.
-static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 scale) {
+static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 scale, f32 alpha) {
     ArenaMark scratch = scratch_begin(NULL);
     usize max = 4096;
     GitScrollMark *marks = arena_alloc_n(scratch.arena, GitScrollMark, max);
@@ -893,7 +883,7 @@ static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 s
         Color c = m.kind == GIT_ADDED     ? g_theme.git_added
                   : m.kind == GIT_CHANGED ? g_theme.git_modified
                                           : g_theme.git_deleted;
-        if (m.staged) c = color_alpha(c, 0.4f);
+        c = color_alpha(c, m.staged ? 0.4f * alpha : alpha);
         f32 top = track.y + m.top * track.h;
         f32 height = MAX(m.height * track.h, least);
         // A removal has no lines of its own: a thin mark centred on where they were.
@@ -1071,8 +1061,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
         // A file of a shared project: what the host's server found.
         if (!view->lsp && view->od) ndiags = collab_diagnostics(view->od, scratch.arena, &diags);
-        if (view->syntax && styles.end > styles.start) {
-            syntax_highlight(view->syntax, styles.start, styles.end, bytes);
+        // Tokens alone color a text without a grammar, such as the git log.
+        if ((view->syntax || view->token_count) && styles.end > styles.start) {
+            if (view->syntax) syntax_highlight(view->syntax, styles.start, styles.end, bytes);
             paint_tokens(view, styles.start, styles.end, bytes);
             styles.bytes = bytes;
         } else {
@@ -1332,16 +1323,30 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
 
     // Scrollbar thumb.
     f64 max_scroll = eview_max_scroll(view);
-    if (max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER) {
+    if (max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER && view->scrollbar_alpha > 0) {
         f32 thumb_h = MAX(roundf(24 * scale), area.h * area.h / (f32)(max_scroll + area.h));
         f32 thumb_y = area.y + (area.h - thumb_h) * (f32)(view->scroll_y / max_scroll);
         f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
         if (g_look.scrollbar_git_diff)
             draw_scrollbar_git(view, r,
                                (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
-                               scale);
-        gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h},
-                        g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
+                               scale, view->scrollbar_alpha);
+        Color c = color_alpha(g_theme.scrollbar, view->scrollbar_alpha);
+        gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h}, c,
+                        w * 0.5f, 0, c);
+    }
+    // Sideways, along the bottom of the text (not under the gutter), short of the corner the
+    // other bar is drawn in.
+    if (view->max_x > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER && view->scrollbar_alpha > 0) {
+        f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
+        f32 inset = roundf(3 * scale), left = view->text_x;
+        f32 track = area.x + area.w - left - (max_scroll > 0 ? w + inset : 0);
+        if (track > 0) {
+            f32 len = MAX(roundf(24 * scale), track * track / (f32)(view->max_x + track));
+            f32 at = left + (track - len) * (f32)(view->scroll_x / view->max_x);
+            Color c = color_alpha(g_theme.scrollbar, view->scrollbar_alpha);
+            gfx_rect_styled(r, (RectF){at, area.y + area.h - w - inset, len, w}, c, w * 0.5f, 0, c);
+        }
     }
     array_free(&spans);
     array_free(&carets);

@@ -1,4 +1,4 @@
-# Phase 12: a scripted model changes three files through its tools; the changes
+# The agent: a scripted model changes three files through its tools; the changes
 # are reviewed, one accepted, one rejected, the rest accepted; a second round is
 # rejected whole; then a completion shown as ghost text is taken with Tab.
 # At the end the last message is edited and sent again in place of the old one.

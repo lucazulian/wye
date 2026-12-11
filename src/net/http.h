@@ -1,4 +1,4 @@
-// net/http: an HTTP/1.1 client with streaming responses (phase 12). Headless.
+// net/http: an HTTP/1.1 client with streaming responses. Headless.
 //
 // Three layers, each usable alone:
 //   HttpParser  a response as it arrives: status, headers, a body with a

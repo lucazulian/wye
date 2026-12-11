@@ -126,7 +126,7 @@ jobs:
             timeout-*
             oom-*
 
-  # Phase 1's exit criterion, kept running: five replicas, random operations,
+  # The CRDT's convergence, kept running: five replicas, random operations,
   # random delivery order, no divergence and no sanitizer report.
   convergence:
     name: Convergence (nightly, 45 min)

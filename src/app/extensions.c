@@ -1,4 +1,4 @@
-// Extensions: languages, themes and commands added at run time (phase 13).
+// Extensions: languages, themes and commands added at run time.
 //
 // What an extension is and how its commands run is in ext/extension.h. Here:
 // the installed ones (folders of <config>/extensions), their languages put in
@@ -1035,6 +1035,7 @@ void ext_panel_draw(App *app, RectF area) {
         }
         y += h;
     }
+    scrollbar_draw(app, x, area, x->scroll, MAX((f64)total - area.h, 0), 0, 0);
     gfx_clip(r, NULL);
 }
 

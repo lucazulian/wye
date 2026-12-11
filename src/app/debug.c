@@ -1,4 +1,4 @@
-// The debugger: breakpoints, stack, variables, watches, console (phase 10).
+// The debugger: breakpoints, stack, variables, watches, console.
 //
 // The protocol and everything that can be known without a window is in
 // debug/dap.c. Here are the launch (which configuration, which adapter), the
@@ -885,6 +885,7 @@ void debug_panel_draw(App *app, RectF area) {
         }
     }
     scratch_end(scratch);
+    scrollbar_draw(app, d, d->list, d->scroll, max, 0, 0);
     gfx_clip(r, NULL);
 }
 

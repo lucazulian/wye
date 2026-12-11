@@ -288,6 +288,10 @@ void gfx_present(Renderer *r) {
     UNUSED(r); // the window owns the back buffer: window_swap shows it
 }
 
+void gfx_present_resizing(Renderer *r) {
+    gfx_present(r);
+}
+
 void gfx_read_pixels(Renderer *r, u8 *out) {
     int width = r->list.width, height = r->list.height;
     usize row = (usize)width * 4;

@@ -1,0 +1,17 @@
+# View > Zen Mode toggles it too. Leaving brings back the docks as they were when it began: a
+# sidebar that was hidden stays hidden, and one opened during zen mode goes away again.
+project basic
+open a.txt
+window 1400 700
+---
+action toggle-sidebar
+expect-hidden sidebar-edge
+menu View > Zen Mode
+expect zen on
+action toggle-sidebar
+expect-visible sidebar-edge
+menu View > Zen Mode
+expect zen off
+expect-hidden sidebar-edge
+expect-visible tab "a.txt"
+quit

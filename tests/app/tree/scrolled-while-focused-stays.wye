@@ -1,0 +1,20 @@
+# The file tree, focused, stays where it was scrolled to instead of jumping back to the
+# selected row; a key that moves the selection brings it back into view.
+project basic
+open a.txt
+window 640 150
+---
+key cmd-shift-e
+expect focus tree
+expect tree.selected sub
+key right
+expect tree.rows 6
+expect tree.scroll 1
+scroll tree "sub" by 0 200
+expect tree.scroll 2
+expect-hidden tree "sub"
+key down
+expect tree.selected sub/c.txt
+expect tree.scroll 2
+expect-visible tree "sub/c.txt"
+quit

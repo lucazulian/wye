@@ -1,4 +1,4 @@
-// Data sources (phase 14): the Database panel, the connections behind it and their passwords,
+// Data sources: the Database panel, the connections behind it and their passwords,
 // the catalog it shows, DDL, and the Output tab. Grids are in grid.c, consoles in console.c;
 // what the three share is in database.h.
 #include "app/database.h"
@@ -1032,6 +1032,7 @@ void database_panel_draw(App *app, RectF area) {
         CatNode *n = row_node(app, row);
         if (n) draw_node_row(app, n, rect, base, list.x + pad + (f32)row->depth * px(app, 12));
     }
+    scrollbar_draw(app, d, list, d->scroll, MAX((f64)d->row_count * rh - list.h, 0), 0, 0);
     gfx_clip(r, NULL);
 }
 

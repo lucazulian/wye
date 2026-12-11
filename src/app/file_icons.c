@@ -69,7 +69,7 @@ static const struct {
     {"npm", 0xd95a5a},        {"eslint", 0x8a7ff0},       {"prettier", 0x5fc0b0},
     {"vite", 0xb48af0},       {"deno", 0x7fc8a0},         {"bun", 0xe6c8a0},
     {"code", 0x8fb0c8},       {"text", 0x8fa8c8},         {"file", 0x8f9bab},
-    {"folder", 0x8fa3b8},     {"folder_open", 0x8fa3b8},
+    {"folder", 0x8fa3b8},     {"folder_open", 0x8fa3b8},  {"racket", 0xd9607a},
 };
 
 // Folders known by their name, ignoring case.
@@ -246,7 +246,9 @@ static const char *const k_ui_icons[] = {
     // The container graph's.
     "container", "database", "cache", "broker", "proxy", "worker", "key", "server", "lock", "fit",
     // The branch picker's.
-    "archive"};
+    "archive",
+    // Zen mode's, in the status bar.
+    "ui_zen"};
 
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color) {
     if ((u32)icon >= ARRAY_LEN(k_ui_icons)) return;

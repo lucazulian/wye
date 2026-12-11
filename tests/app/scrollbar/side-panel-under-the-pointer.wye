@@ -1,0 +1,25 @@
+# The pointer on the right edge of the file tree shows its scroll bar while it stays there,
+# as for an editor; the tree scrolled with the keyboard shows it too.
+project basic
+open a.txt
+window 640 150
+---
+key cmd-shift-e
+key right
+expect tree.rows 6
+expect scrollbars.side hidden
+hover scrollbar side
+expect scrollbars.side down
+advance 5000
+expect scrollbars.side down
+hover pane 1
+advance 1500
+expect scrollbars.side hidden
+key down
+key down
+key down
+key down
+key down
+expect-not tree.scroll 1
+expect scrollbars.side down
+quit

@@ -1,0 +1,15 @@
+# With "scrollbar.show" at "auto", the scroll bar shows while the view scrolls, stays a
+# moment, then fades away.
+settings { "font_size": 14 }
+window 800 300
+project code
+open main.c
+---
+expect scrollbars hidden
+scroll pane 1 by 0 200
+expect scrollbars shown
+advance 1100
+expect scrollbars shown
+advance 300
+expect scrollbars hidden
+quit

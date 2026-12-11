@@ -330,7 +330,7 @@ database, file, folder, font, image, lean, lock, settings, table, terminal, text
 glyphs of languages and tools: astro, bun, c, clojure, cmake, coffeescript, cplusplus, css,
 dart, deno, docker, dotnet, elixir, elm, erlang, eslint, fsharp, git, gleam, go, gradle,
 graphql, haskell, html5, javascript, json, julia, jupyter, kotlin, latex, lua, markdown, nim,
-nixos, npm, ocaml, openjdk, perl, php, prettier, python, r, react, ruby, rust, sass, scala,
+nixos, npm, ocaml, openjdk, perl, php, prettier, python, r, racket, react, ruby, rust, sass, scala,
 svelte, swift, terraform, toml, typescript, vite, vuedotjs, webassembly, yaml, zig), and any
 kind an icon theme adds.
 

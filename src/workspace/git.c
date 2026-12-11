@@ -303,6 +303,39 @@ u32 git_parse_log(Str text, Arena *arena, GitCommit **out) {
     return n;
 }
 
+u32 git_parse_refs(Str refs, Arena *arena, GitRef **out) {
+    // One more than the commas; mutants that count more only allocate more.
+    u32 cap = 1;
+    for (usize i = 0; i < refs.len; i++) cap += refs.ptr[i] == ','; // mutate: ignore
+    *out = arena_alloc_n(arena, GitRef, cap);
+    u32 n = 0;
+    while (refs.len) {
+        Str s = str_trim(cut(&refs, ','));
+        GitRef r = {.kind = GIT_REF_OTHER};
+        if (str_starts_with(s, S("HEAD ->"))) {
+            r.checked_out = true;
+            s = str_trim(str_sub(s, 7, s.len));
+        }
+        if (str_starts_with(s, S("tag: "))) {
+            r.kind = GIT_REF_TAG;
+            s = str_sub(s, 5, s.len);
+            if (str_starts_with(s, S("refs/tags/"))) s = str_sub(s, 10, s.len);
+        } else if (str_eq(s, S("HEAD")) && !r.checked_out) {
+            r.kind = GIT_REF_HEAD;
+        } else if (str_starts_with(s, S("refs/heads/"))) {
+            r.kind = GIT_REF_BRANCH;
+            s = str_sub(s, 11, s.len);
+        } else if (str_starts_with(s, S("refs/remotes/"))) {
+            r.kind = GIT_REF_REMOTE;
+            s = str_sub(s, 13, s.len);
+        }
+        if (!s.len) continue;
+        r.name = s;
+        (*out)[n++] = r;
+    }
+    return n;
+}
+
 static i32 lane_of(const Str *lanes, u32 width, Str hash) {
     for (u32 i = 0; i < width; i++)
         if (lanes[i].len && str_eq(lanes[i], hash)) return (i32)i;

@@ -1,0 +1,23 @@
+# A line longer than the view scrolls it sideways; the scroll bars show then, and the
+# pointer on the bottom edge shows them again later.
+settings { "font_size": 14, "soft_wrap": false }
+window 500 300
+project basic
+open a.txt
+---
+key cmd-down
+text the quick brown fox jumps over the lazy dog and keeps on running far past the right edge of a narrow window
+expect-not scroll-x 0
+expect scrollbars shown
+advance 1400
+expect scrollbars hidden
+scroll pane 1 by -2000 0
+expect scroll-x 0
+expect scrollbars shown
+advance 1400
+expect scrollbars hidden
+hover scrollbar-bottom 1
+expect scrollbars shown
+advance 5000
+expect scrollbars shown
+quit

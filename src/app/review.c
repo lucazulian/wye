@@ -2867,6 +2867,7 @@ void review_draw(App *app, Tab *t, bool focused) {
     t->view.tokens = NULL;
     t->view.token_count = 0;
     t->view.focused = focused && app->focus == FOCUS_EDITOR;
+    t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
     t->view.hooks = &rv->hooks;
     gfx_clip(r, &rv->view_area);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);

@@ -80,6 +80,24 @@ typedef struct GitCommit {
 // skipped.
 u32 git_parse_log(Str text, Arena *arena, GitCommit **out);
 
+// The branches and tags of a commit, as "git log --decorate=full" writes them in %D:
+// "HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1". Without
+// --decorate=full the names are short, and kept as they are, as GIT_REF_OTHER.
+typedef enum GitRefKind {
+    GIT_REF_HEAD,   // "HEAD", detached
+    GIT_REF_BRANCH, // refs/heads/
+    GIT_REF_REMOTE, // refs/remotes/
+    GIT_REF_TAG,    // "tag: refs/tags/"
+    GIT_REF_OTHER,  // anything else, as written
+} GitRefKind;
+typedef struct GitRef {
+    GitRefKind kind;
+    Str name;         // without its refs/... prefix: "main", "origin/main", "v1"
+    bool checked_out; // a branch that came after "HEAD -> "
+} GitRef;
+// Empty entries are skipped.
+u32 git_parse_refs(Str refs, Arena *arena, GitRef **out);
+
 // The graph of a log, one row per commit, drawn in columns ("lanes"): a lane holds the line of
 // one branch down to the commit it waits for. Each cell says where its lines go, so a row is
 // drawn from the cells alone, and the lines of two rows meet: a cell with GRAPH_DOWN has a

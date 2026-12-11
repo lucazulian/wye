@@ -1,5 +1,5 @@
 // docker/engine: requests to the Docker Engine API over its Unix socket, queued and polled by
-// the main thread (phase 15). Headless.
+// the main thread. Headless.
 //
 // The engine is made when the Containers tab opens and freed when it closes: nothing talks to
 // the socket before or after. It asks GET /_ping and GET /version first and refuses a daemon

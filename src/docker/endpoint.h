@@ -1,4 +1,4 @@
-// docker/endpoint: where Docker listens (phase 15). Headless.
+// docker/endpoint: where Docker listens. Headless.
 //
 // The first rule that applies wins:
 //   1. "containers": {"host": "unix:///path"} in the settings

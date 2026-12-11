@@ -1,4 +1,4 @@
-# Phase 7: a replacement across 20 files, reviewed and corrected in one place.
+# Project search: a replacement across 20 files, reviewed and corrected in one place.
 # Run with `make smoke-search`.
 wait 400
 # one of the files is open, with a change not saved yet

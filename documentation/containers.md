@@ -161,7 +161,7 @@ greyed out in the menus and the status bar says why.
 | `containers-refresh` | `cmd-r` | Containers > Refresh | Asks for the list again |
 | `containers-fit` | `cmd-0`, `0` | Containers > Fit | Fits everything, or the selection's box |
 | `containers-fit-project` | | the box's menu | Fits the chosen project |
-| `containers-zoom-in` | `cmd-=`, `+` | Containers > Zoom In | Zooms in |
+| `containers-zoom-in` | `cmd-=`, `cmd-shift-=`, `+`, `=` | Containers > Zoom In | Zooms in |
 | `containers-zoom-out` | `cmd--`, `-` | Containers > Zoom Out | Zooms out |
 | `containers-lock` | | Containers > Lock Layout | Cards can no longer be dragged, or again |
 | `containers-reset-layout` | | Containers > Reset Layout | Forgets pins and kept layouts |

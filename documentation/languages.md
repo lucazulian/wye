@@ -35,18 +35,20 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `html` | `html htm xhtml` | | 2 spaces | `<!-- -->` |
 | `javascript` | `js mjs cjs jsx` | | 2 spaces | `//`, `/* */` |
 | `json` | `json` | | | none |
+| `jsonl` | `jsonl ndjson` | | | none |
 | `jsonc` | `jsonc code-workspace` | `jsconfig.json devcontainer.json .eslintrc.json .swcrc` | | `//`, `/* */` |
 | `latex` | `tex sty cls ltx dtx` | | | `%` |
 | `less` | `less` | | 2 spaces | `//`, `/* */` |
 | `lean` | `lean` | | 2 spaces | `--`, `/- -/` |
 | `lua` | `lua rockspec luau` | `.luacheckrc` | 4 spaces | `--`, `--[[ ]]` |
 | `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
-| `markdown` | `md markdown` | | | `<!-- -->` |
+| `markdown` | `md markdown livemd` | | | `<!-- -->` |
 | `ocaml` | `ml` | `.ocamlinit` | 2 spaces | `(* *)` |
 | `ocaml_interface` | `mli` | | 2 spaces | `(* *)` |
 | `python` | `py pyi` | | 4 spaces | `#` |
 | `query` | `scm` | | 2 spaces | `;` |
 | `r` | `r R` | `.Rprofile` | 2 spaces | `#` |
+| `racket` | `rkt rktl rktd scrbl` | | 2 spaces | `;`, `#| |#` |
 | `roc` | `roc` | | 4 spaces | `#` |
 | `ruby` | `rb rake gemspec ru podspec` | `Gemfile Rakefile Guardfile Vagrantfile Podfile Brewfile .irbrc .pryrc` | 2 spaces | `#` |
 | `rust` | `rs` | | 4 spaces | `//`, `/* */` |
@@ -55,6 +57,8 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `toml` | `toml` | `Cargo.lock` | | `#` |
 | `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
+| `dtd` | `dtd ent` | | 2 spaces | `<!-- -->` |
+| `xml` | `xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl xib storyboard` | `pom.xml` | 2 spaces | `<!-- -->` |
 | `yaml` | `yml yaml` | | 2 spaces | `#` |
 | `zig` | `zig zon` | | 4 spaces | `//` |
 
@@ -64,6 +68,18 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 SCSS's and Less's colors add to CSS's. In HTML, `<script>` is JavaScript and `<style>` is CSS,
 and the outline lists headings, by their text, and elements with an `id`. Code blocks marked
 `html` in Markdown are colored too.
+In XML, the outline lists the elements that have an `id`, `xml:id` or `name` attribute, by its
+value, nested as in the document; an internal DTD subset is colored too. A DTD file on its own
+(`dtd`) is colored the same way, and its outline lists the elements, attribute lists, entities
+and notations it declares.
+In Racket, which list is a definition is told by its first symbol: the outline lists `define`
+forms, `struct` and modules, by the name they define, with what a module defines under it. A
+macro the file defines (`define-syntax`, `define-syntax-rule`, `define-simple-macro` and the
+like) is colored as a keyword wherever it heads a list in that file.
+`jsonl` is JSON Lines, one value per line, colored and folded as JSON; it has no language
+server, since JSON's would report every value after the first as an error.
+A `.livemd` file is a Livebook notebook: Markdown, with its `elixir` code cells colored as
+Elixir.
 Markdown also uses a second, internal grammar for the text inside paragraphs; it does not
 appear in the language list.
 
@@ -133,9 +149,16 @@ reads and the captures it uses:
 | `indents.scm` | `@indent` | A new line typed inside such a node (after its first character, before its last) is indented one level deeper than the line where the node starts. The innermost node wins |
 | `outline.scm` | `@item` (the whole symbol), `@name` (its name) | Go to Symbol, the outline panel, breadcrumbs and sticky lines. Nesting comes from items inside items |
 | `runnables.scm` | `@item`, `@name`, optional `@parent`; `(#set! run.command "...")`, optional `(#set! run.results "...")` and `(#set! debug.config "...")` | A ▶ in the gutter that runs the command in the terminal dock, and what its run reports |
+| `locals.scm` | `@definition.KIND` | The names the file defines, as a `KIND` of your choosing, for `#defined?` in the highlights. Recomputed with every parse |
 
 The predicates `#eq?`, `#match?` and `#any-of?` work, with their `#not-` forms. `#match?` uses
 Wye's regular expressions (see [Editing](editing.md#find-and-replace-in-a-file)).
+`(#defined? @capture "KIND")` holds when the capture's text is a name `locals.scm` captured as
+`@definition.KIND` anywhere in the file; `#not-defined?` is its negation. Racket uses it to color
+the macros a file defines where they are used.
+In `outline.scm`, `(#offset! @name 0 START 0 END)` moves the name's ends by that many bytes,
+as `(#offset! @name 0 1 0 -1)` drops the quotes around it. The rows must be 0 and the columns
+between -99 and 99; otherwise it is ignored.
 
 The language named by an injection is looked up by name, lower case, and failing that as a file
 extension: a Markdown code block marked `py` or `h` finds Python or C.
@@ -169,8 +192,9 @@ extension: a Markdown code block marked `py` or `h` finds Python or C.
 | `embedded`, `none` | no color of their own |
 
 Other names, such as `@spell` or helper captures starting with `_`, leave the color others gave.
-When a language server sends semantic colors, they are painted over these (setting
-`semantic_highlighting`, see [Language servers](language-servers.md)).
+When a language server sends semantic colors, they are painted over these, except over what
+the grammar colored as a keyword (setting `semantic_highlighting`, see
+[Language servers](language-servers.md)).
 
 **Run marks.** In `run.command`, `{name}` is replaced by the text of `@name`, `{parent}` by the
 text of `@parent` (what contains it, such as a test's class), `{file}` by the file's name,
@@ -219,6 +243,7 @@ grammars/
       indents.scm
       outline.scm
       runnables.scm
+      locals.scm
 ```
 
 `language.json`, JSON with comments allowed:

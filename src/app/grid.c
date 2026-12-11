@@ -750,17 +750,19 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     gfx_clip(r, NULL);
     // Scrollbar thumbs, drawn as the editor draws its own.
     f32 thick = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
-    if (g->max_y > 0) {
+    f32 alpha = app_scrollbar_alpha(app, t);
+    Color thumb = color_alpha(g_theme.scrollbar, alpha);
+    if (alpha > 0 && g->max_y > 0) {
         f32 len = MAX(px(app, 24), g->cells.h * g->cells.h / (f32)(g->max_y + g->cells.h));
         f32 at = g->cells.y + (g->cells.h - len) * (f32)(g->scroll_y / g->max_y);
         gfx_rect_styled(r, (RectF){g->cells.x + g->cells.w - thick - px(app, 3), at, thick, len},
-                        g_theme.scrollbar, thick * 0.5f, 0, g_theme.scrollbar);
+                        thumb, thick * 0.5f, 0, thumb);
     }
-    if (g->max_x > 0) {
+    if (alpha > 0 && g->max_x > 0) {
         f32 len = MAX(px(app, 24), g->cells.w * g->cells.w / (f32)(g->max_x + g->cells.w));
         f32 at = g->cells.x + (g->cells.w - len) * (f32)(g->scroll_x / g->max_x);
         gfx_rect_styled(r, (RectF){at, g->cells.y + g->cells.h - thick - px(app, 3), len, thick},
-                        g_theme.scrollbar, thick * 0.5f, 0, g_theme.scrollbar);
+                        thumb, thick * 0.5f, 0, thumb);
     }
     // Below the last row: how the result ended.
     f32 end_y = g->cells.y + (f32)((f64)g->rows * rh - g->scroll_y);

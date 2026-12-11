@@ -16,7 +16,7 @@ typedef enum EventKind {
     EV_NONE,
     EV_QUIT,
     EV_RESIZE, // size or pixel density changed
-    EV_REDRAW, // the window was exposed
+    EV_REDRAW, // the window was exposed, or gained or lost the focus
     EV_KEY_DOWN,
     EV_KEY_UP,
     EV_TEXT,         // committed text input (UTF-8)
@@ -79,6 +79,14 @@ bool window_wait(Window *window, Event *event, int timeout_ms);
 // Thread-safe: makes the event loop return an EV_WAKE.
 void window_wake(Window *window);
 
+// While the person drags an edge of the window, the system keeps the event loop
+// waiting until the button is released, and the last frame would be stretched to the
+// window's new size. redraw is called from inside window_poll or window_wait, on the
+// main thread, each time the size may have changed during such a drag, to draw a frame
+// at the new size. NULL stops it. Not called for a hidden window, which is never dragged.
+typedef void (*WindowRedraw)(void *user);
+void window_set_live_redraw(Window *window, WindowRedraw redraw, void *user);
+
 // Framebuffer size in pixels and pixels per point (2.0 on a Retina display).
 void window_size(Window *window, int *width_px, int *height_px, f32 *scale);
 // Refresh rate of the display the window is on, in Hz (60 when unknown).
@@ -111,6 +119,10 @@ void window_beep(Window *window);
 // and for a hidden window, nothing.
 void window_set_badge(Window *window, u32 count);
 void window_show(Window *window);
+// Whether the window fills the screen, and making it do so or not (on macOS, in a Space of its
+// own, as the green button does).
+bool window_fullscreen(Window *window);
+void window_set_fullscreen(Window *window, bool on);
 // Sets the window's icon (and, on macOS, the application's icon in the Dock)
 // from RGBA pixels, top row first.
 void window_set_icon(Window *window, const u8 *rgba, int width, int height);

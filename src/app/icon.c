@@ -6,7 +6,7 @@
 
 // The logo is a river: two parallel currents on a dark rounded square. The
 // Wye is a river, and the two currents are two people in the same text. The
-// design is docs/logo/05-fiume.svg; here it is drawn with signed distances in
+// design is documentation/logo/fiume.svg; here it is drawn with signed distances in
 // the unit square, so it is sharp at any size.
 
 typedef struct Vec2 {

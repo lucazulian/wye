@@ -1,4 +1,4 @@
-// ext/wasm: a WebAssembly interpreter for extensions (phase 13). Headless.
+// ext/wasm: a WebAssembly interpreter for extensions. Headless.
 //
 //   WasmModule    a binary module, decoded and validated: nothing of a module
 //                 that fails validation ever runs

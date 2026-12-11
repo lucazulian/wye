@@ -3,7 +3,7 @@
 // X25519 (RFC 7748) and ChaCha20-Poly1305 (RFC 8439). HMAC and HKDF with SHA-256 (RFC 2104,
 // RFC 5869), random bytes and wiping are in base (sha256.h, secret.h), since the database
 // client needs them too. Written by hand, checked against the vectors of those documents, and
-// not audited: see docs/phase-11-collaboration.md.
+// not audited: see documentation/collaboration.md.
 #ifndef WYE_CRYPTO_H
 #define WYE_CRYPTO_H
 

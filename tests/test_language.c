@@ -8,6 +8,7 @@
 #include "platform/os.h"
 
 #include <stdlib.h>
+#include <unistd.h>
 
 static LanguageRegistry *g_reg;
 
@@ -459,6 +460,273 @@ TEST(syntax_query) {
     if (lang) CHECK_STR(language_name(lang), S("query"));
 }
 
+// Racket: the reader's shapes, with definitions told by the first symbol of a list.
+TEST(syntax_racket) {
+    Buffer *b = buf_new(1, S("#lang racket/base\n"
+                             ";; Shapes.\n"
+                             "(require racket/list)\n"
+                             "\n"
+                             "(struct point (x y))\n"
+                             "\n"
+                             "(define (area w h)\n"
+                             "  (* w h)) ; product\n"
+                             "\n"
+                             "(define-syntax swap! #f)\n"
+                             "(define pi 3.14)\n"
+                             "#| block |#\n"
+                             "(module+ test\n"
+                             "  (define k 'sym)\n"
+                             "  (λ (v) (displayln \"hi\\n\" #:out v)))\n"
+                             "(let loop ([i 0]) (for/list ([j (in-range i)]) (loop j)))\n"));
+    const Language *lang = registry_for_path(reg(), S("shapes.rkt"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("racket"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "#lang"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "racket/base"), SYN_type);
+    CHECK_EQ(style_of(syn, b, ";; Shapes"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "require"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "struct"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "point"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "define (area"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "area w"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "* w"), SYN_function); // called
+    CHECK_EQ(style_of(syn, b, "w h)\n  ("), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "; product"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "swap!"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "#f"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "pi 3"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "3.14"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "#| block"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "module+"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "test\n"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "'sym"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "sym)"), SYN_constant); // quoted
+    CHECK_EQ(style_of(syn, b, "λ"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "\"hi"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "\\n"), SYN_escape);
+    CHECK_EQ(style_of(syn, b, "#:out"), SYN_constant);
+    // What let and for bind is a name, not a call.
+    CHECK_EQ(style_of(syn, b, "i 0"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "j (in"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "in-range"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "loop j"), SYN_function);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 6, &end) && end == 7);   // the function
+    CHECK(syntax_fold_at(syn, 12, &end) && end == 14); // the module
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"point", "area", "swap!", "pi", "test", "k"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    if (outline.len == ARRAY_LEN(names)) CHECK_EQ(outline.items[5].depth, 1); // inside test
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S(";"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("#|"));
+}
+
+// A macro the file defines is colored as syntax where it is used, and only there; renaming
+// its definition takes the color away from its uses.
+TEST(syntax_racket_own_macros) {
+    Buffer *b = buf_new(1, S("#lang racket\n"
+                             "(define-syntax-rule (swap! a b)\n"
+                             "  (let ([t a]) (set! a b) (set! b t)))\n"
+                             "(define-syntax (unless2 stx) #'0)\n"
+                             "(define (f x y)\n"
+                             "  (swap! x y)\n"
+                             "  (unless2 x)\n"
+                             "  (other x))\n"));
+    const Language *lang = registry_find(reg(), S("racket"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    syntax_parse_now(syn);
+    CHECK_EQ(style_of(syn, b, "swap! x"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "unless2 x"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "other x"), SYN_function); // not a macro of the file
+    CHECK_EQ(style_of(syn, b, "swap! a"), SYN_function); // the name being defined
+    // Renamed where it is defined: its use is a plain call again.
+    u32 at = (u32)str_find(rope_to_str(buf_text(b), scratch_begin(NULL).arena), S("swap! a"));
+    buf_edit(b, at, at + 5, S("trade"));
+    syntax_update(syn);
+    syntax_parse_now(syn);
+    CHECK_EQ(style_of(syn, b, "swap! x"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "trade a"), SYN_function);
+    syntax_free(syn);
+    buf_free(b);
+    // In a Markdown code block the names are not collected: its macros are plain calls.
+    b = buf_new(1, S("# Notes\n\n```racket\n(define-syntax-rule (m x) x)\n(m 1)\n```\n"));
+    syn = syntax_new(b, reg(), registry_find(reg(), S("markdown")), NULL);
+    syntax_parse_now(syn);
+    CHECK_EQ(style_of(syn, b, "define-syntax-rule"), SYN_keyword); // Racket inside
+    CHECK_EQ(style_of(syn, b, "m 1"), SYN_function);
+    syntax_free(syn);
+    buf_free(b);
+    // A file that defines no macro: a call is a call.
+    b = buf_new(1, S("#lang racket\n(plain 1)\n"));
+    syn = syntax_new(b, reg(), lang, NULL);
+    syntax_parse_now(syn);
+    CHECK_EQ(style_of(syn, b, "plain"), SYN_function);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// XML: tags and attributes as in HTML, the declaration and an internal DTD subset.
+TEST(syntax_xml) {
+    Buffer *b = buf_new(1, S("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                             "<!DOCTYPE note [\n"
+                             "  <!ENTITY who \"World\">\n"
+                             "]>\n"
+                             "<!-- A note. -->\n"
+                             "<note id=\"n1\" lang=\"en\">\n"
+                             "  <to>&who;</to>\n"
+                             "  <body><![CDATA[a < b]]></body>\n"
+                             "  <item name=\"first\"/>\n"
+                             "</note>\n"));
+    const Language *lang = registry_for_path(reg(), S("data/note.xml"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("xml"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "xml "), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "version"), SYN_attribute);
+    CHECK_EQ(style_of(syn, b, "1.0"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "DOCTYPE"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "ENTITY"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "who \""), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "\"World\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "<!-- A note"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "note id"), SYN_tag);
+    CHECK_EQ(style_of(syn, b, "id="), SYN_attribute);
+    CHECK_EQ(style_of(syn, b, "\"n1\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "&who;"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "a < b"), SYN_literal);
+    CHECK_EQ(style_of(syn, b, "item"), SYN_tag);
+    CHECK_EQ(style_of(syn, b, "</note"), SYN_punctuation);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 3); // the DTD subset
+    CHECK(syntax_fold_at(syn, 5, &end) && end == 9); // the root element
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    CHECK_EQ(outline.len, 2); // the elements with an id or a name
+    if (outline.len == 2) {
+        CHECK_STR(outline.items[0].name, S("n1")); // without the quotes
+        CHECK_STR(outline.items[1].name, S("first"));
+        CHECK_EQ(outline.items[1].depth, 1);
+    }
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("<!--"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("icon.svg"))), S("xml"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("app/pom.xml"))), S("xml"));
+}
+
+// A DTD on its own: declarations colored as in XML's internal subset, an outline of what it
+// declares, a conditional section that folds.
+TEST(syntax_dtd) {
+    Buffer *b = buf_new(1, S("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                             "<!-- Notes. -->\n"
+                             "<!ENTITY % draft \"INCLUDE\">\n"
+                             "<!ELEMENT note (to, body)>\n"
+                             "<!ATTLIST note\n"
+                             "  id ID #REQUIRED\n"
+                             "  kind (memo|letter) \"memo\">\n"
+                             "<![%draft;[\n"
+                             "  <!ELEMENT to (#PCDATA)>\n"
+                             "]]>\n"
+                             "<!ENTITY copy \"&#169;\">\n"));
+    const Language *lang = registry_for_path(reg(), S("schema/note.dtd"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("dtd"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "xml "), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "1.0"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "<!-- Notes"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "ENTITY % draft"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "draft \""), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "note (to"), SYN_tag);
+    CHECK_EQ(style_of(syn, b, "to, body"), SYN_tag);
+    CHECK_EQ(style_of(syn, b, "id ID"), SYN_attribute);
+    CHECK_EQ(style_of(syn, b, "ID #"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "#REQUIRED"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "memo|"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "%draft;"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "#PCDATA"), SYN_constant);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 4, &end) && end == 6); // the attribute list
+    CHECK(syntax_fold_at(syn, 7, &end) && end == 9); // the conditional section
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"draft", "note", "note", "to", "copy"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("<!--"));
+    CHECK_STR(language_name(registry_for_path(reg(), S("chars.ent"))), S("dtd"));
+}
+
+// JSON Lines: a value per line, each parsed and colored as JSON, without errors.
+TEST(syntax_jsonl) {
+    const Language *lang = registry_for_path(reg(), S("logs/events.jsonl"));
+    CHECK(lang != NULL);
+    if (!lang) return;
+    CHECK_STR(language_name(lang), S("jsonl"));
+    Buffer *b = buf_new(1, S("{\"id\": 1, \"ok\": true}\n"
+                             "{\"id\": 2, \"tags\": [\"a\", \"b\"],\n \"more\": {\"x\": null}}\n"
+                             "[3, 4]\n"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "\"id\": 2"), SYN_property);
+    CHECK_EQ(style_of(syn, b, "true"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "\"a\""), SYN_string);
+    CHECK_EQ(style_of(syn, b, "3, 4"), SYN_number);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 1, &end) && end == 2); // a value over two lines
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// A Livebook notebook is Markdown, with its Elixir cells colored as Elixir.
+TEST(syntax_livemd) {
+    const Language *lang = registry_for_path(reg(), S("notebooks/intro.livemd"));
+    CHECK(lang != NULL);
+    if (!lang) return;
+    CHECK_STR(language_name(lang), S("markdown"));
+    Buffer *b = buf_new(1, S("# Intro\n\n<!-- livebook:{\"autosave_interval_s\":30} -->\n\n"
+                             "## Section\n\n```elixir\ndefmodule Hello do\n  def hi, do: :ok\nend\n"
+                             "```\n"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    CHECK_EQ(style_of(syn, b, "Intro"), SYN_title);
+    CHECK_EQ(style_of(syn, b, "defmodule"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, ":ok"), SYN_constant);
+    syntax_free(syn);
+    buf_free(b);
+}
+
 // Zig's colors hang on regular expressions over names (#match?, from the
 // grammar's #lua-match?): names in capitals are constants, capitalised ones
 // types, and the rest neither.
@@ -880,6 +1148,129 @@ TEST(language_loaded_from_library) {
     registry_free(r);
 }
 
+// A language with queries of the test's own, over the JSON grammar of the test build: for
+// the query features no built-in query uses all of.
+static const Language *add_query_language(LanguageRegistry *r, Arena *a, char *dir,
+                                          const char *const files[][2], usize count) {
+    for (usize i = 0; i < count; i++) {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s", dir, files[i][0]);
+        CHECK(os_write_file(path, str_from_cstr(files[i][1])));
+    }
+    LanguageSpec spec = {.name = S("probe"),
+                         .library = WYE_TEST_GRAMMAR_DIR "/json/json.so",
+                         .queries_dir = dir,
+                         .symbol = S("tree_sitter_json")};
+    spec.settings.use_tabs = -1;
+    Str error;
+    const Language *lang = registry_add(r, &spec, a, &error);
+    CHECK_STR(error, S(""));
+    return lang;
+}
+
+static void remove_query_dir(const char *dir, const char *const files[][2], usize count) {
+    for (usize i = 0; i < count; i++) {
+        char path[600];
+        snprintf(path, sizeof path, "%s/%s", dir, files[i][0]);
+        os_remove_file(path);
+    }
+    rmdir(dir);
+}
+
+// (#defined? @x "KIND") and its negation, against the @definition.KIND captures of the
+// locals query; other captures there define nothing.
+TEST(syntax_defined_names) {
+    static const char *const files[][2] = {
+        {"locals.scm", "(pair key: (string (string_content) @definition.thing) value: (number))\n"
+                       "(pair key: (string (string_content) @notdefined.thing) value: (array))\n"},
+        {"highlights.scm", "(string_content) @string\n"
+                           "((string_content) @keyword (#defined? @keyword \"thing\"))\n"
+                           "((string_content) @constant (#not-defined? @constant \"thing\"))\n"
+                           "((string_content) @function (#defined? @function \"thin\"))\n"}};
+    char dir[] = "/tmp/wye-defined-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    Arena *a = arena_new(0);
+    LanguageRegistry *r = registry_new(false);
+    const Language *lang = add_query_language(r, a, dir, files, ARRAY_LEN(files));
+    if (lang) {
+        Buffer *b = buf_new(1, S("{\"swap\": 1, \"aa\": [\"swap\", \"zz\"]}"));
+        Syntax *syn = syntax_new(b, r, lang, NULL);
+        syntax_parse_now(syn);
+        CHECK_EQ(style_of(syn, b, "swap\": 1"), SYN_keyword);
+        CHECK_EQ(style_of(syn, b, "swap\", "), SYN_keyword); // a use of the name
+        CHECK_EQ(style_of(syn, b, "zz"), SYN_constant);
+        CHECK_EQ(style_of(syn, b, "aa"), SYN_constant); // not a @definition. capture
+        syntax_free(syn);
+        buf_free(b);
+        // Several names, defined out of order; a kind that is the start of another is not it.
+        b = buf_new(1, S("{\"zz\": 1, \"x\": 2, \"mm\": 3, \"aa\": [\"x\", \"zz\", \"mm\", "
+                         "\"nn\", \"gx\"]}"));
+        syn = syntax_new(b, r, lang, NULL);
+        syntax_parse_now(syn);
+        CHECK_EQ(style_of(syn, b, "x\", \"zz"), SYN_keyword);
+        CHECK_EQ(style_of(syn, b, "zz\", \"mm"), SYN_keyword);
+        CHECK_EQ(style_of(syn, b, "mm\", \"nn"), SYN_keyword);
+        CHECK_EQ(style_of(syn, b, "nn"), SYN_constant);
+        CHECK_EQ(style_of(syn, b, "gx"), SYN_constant); // "thin" + "gx" is not "thing" + "x"
+        syntax_free(syn);
+        buf_free(b);
+        // At most 5000 names are kept, the first ones in the text.
+        Str many = S("{");
+        for (u32 i = 0; i <= 5000; i++) many = str_fmt(a, "%.*s\"k%u\": 1, ", STR_ARG(many), i);
+        many = str_fmt(a, "%.*s\"use\": [\"k4999\", \"k5000\"]}", STR_ARG(many));
+        b = buf_new(1, many);
+        syn = syntax_new(b, r, lang, NULL);
+        syntax_parse_now(syn);
+        CHECK_EQ(style_of(syn, b, "k4999\", "), SYN_keyword);
+        CHECK_EQ(style_of(syn, b, "k5000\"]"), SYN_constant);
+        syntax_free(syn);
+        buf_free(b);
+    }
+    registry_free(r);
+    arena_free(a);
+    remove_query_dir(dir, files, ARRAY_LEN(files));
+}
+
+// (#offset! @name 0 START 0 END) moves the outline's name at both ends, never before the
+// start of the text nor inside out; with a row, or a value that is not a small number, it
+// is ignored.
+TEST(syntax_outline_offset) {
+    static const char *const files[][2] = {
+        {"outline.scm",
+         "(pair key: (string) @name value: (object) (#offset! @name 0 -5 0 -1)) @item\n"
+         "(pair key: (string) @name value: (number) (#offset! @name 0 1 0 -1)) @item\n"
+         "(pair key: (string) @name value: (array) (#offset! @name 0 3 0 -3)) @item\n"
+         "(pair key: (string) @name value: (true) (#offset! @name 0 1 0 9)) @item\n"
+         "(pair key: (string) @name value: (null) (#offset! @name 1 1 0 -1)) @item\n"
+         "(pair key: (string) @name value: (false) (#offset! @name 0 x 0 -1)) @item\n"
+         "(pair key: (string) @name value: (string) (#offset! @name 0 100 0 0)) @item\n"}};
+    char dir[] = "/tmp/wye-offset-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    Arena *a = arena_new(0);
+    LanguageRegistry *r = registry_new(false);
+    const Language *lang = add_query_language(r, a, dir, files, ARRAY_LEN(files));
+    if (lang) {
+        Buffer *b =
+            buf_new(1, S("{\"o\": {}, \"swap\": 1, \"aaaa\": [], \"bb\": true, \"cc\": null, "
+                         "\"dd\": false, \"ee\": \"-\"}"));
+        Syntax *syn = syntax_new(b, r, lang, NULL);
+        syntax_parse_now(syn);
+        Outline outline = {0};
+        syntax_outline(syn, a, &outline);
+        static const char *names[] = {"{\"o",   "swap",   "",      "bb\": true, \"",
+                                      "\"cc\"", "\"dd\"", "\"ee\""};
+        CHECK_EQ(outline.len, ARRAY_LEN(names));
+        for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+            CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+        array_free(&outline);
+        syntax_free(syn);
+        buf_free(b);
+    }
+    registry_free(r);
+    arena_free(a);
+    remove_query_dir(dir, files, ARRAY_LEN(files));
+}
+
 // Wye's own sources parse without errors: a broad check of the C grammar,
 // its queries and the reader that feeds tree-sitter from the rope.
 TEST(syntax_parses_wye_sources) {
@@ -967,6 +1358,15 @@ TEST(language_all_queries_compile) {
                                      {"theme.less", "less"},
                                      {"index.html", "html"},
                                      {"old.htm", "html"},
+                                     {"main.rkt", "racket"},
+                                     {"doc.scrbl", "racket"},
+                                     {"feed.xml", "xml"},
+                                     {"schema.xsd", "xml"},
+                                     {"note.dtd", "dtd"},
+                                     {"Info.plist", "xml"},
+                                     {"intro.livemd", "markdown"},
+                                     {"events.jsonl", "jsonl"},
+                                     {"log.ndjson", "jsonl"},
                                      {"a/package.json", "json"},
                                      {"a/.wye/tasks.json", "jsonc"},
                                      {".zed/settings.json", "jsonc"},

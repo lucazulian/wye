@@ -1,5 +1,5 @@
 #!/bin/sh
-# make smoke-control (C5): a shell script drives a running Wye through `wye ctl`. It starts a
+# make smoke-control: a shell script drives a running Wye through `wye ctl`. It starts a
 # thread in a worktree of its own with a message, waits for the agent to finish, and writes
 # the agent's answer and the diff of what it proposed next to the run.
 #   control.sh WYE RUN

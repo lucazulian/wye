@@ -1,5 +1,5 @@
 // docker/model: what the Docker Engine API says, decoded, and the state of the machine built
-// from it (phase 15). Headless.
+// from it. Headless.
 //
 // Every reply of the daemon is hostile input. The decoders bound every length (names and labels
 // are cut at DOCKER_MAX_TEXT bytes, lists at the DOCKER_MAX_* counts), remove control characters

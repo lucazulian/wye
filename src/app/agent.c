@@ -1,4 +1,4 @@
-// Inline completions and the agent panel (phase 12).
+// Inline completions and the agent panel.
 //
 // The thinking is in src/ai, which knows nothing of windows: this file gives
 // it the project (a ToolEnv over the open documents), shows the conversation,
@@ -3497,7 +3497,7 @@ static Str hint_text(const Agent *a, Arena *arena, int *which) {
                        "%s.\n\nKeys are never written in the settings. With the 1Password "
                        "CLI:\n\nop run --env-file=.env.tpl -- wye .\n\nwhere .env.tpl holds a "
                        "reference such as\n%s=op://Company/Anthropic/api-key\n\nSee "
-                       "docs/phase-12-ai.md.",
+                       "documentation/ai-agent.md.",
                        why, a->config.api_key_env);
     }
     *which = a->chosen >= 0 ? 2 : 3;
@@ -4801,6 +4801,7 @@ void agent_panel_draw(App *app, RectF area) {
                              row_right, style);
         gfx_clip(r, &a->list);
     }
+    scrollbar_draw(app, a, a->list, a->scroll, max, 0, 0);
     scratch_end(scratch);
     gfx_clip(r, NULL);
 

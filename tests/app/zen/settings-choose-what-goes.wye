@@ -1,0 +1,19 @@
+# The zen_mode settings keep the tab bar, the line numbers and the full width when asked; the
+# key toggles it as the button does.
+project basic
+open a.txt
+window 1400 700
+settings {"zen_mode": {"hide_tab_bar": false, "hide_line_numbers": false, "center_layout": false}}
+---
+key ctrl-cmd-z
+expect zen on
+expect-hidden sidebar-edge
+expect-visible tab "a.txt"
+expect line-numbers true
+expect zen.margin 0
+expect-hidden status
+key ctrl-cmd-z
+expect zen off
+expect-visible sidebar-edge
+expect-visible status
+quit

@@ -1,4 +1,4 @@
-# Phase 9: stage one change of two, commit from the panel, revert, branches.
+# Git: stage one change of two, commit from the panel, revert, branches.
 # Run with `make smoke-git`; @DIR@ is the folder of the run.
 wait 600
 key cmd-p

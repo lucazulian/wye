@@ -29,7 +29,9 @@ and `bad` colors (see [themes.md](themes.md)).
 The editor's scroll bar marks the same changes: each one where its lines are in the
 whole file, in the same colors, fainter once staged, under the thumb. A glance at the scroll bar
 shows where a long file was changed; F7 and Shift+F7 go to the next and previous change (the
-scroll bar itself cannot be clicked or dragged).
+scroll bar itself cannot be clicked or dragged). The marks show and fade with the scroll bar:
+with `"scrollbar": { "show": "auto" }`, while the file scrolls or the pointer is over its right
+edge (see [Display](display.md)).
 `"scrollbar": { "git_diff": false }` turns these marks off; `"git": { "git_gutter": "hide" }`
 turns off the bars beside the line numbers. A multibuffer's scroll bar has no marks.
 
@@ -212,6 +214,10 @@ branches and tags that point at the commit in parentheses, the subject, the auth
 ```
 
 `●` is a commit, `◎` a merge. Each branch has a column; a line joins a commit to its parents.
+The log is drawn in the theme's syntax colors: each column of the graph in a color of its own
+(eight in turn), the hash as a number, `HEAD` as a keyword, local branches as functions,
+remote branches as strings, tags as constants, and the author and day as a comment. The
+subject keeps the text color.
 The log is text: find, select and copy work as in any tab.
 
 | Key (in the log) | Action | Menu | What it does |

@@ -7,6 +7,7 @@
 // OpenGL; and a screenshot reads the frame back from that texture.
 #import <Metal/Metal.h>
 #import <QuartzCore/CAMetalLayer.h>
+#import <QuartzCore/CATransaction.h>
 
 // Foundation has its own MIN and MAX; Wye's are the same.
 #undef MIN
@@ -129,6 +130,7 @@ struct Renderer {
     u32 frame;
     id<MTLCommandBuffer> last; // the latest submitted
     Color clear;
+    Color shown_background; // the layer's background color, set from the clear color
 };
 
 static id<MTLRenderPipelineState> pipeline_new(Renderer *r, id<MTLLibrary> library, NSString *vs,
@@ -185,6 +187,12 @@ static bool renderer_init(Renderer *r, void *surface) {
     CGColorSpaceRef srgb = CGColorSpaceCreateWithName(kCGColorSpaceSRGB);
     r->layer.colorspace = srgb;
     CGColorSpaceRelease(srgb);
+    // When the window grows before a frame of the new size is drawn, the layer
+    // would stretch the last frame to fill it, text and all. Kept at its size in
+    // the top left corner, it stays sharp, and the layer's background, the
+    // theme's, fills the rest.
+    r->layer.contentsGravity = kCAGravityTopLeft;
+    r->shown_background.a = -1; // no color set yet
 
     r->queue = [r->device newCommandQueue];
     NSError *error = nil;
@@ -373,9 +381,27 @@ void gfx_end(Renderer *r) {
     }
 }
 
-void gfx_present(Renderer *r) {
+// The layer's own background, seen where the window has grown past the last
+// frame. Set without the fade Core Animation gives a change of property.
+static void set_layer_background(Renderer *r) {
+    Color c = r->clear;
+    Color was = r->shown_background;
+    if (c.r == was.r && c.g == was.g && c.b == was.b && c.a == was.a) return;
+    r->shown_background = c;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    CGColorRef color = CGColorCreateSRGB(c.r, c.g, c.b, c.a);
+    r->layer.backgroundColor = color;
+    CGColorRelease(color);
+    [CATransaction commit];
+}
+
+// with_window: the frame is shown in the same Core Animation transaction as
+// the window's change of size, which needs it scheduled on the GPU first.
+static void present(Renderer *r, bool with_window) {
     @autoreleasepool {
         if (!r->target || !r->last) return;
+        set_layer_background(r);
         CGSize size = CGSizeMake((CGFloat)r->target.width, (CGFloat)r->target.height);
         if (!CGSizeEqualToSize(r->layer.drawableSize, size)) r->layer.drawableSize = size;
         // Waits for a drawable to come back from the display when every one is in use.
@@ -395,10 +421,26 @@ void gfx_present(Renderer *r) {
              destinationLevel:0
             destinationOrigin:MTLOriginMake(0, 0, 0)];
         [blit endEncoding];
-        [commands presentDrawable:drawable];
-        [commands commit];
+        if (with_window) {
+            r->layer.presentsWithTransaction = YES;
+            [commands commit];
+            [commands waitUntilScheduled];
+            [drawable present];
+            r->layer.presentsWithTransaction = NO;
+        } else {
+            [commands presentDrawable:drawable];
+            [commands commit];
+        }
         r->last = commands;
     }
+}
+
+void gfx_present(Renderer *r) {
+    present(r, false);
+}
+
+void gfx_present_resizing(Renderer *r) {
+    present(r, true);
 }
 
 void gfx_finish(Renderer *r) {

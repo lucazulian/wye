@@ -29,11 +29,13 @@ static const Sample k_samples[] = {
     {"lua", "main.lua", "print(missing)\n", NULL, NULL},
     {"lean", "Main.lean", "def x : Nat := \"text\"\n", NULL, NULL},
     {"clojure", "src/main.clj", "(ns main)\n(missing 1)\n", "deps.edn", "{:paths [\"src\"]}\n"},
+    {"racket", "main.rkt", "#lang racket/base\n(define (f x) (missing x))\n", NULL, NULL},
     {"dockerfile", "Dockerfile", "FRM debian\n", NULL, NULL},
     {"css", "main.css", "a { color: ; }\n", NULL, NULL},
     {"json", "main.json", "// note\n{\"$schema\": \"https://example.com/none.json\"}\n", NULL,
      NULL},
     {"jsonc", "main.jsonc", "// note\n{\"a\": }\n", NULL, NULL},
+    {"xml", "main.xml", "<?xml version=\"1.0\"?>\n<root>\n  <a></b>\n</root>\n", NULL, NULL},
 };
 
 static void message(void *user, Str text) {

@@ -43,6 +43,9 @@ typedef struct ServerConfig {
 // Schemas on the network are asked of Wye, which does not fetch them: opening
 // a file must not contact an address written in it.
 #define K_JSON_OPTIONS "{\"provideFormatter\":true,\"handledSchemaProtocols\":[\"file\"]}"
+// The same for XML: lemminx would otherwise download the schemas and DTDs a document names.
+#define K_XML_SETTINGS "{\"xml\":{\"downloadExternalResources\":{\"enabled\":false}}}"
+#define K_XML_OPTIONS "{\"settings\":" K_XML_SETTINGS "}"
 
 static const struct {
     const char *language, *recipe;
@@ -67,6 +70,8 @@ static const struct {
     {"ocaml_interface", "ocamllsp", true, NULL, NULL},
     {"lean", "lean", true, NULL, NULL},
     {"clojure", "clojure-lsp", true, NULL, NULL},
+    // Expanding a module's macros runs them.
+    {"racket", "racket-langserver", true, NULL, NULL},
     {"gleam", "gleam", true, NULL, NULL},
     {"r", "r-languageserver", true, NULL, NULL}, // R runs the project's .Rprofile
     {"roc", "roc_language_server", true, NULL, NULL},
@@ -85,6 +90,7 @@ static const struct {
     {"html", "html-language-server", false, NULL, "{\"provideFormatter\":true}"},
     {"json", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
     {"jsonc", "json-language-server", false, K_JSON_SETTINGS, K_JSON_OPTIONS},
+    {"xml", "lemminx", false, K_XML_SETTINGS, K_XML_OPTIONS},
 };
 
 typedef enum ServerState {
@@ -1050,6 +1056,10 @@ static void server_start(LspServer *s) {
     json_write_raw(&m.w, S("{\"name\":\"Wye\"}"));
     json_key(&m.w, "rootUri");
     write_uri(&m.w, root);
+    // Deprecated since rootUri, but some servers still require it: racket-langserver
+    // refuses an initialize without it.
+    json_key(&m.w, "rootPath");
+    json_write_str(&m.w, str_from_cstr(root));
     json_key(&m.w, "workspaceFolders");
     write_folders(&m.w, s);
     json_key(&m.w, "capabilities");

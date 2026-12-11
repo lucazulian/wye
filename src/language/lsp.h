@@ -264,6 +264,10 @@ typedef struct LspToken {
     u8 style;       // SyntaxStyle
 } LspToken;
 u32 lsp_parse_tokens(const LspReply *reply, Arena *arena, LspToken **out);
+// Paints tokens (sorted by start) over the grammar's styles of [start, end), except where
+// the grammar found a keyword: syntax the server knows less of than the grammar does, such
+// as a macro racket-langserver calls a variable.
+void lsp_paint_tokens(const LspToken *tokens, u32 count, u32 start, u32 end, u8 *styles);
 
 bool lsp_parse_workspace_edit(const JsonValue *v, bool utf8, Arena *arena, LspWorkspaceEdit *out);
 // A TextEdit[]; false when it is malformed.

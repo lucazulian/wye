@@ -1,4 +1,4 @@
-# Phase 15: the Containers tab against tests/fake_docker.c serving a demo scene
+# Containers: the tab against tests/fake_docker.c serving a demo scene
 # (tests/data/docker/demo.json). Run with `make smoke-containers`; @DIR@ is the run's folder.
 wait 300
 action containers-show

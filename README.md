@@ -1,27 +1,33 @@
-<img src="docs/logo/05-fiume.svg" alt="Wye logo" width="96">
+<img src="documentation/logo/fiume.svg" alt="Wye logo" width="96">
 
 # Wye
 
 A code editor written from scratch in C11, with real-time collaboration designed in from the
 first line: the text buffer is a CRDT, positions are anchors, and every edit is a serializable
-operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
-[docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
-agent workspace features of Delta, and is not implemented.
-[docs/backup/CONTAINERS_PROMPT.md](docs/backup/CONTAINERS_PROMPT.md), a Docker and Compose
-graph, was built as phase 15.
+operation.
 
-Phases 0 to 9 are done; the debugger, network collaboration, the AI agent, edit predictions,
-extensions, the review, data sources and containers are built and tested by machine, some not
-yet with a real counterpart (see the table). Today Wye is a code editor with a project
-workspace:
+![Two panes on Wye's own sources, with the file tree](documentation/screenshots/editor.png)
+
+Wye editing its own code: the file tree, `src/text/rope.c` and `src/text/buffer.h` side by side,
+highlighted by tree-sitter.
+
+| | |
+| --- | --- |
+| ![Project search](documentation/screenshots/search.png) | ![Markdown preview](documentation/screenshots/preview.png) |
+| Project search: every match in one editable tab | A Markdown file and its preview |
+
+The editor, its languages, project search, the terminal and git are complete. The debugger,
+network collaboration, the AI agent, edit predictions, extensions, the review, data sources and
+containers are built and tested by machine, some not yet with a real counterpart (see
+[State](#state)). Today Wye is a code editor with a project workspace:
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, TSX, Python, Elixir,
-  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, CSS,
-  SCSS, Less, Dockerfile, Makefile, JSON, YAML, TOML, Markdown, LaTeX, SQL and tree-sitter
-  queries.
+  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Racket, Gleam, Roc, Haskell, OCaml, Lean, Bash,
+  HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML,
+  Markdown (and Livebook's `.livemd`), LaTeX, SQL and tree-sitter queries.
   Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
@@ -43,30 +49,33 @@ workspace:
   input (dictation and spoken commands through Whisper on the machine), and extensions in
   WebAssembly that bring languages, themes, icon themes and commands.
 
-| Phase | Document | State |
+## State
+
+What each part has been checked with. "Scripted" means a stand-in from `tests/` that plays the
+other side of the protocol, so the outcome is the same on every run.
+
+| Part | Documentation | State |
 | --- | --- | --- |
-| 0 | [Foundations](docs/phase-0-foundations.md) | done |
-| 1 | [CRDT buffer](docs/phase-1-crdt-buffer.md) | done |
-| 2 | [Rendering](docs/phase-2-rendering.md) | done |
-| 3 | [Editor view](docs/phase-3-editor-view.md) | done, needs hands-on use |
-| 4 | [UI and workspace](docs/phase-4-ui-workspace.md) | done, needs a week of real use |
-| 4+ | [Early collaboration test](docs/backup/early-collaboration.md) | done |
-| 5 | [Syntax](docs/phase-5-syntax.md) | done |
-| 6 | [Language servers](docs/phase-6-lsp.md) | done |
-| 7 | [Project search and multibuffer](docs/phase-7-multibuffer.md) | done |
-| 8 | [Terminal and tasks](docs/phase-8-terminal.md) | done, needs hands-on use |
-| 9 | [Git](docs/phase-9-git.md) | done; Wye's own commits still to be made with it |
-| 10 | [Debugger](docs/phase-10-debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
-| 11 | [Collaboration over the network](docs/phase-11-collaboration.md) | built; checked with five processes on one machine, not yet between two networks |
-| 12 | [AI agent](docs/phase-12-ai.md) | built and tested with a scripted model; not yet run with a real one |
-| 12a | [Edit predictions](docs/phase-12a-edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
-| 12b | [Voice input](docs/phase-12b-voice-input.md) | built; checked with a scripted whisper-server, and with real whisper-servers (Homebrew's and one Wye built) and synthetic speech; not yet with a real microphone |
-| 13 | [Extensions](docs/phase-13-extensions.md) | done |
-| C1-C5 | [Agent control plane](docs/phase-c-agent-control-plane.md) | built: threads kept, unseen marks, a worktree per thread, commands with permission modes and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox not run |
-| G1-G4 | [Review](docs/phase-g1-g4-review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
-| 14 | [Data sources](docs/phase-14-data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
-| 15 | [Containers](docs/phase-15-containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
-| T1-T3 | [Application tests](docs/phase-t-application-tests.md) | assertions, named targets, runner, fixtures and controlled clock built; 60 tests, not the whole inventory; T4-T10 not started |
+| Text buffer (CRDT), rendering | | done |
+| Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use |
+| Syntax | [Languages](documentation/languages.md) | done |
+| Language servers | [Language servers](documentation/language-servers.md) | done |
+| Project search and multibuffer | [Search](documentation/search.md) | done |
+| Terminal and tasks | [Terminal and tasks](documentation/terminal-and-tasks.md) | done, needs hands-on use |
+| Git | [Git](documentation/git.md) | done; Wye's own commits still to be made with it |
+| Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
+| Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
+| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one |
+| Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept, unseen marks, a worktree per thread, commands with permission modes and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox not run |
+| Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
+| Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
+| Extensions | [Extensions](documentation/extensions.md) | done |
+| Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
+| Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
+| Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
+
+Every page ends with a "Limits" section that says what the feature does not do.
 
 ## Documentation
 
@@ -88,7 +97,6 @@ The other pages (editing, display, projects and files, search, previews, languag
 servers, local history, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
-How each part is designed and verified is in [docs/](docs), one document per phase.
 
 ## Building
 
@@ -210,6 +218,7 @@ A short `settings.json`:
         "go": { "use_tabs": true, "format_on_save": true },
     },
     "keystrokes": true, // show the keys being pressed, for screencasts
+    "zen_mode": { "max_width": 90, "full_screen": true }, // View > Zen Mode, or its button
     "ui_font": "text", // the interface in the text's font; default: the system's
     "tabs": { "font_size": 12, "git_status": true },
     "file_tree": { "auto_fold_dirs": false }, // a row for every folder
@@ -228,13 +237,13 @@ their own, and `theme` can name a light and a dark theme that follow the system;
 see [documentation/settings.md](documentation/settings.md#parts-of-the-window) and
 [documentation/themes.md](documentation/themes.md#derived-colors).
 
-[docs/settings.example.jsonc](docs/settings.example.jsonc) lists every key with its default and
+[documentation/settings.example.jsonc](documentation/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
 (`inline_blame`), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
-(`data_sources`), local history (`local_history`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -283,25 +292,45 @@ extensions     the extension API (wye.h) and an example
 icons          Wye's own SVG icons, embedded at build time
 tools          generators (grammars, Unicode tables)
 third_party    vendored tree-sitter runtime and grammars, at pinned commits
-docs           the plans and one document per phase
-documentation  the user documentation, one page per feature
+documentation  the documentation, one page per feature, and settings.example.jsonc
 ```
 
 Modules only depend on the ones listed before them, and everything except `src/gfx`,
 `window_sdl.c` and `src/app` is headless: it is what the tests, the fuzzers, `wye-relay` and
 `wye-host` link. [AGENTS.md](AGENTS.md) has the exact graph.
 
-## Decisions taken so far
+## Decisions
 
-The plan lists open decisions; these were settled while building phases 0-2.
+The choices that shape the code.
 
 | Decision | Choice | Why |
 | --- | --- | --- |
 | Primary platform | macOS, kept portable to Linux | It is the development machine. CI builds and tests the headless modules on Linux too. |
 | Windowing library | SDL3 | One dependency for window, input, clipboard and timers. Only `window_sdl.c` includes it. |
 | Graphics API | Metal on macOS, OpenGL 3.3 core elsewhere | OpenGL is deprecated on macOS. Each backend is one file behind `src/gfx/gfx.h` (`renderer_metal.m`, `renderer.c`) and both draw the same pixels. `-DWYE_RENDERER=OPENGL` builds the OpenGL one on macOS too. |
-| Build system | CMake + Ninja behind a Makefile | One command per task, and `compile_commands.json` for clangd in phase 6. |
-| Text layout | Monospace cell grid | Exact cursor and wrap arithmetic, shared with the future terminal. No proportional fonts. |
+| Build system | CMake + Ninja behind a Makefile | One command per task, and `compile_commands.json` for clangd. |
+| Text layout | Monospace cell grid | Exact cursor and wrap arithmetic, shared with the terminal. No proportional fonts. |
 | Regular expressions | Hand-written engine (`base/regex.c`) | Linear time by construction, no dependency. |
 | UI | Immediate mode | Layout, drawing and hit-testing every frame from the application's own state. |
-| Settings format | JSON with comments | One hand-written parser serves settings, keymap, themes, sessions and later JSON-RPC. |
+| Settings format | JSON with comments | One hand-written parser serves settings, keymap, themes, sessions and JSON-RPC. |
+
+## Contributing
+
+[AGENTS.md](AGENTS.md) is the guide for anyone changing the code, person or coding agent: the
+layout and the dependency rule between modules, the C conventions, how tests are written, and
+what to run before a change is done. In short: `make format-check`, `make werror` and
+`make test` pass, a bug fixed comes with a test that failed before, and a change a person can
+see updates its page in [documentation/](documentation/README.md).
+
+## License
+
+Copyright (C) 2026 Luca Zulian
+
+Wye is free software: you can redistribute it and/or modify it under the terms of the GNU
+General Public License as published by the Free Software Foundation, either version 3 of the
+License, or (at your option) any later version. It is distributed in the hope that it will be
+useful, but without any warranty; without even the implied warranty of merchantability or
+fitness for a particular purpose. The full text is in [LICENSE](LICENSE).
+
+The code in `third_party/` is vendored at pinned commits and keeps the license of each project
+(MIT, Apache 2.0 or CC0); [third_party/README.md](third_party/README.md) lists them.

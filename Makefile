@@ -188,13 +188,13 @@ SMOKE_GREEN := 00ff00ff00ff00ff00ff00ff00ff00ff
 SMOKE_HEX = od -An -v -tx1 $(SMOKE_PREVIEW)/svg-$(1).bmp | tr -d ' \n'
 smoke-preview: debug
 	@mkdir -p $(SMOKE_PREVIEW)/project $(SMOKE_PREVIEW)/config
-	@cp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
+	@cp tests/data/preview/picture.png $(SMOKE_PREVIEW)/project/picture.png
 	@printf -- '- [ ] one\n- [ ] two\n' > $(SMOKE_PREVIEW)/project/notes.md
 	@printf '$(SMOKE_SVG)' ff0000 >$(SMOKE_PREVIEW)/project/shape.svg
 	@rm -f $(SMOKE_PREVIEW)/project/copied.txt
 	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_PREVIEW)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script tests/app/preview.script $(SMOKE_PREVIEW)/project
-	@cmp docs/logo/anteprima.png $(SMOKE_PREVIEW)/project/picture.png
+	@cmp tests/data/preview/picture.png $(SMOKE_PREVIEW)/project/picture.png
 	@printf -- 'one\ntwo\nthree' | cmp - $(SMOKE_PREVIEW)/project/copied.txt
 	@printf -- '# Title\n\n- [x] one\n- [ ] two\n- [ ] three\n' | cmp - $(SMOKE_PREVIEW)/project/notes.md
 	@printf '$(SMOKE_SVG)' 00ff00 | cmp - $(SMOKE_PREVIEW)/project/shape.svg
@@ -236,7 +236,7 @@ smoke-keycast: debug
 	@for f in default/commands all/all courier/font missing/font; do test -s $(KEYCAST_RUN)/$$f.bmp || exit 1; done
 	@echo "smoke-keycast: ok"
 
-# Phase 7's exit criterion.
+# A replacement across 20 files, in one multibuffer.
 SMOKE_SEARCH := build/smoke-search
 smoke-search: debug
 	@mkdir -p $(SMOKE_SEARCH)/project/src $(SMOKE_SEARCH)/config
@@ -252,7 +252,7 @@ smoke-search: debug
 	@grep -q 'new_name unsaved' $(SMOKE_SEARCH)/project/src/f07.c
 	@grep -q 'f03 new_name; // keptX' $(SMOKE_SEARCH)/project/src/f03.c && echo "smoke-search: ok"
 
-# Phase 8, with a plain sh. Every run has a folder of its own.
+# The terminal, with a plain sh. Every run has a folder of its own.
 smoke-terminal: debug
 	$(eval TERM_RUN := build/smoke-terminal/$(shell date +%s))
 	@mkdir -p $(TERM_RUN)/project/.wye $(TERM_RUN)/config
@@ -279,7 +279,7 @@ smoke-tests: debug
 		WYE_CONFIG_DIR=$(TESTS_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
 		--script $(TESTS_RUN)/script $(TESTS_RUN)/project && echo "smoke-tests: ok"
 
-# Phase 9's exit criterion, on a repository made for the run.
+# Git, on a repository made for the run.
 GIT_PLAIN := GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_SYSTEM=/dev/null
 smoke-git: debug
 	$(eval GIT_RUN := $(CURDIR)/build/smoke-git/$(shell date +%s))
@@ -325,7 +325,7 @@ smoke-review: debug
 	@test "$$(ls $(REVIEW_RUN)/config/data/review/*.json | wc -l)" -eq 2
 	@grep -q '"paths":\["a.c"\]' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
 
-# Phase 10: a scripted debug adapter, so the outcome is always the same.
+# The debugger: a scripted debug adapter, so the outcome is always the same.
 smoke-debug: debug
 	$(eval DEBUG_RUN := $(CURDIR)/build/smoke-debug/$(shell date +%s))
 	@mkdir -p $(DEBUG_RUN)/project/.wye $(DEBUG_RUN)/config
@@ -349,7 +349,7 @@ smoke-debug: debug
 	@sed -n '/^console:/,$$p' $(DEBUG_RUN)/end.txt | grep -E '^(hello|counter$$|4$$|nonsense|error|the program)' | cmp - $(DEBUG_RUN)/console.expected
 	@grep -q '"rows":\[2,8\]' $(DEBUG_RUN)/config/debug/*.json && echo "smoke-debug: ok"
 
-# Phase 11: host, guest and relay on this machine.
+# Collaboration: host, guest and relay on this machine.
 # Three processes: the relay, the host's window and the guest's. Both type in
 # one file while the relay hangs up on them four times; the guest then edits a
 # second file, and the host writes both. What the host has on disk and what
@@ -408,7 +408,7 @@ smoke-remote: debug
 collab-soak: debug
 	build/debug/collab_soak $(DURATION)
 
-# Phase 12: a scripted model, no network.
+# The agent: a scripted model, no network.
 # The key is the one the scripted model asks for; nothing here is a secret.
 # C5: a shell script starts a thread in a worktree of its own through the control socket, waits
 # for it, and gets its answer and the diff of what it proposed; the project stays as it was.
@@ -484,7 +484,7 @@ smoke-agent: debug
 	@printf 'int y = 0;\nint x = 1 + 42;\nint z = 2 +' | cmp - $(AGENT_RUN)/project/code.c \
 		&& echo "smoke-agent: ok"
 
-# Edit predictions (phase 12a): the scripted model is started as llama-server on a Unix
+# Edit predictions: the scripted model is started as llama-server on a Unix
 # socket, offers an edit as ghost text and a rename in a box; nothing is downloaded.
 smoke-predict: debug
 	$(eval PREDICT_RUN := $(CURDIR)/build/smoke-predict/$(shell date +%s))
@@ -542,8 +542,8 @@ predict: debug
 	@mkdir -p $(PREDICT_DATA)
 	build/debug/predict_check $(MODEL) $(PREDICT_DATA) tests/data/predict/cases $(LLAMA_SERVER)
 
-# Phase 13: an extension installed from a folder of the test.
-# Its exit criterion: a language Wye does not know, added without recompiling.
+# Extensions: an extension installed from a folder of the test.
+# What it shows: a language Wye does not know, added without recompiling.
 smoke-ext: debug
 	$(eval EXT_RUN := $(CURDIR)/build/smoke-ext/$(shell date +%s))
 	@mkdir -p $(EXT_RUN)/project $(EXT_RUN)/config $(EXT_RUN)/trash
@@ -561,7 +561,7 @@ smoke-ext: debug
 	@test ! -e $(EXT_RUN)/config/extensions/quill && test -f $(EXT_RUN)/trash/quill/extension.json \
 		&& echo "smoke-ext: ok"
 
-# Phase 14: the Database panel, a table, a SQL console and its safety questions, against
+# Data sources: the Database panel, a table, a SQL console and its safety questions, against
 # tests/fake_pg.c. The password is a placeholder the fake server asks for, not a secret; the
 # last check is that it was written into no file, the script that types it aside.
 smoke-db: debug
@@ -607,7 +607,7 @@ smoke-db: debug
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
 		&& echo "smoke-db: ok"
 
-# Phase 15's exit criterion against tests/fake_docker.c serving 34 containers in 9 projects. A
+# The Containers tab against tests/fake_docker.c serving 34 containers in 9 projects. A
 # link named docker to the fake, first in PATH, is the program the terminal tabs run. Nothing the
 # run wrote, nor stderr, may hold an environment value of the scenario (they all contain
 # "smoke-secret").
@@ -634,9 +634,10 @@ smoke-containers: debug
 	@grep -q '^card shop backend shop-backend-1 ' $(DK_RUN)/final.txt
 	@! grep -rq smoke-secret $(DK_RUN) && echo "smoke-containers: ok"
 
-# Phase 15 against the real Docker: a throwaway Compose project of Postgres, Redis, RabbitMQ,
-# Nginx and two services (tests/docker/compose.yml) under build/docker, the links and the stats
-# checked by docker_check, then taken down whatever the outcome. Pulls the images the first time.
+# The Containers engine against the real Docker: a throwaway Compose project of Postgres, Redis,
+# RabbitMQ, Nginx and two services (tests/docker/compose.yml) under build/docker, the links and
+# the stats checked by docker_check, then taken down whatever the outcome. Pulls the images the
+# first time.
 docker: debug
 	@mkdir -p build/docker
 	@cp tests/docker/compose.yml build/docker/compose.yml
@@ -644,7 +645,7 @@ docker: debug
 	@build/debug/docker_check wye-docker-check; status=$$?; \
 	docker compose -p wye-docker-check -f build/docker/compose.yml down; exit $$status
 
-# Phase 14's exit criterion against a real PostgreSQL. Needs initdb, pg_ctl and postgres on
+# Data sources against a real PostgreSQL. Needs initdb, pg_ctl and postgres on
 # the PATH (Homebrew's postgresql@16 or later); the throwaway cluster of the last run is in
 # build/pg/cluster, removed at the start of the next. Takes a little over a minute.
 pg: debug
@@ -652,11 +653,12 @@ pg: debug
 	@mkdir -p build/pg
 	build/debug/pg_check $(CURDIR)/build/pg/cluster
 
-# Phase 6's exit criterion. Needs clangd; writes nothing but clangd's index in .cache.
+# The language server client on Wye's own sources. Needs clangd; writes nothing but clangd's
+# index in .cache.
 lsp: debug
 	build/debug/lsp_check $(CURDIR)
 
-# Phase 10's exit criterion. Needs lldb-dap (Xcode, or LLVM 18 and later): a
+# The debugger against a real adapter. Needs lldb-dap (Xcode, or LLVM 18 and later): a
 # program made to crash, then Wye's own tests, both under the debugger.
 dap: debug
 	@mkdir -p build/dap

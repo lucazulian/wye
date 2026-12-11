@@ -39,7 +39,7 @@ busy (indexing, for example) the status bar says what it is doing.
 | Moving files | Renaming or moving a file or folder in the file tree first asks the servers that update imports (TypeScript, rust-analyzer...) for the edits it needs, waiting at most 1.5 s; they are made unsaved, as a rename's are. Servers that watch files hear about the files that change on disk, from git or another program. |
 | Symbols | "Language server symbols" in the palette lists the symbols of the file. Cmd+T (Go to Symbol in Project) asks the server for symbols across the project. |
 | Inlay hints | Types and parameter names shown in the text. Off by default; turn on with View > Toggle Inlay Hints or the `inlay_hints` setting. |
-| Semantic colors | The server colors names (types, functions, macros, members) on top of the grammar's colors. On by default. |
+| Semantic colors | The server colors names (types, functions, macros, members) on top of the grammar's colors, except where the grammar found a keyword: racket-langserver, for one, calls a macro of the file a variable. On by default. |
 
 An action that the server of the file does not offer is greyed out in the menus. If you use it
 anyway, the status bar says "the language server does not offer this".
@@ -125,6 +125,7 @@ Each language has at most one server. The keys are the language names used in th
 | OCaml (`ocaml`, `ocaml_interface`) | ocamllsp | Not downloaded: `opam install ocaml-lsp-server` | Yes |
 | Lean (`lean`) | `lake serve` | Not downloaded: install Lean with elan | Yes |
 | Clojure (`clojure`) | clojure-lsp | Download from GitHub | Yes |
+| Racket (`racket`) | racket-langserver, run as `racket -l racket-langserver` | Not downloaded: install Racket, then `raco pkg install racket-langserver` | Yes |
 | Gleam (`gleam`) | `gleam lsp` | Comes with Gleam | Yes |
 | R (`r`) | languageserver | Not downloaded: in R, `install.packages("languageserver")` | Yes |
 | Roc (`roc`) | roc_language_server | Comes with Roc | Yes |
@@ -137,13 +138,17 @@ Each language has at most one server. The keys are the language names used in th
 | CSS, SCSS, Less (`css`, `scss`, `less`) | `vscode-css-language-server` | npm | No |
 | HTML (`html`) | `vscode-html-language-server` | npm | No |
 | JSON (`json`, `jsonc`) | `vscode-json-language-server` | npm | No |
+| JSON Lines (`jsonl`) | None: JSON's server would report every line after the first | | |
+| XML (`xml`) | LemMinX | Download from GitHub (a native program, no Java needed) | No |
 
 A language added by an extension can bring its own server (see [extensions.md](extensions.md));
 an entry for that language in the `lsp` settings wins over the extension's.
 
 For JSON, comments are errors in `.json` files but not in `.jsonc` files. Schemas named in a file
 (`$schema`) are used only when they are local files; schemas on the network are not fetched, so
-opening a file never contacts an address written in it.
+opening a file never contacts an address written in it. The same holds for XML: LemMinX is
+started with `xml.downloadExternalResources.enabled` set to false, so the schemas and DTDs a
+document names on the network are not downloaded.
 
 ## Trust
 

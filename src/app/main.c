@@ -258,8 +258,12 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     Tab *t = p->tabs.items[p->active];
-    return eview_update(&t->view, dt, m, review_layout(app, t, p->content), app->scale,
-                        app->now_ns);
+    f64 x = t->view.scroll_x, y = t->view.scroll_y;
+    bool moving =
+        eview_update(&t->view, dt, m, review_layout(app, t, p->content), app->scale, app->now_ns);
+    // Scrolled by the keyboard, a search or a jump: the scroll bar shows, as for the wheel.
+    if (t->view.scroll_x != x || t->view.scroll_y != y) app_scrollbar_touch(app, t);
+    return moving;
 }
 
 static void draw_frame(App *app) {
@@ -285,6 +289,33 @@ static void draw_frame(App *app) {
     // The atlas filled up and was reset mid-frame: glyphs queued earlier
     // point at stale texels, so draw again.
     if (fontset_atlas_generation(app->fonts) != generation) app->dirty = true;
+}
+
+// True while the main loop waits for or reads events: the only moments a frame may be drawn
+// from outside it, with everything as the last frame left it.
+static bool g_between_frames;
+
+// A frame at the window's new size while the person drags its edge, from inside the
+// system's resize loop (window_set_live_redraw). Animations stand still (no time passes in
+// it); the main loop draws again with them once the drag ends.
+static void live_redraw(void *user) {
+    App *app = user;
+    if (!g_between_frames || !app->fonts) return;
+    int width, height;
+    window_size(app->window, &width, &height, NULL);
+    // SDL also asks on a timer while the pointer rests: nothing to do if nothing changed.
+    if (width == app->fb_w && height == app->fb_h && !app->dirty) return;
+    sync_size(app);
+    app->now_ns = os_now_ns();
+    FontMetrics m = fontset_metrics(app->fonts);
+    app->dirty = false;
+    panels_layout(app);
+    update_views(app, app->root_pane, 0, m);
+    if (app->dock_visible) update_views(app, app->dock, 0, m);
+    tree_update(app, 0);
+    draw_frame(app);
+    gfx_present_resizing(app->renderer);
+    window_swap(app->window);
 }
 
 // --- input ----------------------------------------------------------------------
@@ -380,14 +411,21 @@ static void handle_event(App *app, const Event *ev) {
             case SIDE_DATABASE:
                 database_panel_scroll(app, ev->scroll_y);
                 break;
-            default:
-                app->tree.scroll += ev->scroll_y;
+            default: {
+                // Names read down the tree should not slide sideways, as in a table.
+                Event e = *ev;
+                scroll_keep_axis(app, &e.scroll_x, &e.scroll_y);
+                tree_scroll(app, &e);
             }
+            }
+            // Even at an end, where nothing moves, the wheel shows where the panel is.
+            app_scrollbar_touch_at(app, ev->x, ev->y);
             break;
         }
         // The pane under the pointer scrolls, focused or not.
         Pane *pane = app_pane_at(app, ev->x, ev->y);
         if (!pane || !pane->tabs.len) break;
+        app_scrollbar_touch(app, pane->tabs.items[pane->active]);
         if (pane->tabs.items[pane->active]->kind == TAB_TERMINAL) {
             terminal_mouse(app, pane->tabs.items[pane->active], ev);
             break;
@@ -516,6 +554,7 @@ static void handle_event(App *app, const Event *ev) {
         app->assist.mouse_ns = app->now_ns;
         menus_mouse_move(app, ev->x, ev->y);
         status_bar_mouse_move(app, ev->x, ev->y);
+        app_scrollbar_hover(app, ev->x, ev->y);
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
@@ -1006,8 +1045,9 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line", "picker.item", "picker.sub", "picker.detail", "tree.row",    "tree.name", "folded",
-        "file", "exists",      "setting",    "binding",       "theme.color", "lens"};
+        "line",     "colors",    "picker.item", "picker.sub", "picker.detail",
+        "tree.row", "tree.name", "folded",      "file",       "exists",
+        "setting",  "binding",   "theme.color", "lens"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1472,7 +1512,7 @@ static bool script_step(App *app, Script *s) {
 
 // --- application tests ------------------------------------------------------------
 // `wye --test FILE PROJECT` runs a test: a header that sets the stage, a line `---`, then
-// the commands of a script. The header (docs/TESTING_PROMPT.md, T3):
+// the commands of a script. The header (documentation/testing.md):
 //
 //   project NAME           the fixture tests/app/fixtures/NAME, copied by the runner
 //   tags WORD...           for the runner: slow, visual, macos, needs-emoji-font...
@@ -1781,6 +1821,7 @@ int main(int argc, char **argv) {
     }
     // A test starts once the project is scanned and the first frame drawn.
     if (script.test) settle(&script);
+    window_set_live_redraw(app.window, live_redraw, &app);
 
     f32 refresh_hz = window_refresh_rate(app.window);
     bool bench = app.opt.bench_seconds > 0;
@@ -1805,18 +1846,20 @@ int main(int argc, char **argv) {
         if (!busy) {
             tel_set_activity("waiting for input");
             tel_main_idle();
+            g_between_frames = true;
+            u32 idle_ms = app_scrollbar_wait_ms(&app, app.peer.buf ? 100 : 265);
             if (window_wait(
                     app.window, &ev,
                     containers_wait_ms(
                         &app,
                         control_wait_ms(
-                            &app, agent_wait_ms(
-                                      &app, voice_wait_ms(
-                                                &app, predict_wait_ms(
-                                                          &app, app.peer.buf ? 100 : 265))))))) {
+                            &app, agent_wait_ms(&app, voice_wait_ms(&app, predict_wait_ms(
+                                                                              &app, idle_ms))))))) {
+                g_between_frames = false;
                 if (!script.test) app.now_ns = os_now_ns();
                 handle_event(&app, &ev);
             } else {
+                g_between_frames = false;
                 app.dirty = true; // blink
             }
             tel_main_busy();
@@ -1824,7 +1867,13 @@ int main(int argc, char **argv) {
         tel_set_activity("input");
         // A test's clock moves only when it says so (advance) or an animation runs.
         if (!script.test) app.now_ns = os_now_ns();
-        while (window_poll(app.window, &ev)) handle_event(&app, &ev);
+        g_between_frames = true;
+        while (window_poll(app.window, &ev)) {
+            g_between_frames = false;
+            handle_event(&app, &ev);
+            g_between_frames = true;
+        }
+        g_between_frames = false;
         pool_run_main(app.pool);
         if (script.active && !script_waits(&app, &script, animating) &&
             !script_step(&app, &script)) {
@@ -1894,6 +1943,7 @@ int main(int argc, char **argv) {
         animating = update_views(&app, app.root_pane, dt, m);
         // The dock's views glide too, and need the frames that takes.
         if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
+        animating |= tree_update(&app, dt);
         u64 draw_from = os_thread_cpu_ns();
         draw_frame(&app);
         app.usage.draw_cpu_ns += os_thread_cpu_ns() - draw_from;

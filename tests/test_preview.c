@@ -206,7 +206,7 @@ TEST(png_decodes) {
     Arena *a = arena_new(0);
     Str data;
     int w = 0, h = 0;
-    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/logo/anteprima.png", &data));
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/tests/data/preview/picture.png", &data));
     u8 *px = png_decode(data, &w, &h);
     CHECK(px != NULL && w > 100 && h > 100);
     free(px);

@@ -220,14 +220,15 @@ after each command are a test's only.
 | `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
 | `wait-tests TEXT` | The same, on the last test run's summary (the query `tests`) |
 | `voice-state PATH` | Writes voice input's state as text to a file |
+| `keycast-state PATH` | Writes the keystrokes overlay's state to a file: on or off, each bubble with its text and opacity, and the font in use (see [Keystrokes overlay](keystrokes.md)) |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
 | `shot PATH` | Saves a screenshot (BMP) of the next frame once nothing is moving |
 | `quit` | Exits without asking about unsaved files |
 
 Keys in `key` use the same modifiers as the keymap: `cmd` is Command on macOS and Control
 elsewhere. The key names a script knows are `left`, `right`, `up`, `down`, `home`, `end`,
-`pageup`, `pagedown`, `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `f2`, `f5`,
-`f7` to `f12`, and any single character. In `click` and `drag`, `cmd` always means Command.
+`pageup`, `pagedown`, `enter`, `tab`, `backspace`, `delete`, `escape`, `space`, `f1` to `f12`,
+and any single character. In `click` and `drag`, `cmd` always means Command.
 
 A script checks with `expect`: the first expectation that fails ends the run with status 1,
 after printing the line, the expected and the actual value and the whole state. An unknown
@@ -244,4 +245,3 @@ replaces what you copied.
 - `--host` and `--join` share a single file over a local socket; there is no way to share a
   whole project from the command line of `wye` itself. Use `wye-host`, or File > Share
   Project….
-- The script's `key` command does not know `f1`, `f3`, `f4` and `f6`.

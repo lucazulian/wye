@@ -1,0 +1,17 @@
+# A name wider than the side panel can be read by scrolling the file tree sideways; the
+# bar that shows it appears at the bottom of the tree while it moves, then fades.
+project basic
+window 640 400
+settings { "sidebar_width": 140 }
+---
+disk-write a-file-whose-name-is-much-wider-than-the-side-panel.txt hello
+expect tree.scroll-x 0
+expect scrollbars.side hidden
+scroll tree "a.txt" by 60 0
+expect-not tree.scroll-x 0
+expect scrollbars.side sideways
+advance 1400
+expect scrollbars.side hidden
+scroll tree "a.txt" by -500 0
+expect tree.scroll-x 0
+quit

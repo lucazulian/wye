@@ -1,4 +1,4 @@
-# Phase 14: data sources, against tests/fake_pg.c. The Makefile writes the settings:
+# Data sources, against tests/fake_pg.c. The Makefile writes the settings:
 # "dev" (read-only, its password from an environment variable), "ask" (no password: Wye
 # asks for it) and "scratch" (writable, production).
 action database-panel

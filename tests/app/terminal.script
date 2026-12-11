@@ -1,4 +1,4 @@
-# Phase 8: a shell in the dock, a program using the whole screen, find in the output, a task.
+# The terminal: a shell in the dock, a program using the whole screen, find in the output, a task.
 # Run with `make smoke-terminal`; @DIR@ is the folder of the run.
 wait 400
 key ctrl-`

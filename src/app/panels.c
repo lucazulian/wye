@@ -17,8 +17,43 @@ static f32 row_height(const App *app) {
     return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
 }
 
+// How far the tree scrolls, from its rows and its height when last drawn.
+static f64 tree_max_scroll(const FileTree *t) {
+    return MAX((f64)t->rows.len * t->row_h - t->rect.h, 0);
+}
+
 static f32 tree_row_height(const App *app) {
     return fontset_metrics(app->tree_fonts).line_height + px(app, g_look.row_padding);
+}
+
+// How far the tree scrolls sideways: its widest row, measured again only when the rows, the
+// font, the scale or the indent change, against the panel's width.
+static f64 tree_max_scroll_x(App *app, f32 indent, f32 pad) {
+    FileTree *t = &app->tree;
+    FontSet *fonts = app->tree_fonts;
+    union {
+        f32 f[3];
+        u32 u[3];
+    } k = {{indent, fontset_metrics(fonts).line_height, app->scale}};
+    u64 key = hash_u64(t->rows_stamp ^ ((u64)k.u[0] << 32 | k.u[1]) ^ ((u64)k.u[2] << 17) ^
+                       (u64)app->settings.file_icons) |
+              1;
+    if (key != t->content_key) {
+        t->content_key = key;
+        f32 widest = 0, icon = app->settings.file_icons ? file_icon_width(app) : 0;
+        if (!icon) icon = digit_width(fonts) * 2;
+        ArenaMark scratch = scratch_begin(NULL);
+        for (u32 row = 0; row < t->rows.len; row++) {
+            const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
+            u32 depth = row < t->row_depth.len ? t->row_depth.items[row] : e->depth;
+            f32 w = (f32)depth * indent + icon +
+                    text_width(fonts, tree_row_name(app, row, scratch.arena));
+            widest = MAX(widest, w);
+        }
+        scratch_end(scratch);
+        t->content_w = widest + 2 * pad;
+    }
+    return MAX((f64)t->content_w - t->rect.w, 0);
 }
 
 // The lines between panes and around the docks; "ui": { "border_width": 0 } hides them.
@@ -53,11 +88,13 @@ static void layout_pane(App *app, Pane *p, RectF rect) {
         }
         return;
     }
-    f32 bar = app->settings.show_tab_bar ? fontset_metrics(app->tab_fonts).line_height +
-                                               px(app, g_look.row_padding) + px(app, 4)
-                                         : 0;
+    f32 bar = zen_tab_bar_shown(app) ? fontset_metrics(app->tab_fonts).line_height +
+                                           px(app, g_look.row_padding) + px(app, 4)
+                                     : 0;
     p->tabbar = (RectF){rect.x, rect.y, rect.w, MIN(bar, rect.h)};
     p->content = (RectF){rect.x, rect.y + p->tabbar.h, rect.w, MAX(rect.h - p->tabbar.h, 0)};
+    // In zen mode the text, and the bars above it, stand in a column in the middle.
+    p->content = zen_text_rect(app, p, p->content);
     p->header = (RectF){0};
     p->crumbs = (RectF){0};
     Tab *shown = p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
@@ -152,6 +189,10 @@ static RectF dock_edge(const App *app) {
     }
 }
 
+f32 status_bar_height(const App *app) {
+    return fontset_metrics(app->status_fonts).line_height + px(app, 8);
+}
+
 void panels_layout(App *app) {
     UiLayout *l = &app->layout;
     f32 size[SIDE_DOCKS];
@@ -177,9 +218,7 @@ void panels_layout(App *app) {
     leaf[DOCK_RIGHT - 1] =
         ui_leaf(l, (UiStyle){UI_COLUMN, UI_PX(size[DOCK_RIGHT - 1]), UI_GROW(1), 0, 0});
     ui_close(l);
-    f32 status_h = app->settings.show_status_bar
-                       ? fontset_metrics(app->status_fonts).line_height + px(app, 8)
-                       : 0;
+    f32 status_h = zen_status_bar_shown(app) ? status_bar_height(app) : 0;
     u32 status = ui_leaf(l, (UiStyle){UI_ROW, UI_GROW(1), UI_PX(status_h), 0, 0});
     ui_close(l);
     ui_layout_end(l);
@@ -187,6 +226,11 @@ void panels_layout(App *app) {
         app->docks[i].rect = size[i] > 0 ? ui_rect(l, leaf[i]) : (RectF){0};
     app->panes_rect = ui_rect(l, panes);
     app->status_rect = ui_rect(l, status);
+    // Hidden by zen mode, it comes back over the text while the pointer is at the bottom.
+    if (status_h == 0 && app->zen.reveal) {
+        f32 h = status_bar_height(app);
+        app->status_rect = (RectF){0, (f32)app->fb_h - h, (f32)app->fb_w, h};
+    }
     app->title_rect = title_h > 0 ? ui_rect(l, title) : (RectF){0};
     RectF all = app->panes_rect;
     layout_dock(app, &all);
@@ -575,6 +619,7 @@ static void draw_pane_content(App *app, Pane *p) {
     t->view.tokens = t->od->tokens;
     t->view.token_count = t->od->token_count;
     t->view.focused = p == app->active_pane && app->focus == FOCUS_EDITOR;
+    t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
     predict_draw(app, t);
@@ -710,14 +755,25 @@ static void draw_side_dock(App *app, SideDock *d) {
                   t->rect.y + m.baseline, g_theme.dim, rect.x, rect.x + rect.w);
         return;
     }
-    f64 max_scroll = MAX((f64)t->rows.len * rh - t->rect.h, 0);
+    f64 max_scroll = tree_max_scroll(t);
     // Keep the selection in view when the keyboard moves it.
-    if (app->focus == FOCUS_TREE) {
+    if (app->focus == FOCUS_TREE && t->selected != t->followed) {
+        t->followed = t->selected;
         f64 y = (f64)t->selected * rh;
-        if (y < t->scroll) t->scroll = y;
-        if (y + rh > t->scroll + t->rect.h) t->scroll = y + rh - t->rect.h;
+        if (y < t->scroll) t->scroll = t->target = y;
+        if (y + rh > t->scroll + t->rect.h) t->scroll = t->target = y + rh - t->rect.h;
+    } else if (app->focus != FOCUS_TREE) {
+        t->followed = UINT32_MAX; // coming back to the tree shows the selection
     }
     t->scroll = CLAMP(t->scroll, 0, max_scroll);
+    t->target = CLAMP(t->target, 0, max_scroll);
+    f32 indent =
+        app->settings.tree_indent > 0 ? px(app, app->settings.tree_indent) : digit_width(fonts) * 2;
+    f64 max_x = tree_max_scroll_x(app, indent, pad);
+    t->scroll_x = CLAMP(t->scroll_x, 0, max_x);
+    t->target_x = CLAMP(t->target_x, 0, max_x);
+    // Names are drawn this far to the left; backgrounds and lines keep to the panel.
+    f32 sx = (f32)floor(t->scroll_x);
     gfx_clip(r, &t->rect);
     u32 first = (u32)(t->scroll / rh);
     Tab *active = app_active_tab(app);
@@ -744,10 +800,8 @@ static void draw_side_dock(App *app, SideDock *d) {
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_selection);
         else if (open_file)
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_open_file);
-        f32 indent = app->settings.tree_indent > 0 ? px(app, app->settings.tree_indent)
-                                                   : digit_width(fonts) * 2;
         u32 depth = row < t->row_depth.len ? t->row_depth.items[row] : e->depth;
-        f32 x = rect.x + pad + (f32)depth * indent;
+        f32 x = rect.x + pad + (f32)depth * indent - sx;
         // A folder added to the project starts a group of its own.
         if (e->mount && e->depth == 0 && row > 0)
             gfx_rect(r, (RectF){rect.x + pad, y, rect.w - 2 * pad, MAX(1, px(app, 1))},
@@ -759,7 +813,7 @@ static void draw_side_dock(App *app, SideDock *d) {
             f32 line_w = MAX(1, px(app, 1));
             for (u32 level = 0; level < depth; level++)
                 gfx_rect(r,
-                         (RectF){roundf(rect.x + pad + (f32)level * indent + icon_w * 0.5f), y,
+                         (RectF){roundf(rect.x + pad + (f32)level * indent + icon_w * 0.5f) - sx, y,
                                  line_w, rh},
                          g_theme.tree_indent_guide);
         }
@@ -779,7 +833,116 @@ static void draw_side_dock(App *app, SideDock *d) {
                   rect.x + rect.w - 2);
     }
     scratch_end(scratch);
+    scrollbar_draw(app, t, t->rect, t->scroll, max_scroll, t->scroll_x, max_x);
     gfx_clip(r, NULL);
+}
+
+static f32 scrollbar_px(const App *app) {
+    return roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * app->scale);
+}
+
+void scrollbar_draw(App *app, const void *what, RectF area, f64 y, f64 max_y, f64 x, f64 max_x) {
+    // Moved since the last frame, whatever moved it (the wheel, the keyboard, a selection
+    // followed, a glide): the bars show, as an editor's do.
+    for (u32 i = 0; i < app->bars.last_count; i++) {
+        const ScrollArea *s = &app->bars.last[i];
+        if (s->what == what && (s->y != y || s->x != x)) app_scrollbar_touch(app, what);
+    }
+    if (app->bars.seen_count < ARRAY_LEN(app->bars.seen))
+        app->bars.seen[app->bars.seen_count++] =
+            (ScrollArea){what, area, y, x, max_y > 0, max_x > 0};
+    f32 alpha = app_scrollbar_alpha(app, what);
+    if (alpha <= 0 || (max_y <= 0 && max_x <= 0)) return;
+    Renderer *r = app->renderer;
+    f32 w = scrollbar_px(app), inset = px(app, 3);
+    Color c = color_alpha(g_theme.scrollbar, alpha);
+    // Each bar stops short of the corner where the other would be.
+    f32 room = max_y > 0 && max_x > 0 ? w + inset : 0;
+    gfx_clip(r, &area);
+    if (max_y > 0) {
+        f32 track = area.h - room;
+        f32 len = MAX(px(app, 24), track * track / (f32)(max_y + track));
+        f32 at = area.y + (track - len) * (f32)(y / max_y);
+        gfx_rect_styled(r, (RectF){area.x + area.w - w - inset, at, w, len}, c, w * 0.5f, 0, c);
+    }
+    if (max_x > 0) {
+        f32 track = area.w - room;
+        f32 len = MAX(px(app, 24), track * track / (f32)(max_x + track));
+        f32 at = area.x + (track - len) * (f32)(x / max_x);
+        gfx_rect_styled(r, (RectF){at, area.y + area.h - w - inset, len, w}, c, w * 0.5f, 0, c);
+    }
+    gfx_clip(r, NULL);
+}
+
+void app_scrollbar_touch_at(App *app, f32 x, f32 y) {
+    for (u32 i = 0; i < app->bars.last_count; i++)
+        if (rect_contains(app->bars.last[i].area, x, y)) {
+            app_scrollbar_touch(app, app->bars.last[i].what);
+            return;
+        }
+}
+
+void app_scrollbar_hover(App *app, f32 x, f32 y) {
+    if (g_look.scrollbar_show != SCROLLBAR_AUTO) return;
+    // The scroll bar and a little room to find it with the pointer.
+    f32 edge = px(app, (g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) + 6);
+    const void *over = NULL;
+    SideDock *d = app_dock_at(app, x, y);
+    if (d) {
+        for (u32 i = 0; i < app->bars.last_count && !over; i++) {
+            const ScrollArea *s = &app->bars.last[i];
+            if (rect_contains(s->area, x, y) &&
+                ((s->down && x >= s->area.x + s->area.w - edge) ||
+                 (s->sideways && y >= s->area.y + s->area.h - edge)))
+                over = s->what;
+        }
+    } else {
+        Pane *p = app_pane_at(app, x, y);
+        const Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
+        // The right edge, or the bottom one of text that goes sideways.
+        if (t && rect_contains(p->content, x, y) &&
+            (x >= p->content.x + p->content.w - edge ||
+             (t->kind == TAB_TEXT && t->view.max_x > 0 && y >= p->content.y + p->content.h - edge)))
+            over = p->tabs.items[p->active];
+    }
+    if (over) {
+        app->bars.hover = true;
+        app_scrollbar_touch(app, over);
+    } else if (app->bars.hover) {
+        // It lingers from when the pointer left, as from a scroll.
+        app->bars.hover = false;
+        app_scrollbar_touch(app, app->bars.what);
+    }
+}
+
+void tree_scroll(App *app, const Event *ev) {
+    FileTree *t = &app->tree;
+    // Clamped now, not only when drawn: a gesture that went past an end would otherwise have
+    // to be undone before the tree moved back.
+    t->target = CLAMP(t->target + ev->scroll_y, 0, tree_max_scroll(t));
+    // Sideways: the widest row as last drawn bounds it.
+    t->target_x = CLAMP(t->target_x + ev->scroll_x, 0, MAX(t->content_w - t->rect.w, 0));
+    // A trackpad already moves smoothly; a wheel notch glides there in tree_update.
+    if (ev->scroll_precise) {
+        t->scroll = t->target;
+        t->scroll_x = t->target_x;
+    }
+    app->dirty = true;
+}
+
+bool tree_update(App *app, f64 dt) {
+    FileTree *t = &app->tree;
+    f64 d = t->target - t->scroll, dx = t->target_x - t->scroll_x;
+    if (fabs(d) <= 0.5 && fabs(dx) <= 0.5) {
+        t->scroll = t->target;
+        t->scroll_x = t->target_x;
+        return false;
+    }
+    // The editor's ease-out, independent of the frame rate.
+    f64 k = 1.0 - exp(-dt * 24.0);
+    t->scroll += d * k;
+    t->scroll_x += dx * k;
+    return true;
 }
 
 // --- picker -------------------------------------------------------------------
@@ -1035,6 +1198,10 @@ static void draw_title_bar(App *app) {
 }
 
 void panels_draw(App *app) {
+    // What scrolled last frame, for scrollbar_draw to compare against and the pointer to find.
+    memcpy(app->bars.last, app->bars.seen, app->bars.seen_count * sizeof app->bars.seen[0]);
+    app->bars.last_count = app->bars.seen_count;
+    app->bars.seen_count = 0;
     draw_title_bar(app);
     draw_pane(app, app->root_pane);
     if (app->dock_visible) {

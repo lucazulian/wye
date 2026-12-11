@@ -1,0 +1,10 @@
+# A tree whose names all fit does not move sideways, and its scroll bar at the bottom
+# never shows.
+project basic
+window 640 400
+settings { "sidebar_width": 400 }
+---
+scroll tree "a.txt" by 80 0
+expect tree.scroll-x 0
+expect scrollbars.side hidden
+quit

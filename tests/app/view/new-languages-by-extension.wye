@@ -1,0 +1,22 @@
+# A Racket module, an XML document, a DTD, a JSON Lines file and a Livebook notebook each open
+# with their language: Racket, XML, DTD, JSON Lines, and Markdown for the notebook.
+project basic
+open a.txt
+---
+disk-write shapes.rkt #lang racket\n(define (area w h) (* w h))\n
+disk-write feed.xml <?xml version="1.0"?>\n<feed id="news"/>\n
+disk-write note.dtd <!ELEMENT note (#PCDATA)>\n
+disk-write events.jsonl {"id": 1}\n{"id": 2}\n
+disk-write intro.livemd # Intro\n\n```elixir\nIO.puts("hi")\n```\n
+expect syntax none
+click tree "shapes.rkt"
+expect syntax racket
+click tree "feed.xml"
+expect syntax xml
+click tree "note.dtd"
+expect syntax dtd
+click tree "events.jsonl"
+expect syntax jsonl
+click tree "intro.livemd"
+expect syntax markdown
+quit

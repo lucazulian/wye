@@ -1,0 +1,8 @@
+# With "scrollbar.show" at "always", every pane shows its scroll bars.
+project basic
+open a.txt
+settings {"scrollbar": {"show": "always"}}
+---
+key cmd-shift-\
+expect scrollbars shown, shown
+quit

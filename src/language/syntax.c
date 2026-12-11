@@ -67,6 +67,10 @@ typedef struct Parsed {
     TSTree *root;
     Layers layers;    // sorted by start, then depth
     u32 layer_parses; // layers that had to be parsed rather than reused
+    // The names the text defines, from the root language's locals query, as "KIND\x1fNAME"
+    // (allocated), sorted: what (#defined? @x "KIND") looks names up in.
+    Str *defined;
+    u32 defined_count;
 } Parsed;
 
 // Shared by a Syntax and its background job, so the job's result can tell
@@ -106,6 +110,7 @@ struct Syntax {
 #define MAX_LAYERS 6000
 #define MAX_DEPTH 3
 #define NODE_TEXT_MAX 512
+#define MAX_DEFINED 5000
 // A keystroke's reparse runs on the main thread when recent reparses have been
 // quick, so the frame that shows the character already has the right colors.
 // It is cut off at the budget and handed to the background, and while
@@ -124,14 +129,30 @@ static const char *read_rope(void *payload, uint32_t byte, TSPoint position, uin
     return chunk.ptr;
 }
 
-static Str node_text(const Rope *rope, TSNode node, char *buf) {
-    u32 start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+static Str range_text(const Rope *rope, u32 start, u32 end, char *buf) {
     u32 len = rope_len(rope);
     end = MIN(end, len);
     start = MIN(start, end);
     if (end - start > NODE_TEXT_MAX) end = start + NODE_TEXT_MAX;
     u32 n = rope_read(rope, start, end, buf);
     return (Str){buf, n};
+}
+
+static Str node_text(const Rope *rope, TSNode node, char *buf) {
+    return range_text(rope, ts_node_start_byte(node), ts_node_end_byte(node), buf);
+}
+
+// A capture's text, moved at both ends by the pattern's (#offset! ...) when it names it.
+static Str capture_text(const Rope *rope, const PatternInfo *info, u32 capture, TSNode node,
+                        char *buf) {
+    i64 start = ts_node_start_byte(node), end = ts_node_end_byte(node);
+    if (info->offset_capture == capture) {
+        i64 a = start + info->offset_start, b = end + info->offset_end;
+        // Only ever narrower or wider within reason, and never inside out.
+        start = CLAMP(a, 0, end);
+        end = MAX(b, start);
+    }
+    return range_text(rope, (u32)start, (u32)MIN(end, (i64)UINT32_MAX), buf);
 }
 
 // --- predicates ---------------------------------------------------------------
@@ -146,7 +167,31 @@ static bool capture_node(const TSQueryMatch *m, u32 capture, TSNode *node) {
     return false;
 }
 
-static bool match_passes(const Query *query, const TSQueryMatch *m, const Rope *rope) {
+static int key_cmp(const void *a, const void *b) {
+    return str_cmp(*(const Str *)a, *(const Str *)b);
+}
+
+static Str defined_key(Str kind, Str name) {
+    char *key = malloc(kind.len + name.len + 1);
+    ASSERT(key);
+    memcpy(key, kind.ptr, kind.len);
+    key[kind.len] = '\x1f';
+    memcpy(key + kind.len + 1, name.ptr, name.len);
+    return (Str){key, kind.len + 1 + name.len};
+}
+
+// Whether the text defines `name` as a `kind`.
+static bool is_defined(const Parsed *defs, Str kind, Str name) {
+    if (!defs || !defs->defined_count) return false;
+    Str key = defined_key(kind, name);
+    bool found = bsearch(&key, defs->defined, defs->defined_count, sizeof(Str), key_cmp);
+    free((char *)key.ptr); // mutate: ignore (a leak: the sanitizers' leak check finds it)
+    return found;
+}
+
+// With defs NULL, (#defined? ...) never holds.
+static bool match_passes(const Query *query, const TSQueryMatch *m, const Rope *rope,
+                         const Parsed *defs) {
     const PatternInfo *info = &query->patterns[m->pattern_index];
     for (u32 i = 0; i < info->pred_count; i++) {
         const Pred *p = &info->preds[i];
@@ -179,6 +224,12 @@ static bool match_passes(const Query *query, const TSQueryMatch *m, const Rope *
             for (u32 k = 0; k < p->string_count; k++) result |= str_eq(text, p->strings[k]);
             if (p->kind == PRED_NOT_ANY_OF) result = !result;
             break;
+        case PRED_DEFINED:
+        case PRED_NOT_DEFINED:
+            // mutate: ignore (language.c takes #defined? with exactly one string)
+            result = p->string_count > 0 && is_defined(defs, p->strings[0], text);
+            if (p->kind == PRED_NOT_DEFINED) result = !result;
+            break; // mutate: ignore (the last case: falling out of it is the same)
         }
         if (!result) return false;
     }
@@ -189,6 +240,9 @@ static bool match_passes(const Query *query, const TSQueryMatch *m, const Rope *
 
 static void parsed_free(Parsed *p) {
     if (p->root) ts_tree_delete(p->root);
+    // mutate: ignore (a leak: the sanitizers' leak check finds it)
+    for (u32 i = 0; i < p->defined_count; i++) free((char *)p->defined[i].ptr);
+    free(p->defined); // mutate: ignore (a leak: the sanitizers' leak check finds it)
     for (usize i = 0; i < p->layers.len; i++) {
         ts_tree_delete(p->layers.items[i].tree);
         free(p->layers.items[i].ranges);
@@ -198,7 +252,8 @@ static void parsed_free(Parsed *p) {
 }
 
 // A private copy for a background job: trees are reference counted inside
-// tree-sitter, so this is cheap.
+// tree-sitter, so this is cheap. The defined names are left out: the job only
+// reuses the trees, and collects the names of its own parse.
 static void parsed_copy(Parsed *dst, const Parsed *src) {
     *dst = (Parsed){0};
     dst->root = src->root ? ts_tree_copy(src->root) : NULL;
@@ -346,7 +401,7 @@ static void find_injections(ParseCtx *ctx, const Language *lang, const TSTree *t
             ctx->timed_out = true;
             break;
         }
-        if (!match_passes(query, &m, ctx->rope)) continue;
+        if (!match_passes(query, &m, ctx->rope, NULL)) continue;
         const PatternInfo *info = &query->patterns[m.pattern_index];
         Str name = info->injection_language;
         char buf[NODE_TEXT_MAX];
@@ -385,6 +440,35 @@ static void find_injections(ParseCtx *ctx, const Language *lang, const TSTree *t
     array_free(&combined);
 }
 
+// Collects the names the tree defines, by the @definition.KIND captures of the language's
+// locals query. Thread-safe like parse_all: its own cursor, the rope snapshot.
+static void collect_defined(const Language *lang, const TSTree *tree, const Rope *rope,
+                            Parsed *out) {
+    const Query *query = &lang->locals;
+    if (!query->q || !tree) return;
+    TSQueryCursor *cursor = ts_query_cursor_new();
+    ts_query_cursor_exec(cursor, query->q, ts_tree_root_node(tree));
+    Array(Str) keys = {0};
+    TSQueryMatch m;
+    while (keys.len < MAX_DEFINED && ts_query_cursor_next_match(cursor, &m)) {
+        if (!match_passes(query, &m, rope, NULL)) continue;
+        for (u16 i = 0; i < m.capture_count; i++) {
+            u32 len;
+            const char *n = ts_query_capture_name_for_id(query->q, m.captures[i].index, &len);
+            Str capture = {n, len};
+            if (!str_starts_with(capture, S("definition."))) continue;
+            char buf[NODE_TEXT_MAX];
+            Str name = node_text(rope, m.captures[i].node, buf);
+            if (!name.len) continue;
+            array_push(&keys, defined_key(str_sub(capture, 11, capture.len), name));
+        }
+    }
+    ts_query_cursor_delete(cursor); // mutate: ignore (a leak: the sanitizers' leak check finds it)
+    if (keys.len) qsort(keys.items, keys.len, sizeof(Str), key_cmp);
+    out->defined = keys.items;
+    out->defined_count = (u32)keys.len;
+}
+
 // Parses the text, then every injected range. Thread-safe: it only reads the
 // rope snapshot, the old trees and the (immutable) languages. With a deadline
 // (0 for none) it gives up when time runs out and returns false with *out empty.
@@ -400,6 +484,7 @@ static bool parse_all(const LanguageRegistry *reg, const Language *lang, const R
             ts_parser_parse_with_options(ctx.parser, old ? old->root : NULL, input, options);
         if (!out->root && deadline) ctx.timed_out = true;
         if (out->root) find_injections(&ctx, lang, out->root, 0, UINT32_MAX, 1);
+        if (out->root) collect_defined(lang, out->root, rope, out);
         if (out->layers.len) qsort(out->layers.items, out->layers.len, sizeof(Layer), layer_cmp);
     }
     ts_parser_delete(ctx.parser);
@@ -936,7 +1021,8 @@ static int paint_cmp(const void *a_, const void *b_) {
 // With ranges, only bytes inside them are touched: the gaps of a combined
 // layer belong to the language around it.
 static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree *tree, u32 start,
-                           u32 end, u8 *styles, const TSRange *ranges, u32 range_count) {
+                           u32 end, u8 *styles, const TSRange *ranges, u32 range_count,
+                           const Parsed *defs) {
     const Query *query = &lang->highlights;
     if (!query->q || !tree) return;
     const Rope *rope = buf_text(syn->buf);
@@ -945,7 +1031,7 @@ static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree
     ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(tree));
     TSQueryMatch m;
     while (ts_query_cursor_next_match(syn->cursor, &m)) {
-        if (!match_passes(query, &m, rope)) continue;
+        if (!match_passes(query, &m, rope, defs)) continue;
         for (u16 i = 0; i < m.capture_count; i++) {
             TSNode n = m.captures[i].node;
             Paint p = {ts_node_start_byte(n), ts_node_end_byte(n), m.pattern_index,
@@ -970,10 +1056,12 @@ static void highlight_tree(const Syntax *syn, const Language *lang, const TSTree
     array_free(&paints);
 }
 
-static void highlight_parsed(const Syntax *syn, const Parsed *parsed, u32 start, u32 end,
-                             u8 *styles) {
+// defs: the names of the whole text, which a spot's part of it does not have.
+static void highlight_parsed(const Syntax *syn, const Parsed *parsed, const Parsed *defs, u32 start,
+                             u32 end, u8 *styles) {
     memset(styles, SYN_none, end - start);
-    highlight_tree(syn, syn->lang, parsed->root, start, end, styles, NULL, 0);
+    // mutate: ignore (the range count is not read without ranges)
+    highlight_tree(syn, syn->lang, parsed->root, start, end, styles, NULL, 0, defs);
     // Layers are sorted by start then depth, so a layer is painted after the
     // one it is nested in.
     for (usize i = 0; i < parsed->layers.len; i++) {
@@ -982,7 +1070,7 @@ static void highlight_parsed(const Syntax *syn, const Parsed *parsed, u32 start,
         u32 a = MAX(l->start, start), b = MIN(l->end, end);
         if (b > a)
             highlight_tree(syn, l->lang, l->tree, a, b, styles + (a - start), l->ranges,
-                           l->range_count);
+                           l->range_count, NULL);
     }
 }
 
@@ -990,12 +1078,13 @@ void syntax_highlight(const Syntax *syn, u32 start, u32 end, u8 *styles) {
     if (end <= start) return;
     memset(styles, SYN_none, end - start);
     if (!syn->lang || !syn->has_tree) return;
-    highlight_parsed(syn, &syn->cur, start, end, styles);
+    highlight_parsed(syn, &syn->cur, &syn->cur, start, end, styles);
     if (!syntax_is_stale(syn) || syn->spot_edits != buf_text_edit_count(syn->buf)) return;
     for (usize i = 0; i < syn->spots.len; i++) {
         const Spot *spot = &syn->spots.items[i];
         u32 a = MAX(spot->start, start), b = MIN(spot->end, end);
-        if (b > a) highlight_parsed(syn, &spot->parsed, a, b, styles + (a - start));
+        // mutate: ignore (an empty range paints nothing)
+        if (b > a) highlight_parsed(syn, &spot->parsed, &syn->cur, a, b, styles + (a - start));
     }
 }
 
@@ -1101,7 +1190,7 @@ static void indent_in_tree(const Syntax *syn, const Language *lang, const TSTree
     while (ts_query_cursor_next_match(syn->cursor, &m)) {
         TSNode n;
         if (!capture_node(&m, query->cap_indent, &n)) continue;
-        if (!match_passes(query, &m, buf_text(syn->buf))) continue;
+        if (!match_passes(query, &m, buf_text(syn->buf), NULL)) continue;
         u32 s = ts_node_start_byte(n), e = ts_node_end_byte(n);
         // Strictly inside: after the opener and before the closer.
         if (!(s < ctx->offset && ctx->offset < e)) continue;
@@ -1204,9 +1293,10 @@ void syntax_outline(const Syntax *syn, Arena *arena, Outline *out) {
         TSNode item, name;
         if (!capture_node(&m, query->cap_item, &item) || !capture_node(&m, query->cap_name, &name))
             continue;
-        if (!match_passes(query, &m, rope)) continue;
+        if (!match_passes(query, &m, rope, NULL)) continue;
         char buf[NODE_TEXT_MAX];
-        Str text = str_trim(node_text(rope, name, buf));
+        Str text = str_trim(
+            capture_text(rope, &query->patterns[m.pattern_index], query->cap_name, name, buf));
         usize nl = str_find_char(text, '\n');
         if (nl != STR_NPOS) text = str_sub(text, 0, nl);
         if (text.len > 120) text = str_sub(text, 0, 120);
@@ -1276,7 +1366,7 @@ void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out) {
         if (!capture_node(&m, query->cap_item, &item) || !capture_node(&m, query->cap_name, &name))
             continue;
         Str command = query->patterns[m.pattern_index].run_command;
-        if (!command.len || !match_passes(query, &m, rope)) continue;
+        if (!command.len || !match_passes(query, &m, rope, NULL)) continue;
         char buf[NODE_TEXT_MAX];
         Str text = str_trim(node_text(rope, name, buf));
         if (!text.len || text.len > 200 || str_find_char(text, '\n') != STR_NPOS) continue;

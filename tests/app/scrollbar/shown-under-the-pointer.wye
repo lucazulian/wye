@@ -1,0 +1,15 @@
+# The pointer over the edge of a view shows its scroll bar for as long as it stays there.
+settings { "font_size": 14 }
+window 800 300
+project code
+open main.c
+---
+expect scrollbars hidden
+hover scrollbar 1
+expect scrollbars shown
+advance 5000
+expect scrollbars shown
+hover pane 1
+advance 1500
+expect scrollbars hidden
+quit

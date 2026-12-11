@@ -109,6 +109,20 @@ static void query_free(Query *query) {
     *query = (Query){0};
 }
 
+// A small signed integer, as #offset! takes: -99..99.
+static bool small_int(Str s, i32 *out) {
+    bool minus = s.len && s.ptr[0] == '-';
+    Str digits = str_sub(s, minus, s.len);
+    if (!digits.len || digits.len > 2) return false;
+    i32 v = 0;
+    for (usize i = 0; i < digits.len; i++) {
+        if (digits.ptr[i] < '0' || digits.ptr[i] > '9') return false;
+        v = v * 10 + (digits.ptr[i] - '0');
+    }
+    *out = minus ? -v : v;
+    return true;
+}
+
 // Compiles a query and its predicates. Leaves query->q NULL on error.
 static bool query_compile(const Language *lang, Query *query, Str source, const char *what) {
     *query = (Query){0};
@@ -142,6 +156,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
 
     for (u32 p = 0; p < query->pattern_count; p++) {
         PatternInfo *info = &query->patterns[p];
+        info->offset_capture = UINT32_MAX;
         u32 step_count;
         const TSQueryPredicateStep *steps = ts_query_predicates_for_pattern(q, p, &step_count);
         Array(Pred) preds = {0};
@@ -183,6 +198,9 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
                     } else if (str_eq(base, S("any-of?"))) {
                         pred.kind = negate ? PRED_NOT_ANY_OF : PRED_ANY_OF;
                         ok = true;
+                    } else if (str_eq(base, S("defined?")) && nvalues == 1) {
+                        pred.kind = negate ? PRED_NOT_DEFINED : PRED_DEFINED;
+                        ok = true;
                     }
                     if (ok && !pred.with_capture && pred.kind != PRED_MATCH &&
                         pred.kind != PRED_NOT_MATCH) {
@@ -203,6 +221,23 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
                     if (str_eq((Str){k, kl}, S("run.command"))) info->run_command = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("run.results"))) info->run_results = (Str){v, vl};
                     if (str_eq((Str){k, kl}, S("debug.config"))) info->debug_config = (Str){v, vl};
+                }
+                // (#offset! @capture start_row start_col end_row end_col), columns only.
+                if (str_eq(name, S("offset!")) && argc == 6 && ARG_CAP(1) && ARG_STR(2) &&
+                    ARG_STR(3) && ARG_STR(4) && ARG_STR(5)) {
+                    i32 d[4];
+                    bool numbers = true;
+                    for (u32 k = 0; k < 4; k++) {
+                        u32 vl;
+                        const char *v =
+                            ts_query_string_value_for_id(q, steps[s + 2 + k].value_id, &vl);
+                        numbers &= small_int((Str){v, vl}, &d[k]);
+                    }
+                    if (numbers && d[0] == 0 && d[2] == 0) {
+                        info->offset_capture = steps[s + 1].value_id;
+                        info->offset_start = d[1];
+                        info->offset_end = d[3];
+                    }
                 }
                 if (str_eq(name, S("set!")) && argc == 2 && ARG_STR(1)) {
                     u32 kl;
@@ -248,6 +283,7 @@ static void language_free(Language *lang) {
     query_free(&lang->indents);
     query_free(&lang->outline);
     query_free(&lang->runnables);
+    query_free(&lang->locals);
     for (usize i = 0; i < lang->extensions.len; i++) free(lang->extensions.items[i]);
     for (usize i = 0; i < lang->filenames.len; i++) free(lang->filenames.items[i]);
     array_free(&lang->extensions);
@@ -299,6 +335,9 @@ GRAMMAR(cmake)
 GRAMMAR(awk)
 GRAMMAR(latex)
 GRAMMAR(query)
+GRAMMAR(racket)
+GRAMMAR(xml)
+GRAMMAR(dtd)
 #undef GRAMMAR
 #define Q(lang, kind) extern const char k_query_##lang##_##kind[];
 #define QUERIES(lang) Q(lang, highlights) Q(lang, folds) Q(lang, indents) Q(lang, outline)
@@ -346,6 +385,9 @@ Q(tsx, indents)
 Q(tsx, outline)
 QUERIES(latex)
 QUERIES(query)
+QUERIES(racket)
+QUERIES(xml)
+QUERIES(dtd)
 Q(latex, injections)
 Q(elixir, injections)
 Q(cpp, injections)
@@ -388,6 +430,11 @@ static const char *builtin_runnables(const char *name) {
     if (!strcmp(name, "rust")) return k_query_rust_runnables;
     if (!strcmp(name, "go")) return k_query_go_runnables;
     return "";
+}
+// The names a file defines, for the languages whose colors depend on them.
+extern const char k_query_racket_locals[];
+static const char *builtin_locals(const char *name) {
+    return !strcmp(name, "racket") ? k_query_racket_locals : "";
 }
 // Highlight patterns after the language's own: JSX's, for the grammars that have its nodes.
 static const char *builtin_highlights_more(const char *name) {
@@ -452,6 +499,10 @@ static const Builtin k_builtin[] = {
     {"jsonc", tree_sitter_json, "jsonc code-workspace",
      "jsconfig.json devcontainer.json .eslintrc.json .swcrc", "", k_query_json_highlights, "",
      STD(json), UNSET},
+    // JSON Lines: one value per line. JSON's grammar reads a sequence of values; no language
+    // server, since JSON's would flag every value after the first.
+    {"jsonl", tree_sitter_json, "jsonl ndjson", "", "", k_query_json_highlights, "", STD(json),
+     UNSET},
     {"yaml",
      tree_sitter_yaml,
      "yml yaml",
@@ -533,7 +584,8 @@ static const Builtin k_builtin[] = {
     // .psql and .pgsql are PostgreSQL scripts, one of the dialects the grammar reads.
     {"sql", tree_sitter_sql, "sql psql pgsql", "", k_query_sql_upstream_highlights,
      k_query_sql_highlights, "", STD(sql), UNSET},
-    {"markdown", tree_sitter_markdown, "md markdown", "", "", k_query_markdown_highlights,
+    // .livemd is a Livebook notebook: Markdown whose code cells are Elixir blocks.
+    {"markdown", tree_sitter_markdown, "md markdown livemd", "", "", k_query_markdown_highlights,
      k_query_markdown_injections, k_query_markdown_folds, "", k_query_markdown_outline, UNSET},
     {"markdown_inline", tree_sitter_markdown_inline, "", "", "", k_query_markdown_inline_highlights,
      "", "", "", "", UNSET},
@@ -668,6 +720,35 @@ static const Builtin k_builtin[] = {
      "",
      STD(query),
      {.indent_width = 2, .use_tabs = 0}},
+    {"racket",
+     tree_sitter_racket,
+     "rkt rktl rktd scrbl",
+     "",
+     "",
+     k_query_racket_highlights,
+     "",
+     STD(racket),
+     {.indent_width = 2, .use_tabs = 0}},
+    {"xml",
+     tree_sitter_xml,
+     "xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl "
+     "xib storyboard",
+     "pom.xml",
+     "",
+     k_query_xml_highlights,
+     "",
+     STD(xml),
+     {.indent_width = 2, .use_tabs = 0}},
+    // Document type definitions on their own; XML's grammar reads one inside <!DOCTYPE>.
+    {"dtd",
+     tree_sitter_dtd,
+     "dtd ent",
+     "",
+     "",
+     k_query_dtd_highlights,
+     "",
+     STD(dtd),
+     {.indent_width = 2, .use_tabs = 0}},
     // make requires tabs.
     {"makefile",
      tree_sitter_make,
@@ -720,6 +801,7 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
         ok &= query_compile(lang, &lang->outline, str_from_cstr(b->outline), "outline");
         ok &= query_compile(lang, &lang->runnables, str_from_cstr(builtin_runnables(b->name)),
                             "runnables");
+        ok &= query_compile(lang, &lang->locals, str_from_cstr(builtin_locals(b->name)), "locals");
         reg->query_errors += !ok;
         lang->ready = true;
     }
@@ -740,6 +822,8 @@ static const struct {
     {"scss", "//", "/*", "*/"},
     {"less", "//", "/*", "*/"},
     {"html", "", "<!--", "-->"},
+    {"xml", "", "<!--", "-->"},
+    {"dtd", "", "<!--", "-->"},
     {"go", "//", "/*", "*/"},
     {"jsonc", "//", "/*", "*/"},
     {"css", "", "/*", "*/"},
@@ -761,6 +845,7 @@ static const struct {
     {"erlang", "%", "", ""},
     {"clojure", ";", "", ""},
     {"query", ";", "", ""},
+    {"racket", ";", "#|", "|#"},
     {"lua", "--", "--[[", "]]"},
     {"haskell", "--", "{-", "-}"},
     {"lean", "--", "/-", "-/"},
@@ -1016,6 +1101,7 @@ const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Ar
     query_compile(lang, &lang->indents, read_query(arena, q, "indents"), "indents");
     query_compile(lang, &lang->outline, read_query(arena, q, "outline"), "outline");
     query_compile(lang, &lang->runnables, read_query(arena, q, "runnables"), "runnables");
+    query_compile(lang, &lang->locals, read_query(arena, q, "locals"), "locals");
     pthread_mutex_lock(&reg->mutex);
     array_push(&reg->langs, lang);
     pthread_mutex_unlock(&reg->mutex);

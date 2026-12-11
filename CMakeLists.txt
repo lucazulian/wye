@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(wye VERSION 0.9.1 LANGUAGES C)
+project(wye VERSION 0.9.2 LANGUAGES C)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -58,7 +58,7 @@ if(APPLE AND NOT OPENSSL_ROOT_DIR AND NOT DEFINED ENV{OPENSSL_ROOT_DIR})
 endif()
 find_package(OpenSSL 3 REQUIRED)
 
-# --- Headless modules (1-5 in docs/PROMPT.md): never link graphics. ---------
+# --- Headless modules: never link graphics. ---------------------------------
 
 add_library(wye_base STATIC
   src/base/arena.c src/base/array.c src/base/str.c src/base/map.c
@@ -146,10 +146,13 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-scss/src/parser.c third_party/tree-sitter-scss/src/scanner.c
   third_party/tree-sitter-less/src/parser.c third_party/tree-sitter-less/src/scanner.c
   third_party/tree-sitter-html/src/parser.c third_party/tree-sitter-html/src/scanner.c
-  third_party/tree-sitter-query/src/parser.c)
+  third_party/tree-sitter-query/src/parser.c
+  third_party/tree-sitter-racket/src/parser.c third_party/tree-sitter-racket/src/scanner.c
+  third_party/tree-sitter-xml/xml/src/parser.c third_party/tree-sitter-xml/xml/src/scanner.c
+  third_party/tree-sitter-xml/dtd/src/parser.c third_party/tree-sitter-xml/dtd/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
-# Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's and
-# OCaml's two.
+# Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
+# OCaml's two, Racket's, XML's and DTD's (whose shared common/scanner.h looks for them too).
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -161,6 +164,10 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
+foreach(part racket xml/xml xml/dtd)
+  set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
+    PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
+endforeach()
 foreach(part ocaml interface)
   set_source_files_properties(third_party/tree-sitter-ocaml/grammars/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -335,6 +342,19 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_query_folds ${Q}/query/folds.scm
   k_query_query_indents ${Q}/query/indents.scm
   k_query_query_outline ${Q}/query/outline.scm
+  k_query_racket_highlights ${Q}/racket/highlights.scm
+  k_query_racket_folds ${Q}/racket/folds.scm
+  k_query_racket_indents ${Q}/racket/indents.scm
+  k_query_racket_outline ${Q}/racket/outline.scm
+  k_query_racket_locals ${Q}/racket/locals.scm
+  k_query_xml_highlights ${Q}/xml/highlights.scm
+  k_query_xml_folds ${Q}/xml/folds.scm
+  k_query_xml_indents ${Q}/xml/indents.scm
+  k_query_xml_outline ${Q}/xml/outline.scm
+  k_query_dtd_highlights ${Q}/dtd/highlights.scm
+  k_query_dtd_folds ${Q}/dtd/folds.scm
+  k_query_dtd_indents ${Q}/dtd/indents.scm
+  k_query_dtd_outline ${Q}/dtd/outline.scm
   k_query_markdown_highlights ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/highlights.scm
   k_query_markdown_injections ${TP}/tree-sitter-markdown/tree-sitter-markdown/queries/injections.scm
   k_query_markdown_folds ${Q}/markdown/folds.scm
@@ -401,8 +421,8 @@ set(WYE_FAKE_LSP ${CMAKE_BINARY_DIR}/fake_lsp)
 configure_file(tests/data/quill-extension.json ${TEST_EXT_DIR}/extension.json @ONLY)
 configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COPYONLY)
 
-# Headless building blocks of later phases: .gitignore rules (phase 4) and the
-# terminal core (phase 8).
+# Headless building blocks of the workspace: .gitignore rules and the
+# terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
@@ -411,7 +431,7 @@ add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
-# Collaboration (phase 11): a buffer shared over a socket, and what the
+# Collaboration: a buffer shared over a socket, and what the
 # network needs around it.
 add_library(wye_collab STATIC src/collab/share.c
   src/collab/net.c src/collab/crypto.c src/collab/relay.c src/collab/session.c
@@ -427,28 +447,28 @@ target_link_libraries(wye-host PRIVATE wye_collab)
 add_executable(collab_soak tests/collab_soak.c)
 target_link_libraries(collab_soak PRIVATE wye_collab)
 
-# The debug adapter client (phase 10).
+# The debug adapter client.
 add_library(wye_debug STATIC
   src/debug/dap.c src/debug/dap_config.c)
 target_link_libraries(wye_debug PUBLIC wye_language)
 
-# The HTTP client and child processes with pipes (phase 12, moved out of wye_ai in phase 15 so
+# The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
 add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
-# Model providers, tools, MCP, the agent loop and ACP (phase 12).
+# Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c
   src/ai/rules.c src/ai/thread_file.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
-# The WebAssembly interpreter and the extension loader (phase 13).
+# The WebAssembly interpreter and the extension loader.
 add_library(wye_ext STATIC
   src/ext/wasm.c src/ext/extension.c src/ext/registry.c)
 target_link_libraries(wye_ext PUBLIC wye_language wye_workspace)
 
-# Edit predictions from a local model (phase 12a).
+# Edit predictions from a local model.
 add_library(wye_predict STATIC
   src/predict/history.c src/predict/prompt.c src/predict/predict.c src/predict/models.c
   src/predict/server.c)
@@ -461,21 +481,21 @@ add_library(wye_voice STATIC
   src/voice/server.c)
 target_link_libraries(wye_voice PUBLIC wye_predict)
 
-# Data sources (phase 14): the PostgreSQL protocol, connections, the catalog and the SQL
+# Data sources: the PostgreSQL protocol, connections, the catalog and the SQL
 # tokenizer the safety rules go by. Over base and platform only.
 add_library(wye_db STATIC
   src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
   src/db/export.c src/db/edit.c)
 target_link_libraries(wye_db PUBLIC wye_os)
 
-# Containers (phase 15): where Docker listens, the Engine API, the model of the machine, the
+# Containers: where Docker listens, the Engine API, the model of the machine, the
 # topology of Compose projects and the layout of the graph. Over the HTTP client only.
 add_library(wye_docker STATIC
   src/docker/endpoint.c src/docker/model.c src/docker/topology.c src/docker/layout.c
   src/docker/engine.c)
 target_link_libraries(wye_docker PUBLIC wye_net)
 
-# Everything of phases 10 to 15 that runs without a window.
+# The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
   wye_docker wye_voice)
@@ -498,7 +518,7 @@ target_link_libraries(fake_dap PRIVATE wye_language)
 add_executable(dap_check tests/dap_check.c)
 target_link_libraries(dap_check PRIVATE wye_debug)
 
-# The same for phase 12: a scripted model, MCP server and external agent.
+# The same for the agent: a scripted model, MCP server and external agent.
 add_executable(fake_model tests/fake_model.c)
 target_link_libraries(fake_model PRIVATE wye_base)
 add_executable(fake_mcp tests/fake_mcp.c)
@@ -524,7 +544,7 @@ target_link_libraries(fake_docker PRIVATE wye_net)
 add_executable(fake_remote tests/fake_remote.c)
 target_link_libraries(fake_remote PRIVATE wye_base)
 
-# `make docker`: phase 15 against the real daemon, on a throwaway Compose project.
+# `make docker`: the Containers engine against the real daemon, on a throwaway Compose project.
 add_executable(docker_check tests/docker_check.c)
 target_link_libraries(docker_check PRIVATE wye_docker)
 
@@ -533,7 +553,7 @@ target_link_libraries(docker_check PRIVATE wye_docker)
 add_executable(predict_check tests/predict_check.c)
 target_link_libraries(predict_check PRIVATE wye_predict)
 
-# `make pg`: phase 14 against a real PostgreSQL started for the run.
+# `make pg`: data sources against a real PostgreSQL started for the run.
 add_executable(pg_check tests/pg_check.c)
 target_link_libraries(pg_check PRIVATE wye_db)
 
@@ -723,7 +743,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c

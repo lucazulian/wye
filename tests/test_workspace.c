@@ -367,6 +367,38 @@ TEST(config_telemetry_settings) {
     arena_free(a);
 }
 
+TEST(config_zen_mode_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    // Zen mode does not take the full screen: the window stays where it is unless asked.
+    CHECK(s.zen.hide_tab_bar && s.zen.hide_status_bar && s.zen.hide_line_numbers);
+    CHECK(s.zen.center_layout && !s.zen.full_screen);
+    CHECK_EQ(s.zen.max_width, 100);
+    CHECK(settings_load(&s,
+                        S("{\"zen_mode\": {\"hide_tab_bar\": false, \"hide_status_bar\": false, "
+                          "\"hide_line_numbers\": false, \"center_layout\": false, "
+                          "\"max_width\": 80, \"full_screen\": true}}"),
+                        a, &err));
+    CHECK(!s.zen.hide_tab_bar && !s.zen.hide_status_bar && !s.zen.hide_line_numbers);
+    CHECK(!s.zen.center_layout && s.zen.full_screen);
+    CHECK_EQ(s.zen.max_width, 80);
+    CHECK(settings_load(&s, S("{\"zen_mode\": {\"max_width\": 3}}"), a, &err));
+    CHECK_EQ(s.zen.max_width, ZEN_MAX_WIDTH_MIN); // clamped
+    CHECK(settings_load(&s, S("{\"zen_mode\": {\"max_width\": 100000}}"), a, &err));
+    CHECK_EQ(s.zen.max_width, ZEN_MAX_WIDTH_MAX);
+    CHECK(settings_load(&s, S("{\"zen_mode\": {\"max_width\": \"wide\", \"full_screen\": 1}}"), a,
+                        &err));
+    CHECK_EQ(s.zen.max_width, ZEN_MAX_WIDTH_MAX); // a value of the wrong type is ignored
+    CHECK(s.zen.full_screen);
+    CHECK(settings_load(&s, S("{\"zen_mode\": true}"), a, &err)); // not an object: ignored
+    CHECK(s.zen.full_screen && !s.zen.center_layout);
+    CHECK(settings_load(&s, S("{\"font_size\": 13}"), a, &err)); // none: kept
+    CHECK(s.zen.full_screen && !s.zen.center_layout);
+    arena_free(a);
+}
+
 TEST(config_local_history_settings) {
     Arena *a = arena_new(0);
     Settings s;
@@ -527,7 +559,7 @@ TEST(config_keystrokes_settings) {
 TEST(config_settings_example_parses) {
     Arena *a = arena_new(0);
     Str json, err = {0};
-    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/documentation/settings.example.jsonc", &json));
     Settings s;
     settings_default(&s);
     CHECK(settings_load(&s, json, a, &err));
@@ -816,8 +848,10 @@ TEST(config_settings_gutter_scroll) {
                           " \"tabs\": {\"close_position\": \"middle\"},"
                           " \"terminal\": {\"cursor_shape\": \"star\"}}"),
                         a, &err));
-    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.git_gutter && !s.scrollbar_git_diff);
+    CHECK(s.scrollbar_show == SCROLLBAR_ALWAYS && s.git_gutter && !s.scrollbar_git_diff);
     CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_MARGIN);
+    CHECK(settings_load(&s, S("{\"scrollbar\": {\"show\": \"system\"}}"), a, &err));
+    CHECK(s.scrollbar_show == SCROLLBAR_AUTO);
     CHECK(s.tab_close_position == TAB_CLOSE_LEFT && s.terminal_cursor == TERM_CURSOR_HOLLOW);
     arena_free(a);
 }
@@ -1350,7 +1384,7 @@ static Str settings_text(Arena *a, const Settings *s) {
 TEST(config_settings_write_reads_back_the_example) {
     Arena *a = arena_new(0);
     Str json, err = {0};
-    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/documentation/settings.example.jsonc", &json));
     Settings first, second;
     settings_default(&first);
     CHECK(settings_load(&first, json, a, &err));
@@ -1365,7 +1399,7 @@ TEST(config_settings_write_reads_back_the_example) {
 TEST(config_settings_write_defaults_put_everything_back) {
     Arena *a = arena_new(0);
     Str json, err = {0};
-    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/documentation/settings.example.jsonc", &json));
     Settings d, s;
     settings_default(&d);
     settings_default(&s);
@@ -1425,7 +1459,7 @@ static bool keys_present(Arena *a, const JsonValue *want, const JsonValue *have,
 TEST(config_settings_write_has_every_key_of_the_example) {
     Arena *a = arena_new(0);
     Str json, err = {0};
-    CHECK(os_read_file(a, WYE_SOURCE_DIR "/docs/settings.example.jsonc", &json));
+    CHECK(os_read_file(a, WYE_SOURCE_DIR "/documentation/settings.example.jsonc", &json));
     JsonValue *example = json_parse(a, json, &err);
     Settings d;
     settings_default(&d);

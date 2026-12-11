@@ -32,22 +32,26 @@
 #define OS_ELP "macos"
 #define OS_TRIPLE "apple-darwin"
 #define OS_NODE "darwin"
+#define OS_LEMMINX "osx"
 #else
 #define OS_CLANGD "linux"
 #define OS_ELP "linux"
 #define OS_TRIPLE "unknown-linux-gnu"
 #define OS_NODE "linux"
+#define OS_LEMMINX "linux"
 #endif
 #if defined(__aarch64__) || defined(__arm64__)
 #define ARCH "aarch64"
 #define ARCH_NODE "arm64"
 #define ARCH_CLOJURE "aarch64"
 #define ARCH_GO "arm64"
+#define ARCH_LEMMINX "aarch_64"
 #else
 #define ARCH "x86_64"
 #define ARCH_NODE "x64"
 #define ARCH_CLOJURE "amd64"
 #define ARCH_GO "amd64"
+#define ARCH_LEMMINX "x86_64"
 #endif
 
 typedef enum Source {
@@ -169,6 +173,15 @@ static const Recipe k_recipes[] = {
      .prefix = "clojure-lsp-native-" OS_ELP "-" ARCH_CLOJURE,
      .suffix = ".zip",
      .entry = "clojure-lsp"},
+    // LemMinX, Red Hat's XML server, built as one native program per
+    // system and attached to that extension's releases. It has no --version.
+    {.name = "lemminx",
+     .program = "lemminx",
+     .args = "",
+     .repo = "redhat-developer/vscode-xml",
+     .prefix = "lemminx-" OS_LEMMINX "-" ARCH_LEMMINX,
+     .suffix = ".zip",
+     .entry = "lemminx-" OS_LEMMINX "-" ARCH_LEMMINX},
     // Each must match the compiler in use, so the language's own tools install it.
     {.name = "haskell-language-server",
      .program = "haskell-language-server-wrapper",
@@ -197,6 +210,13 @@ static const Recipe k_recipes[] = {
      .check = "--no-echo -e library(languageserver)",
      .source = FROM_TOOLCHAIN,
      .how = "in R, run install.packages(\"languageserver\")"},
+    // Fails when the package is not installed, and prints where it is otherwise.
+    {.name = "racket-langserver",
+     .program = "racket",
+     .args = "-l racket-langserver",
+     .check = "-e (collection-file-path\"main.rkt\"\"racket-langserver\")",
+     .source = FROM_TOOLCHAIN,
+     .how = "install Racket, then run \"raco pkg install racket-langserver\""},
     {.name = "roc_language_server",
      .program = "roc_language_server",
      .args = "",

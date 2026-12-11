@@ -21,7 +21,7 @@
 
 #define SESSION_PROTOCOL 1
 #define SESSION_HOST_REPLICA 1
-#define SESSION_FIRST_GUEST 16 // replicas below are left to what came before phase 11
+#define SESSION_FIRST_GUEST 16 // replicas below are left to collab/share
 #define SESSION_MAX_FILES 100000
 #define SESSION_MAX_PATH 2048
 #define SESSION_NAME_MAX 64

@@ -264,7 +264,8 @@ should be monospaced: a cell is as wide as its space. `cursor_shape` is the curs
 until the program in the terminal asks for one (vi and shells often do); unfocused, the cursor
 is always an outline. `max_scroll_history_lines` is how many lines a terminal keeps above its
 screen; it applies to terminals opened after the change, and 0 keeps none. `scrollbar.show:
-"never"` hides the scroll bar shown while scrolled back. Where the panel goes is set with
+"never"` hides the scroll bar shown while scrolled back; with `"auto"` it shows while the terminal
+scrolls or the pointer is over its edge, then fades. Where the panel goes is set with
 `panel_positions` (see [settings.md](settings.md) for the other panels). The colors are the
 theme's `terminal_background`, `terminal_foreground` and the sixteen `terminal_ansi_*` colors
 (see [Themes](themes.md)).
@@ -297,6 +298,6 @@ theme's `terminal_background`, `terminal_foreground` and the sixteen `terminal_a
 
 - Lines are not laid out again when the terminal's width changes.
 - Icons of Nerd Fonts show as boxes unless such a font is set.
-- No images in the terminal, and no search in the scrollback.
+- No images in the terminal.
 - Closing Wye ends what runs in its terminals.
 - Tasks have no variables of their own (such as `${file}`); use the `WYE_` environment variables.

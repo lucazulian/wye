@@ -107,6 +107,8 @@ void status_bar_draw(App *app) {
     FontMetrics m = fontset_metrics(app->status_fonts);
     RectF s = app->status_rect;
     app->status_count = 0;
+    // Hidden by the settings or by zen mode: no icons hanging at the window's bottom edge.
+    if (s.h <= 0) return;
     gfx_rect(r, s, g_theme.status_bar);
     gfx_rect(r, (RectF){s.x, s.y, s.w, MAX(1, px(app, 1))}, g_theme.status_bar_border);
     ArenaMark scratch = scratch_begin(NULL);
@@ -196,6 +198,10 @@ void status_bar_draw(App *app) {
         right -= px(app, 28);
         icon_item(app, right, UI_TERMINAL, app->dock_visible ? on : plain, "toggle-terminal",
                   "Terminal Panel");
+    }
+    if (right - px(app, 28) > min_x) {
+        right -= px(app, 28);
+        icon_item(app, right, UI_ZEN, app->zen.on ? on : plain, "toggle-zen-mode", "Zen Mode");
     }
     right = predict_item(app, right, min_x + px(app, 120));
     right = voice_item(app, right, min_x + px(app, 120));
@@ -312,6 +318,7 @@ void status_bar_click(App *app, f32 x, f32 y) {
 
 // Redraws when the pointer enters, leaves or moves along the bar.
 void status_bar_mouse_move(App *app, f32 x, f32 y) {
+    zen_mouse_move(app, x, y);
     bool over = rect_contains(app->status_rect, x, y);
     if (over || app->status_hover) app->dirty = true;
     app->status_hover = over;

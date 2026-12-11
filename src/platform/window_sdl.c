@@ -26,6 +26,9 @@ struct Window {
     MouseCursor cursor;
     bool hidden;
     SDL_AudioStream *audio; // the microphone, while voice input records
+    WindowRedraw live_redraw; // see window_set_live_redraw
+    void *live_redraw_user;
+    bool in_live_redraw;
 };
 
 static u32 g_action_event;
@@ -177,6 +180,27 @@ Window *window_open(WindowOptions opt) {
     return w;
 }
 
+// While the person drags the window's edge the system runs a loop of its own,
+// and the application's does not get to draw until the button is released. SDL
+// sends an expose event with data1 1 from inside that loop, on the main thread,
+// to the event watches, which may draw there.
+static bool SDLCALL live_resize_watch(void *userdata, SDL_Event *e) {
+    Window *w = userdata;
+    if (e->type != SDL_EVENT_WINDOW_EXPOSED || e->window.data1 != 1) return true;
+    if (!w->live_redraw || w->in_live_redraw) return true;
+    w->in_live_redraw = true;
+    w->live_redraw(w->live_redraw_user);
+    w->in_live_redraw = false;
+    return true;
+}
+
+void window_set_live_redraw(Window *w, WindowRedraw redraw, void *user) {
+    if (!w->live_redraw && redraw) SDL_AddEventWatch(live_resize_watch, w);
+    if (w->live_redraw && !redraw) SDL_RemoveEventWatch(live_resize_watch, w);
+    w->live_redraw = redraw;
+    w->live_redraw_user = user;
+}
+
 void window_close(Window *w) {
     if (!w) return;
     free(g_clipboard);
@@ -186,6 +210,7 @@ void window_close(Window *w) {
 #ifdef __APPLE__
     SDL_RemoveEventWatch(wheel_watch, NULL);
 #endif
+    if (w->live_redraw) SDL_RemoveEventWatch(live_resize_watch, w);
     window_audio_close(w);
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
         if (w->cursors[i]) SDL_DestroyCursor(w->cursors[i]);
@@ -231,6 +256,8 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
         ev->kind = EV_RESIZE;
         return true;
     case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_FOCUS_GAINED: // what shows only in a focused window, scroll bars
+    case SDL_EVENT_WINDOW_FOCUS_LOST:
         ev->kind = EV_REDRAW;
         return true;
     case SDL_EVENT_SYSTEM_THEME_CHANGED:
@@ -399,6 +426,14 @@ void window_set_title(Window *w, const char *title) {
 void window_show(Window *w) {
     SDL_ShowWindow(w->sdl);
     SDL_RaiseWindow(w->sdl);
+}
+
+bool window_fullscreen(Window *w) {
+    return (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_FULLSCREEN) != 0;
+}
+
+void window_set_fullscreen(Window *w, bool on) {
+    SDL_SetWindowFullscreen(w->sdl, on);
 }
 
 // Runs on SDL's timer thread: forward to the event queue.

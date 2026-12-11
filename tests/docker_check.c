@@ -1,5 +1,6 @@
-// `make docker`: phase 15 against the real Docker daemon. The Makefile brings up the Compose
-// project of tests/docker/compose.yml as wye-docker-check, runs this, and takes it down.
+// `make docker`: the Containers engine against the real Docker daemon. The Makefile brings up
+// the Compose project of tests/docker/compose.yml as wye-docker-check, runs this, and takes it
+// down.
 //
 //   docker_check PROJECT
 //

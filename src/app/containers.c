@@ -1,4 +1,4 @@
-// The Containers tab (phase 15): the Docker containers of the machine drawn as a graph, one
+// The Containers tab: the Docker containers of the machine drawn as a graph, one
 // tinted box per Compose project, one card per container, and the links between them coloured
 // by the kind of service they lead to. The canvas pans and zooms; what is drawn depends on the
 // zoom (levels of detail), and only what is in the pane is drawn at all, so a machine of two

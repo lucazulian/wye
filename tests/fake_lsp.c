@@ -163,6 +163,8 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
         json_begin_object(&w);
         json_key(&w, "root");
         json_write_value(&w, json_get(params, "rootUri"));
+        json_key(&w, "path");
+        json_write_value(&w, json_get(params, "rootPath"));
         json_key(&w, "folders");
         json_write_value(&w, json_get(params, "workspaceFolders"));
         json_end_object(&w);

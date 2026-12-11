@@ -71,6 +71,11 @@ void settings_default(Settings *s) {
     s->tree_indent_guides = true;
     s->tree_auto_fold = true;
     keycast_settings_default(&s->keystrokes);
+    s->zen = (ZenSettings){.hide_tab_bar = true,
+                           .hide_status_bar = true,
+                           .hide_line_numbers = true,
+                           .center_layout = true,
+                           .max_width = 100};
     copy_str(s->review.base, sizeof s->review.base, S("head"));
     s->review.context = 3;
     s->review.word_diff = true;
@@ -205,6 +210,18 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
     const JsonValue *font = json_get(v, "font");
     if (font && font->type == JSON_STRING) copy_str(k->font, sizeof k->font, font->string);
+}
+
+// "zen_mode": { "hide_tab_bar": true, "center_layout": true, "max_width": 100, ... }
+static void read_zen(const JsonValue *v, ZenSettings *z) {
+    if (!v || v->type != JSON_OBJECT) return;
+    z->hide_tab_bar = json_bool(json_get(v, "hide_tab_bar"), z->hide_tab_bar);
+    z->hide_status_bar = json_bool(json_get(v, "hide_status_bar"), z->hide_status_bar);
+    z->hide_line_numbers = json_bool(json_get(v, "hide_line_numbers"), z->hide_line_numbers);
+    z->center_layout = json_bool(json_get(v, "center_layout"), z->center_layout);
+    z->max_width = (u32)CLAMP(json_int(json_get(v, "max_width"), z->max_width), ZEN_MAX_WIDTH_MIN,
+                              ZEN_MAX_WIDTH_MAX);
+    z->full_screen = json_bool(json_get(v, "full_screen"), z->full_screen);
 }
 
 // "local_history": false, or { "enabled": true, "max_age_days": 30, "keep_undo": true, ... }
@@ -360,13 +377,13 @@ static void read_areas(const JsonValue *root, Settings *s) {
         static const char *const git_gutter[] = {"hide", "tracked_files"};
         s->git_gutter = pick(json_get(git, "git_gutter"), git_gutter, 2, s->git_gutter) != 0;
     }
-    // "scrollbar": { "show": "auto" or "never", "git_diff": true }; Zed's "always" and "system"
-    // are "auto".
+    // "scrollbar": { "show": "auto", "always" or "never", "git_diff": true }; "system" is
+    // "auto".
     const JsonValue *scrollbar = json_get(root, "scrollbar");
     if (scrollbar && scrollbar->type == JSON_OBJECT) {
         static const char *const show[] = {"auto", "never", "always", "system"};
         u8 v = pick(json_get(scrollbar, "show"), show, 4, s->scrollbar_show);
-        s->scrollbar_show = v == SCROLLBAR_NEVER ? SCROLLBAR_NEVER : SCROLLBAR_AUTO;
+        s->scrollbar_show = v == 3 ? SCROLLBAR_AUTO : v;
         s->scrollbar_git_diff = json_bool(json_get(scrollbar, "git_diff"), s->scrollbar_git_diff);
     }
     s->relative_line_numbers =
@@ -504,6 +521,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         copy_str(s->icon_theme, sizeof s->icon_theme, icon_theme->string);
     s->tree_indent_guides = json_bool(json_get(root, "tree_indent_guides"), s->tree_indent_guides);
     read_keystrokes(json_get(root, "keystrokes"), &s->keystrokes);
+    read_zen(json_get(root, "zen_mode"), &s->zen);
     read_spell(json_get(root, "spell_check"), &s->spell);
     const JsonValue *registry = json_get(root, "extension_registry");
     if (registry && registry->type == JSON_STRING &&
@@ -725,10 +743,10 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_u32(w, "horizontal_scroll_margin", s->horizontal_scroll_margin);
     static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
     key_name(w, "scroll_beyond_last_line", beyond, 3, s->scroll_beyond_last_line);
-    static const char *const scrollbar[] = {"auto", "never"};
+    static const char *const scrollbar[] = {"auto", "never", "always"};
     json_key(w, "scrollbar");
     json_begin_object(w);
-    key_name(w, "show", scrollbar, 2, s->scrollbar_show);
+    key_name(w, "show", scrollbar, 3, s->scrollbar_show);
     key_bool(w, "git_diff", s->scrollbar_git_diff);
     json_end_object(w);
     static const char *const highlight[] = {"none", "gutter", "line", "all"};
@@ -872,6 +890,18 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "mouse_clicks", k->mouse);
     key_color(w, "background", k->background);
     key_color(w, "text", k->text);
+    json_end_object(w);
+
+    // Zen mode
+    const ZenSettings *z = &s->zen;
+    json_key(w, "zen_mode");
+    json_begin_object(w);
+    key_bool(w, "hide_tab_bar", z->hide_tab_bar);
+    key_bool(w, "hide_status_bar", z->hide_status_bar);
+    key_bool(w, "hide_line_numbers", z->hide_line_numbers);
+    key_bool(w, "center_layout", z->center_layout);
+    key_u32(w, "max_width", z->max_width);
+    key_bool(w, "full_screen", z->full_screen);
     json_end_object(w);
 
     // Theme: a name, or the object of a mode.

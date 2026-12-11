@@ -58,8 +58,9 @@ typedef enum ScrollBeyond {
     SCROLL_BEYOND_MARGIN,   // "vertical_scroll_margin" lines past the bottom
 } ScrollBeyond;
 
-// When the scroll bars of editors and terminals show ("scrollbar": { "show" }).
-typedef enum ScrollbarShow { SCROLLBAR_AUTO, SCROLLBAR_NEVER } ScrollbarShow;
+// When the scroll bars of editors and terminals show ("scrollbar": { "show" }): "auto" only in
+// the active tab of a focused window, "always" in every pane whatever has the focus.
+typedef enum ScrollbarShow { SCROLLBAR_AUTO, SCROLLBAR_NEVER, SCROLLBAR_ALWAYS } ScrollbarShow;
 
 // Which theme "theme" picks: one by name, or one of two by the light or dark mode.
 typedef enum ThemeMode {
@@ -137,7 +138,7 @@ typedef struct TelemetrySettings {
     bool status_bar;  // its button beside the CPU meter, while either is on
 } TelemetrySettings;
 
-// "containers": the Containers tab (phase 15).
+// "containers": the Containers tab.
 typedef enum ContainerActions {
     CONTAINER_ACTIONS_ALL,     // every container may be changed
     CONTAINER_ACTIONS_PROJECT, // those whose Compose working directory is inside the project
@@ -182,6 +183,19 @@ typedef struct SpellSettings {
     char dictionaries[SPELL_DICTIONARIES_MAX][512];
     u32 dictionary_count;
 } SpellSettings;
+
+// "zen_mode": what zen mode (toggle-zen-mode) takes away from the window while it is on. The
+// docks and the terminal are always hidden, and come back as they were when it ends.
+#define ZEN_MAX_WIDTH_MIN 40
+#define ZEN_MAX_WIDTH_MAX 400
+typedef struct ZenSettings {
+    bool hide_tab_bar;
+    bool hide_status_bar;   // it comes back over the text while the pointer is at the bottom
+    bool hide_line_numbers; // the gutter's other marks too: changes, folds, runnables
+    bool center_layout;     // the text in a column in the middle of the window
+    u32 max_width;          // columns of that column, ZEN_MAX_WIDTH_MIN to ZEN_MAX_WIDTH_MAX
+    bool full_screen;       // the window goes full screen, and back when it ends
+} ZenSettings;
 
 // "large_files": { "background_kb", "plain_kb", "read_only_kb" }. A file at least that many KB
 // is read on the thread pool while its tab shows how far it got; has no syntax tree, so no
@@ -290,6 +304,7 @@ typedef struct Settings {
     bool tree_indent_guides;    // a vertical line under each open folder of the file tree
     bool tree_auto_fold;        // a folder whose only entry is a folder shares its row
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
+    ZenSettings zen;            // what zen mode takes away ("zen_mode")
     ReviewSettings review;
     TelemetrySettings telemetry;
     ContainersSettings containers;

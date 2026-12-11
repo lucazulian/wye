@@ -1,4 +1,4 @@
-// Phase 14's exit criterion against a real PostgreSQL, as far as a machine can take it:
+// Data sources against a real PostgreSQL, as far as a machine can take it:
 // `make pg`. Not in CI: it needs initdb, pg_ctl and postgres on the PATH (Homebrew's
 // postgresql@16 or later, or the PostgreSQL.app's bin folder).
 //

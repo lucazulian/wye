@@ -1,5 +1,5 @@
 // wye_app_test: runs the application tests, tests/app/<area>/<name>.wye
-// (docs/TESTING_PROMPT.md, T3; documentation/testing.md).
+// (documentation/testing.md).
 //
 //   wye_app_test --wye PATH --tests DIR --work DIR [--jobs N] [--timeout S]
 //                [--tag TAG]... [--all] [FILTER...]

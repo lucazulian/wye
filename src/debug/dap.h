@@ -1,4 +1,4 @@
-// debug/dap: the Debug Adapter Protocol client (phase 10). Headless.
+// debug/dap: the Debug Adapter Protocol client. Headless.
 //
 // One DapSession lives as long as the project is open. It keeps what outlasts
 // a run (breakpoints, watches) and, while an adapter runs as a child process,

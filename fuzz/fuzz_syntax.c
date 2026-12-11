@@ -1,5 +1,6 @@
-// Random edits to C and Markdown buffers: the incrementally maintained tree
-// must equal a fresh parse, and highlighting must stay inside its buffer.
+// Random edits to C, Markdown, Racket, XML and DTD buffers: the incrementally maintained
+// tree must equal a fresh parse, and highlighting must stay inside its buffer. Racket's,
+// XML's and DTD's grammars have external scanners of their own, also fed hostile text here.
 #include "language/language.h"
 
 #include <stdlib.h>
@@ -23,14 +24,32 @@ static const char *k_bits[] = {"int x;\n",
                                "\xE2\x82\xAC",
                                "- item\n",
                                "if (x) {\n}\n",
-                               "[l](u)"};
+                               "[l](u)",
+                               "#lang racket\n",
+                               "(define (f x) x)\n",
+                               "#|",
+                               "|#",
+                               "#<<END\n",
+                               "<a b=\"c\">",
+                               "</a>",
+                               "<![CDATA[",
+                               "]]>",
+                               "<!DOCTYPE d [<!ENTITY e \"v\">]>",
+                               "&e;",
+                               "<!ELEMENT a (#PCDATA|b)*>\n",
+                               "<!ATTLIST a id ID #REQUIRED>\n",
+                               "<![INCLUDE[",
+                               "(define-syntax-rule (m x) x)\n",
+                               "(m 1)\n"};
+static const char *k_languages[] = {"markdown", "c", "racket", "xml", "dtd"};
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     static LanguageRegistry *reg;
     if (!reg) reg = registry_new(true);
     if (size < 2) return 0;
-    const Language *lang = registry_find(reg, data[0] & 1 ? S("c") : S("markdown"));
+    const Language *lang =
+        registry_find(reg, str_from_cstr(k_languages[data[0] % ARRAY_LEN(k_languages)]));
     Buffer *buf = buf_new(1, S("int main(void) {\n    return 0;\n}\n"));
     Syntax *syn = syntax_new(buf, reg, lang, NULL);
     for (usize i = 1; i + 2 < size; i += 3) {

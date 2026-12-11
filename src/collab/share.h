@@ -1,6 +1,6 @@
 // collab/share: one buffer shared between two Wye processes on the same
 // machine, over a Unix socket. No server, no encryption, no reconnection:
-// it exercises the CRDT between real processes ahead of phase 11.
+// it exercises the CRDT between real processes, without a network.
 #ifndef WYE_SHARE_H
 #define WYE_SHARE_H
 

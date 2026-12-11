@@ -424,6 +424,22 @@ static u8 token_style(Str type) {
     return SYN_none;
 }
 
+void lsp_paint_tokens(const LspToken *tokens, u32 count, u32 start, u32 end, u8 *styles) {
+    u32 lo = 0, hi = count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (tokens[mid].end <= start)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    for (; lo < count && tokens[lo].start < end; lo++) {
+        u32 a = MAX(tokens[lo].start, start), b = MIN(tokens[lo].end, end);
+        for (u32 i = a; i < b; i++)
+            if (styles[i - start] != SYN_keyword) styles[i - start] = tokens[lo].style;
+    }
+}
+
 u32 lsp_parse_tokens(const LspReply *reply, Arena *arena, LspToken **out) {
     const JsonValue *data = as_array(json_get(reply->result, "data"));
     const JsonValue *types = as_array(

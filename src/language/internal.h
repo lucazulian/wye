@@ -14,6 +14,10 @@ typedef enum PredKind {
     PRED_NOT_MATCH,
     PRED_ANY_OF,
     PRED_NOT_ANY_OF,
+    // (#defined? @x "macro"): the text is a name the file defines as a macro, by its locals
+    // query's @definition.macro captures.
+    PRED_DEFINED,
+    PRED_NOT_DEFINED,
 } PredKind;
 
 // One #predicate? of a query pattern, checked against a match.
@@ -35,6 +39,10 @@ typedef struct PatternInfo {
     Str run_command;         // runnables: (#set! run.command "make {name}")
     Str run_results;         // (#set! run.results "junit"): what the run reports, and how
     Str debug_config;        // (#set! debug.config "{...}"): a debug configuration, as JSON
+    // (#offset! @capture 0 1 0 -1): the capture's text moved by bytes at both ends, as
+    // the outline's name without its quotes. Rows must be 0; UINT32_MAX: none.
+    u32 offset_capture;
+    i32 offset_start, offset_end;
 } PatternInfo;
 
 #define STYLE_IGNORED 0xFF
@@ -54,6 +62,7 @@ struct Language {
     char name[32];
     const TSLanguage *ts; // NULL: settings only
     Query highlights, injections, folds, indents, outline, runnables;
+    Query locals; // @definition.KIND: names the file defines, for (#defined? @x "KIND")
     LanguageSettings settings;
     Words extensions;
     Words filenames;

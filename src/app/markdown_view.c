@@ -784,12 +784,14 @@ void markdown_draw(App *app, Tab *t, RectF area) {
         }
     }
     f64 max = max_scroll(t);
-    if (max > 0) {
+    f32 alpha = app_scrollbar_alpha(app, t);
+    if (max > 0 && alpha > 0) {
         f32 thumb = MAX(px(app, 24), area.h * area.h / v->height), w = px(app, 8);
+        Color c = color_alpha(g_theme.scrollbar, alpha);
         gfx_rect_styled(r,
                         (RectF){area.x + area.w - w - px(app, 3),
                                 area.y + (area.h - thumb) * (f32)(v->scroll / max), w, thumb},
-                        g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
+                        c, w * 0.5f, 0, c);
     }
 }
 

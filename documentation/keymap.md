@@ -296,6 +296,8 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-n` | `new-file` |  |
 | `cmd-shift-n` | `new-window` |  |
 | `ctrl-alt-cmd-k` | `toggle-keystrokes` |  |
+| `ctrl-cmd-z` | `toggle-zen-mode` | macOS only |
+| `alt-shift-cmd-z` | `toggle-zen-mode` | not on macOS |
 | `cmd-o` | `open-file` |  |
 | `alt-cmd-o` | `open-folder` |  |
 | `ctrl-r` | `open-recent` |  |

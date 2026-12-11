@@ -73,6 +73,11 @@ void gfx_end(Renderer *r);
 // vsync is on. With OpenGL the window does both in window_swap, and this does
 // nothing. Call both, this one first.
 void gfx_present(Renderer *r);
+// gfx_present for a frame drawn while the person drags the window's edge: the frame reaches
+// the display together with the window's new size, so the two never show out of step. Slower
+// than gfx_present (it waits for the GPU to take the frame), so only for those frames. With
+// OpenGL, the same as gfx_present.
+void gfx_present_resizing(Renderer *r);
 
 // Blocks until the GPU has finished everything submitted (for honest timings).
 void gfx_finish(Renderer *r);

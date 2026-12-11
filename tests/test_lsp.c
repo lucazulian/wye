@@ -249,6 +249,34 @@ static void on_tokens(void *user, u64 tag, LspReply *reply) {
     scratch_end(scratch);
 }
 
+// A server's colors go over the grammar's, except where the grammar found a keyword: a
+// Racket macro the file defines is a keyword, which racket-langserver calls a variable.
+TEST(lsp_tokens_leave_keywords) {
+    // "(swap! x y)": the grammar says keyword, function arguments; the server says variable.
+    u8 styles[11] = {SYN_punctuation, SYN_keyword, SYN_keyword,    SYN_keyword,
+                     SYN_keyword,     SYN_keyword, SYN_none,       SYN_none,
+                     SYN_none,        SYN_none,    SYN_punctuation};
+    LspToken tokens[] = {{1, 6, SYN_variable}, {7, 8, SYN_variable}, {9, 10, SYN_function}};
+    lsp_paint_tokens(tokens, ARRAY_LEN(tokens), 0, 11, styles);
+    for (u32 i = 1; i < 6; i++) CHECK_EQ(styles[i], SYN_keyword);
+    CHECK_EQ(styles[7], SYN_variable);
+    CHECK_EQ(styles[8], SYN_none);
+    CHECK_EQ(styles[9], SYN_function);
+    CHECK_EQ(styles[10], SYN_punctuation);
+    // A window that starts inside a token, and one that ends inside another.
+    u8 part[3] = {SYN_none, SYN_keyword, SYN_none};
+    lsp_paint_tokens(tokens, ARRAY_LEN(tokens), 7, 10, part); // "x y"
+    CHECK_EQ(part[0], SYN_variable);
+    CHECK_EQ(part[1], SYN_keyword);
+    CHECK_EQ(part[2], SYN_function);
+    u8 one[2] = {SYN_none, SYN_none};
+    lsp_paint_tokens(tokens, ARRAY_LEN(tokens), 8, 10, one);
+    CHECK_EQ(one[0], SYN_none);
+    CHECK_EQ(one[1], SYN_function);
+    lsp_paint_tokens(NULL, 0, 0, 2, one); // no tokens: nothing changes
+    CHECK_EQ(one[1], SYN_function);
+}
+
 TEST(lsp_semantic_tokens) {
     Fixture *f = setup("--utf16", S("日 MACRO\n\n🙂é MACRO\n"));
     WAIT_FOR(f, lsp_doc_ready(f->doc));
@@ -798,6 +826,8 @@ TEST(lsp_added_folders) {
     ASK(f, lsp_request_doc(f->doc2, "fake/root", NO_EXTRA, on_reply, f, 0));
     CHECK_STR(json_str(json_get(f->reply.result, "root"), S("")),
               lsp_path_to_uri(a, str_from_cstr(dir)));
+    // rootPath too, deprecated but required by some servers (racket-langserver).
+    CHECK_STR(json_str(json_get(f->reply.result, "path"), S("")), str_from_cstr(dir));
     ASK(f, lsp_request_doc(f->doc, "fake/root", NO_EXTRA, on_reply, f, 0));
     const JsonValue *listed = json_get(f->reply.result, "folders");
     CHECK(listed && listed->item_count == 2);

@@ -1,4 +1,4 @@
-// Phase 15: where Docker listens, the decoders of its replies, the machine, the topology of
+// Containers: where Docker listens, the decoders of its replies, the machine, the topology of
 // Compose projects, the layout of the graph, and the engine against tests/fake_docker.c run as
 // a real process on a Unix socket.
 #include "test.h"

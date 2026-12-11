@@ -1,8 +1,8 @@
 # AGENTS.md
 
-Instructions for coding agents working on Wye. People should start from
-[README.md](README.md); this file is the short, operational version of it plus the rules that
-are otherwise spread over `docs/`.
+Instructions for coding agents working on Wye, and for anyone changing its code. Start from
+[README.md](README.md) for what Wye is and how to build it; this file is the operational
+version: the commands, the layout, the rules and the recipes.
 
 ## What Wye is
 
@@ -10,36 +10,15 @@ A code editor written from scratch in C11, with real-time collaboration designed
 first line: the text buffer is a CRDT, positions are anchors, every edit is a serializable
 operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-host`).
 
-- The plan is [docs/PROMPT.md](docs/PROMPT.md): 13 phases in four stages, each with an exit
-  criterion. Read its "Ground rules" before any non-trivial change.
-- Each phase has a document, `docs/phase-N-*.md`, describing what was built, how it is verified
-  and what it does not do. Read the one for the area you are about to touch.
-- [docs/TESTING_PROMPT.md](docs/TESTING_PROMPT.md) is the plan of the application test suite
-  (T1-T10). T1 to T3 are built (assertions and `app_query` in `src/app/query.c`, named click
-  targets, the runner `tests/app_test.c`, fixtures, the controlled clock), described in
-  [docs/phase-t-application-tests.md](docs/phase-t-application-tests.md); T4 to T10 (golden
-  images, SDL-level events, CI with a display, record and replay...) are not.
-  [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent workspace, A0-A13) is **not
-  implemented**. Do not assume anything described only in a plan exists in the code.
-- `docs/backup/` holds plans that are fully built and documents made obsolete by later phases,
-  kept for their analysis. The phase documents describe what the code does; read those first.
-- [docs/backup/CONTAINERS_PROMPT.md](docs/backup/CONTAINERS_PROMPT.md) is the plan of phase 15
-  (a Docker and Compose graph, C0-C6), now built as `src/net`, `src/docker`,
-  `src/app/containers.c` and `src/app/container_detail.c`, and described in
-  [docs/phase-15-containers.md](docs/phase-15-containers.md).
-- [docs/backup/EDIT_PREDICTIONS.md](docs/backup/EDIT_PREDICTIONS.md) is the design note of edit
-  predictions, built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
-- [docs/AGENTIC_CONTROL_PLANE_PROMPT.md](docs/AGENTIC_CONTROL_PLANE_PROMPT.md) is a later plan; its steps C1 to C5 (threads kept, attention, a worktree per thread,
-  commands with permission modes and a sandbox, the control socket and `wye ctl`) are built and
-  described in [docs/phase-c-agent-control-plane.md](docs/phase-c-agent-control-plane.md); C6 to
-  C9 are not.
-- Voice input (dictation and spoken commands through Whisper) is `src/voice` and
-  `src/app/voice.c`, described in `docs/phase-12b-voice-input.md`; it is not one of the plan's
-  phases.
-- State: phases 0 to 9 are committed (version 0.9.0). Phases 10 to 15 (debugger, collaboration,
-  AI, extensions, data sources, containers) are in the tree with their documents; the README's
-  phase table and layout
-  section may lag behind them. When the two disagree, the code and `CMakeLists.txt` are right.
+- [documentation/](documentation/README.md) has one page per feature: what it does, its keys,
+  menus and settings, and under "Limits" what it does not do. Read the page of the area you are
+  about to touch.
+- The README's "State" table says what each part has been checked with: some features are
+  complete, others are built and tested only against a scripted counterpart. Do not present
+  one of the second kind as finished.
+- Do not assume something exists because a page or a comment names it as future work. The
+  README's table and its Layout section may also lag behind the tree. When they disagree with
+  the code, the code and `CMakeLists.txt` are right.
 
 ## Commands
 
@@ -75,22 +54,22 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-menus` | Menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | Image viewer and Markdown preview |
 | `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
-| `make smoke-search` | Replace across 20 files in one multibuffer (phase 7) |
-| `make smoke-terminal` | A shell, vi, find in the output and a task (phase 8) |
+| `make smoke-search` | Replace across 20 files in one multibuffer |
+| `make smoke-terminal` | A shell, vi, find in the output and a task |
 | `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures again, the results list (needs `go`) |
-| `make smoke-git` | Staging, commits, branches on a temporary repository (phase 9) |
-| `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit (G1-G4) |
+| `make smoke-git` | Staging, commits, branches on a temporary repository |
+| `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
-| `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` (phase 10) |
-| `make smoke-collab` | Relay + host + guest, with the relay hanging up four times (phase 11) |
+| `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` |
+| `make smoke-collab` | Relay + host + guest, with the relay hanging up four times |
 | `make smoke-remote` | Open Remote Project over a scripted ssh and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
-| `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` (phase 12) |
-| `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff (C5) |
-| `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` (phase 12a) |
-| `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone (12b) |
-| `make smoke-ext` | An extension brings a language, a theme and commands (phase 13) |
-| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` (phase 14) |
-| `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` (phase 15) |
+| `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` |
+| `make smoke-control` | A shell script (`tests/app/control.sh`) drives a running Wye with `wye ctl`: a thread in a worktree, waited for, its diff |
+| `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` |
+| `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
+| `make smoke-ext` | An extension brings a language, a theme and commands |
+| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` |
+| `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` |
 
 Checks that need something outside the repository:
 
@@ -173,23 +152,23 @@ src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
                tasks, git, a git worktree per agent thread (worktree.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
-src/debug      DAP client and launch configurations                       (phase 10)
+src/debug      DAP client and launch configurations
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
-               relay_main.c -> wye-relay, host_main.c -> wye-host         (phase 11),
+               relay_main.c -> wye-relay, host_main.c -> wye-host,
                remote.c: remote projects over ssh and docker exec
-src/net        HTTP client (http.c), child processes with pipes (spawn.c)   (phase 12, moved 15),
-               the control socket's protocol and client (control.c)       (C5),
+src/net        HTTP client (http.c), child processes with pipes (spawn.c),
+               the control socket's protocol and client (control.c),
                request files .http/.rest (http_file.c)
-src/ai         model providers, tools, MCP, agent loop, ACP             (phase 12),
-               threads kept on disk (thread_file.c)                      (C1)
-src/ext        WebAssembly interpreter, extension loader                  (phase 13)
-src/predict    edit predictions: history, prompt, engine, models, llama-server (phase 12a)
+src/ai         model providers, tools, MCP, agent loop, ACP,
+               threads kept on disk (thread_file.c)
+src/ext        WebAssembly interpreter, extension loader
+src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
-               requests, spoken commands and dictation, whisper-server (12b)
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources (phase 14),
+               requests, spoken commands and dictation, whisper-server
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data sources,
                changed cells turned into UPDATEs (edit.c)
 src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
-               graph layout (pure geometry)                             (phase 15)
+               graph layout (pure geometry)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
                (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
@@ -205,8 +184,8 @@ tools          fetch_grammars.py, gen_unicode.py (generators)
 third_party    vendored tree-sitter and grammars, at pinned commits
 cmake          embed.cmake (files into C arrays), version.cmake
 packaging      macOS Info.plist
-docs           the plans and one document per phase
-documentation  the user documentation: one file per feature, with its settings
+documentation  the documentation: one file per feature, with its settings, and every setting
+               in settings.example.jsonc
 .wye           this project's own tasks.json, as Wye reads it
 ```
 
@@ -237,7 +216,7 @@ module with tests, and only what is drawn goes in `src/app`.
 
 ## Rules that hold everywhere
 
-From `docs/PROMPT.md`; breaking one of these is a design error, not a style issue.
+Breaking one of these is a design error, not a style issue.
 
 - **Positions that outlive an edit are `Anchor`s, never offsets.** Diagnostics, breakpoints,
   excerpts, selections, remote cursors: all anchors. A numeric offset is valid only against the
@@ -367,7 +346,7 @@ TEST(rope_insert_at_end) {
     `make docker`...) where they exist.
 
   Code that cannot have one of these (a property with no simple statement, a mutant in
-  drawing code no headless test reaches) says so in the Limits of its phase document.
+  drawing code no headless test reaches) says so in the Limits of its page in `documentation/`.
 
 ### Application tests (`tests/app/<area>/<name>.wye`)
 
@@ -516,13 +495,14 @@ the comment at the top), its name in the macOS job of `ci.yml`, a line in the RE
 in `src/app/workspace.c`; names are `kebab-case`. Add a default key to `k_default_keymap` in
 the same file if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
-handled at the top of `app_run_action`. Document the key in the phase document's "Using it" and in the feature's file in
+handled at the top of `app_run_action`. Document the key in the feature's file in
 `documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).
 
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
 parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an
-entry in [docs/settings.example.jsonc](docs/settings.example.jsonc), which lists every key, and
-the same key in the "Settings" example of its feature's file in `documentation/`.
+entry in [documentation/settings.example.jsonc](documentation/settings.example.jsonc), which
+lists every key, and the same key in the "Settings" example of its feature's file in
+`documentation/`.
 Unknown keys are ignored and a file that does not parse keeps the previous values.
 
 **A theme color.** Add it to `THEME_COLORS` in `config.h`; the `Theme` struct, the names and
@@ -542,7 +522,7 @@ the parser follow from the X-macro. Give it a value in every built-in theme.
    the README's list.
 
 A language that does not need to be built in is an extension: see
-[docs/phase-13-extensions.md](docs/phase-13-extensions.md) and `extensions/example/`.
+[documentation/extensions.md](documentation/extensions.md) and `extensions/example/`.
 
 **An icon.** Drop an SVG in `icons/`; the build embeds every `icons/*.svg` and generates
 `file_icons.h`. Re-run CMake if it does not notice.
@@ -568,12 +548,11 @@ A language that does not need to be built in is an extension: see
   setting, config file, flag, environment variable or limit. A feature with settings shows
   them in a complete `jsonc` example, each key with its default and its possible values or
   range. The code is the reference: check names, defaults and keys against `k_actions`,
-  `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against `docs/`.
-- A change in behaviour updates the phase document that describes it, in the same change.
-  The sections are fixed: what it is and the exit criterion, **Using it** (keys and menus),
-  **Design**, **Verification**, **Limits**.
-- Exit criteria are reported honestly: "Met", or what was shown by a machine and what still
-  needs a person. Do not upgrade a claim you did not verify; "Limits" lists what is not done.
+  `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against another page.
+- A page says what the feature is, how to use it (keys and menus), its settings, and its
+  **Limits**: what is not done. A change in behaviour corrects all of them.
+- State is reported honestly, in the page's Limits and in the README's "State" table: what was
+  shown by a machine and what still needs a person. Do not upgrade a claim you did not verify.
 - A new make target, flag, setting or language also goes in the README.
 - Prose is plain English in short sentences, wrapped at 100 columns, tables for keys and
   commands. No marketing words, no emoji.

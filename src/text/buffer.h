@@ -102,7 +102,7 @@ typedef struct Operation {
 
 Operation *op_clone(const Operation *op);
 void op_free(Operation *op);
-// Binary wire format (see docs/phase-1-crdt-buffer.md).
+// Binary wire format (text/op_codec.c).
 void op_encode(const Operation *op, ByteBuf *out);
 // Decodes one operation from data; NULL when malformed. *consumed gets its size.
 Operation *op_decode(const u8 *data, usize len, usize *consumed);

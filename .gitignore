@@ -5,3 +5,4 @@
 /fuzz/corpus/
 crash-*
 /.cache/
+/.claude/

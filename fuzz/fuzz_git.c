@@ -111,6 +111,9 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             ASSERT(rows[i].column < rows[i].width && rows[i].width <= GIT_GRAPH_MAX_LANES);
             ASSERT(rows[i].cells[rows[i].column] & GRAPH_NODE);
             git_graph_text(&rows[i], a);
+            GitRef *refs;
+            u32 m = git_parse_refs(c[i].refs, a, &refs);
+            for (u32 k = 0; k < m; k++) ASSERT(refs[k].name.len && inside(in, refs[k].name));
         }
         break;
     }

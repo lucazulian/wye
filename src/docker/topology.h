@@ -1,5 +1,5 @@
-// docker/topology: Compose projects, services, the links between containers and their kinds
-// (phase 15). Headless.
+// docker/topology: Compose projects, services, the links between containers and their kinds.
+// Headless.
 //
 // Containers go in the box of their com.docker.compose.project label, or in one "Standalone"
 // box. A link goes from the container that uses to the one used (backend -> postgres). For two

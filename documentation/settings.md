@@ -38,22 +38,32 @@ What the configuration folder holds:
 | `debug.json` | Debug configurations available in every project; see [Debugger](debugger.md) |
 | `snippets/` | Your snippets, `LANGUAGE.json` or for every language; see [Snippets](snippets.md) |
 | `extensions/` | Installed extensions; see [Extensions](extensions.md) |
+| `extensions.json` | Which extensions are turned off, `{ "disabled": [...] }` (written by Wye) |
+| `dictionary.txt` | Your own spelling dictionary, one word a line; see [Spell checking](spell-checking.md) |
 | `grammars/` | Extra tree-sitter grammars, as shared libraries; see [Languages](languages.md) |
 | `trusted.json` | The folders you trusted to run their own programs |
 | `recent.json` | The recent folders of File > Open Recent |
 | `sessions/` | One file per project: open tabs, splits, panels (written by Wye) |
-| `logs/` | One log per language server (written by Wye) |
+| `logs/` | One log per language server, and `remote.log` for remote projects (written by Wye) |
+| `threads/` | Agent threads kept, one folder per project, with pasted pictures; see [Agent threads](agent-threads.md) (written by Wye) |
+| `containers/layout.json` | Where the cards of the Containers graph were put, per project; see [Containers](containers.md) (written by Wye) |
 | `debug/` | Breakpoints and watches per project (written by Wye) |
 | `consoles/` | The SQL console of each data source (written by Wye) |
 
 Downloaded programs (language servers, models) and other data go to a separate data folder:
 `$WYE_DATA_DIR`, else `$WYE_CONFIG_DIR/data` when `WYE_CONFIG_DIR` is set, else
-`$XDG_DATA_HOME/wye`, else `~/.local/share/wye`.
+`$XDG_DATA_HOME/wye`, else `~/.local/share/wye`. It holds the downloaded language servers,
+the models of edit predictions and voice input, local history (`history/`, see
+[Local history](local-history.md)), the state of reviews (`review/`, see [Review](review.md)),
+and telemetry exports and reports (`telemetry/`, `diagnostics/`, see [Telemetry](telemetry.md)).
 
 There are no per-project settings files. A few features read files of the project itself, in
 its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), `debug.json`
-([Debugger](debugger.md)), `data_sources.json` ([Data sources](data-sources.md)) and `snippets/`
-([Snippets](snippets.md)).
+([Debugger](debugger.md)), `data_sources.json` ([Data sources](data-sources.md)), `snippets/`
+([Snippets](snippets.md)) and `dictionary.txt` ([Spell checking](spell-checking.md)). Request
+files read `http-client.env.json` beside them or at the project's root
+([HTTP client](http-client.md)); Wye Agent reads the project's rules file
+([AI agent](ai-agent.md)).
 
 ## How the file is read
 
@@ -176,7 +186,7 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | `ui.border_width` | 0 to 8 | 1 | Width, in points, of the lines between split panes, between the editors and the terminals, and at the inner edge of the side docks. 0 removes them; the edges can still be dragged |
 | `active_pane_modifiers.border_size` | 0 to 8 | 0 | A line of this width, in points, around the focused pane in `pane_focused_border`, once the editors are split or the terminals are open |
 | `active_pane_modifiers.inactive_opacity` | 0.2 to 1 | 1 | The other panes are faded towards the background, to this opacity. 1 leaves them as they are |
-| `scrollbar.show` | `"auto"`, `"never"` | `"auto"` | The scroll bars of editors and terminals: when there is somewhere to scroll, or never. Zed's `"always"` and `"system"` mean `"auto"` |
+| `scrollbar.show` | `"auto"`, `"always"`, `"never"` | `"auto"` | The scroll bars of editors, terminals, tables, previews and the side panels (file tree, Git, Debug, Collaboration, Agent, Outline, Extensions, Database), down the right edge and, where the view also scrolls sideways, along the bottom. `"auto"`: on the view that scrolls or has the pointer over a bar's edge, then they fade, none while the window is not focused; `"always"`: in every view; `"never"`: none. `"system"` means `"auto"` |
 | `scrollbar.git_diff` | `true`, `false` | `true` | Marks on an editor's scroll bar where lines changed since the last commit, in the colors of the gutter's bars |
 | `vertical_scroll_margin` | 0 to 32 | 3 | Lines kept between the cursor and the top or bottom of the view as it follows the cursor; at most a third of the view |
 | `horizontal_scroll_margin` | 0 to 32 | 4 | Columns kept beside the cursor as the view follows it sideways |
@@ -242,26 +252,9 @@ The colors of these parts are in the theme: `tab_bar`, `tab_active_text`, `statu
 
 ### Keystrokes
 
-The keys being pressed, drawn over the window as KeyCastr does, for screencasts and
-presentations. View > Toggle Keystrokes (Ctrl+Alt+Cmd+K on macOS, Ctrl+Alt+K elsewhere) shows
-and hides them until the settings change. `"keystrokes": true` alone turns them on with the
-other values at their defaults.
-
-| Key | Values | Default | Meaning |
-| --- | --- | --- | --- |
-| `keystrokes.show` | `true`, `false` | `false` | Show the keys |
-| `keystrokes.mode` | `"commands"`, `"modified"`, `"all"` | `"commands"` | Which keys: only with Cmd or Ctrl held, with any modifier held (Shift included), or every key |
-| `keystrokes.position` | `"bottom-left"`, `"bottom-center"`, `"bottom-right"`, `"top-left"`, `"top-center"`, `"top-right"` | `"bottom-left"` | Where they appear |
-| `keystrokes.margin_x` | 0 to 2000 | 10 | Points from the left or right edge |
-| `keystrokes.margin_y` | 0 to 2000 | 10 | Points from the top or bottom edge |
-| `keystrokes.font_size` | 8 to 96 | 16 | Size of the text, in points |
-| `keystrokes.font` | A family name or a path to a font file | `""` | The font of the keys. Empty: the system's proportional font, SF on macOS, DejaVu Sans or Liberation Sans on Linux. When it is not found the status bar says so and that one is used. The system fonts and the editor's still give the symbols it lacks |
-| `keystrokes.fade_delay` | 0.1 to 60 | 2 | Seconds a group of keys stays after its last key |
-| `keystrokes.fade_duration` | 0 to 10 | 0.2 | Seconds it takes to fade out |
-| `keystrokes.keystroke_delay` | 0 to 10 | 0.5 | A pause longer than this, in seconds, starts a new group |
-| `keystrokes.mouse_clicks` | `true`, `false` | `false` | Show mouse clicks too |
-| `keystrokes.background` | `"#rgb"`, `"#rrggbb"`, `"#rrggbbaa"` | `"#000000cc"` | Color behind the keys |
-| `keystrokes.text` | As above | `"#ffffff"` | Color of the keys |
+`keystrokes` sets the overlay that shows the keys being pressed: which keys, where, the font,
+how long the bubbles stay and their colors. Every key is described in
+[Keystrokes overlay](keystrokes.md#settings).
 
 ## A complete example
 
@@ -353,7 +346,7 @@ need; you do not have to keep the rest.
         "invert_horizontal": false,  // default: false
     },
     "scrollbar": {
-        "show": "auto",              // "auto" or "never"; default: "auto"
+        "show": "auto",              // "auto", "always" or "never"; default: "auto"
         "git_diff": true,            // changes since the last commit marked; default: true
     },
     "vertical_scroll_margin": 3,     // lines, 0..32; default: 3
@@ -455,6 +448,8 @@ need; you do not have to keep the rest.
 | `containers` | [Containers](containers.md) |
 | `http_client` | [HTTP client](http-client.md) |
 | `remote` | [Remote development](remote-development.md) |
+| `keystrokes` | [Keystrokes overlay](keystrokes.md) |
+| `zen_mode` | [Zen mode](zen-mode.md) |
 
 The debugger, tasks and extensions have no keys in `settings.json`; their configuration is in
 files of their own (see the table of the configuration folder above).

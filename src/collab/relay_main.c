@@ -5,7 +5,7 @@
 // Listens on port N (4747 by default; 0 picks a free one, written to FILE if
 // given). A password, if wanted, comes from the environment variable
 // WYE_RELAY_PASSWORD, never from the command line. The relay forwards sealed
-// bytes and cannot read them: see docs/phase-11-collaboration.md.
+// bytes and cannot read them: see documentation/collaboration.md.
 //
 // SIGUSR1 hangs up on everybody while keeping the rooms: the test hook for a
 // lost connection.

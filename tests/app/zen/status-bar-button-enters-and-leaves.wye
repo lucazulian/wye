@@ -1,0 +1,32 @@
+# The Zen Mode button of the status bar puts away the docks, the tab bar, the status bar and
+# the line numbers, and stands the text in a column in the middle. At the bottom edge the status
+# bar comes back over the text, and its button brings everything back.
+project basic
+open a.txt
+window 1400 700
+---
+expect zen off
+expect-visible tab "a.txt"
+expect-visible sidebar-edge
+expect line-numbers true
+expect zen.margin 0
+click status-item toggle-zen-mode
+expect zen on
+expect-hidden tab "a.txt"
+expect-hidden sidebar-edge
+expect-hidden status
+expect line-numbers false
+expect-not zen.margin 0
+move 700 699
+expect-visible status-item toggle-zen-mode
+move 700 300
+expect-hidden status
+move 700 699
+click status-item toggle-zen-mode
+expect zen off
+expect-visible tab "a.txt"
+expect-visible sidebar-edge
+expect-visible status
+expect line-numbers true
+expect zen.margin 0
+quit
