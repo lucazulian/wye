@@ -1,5 +1,5 @@
-// Random edits to C, Markdown, Racket, XML and DTD buffers: the incrementally maintained
-// tree must equal a fresh parse, and highlighting must stay inside its buffer. Racket's,
+// Random edits to C, Markdown, Racket, Nix, XML and DTD buffers: the incrementally maintained
+// tree must equal a fresh parse, and highlighting must stay inside its buffer. Racket's, Nix's,
 // XML's and DTD's grammars have external scanners of their own, also fed hostile text here.
 #include "language/language.h"
 
@@ -40,8 +40,17 @@ static const char *k_bits[] = {"int x;\n",
                                "<!ATTLIST a id ID #REQUIRED>\n",
                                "<![INCLUDE[",
                                "(define-syntax-rule (m x) x)\n",
-                               "(m 1)\n"};
-static const char *k_languages[] = {"markdown", "c", "racket", "xml", "dtd"};
+                               "(m 1)\n",
+                               "''",
+                               "''$",
+                               "${",
+                               "./a/b",
+                               "<nixpkgs>",
+                               "https://x.org/a",
+                               "{ a ? 1, ... }: a",
+                               "let x = 1; in x\n",
+                               "\\${"};
+static const char *k_languages[] = {"markdown", "c", "racket", "nix", "xml", "dtd"};
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {

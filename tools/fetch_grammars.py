@@ -176,6 +176,12 @@ GRAMMARS = {
         + [f"{sub}/{f}" for sub in ("xml", "dtd")
            for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
     ),
+    # After v0.3.0, regenerated for ABI 15. The upstream highlight query matches long lists of
+    # builtins with #match? and #is-not? local; Wye's queries are its own, in queries/nix/.
+    "tree-sitter-nix": (
+        "nix-community/tree-sitter-nix", "5c5a01a977ff641f8a239fa543a0e1ef2b0c5511",
+        ["LICENSE", "src/parser.c", "src/scanner.c"] + HEADERS,
+    ),
     # v0.8.0: tree-sitter's own query language, the .scm files. The upstream highlight query
     # is written for another editor (#lua-match?); Wye's queries are its own, in queries/query/.
     "tree-sitter-query": (

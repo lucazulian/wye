@@ -12,7 +12,7 @@ each key with its default and the values it takes. All the keys together are als
 
 | Page | What it covers |
 | --- | --- |
-| [Building and running](building.md) | Dependencies, `make` targets, presets, the macOS app, the checks |
+| [Building and running](building.md) | Dependencies, `make` targets, presets, the macOS app, Nix, the checks |
 | [Command line](command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables, scripts |
 | [Application tests](testing.md) | `make app-test`, writing a test: header, fixtures, queries, targets, the clock |
 | [Property tests and mutation testing](property-and-mutation-tests.md) | `tests/prop.h`, generators and shrinking, `make properties`, `make mutate` |

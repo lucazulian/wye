@@ -148,11 +148,12 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-html/src/parser.c third_party/tree-sitter-html/src/scanner.c
   third_party/tree-sitter-query/src/parser.c
   third_party/tree-sitter-racket/src/parser.c third_party/tree-sitter-racket/src/scanner.c
+  third_party/tree-sitter-nix/src/parser.c third_party/tree-sitter-nix/src/scanner.c
   third_party/tree-sitter-xml/xml/src/parser.c third_party/tree-sitter-xml/xml/src/scanner.c
   third_party/tree-sitter-xml/dtd/src/parser.c third_party/tree-sitter-xml/dtd/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
-# OCaml's two, Racket's, XML's and DTD's (whose shared common/scanner.h looks for them too).
+# OCaml's two, Racket's, Nix's, XML's and DTD's (whose shared common/scanner.h looks for them too).
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -164,7 +165,7 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
-foreach(part racket xml/xml xml/dtd)
+foreach(part racket nix xml/xml xml/dtd)
   set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
 endforeach()
@@ -347,6 +348,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_racket_indents ${Q}/racket/indents.scm
   k_query_racket_outline ${Q}/racket/outline.scm
   k_query_racket_locals ${Q}/racket/locals.scm
+  k_query_nix_highlights ${Q}/nix/highlights.scm
+  k_query_nix_folds ${Q}/nix/folds.scm
+  k_query_nix_indents ${Q}/nix/indents.scm
+  k_query_nix_outline ${Q}/nix/outline.scm
   k_query_xml_highlights ${Q}/xml/highlights.scm
   k_query_xml_folds ${Q}/xml/folds.scm
   k_query_xml_indents ${Q}/xml/indents.scm

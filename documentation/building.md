@@ -58,6 +58,34 @@ For the editor window, also install `pkg-config` and the development packages of
 FreeType, HarfBuzz and OpenGL. CMake looks them up with `pkg-config` under the names `sdl3`,
 `freetype2` and `harfbuzz`.
 
+### Nix
+
+Without Homebrew or a distribution's packages, Nix builds the editor on macOS and Linux from
+the checkout, with every dependency taken from nixpkgs:
+
+```sh
+nix-build              # the editor in ./result: ./result/bin/wye
+nix-env -if .          # or install it in your profile
+```
+
+`default.nix` at the root takes nixpkgs from `<nixpkgs>` (pass another with
+`--arg pkgs 'import /path/to/nixpkgs {}'`) and calls `packaging/nix/package.nix`, an ordinary
+`callPackage` derivation that an overlay or a flake can call too. It builds only `wye`, with
+`WYE_APP=ON`, in nixpkgs' `Release` build type, and installs:
+
+| System | What | Where |
+| --- | --- | --- |
+| macOS | The application bundle, as `make app` makes it, with an ad-hoc signature | `result/Applications/Wye.app`, and `result/bin/wye` pointing into it |
+| Linux | The program, its icon at seven sizes and a desktop entry | `result/bin/wye`, `result/share/icons`, `result/share/applications` |
+
+The version is the one `CMakeLists.txt` states. On Linux the package points the default fonts
+at nixpkgs' DejaVu fonts, since NixOS has no `/usr/share/fonts`; a font set in the settings is
+still looked for in the usual folders.
+
+The language servers Wye downloads by itself land in its configuration folder as with any
+other build. On NixOS a downloaded program built for other Linux systems may not run; install
+the server with Nix and Wye finds it on the `PATH`.
+
 ## Make targets
 
 Each build goes to its own folder under `build/`. A target configures its folder the first
@@ -223,3 +251,7 @@ window, and File > Open Folder… picks one.
   the command palette and the keys; see [Commands and menus](commands-and-menus.md).
 - Linux builds and tests the headless modules in CI; the editor window on Linux is not
   checked by CI.
+- The Nix package is not built by CI. There is no `flake.nix`: use `default.nix`, or call
+  `packaging/nix/package.nix` from a flake of your own. `wye --version` in a Nix build names
+  the commit `unknown`, since the source it builds has no `.git`; `wye-relay` and `wye-host`
+  are not in the package.
