@@ -748,7 +748,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c

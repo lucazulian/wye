@@ -1,0 +1,11 @@
+# When the file changes on disk, the new pages replace the old ones.
+tags macos
+project pdf
+open guide.pdf
+---
+expect-match preview ^page 1 of 3
+disk-rename square.pdf guide.pdf
+disk-touch guide.pdf
+advance 1100
+expect-match preview ^page 1 of 1   400 x 400
+quit

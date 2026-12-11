@@ -1,6 +1,6 @@
 // Tabs that show something instead of text to edit: image files here, SVG files as the
-// picture their text draws, and Markdown as it reads in markdown_view.c. Also the cache of
-// decoded images.
+// picture their text draws, Markdown as it reads in markdown_view.c and PDF files in
+// pdf_view.c. Also the cache of decoded images.
 #include "app/app.h"
 
 #include "platform/os.h"
@@ -25,12 +25,22 @@ static bool has_extension(const char *path, const char *ext) {
     return dot && k == n && !dot[n];
 }
 
+bool preview_is_pdf(const char *path) {
+    return has_extension(path, ".pdf");
+}
+
 bool preview_is_image(const char *path) {
     static const char *const kinds[] = {".png", ".jpg",  ".jpeg", ".gif",  ".webp", ".bmp",
                                         ".tif", ".tiff", ".ico",  ".heic", ".icns", ".avif"};
     for (usize i = 0; i < ARRAY_LEN(kinds); i++)
         if (has_extension(path, kinds[i])) return true;
-    return false;
+    return preview_is_pdf(path);
+}
+
+// A PDF file's tab, which shows pages rather than one picture.
+static bool is_pdf_tab(const Tab *t) {
+    return t->kind == TAB_IMAGE && t->od->path && !preview_is_svg(t->od) &&
+           preview_is_pdf(t->od->path);
 }
 
 // An SVG is text to edit first; the picture is its preview.
@@ -174,6 +184,7 @@ void images_tick(App *app) {
     static u64 last;
     if (app->now_ns - last < 1000000000ull) return;
     last = app->now_ns;
+    pdfs_tick(app);
     for (usize i = app->images.len; i-- > 0;) {
         Image *im = app->images.items[i];
         if (app->now_ns - im->used_ns > UNUSED_NS) {
@@ -186,6 +197,7 @@ void images_tick(App *app) {
 }
 
 void images_shutdown(App *app) {
+    pdfs_shutdown(app);
     for (usize i = 0; i < app->images.len; i++) image_free(app, app->images.items[i]);
     array_free(&app->images);
 }
@@ -235,7 +247,7 @@ static void zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y) {
     app->dirty = true;
 }
 
-static void draw_message(App *app, RectF area, Str text) {
+void preview_draw_message(App *app, RectF area, Str text) {
     FontMetrics m = fontset_metrics(app->fonts);
     f32 w = text_width(app->fonts, text);
     draw_text(app->renderer, app->fonts, text, roundf(area.x + (area.w - w) * 0.5f),
@@ -245,10 +257,10 @@ static void draw_message(App *app, RectF area, Str text) {
 static void draw_image_tab(App *app, Tab *t, RectF area) {
     const Image *im = tab_image(app, t);
     if (im->state != IMAGE_READY) {
-        draw_message(app, area,
-                     im->state == IMAGE_LOADING ? S("loading...")
-                     : im->from_text            ? S("this SVG cannot be drawn")
-                                                : S("this image cannot be shown"));
+        preview_draw_message(app, area,
+                             im->state == IMAGE_LOADING ? S("loading...")
+                             : im->from_text            ? S("this SVG cannot be drawn")
+                                                        : S("this image cannot be shown"));
         return;
     }
     Renderer *r = app->renderer;
@@ -285,6 +297,10 @@ static void draw_image_tab(App *app, Tab *t, RectF area) {
 void preview_status(App *app, Tab *t, char *out, usize cap) {
     out[0] = 0;
     if (t->kind != TAB_IMAGE) return;
+    if (is_pdf_tab(t)) {
+        pdf_status(app, t, out, cap);
+        return;
+    }
     const Image *im = tab_image(app, t);
     if (im->state == IMAGE_READY)
         snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im), (f64)points_h(im),
@@ -301,7 +317,9 @@ bool preview_update(App *app, Tab *t, f64 dt, RectF area) {
 
 void preview_draw(App *app, Tab *t, RectF area) {
     gfx_clip(app->renderer, &area);
-    if (t->kind == TAB_IMAGE)
+    if (is_pdf_tab(t))
+        pdf_draw(app, t, area);
+    else if (t->kind == TAB_IMAGE)
         draw_image_tab(app, t, area);
     else
         markdown_draw(app, t, area);
@@ -312,7 +330,11 @@ void preview_scroll(App *app, Tab *t, const Event *ev) {
     if (t->kind == TAB_MARKDOWN) {
         markdown_scroll(t, ev->scroll_y, !ev->scroll_precise);
     } else if (ev->mods & (MOD_SUPER | MOD_CTRL)) {
-        zoom_at(app, t, powf(1.01f, -ev->scroll_y / app->scale), ev->x, ev->y);
+        f32 factor = powf(1.01f, -ev->scroll_y / app->scale);
+        if (is_pdf_tab(t))
+            pdf_zoom_at(app, t, factor, ev->x, ev->y);
+        else
+            zoom_at(app, t, factor, ev->x, ev->y);
     } else {
         t->pan_x -= ev->scroll_x;
         t->pan_y -= ev->scroll_y;
@@ -391,7 +413,15 @@ void act_preview(App *app, int what, int b) {
             markdown_toggle(app, t);
         return;
     }
-    if (t->kind == TAB_IMAGE) {
+    if (is_pdf_tab(t)) {
+        f32 cx = t->view.area.x + t->view.area.w * 0.5f,
+            cy = t->view.area.y + t->view.area.h * 0.5f;
+        if (what == PREVIEW_ZOOM_IN) pdf_zoom_at(app, t, 1.1f, cx, cy);
+        if (what == PREVIEW_ZOOM_OUT) pdf_zoom_at(app, t, 1 / 1.1f, cx, cy);
+        if (what == PREVIEW_ZOOM_RESET || what == PREVIEW_ZOOM_FIT)
+            pdf_set_zoom(app, t, what == PREVIEW_ZOOM_FIT ? 0 : 1);
+        if (what >= PREVIEW_UP) pdf_move(app, t, what);
+    } else if (t->kind == TAB_IMAGE) {
         f32 cx = t->view.area.x + t->view.area.w * 0.5f,
             cy = t->view.area.y + t->view.area.h * 0.5f;
         if (what == PREVIEW_ZOOM_IN) zoom_at(app, t, 1.1f, cx, cy);

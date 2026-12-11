@@ -735,6 +735,16 @@ See [Containers](containers.md).
 | `cmd-0` | `image-actual-size` |  |
 | `cmd-1` | `image-actual-size` |  |
 | `cmd-shift-0` | `image-fit` |  |
+| `up` | `preview-up` | In a PDF |
+| `down` | `preview-down` | In a PDF |
+| `pageup` | `preview-page-up` | In a PDF |
+| `pagedown` | `preview-page-down` | In a PDF |
+| `space` | `preview-page-down` | In a PDF |
+| `shift-space` | `preview-page-up` | In a PDF |
+| `cmd-up` | `preview-top` | In a PDF |
+| `cmd-down` | `preview-bottom` | In a PDF |
+| `home` | `preview-top` | In a PDF |
+| `end` | `preview-bottom` | In a PDF |
 
 ### preview
 

@@ -15,6 +15,9 @@ void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabl
 int cocoa_menu_click(const char *path);
 bool cocoa_trash(const char *path);
 u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height);
+// PDF documents through Core Graphics, as platform_pdf_pages and platform_pdf_render say.
+f32 *cocoa_pdf_pages(const void *data, usize len, u32 *count);
+u8 *cocoa_pdf_render(const void *data, usize len, u32 page, int width, int height);
 void cocoa_reveal(const char *path);
 // Whether the event being handled is a scroll with exact distances: a
 // trackpad or a Magic Mouse, as opposed to a wheel that turns in notches.

@@ -1,0 +1,8 @@
+# A file that is not a PDF the system can read says so, and is not opened as text.
+project pdf
+open broken.pdf
+---
+expect preview this PDF cannot be shown
+key cmd-s
+expect status images cannot be edited
+quit
