@@ -43,6 +43,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `lua` | `lua rockspec luau` | `.luacheckrc` | 4 spaces | `--`, `--[[ ]]` |
 | `makefile` | `mk make` | `Makefile makefile GNUmakefile` | tabs, 8 columns | `#` |
 | `markdown` | `md markdown livemd` | | | `<!-- -->` |
+| `nix` | `nix` | | 2 spaces | `#`, `/* */` |
 | `ocaml` | `ml` | `.ocamlinit` | 2 spaces | `(* *)` |
 | `ocaml_interface` | `mli` | | 2 spaces | `(* *)` |
 | `python` | `py pyi` | | 4 spaces | `#` |
@@ -76,6 +77,10 @@ In Racket, which list is a definition is told by its first symbol: the outline l
 forms, `struct` and modules, by the name they define, with what a module defines under it. A
 macro the file defines (`define-syntax`, `define-syntax-rule`, `define-simple-macro` and the
 like) is colored as a keyword wherever it heads a list in that file.
+In Nix, the outline lists every attribute that is bound, in a set or a `let`, by its whole
+path (`meta.platforms`), with the attributes of the set it holds under it. An attribute bound
+to a function and what is called are colored as functions, `builtins` as a namespace, and the
+functions the language has without it (`import`, `throw`, `toString`...) as functions too.
 `jsonl` is JSON Lines, one value per line, colored and folded as JSON; it has no language
 server, since JSON's would report every value after the first as an error.
 A `.livemd` file is a Livebook notebook: Markdown, with its `elixir` code cells colored as
@@ -307,4 +312,6 @@ changes the colors (see [Themes](themes.md)).
 - In a very large file, a string or comment left open recolors the rest of the file in the
   background.
 - The outline, breadcrumbs and sticky lines use the outline query only, not a language server.
+- In Nix, folding an indented string (`'' ... ''`) hides its closing line too; `inherit`ed
+  attributes are not in the outline.
 - A grammar library is loaded once and stays loaded until Wye quits.

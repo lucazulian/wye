@@ -25,7 +25,7 @@ containers are built and tested by machine, some not yet with a real counterpart
   that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Rust, JavaScript, TypeScript, TSX, Python, Elixir,
-  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Racket, Gleam, Roc, Haskell, OCaml, Lean, Bash,
+  Erlang, Go, Zig, Ruby, R, Lua, Clojure, Racket, Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash,
   HTML, XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML,
   Markdown (and Livebook's `.livemd`), LaTeX, SQL and tree-sitter queries.
   Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
@@ -84,7 +84,7 @@ each with its keys, menus and settings. Start from:
 
 | Page | What it covers |
 | --- | --- |
-| [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app |
+| [Building and running](documentation/building.md) | Dependencies, `make` targets, presets, the macOS app, Nix |
 | [Command line](documentation/command-line.md) | Flags of `wye`, `wye-relay` and `wye-host`, environment variables |
 | [Application tests](documentation/testing.md) | `make app-test`, and how to write a test of the editor |
 | [Settings](documentation/settings.md) | Where the files are, how they are read, every general setting |
@@ -105,7 +105,8 @@ graphical application also needs SDL3, FreeType and HarfBuzz; without them only 
 modules and tests are built. Working on Wye also needs `clang-format`, which formats every
 change. tree-sitter and its grammars are vendored in `third_party/`. On
 macOS the build takes Homebrew's `openssl@3` even when a newer `openssl` is linked; set
-`OPENSSL_ROOT_DIR` to use another. The details are in
+`OPENSSL_ROOT_DIR` to use another. Without Homebrew, `nix-build` builds the editor with Nix
+(`default.nix`, see [Nix](documentation/building.md#nix)). The details are in
 [documentation/building.md](documentation/building.md).
 
 ```sh

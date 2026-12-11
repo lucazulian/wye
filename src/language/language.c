@@ -336,6 +336,7 @@ GRAMMAR(awk)
 GRAMMAR(latex)
 GRAMMAR(query)
 GRAMMAR(racket)
+GRAMMAR(nix)
 GRAMMAR(xml)
 GRAMMAR(dtd)
 #undef GRAMMAR
@@ -386,6 +387,7 @@ Q(tsx, outline)
 QUERIES(latex)
 QUERIES(query)
 QUERIES(racket)
+QUERIES(nix)
 QUERIES(xml)
 QUERIES(dtd)
 Q(latex, injections)
@@ -729,6 +731,15 @@ static const Builtin k_builtin[] = {
      "",
      STD(racket),
      {.indent_width = 2, .use_tabs = 0}},
+    {"nix",
+     tree_sitter_nix,
+     "nix",
+     "",
+     "",
+     k_query_nix_highlights,
+     "",
+     STD(nix),
+     {.indent_width = 2, .use_tabs = 0}},
     {"xml",
      tree_sitter_xml,
      "xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl "
@@ -838,6 +849,7 @@ static const struct {
     {"r", "#", "", ""},
     {"roc", "#", "", ""},
     {"ruby", "#", "", ""},
+    {"nix", "#", "/*", "*/"},
     {"dockerfile", "#", "", ""},
     {"awk", "#", "", ""},
     {"makefile", "#", "", ""},

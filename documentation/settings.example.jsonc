@@ -123,8 +123,8 @@
     // Keys: tab_width (1..16), indent_width (1..16), use_tabs, format_on_save.
     // Built-in names: c, cpp, rust, javascript, typescript, tsx, python, bash, json, jsonc,
     // jsonl, yaml, toml, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean, latex, sql,
-    // markdown, clojure, racket, gleam, r, roc, ruby, zig, go, gomod, dockerfile, css, scss,
-    // less, html, xml, dtd, cmake, awk, query, makefile, and the languages of installed
+    // markdown, clojure, racket, nix, gleam, r, roc, ruby, zig, go, gomod, dockerfile, css,
+    // scss, less, html, xml, dtd, cmake, awk, query, makefile, and the languages of installed
     // extensions. Any other name applies to the files whose extension is that name ("proto"
     // for *.proto).
     "languages": {
@@ -481,8 +481,8 @@
 
     // Per language. Built-in servers exist for: c, cpp, rust, python, typescript, tsx,
     // javascript, bash, awk, elixir, erlang, lua, haskell, ocaml, ocaml_interface, lean,
-    // clojure, racket, gleam, r, roc, ruby, zig, latex, go, gomod, dockerfile, cmake, css,
-    // scss, less, html, json, jsonc, xml.
+    // clojure, racket, nix, gleam, r, roc, ruby, zig, latex, go, gomod, dockerfile, cmake,
+    // css, scss, less, html, json, jsonc, xml.
     // A language not in the list gets a server only if "command" is given; an extension's
     // language brings its own, which an entry here overrides. A server that may run the
     // project's code, and any server of a language not in the list, starts only once the

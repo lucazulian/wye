@@ -30,6 +30,7 @@ static const Sample k_samples[] = {
     {"lean", "Main.lean", "def x : Nat := \"text\"\n", NULL, NULL},
     {"clojure", "src/main.clj", "(ns main)\n(missing 1)\n", "deps.edn", "{:paths [\"src\"]}\n"},
     {"racket", "main.rkt", "#lang racket/base\n(define (f x) (missing x))\n", NULL, NULL},
+    {"nix", "default.nix", "let a = 1; in missing\n", NULL, NULL},
     {"dockerfile", "Dockerfile", "FRM debian\n", NULL, NULL},
     {"css", "main.css", "a { color: ; }\n", NULL, NULL},
     {"json", "main.json", "// note\n{\"$schema\": \"https://example.com/none.json\"}\n", NULL,

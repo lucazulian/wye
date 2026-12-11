@@ -534,6 +534,84 @@ TEST(syntax_racket) {
     CHECK_STR(str_from_cstr(set.block_comment[0]), S("#|"));
 }
 
+// Nix: attribute sets, functions with formals, let, strings with interpolation and paths.
+TEST(syntax_nix) {
+    Buffer *b = buf_new(1, S("# A package.\n"
+                             "{ lib, stdenv, enable ? true, ... }:\n"
+                             "let\n"
+                             "  name = \"wye-${version}\";\n"
+                             "  version = \"0.9\";\n"
+                             "  double = x: x * 2;\n"
+                             "in\n"
+                             "stdenv.mkDerivation {\n"
+                             "  inherit name;\n"
+                             "  src = ./.;\n"
+                             "  meta.platforms = lib.platforms.unix;\n"
+                             "  script = ''\n"
+                             "    echo ''${HOME}\n"
+                             "  '';\n"
+                             "  n = builtins.length [ 1 2.5 null ];\n"
+                             "  /* old */ d = if enable then import ./d.nix else double 3;\n"
+                             "}\n"));
+    const Language *lang = registry_for_path(reg(), S("pkgs/wye/default.nix"));
+    CHECK(lang != NULL);
+    if (lang) CHECK_STR(language_name(lang), S("nix"));
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    char *sexp = syntax_sexp(syn);
+    CHECK(sexp && !strstr(sexp, "ERROR"));
+    free(sexp);
+    CHECK_EQ(style_of(syn, b, "# A package"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "lib, "), SYN_variable); // a formal
+    CHECK_EQ(style_of(syn, b, "? true"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "true"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "let"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "name ="), SYN_property);
+    CHECK_EQ(style_of(syn, b, "\"wye-"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "${version}"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "version}"), SYN_variable);
+    CHECK_EQ(style_of(syn, b, "double ="), SYN_function); // bound to a function
+    CHECK_EQ(style_of(syn, b, "* 2"), SYN_operator);
+    CHECK_EQ(style_of(syn, b, "2;"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "in\n"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "mkDerivation"), SYN_function); // called
+    CHECK_EQ(style_of(syn, b, "inherit"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "name;"), SYN_property);
+    CHECK_EQ(style_of(syn, b, "./.;"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "platforms ="), SYN_property);
+    CHECK_EQ(style_of(syn, b, "''\n"), SYN_string);
+    CHECK_EQ(style_of(syn, b, "''$"), SYN_escape);
+    CHECK_EQ(style_of(syn, b, "builtins"), SYN_type);
+    CHECK_EQ(style_of(syn, b, "2.5"), SYN_number);
+    CHECK_EQ(style_of(syn, b, "null"), SYN_constant);
+    CHECK_EQ(style_of(syn, b, "/* old"), SYN_comment);
+    CHECK_EQ(style_of(syn, b, "if"), SYN_keyword);
+    CHECK_EQ(style_of(syn, b, "import"), SYN_function);
+    CHECK_EQ(style_of(syn, b, "double 3"), SYN_function);
+    u32 end;
+    CHECK(syntax_fold_at(syn, 7, &end) && end == 15);  // the derivation's attribute set
+    CHECK(syntax_fold_at(syn, 11, &end) && end == 13); // the string, with its closing line
+    const Rope *rope = buf_text(b);
+    u32 row;
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 3), &row) && row == 2); // in the let
+    CHECK(syntax_indent_parent(syn, rope_line_end(rope, 8), &row) && row == 7); // in the set
+    Arena *a = arena_new(0);
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    static const char *names[] = {"name",           "version", "double", "src",
+                                  "meta.platforms", "script",  "n",      "d"};
+    CHECK_EQ(outline.len, ARRAY_LEN(names));
+    for (usize i = 0; i < MIN(outline.len, ARRAY_LEN(names)); i++)
+        CHECK_STR(outline.items[i].name, str_from_cstr(names[i]));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.line_comment), S("#"));
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("/*"));
+    CHECK_EQ(set.indent_width, 2);
+}
+
 // A macro the file defines is colored as syntax where it is used, and only there; renaming
 // its definition takes the color away from its uses.
 TEST(syntax_racket_own_macros) {
@@ -1360,6 +1438,7 @@ TEST(language_all_queries_compile) {
                                      {"old.htm", "html"},
                                      {"main.rkt", "racket"},
                                      {"doc.scrbl", "racket"},
+                                     {"flake.nix", "nix"},
                                      {"feed.xml", "xml"},
                                      {"schema.xsd", "xml"},
                                      {"note.dtd", "dtd"},
