@@ -1,5 +1,6 @@
-// Spell checking on arbitrary bytes: a dictionary read from any file, the words of any text
-// (prose and names), inside the text and in order, and suggestions that are known words.
+// Spell checking on arbitrary bytes: a dictionary read from any file, as a list or as a
+// Hunspell .dic with any .aff, the words of any text (prose and names), inside the text and in
+// order, and suggestions that are known words.
 #include "base/arena.h"
 #include "workspace/spell.h"
 
@@ -8,9 +9,16 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Arena *a = arena_new(0);
     Str in = str_dup(a, (Str){(const char *)data, size});
     SpellDict *d = spell_new();
-    usize half = in.len / 2;
-    spell_add_list(d, str_sub(in, 0, half));
-    Str text = str_sub(in, half, in.len);
+    // The first byte chooses; the rest is the .aff, the .dic and the text, a third each.
+    u8 how = in.len ? (u8)in.ptr[0] : 0;
+    Str rest = str_sub(in, in.len ? 1 : 0, in.len);
+    usize third = rest.len / 3;
+    spell_set_english_endings(d, how & 1);
+    if (how & 2)
+        spell_add_hunspell(d, str_sub(rest, third, 2 * third), str_sub(rest, 0, third));
+    else
+        spell_add_list(d, str_sub(rest, 0, 2 * third));
+    Str text = str_sub(rest, 2 * third, rest.len);
     for (int names = 0; names < 2; names++) {
         SpellWord w[256];
         u32 n = spell_words(text, names, w, 256);

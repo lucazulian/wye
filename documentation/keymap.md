@@ -516,10 +516,14 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-c` | `tree-copy` |  |
 | `cmd-v` | `tree-paste` |  |
 | `cmd-backspace` | `tree-trash` |  |
+| `delete` | `tree-trash` |  |
 | `cmd-n` | `tree-new-file` |  |
 | `alt-cmd-n` | `tree-new-folder` |  |
 | `up` | `tree-previous` |  |
 | `down` | `tree-next` |  |
+| `shift-up` | `tree-select-previous` |  |
+| `shift-down` | `tree-select-next` |  |
+| `cmd-a` | `tree-select-all` |  |
 | `left` | `tree-collapse` |  |
 | `right` | `tree-expand` |  |
 | `enter` | `tree-open` |  |

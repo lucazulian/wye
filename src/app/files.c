@@ -185,6 +185,7 @@ static void trash_answer(App *app, const PickItem *item, Str text) {
     if (item->ref != 0) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str label = shown(app, scratch.arena, str_from_cstr(g_path));
+    localhist_trashing(app, g_path); // it can be brought back from the local history too
     if (platform_trash(g_path)) {
         app_set_status(app, "moved %.*s to the Trash", STR_ARG(label));
         app_rescan(app);
@@ -194,8 +195,70 @@ static void trash_answer(App *app, const PickItem *item, Str text) {
     scratch_end(scratch);
 }
 
+// The entries a question about several is about, as absolute paths (malloc'd).
+static Array(char *) g_many;
+
+static void many_clear(void) {
+    for (usize i = 0; i < g_many.len; i++) free(g_many.items[i]);
+    array_free(&g_many);
+}
+
+static void trash_many_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref != 0) {
+        many_clear();
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 moved = 0;
+    Str failed = {0};
+    for (usize i = 0; i < g_many.len; i++) {
+        if (platform_trash(g_many.items[i]))
+            moved++;
+        else if (!failed.len)
+            failed = shown(app, scratch.arena, str_from_cstr(g_many.items[i]));
+    }
+    if (failed.len)
+        app_set_status(app, "moved %u of %zu items to the Trash; cannot move %.*s", moved,
+                       g_many.len, STR_ARG(failed));
+    else
+        app_set_status(app, "moved %u items to the Trash", moved);
+    if (moved) {
+        tree_unmark(app);
+        app_rescan(app);
+    }
+    many_clear();
+    scratch_end(scratch);
+}
+
+// Several entries selected together go to the Trash after one question.
+static bool ask_trash_many(App *app) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str *paths;
+    u32 n = app->focus == FOCUS_TREE ? tree_targets(app, scratch.arena, &paths) : 0;
+    if (n) {
+        many_clear();
+        for (u32 i = 0; i < n; i++) array_push(&g_many, strndup(paths[i].ptr, paths[i].len));
+        static const char *const choices[] = {"Move to Trash", "Cancel"};
+        char title[200];
+        if (n == 1)
+            snprintf(title, sizeof title, "Move %.*s to the Trash?",
+                     (int)MIN(base_name(paths[0]).len, 120), base_name(paths[0]).ptr);
+        else
+            snprintf(title, sizeof title, "Move %u items to the Trash?", n);
+        app_ask(app, title, choices, 2, trash_many_answer);
+    }
+    scratch_end(scratch);
+    return n > 0;
+}
+
 // Rename and trash act on the file tree's selection only.
 static void ask_entry(App *app, bool trash) {
+    if (trash && ask_trash_many(app)) return;
+    if (!trash && app->focus == FOCUS_TREE && tree_marked_count(app)) {
+        app_set_status(app, "rename one file or folder at a time");
+        return;
+    }
     ArenaMark scratch = scratch_begin(NULL);
     Str abs;
     bool is_dir, is_root;
@@ -287,7 +350,33 @@ static void tree_clip(App *app, int what) {
     ArenaMark scratch = scratch_begin(NULL);
     Str abs;
     bool is_dir, is_root;
-    if (app->focus != FOCUS_TREE || !files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
+    Str *several;
+    u32 count = app->focus == FOCUS_TREE && what != FILE_PASTE
+                    ? tree_targets(app, scratch.arena, &several)
+                    : 0;
+    if (count) {
+        if (what == FILE_DUPLICATE && collab_is_guest(app)) {
+            app_set_status(app, "files of a shared project are copied by the host");
+        } else if (what == FILE_DUPLICATE) {
+            u32 copied = 0;
+            for (u32 i = 0; i < count; i++) {
+                Str to =
+                    os_copy_name(scratch.arena, dir_name(several[i]), base_name(several[i]), true);
+                if (os_copy_path(str_cstr(scratch.arena, several[i]), str_cstr(scratch.arena, to)))
+                    copied++;
+            }
+            if (copied) app_rescan(app);
+            app_set_status(app, "duplicated %u of %u items", copied, count);
+        } else {
+            clip_clear(app);
+            for (u32 i = 0; i < count; i++)
+                array_push(&app->file_clip, strndup(several[i].ptr, several[i].len));
+            app->file_clip_cut = what == FILE_CUT;
+            app_set_status(app, "%s %u items: paste them into a folder",
+                           what == FILE_CUT ? "cut" : "copied", count);
+        }
+    } else if (app->focus != FOCUS_TREE ||
+               !files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
         app_set_status(app, "select a file or folder in the file tree first");
     } else if (what == FILE_PASTE) {
         if (!app->file_clip.len) app_set_status(app, "nothing was cut or copied in the file tree");
@@ -298,6 +387,7 @@ static void tree_clip(App *app, int what) {
             all &= files_transfer(app, app->file_clip.items[i], dir, !app->file_clip_cut);
         // What was cut is moved once.
         if (all && app->file_clip_cut) clip_clear(app);
+        if (all) tree_unmark(app);
     } else if (is_root) {
         app_set_status(app, "a folder of the project is not copied or moved from here");
     } else if (what == FILE_DUPLICATE) {
@@ -377,6 +467,7 @@ void files_shutdown(App *app) {
     array_free(&app->recent);
     free(app->pending_project);
     app->pending_project = NULL;
+    many_clear();
 }
 
 static void recent_answer(App *app, const PickItem *item, Str text) {
@@ -487,6 +578,7 @@ void act_file(App *app, int what, int b) {
         if (row == UINT32_MAX) {
             app_set_status(app, "this file is not in the file tree");
         } else {
+            tree_unmark(app);
             app->tree.selected = row;
             app->tree.at_root = false;
             app_show_side(app, SIDE_FILES);
@@ -496,6 +588,18 @@ void act_file(App *app, int what, int b) {
         app_set_status(app, "this file has not been saved yet");
     } else if (what == FILE_REVEAL) {
         window_reveal(app->window, str_cstr(scratch.arena, abs));
+    } else if (app->focus == FOCUS_TREE && tree_marked_count(app)) {
+        // The paths of a selection of several, one per line.
+        Str *several;
+        u32 count = tree_targets(app, scratch.arena, &several);
+        Str text = {0};
+        for (u32 i = 0; i < count; i++) {
+            Str one = what == FILE_COPY_RELATIVE_PATH ? shown(app, scratch.arena, several[i])
+                                                      : several[i];
+            text = i ? str_fmt(scratch.arena, "%.*s\n%.*s", STR_ARG(text), STR_ARG(one)) : one;
+        }
+        clipboard_set(text);
+        app_set_status(app, "copied the paths of %u items", count);
     } else {
         Str text =
             what == FILE_COPY_RELATIVE_PATH && !is_root ? shown(app, scratch.arena, abs) : abs;

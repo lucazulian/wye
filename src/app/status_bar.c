@@ -246,6 +246,8 @@ void status_bar_draw(App *app) {
     if (!note.len && tab) {
         note = app_display_path(app, tab->od, scratch.arena);
         if (app_is_dirty(tab->od)) note = str_fmt(scratch.arena, "%.*s *", STR_ARG(note));
+        Str large = large_status(app, tab->od, scratch.arena);
+        if (large.len) note = str_fmt(scratch.arena, "%.*s  (%.*s)", STR_ARG(note), STR_ARG(large));
     }
     f32 pad = px(app, 6), room = right - px(app, 10) - x;
     if (note.len && room > px(app, 20)) {

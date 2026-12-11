@@ -1,0 +1,47 @@
+# A snippet of the project's .wye/snippets/c.json (comments and trailing commas allowed) is
+# offered by its prefix, with no language server; Tab takes it, its first placeholder is
+# selected in all its places, and Tab moves on to the next, then to where the cursor ends.
+project code
+open main.c
+---
+disk-mkdir .wye
+disk-mkdir .wye/snippets
+disk-write .wye/snippets/c.json <<
+{
+    // A loop
+    "For loop": {
+        "prefix": ["fori", "loop"],
+        "body": ["for (int ${1:i} = 0; $1 < ${2:n}; $1++) {", "\t$0", "}"],
+        "description": "A counting loop",
+    },
+}
+>>
+key cmd-down
+text fo
+expect completion *fori (snippet)
+text r
+expect completion *fori (snippet)
+key tab
+expect completion closed
+expect line 17 for (int i = 0; i < n; i++) {
+expect selection i
+expect cursors 3
+text k
+expect line 17 for (int k = 0; k < n; k++) {
+key tab
+expect selection n
+text count
+key tab
+text x
+expect line 17 for (int k = 0; k < count; k++) {
+expect line 18     x
+expect line 19 }
+# Not offered where its prefix does not begin the word.
+key enter
+text xfo
+expect completion closed
+# Ctrl+Space on an empty line: every prefix of the language.
+key enter
+key ctrl-space
+expect completion *fori (snippet),loop (snippet)
+quit

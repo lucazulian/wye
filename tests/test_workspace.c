@@ -367,6 +367,38 @@ TEST(config_telemetry_settings) {
     arena_free(a);
 }
 
+TEST(config_local_history_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK(s.local_history.enabled && s.local_history.keep_undo);
+    CHECK_EQ(s.local_history.max_age_days, 30);
+    CHECK_EQ(s.local_history.max_size_mb, 512);
+    CHECK_EQ(s.local_history.undo_max_kb, 8192);
+    CHECK(settings_load(&s, S("{\"local_history\": false}"), a, &err));
+    CHECK(!s.local_history.enabled && !s.local_history.keep_undo);
+    CHECK(settings_load(&s,
+                        S("{\"local_history\": {\"enabled\": true, \"max_age_days\": 0, "
+                          "\"max_size_mb\": 999999999, \"undo_max_kb\": 1}}"),
+                        a, &err));
+    CHECK(s.local_history.enabled && !s.local_history.keep_undo);
+    CHECK_EQ(s.local_history.max_age_days, 1);     // clamped
+    CHECK_EQ(s.local_history.max_size_mb, 100000); // clamped
+    CHECK_EQ(s.local_history.undo_max_kb, 16);     // clamped
+    CHECK(settings_load(&s,
+                        S("{\"local_history\": {\"keep_undo\": true, \"max_age_days\": 99999, "
+                          "\"undo_max_kb\": 99999999, \"max_size_mb\": \"big\"}}"),
+                        a, &err));
+    CHECK(s.local_history.keep_undo);
+    CHECK_EQ(s.local_history.max_age_days, 3650);
+    CHECK_EQ(s.local_history.undo_max_kb, 1048576);
+    CHECK_EQ(s.local_history.max_size_mb, 100000); // a value that is not a number is ignored
+    CHECK(settings_load(&s, S("{\"local_history\": {\"max_size_mb\": 0}}"), a, &err));
+    CHECK_EQ(s.local_history.max_size_mb, 1); // clamped
+    arena_free(a);
+}
+
 TEST(config_icon_theme_setting) {
     Arena *a = arena_new(0);
     Settings s;
@@ -591,8 +623,15 @@ TEST(config_settings_spell_check) {
     Settings s;
     settings_default(&s);
     CHECK(s.spell.enabled && !s.spell.names && s.spell.dictionary_count == 0);
+    CHECK(s.spell.english_endings);
     CHECK(settings_load(&s, S("{\"spell_check\": false}"), a, &err));
     CHECK(!s.spell.enabled);
+    CHECK(s.spell.english_endings);
+    CHECK(settings_load(&s, S("{\"spell_check\": {\"english_endings\": false}}"), a, &err));
+    CHECK(!s.spell.english_endings);
+    CHECK(settings_load(&s, S("{\"spell_check\": {\"english_endings\": 3}}"), a, &err));
+    CHECK(!s.spell.english_endings); // not a boolean: the value it had
+    s.spell.english_endings = true;
     CHECK(settings_load(&s,
                         S("{\"spell_check\": {\"enabled\": true, \"names\": true, "
                           "\"dictionaries\": [\"words.txt\", \"\", 3, \"~/en.dic\", \"a\", "
@@ -670,6 +709,71 @@ TEST(config_settings_areas) {
     arena_free(a);
 }
 
+static Str settings_text(Arena *a, const Settings *s); // below, with the other writers
+
+TEST(config_settings_large_files) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.large_files.background_kb, 2048);
+    CHECK_EQ(s.large_files.plain_kb, 16384);
+    CHECK_EQ(s.large_files.read_only_kb, 1048576);
+    CHECK(settings_load(&s,
+                        S("{\"large_files\": {\"background_kb\": 64, \"plain_kb\": 512,"
+                          " \"read_only_kb\": 9000}}"),
+                        a, &err));
+    CHECK_EQ(s.large_files.background_kb, 64);
+    CHECK_EQ(s.large_files.plain_kb, 512);
+    CHECK_EQ(s.large_files.read_only_kb, 9000);
+    // Clamped to 1 KB .. 4 GB; a value of the wrong type, or a key left out, keeps the last.
+    CHECK(settings_load(&s,
+                        S("{\"large_files\": {\"background_kb\": 0, \"plain_kb\": 99999999999,"
+                          " \"read_only_kb\": \"big\"}}"),
+                        a, &err));
+    CHECK_EQ(s.large_files.background_kb, 1);
+    CHECK_EQ(s.large_files.plain_kb, LARGE_FILE_KB_MAX);
+    CHECK_EQ(s.large_files.read_only_kb, 9000);
+    CHECK(settings_load(&s, S("{\"large_files\": 3}"), a, &err));
+    CHECK_EQ(s.large_files.background_kb, 1);
+    CHECK(settings_load(&s, S("{\"large_files\": {\"plain_kb\": 0, \"read_only_kb\": -5}}"), a,
+                        &err));
+    CHECK_EQ(s.large_files.plain_kb, 1);
+    CHECK_EQ(s.large_files.read_only_kb, 1);
+    // Written as they are, and read back.
+    s.large_files = (LargeFileSettings){.background_kb = 7, .plain_kb = 70, .read_only_kb = 700};
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, settings_text(a, &s), a, &err));
+    CHECK_EQ(back.large_files.background_kb, 7);
+    CHECK_EQ(back.large_files.plain_kb, 70);
+    CHECK_EQ(back.large_files.read_only_kb, 700);
+    arena_free(a);
+}
+
+// Each limit is a size in KB the file reaches: at it, not only past it.
+TEST(config_large_file_thresholds) {
+    Settings s;
+    settings_default(&s);
+    const LargeFileSettings *l = &s.large_files;
+    CHECK(!large_file_background(l, 2048 * 1024 - 1));
+    CHECK(large_file_background(l, 2048 * 1024));
+    CHECK_EQ(large_file_flags(l, 16384 * 1024 - 1), 0);
+    CHECK_EQ(large_file_flags(l, 16384 * 1024), LARGE_FILE_PLAIN);
+    CHECK_EQ(large_file_flags(l, 1048576ull * 1024 - 1), LARGE_FILE_PLAIN);
+    CHECK_EQ(large_file_flags(l, 1048576ull * 1024), LARGE_FILE_PLAIN | LARGE_FILE_READ_ONLY);
+    // The limits are independent: read-only below the size that turns syntax off.
+    s.large_files = (LargeFileSettings){.background_kb = 1, .plain_kb = 8, .read_only_kb = 4};
+    CHECK(!large_file_background(l, 1023));
+    CHECK(large_file_background(l, 1024));
+    CHECK_EQ(large_file_flags(l, 4095), 0);
+    CHECK_EQ(large_file_flags(l, 4096), LARGE_FILE_READ_ONLY);
+    CHECK_EQ(large_file_flags(l, 8192), LARGE_FILE_PLAIN | LARGE_FILE_READ_ONLY);
+    // The largest limit is past anything a buffer holds: never reached by a file that opens.
+    s.large_files.plain_kb = LARGE_FILE_KB_MAX;
+    CHECK(!(large_file_flags(l, UINT32_MAX) & LARGE_FILE_PLAIN));
+}
+
 // The gutter, scrolling, the scroll bars, the tabs' cross and terminals.
 TEST(config_settings_gutter_scroll) {
     Arena *a = arena_new(0);
@@ -680,7 +784,7 @@ TEST(config_settings_gutter_scroll) {
     CHECK(s.gutter_folds && s.gutter_runnables && s.git_gutter);
     CHECK(s.vertical_scroll_margin == 3 && s.horizontal_scroll_margin == 4);
     CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_ONE_PAGE);
-    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.show_tab_bar);
+    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.show_tab_bar && s.scrollbar_git_diff);
     CHECK(s.tab_close_position == TAB_CLOSE_RIGHT);
     CHECK(s.terminal_cursor == TERM_CURSOR_BLOCK && s.terminal_scrollback == 10000);
     CHECK(settings_load(&s,
@@ -690,7 +794,7 @@ TEST(config_settings_gutter_scroll) {
                           " \"git\": {\"git_gutter\": \"hide\"},"
                           " \"vertical_scroll_margin\": 99, \"horizontal_scroll_margin\": 7,"
                           " \"scroll_beyond_last_line\": \"off\","
-                          " \"scrollbar\": {\"show\": \"never\"},"
+                          " \"scrollbar\": {\"show\": \"never\", \"git_diff\": false},"
                           " \"tab_bar\": {\"show\": false},"
                           " \"tabs\": {\"close_position\": \"left\"},"
                           " \"terminal\": {\"cursor_shape\": \"hollow\","
@@ -701,7 +805,7 @@ TEST(config_settings_gutter_scroll) {
     CHECK_EQ(s.min_line_number_digits, 10); // clamped
     CHECK(s.vertical_scroll_margin == 32 && s.horizontal_scroll_margin == 7);
     CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_OFF);
-    CHECK(s.scrollbar_show == SCROLLBAR_NEVER && !s.show_tab_bar);
+    CHECK(s.scrollbar_show == SCROLLBAR_NEVER && !s.show_tab_bar && !s.scrollbar_git_diff);
     CHECK(s.tab_close_position == TAB_CLOSE_LEFT);
     CHECK(s.terminal_cursor == TERM_CURSOR_HOLLOW && s.terminal_scrollback == 100000);
     // The other values; unknown names keep what was there.
@@ -712,7 +816,7 @@ TEST(config_settings_gutter_scroll) {
                           " \"tabs\": {\"close_position\": \"middle\"},"
                           " \"terminal\": {\"cursor_shape\": \"star\"}}"),
                         a, &err));
-    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.git_gutter);
+    CHECK(s.scrollbar_show == SCROLLBAR_AUTO && s.git_gutter && !s.scrollbar_git_diff);
     CHECK(s.scroll_beyond_last_line == SCROLL_BEYOND_MARGIN);
     CHECK(s.tab_close_position == TAB_CLOSE_LEFT && s.terminal_cursor == TERM_CURSOR_HOLLOW);
     arena_free(a);
@@ -1271,7 +1375,7 @@ TEST(config_settings_write_defaults_put_everything_back) {
                         S("{\"theme\": {\"mode\": \"dark\"}, \"ui_font_size\": 20,"
                           " \"panel_positions\": {\"terminal\": \"top\"},"
                           " \"git\": {\"git_gutter\": \"hide\"},"
-                          " \"scrollbar\": {\"show\": \"never\"},"
+                          " \"scrollbar\": {\"show\": \"never\", \"git_diff\": false},"
                           " \"line_height\": \"compact\", \"wrap_guides\": [72]}"),
                         a, &err));
     Str defaults = settings_text(a, &d);
@@ -1281,7 +1385,7 @@ TEST(config_settings_write_defaults_put_everything_back) {
     CHECK_EQ(s.theme_mode, THEME_MODE_FIXED);
     CHECK_EQ(s.panel_dock[PANEL_TERMINAL], DOCK_DEFAULT);
     CHECK(s.ui_font_size == 0 && s.line_height == 0 && s.wrap_guide_count == 0);
-    CHECK(s.git_gutter && s.scrollbar_show == SCROLLBAR_AUTO);
+    CHECK(s.git_gutter && s.scrollbar_show == SCROLLBAR_AUTO && s.scrollbar_git_diff);
     arena_free(a);
 }
 

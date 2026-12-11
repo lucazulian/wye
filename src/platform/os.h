@@ -22,6 +22,12 @@ typedef struct FileInfo {
 FileInfo os_file_info(const char *path);
 // Reads a whole file into the arena. Returns false on error (see errno).
 bool os_read_file(Arena *arena, const char *path, Str *out);
+// The same, `chunk` bytes at a time (0: all at once), calling progress(user, done, total) after
+// each chunk; a progress that returns false stops the read, which then fails with ECANCELED.
+// `total` is the size the file had when it was opened.
+typedef bool (*ReadProgress)(void *user, u64 done, u64 total);
+bool os_read_file_chunked(Arena *arena, const char *path, Str *out, usize chunk,
+                          ReadProgress progress, void *user);
 // Writes to a temporary file next to `path`, then renames it over the target,
 // so readers never see a half-written file. Keeps the target's permissions.
 bool os_write_file(const char *path, Str data);

@@ -1,0 +1,14 @@
+# Closing a saved file and opening it again keeps its undo.
+project basic
+open a.txt
+---
+text abc
+key cmd-s
+key cmd-w
+key cmd-p
+text a.txt
+key enter
+expect line 1 abcline one
+key cmd-z
+expect line 1 line one
+quit

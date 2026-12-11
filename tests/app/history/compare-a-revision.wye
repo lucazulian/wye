@@ -1,0 +1,17 @@
+# A revision is compared with the text the file has now, as a unified diff.
+project basic
+open a.txt
+---
+text X
+key cmd-s
+action local-history
+key down
+key enter
+key enter
+expect-match tab ^a.txt: local history, 
+expect-match text ^--- a.txt \(
+expect-match text @@ -1,3 \+1,3 @@
+expect-match text -line one
+expect-match text \+Xline one
+expect line 2 +++ a.txt (now)
+quit

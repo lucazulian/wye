@@ -19,7 +19,7 @@ busy (indexing, for example) the status bar says what it is doing.
 
 | Feature | How you get it |
 | --- | --- |
-| Completion | Appears as you type a word, or after a character the server names (such as `.`). Ctrl+Space asks for it. Enter or Tab accepts; Tab then moves between the placeholders of a snippet. |
+| Completion | Appears as you type a word, or after a character the server names (such as `.`). Ctrl+Space asks for it. Enter or Tab accepts; Tab then moves between the placeholders of a snippet. Your own [snippets](snippets.md) are in the same list, also where no server runs. |
 | Hover | Rest the mouse on a word for 0.4 s, or press Cmd+I. Shows the problems at that place and the documentation. You can move the pointer onto the box and scroll it. |
 | Signature help | Appears when you type a character the server names (usually `(`), or with Cmd+Shift+Space. The current parameter is marked. |
 | Problems | Errors and warnings are underlined. The message of the problem at the cursor shows in the status bar. F8 and Shift+F8 go to the next and previous problem in the file. Cmd+Shift+M lists every error and warning the servers have reported, in all files. |
@@ -349,6 +349,6 @@ Notes:
   about a rename.
 - Links in hover and completion documentation cannot be followed, and code in them is not
   highlighted. Signature help is plain text.
-- Snippet transformations are ignored, and snippet placeholders only work with a single cursor.
+- Snippet transformations are ignored.
 - Rename needs the server's index of the project; right after the first start, clangd may rename
   only what it already knows.

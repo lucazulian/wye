@@ -2,14 +2,16 @@
 //
 //   SpellDict    a set of words read from word lists (one word per line, as
 //                /usr/share/dict/words) or Hunspell .dic files (a count, then
-//                "word/FLAGS" lines); case does not matter
+//                "word/FLAGS" lines) with the affix rules of their .aff; case does not
+//                matter, in any script with capitals (Latin, Greek, Cyrillic)
 //   spell_words  the words of a text worth checking, with where they are
-//   spell_known  whether a word is in the dictionary, allowing the common English
-//                endings ("files", "parsed", "running") a plain list leaves out
+//   spell_known  whether a word is in the dictionary: as written, made by an affix rule
+//                ("gatti" from "gatto/O"), after an elided article ("l'albero"), or, unless
+//                turned off, with a common English ending ("files", "parsed")
 //   spell_suggest the words within two edits of a misspelled one
 //
 // Headless and without state outside the dictionary. The files read are the person's or the
-// project's: anything that is not a word is skipped, never trusted.
+// project's: anything that is not a word or a rule is skipped, never trusted.
 #ifndef WYE_SPELL_H
 #define WYE_SPELL_H
 
@@ -26,10 +28,21 @@ void spell_free(SpellDict *dict);
 // start with '#', or hold no letter are skipped; "/FLAGS" and anything after a tab or a space
 // are dropped. Words longer than 64 bytes are left out.
 u32 spell_add_list(SpellDict *dict, Str text);
+// Adds the words of a Hunspell .dic with the rules of its .aff: the prefixes and suffixes
+// (PFX, SFX, with their conditions and cross products), FLAG (char, long, num, UTF-8), AF
+// aliases, NEEDAFFIX, FORBIDDENWORD and ONLYINCOMPOUND (the word is left out, compounds are
+// not made). Files in ISO8859-1 or ISO8859-15 (SET) are read as such; other encodings than
+// UTF-8 are not. Returns how many words were new. An empty aff is spell_add_list.
+u32 spell_add_hunspell(SpellDict *dict, Str dic, Str aff);
 // Adds one word; false when it is no word or was known.
 bool spell_add_word(SpellDict *dict, Str word);
 u32 spell_count(const SpellDict *dict);
-// The word as written, lower-cased, or with an English ending taken off.
+// Whether the common English endings and prefixes are tried on a word the dictionary does
+// not have ("files" from "file"). On by default; a dictionary of another language with its
+// .aff does not need them, and they let some of its misspellings through.
+void spell_set_english_endings(SpellDict *dict, bool on);
+// The word in any case, made by an affix rule, after an elision of up to seven letters
+// ("l'", "dell'", "qu'"), or with an English ending taken off.
 bool spell_known(const SpellDict *dict, Str word);
 
 typedef struct SpellWord {

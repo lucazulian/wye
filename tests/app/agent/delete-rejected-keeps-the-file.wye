@@ -1,0 +1,30 @@
+# A deletion rejected with the others leaves the file where it is; one rejected at the cursor
+# too, and an edit proposed afterwards takes the deletion back.
+project lines
+model
+---
+action agent-panel
+text delete one
+key enter
+expect agent.changes a.txt (deleted)
+action agent-reject-all
+expect agent.changes
+expect exists a.txt true
+expect status rejected the changes in 1 file
+text delete one
+key enter
+expect agent.changes a.txt (deleted)
+action agent-review-changes
+action agent-reject-change
+expect agent.changes
+expect exists a.txt true
+expect file a.txt line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n
+# Written again after the deletion was proposed: it stays, with the new text to review.
+action agent-panel
+text delete one
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+expect agent.changes a.txt,sub/b.txt,c.txt
+quit

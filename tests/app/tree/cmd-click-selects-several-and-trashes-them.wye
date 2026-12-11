@@ -1,0 +1,22 @@
+# Cmd-click adds rows to the selection of the file tree; Move to Trash takes all of them
+# after one question.
+project basic
+open a.txt
+---
+expect tree.rows 5
+click tree "b.txt"
+click tree "notes.md" cmd
+expect tree.marked 2
+expect tree.selected notes.md
+click tree "sub" cmd
+expect tree.marked 3
+click tree "sub" cmd
+expect tree.marked 2
+action tree-trash
+expect picker Move 2 items to the Trash?
+key enter
+expect tree.marked 0
+expect tree.rows 3
+expect-not tree.row 2 b.txt
+expect-not tree.row 3 notes.md
+quit

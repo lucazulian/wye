@@ -97,6 +97,24 @@ static bool needs_layout(const DisplayMap *dm) {
     return dm->wrap_width > 0;
 }
 
+// Appends n copies of item. The copies share their nodes, made by doubling a tree that holds
+// one, so millions of lines (a large file arriving at once) take microseconds, not a second;
+// an edit later copies only the nodes on its path.
+static void push_lines(Tree *t, LineItem item, u32 n) {
+    if (n < 64) { // mutate: ignore (either way gives the same lines; this is only faster)
+        for (u32 i = 0; i < n; i++) tree_push(t, &item);
+        return;
+    }
+    Tree unit = tree_new(&k_line_ops);
+    tree_push(&unit, &item);
+    while (n) {
+        if (n & 1) tree_append(t, tree_clone(&unit));
+        n >>= 1;
+        if (n) tree_append(&unit, tree_clone(&unit));
+    }
+    tree_free(&unit); // mutate: ignore (a leak, which LeakSanitizer reports on Linux only)
+}
+
 // Replaces `old_count` items starting at `line` with `new_count` copies of item.
 static void replace_lines(DisplayMap *dm, u32 line, u32 old_count, u32 new_count, LineItem item) {
     LineSeek s1 = {line, 0};
@@ -105,7 +123,7 @@ static void replace_lines(DisplayMap *dm, u32 line, u32 old_count, u32 new_count
     LineSeek s2 = {old_count, 0};
     tree_split(&mid, seek_line, &s2, &mid, &right);
     tree_free(&mid);
-    for (u32 i = 0; i < new_count; i++) tree_push(&left, &item);
+    push_lines(&left, item, new_count);
     tree_append(&left, right);
     dm->lines = left;
 }
@@ -251,19 +269,19 @@ static void rebuild_all(DisplayMap *dm) {
     u32 count = rope_line_count(rope);
     // Keep which lines are hidden: folds are re-applied by the caller.
     Tree fresh = tree_new(&k_line_ops);
-    ArenaMark scratch = scratch_begin(NULL);
-    for (u32 row = 0; row < count; row++) {
-        LineItem item = {1, 0};
-        if (needs_layout(dm)) {
+    if (!needs_layout(dm)) {
+        push_lines(&fresh, (LineItem){1, 0}, count); // without wrapping a line is one row
+    } else {
+        ArenaMark scratch = scratch_begin(NULL);
+        for (u32 row = 0; row < count; row++) {
             ArenaMark m = arena_mark(scratch.arena);
             LineLayout l;
             layout_line(dm, row, scratch.arena, &l);
-            item.rows = l.segments;
             arena_reset_to(m);
+            tree_push(&fresh, &(LineItem){l.segments, 0});
         }
-        tree_push(&fresh, &item);
+        scratch_end(scratch); // mutate: ignore (scratch memory kept, not visible)
     }
-    scratch_end(scratch);
     tree_free(&dm->lines);
     dm->lines = fresh;
 }

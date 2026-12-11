@@ -1,5 +1,7 @@
 #include "ai/agent.h"
 
+#include "ai/rules.h"
+
 #include "base/utf8.h"
 #include "platform/os.h"
 
@@ -56,6 +58,7 @@ struct AiAgent {
     AiQuestion question;
     u64 questions;
     usize question_for; // the pending call it is about
+    char rules[40];     // the rules file the last request quoted; "" for none
 };
 
 // --- the transcript -------------------------------------------------------------------------
@@ -419,8 +422,9 @@ static void ask(AiAgent *a) {
         scratch.arena,
         "You are the coding agent built into the Wye editor, working with a person on the "
         "project in %s. Paths are relative to that folder. Read what you need before changing "
-        "it. Your edits are proposals: they appear in the person's editor as changes to "
-        "review, and the person saves the files, so make every edit the task needs and then "
+        "it. Your edits, deletions and renames are proposals: they appear in the person's "
+        "editor as changes to review, and the person saves the files, so make every change the "
+        "task needs and then "
         "say briefly what you changed and what is left to check.%s",
         a->env->root, commands);
     if (a->env->mode == TOOL_MODE_PLAN)
@@ -432,6 +436,11 @@ static void ask(AiAgent *a) {
                          "what changes in each, and the commands that would check the result. "
                          "The person decides whether to carry it out.",
                          a->env->root);
+    // Read again for every request: an edit to the file counts from the next one.
+    ProjectRules rules = {0};
+    if (a->env->rules) rules_read(a->env->root, scratch.arena, &rules);
+    snprintf(a->rules, sizeof a->rules, "%s", rules.name ? rules.name : "");
+    system = str_concat(scratch.arena, system, rules_prompt(scratch.arena, &rules));
     AiRequest r = {.config = a->config,
                    .model = a->config->model,
                    .system = system,
@@ -920,6 +929,10 @@ const AiConversation *ai_agent_conversation(const AiAgent *a) {
 void ai_agent_usage(const AiAgent *a, u64 *input_tokens, u64 *output_tokens) {
     *input_tokens = a->input_tokens;
     *output_tokens = a->output_tokens;
+}
+
+const char *ai_agent_rules(const AiAgent *a) {
+    return a->rules;
 }
 
 void ai_agent_stats(const AiAgent *a, AiUsage *out) {

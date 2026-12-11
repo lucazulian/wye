@@ -1,0 +1,11 @@
+# With "scrollbar": {"git_diff": false} the scroll bar marks no change; the gutter still does.
+project lines
+git
+open a.txt
+window 800 300
+settings {"scrollbar": {"git_diff": false}}
+---
+text X
+advance 1000
+expect scrollbar.git 
+quit

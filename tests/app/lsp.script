@@ -72,12 +72,16 @@ key escape
 action language-server-symbols
 wait 200
 key escape
-# completion: filtered while typing, with placeholders and an added first line
+# completion: filtered while typing, with placeholders and an added first line; the person's
+# snippet (config/snippets/c.json) is in the server's list
 key ctrl-g
 text 2
 key enter
 text int v = com
 wait 400
+expect completion *comz (snippet),compute(int a, int b)
+key down
+expect completion comz (snippet),*compute(int a, int b)
 key enter
 wait 200
 text 1

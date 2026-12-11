@@ -44,6 +44,48 @@ TEST(display_plain_rows) {
     arena_free(a);
 }
 
+// Many lines arriving at once (a file loaded on the thread pool, or opened) share the nodes of
+// their rows; edits, folds and wrapping afterwards see ordinary lines.
+TEST(display_many_lines_at_once) {
+    Arena *a = arena_new(0);
+    u32 lines = 20011; // not a power of two
+    char *text = malloc((usize)lines * 2);
+    for (u32 i = 0; i < lines; i++) text[2 * i] = (char)('a' + i % 26), text[2 * i + 1] = '\n';
+    Str all = {text, (usize)lines * 2 - 1}; // the last line has no newline
+    Buffer *b = buf_new(1, S(""));
+    DisplayMap *dm = dmap_new(b);
+    Buffer *loaded = buf_new(1, all);
+    CHECK(buf_adopt_base(b, loaded));
+    buf_free(loaded);
+    dmap_sync(dm);
+    dmap_check(dm);
+    CHECK_EQ(dmap_row_count(dm), lines);
+    CHECK_STR(row_text(dm, 15000, a), S("y")); // 15000 % 26 == 24
+    CHECK_EQ(dmap_buffer_row_to_display(dm, 19999), 19999);
+    buf_edit(b, 2 * 10000, 2 * 10000, S("x\ny\n"));
+    dmap_sync(dm);
+    dmap_check(dm);
+    CHECK_EQ(dmap_row_count(dm), lines + 2);
+    CHECK_STR(row_text(dm, 10001, a), S("y"));
+    CHECK(dmap_fold(dm, 10, 20));
+    CHECK_EQ(dmap_row_count(dm), lines + 2 - 10);
+    dmap_set_wrap_width(dm, 80);
+    dmap_check(dm);
+    CHECK_EQ(dmap_row_count(dm), lines + 2 - 10);
+    dmap_set_wrap_width(dm, 0); // and back, through the shared rows again
+    dmap_check(dm);
+    CHECK_EQ(dmap_row_count(dm), lines + 2 - 10);
+    // A map made on the whole text is the same.
+    DisplayMap *fresh = dmap_new(b);
+    dmap_check(fresh);
+    CHECK_EQ(dmap_row_count(fresh), lines + 2);
+    dmap_free(fresh);
+    dmap_free(dm);
+    buf_free(b);
+    free(text);
+    arena_free(a);
+}
+
 TEST(display_wide_clusters) {
     Arena *a = arena_new(0);
     // a, CJK (2 cells), e + combining accent (1 cell), family emoji (2 cells), z

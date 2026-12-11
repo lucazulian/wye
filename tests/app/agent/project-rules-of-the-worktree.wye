@@ -1,0 +1,23 @@
+# A thread in a worktree follows the rules file of its own folder: one written in the project
+# and not committed is not in the worktree, so that thread has none.
+project lines
+model
+git
+---
+disk-write AGENTS.md Project rules.\n
+action agent-panel
+expect agent.rules AGENTS.md
+action agent-new-worktree-thread
+text first
+key enter
+expect-match agent.folder /worktrees/[0-9a-f]+/first-
+expect agent.rules
+text show rules
+key enter
+expect agent.last rules: none
+expect agent.rules:1 AGENTS.md
+action agent-next-thread
+text show rules
+key enter
+expect agent.last rules: AGENTS.md | Project rules.
+quit

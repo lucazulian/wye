@@ -9,6 +9,12 @@
 #define MAX_WORD 64    // bytes; longer words are not checked, and not stored
 #define MAX_DISTANCE 2 // edits a suggestion may be away
 #define MAX_CANDIDATES 64
+#define MAX_ELIDED 7       // bytes before the apostrophe of an elision: "lorsqu'", "quell'"
+#define MAX_AFFIXES 200000 // rules of all the .aff files together
+#define MAX_FLAGS 256      // flags of one word
+#define MAX_CONDITION 128  // bytes of an affix's condition
+#define MAX_ALPHABET 128   // letters tried when suggesting forms made by affixes
+#define MAX_SETS 255       // .aff files: a flag is its file's number and its value
 
 // Words of programs and of English that word lists often lack.
 static const char *const k_common[] = {
@@ -40,12 +46,36 @@ static const char *const k_common[] = {
 };
 
 typedef Array(Str) Words;
+typedef Array(u32) Flags;
+
+typedef struct WordInfo {
+    u32 flags;  // the first of its affix flags in SpellDict.flags
+    u32 nflags; // how many
+    bool alone; // a word by itself, not only the stem of others (NEEDAFFIX)
+} WordInfo;
+typedef Array(WordInfo) Infos;
+
+// One rule of an .aff: a word with `flag` loses `strip` and gains `add`, at its end for a
+// suffix, at its start for a prefix, when the word matches `cond` there.
+typedef struct Affix {
+    u32 flag;
+    bool cross;           // combines with a rule of the other kind
+    Str strip, add, cond; // lower case; cond is empty for any word
+} Affix;
+typedef Array(Affix) Affixes;
 
 struct SpellDict {
     Arena *arena;
-    Words words;  // lower case, in the arena
-    u32 *slots;   // open addressing: index + 1 into words, 0 for none
-    u32 capacity; // a power of two
+    Words words; // lower case, in the arena
+    Infos info;  // one per word
+    Flags flags;
+    Affixes prefixes, suffixes; // sorted by add
+    u32 *slots;                 // open addressing: index + 1 into words, 0 for none
+    u32 capacity;               // a power of two
+    u32 sets;                   // .aff files read
+    bool english;               // the English endings are tried
+    u32 alphabet[MAX_ALPHABET]; // the letters of the words, for suggestions
+    u32 alphabet_len;
 };
 
 static bool is_ascii_letter(u8 c) {
@@ -82,20 +112,37 @@ static usize letter_at(Str s, usize i) {
     return letter ? n : 0;
 }
 
-// Lower case, with the typographic apostrophe as the plain one; false when it does not fit.
+// Lower case in every script base/utf8 knows the capitals of, with the typographic
+// apostrophe as the plain one; false when it does not fit. Bytes that are not UTF-8 stay.
 static bool fold(Str word, char *out, usize cap, usize *len) {
     usize n = 0;
-    for (usize i = 0; i < word.len; i++) {
+    for (usize i = 0; i < word.len;) {
         usize a;
         if (is_apostrophe_at(word, i, &a)) {
             if (n >= cap) return false; // mutate: ignore (lengths are checked first)
             out[n++] = '\'';
-            i += a - 1;
+            i += a;
             continue;
         }
-        u8 c = (u8)word.ptr[i];
-        if (n >= cap) return false; // mutate: ignore, see above
-        out[n++] = (char)(c >= 'A' && c <= 'Z' ? c + 32 : c);
+        u32 cp;
+        bool valid;
+        u32 k = utf8_decode((const u8 *)word.ptr + i, word.len - i, &cp, &valid);
+        u8 enc[4];
+        u32 m = 1;
+        if (valid) {
+            // The letters whose capital lowers to another letter fold with it: the final sigma,
+            // the dotless i (capital I) and the long s.
+            u32 low = unicode_to_lower(cp);
+            low = low == 0x3C2 ? 0x3C3 : low == 0x131 ? 'i' : low == 0x17F ? 's' : low;
+            m = utf8_encode(low, enc);
+        } else {
+            enc[0] = (u8)word.ptr[i];
+            k = 1;
+        }
+        if (n + m > cap) return false; // mutate: ignore, see above
+        memcpy(out + n, enc, m);
+        n += m;
+        i += k;
     }
     *len = n;
     return true;
@@ -108,12 +155,13 @@ static u64 hash(Str s) {
     return h;                                                                    // mutate: ignore
 }
 
-static bool has(const SpellDict *d, Str w) {
+// The index + 1 of a folded word, 0 when it is not there.
+static u32 lookup(const SpellDict *d, Str w) {
     u32 mask = d->capacity - 1;
     for (u32 i = (u32)hash(w) & mask;; i = (i + 1) & mask) {
         u32 slot = d->slots[i];
-        if (!slot) return false;
-        if (str_eq(d->words.items[slot - 1], w)) return true;
+        if (!slot) return 0;
+        if (str_eq(d->words.items[slot - 1], w)) return slot;
     }
 }
 
@@ -131,7 +179,21 @@ static void grow(SpellDict *d) {
     d->capacity = cap;
 }
 
-bool spell_add_word(SpellDict *d, Str word) {
+static void learn_letters(SpellDict *d, Str w) {
+    for (usize i = 0; i < w.len && d->alphabet_len < MAX_ALPHABET;) {
+        u32 cp;
+        bool valid;
+        i += utf8_decode((const u8 *)w.ptr + i, w.len - i, &cp, &valid);
+        if (!valid) continue;
+        bool seen = false;
+        for (u32 k = 0; k < d->alphabet_len && !seen; k++) seen = d->alphabet[k] == cp;
+        if (!seen) d->alphabet[d->alphabet_len++] = cp;
+    }
+}
+
+// Adds a word with its affix flags. True when the word is new, or was only a stem and is now
+// a word by itself.
+static bool add_entry(SpellDict *d, Str word, const u32 *flags, u32 nflags, bool alone) {
     char buf[MAX_WORD];
     usize n;
     if (!word.len || word.len > MAX_WORD || !fold(word, buf, sizeof buf, &n)) return false;
@@ -142,15 +204,43 @@ bool spell_add_word(SpellDict *d, Str word) {
         if (c <= ' ' || c == 0x7F) return false;
         letter |= is_ascii_letter(c) || c >= 0x80; // mutate: ignore (0x7F was refused above)
     }
-    if (!letter || has(d, w)) return false;
+    // The words checked are always UTF-8: a list in another encoding could never match.
+    if (!letter || !utf8_valid(w)) return false;
+    u32 at = lookup(d, w);
+    if (at) {
+        WordInfo info = d->info.items[at - 1];
+        bool became = alone && !info.alone;
+        info.alone |= alone;
+        if (nflags) {
+            // A word listed twice ("riso/A" and "riso/B") has the flags of both.
+            u32 start = (u32)d->flags.len;
+            for (u32 k = 0; k < info.nflags; k++) {
+                u32 f = d->flags.items[info.flags + k];
+                array_push(&d->flags, f);
+            }
+            for (u32 k = 0; k < nflags; k++) array_push(&d->flags, flags[k]);
+            info.flags = start;
+            info.nflags += nflags;
+        }
+        d->info.items[at - 1] = info;
+        return became;
+    }
     // At most half full; a little fuller only makes probes longer.
     if ((d->words.len + 1) * 2 > d->capacity) grow(d); // mutate: ignore
     Str kept = str_dup(d->arena, w);
     array_push(&d->words, kept);
+    WordInfo info = {(u32)d->flags.len, nflags, alone};
+    array_push(&d->info, info);
+    for (u32 k = 0; k < nflags; k++) array_push(&d->flags, flags[k]);
     u32 mask = d->capacity - 1, i = (u32)hash(kept) & mask;
     while (d->slots[i]) i = (i + 1) & mask;
     d->slots[i] = (u32)d->words.len;
+    learn_letters(d, kept);
     return true;
+}
+
+bool spell_add_word(SpellDict *d, Str word) {
+    return add_entry(d, word, NULL, 0, true);
 }
 
 SpellDict *spell_new(void) {
@@ -160,6 +250,7 @@ SpellDict *spell_new(void) {
     d->capacity = 1024;
     d->slots = calloc(d->capacity, sizeof *d->slots);
     ASSERT(d->slots);
+    d->english = true;
     for (usize i = 0; i < ARRAY_LEN(k_common); i++) spell_add_word(d, str_from_cstr(k_common[i]));
     return d;
 }
@@ -168,6 +259,10 @@ void spell_free(SpellDict *d) {
     if (!d) return;
     arena_free(d->arena);
     array_free(&d->words);
+    array_free(&d->info);
+    array_free(&d->flags);
+    array_free(&d->prefixes);
+    array_free(&d->suffixes);
     free(d->slots);
     free(d);
 }
@@ -176,21 +271,401 @@ u32 spell_count(const SpellDict *d) {
     return (u32)d->words.len;
 }
 
+void spell_set_english_endings(SpellDict *d, bool on) {
+    d->english = on;
+}
+
+// The next line of text, without its end.
+static Str next_line(Str *text) {
+    usize eol = str_find_char(*text, '\n');
+    Str line = str_sub(*text, 0, eol == STR_NPOS ? text->len : eol);
+    *text = str_sub(*text, eol == STR_NPOS ? text->len : eol + 1, text->len);
+    if (line.len && line.ptr[line.len - 1] == '\r') line.len--;
+    return line;
+}
+
+// "word/FLAGS", "word\tmorphology", "word po:noun": the word, and its flags after the slash.
+static Str dic_word(Str line, Str *flags) {
+    usize end = 0;
+    while (end < line.len && line.ptr[end] != '/' && line.ptr[end] != '\t' &&
+           line.ptr[end] != ' ' && line.ptr[end] != '\r')
+        end++;
+    *flags = S("");
+    if (end < line.len && line.ptr[end] == '/') {
+        usize f = end + 1;
+        while (f < line.len && line.ptr[f] != '\t' && line.ptr[f] != ' ' && line.ptr[f] != '\r')
+            f++;
+        *flags = str_sub(line, end + 1, f);
+    }
+    return str_sub(line, 0, end);
+}
+
 u32 spell_add_list(SpellDict *d, Str text) {
     u32 added = 0;
     while (text.len) {
-        usize eol = str_find_char(text, '\n');
-        Str line = str_sub(text, 0, eol == STR_NPOS ? text.len : eol);
-        text = str_sub(text, eol == STR_NPOS ? text.len : eol + 1, text.len);
-        // "word/FLAGS", "word\tmorphology", "word po:noun": the word only.
-        usize end = 0;
-        while (end < line.len && line.ptr[end] != '/' && line.ptr[end] != '\t' &&
-               line.ptr[end] != ' ' && line.ptr[end] != '\r')
-            end++;
-        Str word = str_sub(line, 0, end);
+        Str flags, word = dic_word(next_line(&text), &flags);
         if (!word.len || word.ptr[0] == '#') continue;
         added += spell_add_word(d, word);
     }
+    return added;
+}
+
+// --- affix rules ------------------------------------------------------------------------------
+
+enum { FLAG_CHAR, FLAG_LONG, FLAG_NUM };
+
+typedef Array(Str) Aliases;
+
+// What an .aff says about the flags of the .dic read with it.
+typedef struct AffixFile {
+    u32 set; // its number, in the top byte of each flag
+    u8 mode;
+    Aliases aliases; // AF lines, numbered from 1
+    bool aliases_counted;
+    u32 needaffix, forbidden, onlyincompound; // 0 when not given
+} AffixFile;
+
+// The flags written in s ("AB", "AaBb" long, "12,7" num); returns how many, at most cap.
+static u32 decode_flags(const AffixFile *f, Str s, u32 *out, u32 cap) {
+    u32 n = 0;
+    for (usize i = 0; i < s.len && n < cap;) {
+        u32 v = 0;
+        if (f->mode == FLAG_NUM) {
+            usize j = i;
+            while (j < s.len && s.ptr[j] >= '0' && s.ptr[j] <= '9' && v < 0x10000)
+                v = v * 10 + (u32)(s.ptr[j++] - '0');
+            while (j < s.len && s.ptr[j] != ',') j++;
+            i = j + 1;
+            if (v >= 0x10000) v = 0;
+        } else if (f->mode == FLAG_LONG) {
+            if (i + 1 >= s.len) break;
+            v = (u32)(u8)s.ptr[i] << 8 | (u8)s.ptr[i + 1];
+            i += 2;
+        } else {
+            // One character: a code point, or a byte that is not UTF-8.
+            bool valid;
+            u32 k = utf8_decode((const u8 *)s.ptr + i, s.len - i, &v, &valid);
+            if (!valid) v = (u8)s.ptr[i], k = 1;
+            i += k;
+        }
+        if (v) out[n++] = f->set << 24 | (v & 0xFFFFFF);
+    }
+    return n;
+}
+
+static u32 decode_flag(const AffixFile *f, Str s) {
+    u32 v = 0;
+    return decode_flags(f, s, &v, 1) ? v : 0;
+}
+
+// The flags of a word of the .dic: written out, or the number of an AF alias.
+static u32 word_flags(const AffixFile *f, Str s, u32 *out, u32 cap) {
+    if (f->aliases.len && s.len) {
+        usize v = 0, i = 0;
+        for (; i < s.len && s.ptr[i] >= '0' && s.ptr[i] <= '9'; i++)
+            v = MIN(v * 10 + (usize)(s.ptr[i] - '0'), f->aliases.len + 1);
+        if (i == s.len)
+            return v >= 1 && v <= f->aliases.len
+                       ? decode_flags(f, f->aliases.items[v - 1], out, cap)
+                       : 0;
+    }
+    return decode_flags(f, s, out, cap);
+}
+
+// Splits a line at blanks into at most cap fields; returns how many.
+static u32 fields(Str line, Str *out, u32 cap) {
+    u32 n = 0;
+    usize i = 0;
+    while (n < cap) {
+        while (i < line.len && (line.ptr[i] == ' ' || line.ptr[i] == '\t')) i++;
+        if (i >= line.len) break;
+        usize start = i;
+        while (i < line.len && line.ptr[i] != ' ' && line.ptr[i] != '\t') i++;
+        out[n++] = str_sub(line, start, i);
+    }
+    return n;
+}
+
+// A field of a rule, folded into the dictionary's arena; "0" is nothing.
+static bool rule_text(SpellDict *d, Str s, usize cap, Str *out) {
+    if (str_eq(s, S("0"))) {
+        *out = S("");
+        return true;
+    }
+    char buf[MAX_CONDITION];
+    usize n;
+    if (s.len > cap || !fold(s, buf, cap, &n)) return false;
+    *out = str_dup(d->arena, (Str){buf, n});
+    return true;
+}
+
+static void parse_aff(SpellDict *d, AffixFile *f, Str aff) {
+    // The header of the rules being read ("SFX A Y 3"), and how many of its lines remain.
+    u32 pending = 0, flag = 0;
+    bool prefix = false, cross = false;
+    while (aff.len) {
+        Str t[5];
+        u32 n = fields(next_line(&aff), t, ARRAY_LEN(t));
+        if (!n || t[0].ptr[0] == '#') continue;
+        if (n >= 2 && str_eq(t[0], S("FLAG"))) {
+            f->mode = str_eq(t[1], S("long"))  ? FLAG_LONG
+                      : str_eq(t[1], S("num")) ? FLAG_NUM
+                                               : FLAG_CHAR; // "UTF-8" and the default
+        } else if (n >= 2 && str_eq(t[0], S("AF"))) {
+            // The first AF line counts the aliases; the others are one each.
+            if (f->aliases_counted && f->aliases.len < 65536) array_push(&f->aliases, t[1]);
+            f->aliases_counted = true;
+        } else if (n >= 2 && (str_eq(t[0], S("NEEDAFFIX")) || str_eq(t[0], S("PSEUDOROOT")))) {
+            f->needaffix = decode_flag(f, t[1]);
+        } else if (n >= 2 && str_eq(t[0], S("FORBIDDENWORD"))) {
+            f->forbidden = decode_flag(f, t[1]);
+        } else if (n >= 2 && str_eq(t[0], S("ONLYINCOMPOUND"))) {
+            f->onlyincompound = decode_flag(f, t[1]);
+        } else if (n >= 4 && (str_eq(t[0], S("PFX")) || str_eq(t[0], S("SFX")))) {
+            bool is_prefix = t[0].ptr[0] == 'P';
+            u32 this_flag = decode_flag(f, t[1]);
+            if (!this_flag) continue;
+            if (pending && is_prefix == prefix && this_flag == flag) {
+                pending--;
+                Affixes *list = prefix ? &d->prefixes : &d->suffixes;
+                if (d->prefixes.len + d->suffixes.len >= MAX_AFFIXES) continue;
+                // The add may carry flags of its own ("s/B"): rules made of rules are not
+                // followed.
+                Str add = t[3];
+                usize slash = str_find_char(add, '/');
+                if (slash != STR_NPOS) add = str_sub(add, 0, slash);
+                Str cond = n >= 5 && !str_eq(t[4], S(".")) ? t[4] : S("");
+                Affix rule = {flag, cross, S(""), S(""), S("")};
+                if (!rule_text(d, t[2], MAX_WORD, &rule.strip) ||
+                    !rule_text(d, add, MAX_WORD, &rule.add) ||
+                    !rule_text(d, cond, MAX_CONDITION, &rule.cond))
+                    continue;
+                array_push(list, rule);
+            } else {
+                // A header: "SFX A Y 81", cross products allowed, 81 rules.
+                u32 count = 0;
+                for (usize i = 0; i < t[3].len && t[3].ptr[i] >= '0' && t[3].ptr[i] <= '9' &&
+                                  count < MAX_AFFIXES;
+                     i++)
+                    count = count * 10 + (u32)(t[3].ptr[i] - '0');
+                pending = count;
+                flag = this_flag;
+                prefix = is_prefix;
+                cross = str_eq(t[2], S("Y"));
+            }
+        }
+    }
+}
+
+static int affix_cmp(const void *a_, const void *b_) {
+    const Affix *a = a_, *b = b_;
+    usize n = MIN(a->add.len, b->add.len);
+    int c = memcmp(a->add.ptr, b->add.ptr, n);
+    return c ? c : (a->add.len < b->add.len ? -1 : a->add.len > b->add.len);
+}
+
+// The first rule whose add is key, in a list sorted by add; list->len when there is none.
+static usize first_rule(const Affixes *list, Str key) {
+    usize lo = 0, hi = list->len;
+    while (lo < hi) {
+        usize mid = lo + (hi - lo) / 2;
+        Affix probe = {0, false, S(""), key, S("")};
+        if (affix_cmp(&list->items[mid], &probe) < 0)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    return lo < list->len && str_eq(list->items[lo].add, key) ? lo : list->len;
+}
+
+// Whether the code point c is one the element of a condition allows: "x", "." or "[abc]",
+// "[^abc]", given without its brackets in set.
+static bool cond_allows(Str set, bool any, bool negated, u32 c) {
+    if (any) return true;
+    bool in = false;
+    for (usize i = 0; i < set.len && !in;) {
+        u32 cp;
+        i += utf8_decode((const u8 *)set.ptr + i, set.len - i, &cp, NULL);
+        in = cp == c;
+    }
+    return in != negated;
+}
+
+// Whether a word matches a rule's condition at its end (suffix) or its start (prefix).
+static bool cond_match(Str cond, Str word, bool at_end) {
+    if (!cond.len) return true;
+    u32 cps[MAX_WORD];
+    u32 n = 0;
+    for (usize i = 0; i < word.len && n < MAX_WORD;)
+        i += utf8_decode((const u8 *)word.ptr + i, word.len - i, &cps[n++], NULL);
+    // The elements of the condition, one code point each.
+    struct {
+        Str set;
+        bool any, negated;
+    } el[MAX_CONDITION];
+    u32 k = 0;
+    for (usize i = 0; i < cond.len;) {
+        if (k == ARRAY_LEN(el)) return false; // mutate: ignore (a condition is shorter)
+        el[k].any = el[k].negated = false;
+        if (cond.ptr[i] == '[') {
+            usize close = i + 1;
+            while (close < cond.len && cond.ptr[close] != ']') close++;
+            if (close >= cond.len) return false; // no closing bracket: a broken rule
+            usize from = i + 1;
+            if (from < close && cond.ptr[from] == '^') el[k].negated = true, from++;
+            el[k].set = str_sub(cond, from, close);
+            i = close + 1;
+        } else if (cond.ptr[i] == '.') {
+            el[k].any = true;
+            el[k].set = S("");
+            i++;
+        } else {
+            u32 len = utf8_decode((const u8 *)cond.ptr + i, cond.len - i, &(u32){0}, NULL);
+            el[k].set = str_sub(cond, i, i + len);
+            i += len;
+        }
+        k++;
+    }
+    if (k > n) return false;
+    for (u32 j = 0; j < k; j++) {
+        u32 c = at_end ? cps[n - k + j] : cps[j];
+        if (!cond_allows(el[j].set, el[j].any, el[j].negated, c)) return false;
+    }
+    return true;
+}
+
+static bool has_flag(const SpellDict *d, Str stem, u32 flag, u32 also) {
+    u32 at = lookup(d, stem);
+    if (!at) return false;
+    WordInfo info = d->info.items[at - 1];
+    bool one = false, two = !also;
+    for (u32 k = 0; k < info.nflags; k++) {
+        u32 f = d->flags.items[info.flags + k];
+        one |= f == flag;
+        two |= f == also;
+    }
+    return one && two;
+}
+
+// The stem a rule makes w from, in buf: w less the rule's add, with its strip back.
+static bool unaffix(const Affix *rule, Str w, bool prefix, char *buf, Str *stem) {
+    usize base = w.len - rule->add.len;
+    if (!base || base + rule->strip.len > MAX_WORD) return false;
+    if (prefix) {
+        memcpy(buf, rule->strip.ptr, rule->strip.len);
+        memcpy(buf + rule->strip.len, w.ptr + rule->add.len, base);
+    } else {
+        memcpy(buf, w.ptr, base);
+        memcpy(buf + base, rule->strip.ptr, rule->strip.len);
+    }
+    *stem = (Str){buf, base + rule->strip.len};
+    return cond_match(rule->cond, *stem, !prefix);
+}
+
+// Whether a prefix rule makes w from a stem with `flag` and, when also is not 0, `also`.
+static bool prefixed(const SpellDict *d, Str w, u32 also) {
+    for (usize len = 0; len < w.len; len++) {
+        Str head = str_sub(w, 0, len);
+        for (usize i = first_rule(&d->prefixes, head);
+             i < d->prefixes.len && str_eq(d->prefixes.items[i].add, head); i++) {
+            const Affix *rule = &d->prefixes.items[i];
+            if (also && !rule->cross) continue;
+            char buf[MAX_WORD];
+            Str stem;
+            if (unaffix(rule, w, true, buf, &stem) && has_flag(d, stem, rule->flag, also))
+                return true;
+        }
+    }
+    return false;
+}
+
+// Whether an affix rule, or a prefix and a suffix together, make w from a word of the .dic.
+static bool affixed(const SpellDict *d, Str w) {
+    for (usize len = 0; len < w.len; len++) {
+        Str tail = str_sub(w, w.len - len, w.len);
+        for (usize i = first_rule(&d->suffixes, tail);
+             i < d->suffixes.len && str_eq(d->suffixes.items[i].add, tail); i++) {
+            const Affix *rule = &d->suffixes.items[i];
+            char buf[MAX_WORD];
+            Str stem;
+            if (!unaffix(rule, w, false, buf, &stem)) continue;
+            if (has_flag(d, stem, rule->flag, 0)) return true;
+            if (rule->cross && prefixed(d, stem, rule->flag)) return true;
+        }
+    }
+    return d->prefixes.len && prefixed(d, w, 0);
+}
+
+// A word of the dictionary as it is, or made by its affix rules.
+static bool form_known(const SpellDict *d, Str w) {
+    u32 at = lookup(d, w);
+    if (at && d->info.items[at - 1].alone) return true;
+    return (d->prefixes.len || d->suffixes.len) && affixed(d, w);
+}
+
+// Latin-1 and Latin-9 (ISO8859-15) to UTF-8.
+static Str latin_to_utf8(Arena *arena, Str s, bool latin9) {
+    u8 *out = arena_push(arena, s.len * 3 + 1, 1);
+    usize n = 0;
+    for (usize i = 0; i < s.len; i++) {
+        u32 c = (u8)s.ptr[i];
+        if (latin9) {
+            static const u16 k_latin9[][2] = {{0xA4, 0x20AC}, {0xA6, 0x160}, {0xA8, 0x161},
+                                              {0xB4, 0x17D},  {0xB8, 0x17E}, {0xBC, 0x152},
+                                              {0xBD, 0x153},  {0xBE, 0x178}};
+            for (usize k = 0; k < ARRAY_LEN(k_latin9); k++)
+                if (k_latin9[k][0] == c) c = k_latin9[k][1];
+        }
+        n += utf8_encode(c, out + n);
+    }
+    return (Str){(const char *)out, n};
+}
+
+static Str without_bom(Str s) {
+    return str_starts_with(s, S("\xEF\xBB\xBF")) ? str_sub(s, 3, s.len) : s;
+}
+
+u32 spell_add_hunspell(SpellDict *d, Str dic, Str aff) {
+    ArenaMark scratch = scratch_begin(NULL);
+    // SET is read before anything else: the whole of both files is in that encoding.
+    for (Str rest = aff; rest.len;) {
+        Str t[2];
+        if (fields(next_line(&rest), t, 2) == 2 && str_eq(t[0], S("SET"))) {
+            bool latin1 = str_eq(t[1], S("ISO8859-1")) || str_eq(t[1], S("ISO-8859-1"));
+            bool latin9 = str_eq(t[1], S("ISO8859-15")) || str_eq(t[1], S("ISO-8859-15"));
+            if (latin1 || latin9) {
+                aff = latin_to_utf8(scratch.arena, aff, latin9);
+                dic = latin_to_utf8(scratch.arena, dic, latin9);
+            }
+            break;
+        }
+    }
+    aff = without_bom(aff);
+    dic = without_bom(dic);
+    AffixFile f = {0};
+    if (aff.len && d->sets < MAX_SETS) {
+        f.set = ++d->sets;
+        parse_aff(d, &f, aff);
+    }
+    u32 added = 0;
+    u32 flags[MAX_FLAGS];
+    while (dic.len) {
+        Str field, word = dic_word(next_line(&dic), &field);
+        if (!word.len || word.ptr[0] == '#') continue;
+        u32 n = f.set ? word_flags(&f, field, flags, MAX_FLAGS) : 0;
+        bool alone = true, skip = false;
+        for (u32 k = 0; k < n; k++) {
+            if (f.needaffix && flags[k] == f.needaffix) alone = false;
+            if ((f.forbidden && flags[k] == f.forbidden) ||
+                (f.onlyincompound && flags[k] == f.onlyincompound))
+                skip = true;
+        }
+        if (!skip) added += add_entry(d, word, flags, n, alone);
+    }
+    if (d->prefixes.len) qsort(d->prefixes.items, d->prefixes.len, sizeof(Affix), affix_cmp);
+    if (d->suffixes.len) qsort(d->suffixes.items, d->suffixes.len, sizeof(Affix), affix_cmp);
+    array_free(&f.aliases);
+    scratch_end(scratch);
     return added;
 }
 
@@ -209,8 +684,8 @@ static bool try_ending(const SpellDict *d, Str w, usize cut, const char *add, u3
 }
 
 static bool known_folded(const SpellDict *d, Str w, u32 depth) {
-    if (has(d, w)) return true;
-    if (depth >= 2) return false;
+    if (form_known(d, w)) return true;
+    if (depth >= 2 || !d->english) return false;
     static const struct {
         const char *ending, *instead;
     } k_endings[] = {
@@ -246,11 +721,21 @@ static bool known_folded(const SpellDict *d, Str w, u32 depth) {
     return false;
 }
 
+// Known, or a known word after an elided article, preposition or pronoun: "l'albero",
+// "dell'anno", "c'è", "qu'il", "lorsqu'on". The elided part is not looked up: it is short
+// and none of the dictionaries list it alone.
+static bool known_elided(const SpellDict *d, Str w) {
+    if (known_folded(d, w, 0)) return true;
+    usize q = str_find_char(w, '\'');
+    if (q == STR_NPOS || !q || q > MAX_ELIDED || q + 1 >= w.len) return false;
+    return known_elided(d, str_sub(w, q + 1, w.len));
+}
+
 bool spell_known(const SpellDict *d, Str word) {
     char buf[MAX_WORD];
     usize n;
     if (word.len > MAX_WORD || !fold(word, buf, sizeof buf, &n)) return true; // not checked
-    return known_folded(d, (Str){buf, n}, 0);
+    return known_elided(d, (Str){buf, n});
 }
 
 // --- the words of a text --------------------------------------------------------------------
@@ -420,42 +905,107 @@ static int candidate_cmp(const void *a_, const void *b_) {
     return c ? c : (a->word.len < b->word.len ? -1 : a->word.len > b->word.len);
 }
 
+typedef struct Found {
+    Candidate items[MAX_CANDIDATES];
+    u32 count;
+} Found;
+
+static void consider(Found *found, Str w, Str c, u32 dist) {
+    for (u32 k = 0; k < found->count; k++)
+        if (str_eq(found->items[k].word, c)) return;
+    u32 score = dist * 16 + !same_letters(c, w) * 8 + (c.ptr[0] != w.ptr[0]) * 4 +
+                (u32)(c.len > w.len ? c.len - w.len : w.len - c.len);
+    Candidate cand = {c, score};
+    if (found->count < MAX_CANDIDATES) {
+        found->items[found->count++] = cand;
+        return;
+    }
+    // Full: the worst one goes if this one is better.
+    u32 worst = 0;
+    for (u32 k = 1; k < found->count; k++)
+        if (candidate_cmp(&found->items[k], &found->items[worst]) > 0) worst = k;
+    if (candidate_cmp(&cand, &found->items[worst]) < 0) found->items[worst] = cand;
+}
+
+// The forms one edit away that the affix rules make ("parlavamo" for "parlavamno"): the
+// dictionary holds only their stems, so they are not among its words.
+static void consider_edits(const SpellDict *d, Str w, Arena *arena, Found *found) {
+    u32 cps[MAX_WORD], n = 0;
+    for (usize i = 0; i < w.len && n < MAX_WORD;)
+        i += utf8_decode((const u8 *)w.ptr + i, w.len - i, &cps[n++], NULL);
+    u32 edit[MAX_WORD + 1];
+    // kind 0 removes letter i, 1 swaps i and i + 1, 2 changes i to a, 3 puts a before i.
+    for (u32 kind = 0; kind < 4; kind++) {
+        u32 letters = kind < 2 ? 1 : d->alphabet_len;
+        for (u32 i = 0; i <= n; i++) {
+            if (i == n && kind != 3) continue;
+            if (kind == 1 && i + 1 >= n) continue;
+            for (u32 l = 0; l < letters; l++) {
+                u32 m = 0;
+                for (u32 k = 0; k < n; k++) {
+                    if (k == i && kind == 3) edit[m++] = d->alphabet[l];
+                    if (k == i && kind == 0) continue;
+                    if (k == i && kind == 2) {
+                        edit[m++] = d->alphabet[l];
+                        continue;
+                    }
+                    edit[m++] = kind == 1 && k == i       ? cps[i + 1]
+                                : kind == 1 && k == i + 1 ? cps[i]
+                                                          : cps[k];
+                }
+                if (i == n && kind == 3) edit[m++] = d->alphabet[l];
+                u8 buf[MAX_WORD + 4];
+                usize len = 0;
+                for (u32 k = 0; k < m && len <= MAX_WORD; k++)
+                    len += utf8_encode(edit[k], buf + len);
+                Str c = {(const char *)buf, len};
+                if (!len || len > MAX_WORD || str_eq(c, w) || !form_known(d, c)) continue;
+                consider(found, w, str_dup(arena, c), 1);
+            }
+        }
+    }
+}
+
 u32 spell_suggest(const SpellDict *d, Str word, Arena *arena, Str *out, u32 max) {
     char buf[MAX_WORD];
     usize n;
     if (!max || !word.len || word.len > MAX_WORD || !fold(word, buf, sizeof buf, &n)) return 0;
     Str w = {buf, n};
-    Candidate found[MAX_CANDIDATES];
-    u32 count = 0;
+    ArenaMark scratch = scratch_begin(arena);
+    Found found = {0};
     for (usize i = 0; i < d->words.len; i++) {
         Str c = d->words.items[i];
-        if (c.len + MAX_DISTANCE < w.len || w.len + MAX_DISTANCE < c.len || str_eq(c, w)) continue;
-        u32 dist = distance(w, c, MAX_DISTANCE);
-        if (dist > MAX_DISTANCE) continue;
-        u32 score = dist * 16 + !same_letters(c, w) * 8 + (c.ptr[0] != w.ptr[0]) * 4 +
-                    (u32)(c.len > w.len ? c.len - w.len : w.len - c.len);
-        Candidate cand = {c, score};
-        if (count < MAX_CANDIDATES) {
-            found[count++] = cand;
+        if (c.len + MAX_DISTANCE < w.len || w.len + MAX_DISTANCE < c.len || str_eq(c, w) ||
+            !d->info.items[i].alone)
             continue;
-        }
-        // Full: the worst one goes if this one is better.
-        u32 worst = 0;
-        for (u32 k = 1; k < count; k++)
-            if (candidate_cmp(&found[k], &found[worst]) > 0) worst = k;
-        if (candidate_cmp(&cand, &found[worst]) < 0) found[worst] = cand;
+        u32 dist = distance(w, c, MAX_DISTANCE);
+        if (dist <= MAX_DISTANCE) consider(&found, w, c, dist);
     }
-    qsort(found, count, sizeof *found, candidate_cmp);
-    // In the case of the word: "TEH" gives "THE", "Teh" gives "The".
-    bool all_caps = true, first_cap = is_upper((u8)word.ptr[0]);
-    for (usize i = 0; i < word.len; i++) all_caps &= !is_lower((u8)word.ptr[i]);
-    u32 m = MIN(count, max);
+    if (d->prefixes.len || d->suffixes.len) consider_edits(d, w, scratch.arena, &found);
+    qsort(found.items, found.count, sizeof *found.items, candidate_cmp);
+    // In the case of the word: "TEH" gives "THE", "Teh" gives "The", "Citta" gives "Città".
+    bool all_caps = true, first_cap = false;
+    for (usize i = 0; i < word.len;) {
+        u32 cp;
+        u32 k = utf8_decode((const u8 *)word.ptr + i, word.len - i, &cp, NULL);
+        if (!i) first_cap = unicode_to_lower(cp) != cp;
+        all_caps &= unicode_to_upper(cp) == cp;
+        i += k;
+    }
+    u32 m = MIN(found.count, max);
     for (u32 i = 0; i < m; i++) {
-        Str s = str_dup(arena, found[i].word);
-        char *p = (char *)s.ptr;
-        for (usize k = 0; k < s.len; k++)
-            if ((all_caps || (first_cap && k == 0)) && is_lower((u8)p[k])) p[k] = (char)(p[k] - 32);
-        out[i] = s;
+        Str s = found.items[i].word;
+        u8 *p = arena_push(arena, s.len * 3 + 4, 1);
+        usize len = 0;
+        for (usize k = 0; k < s.len;) {
+            u32 cp;
+            u32 step = utf8_decode((const u8 *)s.ptr + k, s.len - k, &cp, NULL);
+            if (all_caps || (first_cap && k == 0)) cp = unicode_to_upper(cp);
+            len += utf8_encode(cp, p + len);
+            k += step;
+        }
+        out[i] = (Str){(const char *)p, len};
     }
+    scratch_end(scratch);
     return m;
 }

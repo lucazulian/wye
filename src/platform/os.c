@@ -56,6 +56,11 @@ FileInfo os_file_info(const char *path) {
 }
 
 bool os_read_file(Arena *arena, const char *path, Str *out) {
+    return os_read_file_chunked(arena, path, out, 0, NULL, NULL); // mutate: ignore (read size)
+}
+
+bool os_read_file_chunked(Arena *arena, const char *path, Str *out, usize chunk,
+                          ReadProgress progress, void *user) {
     // Not waiting: opening a named pipe nobody writes to would otherwise never return, and it
     // is then read as the empty file its size says it is. A regular file reads the same.
     int fd = open(path, O_RDONLY | O_NONBLOCK);
@@ -70,8 +75,10 @@ bool os_read_file(Arena *arena, const char *path, Str *out) {
     ArenaMark mark = arena_mark(arena);
     char *buf = arena_push(arena, cap + 1, 1);
     usize len = 0;
+    if (chunk == 0) chunk = cap;
     while (len < cap) {
-        ssize_t n = read(fd, buf + len, cap - len);
+        // A larger read than what is left returns what is left.
+        ssize_t n = read(fd, buf + len, MIN(chunk, cap - len)); // mutate: ignore (aor, see above)
         if (n < 0) {
             if (errno == EINTR) continue;
             int saved = errno;
@@ -82,6 +89,12 @@ bool os_read_file(Arena *arena, const char *path, Str *out) {
         }
         if (n == 0) break;
         len += (usize)n;
+        if (progress && !progress(user, len, cap)) {
+            close(fd); // mutate: ignore (a descriptor leaked)
+            arena_reset_to(mark);
+            errno = ECANCELED;
+            return false;
+        }
     }
     close(fd);
     buf[len] = 0;

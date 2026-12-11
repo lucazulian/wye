@@ -87,7 +87,7 @@ target_link_libraries(wye_telemetry PUBLIC wye_os)
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/diff.c src/text/patch.c src/text/markdown.c
+  src/text/document.c src/text/undo_file.c src/text/diff.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c
   src/text/search.c src/text/multibuffer.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
@@ -404,9 +404,10 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of later phases: .gitignore rules (phase 4) and the
 # terminal core (phase 8).
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/spell.c src/workspace/review.c
+  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
   src/workspace/worktree.c
+  src/workspace/local_history.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
@@ -439,7 +440,7 @@ target_link_libraries(wye_net PUBLIC wye_os)
 # Model providers, tools, MCP, the agent loop and ACP (phase 12).
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c
-  src/ai/thread_file.c)
+  src/ai/rules.c src/ai/thread_file.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader (phase 13).
@@ -546,11 +547,12 @@ target_link_libraries(servers_check PRIVATE wye_language)
 add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
+  tests/test_local_history.c
   tests/test_display.c tests/test_editor.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
   tests/test_test_results.c
-  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_spell.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
@@ -601,8 +603,8 @@ endif()
 # Each target defines LLVMFuzzerTestOneInput. With WYE_LIBFUZZER they are real
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
-foreach(target utf8 rope ops converge editor regex json diff term syntax lsp preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread control http_file testresults spell)
+foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -719,7 +721,8 @@ if(WYE_BUILD_APP)
                  ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
 
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
-                 src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c
+                 src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
+                 src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/keycast.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c

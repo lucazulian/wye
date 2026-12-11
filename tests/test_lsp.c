@@ -408,6 +408,10 @@ TEST(editor_completion) {
     s = editor_expand_snippet(ed, a, S("done($1)"));
     editor_complete(ed, 3, 0, &s);
     CHECK_STR(rope_to_str(buf_text(b), a), S("  done()XX\n  done()\n"));
+    // Its tab stop is in both copies.
+    editor_type(ed, S("v"));
+    CHECK_STR(rope_to_str(buf_text(b), a), S("  done(v)XX\n  done(v)\n"));
+    CHECK(editor_snippet_next(ed, false));
     CHECK(!editor_snippet_next(ed, false));
     editor_free(ed);
     buf_free(b);

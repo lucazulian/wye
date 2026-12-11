@@ -1,0 +1,32 @@
+# The agent renames a file into a new folder, then edits it under the new name. Nothing moves
+# until the rename is accepted; then the file moves, its tab follows with the edit unsaved, and
+# saving writes the edit under the new name.
+project lines
+model
+---
+action agent-panel
+text rename one
+key enter
+expect agent.last done: Proposed. The person reviews the change before it is saved.
+expect agent.changes a.txt -> moved/z.txt
+expect exists a.txt true
+expect exists moved false
+expect tabs *untitled,a.txt
+# The edit is shown first; accepting it leaves the new name to review.
+action agent-review-changes
+expect status 2 proposed changes in 1 file
+action agent-accept-change
+expect agent.changes a.txt -> moved/z.txt
+expect exists moved/z.txt false
+action agent-accept-change
+expect exists a.txt false
+expect exists moved/z.txt true
+expect agent.changes
+expect tabs untitled,z.txt,*Agent Changes
+expect file moved/z.txt line 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n
+click tab "z.txt"
+expect tab z.txt
+expect dirty true
+key cmd-s
+expect-match file moved/z.txt ^line 01\nline 02 moved\nline 03\n
+quit

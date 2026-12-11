@@ -36,6 +36,7 @@ What the configuration folder holds:
 | `icon_themes/NAME.json` | Your icon themes, with their SVG files; see [Icon themes](icon-themes.md) |
 | `tasks.json` | Tasks available in every project; see [Terminal and tasks](terminal-and-tasks.md) |
 | `debug.json` | Debug configurations available in every project; see [Debugger](debugger.md) |
+| `snippets/` | Your snippets, `LANGUAGE.json` or for every language; see [Snippets](snippets.md) |
 | `extensions/` | Installed extensions; see [Extensions](extensions.md) |
 | `grammars/` | Extra tree-sitter grammars, as shared libraries; see [Languages](languages.md) |
 | `trusted.json` | The folders you trusted to run their own programs |
@@ -51,7 +52,8 @@ Downloaded programs (language servers, models) and other data go to a separate d
 
 There are no per-project settings files. A few features read files of the project itself, in
 its `.wye/` folder: `tasks.json` ([Terminal and tasks](terminal-and-tasks.md)), `debug.json`
-([Debugger](debugger.md)) and `data_sources.json` ([Data sources](data-sources.md)).
+([Debugger](debugger.md)), `data_sources.json` ([Data sources](data-sources.md)) and `snippets/`
+([Snippets](snippets.md)).
 
 ## How the file is read
 
@@ -175,6 +177,7 @@ to files whose extension is that name: `"proto"` applies to `*.proto`.
 | `active_pane_modifiers.border_size` | 0 to 8 | 0 | A line of this width, in points, around the focused pane in `pane_focused_border`, once the editors are split or the terminals are open |
 | `active_pane_modifiers.inactive_opacity` | 0.2 to 1 | 1 | The other panes are faded towards the background, to this opacity. 1 leaves them as they are |
 | `scrollbar.show` | `"auto"`, `"never"` | `"auto"` | The scroll bars of editors and terminals: when there is somewhere to scroll, or never. Zed's `"always"` and `"system"` mean `"auto"` |
+| `scrollbar.git_diff` | `true`, `false` | `true` | Marks on an editor's scroll bar where lines changed since the last commit, in the colors of the gutter's bars |
 | `vertical_scroll_margin` | 0 to 32 | 3 | Lines kept between the cursor and the top or bottom of the view as it follows the cursor; at most a third of the view |
 | `horizontal_scroll_margin` | 0 to 32 | 4 | Columns kept beside the cursor as the view follows it sideways |
 | `scroll_beyond_last_line` | `"one_page"`, `"off"`, `"vertical_scroll_margin"` | `"one_page"` | How far the text scrolls past its end: until the last line is at the top, until it is at the bottom, or `vertical_scroll_margin` lines past the bottom |
@@ -198,6 +201,9 @@ the editors.
 | `tab_icons` | `true`, `false` | `true` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
 | `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels, and the agent threads that were open. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+| `large_files.background_kb` | 1 to 4194304 | `2048` | A file of at least this many KB is read in the background: its tab opens at once and shows how far it got, read-only until the text is in; see [Projects and files](projects-and-files.md#large-files) |
+| `large_files.plain_kb` | 1 to 4194304 | `16384` | A file of at least this many KB has no syntax colors, folds, outline or language server |
+| `large_files.read_only_kb` | 1 to 4194304 | `1048576` | A file of at least this many KB opens read-only |
 | `control_socket` | `true`, `false` | `true` | Listen on a private socket that `wye ctl` and agents drive the window through; see [Agent threads](agent-threads.md) |
 
 ### Parts of the window
@@ -348,6 +354,7 @@ need; you do not have to keep the rest.
     },
     "scrollbar": {
         "show": "auto",              // "auto" or "never"; default: "auto"
+        "git_diff": true,            // changes since the last commit marked; default: true
     },
     "vertical_scroll_margin": 3,     // lines, 0..32; default: 3
     "horizontal_scroll_margin": 4,   // columns, 0..32; default: 4
@@ -361,6 +368,11 @@ need; you do not have to keep the rest.
     "tab_icons": true,               // default: true
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
+    "large_files": {
+        "background_kb": 2048,       // KB, 1..4194304; default: 2048
+        "plain_kb": 16384,           // KB, 1..4194304; default: 16384
+        "read_only_kb": 1048576,     // KB, 1..4194304; default: 1048576
+    },
     "control_socket": true,          // default: true
 
     // --- Parts of the window ---
@@ -438,6 +450,7 @@ need; you do not have to keep the rest.
 | `edit_predictions` | [Edit predictions](edit-predictions.md) |
 | `voice` | [Voice input](voice-input.md) |
 | `data_sources` | [Data sources](data-sources.md) |
+| `local_history` | [Local history](local-history.md) |
 | `telemetry` | [Telemetry](telemetry.md) |
 | `containers` | [Containers](containers.md) |
 | `http_client` | [HTTP client](http-client.md) |

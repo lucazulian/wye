@@ -158,6 +158,8 @@ Transcript *ai_agent_transcript(AiAgent *a);
 const AiConversation *ai_agent_conversation(const AiAgent *a);
 void ai_agent_usage(const AiAgent *a, u64 *input_tokens, u64 *output_tokens);
 void ai_agent_stats(const AiAgent *a, AiUsage *out);
+// The rules file (ai/rules.h) the last request quoted in its system prompt; "" for none.
+const char *ai_agent_rules(const AiAgent *a);
 
 // A call that waits for the person's yes: run_command in ask mode (ai/tools.h).
 typedef struct AiQuestion {

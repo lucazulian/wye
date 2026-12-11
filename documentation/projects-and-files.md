@@ -48,14 +48,16 @@ these:
 | `toggle-sidebar` | Cmd+B | View > Toggle Sidebar | Show or hide the dock that holds the tree |
 | `reveal-in-file-tree` | | Context menus of the editor, tabs and previews | Select the current file in the tree |
 | `tree-previous`, `tree-next` | Up, Down (in the tree) | | Move the selection |
+| `tree-select-previous`, `tree-select-next` | Shift+Up, Shift+Down (in the tree) | | Grow or shrink a selection of several rows |
+| `tree-select-all` | Cmd+A (in the tree) | | Select every entry shown, except the folders of the project |
 | `tree-collapse`, `tree-expand` | Left, Right (in the tree) | | Close or open a folder; Left on a file goes to its folder |
 | `tree-open` | Enter (in the tree) | | Open the file, or open and close the folder |
 | `tree-new-file` | Cmd+N (in the tree) | Tree context menu > New File… | A new file next to the selected file or in the selected folder |
 | `tree-new-folder` | Alt+Cmd+N (in the tree) | Tree context menu > New Folder… | A new folder, likewise |
-| `tree-rename` | F2 (in the tree) | Tree context menu > Rename… | Rename the selected entry |
-| `tree-trash` | Cmd+Backspace (in the tree) | Tree context menu > Move to Trash | Move the selected entry to the Trash, after a question |
-| `tree-duplicate` | Cmd+D (in the tree) | Tree context menu > Duplicate | Copy it next to itself as "name copy.ext" |
-| `tree-cut`, `tree-copy` | Cmd+X, Cmd+C (in the tree) | Tree context menu > Cut, Copy | Mark the entry to be moved or copied |
+| `tree-rename` | F2 (in the tree) | Tree context menu > Rename… | Rename the selected entry (one at a time) |
+| `tree-trash` | Cmd+Backspace, Delete (in the tree) | Tree context menu > Move to Trash | Move the selected entries to the Trash, after one question |
+| `tree-duplicate` | Cmd+D (in the tree) | Tree context menu > Duplicate | Copy each next to itself as "name copy.ext" |
+| `tree-cut`, `tree-copy` | Cmd+X, Cmd+C (in the tree) | Tree context menu > Cut, Copy | Mark the entries to be moved or copied |
 | `tree-paste` | Cmd+V (in the tree) | Tree context menu > Paste | Move or copy it into the selected folder, or next to the selected file |
 | `copy-path` | Alt+Cmd+C | Tree, tab and editor context menus | Copy the absolute path of the selected entry, or of the current file |
 | `copy-relative-path` | | Tree and tab context menus | Copy the path relative to the project |
@@ -70,7 +72,16 @@ the last row is about the project folder itself. Escape returns the keyboard to 
 With the mouse:
 
 - A click selects an entry and opens a file; a click on a folder opens or closes it.
+- **Cmd-click** (Ctrl-click on Linux) adds an entry to the selection, or takes it out;
+  **Shift-click** selects every row from the one clicked last. Shift+Up and Shift+Down do the
+  same from the keyboard. A plain click, or an arrow alone, goes back to one entry.
+- Move to Trash, Cut, Copy, Duplicate, Copy Path, Copy Relative Path (one path per line) and
+  Add to Agent Thread act on every selected entry. An entry inside a selected folder goes
+  with the folder; the folders of the project are left out. Rename is for one entry at a
+  time. A right click on a selected row keeps the selection; on another row, it selects that
+  row alone.
 - **Drag** an entry onto a folder to move it there; hold Alt when releasing to copy it instead.
+  Dragging a row of a selection of several moves (or copies) all of them.
   Dropped on a file, it goes into that file's folder; below the last row, into the project
   folder.
 - Drag a file onto the agent panel to give it to the agent.
@@ -207,6 +218,34 @@ the line from the file.
 See [Language servers](language-servers.md) and [Data sources](data-sources.md) for what each
 does before and after trust.
 
+### Large files
+
+Opening a large file does not hold the window up:
+
+- **A file of 2 MB or more is read in the background.** Its tab appears at once, with the
+  file's name, a bar and how much has been read ("84.0 MB of 200.0 MB  42%"); the status bar
+  says `loading 42%, read-only until loaded`. Everything else (other tabs, the file tree,
+  typing elsewhere) goes on meanwhile. When it is in, the tab shows the text from its first
+  line, and it can be edited like any file.
+- While it loads, the tab is read-only: typing in it says `still loading: the file can be
+  edited once it is in`, and Save and Save As say it can be saved once it is in, so nothing
+  ever writes the empty tab over the file. Closing the tab, or the project, stops the load.
+  A file that cannot be read when its turn comes closes its tab and says why.
+- **A file of 16 MB or more is plain text:** no syntax colors, no folds or outline, and no
+  language server. The status bar says `large file: no syntax colors, folds or language
+  server`. 16 MB was already the size past which language servers were not told of a file.
+- **A file of 1 GB or more opens read-only.** Wye can hold such a file, but its positions are
+  32-bit (4 GB), it keeps the file's text twice (as it was read, and as it is), and every save
+  writes the whole of it; reading is what such files are opened for. Typing in it says
+  `read-only: the file is larger than large_files.read_only_kb`.
+- A file of 4 GB or more does not open: the status bar says how large it is.
+- The encoding, line endings and byte order mark of a file read in the background are found as
+  for any file, and the file is checked for changes on disk once it is in (see Changes on
+  disk below). A change made while it was being read is seen then.
+
+The three sizes are settings, in KB (see Settings below). Semantic colors from a language
+server have a limit of their own, 400 KB, past which the grammar's colors stay.
+
 ### Changes on disk
 
 - On macOS the project folder is watched with FSEvents; changes are collected over 0.3 seconds.
@@ -220,6 +259,13 @@ does before and after trust.
 ```jsonc
 {
     "restore_session": true,     // reopen the project's tabs; default: true
+    // Sizes in KB, each 1..4194304 (4 GB, past any file that opens).
+    "large_files": {
+        "background_kb": 2048,   // read in the background, the tab showing progress; default: 2048
+        "plain_kb": 16384,       // no syntax colors, folds, outline or language server;
+                                 // default: 16384
+        "read_only_kb": 1048576, // opened read-only; default: 1048576
+    },
     "show_sidebar": true,        // the file tree's dock is visible at start; default: true
     "sidebar_width": 240,        // points, 120..800; default: 240 (a saved session keeps
                                  // the width you dragged to)
@@ -288,7 +334,14 @@ Environment variables:
   (`node_modules` created or deleted, with `node_modules/` excluded) still starts one. On
   Linux, where watching is polling, every tick scans.
 - File watching on Linux is polling every three seconds.
-- Files are loaded on the main thread, so a very large file blocks the window while it opens.
+- A file read in the background opens on its first line, or where `--line` or a restored
+  session put it; a place asked for in another way while it loads (Go to Line, a definition)
+  is not kept. Files opened without a tab (search results, a rename across files, the agent's
+  tools) are read at once, as before, whatever their size; but one of those that reaches a
+  file whose tab is still loading sees it empty.
+- With soft wrap on, the rows of a large file are still laid out on the main thread when it
+  comes in, and after each edit of a long run of lines. Past 16 MB, how far the text scrolls
+  sideways is the widest line seen on screen so far, not the widest of the file.
 - One window per process; windows share no state.
 - Trust cannot be withdrawn from inside Wye. With `--no-lsp`, or with no folder open, the trust
   question is not offered; add the folder to `trusted.json` by hand if you need it.

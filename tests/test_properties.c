@@ -5,31 +5,44 @@
 
 #include "base/array.h"
 #include "base/base64.h"
+#include "base/pool.h"
 #include "base/json.h"
 #include "ai/provider.h"
+#include "ai/rules.h"
+#include "ai/tools.h"
 #include "collab/remote.h"
 #include "db/edit.h"
+#include "editor/editor.h"
 #include "net/http_file.h"
+#include "platform/os.h"
 #include "base/utf8.h"
 #include "telemetry/cpu.h"
 #include "telemetry/memory.h"
+#include "platform/os.h"
 #include "predict/predict.h"
 #include "term/term.h"
 #include "text/buffer.h"
+#include "text/document.h"
 #include "text/diff.h"
 #include "text/rope.h"
+#include "text/undo_file.h"
 #include "voice/voice.h"
 #include "workspace/config.h"
 #include "workspace/conflict.h"
 #include "workspace/git.h"
+#include "workspace/local_history.h"
 #include "workspace/spell.h"
+#include "workspace/user_snippets.h"
 #include "ext/registry.h"
 #include "workspace/test_results.h"
 
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <unistd.h>
 #include <string.h>
+#include <unistd.h>
 
 // --- UTF-8 ----------------------------------------------------------------------------------
 
@@ -421,6 +434,184 @@ PROP(buffer_prop_undo_all_and_redo_all, 150) {
     PROP_CHECK_STR(rope_to_str(buf_text(b), prop_arena(p)), final);
     buf_check(b);
     buf_free(b);
+}
+
+// A history kept and read back (after a restart) is the same buffer: the same text, and the
+// same answer to every undo, redo and edit that follows, the original being the model.
+PROP(undo_file_prop_restored_buffer_behaves_like_the_original, 120) {
+    Buffer *b = buf_new(1, prop_utf8(p, 30));
+    u32 steps = 0;
+    while (prop_more(p, &steps, 15, 60)) random_action(p, b);
+    Arena *a = prop_arena(p);
+    ByteBuf file = {0};
+    undo_file_encode(b, &file);
+    Buffer *back = undo_file_decode(1, file.items, file.len, rope_to_str(buf_text(b), a));
+    array_free(&file);
+    PROP_CHECK(back != NULL);
+    if (!back) {
+        buf_free(b);
+        return;
+    }
+    PROP_CHECK_EQ(buf_history_steps(back, false), buf_history_steps(b, false));
+    PROP_CHECK_EQ(buf_history_steps(back, true), buf_history_steps(b, true));
+    u32 after = 0;
+    while (prop_more(p, &after, 15, 60)) {
+        switch (prop_weighted(p, (const u32[]){45, 35, 20}, 3)) {
+        case 0:
+            prop_note(p, "both: undo");
+            PROP_CHECK((buf_undo(b) != NULL) == (buf_undo(back) != NULL));
+            break;
+        case 1:
+            prop_note(p, "both: redo");
+            PROP_CHECK((buf_redo(b) != NULL) == (buf_redo(back) != NULL));
+            break;
+        default: {
+            u32 len = buf_len(b), start = prop_u32(p, len);
+            u32 end = prop_range_u32(p, start, MIN(len, start + 8));
+            Str text = prop_one_of(p, k_words, ARRAY_LEN(k_words));
+            prop_note(p, "both: edit %u..%u \"%.*s\"", start, end, STR_ARG(text));
+            buf_edit(b, start, end, text);
+            buf_edit(back, start, end, text);
+            break;
+        }
+        }
+        PROP_CHECK_STR(rope_to_str(buf_text(back), a), rope_to_str(buf_text(b), a));
+    }
+    buf_check(back);
+    buf_free(back);
+    buf_free(b);
+}
+
+// A label as it is kept is a label the list of labels reads back unchanged.
+PROP(lhist_prop_cleaned_labels_read_back, 300) {
+    Arena *a = prop_arena(p);
+    Str label = prop_chance(p, 80) ? prop_utf8(p, 200) : prop_bytes(p, 200);
+    Str clean = lhist_clean_label(a, label);
+    PROP_CHECK(clean.len <= LHIST_LABEL_MAX);
+    PROP_CHECK(utf8_valid(clean));
+    PROP_CHECK_STR(lhist_clean_label(a, clean), clean);
+    i64 time = prop_u32(p, UINT32_MAX);
+    LhistEntry *got;
+    u32 n = lhist_parse_labels(a, str_fmt(a, "%lld %.*s\n", (long long)time, STR_ARG(clean)), &got);
+    PROP_CHECK_EQ(n, clean.len ? 1u : 0u);
+    if (n == 1) {
+        PROP_CHECK_STR(got[0].label, clean);
+        PROP_CHECK_EQ(got[0].time_ms, time);
+    }
+}
+
+// A path is accepted exactly when it is made of non-empty components that are not "." or "..".
+PROP(lhist_prop_paths_stay_in_the_project, 300) {
+    Arena *a = prop_arena(p);
+    static const Str parts[] = {S("src"), S("a.c"), S("."), S(".."), S(""), S(".git"), S("é")};
+    Str path = S("");
+    bool ok = true;
+    u32 count = 0;
+    while (prop_more(p, &count, 3, 8)) {
+        Str part = parts[prop_pick(p, ARRAY_LEN(parts))];
+        ok = ok && part.len && !str_eq(part, S(".")) && !str_eq(part, S(".."));
+        path = count == 1 ? part : str_fmt(a, "%.*s/%.*s", STR_ARG(path), STR_ARG(part));
+    }
+    prop_note(p, "path \"%.*s\"", STR_ARG(path));
+    PROP_CHECK_EQ(lhist_path_ok(path), ok && count > 0);
+}
+
+// Applying the unified diff to the old text, as patch would, gives the new text, line for line.
+PROP(lhist_prop_diff_text_rebuilds_the_new_text, 200) {
+    Arena *a = prop_arena(p);
+    static const char *const lines[] = {"a\n", "b\n", "c\n", "\n", "dd\n", "\xC3\xA9\n"};
+    Str texts[2];
+    for (u32 k = 0; k < 2; k++) {
+        texts[k] = S("");
+        u32 count = 0;
+        while (prop_more(p, &count, 8, 30))
+            texts[k] = str_concat(a, texts[k], prop_one_of(p, lines, ARRAY_LEN(lines)));
+    }
+    u32 context = prop_u32(p, 4);
+    Str diff = lhist_diff_text(a, texts[0], texts[1], S("old"), S("new"), context);
+    prop_note(p, "diff:\n%.*s", STR_ARG(diff));
+    // The old text's lines, with each group's '-' lines left out and its '+' lines put in.
+    Str rebuilt = S(""), old = texts[0], rest = diff;
+    u32 old_row = 0;
+    Str line;
+    while (rest.len) {
+        usize nl = str_find_char(rest, '\n');
+        line = str_sub(rest, 0, nl == STR_NPOS ? rest.len : nl);
+        rest = str_sub(rest, nl == STR_NPOS ? rest.len : nl + 1, rest.len);
+        if (str_starts_with(line, S("---")) || str_starts_with(line, S("+++"))) continue;
+        if (str_starts_with(line, S("@@ -"))) {
+            u32 start = (u32)strtoul(str_cstr(a, str_sub(line, 4, line.len)), NULL, 10);
+            u32 count = (u32)strtoul(strchr(str_cstr(a, line), ',') + 1, NULL, 10);
+            u32 to = count ? start - 1 : start; // lines before the group, unchanged
+            for (; old_row < to; old_row++) {
+                usize e = str_find_char(old, '\n');
+                rebuilt = str_concat(a, rebuilt, str_sub(old, 0, e + 1));
+                old = str_sub(old, e + 1, old.len);
+            }
+            continue;
+        }
+        PROP_CHECK(line.len > 0);
+        if (line.len == 0) break;
+        if (line.ptr[0] != '-')
+            rebuilt = str_fmt(a, "%.*s%.*s\n", STR_ARG(rebuilt), (int)line.len - 1, line.ptr + 1);
+        if (line.ptr[0] != '+') {
+            usize e = str_find_char(old, '\n');
+            PROP_CHECK(e != STR_NPOS);
+            if (e == STR_NPOS) break;
+            PROP_CHECK_STR(str_sub(old, 0, e), str_sub(line, 1, line.len));
+            old = str_sub(old, e + 1, old.len);
+            old_row++;
+        }
+    }
+    rebuilt = str_concat(a, rebuilt, old);
+    PROP_CHECK_STR(rebuilt, texts[1]);
+}
+
+// A file read on the thread pool, in chunks of any size, gives the document doc_open gives:
+// the same text, line ending, byte order mark and lossiness, and the same state on disk.
+PROP(document_prop_background_load_matches_open, 150) {
+    static const char *const ends[] = {"\n", "\r\n", "\r"};
+    Str body = prop_chance(p, 30) ? prop_bytes(p, 300) : prop_utf8(p, 300);
+    Str end = str_from_cstr(ends[prop_pick(p, 3)]);
+    Str text = S("");
+    for (usize i = 0; i < body.len; i++)
+        text = str_concat(prop_arena(p), text, body.ptr[i] == '\n' ? end : str_sub(body, i, i + 1));
+    if (prop_chance(p, 20)) text = str_concat(prop_arena(p), S("\xEF\xBB\xBF"), text);
+    u32 chunk = prop_range_u32(p, 1, 400);
+    prop_note(p, "%zu bytes, chunks of %u", text.len, chunk);
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/wye-prop-load-%d.txt", (int)getpid());
+    if (!os_write_file(path, text)) {
+        prop_fail(p, __FILE__, __LINE__, "cannot write %s", path);
+        return;
+    }
+    Document *want = doc_open(1, path);
+    FileInfo info = os_file_info(path);
+    Document *got = doc_new_loading(1, path, info.size, info.mtime_ns);
+    ThreadPool *pool = pool_new(1);
+    DocLoad *load = doc_load_new(path, chunk);
+    doc_load_start(load, pool);
+    pool_wait_idle(pool);
+    u64 done, total;
+    PROP_CHECK_EQ(doc_load_poll(load, &done, &total), DOC_LOAD_DONE);
+    PROP_CHECK_EQ(done, text.len);
+    PROP_CHECK(doc_load_finish(load, got));
+    doc_load_free(load);
+    pool_free(pool);
+    PROP_CHECK(want != NULL);
+    if (want) {
+        PROP_CHECK_STR(rope_to_str(buf_text(got->buf), prop_arena(p)),
+                       rope_to_str(buf_text(want->buf), prop_arena(p)));
+        PROP_CHECK_EQ(got->line_ending, want->line_ending);
+        PROP_CHECK_EQ(got->has_bom, want->has_bom);
+        PROP_CHECK_EQ(got->lossy, want->lossy);
+        PROP_CHECK_EQ(got->disk_size, want->disk_size);
+        PROP_CHECK_EQ(doc_disk_state(got), DISK_UNCHANGED);
+        PROP_CHECK(!doc_is_dirty(got));
+    }
+    doc_free(got);
+    doc_free(want);
+    os_remove_file(path);
 }
 
 typedef Array(ByteBuf) Wire;
@@ -1396,6 +1587,184 @@ PROP(http_file_prop_pretty_json_is_the_same_json, 300) {
     arena_free(a);
 }
 
+// --- the agent's project rules and its deletions and renames ------------------------------------
+
+// What is sent of a rules file is its beginning, valid UTF-8 and within the limit, all of it
+// when it fits, and it is read whenever the file is text.
+PROP(rules_prop_text_is_a_capped_prefix_of_the_file, 80) {
+    char root[] = "/tmp/wye-prop-rules-XXXXXX";
+    if (!mkdtemp(root)) {
+        PROP_CHECK(false);
+        return;
+    }
+    Arena *a = prop_arena(p);
+    // A line repeated, from a few bytes to past the limit, maybe with a byte that is not text.
+    Str line = prop_utf8(p, 60);
+    u32 near = RULES_MAX / (u32)MAX(line.len, 1);
+    u32 times = prop_chance(p, 50) ? prop_range_u32(p, 1, 4)
+                                   : prop_range_u32(p, near > 2 ? near - 2 : 1, near + 3);
+    ByteBuf b = {0};
+    for (u32 i = 0; i < times; i++) array_append(&b, (const u8 *)line.ptr, line.len);
+    if (prop_chance(p, 15)) array_push(&b, prop_chance(p, 50) ? 0 : 0xff);
+    Str file = {(const char *)b.items, b.len};
+    char path[128];
+    snprintf(path, sizeof path, "%s/AGENTS.md", root);
+    PROP_CHECK(os_write_file(path, file));
+    prop_note(p, "%zu bytes, a line of %zu", file.len, line.len);
+    prop_label(p, file.len > RULES_MAX ? "cut" : "whole");
+    ProjectRules r;
+    bool ok = rules_read(root, a, &r);
+    bool text = utf8_valid(file) && !memchr(file.ptr ? file.ptr : "", 0, file.len);
+    if (file.len <= RULES_MAX) PROP_CHECK_EQ(ok, text);
+    if (ok) {
+        PROP_CHECK_STR(str_from_cstr(r.name), S("AGENTS.md"));
+        PROP_CHECK(r.text.len <= RULES_MAX);
+        PROP_CHECK(utf8_valid(r.text));
+        PROP_CHECK(str_starts_with(file, r.text));
+        PROP_CHECK_EQ(r.cut, file.len > RULES_MAX);
+        PROP_CHECK_EQ(r.size, file.len);
+        if (!r.cut) PROP_CHECK_STR(r.text, file);
+        // Cut at the end of a line when the part sent has one.
+        if (r.cut && str_find_char(str_sub(file, 0, RULES_MAX), '\n') != STR_NPOS)
+            PROP_CHECK(r.text.len && r.text.ptr[r.text.len - 1] == '\n');
+    }
+    array_free(&b);
+    unlink(path);
+    rmdir(root);
+}
+
+typedef struct MoveWorld {
+    char root[64];
+    Array(char *) proposed; // what reached the environment, absolute
+} MoveWorld;
+
+static const char *move_record(MoveWorld *w, const char *abs) {
+    array_push(&w->proposed, strdup(abs));
+    return NULL;
+}
+static const char *move_delete(void *user, const char *abs) {
+    return move_record(user, abs);
+}
+static const char *move_rename(void *user, const char *from, const char *to) {
+    move_record(user, from);
+    return move_record(user, to);
+}
+
+// Whatever path a model names, a deletion or a rename reaches the editor only for a file of
+// the project that is not ignored, and a new name only inside the project, never in .git, on
+// no file that exists; plan mode lets nothing through.
+PROP(tools_prop_deletes_and_renames_stay_in_the_project, 150) {
+    MoveWorld w = {0};
+    char outside[] = "/tmp/wye-prop-out-XXXXXX";
+    snprintf(w.root, sizeof w.root, "/tmp/wye-prop-moves-XXXXXX");
+    if (!mkdtemp(w.root) || !mkdtemp(outside)) {
+        PROP_CHECK(false);
+        return;
+    }
+    char real[PATH_MAX], path[600];
+    PROP_CHECK(realpath(w.root, real) != NULL);
+    snprintf(w.root, sizeof w.root, "%s", real);
+    static const char *const files[] = {"a.txt", "sub/b.txt", ".gitignore", "ignored.txt"};
+    snprintf(path, sizeof path, "%s/sub", w.root);
+    os_make_dir(path);
+    snprintf(path, sizeof path, "%s/.git", w.root);
+    os_make_dir(path);
+    for (usize i = 0; i < ARRAY_LEN(files); i++) {
+        snprintf(path, sizeof path, "%s/%s", w.root, files[i]);
+        os_write_file(path, i == 2 ? S("ignored.txt\n") : S("text\n"));
+    }
+    snprintf(path, sizeof path, "%s/link", w.root);
+    PROP_CHECK_EQ(symlink(outside, path), 0);
+    ProjectSnapshot *project = project_scan(w.root);
+    ToolEnv env = {.root = w.root,
+                   .project = project,
+                   .user = &w,
+                   .propose_delete = move_delete,
+                   .propose_rename = move_rename,
+                   .mode = (u8)(prop_chance(p, 15) ? TOOL_MODE_PLAN : TOOL_MODE_ASK)};
+    // Paths made of parts that are fine, odd, or try to leave.
+    static const char *const parts[] = {"a.txt", "sub",  "b.txt",       "new.txt", ".", "..",
+                                        "link",  ".git", "ignored.txt", "",        "x", "/"};
+    Arena *a = prop_arena(p);
+    Str names[2] = {S(""), S("")};
+    // Often a usable one, so that what goes through is looked at as well.
+    static const char *const usable[2][4] = {
+        {"a.txt", "sub/b.txt", "./sub//b.txt", ".gitignore"},
+        {"new.txt", "sub/new.txt", "deep/er/n.txt", "./c.txt"}};
+    for (int k = 0; k < 2; k++) {
+        u32 n = 0;
+        if (prop_chance(p, 60)) {
+            names[k] = prop_one_of(p, usable[k], 4);
+            continue;
+        }
+        if (prop_chance(p, 20)) names[k] = str_from_cstr(w.root);
+        while (prop_more(p, &n, 3, 6))
+            names[k] = str_fmt(a, "%.*s%s%s", STR_ARG(names[k]), names[k].len ? "/" : "",
+                               prop_one_of(p, parts, ARRAY_LEN(parts)).ptr);
+    }
+    bool rename = prop_bool(p);
+    JsonWriter jw;
+    ByteBuf input = {0};
+    jw = json_writer(&input);
+    json_begin_object(&jw);
+    json_key(&jw, "path");
+    json_write_str(&jw, names[0]);
+    if (rename) {
+        json_key(&jw, "new_path");
+        json_write_str(&jw, names[1]);
+    }
+    json_end_object(&jw);
+    prop_note(p, "%s %.*s", rename ? "rename_file" : "delete_file", (int)input.len,
+              (const char *)input.items);
+    const JsonValue *v = json_parse(a, (Str){(const char *)input.items, input.len}, NULL);
+    ToolRun *run = tool_start(&env, rename ? S("rename_file") : S("delete_file"), v);
+    Str result;
+    bool is_error;
+    PROP_CHECK(tool_poll(run, &result, &is_error));
+    PROP_CHECK_EQ(is_error, w.proposed.len == 0);
+    prop_label(p, w.proposed.len ? "proposed" : "refused");
+    if (env.mode == TOOL_MODE_PLAN) PROP_CHECK_EQ(w.proposed.len, 0);
+    for (usize i = 0; i < w.proposed.len; i++) {
+        const char *abs = w.proposed.items[i];
+        Str rel = str_from_cstr(abs + strlen(w.root) + 1);
+        PROP_CHECK(!strncmp(abs, w.root, strlen(w.root)) && abs[strlen(w.root)] == '/');
+        PROP_CHECK(str_find(str_fmt(a, "%s/", abs), S("/.git/")) == STR_NPOS);
+        PROP_CHECK(str_find(str_from_cstr(abs), S("/../")) == STR_NPOS);
+        if (i == 0)
+            PROP_CHECK(str_eq(rel, S("a.txt")) || str_eq(rel, S("sub/b.txt")) ||
+                       str_eq(rel, S(".gitignore")));
+        else
+            PROP_CHECK(!os_file_info(abs).exists);
+        // Every part of it that exists is a folder of the project, through no link out of it.
+        char *up = str_cstr(a, str_from_cstr(abs)), resolved[PATH_MAX];
+        for (char *slash; (slash = strrchr(up, '/')) && slash > up + strlen(w.root);) {
+            *slash = 0;
+            FileInfo info = os_file_info(up);
+            PROP_CHECK(!info.exists || info.is_dir);
+            if (info.exists && realpath(up, resolved))
+                PROP_CHECK(!strncmp(resolved, w.root, strlen(w.root)) &&
+                           (resolved[strlen(w.root)] == '/' || !resolved[strlen(w.root)]));
+        }
+    }
+    tool_free(run);
+    array_free(&input);
+    for (usize i = 0; i < w.proposed.len; i++) free(w.proposed.items[i]);
+    array_free(&w.proposed);
+    project_snapshot_free(project);
+    for (usize i = 0; i < ARRAY_LEN(files); i++) {
+        snprintf(path, sizeof path, "%s/%s", w.root, files[i]);
+        unlink(path);
+    }
+    snprintf(path, sizeof path, "%s/link", w.root);
+    unlink(path);
+    snprintf(path, sizeof path, "%s/sub", w.root);
+    rmdir(path);
+    snprintf(path, sizeof path, "%s/.git", w.root);
+    rmdir(path);
+    rmdir(w.root);
+    rmdir(outside);
+}
+
 // Every target written back by remote_format is read back the same.
 PROP(remote_prop_format_parses_back, 300) {
     static const char k_name[] = "abcdefghijklmnopqrstuvwxyz0123456789._-";
@@ -1729,6 +2098,302 @@ PROP(spell_prop_one_typo_is_suggested, 300) {
         PROP_CHECK(found);
     }
     spell_free(d);
+}
+
+// Agreement with a plain expansion of the rules: every form the .aff makes from a stem is
+// known, in any case, after an elision too; the forms of flags the stem lacks are not.
+PROP(spell_prop_affix_forms_are_known, 200) {
+    Arena *a = prop_arena(p);
+    SpellDict *d = spell_new();
+    spell_set_english_endings(d, false);
+    // Stems end in x (prop_word): A replaces it, B never applies, C is a prefix, D one without
+    // cross products.
+    Str aff = S("SFX A Y 1\nSFX A x yz x\nSFX B Y 1\nSFX B 0 ka [^x]\nPFX C Y 1\nPFX C 0 zo .\n"
+                "SFX D N 1\nSFX D 0 vu .\n");
+    Str stems[8];
+    u32 flags[8], n = 0;
+    Str dic = S("8\n");
+    while (prop_more(p, &n, 4, ARRAY_LEN(stems))) {
+        // A first letter of its own: a stem listed twice would have the flags of both.
+        Str word = prop_word(p, a);
+        stems[n - 1] = str_fmt(a, "%c%.*s", "bcdfghjk"[n - 1], STR_ARG(word));
+        flags[n - 1] = prop_u32(p, 15);
+        Str f = S("");
+        for (u32 k = 0; k < 4; k++)
+            if (flags[n - 1] & 1u << k) f = str_fmt(a, "%.*s%c", STR_ARG(f), 'A' + k);
+        dic = str_fmt(a, "%.*s%.*s%s%.*s\n", STR_ARG(dic), STR_ARG(stems[n - 1]), f.len ? "/" : "",
+                      STR_ARG(f));
+    }
+    prop_note(p, "%.*s", STR_ARG(dic));
+    spell_add_hunspell(d, dic, aff);
+    for (u32 i = 0; i < n; i++) {
+        Str s = stems[i], cut = str_sub(s, 0, s.len - 1);
+        bool fa = flags[i] & 1, fc = flags[i] & 4, fd = flags[i] & 8;
+        Str a_form = str_fmt(a, "%.*syz", STR_ARG(cut));
+        Str c_form = str_fmt(a, "zo%.*s", STR_ARG(s));
+        Str ac_form = str_fmt(a, "zo%.*syz", STR_ARG(cut));
+        Str d_form = str_fmt(a, "%.*svu", STR_ARG(s));
+        Str cd_form = str_fmt(a, "zo%.*svu", STR_ARG(s));
+        PROP_CHECK(spell_known(d, s));
+        PROP_CHECK_EQ(spell_known(d, a_form), fa);
+        PROP_CHECK(!spell_known(d, str_fmt(a, "%.*ska", STR_ARG(s))));
+        PROP_CHECK_EQ(spell_known(d, c_form), fc);
+        PROP_CHECK_EQ(spell_known(d, ac_form), fa && fc);
+        PROP_CHECK_EQ(spell_known(d, d_form), fd);
+        PROP_CHECK(!spell_known(d, cd_form));
+        Str upper = str_dup(a, a_form);
+        for (usize k = 0; k < upper.len; k++) ((char *)upper.ptr)[k] = (char)(upper.ptr[k] - 32);
+        PROP_CHECK_EQ(spell_known(d, upper), fa);
+        PROP_CHECK_EQ(spell_known(d, str_fmt(a, "dell'%.*s", STR_ARG(a_form))), fa);
+    }
+    spell_free(d);
+}
+
+// A word of accented, Greek or Cyrillic letters is known in capitals, and its capitalised
+// misspelling is corrected in capitals.
+PROP(spell_prop_case_of_every_script, 200) {
+    static const char *const k_letters[] = {"a", "e", "r", "à", "è", "é", "ò", "ù", "ç", "ñ",
+                                            "ö", "α", "β", "γ", "σ", "б", "в", "ж", "я"};
+    Arena *a = prop_arena(p);
+    SpellDict *d = spell_new();
+    Str word = S("qq"); // never a built-in word
+    u32 n = 0;
+    while (prop_more(p, &n, 6, 12))
+        word = str_fmt(a, "%.*s%s", STR_ARG(word), k_letters[prop_pick(p, ARRAY_LEN(k_letters))]);
+    prop_note(p, "%.*s", STR_ARG(word));
+    spell_add_word(d, word);
+    char upper[256], first[256];
+    usize un = 0, fn = 0;
+    for (usize i = 0; i < word.len;) {
+        u32 cp;
+        i += utf8_decode((const u8 *)word.ptr + i, word.len - i, &cp, NULL);
+        un += utf8_encode(unicode_to_upper(cp), (u8 *)upper + un);
+        fn += utf8_encode(fn ? cp : unicode_to_upper(cp), (u8 *)first + fn);
+    }
+    Str up = {upper, un}, cap = {first, fn};
+    PROP_CHECK(spell_known(d, up));
+    PROP_CHECK(spell_known(d, cap));
+    // "QQ...X": one letter added, in capitals; corrected back to the word in capitals.
+    Str typo = str_fmt(a, "%.*sX", STR_ARG(up));
+    Str s[8];
+    u32 m = spell_suggest(d, typo, a, s, 8);
+    bool found = false;
+    for (u32 i = 0; i < m; i++) found |= str_eq(s[i], up);
+    PROP_CHECK(found);
+    spell_free(d);
+}
+
+// --- User snippets ----------------------------------------------------------------------------
+
+typedef struct GenSnippet {
+    Str name, body, description, scope;
+    Str prefixes[4];
+    u32 prefix_count;
+} GenSnippet;
+
+static Str prop_snippet_text(Prop *p) {
+    return prop_chance(p, 70) ? prop_from(p, S("ab$1{}:\\\" \t\n"), 12) : prop_utf8(p, 12);
+}
+
+// A file written with any mix of strings and arrays (and a comment, in a .code-snippets layout)
+// reads back as the snippets written, those without a prefix left out.
+PROP(user_snippets_prop_written_file_reads_back, 300) {
+    Arena *a = prop_arena(p);
+    GenSnippet want[6];
+    u32 n = 0;
+    while (prop_more(p, &n, 3, ARRAY_LEN(want))) {
+        GenSnippet *g = &want[n - 1];
+        *g =
+            (GenSnippet){.name = str_fmt(a, "s%u%.*s", n, STR_ARG(prop_from(p, S("ab \"\\x"), 6)))};
+        while (prop_more(p, &g->prefix_count, 2, ARRAY_LEN(g->prefixes)))
+            g->prefixes[g->prefix_count - 1] = prop_from(p, S("ab#.Z"), 4);
+        g->body = prop_snippet_text(p);
+        if (prop_bool(p)) g->description = prop_utf8(p, 10);
+        if (prop_bool(p)) g->scope = prop_one_of(p, (const char *const[]){"c", "c,cpp", " go "}, 3);
+    }
+    ByteBuf out = {0};
+    JsonWriter w = prop_bool(p) ? json_writer_pretty(&out, 4) : json_writer(&out);
+    json_begin_object(&w);
+    bool lines[6] = {0};
+    for (u32 i = 0; i < n; i++) {
+        const GenSnippet *g = &want[i];
+        json_key(&w, str_cstr(a, g->name));
+        json_begin_object(&w);
+        json_key(&w, "prefix");
+        if (g->prefix_count == 1 && prop_bool(p)) {
+            json_write_str(&w, g->prefixes[0]);
+        } else {
+            json_begin_array(&w);
+            for (u32 k = 0; k < g->prefix_count; k++) json_write_str(&w, g->prefixes[k]);
+            json_end_array(&w);
+        }
+        json_key(&w, "body");
+        lines[i] = prop_bool(p);
+        if (lines[i]) {
+            json_begin_array(&w);
+            Str rest = g->body;
+            for (;;) {
+                usize nl = str_find_char(rest, '\n');
+                json_write_str(&w, str_sub(rest, 0, nl == STR_NPOS ? rest.len : nl));
+                if (nl == STR_NPOS) break;
+                rest = str_sub(rest, nl + 1, rest.len);
+            }
+            json_end_array(&w);
+        } else {
+            json_write_str(&w, g->body);
+        }
+        if (g->description.len) {
+            json_key(&w, "description");
+            json_write_str(&w, g->description);
+        }
+        if (g->scope.len) {
+            json_key(&w, "scope");
+            json_write_str(&w, g->scope);
+        }
+        json_end_object(&w);
+    }
+    json_end_object(&w);
+    Str file = str_fmt(a, "// mine\n%.*s", (int)out.len, (const char *)out.items);
+    UserSnippets set = {0};
+    PROP_CHECK(user_snippets_parse(&set, file, S(""), NULL));
+    u32 at = 0;
+    for (u32 i = 0; i < n; i++) {
+        const GenSnippet *g = &want[i];
+        u32 kept = 0;
+        for (u32 k = 0; k < g->prefix_count; k++) kept += g->prefixes[k].len > 0;
+        if (!kept) continue;
+        PROP_CHECK(at < set.items.len);
+        if (at >= set.items.len) break;
+        const UserSnippet *s = &set.items.items[at++];
+        PROP_CHECK_STR(s->name, g->name);
+        PROP_CHECK_STR(s->body, g->body);
+        PROP_CHECK_STR(s->description, g->description);
+        PROP_CHECK_STR(s->scope, g->scope);
+        PROP_CHECK_EQ(s->prefix_count, kept);
+        for (u32 k = 0, j = 0; k < g->prefix_count && j < s->prefix_count; k++)
+            if (g->prefixes[k].len) PROP_CHECK_STR(s->prefixes[j++], g->prefixes[k]);
+    }
+    PROP_CHECK_EQ(at, set.items.len);
+    user_snippets_free(&set);
+    array_free(&out);
+}
+
+// Matching agrees with a plain model: the longest end of the text before the cursor, at least
+// the word typed, that begins the prefix, letter case aside; everything on a fresh line.
+PROP(user_snippets_prop_match_agrees_with_a_model, 400) {
+    Arena *a = prop_arena(p);
+    Str file = S("{");
+    u32 n = 0;
+    while (prop_more(p, &n, 4, 8))
+        file = str_fmt(a, "%.*s%s\"s%u\": {\"prefix\": \"%.*s\", \"body\": \"\"}", STR_ARG(file),
+                       n > 1 ? "," : "", n, STR_ARG(prop_from(p, S("aB#."), 5)));
+    file = str_concat(a, file, S("}"));
+    UserSnippets set = {0};
+    PROP_CHECK(user_snippets_parse(&set, file, S(""), NULL));
+    Str before = prop_from(p, S("abAB#. "), 8);
+    u32 word = 0;
+    while (word < before.len && (before.ptr[before.len - word - 1] | 32) >= 'a' &&
+           (before.ptr[before.len - word - 1] | 32) <= 'b')
+        word++;
+    prop_note(p, "before \"%.*s\", word %u", STR_ARG(before), word);
+    UserSnippetMatch m[8];
+    u32 got = user_snippets_match(&set, S("c"), before, word, m, 8), want = 0;
+    bool fresh = !word && (!before.len || before.ptr[before.len - 1] == ' ');
+    for (usize i = 0; i < set.items.len; i++) {
+        Str pre = set.items.items[i].prefixes[0];
+        u32 take = 0;
+        for (u32 len = MAX(word, 1); len <= MIN(before.len, pre.len); len++) {
+            bool same = true;
+            for (u32 k = 0; k < len; k++)
+                same &= (before.ptr[before.len - len + k] | 32) == (pre.ptr[k] | 32) ||
+                        before.ptr[before.len - len + k] == pre.ptr[k];
+            if (same) take = len;
+        }
+        if (!take && !fresh) continue;
+        PROP_CHECK(want < got);
+        if (want < got) {
+            PROP_CHECK_STR(m[want].prefix, pre);
+            PROP_CHECK_EQ(m[want].replace, take);
+        }
+        want++;
+    }
+    prop_label(p, want ? "some match" : "no match");
+    PROP_CHECK_EQ(got, want);
+    user_snippets_free(&set);
+}
+
+// A snippets file with some of its bytes damaged is read or refused, never half-read: what is
+// kept has prefixes, and a refusal says why.
+PROP(user_snippets_prop_damaged_file_reads_or_fails_cleanly, 300) {
+    Arena *a = prop_arena(p);
+    Str text =
+        str_fmt(a,
+                "{ // mine\n \"a\": {\"prefix\": [\"x\", \"y\"], \"body\": [\"%.*s\", \"z\"],"
+                " \"description\": \"d\"}, \"b\": {\"prefix\": \"q\", \"body\": \"r\"},}",
+                STR_ARG(prop_from(p, S("ab$1"), 6)));
+    char *bytes = (char *)text.ptr;
+    u32 damage = 0;
+    while (prop_more(p, &damage, 2, 4))
+        bytes[prop_u32(p, (u32)text.len - 1)] = prop_from(p, S("{}[]\",:/*1 x"), 1).ptr[0];
+    UserSnippets set = {0};
+    Str error = {0};
+    bool ok = user_snippets_parse(&set, text, S(""), &error);
+    prop_label(p, ok ? "read" : "refused");
+    PROP_CHECK(ok || (error.len > 0 && set.items.len == 0));
+    for (usize i = 0; i < set.items.len; i++) {
+        PROP_CHECK(set.items.items[i].prefix_count > 0);
+        for (u32 k = 0; k < set.items.items[i].prefix_count; k++)
+            PROP_CHECK(set.items.items[i].prefixes[k].len > 0);
+    }
+    user_snippets_free(&set);
+}
+
+// A snippet completed at several cursors, its stops then filled in order, gives every copy the
+// text a plain substitution gives.
+PROP(editor_prop_snippet_stops_fill_every_copy, 200) {
+    Arena *a = prop_arena(p);
+    u32 cursors = prop_range_u32(p, 1, 4);
+    Str source = S(""), values[4] = {0};
+    u32 parts = 0;
+    bool used[4] = {0};
+    Str model = S("");
+    for (u32 i = 0; i < 4; i++) values[i] = prop_from(p, S("kz"), 3);
+    while (prop_more(p, &parts, 3, 6)) {
+        // Text between the stops keeps them apart.
+        Str lit = str_concat(a, S("-"), prop_from(p, S("xy "), 3));
+        u32 n = prop_range_u32(p, 1, 3);
+        source = str_fmt(a, "%.*s%.*s", STR_ARG(source), STR_ARG(lit));
+        model = str_fmt(a, "%.*s%.*s", STR_ARG(model), STR_ARG(lit));
+        if (!used[n])
+            source = str_fmt(a, "%.*s${%u:p%u}", STR_ARG(source), n, n);
+        else
+            source = str_fmt(a, "%.*s$%u", STR_ARG(source), n);
+        model = str_fmt(a, "%.*s%.*s", STR_ARG(model),
+                        STR_ARG(values[n].len ? values[n] : str_fmt(a, "p%u", n)));
+        used[n] = true;
+    }
+    source = str_concat(a, source, S(";"));
+    model = str_concat(a, model, S(";"));
+    prop_note(p, "%u cursors, snippet %.*s", cursors, STR_ARG(source));
+    Str start = S("");
+    for (u32 i = 0; i < cursors; i++) start = str_concat(a, start, S("w\n"));
+    Buffer *b = buf_new(1, start);
+    Editor *ed = editor_new(b);
+    editor_set_cursor(ed, 1);
+    for (u32 i = 1; i < cursors; i++) editor_add_selection(ed, i * 2 + 1, i * 2 + 1);
+    Snippet sn = editor_expand_snippet(ed, a, source);
+    editor_complete(ed, 0, 0, &sn);
+    for (u32 n = 1; n <= 3; n++) {
+        if (!used[n]) continue;
+        if (values[n].len) editor_type(ed, values[n]);
+        editor_snippet_next(ed, false);
+    }
+    Str want = S("");
+    for (u32 i = 0; i < cursors; i++)
+        want = str_fmt(a, "%.*sw%.*s\n", STR_ARG(want), STR_ARG(model));
+    PROP_CHECK_STR(rope_to_str(buf_text(b), a), want);
+    editor_free(ed);
+    buf_free(b);
 }
 
 // --- Versions of extensions -------------------------------------------------------------------

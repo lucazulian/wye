@@ -32,7 +32,7 @@ typedef struct ServerConfig {
     char *language;
     bool extra;   // one of "additional_servers": beside the language's own server
     u32 features; // FEATURE_ bits it is asked first for; 0: only what the others lack
-    Strings argv;                  // without the final NULL
+    Strings argv; // without the final NULL
     char *init_options, *settings; // JSON, or NULL
     bool enabled;
     const char *recipe; // the server install.h finds; NULL for the person's own command

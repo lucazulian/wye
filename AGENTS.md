@@ -21,12 +21,14 @@ operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-hos
   images, SDL-level events, CI with a display, record and replay...) are not.
   [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md) (agent workspace, A0-A13) is **not
   implemented**. Do not assume anything described only in a plan exists in the code.
-- [docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md) is the plan of phase 15 (a Docker and
-  Compose graph, C0-C6), now built as `src/net`, `src/docker`, `src/app/containers.c` and
-  `src/app/container_detail.c`, and described in
+- `docs/backup/` holds plans that are fully built and documents made obsolete by later phases,
+  kept for their analysis. The phase documents describe what the code does; read those first.
+- [docs/backup/CONTAINERS_PROMPT.md](docs/backup/CONTAINERS_PROMPT.md) is the plan of phase 15
+  (a Docker and Compose graph, C0-C6), now built as `src/net`, `src/docker`,
+  `src/app/containers.c` and `src/app/container_detail.c`, and described in
   [docs/phase-15-containers.md](docs/phase-15-containers.md).
-- [docs/EDIT_PREDICTIONS.md](docs/EDIT_PREDICTIONS.md) is the design note of edit predictions,
-  built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
+- [docs/backup/EDIT_PREDICTIONS.md](docs/backup/EDIT_PREDICTIONS.md) is the design note of edit
+  predictions, built as `src/predict` and described in `docs/phase-12a-edit-predictions.md`.
 - [docs/AGENTIC_CONTROL_PLANE_PROMPT.md](docs/AGENTIC_CONTROL_PLANE_PROMPT.md) is a later plan; its steps C1 to C5 (threads kept, attention, a worktree per thread,
   commands with permission modes and a sandbox, the control socket and `wye ctl`) are built and
   described in [docs/phase-c-agent-control-plane.md](docs/phase-c-agent-control-plane.md); C6 to
@@ -412,6 +414,7 @@ too, plus those of the previous section):
 | `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N` |
 | `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
+| `hold-loads on`, `hold-loads off` | Files read in the background wait to start, so a test sees them loading |
 | `restart` | Shut the workspace down and start it again |
 | `advance MS`, `settle`, `nosettle` | The test's clock and settling (`advance` only with `--test`) |
 | `quit` | Ends the run |

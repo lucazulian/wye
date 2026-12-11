@@ -7,8 +7,8 @@ first line: the text buffer is a CRDT, positions are anchors, and every edit is 
 operation. The full plan is in [docs/PROMPT.md](docs/PROMPT.md); a second plan,
 [docs/AGENTIC_PROMPT.md](docs/AGENTIC_PROMPT.md), covers what to add on top of it to reach the
 agent workspace features of Delta, and is not implemented.
-[docs/CONTAINERS_PROMPT.md](docs/CONTAINERS_PROMPT.md), a Docker and Compose graph, was built as
-phase 15.
+[docs/backup/CONTAINERS_PROMPT.md](docs/backup/CONTAINERS_PROMPT.md), a Docker and Compose
+graph, was built as phase 15.
 
 Phases 0 to 9 are done; the debugger, network collaboration, the AI agent, edit predictions,
 extensions, the review, data sources and containers are built and tested by machine, some not
@@ -37,8 +37,9 @@ workspace:
   Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
   that cannot read the traffic, a remote folder edited over ssh or inside a container
-  (`wye-host` on the far side), an AI agent that proposes multi-file changes reviewed hunk by
-  hunk (with MCP servers and external agents), edit predictions from a local model, voice
+  (`wye-host` on the far side), an AI agent that follows the project's rules file
+  (`AGENTS.md`, `CLAUDE.md`...; setting `ai.project_rules`) and proposes multi-file changes,
+  deletions and renames reviewed hunk by hunk (with MCP servers and external agents), edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
   WebAssembly that bring languages, themes, icon themes and commands.
 
@@ -49,7 +50,7 @@ workspace:
 | 2 | [Rendering](docs/phase-2-rendering.md) | done |
 | 3 | [Editor view](docs/phase-3-editor-view.md) | done, needs hands-on use |
 | 4 | [UI and workspace](docs/phase-4-ui-workspace.md) | done, needs a week of real use |
-| 4+ | [Early collaboration test](docs/early-collaboration.md) | done |
+| 4+ | [Early collaboration test](docs/backup/early-collaboration.md) | done |
 | 5 | [Syntax](docs/phase-5-syntax.md) | done |
 | 6 | [Language servers](docs/phase-6-lsp.md) | done |
 | 7 | [Project search and multibuffer](docs/phase-7-multibuffer.md) | done |
@@ -84,7 +85,7 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
+servers, local history, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 How each part is designed and verified is in [docs/](docs), one document per phase.
@@ -230,10 +231,10 @@ see [documentation/settings.md](documentation/settings.md#parts-of-the-window) a
 [docs/settings.example.jsonc](docs/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
-(`inline_blame`), the project scan (`file_scan_exclusions`,
+(`inline_blame`), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
-(`data_sources`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
+(`data_sources`), local history (`local_history`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
@@ -266,7 +267,7 @@ src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes
-src/ai         model providers, tools, MCP, agent loop, ACP
+src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/ext        WebAssembly interpreter, extension loader

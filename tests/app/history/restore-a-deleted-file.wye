@@ -1,0 +1,14 @@
+# A file deleted from the project comes back from its last revision.
+project basic
+open b.txt
+---
+key cmd-w
+disk-delete b.txt
+action local-history-restore-deleted
+expect picker Restore a deleted file...
+expect picker.item 1 b.txt
+key enter
+expect file b.txt beta file\nwith two lines\n
+expect tabs *b.txt
+expect-match status ^brought back b.txt
+quit

@@ -46,6 +46,7 @@ typedef struct LoadJob {
     u32 count;
     SpellDict *dict;
     bool listed;
+    bool english; // the English endings are tried
 } LoadJob;
 
 static void load_done(void *arg) {
@@ -67,13 +68,26 @@ static void load_done(void *arg) {
 static void load_work(void *arg) {
     LoadJob *j = arg;
     j->dict = spell_new();
+    spell_set_english_endings(j->dict, j->english);
     for (u32 i = 0; i < j->count; i++) {
         ArenaMark scratch = scratch_begin(NULL);
         FileInfo info = os_file_info(j->paths[i]);
         Str text;
         if (info.exists && !info.is_dir && info.size <= MAX_DICTIONARY_BYTES &&
             os_read_file(scratch.arena, j->paths[i], &text)) {
-            u32 added = spell_add_list(j->dict, text);
+            // A Hunspell .dic comes with the affix rules of the .aff beside it, when there is
+            // one: "gatto/O" is then also "gatti".
+            Str aff = S("");
+            usize len = strlen(j->paths[i]);
+            if (len > 4 && !strcmp(j->paths[i] + len - 4, ".dic")) {
+                char *aff_path = str_cstr(
+                    scratch.arena, str_fmt(scratch.arena, "%.*s.aff", (int)(len - 4), j->paths[i]));
+                FileInfo ai = os_file_info(aff_path);
+                if (ai.exists && !ai.is_dir && ai.size <= MAX_DICTIONARY_BYTES &&
+                    !os_read_file(scratch.arena, aff_path, &aff))
+                    aff = S("");
+            }
+            u32 added = spell_add_hunspell(j->dict, text, aff);
             // The own dictionaries (the last two) do not make a word list.
             if (added && i + 2 < j->count) j->listed = true;
         }
@@ -123,6 +137,7 @@ void spell_configure(App *app) {
     ASSERT(j);
     j->app = app;
     j->generation = g_spell.generation;
+    j->english = s->english_endings;
     u32 lists = s->dictionary_count ? s->dictionary_count : (u32)ARRAY_LEN(k_system_dictionaries);
     j->paths = calloc(lists + 2, sizeof *j->paths);
     ASSERT(j->paths);

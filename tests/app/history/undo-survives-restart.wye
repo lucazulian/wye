@@ -1,0 +1,19 @@
+# Undo and redo of a saved file come back after a restart.
+project basic
+open a.txt
+---
+text abc
+advance 2000
+text def
+key cmd-s
+restart
+expect tabs *a.txt
+expect line 1 abcdefline one
+expect dirty false
+key cmd-z
+expect line 1 abcline one
+key cmd-z
+expect line 1 line one
+key cmd-shift-z
+expect line 1 abcline one
+quit

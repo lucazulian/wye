@@ -839,6 +839,7 @@ static const char *app_pending(App *app, bool animating) {
     if (app->dirty) return "a frame to draw";
     if (animating) return "an animation";
     if (!pool_idle(app->pool)) return "work on the thread pool";
+    if (large_loading(app)) return "a file loading";
     if (app->scanning || app->rescan_wanted) return "a scan of the project";
     if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
     if (app->pending_project) return "a project to open";
@@ -1400,6 +1401,12 @@ static bool script_step(App *app, Script *s) {
             else
                 script_error(app, s, "clipboard-image: cannot read %s", arg);
             scratch_end(scratch);
+        } else if (!strcmp(cmd, "hold-loads")) {
+            // Files read on the thread pool wait to start, so a test sees them loading.
+            if (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)
+                script_error(app, s, "hold-loads: give on or off");
+            else
+                app->loads_held = !strcmp(arg, "on");
         } else if (!strcmp(cmd, "restart")) {
             app_restart_workspace(app);
         } else if (!strcmp(cmd, "wait-file")) {

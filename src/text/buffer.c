@@ -1004,6 +1004,31 @@ u64 buf_undo_id(const Buffer *b) {
 u64 buf_redo_id(const Buffer *b) {
     return b->redo_stack.len ? opid_key(array_last(&b->redo_stack).edits[0]) : 0;
 }
+
+u32 buf_history_steps(const Buffer *b, bool redo) {
+    return (u32)(redo ? b->redo_stack.len : b->undo_stack.len);
+}
+
+const OpId *buf_history_step(const Buffer *b, bool redo, u32 index, u32 *len) {
+    ASSERT(index < buf_history_steps(b, redo));
+    const Transaction *t = redo ? &b->redo_stack.items[index] : &b->undo_stack.items[index];
+    *len = t->len;
+    return t->edits;
+}
+
+bool buf_history_push(Buffer *b, bool redo, const OpId *edits, u32 len) {
+    if (len == 0 || b->txn_depth > 0) return false;
+    for (u32 i = 0; i < len; i++)
+        if (edits[i].replica == 0 || edits[i].replica > REPLICA_MAX ||
+            !version_observed(&b->edits, edits[i]))
+            return false;
+    Transaction t = {dup_mem(edits, len * sizeof *edits), len, len};
+    if (redo)
+        array_push(&b->redo_stack, t);
+    else
+        array_push(&b->undo_stack, t);
+    return true;
+}
 usize buf_text_edit_count(const Buffer *b) {
     return b->text_edits.len;
 }
@@ -1154,6 +1179,35 @@ Buffer *buf_new(u32 replica, Str base_text) {
         index_insert(&b->cur.index, piece_of(&f));
     }
     return b;
+}
+
+bool buf_adopt_base(Buffer *b, Buffer *from) {
+    // Only an empty buffer nothing was written to takes a base text, and only from a buffer
+    // that is nothing but one: anything else would need operations to reach the other replicas.
+    // Text, even hidden, means fragments; every edit, undo and remote operation is logged.
+    if (b->log.len || b->deferred.len || !tree_is_empty(&b->cur.fragments) || from->log.len ||
+        from->deferred.len)
+        return false;
+    Rope text = b->cur.text;
+    b->cur.text = from->cur.text;
+    from->cur.text = text;
+    Tree t = b->cur.fragments;
+    b->cur.fragments = from->cur.fragments;
+    from->cur.fragments = t;
+    t = b->cur.index; // mutate: ignore (empty: what `from` gets back is only freed)
+    b->cur.index = from->cur.index;
+    from->cur.index = t;
+    char *base = b->base;
+    b->base = from->base;
+    from->base = base;
+    b->base_len = from->base_len;
+    from->base_len = 0; // mutate: ignore (`from` is only freed)
+    // The fragments' locators: both buffers are fresh, with the same scale, and a base text is
+    // one fragment, so nothing needs relabelling.
+    // What follows the text sees the whole of it arrive at once.
+    TextSummary sum = rope_summary(&b->cur.text);
+    if (sum.bytes) log_text_edit(b, 0, 0, sum.bytes, 0, sum.lines, 0, sum.last_line_bytes);
+    return true;
 }
 
 void snapshot_free(BufferSnapshot *snap) {

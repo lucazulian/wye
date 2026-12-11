@@ -1,0 +1,25 @@
+# Wye > Settings > Configure Snippets opens the person's snippets file of the active file's
+# language, made from a template; a snippet saved there is offered at the next completion.
+project code
+open main.c
+---
+menu Wye > Settings > Configure Snippets
+expect tab c.json
+expect-match line 1 ^// Snippets for c, in the .code-snippets format
+expect-match text "prefix": "print"
+key cmd-a
+text {"Main": {"prefix": "mainx", "body": "int main(void) {$0}"}}
+expect line 1 {"Main": {"prefix": "mainx", "body": "int main(void) {$0}"}}
+key cmd-s
+click tab "main.c"
+key cmd-down
+text mai
+expect completion *mainx (snippet)
+key enter
+expect line 17 int main(void) {}
+expect cursor 17:17
+# Asked again: the same file, as it was saved, not the template.
+action configure-snippets
+expect tab c.json
+expect line 1 {"Main": {"prefix": "mainx", "body": "int main(void) {$0}"}}
+quit

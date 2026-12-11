@@ -406,6 +406,12 @@ static void update_hunks(App *app, OpenDoc *od, bool now) {
     app->dirty = true;
 }
 
+const GitHunk *git_hunks_of(const OpenDoc *od, usize *count) {
+    const GitDoc *d = od ? od->git : NULL;
+    *count = d ? d->hunks.len : 0;
+    return d ? d->hunks.items : NULL;
+}
+
 GitMark git_mark_at(const OpenDoc *od, u32 row) {
     const GitDoc *d = od ? od->git : NULL;
     GitMark m = {0};

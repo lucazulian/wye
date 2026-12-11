@@ -1,0 +1,15 @@
+# A file changed on disk while it was closed does not get its old undo back.
+project basic
+open a.txt
+---
+text abc
+key cmd-s
+key cmd-w
+disk-write a.txt changed\n
+key cmd-p
+text a.txt
+key enter
+expect line 1 changed
+key cmd-z
+expect line 1 changed
+quit

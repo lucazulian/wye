@@ -46,6 +46,83 @@ TEST(buffer_local_edits) {
     buf_free(b);
 }
 
+// A file loaded on another thread reaches the buffer its views already hold as its base text.
+TEST(buffer_adopt_base) {
+    Buffer *b = buf_new(2, S(""));
+    Selection none = {ANCHOR_MIN, ANCHOR_MIN, 0};
+    buf_set_selections(b, &none, 1); // a cursor moved while it loaded
+    Buffer *loaded = buf_new(1, S("one\ntwo\nthree"));
+    CHECK(buf_adopt_base(b, loaded));
+    buf_free(loaded);
+    buf_check(b);
+    CHECK(text_is(b, "one\ntwo\nthree"));
+    CHECK_STR(buf_base_text(b), S("one\ntwo\nthree"));
+    CHECK_EQ(buf_replica(b), 2);
+    CHECK(!buf_can_undo(b));
+    // Followers see one insertion of the whole text at the start.
+    usize n;
+    const TextEdit *e = buf_text_edits(b, 0, &n);
+    CHECK_EQ(n, 1);
+    CHECK_EQ(e[0].start, 0);
+    CHECK_EQ(e[0].row, 0);
+    CHECK_EQ(e[0].col, 0);
+    CHECK_EQ(e[0].old_len, 0);
+    CHECK_EQ(e[0].old_lines, 0);
+    CHECK_EQ(e[0].old_tail, 0);
+    CHECK_EQ(e[0].new_len, 13);
+    CHECK_EQ(e[0].new_lines, 2);
+    CHECK_EQ(e[0].new_tail, 5);
+    // Anchors, edits, undo, and another replica built from the base text and the operations.
+    Anchor at = buf_anchor_at(b, 4, BIAS_LEFT);
+    const Operation *op = buf_edit(b, 0, 3, S("ONE"));
+    Buffer *other = buf_new(1, buf_base_text(b));
+    CHECK_EQ(send(other, op), APPLY_OK);
+    CHECK(text_is(other, "ONE\ntwo\nthree"));
+    CHECK_EQ(buf_anchor_offset(b, at), 4);
+    CHECK(buf_undo(b) != NULL);
+    CHECK(text_is(b, "one\ntwo\nthree"));
+    buf_free(other);
+
+    // Never into a buffer that holds text or was written to, nor from one that was.
+    Buffer *full = buf_new(1, S("x"));
+    Buffer *src = buf_new(1, S("y"));
+    CHECK(!buf_adopt_base(full, src));
+    Buffer *edited = buf_new(1, S(""));
+    buf_edit(edited, 0, 0, S("z"));
+    buf_edit(edited, 0, 1, S(""));
+    CHECK(!buf_adopt_base(edited, src));
+    Buffer *empty = buf_new(1, S(""));
+    buf_edit(src, 0, 0, S("w"));
+    CHECK(!buf_adopt_base(empty, src));
+    CHECK(text_is(empty, ""));
+    CHECK(text_is(src, "wy"));
+    // Nor with an operation waiting for another, on either side.
+    Buffer *author = buf_new(3, S(""));
+    buf_edit(author, 0, 0, S("a"));
+    const Operation *later = buf_edit(author, 1, 1, S("b"));
+    Buffer *waiting = buf_new(1, S("")), *waiting_from = buf_new(1, S("")),
+           *fresh = buf_new(1, S("q"));
+    CHECK_EQ(send(waiting, later), APPLY_DEFERRED);
+    CHECK_EQ(send(waiting_from, later), APPLY_DEFERRED);
+    CHECK(!buf_adopt_base(waiting, fresh));
+    CHECK(!buf_adopt_base(empty, waiting_from));
+    CHECK(text_is(waiting, "") && text_is(fresh, "q"));
+    buf_free(fresh);
+    buf_free(waiting_from);
+    buf_free(waiting);
+    buf_free(author);
+    // An empty text is adopted, and logs nothing.
+    Buffer *nothing = buf_new(1, S(""));
+    CHECK(buf_adopt_base(empty, nothing));
+    CHECK_EQ(buf_text_edit_count(empty), 0);
+    buf_free(nothing);
+    buf_free(empty);
+    buf_free(edited);
+    buf_free(src);
+    buf_free(full);
+    buf_free(b);
+}
+
 TEST(buffer_edit_clips_to_code_points) {
     Buffer *b = buf_new(1, S("a\xC3\xA9z")); // a, e-acute (2 bytes), z
     buf_edit(b, 2, 2, S("-"));               // inside the e-acute: moved before it

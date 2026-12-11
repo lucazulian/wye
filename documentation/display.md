@@ -108,6 +108,8 @@ There is no minimap.
   `vertical_scroll_margin` lines past the bottom (`"vertical_scroll_margin"`).
 - `scrollbar.show: "never"` hides the scroll bars of editors and terminals; `"auto"` shows
   them when there is somewhere to scroll.
+- `scrollbar.git_diff: false` removes the marks of lines changed since the last commit from an
+  editor's scroll bar (see [Git](git.md)).
 - Inverting the direction, and the width of scroll bars, are in [Settings](settings.md)
   (`scroll`, `ui.scrollbar_width`).
 
@@ -314,6 +316,7 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "scrollbar": {
         "show": "auto",                // "auto" or "never" ("always" and "system" are
                                        // "auto"); default: "auto"
+        "git_diff": true,              // the changes since the last commit; default: true
     },
     // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
     // The older "highlight_current_line": true is "all", false is "gutter".

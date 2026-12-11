@@ -119,6 +119,16 @@ typedef struct ReviewSettings {
     bool guide; // the steps of the guide are written by the model of "ai"; else by folder
 } ReviewSettings;
 
+// "local_history": revisions of the project's files kept apart from git, and undo kept across
+// restarts.
+typedef struct LocalHistorySettings {
+    bool enabled;     // revisions recorded at save, on a change on disk, at opening
+    u32 max_age_days; // revisions, labels and kept undo older than this go; 1..3650
+    u32 max_size_mb;  // then the oldest revisions go until the contents fit; 1..100000
+    bool keep_undo;   // undo and redo of a file survive closing it and quitting
+    u32 undo_max_kb;  // a file whose history takes more than this keeps none; 16..1048576
+} LocalHistorySettings;
+
 // "telemetry": what the editor measures about itself. Nothing leaves the machine.
 typedef struct TelemetrySettings {
     bool metrics;     // latencies, counts and gauges, in memory for the session
@@ -165,12 +175,33 @@ typedef struct RemoteSettings {
 // "spell_check": true, or { "enabled": true, "names": false, "dictionaries": ["words.txt"] }.
 typedef struct SpellSettings {
     bool enabled;
-    bool names; // also the names of code, split into their words
+    bool names;           // also the names of code, split into their words
+    bool english_endings; // "files" from "file": the English endings tried on every word
     // Word lists or Hunspell .dic files, absolute, from ~ or from the project's folder. When
     // there are none, the system's are used.
     char dictionaries[SPELL_DICTIONARIES_MAX][512];
     u32 dictionary_count;
 } SpellSettings;
+
+// "large_files": { "background_kb", "plain_kb", "read_only_kb" }. A file at least that many KB
+// is read on the thread pool while its tab shows how far it got; has no syntax tree, so no
+// syntax colors, folds or outline, and no language server; opens read-only. Each limit is
+// 1 KB to LARGE_FILE_KB_MAX, which is past the largest file a buffer can hold.
+#define LARGE_FILE_KB_MAX 4194304u
+typedef struct LargeFileSettings {
+    u32 background_kb;
+    u32 plain_kb;
+    u32 read_only_kb;
+} LargeFileSettings;
+
+typedef enum LargeFileFlags {
+    LARGE_FILE_PLAIN = 1,     // no syntax tree, no language server
+    LARGE_FILE_READ_ONLY = 2, // no edits
+} LargeFileFlags;
+// What is off for a file of this many bytes.
+u8 large_file_flags(const LargeFileSettings *l, u64 bytes);
+// Whether a file of this many bytes is read on the thread pool.
+bool large_file_background(const LargeFileSettings *l, u64 bytes);
 
 typedef struct Settings {
     f32 font_size;  // points
@@ -216,6 +247,7 @@ typedef struct Settings {
     u32 horizontal_scroll_margin; // columns kept between the cursor and the left or right
     u8 scroll_beyond_last_line;   // ScrollBeyond
     u8 scrollbar_show;            // ScrollbarShow
+    bool scrollbar_git_diff;      // the changed lines marked on an editor's scroll bar
     u8 current_line_highlight;    // LineHighlight
     u8 show_whitespace;           // ShowWhitespace
     bool show_tab_bar;
@@ -232,6 +264,8 @@ typedef struct Settings {
     bool show_sidebar;
     f32 sidebar_width; // points
     bool restore_session;
+    LocalHistorySettings local_history;
+    LargeFileSettings large_files; // "large_files"
     // A control socket that scripts and agents drive the window through (`wye ctl`).
     bool control_socket;
     bool format_on_save;

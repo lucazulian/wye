@@ -1,0 +1,24 @@
+# The project's rules file goes into Wye Agent's instructions, in plan mode too, and the panel
+# names it. AGENTS.md comes before CLAUDE.md.
+project lines
+model
+---
+action agent-panel
+expect agent.rules
+text show rules
+key enter
+expect agent.last rules: none
+disk-write CLAUDE.md Claude's rules.\n
+expect agent.rules CLAUDE.md
+disk-write AGENTS.md Use tabs.\nAnd short lines.\n
+expect agent.rules AGENTS.md
+text show rules
+key enter
+expect agent.last rules: AGENTS.md | Use tabs.
+action agent-toggle-plan-mode
+text show rules
+key enter
+expect agent.last rules: AGENTS.md | Use tabs. | plan
+disk-delete AGENTS.md
+expect agent.rules CLAUDE.md
+quit

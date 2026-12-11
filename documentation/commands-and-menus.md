@@ -83,6 +83,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Settings > Open Default Settings | `open-default-settings` |  |
 | Settings > Open Keymap | `open-keymap` |  |
 | Settings > Open Default Keymap | `open-default-keymap` |  |
+| Settings > Configure Snippets | `configure-snippets` |  |
 | Extensions > Show Extensions | `extensions` |  |
 | Extensions > Install Extension from Folder… | `install-extension` |  |
 | Extensions > Browse Registry… | `browse-extensions` |  |
@@ -110,6 +111,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Save | `save` | `cmd-s` |
 | Save As… | `save-as` | `cmd-shift-s` |
 | Save All | `save-all` | `alt-cmd-s` |
+| Local History > Show Local History… | `local-history` |  |
+| Local History > Restore Deleted File… | `local-history-restore-deleted` |  |
+| Local History > Put Label… | `local-history-put-label` |  |
 | Share Project… | `collab-share-project` |  |
 | Join… | `collab-join` |  |
 | Copy Invitation | `collab-copy-invitation` |  |
@@ -501,8 +505,8 @@ commands are about what was clicked.
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
-| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
+| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
 
@@ -592,6 +596,7 @@ is where the action is in the menu bar, when it is there.
 | `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
 | `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
 | `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
+| `configure-snippets` |  | Wye > Settings > Configure Snippets | Opens your snippets file of the file's language (`snippets/<language>.json`), made if missing. See [Snippets](snippets.md) |
 | `convert-to-camel-case` |  | Edit > Transform > camelCase | Converts the selection to camelCase |
 | `convert-to-kebab-case` |  | Edit > Transform > kebab-case | Converts the selection to kebab-case |
 | `convert-to-lowercase` |  | Edit > Transform > lowercase | Converts the selection to lowercase |
@@ -777,6 +782,9 @@ is where the action is in the menu bar, when it is there.
 | `jump-to-bracket` | `cmd-m` | Go > Go to Matching Bracket | Jumps to the matching bracket |
 | `language-server-symbols` |  |  | Lists the file's symbols from the language server, to go to one |
 | `language-servers` |  | View > Language Servers | Shows the language servers menu of the status bar |
+| `local-history` |  | File > Local History > Show Local History… | Lists the file's revisions in the local history, to compare or restore one |
+| `local-history-put-label` |  | File > Local History > Put Label… | Marks this moment of the project in the local history with a label |
+| `local-history-restore-deleted` |  | File > Local History > Restore Deleted File… | Lists the files of the local history that are no longer in the project, to bring one back |
 | `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown or SVG file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
@@ -992,7 +1000,10 @@ is where the action is in the menu bar, when it is there.
 | `tree-paste` | `cmd-v` |  | Pastes the cut or copied file here |
 | `tree-previous` | `up` |  | Selects the previous row of the file tree |
 | `tree-rename` | `f2` |  | Renames the selected file |
-| `tree-trash` | `cmd-backspace` |  | Moves the selected file to the Trash |
+| `tree-select-all` | `cmd-a` |  | Selects every entry the file tree shows |
+| `tree-select-next` | `shift-down` |  | Adds the next row to the file tree's selection |
+| `tree-select-previous` | `shift-up` |  | Adds the previous row to the file tree's selection |
+| `tree-trash` | `cmd-backspace`, `delete` | Tree context menu > Move to Trash | Moves the selected files to the Trash |
 | `trim-trailing-whitespace` |  | Edit > Lines > Trim Trailing Whitespace | Removes blanks at the end of lines |
 | `trust-folder` |  | Help > Trust This Folder… | Trusts the project folder to run its own programs (asks first) |
 | `undo` | `cmd-z` | Edit > Undo | Undoes your last edit |

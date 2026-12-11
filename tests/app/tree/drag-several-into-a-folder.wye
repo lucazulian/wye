@@ -1,0 +1,14 @@
+# Dragging a row of a selection of several moves all of them into the folder it is dropped on.
+project basic
+open notes.md
+---
+click tree "a.txt"
+click tree "b.txt" cmd
+expect tree.marked 2
+drag tree "b.txt" to tree "sub"
+expect tree.marked 0
+expect tree.rows 6
+expect tree.row 2 sub/a.txt
+expect tree.row 3 sub/b.txt
+expect tree.row 4 sub/c.txt
+quit

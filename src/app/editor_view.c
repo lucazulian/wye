@@ -13,6 +13,7 @@
 #include <stdio.h>
 
 #define CURSOR_BLINK_NS 530000000ull
+#define WIDE_SCAN_MAX MB(16) // past this, the widest line is not looked for in the whole text
 
 // Words of the shell pass as they are; anything else is quoted.
 static void shell_word(char *out, usize cap, Str s) {
@@ -248,6 +249,25 @@ static u32 widest_cols(EditorView *view) {
     u32 tab = MAX(view->tab_width, 1);
     if (view->wide_key == key && view->wide_ed == view->ed && view->wide_tab == tab)
         return view->wide_cols;
+    if (buf_len(buf) > WIDE_SCAN_MAX) {
+        // Reading the whole text would take longer than a frame, after every edit: the widest
+        // is the widest line seen on screen so far, which grows as the text is scrolled.
+        if (view->wide_ed != view->ed || view->wide_tab != tab) view->wide_cols = 0;
+        DisplayMap *dm = editor_display(view->ed);
+        ArenaMark scratch = scratch_begin(NULL);
+        u32 first = eview_row_at(view, view->scroll_y, NULL);
+        u32 last = first + (u32)(view->area.h / MAX(view->line_h, 1)) + 2;
+        for (u32 row = first; row < last; row++) {
+            DisplayRow r;
+            if (!dmap_row(dm, row, scratch.arena, &r)) break;
+            view->wide_cols = MAX(view->wide_cols, r.width);
+        }
+        scratch_end(scratch);
+        view->wide_ed = view->ed;
+        view->wide_tab = tab;
+        view->wide_key = 0; // looked at again on the next frame: it is cheap
+        return view->wide_cols;
+    }
     // The line that is longest counting a tab at its widest; its exact width
     // is then the display map's to say.
     const Rope *rope = buf_text(buf);
@@ -834,6 +854,56 @@ static void draw_sticky(EditorView *view, Renderer *r, FontSet *fonts, const Out
     view->sticky_h = (f32)n * g.line_h;
 }
 
+// The y in the view of where a line of the buffer starts, counting the rows above it.
+static f64 line_y(EditorView *view, const Rope *rope, u32 line) {
+    u32 lines = rope_line_count(rope);
+    u32 offset = line < lines ? rope_line_start(rope, line) : rope_len(rope);
+    u32 row = dmap_offset_to_point(editor_display(view->ed), offset, BIAS_RIGHT).row;
+    return eview_row_y(view, row);
+}
+
+usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max) {
+    usize count, n = 0;
+    const GitHunk *hunks = view->od && !view->od->multi ? git_hunks_of(view->od, &count) : NULL;
+    f64 total = eview_max_scroll(view) + view->area.h;
+    if (!hunks || eview_max_scroll(view) <= 0 || total <= 0) return 0;
+    const Rope *rope = buf_text(editor_buffer(view->ed));
+    for (usize i = 0; i < count && n < max; i++) {
+        GitHunk h = hunks[i];
+        f64 top = line_y(view, rope, h.row);
+        f64 bottom = h.count ? line_y(view, rope, h.row + h.count) : top;
+        out[n++] = (GitScrollMark){h.count == 0  ? GIT_REMOVED
+                                   : h.old_count ? GIT_CHANGED
+                                                 : GIT_ADDED,
+                                   h.staged, (f32)(top / total), (f32)((bottom - top) / total)};
+    }
+    return n;
+}
+
+// What changed since the last commit, as marks on the scroll bar's track under the thumb.
+// Staged changes are fainter, as in the gutter.
+static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 scale) {
+    ArenaMark scratch = scratch_begin(NULL);
+    usize max = 4096;
+    GitScrollMark *marks = arena_alloc_n(scratch.arena, GitScrollMark, max);
+    usize n = eview_scrollbar_git(view, marks, max);
+    f32 least = MAX(2, roundf(2 * scale));
+    for (usize i = 0; i < n; i++) {
+        GitScrollMark m = marks[i];
+        Color c = m.kind == GIT_ADDED     ? g_theme.git_added
+                  : m.kind == GIT_CHANGED ? g_theme.git_modified
+                                          : g_theme.git_deleted;
+        if (m.staged) c = color_alpha(c, 0.4f);
+        f32 top = track.y + m.top * track.h;
+        f32 height = MAX(m.height * track.h, least);
+        // A removal has no lines of its own: a thin mark centred on where they were.
+        if (m.kind == GIT_REMOVED) top -= height * 0.5f;
+        top = CLAMP(top, track.y, track.y + track.h - height);
+        gfx_rect(r, (RectF){track.x, roundf(top), track.w, roundf(height)}, c);
+    }
+    scratch_end(scratch);
+}
+
 void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     Buffer *buf = editor_buffer(ed);
@@ -1266,6 +1336,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         f32 thumb_h = MAX(roundf(24 * scale), area.h * area.h / (f32)(max_scroll + area.h));
         f32 thumb_y = area.y + (area.h - thumb_h) * (f32)(view->scroll_y / max_scroll);
         f32 w = roundf((g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8) * scale);
+        if (g_look.scrollbar_git_diff)
+            draw_scrollbar_git(view, r,
+                               (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
+                               scale);
         gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h},
                         g_theme.scrollbar, w * 0.5f, 0, g_theme.scrollbar);
     }

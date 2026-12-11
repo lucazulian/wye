@@ -1,0 +1,24 @@
+# The agent proposes deleting a file: nothing happens on disk until the deletion is accepted
+# in the review, and then the file goes to the Trash and its tab closes.
+project lines
+model
+---
+action agent-panel
+text delete one
+key enter
+expect agent.last done: Proposed. The person reviews it before the file goes to the Trash.
+expect agent.changes a.txt (deleted)
+expect exists a.txt true
+expect tabs *untitled,a.txt
+# The review shows every line of it as removed, the cursor on them.
+action agent-review-changes
+expect status 1 proposed change in 1 file
+expect tab Agent Changes
+expect text \nline 01\nline 02\nline 03\nline 04\nline 05\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20
+expect cursor 2:1
+action agent-accept-change
+expect exists a.txt false
+expect agent.changes
+expect tabs untitled,*Agent Changes
+expect-match status no proposed changes left
+quit

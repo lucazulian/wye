@@ -1,0 +1,46 @@
+# A restored session puts the cursor of a large file back where it was, once the file is in.
+settings { "large_files": { "background_kb": 1 } }
+project basic
+---
+disk-write big.c <<
+int value_01 = compute(alpha, beta) + 1; // note
+int value_02 = compute(alpha, beta) + 2; // note
+int value_03 = compute(alpha, beta) + 3; // note
+int value_04 = compute(alpha, beta) + 4; // note
+int value_05 = compute(alpha, beta) + 5; // note
+int value_06 = compute(alpha, beta) + 6; // note
+int value_07 = compute(alpha, beta) + 7; // note
+int value_08 = compute(alpha, beta) + 8; // note
+int value_09 = compute(alpha, beta) + 9; // note
+int value_10 = compute(alpha, beta) + 10; // note
+int value_11 = compute(alpha, beta) + 11; // note
+int value_12 = compute(alpha, beta) + 12; // note
+int value_13 = compute(alpha, beta) + 13; // note
+int value_14 = compute(alpha, beta) + 14; // note
+int value_15 = compute(alpha, beta) + 15; // note
+int value_16 = compute(alpha, beta) + 16; // note
+int value_17 = compute(alpha, beta) + 17; // note
+int value_18 = compute(alpha, beta) + 18; // note
+int value_19 = compute(alpha, beta) + 19; // note
+int value_20 = compute(alpha, beta) + 20; // note
+int value_21 = compute(alpha, beta) + 21; // note
+int value_22 = compute(alpha, beta) + 22; // note
+int value_23 = compute(alpha, beta) + 23; // note
+int value_24 = compute(alpha, beta) + 24; // note
+int value_25 = compute(alpha, beta) + 25; // note
+>>
+key cmd-p
+text big.c
+key enter
+key down
+key down
+key end
+expect cursor 3:49
+hold-loads on
+restart
+expect tab big.c
+expect loading true
+hold-loads off
+expect loading false
+expect cursor 3:49
+quit

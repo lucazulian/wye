@@ -1,9 +1,11 @@
 #include "test.h"
 
+#include "base/pool.h"
 #include "platform/os.h"
 #include "platform/process.h"
 #include "text/document.h"
 
+#include <errno.h>
 #include <fcntl.h>
 #include <signal.h>
 #include <stdlib.h>
@@ -386,4 +388,226 @@ TEST(os_private_dir_is_the_users_alone) {
     unlink(link);
     rmdir(dir);
     rmdir(base);
+}
+
+// --- loading on the thread pool ---------------------------------------------------
+
+// Runs a load to its end and moves it into a document made for it.
+static Document *load_in_background(ThreadPool *pool, const char *path, usize chunk,
+                                    DocLoadState *state) {
+    FileInfo info = os_file_info(path);
+    Document *doc = doc_new_loading(1, path, info.size, info.mtime_ns);
+    DocLoad *load = doc_load_new(path, chunk);
+    doc_load_start(load, pool);
+    pool_wait_idle(pool);
+    pool_run_main(pool);
+    *state = doc_load_poll(load, NULL, NULL);
+    if (*state == DOC_LOAD_DONE) CHECK(doc_load_finish(load, doc));
+    CHECK(!doc_load_finish(load, doc)); // only once
+    doc_load_free(load);
+    return doc;
+}
+
+TEST(document_load_background_matches_open) {
+    Arena *a = arena_new(0);
+    ThreadPool *pool = pool_new(2);
+    char *path = temp_path(a, "bg.txt");
+    CHECK(os_write_file(path, S("\xEF\xBB\xBFone\r\ntwo\xFF\r\nthree")));
+    Document *want = doc_open(1, path);
+    DocLoadState state;
+    Document *got = load_in_background(pool, path, 3, &state);
+    CHECK_EQ(state, DOC_LOAD_DONE);
+    CHECK_STR(rope_to_str(buf_text(got->buf), a), rope_to_str(buf_text(want->buf), a));
+    CHECK(got->has_bom && got->lossy);
+    CHECK_EQ(got->line_ending, LINE_ENDING_CRLF);
+    CHECK(!doc_is_dirty(got));
+    CHECK_EQ(doc_disk_state(got), DISK_UNCHANGED);
+    // The text arrived as one insertion, which is not an edit to undo.
+    CHECK_EQ(buf_text_edit_count(got->buf), 1);
+    CHECK(!buf_can_undo(got->buf));
+    CHECK_STR(buf_base_text(got->buf), rope_to_str(buf_text(want->buf), a));
+    // Edits, undo and saving work as on a document opened at once.
+    buf_edit(got->buf, 0, 3, S("ONE"));
+    CHECK(doc_is_dirty(got));
+    CHECK(doc_save(got, NULL));
+    Str data;
+    CHECK(os_read_file(a, path, &data));
+    CHECK_STR(data, S("\xEF\xBB\xBFONE\r\ntwo\xEF\xBF\xBD\r\nthree"));
+    buf_undo(got->buf);
+    CHECK_STR(rope_to_str(buf_text(got->buf), a), S("one\ntwo\xEF\xBF\xBD\nthree"));
+    // A change on disk is seen, and reloaded, as for any document.
+    CHECK(os_write_file(path, S("elsewhere\n")));
+    CHECK_EQ(doc_disk_state(got), DISK_MODIFIED);
+    CHECK(doc_reload(got));
+    CHECK_STR(rope_to_str(buf_text(got->buf), a), S("elsewhere\n"));
+    doc_free(got);
+    doc_free(want);
+    os_remove_file(path);
+    pool_free(pool);
+    arena_free(a);
+}
+
+TEST(document_load_background_progress_and_failure) {
+    Arena *a = arena_new(0);
+    ThreadPool *pool = pool_new(1);
+    char *path = temp_path(a, "bg-missing.txt");
+    os_remove_file(path);
+    DocLoad *load = doc_load_new(path, 0);
+    u64 done = 1, total = 1;
+    CHECK_EQ(doc_load_poll(load, &done, &total), DOC_LOAD_WAITING);
+    CHECK_EQ(doc_load_error(load), 0);
+    CHECK_EQ(done, 0);
+    CHECK_EQ(total, 0);
+    doc_load_start(load, pool);
+    pool_wait_idle(pool);
+    CHECK_EQ(doc_load_poll(load, NULL, NULL), DOC_LOAD_FAILED);
+    CHECK_EQ(doc_load_error(load), ENOENT);
+    Document *doc = doc_new_loading(1, path, 0, 0);
+    CHECK(!doc_load_finish(load, doc));
+    CHECK_EQ(buf_len(doc->buf), 0);
+    doc_load_free(load);
+    doc_free(doc);
+
+    // Progress counts the bytes read, out of the size of the file.
+    char *big = temp_path(a, "bg-big.txt");
+    char *text = malloc(100000);
+    for (u32 i = 0; i < 100000; i++) text[i] = i % 50 == 49 ? '\n' : (char)('a' + i % 26);
+    CHECK(os_write_file(big, (Str){text, 100000}));
+    load = doc_load_new(big, 4096);
+    doc_load_start(load, pool);
+    CHECK(doc_load_poll(load, NULL, NULL) != DOC_LOAD_WAITING);
+    doc_load_start(load, pool); // started once only
+    pool_wait_idle(pool);
+    CHECK_EQ(doc_load_poll(load, &done, &total), DOC_LOAD_DONE);
+    CHECK_EQ(done, 100000);
+    CHECK_EQ(total, 100000);
+    CHECK_EQ(doc_load_error(load), 0);
+    doc = doc_new_loading(1, big, 100000, os_file_info(big).mtime_ns);
+    // Not taken for changed on disk while it loads.
+    CHECK(doc->on_disk);
+    CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+    CHECK(doc_load_finish(load, doc));
+    CHECK_EQ(buf_len(doc->buf), 100000);
+    CHECK_EQ(rope_line_count(buf_text(doc->buf)), 2001);
+    doc_load_free(load);
+    doc_free(doc);
+    free(text);
+    os_remove_file(big);
+    pool_free(pool);
+    arena_free(a);
+}
+
+// A load let go of before it starts, while it reads or once done, ends without a leak or a
+// use after free (ASan and TSan watch both).
+TEST(document_load_background_cancelled) {
+    Arena *a = arena_new(0);
+    ThreadPool *pool = pool_new(2);
+    char *path = temp_path(a, "bg-cancel.txt");
+    usize len = MB(4);
+    char *text = malloc(len);
+    for (usize i = 0; i < len; i++) text[i] = i % 64 == 63 ? '\n' : 'x';
+    CHECK(os_write_file(path, (Str){text, len}));
+    free(text);
+    for (u32 i = 0; i < 20; i++) {
+        DocLoad *load = doc_load_new(path, 1024 * (i + 1));
+        if (i % 4 != 3) doc_load_start(load, pool);
+        if (i % 2) os_sleep_ms(1);
+        doc_load_free(load);
+    }
+    pool_wait_idle(pool);
+    pool_run_main(pool);
+    // A document made for the load and dropped before it ends is no different.
+    Document *doc = doc_new_loading(1, path, len, 0);
+    DocLoad *load = doc_load_new(path, 0);
+    doc_load_start(load, pool);
+    doc_free(doc);
+    doc_load_free(load);
+    pool_free(pool); // with completions perhaps still pending
+    doc_load_free(NULL);
+    os_remove_file(path);
+    arena_free(a);
+}
+
+// A document that was written to while it loaded still gets the text, as one edit.
+TEST(document_load_background_after_edit) {
+    Arena *a = arena_new(0);
+    ThreadPool *pool = pool_new(1);
+    char *path = temp_path(a, "bg-edited.txt");
+    CHECK(os_write_file(path, S("from disk\n")));
+    Document *doc = doc_new_loading(1, path, 10, 0);
+    doc->on_disk = false; // nothing known of the disk: all of it comes from the load
+    doc->disk_size = 0;
+    buf_edit(doc->buf, 0, 0, S("typed"));
+    DocLoad *load = doc_load_new(path, 0);
+    doc_load_start(load, pool);
+    pool_wait_idle(pool);
+    CHECK(doc_load_finish(load, doc));
+    CHECK_STR(rope_to_str(buf_text(doc->buf), a), S("from disk\n"));
+    CHECK(!doc_is_dirty(doc));
+    // What is on disk is the load's, not what the document was made with.
+    CHECK_EQ(doc_disk_state(doc), DISK_UNCHANGED);
+    CHECK_EQ(doc->disk_size, 10);
+    doc_load_free(load);
+    doc_free(doc);
+    os_remove_file(path);
+    pool_free(pool);
+    arena_free(a);
+}
+
+static u32 g_chunks;
+static u64 g_last_done;
+static bool count_chunks(void *user, u64 done, u64 total) {
+    CHECK_EQ(total, 100000);
+    CHECK(done > g_last_done);
+    g_last_done = done;
+    return ++g_chunks < *(u32 *)user;
+}
+
+TEST(os_read_file_chunked_progress_and_stop) {
+    Arena *a = arena_new(0);
+    char *path = temp_path(a, "chunks.txt");
+    char *text = malloc(100000);
+    memset(text, 'x', 100000);
+    CHECK(os_write_file(path, (Str){text, 100000}));
+    Str got;
+    u32 stop_at = 1000;
+    g_chunks = 0, g_last_done = 0;
+    CHECK(os_read_file_chunked(a, path, &got, 4096, count_chunks, &stop_at));
+    CHECK_EQ(got.len, 100000);
+    CHECK_EQ(g_chunks, 25); // 24 of 4096 bytes, then the 1696 left
+    CHECK_EQ(g_last_done, 100000);
+    // A progress that says no stops the read: it fails, and gives the arena back.
+    usize used = arena_used(a);
+    stop_at = 3;
+    g_chunks = 0, g_last_done = 0;
+    errno = 0;
+    CHECK(!os_read_file_chunked(a, path, &got, 4096, count_chunks, &stop_at));
+    CHECK_EQ(errno, ECANCELED);
+    CHECK_EQ(g_chunks, 3);
+    CHECK_EQ(arena_used(a), used);
+    free(text);
+    os_remove_file(path);
+    arena_free(a);
+}
+
+// Reloading needs a file to read: without a path, or with the file gone, nothing changes.
+TEST(document_reload_without_a_file_fails) {
+    Arena *a = arena_new(0);
+    Document *doc = doc_new(1);
+    buf_edit(doc->buf, 0, 0, S("kept"));
+    CHECK(!doc_reload(doc));
+    char path[64];
+    snprintf(path, sizeof path, "/tmp/wye-reload-%d.txt", (int)getpid());
+    CHECK(os_write_file(path, S("on disk\n")));
+    Document *gone = doc_open(1, path);
+    CHECK(gone != NULL);
+    if (gone) {
+        os_remove_file(path);
+        CHECK(!doc_reload(gone));
+        CHECK_STR(rope_to_str(buf_text(gone->buf), a), S("on disk\n"));
+        doc_free(gone);
+    }
+    CHECK_STR(rope_to_str(buf_text(doc->buf), a), S("kept"));
+    doc_free(doc);
+    arena_free(a);
 }

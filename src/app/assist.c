@@ -756,21 +756,158 @@ static void menu_filter(App *app) {
 static void request_completion(App *app, char trigger);
 static void request_signature(App *app);
 
+// --- user snippets ----------------------------------------------------------------
+
+#define MAX_SNIPPET_ITEMS 200
+#define SNIPPET_KIND 15 // CompletionItemKind.Snippet: "snip" in the list
+
+static Str tab_language(const Tab *t) {
+    const Language *lang = t->od->syntax ? syntax_language(t->od->syntax) : NULL;
+    return lang ? language_name(lang) : S("plaintext");
+}
+
+// The person's snippets, then the project's, read again when a file of either changed. The
+// project's are text offered in the list, never run, so they do not wait for trust.
+static const UserSnippets *user_snippets(App *app) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *dirs[2];
+    u32 n = 0;
+    dirs[n++] = str_cstr(
+        scratch.arena, str_fmt(scratch.arena, "%.*s/snippets", STR_ARG(config_dir(scratch.arena))));
+    if (app->root && !app->no_project)
+        dirs[n++] = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.wye/snippets", app->root));
+    UserSnippets *set = &app->assist.snippets;
+    if (user_snippets_stamp(dirs, n) != set->stamp) {
+        user_snippets_load(set, dirs, n);
+        if (set->failed) app_set_status(app, "snippets not read: %.*s", STR_ARG(set->error));
+    }
+    scratch_end(scratch);
+    return set;
+}
+
+static bool has_user_snippets(App *app, const Tab *t) {
+    const UserSnippets *set = user_snippets(app);
+    for (usize i = 0; i < set->items.len; i++)
+        if (user_snippet_applies(&set->items.items[i], tab_language(t))) return true;
+    return false;
+}
+
+// Adds the snippets whose prefix the text before `at` begins to a list of items, copied into
+// the list's arena since the set may be read again while the list is shown.
+static void add_snippet_items(App *app, const Tab *t, const Rope *text, u32 at, Arena *arena,
+                              LspCompletionItem **items, u32 *count) {
+    const UserSnippets *set = user_snippets(app);
+    if (!set->items.len) return;
+    ArenaMark scratch = scratch_begin(arena);
+    u32 start = rope_line_start(text, rope_offset_to_point(text, at).row);
+    start = MAX(start, at > 128 ? at - 128 : 0);
+    Str before = read_text(text, scratch.arena, start, at);
+    u32 word = (u32)before.len;
+    while (word > 0 && is_word_byte((u8)before.ptr[word - 1])) word--;
+    UserSnippetMatch *m = arena_alloc_n(scratch.arena, UserSnippetMatch, MAX_SNIPPET_ITEMS);
+    u32 n = user_snippets_match(set, tab_language(t), before, (u32)before.len - word, m,
+                                MAX_SNIPPET_ITEMS);
+    if (n) {
+        LspCompletionItem *all = arena_alloc_n(arena, LspCompletionItem, *count + n);
+        if (*count) memcpy(all, *items, *count * sizeof *all);
+        for (u32 i = 0; i < n; i++) {
+            const UserSnippet *s = m[i].snippet;
+            Str prefix = str_dup(arena, m[i].prefix);
+            all[*count + i] = (LspCompletionItem){
+                .label = prefix,
+                .detail = str_dup(arena, s->description.len ? s->description : s->name),
+                .filter = prefix,
+                .sort = prefix,
+                .insert = str_dup(arena, s->body),
+                .documentation = str_dup(arena, s->body),
+                .kind = SNIPPET_KIND,
+                .snippet = true,
+                .has_range = true,
+                .start = at - m[i].replace,
+                .end = at};
+        }
+        *items = all;
+        *count += n;
+    }
+    scratch_end(scratch);
+}
+
+// A file whose language server does not complete: the snippets alone.
+static void snippet_completion(App *app, Tab *t) {
+    Completion *m = &app->assist.menu;
+    if (m->tab != t) menu_close(app);
+    lsp_cancel(t->od->lsp, m->request);
+    Arena *arena = arena_new(0);
+    LspCompletionItem *items = NULL;
+    u32 count = 0, head = head_of(t);
+    add_snippet_items(app, t, buf_text(editor_buffer(t->ed)), head, arena, &items, &count);
+    if (m->arena) arena_free(m->arena);
+    if (m->reply_arena) arena_free(m->reply_arena);
+    m->tab = t;
+    m->request = 0;
+    m->at = buf_anchor_at(editor_buffer(t->ed), head, BIAS_LEFT);
+    m->at_offset = head;
+    m->arena = arena;
+    m->reply_arena = NULL;
+    m->items = items;
+    m->count = count;
+    m->incomplete = false;
+    m->resolved = 0;
+    m->open = count > 0;
+    if (m->open)
+        menu_filter(app);
+    else
+        menu_close(app);
+}
+
+void act_configure_snippets(App *app, int a, int b) {
+    UNUSED(a);
+    UNUSED(b);
+    Tab *t = app_text_tab(app);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str language = t ? tab_language(t) : S("");
+    Str dir = str_fmt(scratch.arena, "%.*s/snippets", STR_ARG(config_dir(scratch.arena)));
+    mkdir(str_cstr(scratch.arena, config_dir(scratch.arena)), 0755);
+    mkdir(str_cstr(scratch.arena, dir), 0755);
+    // Without a file in front, the snippets of every language.
+    char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/%.*s.json", STR_ARG(dir),
+                                                 STR_ARG(language.len ? language : S("snippets"))));
+    Str template = str_fmt(
+        scratch.arena,
+        "// Snippets%s%.*s, in the .code-snippets format. Saved changes apply at the next "
+        "completion.\n"
+        "// $1, $2... are tab stops, ${1:name} a placeholder, $0 where the cursor ends.\n{\n"
+        "    // \"Print\": {\n"
+        "    //     \"prefix\": \"print\",\n"
+        "    //     \"body\": [\"printf(\\\"${1:text}\\\\n\\\"$2);\", \"$0\"],\n"
+        "    //     \"description\": \"Print a line\"%s\n"
+        "    // }\n}\n",
+        language.len ? " for " : " for every language", STR_ARG(language),
+        language.len ? "" : ",\n    //     \"scope\": \"c,cpp\"");
+    if (!os_file_info(path).exists) os_write_file(path, template);
+    app_open_path(app, path);
+    app->focus = FOCUS_EDITOR;
+    scratch_end(scratch);
+}
+
 static void on_completion(void *user, u64 tag, LspReply *reply) {
     App *app = user;
     Completion *m = &app->assist.menu;
     if (!m->tab || tag_of(m->tab) != tag) return;
     m->request = 0;
-    if (!reply->result) {
-        menu_close(app);
-        return;
-    }
     m->at = m->next_at;
     m->at_offset = m->next_offset;
     Arena *arena = arena_new(0);
-    LspCompletionItem *items;
-    bool incomplete;
-    u32 n = lsp_parse_completion(reply, arena, &items, &incomplete);
+    LspCompletionItem *items = NULL;
+    bool incomplete = false;
+    u32 n = reply->result ? lsp_parse_completion(reply, arena, &items, &incomplete) : 0;
+    // The person's snippets come along, for the text the list was asked for.
+    add_snippet_items(app, m->tab, &reply->at.text, m->at_offset, arena, &items, &n);
+    if (!n) {
+        arena_free(arena);
+        menu_close(app);
+        return;
+    }
     if (m->arena) arena_free(m->arena);
     if (m->reply_arena) arena_free(m->reply_arena);
     m->arena = arena;
@@ -846,6 +983,7 @@ static bool sql_completion(App *app, Tab *t) {
         arena_free(arena);
         return false;
     }
+    add_snippet_items(app, t, buf_text(editor_buffer(t->ed)), head_of(t), arena, &items, &count);
     if (m->tab != t) menu_close(app);
     if (m->arena) arena_free(m->arena);
     if (m->reply_arena) arena_free(m->reply_arena);
@@ -874,6 +1012,11 @@ static void request_completion(App *app, char trigger) {
     if (sql_completes(app, t) && sql_completion(app, t)) return;
     bool remote = t && collab_is_remote(t->od);
     if (!t || (!remote && !lsp_doc_can(t->od->lsp, "completionProvider"))) {
+        // Without a server that completes, the person's snippets still do.
+        if (t && !remote && !t->od->multi && has_user_snippets(app, t)) {
+            snippet_completion(app, t);
+            return;
+        }
         if (!trigger) app_set_status(app, "no language server to ask");
         return;
     }
@@ -950,7 +1093,7 @@ static void accept_completion(App *app, bool enter) {
     }
     // Imports may only come when the item is resolved; ask before the text
     // changes, so the answer refers to the text the list was made for.
-    if (!it->additional && lsp_doc_can(doc, "completionProvider.resolveProvider"))
+    if (it->raw && !it->additional && lsp_doc_can(doc, "completionProvider.resolveProvider"))
         lsp_request_value(doc, "completionItem/resolve", it->raw, on_accept_resolved, app,
                           tag_of(t));
     BufferSnapshot at = buf_snapshot(editor_buffer(t->ed));
@@ -992,7 +1135,7 @@ static void on_resolved(void *user, u64 tag, LspReply *reply) {
 static void resolve_selected(App *app) {
     Completion *m = &app->assist.menu;
     LspCompletionItem *it = selected_item(m);
-    if (!it || it->documentation.len || m->resolve_request) return;
+    if (!it || !it->raw || it->documentation.len || m->resolve_request) return;
     u64 tag = (u64)(it - m->items) + 1;
     if (m->resolved == tag || !lsp_doc_can(m->tab->od->lsp, "completionProvider.resolveProvider"))
         return;
@@ -1177,7 +1320,11 @@ void assist_typed(App *app, Str text) {
     // Which characters ask the host's server is not known here: these do.
     bool remote = t && collab_is_remote(t->od) && text.len;
     bool sql = !remote && sql_completes(app, t);
-    if (!t || (!t->od->lsp && !remote && !sql) || text.len == 0) return;
+    // Where no server completes, a word may still begin one of the person's snippets.
+    bool snippets = t && !remote && !sql && text.len && !t->od->multi &&
+                    is_word_byte((u8)text.ptr[0]) &&
+                    !lsp_doc_can(t->od->lsp, "completionProvider") && has_user_snippets(app, t);
+    if (!t || (!t->od->lsp && !remote && !sql && !snippets) || text.len == 0) return;
     char c = text.ptr[0];
     bool trigger = remote ? c == '.' || c == ':' || c == '>'
                    : sql  ? c == '.'
@@ -1452,7 +1599,8 @@ static void follow_folders(App *app) {
 
 void assist_attach(App *app, OpenDoc *od) {
     const Language *lang = syntax_language(od->syntax);
-    if (!app->lsp || !od->path || !lang) return;
+    // A file still loading is told to its server once its text is in (large_files.c).
+    if (!app->lsp || !od->path || !lang || od->load) return;
     follow_folders(app); // a file of an added folder needs to know it is one
     od->lsp = lsp_doc_open(app->lsp, language_name(lang), od->path, od->doc->buf);
     od->token_edits = buf_text_edit_count(od->doc->buf);
@@ -1555,6 +1703,7 @@ void assist_shutdown(App *app) {
     array_free(&as->forward);
     array_free(&as->groups);
     array_free(&as->menu.shown);
+    user_snippets_free(&as->snippets);
     free(as->hover.text);
     free(as->signature.text);
     if (as->actions_arena) arena_free(as->actions_arena);
@@ -1573,14 +1722,19 @@ void act_lsp(App *app, int what, int b) {
     case LSP_ACCEPT:
         accept_completion(app, b != 0);
         return;
-    case LSP_COMPLETE:
-        // Without a server, a SQL file of a data source still completes.
-        if (sql_completes(app, app_text_tab(app))) {
+    case LSP_COMPLETE: {
+        // Without a server, a SQL file of a data source still completes, and so do the
+        // person's snippets.
+        Tab *t = app_text_tab(app);
+        bool snippets = t && !collab_is_remote(t->od) && !t->od->multi &&
+                        !lsp_doc_can(t->od->lsp, "completionProvider") && has_user_snippets(app, t);
+        if (sql_completes(app, t) || snippets) {
             menu_close(app);
             request_completion(app, 0);
             return;
         }
         break;
+    }
     case LSP_TOGGLE_HINTS:
         app->settings.inlay_hints = !app->settings.inlay_hints;
         if (!app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);

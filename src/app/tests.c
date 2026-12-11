@@ -173,6 +173,9 @@ void tests_run(App *app, const char *path, const ViewRun *run) {
     struct Tests *t = app->tests;
     char dir[1024];
     dir_of(path, dir, sizeof dir);
+    char mark[160];
+    snprintf(mark, sizeof mark, "Test run: %.140s", run->name[0] ? run->name : run->command);
+    localhist_label(app, mark);
     // What reports nothing runs as it always did, in a tab named by its command.
     if (!t || run->results == TEST_FORMAT_NONE) {
         char label[160];

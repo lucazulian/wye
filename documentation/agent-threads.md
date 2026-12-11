@@ -77,7 +77,9 @@ works in a git worktree of its own:
   (`worktrees/<hash>/<name>-<letters>`). The thread works in the same folder of it as the
   project is of its repository.
 - The thread's tools, an external agent's files, and its commands all see the worktree, not the
-  project: what it proposes is in its own files only.
+  project: what it proposes is in its own files only. Wye Agent follows the worktree's own
+  rules file (`AGENTS.md`...; see [ai-agent.md](ai-agent.md#project-rules)): one written in the
+  project and not committed is not in the worktree.
 - In a folder you trusted, ignored files named in the repository's `.agents/linked` (one path
   per line, relative to the repository's top, `#` for comments) are linked into the worktree,
   for example `.env`, and when the worktree has an executable `.agents/prepare` it is run in a
@@ -115,7 +117,7 @@ there, with Permission Mode… (`agent-permission-mode`), or set by default with
 | --- | --- |
 | Ask (`ask`, the default) | Each command waits for your answer: Refuse, Run, or Run and stop asking in this thread. Closing the question refuses |
 | Auto (`auto`) | Commands run without asking, in the sandbox |
-| Plan (`plan`) | Nothing runs or changes: Wye Agent is offered only the tools that read, is asked to answer with a plan, and an external agent's terminals are refused |
+| Plan (`plan`) | Nothing runs or changes: Wye Agent is offered only the tools that read (no edit, write, deletion or rename), is asked to answer with a plan, and an external agent's terminals are refused |
 
 Plan Mode On/Off (`agent-toggle-plan-mode`, Shift+Tab in the message box) switches between plan
 mode and the default. The mode is kept with the thread.

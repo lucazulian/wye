@@ -1,0 +1,27 @@
+# An older revision of a file comes back as one edit that undo takes back.
+project basic
+open a.txt
+---
+text X
+key cmd-s
+text Y
+key cmd-s
+action local-history
+expect picker Local history of a.txt
+expect picker.items 3
+expect picker.item 1 Saved
+expect picker.item 3 Opened
+expect-match picker.detail 1 , 31 bytes$
+key down
+key down
+key enter
+expect-match picker ^a.txt as of 
+expect picker.item 2 Restore this revision
+key down
+key enter
+expect line 1 line one
+expect dirty true
+expect-match status ^restored a.txt as of 
+key cmd-z
+expect line 1 XYline one
+quit

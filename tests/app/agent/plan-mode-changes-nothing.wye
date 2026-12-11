@@ -21,7 +21,7 @@ click picker 1
 expect agent.mode ask
 text which tools
 key enter
-expect agent.last tools: list_files,read_file,search,edit_file,write_file
+expect agent.last tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file
 # The mode is the thread's: it is kept with it.
 action agent-toggle-plan-mode
 restart

@@ -1,0 +1,13 @@
+# A label put by hand is listed among the revisions of every file after it.
+project basic
+open a.txt
+---
+action local-history-put-label
+text before the refactor
+key enter
+expect-match status label "before the refactor" put
+action local-history
+expect picker.items 2
+expect picker.item 1 Label: before the refactor
+expect picker.item 2 Opened
+quit

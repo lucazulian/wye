@@ -162,7 +162,8 @@ void editor_apply(Editor *ed, const Replacement *edits, u32 count);
 
 // Accepts a completion: replaces `before` bytes before the primary cursor and
 // `after` bytes after it with the snippet's text, at every cursor preceded by
-// the same text. With a single cursor the snippet's tab stops become active.
+// the same text. The snippet's tab stops become active in every copy: a stop
+// selects its place in each of them at once.
 void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *snippet);
 // Expands source at the indentation of the primary cursor's line.
 Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source);

@@ -26,6 +26,13 @@ A bar beside the line numbers marks what differs from the last commit:
 The marks follow the text as you type, saved or not. The colors are the theme's `good`, `warn`
 and `bad` colors (see [themes.md](themes.md)).
 
+The editor's scroll bar marks the same changes: each one where its lines are in the
+whole file, in the same colors, fainter once staged, under the thumb. A glance at the scroll bar
+shows where a long file was changed; F7 and Shift+F7 go to the next and previous change (the
+scroll bar itself cannot be clicked or dragged).
+`"scrollbar": { "git_diff": false }` turns these marks off; `"git": { "git_gutter": "hide" }`
+turns off the bars beside the line numbers. A multibuffer's scroll bar has no marks.
+
 ### Working with a change
 
 Put the cursor in a change, then:
@@ -301,6 +308,12 @@ comments. Enter on a file in the git panel opens the review at that file. See
     // The note at the end of the cursor's line saying who last changed it.
     // Default: true.
     "inline_blame": true,
+
+    // The bars beside the line numbers: "tracked_files" (default) or "hide".
+    "git": { "git_gutter": "tracked_files" },
+
+    // The changes marked on an editor's scroll bar: true (default) or false.
+    "scrollbar": { "git_diff": true },
 
     // Where the git panel goes: "left", "right", "top" or "bottom".
     // Absent: the side of "sidebar_position". See settings.md.

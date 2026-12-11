@@ -1,0 +1,27 @@
+# A rename rejected leaves the file under its name, with the edits proposed in it still to
+# review; one accepted with Accept All moves it with them.
+project lines
+model
+---
+action agent-panel
+text rename one
+key enter
+expect agent.changes a.txt -> moved/z.txt
+action agent-review-changes
+# The cursor starts on the edit: past it, on the first lines under the header, is the name.
+key cmd-up
+action agent-reject-change
+expect agent.changes a.txt
+expect exists moved false
+expect exists a.txt true
+expect tabs untitled,a.txt,*Agent Changes
+# A second rename and Accept All: the file moves with its edit.
+action agent-panel
+text rename one
+key enter
+expect agent.changes a.txt -> moved/z.txt
+action agent-accept-all
+expect agent.changes
+expect exists a.txt false
+expect exists moved/z.txt true
+quit

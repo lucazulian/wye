@@ -1,0 +1,16 @@
+# A Hunspell dictionary is read with the .aff beside it: the forms its rules make, in any case
+# and after an elision, are words; the English endings still add theirs ("casas"). A form the
+# rules make is suggested though the dictionary holds only its stem.
+project spelling
+settings {"spell_check": {"dictionaries": ["it.dic"]}}
+open italiano.txt
+---
+expect misspelled gattii
+action spell-next
+action spell-suggest
+expect picker Spelling of "gattii"
+expect picker.item 1 gatti
+key enter
+expect line 1 Gatti, il gatto e l'albero. Bello: gatti e casas.
+expect misspelled 
+quit

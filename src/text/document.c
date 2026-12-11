@@ -1,9 +1,12 @@
 #include "text/document.h"
 
+#include "base/pool.h"
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "text/diff.h"
 
+#include <errno.h>
+#include <stdatomic.h>
 #include <stdlib.h>
 
 LineEnding text_detect_line_ending(Str s) {
@@ -70,6 +73,12 @@ Document *doc_open(u32 replica, const char *path) {
         scratch_end(scratch);
         return NULL;
     }
+    // Testing it takes a 4 GB file. mutate: ignore
+    if (raw.len >= UINT32_MAX) { // offsets in a buffer are 32 bits; mutate: ignore
+        scratch_end(scratch);    // mutate: ignore
+        errno = EFBIG;           // mutate: ignore
+        return NULL;
+    }
     Document *doc = calloc(1, sizeof *doc);
     ASSERT(doc);
     Str text = decode_file(scratch.arena, raw, doc);
@@ -132,15 +141,8 @@ DiskState doc_disk_state(const Document *doc) {
     return DISK_UNCHANGED;
 }
 
-bool doc_reload(Document *doc) {
-    if (!doc->path) return false;
+void doc_set_text(Document *doc, Str text) {
     ArenaMark scratch = scratch_begin(NULL);
-    Str raw;
-    if (!os_read_file(scratch.arena, doc->path, &raw)) {
-        scratch_end(scratch);
-        return false;
-    }
-    Str text = decode_file(scratch.arena, raw, doc);
     // Only the lines that differ, so cursors, folds and excerpts elsewhere in
     // the file stay where they are.
     Str old = rope_to_str(buf_text(doc->buf), scratch.arena);
@@ -162,7 +164,174 @@ bool doc_reload(Document *doc) {
     buf_transaction_end(doc->buf);
     rope_free(&next);
     array_free(&hunks);
+    scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
+}
+
+bool doc_reload(Document *doc) {
+    if (!doc->path) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str raw;
+    if (!os_read_file(scratch.arena, doc->path, &raw)) {
+        scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
+        return false;
+    }
+    doc_set_text(doc, decode_file(scratch.arena, raw, doc));
     remember_disk(doc);
     scratch_end(scratch);
     return true;
+}
+
+Str doc_decode(Arena *arena, Str raw) {
+    Document scratch_doc = {0};
+    return decode_file(arena, raw, &scratch_doc);
+}
+
+// --- loading on the thread pool ----------------------------------------------------
+
+struct DocLoad {
+    char *path;
+    usize chunk;
+    ThreadPool *pool;
+    atomic_int refs; // the main thread's and, once started, the job's
+    atomic_bool cancelled;
+    atomic_int state; // DocLoadState
+    atomic_int error; // errno of a failed load
+    _Atomic u64 done, total;
+    u64 woken_at;     // job only: bytes read at the last wake
+    Document *result; // the job's, until doc_load_finish takes its text
+};
+
+static void load_release(DocLoad *l) {
+    // A mutant here leaks, which LeakSanitizer sees on Linux only.
+    if (atomic_fetch_sub(&l->refs, 1) != 1) return; // mutate: ignore
+    doc_free(l->result);                            // mutate: ignore
+    free(l->path);                                  // mutate: ignore
+    free(l);                                        // mutate: ignore
+}
+
+// Completions only wake the main thread, which polls: nothing to run, and nothing lost when
+// the pool is freed with one pending.
+static void load_wake(void *arg) {
+    UNUSED(arg);
+}
+
+static bool load_progress(void *user, u64 done, u64 total) {
+    DocLoad *l = user;
+    atomic_store(&l->total, total);
+    atomic_store(&l->done, done);
+    // A wake for every 2% read moves a bar smoothly, and is few enough to cost nothing.
+    // Only how often the main thread wakes, which no headless test sees.
+    if (done - l->woken_at >= total / 50) {       // mutate: ignore
+        l->woken_at = done;                       // mutate: ignore
+        pool_post_main(l->pool, load_wake, NULL); // mutate: ignore
+    }
+    return !atomic_load(&l->cancelled);
+}
+
+static void load_job(void *arg) {
+    DocLoad *l = arg;
+    Arena *arena = arena_new(0); // mutate: ignore (the default block size)
+    // What is on disk is looked at before reading, so a change made while the file is read is
+    // seen as one afterwards.
+    FileInfo info = os_file_info(l->path);
+    Str raw;
+    int error = 0;
+    if (atomic_load(&l->cancelled)) {
+        error = ECANCELED; // mutate: ignore (the read would stop at its first chunk anyway)
+    } else if (!os_read_file_chunked(arena, l->path, &raw, l->chunk, load_progress, l)) {
+        error = errno ? errno : EIO;
+    } else if (raw.len >= UINT32_MAX) { // mutate: ignore (testing it takes a 4 GB file)
+        error = EFBIG;                  // mutate: ignore
+    } else {
+        Document *doc = calloc(1, sizeof *doc);
+        ASSERT(doc);
+        Str text = decode_file(arena, raw, doc);
+        // Nobody looks at a cancelled load.
+        if (atomic_load(&l->cancelled)) {
+            free(doc);         // mutate: ignore
+            error = ECANCELED; // mutate: ignore
+        } else {
+            doc->buf = buf_new(1, text);
+            doc->on_disk = info.exists;
+            doc->disk_size = info.size;
+            doc->disk_mtime_ns = info.mtime_ns;
+            l->result = doc;
+        }
+    }
+    arena_free(arena); // mutate: ignore (a leak)
+    atomic_store(&l->error, error);
+    atomic_store(&l->state, error ? DOC_LOAD_FAILED : DOC_LOAD_DONE);
+    if (!atomic_load(&l->cancelled)) pool_post_main(l->pool, load_wake, NULL); // mutate: ignore
+    load_release(l); // mutate: ignore (a leak)
+}
+
+DocLoad *doc_load_new(const char *path, usize chunk) {
+    DocLoad *l = calloc(1, sizeof *l);
+    ASSERT(l);
+    l->path = dup_cstr(path);
+    l->chunk = chunk ? chunk : DOC_LOAD_CHUNK; // mutate: ignore (only the size of a read)
+    atomic_init(&l->refs, 1);
+    // Zero, as calloc left them: the stores are for the atomics' sake.
+    atomic_init(&l->cancelled, false);        // mutate: ignore
+    atomic_init(&l->state, DOC_LOAD_WAITING); // mutate: ignore
+    atomic_init(&l->error, 0);                // mutate: ignore
+    atomic_init(&l->done, 0);                 // mutate: ignore
+    atomic_init(&l->total, 0);                // mutate: ignore
+    return l;
+}
+
+void doc_load_start(DocLoad *l, ThreadPool *pool) {
+    if (atomic_load(&l->state) != DOC_LOAD_WAITING) return;
+    l->pool = pool;
+    atomic_store(&l->state, DOC_LOAD_RUNNING);
+    atomic_fetch_add(&l->refs, 1);
+    pool_submit_named(pool, "Files", load_job, l);
+}
+
+DocLoadState doc_load_poll(const DocLoad *load, u64 *done, u64 *total) {
+    DocLoad *l = (DocLoad *)load; // C11 atomics are not read through a const pointer
+    if (done) *done = atomic_load(&l->done);
+    if (total) *total = atomic_load(&l->total);
+    return (DocLoadState)atomic_load(&l->state);
+}
+
+int doc_load_error(const DocLoad *load) {
+    return atomic_load(&((DocLoad *)load)->error);
+}
+
+bool doc_load_finish(DocLoad *l, Document *doc) {
+    if (atomic_load(&l->state) != DOC_LOAD_DONE || !l->result) return false;
+    Document *got = l->result;
+    if (!buf_adopt_base(doc->buf, got->buf)) {
+        // The document was written to after all: the text replaces what it holds, as one edit.
+        ArenaMark scratch = scratch_begin(NULL);
+        buf_edit(doc->buf, 0, buf_len(doc->buf), rope_to_str(buf_text(got->buf), scratch.arena));
+        scratch_end(scratch); // mutate: ignore (scratch memory kept)
+    }
+    doc->line_ending = got->line_ending;
+    doc->has_bom = got->has_bom;
+    doc->lossy = got->lossy;
+    doc->on_disk = got->on_disk;
+    doc->disk_size = got->disk_size;
+    doc->disk_mtime_ns = got->disk_mtime_ns;
+    version_free(&doc->saved_version); // mutate: ignore (a leak)
+    doc->saved_version = version_clone(buf_edit_version(doc->buf));
+    l->result = NULL;
+    doc_free(got); // mutate: ignore (a leak)
+    return true;
+}
+
+void doc_load_free(DocLoad *l) {
+    if (!l) return;
+    atomic_store(&l->cancelled, true); // mutate: ignore (the load only runs to its end)
+    load_release(l);                   // mutate: ignore (a leak)
+}
+
+Document *doc_new_loading(u32 replica, const char *path, u64 disk_size, i64 disk_mtime_ns) {
+    Document *doc = doc_new(replica);
+    doc->path = dup_cstr(path);
+    doc->on_disk = true;
+    doc->disk_size = disk_size;
+    doc->disk_mtime_ns = disk_mtime_ns;
+    return doc;
 }

@@ -78,9 +78,9 @@ Escape with several cursors goes back to the primary one.
   instead. Enter between a pair of brackets puts the closer on a line of its own.
 - **Tab** inserts spaces up to the next indentation stop, or a tab character when `use_tabs` is
   on. With a selection over several lines, Tab and Shift+Tab indent and outdent those lines.
-- **Snippets.** Completions from a language server can be snippets with tab stops. Tab and
-  Shift+Tab move between the stops, and Escape leaves the snippet. There are no user-defined
-  snippets.
+- **Snippets.** Completions from a language server, and the snippets you write (see
+  [Snippets](snippets.md)), can have tab stops. Tab and Shift+Tab move between the stops, and
+  Escape leaves the snippet. With several cursors, each stop is selected in every copy at once.
 
 ### Editing commands
 
@@ -267,7 +267,7 @@ Built-in languages already have their own conventions. For example Python and Ru
 - Bracket pairing knows only `()`, `[]`, `{}` and `"`. Single quotes and backticks are not paired.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
-- There are no user-defined snippets, no macros and no autosave.
+- There are no macros and no autosave.
 - Case-insensitive search folds ASCII letters only.
 - On Linux, where Cmd is Control, a few default keys fall on the same key and the first binding
   wins. For example Ctrl+G is Go to Line (so Find Next has no key there) and Ctrl+Up goes to the

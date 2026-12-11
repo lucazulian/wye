@@ -245,6 +245,17 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("dirty")) {
         NEEDS(tab, "no tab is open");
         *out = boolean(app_is_dirty(tab->od));
+    } else if (IS("loading")) {
+        NEEDS(tab, "no tab is open");
+        *out = large_query(tab->od, true, arena);
+    } else if (IS("large-file")) {
+        NEEDS(tab, "no tab is open");
+        *out = large_query(tab->od, false, arena);
+    } else if (IS("syntax")) {
+        // The language the syntax tree parses, or "none": plain text, or a large file.
+        NEEDS(text_tab, "the active tab holds no text");
+        const Language *lang = syntax_language(text_tab->od->syntax);
+        *out = lang ? str_dup(arena, language_name(lang)) : S("none");
     } else if (IS("title")) {
         Str project, branch;
         app_title(app, &project, &branch);
@@ -252,6 +263,16 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                           : str_dup(arena, project);
     } else if (IS("status")) {
         *out = str_dup(arena, str_from_cstr(app->status));
+    } else if (IS("completion")) {
+        // The labels the menu shows, the selected one starred; snippets end in " (snippet)".
+        const Completion *m = &app->assist.menu;
+        *out = m->open && m->shown.len ? S("") : S("closed");
+        for (usize i = 0; m->open && i < MIN(m->shown.len, 20); i++) {
+            const LspCompletionItem *it = &m->items[m->shown.items[i]];
+            *out = str_fmt(arena, "%.*s%s%s%.*s%s", STR_ARG(*out), i ? "," : "",
+                           i == m->selected ? "*" : "", STR_ARG(str_trim(it->label)),
+                           it->kind == 15 ? " (snippet)" : "");
+        }
     } else if (IS("picker")) {
         *out = app->picker.open ? str_dup(arena, str_from_cstr(app->picker.title)) : S("closed");
     } else if (IS("picker.items")) {
@@ -332,12 +353,29 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         u32 n;
         NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
         *out = str_dup(arena, tree_row_name(app, n - 1, arena));
+    } else if (IS("tree.marked")) {
+        // How many entries are selected together: 0 when the selection is one row.
+        *out = number(arena, tree_marked_count(app));
     } else if (IS("tree.selected")) {
         tree_rows(app);
         *out = app->tree.rows.len ? str_dup(arena, tree_row_path(app, app->tree.selected)) : S("");
     } else if (IS("scroll")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, eview_row_at(&text_tab->view, text_tab->view.scroll_y, NULL) + 1);
+    } else if (IS("scrollbar.git")) {
+        // The changes marked on the scroll bar, each as its kind and where it starts on the
+        // track, in percent: "added 40%, removed staged 90%".
+        NEEDS(text_tab, "the active tab holds no text");
+        GitScrollMark marks[64];
+        usize n = g_look.scrollbar_git_diff && g_look.scrollbar_show != SCROLLBAR_NEVER
+                      ? eview_scrollbar_git(&text_tab->view, marks, ARRAY_LEN(marks))
+                      : 0;
+        static const char *const kinds[] = {"same", "added", "changed", "removed"};
+        Str s = S("");
+        for (usize i = 0; i < n; i++)
+            s = str_fmt(arena, "%.*s%s%s%s %d%%", STR_ARG(s), i ? ", " : "", kinds[marks[i].kind],
+                        marks[i].staged ? " staged" : "", (int)(marks[i].top * 100 + 0.5f));
+        *out = s;
     } else if (IS("rows")) {
         NEEDS(ed, "the active tab holds no text");
         *out = number(arena, dmap_row_count(editor_display(ed)));
@@ -491,13 +529,13 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {
-        "tab",        "tabs",           "panes",     "pane",          "layout",
-        "focus",      "dirty",          "cursor",    "cursors",       "selection",
-        "selections", "lines",          "rows",      "scroll",        "status",
-        "picker",     "picker.items",   "find",      "find.count",    "find.current",
-        "find.error", "find.options",   "tree.rows", "tree.selected", "theme",
-        "clipboard",  "remote.cursors", "conflicts", "about",         "performance",
-        "telemetry"};
+        "tab",         "tabs",         "panes",          "pane",          "layout",
+        "focus",       "dirty",        "cursor",         "cursors",       "selection",
+        "selections",  "lines",        "rows",           "scroll",        "status",
+        "picker",      "picker.items", "find",           "find.count",    "find.current",
+        "find.error",  "find.options", "tree.rows",      "tree.selected", "tree.marked",
+        "theme",       "clipboard",    "remote.cursors", "conflicts",     "about",
+        "performance", "telemetry"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {

@@ -1,0 +1,23 @@
+# Shift and the arrows grow and shrink the selection, an arrow alone drops it; Cmd-C copies
+# every entry, which Cmd-V pastes into a folder.
+project basic
+open a.txt
+---
+click tree "a.txt"
+action focus-file-tree
+expect tree.selected a.txt
+key shift-down
+expect tree.marked 2
+key shift-down
+expect tree.marked 3
+key shift-up
+expect tree.marked 2
+key cmd-c
+key down
+expect tree.marked 0
+click tree "sub"
+key cmd-v
+expect tree.rows 8
+expect tree.row 2 sub/a.txt
+expect tree.row 3 sub/b.txt
+quit

@@ -52,6 +52,22 @@ static const AiTool k_tools[] = {
        "\"Path relative to the project folder.\"},\"content\":{\"type\":\"string\","
        "\"description\":\"The whole text of the file.\"}},\"required\":[\"path\",\"content\"],"
        "\"additionalProperties\":false}")},
+    {S("delete_file"),
+     S("Proposes deleting a file of the project. The person reviews it with your other "
+       "changes: the file stays where it is, and readable, until they accept, and then goes "
+       "to the Trash. Folders are not deleted: delete their files one by one."),
+     S("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+       "\"Path relative to the project folder.\"}},\"required\":[\"path\"],"
+       "\"additionalProperties\":false}")},
+    {S("rename_file"),
+     S("Proposes renaming or moving a file of the project. The person reviews it with your "
+       "other changes; until they accept, the file is on disk under its old name, and you "
+       "can read and edit it under either name. new_path must not name a file that exists."),
+     S("{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":"
+       "\"Path of the file, relative to the project folder.\"},\"new_path\":{\"type\":"
+       "\"string\",\"description\":\"Its new path, relative to the project folder; missing "
+       "folders are made.\"}},\"required\":[\"path\",\"new_path\"],"
+       "\"additionalProperties\":false}")},
     {S("run_command"),
      S("Runs a command with /bin/sh in the project folder and returns its exit status and its "
        "output (the end of it when long). Use it to build, run the tests, or look at what git "
@@ -84,9 +100,12 @@ u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
     for (usize i = 0; i < ARRAY_LEN(k_tools) && n < cap; i++) {
         Str name = k_tools[i].name;
         bool changes = str_eq(name, S("edit_file")) || str_eq(name, S("write_file")) ||
+                       str_eq(name, S("delete_file")) || str_eq(name, S("rename_file")) ||
                        str_eq(name, S("run_command"));
         if (changes && env->mode == TOOL_MODE_PLAN) continue;
         if (str_eq(name, S("run_command")) && !env->commands) continue;
+        if (str_eq(name, S("delete_file")) && !env->propose_delete) continue;
+        if (str_eq(name, S("rename_file")) && !env->propose_rename) continue;
         out[n++] = k_tools[i];
     }
     return n;
@@ -388,6 +407,67 @@ static void write_or_edit(ToolRun *run, bool edit, const JsonValue *input, const
     scratch_end(scratch);
 }
 
+// Why a file cannot be deleted or renamed, or NULL. One that exists only as a proposal (a new
+// file not saved yet) can be: the proposal goes, or moves.
+static const char *movable(const ToolEnv *env, const char *abs, Arena *arena) {
+    FileInfo info = os_file_info(abs);
+    Str text;
+    if (info.exists && info.is_dir)
+        return "this is a folder: only files are deleted or renamed, one by one";
+    if (info.exists && !in_project(env, relative(env, abs, arena)))
+        return "this file is left out by the project's ignore rules and is not touched";
+    if (!info.exists && !(env->open_text && env->open_text(env->user, abs, arena, &text)))
+        return "there is no such file";
+    return NULL;
+}
+
+// Whether the folders a new path needs can be made: the deepest part of it that exists is a
+// folder, not a file.
+static bool under_folder(const char *abs, Arena *arena) {
+    char *probe = str_cstr(arena, str_from_cstr(abs));
+    for (char *slash; (slash = strrchr(probe, '/'));) {
+        *slash = 0;
+        FileInfo info = os_file_info(probe);
+        if (info.exists) return info.is_dir;
+    }
+    return true; // mutate: ignore (stops in the project)
+}
+
+static void delete_or_rename(ToolRun *run, bool rename, const JsonValue *input, const char *abs) {
+    const ToolEnv *env = run->env;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *why = movable(env, abs, scratch.arena);
+    char *to = NULL;
+    if (!why && rename) {
+        const JsonValue *next = json_get(input, "new_path");
+        Str text;
+        why = "new_path has to be a string";
+        if (next && next->type == JSON_STRING)
+            to = tool_resolve(env->root, next->string, scratch.arena, &why);
+        if (to && !strcmp(to, abs))
+            why = "that is the name it has already";
+        else if (to && (os_file_info(to).exists ||
+                        (env->open_text && env->open_text(env->user, to, scratch.arena, &text))))
+            why = "there is already a file at new_path";
+        else if (to && !under_folder(to, scratch.arena))
+            why = "new_path goes through a file, not a folder";
+        else if (to)
+            why = NULL;
+    }
+    if (!why)
+        why =
+            rename ? env->propose_rename(env->user, abs, to) : env->propose_delete(env->user, abs);
+    if (why) {
+        fail_with(run, why);
+    } else {
+        say(run, "%s",
+            rename ? "Proposed. The person reviews the new name before the file is moved."
+                   : "Proposed. The person reviews it before the file goes to the Trash.");
+        run->done = true;
+    }
+    scratch_end(scratch); // mutate: ignore (memory given back, not seen by a test)
+}
+
 static void start_search(ToolRun *run, const JsonValue *input) {
     const ToolEnv *env = run->env;
     Str query = json_str(json_get(input, "query"), S(""));
@@ -535,10 +615,15 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
     } else if (str_eq(name, S("run_command"))) {
         start_command(run, input);
     } else if (env->mode == TOOL_MODE_PLAN &&
-               (str_eq(name, S("edit_file")) || str_eq(name, S("write_file")))) {
+               (str_eq(name, S("edit_file")) || str_eq(name, S("write_file")) ||
+                str_eq(name, S("delete_file")) || str_eq(name, S("rename_file")))) {
         fail_with(run, "nothing is changed in plan mode: describe the change in your plan");
+    } else if ((str_eq(name, S("delete_file")) && !env->propose_delete) ||
+               (str_eq(name, S("rename_file")) && !env->propose_rename)) {
+        fail_with(run, "files cannot be deleted or renamed here");
     } else if (str_eq(name, S("read_file")) || str_eq(name, S("edit_file")) ||
-               str_eq(name, S("write_file"))) {
+               str_eq(name, S("write_file")) || str_eq(name, S("delete_file")) ||
+               str_eq(name, S("rename_file"))) {
         const JsonValue *path = json_get(input, "path");
         const char *why = "path has to be a string";
         char *abs = path && path->type == JSON_STRING
@@ -548,6 +633,8 @@ ToolRun *tool_start(const ToolEnv *env, Str name, const JsonValue *input) {
             fail_with(run, why);
         else if (str_eq(name, S("read_file")))
             read_file(run, input, abs);
+        else if (str_eq(name, S("delete_file")) || str_eq(name, S("rename_file")))
+            delete_or_rename(run, str_eq(name, S("rename_file")), input, abs);
         else
             write_or_edit(run, str_eq(name, S("edit_file")), input, abs);
     } else {
@@ -583,6 +670,10 @@ Str tool_summary(Arena *arena, Str name, const JsonValue *input) {
     usize nl = MIN(str_find_char(what, '\n'), what.len);
     what = str_sub(what, 0, MIN(nl, 200));
     what.len = utf8_valid_prefix(what);
-    return str_fmt(arena, "%.*s%s%.*s", (int)MIN(name.len, 100), name.ptr, what.len ? " " : "",
-                   STR_ARG(what));
+    // A rename says where to.
+    Str to = json_str(json_get(input, "new_path"), S(""));
+    to = str_sub(to, 0, MIN(MIN(str_find_char(to, '\n'), to.len), 200));
+    to.len = utf8_valid_prefix(to);
+    return str_fmt(arena, "%.*s%s%.*s%s%.*s", (int)MIN(name.len, 100), name.ptr,
+                   what.len ? " " : "", STR_ARG(what), to.len ? " \xe2\x86\x92 " : "", STR_ARG(to));
 }

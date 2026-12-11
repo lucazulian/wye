@@ -133,6 +133,13 @@ typedef enum ApplyResult {
 } ApplyResult;
 
 Buffer *buf_new(u32 replica, Str base_text);
+// Moves the base text of `from`, a buffer just made by buf_new, into `buf`, an empty buffer
+// nothing was ever written to, as if `buf` had been made with it: this is how a file read on
+// another thread reaches the buffer its views already show. Logs one text edit, the insertion
+// of the whole text, for what follows the buffer; `buf` keeps its replica, version, selections,
+// filter and listener. False (and nothing done) when either buffer is not in that state.
+// `from` is left empty, to be freed.
+bool buf_adopt_base(Buffer *buf, Buffer *from);
 void buf_free(Buffer *buf);
 
 u32 buf_replica(const Buffer *buf);
@@ -169,6 +176,15 @@ bool buf_can_redo(const Buffer *buf);
 // to the other.
 u64 buf_undo_id(const Buffer *buf);
 u64 buf_redo_id(const Buffer *buf);
+
+// The undo and redo stacks, so that a buffer rebuilt elsewhere from its base text and its
+// operations (text/undo_file, after a restart) undoes as this one does. A step is the edits one
+// undo reverts; steps are counted from the bottom of the stack.
+u32 buf_history_steps(const Buffer *buf, bool redo);
+const OpId *buf_history_step(const Buffer *buf, bool redo, u32 index, u32 *len);
+// Puts a step on top of the undo (or redo) stack. False, with nothing changed, when it is empty,
+// when a transaction is open, or when it names an operation the buffer has not applied.
+bool buf_history_push(Buffer *buf, bool redo, const OpId *edits, u32 len);
 
 // One elementary change to the visible text, in the coordinates of the text
 // at the moment it happened. Everything that mirrors the text (display map,

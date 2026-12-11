@@ -332,3 +332,190 @@ TEST(spell_all_words_after_growing) {
     arena_free(a);
     spell_free(d);
 }
+
+static bool suggests(const SpellDict *d, Arena *a, Str word, Str want) {
+    Str s[16];
+    u32 m = spell_suggest(d, word, a, s, ARRAY_LEN(s));
+    for (u32 i = 0; i < m; i++)
+        if (str_eq(s[i], want)) return true;
+    return false;
+}
+
+// Capitals of other scripts than ASCII are the same word, and suggestions take them back.
+TEST(spell_case_of_every_script) {
+    Arena *a = arena_new(0);
+    SpellDict *d = spell_new();
+    spell_add_list(d, S("perché\ncittà\nпривет\nλογος\nışık\nstraße\n"));
+    CHECK(spell_known(d, S("Perché")));
+    CHECK(spell_known(d, S("PERCHÉ")));
+    CHECK(spell_known(d, S("CITTÀ")));
+    CHECK(spell_known(d, S("Привет")));
+    CHECK(spell_known(d, S("ПРИВЕТ")));
+    CHECK(spell_known(d, S("ΛΟΓΟΣ"))); // the final sigma is a sigma
+    CHECK(spell_known(d, S("Işık")));  // the dotless i has I for capital
+    CHECK(spell_known(d, S("Straße")));
+    CHECK(!spell_known(d, S("Citta")));
+    CHECK(suggests(d, a, S("Citta"), S("Città")));
+    CHECK(suggests(d, a, S("PERCHE"), S("PERCHÉ")));
+    // A list in another encoding than UTF-8 adds nothing.
+    CHECK_EQ(spell_add_list(d, S("caf\xe9\n")), 0);
+    spell_free(d);
+    arena_free(a);
+}
+
+// An elided article or preposition before a known word: Italian, French, Catalan.
+TEST(spell_elisions) {
+    SpellDict *d = spell_new();
+    spell_add_list(d, S("albero\nanno\nè\nil\nhome\n"));
+    CHECK(spell_known(d, S("l'albero")));
+    CHECK(spell_known(d, S("dell'anno")));
+    CHECK(spell_known(d, S("c'è")));
+    CHECK(spell_known(d, S("l\xe2\x80\x99"
+                           "albero")));
+    CHECK(spell_known(d, S("qu'il")));
+    CHECK(spell_known(d, S("lorsqu'il"))); // seven letters elided
+    CHECK(spell_known(d, S("l'home")));
+    CHECK(spell_known(d, S("all'l'albero"))); // one after the other
+    CHECK(!spell_known(d, S("l'alberro")));
+    CHECK(!spell_known(d, S("abcdefgh'albero"))); // too long to be elided
+    CHECK(!spell_known(d, S("'albero")));
+    CHECK(!spell_known(d, S("albero'")));
+    CHECK(!spell_known(d, S("l'")));
+    spell_free(d);
+}
+
+TEST(spell_english_endings_turned_off) {
+    SpellDict *d = spell_new();
+    spell_add_list(d, S("file\nhappy\n"));
+    CHECK(spell_known(d, S("files")) && spell_known(d, S("unhappy")));
+    spell_set_english_endings(d, false);
+    CHECK(spell_known(d, S("file")));
+    CHECK(!spell_known(d, S("files")));
+    CHECK(!spell_known(d, S("unhappy")));
+    CHECK(spell_known(d, S("l'file"))); // elisions are not English
+    spell_free(d);
+}
+
+static const char k_aff[] = "# rules\n"
+                            "SET UTF-8\n"
+                            "SFX S Y 2\n"
+                            "SFX S o i o\n"
+                            "SFX S 0 s [^o]\n"
+                            "PFX R Y 1\n"
+                            "PFX R 0 ri .\n"
+                            "SFX N N 1\n"
+                            "SFX N 0 ne/XY .\n"
+                            "SFX H Y 2\n"
+                            "SFX H are hi [cg]are\n"
+                            "SFX H are i [^cg]are\n"
+                            "NEEDAFFIX X\n"
+                            "FORBIDDENWORD F\n"
+                            "ONLYINCOMPOUND C\n";
+
+TEST(spell_hunspell_affixes) {
+    SpellDict *d = spell_new();
+    spell_set_english_endings(d, false);
+    CHECK_EQ(spell_add_hunspell(d,
+                                S("8\ngatto/SR\nfare/R\ncasa/SX\nbrutto/F\ncane/NR\npagare/H\n"
+                                  "parlare/H\nmezzo/C\n"),
+                                str_from_cstr(k_aff)),
+             6);
+    CHECK(spell_known(d, S("gatto")));
+    CHECK(spell_known(d, S("gatti")));
+    CHECK(spell_known(d, S("Gatti")));
+    CHECK(spell_known(d, S("rigatto")));
+    CHECK(spell_known(d, S("rigatti"))); // a prefix and a suffix, both cross products
+    CHECK(!spell_known(d, S("gattos"))); // the condition [^o] refuses it
+    CHECK(spell_known(d, S("rifare")));
+    CHECK(!spell_known(d, S("fari"))); // fare has no S
+    CHECK(!spell_known(d, S("casa"))); // NEEDAFFIX: only a stem
+    CHECK(spell_known(d, S("casas")));
+    CHECK(!spell_known(d, S("brutto"))); // FORBIDDENWORD
+    CHECK(!spell_known(d, S("mezzo")));  // ONLYINCOMPOUND, and compounds are not made
+    CHECK(spell_known(d, S("canene")));
+    CHECK(spell_known(d, S("ricane")));
+    CHECK(!spell_known(d, S("ricanene"))); // N allows no cross product
+    CHECK(spell_known(d, S("paghi")));     // [cg]are
+    CHECK(spell_known(d, S("parli")));     // [^cg]are
+    CHECK(!spell_known(d, S("pagi")));
+    CHECK(!spell_known(d, S("parlhi")));
+    CHECK(!spell_known(d, S("ri")));
+    // A word made a word by itself.
+    CHECK(spell_add_word(d, S("casa")));
+    CHECK(spell_known(d, S("casa")));
+    CHECK(!spell_add_word(d, S("casa")));
+    spell_free(d);
+}
+
+TEST(spell_hunspell_flag_kinds) {
+    SpellDict *d = spell_new();
+    spell_set_english_endings(d, false);
+    spell_add_hunspell(d, S("1\ngatto/AaBb\n"),
+                       S("FLAG long\nSFX Aa Y 1\nSFX Aa o i o\nSFX Ab Y 1\nSFX Ab o e o\n"));
+    CHECK(spell_known(d, S("gatti")));
+    CHECK(!spell_known(d, S("gatte")));
+    spell_add_hunspell(d, S("1\ncane/7,12\n"),
+                       S("FLAG num\nSFX 12 Y 1\nSFX 12 e i e\nSFX 1 Y 1\nSFX 1 e o e\n"));
+    CHECK(spell_known(d, S("cani")));
+    CHECK(!spell_known(d, S("cano")));
+    spell_add_hunspell(d, S("2\nfare/2\nmela/9\n"),
+                       S("AF 2\nAF S\nAF R\nPFX R Y 1\nPFX R 0 ri .\nSFX S Y 1\nSFX S a e a\n"));
+    CHECK(spell_known(d, S("rifare")));
+    CHECK(spell_known(d, S("mela"))); // an alias that does not exist: no flags
+    CHECK(!spell_known(d, S("mele")));
+    spell_add_hunspell(d, S("1\nlibro/À\n"), S("SFX À Y 1\nSFX À o i o\n"));
+    CHECK(spell_known(d, S("libri")));
+    // The flags of one .aff do not reach the words of another.
+    spell_add_hunspell(d, S("1\nsole/S\n"), S("SFX S Y 1\nSFX S e xyz e\n"));
+    CHECK(spell_known(d, S("solxyz")));
+    CHECK(!spell_known(d, S("mele")));
+    CHECK(!spell_known(d, S("sola")));
+    spell_free(d);
+}
+
+TEST(spell_hunspell_latin1_and_damage) {
+    SpellDict *d = spell_new();
+    spell_set_english_endings(d, false);
+    // Latin-1 and Latin-9, whole files in it, a byte order mark on UTF-8.
+    spell_add_hunspell(d, S("2\ncitt\xe0\ncaf\xe9/S\n"),
+                       S("SET ISO8859-1\nSFX S Y 1\nSFX S 0 s .\n"));
+    CHECK(spell_known(d, S("città")));
+    CHECK(spell_known(d, S("cafés")));
+    spell_add_hunspell(d,
+                       S("1\n\xbd"
+                         "uvre\n"),
+                       S("SET ISO8859-15\n"));
+    CHECK(spell_known(d, S("œuvre")));
+    spell_add_hunspell(d,
+                       S("\xEF\xBB\xBF"
+                         "1\nbom\n"),
+                       S("\xEF\xBB\xBFSET UTF-8\n"));
+    CHECK(spell_known(d, S("bom")));
+    // Broken rules are skipped; the words still come in.
+    CHECK_EQ(spell_add_hunspell(
+                 d, S("3\nalfa/ZQ\nbeta/W\ngamma\n"),
+                 S("SFX\nSFX Z\nSFX Z Y\nSFX Z Y 999999999999\nSFX Z o\n"
+                   "SFX Z a e [ab\nSFX Q Y 1\nSFX Q a i a\n"
+                   "SFX W Y 1\nSFX W 0 "
+                   "xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx .\n"
+                   "PFX\nAF\nFLAG\n")),
+             3);
+    CHECK(spell_known(d, S("alfa")) && spell_known(d, S("beta")) && spell_known(d, S("gamma")));
+    CHECK(!spell_known(d, S("alfe"))); // its condition never closes
+    spell_free(d);
+}
+
+// The forms the rules make are suggested too, though the dictionary holds only their stems.
+TEST(spell_suggestions_of_affixed_forms) {
+    Arena *a = arena_new(0);
+    SpellDict *d = spell_new();
+    spell_set_english_endings(d, false);
+    spell_add_hunspell(d, S("2\ngatto/S\ncasa/SX\n"),
+                       S("SFX S Y 2\nSFX S o i o\nSFX S 0 s [^o]\nNEEDAFFIX X\n"));
+    CHECK(suggests(d, a, S("gattii"), S("gatti")));
+    CHECK(suggests(d, a, S("Gatii"), S("Gatti")));
+    CHECK(suggests(d, a, S("casaz"), S("casas")));
+    CHECK(!suggests(d, a, S("casaz"), S("casa"))); // a stem alone is no word
+    spell_free(d);
+    arena_free(a);
+}

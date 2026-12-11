@@ -86,6 +86,8 @@ static void write_ai(JsonWriter *w) {
     json_end_array(w);
     json_key(w, "keep_threads");
     json_write_bool(w, true);
+    json_key(w, "project_rules");
+    json_write_bool(w, true);
     json_key(w, "permission_mode");
     json_write_str(w, S("ask"));
     json_key(w, "command_network");

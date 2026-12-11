@@ -32,7 +32,8 @@ typedef struct Document {
 
 // Empty, unsaved document.
 Document *doc_new(u32 replica);
-// Loads a file. Returns NULL (see errno) when it cannot be read.
+// Loads a file. Returns NULL (see errno) when it cannot be read, or is 4 GB or more (EFBIG):
+// offsets in a buffer are 32 bits.
 Document *doc_open(u32 replica, const char *path);
 void doc_free(Document *doc);
 
@@ -43,6 +44,55 @@ bool doc_is_dirty(const Document *doc);
 DiskState doc_disk_state(const Document *doc);
 // Replaces the buffer contents with what is on disk, as one undoable edit.
 bool doc_reload(Document *doc);
+// Replaces the buffer's text with `text` (valid UTF-8, '\n' line endings) as one undoable edit
+// that changes only the lines that differ.
+void doc_set_text(Document *doc, Str text);
+// File bytes as a document holds them: without a byte order mark, invalid UTF-8 replaced, '\n'
+// line endings. In arena, or `raw` itself when nothing had to change.
+Str doc_decode(Arena *arena, Str raw);
+
+// Loading a file on the thread pool, for files large enough that reading and building the
+// buffer would hold the window up. The main thread makes the document first, empty, with
+// doc_new_loading, shows it, and keeps it read-only; a worker reads the file chunk by chunk,
+// decodes it as doc_open does and builds a buffer of its own. When doc_load_poll says it is
+// done, doc_load_finish moves that text into the document shown, whose buffer stays the same
+// object, so editors, syntax trees and anything else following it carry on.
+//
+// The DocLoad is shared by the two threads and freed by whichever lets it go last:
+// doc_load_free from the main thread (which also stops a load still running, at its next
+// chunk) and the end of the job. Nothing the job holds is live editor state.
+typedef struct DocLoad DocLoad;
+typedef struct ThreadPool ThreadPool;
+
+typedef enum DocLoadState {
+    DOC_LOAD_WAITING, // made, not started
+    DOC_LOAD_RUNNING,
+    DOC_LOAD_DONE,
+    DOC_LOAD_FAILED, // see doc_load_error
+} DocLoadState;
+
+#define DOC_LOAD_CHUNK MB(1)
+
+// A load of `path` read `chunk` bytes at a time (0: DOC_LOAD_CHUNK). Nothing happens before
+// doc_load_start.
+DocLoad *doc_load_new(const char *path, usize chunk);
+// Submits the job to the pool. The main thread is woken (through pool_post_main) as the load
+// moves on and when it ends.
+void doc_load_start(DocLoad *load, ThreadPool *pool);
+// Callable from any thread: the state, and the bytes read so far out of how many.
+DocLoadState doc_load_poll(const DocLoad *load, u64 *done, u64 *total);
+// The errno of a failed load.
+int doc_load_error(const DocLoad *load);
+// Main thread, once doc_load_poll says DOC_LOAD_DONE: moves what was read into `doc`, a document
+// made by doc_new_loading for the same path that has not been edited. Line ending, byte order
+// mark, lossy decoding and what is on disk are taken over as well. False when there is nothing
+// to move (not done, or done already).
+bool doc_load_finish(DocLoad *load, Document *doc);
+// Main thread: lets the load go, stopping it if it still runs. NULL is ignored.
+void doc_load_free(DocLoad *load);
+// An empty document for `path`, to be filled by a load. What is on disk is taken from `info`, so
+// the file is not taken for changed on disk while it loads.
+Document *doc_new_loading(u32 replica, const char *path, u64 disk_size, i64 disk_mtime_ns);
 
 // Decoding helpers, exposed for tests.
 LineEnding text_detect_line_ending(Str s);

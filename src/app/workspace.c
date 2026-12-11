@@ -314,6 +314,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-c", "tree", "tree-copy"},
     {"cmd-v", "tree", "tree-paste"},
     {"cmd-backspace", "tree", "tree-trash"},
+    {"delete", "tree", "tree-trash"},
     {"cmd-n", "tree", "tree-new-file"},
     {"alt-cmd-n", "tree", "tree-new-folder"},
     {"up", "completion", "completion-previous"},
@@ -331,6 +332,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"shift-tab", "picker", "picker-previous-tab"},
     {"up", "tree", "tree-previous"},
     {"down", "tree", "tree-next"},
+    {"shift-up", "tree", "tree-select-previous"},
+    {"shift-down", "tree", "tree-select-next"},
+    {"cmd-a", "tree", "tree-select-all"},
     {"left", "tree", "tree-collapse"},
     {"right", "tree", "tree-expand"},
     {"enter", "tree", "tree-open"},
@@ -617,6 +621,7 @@ static void load_theme(App *app) {
                     .horizontal_scroll_margin = s->horizontal_scroll_margin,
                     .scroll_beyond_last_line = s->scroll_beyond_last_line,
                     .scrollbar_show = s->scrollbar_show,
+                    .scrollbar_git_diff = s->scrollbar_git_diff,
                     .current_line_highlight = s->current_line_highlight,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,
@@ -807,7 +812,9 @@ static void tab_apply_settings(App *app, Tab *t) {
 // (Re)creates a document's syntax tree for the language its path names.
 static void doc_attach_syntax(App *app, OpenDoc *od) {
     syntax_free(od->syntax);
-    od->syntax = syntax_new(od->doc->buf, app->languages, app_doc_language(app, od), app->pool);
+    // A large file is plain text: no tree, so no colors, folds, outline or language server.
+    const Language *lang = od->large & LARGE_FILE_PLAIN ? NULL : app_doc_language(app, od);
+    od->syntax = syntax_new(od->doc->buf, app->languages, lang, app->pool);
     od->syntax_seen = 0;
     assist_detach(app, od);
     if (!od->light) assist_attach(app, od);
@@ -1107,6 +1114,7 @@ bool app_is_dirty(const OpenDoc *od) {
 }
 
 void app_drop_doc(App *app, OpenDoc *od) {
+    localhist_doc_dropped(app, od); // while the buffer and its history are there
     collab_doc_dropped(app, od);
     database_doc_dropped(app, od);
     if (app->peer.od == od) peer_stop(app);
@@ -1127,6 +1135,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     }
     outline_doc_free(od);
     syntax_free(od->syntax);
+    doc_load_free(od->load); // stops a load still running; it frees what it read
     doc_free(od->doc);
     free(od->path);
     free(od->shared_name);
@@ -1235,14 +1244,21 @@ char *app_absolute_path(App *app, const char *path) {
     return absolute_path(app, path);
 }
 
-static OpenDoc *doc_add(App *app, Document *doc, char *path) {
+// A document of a file of `bytes` bytes, still to be read by `load` when there is one.
+static OpenDoc *doc_add_file(App *app, Document *doc, char *path, u64 bytes, DocLoad *load) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
     od->doc = doc;
     od->path = path;
+    od->load = load;
+    large_doc_added(app, od, bytes);
     doc_attach_syntax(app, od);
     array_push(&app->docs, od);
     return od;
+}
+
+static OpenDoc *doc_add(App *app, Document *doc, char *path) {
+    return doc_add_file(app, doc, path, buf_len(doc->buf), NULL);
 }
 
 OpenDoc *app_add_virtual(App *app, Document *doc, const char *title) {
@@ -1273,6 +1289,7 @@ OpenDoc *app_adopt_doc(App *app, Document *doc) {
     od->doc = doc;
     od->path = dup_cstr(doc->path);
     od->light = true;
+    large_doc_added(app, od, buf_len(doc->buf));
     array_push(&app->docs, od);
     return od;
 }
@@ -1306,6 +1323,7 @@ OpenDoc *app_load_doc(App *app, const char *path) {
     char *abs = absolute_path(app, path);
     OpenDoc *od = app_find_doc(app, abs);
     Document *doc = od || preview_is_image(abs) ? NULL : doc_open(1, abs);
+    localhist_restore_undo(app, doc);
     if (doc) return doc_add(app, doc, abs);
     free(abs);
     return od;
@@ -1410,9 +1428,21 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
+        if (info.exists && info.size >= UINT32_MAX) {
+            app_set_status(app, "cannot open %s: it is %.1f GB, and files of 4 GB or more cannot",
+                           path, (double)info.size / (1024.0 * 1024 * 1024));
+            free(abs);
+            return NULL;
+        }
         // An image is never read as text: its document stays empty, and has no
-        // path, so nothing can be saved over the file.
-        Document *doc = info.exists && preview_is_image(abs) ? doc_new(1) : doc_open(1, abs);
+        // path, so nothing can be saved over the file. A large file is read on the thread
+        // pool while its tab shows how far it got.
+        DocLoad *load = NULL;
+        Document *doc;
+        if (info.exists && preview_is_image(abs))
+            doc = doc_new(1);
+        else if (!info.exists || !(doc = large_doc_new(app, abs, info, &load)))
+            doc = doc_open(1, abs);
         if (!doc && errno == ENOENT) {
             // A new file: start empty and create it on the first save.
             doc = doc_new(1);
@@ -1424,7 +1454,10 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
-        od = doc_add(app, doc, abs);
+        // A file still being read has no text yet: its kept undo would not match it.
+        if (!load) localhist_restore_undo(app, doc); // before anything holds the buffer
+        od = doc_add_file(app, doc, abs, load ? info.size : buf_len(doc->buf), load);
+        localhist_record(app, od, "Opened");
     } else {
         free(abs);
     }
@@ -1569,6 +1602,15 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
         pane_collapse(app, pane);
     }
     app->dirty = true;
+}
+
+bool app_close_view(App *app, Tab *t) {
+    u32 index;
+    Pane *p = pane_of(app->root_pane, t, &index);
+    if (!p && app->dock) p = pane_of(app->dock, t, &index);
+    if (!p) return false;
+    app_close_tab(app, p, index, true);
+    return true;
 }
 
 // --- demo peer ----------------------------------------------------------------
@@ -2004,17 +2046,149 @@ void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
     SideDock *onto = app_dock_at(app, x, y);
     ArenaMark scratch = scratch_begin(NULL);
     Str into;
+    // A row of a selection of several carries all of them.
+    Str *several = NULL;
+    u32 count = tree_row_marked(app, row) ? tree_targets(app, scratch.arena, &several) : 0;
     if (onto && onto->side == SIDE_AGENT) {
-        if (!e->is_dir) agent_add_file(app, str_cstr(scratch.arena, e->path));
+        if (!count && !e->is_dir) agent_add_file(app, str_cstr(scratch.arena, e->path));
+        for (u32 i = 0; i < count; i++) {
+            if (os_file_info(str_cstr(scratch.arena, several[i])).is_dir) continue;
+            Str rel = project_rel_path(app->project, app->root, scratch.arena, several[i]);
+            agent_add_file(app, str_cstr(scratch.arena, rel));
+        }
     } else if (onto && onto->side == SIDE_FILES && rect_contains(t->rect, x, y) &&
                (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h) == row) {
+        tree_unmark(app);
         tree_activate(app, row);
-    } else if (onto && onto->side == SIDE_FILES && !tree_top(e) &&
+    } else if (onto && onto->side == SIDE_FILES && (count || !tree_top(e)) &&
                tree_drop_folder(app, x, y, scratch.arena, &into)) {
-        Str from = project_abs_path(app->project, app->root, scratch.arena, e->path);
-        files_transfer(app, str_cstr(scratch.arena, from), str_cstr(scratch.arena, into), copy);
+        char *dir = str_cstr(scratch.arena, into);
+        if (!count) {
+            Str from = project_abs_path(app->project, app->root, scratch.arena, e->path);
+            files_transfer(app, str_cstr(scratch.arena, from), dir, copy);
+        }
+        bool all = true;
+        for (u32 i = 0; i < count; i++)
+            all &= files_transfer(app, str_cstr(scratch.arena, several[i]), dir, copy);
+        if (count && all) tree_unmark(app);
     }
     scratch_end(scratch);
+}
+
+// --- a selection of several entries -------------------------------------------------
+
+void tree_unmark(App *app) {
+    FileTree *t = &app->tree;
+    for (usize i = 0; i < t->marked.len; i++) free(t->marked.items[i]);
+    array_clear(&t->marked);
+    app->dirty = true;
+}
+
+// The index of a path in the selection, or -1.
+static i64 tree_mark_index(const FileTree *t, Str path) {
+    for (usize i = 0; i < t->marked.len; i++)
+        if (str_eq(str_from_cstr(t->marked.items[i]), path)) return (i64)i;
+    return -1;
+}
+
+bool tree_row_marked(App *app, u32 row) {
+    const ProjectEntry *e = app->tree.marked.len ? tree_entry(app, row) : NULL;
+    return e && tree_mark_index(&app->tree, e->path) >= 0;
+}
+
+u32 tree_marked_count(App *app) {
+    return (u32)app->tree.marked.len;
+}
+
+static void tree_mark(App *app, u32 row) {
+    const ProjectEntry *e = tree_entry(app, row);
+    if (e && tree_mark_index(&app->tree, e->path) < 0)
+        array_push(&app->tree.marked, strndup(e->path.ptr, e->path.len));
+}
+
+// Selects the rows from the anchor to `row`, and nothing else.
+static void tree_mark_range(App *app, u32 row) {
+    FileTree *t = &app->tree;
+    tree_unmark(app);
+    u32 from = MIN(t->anchor, row), to = MAX(t->anchor, row);
+    for (u32 r = from; r <= to && r < t->rows.len; r++) tree_mark(app, r);
+    // One row is not a selection of several.
+    if (t->marked.len < 2) tree_unmark(app);
+}
+
+bool tree_click_mods(App *app, u32 row, u32 mods) {
+#ifdef __APPLE__
+    const u32 cmd = MOD_SUPER;
+#else
+    const u32 cmd = MOD_CTRL;
+#endif
+    FileTree *t = &app->tree;
+    tree_rows(app);
+    if (row >= t->rows.len || !(mods & (cmd | MOD_SHIFT))) return false;
+    if (t->anchor >= t->rows.len || t->at_root) t->anchor = t->selected;
+    if (mods & MOD_SHIFT) {
+        tree_mark_range(app, row);
+    } else {
+        // The row selected so far becomes part of the selection the first time.
+        if (!t->marked.len && !t->at_root && t->selected != row) tree_mark(app, t->selected);
+        const ProjectEntry *e = tree_entry(app, row);
+        i64 at = tree_mark_index(t, e->path);
+        if (at < 0) {
+            tree_mark(app, row);
+        } else {
+            free(t->marked.items[at]);
+            t->marked.items[at] = t->marked.items[t->marked.len - 1];
+            t->marked.len--;
+        }
+        t->anchor = row;
+    }
+    t->selected = row;
+    t->at_root = false;
+    app->focus = FOCUS_TREE;
+    app->dirty = true;
+    return true;
+}
+
+u32 tree_targets(App *app, Arena *arena, Str **paths) {
+    FileTree *t = &app->tree;
+    *paths = NULL;
+    if (!t->marked.len || !app->project) return 0;
+    const ProjectSnapshot *ps = app->project;
+    *paths = arena_push(arena, t->marked.len * sizeof(Str), _Alignof(Str));
+    u32 n = 0;
+    // Entries are in tree order, so a selected folder comes before what it holds.
+    u32 inside_below = UINT32_MAX;
+    for (u32 i = 0; i < ps->count && n < t->marked.len; i++) {
+        const ProjectEntry *e = &ps->entries[i];
+        if (e->depth > inside_below) continue;
+        inside_below = UINT32_MAX;
+        if (tree_top(e) || tree_mark_index(t, e->path) < 0) continue;
+        (*paths)[n++] = project_abs_path(ps, app->root, arena, e->path);
+        if (e->is_dir) inside_below = e->depth;
+    }
+    return n;
+}
+
+// Shift and an arrow: the selection grows or shrinks by a row, from the anchor.
+static void act_tree_extend(App *app, int delta, int b) {
+    UNUSED(b);
+    FileTree *t = &app->tree;
+    tree_rows(app);
+    if (!t->rows.len) return;
+    if (!t->marked.len || t->anchor >= t->rows.len) t->anchor = t->selected;
+    t->at_root = false;
+    t->selected = (u32)CLAMP((i64)t->selected + delta, 0, (i64)t->rows.len - 1);
+    tree_mark_range(app, t->selected);
+}
+static void act_tree_select_all(App *app, int a, int b) {
+    UNUSED(a);
+    UNUSED(b);
+    FileTree *t = &app->tree;
+    tree_rows(app);
+    tree_unmark(app);
+    for (u32 r = 0; r < t->rows.len; r++)
+        if (!tree_top(tree_entry(app, r))) tree_mark(app, r);
+    if (t->marked.len < 2) tree_unmark(app);
 }
 
 // --- session ------------------------------------------------------------------
@@ -2145,6 +2319,10 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
                 t->pinned = json_bool(json_get(tv, "pinned"), false);
                 f64 y = json_num(json_get(tv, "scroll"), 0) * (f64)app->scale;
+                if (t->od->load) { // a large file still loading: the place waits for its text
+                    t->load_offset = (u32)json_int(json_get(tv, "cursor"), 0);
+                    t->load_scroll = y;
+                }
                 t->view.scroll_y = t->view.target_y = y;
                 // Keep the restored scroll: do not jump to the cursor.
                 t->view.seen_revision = editor_revision(t->ed);
@@ -2660,11 +2838,19 @@ static void config_changed(App *app, const char *path) {
     scratch_end(scratch);
 }
 
+// A file still loading is empty: saving it would write that over the file.
+static bool refuse_while_loading(App *app, const OpenDoc *od) {
+    if (!od->load) return false;
+    app_set_status(app, "still loading: the file can be saved once it is in");
+    return true;
+}
+
 bool app_save_now(App *app, OpenDoc *od) {
     if (od->path && preview_is_image(od->path)) {
         app_set_status(app, "images cannot be edited");
         return false;
     }
+    if (refuse_while_loading(app, od)) return false;
     lsp_cancel(od->lsp, od->format_request);
     od->format_request = od->format_deadline_ns = 0;
     if (!doc_save(od->doc, NULL)) {
@@ -2673,6 +2859,7 @@ bool app_save_now(App *app, OpenDoc *od) {
     }
     od->conflict = od->missing = false;
     app_set_status(app, "saved %s", od->path);
+    localhist_record(app, od, "Saved");
     lsp_doc_saved(od->lsp);
     git_refresh(app);
     config_changed(app, od->path);
@@ -2711,6 +2898,7 @@ static void whitespace_on_save(App *app, OpenDoc *od) {
 
 // With format on save, the file is written when the formatter has answered.
 static bool save_doc(App *app, OpenDoc *od) {
+    if (refuse_while_loading(app, od)) return false;
     whitespace_on_save(app, od);
     return assist_format_then_save(app, od) || app_save_now(app, od);
 }
@@ -2740,6 +2928,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
     doc_attach_syntax(app, tab->od);
     app_each_tab(app, app->root_pane, tab_apply_settings);
     app_set_status(app, "saved %s", abs);
+    localhist_record(app, tab->od, "Saved");
     start_scan(app);
 }
 
@@ -2750,6 +2939,7 @@ static void act_save_as(App *app, int a, int b) {
         app_set_status(app, "images cannot be edited");
         return;
     }
+    if (refuse_while_loading(app, tab->od)) return;
     picker_open(app, PICK_INPUT, "Save as (path, relative to the project)", save_as_answer);
     if (tab->od->path) {
         ArenaMark scratch = scratch_begin(NULL);
@@ -2767,6 +2957,7 @@ static void conflict_answer(App *app, const PickItem *item, Str text) {
         predict_not_typing(app, tab->od);
         if (doc_reload(tab->od->doc)) {
             tab->od->conflict = false;
+            localhist_record(app, tab->od, "Reloaded from disk");
             app_set_status(app, "reloaded from disk (undo brings your changes back)");
         }
     }
@@ -2789,6 +2980,7 @@ static void act_save(App *app, int a, int b) {
                        skipped);
         return;
     }
+    if (refuse_while_loading(app, tab->od)) return;
     if (collab_save(app, tab->od)) return; // the host writes its own files
     if (!tab->od->path) {
         act_save_as(app, 0, 0);
@@ -3201,7 +3393,15 @@ static void act_agent_add_file(App *app, int from_tree, int b) {
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    agent_add_file(app, str_cstr(scratch.arena, e->path));
+    Str *several;
+    u32 count = tree_targets(app, scratch.arena, &several);
+    if (!count) agent_add_file(app, str_cstr(scratch.arena, e->path));
+    // The files of a selection of several; its folders are not given.
+    for (u32 i = 0; i < count; i++) {
+        if (os_file_info(str_cstr(scratch.arena, several[i])).is_dir) continue;
+        Str rel = project_rel_path(app->project, app->root, scratch.arena, several[i]);
+        agent_add_file(app, str_cstr(scratch.arena, rel));
+    }
     scratch_end(scratch);
 }
 static void act_find_file(App *app, int a, int b) {
@@ -3266,6 +3466,7 @@ static void act_tree_move(App *app, int delta, int b) {
     tree_rows(app);
     FileTree *t = &app->tree;
     if (!t->rows.len) return;
+    tree_unmark(app);
     t->at_root = false;
     i64 next = CLAMP((i64)t->selected + delta, 0, (i64)t->rows.len - 1);
     t->selected = (u32)next;
@@ -3454,6 +3655,9 @@ static const Action k_actions[] = {
     {"save", act_save, 0, 0},
     {"save-as", act_save_as, 0, 0},
     {"save-all", act_save_all, 0, 0},
+    {"local-history", act_local_history, LOCALHIST_SHOW, 0},
+    {"local-history-restore-deleted", act_local_history, LOCALHIST_DELETED, 0},
+    {"local-history-put-label", act_local_history, LOCALHIST_LABEL, 0},
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
@@ -3482,6 +3686,9 @@ static const Action k_actions[] = {
     {"picker-next-tab", act_picker_tab, 1, 0},
     {"picker-previous-tab", act_picker_tab, -1, 0},
     {"tree-next", act_tree_move, 1, 0},
+    {"tree-select-next", act_tree_extend, 1, 0},
+    {"tree-select-previous", act_tree_extend, -1, 0},
+    {"tree-select-all", act_tree_select_all, 0, 0},
     {"tree-previous", act_tree_move, -1, 0},
     {"tree-expand", act_tree_expand, 1, 0},
     {"tree-collapse", act_tree_expand, 0, 0},
@@ -3490,6 +3697,7 @@ static const Action k_actions[] = {
     {"open-keymap", act_open_config, 1, 0},
     {"open-default-settings", act_open_defaults, 0, 0},
     {"open-default-keymap", act_open_defaults, 1, 0},
+    {"configure-snippets", act_configure_snippets, 0, 0},
     {"font-bigger", act_font, 1, 0},
     {"font-smaller", act_font, -1, 0},
     {"font-reset", act_font, 0, 0},
@@ -4232,13 +4440,15 @@ void app_type_text(App *app, Str s) {
 static void check_disk(App *app) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
-        if (!od->path || app->peer.od == od) continue;
+        // A file still loading is looked at once it is in: its load saw what was on disk.
+        if (!od->path || app->peer.od == od || od->load) continue;
         DiskState state = doc_disk_state(od->doc);
         if (state == DISK_MODIFIED) {
             if (!doc_is_dirty(od->doc)) {
                 // Nothing to lose: follow the file.
                 predict_not_typing(app, od);
                 if (doc_reload(od->doc)) {
+                    localhist_record(app, od, "Changed on disk");
                     config_changed(app, od->path);
                     app->dirty = true;
                 }
@@ -4419,6 +4629,7 @@ void app_path_renamed(App *app, const char *from, const char *to) {
 
 void app_tick(App *app) {
     project_tick(app);
+    large_tick(app);
     keycast_tick_app(app);
     if (usage_sample(&app->usage, &app->meter, app->now_ns)) {
         // Who used the processor is looked at only while the performance panel shows it.
@@ -4526,6 +4737,7 @@ void app_init_workspace(App *app, const char *path) {
     load_theme(app);
     load_icon_theme(app);
     app_docks_init(app);
+    localhist_init(app); // before the session's files are opened: they get their undo back
     app->root_pane = pane_new(NULL);
     app->active_pane = app->last_pane = app->root_pane;
     app->dock = pane_new(NULL);
@@ -4546,6 +4758,7 @@ void app_init_workspace(App *app, const char *path) {
         if (path[0] != '/' && getcwd(cwd, sizeof cwd))
             full = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", cwd, path));
         Tab *t = app_open_path(app, full);
+        if (t && app->opt.start_line > 1 && t->od->load) t->load_line = app->opt.start_line;
         if (t && app->opt.start_line > 1)
             editor_set_cursor(t->ed,
                               rope_line_start(buf_text(t->od->doc->buf), app->opt.start_line - 1));
@@ -4626,6 +4839,7 @@ void app_shutdown_workspace(App *app) {
     menus_shutdown(app);
     git_shutdown(app);
     images_shutdown(app);
+    localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);
     project_snapshot_free(app->project);
     icon_theme_free(app->icon_theme);
@@ -4639,6 +4853,8 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->picker.items);
     array_free(&app->picker.all);
     map_free(&app->tree.expanded);
+    tree_unmark(app);
+    array_free(&app->tree.marked);
     array_free(&app->tree.rows);
     array_free(&app->tree.row_first);
     array_free(&app->tree.row_depth);

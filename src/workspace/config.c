@@ -47,12 +47,22 @@ void settings_default(Settings *s) {
     s->show_sidebar = true;
     s->sidebar_width = 240;
     s->restore_session = true;
+    s->local_history.enabled = true;
+    s->local_history.max_age_days = 30;
+    s->local_history.max_size_mb = 512;
+    s->local_history.keep_undo = true;
+    s->local_history.undo_max_kb = 8192;
+    // Reading and building the buffer takes about 8 ms a MB: under 2 MB it fits in a frame.
+    s->large_files.background_kb = 2048;
+    s->large_files.plain_kb = 16384; // the limit language servers always had
+    s->large_files.read_only_kb = 1048576;
     s->control_socket = true;
     s->semantic_highlighting = true;
     s->document_highlights = true;
     s->code_lens = true;
     s->format_on_type = true;
     s->spell.enabled = true;
+    s->spell.english_endings = true;
     s->download_language_servers = true;
     s->file_icons = true;
     s->file_icon_colors = true;
@@ -94,6 +104,7 @@ void settings_default(Settings *s) {
     s->gutter_folds = true;
     s->gutter_runnables = true;
     s->git_gutter = true;
+    s->scrollbar_git_diff = true;
     s->vertical_scroll_margin = 3;
     s->horizontal_scroll_margin = 4;
     s->terminal_scrollback = 10000;
@@ -138,6 +149,7 @@ static void read_spell(const JsonValue *v, SpellSettings *sp) {
     if (!v || v->type != JSON_OBJECT) return;
     sp->enabled = json_bool(json_get(v, "enabled"), sp->enabled);
     sp->names = json_bool(json_get(v, "names"), sp->names);
+    sp->english_endings = json_bool(json_get(v, "english_endings"), sp->english_endings);
     const JsonValue *list = json_get(v, "dictionaries");
     if (!list || list->type != JSON_ARRAY) return;
     sp->dictionary_count = 0;
@@ -146,6 +158,26 @@ static void read_spell(const JsonValue *v, SpellSettings *sp) {
         if (!path.len || path.len >= sizeof sp->dictionaries[0]) continue;
         copy_str(sp->dictionaries[sp->dictionary_count++], sizeof sp->dictionaries[0], path);
     }
+}
+
+u8 large_file_flags(const LargeFileSettings *l, u64 bytes) {
+    u8 flags = 0;
+    if (bytes >= (u64)l->plain_kb * 1024) flags |= LARGE_FILE_PLAIN;
+    if (bytes >= (u64)l->read_only_kb * 1024) flags |= LARGE_FILE_READ_ONLY;
+    return flags;
+}
+
+bool large_file_background(const LargeFileSettings *l, u64 bytes) {
+    return bytes >= (u64)l->background_kb * 1024;
+}
+
+static void read_large_files(const JsonValue *v, LargeFileSettings *l) {
+    if (!v || v->type != JSON_OBJECT) return;
+    l->background_kb =
+        (u32)CLAMP(json_int(json_get(v, "background_kb"), l->background_kb), 1, LARGE_FILE_KB_MAX);
+    l->plain_kb = (u32)CLAMP(json_int(json_get(v, "plain_kb"), l->plain_kb), 1, LARGE_FILE_KB_MAX);
+    l->read_only_kb =
+        (u32)CLAMP(json_int(json_get(v, "read_only_kb"), l->read_only_kb), 1, LARGE_FILE_KB_MAX);
 }
 
 // "keystrokes": true, or { "show": true, "mode": "all", "position": "top-right", ... }
@@ -173,6 +205,17 @@ static void read_keystrokes(const JsonValue *v, KeycastSettings *k) {
     if (parse_color(json_str(json_get(v, "text"), S("")), &color)) k->text = color;
     const JsonValue *font = json_get(v, "font");
     if (font && font->type == JSON_STRING) copy_str(k->font, sizeof k->font, font->string);
+}
+
+// "local_history": false, or { "enabled": true, "max_age_days": 30, "keep_undo": true, ... }
+static void read_local_history(const JsonValue *v, LocalHistorySettings *h) {
+    if (v && v->type == JSON_BOOL) h->enabled = h->keep_undo = v->boolean;
+    if (!v || v->type != JSON_OBJECT) return;
+    h->enabled = json_bool(json_get(v, "enabled"), h->enabled);
+    h->keep_undo = json_bool(json_get(v, "keep_undo"), h->keep_undo);
+    h->max_age_days = (u32)CLAMP(json_int(json_get(v, "max_age_days"), h->max_age_days), 1, 3650);
+    h->max_size_mb = (u32)CLAMP(json_int(json_get(v, "max_size_mb"), h->max_size_mb), 1, 100000);
+    h->undo_max_kb = (u32)CLAMP(json_int(json_get(v, "undo_max_kb"), h->undo_max_kb), 16, 1048576);
 }
 
 // "telemetry": true, or { "metrics": true, "diagnostics": true, "hang_ms": 2000, ... }
@@ -317,12 +360,14 @@ static void read_areas(const JsonValue *root, Settings *s) {
         static const char *const git_gutter[] = {"hide", "tracked_files"};
         s->git_gutter = pick(json_get(git, "git_gutter"), git_gutter, 2, s->git_gutter) != 0;
     }
-    // "scrollbar": { "show": "auto" or "never" }; Zed's "always" and "system" are "auto".
+    // "scrollbar": { "show": "auto" or "never", "git_diff": true }; Zed's "always" and "system"
+    // are "auto".
     const JsonValue *scrollbar = json_get(root, "scrollbar");
     if (scrollbar && scrollbar->type == JSON_OBJECT) {
         static const char *const show[] = {"auto", "never", "always", "system"};
         u8 v = pick(json_get(scrollbar, "show"), show, 4, s->scrollbar_show);
         s->scrollbar_show = v == SCROLLBAR_NEVER ? SCROLLBAR_NEVER : SCROLLBAR_AUTO;
+        s->scrollbar_git_diff = json_bool(json_get(scrollbar, "git_diff"), s->scrollbar_git_diff);
     }
     s->relative_line_numbers =
         json_bool(json_get(root, "relative_line_numbers"), s->relative_line_numbers);
@@ -431,6 +476,8 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->sidebar_width =
         (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
+    read_local_history(json_get(root, "local_history"), &s->local_history);
+    read_large_files(json_get(root, "large_files"), &s->large_files);
     s->control_socket = json_bool(json_get(root, "control_socket"), s->control_socket);
     s->format_on_save = json_bool(json_get(root, "format_on_save"), s->format_on_save);
     s->remove_trailing_whitespace_on_save =
@@ -682,6 +729,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_key(w, "scrollbar");
     json_begin_object(w);
     key_name(w, "show", scrollbar, 2, s->scrollbar_show);
+    key_bool(w, "git_diff", s->scrollbar_git_diff);
     json_end_object(w);
     static const char *const highlight[] = {"none", "gutter", "line", "all"};
     key_name(w, "current_line_highlight", highlight, 4, s->current_line_highlight);
@@ -706,6 +754,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_begin_object(w);
     key_bool(w, "enabled", s->spell.enabled);
     key_bool(w, "names", s->spell.names);
+    key_bool(w, "english_endings", s->spell.english_endings);
     json_key(w, "dictionaries");
     json_begin_array(w);
     for (u32 i = 0; i < s->spell.dictionary_count; i++)
@@ -753,6 +802,20 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "tab_icons", s->tab_icons);
     key_bool(w, "tree_indent_guides", s->tree_indent_guides);
     key_bool(w, "restore_session", s->restore_session);
+    json_key(w, "local_history");
+    json_begin_object(w);
+    key_bool(w, "enabled", s->local_history.enabled);
+    key_u32(w, "max_age_days", s->local_history.max_age_days);
+    key_u32(w, "max_size_mb", s->local_history.max_size_mb);
+    key_bool(w, "keep_undo", s->local_history.keep_undo);
+    key_u32(w, "undo_max_kb", s->local_history.undo_max_kb);
+    json_end_object(w);
+    json_key(w, "large_files");
+    json_begin_object(w);
+    key_u32(w, "background_kb", s->large_files.background_kb);
+    key_u32(w, "plain_kb", s->large_files.plain_kb);
+    key_u32(w, "read_only_kb", s->large_files.read_only_kb);
+    json_end_object(w);
     key_bool(w, "control_socket", s->control_socket);
     key_lines(w, "file_scan_exclusions", s->file_scan_exclusions);
     key_lines(w, "file_scan_inclusions", s->file_scan_inclusions);

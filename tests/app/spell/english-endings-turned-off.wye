@@ -1,0 +1,13 @@
+# With the English endings turned off, only the words of the dictionary and the forms its own
+# rules make are known: "casas" is misspelled, "case" is not.
+project spelling
+settings {"spell_check": {"dictionaries": ["it.dic"], "english_endings": false}}
+open italiano.txt
+---
+expect misspelled gattii,casas
+action spell-next
+action spell-next
+action spell-suggest
+expect picker Spelling of "casas"
+expect picker.item 1 casa
+quit

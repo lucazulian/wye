@@ -1,0 +1,5 @@
+# Two suffixes: gatto gives gatti, casa gives case.
+SET UTF-8
+SFX S Y 2
+SFX S o i o
+SFX S a e a

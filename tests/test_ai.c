@@ -9,6 +9,7 @@
 #include "net/http.h"
 #include "ai/mcp.h"
 #include "ai/provider.h"
+#include "ai/rules.h"
 #include "ai/tools.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -17,6 +18,7 @@
 #include <signal.h>
 #include <stdatomic.h>
 #include <stdlib.h>
+#include <sys/stat.h>
 #include <unistd.h>
 
 // --- the parser ------------------------------------------------------------------------
@@ -834,6 +836,7 @@ typedef struct World {
     ProjectSnapshot *project;
     ToolEnv env;
     Array(Proposed) proposed;
+    Array(Proposed) moved; // a rename: path, and its new name in text; "" for a deletion
     AiConfig config;
     Fake fake;
 } World;
@@ -845,7 +848,37 @@ static bool world_open_text(void *user, const char *abs, Arena *arena, Str *out)
         *out = str_dup(arena, str_from_cstr(w->proposed.items[i].text));
         return true;
     }
+    // A file proposed under a new name is read under it, as the editor does.
+    for (usize i = 0; i < w->moved.len; i++)
+        if (!strcmp(w->moved.items[i].text, abs))
+            return os_read_file(arena, w->moved.items[i].path, out);
     return false;
+}
+
+static const char *world_move(World *w, const char *abs, const char *to) {
+    Proposed p = {strdup(abs), strdup(to)};
+    array_push(&w->moved, p);
+    return NULL;
+}
+
+static const char *world_delete(void *user, const char *abs) {
+    return world_move(user, abs, "");
+}
+
+static const char *world_rename(void *user, const char *from, const char *to) {
+    return world_move(user, from, to);
+}
+
+// The changes of files proposed, as "rel" for a deletion and "rel>new" for a rename.
+static Str world_moved(World *w, Arena *arena) {
+    Str out = S("");
+    usize n = strlen(w->root) + 1;
+    for (usize i = 0; i < w->moved.len; i++) {
+        const Proposed *p = &w->moved.items[i];
+        out = str_fmt(arena, "%.*s%s%s%s%s", STR_ARG(out), i ? "," : "", p->path + n,
+                      p->text[0] ? ">" : "", p->text[0] ? p->text + n : "");
+    }
+    return out;
 }
 
 static const char *world_propose(void *user, const char *abs, Str text) {
@@ -912,7 +945,9 @@ static World *world_new(bool with_model) {
                        .project = w->project,
                        .user = w,
                        .open_text = world_open_text,
-                       .propose = world_propose};
+                       .propose = world_propose,
+                       .propose_delete = world_delete,
+                       .propose_rename = world_rename};
     ai_config_default(&w->config);
     if (with_model) {
         w->fake = fake_start();
@@ -939,6 +974,11 @@ static void world_free(World *w) {
         free(w->proposed.items[i].text);
     }
     array_free(&w->proposed);
+    for (usize i = 0; i < w->moved.len; i++) {
+        free(w->moved.items[i].path);
+        free(w->moved.items[i].text);
+    }
+    array_free(&w->moved);
     project_snapshot_free(w->project);
     pool_free(w->pool);
     ai_config_free(&w->config);
@@ -1116,8 +1156,6 @@ TEST(ai_tools) {
     scratch_end(scratch);
 }
 
-// --- the agent loop -----------------------------------------------------------------------------
-
 static Str last_note(AiAgent *a, NoteKind kind) {
     Transcript *t = ai_agent_transcript(a);
     for (usize i = t->notes.len; i-- > 0;)
@@ -1135,6 +1173,314 @@ static void run_agent(World *w, AiAgent *a, const char *say) {
     }
     CHECK(!ai_agent_busy(a));
 }
+
+// Deleting and renaming are proposals too: the tools check the paths, the environment is told,
+// and the disk does not change.
+TEST(ai_tools_delete_and_rename) {
+    World *w = world_new(false);
+    ArenaMark scratch = scratch_begin(NULL);
+    bool err = true;
+    Str r = run_tool(w, "delete_file", "{\"path\":\"sub/b.txt\"}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("Proposed. The person reviews it before the file goes to the Trash."));
+    r = run_tool(w, "rename_file", "{\"path\":\"a.txt\",\"new_path\":\"new/dir/z.txt\"}", &err);
+    CHECK(!err);
+    CHECK_STR(r, S("Proposed. The person reviews the new name before the file is moved."));
+    CHECK_STR(world_moved(w, scratch.arena), S("sub/b.txt,a.txt>new/dir/z.txt"));
+    CHECK(os_file_info(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/sub/b.txt", w->root)))
+              .exists);
+    CHECK(
+        os_file_info(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/a.txt", w->root))).exists);
+    // A file proposed and not saved can go, or move, too.
+    run_tool(w, "write_file", "{\"path\":\"fresh.txt\",\"content\":\"x\\n\"}", &err);
+    CHECK(!err);
+    run_tool(w, "delete_file", "{\"path\":\"fresh.txt\"}", &err);
+    CHECK(!err);
+    // Refused: outside, behind a link, the repository's own, ignored, a folder, missing, onto a
+    // file that exists (on disk or proposed), to the same name, without a new name.
+    static const char *const bad[][2] = {
+        {"delete_file", "{\"path\":\"../outside.txt\"}"},
+        {"delete_file", "{\"path\":\"link/secret.txt\"}"},
+        {"delete_file", "{\"path\":\".git/config\"}"},
+        {"delete_file", "{\"path\":\"ignored.txt\"}"},
+        {"delete_file", "{\"path\":\"sub\"}"},
+        {"delete_file", "{\"path\":\"missing.txt\"}"},
+        {"delete_file", "{\"path\":7}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\"../x.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\"link/x.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\".git/x\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\"sub/b.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\"fresh.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":\"./a.txt\"}"},
+        {"rename_file", "{\"path\":\"sub/b.txt\",\"new_path\":\"a.txt/z.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\"}"},
+        {"rename_file", "{\"path\":\"a.txt\",\"new_path\":3}"},
+        {"rename_file", "{\"path\":\"ignored.txt\",\"new_path\":\"shown.txt\"}"},
+        {"rename_file", "{\"path\":\"missing.txt\",\"new_path\":\"other.txt\"}"},
+        {"rename_file", "{\"path\":\"../outside.txt\",\"new_path\":\"in.txt\"}"},
+    };
+    usize before = w->moved.len;
+    for (usize i = 0; i < ARRAY_LEN(bad); i++) {
+        err = false;
+        r = run_tool(w, bad[i][0], bad[i][1], &err);
+        CHECK(err);
+        CHECK(!str_starts_with(r, S("Proposed")));
+    }
+    CHECK_EQ(w->moved.len, before);
+    // Plan mode refuses both, whatever the path.
+    w->env.mode = TOOL_MODE_PLAN;
+    r = run_tool(w, "delete_file", "{\"path\":\"a.txt\"}", &err);
+    CHECK(err);
+    CHECK_STR(r, S("nothing is changed in plan mode: describe the change in your plan"));
+    r = run_tool(w, "rename_file", "{\"path\":\"a.txt\",\"new_path\":\"b.txt\"}", &err);
+    CHECK(err);
+    w->env.mode = TOOL_MODE_ASK;
+    // An environment that cannot propose them refuses them.
+    w->env.propose_delete = NULL;
+    w->env.propose_rename = NULL;
+    r = run_tool(w, "delete_file", "{\"path\":\"a.txt\"}", &err);
+    CHECK(err);
+    r = run_tool(w, "rename_file", "{\"path\":\"a.txt\",\"new_path\":\"b.txt\"}", &err);
+    CHECK(err);
+    CHECK_EQ(w->moved.len, before);
+    // The line a person reads says where to.
+    const JsonValue *v =
+        json_parse(scratch.arena, S("{\"path\":\"a.txt\",\"new_path\":\"b/c.txt\\nmore\"}"), NULL);
+    CHECK_STR(tool_summary(scratch.arena, S("rename_file"), v),
+              S("rename_file a.txt \xe2\x86\x92 b/c.txt"));
+    // Long names are cut: the tool's at 100 bytes, the new path at 200, never in a character.
+    ByteBuf long_to = {0};
+    for (int i = 0; i < 199; i++) array_push(&long_to, 'x');
+    Str x199 = str_dup(scratch.arena, buf_str(&long_to));
+    array_append(&long_to, (const u8 *)"\xc3\xa9yy", 4);
+    Str json = str_fmt(scratch.arena, "{\"path\":\"a\",\"new_path\":\"%.*s\"}",
+                       STR_ARG(buf_str(&long_to)));
+    v = json_parse(scratch.arena, json, NULL);
+    Str tool = str_fmt(scratch.arena, "%.*s%.*s", 60, x199.ptr, 60, x199.ptr);
+    CHECK_STR(tool_summary(scratch.arena, tool, v),
+              str_fmt(scratch.arena, "%.*s a \xe2\x86\x92 %.*s", 100, tool.ptr, STR_ARG(x199)));
+    array_clear(&long_to);
+    for (int i = 0; i < 201; i++) array_push(&long_to, 'y');
+    json = str_fmt(scratch.arena, "{\"new_path\":\"%.*s\"}", STR_ARG(buf_str(&long_to)));
+    v = json_parse(scratch.arena, json, NULL);
+    CHECK_EQ(tool_summary(scratch.arena, S("t"), v).len, 1 + 5 + 200);
+    array_free(&long_to);
+    scratch_end(scratch);
+    world_free(w);
+}
+
+TEST(ai_agent_deletes_and_renames) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    run_agent(w, a, "delete one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("done: Proposed. The person reviews it before the file goes to the Trash."));
+    // A rename, then an edit under the new name, which reads the file under it.
+    run_agent(w, a, "rename one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("done: Proposed. The person reviews the change before it is saved."));
+    CHECK_STR(world_moved(w, scratch.arena), S("a.txt,a.txt>moved/z.txt"));
+    CHECK(str_starts_with(world_proposed(w, "moved/z.txt"), S("line 01\nline 02 moved\n")));
+    // The tool line says where to.
+    Transcript *t = ai_agent_transcript(a);
+    bool said = false;
+    for (usize i = 0; i < t->notes.len; i++)
+        said |= str_eq(buf_str(&t->notes.items[i].text),
+                       S("rename_file a.txt \xe2\x86\x92 moved/z.txt"));
+    CHECK(said);
+    // Paths that leave the project, or are not the agent's: each refused, the fake checks.
+    usize before = w->moved.len;
+    run_agent(w, a, "escape files");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("all refused"));
+    CHECK_EQ(w->moved.len, before);
+    scratch_end(scratch);
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// --- project rules ------------------------------------------------------------------------------
+
+static void rules_write(const char *root, const char *name, Str text) {
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", root, name);
+    CHECK(os_write_file(path, text));
+}
+
+static void rules_remove(const char *root, const char *name) {
+    char path[600];
+    snprintf(path, sizeof path, "%s/%s", root, name);
+    unlink(path);
+    rmdir(path);
+}
+
+static Str rules_name(const char *root) {
+    const char *name = rules_find(root);
+    return str_from_cstr(name ? name : "(none)");
+}
+
+TEST(ai_rules_first_file_in_order) {
+    // A folder beside it with a name as long: its files' paths have a slash where the root's
+    // path ends, so only the comparison of the names keeps them out.
+    char root[] = "/tmp/wye-rules-XXXXXX", outside[] = "/tmp/wye-rulez-XXXXXX";
+    CHECK(mkdtemp(root) && mkdtemp(outside));
+    ArenaMark scratch = scratch_begin(NULL);
+    u32 count;
+    const char *const *names = rules_file_names(&count);
+    CHECK_EQ(count, 9);
+    CHECK_STR(str_from_cstr(names[0]), S(".rules"));
+    CHECK_STR(str_from_cstr(names[count - 1]), S("GEMINI.md"));
+    ProjectRules r;
+    CHECK(!rules_read(root, scratch.arena, &r));
+    CHECK(r.name == NULL);
+    CHECK_STR(rules_prompt(scratch.arena, &r), S(""));
+    CHECK(!rules_read(NULL, scratch.arena, &r));
+    CHECK(!rules_read("/no/such/folder", scratch.arena, &r));
+    // From the last of the list to the first: each one found wins over those after it.
+    rules_write(root, "GEMINI.md", S("gemini\n"));
+    CHECK_STR(rules_name(root), S("GEMINI.md"));
+    rules_write(root, "CLAUDE.md", S("claude\n"));
+    CHECK_STR(rules_name(root), S("CLAUDE.md"));
+    rules_write(root, "AGENTS.md", S("Use tabs.\nAnd short lines.\n"));
+    CHECK_STR(rules_name(root), S("AGENTS.md"));
+    CHECK(rules_read(root, scratch.arena, &r));
+    CHECK_STR(r.text, S("Use tabs.\nAnd short lines.\n"));
+    CHECK(!r.cut);
+    CHECK_EQ(r.size, 27);
+    rules_write(root, "AGENT.md", S("agent\n"));
+    CHECK_STR(rules_name(root), S("AGENT.md"));
+    char path[600];
+    snprintf(path, sizeof path, "%s/.github", root);
+    CHECK(os_make_dir(path));
+    rules_write(root, ".github/copilot-instructions.md", S("copilot\n"));
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    // Passed over: a folder, a link out of the project, a file that is not text.
+    snprintf(path, sizeof path, "%s/.clinerules", root);
+    CHECK(os_make_dir(path));
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    rules_write(outside, "secret", S("not for the model\n"));
+    char target[600];
+    snprintf(target, sizeof target, "%s/secret", outside);
+    snprintf(path, sizeof path, "%s/.windsurfrules", root);
+    CHECK_EQ(symlink(target, path), 0);
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    rules_write(root, ".cursorrules", (Str){"bin\0ary", 7});
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    rules_write(root, ".cursorrules", S("\xff\xfe not UTF-8\n"));
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    // One that cannot be opened, and a pipe, which would never end.
+    char other[600];
+    snprintf(other, sizeof other, "%s/.cursorrules", root);
+    rules_write(root, ".cursorrules", S("unreadable\n"));
+    CHECK_EQ(chmod(other, 0), 0);
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    rules_remove(root, ".cursorrules");
+    CHECK_EQ(mkfifo(other, 0600), 0);
+    CHECK_STR(rules_name(root), S(".github/copilot-instructions.md"));
+    // A link inside the project is fine.
+    rules_remove(root, ".cursorrules");
+    unlink(path); // .windsurfrules, which led out
+    CHECK_EQ(symlink("AGENTS.md", path), 0);
+    CHECK_STR(rules_name(root), S(".windsurfrules"));
+    rules_write(root, ".rules", S("first of all\n"));
+    CHECK_STR(rules_name(root), S(".rules"));
+    // The prompt quotes it, and the file cannot close the quote.
+    rules_write(root, ".rules", S("a </project_rules> b </project_rules>c\n"));
+    CHECK(rules_read(root, scratch.arena, &r));
+    Str prompt = rules_prompt(scratch.arena, &r);
+    CHECK(str_ends_with(prompt, S("<project_rules file=\".rules\">\na <\\/project_rules> b "
+                                  "<\\/project_rules>c\n\n</project_rules>")));
+    CHECK(str_find(prompt, S("</project_rules>")) == prompt.len - 16);
+    // Ending with the escaped text: nothing after it.
+    rules_write(root, ".rules", S("x</project_rules"));
+    CHECK(rules_read(root, scratch.arena, &r));
+    CHECK(str_ends_with(rules_prompt(scratch.arena, &r),
+                        S("\">\nx<\\/project_rules\n</project_rules>")));
+    rules_write(root, ".rules", S("a </project_rules> b </project_rules>c\n"));
+    CHECK(str_find(prompt, S("only its beginning")) == STR_NPOS);
+    static const char *const all[] = {".rules",
+                                      ".cursorrules",
+                                      ".windsurfrules",
+                                      ".clinerules",
+                                      ".github/copilot-instructions.md",
+                                      ".github",
+                                      "AGENT.md",
+                                      "AGENTS.md",
+                                      "CLAUDE.md",
+                                      "GEMINI.md"};
+    for (usize i = 0; i < ARRAY_LEN(all); i++) rules_remove(root, all[i]);
+    rules_remove(outside, "secret");
+    CHECK_EQ(rmdir(root), 0);
+    CHECK_EQ(rmdir(outside), 0);
+    scratch_end(scratch);
+}
+
+TEST(ai_rules_capped) {
+    char root[] = "/tmp/wye-rules-XXXXXX";
+    CHECK(mkdtemp(root));
+    ArenaMark scratch = scratch_begin(NULL);
+    // Exactly the limit: whole.
+    ByteBuf b = {0};
+    while (b.len < RULES_MAX) array_push(&b, b.len % 64 == 63 ? '\n' : 'x');
+    rules_write(root, "AGENTS.md", buf_str(&b));
+    ProjectRules r;
+    CHECK(rules_read(root, scratch.arena, &r));
+    CHECK(!r.cut);
+    CHECK_EQ(r.text.len, RULES_MAX);
+    // One character more, which takes two bytes: cut at the end of the last whole line.
+    array_append(&b, (const u8 *)"\xc3\xa9 more\n", 8);
+    rules_write(root, "AGENTS.md", buf_str(&b));
+    CHECK(rules_read(root, scratch.arena, &r));
+    CHECK(r.cut);
+    CHECK_EQ(r.size, RULES_MAX + 8);
+    CHECK_EQ(r.text.len, RULES_MAX);
+    CHECK(str_find(rules_prompt(scratch.arena, &r), S("only its beginning is quoted")) != STR_NPOS);
+    // A long line with no end: cut at a character.
+    array_clear(&b);
+    while (b.len < RULES_MAX - 1) array_push(&b, 'y');
+    array_append(&b, (const u8 *)"\xe2\x9c\x93tail", 7);
+    rules_write(root, "AGENTS.md", buf_str(&b));
+    CHECK(rules_read(root, scratch.arena, &r));
+    CHECK(r.cut);
+    CHECK_EQ(r.text.len, RULES_MAX - 1);
+    array_free(&b);
+    rules_remove(root, "AGENTS.md");
+    CHECK_EQ(rmdir(root), 0);
+    scratch_end(scratch);
+}
+
+// Wye's agent quotes the rules in its system prompt, plan mode too, read again for every
+// request; not when the setting is off.
+TEST(ai_agent_reads_project_rules) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    rules_write(w->root, "AGENTS.md", S("Use tabs.\nAnd short lines.\n"));
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: none"));
+    CHECK_STR(str_from_cstr(ai_agent_rules(a)), S(""));
+    w->env.rules = true;
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: AGENTS.md | Use tabs."));
+    CHECK_STR(str_from_cstr(ai_agent_rules(a)), S("AGENTS.md"));
+    w->env.mode = TOOL_MODE_PLAN;
+    rules_write(w->root, "CLAUDE.md", S("ignored: AGENTS.md comes first\n"));
+    rules_write(w->root, ".rules", S("Plans in three steps.\n"));
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: .rules | Plans in three steps. | plan"));
+    rules_remove(w->root, ".rules");
+    rules_remove(w->root, "AGENTS.md");
+    w->env.mode = TOOL_MODE_ASK;
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: CLAUDE.md | ignored: AGENTS.md comes first"));
+    rules_remove(w->root, "CLAUDE.md");
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: none"));
+    CHECK_STR(str_from_cstr(ai_agent_rules(a)), S(""));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// --- the agent loop -----------------------------------------------------------------------------
 
 TEST(ai_agent_conversation) {
     World *w = world_new(true);
@@ -2287,11 +2633,20 @@ TEST(ai_agent_tools_by_mode_and_trust) {
     // Not trusted: no command.
     run_agent(w, a, "which tools");
     CHECK_STR(last_note(a, NOTE_ASSISTANT),
-              S("tools: list_files,read_file,search,edit_file,write_file"));
+              S("tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file"));
     w->env.commands = true;
     run_agent(w, a, "which tools");
     CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("tools: list_files,read_file,search,edit_file,write_file,delete_file,rename_file,"
+                "run_command"));
+    // Where files cannot be deleted or renamed, those tools are not offered.
+    w->env.propose_delete = NULL;
+    w->env.propose_rename = NULL;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
               S("tools: list_files,read_file,search,edit_file,write_file,run_command"));
+    w->env.propose_delete = world_delete;
+    w->env.propose_rename = world_rename;
     // Plan mode, chosen in the middle of the thread: it reads, and changes nothing.
     w->env.mode = TOOL_MODE_PLAN;
     run_agent(w, a, "which tools");
@@ -2299,6 +2654,14 @@ TEST(ai_agent_tools_by_mode_and_trust) {
     run_agent(w, a, "edit three"); // the model asks for edits anyway
     CHECK_EQ(w->proposed.len, 0);
     CHECK_STR(last_note(a, NOTE_ASSISTANT), S("An edit failed."));
+    // Nor a deletion or a rename.
+    run_agent(w, a, "delete one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("failed: nothing is changed in plan mode: describe the change in your plan"));
+    run_agent(w, a, "rename one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("failed: nothing is changed in plan mode: describe the change in your plan"));
+    CHECK_EQ(w->moved.len, 0);
     ToolMode m;
     CHECK(tool_mode_parse(S("auto"), &m) && m == TOOL_MODE_AUTO);
     CHECK(!tool_mode_parse(S("full"), &m));

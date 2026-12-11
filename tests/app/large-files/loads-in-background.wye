@@ -1,0 +1,86 @@
+# A file past large_files.background_kb opens at once and loads on the thread pool: its tab
+# is there, empty and read-only, while it loads, then shows the text and takes edits.
+settings { "large_files": { "background_kb": 1 } }
+project basic
+---
+disk-write big.c <<
+int value_01 = compute(alpha, beta) + 1; // note
+int value_02 = compute(alpha, beta) + 2; // note
+int value_03 = compute(alpha, beta) + 3; // note
+int value_04 = compute(alpha, beta) + 4; // note
+int value_05 = compute(alpha, beta) + 5; // note
+int value_06 = compute(alpha, beta) + 6; // note
+int value_07 = compute(alpha, beta) + 7; // note
+int value_08 = compute(alpha, beta) + 8; // note
+int value_09 = compute(alpha, beta) + 9; // note
+int value_10 = compute(alpha, beta) + 10; // note
+int value_11 = compute(alpha, beta) + 11; // note
+int value_12 = compute(alpha, beta) + 12; // note
+int value_13 = compute(alpha, beta) + 13; // note
+int value_14 = compute(alpha, beta) + 14; // note
+int value_15 = compute(alpha, beta) + 15; // note
+int value_16 = compute(alpha, beta) + 16; // note
+int value_17 = compute(alpha, beta) + 17; // note
+int value_18 = compute(alpha, beta) + 18; // note
+int value_19 = compute(alpha, beta) + 19; // note
+int value_20 = compute(alpha, beta) + 20; // note
+int value_21 = compute(alpha, beta) + 21; // note
+int value_22 = compute(alpha, beta) + 22; // note
+int value_23 = compute(alpha, beta) + 23; // note
+int value_24 = compute(alpha, beta) + 24; // note
+int value_25 = compute(alpha, beta) + 25; // note
+>>
+hold-loads on
+key cmd-p
+text big.c
+key enter
+expect tab big.c
+expect loading true
+expect text
+text X
+expect status still loading: the file can be edited once it is in
+expect text
+expect dirty false
+key cmd-s
+expect status still loading: the file can be saved once it is in
+expect file big.c <<
+int value_01 = compute(alpha, beta) + 1; // note
+int value_02 = compute(alpha, beta) + 2; // note
+int value_03 = compute(alpha, beta) + 3; // note
+int value_04 = compute(alpha, beta) + 4; // note
+int value_05 = compute(alpha, beta) + 5; // note
+int value_06 = compute(alpha, beta) + 6; // note
+int value_07 = compute(alpha, beta) + 7; // note
+int value_08 = compute(alpha, beta) + 8; // note
+int value_09 = compute(alpha, beta) + 9; // note
+int value_10 = compute(alpha, beta) + 10; // note
+int value_11 = compute(alpha, beta) + 11; // note
+int value_12 = compute(alpha, beta) + 12; // note
+int value_13 = compute(alpha, beta) + 13; // note
+int value_14 = compute(alpha, beta) + 14; // note
+int value_15 = compute(alpha, beta) + 15; // note
+int value_16 = compute(alpha, beta) + 16; // note
+int value_17 = compute(alpha, beta) + 17; // note
+int value_18 = compute(alpha, beta) + 18; // note
+int value_19 = compute(alpha, beta) + 19; // note
+int value_20 = compute(alpha, beta) + 20; // note
+int value_21 = compute(alpha, beta) + 21; // note
+int value_22 = compute(alpha, beta) + 22; // note
+int value_23 = compute(alpha, beta) + 23; // note
+int value_24 = compute(alpha, beta) + 24; // note
+int value_25 = compute(alpha, beta) + 25; // note
+>>
+hold-loads off
+expect loading false
+expect large-file no
+expect syntax c
+expect lines 26
+expect line 25 int value_25 = compute(alpha, beta) + 25; // note
+expect cursor 1:1
+expect dirty false
+text X
+expect line 1 Xint value_01 = compute(alpha, beta) + 1; // note
+expect dirty true
+key cmd-z
+expect line 1 int value_01 = compute(alpha, beta) + 1; // note
+quit

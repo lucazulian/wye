@@ -34,6 +34,7 @@ static const MenuDef k_bar[] = {
     {2, "Open Default Settings", "open-default-settings"},
     {2, "Open Keymap", "open-keymap"},
     {2, "Open Default Keymap", "open-default-keymap"},
+    {2, "Configure Snippets", "configure-snippets"},
     {1, "Extensions", NULL},
     {2, "Show Extensions", "extensions"},
     {2, "Install Extension from Folder…", "install-extension"},
@@ -64,6 +65,10 @@ static const MenuDef k_bar[] = {
     {1, "Save", "save"},
     {1, "Save As…", "save-as"},
     {1, "Save All", "save-all"},
+    {1, "Local History", NULL},
+    {2, "Show Local History…", "local-history"},
+    {2, "Restore Deleted File…", "local-history-restore-deleted"},
+    {2, "Put Label…", "local-history-put-label"},
     {1, "-", NULL},
     {1, "Share Project…", "collab-share-project"},
     {1, "Join…", "collab-join"},
@@ -618,6 +623,7 @@ static const RowDef k_tab_menu[] = {
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Reveal in File Tree", "reveal-in-file-tree"},
+    {"Show Local History…", "local-history"},
     {"-", NULL},
     {"Pin or Unpin Tab", "pin-tab"},
     {"Move Tab Left", "move-tab-left"},
@@ -643,6 +649,8 @@ static const RowDef k_tree_menu[] = {
     {"Restore File", "git-restore-file"},
     {"Add to .gitignore", "git-ignore-file"},
     {"View History", "git-file-history"},
+    {"Show Local History…", "local-history"},
+    {"Restore Deleted File…", "local-history-restore-deleted"},
     {"-", NULL},
     {"Add Folder to Project…", "add-folder-to-project"},
     {"Remove Folder from Project", "remove-folder-from-project"},
@@ -809,6 +817,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "git-", 4))
         return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
+    if (!strncmp(action, "local-history", 13)) return localhist_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
     if (!strcmp(action, "trust-folder")) return app->lsp && lsp_wants_trust(app->lsp);
@@ -820,6 +829,9 @@ bool menus_enabled(App *app, const char *action) {
         return !app->no_project;
     if (!strcmp(action, "remove-folder-from-project")) return app_folder_selected(app);
     bool file = one_of(action, needs_file, ARRAY_LEN(needs_file));
+    // Renaming is of one entry at a time.
+    if (!strcmp(action, "tree-rename") && app->focus == FOCUS_TREE && tree_marked_count(app))
+        return false;
     if (file || !strcmp(action, "tree-rename") || !strcmp(action, "tree-trash")) {
         ArenaMark scratch = scratch_begin(NULL);
         Str abs;
@@ -1281,6 +1293,8 @@ void menus_context(App *app, const Event *ev) {
                       : UINT32_MAX;
         // Below the last row the menu is about the project folder.
         t->at_root = row >= t->rows.len;
+        // On a row of a selection of several, the menu is about all of them.
+        if (t->at_root || !tree_row_marked(app, row)) tree_unmark(app);
         if (!t->at_root) t->selected = row;
         app->focus = FOCUS_TREE;
         ctx_open(app, x, y, k_tree_menu, ARRAY_LEN(k_tree_menu));

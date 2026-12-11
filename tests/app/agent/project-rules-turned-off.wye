@@ -1,0 +1,12 @@
+# With "ai": {"project_rules": false} the rules file is neither sent nor named.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "project_rules": false}}
+---
+disk-write AGENTS.md Use tabs.\n
+action agent-panel
+expect agent.rules
+text show rules
+key enter
+expect agent.last rules: none
+quit

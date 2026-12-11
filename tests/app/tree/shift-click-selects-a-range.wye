@@ -1,0 +1,16 @@
+# Shift-click selects every row from the one clicked before; a plain click drops the
+# selection of several.
+project basic
+open a.txt
+---
+expect tree.rows 5
+click tree "sub"
+expect tree.rows 6
+click tree "sub/c.txt"
+click tree "b.txt" shift
+expect tree.marked 4
+expect tree.selected b.txt
+click tree "notes.md"
+expect tree.marked 0
+expect tree.selected notes.md
+quit

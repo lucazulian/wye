@@ -6,6 +6,9 @@
 //   editor_view.c  the text view
 //   menus.c        the menu bar and the context menus
 //   files.c        file commands: new, rename, trash, open dialogs, recent folders
+//   local_history.c  revisions of the project's files, labels, restoring them; undo kept
+//                  across restarts
+//   large_files.c  files read on the thread pool, with their progress; what is off for large ones
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
@@ -13,7 +16,7 @@
 //   preview.c      image files; markdown_view.c  Markdown as it reads
 //   about.c        the About panel
 //   defaults.c     the default settings and keys, as read-only tabs
-//   assist.c       what language servers offer: completion, hover, navigation...
+//   assist.c       what language servers offer: completion (with user snippets), hover...
 //   lsp_more.c     more of it: highlights, code lenses, links, hierarchies, file renames...
 //   spell.c        spell checking: dictionaries, the words each view marks, suggestions
 //   debug.c        the debugger: breakpoints, stack, variables, console
@@ -65,6 +68,7 @@
 #include "workspace/ignore.h"
 #include "workspace/project.h"
 #include "workspace/test_results.h"
+#include "workspace/user_snippets.h"
 
 #include <pthread.h>
 #include <stdatomic.h>
@@ -94,6 +98,7 @@ typedef struct Look {
     bool gutter_folds;
     bool gutter_runnables;
     bool git_gutter;
+    bool scrollbar_git_diff;          // marks of the changed lines on the scroll bar
     u32 vertical_scroll_margin;       // lines
     u32 horizontal_scroll_margin;     // columns
     u8 scroll_beyond_last_line;       // ScrollBeyond
@@ -389,6 +394,10 @@ struct OpenDoc {
     u32 refs;         // such documents showing parts of this one
     bool light;       // loaded for that only: no syntax tree, no language server
     bool want_syntax; // a part of it is on screen
+    // Read on the thread pool (large_files.c): its tab shows how far it got, and the text is
+    // read-only until it is in. NULL once loaded.
+    DocLoad *load;
+    u8 large; // LargeFileFlags: what is off for a file this large
     struct GitDoc *git;
     struct LspMore *more; // highlights, lenses, links and folds from its server (lsp_more.c)
     // The conflicts of a merge in the text, for the text of conflict_edits (conflicts.c).
@@ -437,7 +446,11 @@ typedef struct Tab {
     usize hint_edits;
     u64 hint_request, hint_due_ns;
     OpenDoc *indent_from; // excerpts: the file whose indentation applies
-    bool pinned;          // kept at the left, not closed by Close Others and Close All
+    // Where to go once a file still loading is in (large_files.c): a line from 1, or a byte
+    // offset and a scroll in points (a restored session); 0 for neither.
+    u32 load_line, load_offset;
+    f64 load_scroll;
+    bool pinned; // kept at the left, not closed by Close Others and Close All
 } Tab;
 
 typedef Array(Tab *) Tabs;
@@ -554,10 +567,17 @@ typedef struct GitMark {
     GitMarkKind kind; // removed: lines that were above this one are gone
     bool staged;
 } GitMark;
+// A change since the last commit on an editor's scroll bar: where it starts and how tall it
+// is, as fractions of the track.
+typedef struct GitScrollMark {
+    GitMarkKind kind;
+    bool staged;
+    f32 top, height;
+} GitScrollMark;
 
 typedef struct Git {
     bool checked, repo, refreshing, refresh_again, busy, closing;
-    bool bases_stale;   // the commit or the index is not the one the documents were compared with
+    bool bases_stale; // the commit or the index is not the one the documents were compared with
     int wanted; // GIT_STAGE_HUNK, _UNSTAGE_HUNK or _STAGE_LINES, as soon as what we know is current
     char git_dir[4096]; // HEAD and index are in it
     i64 stamp;          // of those two files
@@ -652,6 +672,11 @@ typedef struct FileTree {
     u64 revision;   // bumped when folders are opened or closed
     u32 selected;   // index into rows
     bool at_root;   // commands apply to the project folder, not to the selection
+    // Entries chosen together, with Cmd and Shift clicks or Shift and the arrows, as paths of
+    // the project (malloc'd). Empty when the selection is the row `selected` alone. Paths
+    // rather than rows, so that they survive folders being opened and closed.
+    Array(char *) marked;
+    u32 anchor; // the row a Shift click or Shift and an arrow extends the selection from
     f64 scroll;
     RectF rect;
     f32 row_h;
@@ -780,7 +805,8 @@ typedef struct Assist {
     OpenDoc *actions_od;
     usize actions_edits;
     Array(EditGroup) groups;
-    bool trust_asked; // once per project and run
+    bool trust_asked;      // once per project and run
+    UserSnippets snippets; // the person's and the project's, read again when they change
 } Assist;
 
 typedef struct Options {
@@ -868,6 +894,7 @@ struct App {
     ShareState share_state;
     struct Debug *debug;           // debug.c
     struct Tests *tests;           // tests.c
+    struct LocalHist *lhist;       // local_history.c
     struct Collab *collab;         // collab.c
     struct Agent *agent;           // agent.c
     struct Extensions *ext;        // extensions.c
@@ -886,6 +913,9 @@ struct App {
     RectF perf_rect;   // of the last frame
     TelemetryView tel; // telemetry.c
 
+    // A test's "hold-loads": files to read on the pool wait until released. Kept across a
+    // restart, which a test uses to see a session restored.
+    bool loads_held;
     Array(char *) recent;  // project folders, the latest first
     char *pending_project; // a folder to switch to at the next tick
     bool switch_confirmed; // unsaved changes were already asked about
@@ -956,6 +986,8 @@ Tab *app_open_path(App *app, const char *path);
 char *app_absolute_path(App *app, const char *path);
 void app_activate(App *app, Pane *pane, u32 tab_index);
 void app_close_tab(App *app, Pane *pane, u32 tab_index, bool force);
+// Closes a tab wherever it is, without asking; false when it is in no pane.
+bool app_close_view(App *app, Tab *t);
 void app_type_text(App *app, Str text);
 bool app_run_action(App *app, const char *name);
 // A key press through the keymap. key_char is the character the key makes with Shift on this
@@ -992,6 +1024,19 @@ void tree_release(App *app, u32 row, f32 x, f32 y, bool copy);
 bool tree_drop_folder(App *app, f32 x, f32 y, Arena *arena, Str *abs);
 // The same as the row of that folder, UINT32_MAX when it is the project's.
 bool tree_drop_row(App *app, f32 x, f32 y, u32 *row);
+// A press of the left button on a row with Cmd (Ctrl off macOS), which adds the row to the
+// selection or takes it out, or with Shift, which selects every row from the anchor to it.
+// False for a press without them, which the caller handles as a plain click.
+bool tree_click_mods(App *app, u32 row, u32 mods);
+// Drops the selection of several entries: the selection is the row `selected` again.
+void tree_unmark(App *app);
+bool tree_row_marked(App *app, u32 row);
+// The number of entries selected together; 0 when the selection is one row or none.
+u32 tree_marked_count(App *app);
+// The absolute paths of the entries selected together that still exist, in the tree's order,
+// without those inside a selected folder and without folders of the project. Returns their
+// number: 0 when the selection is one row, which files_target gives.
+u32 tree_targets(App *app, Arena *arena, Str **paths);
 const char *app_binding_for(App *app, const char *action);
 u32 app_action_count(void);
 const char *app_action_name(u32 index);
@@ -1187,6 +1232,10 @@ void git_tick(App *app);
 void git_refresh(App *app);
 void git_doc_free(OpenDoc *od);
 GitMark git_mark_at(const OpenDoc *od, u32 row);
+// The changes since the last commit, in order of their rows; none when git does not know the file.
+const GitHunk *git_hunks_of(const OpenDoc *od, usize *count);
+// The marks an editor's scroll bar shows (editor_view.c); none when it cannot scroll.
+usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max);
 bool git_hunk_here(App *app);
 typedef struct GitPeek {
     GitHunk hunk;
@@ -1554,9 +1603,47 @@ void act_file(App *app, int what, int b);
 // The file a command is about: the file tree's selection while the tree has
 // the focus, the active tab's file otherwise. False when there is none.
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root);
+
+// local_history.c: revisions of the project's files recorded at save, on a change on disk and
+// at opening; labels at moments of the project; browsing, comparing and restoring them; files
+// brought back; undo kept across restarts. Everything is under the data folder.
+enum { LOCALHIST_SHOW, LOCALHIST_DELETED, LOCALHIST_LABEL };
+void localhist_init(App *app);
+void localhist_shutdown(App *app);
+// Records the document's file as it is on disk now, on the thread pool, under a label ("Saved").
+void localhist_record(App *app, OpenDoc *od, const char *label);
+// Records a file that is about to go to the Trash, as it is now.
+void localhist_trashing(App *app, const char *abs);
+// Marks this moment of the project: a test run, a change of an agent accepted.
+void localhist_label(App *app, const char *label);
+// A document just read from disk gets back the undo kept when it was last let go, when its
+// text is still the one that was kept; a kept undo for another text is removed.
+void localhist_restore_undo(App *app, Document *doc);
+// Keeps the undo of a document that is let go, when what it holds is what is on disk.
+void localhist_doc_dropped(App *app, OpenDoc *od);
+bool localhist_enabled(App *app, const char *action);
+void act_local_history(App *app, int what, int b);
 // Puts the open project first in the list of recent folders and saves it.
 void files_recent_add(App *app);
 void files_shutdown(App *app);
+
+// large_files.c
+// A document for a file of info.size bytes that is read on the thread pool, or NULL (and
+// *load NULL) when it is small enough to be read at once. The document is empty and refuses
+// edits until large_tick has moved the text in.
+Document *large_doc_new(App *app, const char *abs, FileInfo info, DocLoad **load);
+// Sets od->large from the size and makes the text read-only when it is that large.
+void large_doc_added(App *app, OpenDoc *od, u64 bytes);
+// Starts loads (unless held), and moves the text of finished ones into their documents.
+void large_tick(App *app);
+// Whether a load is running: settling waits for it. Loads held by a test are not.
+bool large_loading(const App *app);
+// The load's place in the tab, instead of the text; false when the document is loaded.
+bool large_draw(App *app, Tab *t, RectF area);
+// What the status bar says about the active document: "loading 42%", "large file: ...".
+Str large_status(App *app, const OpenDoc *od, Arena *arena);
+// "true"/"false", and "no", "plain", "read-only" or "plain, read-only", for app_query.
+Str large_query(const OpenDoc *od, bool loading, Arena *arena);
 
 // assist.c
 void assist_init(App *app);
@@ -1589,6 +1676,8 @@ void act_lsp(App *app, int what, int b);
 // Asks for the project's symbols that match what is typed in the picker.
 void assist_project_symbols(App *app, Str query);
 void act_completion(App *app, int delta, int b);
+// Opens the person's snippets file of the active file's language, made from a template.
+void act_configure_snippets(App *app, int a, int b);
 enum {
     LSP_HOVER,
     LSP_DEFINITION,

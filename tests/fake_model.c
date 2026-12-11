@@ -7,7 +7,7 @@
 // It prints "PORT n" and serves until its stdin closes (--stay: until killed).
 // What it answers depends on what the last message of the person says:
 // "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp", "which tools",
-// "run inside", "run outside",
+// "run inside", "run outside", "show rules", "delete one", "rename one", "escape files",
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
 // "hang", "slow", "markdown". Requests are checked, and one that the real service would
 // refuse is refused here with a 400 that says why.
@@ -456,6 +456,79 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
                        str_cstr(scratch.arena, str_fmt(scratch.arena, "%s %.*s | %.*s",
                                                        failed ? "failed:" : "ran:", STR_ARG(first),
                                                        (int)MIN(rest.len, 200), rest.ptr)));
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "show rules")) {
+        // What the system prompt quotes of the project's rules: the file's name and its
+        // first line, and whether it was cut.
+        Str system = json_str(json_get(req, "system"), S(""));
+        usize at = str_find(system, S("<project_rules file=\""));
+        Str answer = S("rules: none");
+        if (at != STR_NPOS) {
+            Str rest = str_sub(system, at + 21, system.len);
+            usize quote = MIN(str_find_char(rest, '"'), rest.len);
+            Str name = str_sub(rest, 0, quote);
+            Str body = str_sub(rest, MIN(quote + 3, rest.len), rest.len);
+            Str first = str_sub(body, 0, MIN(str_find_char(body, '\n'), body.len));
+            answer = str_fmt(scratch.arena, "rules: %.*s | %.*s%s%s", STR_ARG(name),
+                             (int)MIN(first.len, 200), first.ptr,
+                             has(system, "only its beginning is quoted") ? " | cut" : "",
+                             has(system, "in plan mode") ? " | plan" : "");
+        }
+        message_start(&b);
+        text_block(&b, &index, str_cstr(scratch.arena, answer));
+        message_end(&b, "end_turn");
+    } else if (has(said, "delete one") || has(said, "rename one")) {
+        // A deletion, or a rename and then an edit under the new name.
+        bool rename = has(said, "rename one");
+        message_start(&b);
+        if (turn == 0 && rename) {
+            tool_block(&b, &index, "toolu_mv", "rename_file",
+                       "{\"path\": \"a.txt\", \"new_path\": \"moved/z.txt\"}");
+            message_end(&b, "tool_use");
+        } else if (turn == 0) {
+            tool_block(&b, &index, "toolu_rm", "delete_file", "{\"path\": \"a.txt\"}");
+            message_end(&b, "tool_use");
+        } else if (turn == 1 && rename && !failed) {
+            tool_block(&b, &index, "toolu_mv2", "edit_file",
+                       "{\"path\": \"moved/z.txt\", \"old_text\": \"line 02\\n\", \"new_text\": "
+                       "\"line 02 moved\\n\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index,
+                       str_cstr(scratch.arena,
+                                str_fmt(scratch.arena, "%s %.*s", failed ? "failed:" : "done:",
+                                        (int)MIN(result.len, 200), result.ptr)));
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "escape files")) {
+        // Deletions and renames that leave the project, or touch what is not the agent's.
+        static const char *const calls[][2] = {
+            {"delete_file", "{\"path\": \"../outside.txt\"}"},
+            {"delete_file", "{\"path\": \"link/secret.txt\"}"},
+            {"delete_file", "{\"path\": \".git/config\"}"},
+            {"delete_file", "{\"path\": \"ignored.txt\"}"},
+            {"delete_file", "{\"path\": \"sub\"}"},
+            {"delete_file", "{\"path\": \"missing.txt\"}"},
+            {"rename_file", "{\"path\": \"a.txt\", \"new_path\": \"../x.txt\"}"},
+            {"rename_file", "{\"path\": \"a.txt\", \"new_path\": \"link/x.txt\"}"},
+            {"rename_file", "{\"path\": \"a.txt\", \"new_path\": \"sub/b.txt\"}"},
+            {"rename_file", "{\"path\": \"ignored.txt\", \"new_path\": \"shown.txt\"}"},
+            {"rename_file", "{\"path\": \"a.txt\"}"},
+        };
+        message_start(&b);
+        if (turn < ARRAY_LEN(calls)) {
+            if (turn > 0 && !failed) {
+                reply_error(fd, 400, "invalid_request_error", "a forbidden change was proposed",
+                            NULL);
+                goto done;
+            }
+            char id[32];
+            snprintf(id, sizeof id, "toolu_esc%u", turn);
+            tool_block(&b, &index, id, calls[turn][0], calls[turn][1]);
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index, failed ? "all refused" : "something was changed");
             message_end(&b, "end_turn");
         }
     } else if (has(said, "bad path")) {

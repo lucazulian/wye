@@ -1,0 +1,26 @@
+# The scroll bar marks what changed since the last commit: a line changed at the
+# top, a line removed in the middle, lines added near the end; a staged change stays marked.
+project lines
+git
+open a.txt
+window 800 300
+---
+expect scrollbar.git 
+text X
+key ctrl-g
+text 10\n
+key shift-down
+key cmd-x
+key ctrl-g
+text 18\n
+key end
+text \nnew 1\nnew 2
+advance 1000
+expect scrollbar.git changed 0%, removed 27%, added 55%
+action save
+key ctrl-g
+text 1\n
+action git-stage-lines
+advance 1000
+expect scrollbar.git changed staged 0%, removed 27%, added 55%
+quit

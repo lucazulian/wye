@@ -247,6 +247,25 @@ before, and the changes to review are the difference between the two.
 Accepted changes are still only in the editor: **save the files as usual** to write them.
 Proposed changes stay when you start a new thread.
 
+The agent can also propose **deleting a file** or giving it **a new name** (which may be in
+another folder). Nothing happens on disk until you accept it, and both are reviewed with the
+other changes:
+
+- A file proposed for deletion shows in Agent Changes with all its lines in red under the
+  header `path  deleted`. Accepting it (Alt+Cmd+Y on it, or Accept All) moves the file to the
+  Trash, as Move to Trash in the file tree does, and closes its tabs, with whatever was proposed
+  in them. Rejecting it leaves the file as it is. If the agent writes the file again after
+  proposing to delete it, the deletion is taken back.
+- A new name shows as the header `old → new` over the file's first lines (or over its changed
+  parts, when the agent also edited it). Alt+Cmd+Y on a changed part accepts that part; on any
+  other line of the file it accepts the new name. Accepting moves the file on disk, making the
+  folders it needs, and its tabs follow it with their unsaved text; language servers are told,
+  as for a rename in the file tree. Rejecting keeps the name, and the edits stay to review.
+- Until you accept, the file is on disk under its old name. The agent can read and edit it
+  under either name.
+
+The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
+
 ### Actions, keys and menus
 
 | Action | Default key | Menu | What it does |
@@ -302,7 +321,7 @@ Completions are off while edit predictions are on. `"inline_completions": false`
 
 ## The agent's tools
 
-The built-in agent (Wye Agent) has five tools, and a sixth in a folder you trusted:
+The built-in agent (Wye Agent) has seven tools, and an eighth in a folder you trusted:
 
 | Tool | What it does |
 | --- | --- |
@@ -311,20 +330,48 @@ The built-in agent (Wye Agent) has five tools, and a sixth in a folder you trust
 | `search` | Search every file of the project; text or regular expression, optional globs |
 | `edit_file` | Replace an exact piece of text in a file: a proposed change |
 | `write_file` | Propose the whole text of a file, new or existing |
+| `delete_file` | Propose deleting a file (to the Trash when you accept) |
+| `rename_file` | Propose a new name or folder for a file |
 | `run_command` | Run a command with `/bin/sh` in the thread's folder; only in a trusted folder |
 
-The first five never ask for approval, because none of them changes anything on disk or runs a
-program: reading is confined to the project, and writing only makes proposed changes for you to
-review. `run_command` waits for your yes unless the thread's permission mode says otherwise, and
+The first seven never ask for approval, because none of them changes anything on disk or runs a
+program: reading is confined to the project, and writing, deleting and renaming only make
+proposed changes for you to review. `run_command` waits for your yes unless the thread's permission mode says otherwise, and
 runs confined by a sandbox where the system has one; in plan mode only the tools that read are
 offered. See [agent-threads.md](agent-threads.md#commands-permission-modes-and-plan-mode).
 
-Every path is confined to the project folder: no `..`, nothing inside `.git`, no symbolic link
-that leads outside, and no file that the project's ignore rules leave out. The agent cannot
-delete or rename files.
+Every path is confined to the project folder (the thread's worktree, for a thread in one): no
+`..`, nothing inside `.git`, no symbolic link that leads outside, and no file that the project's
+ignore rules leave out. Only files are deleted or renamed, never folders, and a new name cannot
+be that of a file that exists or go through a file.
 
 A request that fails for a passing reason is retried up to three times. One message may lead to
 at most 60 requests.
+
+### Project rules
+
+Wye Agent follows the project's rules file, the instructions a project writes for coding
+agents. Wye looks at the top of the project folder (of the worktree, for a thread in one) for
+these names, in this order, and uses the first one it finds:
+
+1. `.rules`
+2. `.cursorrules`
+3. `.windsurfrules`
+4. `.clinerules`
+5. `.github/copilot-instructions.md`
+6. `AGENT.md`
+7. `AGENTS.md`
+8. `CLAUDE.md`
+9. `GEMINI.md`
+
+The file is quoted in the agent's instructions, in plan mode too, and read again for every
+request, so an edit to it counts from the next one. The panel names it over the message box
+("Rules: AGENTS.md"). At most 64 KB of it is sent, cut at the end of a line; the agent is told
+when it was cut. A folder of that name, a link that leads out of the project, or a file that is
+not UTF-8 text is passed over. The file is text for the model to read: Wye runs nothing it says,
+and the agent is told that your requests come first. It goes to the agent's provider like the
+files the agent reads, even when the ignore rules leave it out. `"ai": {"project_rules": false}`
+turns this off. External agents read their own rules files themselves: Wye does not add them.
 
 ## MCP servers
 
@@ -399,6 +446,8 @@ server or an agent.
         // Threads, commands and modes: see agent-threads.md.
         "notify_command": ["terminal-notifier", "-message", "{title}: {event}"], // default: none
         "keep_threads": true,        // default: true
+        // Wye Agent follows the project's rules file (AGENTS.md...): true or false. Default: true.
+        "project_rules": true,
         "permission_mode": "ask",    // "ask", "auto" or "plan"; default: "ask"
         "command_network": false,    // default: false
         "command_timeout": 600,      // seconds, 1..600; default: 600
@@ -448,7 +497,7 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 ## What leaves the machine
 
 - To the provider at `base_url`: what the agent's tools read (file names, files it opens, search
-  results) and what you add to a message. For completions, the file's name and the text around
+  results), the project's rules file, and what you add to a message. For completions, the file's name and the text around
   the cursor.
 - Files that the project's ignore rules leave out, where keys and passwords tend to live, are
   not listed, read, searched or completed in by Wye.
@@ -469,8 +518,13 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   show as proposed changes until accepted. Proposed changes are kept for the run only.
 - A new file whose changes were all rejected stays open as an empty unsaved tab. The folders of
   a new file are made when its change is accepted.
-- The agent cannot delete or rename files except through a command it runs, and runs commands
-  only in a trusted folder ([agent-threads.md](agent-threads.md)).
+- The agent runs commands only in a trusted folder ([agent-threads.md](agent-threads.md)). It
+  deletes and renames only files, one at a time, never folders. A rename or deletion the person
+  makes in the file tree while one is proposed is not followed by the proposal.
+- Only one rules file is used, from the top of the folder: rules files in subfolders, and the
+  person's own rules for every project, are not read.
+- A long thread is not summarised: the whole conversation is sent with every request, and a
+  thread ends when the model's context is full.
 - Over the conversation the pointer stays an arrow, not a text cursor.
 - A queued message cannot be put into the turn under way: it waits for the turn to end, or
   stops it (Send Now). Queued messages cannot be reordered, except by sending one now.

@@ -80,8 +80,8 @@ test: debug tsan
 	ctest --test-dir build/tsan --output-on-failure -LE app
 
 fuzz: sanopt
-	@for t in utf8 rope ops converge editor regex json diff term syntax lsp preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread control http_file testresults spell; do \
+	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -130,9 +130,11 @@ smoke: debug
 # A scripted language server, so the outcome is always the same.
 SMOKE_LSP := build/smoke-lsp
 smoke-lsp: debug
-	@mkdir -p $(SMOKE_LSP)/project $(SMOKE_LSP)/config
+	@mkdir -p $(SMOKE_LSP)/project $(SMOKE_LSP)/config/snippets
 	@printf '{ "format_on_save": true, "inlay_hints": true,\n  "lsp": { "c": { "command": ["%s"] } } }\n' \
 		$(CURDIR)/build/debug/fake_lsp > $(SMOKE_LSP)/config/settings.json
+	@printf '{ "Commit": { "prefix": "comz", "body": "commit($$1);" } }\n' \
+		> $(SMOKE_LSP)/config/snippets/c.json
 	@printf 'int helper(int a);   \n\nint main(void) {\n    return helper(1);\n}\n' > $(SMOKE_LSP)/project/one.c
 	@printf 'int helper(int a) {\n    return a;\n}\n' > $(SMOKE_LSP)/project/two.c
 	WYE_CONFIG_DIR=$(CURDIR)/$(SMOKE_LSP)/config build/debug/wye --hidden --no-session \

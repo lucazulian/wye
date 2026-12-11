@@ -1,12 +1,13 @@
 // ai/tools: what the built-in agent can do in a project: list files, read
-// one, search them all, propose new text for one, and, in a folder the person
-// trusted, run a command. Headless.
+// one, search them all, propose new text for one, propose deleting or renaming
+// one, and, in a folder the person trusted, run a command. Headless.
 //
-// Nothing here writes a file: edits are proposals. Every path a model names is
-// confined to the project folder, and what a tool reads is on its way to the
-// model's provider: files that the project's ignore rules leave out (where
-// keys and passwords tend to live) are not read. A command runs in a shell in
-// the thread's folder, confined by the sandbox to writing there (platform/command.h).
+// Nothing here writes a file: edits, deletions and renames are proposals. Every
+// path a model names is confined to the project folder, and what a tool reads is
+// on its way to the model's provider: files that the project's ignore rules leave
+// out (where keys and passwords tend to live) are not read, deleted or renamed.
+// A command runs in a shell in the thread's folder, confined by the sandbox to
+// writing there (platform/command.h).
 #ifndef WYE_AI_TOOLS_H
 #define WYE_AI_TOOLS_H
 
@@ -40,6 +41,11 @@ typedef struct ToolEnv {
     // Proposes the whole new text of a file, which may not exist yet. Returns
     // NULL, or why it cannot be done.
     const char *(*propose)(void *user, const char *abs, Str text);
+    // Propose deleting a file (to the Trash), or giving it another name, which may be in
+    // another folder. Nothing changes on disk until the person accepts. NULL, or why it cannot
+    // be done. May be NULL: delete_file and rename_file are then not offered.
+    const char *(*propose_delete)(void *user, const char *abs);
+    const char *(*propose_rename)(void *user, const char *from, const char *to);
     // Texts being edited, searched instead of what is on disk. May be NULL.
     u32 (*open_texts)(void *user, Arena *arena, OpenText **out);
     // Commands. The app sets these, and may change them between calls.
@@ -48,13 +54,15 @@ typedef struct ToolEnv {
     bool unconfined; // there is no sandbox here: commands are not confined
     bool network;    // confined commands may still reach the network
     u32 timeout_ms;  // a command's time at most; 0: TOOL_COMMAND_TIMEOUT
+    bool rules;      // the project's rules file (ai/rules.h) goes into the system prompt
 } ToolEnv;
 
 // Every tool, as they are described to a model.
 const AiTool *tools_builtin(u32 *count);
 bool tools_is_builtin(Str name);
-// The tools this environment offers now: in plan mode none that changes anything, and
-// run_command only where commands are allowed. Returns how many were written to out.
+// The tools this environment offers now: in plan mode none that changes anything,
+// run_command only where commands are allowed, delete_file and rename_file only where the
+// environment can propose them. Returns how many were written to out.
 u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap);
 // Whether a call needs the person's yes first: run_command in ask mode, or with no sandbox.
 bool tool_needs_approval(const ToolEnv *env, Str name);

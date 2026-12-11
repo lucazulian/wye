@@ -14,6 +14,7 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
+#include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
 #include "base/utf8.h"
@@ -43,10 +44,13 @@
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
 
-// A file an agent changed, and its text from before.
+// A file an agent changed, and its text from before. A deletion or a new name is proposed
+// too: nothing moves on disk until it is accepted.
 typedef struct Change {
     char *path, *base;
     bool created;    // it did not exist
+    bool deleting;   // proposed for deletion: accepting it moves the file to the Trash
+    char *to;        // a new name proposed for it, absolute; NULL for none
     char thread[40]; // the id of the thread that first proposed it
 } Change;
 
@@ -263,6 +267,11 @@ struct Agent {
     ThreadCtx ctx;         // the `user` of `env`, which belongs to no thread
     char *threads_dir;     // where the project's threads are kept; NULL: they are not
     bool keep_threads;     // ai.keep_threads
+    bool project_rules;    // ai.project_rules: the rules file goes to Wye Agent
+    char rules_root[1024]; // the folder whose rules file the panel names, and when it looked
+    char rules_file[40];   // the name it found; "" for none
+    u64 rules_ns;
+    void *rules_project;   // app->project when it looked: a scan looks again
     char **notify_command; // ai.notify_command: run when a thread finishes or asks
     u32 badge;             // the count last put on the application's icon
     bool trusted;          // the person trusted the project's folder: commands may run
@@ -283,6 +292,7 @@ struct Agent {
     bool review_stale;
     bool jump; // after the next build, to the first change at or after:
     u32 jump_index, jump_row;
+    ViewHooks review_hooks; // the review's headers of deletions and new names
     Ghost ghost;
 };
 
@@ -307,8 +317,37 @@ static void wake(void *user) {
 
 // --- the project, as the tools see it ------------------------------------------------------
 
+static Change *change_for(Agent *a, const char *path) {
+    for (usize i = 0; i < a->changes.len; i++)
+        if (!strcmp(a->changes.items[i].path, path)) return &a->changes.items[i];
+    return NULL;
+}
+
+// The change whose new name is this path, if one is proposed.
+static Change *change_to(Agent *a, const char *path) {
+    for (usize i = 0; i < a->changes.len; i++)
+        if (a->changes.items[i].to && !strcmp(a->changes.items[i].to, path))
+            return &a->changes.items[i];
+    return NULL;
+}
+
+static void change_remove(Agent *a, usize index) {
+    free(a->changes.items[index].path);
+    free(a->changes.items[index].base);
+    free(a->changes.items[index].to);
+    array_remove(&a->changes, index);
+    a->review_stale = true;
+}
+
+// A file proposed under a new name is the agent's under both until the rename is accepted.
+static const char *own_name(App *app, const char *abs) {
+    Change *c = app->agent ? change_to(app->agent, abs) : NULL;
+    return c ? c->path : abs;
+}
+
 static bool open_text(void *user, const char *abs, Arena *arena, Str *out) {
-    OpenDoc *od = app_find_doc(((ThreadCtx *)user)->app, abs);
+    App *app = ((ThreadCtx *)user)->app;
+    OpenDoc *od = app_find_doc(app, own_name(app, abs));
     if (!od || od->multi || od->title) return false;
     *out = rope_to_str(buf_text(od->doc->buf), arena);
     return true;
@@ -336,19 +375,6 @@ static u32 open_texts(void *user, Arena *arena, OpenText **out) {
     }
     *out = open;
     return n;
-}
-
-static Change *change_for(Agent *a, const char *path) {
-    for (usize i = 0; i < a->changes.len; i++)
-        if (!strcmp(a->changes.items[i].path, path)) return &a->changes.items[i];
-    return NULL;
-}
-
-static void change_remove(Agent *a, usize index) {
-    free(a->changes.items[index].path);
-    free(a->changes.items[index].base);
-    array_remove(&a->changes, index);
-    a->review_stale = true;
 }
 
 // Replaces the whole text of a document as one undo step that touches only
@@ -381,40 +407,96 @@ static void show_in_background(App *app, OpenDoc *od) {
     app->active_pane = keep;
 }
 
-static const char *propose(void *user, const char *abs, Str text) {
-    ThreadCtx *ctx = user;
+// The document of a file an agent changes, opened or made, and its record, which keeps the
+// text from before the first change. NULL, and why, when it cannot be.
+static Change *change_open(ThreadCtx *ctx, const char *abs, bool may_create, OpenDoc **out,
+                           const char **why) {
     App *app = ctx->app;
     Agent *a = app->agent;
-    if (!utf8_valid(text) || memchr(text.ptr ? text.ptr : "", 0, text.len))
-        return "the new text is not valid UTF-8";
     OpenDoc *od = app_find_doc(app, abs);
     bool created = false;
+    *why = NULL;
     if (!od && os_file_info(abs).exists) {
         od = app_load_doc(app, abs);
-    } else if (!od) {
+    } else if (!od && may_create) {
         Document *doc = doc_new(1);
         doc->path = strdup(abs);
         od = app_adopt_doc(app, doc);
         od->missing = true; // not on disk until it is saved
         created = true;
+    } else if (!od) {
+        *why = "there is no such file";
+        return NULL;
     }
-    if (!od) return "this file cannot be opened as text";
-    if (od->doc->lossy || od->multi || od->title) return "this file is not UTF-8 text";
-    ArenaMark scratch = scratch_begin(NULL);
-    if (!change_for(a, abs)) {
-        Change c = {
+    if (!od)
+        *why = "this file cannot be opened as text";
+    else if (od->doc->lossy || od->multi || od->title)
+        *why = "this file is not UTF-8 text";
+    if (*why) return NULL;
+    Change *c = change_for(a, abs);
+    if (!c) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Change n = {
             strdup(abs),
             strdup(str_cstr(scratch.arena, rope_to_str(buf_text(od->doc->buf), scratch.arena))),
             created,
+            false,
+            NULL,
             {0}};
-        memcpy(c.thread, ctx->id, sizeof c.thread);
-        array_push(&a->changes, c);
+        scratch_end(scratch);
+        memcpy(n.thread, ctx->id, sizeof n.thread);
+        array_push(&a->changes, n);
+        c = &array_last(&a->changes);
     }
     show_in_background(app, od);
-    set_text(app, od, text_normalize_newlines(scratch.arena, text));
-    scratch_end(scratch);
+    *out = od;
     a->review_stale = true;
     app->dirty = true;
+    return c;
+}
+
+static const char *propose(void *user, const char *abs, Str text) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    if (!utf8_valid(text) || memchr(text.ptr ? text.ptr : "", 0, text.len))
+        return "the new text is not valid UTF-8";
+    OpenDoc *od;
+    const char *why;
+    Change *c = change_open(ctx, own_name(app, abs), true, &od, &why);
+    if (!c) return why;
+    c->deleting = false; // written again: it stays
+    ArenaMark scratch = scratch_begin(NULL);
+    set_text(app, od, text_normalize_newlines(scratch.arena, text));
+    scratch_end(scratch);
+    return NULL;
+}
+
+static const char *propose_delete(void *user, const char *abs) {
+    ThreadCtx *ctx = user;
+    OpenDoc *od;
+    const char *why;
+    Change *c = change_open(ctx, own_name(ctx->app, abs), false, &od, &why);
+    if (!c) return why;
+    if (c->deleting) return "this file is proposed for deletion already";
+    c->deleting = true;
+    free(c->to); // the new name of a file that goes is no more
+    c->to = NULL;
+    return NULL;
+}
+
+static const char *propose_rename(void *user, const char *from, const char *to) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    if (app_find_doc(app, to) || change_to(app->agent, to))
+        return "there is already a file at new_path";
+    OpenDoc *od;
+    const char *why;
+    Change *c = change_open(ctx, own_name(app, from), false, &od, &why);
+    if (!c) return why;
+    if (c->deleting) return "this file is proposed for deletion";
+    // A second rename replaces the first: the file moves once, from where it is on disk.
+    free(c->to);
+    c->to = strdup(to);
     return NULL;
 }
 
@@ -561,6 +643,8 @@ void agent_configure(App *app, const JsonValue *settings) {
     ai_config_load(&a->config, json_get(settings, "ai"));
     if (a->model[0]) snprintf(a->config.model, sizeof a->config.model, "%s", a->model);
     a->keep_threads = json_bool(json_path(settings, "ai.keep_threads"), true);
+    a->project_rules = json_bool(json_path(settings, "ai.project_rules"), true);
+    a->rules_ns = 0; // named again
     ToolMode mode = TOOL_MODE_ASK;
     if (!tool_mode_parse(json_str(json_path(settings, "ai.permission_mode"), S("ask")), &mode))
         app_set_status(app, "ai.permission_mode is \"ask\", \"auto\" or \"plan\"");
@@ -675,6 +759,7 @@ void agent_init(App *app) {
     array_push(&a->slots, (Slot){0});
     meta_new(&a->meta);
     a->keep_threads = true;
+    a->project_rules = true;
     a->command_timeout = TOOL_COMMAND_TIMEOUT;
     a->sandbox = command_sandbox_available();
     a->trusted = !app->no_project && config_is_trusted(str_from_cstr(app->root));
@@ -691,6 +776,8 @@ void agent_init(App *app) {
                        .user = &a->ctx,
                        .open_text = open_text,
                        .propose = propose,
+                       .propose_delete = propose_delete,
+                       .propose_rename = propose_rename,
                        .open_texts = open_texts};
     input_open(a);
 }
@@ -952,6 +1039,7 @@ static void env_apply(App *app, ThreadMeta *m) {
     m->env->unconfined = !a->sandbox;
     m->env->network = a->command_network;
     m->env->timeout_ms = a->command_timeout * 1000;
+    m->env->rules = a->project_rules;
 }
 
 static const MessageQueue *slot_queue(const Slot *s) {
@@ -2650,7 +2738,8 @@ static void hunks_of(const Change *c, OpenDoc *od, Arena *arena, GitHunks *out, 
     git_hunks(base, base, *text, out);
 }
 
-// Records whose file is gone, or is again as it was, are done with.
+// Records whose file is gone, or is again as it was with no deletion or new name proposed,
+// are done with.
 static void settle(App *app) {
     Agent *a = app->agent;
     for (usize i = a->changes.len; i-- > 0;) {
@@ -2663,7 +2752,7 @@ static void settle(App *app) {
                 str_eq(rope_to_str(buf_text(od->doc->buf), scratch.arena), str_from_cstr(c->base));
             scratch_end(scratch);
         }
-        if (!od || same) change_remove(a, i);
+        if (!od || (same && !c->deleting && !c->to)) change_remove(a, i);
     }
 }
 
@@ -2680,6 +2769,110 @@ static void make_folders(App *app, const char *path) {
     free(copy);
 }
 
+// The folders above a path, made where missing. The path was confined to the thread's folder
+// when it was proposed, which may be a worktree outside the project.
+static bool make_parents(const char *path) {
+    char *copy = strdup(path);
+    bool ok = true;
+    for (char *slash = strchr(copy + 1, '/'); slash && ok; slash = strchr(slash + 1, '/')) {
+        *slash = 0;
+        if (!os_file_info(copy).exists) ok = os_make_dir(copy);
+        *slash = '/';
+    }
+    free(copy);
+    return ok;
+}
+
+// Closes one tab of the document, wherever it is. False when it has none left.
+static bool close_a_tab(App *app, Pane *p, const OpenDoc *od) {
+    if (!p) return false;
+    if (p->split) return close_a_tab(app, p->a, od) || close_a_tab(app, p->b, od);
+    for (usize i = 0; i < p->tabs.len; i++)
+        if (p->tabs.items[i]->od == od) {
+            app_close_tab(app, p, (u32)i, true);
+            return true;
+        }
+    return false;
+}
+
+static Str shown_path(App *app, Arena *arena, const char *abs) {
+    return project_rel_path(app->project, app->root, arena, str_from_cstr(abs));
+}
+
+// A deletion accepted: the file to the Trash, as the file tree does, and its tabs closed with
+// what was proposed in them. One that was only proposed is not on disk: its tabs go.
+static bool delete_now(App *app, const char *path, bool created) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str name = shown_path(app, scratch.arena, path);
+    bool ok = created || !os_file_info(path).exists || platform_trash(path);
+    if (ok) {
+        OpenDoc *od = app_find_doc(app, path);
+        while (od && (close_a_tab(app, app->root_pane, od) || close_a_tab(app, app->dock, od))) {
+        }
+        app_rescan(app);
+        app_set_status(app, "moved %.*s to the Trash", STR_ARG(name));
+    } else {
+        app_set_status(app, "cannot move %.*s to the Trash", STR_ARG(name));
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+// A new name accepted: the file moves on disk, as a rename in the file tree does, and its
+// tabs, with what was proposed in them, follow it.
+static bool rename_now(App *app, const char *from, const char *to, bool created) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str name = shown_path(app, scratch.arena, to);
+    bool on_disk = !created && os_file_info(from).exists, ok = false;
+    if (os_file_info(to).exists) {
+        app_set_status(app, "cannot rename: %.*s exists", STR_ARG(name));
+    } else if (!make_parents(to)) {
+        app_set_status(app, "cannot rename: the folders of %.*s cannot be made", STR_ARG(name));
+    } else {
+        if (on_disk) lspx_will_rename(app, from, to, false);
+        if (on_disk && rename(from, to) != 0) {
+            app_set_status(app, "cannot rename: %s", strerror(errno));
+        } else {
+            if (on_disk) lspx_did_rename(app, from, to, false);
+            app_path_renamed(app, from, to);
+            app_rescan(app);
+            app_set_status(app, "renamed to %.*s", STR_ARG(name));
+            ok = true;
+        }
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
+// Accepts or rejects the deletion or the new name proposed for change `index`. A deletion
+// accepted takes the record away; the others keep it for the edits it may still have. False
+// when it could not be done.
+static bool decide_file(App *app, usize index, bool accept) {
+    Agent *a = app->agent;
+    Change *c = &a->changes.items[index];
+    a->review_stale = true;
+    if (c->deleting) {
+        if (!accept) {
+            c->deleting = false;
+            app_set_status(app, "rejected; the file stays");
+            return true;
+        }
+        if (!delete_now(app, c->path, c->created)) return false;
+        change_remove(a, index);
+        return true;
+    }
+    if (accept && !rename_now(app, c->path, c->to, c->created)) return false;
+    if (accept) {
+        free(c->path);
+        c->path = c->to;
+    } else {
+        free(c->to);
+        app_set_status(app, "rejected; the file keeps its name");
+    }
+    c->to = NULL;
+    return true;
+}
+
 static Tab *g_review;
 static void match_review(App *app, Tab *t) {
     UNUSED(app);
@@ -2692,6 +2885,42 @@ static Tab *review_tab(App *app) {
     return g_review;
 }
 
+// The header of a file proposed for deletion or a new name says so: "src/a.c  deleted",
+// "src/a.c → src/b.c". The others are the view's own.
+static bool review_header(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset,
+                          f32 y) {
+    App *app = user;
+    const MultiBuffer *m = view->od->multi;
+    if (!m || !multi_count(m)) return false;
+    Excerpt ex = multi_excerpt(m, (u32)MAX(multi_excerpt_at(m, offset), 0));
+    OpenDoc *od = ex.owner;
+    if (offset + 1 != ex.start || ex.gap != GAP_FILE || !od || !od->path) return false;
+    Change *c = change_for(app->agent, od->path);
+    if (!c || (!c->deleting && !c->to)) return false;
+    FontMetrics fm = fontset_metrics(fonts);
+    RectF area = view->area;
+    f32 right = area.x + area.w, base = y + fm.baseline;
+    gfx_rect(r, (RectF){area.x, y, area.w, fm.line_height}, g_theme.panel);
+    const char *from = c->path, *to = c->to ? c->to : "";
+    u32 skip = view->path_skip;
+    if (skip && strlen(from) > skip && from[skip - 1] == '/') from += skip;
+    if (skip && strlen(to) > skip && to[skip - 1] == '/') to += skip;
+    f32 x = draw_text(r, fonts, str_from_cstr(from), area.x + px(app, 10), base, g_theme.text,
+                      area.x, right);
+    if (c->deleting) {
+        draw_text(r, fonts, S("  deleted"), x, base, g_theme.bad, area.x, right);
+    } else {
+        x = draw_text(r, fonts, S(" \xe2\x86\x92 "), x, base, g_theme.dim, area.x, right);
+        draw_text(r, fonts, str_from_cstr(to), x, base, g_theme.good, area.x, right);
+    }
+    return true;
+}
+
+// Whether a change at (index, row) comes at or after where the review is to jump.
+static bool after_jump(const Agent *a, usize index, u32 row) {
+    return index > a->jump_index || (index == a->jump_index && row >= a->jump_row);
+}
+
 static void review_build(App *app, Tab *t) {
     Agent *a = app->agent;
     ArenaMark scratch = scratch_begin(NULL);
@@ -2699,36 +2928,66 @@ static void review_build(App *app, Tab *t) {
     OpenDoc *was = multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at);
     Buffer *was_buf = was ? was->doc->buf : NULL;
     f64 scroll = t->view.target_y;
+    a->review_hooks = (ViewHooks){.user = app, .gap_row = review_header};
+    t->view.hooks = &a->review_hooks;
     multi_clear(t->od->multi);
     u32 hunks = 0, files = 0;
+    // Where to jump: a row of a file, or the first excerpt of a file (a deletion's lines are
+    // not a place of the file the cursor can be put at).
     Buffer *jump_buf = NULL, *first_buf = NULL;
     u32 jump_row = 0, first_row = 0;
+    OpenDoc *jump_whole = NULL, *first_whole = NULL;
     for (usize i = 0; i < a->changes.len; i++) {
         Change *c = &a->changes.items[i];
         OpenDoc *od = app_find_doc(app, c->path);
         if (!od) continue;
         multi_hold(t->od, od);
+        u32 rows = rope_line_count(buf_text(od->doc->buf));
+        bool found = jump_buf || jump_whole;
+        if (c->deleting) {
+            // The whole file in red: it goes, whatever was proposed in it before.
+            // Up to its last line: not the empty one after a final line break.
+            const Rope *all = buf_text(od->doc->buf);
+            u32 last = rows - 1 - (rows > 1 && rope_line_start(all, rows - 1) == rope_len(all));
+            multi_add(t->od->multi, od->doc->buf, od, 0, last, GAP_FILE, EXCERPT_DELETED);
+            hunks++, files++;
+            if (!first_buf && !first_whole) first_whole = od;
+            if (!found && after_jump(a, i, 0)) jump_whole = od;
+            continue;
+        }
         GitHunks hs = {0};
         Str text;
         hunks_of(c, od, scratch.arena, &hs, &text);
-        u32 rows = rope_line_count(buf_text(od->doc->buf));
         // A file that is all new ends with its last line, not with the row after it.
         if (hs.len == 1 && !c->base[0]) rows = MIN(rows, hs.items[0].row + hs.items[0].count);
+        if (c->to && !hs.len) {
+            // A new name alone: the header says it, over the first lines.
+            multi_add(t->od->multi, od->doc->buf, od, 0, MIN(rows - 1, 2), GAP_FILE, EXCERPT_TEXT);
+            if (!first_buf && !first_whole) first_buf = od->doc->buf, first_row = 0;
+            if (!found && after_jump(a, i, 0)) jump_buf = od->doc->buf, jump_row = 0;
+        }
         hunks += git_add_changes(t->od->multi, od, str_from_cstr(c->base), hs.items, hs.len, rows);
-        files += hs.len > 0;
+        hunks += c->to != NULL;
+        files += hs.len > 0 || c->to;
         for (usize k = 0; k < hs.len; k++) {
             u32 row = hs.items[k].row;
-            if (!first_buf) first_buf = od->doc->buf, first_row = row;
-            if (jump_buf || i < a->jump_index || (i == a->jump_index && row < a->jump_row))
-                continue;
+            if (!first_buf && !first_whole) first_buf = od->doc->buf, first_row = row;
+            if (jump_buf || jump_whole || !after_jump(a, i, row)) continue;
             jump_buf = od->doc->buf;
             jump_row = row;
         }
         array_free(&hs);
     }
     u32 back;
-    if (a->jump && !jump_buf) jump_buf = first_buf, jump_row = first_row;
-    if (a->jump && jump_buf) {
+    if (a->jump && !jump_buf && !jump_whole)
+        jump_buf = first_buf, jump_row = first_row, jump_whole = first_whole;
+    if (a->jump && jump_whole) {
+        for (u32 k = 0; k < multi_count(t->od->multi); k++)
+            if (multi_excerpt(t->od->multi, k).owner == jump_whole) {
+                editor_set_cursor(t->ed, multi_excerpt(t->od->multi, k).start);
+                break;
+            }
+    } else if (a->jump && jump_buf) {
         const Rope *rope = buf_text(jump_buf);
         u32 offset = rope_line_start(rope, MIN(jump_row, rope_line_count(rope) - 1));
         if (multi_from_source(t->od->multi, jump_buf, offset, &back))
@@ -2763,7 +3022,8 @@ static void agent_review_open(App *app) {
     app->focus = FOCUS_EDITOR;
 }
 
-// The proposed change the cursor is in: in the review, or in the file itself.
+// The proposed change the cursor is in: in the review, or in the file itself. In a file
+// proposed for deletion that is the deletion; elsewhere a hunk, else the file's new name.
 static void resolve_here(App *app, bool accept) {
     Agent *a = app->agent;
     Tab *t = app_text_tab(app);
@@ -2772,6 +3032,17 @@ static void resolve_here(App *app, bool accept) {
     Change *c = od && od->path ? change_for(a, od->path) : NULL;
     if (!c) {
         app_set_status(app, "no proposed change here");
+        return;
+    }
+    usize index = (usize)(c - a->changes.items);
+    if (c->deleting) {
+        a->jump = true;
+        a->jump_index = (u32)index;
+        a->jump_row = 0;
+        usize before = a->changes.len;
+        decide_file(app, index, accept);
+        settle(app);
+        if (a->changes.len < before) a->jump_row = 0;
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
@@ -2784,12 +3055,18 @@ static void resolve_here(App *app, bool accept) {
     for (usize i = 0; i < hs.len && !h; i++)
         if (row >= hs.items[i].row && row < hs.items[i].row + MAX(hs.items[i].count, 1))
             h = &hs.items[i];
-    if (!h) {
+    if (!h && c->to) {
+        a->jump = true;
+        a->jump_index = (u32)index;
+        a->jump_row = 0;
+        decide_file(app, index, accept);
+        settle(app);
+    } else if (!h) {
         app_set_status(app, "no proposed change here");
     } else {
         Str base = str_from_cstr(c->base);
         a->jump = true;
-        a->jump_index = (u32)(c - a->changes.items);
+        a->jump_index = (u32)index;
         a->jump_row = h->row;
         if (accept) {
             char *next = strdup(
@@ -2797,6 +3074,7 @@ static void resolve_here(App *app, bool accept) {
             free(c->base);
             c->base = next;
             if (c->created) make_folders(app, c->path);
+            localhist_label(app, "Agent change accepted");
             app_set_status(app, "accepted; the file is saved when you save it");
         } else {
             Rope old = rope_from_str(base);
@@ -2821,18 +3099,33 @@ static void resolve_here(App *app, bool accept) {
 static void resolve_all(App *app, bool accept) {
     Agent *a = app->agent;
     settle(app);
-    u32 files = (u32)a->changes.len;
-    for (usize i = 0; i < a->changes.len; i++) {
+    u32 files = (u32)a->changes.len, failed = 0;
+    // From the last: a deletion accepted takes its record away.
+    for (usize i = a->changes.len; i-- > 0;) {
         Change *c = &a->changes.items[i];
         OpenDoc *od = app_find_doc(app, c->path);
-        if (!od) continue;
-        if (accept && c->created) make_folders(app, c->path);
-        if (!accept) set_text(app, od, str_from_cstr(c->base));
+        if (!accept) {
+            if (od) set_text(app, od, str_from_cstr(c->base));
+            change_remove(a, i);
+            continue;
+        }
+        bool deleting = c->deleting;
+        if ((c->deleting || c->to) && !decide_file(app, i, true)) {
+            failed++; // kept, to be tried again
+            continue;
+        }
+        if (deleting) continue;
+        c = &a->changes.items[i];
+        if (c->created) make_folders(app, c->path);
+        change_remove(a, i);
     }
-    while (a->changes.len) change_remove(a, a->changes.len - 1);
     a->review_stale = true;
+    if (files && accept) localhist_label(app, "Agent changes accepted");
     if (!files)
         app_set_status(app, "no proposed changes");
+    else if (failed)
+        app_set_status(app, "%u file%s could not be deleted or renamed; the rest is accepted",
+                       failed, failed == 1 ? "" : "s");
     else
         app_set_status(app,
                        accept ? "accepted the changes in %u file%s; save to write them"
@@ -3743,6 +4036,22 @@ static void count_text(char *out, usize cap, u64 n) {
         snprintf(out, cap, "%.1fM", (f64)n / 1e6);
 }
 
+// The rules file Wye Agent quotes for a thread working in `root`, or "": named again after a
+// scan of the project, and at most every two seconds otherwise, as the file may come and go.
+static const char *rules_shown(App *app, const char *root) {
+    Agent *a = app->agent;
+    if (!a->project_rules || app->no_project) return "";
+    if (strcmp(root, a->rules_root) != 0 || a->rules_project != (void *)app->project ||
+        !a->rules_ns || app->now_ns - a->rules_ns > 2000000000ull) {
+        const char *name = rules_find(root);
+        snprintf(a->rules_file, sizeof a->rules_file, "%s", name ? name : "");
+        snprintf(a->rules_root, sizeof a->rules_root, "%s", root);
+        a->rules_project = (void *)app->project;
+        a->rules_ns = MAX(app->now_ns, 1);
+    }
+    return a->rules_file;
+}
+
 // The tokens of the thread and the speed of the answers, or "" while there are none.
 static void usage_text(const Agent *a, char *out, usize cap) {
     AiUsage u = {0};
@@ -4217,6 +4526,17 @@ void agent_panel_draw(App *app, RectF area) {
                   y + m.baseline, g_theme.dim, area.x, area.x + area.w - pad);
         y -= gap;
     }
+    // Over it, the project's rules file that Wye Agent follows.
+    const char *rules =
+        a->chosen < 0 ? rules_shown(app, a->meta.root[0] ? a->meta.root : app->root) : "";
+    if (rules[0]) {
+        y -= lh;
+        char label[64];
+        snprintf(label, sizeof label, "Rules: %s", rules);
+        draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.dim,
+                  area.x, area.x + area.w - pad);
+        y -= gap;
+    }
     // A message being edited says so over the field, as the queue does.
     {
         u32 note;
@@ -4296,9 +4616,21 @@ void agent_panel_draw(App *app, RectF area) {
         button(app, a->accept_all, "Accept All", true);
         button(app, a->reject_all, "Reject All", true);
         y -= lh + px(app, 2);
-        char label[80];
-        snprintf(label, sizeof label, "Proposed changes in %u file%s", (u32)a->changes.len,
-                 a->changes.len == 1 ? "" : "s");
+        u32 deleted = 0, renamed = 0;
+        for (usize i = 0; i < a->changes.len; i++) {
+            deleted += a->changes.items[i].deleting;
+            renamed += a->changes.items[i].to != NULL;
+        }
+        // Short: the panel is often narrow.
+        char label[120], gone[24] = "", moved[24] = "";
+        if (deleted) snprintf(gone, sizeof gone, ", %u deleted", deleted);
+        if (renamed) snprintf(moved, sizeof moved, ", %u renamed", renamed);
+        if (deleted || renamed)
+            snprintf(label, sizeof label, "Proposed: %u file%s%s%s", (u32)a->changes.len,
+                     a->changes.len == 1 ? "" : "s", gone, moved);
+        else
+            snprintf(label, sizeof label, "Proposed changes in %u file%s", (u32)a->changes.len,
+                     a->changes.len == 1 ? "" : "s");
         draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.warn,
                   area.x, area.x + area.w - pad);
         y -= gap;
@@ -5089,6 +5421,10 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
             list = str_fmt(arena, "%.*s%s%.*s", STR_ARG(list), list.len ? "," : "", STR_ARG(path));
         }
         *out = list;
+    } else if (IS("agent.rules")) {
+        // The rules file Wye Agent quotes in the thread's folder; "" for none.
+        *out = str_dup(arena,
+                       str_from_cstr(rules_shown(app, s.meta.root[0] ? s.meta.root : app->root)));
     } else if (IS("agent.mode")) {
         *out = str_dup(arena, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
     } else if (IS("agent.commands")) {
@@ -5103,11 +5439,19 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         const char *root = s.meta.root[0] ? s.meta.root : app->root;
         usize n = strlen(root);
         Str list = S("");
+        // A deletion is "path (deleted)", a new name "path -> new".
         for (usize i = 0; i < a->changes.len; i++) {
             const Change *c = &a->changes.items[i];
             if (strcmp(c->thread, s.meta.id) || strncmp(c->path, root, n) || c->path[n] != '/')
                 continue;
-            list = str_fmt(arena, "%.*s%s%s", STR_ARG(list), list.len ? "," : "", c->path + n + 1);
+            const char *to =
+                c->to && !strncmp(c->to, root, n) && c->to[n] == '/' ? c->to + n + 1 : c->to;
+            list =
+                str_fmt(arena, "%.*s%s%s%s%s", STR_ARG(list), list.len ? "," : "", c->path + n + 1,
+                        c->deleting ? " (deleted)"
+                        : to        ? " -> "
+                                    : "",
+                        to ? to : "");
         }
         *out = list;
     } else if (IS("agent.queued")) {
@@ -5288,11 +5632,16 @@ bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out) {
     return true;
 }
 
-// A unified diff of one file, three lines of context around each change.
-static Str unified(Arena *arena, Str path, Str old_text, Str new_text, bool created) {
+// A unified diff of one file, three lines of context around each change. A file renamed (`to`
+// not empty) has git's two lines for it first; a file deleted goes to /dev/null.
+static Str unified(Arena *arena, Str path, Str to, Str old_text, Str new_text, bool created,
+                   bool deleted) {
+    Str moved =
+        to.len ? str_fmt(arena, "rename from %.*s\nrename to %.*s\n", STR_ARG(path), STR_ARG(to))
+               : S("");
     DiffHunks hunks = {0};
     diff_lines(old_text, new_text, &hunks);
-    if (!hunks.len) return S("");
+    if (!hunks.len) return moved;
     u32 old_n = 0, new_n = 0;
     Str *olds = NULL, *news = NULL;
     for (int side = 0; side < 2; side++) {
@@ -5313,8 +5662,10 @@ static Str unified(Arena *arena, Str path, Str old_text, Str new_text, bool crea
         else
             olds = lines, old_n = n;
     }
-    Str out = str_fmt(arena, "--- %s%.*s\n+++ b/%.*s\n", created ? "/dev/null" : "a/",
-                      created ? 0 : (int)path.len, path.ptr, STR_ARG(path));
+    Str target = to.len ? to : path;
+    Str out = str_fmt(arena, "%.*s--- %s%.*s\n+++ %s%.*s\n", STR_ARG(moved),
+                      created ? "/dev/null" : "a/", created ? 0 : (int)path.len, path.ptr,
+                      deleted ? "/dev/null" : "b/", deleted ? 0 : (int)target.len, target.ptr);
     const u32 ctx = 3;
     for (usize h = 0; h < hunks.len;) {
         // Hunks closer than twice the context go together.
@@ -5361,11 +5712,14 @@ bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out) {
         if (strcmp(c->thread, m->id) != 0) continue;
         OpenDoc *od = app_find_doc(app, c->path);
         if (!od) continue;
-        Str path = str_from_cstr(c->path);
+        Str path = str_from_cstr(c->path), to = str_from_cstr(c->to ? c->to : "");
         if (!strncmp(c->path, root, n) && c->path[n] == '/') path = str_sub(path, n + 1, path.len);
-        Str now = rope_to_str(buf_text(od->doc->buf), arena);
-        *out =
-            str_concat(arena, *out, unified(arena, path, str_from_cstr(c->base), now, c->created));
+        if (c->to && !strncmp(c->to, root, n) && c->to[n] == '/') to = str_sub(to, n + 1, to.len);
+        // A deletion removes what is on disk, whatever was proposed for it before.
+        Str now = c->deleting ? S("") : rope_to_str(buf_text(od->doc->buf), arena);
+        *out = str_concat(
+            arena, *out,
+            unified(arena, path, to, str_from_cstr(c->base), now, c->created, c->deleting));
     }
     return true;
 }

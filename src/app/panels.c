@@ -568,6 +568,7 @@ static void draw_pane_content(App *app, Pane *p) {
         review_draw(app, t, p == app->active_pane);
         return;
     }
+    if (large_draw(app, t, p->content)) return; // still loading
     if (p->header.h > 0) project_find_draw(app, p->header);
     crumbs_draw(app, p);
     t->view.lsp = t->od->lsp;
@@ -738,7 +739,8 @@ static void draw_side_dock(App *app, SideDock *d) {
             gfx_rect_styled(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight, 0,
                             MAX(1, px(app, 1)), g_theme.accent);
         bool open_file = !e->is_dir && str_eq(e->path, active_path);
-        if (row == t->selected && app->focus == FOCUS_TREE && !t->at_root)
+        if (app->focus == FOCUS_TREE &&
+            ((row == t->selected && !t->at_root) || tree_row_marked(app, row)))
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_selection);
         else if (open_file)
             gfx_rect(r, (RectF){rect.x, y, rect.w, rh}, g_theme.tree_open_file);
@@ -1335,12 +1337,21 @@ bool panels_mouse_down(App *app, const Event *ev) {
             u32 row = (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h);
             // A row waits for the button to come up: it may be on its way to another
             // folder, or to the agent panel.
-            if (row < t->rows.len && ev->button == 1) {
+            // With Cmd or Shift it changes a selection of several instead. A press on a
+            // row of such a selection keeps it, to drag all of it.
+            if (row < t->rows.len && ev->button == 1 && tree_click_mods(app, row, ev->mods)) {
+                // Done.
+            } else if (row < t->rows.len && ev->button == 1) {
+                if (!tree_row_marked(app, row)) tree_unmark(app);
                 t->selected = row;
                 t->at_root = false;
+                t->anchor = row;
                 app->tree_press = row + 1;
             } else if (row < t->rows.len) {
+                tree_unmark(app);
                 tree_activate(app, row);
+            } else {
+                tree_unmark(app);
             }
         }
         return true;

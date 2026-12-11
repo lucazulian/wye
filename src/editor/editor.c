@@ -747,17 +747,31 @@ static void select_stop(Editor *ed) {
     if (number == 0) editor_snippet_end(ed); // the last stop: nothing left to visit
 }
 
+typedef struct PlacedStop {
+    Stop stop;
+    u32 offset;
+} PlacedStop;
+
+// Stop 0, where the cursor ends, comes last.
+static int placed_cmp(const void *a_, const void *b_) {
+    const PlacedStop *a = a_, *b = b_;
+    u32 x = a->stop.number ? a->stop.number : UINT32_MAX;
+    u32 y = b->stop.number ? b->stop.number : UINT32_MAX;
+    if (x != y) return x < y ? -1 : 1;
+    return a->offset < b->offset ? -1 : a->offset > b->offset;
+}
+
 void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *sn) {
     begin_edit(ed, EDIT_OTHER);
     ArenaMark scratch = scratch_begin(NULL);
     u32 head = sel_head(editor_primary(ed));
     before = MIN(before, head);
     Str typed = read_range(ed, scratch.arena, head - before, head);
-    bool single = ed->sels.len == 1;
     u32 end_stop = (u32)sn->text.len;
     for (u32 i = 0; i < sn->count; i++)
         if (sn->stops[i].number == 0) end_stop = sn->stops[i].start;
-    u32 base = 0;
+    editor_snippet_end(ed);
+    bool stops = sn->count && sn->stops[0].number != 0;
     for (usize i = ed->sels.len; i-- > 0;) {
         SelRange r = resolve(ed, &ed->sels.items[i]);
         u32 start = r.start, end = r.end;
@@ -768,17 +782,30 @@ void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *sn) {
                    str_eq(read_range(ed, scratch.arena, start - before, start), typed)) {
             start -= before;
         }
-        base = start;
         edit_at(ed, i, start, end, sn->text, end_stop, 0);
+        // Each copy has its own stops; anchors made now follow the edits at the cursors before.
+        for (u32 k = 0; stops && k < sn->count; k++) {
+            Stop s = {sn->stops[k].number,
+                      buf_anchor_at(ed->buf, start + sn->stops[k].start, BIAS_LEFT),
+                      buf_anchor_at(ed->buf, start + sn->stops[k].end, BIAS_RIGHT)};
+            array_push(&ed->stops, s);
+        }
     }
     end_edit(ed, EDIT_OTHER);
     scratch_end(scratch);
-    editor_snippet_end(ed);
-    if (!single || !sn->count || sn->stops[0].number == 0) return;
-    for (u32 i = 0; i < sn->count; i++) {
-        Stop s = {sn->stops[i].number, buf_anchor_at(ed->buf, base + sn->stops[i].start, BIAS_LEFT),
-                  buf_anchor_at(ed->buf, base + sn->stops[i].end, BIAS_RIGHT)};
-        array_push(&ed->stops, s);
+    if (!stops) return;
+    // In visiting order, a stop's copies together, in the order of the text. One cursor's stops
+    // are in that order already, so sorting them too would change nothing.
+    if (ed->sels.len > 1) { // mutate: ignore (see above)
+        Array(PlacedStop) placed = {0};
+        for (usize i = 0; i < ed->stops.len; i++) {
+            PlacedStop p = {ed->stops.items[i],
+                            buf_anchor_offset(ed->buf, ed->stops.items[i].start)};
+            array_push(&placed, p);
+        }
+        qsort(placed.items, placed.len, sizeof(PlacedStop), placed_cmp);
+        for (usize i = 0; i < placed.len; i++) ed->stops.items[i] = placed.items[i].stop;
+        array_free(&placed); // mutate: ignore (a leak, which the tests cannot see without LSan)
     }
     ed->stop = 0;
     select_stop(ed);

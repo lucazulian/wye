@@ -110,7 +110,7 @@ jobs:
           cmake --build build/fuzz
       - name: Run
         run: |
-          for target in utf8 rope ops converge editor regex json diff term syntax lsp preview multi dap net http wasm pg sql git telemetry docker voice icons thread control http_file testresults spell; do
+          for target in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell; do
             echo "::group::fuzz_$target"
             mkdir -p corpus/$target
             build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target

@@ -127,7 +127,7 @@ wait for real time.
 
 After every command the test settles: it draws frames until nothing is pending, that is no frame
 to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
-scan of the project, no change on disk not yet looked at. The editor has 3000 frames and 20
+file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at. The editor has 3000 frames and 20
 seconds of real time to become idle; one that never does fails the test. `nosettle` before a
 command skips this once, to check a state in between. `settle` settles explicitly.
 
@@ -160,6 +160,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `disk-rename FROM TO` | Renames a file or folder |
 | `disk-touch PATH` | Gives a file a new modification time, with the same text |
 | `clipboard-image PATH` | Puts the bytes of a picture of the project on the test's clipboard, as if it had been copied |
+| `hold-loads on`, `hold-loads off` | Files large enough to be read in the background wait to start while on, so the test sees their tab loading; settling does not wait for them. Off starts them, and settling waits until they are in. Kept across `restart` |
 | `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
 
 `MODS` are words after the target: `shift`, `alt`, `cmd`, `ctrl`. `double-click` sends two
@@ -189,6 +190,7 @@ values.
 | `cursors` | Number of selections |
 | `selection` | Text of the primary selection |
 | `selections` | Every selection as `row:col-row:col`, from where it started to the cursor, comma separated |
+| `completion` | `closed`, or the labels the completion menu shows (the first 20), comma separated, the selected one marked with `*`, a snippet followed by ` (snippet)`: `*fori (snippet),for` |
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database` or `review` |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
@@ -196,6 +198,9 @@ values.
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
 | `dirty` | `true` or `false` for the active tab's document |
+| `loading` | `true` while the active tab's file is still being read in the background, else `false` |
+| `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
+| `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
 | `status` | The status bar's message |
 | `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
 | `agent.images` | The pictures drawn in the agent panel's conversation, as paths from the project, comma separated |
@@ -237,8 +242,10 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `tree.row N` | Path of row `N`, relative to the project; for folders sharing a row, the last |
 | `tree.name N` | What row `N` shows: its name, or `lib / core` for folders sharing it |
 | `tree.selected` | Path of the selected row |
+| `tree.marked` | How many entries are selected together (Cmd or Shift clicks); 0 for one row |
 | `scroll` | First display row on screen, from 1 |
 | `rows` | Display rows of the active view, soft wrap and folds included |
+| `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
