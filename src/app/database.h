@@ -1,4 +1,5 @@
-// app/database: what database.c, grid.c and console.c share, and nothing else includes.
+// app/database: what database.c, grid.c, plan_view.c and console.c share, and nothing else
+// includes.
 //
 // A data source (DbSource) has one connection of its own (its `link`), which the Database panel
 // and the table grids use, and each console has another, so that a long statement in a console
@@ -126,8 +127,32 @@ void database_output(App *app, const char *fmt, ...) WYE_PRINTF(2, 3);
 // The colour of a source, and whether its tabs say PROD.
 Color database_source_color(const DbSource *s, bool *production);
 
+// plan_view.c: a query plan, in the tab of a grid of kind GRID_PLAN.
+typedef struct PlanView PlanView;
+PlanView *plan_view_new(const char *source);
+void plan_view_free(PlanView *v);
+// An EXPLAIN is on its way; then its answer (false, and the reason shown, when it is not a
+// plan), or the server's error. The plan shown before becomes the baseline unless one is kept.
+void plan_view_running(PlanView *v);
+bool plan_view_set(PlanView *v, Str json, const char *sql);
+void plan_view_failed(PlanView *v, Str message);
+bool plan_view_waiting(const PlanView *v);
+void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused);
+void plan_view_mouse_down(App *app, PlanView *v, const Event *ev);
+void plan_view_scroll(App *app, PlanView *v, const Event *ev);
+bool plan_view_update(PlanView *v, f64 dt);
+// A GRID_MOVE motion: up and down the rows, left and right to close and open a node.
+void plan_view_move(PlanView *v, int motion);
+void plan_view_copy(PlanView *v);
+// The plan as text, the node selected and the server's JSON, in a tab.
+void plan_view_open_text(App *app, PlanView *v);
+void plan_view_toggle_compare(App *app, PlanView *v);
+void plan_view_toggle_keep(App *app, PlanView *v);
+bool plan_view_enabled(const PlanView *v, const char *action);
+Str plan_view_state_text(PlanView *v, Arena *arena);
+
 // grid.c
-typedef enum GridKind { GRID_TABLE, GRID_RESULT } GridKind;
+typedef enum GridKind { GRID_TABLE, GRID_RESULT, GRID_PLAN } GridKind;
 Grid *grid_new(App *app, GridKind kind, const char *source);
 // What a table grid shows: its schema and table, the primary key and the estimate, from the
 // node of the catalog.
@@ -136,12 +161,16 @@ void grid_set_table(Grid *g, const char *schema, const char *table, const char *
 // The first page waits until the columns of this catalog node, and so the key, are loaded.
 void grid_wait_keys(Grid *g, u64 node);
 u64 grid_id(const Grid *g);
+// The plan a GRID_PLAN grid shows; NULL for the other kinds.
+PlanView *grid_plan(Grid *g);
 Grid *grid_find(App *app, u64 id);
 const char *grid_source(const Grid *g);
 // Loads the first page of a table grid (again).
 void grid_reload(App *app, Grid *g);
 // The events of a request, in order.
 void grid_begin(Grid *g, u64 request, u64 console);
+// The same for a plan: the EXPLAIN of a console is on its way.
+void grid_plan_begin(Grid *g, u64 request, u64 console);
 void grid_columns(Grid *g, const PgColumn *columns, u32 count);
 void grid_rows(App *app, Grid *g, PgPage *page); // takes the page
 void grid_suspended(Grid *g);

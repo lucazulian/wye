@@ -627,7 +627,7 @@ target_link_libraries(wye_voice PUBLIC wye_predict)
 # tokenizer the safety rules go by. Over base and platform only.
 add_library(wye_db STATIC
   src/db/pg_proto.c src/db/pg.c src/db/db.c src/db/sql.c src/db/sources.c src/db/catalog.c
-  src/db/export.c src/db/edit.c)
+  src/db/export.c src/db/edit.c src/db/plan.c)
 target_link_libraries(wye_db PUBLIC wye_os)
 
 # Containers: where Docker listens, the Engine API, the model of the machine, the
@@ -724,6 +724,7 @@ add_executable(wye_tests
   tests/test_telemetry.c
   tests/test_tls.c
   tests/test_db.c
+  tests/test_plan.c
   tests/test_docker.c
   tests/test_voice.c
   tests/test_icons.c
@@ -766,7 +767,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell)
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell plan)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -896,7 +897,7 @@ if(WYE_BUILD_APP)
                  src/app/query.c
                  src/app/extensions.c
                  src/app/outline.c
-                 src/app/database.c src/app/grid.c src/app/console.c
+                 src/app/database.c src/app/grid.c src/app/plan_view.c src/app/console.c
                  src/app/http_client.c
                  src/app/containers.c src/app/container_detail.c
                  src/app/file_icons.c ${CMAKE_BINARY_DIR}/embedded_icons.c

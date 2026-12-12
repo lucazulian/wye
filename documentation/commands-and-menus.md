@@ -362,6 +362,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Open Worktree in New Window | `agent-open-worktree` |  |
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
+| Undo Agent Change | `agent-undo-change` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
 | Review Agent Changes | `agent-review-changes` |  |
 | Accept All Changes | `agent-accept-all` |  |
@@ -376,6 +377,8 @@ See [Agent threads](agent-threads.md).
 | Database Panel | `database-panel` | `cmd-shift-j` |
 | New Data Source… | `db-add-source` |  |
 | Run Statement | `db-run` | `cmd-enter` |
+| Explain Plan | `db-explain` | `cmd-shift-enter` |
+| Explain Analyze | `db-explain-analyze` | `cmd-alt-enter` |
 | Stop | `db-stop` | `cmd-.` |
 | Choose Data Source… | `db-choose-source` |  |
 | Choose Schema… | `db-choose-schema` |  |
@@ -392,6 +395,8 @@ See [Agent threads](agent-threads.md).
 | Set NULL | `grid-set-null` | `cmd-alt-n` (in a grid) |
 | Revert Changes | `grid-revert-changes` | `cmd-alt-z` (in a grid) |
 | Submit Changes… | `grid-submit-changes` | `cmd-enter` (in a grid) |
+| Compare Plan with Baseline | `db-plan-compare` |  |
+| Keep Plan as Baseline | `db-plan-keep-baseline` |  |
 | Output | `db-output` |  |
 
 ### Containers
@@ -528,6 +533,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
+| `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
@@ -616,6 +622,8 @@ is where the action is in the menu bar, when it is there.
 | `db-copy-name` |  |  | Copies the name of the selected object |
 | `db-copy-qualified-name` |  |  | Copies the schema-qualified name of the selected object |
 | `db-disconnect` |  | Database > Disconnect | Disconnects from the selected data source |
+| `db-explain` | `cmd-shift-enter` | Database > Explain Plan | Shows the plan of the statement at the cursor, without running it |
+| `db-explain-analyze` | `cmd-alt-enter` | Database > Explain Analyze | Runs the statement at the cursor and shows its plan with times and rows |
 | `db-history` |  | Database > History… | Shows the statements run from this console |
 | `db-new-console` |  | Database > New Query Console | Opens a SQL console for the selected data source |
 | `db-open-table` |  | Database > Open Table | Opens the selected table in a grid |
@@ -627,6 +635,8 @@ is where the action is in the menu bar, when it is there.
 | `db-panel-escape` | `escape` |  | Clears the panel's filter, or leaves the panel |
 | `db-panel-expand` | `right` |  | Expands the selected row of the Database panel |
 | `db-panel-up` | `up` |  | Moves up in the Database panel |
+| `db-plan-compare` |  | Database > Compare Plan with Baseline | Shows the query plan against its baseline, or alone |
+| `db-plan-keep-baseline` |  | Database > Keep Plan as Baseline | Keeps the query plan shown as the baseline of those that follow |
 | `db-properties` |  | Database > Properties | Shows the properties of the selected data source or object |
 | `db-refresh` |  | Database > Refresh | Reloads the selected data source's objects |
 | `db-run` | `cmd-enter`, `ctrl-enter` | Database > Run Statement | Runs the statement at the cursor |

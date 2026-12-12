@@ -71,6 +71,46 @@ Note *transcript_add(Transcript *t, NoteKind kind, Str text) {
     return &array_last(&t->notes);
 }
 
+void transcript_remove(Transcript *t, usize i) {
+    if (i >= t->notes.len) return;
+    note_free(&t->notes.items[i]); // mutate: ignore (without it, a leak no test here sees)
+    array_remove(&t->notes, i);
+    t->revision++;
+}
+
+#define CHANGE_PREFIX "change:"
+
+bool note_is_change(const Note *n) {
+    return n->kind == NOTE_INFO && !strncmp(n->id, CHANGE_PREFIX, sizeof CHANGE_PREFIX - 1);
+}
+
+bool transcript_last_change(const Transcript *t, Str *what, Str *before) {
+    if (!t->notes.len || !note_is_change(&array_last(&t->notes))) return false;
+    const Note *n = &array_last(&t->notes);
+    *what = str_from_cstr(n->id + sizeof CHANGE_PREFIX - 1);
+    *before = (Str){(const char *)n->detail.items, n->detail.len};
+    return true;
+}
+
+void transcript_change(Transcript *t, const char *what, Str before, Str now, Str text) {
+    if (!t->notes.len || str_eq(before, now)) return;
+    Str last_what, first;
+    if (transcript_last_change(t, &last_what, &first) && str_eq(last_what, str_from_cstr(what))) {
+        if (str_eq(first, now)) {
+            transcript_remove(t, t->notes.len - 1);
+            return;
+        }
+        Note *n = &array_last(&t->notes);
+        array_clear(&n->text);
+        array_append(&n->text, (const u8 *)text.ptr, text.len);
+        t->revision++;
+        return;
+    }
+    Note *n = transcript_add(t, NOTE_INFO, text);
+    snprintf(n->id, sizeof n->id, CHANGE_PREFIX "%s", what);
+    array_append(&n->detail, (const u8 *)before.ptr, before.len);
+}
+
 void transcript_append(Transcript *t, NoteKind kind, Str text) {
     if (!t->notes.len || array_last(&t->notes).kind != kind) {
         transcript_add(t, kind, text);

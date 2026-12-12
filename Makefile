@@ -28,7 +28,7 @@
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-ext  an extension brings a language and a command
-#   make smoke-db   the Database panel, a table and a SQL console against a scripted server
+#   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
@@ -81,7 +81,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell plan; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -602,6 +602,23 @@ smoke-db: debug
 		&& grep -q '^1	new@example.com	' $(DB_RUN)/edited.txt \
 		&& grep -q '^2	NULL	' $(DB_RUN)/edited.txt
 	@grep -q 'scratch> 2 rows updated$$' $(DB_RUN)/final.txt
+	@grep -q '^plan dev nodes=2 selected=1 compare=off baseline=none$$' $(DB_RUN)/plan-estimated.txt \
+		&& grep -q '^  Seq Scan on orders  cost 800.00  rows 50$$' $(DB_RUN)/plan-estimated.txt
+	@grep -q '^Sort  self 80.0 ms  total 480 ms .*\[disk\]  | was cost 950.00 (same)$$' $(DB_RUN)/plan-before.txt \
+		&& grep -q '^  Seq Scan on orders .*\[slow\]  \[estimate under x100\]  \[filter\]' $(DB_RUN)/plan-before.txt \
+		&& grep -q '^  ! The filter read 100.0k rows to keep 5000' $(DB_RUN)/plan-before.txt
+	@grep -q '^plan dev nodes=2 selected=1 compare=on baseline=previous$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q 'before 481 ms (-99%)' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^Limit .*  | new$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^  Index Scan using orders_total_idx on orders .*  | was Seq Scan on orders, self 400 ms (-99%)$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^gone: Sort$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^  Before: Seq Scan on orders, 400 ms in itself (-99%)$$' $(DB_RUN)/plan-after.txt
+	@grep -q '^plan dev nodes=2 selected=0 compare=on baseline=kept$$' $(DB_RUN)/plan-kept.txt
+	@grep -q 'dev> EXPLAIN ANALYZE SELECT \* FROM orders WHERE total > 10 ORDER BY total DESC  —  plan · ' $(DB_RUN)/final.txt \
+		&& grep -q 'dev> EXPLAIN ANALYZE UPDATE users SET email = NULL  —  refused: ANALYZE runs the statement' $(DB_RUN)/final.txt \
+		&& grep -q 'FROM Ymissing_table' $(DB_RUN)/config/consoles/dev.sql
+	@grep -q '^ModifyTable on users  self 1.00 ms' $(DB_RUN)/plan-write.txt
+	@grep -q '^in_transaction$$' $(DB_RUN)/plan-rolled-back.txt && grep -q '^f$$' $(DB_RUN)/plan-rolled-back.txt
 	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
 	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \

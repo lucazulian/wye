@@ -32,6 +32,7 @@
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
+//   plan_view.c    a query plan as a tree, with its baseline, in a grid's tab
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
@@ -2120,6 +2121,7 @@ enum {
     AGENT_CHOOSE,
     AGENT_REMOVE_ATTACHMENT,
     AGENT_OPTIONS,
+    AGENT_UNDO_CHANGE,
 };
 void act_agent(App *app, int what, int b);
 
@@ -2355,6 +2357,8 @@ bool grid_update(Tab *t, f64 dt);
 // The WHERE or ORDER BY field of a table grid while it has the keyboard, or NULL.
 Editor *grid_field(Tab *t);
 bool grid_enabled(App *app, const char *action);
+// Whether the tab is a grid that shows a query plan.
+bool grid_is_plan(const Tab *t);
 Str grid_state_text(App *app, Tab *t, Arena *arena);
 enum {
     GRID_MOVE, // a: GridMotion, b: extend the selection
@@ -2370,9 +2374,11 @@ enum {
     GRID_NEXT_FIELD,
     GRID_EXPORT, // asks for a format and a file
     GRID_EDIT_CELL,
-    GRID_SET_NULL, // the selected cells
-    GRID_REVERT,   // the changes under the selection, or all of them
-    GRID_SUBMIT,   // shows the UPDATEs, then asks
+    GRID_SET_NULL,     // the selected cells
+    GRID_REVERT,       // the changes under the selection, or all of them
+    GRID_SUBMIT,       // shows the UPDATEs, then asks
+    GRID_PLAN_COMPARE, // a plan: next to its baseline, or alone
+    GRID_PLAN_KEEP,    // a plan: it is the baseline of the plans that follow, or no more
 };
 void act_grid(App *app, int what, int b);
 // "grid-export:FORMAT:PATH": the active grid's rows to PATH (relative to the project) in FORMAT
@@ -2386,6 +2392,7 @@ enum {
     CONSOLE_HISTORY,
     CONSOLE_SOURCE,
     CONSOLE_SCHEMA,
+    CONSOLE_EXPLAIN, // b: 1 with ANALYZE, which runs the statement
 };
 void act_console(App *app, int what, int b);
 bool console_enabled(App *app, const char *action);

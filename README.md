@@ -42,7 +42,8 @@ containers are built and tested by machine, some not yet with a real counterpart
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
   against any base with comments, a debugger (Debug Adapter Protocol), PostgreSQL data sources
-  (a Database panel, table grids whose cells can be changed and submitted, SQL consoles), an
+  (a Database panel, table grids whose cells can be changed and submitted, SQL consoles, query
+  plans as a tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
   Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
@@ -143,7 +144,7 @@ make smoke-control   # a shell script drives a running Wye with `wye ctl`: a thr
 make smoke-predict   # edit predictions, with a scripted model in place of llama-server
 make smoke-voice     # dictation and spoken commands, with a scripted whisper-server and a WAV file
 make smoke-ext       # an extension brings a language, a theme and commands
-make smoke-db        # the Database panel, a table and a SQL console, against a scripted server
+make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted server
 make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
 make collab-soak     # five processes typing at each other (DURATION=seconds)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
@@ -285,7 +286,8 @@ src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/ext        WebAssembly interpreter, extension loader
-src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings
+src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings,
+               query plans (plan.c)
 src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable

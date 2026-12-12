@@ -14,7 +14,10 @@
 //   4. shows the first page of the big table as the grid asks for it (within 300 ms), then ten
 //      more pages by key, and ten pages of a console's portal;
 //   5. stops SELECT pg_sleep(30) within 1 s of the cancel, and uses the connection again;
-//   6. sees a read-only source refuse an UPDATE;
+//   6. reads the plans EXPLAIN writes: a scan of the big table with its filter, the same
+//      table by its key lined up with it, an UPDATE measured and rolled back, and a failed
+//      one that leaves no transaction open;
+//   6b. sees a read-only source refuse an UPDATE;
 //   7. sees a portal left alone closed after 60 s, its transaction with it (this waits 61 s);
 //   8. finds the password in no process's command line and in nothing the server wrote.
 //
@@ -25,6 +28,7 @@
 #include "base/secret.h"
 #include "db/catalog.h"
 #include "db/db.h"
+#include "db/plan.h"
 #include "db/sources.h"
 #include "db/sql.h"
 #include "platform/os.h"
@@ -409,6 +413,91 @@ static void check_cancel(DbConn *c) {
     check(s.rows == 1 && strchr(s.kinds, 'D'), "the connection is usable after the cancel");
 }
 
+// The first column of every row a statement answers, joined by newlines; `failed` when the
+// server refused it.
+static Str query_text(DbConn *c, Str sql, bool simple, Arena *arena, bool *failed) {
+    PgQuery q = {.sql = sql, .simple = simple};
+    db_run(c, &q);
+    Str text = S("");
+    *failed = false;
+    for (u64 end = os_now_ns() + 30000000000ull; os_now_ns() < end;) {
+        PgEvent e;
+        if (!db_poll(c, &e)) {
+            os_sleep_ms(1);
+            continue;
+        }
+        for (u32 r = 0; e.kind == PG_EV_ROWS && r < e.page->rows; r++)
+            text = text.len ? str_fmt(arena, "%.*s\n%.*s", STR_ARG(text),
+                                      STR_ARG(e.page->cells[(usize)r * e.page->cols]))
+                            : str_dup(arena, e.page->cells[(usize)r * e.page->cols]);
+        if (e.kind == PG_EV_ERROR) *failed = true;
+        bool done = e.kind == PG_EV_DONE || e.kind == PG_EV_LOST;
+        pg_event_free(&e);
+        if (done) break;
+    }
+    return text;
+}
+
+static bool explain(DbConn *c, const char *statement, bool rollback, Arena *arena, Plan *plan,
+                    bool *failed) {
+    Str sql;
+    const char *why = NULL;
+    if (!plan_explain_sql(arena, str_from_cstr(statement), true, rollback, &sql, &why))
+        return false;
+    Str json = query_text(c, sql, rollback, arena, failed);
+    Str error = S("");
+    return !*failed && plan_parse(arena, json, plan, &error);
+}
+
+static u32 node_on(const Plan *plan, const char *relation) {
+    for (u32 i = 0; i < plan->count; i++)
+        if (str_eq(plan->nodes[i].relation, str_from_cstr(relation))) return i;
+    return PLAN_NONE;
+}
+
+static void check_plans(DbConn *c) {
+    Arena *arena = arena_new(KB(64));
+    Plan scan, by_key, write;
+    bool failed;
+    bool ok = explain(c, "SELECT * FROM public.big WHERE v = 'no such value'", false, arena, &scan,
+                      &failed);
+    check(ok && scan.analyzed && scan.buffers && scan.execution_ms > 0,
+          "EXPLAIN ANALYZE of a scan of the big table is read as a plan, with times and buffers");
+    u32 big = ok ? node_on(&scan, "big") : PLAN_NONE;
+    check(big != PLAN_NONE && (scan.nodes[big].flags & PLAN_FILTER),
+          "its scan is marked: the filter removed every row it read");
+    if (ok) printf("%s", str_cstr(arena, plan_text(arena, &scan, NULL, NULL)));
+    bool ok2 = explain(c, "SELECT * FROM public.big WHERE id = 5", false, arena, &by_key, &failed);
+    u32 keyed = ok2 ? node_on(&by_key, "big") : PLAN_NONE;
+    check(keyed != PLAN_NONE && by_key.nodes[keyed].index.len > 0,
+          "the same table by its key is read through the index");
+    if (ok && ok2 && big != PLAN_NONE && keyed != PLAN_NONE) {
+        PlanDiff d;
+        plan_compare(arena, &scan, &by_key, &d);
+        check(d.before_of[keyed] == big && d.changed >= 1 &&
+                  by_key.execution_ms < scan.execution_ms,
+              "the two plans line up on the table: one node that changed, and less time");
+        printf("%s", str_cstr(arena, plan_text(arena, &by_key, &scan, &d)));
+    }
+    // A statement that writes is measured inside a transaction that is rolled back.
+    Str before = query_text(c, S("SELECT v FROM public.big WHERE id = 1"), false, arena, &failed);
+    bool ok3 = explain(c, "UPDATE public.big SET v = 'changed by explain' WHERE id = 1", true,
+                       arena, &write, &failed);
+    check(ok3 && str_eq(write.nodes[0].type, S("ModifyTable")) && write.analyzed,
+          "EXPLAIN ANALYZE of an UPDATE inside BEGIN and ROLLBACK is read as a plan");
+    Str after = query_text(c, S("SELECT v FROM public.big WHERE id = 1"), false, arena, &failed);
+    check(before.len && str_eq(before, after), "and the row is as it was");
+    // One that fails stops before the ROLLBACK: the one sent after it ends the transaction.
+    Plan none;
+    check(!explain(c, "UPDATE public.no_such_table SET v = 1", true, arena, &none, &failed) &&
+              failed,
+          "an UPDATE of a missing table fails inside its transaction");
+    query_text(c, S("ROLLBACK"), false, arena, &failed);
+    Str one = query_text(c, S("SELECT 1"), false, arena, &failed);
+    check(!failed && str_eq(one, S("1")), "and after ROLLBACK the connection runs statements");
+    arena_free(arena);
+}
+
 static void check_read_only(u16 port) {
     Seen seen;
     DbConn *c = connect_source("reader", true, NULL, "pg_check reader", port, &seen);
@@ -538,6 +627,7 @@ int main(int argc, char **argv) {
         check_catalog(c);
         check_paging(c);
         check_cancel(c);
+        check_plans(c);
         check_read_only(port);
         check_idle_portal(c, port);
         check_no_trace();

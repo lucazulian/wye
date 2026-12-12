@@ -47,7 +47,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Git](git.md) | Change marks, staging, the git panel, commits, branches, blame |
 | [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
-| [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console |
+| [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console, query plans |
 | [HTTP client](http-client.md) | Request files (`.http`, `.rest`): sending requests, variables, environments, the answer |
 | [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |
 | [Telemetry](telemetry.md) | Local metrics, the event log, crash and hang reports, the telemetry panel |

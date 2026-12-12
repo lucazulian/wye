@@ -1,4 +1,6 @@
-// A table or a query result as a grid (TAB_GRID), in an editor pane or in the dock.
+// A table or a query result as a grid (TAB_GRID), in an editor pane or in the dock. A grid of
+// kind GRID_PLAN shows a query plan instead of cells: plan_view.c draws it and answers its
+// keys, and this file only hands them over.
 //
 // Rows arrive in pages (PgPage, each in its own arena) and are never copied: a row is found by
 // its page. Only what is visible is drawn, so a grid of a hundred columns and ten thousand rows
@@ -86,6 +88,8 @@ struct Grid {
     bool dragging;
     int sort_col; // column + 1, 0 for none
     bool sort_desc;
+    // GRID_PLAN: the query plan shown in place of the cells; everything else is unused.
+    PlanView *plan;
     // Changes to cells, not yet submitted, and the submission on its way.
     DbChangeSet changes;
     u64 edit_request;
@@ -104,8 +108,14 @@ u64 grid_id(const Grid *g) {
 const char *grid_source(const Grid *g) {
     return g->source;
 }
+PlanView *grid_plan(Grid *g) {
+    return g->plan;
+}
+bool grid_is_plan(const Tab *t) {
+    return t->kind == TAB_GRID && t->grid && t->grid->plan;
+}
 bool grid_waiting(const Grid *g) {
-    return g->loading || g->counting;
+    return g->loading || g->counting || (g->plan && plan_view_waiting(g->plan));
 }
 u64 grid_request(const Grid *g) {
     return g->request;
@@ -132,6 +142,7 @@ Grid *grid_new(App *app, GridKind kind, const char *source) {
     g->max_bytes = MB(256);
     DbSource *s = database_source(app, str_from_cstr(source));
     if (s && s->cfg.max_result_bytes) g->max_bytes = s->cfg.max_result_bytes;
+    if (kind == GRID_PLAN) g->plan = plan_view_new(source);
     if (kind == GRID_TABLE)
         for (int i = 0; i < 2; i++) {
             g->field_buf[i] = buf_new(1, S(""));
@@ -177,6 +188,7 @@ void grid_free(App *app, Tab *t) {
     array_free(&g->page_start);
     for (u32 i = 0; i < g->key_count; i++) free(g->keys[i]);
     free(g->export_path);
+    plan_view_free(g->plan);
     for (int i = 0; i < 2; i++) {
         editor_free(g->field[i]);
         buf_free(g->field_buf[i]);
@@ -329,6 +341,12 @@ void grid_begin(Grid *g, u64 request, u64 console) {
     g->cur_col = g->anchor_col = 0;
 }
 
+void grid_plan_begin(Grid *g, u64 request, u64 console) {
+    g->request = request;
+    g->console = console;
+    plan_view_running(g->plan);
+}
+
 void grid_columns(Grid *g, const PgColumn *columns, u32 count) {
     // Every page of a table brings its columns again: the first ones stay.
     if (g->cols && g->col_count == count) return;
@@ -427,6 +445,7 @@ void grid_count(Grid *g, u64 count, Str error) {
 void grid_lost(Grid *g, const char *why) {
     // A submission cut off by a lost connection was rolled back by the server: the changes
     // are kept, to be submitted again.
+    if (g->plan && plan_view_waiting(g->plan)) plan_view_failed(g->plan, str_from_cstr(why));
     if (g->edit_request) snprintf(g->edit_error, sizeof g->edit_error, "%s", why);
     g->edit_request = 0;
     g->loading = g->counting = g->suspended = false;
@@ -594,6 +613,13 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     bool prod = false;
     if (database_tab_color(app, t, &stripe, &prod) && stripe.a > 0)
         gfx_rect(r, (RectF){area.x, area.y, area.w, MAX(2, px(app, 2))}, stripe);
+    if (g->plan) {
+        f32 stripe_h = MAX(2, px(app, 2));
+        plan_view_draw(app, t, g->plan,
+                       (RectF){area.x, area.y + stripe_h, area.w, MAX(area.h - stripe_h, 0)},
+                       focused);
+        return;
+    }
     RectF bar = {area.x, area.y + MAX(2, px(app, 2)), area.w, rh + px(app, 4)};
     g->toolbar = bar;
     draw_toolbar(app, g, bar);
@@ -906,6 +932,10 @@ void grid_mouse_down(App *app, Tab *t, const Event *ev) {
     Grid *g = t->grid;
     if (!g) return;
     app->dirty = true;
+    if (g->plan) {
+        plan_view_mouse_down(app, g->plan, ev);
+        return;
+    }
     f32 x = ev->x, y = ev->y;
     if (rect_contains(g->toolbar, x, y)) {
         g->field_focus = -1;
@@ -995,6 +1025,11 @@ void grid_mouse_up(App *app, Tab *t) {
 void grid_scroll(App *app, Tab *t, const Event *ev) {
     Grid *g = t->grid;
     if (!g) return;
+    if (g->plan) {
+        plan_view_scroll(app, g->plan, ev);
+        app->dirty = true;
+        return;
+    }
     bool sideways = (ev->mods & MOD_SHIFT) != 0;
     // Clamped now, not only when drawn: a gesture that went past an end would otherwise have
     // to be undone before the view moved back.
@@ -1011,6 +1046,7 @@ void grid_scroll(App *app, Tab *t, const Event *ev) {
 bool grid_update(Tab *t, f64 dt) {
     Grid *g = t->grid;
     if (!g) return false;
+    if (g->plan) return plan_view_update(g->plan, dt);
     f64 dx = g->target_x - g->scroll_x, dy = g->target_y - g->scroll_y;
     if (fabs(dx) <= 0.5 && fabs(dy) <= 0.5) {
         g->scroll_x = g->target_x;
@@ -1595,6 +1631,8 @@ void grid_edit_event(App *app, Grid *g, const PgEvent *e) {
 bool grid_enabled(App *app, const char *action) {
     Grid *g = active_grid(app);
     if (!g) return false;
+    if (g->plan) return plan_view_enabled(g->plan, action);
+    if (!strncmp(action, "db-plan-", 8)) return false;
     if (!strcmp(action, "grid-count-rows") || !strcmp(action, "grid-filter") ||
         !strcmp(action, "grid-order-by") || !strcmp(action, "grid-refresh"))
         return g->kind == GRID_TABLE;
@@ -1611,6 +1649,15 @@ void act_grid(App *app, int what, int b) {
     Grid *g = active_grid(app);
     if (!g) return;
     app->dirty = true;
+    if (g->plan) {
+        // A plan has rows but no cells: it moves, is copied and opened, and nothing else.
+        if (what == GRID_MOVE) plan_view_move(g->plan, b & 0xff);
+        if (what == GRID_COPY && b == 0) plan_view_copy(g->plan);
+        if (what == GRID_VIEW_VALUE) plan_view_open_text(app, g->plan);
+        if (what == GRID_PLAN_COMPARE) plan_view_toggle_compare(app, g->plan);
+        if (what == GRID_PLAN_KEEP) plan_view_toggle_keep(app, g->plan);
+        return;
+    }
     switch (what) {
     case GRID_MOVE: {
         if (!g->rows || !g->col_count) break;
@@ -1721,6 +1768,7 @@ Str grid_state_text(App *app, Tab *t, Arena *arena) {
     UNUSED(app);
     Grid *g = t->grid;
     if (!g) return S("");
+    if (g->plan) return plan_view_state_text(g->plan, arena);
     ByteBuf b = {0};
     char head[1200];
     snprintf(head, sizeof head, "grid %s%s%s rows=%llu%s%s%s%s%s\n", g->schema,

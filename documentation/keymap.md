@@ -646,6 +646,8 @@ context, an earlier row wins over a later one with the same key.
 | --- | --- | --- |
 | `cmd-enter` | `db-run` |  |
 | `ctrl-enter` | `db-run` |  |
+| `cmd-shift-enter` | `db-explain` |  |
+| `cmd-alt-enter` | `db-explain-analyze` |  |
 | `cmd-.` | `db-stop` |  |
 
 ### http
