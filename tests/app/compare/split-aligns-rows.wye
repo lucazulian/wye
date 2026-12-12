@@ -1,0 +1,19 @@
+# Split, the old file is at the left and the new one at the right; a side with fewer lines in
+# a change gets blank rows, so that rows face each other.
+project compare
+open new.txt
+window 1100 700
+---
+action compare-files:old.txt|new.txt
+click compare-button split
+expect compare split old.txt → new.txt +3 -2
+expect line 4 line 3 changed
+expect line 12 
+expect line 13 line 21
+expect-match compare.old ^\\nline 1\\nline 2\\nline 3\\nline 4\\n
+expect-match compare.old \\nline 19\\nline 20\\nline 21\\n
+expect-match compare.old \\nline 27\\n\\n\\nline 28\\n
+expect lines 26
+click compare-button unified
+expect compare unified old.txt → new.txt +3 -2
+quit

@@ -137,6 +137,19 @@ typedef struct GitSettings {
     char hosting_api[256];
 } GitSettings;
 
+// "compare": how two files are shown side by side or one under the other (compare-files).
+typedef enum CompareLayout {
+    COMPARE_UNIFIED, // removed lines above the added ones, in one column
+    COMPARE_SPLIT,   // the old file at the left, the new one at the right, rows aligned
+} CompareLayout;
+
+typedef struct CompareSettings {
+    u8 layout;      // CompareLayout of a new comparison
+    u32 context;    // unchanged lines shown around a change, 0..20
+    bool word_diff; // words changed inside a line
+    bool ignore_whitespace;
+} CompareSettings;
+
 // "local_history": revisions of the project's files kept apart from git, and undo kept across
 // restarts.
 typedef struct LocalHistorySettings {
@@ -324,6 +337,7 @@ typedef struct Settings {
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     ReviewSettings review;
     GitSettings git;
+    CompareSettings compare;
     TelemetrySettings telemetry;
     ContainersSettings containers;
     HttpClientSettings http_client;

@@ -2774,6 +2774,105 @@ TEST(ai_transcript_memory) {
     transcript_clear(&t);
 }
 
+static Str ai_last_text(const Transcript *t) {
+    const Note *n = &t->notes.items[t->notes.len - 1];
+    return (Str){(const char *)n->text.items, n->text.len};
+}
+
+TEST(ai_transcript_change_is_marked_where_it_happened) {
+    Transcript t = {0};
+    Str what, before;
+    // Nothing was said: nothing to mark, nothing to take back.
+    transcript_change(&t, "model", S("a"), S("b"), S("Switched to B"));
+    CHECK_EQ(t.notes.len, 0);
+    CHECK(!transcript_last_change(&t, &what, &before));
+    transcript_add(&t, NOTE_USER, S("hello"));
+    CHECK(!transcript_last_change(&t, &what, &before));
+    u64 revision = t.revision;
+    // The same value is no change.
+    transcript_change(&t, "model", S("a"), S("a"), S("Switched to A"));
+    CHECK_EQ(t.notes.len, 1);
+    CHECK_EQ(t.revision, revision);
+    transcript_change(&t, "model", S("a"), S("b"), S("Switched to B"));
+    CHECK_EQ(t.notes.len, 2);
+    CHECK(t.revision > revision);
+    CHECK(note_is_change(&t.notes.items[1]));
+    CHECK(!note_is_change(&t.notes.items[0]));
+    CHECK_EQ(t.notes.items[1].kind, NOTE_INFO);
+    CHECK_STR(ai_last_text(&t), S("Switched to B"));
+    CHECK(transcript_last_change(&t, &what, &before));
+    CHECK_STR(what, S("model"));
+    CHECK_STR(before, S("a"));
+    // Again, with nothing said since: the same mark, and still back to the first value.
+    revision = t.revision;
+    transcript_change(&t, "model", S("b"), S("c"), S("Switched to C"));
+    CHECK_EQ(t.notes.len, 2);
+    CHECK(t.revision > revision);
+    CHECK_STR(ai_last_text(&t), S("Switched to C"));
+    CHECK(transcript_last_change(&t, &what, &before));
+    CHECK_STR(before, S("a"));
+    // Another setting gets its own mark, and is the one to take back.
+    transcript_change(&t, "opt:effort", S("low"), S("high"), S("Effort: High"));
+    CHECK_EQ(t.notes.len, 3);
+    CHECK(transcript_last_change(&t, &what, &before));
+    CHECK_STR(what, S("opt:effort"));
+    CHECK_STR(before, S("low"));
+    // Back to what it was: the mark goes, and the one before can be taken back again.
+    revision = t.revision;
+    transcript_change(&t, "opt:effort", S("high"), S("low"), S("Effort: Low"));
+    CHECK_EQ(t.notes.len, 2);
+    CHECK(t.revision > revision);
+    CHECK(transcript_last_change(&t, &what, &before));
+    CHECK_STR(what, S("model"));
+    // Something said after a mark: it stays, and the next change is a new one.
+    transcript_add(&t, NOTE_USER, S("go on"));
+    CHECK(!transcript_last_change(&t, &what, &before));
+    transcript_change(&t, "model", S("c"), S("a"), S("Switched to A"));
+    CHECK_EQ(t.notes.len, 4);
+    CHECK(transcript_last_change(&t, &what, &before));
+    CHECK_STR(before, S("c"));
+    transcript_clear(&t);
+}
+
+TEST(ai_transcript_change_is_not_any_information_note) {
+    Transcript t = {0};
+    Str what, before;
+    transcript_add(&t, NOTE_USER, S("hello"));
+    Note *n = transcript_add(&t, NOTE_INFO, S("Stopped."));
+    CHECK(!note_is_change(n));
+    CHECK(!transcript_last_change(&t, &what, &before));
+    // A tool call whose id happens to start the same way is a tool call.
+    n = transcript_add(&t, NOTE_TOOL, S("Reading"));
+    snprintf(n->id, sizeof n->id, "change:model");
+    CHECK(!note_is_change(n));
+    CHECK(!transcript_last_change(&t, &what, &before));
+    n = transcript_add(&t, NOTE_INFO, S("x"));
+    snprintf(n->id, sizeof n->id, "changed");
+    CHECK(!note_is_change(n));
+    transcript_clear(&t);
+}
+
+TEST(ai_transcript_remove_keeps_the_others_in_order) {
+    Transcript t = {0};
+    transcript_add(&t, NOTE_USER, S("one"));
+    transcript_add(&t, NOTE_ASSISTANT, S("two"));
+    transcript_add(&t, NOTE_USER, S("three"));
+    u64 revision = t.revision;
+    transcript_remove(&t, 3); // not there: nothing happens
+    CHECK_EQ(t.notes.len, 3);
+    CHECK_EQ(t.revision, revision);
+    transcript_remove(&t, 1);
+    CHECK_EQ(t.notes.len, 2);
+    CHECK(t.revision > revision);
+    CHECK_STR(ai_last_text(&t), S("three"));
+    CHECK_EQ(t.notes.items[0].kind, NOTE_USER);
+    transcript_remove(&t, 1);
+    CHECK_STR(ai_last_text(&t), S("one"));
+    transcript_remove(&t, 0);
+    CHECK_EQ(t.notes.len, 0);
+    transcript_clear(&t);
+}
+
 static Str ai_written(Arena *a, const AiConfig *c) {
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);

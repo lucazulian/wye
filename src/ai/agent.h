@@ -42,6 +42,18 @@ Note *transcript_add(Transcript *t, NoteKind kind, Str text);
 // Continues the last note when it is of this kind, or starts one.
 void transcript_append(Transcript *t, NoteKind kind, Str text);
 Note *transcript_find(Transcript *t, Str id);
+// A setting of the agent the person changed (`what`: "model", "mode", "opt:ID"), marked where
+// it happened as a NOTE_INFO saying `text`. The note keeps the value from `before`, to go back
+// to. While nothing is said after it, another change of the same setting rewrites the mark
+// instead of adding one, and going back to the first value removes it. Nothing is marked in
+// a conversation that has not begun, or when `before` and `now` are the same.
+void transcript_change(Transcript *t, const char *what, Str before, Str now, Str text);
+bool note_is_change(const Note *n);
+// The change the last note marks, which can still be taken back; false when there is none.
+// `what` and `before` point into the note.
+bool transcript_last_change(const Transcript *t, Str *what, Str *before);
+// Removes note i, keeping the order of the others.
+void transcript_remove(Transcript *t, usize i);
 void transcript_clear(Transcript *t);
 // About how many bytes the transcript holds: its notes, their text and details.
 usize transcript_memory(const Transcript *t);

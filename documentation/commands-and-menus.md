@@ -44,6 +44,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
 | `review-proposal-VERB:N` | What to do with proposal `N` of the agent's thread about the review open: `accept`, `summary`, `discuss`, `dismiss`, `restore`, `copy`. See [Review with the agent](review-agent.md) |
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
+| `compare-files:OLD|NEW` | Compares the file `OLD` with the file `NEW`, in a new tab. Paths are absolute, relative to the project folder or start with `~/`, and may not contain `|`. See [Compare](compare.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
 | `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
@@ -115,6 +116,20 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Local History > Show Local History… | `local-history` |  |
 | Local History > Restore Deleted File… | `local-history-restore-deleted` |  |
 | Local History > Put Label… | `local-history-put-label` |  |
+| Compare > Compare Files… | `compare-files` |  |
+| Compare > Compare Active File with… | `compare-with-file` |  |
+| Compare > Compare with Saved | `compare-with-saved` |  |
+| Compare > Compare with Clipboard | `compare-with-clipboard` |  |
+| Compare > Select for Compare | `compare-select` |  |
+| Compare > Compare with Selected | `compare-with-selected` |  |
+| Compare > Next Change | `compare-next-change` | `f7` (in a comparison) |
+| Compare > Previous Change | `compare-previous-change` | `shift-f7` (in a comparison) |
+| Compare > Split or Unified | `compare-toggle-layout` |  |
+| Compare > Ignore Whitespace | `compare-toggle-whitespace` |  |
+| Compare > Swap Sides | `compare-swap` |  |
+| Compare > Show All Lines | `compare-show-all` |  |
+| Compare > Copy as Patch | `compare-copy-patch` |  |
+| Compare > Open File | `compare-open-file` | `alt-enter` (in a comparison) |
 | Share Project… | `collab-share-project` |  |
 | Join… | `collab-join` |  |
 | Copy Invitation | `collab-copy-invitation` |  |
@@ -391,6 +406,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Open Worktree in New Window | `agent-open-worktree` |  |
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
+| Undo Agent Change | `agent-undo-change` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
 | Talk About Review | `review-agent` |  |
 | Ask for a Review | `review-agent-review` |  |
@@ -408,6 +424,8 @@ See [Agent threads](agent-threads.md).
 | Database Panel | `database-panel` | `cmd-shift-j` |
 | New Data Source… | `db-add-source` |  |
 | Run Statement | `db-run` | `cmd-enter` |
+| Explain Plan | `db-explain` | `cmd-shift-enter` |
+| Explain Analyze | `db-explain-analyze` | `cmd-alt-enter` |
 | Stop | `db-stop` | `cmd-.` |
 | Choose Data Source… | `db-choose-source` |  |
 | Choose Schema… | `db-choose-schema` |  |
@@ -424,6 +442,8 @@ See [Agent threads](agent-threads.md).
 | Set NULL | `grid-set-null` | `cmd-alt-n` (in a grid) |
 | Revert Changes | `grid-revert-changes` | `cmd-alt-z` (in a grid) |
 | Submit Changes… | `grid-submit-changes` | `cmd-enter` (in a grid) |
+| Compare Plan with Baseline | `db-plan-compare` |  |
+| Keep Plan as Baseline | `db-plan-keep-baseline` |  |
 | Output | `db-output` |  |
 
 ### Containers
@@ -495,6 +515,7 @@ commands are about what was clicked.
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
 | A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
@@ -503,8 +524,8 @@ commands are about what was clicked.
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
-| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
+| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
 
@@ -562,6 +583,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
+| `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
@@ -587,6 +609,21 @@ is where the action is in the menu bar, when it is there.
 | `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
 | `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
 | `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
+| `compare-files` |  | File > Compare > Compare Files… | Asks for two files and compares them (see [Compare](compare.md)) |
+| `compare-with-file` |  | File > Compare > Compare Active File with… | Asks for a file and compares it with the active file |
+| `compare-with-saved` |  | File > Compare > Compare with Saved | Compares the active file with its version on disk |
+| `compare-with-clipboard` |  | File > Compare > Compare with Clipboard | Compares the text on the clipboard with the active file |
+| `compare-select` |  | File > Compare > Select for Compare | Remembers the active file, or the file selected in the tree, for Compare with Selected |
+| `compare-with-selected` |  | File > Compare > Compare with Selected | Compares the remembered file with the active file, or the file selected in the tree |
+| `compare-selected-files` |  |  | Compares the two files selected in the file tree (its menu) |
+| `compare-next-change` | `f7` (in a comparison) | File > Compare > Next Change | Goes to the next change of a comparison |
+| `compare-previous-change` | `shift-f7` (in a comparison) | File > Compare > Previous Change | Goes to the previous change |
+| `compare-toggle-layout` |  | File > Compare > Split or Unified | Switches a comparison between unified and split |
+| `compare-toggle-whitespace` |  | File > Compare > Ignore Whitespace | Compares with blanks ignored, or not |
+| `compare-swap` |  | File > Compare > Swap Sides | Swaps the old and the new side |
+| `compare-show-all` |  | File > Compare > Show All Lines | Shows every line, or folds the unchanged ones again |
+| `compare-copy-patch` |  | File > Compare > Copy as Patch | Puts the changes on the clipboard as a unified diff |
+| `compare-open-file` | `alt-enter` (in a comparison) | File > Compare > Open File | Opens the new side's file in an editor tab |
 | `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
 | `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
 | `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
@@ -651,6 +688,8 @@ is where the action is in the menu bar, when it is there.
 | `db-copy-name` |  |  | Copies the name of the selected object |
 | `db-copy-qualified-name` |  |  | Copies the schema-qualified name of the selected object |
 | `db-disconnect` |  | Database > Disconnect | Disconnects from the selected data source |
+| `db-explain` | `cmd-shift-enter` | Database > Explain Plan | Shows the plan of the statement at the cursor, without running it |
+| `db-explain-analyze` | `cmd-alt-enter` | Database > Explain Analyze | Runs the statement at the cursor and shows its plan with times and rows |
 | `db-history` |  | Database > History… | Shows the statements run from this console |
 | `db-new-console` |  | Database > New Query Console | Opens a SQL console for the selected data source |
 | `db-open-table` |  | Database > Open Table | Opens the selected table in a grid |
@@ -662,6 +701,8 @@ is where the action is in the menu bar, when it is there.
 | `db-panel-escape` | `escape` |  | Clears the panel's filter, or leaves the panel |
 | `db-panel-expand` | `right` |  | Expands the selected row of the Database panel |
 | `db-panel-up` | `up` |  | Moves up in the Database panel |
+| `db-plan-compare` |  | Database > Compare Plan with Baseline | Shows the query plan against its baseline, or alone |
+| `db-plan-keep-baseline` |  | Database > Keep Plan as Baseline | Keeps the query plan shown as the baseline of those that follow |
 | `db-properties` |  | Database > Properties | Shows the properties of the selected data source or object |
 | `db-refresh` |  | Database > Refresh | Reloads the selected data source's objects |
 | `db-run` | `cmd-enter`, `ctrl-enter` | Database > Run Statement | Runs the statement at the cursor |

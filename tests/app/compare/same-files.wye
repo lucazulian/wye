@@ -1,0 +1,9 @@
+# Two files with the same text say so.
+project compare
+open old.txt
+---
+action compare-files:old.txt|same.txt
+expect compare.changes 0
+expect status compare: The two texts are the same.
+expect lines 4
+quit

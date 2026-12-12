@@ -1,0 +1,25 @@
+# A thread with an external agent comes back with its agent's choices: after the application
+# is closed and opened again, the model under the field can be chosen before anything is said.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+expect agent.model Default
+text hello
+key enter
+expect agent.state idle
+restart
+action agent-panel
+expect agent.model Default
+action agent-choose-model
+expect picker.item 1 Default  ✓
+expect picker.item 2 Fast
+key down
+key enter
+expect picker closed
+expect agent.model Fast
+quit

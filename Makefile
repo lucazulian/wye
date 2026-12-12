@@ -18,6 +18,7 @@
 #   make smoke-tests  Go tests run from the gutter: a failure, run again, results (needs go)
 #   make smoke-git  staging, commits and branches on a temporary repository
 #   make smoke-review  a branch reviewed: files marked, a comment, the guide, an edit through it
+#   make smoke-compare  wye --diff on two files: both layouts, an edit saved, the patch copied
 #   make smoke-share  two instances editing one file over a socket
 #   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
@@ -28,7 +29,7 @@
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
 #   make smoke-ext  an extension brings a language and a command
-#   make smoke-db   the Database panel, a table and a SQL console against a scripted server
+#   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
@@ -54,7 +55,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
 
 all: debug
 
@@ -81,7 +82,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -324,6 +325,19 @@ smoke-review: debug
 	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json
 	@test "$$(ls $(REVIEW_RUN)/config/data/review/*.json | wc -l)" -eq 2
 	@grep -q '"paths":\["a.c"\]' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
+
+# Two files compared from the command line, with wye --diff: the new one edited and saved
+# through the comparison, the old one left as it was.
+smoke-compare: debug
+	$(eval COMPARE_RUN := $(CURDIR)/build/smoke-compare/$(shell date +%s))
+	@mkdir -p $(COMPARE_RUN)/config && cp -R tests/app/fixtures/compare $(COMPARE_RUN)/project
+	@cp $(COMPARE_RUN)/project/old.txt $(COMPARE_RUN)/old.orig
+	cd $(COMPARE_RUN)/project && WYE_CONFIG_DIR=$(COMPARE_RUN)/config $(CURDIR)/build/debug/wye \
+		--hidden --no-lsp --no-session --script $(CURDIR)/tests/app/compare.script \
+		--diff old.txt new.txt $(COMPARE_RUN)/project 2> $(COMPARE_RUN)/errors.txt; \
+		cat $(COMPARE_RUN)/errors.txt; test ! -s $(COMPARE_RUN)/errors.txt
+	@cmp -s $(COMPARE_RUN)/old.orig $(COMPARE_RUN)/project/old.txt
+	@grep -qx 'line 3 changed again' $(COMPARE_RUN)/project/new.txt && echo "smoke-compare: ok"
 
 # The debugger: a scripted debug adapter, so the outcome is always the same.
 smoke-debug: debug
@@ -602,6 +616,23 @@ smoke-db: debug
 		&& grep -q '^1	new@example.com	' $(DB_RUN)/edited.txt \
 		&& grep -q '^2	NULL	' $(DB_RUN)/edited.txt
 	@grep -q 'scratch> 2 rows updated$$' $(DB_RUN)/final.txt
+	@grep -q '^plan dev nodes=2 selected=1 compare=off baseline=none$$' $(DB_RUN)/plan-estimated.txt \
+		&& grep -q '^  Seq Scan on orders  cost 800.00  rows 50$$' $(DB_RUN)/plan-estimated.txt
+	@grep -q '^Sort  self 80.0 ms  total 480 ms .*\[disk\]  | was cost 950.00 (same)$$' $(DB_RUN)/plan-before.txt \
+		&& grep -q '^  Seq Scan on orders .*\[slow\]  \[estimate under x100\]  \[filter\]' $(DB_RUN)/plan-before.txt \
+		&& grep -q '^  ! The filter read 100.0k rows to keep 5000' $(DB_RUN)/plan-before.txt
+	@grep -q '^plan dev nodes=2 selected=1 compare=on baseline=previous$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q 'before 481 ms (-99%)' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^Limit .*  | new$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^  Index Scan using orders_total_idx on orders .*  | was Seq Scan on orders, self 400 ms (-99%)$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^gone: Sort$$' $(DB_RUN)/plan-after.txt \
+		&& grep -q '^  Before: Seq Scan on orders, 400 ms in itself (-99%)$$' $(DB_RUN)/plan-after.txt
+	@grep -q '^plan dev nodes=2 selected=0 compare=on baseline=kept$$' $(DB_RUN)/plan-kept.txt
+	@grep -q 'dev> EXPLAIN ANALYZE SELECT \* FROM orders WHERE total > 10 ORDER BY total DESC  —  plan · ' $(DB_RUN)/final.txt \
+		&& grep -q 'dev> EXPLAIN ANALYZE UPDATE users SET email = NULL  —  refused: ANALYZE runs the statement' $(DB_RUN)/final.txt \
+		&& grep -q 'FROM Ymissing_table' $(DB_RUN)/config/consoles/dev.sql
+	@grep -q '^ModifyTable on users  self 1.00 ms' $(DB_RUN)/plan-write.txt
+	@grep -q '^in_transaction$$' $(DB_RUN)/plan-rolled-back.txt && grep -q '^f$$' $(DB_RUN)/plan-rolled-back.txt
 	@grep -q 'FROM Xmissing_table' $(DB_RUN)/config/consoles/dev.sql
 	@grep -q '^panel top=[1-9][0-9]* selected=0$$' $(DB_RUN)/scrolled.txt
 	@! grep -rq smoke-pass $(DB_RUN)/config $(DB_RUN)/project $(DB_RUN)/*.txt \
@@ -720,7 +751,7 @@ werror:
 	cmake --build build/werror
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
-	smoke-terminal smoke-tests smoke-git smoke-review smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
+	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
 	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the

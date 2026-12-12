@@ -192,7 +192,7 @@ values.
 | `selection` | Text of the primary selection |
 | `selections` | Every selection as `row:col-row:col`, from where it started to the cursor, comma separated |
 | `completion` | `closed`, or the labels the completion menu shows (the first 20), comma separated, the selected one marked with `*`, a snippet followed by ` (snippet)`: `*fori (snippet),for` |
-| `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database` or `review` |
+| `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
 | `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers` or `container` |
@@ -207,6 +207,9 @@ values.
 | `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
 | `status` | The status bar's message |
 | `preview` | What the status bar says about the image or PDF of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown` |
+| `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
+| `compare.changes` | Number of changes of the active comparison |
+| `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |
 | `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
 | `agent.images` | The pictures drawn in the agent panel's conversation, as paths from the project, comma separated |
 | `agent.threads` | Number of open agent threads |
@@ -222,6 +225,8 @@ values.
 | `agent.queued` | Number of messages waiting |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
 | `agent.mode` | `ask`, `auto` or `plan` |
+| `agent.model` | The model named under the field: the external agent's, or Wye's own; empty while an external agent has told none |
+| `agent.undo` | The change of the agent's settings that Undo would take back, as the conversation says it; empty for none |
 | `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
 | `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
 | `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
@@ -347,6 +352,8 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `sidebar-edge` | The edge of the file tree's dock that drags |
 | `status` | The status bar |
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
+| `compare-button NAME` | A button of the active comparison's bar: `unified`, `split`, `whitespace`, `swap`, `previous` or `next` |
+| `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
 | `review PART` | A part of the review's bar: `branch`, `base`, `guide`, `diff`, `files`, `comments`, `unified`, `split`, `checks` and `submit` (of a pull request), `explain` and `agent` (the agent's buttons), `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written), the columns `older-side` and `newer-side` of the split layout, and the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |

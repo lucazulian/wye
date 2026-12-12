@@ -1,0 +1,18 @@
+# make smoke-compare: wye --diff OLD NEW opens the comparison at startup. The Makefile checks
+# the file left behind.
+expect compare unified old.txt → new.txt +3 -2
+expect compare.changes 3
+action compare-toggle-layout
+expect compare split old.txt → new.txt +3 -2
+action compare-next-change
+action compare-next-change
+action compare-toggle-layout
+expect compare unified old.txt → new.txt +3 -2
+click text 5:1
+key cmd-right
+text  again
+wait-for line 3 changed again
+key cmd-s
+action compare-copy-patch
+expect-match clipboard ^--- old.txt\n\+\+\+ new.txt\n
+quit

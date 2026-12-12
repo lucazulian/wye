@@ -69,6 +69,50 @@ action focus-next-pane
 text \nSELECT 'notice';
 key cmd-enter
 wait-db a notice from the server
+# The plan of a statement: Explain Plan sends it inside an EXPLAIN, which runs nothing. The
+# plan opens in the dock with its slowest node selected.
+text \nSELECT * FROM orders WHERE total > 10 ORDER BY total DESC;
+key cmd-shift-enter
+wait-db plan estimated  cost 950.00
+db-state @DIR@/plan-estimated.txt
+# Explain Analyze runs it: times, rows against the estimate, and what is worth pointing at.
+key cmd-alt-enter
+wait-db plan analyzed  execution 481 ms
+db-state @DIR@/plan-before.txt
+# The statement rewritten and explained again: each node next to what it was.
+text \nSELECT * FROM orders WHERE total > 10 ORDER BY total DESC LIMIT 10;
+action db-explain-analyze
+wait-db plan analyzed  execution 0.50 ms
+db-state @DIR@/plan-after.txt
+shot @DIR@/plan.bmp
+# The plan has the grid's keys: up and down the nodes, left and right to close and open one.
+# The comparison can be put away, and a plan kept as the baseline of those that follow.
+action focus-next-pane
+action grid-up
+wait-db nodes=2 selected=0
+action grid-left
+wait-db collapsed 0
+action grid-right
+action db-plan-compare
+wait-db compare=off
+action db-plan-keep-baseline
+wait-db baseline=kept
+db-state @DIR@/plan-kept.txt
+action focus-next-pane
+# ANALYZE would run a statement that writes: a read-only source refuses it, and still shows
+# its plan without running it.
+text \nUPDATE users SET email = NULL;
+action db-explain-analyze
+wait-db refused: ANALYZE runs the statement
+action db-explain
+wait-db ModifyTable on users
+# An error in the statement puts the cursor where the server says, not counting the EXPLAIN.
+text \nSELECT * FROM missing_table;
+action db-explain
+wait-db EXPLAIN SELECT * FROM missing_table  —  ERROR 42P01
+text Y
+wait-for FROM Ymissing_table
+key cmd-down
 # Completion from the catalog: the columns of the tables the statement names. The first
 # keys ask for the catalog's columns; once they are there the menu has them.
 text \nSELECT * FROM users WHERE em
@@ -112,6 +156,24 @@ key cmd-enter
 wait 200
 key enter
 wait-db UPDATE 0
+# Explain Analyze of a statement that writes asks, runs it inside a transaction and rolls it
+# back; one that fails leaves no transaction open either.
+action db-explain-analyze
+wait 200
+expect-match picker Explain Analyze runs this UPDATE on "scratch" \(production\), then rolls
+key enter
+wait-db plan scratch nodes=2
+db-state @DIR@/plan-write.txt
+text \nUPDATE missing_table SET x = 1;
+action db-explain-analyze
+wait 200
+key enter
+wait-db EXPLAIN ANALYZE UPDATE missing_table SET x = 1  —  ERROR 42P01
+key cmd-down
+text \nSELECT in_transaction;
+key cmd-enter
+wait-db in_transaction
+db-state @DIR@/plan-rolled-back.txt
 # Cells of a table on the writable source: changes are kept and drawn over the rows, shown
 # as UPDATE statements by primary key once submitted, and run when confirmed.
 action database-panel

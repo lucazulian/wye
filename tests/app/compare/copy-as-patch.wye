@@ -1,0 +1,9 @@
+# Copy as Patch puts the changes on the clipboard as a unified diff.
+project compare
+open new.txt
+---
+action compare-files:old.txt|new.txt
+action compare-copy-patch
+expect status compare: copied the changes as a unified diff
+expect-match clipboard ^--- old.txt\n\+\+\+ new.txt\n@@ -1,6 \+1,6 @@
+quit

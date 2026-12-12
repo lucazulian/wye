@@ -71,7 +71,9 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   Choosing starts a new thread. **+** next to it starts a new thread too. While the agent
   works, a button with a red square appears beside **+**: it stops the agent's turn.
 - Under the field, at the right, is the model in use. Clicking it lists the models of that agent.
-  An external agent that offers modes or other options shows them in the same row.
+  An external agent that offers modes or other options shows them in the same row. A thread
+  kept from an earlier run starts its external agent as soon as the panel shows it, so its
+  models and options can be chosen before the first message.
 - A line above the field shows what the thread used: input tokens (and how many were cached),
   output tokens, and the speed in tokens a second. For external agents it can also show the
   context used and the cost, when the agent reports them. A `~` marks an estimate.
@@ -160,6 +162,22 @@ while the window is not the active one, `"always"` every time. The sound is macO
 Your messages are in frames of the editor's background color, with a thin border; the agent's
 answers, tool lines and notes are on the panel's own background, without a frame. Each of your
 messages has a blank line more above it, so a turn starts where a frame is.
+
+### Changes of the agent's settings
+
+When you change a setting of the agent in the middle of a conversation, the conversation says
+so where it happened, in dim text between two rules: `Switched to Fast` for another model of an
+external agent, `Mode: Auto` or `Thinking on` for one of its options, `Permission mode: plan`
+for the thread's permission mode. The mark is kept with the thread and is part of what Copy
+Thread copies.
+
+While nothing was said after it, **Undo** stands beside the mark. Clicking it, or Undo Agent
+Change (`agent-undo-change`) in the Agent menu and the panel's context menu, sets the value
+back and removes the mark. Changing the same setting again before anything is said rewrites
+the mark instead of adding one, and choosing the first value again removes it.
+
+Nothing is marked in a thread where nothing was said yet. Choosing another agent, or another of
+Wye's own models, starts a new thread and marks nothing.
 
 ### Editing a message you sent
 
@@ -296,6 +314,7 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 | `agent-add-file` | | | Pick a project file to add to the next message |
 | `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
+| `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
 | `agent-review-changes` | | Panel context menu: Review Changes | Open the Agent Changes tab |
 | `agent-accept-change` | Alt+Cmd+Y (editor) | | Accept the proposed change at the cursor |
 | `agent-reject-change` | Alt+Cmd+N (editor) | | Reject the proposed change at the cursor |
@@ -529,6 +548,13 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 - A long thread is not summarised: the whole conversation is sent with every request, and a
   thread ends when the model's context is full.
 - Over the conversation the pointer stays an arrow, not a text cursor.
+- A change of the agent's settings is marked only when you make it in Wye: a model or mode the
+  external agent changes by itself is not. A change can be undone only while its mark is the
+  last thing in the conversation. When an external agent refuses a change after accepting the
+  request, the mark stays and an error follows it. An external agent that loads its own session
+  when a thread comes back tells the conversation again without the marks. The mark's drawing
+  and its Undo button under the mouse are checked by eye, not by a test; the tests use the
+  action and the menu.
 - A queued message cannot be put into the turn under way: it waits for the turn to end, or
   stops it (Send Now). Queued messages cannot be reordered, except by sending one now.
 - With an external agent, Send Now sends the message when the agent has answered that it

@@ -69,6 +69,22 @@ static const MenuDef k_bar[] = {
     {2, "Show Local History…", "local-history"},
     {2, "Restore Deleted File…", "local-history-restore-deleted"},
     {2, "Put Label…", "local-history-put-label"},
+    {1, "Compare", NULL},
+    {2, "Compare Files…", "compare-files"},
+    {2, "Compare Active File with…", "compare-with-file"},
+    {2, "Compare with Saved", "compare-with-saved"},
+    {2, "Compare with Clipboard", "compare-with-clipboard"},
+    {2, "Select for Compare", "compare-select"},
+    {2, "Compare with Selected", "compare-with-selected"},
+    {2, "-", NULL},
+    {2, "Next Change", "compare-next-change"},
+    {2, "Previous Change", "compare-previous-change"},
+    {2, "Split or Unified", "compare-toggle-layout"},
+    {2, "Ignore Whitespace", "compare-toggle-whitespace"},
+    {2, "Swap Sides", "compare-swap"},
+    {2, "Show All Lines", "compare-show-all"},
+    {2, "Copy as Patch", "compare-copy-patch"},
+    {2, "Open File", "compare-open-file"},
     {1, "-", NULL},
     {1, "Share Project…", "collab-share-project"},
     {1, "Join…", "collab-join"},
@@ -367,6 +383,7 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
+    {1, "Undo Agent Change", "agent-undo-change"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
     {1, "-", NULL},
     {1, "Talk About Review", "review-agent"},
@@ -382,6 +399,8 @@ static const MenuDef k_bar[] = {
     {1, "New Data Source…", "db-add-source"},
     {1, "-", NULL},
     {1, "Run Statement", "db-run"},
+    {1, "Explain Plan", "db-explain"},
+    {1, "Explain Analyze", "db-explain-analyze"},
     {1, "Stop", "db-stop"},
     {1, "Choose Data Source…", "db-choose-source"},
     {1, "Choose Schema…", "db-choose-schema"},
@@ -400,6 +419,9 @@ static const MenuDef k_bar[] = {
     {1, "Set NULL", "grid-set-null"},
     {1, "Revert Changes", "grid-revert-changes"},
     {1, "Submit Changes…", "grid-submit-changes"},
+    {1, "-", NULL},
+    {1, "Compare Plan with Baseline", "db-plan-compare"},
+    {1, "Keep Plan as Baseline", "db-plan-keep-baseline"},
     {1, "-", NULL},
     {1, "Output", "db-output"},
 
@@ -551,6 +573,21 @@ static const RowDef k_conflict_menu[] = {
     {"-", NULL},
 };
 
+// A comparison of two files: moving between changes, how it is shown, the new side's file.
+static const RowDef k_compare_menu[] = {
+    {"Next Change", "compare-next-change"},
+    {"Previous Change", "compare-previous-change"},
+    {"-", NULL},
+    {"Split or Unified", "compare-toggle-layout"},
+    {"Ignore Whitespace", "compare-toggle-whitespace"},
+    {"Swap Sides", "compare-swap"},
+    {"Show All Lines", "compare-show-all"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Copy as Patch", "compare-copy-patch"},
+    {"Open File", "compare-open-file"},
+};
+
 // The review of a change: about the file under the pointer, then the view.
 static const RowDef k_review_menu[] = {
     {"Comment on These Lines", "review-comment"},
@@ -593,6 +630,8 @@ static const RowDef k_review_menu[] = {
 // First in the menu of a SQL file.
 static const RowDef k_sql_menu[] = {
     {"Run Statement", "db-run"},
+    {"Explain Plan", "db-explain"},
+    {"Explain Analyze", "db-explain-analyze"},
     {"Stop", "db-stop"},
     {"Choose Data Source…", "db-choose-source"},
     {"Choose Schema…", "db-choose-schema"},
@@ -631,6 +670,18 @@ static const RowDef k_grid_menu[] = {
     {"Stop", "db-stop"},
     {"-", NULL},
     {"Pin Result", "pin-tab"},
+};
+
+// The menu of a query plan, which is a grid without cells.
+static const RowDef k_plan_menu[] = {
+    {"Copy Plan", "grid-copy"},
+    {"Open as Text", "grid-view-value"},
+    {"-", NULL},
+    {"Compare with Baseline", "db-plan-compare"},
+    {"Keep as Baseline", "db-plan-keep-baseline"},
+    {"Stop", "db-stop"},
+    {"-", NULL},
+    {"Pin Plan", "pin-tab"},
 };
 
 static const RowDef k_terminal_menu[] = {
@@ -697,6 +748,12 @@ static const RowDef k_tab_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
     {"Show Local History…", "local-history"},
     {"-", NULL},
+    {"Compare with Saved", "compare-with-saved"},
+    {"Compare with Clipboard", "compare-with-clipboard"},
+    {"Compare with…", "compare-with-file"},
+    {"Select for Compare", "compare-select"},
+    {"Compare with Selected", "compare-with-selected"},
+    {"-", NULL},
     {"Pin or Unpin Tab", "pin-tab"},
     {"Move Tab Left", "move-tab-left"},
     {"Move Tab Right", "move-tab-right"},
@@ -723,6 +780,10 @@ static const RowDef k_tree_menu[] = {
     {"View History", "git-file-history"},
     {"Show Local History…", "local-history"},
     {"Restore Deleted File…", "local-history-restore-deleted"},
+    {"-", NULL},
+    {"Select for Compare", "compare-select"},
+    {"Compare with Selected", "compare-with-selected"},
+    {"Compare Selected Files", "compare-selected-files"},
     {"-", NULL},
     {"Add Folder to Project…", "add-folder-to-project"},
     {"Remove Folder from Project", "remove-folder-from-project"},
@@ -828,17 +889,20 @@ bool menus_enabled(App *app, const char *action) {
     Editor *ed = app_focused_editor(app);
     if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
     // The later phases answer for their own actions.
-    static const char *const console_actions[] = {"db-run", "db-stop", "db-history",
-                                                  "db-choose-source", "db-choose-schema"};
+    static const char *const console_actions[] = {
+        "db-run",           "db-stop",          "db-history",        "db-explain",
+        "db-choose-source", "db-choose-schema", "db-explain-analyze"};
     if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
         return console_enabled(app, action);
-    if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "grid-", 5) || !strncmp(action, "db-plan-", 8))
+        return grid_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
     if (!strncmp(action, "review-agent", 12) || !strcmp(action, "review-explain") ||
         !strcmp(action, "review-ask") || str_ends_with(str_from_cstr(action), S("-proposal")))
         return review_agent_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
+    if (!strncmp(action, "compare-", 8)) return compare_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
         !strcmp(action, "debug-at-cursor"))
         return tests_enabled(app, action);
@@ -1417,12 +1481,29 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_image_menu, ARRAY_LEN(k_image_menu));
         return;
     }
+    if (t->kind == TAB_GRID && grid_is_plan(t)) {
+        ctx_open(app, x, y, k_plan_menu, ARRAY_LEN(k_plan_menu));
+        return;
+    }
     if (t->kind == TAB_GRID) {
         ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
         return;
     }
     if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
         containers_context(app, t, ev);
+        return;
+    }
+    if (compare_is(t)) {
+        if (rect_contains(t->view.area, x, y)) {
+            u32 at = eview_hit(&t->view, x, y);
+            SelRange sel = editor_primary(t->ed);
+            if (!(sel.end > sel.start && at >= sel.start && at <= sel.end))
+                editor_set_cursor(t->ed, at);
+            app->focus = FOCUS_EDITOR;
+        } else if (compare_editor(app)) {
+            app->focus = FOCUS_COMPARE; // Copy takes the old column's selection
+        }
+        ctx_open(app, x, y, k_compare_menu, ARRAY_LEN(k_compare_menu));
         return;
     }
     if (review_is(t)) {

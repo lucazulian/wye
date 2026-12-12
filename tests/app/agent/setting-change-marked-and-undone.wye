@@ -1,0 +1,57 @@
+# A setting of the agent changed in the middle of a conversation is marked there, with Undo
+# beside it while nothing was said since. Changing it again rewrites the mark; going back to
+# what it was, or Undo, removes it and puts the setting back.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+# nothing was said yet: nothing to mark
+action agent-toggle-plan-mode
+expect agent.mode plan
+expect agent.undo
+action agent-toggle-plan-mode
+text hello
+key enter
+expect agent.state idle
+# the model
+action agent-choose-model
+key down
+key enter
+expect agent.model Fast
+expect agent.undo Switched to Fast
+expect-match agent.transcript Switched to Fast
+action agent-undo-change
+expect agent.model Default
+expect agent.undo
+# an option of the agent: changed twice, one mark; back to the first value, none
+action agent-options
+key enter
+key down
+key enter
+expect agent.undo Mode: Auto
+action agent-options
+key enter
+key enter
+expect agent.undo
+# Wye's permission mode, undone from the menu
+action agent-toggle-plan-mode
+expect agent.undo Permission mode: plan
+menu Agent > Undo Agent Change
+expect agent.mode ask
+expect agent.undo
+action agent-undo-change
+expect status no change of the agent to undo
+# once something is said after it, a change stays in the conversation
+action agent-choose-model
+key down
+key enter
+text again
+key enter
+expect agent.state idle
+expect agent.undo
+expect-match agent.transcript Switched to Fast
+expect agent.model Fast
+quit

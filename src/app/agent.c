@@ -74,6 +74,7 @@ typedef struct Row {
     // transcript's: `offset` counts in what the note's rows show, a byte more
     // for each row before.
     bool rich;
+    bool change;      // the mark of a changed setting: centred between two rules
     u8 md_kind, join; // MdRowKind, MdRowJoin
     u32 pad;          // bytes of indentation at its start
     const MdCellRun *runs;
@@ -260,6 +261,7 @@ struct Agent {
     u32 box_notes[BOXES_SHOWN], boxes_shown;
     RectF edit_button;
     u32 edit_note;
+    RectF undo_button; // beside the last change of the agent's settings, while it can go back
     u32 option_shown;
     int hovered; // the control under the pointer, to light it up
     // The threads. The one shown lives in the fields above; slots[current] is
@@ -1425,10 +1427,23 @@ static void delete_answered(App *app, const PickItem *item, Str text) {
 
 // --- permission modes ----------------------------------------------------------------------------
 
+// A setting of the agent changed by the person is marked in the conversation, where it
+// happened; see transcript_change.
+static void mark_change(App *app, const char *what, const char *before, const char *now,
+                        const char *text) {
+    Transcript *t = transcript(app->agent);
+    if (t)
+        transcript_change(t, what, str_from_cstr(before), str_from_cstr(now), str_from_cstr(text));
+}
+
 static void mode_set(App *app, ToolMode mode) {
     Agent *a = app->agent;
+    ToolMode before = thread_mode(app, &a->meta);
     snprintf(a->meta.mode, sizeof a->meta.mode, "%s", tool_mode_name(mode));
     env_apply(app, &a->meta);
+    char text[64];
+    snprintf(text, sizeof text, "Permission mode: %s", tool_mode_name(mode));
+    mark_change(app, "mode", tool_mode_name(before), tool_mode_name(mode), text);
     app_set_status(app, "%s",
                    mode == TOOL_MODE_PLAN
                        ? "plan mode: the agent reads and answers with a plan; it changes nothing"
@@ -2491,26 +2506,94 @@ static void add_selection(App *app) {
 
 // --- the model or agent to talk to ---------------------------------------------------------------
 
+static int toggle_on(const AcpOption *o);
+
+// Another value for one of the agent's own options, marked in the conversation.
+static void set_option(App *app, u32 which, u32 k) {
+    Agent *a = app->agent;
+    u32 count = 0;
+    const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+    if (!opts || which >= count || k >= opts[which].choices.count) return;
+    const AcpOption *o = &opts[which];
+    i32 was = o->choices.current;
+    if (!acp_set_option(a->acp, o->id, o->choices.items[k].value)) {
+        app_set_status(app, "%s cannot change that now", agent_name(a));
+        return;
+    }
+    if (was < 0 || (u32)was >= o->choices.count) return;
+    char what[80], text[200];
+    snprintf(what, sizeof what, "opt:%s", o->id);
+    int on = toggle_on(o);
+    if (on >= 0)
+        snprintf(text, sizeof text, "%s %s", o->name, (int)k == on ? "on" : "off");
+    else
+        snprintf(text, sizeof text, "%s: %s", o->name, o->choices.items[k].name);
+    mark_change(app, what, o->choices.items[was].value, o->choices.items[k].value, text);
+}
+
+// Another model of the agent in use: the agent keeps the conversation.
+static void set_model(App *app, u32 k) {
+    Agent *a = app->agent;
+    const AcpModels *m = a->acp ? acp_models(a->acp) : NULL;
+    if (!m || k >= m->count || (i32)k == m->current) return;
+    i32 was = m->current;
+    if (!acp_set_model(a->acp, m->items[k].value)) {
+        app_set_status(app, "%s cannot change its model now", agent_name(a));
+        return;
+    }
+    app_set_status(app, "%s will use %s", agent_name(a), m->items[k].name);
+    if (was < 0 || (u32)was >= m->count) return;
+    char text[200];
+    snprintf(text, sizeof text, "Switched to %s", m->items[k].name);
+    mark_change(app, "model", m->items[was].value, m->items[k].value, text);
+}
+
+// Takes back the last change of the agent's settings, while nothing was said after it:
+// the setting goes back to what it was and the mark leaves the conversation.
+static void undo_change(App *app) {
+    Agent *a = app->agent;
+    const Transcript *t = transcript(a);
+    Str what_str, before_str;
+    if (!t || !transcript_last_change(t, &what_str, &before_str)) {
+        app_set_status(app, "no change of the agent to undo");
+        return;
+    }
+    // Copies: the note goes away with the change.
+    char what[80], before[128];
+    snprintf(what, sizeof what, "%.*s", STR_ARG(what_str));
+    snprintf(before, sizeof before, "%.*s", STR_ARG(before_str));
+    ToolMode mode;
+    if (!strcmp(what, "mode")) {
+        if (tool_mode_parse(str_from_cstr(before), &mode)) mode_set(app, mode);
+    } else if (!strcmp(what, "model")) {
+        const AcpModels *m = a->acp ? acp_models(a->acp) : NULL;
+        for (u32 k = 0; m && k < m->count; k++)
+            if (!strcmp(m->items[k].value, before)) set_model(app, k);
+    } else if (!strncmp(what, "opt:", 4)) {
+        u32 count = 0;
+        const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
+        for (u32 i = 0; i < count; i++) {
+            if (strcmp(opts[i].id, what + 4) != 0) continue;
+            for (u32 k = 0; k < opts[i].choices.count; k++)
+                if (!strcmp(opts[i].choices.items[k].value, before)) set_option(app, i, k);
+        }
+    }
+    // Still there: the agent no longer offers what it had.
+    t = transcript(a);
+    Str still;
+    if (t && transcript_last_change(t, &still, &before_str) && str_eq(still, str_from_cstr(what)))
+        app_set_status(app, "%s cannot go back to that now", agent_name(a));
+}
+
 static void chosen(App *app, const PickItem *item, Str text) {
     Agent *a = app->agent;
     text = str_trim(text);
     if (item->label[0] && item->ref >= 3000) {
-        u32 count, which = (u32)(item->ref - 3000) / 100, k = (u32)(item->ref - 3000) % 100;
-        const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
-        if (!opts || which >= count || k >= opts[which].choices.count) return;
-        if (!acp_set_option(a->acp, opts[which].id, opts[which].choices.items[k].value))
-            app_set_status(app, "%s cannot change that now", agent_name(a));
+        set_option(app, (u32)(item->ref - 3000) / 100, (u32)(item->ref - 3000) % 100);
         return;
     }
     if (item->label[0] && item->ref >= 2000) {
-        // Another model of the agent in use: the agent keeps the conversation.
-        const AcpModels *m = a->acp ? acp_models(a->acp) : NULL;
-        u32 k = (u32)(item->ref - 2000);
-        if (!m || k >= m->count || (i32)k == m->current) return;
-        if (acp_set_model(a->acp, m->items[k].value))
-            app_set_status(app, "%s will use %s", agent_name(a), m->items[k].name);
-        else
-            app_set_status(app, "%s cannot change its model now", agent_name(a));
+        set_model(app, (u32)(item->ref - 2000));
         return;
     }
     int external = item->label[0] && item->ref >= 1000 ? (int)item->ref - 1000 : -1;
@@ -2561,8 +2644,6 @@ static void choose_option(App *app, u32 which) {
 
 // One of the agent's own options is used: "on" and "off" flip at once, and
 // the others open their list.
-static int toggle_on(const AcpOption *o);
-
 static void use_option(App *app, u32 which) {
     Agent *a = app->agent;
     u32 count = 0;
@@ -2574,9 +2655,7 @@ static void use_option(App *app, u32 which) {
         choose_option(app, which);
         return;
     }
-    u32 to = o->choices.current == on ? 1 - (u32)on : (u32)on;
-    if (!acp_set_option(a->acp, o->id, o->choices.items[to].value))
-        app_set_status(app, "%s cannot change that now", agent_name(a));
+    set_option(app, which, o->choices.current == on ? 1 - (u32)on : (u32)on);
 }
 
 static void option_picked(App *app, const PickItem *item, Str text) {
@@ -3391,7 +3470,10 @@ void agent_tick(App *app) {
     for (u32 i = 0; i < a->server_count; i++) mcp_poll(a->servers[i]);
     if (a->thread) ai_agent_poll(a->thread);
     // Not while its worktree is being made: it would start in the project's folder.
-    if (a->chosen >= 0 && !a->acp && !a->meta.making && a->externals.items[a->chosen].installer) {
+    // A thread kept from an earlier run starts its agent when it is shown, not at its
+    // first message: the models and options to choose from are the agent's to tell.
+    if (a->chosen >= 0 && !a->acp && !a->meta.making &&
+        (a->externals.items[a->chosen].installer || app_side_shown(app, SIDE_AGENT))) {
         char before[96];
         snprintf(before, sizeof before, "%s", a->externals.items[a->chosen].progress);
         start_external(app);
@@ -3734,6 +3816,12 @@ static void layout_rows(App *app, u32 cols) {
         Row blank = {.blank = true, .note = NO_NOTE};
         if (i && !(tool && t->notes.items[i - 1].kind == NOTE_TOOL)) array_push(&a->rows, blank);
         if (user) array_push(&a->rows, blank);
+        if (note_is_change(n)) {
+            usize from = a->rows.len;
+            wrap(a, text, cols, NOTE_INFO, 0, (u32)i);
+            for (usize k = from; k < a->rows.len; k++) a->rows.items[k].change = true;
+            continue;
+        }
         u32 width = tool && cols > 6 ? cols - 3 : user && cols > 10 ? cols - 2 : cols;
         // Everything is read as Markdown, the person's messages too; under a
         // call, what it produced and the changes it made.
@@ -3796,6 +3884,25 @@ static u32 offset_in_row(App *app, Str text, f32 dx) {
     return (u32)at;
 }
 
+static f32 flat_width(App *app, const char *label, bool dropdown);
+
+// Whether a row is the mark of a change that can still be taken back: Undo is beside it.
+static bool change_undoable(Agent *a, const Row *row) {
+    const Transcript *t = transcript(a);
+    return row->change && row->first && t && (usize)row->note + 1 == t->notes.len;
+}
+
+// Where the text of a change's mark starts: it stands in the middle of the conversation's
+// width, with Undo after it while it can be taken back.
+static f32 change_left(App *app, const Row *row, f32 *width) {
+    Agent *a = app->agent;
+    f32 w = text_width(app->fonts, row_text(a, row));
+    if (change_undoable(a, row)) w += px(app, 6) + flat_width(app, "Undo", false);
+    f32 room = a->list.x + a->list.w - (a->rows_x - a->list.x) - a->rows_x;
+    if (width) *width = w;
+    return a->rows_x + roundf(MAX((room - w) * 0.5f, 0));
+}
+
 // The place in the conversation under (x, y). With `near`, a point off the text
 // gives the closest place, as a drag wants; without, false.
 static bool point_at(App *app, f32 x, f32 y, bool near, TranscriptPoint *out) {
@@ -3826,9 +3933,10 @@ static bool point_at(App *app, f32 x, f32 y, bool near, TranscriptPoint *out) {
         }
         return false;
     }
-    f32 left = a->rows_x + (row->kind == NOTE_TOOL   ? a->rows_indent
-                            : row->kind == NOTE_USER ? a->user_indent
-                                                     : 0);
+    f32 left = row->change ? change_left(app, row, NULL)
+                           : a->rows_x + (row->kind == NOTE_TOOL   ? a->rows_indent
+                                          : row->kind == NOTE_USER ? a->user_indent
+                                                                   : 0);
     *out =
         (TranscriptPoint){row->note, row->offset + offset_in_row(app, row_text(a, row), x - left)};
     return true;
@@ -4714,6 +4822,7 @@ void agent_panel_draw(App *app, RectF area) {
     // when its message can be edited, and stays lit while it is.
     a->boxes_shown = 0;
     a->edit_button = (RectF){0};
+    a->undo_button = (RectF){0};
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
     for (usize i = 0; i < a->rows.len; i++) {
         const Row *row = &a->rows.items[i];
@@ -4791,6 +4900,22 @@ void agent_panel_draw(App *app, RectF area) {
         case NOTE_INFO:
         case ROW_HINT:
             color = g_theme.dim;
+            if (row->change) {
+                // Between two rules, as a break in the conversation.
+                f32 w = 0, air = px(app, 10), cy = roundf(ry + lh * 0.5f);
+                f32 from = x, to = area.x + area.w - pad;
+                x = change_left(app, row, &w);
+                if (x - air > from)
+                    gfx_rect(r, (RectF){from, cy, x - air - from, hair}, g_theme.panel_border);
+                if (to > x + w + air)
+                    gfx_rect(r, (RectF){x + w + air, cy, to - x - w - air, hair},
+                             g_theme.panel_border);
+                if (change_undoable(a, row)) {
+                    f32 bw = flat_width(app, "Undo", false);
+                    a->undo_button = (RectF){x + w - bw, ry, bw, lh};
+                    flat_button(app, a->undo_button, "Undo", g_theme.accent, false);
+                }
+            }
             break;
         case ROW_BUSY: {
             // The same marks as the thread's tab, and what is awaited.
@@ -4926,6 +5051,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : rect_contains(a->model_button, x, y) ? 102
               : rect_contains(a->mode_button, x, y)  ? 103
               : rect_contains(a->edit_button, x, y)  ? 103
+              : rect_contains(a->undo_button, x, y)  ? 104
               : part                                 ? 300 + (int)queued * 4 + part
               : chip_close_at(a, x, y) >= 0          ? 200 + chip_close_at(a, x, y)
               : box >= 0                             ? 1000 + box
@@ -4980,6 +5106,9 @@ void agent_panel_click(App *app, const Event *ev) {
         act_agent(app, AGENT_OPTIONS, option_at(a, x, y) + 1);
     } else if (ev->button == 1 && rect_contains(a->edit_button, x, y)) {
         act_agent(app, AGENT_EDIT_MESSAGE, (int)a->edit_note + 1);
+    } else if (ev->button == 1 && rect_contains(a->list, x, y) &&
+               rect_contains(a->undo_button, x, y)) {
+        act_agent(app, AGENT_UNDO_CHANGE, 0);
     } else if (rect_contains(a->review, x, y)) {
         agent_review_open(app);
     } else if (rect_contains(a->accept_all, x, y)) {
@@ -5027,6 +5156,7 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Remove Last Attachment", "agent-remove-attachment"},
         {"Permission Mode...", "agent-permission-mode"},
         {"Plan Mode On/Off", "agent-toggle-plan-mode"},
+        {"Undo Agent Change", "agent-undo-change"},
         {"-", ""},
         {"Send Next Queued Message Now", "agent-queue-send-now"},
         {"Edit Last Queued Message", "agent-queue-edit"},
@@ -5070,6 +5200,10 @@ bool agent_enabled(App *app, const char *action) {
         return editing_note(a, &note);
     }
     if (!strcmp(action, "agent-stop")) return busy(a);
+    if (!strcmp(action, "agent-undo-change")) {
+        Str what, before;
+        return transcript(a) && transcript_last_change(transcript(a), &what, &before);
+    }
     if (!strcmp(action, "agent-next-attention")) {
         for (u32 k = 0; k < a->slots.len; k++) {
             Slot s = slot_at(a, k);
@@ -5134,6 +5268,9 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_PERMISSION_MODE:
         mode_choose(app);
+        break;
+    case AGENT_UNDO_CHANGE:
+        undo_change(app);
         break;
     case AGENT_TOGGLE_PLAN_MODE: {
         ToolMode now = thread_mode(app, &a->meta);
@@ -5492,6 +5629,22 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
                        str_from_cstr(rules_shown(app, s.meta.root[0] ? s.meta.root : app->root)));
     } else if (IS("agent.mode")) {
         *out = str_dup(arena, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
+    } else if (IS("agent.undo")) {
+        // The change of the agent's settings that can be taken back, as the conversation says it.
+        const Transcript *t = slot_transcript(&s);
+        Str what, before;
+        *out = S("");
+        if (t && transcript_last_change(t, &what, &before))
+            *out = str_dup(arena, (Str){(const char *)array_last(&t->notes).text.items,
+                                        array_last(&t->notes).text.len});
+    } else if (IS("agent.model")) {
+        // What the selector under the field names; "" while there is none to choose.
+        const AcpModels *m = s.chosen >= 0 && s.acp ? acp_models(s.acp) : NULL;
+        *out = S("");
+        if (m && m->current >= 0 && (u32)m->current < m->count)
+            *out = str_dup(arena, str_from_cstr(m->items[m->current].name));
+        else if (s.chosen < 0)
+            *out = str_dup(arena, str_from_cstr(s.config_model));
     } else if (IS("agent.commands")) {
         *out = str_dup(
             arena, str_from_cstr(a->trusted ? (a->sandbox ? "confined" : "not confined") : "none"));

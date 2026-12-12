@@ -89,6 +89,7 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
     if (app->focus == FOCUS_DATABASE) return NULL;
     if (app->focus == FOCUS_REVIEW) return review_editor(app);
+    if (app->focus == FOCUS_COMPARE) return compare_editor(app);
     Tab *grid = app_active_tab(app);
     if (grid && grid->kind == TAB_GRID) return grid_field(grid);
     Tab *t = app_text_tab(app);
@@ -171,6 +172,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-j", NULL, "database-panel"},
     {"cmd-enter", "console", "db-run"},
     {"ctrl-enter", "console", "db-run"},
+    {"cmd-shift-enter", "console", "db-explain"},
+    {"cmd-alt-enter", "console", "db-explain-analyze"},
     {"cmd-enter", "http", "http-send-request"},
     {"ctrl-enter", "http", "http-send-request"},
     {"cmd-.", "http", "http-cancel-request"},
@@ -290,6 +293,10 @@ static const DefaultBinding k_default_keymap[] = {
     {"down", "review-filter", "review-list-open"},
     {"enter", "review-filter", "review-list-open"},
     {"escape", "review-filter", "review-list-leave"},
+    // A comparison of two files.
+    {"f7", "compare", "compare-next-change"},
+    {"shift-f7", "compare", "compare-previous-change"},
+    {"alt-enter", "compare", "compare-open-file"},
     {"alt-enter", "excerpts", "open-excerpt"},
     {"shift-enter", "excerpts", "expand-excerpt"},
     {"enter", "project-find", "project-search"},
@@ -1192,6 +1199,7 @@ void app_drop_doc(App *app, OpenDoc *od) {
     assist_doc_dropped(app, od);
     debug_doc_dropped(app, od);
     review_doc_free(app, od); // reads the documents it shows: before they are let go
+    compare_doc_free(app, od);
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
     if (app->git.log_doc == od) app->git.log_doc = NULL;
@@ -4032,6 +4040,7 @@ static const Action k_actions[] = {
     {"agent-choose-model", act_agent, AGENT_CHOOSE, 0},
     {"agent-remove-attachment", act_agent, AGENT_REMOVE_ATTACHMENT, 0},
     {"agent-options", act_agent, AGENT_OPTIONS, 0},
+    {"agent-undo-change", act_agent, AGENT_UNDO_CHANGE, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},
     {"prediction-accept-word", act_predict, PREDICT_ACCEPT_WORD, 0},
     {"prediction-accept-line", act_predict, PREDICT_ACCEPT_LINE, 0},
@@ -4097,6 +4106,10 @@ static const Action k_actions[] = {
     {"db-run", act_console, CONSOLE_RUN, 0},
     {"db-stop", act_console, CONSOLE_STOP, 0},
     {"db-history", act_console, CONSOLE_HISTORY, 0},
+    {"db-explain", act_console, CONSOLE_EXPLAIN, 0},
+    {"db-explain-analyze", act_console, CONSOLE_EXPLAIN, 1},
+    {"db-plan-compare", act_grid, GRID_PLAN_COMPARE, 0},
+    {"db-plan-keep-baseline", act_grid, GRID_PLAN_KEEP, 0},
     {"db-choose-source", act_console, CONSOLE_SOURCE, 0},
     {"db-choose-schema", act_console, CONSOLE_SCHEMA, 0},
     {"grid-up", act_grid, GRID_MOVE, 0},
@@ -4186,6 +4199,21 @@ static const Action k_actions[] = {
     {"review-comment-delete", act_review, REVIEW_COMMENT_DELETE, 0},
     {"review-show-hidden", act_review, REVIEW_SHOW_HIDDEN, 0},
     {"review-toggle-step-reviewed", act_review, REVIEW_TOGGLE_STEP, 0},
+    {"compare-files", act_compare, COMPARE_FILES, 0},
+    {"compare-with-file", act_compare, COMPARE_WITH_FILE, 0},
+    {"compare-with-saved", act_compare, COMPARE_WITH_SAVED, 0},
+    {"compare-with-clipboard", act_compare, COMPARE_WITH_CLIPBOARD, 0},
+    {"compare-select", act_compare, COMPARE_SELECT, 0},
+    {"compare-with-selected", act_compare, COMPARE_WITH_SELECTED, 0},
+    {"compare-selected-files", act_compare, COMPARE_SELECTED_FILES, 0},
+    {"compare-swap", act_compare, COMPARE_SWAP, 0},
+    {"compare-toggle-layout", act_compare, COMPARE_TOGGLE_LAYOUT, 0},
+    {"compare-toggle-whitespace", act_compare, COMPARE_TOGGLE_WHITESPACE, 0},
+    {"compare-next-change", act_compare, COMPARE_NEXT_CHANGE, 0},
+    {"compare-previous-change", act_compare, COMPARE_PREVIOUS_CHANGE, 0},
+    {"compare-show-all", act_compare, COMPARE_SHOW_ALL, 0},
+    {"compare-copy-patch", act_compare, COMPARE_COPY_PATCH, 0},
+    {"compare-open-file", act_compare, COMPARE_OPEN_FILE, 0},
     {"containers-show", act_containers, CONTAINERS_SHOW, 0},
     {"containers-fit", act_containers, CONTAINERS_FIT, 0},
     {"containers-fit-project", act_containers, CONTAINERS_FIT_PROJECT, 0},
@@ -4234,7 +4262,7 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
            !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
            !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
-           !strncmp(name, "open-remote-project:", 20);
+           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14);
 }
 
 u32 app_action_count(void) {
@@ -4288,6 +4316,20 @@ bool app_run_action(App *app, const char *name) {
         return true;
     }
     if (!strncmp(name, "review-proposal-", 16)) return review_agent_proposal_action(app, name);
+    // "compare-files:OLD|NEW": two paths, which may not hold a "|".
+    if (!strncmp(name, "compare-files:", 14)) {
+        app->dirty = true;
+        const char *bar = strchr(name + 14, '|');
+        if (!bar) {
+            app_set_status(app, "compare-files: write compare-files:OLD|NEW");
+            return true;
+        }
+        ArenaMark scratch = scratch_begin(NULL);
+        char *old_path = str_cstr(scratch.arena, (Str){name + 14, (usize)(bar - name - 14)});
+        compare_files(app, old_path, bar + 1);
+        scratch_end(scratch);
+        return true;
+    }
     if (!strncmp(name, "review-open:", 12)) {
         app->dirty = true;
         review_open(app, name + 12, S(""));
@@ -4359,6 +4401,8 @@ static const char *focus_context(const App *app) {
         return "database";
     case FOCUS_REVIEW:
         return review_context((App *)app);
+    case FOCUS_COMPARE:
+        return "compare-old";
     default: {
         Tab *t = app_active_tab((App *)app);
         if (t && t->kind == TAB_TERMINAL) return "terminal";
@@ -4366,6 +4410,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
         if (review_is(t)) return "review";
+        if (compare_is(t)) return "compare";
         if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
         if (t && t->kind == TAB_TEXT && git_is_rebase((App *)app, t->od)) return "git-rebase";
         if (t && t->kind == TAB_TEXT && hosting_is_log((App *)app, t->od)) return "hosting-log";
@@ -4470,6 +4515,16 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
         if ((mods & MOD_SUPER) || app->chord.key)
             return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
+    }
+    // The old column of a split comparison is read-only text with the comparison's keys.
+    if (!strcmp(context, "compare-old")) {
+        if (dispatch_in(app, context, true, mods, key)) return true;
+        context = "compare";
+    }
+    // A comparison is excerpts with keys of its own.
+    if (!strcmp(context, "compare")) {
+        if (dispatch_in(app, context, true, mods, key)) return true;
+        context = "excerpts";
     }
     // A review is excerpts with keys of its own; its comment and filter are fields.
     if (!strcmp(context, "review")) {
@@ -4804,6 +4859,7 @@ void app_tick(App *app) {
     review_tick(app);
     hosting_tick(app);
     review_agent_tick(app);
+    compare_tick(app);
     project_find_tick(app);
     assist_tick(app);
     debug_tick(app);
@@ -4873,18 +4929,28 @@ void app_init_workspace(App *app, const char *path) {
     app->dock_h = roundf(280 * app->scale);
 
     bool is_file = path && !os_file_info(path).is_dir;
+    // --diff opens its comparison whether the path given is a file or the project's folder.
+    bool comparing = app->opt.diff_old != NULL;
     bool restored = false;
-    if (!is_file && app->settings.restore_session && !app->opt.no_session)
+    if (!is_file && !comparing && app->settings.restore_session && !app->opt.no_session)
         restored = restore_session(app);
     // The agent's threads come back with the session, and are listed either way.
     if (app->settings.restore_session && !app->opt.no_session) agent_restore_threads(app);
     control_init(app);
-    if (is_file) {
-        // On the command line a path is relative to the working folder, which
-        // need not be the project's root.
-        char cwd[PATH_MAX];
+    // On the command line a path is relative to the working folder, which need not be the
+    // project's root.
+    char cwd[PATH_MAX];
+    bool have_cwd = getcwd(cwd, sizeof cwd) != NULL;
+    if (comparing) {
+        const char *old = app->opt.diff_old, *now = app->opt.diff_new;
+        if (old[0] != '/' && have_cwd)
+            old = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", cwd, old));
+        if (now[0] != '/' && have_cwd)
+            now = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", cwd, now));
+        compare_files(app, old, now);
+    } else if (is_file) {
         const char *full = path;
-        if (path[0] != '/' && getcwd(cwd, sizeof cwd))
+        if (path[0] != '/' && have_cwd)
             full = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%s", cwd, path));
         Tab *t = app_open_path(app, full);
         if (t && app->opt.start_line > 1 && t->od->load) t->load_line = app->opt.start_line;

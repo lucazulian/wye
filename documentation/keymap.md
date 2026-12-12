@@ -121,6 +121,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `editor` | A text file, or no tab at all |
 | `excerpts` | A tab made of excerpts of several files: project search results, a diff |
 | `review` | A review tab (see [Review](review.md)) |
+| `compare` | A comparison tab (see [Compare](compare.md)) |
+| `compare-old` | The left column of a split comparison, when it has the keyboard |
 | `review-list` | The review's list of files |
 | `review-filter` | The filter field above that list |
 | `review-comment` | A review comment being written |
@@ -173,8 +175,9 @@ Wye tries these steps in order and stops at the first that handles the key:
    in the terminal. The second key of a sequence started there is the keymap's, whatever the
    modifiers.
 7. Some contexts first try their own bindings and then fall back to another context:
-   `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console`,
-   `console`, `http`, `git-log`, `git-rebase` and `hosting-log` to `editor`.
+   `review` and `compare` fall back to `excerpts`, `compare-old` to `compare`, `excerpts` to
+   `editor`, and `debug-console`, `console`, `http`, `git-log`, `git-rebase` and `hosting-log`
+   to `editor`.
 8. Otherwise: the bindings of the current context and the bindings without a context, in the
    order of the table, your `keymap.json` first. The first match wins.
 
@@ -386,6 +389,14 @@ context, an earlier row wins over a later one with the same key.
 | --- | --- | --- |
 | `alt-enter` | `open-excerpt` |  |
 | `shift-enter` | `expand-excerpt` |  |
+
+### compare
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `f7` | `compare-next-change` |  |
+| `shift-f7` | `compare-previous-change` |  |
+| `alt-enter` | `compare-open-file` |  |
 
 ### review
 
@@ -651,6 +662,8 @@ context, an earlier row wins over a later one with the same key.
 | --- | --- | --- |
 | `cmd-enter` | `db-run` |  |
 | `ctrl-enter` | `db-run` |  |
+| `cmd-shift-enter` | `db-explain` |  |
+| `cmd-alt-enter` | `db-explain-analyze` |  |
 | `cmd-.` | `db-stop` |  |
 
 ### http

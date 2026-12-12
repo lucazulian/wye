@@ -82,6 +82,9 @@ void settings_default(Settings *s) {
     s->review.collapse_reviewed = true;
     s->review.file_list = true;
     s->review.comments = true;
+    s->compare.layout = COMPARE_UNIFIED; // mutate: ignore, 0 as the memset left it
+    s->compare.context = 3;
+    s->compare.word_diff = true;
     s->telemetry.hang_ms = 2000;
     s->telemetry.status_bar = true;
     s->http_client.timeout_ms = 30000;
@@ -367,6 +370,19 @@ static void read_git(const JsonValue *v, GitSettings *g) {
     }
 }
 
+// "compare": { "layout": "split", "context": 3, ... }
+static void read_compare(const JsonValue *v, CompareSettings *c) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *layout = json_get(v, "layout");
+    if (layout && layout->type == JSON_STRING) {
+        if (str_eq(layout->string, S("unified"))) c->layout = COMPARE_UNIFIED;
+        if (str_eq(layout->string, S("split"))) c->layout = COMPARE_SPLIT;
+    }
+    c->context = (u32)CLAMP(json_int(json_get(v, "context"), c->context), 0, 20);
+    c->word_diff = json_bool(json_get(v, "word_diff"), c->word_diff);
+    c->ignore_whitespace = json_bool(json_get(v, "ignore_whitespace"), c->ignore_whitespace);
+}
+
 // { "font": "Inter", "font_size": 12 }: a font of its own for one part of the window.
 static void read_area_font(const JsonValue *v, AreaFont *f, f64 max_size) {
     const JsonValue *font = json_get(v, "font");
@@ -570,6 +586,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
         registry->string.len < sizeof s->extension_registry)
         copy_str(s->extension_registry, sizeof s->extension_registry, registry->string);
     read_review(json_get(root, "review"), &s->review);
+    read_compare(json_get(root, "compare"), &s->compare);
     read_telemetry(json_get(root, "telemetry"), &s->telemetry);
     read_containers(json_get(root, "containers"), &s->containers);
     read_http_client(json_get(root, "http_client"), &s->http_client);
@@ -982,6 +999,16 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "comments", r->comments);
     key_bool(w, "guide", r->guide);
     key_str(w, "layout", r->split ? "split" : "unified");
+    json_end_object(w);
+
+    // Compare
+    json_key(w, "compare");
+    json_begin_object(w);
+    static const char *const compare_layouts[] = {"unified", "split"};
+    key_name(w, "layout", compare_layouts, ARRAY_LEN(compare_layouts), s->compare.layout);
+    key_u32(w, "context", s->compare.context);
+    key_bool(w, "word_diff", s->compare.word_diff);
+    key_bool(w, "ignore_whitespace", s->compare.ignore_whitespace);
     json_end_object(w);
 
     // Telemetry
