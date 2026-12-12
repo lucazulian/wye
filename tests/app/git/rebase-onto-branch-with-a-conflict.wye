@@ -1,0 +1,40 @@
+# Rebase onto Branch replays this branch's commits on the one chosen. When they do not fit,
+# the rebase stops with the conflict in the file, and Abort puts the branch back.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+text T
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+action git-switch-branch
+text main
+key enter
+click tab "a.txt"
+click text 1:1
+text M
+action save
+action git-stage-all
+action git-commit-message
+text On main
+action git-commit
+expect git "log -1 --format=%s" On main
+action git-rebase-branch
+expect-match picker ^Rebase main onto
+key enter
+expect-match status ^conflicts: resolve them
+expect conflicts 1
+expect-match text <<<<<<<
+action git-abort
+key down
+key enter
+expect git "log -1 --format=%s" On main
+expect conflicts 0
+quit

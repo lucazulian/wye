@@ -1,0 +1,8 @@
+# Pull runs what "git.pull" says; a branch with no upstream is pushed to origin under its name.
+project lines
+git
+settings { "git": { "pull": "rebase" } }
+---
+expect git.pull git pull --rebase
+expect git.push git push -u origin HEAD
+quit

@@ -1,0 +1,45 @@
+# A click on what the branch is compared with, in the review's bar, lists the default branch,
+# the last commit, the index and the other branches; the one chosen becomes the older side and
+# the branch reviewed stays.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+disk-append sub/b.txt not committed\n
+action review-compare
+expect review.files M a.txt +1 -1, M sub/b.txt +1 -0
+click review base
+expect picker Compare with (the older side: a branch, a tag, a commit)
+expect picker.item 1 main
+expect picker.detail 1 the default branch
+expect picker.item 2 head
+expect picker.item 3 index
+expect picker.item 4 topic
+expect picker.detail 4 the current branch
+text head
+key enter
+expect tab Review
+expect review.branch topic
+expect review.base the last commit
+expect review.files M sub/b.txt +1 -0
+action review-choose-base
+text index
+key enter
+expect tab Review: index
+expect review.base the index
+expect review.branch topic
+action review-choose-base
+key enter
+expect tab Review: main
+expect review.base main
+quit

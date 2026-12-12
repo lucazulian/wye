@@ -2,6 +2,8 @@
 // who wrote a line, the panel to commit from, branches, and the diff view.
 #include "app/app.h"
 
+#include "ai/provider.h"
+
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "workspace/git.h"
@@ -67,6 +69,7 @@ typedef struct GitJob {
     char *remove; // a file that was only needed for this
     GitResult result;
     void (*after)(App *app, struct GitJob *job);
+    bool always; // after is called when git failed too: it may have changed files all the same
     char *path; // what it is about: a document's absolute path
     Str rel;
     Str expected; // what the index has to hold for a change to fit
@@ -98,7 +101,7 @@ static void command_done(void *arg) {
     } else if (j->done) {
         app_set_status(app, "%s", j->done);
     }
-    if (j->after && j->result.code == 0 && !app->git.closing) j->after(app, j);
+    if (j->after && (j->result.code == 0 || j->always) && !app->git.closing) j->after(app, j);
     app->git.bases_stale = true;
     refresh(app);
     job_free(j);
@@ -706,6 +709,83 @@ static void blame_work(void *arg) {
     pool_post_main(j->app->pool, blame_posted, j);
 }
 
+static void load_blame(App *app, OpenDoc *od) {
+    GitDoc *d = od->git;
+    if (d->blame_loading || d->blame_loaded) return;
+    d->blame_loading = true;
+    GitJob *j = job_new(app);
+    j->path = strdup(od->path);
+    j->rel = str_dup(j->arena, repo_path(app, od));
+    pool_submit_named(app->pool, "Git", blame_work, j);
+}
+
+// The committed line a row of the text was: -1 for a row not committed yet, -2 when it is not
+// known (no blame yet, or the text moved on since the changes were worked out).
+static i64 blame_row(const OpenDoc *od, u32 row) {
+    const GitDoc *d = od->git;
+    if (!d || !d->loaded || !d->in_head || !d->blame_loaded ||
+        d->edits != buf_text_edit_count(od->doc->buf))
+        return -2;
+    i64 old = row;
+    for (usize i = 0; i < d->hunks.len && d->hunks.items[i].row <= row; i++) {
+        GitHunk h = d->hunks.items[i];
+        if (h.count && row < h.row + h.count) return -1;
+        old += (i64)h.old_count - (i64)h.count;
+    }
+    return old >= 0 && old < (i64)d->blame_count ? old : -2;
+}
+
+bool git_blame_shown(const OpenDoc *od) {
+    return od && !od->multi && od->git && od->git->blame_loaded && od->git->in_head;
+}
+
+bool git_blame_cell(const OpenDoc *od, u32 row, char *out, usize cap) {
+    i64 old = blame_row(od, row);
+    if (old == -2) return false;
+    i64 above = row ? blame_row(od, row - 1) : -2;
+    if (old == -1) {
+        if (above == -1) return false;
+        snprintf(out, cap, "not committed");
+        return true;
+    }
+    const GitDoc *d = od->git;
+    if (above >= 0 && str_eq(d->blame[above].commit, d->blame[old].commit)) return false;
+    git_blame_label(&d->blame[old], (i64)time(NULL), out, cap);
+    return out[0] != 0;
+}
+
+// The commit that last changed a row, opened as a review of that commit alone.
+static void show_line_commit(App *app, Tab *t, u32 row) {
+    if (!t || t->od->multi || !t->od->git) {
+        app_set_status(app, "put the cursor on a line of a committed file");
+        return;
+    }
+    i64 old = blame_row(t->od, row);
+    if (old == -1) {
+        app_set_status(app, "this line is not committed yet");
+    } else if (old == -2) {
+        load_blame(app, t->od);
+        app_set_status(app, t->od->git->in_head ? "who wrote the lines is being read: try again"
+                                                : "this file is not committed yet");
+    } else {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str commit = t->od->git->blame[old].commit;
+        review_open(app, str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s^!", STR_ARG(commit))),
+                    S(""));
+        scratch_end(scratch);
+    }
+}
+
+bool git_blame_click(App *app, Tab *t, f32 x, f32 y) {
+    EditorView *v = &t->view;
+    if (v->blame_w <= 0 || x < v->area.x + v->gutter_w - v->blame_w ||
+        x >= v->area.x + v->gutter_w || y < v->area.y || y >= v->area.y + v->area.h)
+        return false;
+    u32 offset = eview_hit(v, x, y);
+    show_line_commit(app, t, rope_offset_to_point(buf_text(t->od->doc->buf), offset).row);
+    return true;
+}
+
 static void ago(i64 t, char *out, usize cap) {
     i64 s = MAX((i64)time(NULL) - t, 0);
     static const struct {
@@ -749,12 +829,7 @@ static void blame_tick(App *app) {
         d->edits != edits)
         return;
     if (!d->blame_loaded) {
-        if (d->blame_loading) return;
-        d->blame_loading = true;
-        GitJob *j = job_new(app);
-        j->path = strdup(t->od->path);
-        j->rel = str_dup(j->arena, repo_path(app, t->od));
-        pool_submit_named(app->pool, "Git", blame_work, j);
+        load_blame(app, t->od);
         return;
     }
     // The committed line this one was, if it was one.
@@ -905,8 +980,15 @@ static void commit(App *app, bool amend) {
         job_free(j);
         return;
     }
+    const char **cmd = j->commands[0];
+    u32 n = 0;
+    cmd[n++] = "commit";
+    // Signed-off-by, with the name and address git is set up with; an amend adds it once.
+    if (app->settings.git.sign_off) cmd[n++] = "-s";
+    if (amend) cmd[n++] = "--amend";
+    j->count = 1;
     if (amend && !message.len) {
-        add(j, "commit", "--amend", "--no-edit", NULL, NULL);
+        cmd[n++] = "--no-edit";
     } else {
         if (!os_temp_file(tmp) || !os_write_file(tmp, message)) {
             app_set_status(app, "cannot write to /tmp");
@@ -914,11 +996,176 @@ static void commit(App *app, bool amend) {
             return;
         }
         j->remove = str_cstr(j->arena, str_from_cstr(tmp));
-        add(j, "commit", amend ? "--amend" : "-F", amend ? "-F" : j->remove,
-            amend ? j->remove : NULL, NULL);
+        cmd[n++] = "-F";
+        cmd[n++] = j->remove;
     }
     j->after = committed;
     if (run(j)) app_set_status(app, amend ? "amending..." : "committing...");
+}
+
+// --- the message, asked of the model ---------------------------------------------------------
+
+#define MESSAGE_DIFF_BUDGET KB(60)
+
+typedef struct MessageJob {
+    App *app;
+    Arena *arena;
+    char *dir;
+    bool has_head, ok;
+    Str diff, subjects, error;
+} MessageJob;
+
+static void wake(void *user) {
+    App *app = user;
+    window_wake(app->window);
+}
+
+static void message_posted(void *arg) {
+    MessageJob *m = arg;
+    App *app = m->app;
+    Git *g = &app->git;
+    g->message_asking = false;
+    const AiConfig *config = agent_config(app);
+    if (g->closing) {
+    } else if (!m->ok) {
+        Str why = first_line(m->error);
+        app_set_status(app, "git: %.*s", (int)MIN(why.len, 220), why.ptr);
+    } else if (!str_trim(m->diff).len) {
+        app_set_status(app, "nothing is staged: the message is written from the staged changes");
+    } else if (!config || !ai_config_usable(config)) {
+        app_set_status(app, "no model is set up (\"ai\" settings)");
+    } else {
+        Str system, user;
+        git_message_prompt(m->diff, m->subjects, MESSAGE_DIFF_BUDGET, m->arena, &system, &user);
+        AiConversation conv = {0};
+        AiMessage *msg = ai_add_message(&conv, false);
+        ai_add_block(msg, AI_TEXT, user, S(""), S(""), false);
+        AiRequest req = {.config = config,
+                         .model = config->model,
+                         .system = system,
+                         .conversation = &conv,
+                         .max_tokens = 1024};
+        if (g->message_call) model_call_free(g->message_call);
+        g->message_call = model_call_start(&req, wake, app);
+        ai_conversation_free(&conv);
+        app_set_status(app, "writing the commit message...");
+    }
+    app->dirty = true;
+    arena_free(m->arena);
+    free(m);
+}
+
+static void message_work(void *arg) {
+    MessageJob *m = arg;
+    const char *const diff[] = {"diff", "--cached", "--no-color", "--no-ext-diff", NULL};
+    const char *const log[] = {"log", "-n", "10", "--format=%s", NULL};
+    GitResult r = git_run(m->arena, m->dir, diff);
+    m->ok = r.code == 0;
+    m->diff = r.out;
+    m->error = r.err.len ? r.err : str_trim(r.out);
+    if (m->ok && m->has_head) {
+        r = git_run(m->arena, m->dir, log);
+        if (r.code == 0) m->subjects = r.out; // the style is a help, not a need
+    }
+    pool_post_main(m->app->pool, message_posted, m);
+}
+
+// Asks the model for a message for what is staged. Only on request, and only with
+// "git.commit_message_ai": the staged changes leave the machine.
+static void generate_message(App *app) {
+    Git *g = &app->git;
+    need_message(app);
+    const AiConfig *config = agent_config(app);
+    u32 staged = 0;
+    for (u32 i = 0; i < g->status.count; i++) staged += is_staged(g->status.files[i]);
+    if (!app->settings.git.commit_message_ai) {
+        app_set_status(app, "\"git.commit_message_ai\" is off: no model is asked for a message");
+    } else if (!config || !ai_config_usable(config)) {
+        app_set_status(app, "no model is set up (\"ai\" settings)");
+    } else if (!staged) {
+        app_set_status(app, "nothing is staged: the message is written from the staged changes");
+    } else if (g->message_asking || g->message_call) {
+        app_set_status(app, "the message is being written");
+    } else {
+        MessageJob *m = calloc(1, sizeof *m);
+        ASSERT(m);
+        m->app = app;
+        m->arena = arena_new(0);
+        m->dir = str_cstr(m->arena, str_from_cstr(g->top));
+        m->has_head = g->status.head.len > 0;
+        g->message_asking = true;
+        pool_submit_named(app->pool, "Git", message_work, m);
+        app_set_status(app, "writing the commit message...");
+    }
+}
+
+static void message_answer(App *app) {
+    Git *g = &app->git;
+    ModelStream *st = model_call_stream(g->message_call);
+    const char *error = model_call_error(g->message_call);
+    ArenaMark scratch = scratch_begin(NULL);
+    if (error) {
+        app_set_status(app, "no commit message: %s", error);
+    } else {
+        ByteBuf out = {0};
+        for (usize i = 0; i < st->message.blocks.len; i++) {
+            const AiBlock *b = &st->message.blocks.items[i];
+            if (b->kind == AI_TEXT) array_append(&out, b->text, strlen(b->text));
+        }
+        Str message = git_message_clean((Str){(const char *)out.items, out.len}, scratch.arena);
+        if (!message.len) {
+            app_set_status(app, "no commit message: the model's answer was empty");
+        } else {
+            // Over what was there, as one edit: undo brings it back.
+            editor_select_all(g->message);
+            editor_insert(g->message, message);
+            if (app_side_shown(app, SIDE_GIT)) app->focus = FOCUS_COMMIT;
+            app_set_status(app, "message written by the model: read it before committing");
+        }
+        array_free(&out);
+    }
+    model_call_free(g->message_call);
+    g->message_call = NULL;
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+bool git_writing_message(const App *app) {
+    return app->git.message_asking || app->git.message_call;
+}
+
+bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
+    Git *g = &app->git;
+    if (str_eq(name, S("git.message"))) {
+        *out = g->message_buf ? rope_to_str(buf_text(g->message_buf), arena) : S("");
+    } else if (str_eq(name, S("git.message-state"))) {
+        *out = g->message_asking || g->message_call ? S("writing") : S("idle");
+    } else if (str_eq(name, S("git.blame-column"))) {
+        Tab *t = app_text_tab(app);
+        *out = !g->blame_gutter ? S("off") : t && t->view.blame_w > 0 ? S("shown") : S("on");
+    } else if (str_eq(name, S("git.blame"))) {
+        // The cell of a line (from 1) in the blame column, without the age, which moves with
+        // the clock; "-" for a line that shows none.
+        Tab *t = app_text_tab(app);
+        char cell[GIT_BLAME_BYTES] = "";
+        u32 line = (u32)strtoul(str_cstr(arena, arg), NULL, 10);
+        if (!t || !line || !git_blame_cell(t->od, line - 1, cell, sizeof cell)) {
+            *out = S("-");
+        } else {
+            Str s = str_from_cstr(cell);
+            usize sp = s.len;
+            while (sp > 0 && s.ptr[sp - 1] != ' ') sp--;
+            *out = str_dup(arena, str_trim(str_sub(s, 0, sp)));
+            if (!strcmp(cell, "not committed")) *out = S("not committed");
+        }
+    } else if (str_eq(name, S("git.pull"))) {
+        *out = str_from_cstr(git_pull_command(app->settings.git.pull));
+    } else if (str_eq(name, S("git.push"))) {
+        *out = str_from_cstr(git_push_command(g->status.upstream, false));
+    } else {
+        return false;
+    }
+    return true;
 }
 
 void git_panel_draw(App *app, RectF area) {
@@ -991,9 +1238,23 @@ void git_panel_draw(App *app, RectF area) {
     eview_update(&g->message_view, 1, m, inner, app->scale, app->now_ns);
     g->message_view.focused = typing;
     eview_draw(&g->message_view, r, app->fonts, app->scale, app->now_ns);
+    bool writing = g->message_asking || g->message_call;
     if (!buf_len(g->message_buf))
-        draw_text(r, app->ui_fonts, S("Commit message"), inner.x + px(app, 10),
-                  inner.y + m.baseline, g_theme.dim, inner.x, inner.x + inner.w);
+        draw_text(
+            r, app->ui_fonts, writing ? S("Writing the message\xe2\x80\xa6") : S("Commit message"),
+            inner.x + px(app, 10), inner.y + m.baseline, g_theme.dim, inner.x, inner.x + inner.w);
+    // In the box's corner, with the setting on: the message asked of the model.
+    g->generate = (RectF){0};
+    if (app->settings.git.commit_message_ai && !writing) {
+        Str ask = S("Write Message");
+        f32 aw = text_width(app->ui_fonts, ask);
+        g->generate = (RectF){g->box.x + g->box.w - aw - px(app, 10),
+                              g->box.y + g->box.h - m.line_height - px(app, 4), aw + px(app, 6),
+                              m.line_height + px(app, 2)};
+        gfx_rect(r, g->generate, g_theme.background);
+        draw_text(r, app->ui_fonts, ask, g->generate.x + px(app, 3), g->generate.y + m.baseline,
+                  g_theme.accent, g->generate.x, g->generate.x + g->generate.w);
+    }
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
              (int)MIN(g->status.branch.len, 40), g->status.branch.ptr);
@@ -1011,6 +1272,8 @@ void git_panel_click(App *app, f32 x, f32 y, u32 clicks) {
     if (!g->repo) return;
     if (rect_contains(g->button, x, y)) {
         commit(app, false);
+    } else if (g->generate.w > 0 && rect_contains(g->generate, x, y)) {
+        generate_message(app);
     } else if (rect_contains(g->box, x, y)) {
         app->focus = FOCUS_COMMIT;
         eview_mouse_down(&g->message_view, x, y, clicks, false, false);
@@ -1073,6 +1336,8 @@ void git_show_history(App *app, Str rel) {
 
 // --- branches -------------------------------------------------------------------------------
 
+static void reload_repo_docs(App *app, GitJob *j);
+
 static void switch_answer(App *app, const PickItem *item, Str text) {
     text = str_trim(text);
     GitJob *j = job_new(app);
@@ -1081,10 +1346,36 @@ static void switch_answer(App *app, const PickItem *item, Str text) {
     else if (text.len)
         add(j, "switch", "-c", str_cstr(j->arena, text), NULL, NULL);
     j->done = item->label[0] ? "switched branch" : "created a branch";
+    j->after = reload_repo_docs; // the files of the other branch, without waiting for the watcher
     if (j->count)
         run(j);
     else
         job_free(j);
+}
+
+// A remote branch: its local branch, made to follow it when there is none yet. The name after
+// the remote's is the local one ("origin/topic" gives "topic"), as git itself guesses.
+static void remote_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    Str name = str_from_cstr(item->label);
+    usize slash = str_find_char(name, '/');
+    if (!item->icon || slash == STR_NPOS || slash + 1 >= name.len) return;
+    GitJob *j = job_new(app);
+    add(j, "switch", "--guess", str_cstr(j->arena, str_sub(name, slash + 1, name.len)), NULL, NULL);
+    j->done = "switched branch";
+    j->after = reload_repo_docs;
+    run(j);
+}
+
+// A tag is not a branch: its commit is checked out with no branch (detached).
+static void tag_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (!item->icon) return;
+    GitJob *j = job_new(app);
+    add(j, "switch", "--detach", str_cstr(j->arena, str_from_cstr(item->label)), NULL, NULL);
+    j->done = "checked out the tag, on no branch";
+    j->after = reload_repo_docs;
+    run(j);
 }
 
 // Applies a stash, and keeps it: dropping one is for the terminal, where it can be seen.
@@ -1098,8 +1389,8 @@ static void stash_answer(App *app, const PickItem *item, Str text) {
     run(j);
 }
 
-enum { TAB_BRANCHES, TAB_STASHES };
-static const char *const k_branch_tabs[] = {"Branches", "Stashes"};
+enum { TAB_BRANCHES, TAB_STASHES, TAB_REMOTE, TAB_TAGS };
+static const char *const k_branch_tabs[] = {"Branches", "Stashes", "Remote", "Tags"};
 
 static void branch_tab(App *app, u32 tab);
 
@@ -1189,6 +1480,35 @@ static void stashes_ready(App *app, GitJob *j) {
     list_ready(app);
 }
 
+// Remote branches or tags, listed as the local branches are.
+static void refs_ready(App *app, GitJob *j) {
+    Picker *p = &app->picker;
+    bool tags = p->tab == TAB_TAGS;
+    if (!on_branch_tab(app, TAB_REMOTE) && !on_branch_tab(app, TAB_TAGS)) return;
+    snprintf(p->title, sizeof p->title,
+             tags ? "Check out a tag\xe2\x80\xa6" : "Switch to a remote branch\xe2\x80\xa6");
+    snprintf(p->header, sizeof p->header, tags ? "Tags" : "Remote Branches");
+    p->create_hint[0] = 0;
+    p->accept = tags ? tag_answer : remote_answer;
+    p->free_text = false;
+    p->preselect = 0;
+    array_clear(&p->all);
+    GitBranch *b;
+    u32 n = git_parse_branches(j->result.out, j->arena, &b);
+    for (u32 i = 0; i < n; i++) {
+        // "origin/HEAD" (listed as "origin") only says which branch a clone starts on.
+        if (!tags && str_find_char(b[i].name, '/') == STR_NPOS) continue;
+        if (!tags && str_ends_with(b[i].name, S("/HEAD"))) continue;
+        PickItem item = {.ref = (u32)p->all.len, .icon = UI_BRANCH + 1};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(b[i].name.len, 300),
+                 b[i].name.ptr);
+        Str parts[] = {b[i].author, b[i].when, b[i].subject};
+        join_dots(item.sub, sizeof item.sub, parts, ARRAY_LEN(parts));
+        array_push(&p->all, item);
+    }
+    list_ready(app);
+}
+
 static void load_branches(App *app) {
     GitJob *j = job_new(app);
     add(j, "for-each-ref", "--sort=-committerdate", "--format=" GIT_BRANCH_FORMAT, "refs/heads",
@@ -1206,8 +1526,14 @@ static void branch_tab(App *app, u32 tab) {
         return;
     }
     GitJob *j = job_new(app);
-    add(j, "stash", "list", "--format=" GIT_STASH_FORMAT, NULL, NULL);
-    j->after = stashes_ready;
+    if (tab == TAB_STASHES) {
+        add(j, "stash", "list", "--format=" GIT_STASH_FORMAT, NULL, NULL);
+        j->after = stashes_ready;
+    } else {
+        add(j, "for-each-ref", tab == TAB_TAGS ? "--sort=-creatordate" : "--sort=-committerdate",
+            "--format=" GIT_BRANCH_FORMAT, tab == TAB_TAGS ? "refs/tags" : "refs/remotes", NULL);
+        j->after = refs_ready;
+    }
     run(j);
 }
 
@@ -1499,6 +1825,9 @@ static void log_ready(App *app, GitJob *j) {
     GitCommit *c;
     u32 n = git_parse_log(j->result.out, j->arena, &c);
     GitGraphRow *rows = arena_alloc_n(j->arena, GitGraphRow, n + 1);
+    // A search leaves out the commits between those it finds: each is drawn alone, with no
+    // lines to parents that are not listed.
+    for (u32 i = 0; g->log_filter[0] && i < n; i++) c[i].parent_count = 0;
     git_log_graph(c, n, j->arena, rows);
     if (g->log_arena) arena_free(g->log_arena);
     g->log_arena = arena_new(0);
@@ -1528,7 +1857,7 @@ static void log_ready(App *app, GitJob *j) {
     }
     ByteBuf text = lt.text;
     Str all = {(const char *)text.items, text.len};
-    if (!n) all = S("no commits\n");
+    if (!n) all = g->log_filter[0] ? S("no commits match the search\n") : S("no commits\n");
     OpenDoc *od = g->log_doc;
     if (od) {
         buf_set_edit_filter(od->doc->buf, NULL, NULL);
@@ -1547,11 +1876,19 @@ static void log_ready(App *app, GitJob *j) {
     if (lt.tokens.len) memcpy(od->tokens, lt.tokens.items, lt.tokens.len * sizeof(LspToken));
     od->token_edits = buf_text_edit_count(od->doc->buf);
     array_free(&lt.tokens);
-    app_show_doc(app, od);
+    // In front already when the log is searched or read again from its own tab: showing it
+    // then would open a second tab of it.
     Tab *t = app_text_tab(app);
+    if (!t || t->od != od) app_show_doc(app, od);
+    t = app_text_tab(app);
     if (t && t->od == od) editor_set_cursor(t->ed, 0);
     app->focus = FOCUS_EDITOR;
-    app_set_status(app, "%u commit%s; Enter shows the commit of the line", n, n == 1 ? "" : "s");
+    if (g->log_filter[0])
+        app_set_status(app, "%u commit%s for \"%s\"; Search Log with nothing shows them all", n,
+                       n == 1 ? "" : "s", g->log_filter);
+    else
+        app_set_status(app, "%u commit%s; Enter shows the commit of the line", n,
+                       n == 1 ? "" : "s");
 }
 
 static void open_log(App *app) {
@@ -1567,12 +1904,24 @@ static void open_log(App *app) {
                                 "-n",
                                 LOG_MAX_COMMITS,
                                 "--format=" GIT_LOG_FORMAT,
-                                "--branches",
-                                "--remotes",
-                                "--tags",
-                                "HEAD",
                                 NULL};
-    for (u32 i = 0; args[i]; i++) j->commands[0][i] = args[i];
+    const char *const revisions[] = {"--branches", "--remotes", "--tags", "HEAD", NULL};
+    const char **cmd = j->commands[0];
+    u32 n = 0;
+    for (u32 i = 0; args[i]; i++) cmd[n++] = args[i];
+    const char *option = NULL, *path = NULL;
+    if (!git_log_filter(str_from_cstr(app->git.log_filter), j->arena, &option, &path))
+        app->git.log_filter[0] = 0;
+    if (option) {
+        cmd[n++] = "--fixed-strings";
+        cmd[n++] = "--regexp-ignore-case";
+        cmd[n++] = option;
+    }
+    for (u32 i = 0; revisions[i]; i++) cmd[n++] = revisions[i];
+    if (path) {
+        cmd[n++] = "--";
+        cmd[n++] = path;
+    }
     j->count = 1;
     j->after = log_ready;
     run(j);
@@ -1584,6 +1933,510 @@ static Str log_commit(App *app) {
     if (!t || !git_is_log(app, t->od)) return S("");
     u32 row = rope_offset_to_point(buf_text(t->od->doc->buf), sel_head(editor_primary(t->ed))).row;
     return row < app->git.log_count ? app->git.log_hashes[row] : S("");
+}
+
+static void log_search_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    snprintf(app->git.log_filter, sizeof app->git.log_filter, "%.*s",
+             (int)MIN(str_trim(text).len, sizeof app->git.log_filter - 1), str_trim(text).ptr);
+    open_log(app);
+}
+
+// The two ends of the selection in the log, compared: what the newer commit has that the
+// older has not.
+static void log_compare(App *app) {
+    Tab *t = app_text_tab(app);
+    Git *g = &app->git;
+    if (!t || !git_is_log(app, t->od)) {
+        app_set_status(app, "select from one commit to another in the Git Log");
+        return;
+    }
+    SelRange s = editor_primary(t->ed);
+    const Rope *rope = buf_text(t->od->doc->buf);
+    u32 a = rope_offset_to_point(rope, MIN(s.start, s.end)).row,
+        b = rope_offset_to_point(rope, MAX(s.start, s.end)).row;
+    if (a == b || b >= g->log_count) {
+        app_set_status(app, "select from one commit to another in the Git Log");
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    // The log is newest first: the lower line is the older commit.
+    review_open(
+        app,
+        str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s..%.*s", STR_ARG(g->log_hashes[b]),
+                                        STR_ARG(g->log_hashes[a]))),
+        S(""));
+    scratch_end(scratch);
+}
+
+// git log -L of the lines selected, as they are in the last commit.
+static void line_history(App *app) {
+    Tab *t = app_text_tab(app);
+    Str rel = t && !t->od->multi ? repo_path(app, t->od) : S("");
+    if (!rel.len || !t->od->git || !t->od->git->in_head) {
+        app_set_status(app, "the history of lines is for a file that is committed");
+        return;
+    }
+    SelRange s = editor_primary(t->ed);
+    const Rope *rope = buf_text(t->od->doc->buf);
+    u32 a = rope_offset_to_point(rope, MIN(s.start, s.end)).row,
+        b = rope_offset_to_point(rope, MAX(s.start, s.end)).row;
+    if (b > a && rope_offset_to_point(rope, MAX(s.start, s.end)).col == 0) b--;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str range = str_fmt(scratch.arena, "-L%u,%u:%.*s", a + 1, b + 1, STR_ARG(rel));
+    Str cmd = str_fmt(scratch.arena, "git log %.*s", STR_ARG(tasks_quote(scratch.arena, range)));
+    in_terminal(app, "git log -L", str_cstr(scratch.arena, cmd));
+    scratch_end(scratch);
+}
+
+// --- merging and rebasing onto a branch ---------------------------------------------------
+
+#define GIT_REF_FORMAT                                                                             \
+    "%(HEAD)%00%(refname)%00%(authorname)%00%(committerdate:relative)%00%(contents:subject)"
+
+static void onto_done(App *app, GitJob *j) {
+    reload_repo_docs(app, j);
+    if (j->result.code != 0 && (str_find(j->result.out, S("CONFLICT")) != STR_NPOS ||
+                                str_find(j->result.err, S("CONFLICT")) != STR_NPOS))
+        app_set_status(app, "conflicts: resolve them, then Continue Merge or Rebase, or Abort");
+}
+
+static void onto_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (!item->icon) return;
+    bool rebase = app->git.onto_rebase;
+    // What is only in the editor would be lost under files git rewrites.
+    save_all_in_repo(app);
+    GitJob *j = job_new(app);
+    char *name = str_cstr(j->arena, str_from_cstr(item->label));
+    if (rebase)
+        add(j, "rebase", name, NULL, NULL, NULL);
+    else
+        add(j, "merge", "--no-edit", name, NULL, NULL);
+    j->done = rebase ? "rebased onto the branch" : "merged the branch";
+    j->after = onto_done;
+    j->always = true;
+    run(j);
+}
+
+static void onto_ready(App *app, GitJob *j) {
+    Picker *p = &app->picker;
+    bool rebase = app->git.onto_rebase;
+    char title[120];
+    snprintf(title, sizeof title,
+             rebase ? "Rebase %.*s onto\xe2\x80\xa6" : "Merge into %.*s\xe2\x80\xa6",
+             (int)MIN(app->git.status.branch.len, 60), app->git.status.branch.ptr);
+    picker_open_list(app, title, onto_answer);
+    p->two_lines = true;
+    array_clear(&p->all);
+    GitBranch *b;
+    u32 n = git_parse_branches(j->result.out, j->arena, &b);
+    for (u32 i = 0; i < n; i++) {
+        Str name = b[i].name;
+        bool remote = str_starts_with(name, S("refs/remotes/"));
+        if (b[i].head || str_ends_with(name, S("/HEAD"))) continue;
+        name = str_sub(name,
+                       remote                                    ? 13
+                       : str_starts_with(name, S("refs/heads/")) ? 11
+                                                                 : 0,
+                       name.len);
+        PickItem item = {.ref = (u32)p->all.len, .icon = UI_BRANCH + 1};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(name.len, 300), name.ptr);
+        snprintf(item.detail, sizeof item.detail, "%s", remote ? "remote" : "");
+        Str parts[] = {b[i].author, b[i].when, b[i].subject};
+        join_dots(item.sub, sizeof item.sub, parts, ARRAY_LEN(parts));
+        array_push(&p->all, item);
+    }
+    list_ready(app);
+    if (!p->all.len) app_set_status(app, "there is no other branch");
+}
+
+static void pick_onto(App *app, bool rebase) {
+    if (under_way(app)) {
+        app_set_status(app, "a %s is under way: continue or abort it first", under_way(app));
+        return;
+    }
+    app->git.onto_rebase = rebase;
+    GitJob *j = job_new(app);
+    add(j, "for-each-ref", "--sort=-committerdate", "--format=" GIT_REF_FORMAT, "refs/heads",
+        "refs/remotes");
+    j->after = onto_ready;
+    run(j);
+}
+
+// --- interactive rebase -------------------------------------------------------------------
+//
+// In two runs of git. The first asks git for the list of a rebase and gives it up at once: the
+// sequence editor is a command that copies the list out and fails, which git takes as "do not
+// rebase" and leaves everything as it was. The list is then changed in a read-only tab, and the
+// second run hands git that list through a sequence editor that copies it in.
+
+bool git_is_rebase(App *app, const OpenDoc *od) {
+    return od && od == app->git.rebase_doc;
+}
+
+static void rebase_forget(App *app) {
+    Git *g = &app->git;
+    array_free(&g->rebase_todo);
+    if (g->rebase_arena) arena_free(g->rebase_arena);
+    g->rebase_arena = NULL;
+    g->rebase_text = S("");
+}
+
+void git_doc_closing(App *app, OpenDoc *od) {
+    if (app->git.rebase_doc != od) return;
+    app->git.rebase_doc = NULL;
+    rebase_forget(app);
+}
+
+static bool refuse_rebase_edit(void *user, u32 start, u32 end, Str text) {
+    UNUSED(start);
+    UNUSED(end);
+    UNUSED(text);
+    app_set_status(user, "p pick, r reword, e edit, s squash, f fixup, d drop, Alt+Up and "
+                         "Alt+Down move, Cmd+Enter starts the rebase");
+    return false;
+}
+
+// The list as the tab shows it, one entry per line: the action, the hash, the subject. A line
+// git is given back as it is (exec, break, label...) shows whole, without an action.
+static void rebase_show(App *app, u32 cursor_row) {
+    Git *g = &app->git;
+    ArenaMark scratch = scratch_begin(NULL);
+    LogText lt = {0};
+    for (usize i = 0; i < g->rebase_todo.len; i++) {
+        const RebaseEntry *e = &g->rebase_todo.items[i];
+        if (e->action == REBASE_OTHER) {
+            log_put(&lt, S("        "), SYN_none);
+            log_put(&lt, e->text, SYN_comment);
+        } else {
+            static const u8 styles[] = {
+                [REBASE_PICK] = SYN_keyword,  [REBASE_REWORD] = SYN_function,
+                [REBASE_EDIT] = SYN_function, [REBASE_SQUASH] = SYN_string,
+                [REBASE_FIXUP] = SYN_string,  [REBASE_DROP] = SYN_comment,
+            };
+            bool gone = e->action == REBASE_DROP;
+            Str name = rebase_action_name(e->action);
+            log_put(&lt, str_fmt(scratch.arena, "%-7.*s ", STR_ARG(name)), styles[e->action]);
+            log_put(&lt, e->hash, gone ? SYN_comment : SYN_number);
+            log_put(&lt, S("  "), SYN_none);
+            log_put(&lt, e->subject, gone ? SYN_comment : SYN_none);
+        }
+        log_put(&lt, S("\n"), SYN_none);
+    }
+    Str all = {(const char *)lt.text.items, lt.text.len};
+    OpenDoc *od = g->rebase_doc;
+    if (od) {
+        buf_set_edit_filter(od->doc->buf, NULL, NULL);
+        Replacement rep = {0, buf_len(od->doc->buf), all};
+        app_edit_doc(app, od, &rep, 1);
+    } else {
+        od = g->rebase_doc = app_add_revision(app, all, "Interactive Rebase", "rebase.txt");
+    }
+    buf_set_edit_filter(od->doc->buf, refuse_rebase_edit, app);
+    if (od->token_arena) arena_free(od->token_arena);
+    od->token_arena = arena_new(0);
+    od->token_count = (u32)lt.tokens.len;
+    od->tokens = arena_alloc_n(od->token_arena, LspToken, lt.tokens.len + 1);
+    if (lt.tokens.len) memcpy(od->tokens, lt.tokens.items, lt.tokens.len * sizeof(LspToken));
+    od->token_edits = buf_text_edit_count(od->doc->buf);
+    array_free(&lt.text);
+    array_free(&lt.tokens);
+    Tab *t = app_text_tab(app);
+    if (!t || t->od != od) app_show_doc(app, od);
+    t = app_text_tab(app);
+    if (t && t->od == od)
+        editor_set_cursor(t->ed, rope_line_start(buf_text(od->doc->buf),
+                                                 MIN(cursor_row, (u32)g->rebase_todo.len)));
+    app->focus = FOCUS_EDITOR;
+    scratch_end(scratch);
+}
+
+// The entry of the cursor's line in the list; -1 when the list is not the tab.
+static i64 rebase_row(App *app) {
+    Tab *t = app_text_tab(app);
+    if (!t || !git_is_rebase(app, t->od)) return -1;
+    u32 row = rope_offset_to_point(buf_text(t->od->doc->buf), sel_head(editor_primary(t->ed))).row;
+    return row < app->git.rebase_todo.len ? (i64)row : -1;
+}
+
+typedef struct RebaseJob {
+    App *app;
+    Arena *arena;
+    char *dir;
+    char commit[80];
+    Str todo, error, head;
+    bool root;
+} RebaseJob;
+
+static void rebase_listed(void *arg) {
+    RebaseJob *r = arg;
+    App *app = r->app;
+    Git *g = &app->git;
+    g->busy = false;
+    if (g->closing) {
+    } else if (!r->todo.len) {
+        Str why = first_line(r->error);
+        app_set_status(app, "git: %.*s", (int)MIN(why.len, 220), why.ptr);
+    } else {
+        rebase_forget(app);
+        g->rebase_arena = r->arena;
+        r->arena = NULL;
+        g->rebase_text = r->todo;
+        snprintf(g->rebase_head, sizeof g->rebase_head, "%.*s", (int)MIN(r->head.len, 79),
+                 r->head.ptr);
+        if (r->root)
+            snprintf(g->rebase_onto, sizeof g->rebase_onto, "--root");
+        else
+            snprintf(g->rebase_onto, sizeof g->rebase_onto, "%s^", r->commit);
+        if (!rebase_parse(g->rebase_text, &g->rebase_todo) || !g->rebase_todo.len) {
+            rebase_forget(app);
+            app_set_status(app, "git gave no list of commits to rebase");
+        } else {
+            rebase_show(app, 0);
+            app_set_status(app,
+                           "%u line%s, oldest first: p r e s f d choose what happens to a "
+                           "commit, Alt+Up and Alt+Down move it, Cmd+Enter starts",
+                           (u32)g->rebase_todo.len, g->rebase_todo.len == 1 ? "" : "s");
+        }
+    }
+    refresh(app);
+    if (r->arena) arena_free(r->arena);
+    free(r);
+}
+
+static void rebase_list_work(void *arg) {
+    RebaseJob *r = arg;
+    char out[] = "/tmp/wye-rebase-XXXXXX";
+    const char *parent = str_cstr(r->arena, str_fmt(r->arena, "%s^", r->commit));
+    GitResult p =
+        git_run(r->arena, r->dir, (const char *[]){"rev-parse", "-q", "--verify", parent, NULL});
+    r->root = p.code != 0;
+    GitResult h = git_run(r->arena, r->dir, (const char *[]){"rev-parse", "HEAD", NULL});
+    r->head = str_trim(h.out);
+    if (!os_temp_file(out)) {
+        r->error = S("cannot write to /tmp");
+    } else {
+        // The path is one mkstemp made: no quote in it.
+        const char *editor = str_cstr(
+            r->arena,
+            str_fmt(r->arena, "sequence.editor=sh -c 'cat \"$1\" > \"%s\"; exit 1' sh", out));
+        GitResult g = git_run(
+            r->arena, r->dir,
+            (const char *[]){"-c", editor, "rebase", "-i", r->root ? "--root" : parent, NULL});
+        os_read_file(r->arena, out, &r->todo);
+        os_remove_file(out);
+        // The editor failing is how the list was got; anything said before it is why none was.
+        r->error = g.err.len ? g.err : str_trim(g.out);
+    }
+    pool_post_main(r->app->pool, rebase_listed, r);
+}
+
+// The list of the rebase that makes again the commit given and those after it.
+static void rebase_list(App *app, Str commit) {
+    Git *g = &app->git;
+    if (under_way(app)) {
+        app_set_status(app, "a %s is under way: continue or abort it first", under_way(app));
+        return;
+    }
+    if (g->busy) {
+        app_set_status(app, "git is still busy");
+        return;
+    }
+    if (!commit.len || commit.len >= 79) return;
+    // git refuses to rebase over changes that are not committed: say it before asking.
+    save_all_in_repo(app);
+    RebaseJob *r = calloc(1, sizeof *r);
+    ASSERT(r);
+    r->app = app;
+    r->arena = arena_new(0);
+    r->dir = str_cstr(r->arena, str_from_cstr(g->top));
+    snprintf(r->commit, sizeof r->commit, "%.*s", STR_ARG(commit));
+    g->busy = true;
+    pool_submit_named(app->pool, "Git", rebase_list_work, r);
+}
+
+static void rebase_from_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref < app->git.log_count && item->icon)
+        rebase_list(app, app->git.log_hashes[item->ref]);
+}
+
+// The last commits of the branch, to choose where the rebase starts.
+static void rebase_from_ready(App *app, GitJob *j) {
+    Git *g = &app->git;
+    GitCommit *c;
+    u32 n = git_parse_log(j->result.out, j->arena, &c);
+    picker_open_list(app, "Rebase from which commit (it and those after it are listed)",
+                     rebase_from_answer);
+    Picker *p = &app->picker;
+    array_clear(&p->all);
+    // The hashes are kept where the log keeps its own, unless the log's tab has them.
+    if (!g->log_doc) {
+        if (g->log_arena) arena_free(g->log_arena);
+        g->log_arena = arena_new(0);
+        g->log_hashes = arena_alloc_n(g->log_arena, Str, n + 1);
+        g->log_count = n;
+    }
+    for (u32 i = 0; i < n; i++) {
+        PickItem item = {.ref = i, .icon = UI_BRANCH + 1};
+        snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(c[i].subject.len, 300),
+                 c[i].subject.ptr);
+        snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(c[i].hash.len, 7),
+                 c[i].hash.ptr);
+        if (g->log_doc) {
+            // The log's own list is of every branch: find the commit there, or leave it out.
+            u32 k = 0;
+            while (k < g->log_count && !str_eq(g->log_hashes[k], c[i].hash)) k++;
+            if (k == g->log_count) continue;
+            item.ref = k;
+        } else {
+            g->log_hashes[i] = str_dup(g->log_arena, c[i].hash);
+        }
+        array_push(&p->all, item);
+    }
+    list_ready(app);
+}
+
+static void rebase_interactive(App *app) {
+    Str hash = log_commit(app);
+    if (hash.len) {
+        rebase_list(app, hash);
+        return;
+    }
+    GitJob *j = job_new(app);
+    const char *const args[] = {
+        "log", "--first-parent", "-n", "50", "--format=" GIT_LOG_FORMAT, "HEAD", NULL};
+    for (u32 i = 0; args[i]; i++) j->commands[0][i] = args[i];
+    j->count = 1;
+    j->after = rebase_from_ready;
+    run(j);
+}
+
+static void rebase_set(App *app, int action) {
+    Git *g = &app->git;
+    i64 row = rebase_row(app);
+    if (row < 0) {
+        app_set_status(app, "put the cursor on a commit of the Interactive Rebase list");
+    } else if (!rebase_set_action(&g->rebase_todo, (u32)row, (RebaseAction)action)) {
+        app_set_status(app, "this line is not a commit: it is given to git as it is");
+    } else {
+        rebase_show(app, (u32)row);
+        // On to the next line, as when going down a list.
+        if ((usize)row + 1 < g->rebase_todo.len) rebase_show(app, (u32)row + 1);
+    }
+}
+
+static void rebase_move_entry(App *app, int by) {
+    Git *g = &app->git;
+    i64 row = rebase_row(app);
+    i64 to = row + by;
+    if (row < 0) {
+        app_set_status(app, "put the cursor on a commit of the Interactive Rebase list");
+    } else if (to < 0 || to >= (i64)g->rebase_todo.len) {
+        app_set_status(app, by < 0 ? "it is the first already" : "it is the last already");
+    } else if (!rebase_move(&g->rebase_todo, (u32)row, (u32)to)) {
+        app_set_status(app, "this line is not a commit: it stays where it is");
+    } else {
+        rebase_show(app, (u32)to);
+    }
+}
+
+// The list has been handed to git: its tab goes, without a question about its text.
+static void rebase_close(App *app) {
+    Pane *p = app->active_pane;
+    if (p->tabs.len && p->tabs.items[p->active]->od == app->git.rebase_doc)
+        app_close_tab(app, p, p->active, true);
+}
+
+static void rebase_done(App *app, GitJob *j) {
+    reload_repo_docs(app, j);
+    if (j->result.code == 0) {
+        Tab *t = app_text_tab(app);
+        if (t && git_is_rebase(app, t->od)) rebase_close(app);
+    } else if (str_find(j->result.out, S("CONFLICT")) != STR_NPOS ||
+               str_find(j->result.err, S("CONFLICT")) != STR_NPOS) {
+        app_set_status(app, "conflicts: resolve them, then Continue Merge or Rebase, or Abort");
+    } else if (!str_trim(j->result.out).len && !str_trim(j->result.err).len) {
+        // The check before the rebase says nothing when it fails.
+        app_set_status(app, "the branch moved since this list was made: ask for it again");
+    }
+}
+
+static void rebase_start(App *app) {
+    Git *g = &app->git;
+    if (!g->rebase_doc || !g->rebase_todo.len) {
+        app_set_status(app, "there is no list of an interactive rebase: Git > Interactive Rebase");
+        return;
+    }
+    if (g->busy) {
+        app_set_status(app, "git is still busy");
+        return;
+    }
+    if (!str_eq(str_from_cstr(g->rebase_head), g->status.head)) {
+        app_set_status(app, "the branch moved since this list was made: ask for it again");
+        return;
+    }
+    u32 index = 0;
+    RebaseProblem problem = rebase_validate(&g->rebase_todo, &index);
+    if (problem != REBASE_OK) {
+        Str why = rebase_problem_text(problem);
+        app_set_status(app, "%.*s", STR_ARG(why));
+        if (problem != REBASE_NOTHING_TO_DO) rebase_show(app, index);
+        return;
+    }
+    // A message to write, a stop to make, a command to run: those need a terminal, where an
+    // editor can open and the rebase be seen. A list of picks, fixups and drops needs none.
+    bool terminal = false;
+    for (usize i = 0; i < g->rebase_todo.len; i++) {
+        RebaseAction a = g->rebase_todo.items[i].action;
+        terminal |=
+            a == REBASE_REWORD || a == REBASE_EDIT || a == REBASE_SQUASH || a == REBASE_OTHER;
+    }
+    save_all_in_repo(app);
+    GitJob *j = job_new(app);
+    char tmp[] = "/tmp/wye-rebase-XXXXXX";
+    if (!os_temp_file(tmp) || !os_write_file(tmp, rebase_serialize(&g->rebase_todo, j->arena))) {
+        app_set_status(app, "cannot write to /tmp");
+        job_free(j);
+        return;
+    }
+    const char *editor = str_cstr(j->arena, str_fmt(j->arena, "sequence.editor=cp %s", tmp));
+    if (terminal) {
+        // Only if the branch is still where the list was made: a commit made since would
+        // not be in the list, and so would be left out of the branch.
+        Str cmd = str_fmt(j->arena,
+                          "if [ \"$(git rev-parse HEAD)\" = %s ]; then git -c %.*s rebase -i %s; "
+                          "else echo 'the branch moved since the list was made: nothing was "
+                          "done'; fi; rm -f %s",
+                          g->rebase_head, STR_ARG(tasks_quote(j->arena, str_from_cstr(editor))),
+                          g->rebase_onto, tmp);
+        in_terminal(app, "git rebase", str_cstr(j->arena, cmd));
+        Tab *t = app_text_tab(app);
+        if (t && git_is_rebase(app, t->od)) rebase_close(app);
+        job_free(j);
+        return;
+    }
+    // First, that the branch is still where the list was made, whatever the status last read
+    // says: each is an ancestor of the other only when they are the same commit.
+    char *head = str_cstr(j->arena, str_from_cstr(g->rebase_head));
+    add(j, "merge-base", "--is-ancestor", head, "HEAD", NULL);
+    add(j, "merge-base", "--is-ancestor", "HEAD", head, NULL);
+    const char **cmd = j->commands[2];
+    u32 n = 0;
+    cmd[n++] = "-c";
+    cmd[n++] = editor;
+    cmd[n++] = "-c";
+    cmd[n++] = "core.editor=true"; // nothing here writes a message: no editor is to open
+    cmd[n++] = "rebase";
+    cmd[n++] = "-i";
+    cmd[n++] = str_cstr(j->arena, str_from_cstr(g->rebase_onto));
+    j->count = 3;
+    j->remove = str_cstr(j->arena, str_from_cstr(tmp));
+    j->done = "rebased";
+    j->after = rebase_done;
+    j->always = true;
+    if (run(j)) app_set_status(app, "rebasing...");
 }
 
 static void log_act(App *app, int what) {
@@ -1612,7 +2465,12 @@ static void log_act(App *app, int what) {
 bool git_enabled(App *app, const char *action) {
     if (!app->git.repo) return false;
     if (!strcmp(action, "git-continue") || !strcmp(action, "git-abort")) return under_way(app);
+    if (!strcmp(action, "git-log-search")) return app->git.status.head.len > 0;
+    if (!strcmp(action, "git-rebase-interactive"))
+        return app->git.status.head.len > 0 && !under_way(app);
     if (!strncmp(action, "git-log-", 8)) return log_commit(app).len > 0;
+    if (!strcmp(action, "git-merge-branch") || !strcmp(action, "git-rebase-branch"))
+        return app->git.status.head.len > 0 && !under_way(app);
     if (!strcmp(action, "git-amend") || !strcmp(action, "git-log") || !strcmp(action, "git-stash"))
         return app->git.status.head.len > 0;
     if (!strcmp(action, "git-mark-resolved")) {
@@ -1646,8 +2504,13 @@ static void in_terminal(App *app, const char *label, const char *command) {
     terminal_run(app, label, str_from_cstr(command), app->git.top, NULL);
 }
 
+static void force_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    if (item->ref != 1) return;
+    in_terminal(app, "git push", git_push_command(app->git.status.upstream, true));
+}
+
 void act_git(App *app, int what, int b) {
-    UNUSED(b);
     Git *g = &app->git;
     if (what == GIT_PANEL) {
         need_message(app);
@@ -1724,10 +2587,71 @@ void act_git(App *app, int what, int b) {
         pick_branch(app);
         break;
     case GIT_PUSH: // in a terminal: they may ask for a password
-        in_terminal(app, "git push", g->status.upstream ? "git push" : "git push -u origin HEAD");
+        in_terminal(app, "git push", git_push_command(g->status.upstream, false));
         break;
+    case GIT_PUSH_FORCE: {
+        static const char *const choices[] = {"Cancel", "Force push"};
+        char title[220];
+        snprintf(title, sizeof title,
+                 "Force push %.*s? The remote branch is replaced, unless it moved since the last "
+                 "fetch.",
+                 (int)MIN(g->status.branch.len, 60), g->status.branch.ptr);
+        app_ask(app, title, choices, 2, force_answer);
+        break;
+    }
     case GIT_PULL:
-        in_terminal(app, "git pull", "git pull --ff-only");
+        in_terminal(app, "git pull", git_pull_command(app->settings.git.pull));
+        break;
+    case GIT_PULL_BY_REBASE:
+        in_terminal(app, "git pull", git_pull_command(GIT_PULL_REBASE));
+        break;
+    case GIT_PULL_BY_MERGE:
+        in_terminal(app, "git pull", git_pull_command(GIT_PULL_MERGE));
+        break;
+    case GIT_GENERATE_MESSAGE:
+        generate_message(app);
+        break;
+    case GIT_REBASE_INTERACTIVE:
+        rebase_interactive(app);
+        break;
+    case GIT_REBASE_SET:
+        rebase_set(app, b);
+        break;
+    case GIT_REBASE_MOVE:
+        rebase_move_entry(app, b);
+        break;
+    case GIT_REBASE_START:
+        rebase_start(app);
+        break;
+    case GIT_LOG_SEARCH:
+        picker_open(app, PICK_INPUT,
+                    "Search the log: a message's words, author:NAME, path:FILE, code:TEXT",
+                    log_search_answer);
+        break;
+    case GIT_LOG_COMPARE:
+        log_compare(app);
+        break;
+    case GIT_LINE_HISTORY:
+        line_history(app);
+        break;
+    case GIT_MERGE_BRANCH:
+    case GIT_REBASE_BRANCH:
+        pick_onto(app, what == GIT_REBASE_BRANCH);
+        break;
+    case GIT_LINE_COMMIT: {
+        Tab *t = app_text_tab(app);
+        if (t)
+            show_line_commit(
+                app, t,
+                rope_offset_to_point(buf_text(t->od->doc->buf), sel_head(editor_primary(t->ed)))
+                    .row);
+        break;
+    }
+    case GIT_TOGGLE_BLAME:
+        g->blame_gutter = !g->blame_gutter;
+        zen_apply_look(app);
+        app_set_status(app, g->blame_gutter ? "blame column shown" : "blame column hidden");
+        app->dirty = true;
         break;
     case GIT_FETCH:
         in_terminal(app, "git fetch", "git fetch --all --prune");
@@ -1824,8 +2748,14 @@ void git_tick(App *app) {
         OpenDoc *od = app->docs.items[i];
         if (od->views && !od->git) watch_doc(app, od);
         if (od->git) update_hunks(app, od, false);
+        // The blame column needs who wrote the lines of every file shown, not only the
+        // cursor's.
+        if (g->blame_gutter && od->git && od->views && !od->multi && od->git->loaded &&
+            od->git->in_head && od->path)
+            load_blame(app, od);
     }
     blame_tick(app);
+    if (g->message_call && !model_call_poll(g->message_call)) message_answer(app);
 }
 
 void git_closing(App *app) {
@@ -1836,6 +2766,8 @@ void git_shutdown(App *app) {
     Git *g = &app->git;
     if (g->arena) arena_free(g->arena);
     if (g->log_arena) arena_free(g->log_arena);
+    rebase_forget(app);
+    if (g->message_call) model_call_free(g->message_call);
     editor_free(g->message);
     buf_free(g->message_buf);
 }

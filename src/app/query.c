@@ -263,6 +263,14 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                         i == p->active ? "*" : "", STR_ARG(tab_name(app, p->tabs.items[i], arena)));
     } else if (IS("tab")) {
         *out = tab ? tab_name(app, tab, arena) : S("");
+    } else if (IS("tab.kind")) {
+        static const char *const kinds[] = {
+            [TAB_TEXT] = "text",           [TAB_MARKDOWN] = "markdown",
+            [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
+            [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
+            [TAB_CONTAINER] = "container",
+        };
+        *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
     } else if (IS("panes")) {
         Pane *all[64];
         u32 n = 0;
@@ -534,6 +542,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = keys ? str_dup(arena, str_from_cstr(keys)) : S("");
     } else if (str_starts_with(name, S("agent."))) {
         return agent_query(app, name, arg, arena, out, error);
+    } else if (str_starts_with(name, S("merge")) && merge_query(app, name, arena, out)) {
+    } else if (str_starts_with(name, S("git.")) && git_query(app, name, arg, arena, out)) {
+    } else if (str_starts_with(name, S("hosting.")) && hosting_query(app, name, arg, arena, out)) {
+    } else if (str_starts_with(name, S("review."))) {
+        return review_query(app, name, arg, arena, out, error);
     } else if (IS("voice.microphone")) {
         const char *mic = voice_microphone(app);
         *out = str_dup(arena, str_from_cstr(mic[0] ? mic : "(default)"));
@@ -894,6 +907,10 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (i == app->status_count)
             return fail(arena, error, spec, "no item of the status bar runs that action");
         r = app->status_items[i].rect;
+    } else if (str_eq(kind, S("review"))) {
+        // A part of the review's bar: "review branch", "review base".
+        if (!review_target(app, arg, &r))
+            return fail(arena, error, spec, "no review shows that part");
     } else if (str_eq(kind, S("conflict"))) {
         // "conflict ours", or "conflict 2:theirs" for the second band on screen.
         static const char *const acts[] = {"ours", "theirs", "both", "base", "agent"};

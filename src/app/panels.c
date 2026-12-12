@@ -626,6 +626,7 @@ static void draw_pane_content(App *app, Pane *p) {
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
     predict_draw(app, t);
     gfx_clip(r, NULL);
+    merge_draw(app, t);
 }
 
 static void draw_pane(App *app, Pane *p) {

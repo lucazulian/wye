@@ -2,8 +2,9 @@
 
 The review shows a change as a list of cards, one card per file, in a single tab. You can
 compare the working tree with the last commit, a branch with the point where it left the default
-branch, one commit, or any range. Inside a changed line, the words that changed are marked. You
-can mark files as reviewed, leave comments under the lines they are about, and read the change
+branch, one commit, or any range, and change either side from the top bar. The lines show in one
+column or with the old and the new side by side. Inside a changed line, the words that changed
+are marked. You can mark files as reviewed, leave comments under the lines they are about, and read the change
 in steps with the Guide. Marks and comments are kept between runs, outside the repository.
 
 The review needs the project to be in a git repository. See [git.md](git.md) for the rest of
@@ -21,7 +22,7 @@ In the tables below, Cmd is Command on macOS and Control on Linux.
 | A file in the git panel | The same, scrolled to that file |
 | Git > Review Against Default Branch | The working tree against the merge base with the default branch |
 | Git > Review Against… | Asks for a base (see below) |
-| Git > Compare Branches… (`review-compare`) | Two branches of your choice, neither of which has to be checked out (see below) |
+| Git > Compare Branches (`review-compare`) | The current branch against the default branch, without asking; either side can then be changed (see below) |
 | The action `review-open:BASE` | That base, without asking |
 
 Review Against… offers, in order:
@@ -33,14 +34,53 @@ Review Against… offers, in order:
 
 You can also type any base.
 
-Compare Branches… asks twice. First the branch to review: the current branch comes first, then
-the 40 most recently committed branches, local and remote. Then the branch it is compared with:
-the default branch comes first. A name that is not in the list can be typed. Choosing `topic`
-and then `main` opens `main...topic`. That is what `topic` changed since it parted from `main`,
-which is what a pull request from `topic` into `main` shows. Changes made on `main` since then
-are not in it, nor are the uncommitted edits of the working tree. Both sides are revisions, so
-the review is read-only. The bar shows `topic ← main (merge base 1a2b3c4)`. To see the whole
-difference between the two tips instead, type `main..topic` in Review Against….
+### Comparing branches
+
+Compare Branches opens the review most often wanted: the branch checked out, with what is not
+committed yet, against the point where it left the default branch (`merge-base`). The default
+branch is `review.base_branch`, or else the remote's HEAD (`origin/HEAD`), `main` or `master`.
+Nothing is asked.
+
+Either side can then be changed, or both, one after the other. The two names in the top bar are
+buttons:
+
+| Click, or menu | Action | What it asks |
+| --- | --- | --- |
+| The branch on the left; Git > Review Another Branch… | `review-choose-branch` | The newer side: the branch to review |
+| The name after `←`; Git > Compare with Another Branch… | `review-choose-base` | The older side: what it is compared with |
+
+Both are also in the card menu. Each opens a list:
+
+- For the newer side: "working tree" first, which is the branch checked out with what is not
+  committed, then the 40 most recently committed branches, local and remote.
+- For the older side: the default branch first, then `head` and `index` when the newer side is
+  the working tree, then the same branches.
+
+The other side's own name is left out. A name that is not in the list can be typed: a tag, a
+commit, any ref.
+
+Changing one side keeps the other:
+
+| Newer side | Older side | Base opened | Lines can be edited |
+| --- | --- | --- | --- |
+| working tree | `main` | `main` (the merge base with it) | Yes |
+| working tree | `head` or `index` | `head`, `index` | Yes |
+| `topic` | `main` | `main...topic` | No |
+
+`main...topic` is what `topic` changed since it parted from `main`, which is what a pull request
+from `topic` into `main` shows. Changes made on `main` since then are not in it. Neither branch
+has to be checked out. Both sides are revisions, so the review is read-only. The bar shows
+`topic ← main (merge base 1a2b3c4)`.
+
+Some choices need the other side to follow:
+
+- Choosing a branch for the newer side while the older side is the last commit, the index, or
+  the parent of one commit puts the default branch on the older side (`HEAD` when the branch
+  chosen is the default branch itself).
+- A review opened as `A..B` keeps its two dots: it stays the whole difference between the two
+  tips. To get that from the start, type `main..topic` in Review Against….
+- A branch compared with itself is refused, and so is a name that is not a plain ref (one with
+  `..`, blanks or `:`, or starting with `-`).
 
 | Base | Old side | New side |
 | --- | --- | --- |
@@ -62,10 +102,11 @@ current one. The tab is named "Review" for `head`, and "Review: BASE" otherwise.
 
 The first row shows:
 
-- the current branch, in bold. When the new side is a revision, the base you typed is shown
-  instead;
+- the branch reviewed, in bold: the current branch when the new side is the working tree, the
+  newer revision otherwise. It is a button: a click chooses another branch to review;
 - after `←`, what it is compared with, for example "the last commit", "the index",
-  "main (merge base 1a2b3c4)" or "the commit 1a2b3c4";
+  "main (merge base 1a2b3c4)" or "the commit 1a2b3c4". It is a button too: a click chooses
+  what to compare with (see [Comparing branches](#comparing-branches));
 - the lines added and removed, as `+N -M`;
 - at the right, "N / M reviewed" with a progress bar.
 
@@ -73,12 +114,16 @@ The second row has:
 
 - **Guide** and **Diff**: the two ways to read the change.
 - **Files N**, in Diff only: shows or hides the Files column.
+- **Unified** and **Split**, in Diff only: the two layouts (see [Layouts](#layouts)).
 - **Commits N**: the number of commits the change spans. It is shown for a branch, a range or
   one commit.
 - **Regenerate**, in Guide only: writes the guide again. A note next to it says how the guide
   was made.
 - **Comments N**, at the right: the number of unresolved comments. A click goes to the next
   comment.
+- **#N · checks** and **Submit Review**, for a pull request opened with Git > Pull Requests…:
+  what its checks say, which a click lists, and the button that sends the review to the
+  hosting service. See [Pull requests](hosting.md).
 
 ### File cards
 
@@ -105,7 +150,10 @@ The header stays at the top of the view while you scroll through its card.
 Binary files, files over 4 MB, and files renamed or copied without changes get a one-line note
 in place of their lines. So do files whose only change is their mode.
 
-Between changes, a row such as "19 unchanged lines" shows the last hidden line. A click on the
+Between changes, a row such as "19 unchanged lines" also names where the lines below it are:
+the line that opens the function, type or section they are in, as the file's outline has it
+(see [search.md](search.md)), such as `static int relay_next_delay(int delay) {`. When the
+lines are in none, or the language has no outline, it shows the last hidden line. A click on the
 row shows all the lines it hides. A click on the arrows' column at its left shows 20 lines at a
 time:
 
@@ -118,6 +166,34 @@ time:
 
 Removed lines come from the old revision. Added and unchanged lines come from the new side. Both
 are drawn with the file's syntax colors and their own line numbers.
+
+### Layouts
+
+| Layout | What it shows |
+| --- | --- |
+| Unified | One column: removed lines, then the lines that replaced them |
+| Split | Two columns: the old side on the left, the new side on the right, each line beside the one it replaced |
+
+**Unified** and **Split** in the second row of the bar choose one, as do Git > Review Side by
+Side (`review-toggle-layout`) and Unified Layout and Split Layout in the card menu. A review
+starts in the layout `review.layout` names.
+
+In the split layout:
+
+- Removed lines are on the left and added lines on the right, paired by their position in the
+  change, with the changed words marked on both. A side with fewer lines has blank rows, so the
+  two sides stay level. Unchanged lines show on both.
+- File headers, "N unchanged lines" rows, notes and comments run across both columns.
+- The right column is the review as in the unified layout: the cursor is there, and so are
+  typing, selections and find. The left column is for reading: it scrolls with the right one,
+  and has no cursor of its own.
+- A `+` appears in the gutter of the left column too. On a removed line it starts a comment on
+  that line as it was. With the keyboard, F7 also stops on the blank rows beside lines that were
+  only removed, and `c` there comments on the removed line.
+- Lines are not wrapped, whatever `soft_wrap` says: a wrapped line would put the two sides out
+  of step.
+- A tab narrower than 560 points shows the unified layout until it is wide enough again, and
+  the status bar says so when Split is chosen there. The Guide is always unified.
 
 ### Words changed inside a line
 
@@ -262,9 +338,12 @@ Right-click a card, or click `⋯` on its header. The menu has:
 - Open File;
 - Copy Path;
 - File History;
+- Preview File, for a Markdown file, a picture, an SVG or a PDF (see below);
 - Stage File;
 - Revert File…;
 - Collapse All Files and Expand All Files;
+- Review Another Branch… and Compare with Another Branch…;
+- Unified Layout and Split Layout;
 - Next Unreviewed File;
 - Copy;
 - Export Comments and Send Comments to Agent;
@@ -277,6 +356,18 @@ Stage File and Revert File… work only when the new side is the working tree.
   for `index`, or as in the base otherwise. Your working-tree changes to it are lost. A new file
   is not reverted; move it to the Trash from the file tree instead.
 
+### Previewing a file
+
+Preview File (`review-preview-file`) shows the file under the cursor as it reads rather than as
+text, in a tab of its own: a Markdown file rendered, a picture, an SVG drawn, or a PDF. It is
+the side the cursor is on: the newer one, or the older one on a removed line. A deleted file
+shows its older side, an added one its newer.
+
+The working tree's file is shown where it is. A revision of a Markdown file is the review's own
+copy of it. A picture, an SVG or a PDF of a revision is copied out of git under the data folder
+(`review-preview/` in the data folder, see [settings.md](settings.md)), into a folder named by its
+content, and opened from there; the project is not touched.
+
 ### Actions
 
 | Action | Default key | Menu | What it does |
@@ -284,7 +375,11 @@ Stage File and Revert File… work only when the new side is the working tree.
 | `git-project-diff` | Ctrl+Shift+D (macOS), Alt+Ctrl+D (Linux) | Git, View: Review Changes | Review against `head` |
 | `review-open:BASE` | | Git: Review Against Default Branch (`review-open:merge-base`) | Review against `BASE` |
 | `review-open` | | Git: Review Against… | Ask for a base |
-| `review-compare` | | Git: Compare Branches… | Ask for a branch to review, then the branch to compare it with; opens `BASE...BRANCH` |
+| `review-compare` | | Git: Compare Branches | Review the current branch against the default branch (`merge-base`) |
+| `review-choose-branch` | | Git: Review Another Branch…; card menu; the branch in the bar | Choose the newer side of the open review |
+| `review-choose-base` | | Git: Compare with Another Branch…; card menu; the name after `←` in the bar | Choose the older side of the open review |
+| `review-layout-unified`, `review-layout-split` | | Card menu: Unified Layout, Split Layout; **Unified**, **Split** in the bar | Choose the layout |
+| `review-toggle-layout` | | Git: Review Side by Side | Switch between the two layouts |
 | `review-refresh` | | Card menu | List the files again |
 | `review-next-file`, `review-previous-file` | Alt+Down, Alt+Up | | Next or previous card |
 | `review-next-unreviewed` | | Git; card menu | Next file not reviewed |
@@ -314,6 +409,7 @@ Stage File and Revert File… work only when the new side is the working tree.
 | `review-open-file` | Alt+Enter | Card menu: Open File | Open the file in an editor tab |
 | `review-copy-path` | | Card menu | Copy the file's path |
 | `review-file-history` | | Card menu | The file's git history |
+| `review-preview-file` | | Card menu | The file rendered: Markdown, a picture, an SVG or a PDF, on the side the cursor is on |
 | `review-stage-file` | | Card menu | Stage the file |
 | `review-revert-file` | | Card menu: Revert File… | Put the file back as on the old side, after asking |
 
@@ -337,6 +433,8 @@ See [keymap.md](keymap.md).
         "base_branch": "main",      // what "merge-base" compares with;
                                     // default: "" (origin/HEAD, else main, else master)
         "context": 3,               // unchanged lines around a change, 0 to 20; default: 3
+        "layout": "unified",        // "unified": one column; "split": the old side and the
+                                    // new side by side; default: "unified"
         "word_diff": true,          // mark the words changed inside a line; default: true
         "ignore_whitespace": false, // compare with blanks ignored, in the list of files
                                     // (git diff -w) and in the changes; default: false
@@ -356,7 +454,8 @@ See [keymap.md](keymap.md).
 }
 ```
 
-A `context` outside 0 to 20 is clamped. An empty `base` keeps `"head"`. With `"comments": false`,
+A `context` outside 0 to 20 is clamped. An empty `base` keeps `"head"`. A `layout` that is
+neither name keeps the one it had. With `"comments": false`,
 comments are neither shown nor started. Any comments already saved stay saved.
 
 ## How it works
@@ -386,8 +485,23 @@ comments are neither shown nor started. Any comments already saved stay saved.
 - At most 300 files are shown. The status bar says how many were left out. Files over 4 MB and
   binary files are listed with a note, without their content.
 - One review tab at a time.
-- Only the unified layout. A split, side-by-side layout is not built. Images and Markdown
-  previews do not show in a review.
-- The row of unchanged lines shows the last hidden line, not the enclosing function.
+- In the split layout the left column has no cursor: no selection, copy or find there, and a
+  comment on a removed line that has a new line beside it is started with the mouse (the `+`
+  in the left gutter), or in the unified layout. Long lines are cut at the column's edge
+  rather than wrapped; the two columns scroll sideways separately. The Guide has no split
+  layout.
+- Pictures and rendered Markdown are not drawn inside the cards: Preview File shows them in a
+  tab of their own, one side at a time. Two versions of a picture are not shown side by side.
+- The copies Preview File makes under the data folder are not removed.
+- The threads of a pull request on lines no longer in the diff are not shown (see
+  [Pull requests](hosting.md#limits)).
+- The row of unchanged lines names the enclosing function only for languages that have an
+  outline, and only once the file's syntax is parsed; until then it shows the last hidden line.
+- Changing a side from the bar lists 40 branches; other refs are typed. The state of a review
+  (marks, comments) belongs to its base as written, so `main` and `main...topic` do not share
+  it.
+- The drawing of the two columns is checked by an application test of which line is beside
+  which (`tests/app/review/split-layout-lines-up.wye`) and by looking at a screenshot; no test
+  compares images.
 - The Files column does not list comments.
 - The model's guide is only as good as its answer. Check its steps against the changes.

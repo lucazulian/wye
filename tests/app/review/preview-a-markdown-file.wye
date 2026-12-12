@@ -1,0 +1,31 @@
+# Preview File on a Markdown file of the review shows it rendered: the working tree's file
+# a working tree's file and a commit's version alike, each in a tab of its own.
+project basic
+git
+open a.txt
+---
+disk-write notes.md <<
+# Notes
+
+Some notes, and more.
+>>
+action git-project-diff
+expect review.files M notes.md +1 -1
+action review-preview-file
+expect tab Preview notes.md
+expect tab.kind markdown
+expect tabs a.txt,Review,*Preview notes.md
+# The same change, once committed: the commit's version.
+action git-stage-all
+action git-panel
+action git-commit-message
+text More notes
+action git-commit
+action review-open:HEAD^!
+expect review.files M notes.md +1 -1
+action review-next-file
+action review-preview-file
+expect tab.kind markdown
+expect-match tab notes.md
+expect-match text Some notes, and more.
+quit

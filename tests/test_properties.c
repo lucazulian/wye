@@ -13,6 +13,7 @@
 #include "collab/remote.h"
 #include "db/edit.h"
 #include "editor/editor.h"
+#include "net/hosting.h"
 #include "net/http_file.h"
 #include "platform/os.h"
 #include "base/utf8.h"
@@ -24,6 +25,7 @@
 #include "text/buffer.h"
 #include "text/document.h"
 #include "text/diff.h"
+#include "text/merge3.h"
 #include "text/rope.h"
 #include "text/undo_file.h"
 #include "voice/voice.h"
@@ -31,6 +33,8 @@
 #include "workspace/conflict.h"
 #include "workspace/git.h"
 #include "workspace/local_history.h"
+#include "workspace/rebase.h"
+#include "workspace/review.h"
 #include "workspace/spell.h"
 #include "workspace/user_snippets.h"
 #include "ext/registry.h"
@@ -810,6 +814,58 @@ static void put_fields(ByteBuf *out, const Str *fields, u32 n) {
         array_append(out, (const u8 *)fields[i].ptr, fields[i].len);
     }
     array_push(out, '\n');
+}
+
+// A cell of the blame column is valid UTF-8 and exactly as many characters as the column is
+// wide, whoever the author is and whenever the line was written.
+PROP(git_prop_blame_label_fills_its_column, 300) {
+    GitBlameLine b = {.author = prop_bool(p) ? prop_utf8(p, 30) : prop_bytes(p, 30),
+                      .time = (i64)prop_u32(p, 2000000000)};
+    i64 now = (i64)prop_u32(p, 2000000000);
+    char out[GIT_BLAME_BYTES];
+    git_blame_label(&b, now, out, sizeof out);
+    Str s = str_from_cstr(out);
+    PROP_CHECK(utf8_valid(s));
+    u32 columns = 0;
+    for (usize i = 0; i < s.len; i++) columns += ((u8)s.ptr[i] & 0xC0) != 0x80;
+    PROP_CHECK_EQ(columns, GIT_BLAME_COLUMNS);
+    for (usize i = 0; i < s.len; i++) PROP_CHECK((u8)s.ptr[i] >= 0x20 && s.ptr[i] != 0x7f);
+}
+
+// A model's answer cleaned into a commit message is something git takes as written: no blank
+// line at either end, no space at the end of a line, one blank line after the subject and
+// never two in a row. Nothing but white space, a fence or a pair of quotes is lost.
+PROP(git_prop_message_clean_is_tidy, 400) {
+    Arena *a = prop_arena(p);
+    Str answer = prop_from(p, S("ab `\"'\n\n\t\r"), 40);
+    Str got = git_message_clean(answer, a);
+    PROP_CHECK(!got.len || (got.ptr[0] != '\n' && got.ptr[got.len - 1] != '\n'));
+    PROP_CHECK(str_find(got, S("\n\n\n")) == STR_NPOS);
+    PROP_CHECK(str_find(got, S(" \n")) == STR_NPOS && str_find(got, S("\t\n")) == STR_NPOS);
+    PROP_CHECK(str_find_char(got, '\r') == STR_NPOS || str_find(got, S("\r\n")) == STR_NPOS);
+    usize eol = str_find_char(got, '\n');
+    if (eol != STR_NPOS) PROP_CHECK(got.ptr[eol + 1] == '\n');
+    u32 letters_in = 0, letters_out = 0;
+    for (usize i = 0; i < answer.len; i++)
+        letters_in += answer.ptr[i] == 'a' || answer.ptr[i] == 'b';
+    for (usize i = 0; i < got.len; i++) letters_out += got.ptr[i] == 'a' || got.ptr[i] == 'b';
+    PROP_CHECK_EQ(letters_out, letters_in);
+    // The prompt holds the diff whole when it fits, and never more of it than the budget.
+    Str diff = prop_from(p, S("+-x\n"), 30);
+    u32 budget = prop_u32(p, 40);
+    Str system, user;
+    git_message_prompt(diff, S(""), budget, a, &system, &user);
+    Str open = S("```diff\n");
+    usize at = str_find(user, open);
+    PROP_CHECK(at != STR_NPOS);
+    if (at != STR_NPOS) {
+        Str rest = str_sub(user, at + open.len, user.len);
+        bool whole = diff.len <= budget;
+        PROP_CHECK(whole == (str_find(user, S("not shown")) == STR_NPOS));
+        if (whole) PROP_CHECK(str_starts_with(rest, diff));
+        usize shown = str_find(rest, S("```"));
+        PROP_CHECK(shown != STR_NPOS && shown <= (usize)budget + 1);
+    }
 }
 
 // What git writes for a list of branches, with lines of the wrong shape among them, parses
@@ -2431,6 +2487,66 @@ static Str prop_version(Prop *p, Arena *a) {
     return v;
 }
 
+// A base taken apart into its two sides and put together again is the same base, whenever it
+// has two sides a person can name: every kind but one commit alone.
+PROP(review_prop_sides_and_compose_round_trip, 300) {
+    static const char *const refs[] = {"main", "topic", "origin/main", "v1.0", "HEAD~2", "a-b"};
+    Arena *a = prop_arena(p);
+    Str x = prop_one_of(p, refs, ARRAY_LEN(refs)), y = prop_one_of(p, refs, ARRAY_LEN(refs));
+    Str spec;
+    switch (prop_pick(p, 5)) {
+    case 0:
+        spec = S("head");
+        break;
+    case 1:
+        spec = S("index");
+        break;
+    case 2:
+        spec = x;
+        break;
+    case 3:
+        spec = str_fmt(a, "%.*s..%.*s", STR_ARG(x), STR_ARG(y));
+        break;
+    default:
+        spec = str_fmt(a, "%.*s...%.*s", STR_ARG(x), STR_ARG(y));
+        break;
+    }
+    prop_note(p, "spec %.*s", STR_ARG(spec));
+    ReviewBase b, back;
+    PROP_CHECK(review_base_parse(spec, &b));
+    char newer[200], older[200], s1[256], s2[256];
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    bool two_dots = b.kind == REVIEW_RANGE && !b.symmetric;
+    bool ok = review_base_compose(str_from_cstr(newer), str_from_cstr(older), two_dots, &back);
+    // A range of a ref with itself is the one base compose refuses.
+    if (b.kind == REVIEW_RANGE && str_eq(x, y)) {
+        PROP_CHECK(!ok);
+        return;
+    }
+    PROP_CHECK(ok);
+    review_base_spec(&b, s1, sizeof s1);
+    review_base_spec(&back, s2, sizeof s2);
+    PROP_CHECK_STR(str_from_cstr(s2), str_from_cstr(s1));
+}
+
+// Whatever the two sides are, a base that compose accepts is one that parse reads back from
+// its spec, and never holds what git would take for an option.
+PROP(review_prop_compose_gives_a_base_that_parses, 300) {
+    Str alphabet = S("abm/.-^!: ~H");
+    Str newer = prop_from(p, alphabet, 8), older = prop_from(p, alphabet, 8);
+    prop_note(p, "newer \"%.*s\" older \"%.*s\"", STR_ARG(newer), STR_ARG(older));
+    ReviewBase b, back;
+    if (!review_base_compose(newer, older, prop_bool(p), &b)) return;
+    char spec[256], again[256];
+    review_base_spec(&b, spec, sizeof spec);
+    PROP_CHECK(spec[0] != '-');
+    PROP_CHECK(review_base_parse(str_from_cstr(spec), &back));
+    review_base_spec(&back, again, sizeof again);
+    PROP_CHECK_STR(str_from_cstr(again), str_from_cstr(spec));
+    PROP_CHECK_EQ(back.kind, b.kind);
+    if (b.kind == REVIEW_RANGE) PROP_CHECK(b.a[0] != '-' && b.b[0] != '-');
+}
+
 // Comparing versions is an order: each equals itself, swapping the two turns the answer
 // around, and it is transitive.
 PROP(registry_prop_versions_are_ordered, 500) {
@@ -2460,4 +2576,1070 @@ PROP(registry_prop_disabled_round_trip, 200) {
     u32 m = ext_disabled_parse(ext_disabled_write(a, ids, n), a, &back);
     PROP_CHECK_EQ(m, n);
     for (u32 i = 0; i < MIN(m, n); i++) PROP_CHECK_STR(back[i], ids[i]);
+}
+
+// --- Three-way merge --------------------------------------------------------------------------
+
+// A text of a few lines that repeat, so that the three texts of a merge have lines in common
+// and changes can be told at more than one place. Every line has its newline.
+static Str merge3_gen_text(Prop *p, u32 max_lines) {
+    static const char *const k_lines[] = {"a", "b", "c", "", "d", "  e", "a b"};
+    ByteBuf b = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, MAX(1u, max_lines / 2), max_lines)) {
+        Str line = prop_one_of(p, k_lines, ARRAY_LEN(k_lines));
+        array_append(&b, line.ptr, line.len);
+        array_push(&b, '\n');
+    }
+    Str out = str_dup(prop_arena(p), (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// The text with a few of its lines removed, replaced or with a line put before them: what a
+// side of a merge is to the base. With `fresh`, a line put in is one no other text has.
+static Str merge3_gen_side(Prop *p, Str base, const char *fresh) {
+    static const char *const k_lines[] = {"a", "b", "c", "", "x", "y"};
+    static const u32 k_weights[] = {70, 10, 10, 10}; // keep, insert before, replace, remove
+    Arena *a = prop_arena(p);
+    ByteBuf b = {0};
+    usize at = 0;
+    u32 serial = 0;
+    for (;;) {
+        usize nl = str_find_char(str_sub(base, at, base.len), '\n');
+        Str line = nl == STR_NPOS ? S("") : str_sub(base, at, at + nl + 1);
+        u32 what = prop_weighted(p, k_weights, ARRAY_LEN(k_weights));
+        if (what == 1 || what == 2) {
+            Str put = fresh ? str_fmt(a, "%s%u", fresh, serial++)
+                            : prop_one_of(p, k_lines, ARRAY_LEN(k_lines));
+            array_append(&b, put.ptr, put.len);
+            array_push(&b, '\n');
+        }
+        if (what < 2) array_append(&b, line.ptr, line.len);
+        if (nl == STR_NPOS) break;
+        at += nl + 1;
+    }
+    Str out = str_dup(a, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// Base, ours and theirs: two sides of one base most of the time, three unrelated texts
+// otherwise. With `open_ends`, some lose their last newline.
+static void merge3_gen(Prop *p, bool open_ends, Str t[3]) {
+    t[MERGE3_BASE] = merge3_gen_text(p, 10);
+    if (prop_chance(p, 80)) {
+        t[MERGE3_OURS] = merge3_gen_side(p, t[MERGE3_BASE], NULL);
+        t[MERGE3_THEIRS] = merge3_gen_side(p, t[MERGE3_BASE], NULL);
+    } else {
+        t[MERGE3_OURS] = merge3_gen_text(p, 8);
+        t[MERGE3_THEIRS] = merge3_gen_text(p, 8);
+    }
+    for (int s = 0; s < 3 && open_ends; s++)
+        if (t[s].len && prop_chance(p, 20)) t[s].len--;
+    prop_note(p, "base [%.*s] ours [%.*s] theirs [%.*s]", STR_ARG(t[0]), STR_ARG(t[1]),
+              STR_ARG(t[2]));
+}
+
+static Str merge3_all(const Merge3 *m, Merge3Choice choice, Arena *a) {
+    Merge3Choice *choices = arena_alloc_n(a, Merge3Choice, m->conflict_count + 1);
+    for (u32 i = 0; i < m->conflict_count; i++) choices[i] = choice;
+    static const Merge3Labels labels = {{"ours", 4}, {"base", 4}, {"theirs", 6}};
+    return merge3_result(m, choices, m->conflict_count, &labels, a);
+}
+
+static Str merge3_without_last_newline(Str s) {
+    if (str_ends_with(s, S("\n"))) s.len--;
+    return s;
+}
+
+// A side merged with the base itself is that side, byte for byte, and so is a side merged
+// with itself; nothing conflicts.
+PROP(merge3_prop_one_change_is_taken_whole, 300) {
+    Arena *a = prop_arena(p);
+    Str t[3];
+    merge3_gen(p, true, t);
+    Str base = t[MERGE3_BASE], x = t[MERGE3_OURS];
+    Merge3 m;
+    PROP_CHECK(merge3(base, x, base, a, &m));
+    PROP_CHECK_EQ(m.conflict_count, 0);
+    for (u32 i = 0; i < m.chunk_count; i++)
+        PROP_CHECK(m.chunks[i].kind == MERGE3_UNCHANGED || m.chunks[i].kind == MERGE3_CHANGED_OURS);
+    PROP_CHECK_STR(merge3_result(&m, NULL, 0, NULL, a), x);
+
+    PROP_CHECK(merge3(base, base, x, a, &m));
+    PROP_CHECK_EQ(m.conflict_count, 0);
+    for (u32 i = 0; i < m.chunk_count; i++)
+        PROP_CHECK(m.chunks[i].kind == MERGE3_UNCHANGED ||
+                   m.chunks[i].kind == MERGE3_CHANGED_THEIRS);
+    PROP_CHECK_STR(merge3_result(&m, NULL, 0, NULL, a), x);
+
+    PROP_CHECK(merge3(base, x, x, a, &m));
+    PROP_CHECK_EQ(m.conflict_count, 0);
+    for (u32 i = 0; i < m.chunk_count; i++)
+        PROP_CHECK(m.chunks[i].kind == MERGE3_UNCHANGED || m.chunks[i].kind == MERGE3_CHANGED_SAME);
+    PROP_CHECK_STR(merge3_result(&m, NULL, 0, NULL, a), x);
+
+    PROP_CHECK(merge3(x, x, x, a, &m));
+    PROP_CHECK_EQ(m.chunk_count, x.len ? 1 : 0);
+    PROP_CHECK_STR(merge3_result(&m, NULL, 0, NULL, a), x);
+}
+
+static bool merge3_same_lines(const Merge3 *m, Merge3Side a, Merge3Side b, const Merge3Chunk *c) {
+    if (c->side[a].count != c->side[b].count) return false;
+    for (u32 i = 0; i < c->side[a].count; i++) {
+        Str x = merge3_lines(m, a, (Merge3Range){c->side[a].start + i, 1});
+        Str y = merge3_lines(m, b, (Merge3Range){c->side[b].start + i, 1});
+        if (!str_eq(merge3_without_last_newline(x), merge3_without_last_newline(y))) return false;
+    }
+    return true;
+}
+
+// The chunks cover every line of each text once and in order, and each is what its kind says.
+PROP(merge3_prop_chunks_cover_each_text_in_order, 400) {
+    Arena *a = prop_arena(p);
+    Str t[3];
+    merge3_gen(p, true, t);
+    Merge3 m;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    u32 next[3] = {0}, conflicts = 0;
+    Str whole[3] = {S(""), S(""), S("")};
+    for (u32 i = 0; i < m.chunk_count; i++) {
+        const Merge3Chunk *c = &m.chunks[i];
+        u32 lines = 0;
+        for (int s = 0; s < 3; s++) {
+            PROP_CHECK_EQ(c->side[s].start, next[s]);
+            next[s] += c->side[s].count;
+            lines += c->side[s].count;
+            whole[s] = str_concat(a, whole[s], merge3_lines(&m, (Merge3Side)s, c->side[s]));
+        }
+        PROP_CHECK(lines > 0);
+        bool ours_same = merge3_same_lines(&m, MERGE3_BASE, MERGE3_OURS, c);
+        bool theirs_same = merge3_same_lines(&m, MERGE3_BASE, MERGE3_THEIRS, c);
+        bool sides_same = merge3_same_lines(&m, MERGE3_OURS, MERGE3_THEIRS, c);
+        switch (c->kind) {
+        case MERGE3_UNCHANGED:
+            prop_label(p, "unchanged");
+            PROP_CHECK(ours_same && theirs_same);
+            PROP_CHECK(i == 0 || m.chunks[i - 1].kind != MERGE3_UNCHANGED);
+            break;
+        case MERGE3_CHANGED_OURS:
+            prop_label(p, "ours");
+            PROP_CHECK(!ours_same && theirs_same);
+            break;
+        case MERGE3_CHANGED_THEIRS:
+            prop_label(p, "theirs");
+            PROP_CHECK(ours_same && !theirs_same);
+            break;
+        case MERGE3_CHANGED_SAME:
+            prop_label(p, "same");
+            PROP_CHECK(!ours_same && sides_same);
+            break;
+        default:
+            prop_label(p, "conflict");
+            PROP_CHECK_EQ(c->kind, MERGE3_CONFLICT);
+            conflicts++;
+        }
+    }
+    for (int s = 0; s < 3; s++) {
+        PROP_CHECK_EQ(next[s], m.line_count[s]);
+        PROP_CHECK_STR(whole[s], t[s]);
+    }
+    PROP_CHECK_EQ(conflicts, m.conflict_count);
+}
+
+// Taking one side at every conflict, when the other side changed nothing else, gives that
+// side's lines; taking the base when nobody changed anything else gives the base's.
+PROP(merge3_prop_one_side_everywhere_is_that_side, 400) {
+    Arena *a = prop_arena(p);
+    Str t[3];
+    merge3_gen(p, true, t);
+    Merge3 m;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    bool ours_only = false, theirs_only = false, same = false;
+    for (u32 i = 0; i < m.chunk_count; i++) {
+        ours_only |= m.chunks[i].kind == MERGE3_CHANGED_OURS;
+        theirs_only |= m.chunks[i].kind == MERGE3_CHANGED_THEIRS;
+        same |= m.chunks[i].kind == MERGE3_CHANGED_SAME;
+    }
+    if (!theirs_only) {
+        prop_label(p, "ours");
+        PROP_CHECK_STR(merge3_without_last_newline(merge3_all(&m, MERGE3_TAKE_OURS, a)),
+                       merge3_without_last_newline(t[MERGE3_OURS]));
+    }
+    if (!ours_only) {
+        prop_label(p, "theirs");
+        PROP_CHECK_STR(merge3_without_last_newline(merge3_all(&m, MERGE3_TAKE_THEIRS, a)),
+                       merge3_without_last_newline(t[MERGE3_THEIRS]));
+    }
+    if (!ours_only && !theirs_only && !same) {
+        prop_label(p, "base");
+        PROP_CHECK_STR(merge3_without_last_newline(merge3_all(&m, MERGE3_TAKE_BASE, a)),
+                       merge3_without_last_newline(t[MERGE3_BASE]));
+    }
+}
+
+// The merge does not care which side is called ours: with the sides swapped the chunks are
+// the same with ours and theirs exchanged, and so is every way of resolving them.
+PROP(merge3_prop_swapping_the_sides_swaps_the_choices, 400) {
+    Arena *a = prop_arena(p);
+    Str t[3];
+    merge3_gen(p, true, t);
+    Merge3 m, w;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    PROP_CHECK(merge3(t[0], t[2], t[1], a, &w));
+    PROP_CHECK_EQ(m.chunk_count, w.chunk_count);
+    PROP_CHECK_EQ(m.conflict_count, w.conflict_count);
+    if (prop_failed(p)) return;
+    static const Merge3Kind k_swapped[] = {MERGE3_UNCHANGED, MERGE3_CHANGED_THEIRS,
+                                           MERGE3_CHANGED_OURS, MERGE3_CHANGED_SAME,
+                                           MERGE3_CONFLICT};
+    for (u32 i = 0; i < m.chunk_count; i++) {
+        const Merge3Chunk *c = &m.chunks[i], *d = &w.chunks[i];
+        PROP_CHECK_EQ(d->kind, k_swapped[c->kind]);
+        PROP_CHECK_EQ(d->side[MERGE3_BASE].start, c->side[MERGE3_BASE].start);
+        PROP_CHECK_EQ(d->side[MERGE3_BASE].count, c->side[MERGE3_BASE].count);
+        PROP_CHECK_EQ(d->side[MERGE3_OURS].start, c->side[MERGE3_THEIRS].start);
+        PROP_CHECK_EQ(d->side[MERGE3_OURS].count, c->side[MERGE3_THEIRS].count);
+        PROP_CHECK_EQ(d->side[MERGE3_THEIRS].start, c->side[MERGE3_OURS].start);
+        PROP_CHECK_EQ(d->side[MERGE3_THEIRS].count, c->side[MERGE3_OURS].count);
+    }
+    PROP_CHECK_STR(merge3_all(&m, MERGE3_TAKE_OURS, a), merge3_all(&w, MERGE3_TAKE_THEIRS, a));
+    PROP_CHECK_STR(merge3_all(&m, MERGE3_TAKE_THEIRS, a), merge3_all(&w, MERGE3_TAKE_OURS, a));
+    PROP_CHECK_STR(merge3_all(&m, MERGE3_TAKE_BASE, a), merge3_all(&w, MERGE3_TAKE_BASE, a));
+}
+
+// The conflicts written with markers are the regions the conflict parser finds, and
+// resolving a region there gives what the merge writes for the same choice. Only the newline
+// that ends the text can differ: a marker always has one.
+PROP(merge3_prop_markers_are_read_back_as_the_conflicts, 400) {
+    Arena *a = prop_arena(p);
+    Str t[3];
+    merge3_gen(p, true, t);
+    Merge3 m;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    Str marked = merge3_all(&m, MERGE3_UNRESOLVED, a);
+    ConflictRegions regions = {0};
+    conflict_parse(marked, &regions);
+    PROP_CHECK_EQ(regions.len, m.conflict_count);
+    prop_label(p, m.conflict_count ? "conflicts" : "clean");
+    u32 conflict = 0;
+    for (u32 i = 0; i < m.chunk_count && !prop_failed(p); i++) {
+        const Merge3Chunk *c = &m.chunks[i];
+        if (c->kind != MERGE3_CONFLICT) continue;
+        const ConflictRegion *r = &regions.items[conflict++];
+        PROP_CHECK(r->has_base);
+        PROP_CHECK_STR(merge3_without_last_newline(str_sub(marked, r->ours.start, r->ours.end)),
+                       merge3_without_last_newline(merge3_lines(&m, MERGE3_OURS, c->side[1])));
+        PROP_CHECK_STR(merge3_without_last_newline(str_sub(marked, r->base.start, r->base.end)),
+                       merge3_without_last_newline(merge3_lines(&m, MERGE3_BASE, c->side[0])));
+        PROP_CHECK_STR(merge3_without_last_newline(str_sub(marked, r->theirs.start, r->theirs.end)),
+                       merge3_without_last_newline(merge3_lines(&m, MERGE3_THEIRS, c->side[2])));
+        PROP_CHECK_STR(str_sub(marked, r->ours_label.start, r->ours_label.end), S("ours"));
+        PROP_CHECK_STR(str_sub(marked, r->theirs_label.start, r->theirs_label.end), S("theirs"));
+    }
+    static const ConflictChoice k_same[] = {CONFLICT_OURS, CONFLICT_THEIRS, CONFLICT_BOTH,
+                                            CONFLICT_BASE};
+    for (u32 k = 0; k < ARRAY_LEN(k_same) && !prop_failed(p); k++) {
+        Str by_hand = S("");
+        u32 at = 0;
+        for (usize i = 0; i < regions.len; i++) {
+            const ConflictRegion *r = &regions.items[i];
+            by_hand = str_concat(a, by_hand, str_sub(marked, at, r->whole.start));
+            by_hand = str_concat(a, by_hand, conflict_resolve(marked, r, k_same[k], a));
+            at = r->whole.end;
+        }
+        by_hand = str_concat(a, by_hand, str_sub(marked, at, marked.len));
+        Str direct = merge3_all(&m, (Merge3Choice)(MERGE3_TAKE_OURS + k), a);
+        PROP_CHECK_STR(merge3_without_last_newline(direct), merge3_without_last_newline(by_hand));
+    }
+    array_free(&regions);
+}
+
+// What `git merge-file -p --diff3` gives for three texts: its output, and how many conflicts
+// it found. False when git is not there or failed.
+static bool merge3_by_git(Arena *a, Str t[3], Str *out, int *conflicts) {
+    char path[3][64];
+    bool made = true;
+    for (int s = 0; s < 3; s++) {
+        snprintf(path[s], sizeof path[s], "/tmp/wye-merge3-XXXXXX");
+        made = made && os_temp_file(path[s]) && os_write_file(path[s], t[s]);
+    }
+    const char *args[] = {"merge-file",
+                          "-p",
+                          "--diff3",
+                          "-L",
+                          "ours",
+                          "-L",
+                          "base",
+                          "-L",
+                          "theirs",
+                          path[MERGE3_OURS],
+                          path[MERGE3_BASE],
+                          path[MERGE3_THEIRS],
+                          NULL};
+    GitResult r = {.code = -1};
+    if (made) r = git_run(a, "/tmp", args);
+    for (int s = 0; s < 3; s++) os_remove_file(path[s]);
+    *out = r.out;
+    *conflicts = r.code;
+    // The exit status is the number of conflicts, 127 at most; above it something went wrong.
+    return r.code >= 0 && r.code <= 127;
+}
+
+static bool merge3_git_is_there(void) {
+    static int there = -1;
+    if (there < 0) {
+        Arena *a = arena_new(0);
+        Str t[3] = {S("a\n"), S("b\n"), S("a\n")}, out;
+        int conflicts;
+        there = merge3_by_git(a, t, &out, &conflicts) && conflicts == 0 && str_eq(out, S("b\n"));
+        arena_free(a);
+    }
+    return there == 1;
+}
+
+// On texts where a line is never there twice and the two sides add lines of their own, there
+// is one way to compare a side with the base, so git and this merge must agree on everything:
+// the conflicts, their markers and the text. Quietly nothing without git.
+PROP(merge3_prop_agrees_with_git_on_texts_without_repeats, 60) {
+    if (!merge3_git_is_there()) return;
+    Arena *a = prop_arena(p);
+    ByteBuf b = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 5, 12)) {
+        Str line = str_fmt(a, "line %u\n", n);
+        array_append(&b, line.ptr, line.len);
+    }
+    Str t[3];
+    t[MERGE3_BASE] = str_dup(a, (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    t[MERGE3_OURS] = merge3_gen_side(p, t[MERGE3_BASE], "ours ");
+    t[MERGE3_THEIRS] = merge3_gen_side(p, t[MERGE3_BASE], "theirs ");
+    prop_note(p, "base [%.*s] ours [%.*s] theirs [%.*s]", STR_ARG(t[0]), STR_ARG(t[1]),
+              STR_ARG(t[2]));
+    Str git;
+    int conflicts;
+    PROP_CHECK(merge3_by_git(a, t, &git, &conflicts));
+    Merge3 m;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    prop_label(p, conflicts ? "conflicts" : "clean");
+    PROP_CHECK_EQ(m.conflict_count, conflicts);
+    PROP_CHECK_STR(merge3_all(&m, MERGE3_UNRESOLVED, a), git);
+}
+
+// The text with one change: a line of its own put before a line, put in its place, or the
+// line there twice, or gone.
+static Str merge3_gen_one_change(Prop *p, Str base, const char *own) {
+    Arena *a = prop_arena(p);
+    u32 lines = 0;
+    for (usize i = 0; i < base.len; i++) lines += base.ptr[i] == '\n';
+    u32 target = prop_u32(p, lines), what = prop_u32(p, 3);
+    Str out = S("");
+    usize at = 0;
+    for (u32 i = 0;; i++) {
+        usize nl = str_find_char(str_sub(base, at, base.len), '\n');
+        Str line = nl == STR_NPOS ? S("") : str_sub(base, at, at + nl + 1);
+        if (i == target && what < 2) out = str_fmt(a, "%.*s%s\n", STR_ARG(out), own);
+        if (i != target || what == 0 || what == 2) out = str_concat(a, out, line);
+        if (i == target && what == 2) out = str_concat(a, out, line);
+        if (nl == STR_NPOS) break;
+        at += nl + 1;
+    }
+    return out;
+}
+
+// On short texts of lines that repeat, each side making one change: the change can be told
+// at several places among equal lines, and where it is told decides what it touches. git and
+// this merge must put it at the same place, and so agree on everything. (With more changes
+// on a side the two may compare the texts differently: see merge3.h.)
+PROP(merge3_prop_agrees_with_git_on_one_change_among_equal_lines, 120) {
+    if (!merge3_git_is_there()) return;
+    Arena *a = prop_arena(p);
+    static const char *const k_lines[] = {"a", "b", "", "c"};
+    Str t[3] = {S(""), S(""), S("")};
+    u32 n = 0;
+    const char *line = "a";
+    while (prop_more(p, &n, 5, 10)) {
+        // Mostly the line before again, for runs of equal lines.
+        if (prop_chance(p, 40)) line = k_lines[prop_pick(p, ARRAY_LEN(k_lines))];
+        t[MERGE3_BASE] = str_fmt(a, "%.*s%s\n", STR_ARG(t[MERGE3_BASE]), line);
+    }
+    t[MERGE3_OURS] = merge3_gen_one_change(p, t[MERGE3_BASE], "ours");
+    t[MERGE3_THEIRS] = merge3_gen_one_change(p, t[MERGE3_BASE], "theirs");
+    prop_note(p, "base [%.*s] ours [%.*s] theirs [%.*s]", STR_ARG(t[0]), STR_ARG(t[1]),
+              STR_ARG(t[2]));
+    Str git;
+    int conflicts;
+    PROP_CHECK(merge3_by_git(a, t, &git, &conflicts));
+    Merge3 m;
+    PROP_CHECK(merge3(t[0], t[1], t[2], a, &m));
+    prop_label(p, conflicts ? "conflicts" : "clean");
+    PROP_CHECK_EQ(m.conflict_count, conflicts);
+    PROP_CHECK_STR(merge3_all(&m, MERGE3_UNRESOLVED, a), git);
+}
+
+// --- Rebase todo ------------------------------------------------------------------------------
+
+// A todo list as a person or git could leave it: commits, other commands, comments, blank
+// lines, blanks around the words, either line end.
+static Str rebase_gen_text(Prop *p) {
+    static const char *const k_commands[] = {"pick",   "p",    "reword", "r",     "edit",  "e",
+                                             "squash", "s",    "fixup",  "f",     "drop",  "d",
+                                             "exec",   "noop", "break",  "label", "merge", "picks"};
+    static const char *const k_hashes[] = {"1234567", "abcdef0", "DEAD", "123", "main", "-C", ""};
+    Arena *a = prop_arena(p);
+    Str out = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 6, 20)) {
+        Str line;
+        u32 kind = prop_u32(p, 9);
+        if (kind == 9)
+            line = prop_bytes(p, 12);
+        else if (kind == 8)
+            line = str_concat(a, S("#"), prop_ascii(p, 8));
+        else if (kind == 7)
+            line = prop_from(p, S(" \t"), 3);
+        else {
+            Str lead = prop_from(p, S(" \t"), 2), gap = prop_from(p, S(" \t"), 2);
+            const char *command = k_commands[prop_pick(p, ARRAY_LEN(k_commands))];
+            const char *hash = k_hashes[prop_pick(p, ARRAY_LEN(k_hashes))];
+            Str gap2 = prop_from(p, S(" \t"), 2), rest = prop_from(p, S("# ab\t\r"), 8);
+            Str tail = prop_from(p, S(" \t\r"), 2);
+            line = str_fmt(a, "%.*s%s%.*s%s%.*s%.*s%.*s", STR_ARG(lead), command, STR_ARG(gap),
+                           hash, STR_ARG(gap2), STR_ARG(rest), STR_ARG(tail));
+        }
+        out = str_concat(a, out, line);
+        out = str_concat(a, out, prop_chance(p, 20) ? S("\r\n") : S("\n"));
+    }
+    if (out.len && prop_chance(p, 30)) out.len--; // the last line without its newline
+    return out;
+}
+
+static bool rebase_blank(char c) {
+    return c == ' ' || c == '\t';
+}
+
+// The same entry, down to the bytes of the text it points at.
+static bool rebase_same_entry(const RebaseEntry *x, const RebaseEntry *y) {
+    return x->action == y->action && x->hash.ptr == y->hash.ptr && x->hash.len == y->hash.len &&
+           x->text.ptr == y->text.ptr && x->text.len == y->text.len &&
+           x->subject.ptr == y->subject.ptr && x->subject.len == y->subject.len;
+}
+
+static void rebase_check_same(Prop *p, const RebaseTodo *x, const RebaseTodo *y) {
+    PROP_CHECK_EQ(x->len, y->len);
+    for (usize i = 0; i < MIN(x->len, y->len); i++) {
+        PROP_CHECK_EQ(x->items[i].action, y->items[i].action);
+        PROP_CHECK_STR(x->items[i].hash, y->items[i].hash);
+        PROP_CHECK_STR(x->items[i].subject, y->items[i].subject);
+        PROP_CHECK_STR(x->items[i].text, y->items[i].text);
+    }
+}
+
+// What is written parses to the same list, and is written the same again; arbitrary bytes
+// are read without harm, and every entry is a part of the text.
+PROP(rebase_prop_serialize_and_parse_round_trip, 500) {
+    Arena *a = prop_arena(p);
+    Str text = prop_chance(p, 15) ? prop_bytes(p, 80) : rebase_gen_text(p);
+    prop_note(p, "[%.*s]", STR_ARG(text));
+    RebaseTodo t = {0}, again = {0};
+    PROP_CHECK(rebase_parse(text, &t));
+    for (usize i = 0; i < t.len; i++) {
+        const RebaseEntry *e = &t.items[i];
+        prop_label(p, e->action == REBASE_OTHER ? "other" : "commit");
+        PROP_CHECK(e->text.len + e->hash.len > 0);
+        PROP_CHECK(e->text.ptr >= text.ptr && e->text.ptr + e->text.len <= text.ptr + text.len);
+        PROP_CHECK_EQ(e->action == REBASE_OTHER, e->hash.len == 0);
+        PROP_CHECK(!memchr(e->text.ptr, '\n', e->text.len));
+    }
+    Str written = rebase_serialize(&t, a);
+    PROP_CHECK(rebase_parse(written, &again));
+    rebase_check_same(p, &t, &again);
+    PROP_CHECK_STR(rebase_serialize(&again, a), written);
+    array_free(&t);
+    array_free(&again);
+}
+
+// Writing a list back keeps every line that is not a comment, in order, with its meaning:
+// the same commit, the same action in full, the same words after it.
+PROP(rebase_prop_serialize_keeps_every_line, 500) {
+    Arena *a = prop_arena(p);
+    Str text = rebase_gen_text(p);
+    prop_note(p, "[%.*s]", STR_ARG(text));
+    RebaseTodo t = {0};
+    PROP_CHECK(rebase_parse(text, &t));
+    Str written = rebase_serialize(&t, a);
+    // The lines of the text by the slow road: split, trimmed, comments left out.
+    usize at = 0, w = 0, entry = 0;
+    while (at < text.len) {
+        usize nl = str_find_char(str_sub(text, at, text.len), '\n');
+        Str line = str_sub(text, at, nl == STR_NPOS ? text.len : at + nl);
+        at += line.len + 1;
+        while (line.len && (rebase_blank(line.ptr[line.len - 1]) || line.ptr[line.len - 1] == '\r'))
+            line.len--;
+        while (line.len && rebase_blank(line.ptr[0])) line = str_sub(line, 1, line.len);
+        if (!line.len || line.ptr[0] == '#') continue;
+        usize end = str_find_char(str_sub(written, w, written.len), '\n');
+        PROP_CHECK(end != STR_NPOS && entry < t.len);
+        if (prop_failed(p)) break;
+        Str out = str_sub(written, w, w + end);
+        w += end + 1;
+        const RebaseEntry *e = &t.items[entry++];
+        if (e->action == REBASE_OTHER) {
+            PROP_CHECK_STR(out, line);
+            continue;
+        }
+        // Same first letter, same hash, same rest.
+        PROP_CHECK_EQ(out.ptr[0], line.ptr[0]);
+        PROP_CHECK(str_starts_with(out, rebase_action_name(e->action)));
+        PROP_CHECK(str_find(line, e->hash) != STR_NPOS && str_ends_with(line, e->text));
+        PROP_CHECK(str_ends_with(out, str_fmt(a, " %.*s%s%.*s", STR_ARG(e->hash),
+                                              e->text.len ? " " : "", STR_ARG(e->text))));
+    }
+    PROP_CHECK_EQ(entry, t.len);
+    PROP_CHECK_EQ(w, written.len);
+    array_free(&t);
+}
+
+// Moves and changes of action against a model: a move is a permutation that takes one commit
+// to its place and keeps the order of the rest; other commands are never changed.
+PROP(rebase_prop_moves_are_permutations, 500) {
+    Arena *a = prop_arena(p);
+    Str text = rebase_gen_text(p);
+    prop_note(p, "[%.*s]", STR_ARG(text));
+    RebaseTodo t = {0};
+    PROP_CHECK(rebase_parse(text, &t));
+    u32 steps = 0;
+    while (prop_more(p, &steps, 4, 12) && !prop_failed(p)) {
+        u32 len = (u32)t.len, from = prop_u32(p, len + 1), to = prop_u32(p, len + 1);
+        RebaseEntry *before = arena_alloc_n(a, RebaseEntry, len + 1);
+        if (len) memcpy(before, t.items, len * sizeof *before);
+        bool commit = from < len && before[from].action != REBASE_OTHER;
+        if (prop_bool(p)) {
+            prop_note(p, "move %u to %u", from, to);
+            bool moved = rebase_move(&t, from, to);
+            PROP_CHECK_EQ(moved, commit && to < len);
+            PROP_CHECK_EQ(t.len, len);
+            if (!moved) {
+                for (u32 i = 0; i < len; i++)
+                    PROP_CHECK(rebase_same_entry(&t.items[i], &before[i]));
+                continue;
+            }
+            PROP_CHECK_STR(t.items[to].hash, before[from].hash);
+            // The rest, in the order it had.
+            for (u32 i = 0, k = 0; i < len; i++) {
+                if (i == from) continue;
+                if (k == to) k++;
+                PROP_CHECK(rebase_same_entry(&t.items[k], &before[i]));
+                k++;
+            }
+        } else {
+            RebaseAction action = (RebaseAction)prop_u32(p, 7);
+            prop_note(p, "set %u to %d", from, (int)action);
+            bool set = rebase_set_action(&t, from, action);
+            PROP_CHECK_EQ(set, commit && action < REBASE_OTHER);
+            PROP_CHECK_EQ(t.len, len);
+            for (u32 i = 0; i < len; i++) {
+                RebaseEntry want = before[i];
+                if (set && i == from) want.action = action;
+                PROP_CHECK(rebase_same_entry(&t.items[i], &want));
+            }
+        }
+    }
+    // Whatever was done, the list is still one git reads back the same.
+    RebaseTodo again = {0};
+    PROP_CHECK(rebase_parse(rebase_serialize(&t, a), &again));
+    rebase_check_same(p, &t, &again);
+    u32 index = 0;
+    RebaseProblem problem = rebase_validate(&t, &index);
+    PROP_CHECK(problem == REBASE_NOTHING_TO_DO || index < t.len);
+    if (problem == REBASE_NO_PREVIOUS_COMMIT) prop_label(p, "no previous commit");
+    array_free(&t);
+    array_free(&again);
+}
+
+// --- the hosting service ---------------------------------------------------------------
+
+static Str hosting_name(Prop *p, u32 max) {
+    Arena *a = prop_arena(p);
+    return str_concat(a, prop_one_of(p, (const char *const[]){"a", "Z", "0", "r9"}, 4),
+                      prop_from(p, S("abcXYZ019._-"), max));
+}
+
+// A remote written in any of the forms git knows, with the decorations it allows, reads back
+// as the same host, owner and repository.
+PROP(hosting_prop_remote_written_is_parsed_back, 500) {
+    Arena *a = prop_arena(p);
+    Str host = str_concat(a, prop_from(p, S("abc019"), 6), S("x"));
+    u32 labels = 0;
+    while (prop_more(p, &labels, 1, 3))
+        host = str_fmt(a, "%.*s.%.*sy", STR_ARG(host), STR_ARG(prop_from(p, S("abc019-"), 5)));
+    HostRemote r = {host, hosting_name(p, 12), hosting_name(p, 12)};
+    HostRemoteForm form = (HostRemoteForm)prop_pick(p, 3);
+    Str url = hosting_remote_url(a, &r, form);
+    if (prop_bool(p)) url = str_sub(url, 0, url.len - 4); // without ".git"
+    if (prop_bool(p)) url = str_concat(a, url, S("/"));
+    if (form != HOST_REMOTE_SCP && prop_bool(p)) {
+        // A port after the host.
+        usize at = str_find(url, host) + host.len;
+        url = str_fmt(a, "%.*s:%u%.*s", STR_ARG(str_sub(url, 0, at)), prop_range_u32(p, 1, 65535),
+                      STR_ARG(str_sub(url, at, url.len)));
+    }
+    if (prop_bool(p)) url = str_fmt(a, " %.*s\n", STR_ARG(url));
+    prop_note(p, "url %.*s", STR_ARG(url));
+    HostRemote back;
+    PROP_CHECK(hosting_remote_parse(a, url, &back));
+    PROP_CHECK_STR(back.host, host);
+    PROP_CHECK_STR(back.owner, r.owner);
+    PROP_CHECK_STR(back.repo, r.repo);
+    // One byte changed gives a remote all the same, or a refusal that leaves nothing.
+    char *damaged = str_cstr(a, url);
+    damaged[prop_u32(p, (u32)url.len - 1)] = prop_from(p, S("/:@.?# %\\x"), 1).ptr[0];
+    HostRemote other;
+    if (hosting_remote_parse(a, (Str){damaged, url.len}, &other)) {
+        PROP_CHECK(other.host.len && other.owner.len && other.repo.len);
+        PROP_CHECK(str_find_char(other.owner, '/') == STR_NPOS);
+        PROP_CHECK(str_find_char(other.repo, '/') == STR_NPOS);
+        Str again = hosting_remote_url(a, &other, form);
+        HostRemote twice;
+        PROP_CHECK(hosting_remote_parse(a, again, &twice));
+        PROP_CHECK_STR(twice.repo, other.repo);
+    } else {
+        PROP_CHECK_EQ(other.host.len + other.owner.len + other.repo.len, 0);
+    }
+}
+
+// References found in any text are inside it, in order, apart, and each is its path followed
+// by its line and column as written.
+// Cleaning never adds, leaves no escape or control character, keeps a text that has none of
+// what it drops, and cleaning again changes nothing unless a time was uncovered.
+PROP(hosting_prop_log_clean_only_drops, 500) {
+    Arena *a = prop_arena(p);
+    static const char *const k_pieces[] = {"2026-01-31T12:00:00.123Z ",
+                                           "\x1b[31m",
+                                           "\x1b[0m",
+                                           "\x1b]0;t\x07",
+                                           "\n",
+                                           "\r",
+                                           "##[group]",
+                                           "##[endgroup]",
+                                           "make",
+                                           " ",
+                                           "a.c:3",
+                                           "\t",
+                                           "\x1b",
+                                           "[",
+                                           "Z",
+                                           "\xc3\xa9"};
+    Str text = S("");
+    u32 n = 0;
+    bool plain = true;
+    while (prop_more(p, &n, 8, 40)) {
+        u32 k = prop_u32(p, ARRAY_LEN(k_pieces) + 1);
+        Str piece = k < ARRAY_LEN(k_pieces) ? str_from_cstr(k_pieces[k]) : prop_bytes(p, 3);
+        plain = plain && k >= 8 && k < ARRAY_LEN(k_pieces) && k != 12;
+        text = str_concat(a, text, piece);
+    }
+    Str clean = hosting_log_clean(a, text);
+    prop_label(p, plain ? "plain" : "with something to drop");
+    PROP_CHECK(clean.len <= text.len);
+    for (usize i = 0; i < clean.len; i++) {
+        u8 c = (u8)clean.ptr[i];
+        PROP_CHECK(c >= 0x20 ? c != 0x7f : c == '\t' || c == '\n');
+    }
+    if (plain) PROP_CHECK_STR(clean, text);
+    // What is kept is in the order it was in: a subsequence of the text.
+    usize at = 0;
+    for (usize i = 0; i < clean.len; i++) {
+        while (at < text.len && text.ptr[at] != clean.ptr[i]) at++;
+        PROP_CHECK(at < text.len);
+        if (at >= text.len) break;
+        at++;
+    }
+}
+
+PROP(hosting_prop_log_refs_stay_inside_the_text, 500) {
+    Arena *a = prop_arena(p);
+    static const char *const k_pieces[] = {
+        "src/a.c",       "a.c", ":",         "12", " ", "\n",      "./", "https://", "10:15:02",
+        "1.2.3",         "/",   ".",         "x",  "@", "-",       "0",  "~",        "+",
+        "tests/t.c:214", "_",   "b/c.h:3:9", "::", "(", "\xc3\xa9"};
+    Str text = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 8, 40))
+        text = str_concat(a, text,
+                          prop_bool(p) ? prop_one_of(p, k_pieces, ARRAY_LEN(k_pieces))
+                                       : prop_bytes(p, 3));
+    HostLogRef *refs;
+    u32 count = hosting_log_refs(a, text, &refs);
+    prop_label(p, count ? "has references" : "none");
+    PROP_CHECK(count <= HOST_MAX_LOG_REFS);
+    for (u32 i = 0; i < count; i++) {
+        const HostLogRef *r = &refs[i];
+        PROP_CHECK(r->start < r->end && r->end <= text.len);
+        if (r->start >= r->end || r->end > text.len) break;
+        if (i) PROP_CHECK(r->start >= refs[i - 1].end);
+        PROP_CHECK(r->line >= 1 && r->path.len >= 1);
+        Str tail = r->col ? str_fmt(a, "%.*s:%u:%u", STR_ARG(r->path), r->line, r->col)
+                          : str_fmt(a, "%.*s:%u", STR_ARG(r->path), r->line);
+        Str whole = str_sub(text, r->start, r->end);
+        // Numbers may be written with zeros in front; the path is where the reference starts,
+        // after any "./".
+        Str front = str_sub(whole, 0, (usize)(r->path.ptr - whole.ptr));
+        PROP_CHECK(r->path.ptr >= whole.ptr && r->path.ptr + r->path.len < whole.ptr + whole.len);
+        PROP_CHECK(front.len % 2 == 0);
+        for (usize k = 0; k + 1 < front.len; k += 2)
+            PROP_CHECK(front.ptr[k] == '.' && front.ptr[k + 1] == '/');
+        PROP_CHECK(whole.ptr[front.len + r->path.len] == ':');
+        if (str_find(whole, S(":0")) == STR_NPOS) PROP_CHECK(str_ends_with(whole, tail));
+        // Not what follows a ":", as the rest of a URL or of a time does.
+        if (r->start) PROP_CHECK(text.ptr[r->start - 1] != ':');
+        PROP_CHECK(str_find(r->path, S("//")) == STR_NPOS);
+    }
+}
+
+// References planted among words that are none are found, each of them and nothing else.
+PROP(hosting_prop_planted_refs_are_the_ones_found, 500) {
+    Arena *a = prop_arena(p);
+    static const char *const k_not_refs[] = {"error:",
+                                             "10:15:02",
+                                             "2026-12-10T10:15:02.123Z",
+                                             "v1.2.3:4",
+                                             "localhost:8080",
+                                             "CHECK",
+                                             "failed",
+                                             "https://example.com/a/b.c:12",
+                                             "17.0.6",
+                                             "node:18",
+                                             "(clang)",
+                                             "==",
+                                             "a.c",
+                                             "x:y",
+                                             "12:30"};
+    static const char *const k_dirs[] = {"", "src/", "tests/app/", "./", "/abs/", "../up/"};
+    static const char *const k_exts[] = {".c", ".h", ".test.js", ".rs", ".py"};
+    Str text = S("");
+    Str paths[24];
+    u32 lines[24], cols[24], planted = 0, n = 0;
+    while (prop_more(p, &n, 8, 24)) {
+        if (prop_bool(p)) {
+            text = str_fmt(a, "%.*s%s ", STR_ARG(text),
+                           prop_one_of(p, k_not_refs, ARRAY_LEN(k_not_refs)).ptr);
+            continue;
+        }
+        Str dir = prop_one_of(p, k_dirs, ARRAY_LEN(k_dirs));
+        Str path = str_fmt(a, "%.*sf%.*s%.*s", STR_ARG(dir), STR_ARG(prop_from(p, S("ab_1-"), 6)),
+                           STR_ARG(prop_one_of(p, k_exts, ARRAY_LEN(k_exts))));
+        lines[planted] = prop_range_u32(p, 1, 9999999);
+        cols[planted] = prop_bool(p) ? prop_range_u32(p, 1, 500) : 0;
+        text = cols[planted]
+                   ? str_fmt(a, "%.*s%.*s:%u:%u: ", STR_ARG(text), STR_ARG(path), lines[planted],
+                             cols[planted])
+                   : str_fmt(a, "%.*s%.*s:%u ", STR_ARG(text), STR_ARG(path), lines[planted]);
+        paths[planted++] = str_starts_with(path, S("./")) ? str_sub(path, 2, path.len) : path;
+    }
+    prop_note(p, "text %.*s", STR_ARG(text));
+    HostLogRef *refs;
+    u32 count = hosting_log_refs(a, text, &refs);
+    PROP_CHECK_EQ(count, planted);
+    for (u32 i = 0; i < MIN(count, planted); i++) {
+        PROP_CHECK_STR(refs[i].path, paths[i]);
+        PROP_CHECK_EQ(refs[i].line, lines[i]);
+        PROP_CHECK_EQ(refs[i].col, cols[i]);
+    }
+}
+
+// The seconds of a time are those counted day by day.
+PROP(hosting_prop_time_agrees_with_counting_days, 500) {
+    Arena *a = prop_arena(p);
+    static const u32 k_days[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+    u32 year = prop_range_u32(p, 1970, 2400), month = prop_range_u32(p, 1, 12);
+    bool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    u32 in_month = k_days[month - 1] + (month == 2 && leap);
+    u32 day = prop_range_u32(p, 1, in_month);
+    u32 hour = prop_u32(p, 23), minute = prop_u32(p, 59), second = prop_u32(p, 59);
+    i64 days = 0;
+    for (u32 y = 1970; y < year; y++) days += 365 + (y % 4 == 0 && (y % 100 != 0 || y % 400 == 0));
+    for (u32 m = 1; m < month; m++) days += k_days[m - 1] + (m == 2 && leap);
+    i64 want = (days + day - 1) * 86400 + hour * 3600 + minute * 60 + second;
+    Str text = str_fmt(a, "%04u-%02u-%02uT%02u:%02u:%02u", year, month, day, hour, minute, second);
+    if (prop_bool(p)) text = str_fmt(a, "%.*s.%u", STR_ARG(text), prop_u32(p, 9999999));
+    if (prop_bool(p)) {
+        text = str_concat(a, text, S("Z"));
+    } else {
+        u32 oh = prop_u32(p, 23), om = prop_u32(p, 59);
+        bool east = prop_bool(p);
+        text = str_fmt(a, "%.*s%c%02u:%02u", STR_ARG(text), east ? '+' : '-', oh, om);
+        want += (east ? -1 : 1) * (i64)(oh * 3600 + om * 60);
+    }
+    prop_note(p, "time %.*s", STR_ARG(text));
+    i64 got = -1;
+    PROP_CHECK(hosting_time_parse(text, &got));
+    PROP_CHECK_EQ(got, want);
+    // The day after the last of a month is not a day.
+    Str beyond = str_fmt(a, "%04u-%02u-%02uT00:00:00Z", year, month, in_month + 1);
+    PROP_CHECK(!hosting_time_parse(beyond, &got));
+    PROP_CHECK_EQ(got, 0);
+}
+
+// Every comment is in exactly one thread, in the order it came; a reply whose parent came
+// before it is in its parent's thread, and any other comment starts one.
+PROP(hosting_prop_threads_hold_every_comment_once, 500) {
+    Arena *a = prop_arena(p);
+    HostComment comments[40];
+    memset(comments, 0, sizeof comments);
+    u32 count = 0;
+    while (prop_more(p, &count, 8, ARRAY_LEN(comments))) {
+        comments[count - 1].id = prop_range_u32(p, 1, 12);
+        comments[count - 1].in_reply_to = prop_bool(p) ? prop_u32(p, 12) : 0;
+    }
+    HostThread *threads;
+    u32 n = hosting_threads(a, comments, count, &threads);
+    PROP_CHECK(n <= count);
+    u32 thread_of[ARRAY_LEN(comments)], seen = 0;
+    for (u32 i = 0; i < count; i++) thread_of[i] = UINT32_MAX;
+    for (u32 t = 0; t < n; t++) {
+        PROP_CHECK(threads[t].count >= 1);
+        for (u32 k = 0; k < threads[t].count; k++) {
+            usize at = (usize)(threads[t].comments[k] - comments);
+            PROP_CHECK(at < count);
+            if (at >= count) continue;
+            PROP_CHECK_EQ(thread_of[at], UINT32_MAX);
+            thread_of[at] = t;
+            seen++;
+            if (k) PROP_CHECK(threads[t].comments[k] > threads[t].comments[k - 1]);
+        }
+        // Threads come in the order of their first comments.
+        if (t) PROP_CHECK(threads[t].comments[0] > threads[t - 1].comments[0]);
+    }
+    PROP_CHECK_EQ(seen, count);
+    for (u32 i = 0; i < count; i++) {
+        u32 parent = UINT32_MAX;
+        for (u32 k = 0; k < i && parent == UINT32_MAX; k++)
+            if (comments[i].in_reply_to && comments[k].id == comments[i].in_reply_to) parent = k;
+        if (thread_of[i] == UINT32_MAX) continue;
+        if (parent != UINT32_MAX)
+            PROP_CHECK_EQ(thread_of[i], thread_of[parent]);
+        else
+            PROP_CHECK(threads[thread_of[i]].comments[0] == &comments[i]);
+    }
+}
+
+// A review's request is JSON that says what the review says.
+PROP(hosting_prop_review_request_reads_back, 300) {
+    Arena *a = prop_arena(p);
+    HostClient c = {.api_base = S("https://api.example.com"), .owner = S("o"), .repo = S("r")};
+    HostDraftComment drafts[8];
+    u32 count = 0;
+    while (prop_more(p, &count, 3, ARRAY_LEN(drafts))) {
+        HostDraftComment *d = &drafts[count - 1];
+        d->path = str_concat(a, S("p"), prop_utf8(p, 12));
+        d->body = str_concat(a, S("b"), prop_utf8(p, 30));
+        d->line = prop_range_u32(p, 1, 100000);
+        d->start_line = prop_bool(p) ? prop_u32(p, d->line - 1) : 0;
+        d->side = prop_bool(p) ? HOST_SIDE_LEFT : HOST_SIDE_RIGHT;
+    }
+    HostReview review = {.commit_id = S("0123456789abcdef"),
+                         .body = prop_utf8(p, 40),
+                         .event = (HostReviewEvent)prop_pick(p, 3),
+                         .comments = drafts,
+                         .comment_count = count};
+    HostRequest req;
+    Str error = S("");
+    bool says = review.event == HOST_REVIEW_APPROVE || review.body.len || count;
+    PROP_CHECK_EQ(hosting_req_review(a, &c, 7, &review, &req, &error), says);
+    if (!says) {
+        PROP_CHECK(error.len > 0 && !req.url.len && !req.body.len);
+        return;
+    }
+    PROP_CHECK_STR(req.url, S("https://api.example.com/repos/o/r/pulls/7/reviews"));
+    const JsonValue *v = json_parse(a, req.body, NULL);
+    PROP_CHECK(v != NULL);
+    static const char *const k_events[] = {"COMMENT", "APPROVE", "REQUEST_CHANGES"};
+    PROP_CHECK_STR(json_str(json_get(v, "event"), S("")), str_from_cstr(k_events[review.event]));
+    PROP_CHECK_STR(json_str(json_get(v, "body"), S("?")), review.body);
+    PROP_CHECK_STR(json_str(json_get(v, "commit_id"), S("")), review.commit_id);
+    const JsonValue *list = json_get(v, "comments");
+    PROP_CHECK(list && list->type == JSON_ARRAY && list->item_count == count);
+    for (u32 i = 0; list && i < MIN(count, list->item_count); i++) {
+        const JsonValue *d = list->items[i];
+        const char *side = drafts[i].side == HOST_SIDE_LEFT ? "LEFT" : "RIGHT";
+        PROP_CHECK_STR(json_str(json_get(d, "path"), S("")), drafts[i].path);
+        PROP_CHECK_STR(json_str(json_get(d, "body"), S("")), drafts[i].body);
+        PROP_CHECK_EQ(json_int(json_get(d, "line"), 0), drafts[i].line);
+        PROP_CHECK_EQ(json_int(json_get(d, "start_line"), 0), drafts[i].start_line);
+        PROP_CHECK_STR(json_str(json_get(d, "side"), S("")), str_from_cstr(side));
+        PROP_CHECK_STR(json_str(json_get(d, "start_side"), S("")),
+                       drafts[i].start_line ? str_from_cstr(side) : S(""));
+    }
+}
+
+// Comments written as the service writes them are read back field by field.
+PROP(hosting_prop_comments_written_are_read_back, 300) {
+    Arena *a = prop_arena(p);
+    HostComment want[12];
+    memset(want, 0, sizeof want);
+    ByteBuf buf = {0};
+    JsonWriter w = json_writer(&buf);
+    u32 count = 0;
+    json_begin_array(&w);
+    while (prop_more(p, &count, 4, ARRAY_LEN(want))) {
+        HostComment *c = &want[count - 1];
+        c->id = prop_u64(p, 9007199254740991ull) + 1;
+        c->in_reply_to = prop_bool(p) ? prop_u64(p, 1000000) : 0;
+        c->path = str_concat(a, S("p"), prop_from(p, S("abc/._- "), 20));
+        c->body = prop_utf8(p, 60);
+        c->author = prop_from(p, S("abc-019"), 10);
+        c->line = prop_bool(p) ? prop_range_u32(p, 1, 100000000) : 0;
+        c->start_line = prop_bool(p) ? prop_range_u32(p, 1, 100000000) : 0;
+        c->side = prop_bool(p) ? HOST_SIDE_LEFT : HOST_SIDE_RIGHT;
+        c->commit_id = prop_from(p, S("0123456789abcdef"), 40);
+        json_begin_object(&w);
+        json_key(&w, "id");
+        json_write_num(&w, (f64)c->id);
+        json_key(&w, "path");
+        json_write_str(&w, c->path);
+        json_key(&w, "body");
+        json_write_str(&w, c->body);
+        json_key(&w, "user");
+        json_begin_object(&w);
+        json_key(&w, "login");
+        json_write_str(&w, c->author);
+        json_end_object(&w);
+        json_key(&w, "line");
+        if (c->line)
+            json_write_int(&w, c->line);
+        else
+            json_write_null(&w);
+        if (c->start_line) {
+            json_key(&w, "start_line");
+            json_write_int(&w, c->start_line);
+        }
+        if (c->in_reply_to) {
+            json_key(&w, "in_reply_to_id");
+            json_write_num(&w, (f64)c->in_reply_to);
+        }
+        json_key(&w, "side");
+        json_write_str(&w, c->side == HOST_SIDE_LEFT ? S("LEFT") : S("RIGHT"));
+        json_key(&w, "commit_id");
+        json_write_str(&w, c->commit_id);
+        json_end_object(&w);
+    }
+    json_end_array(&w);
+    HostComment *got;
+    u32 n;
+    Str error = S("");
+    PROP_CHECK(
+        hosting_parse_comments(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
+    PROP_CHECK_EQ(n, count);
+    for (u32 i = 0; i < MIN(n, count); i++) {
+        PROP_CHECK_EQ(got[i].id, want[i].id);
+        PROP_CHECK_EQ(got[i].in_reply_to, want[i].in_reply_to);
+        PROP_CHECK_STR(got[i].path, want[i].path);
+        PROP_CHECK_STR(got[i].body, want[i].body);
+        PROP_CHECK_STR(got[i].author, want[i].author);
+        PROP_CHECK_EQ(got[i].line, want[i].line);
+        PROP_CHECK_EQ(got[i].start_line, want[i].start_line);
+        PROP_CHECK_EQ(got[i].side, want[i].side);
+        PROP_CHECK_STR(got[i].commit_id, want[i].commit_id);
+    }
+    array_free(&buf);
+}
+
+static void hosting_one_line(Prop *p, Str s) {
+    PROP_CHECK(s.len <= HOST_MAX_NAME);
+    for (usize i = 0; i < s.len; i++) PROP_CHECK((u8)s.ptr[i] >= ' ' && s.ptr[i] != 0x7f);
+}
+
+// Any JSON, whole or damaged, is read or refused by every parser: counts inside their
+// bounds, names of one line, and a refusal that leaves nothing behind.
+PROP(hosting_prop_parsers_bound_any_json, 400) {
+    Arena *a = prop_arena(p);
+    ByteBuf buf = {0};
+    JsonWriter w = json_writer(&buf);
+    // Sometimes under the keys the answers use, so that the parsers go further in.
+    static const char *const k_keys[] = {
+        "check_runs",    "data",   "repository", "pullRequest", "files", "nodes",
+        "reviewThreads", "errors", "number",     "head",        "id",    "path",
+        "message",       "login",  "ref",        "sha"};
+    bool objects[5];
+    u32 wraps = 0;
+    while (prop_more(p, &wraps, 2, ARRAY_LEN(objects))) {
+        objects[wraps - 1] = prop_bool(p);
+        if (objects[wraps - 1]) {
+            json_begin_object(&w);
+            json_key(&w, prop_one_of(p, k_keys, ARRAY_LEN(k_keys)).ptr);
+        } else {
+            json_begin_array(&w);
+        }
+    }
+    gen_json(p, &w, 3);
+    while (wraps--) {
+        if (objects[wraps])
+            json_end_object(&w);
+        else
+            json_end_array(&w);
+    }
+    u32 damage = 0;
+    while (buf.len && prop_chance(p, 30) && prop_more(p, &damage, 1, 3))
+        buf.items[prop_u32(p, (u32)buf.len - 1)] = (u8)prop_from(p, S("{}[]\",:01\\n"), 1).ptr[0];
+    Str text = {(const char *)buf.items, buf.len};
+    prop_note(p, "json %.*s", STR_ARG(text));
+    Str error = S("");
+
+    HostPull *pulls, pull;
+    u32 count, total;
+    if (hosting_parse_pulls(a, text, &pulls, &count, &error)) {
+        PROP_CHECK(count <= HOST_MAX_PULLS);
+        for (u32 i = 0; i < count; i++) {
+            PROP_CHECK(pulls[i].number && pulls[i].head_ref.len);
+            hosting_one_line(p, pulls[i].title);
+            PROP_CHECK(pulls[i].reviewer_count <= HOST_MAX_REVIEWERS);
+        }
+    } else {
+        PROP_CHECK(!count && !pulls && error.len);
+    }
+    if (!hosting_parse_pull(a, text, &pull, &error)) PROP_CHECK(!pull.number && !pull.title.len);
+    HostCheck *checks;
+    if (hosting_parse_checks(a, text, &checks, &count, &total, &error)) {
+        PROP_CHECK(count <= HOST_MAX_CHECKS && total >= count);
+        for (u32 i = 0; i < count; i++) hosting_one_line(p, checks[i].name);
+    } else {
+        PROP_CHECK(!count && !total && !checks);
+    }
+    HostComment *comments;
+    if (hosting_parse_comments(a, text, &comments, &count, &error)) {
+        PROP_CHECK(count <= HOST_MAX_COMMENTS);
+        for (u32 i = 0; i < count; i++) {
+            PROP_CHECK(comments[i].id && comments[i].path.len);
+            hosting_one_line(p, comments[i].path);
+        }
+    } else {
+        PROP_CHECK(!count && !comments);
+    }
+    HostThreadState *states;
+    Str next, node;
+    if (hosting_parse_thread_states(a, text, &states, &count, &next, &error)) {
+        PROP_CHECK(count <= HOST_MAX_COMMENTS);
+        for (u32 i = 0; i < count; i++) PROP_CHECK(states[i].node_id.len);
+    } else {
+        PROP_CHECK(!count && !next.len && !states);
+    }
+    HostFileView *files;
+    if (hosting_parse_viewed(a, text, &files, &count, &node, &next, &error)) {
+        PROP_CHECK(count <= HOST_MAX_FILES);
+        for (u32 i = 0; i < count; i++) hosting_one_line(p, files[i].path);
+    } else {
+        PROP_CHECK(!count && !next.len && !node.len && !files);
+    }
+    Str login;
+    PROP_CHECK_EQ(hosting_parse_user(a, text, &login, &error), login.len != 0);
+    u64 id;
+    PROP_CHECK_EQ(hosting_parse_review(a, text, &id, &error), id != 0);
+    Str message = hosting_error_message(a, 418, text, S("secret"));
+    PROP_CHECK(message.len && message.len <= 220);
+    PROP_CHECK(str_find(message, S("secret")) == STR_NPOS);
+    hosting_one_line(p, message);
+    array_free(&buf);
 }

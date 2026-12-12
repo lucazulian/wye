@@ -45,6 +45,14 @@ typedef struct GitBlameLine {
 // Output of "git blame --porcelain": one entry per line of the file.
 u32 git_parse_blame(Str text, Arena *arena, GitBlameLine **out);
 
+// A line's cell in the blame column of the gutter, GIT_BLAME_COLUMNS wide: the author, cut to
+// fit and padded, and how long ago in a few characters ("now", "40m", "5h", "12d", "3mo",
+// "2y"), right-aligned: "Ada Lovelace  3mo". now and the line's time are seconds since 1970; a
+// time in the future is "now". out holds at least GIT_BLAME_BYTES.
+#define GIT_BLAME_COLUMNS 17
+#define GIT_BLAME_BYTES (GIT_BLAME_COLUMNS * 4 + 1)
+void git_blame_label(const GitBlameLine *line, i64 now, char *out, usize cap);
+
 // A local branch, as "git for-each-ref --format=" GIT_BRANCH_FORMAT " refs/heads" lists it:
 // one per line, its fields separated by NUL.
 #define GIT_BRANCH_FORMAT                                                                          \
@@ -79,6 +87,14 @@ typedef struct GitCommit {
 // Lines without exactly the six fields, or whose hashes or time are not what git writes, are
 // skipped.
 u32 git_parse_log(Str text, Arena *arena, GitCommit **out);
+
+// What a search of the log gives "git log", from what the person typed: "author:NAME" the
+// commits by someone, "path:FILE" those that touched a file or a folder, "code:TEXT" those
+// that added or removed TEXT, and anything else the commits whose message holds it. One of
+// the two is set: *option, a word for before the revisions, to go with --fixed-strings and
+// --regexp-ignore-case ("--grep=TEXT", "--author=NAME", "-STEXT"), or *path, for after "--".
+// False for a search with nothing to look for.
+bool git_log_filter(Str query, Arena *arena, const char **option, const char **path);
 
 // The branches and tags of a commit, as "git log --decorate=full" writes them in %D:
 // "HEAD -> refs/heads/main, refs/remotes/origin/main, tag: refs/tags/v1". Without
@@ -120,6 +136,24 @@ typedef struct GitGraphRow {
 void git_log_graph(const GitCommit *commits, u32 count, Arena *arena, GitGraphRow *out);
 // A row drawn with box-drawing characters, two columns per lane: "│ ● ─╮".
 Str git_graph_text(const GitGraphRow *row, Arena *arena);
+
+// The words after "git" for Pull and Push, as the terminal is given them. Pull: with the
+// "git.pull" setting, which says what happens when the branch and its upstream have both moved.
+const char *git_pull_command(u8 mode); // a GitPull of workspace/config.h
+// has_upstream: the branch already follows one; else it is pushed to origin under its own name,
+// and follows that from then on. force: over what the remote has, but only when the remote is
+// still where the last fetch saw it (--force-with-lease), never a plain --force.
+const char *git_push_command(bool has_upstream, bool force);
+
+// A commit message asked of a model: the instructions, and the message with the staged
+// changes (git diff --cached) and the subjects of the last commits (one per line), whose
+// style the answer follows. A diff longer than budget bytes is cut at the end of a line and
+// said to be cut.
+void git_message_prompt(Str diff, Str subjects, usize budget, Arena *arena, Str *system, Str *user);
+// The message in a model's answer: without a code fence around it, without quotes around a
+// single line, without spaces at the end of its lines, without blank lines at either end, and
+// with exactly one blank line after the subject when more follows. Empty when nothing is left.
+Str git_message_clean(Str answer, Arena *arena);
 
 // A change between the last commit and the text being edited.
 typedef struct GitHunk {

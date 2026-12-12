@@ -91,6 +91,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
 | `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
+| `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `# ...` | A comment |
 
@@ -194,6 +195,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database` or `review` |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers` or `container` |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -284,6 +286,37 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
 | `http` | `idle`, or `sending NAME` while a request of a request file is on its way |
 | `http.response` | The text of the Response tab of the HTTP client; empty when there is none |
+| `git.message` | The text of the commit message field |
+| `git.message-state` | `writing` while the model is asked for a commit message, else `idle` |
+| `git.blame-column` | `off`, `on` (asked for, not drawn in the active tab) or `shown` |
+| `git.blame N` | The blame column's cell for line `N`, without its age: `Ada Lovelace`, `not committed`, or `-` for a line with none |
+| `git.pull`, `git.push` | The command Pull and Push run now: `git pull --rebase`, `git push -u origin HEAD` |
+| `merge` | `closed`, `narrow` (the merge editor is on but the tab is too narrow for its sides), or the names of its two sides: `Ours · HEAD \| Theirs · topic` |
+| `merge.chunks` | What the three-way merge found: `1 ours, 2 theirs, 0 same, 1 conflict` |
+| `merge.top` | The first line on screen of each column, from 1: `ours 3 \| result 5 \| theirs 4` |
+| `merge.ours`, `merge.theirs` | The text of a side of the merge editor |
+| `review.spec` | What the review compares, as written: `main...topic`, `head` |
+| `review.branch`, `review.base` | The two sides as the bar names them: the branch reviewed (the current branch for the working tree) and what it is compared with |
+| `review.against` | The whole of what follows the arrow: `main (merge base 1a2b3c4)` |
+| `review.editable` | `true` when the newer side is the working tree, whose files can be edited from the review |
+| `review.files` | The files in order, each with its status letter and counts: `M a.txt +1 -1, A b.txt +3 -0` |
+| `review.hidden` | Each row of hidden lines: how many, and the function the lines after it are in: `13: int main(void) {; 1: ` |
+| `review.layout` | `unified` or `split`, then what was asked when that differs: `unified (split asked)` |
+| `review.rows` | Display rows of the newer side; in the split layout `OLDER \| NEWER` |
+| `review.row N` | Display row `N`, from 1: the newer side's text, or in the split layout `older \| newer`; empty for a row that is not a line, `~` for a side with no line there |
+| `review.reviewed` | Files read of files listed: `1 / 3` |
+| `review.mode` | `diff` or `guide` |
+| `review.commits` | Commits the newer side has that the older side has not |
+| `review.comments` | Comments not resolved, the hosting service's threads included |
+| `review.threads` | Every comment and thread, resolved or not |
+| `review.thread N` | Thread `N`, from 1: `path:LINE author: text \| author: reply`, `(old)` after the line for one on removed lines, then `[resolved]` and `[service]` (a thread of the hosting service) when they apply |
+| `review.state` | `listing`, `ready` or `error` |
+| `hosting.state` | `off` (`git.hosting` is `"none"`), `asking` while a request is out, else `idle` |
+| `hosting.pull` | The pull request opened in the review: `#15 Fix the session handshake`; empty for none |
+| `hosting.checks` | What its checks say: `5 passed, 1 failed` |
+| `hosting.viewed` | The files the service has as viewed, comma separated |
+| `hosting.outdated` | Threads not shown because their lines are gone |
+| `hosting.log` | The name of the check whose log is open; empty for none |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
 test. An unknown query makes the test malformed.
@@ -311,6 +344,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
+| `review PART` | A part of the review's bar: `branch`, `base`, `guide`, `diff`, `files`, `comments`, `unified`, `split`, `checks` and `submit` (of a pull request), and the columns `older-side` and `newer-side` of the split layout |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

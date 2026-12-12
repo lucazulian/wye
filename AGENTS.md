@@ -143,14 +143,15 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c 
                window_sdl.c: the only file that includes SDL
                cocoa.m: Objective-C (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
-               multibuffer, search, Markdown parsing
+               three-way merge (merge3.c), multibuffer, search, Markdown parsing
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
                language server download (install.c)
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
-               tasks, git, a git worktree per agent thread (worktree.c)
+               tasks, git, a git worktree per agent thread (worktree.c), the list of an
+               interactive rebase (rebase.c), what a review keeps (review.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
@@ -158,7 +159,8 @@ src/collab     share.c (one buffer over a socket), net, crypto, relay, session, 
                remote.c: remote projects over ssh and docker exec
 src/net        HTTP client (http.c), child processes with pipes (spawn.c),
                the control socket's protocol and client (control.c),
-               request files .http/.rest (http_file.c)
+               request files .http/.rest (http_file.c),
+               the hosting service's API: pull requests, threads, checks (hosting_github.c)
 src/ai         model providers, tools, MCP, agent loop, ACP,
                threads kept on disk (thread_file.c)
 src/ext        WebAssembly interpreter, extension loader
@@ -327,7 +329,7 @@ TEST(rope_insert_at_end) {
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,
-  `fake_whisper`, `fake_remote`), which run as real child processes; their paths reach the tests as compile
+  `fake_whisper`, `fake_remote`, `fake_github`), which run as real child processes; their paths reach the tests as compile
   definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
@@ -352,7 +354,7 @@ TEST(rope_insert_at_end) {
 
 One behaviour per file: a header (`project FIXTURE`, `open PATH`, `settings JSON`, `keymap
 JSON`, `window W H`, `tags ...`, `watcher`, `exits N`, `model` for the scripted model, `git` for
-a project that is a repository, `stash FILE` for one with a stashed change to `FILE`), a line `---`, then script commands, ending
+a project that is a repository, `github` for one with a scripted GitHub of its own, `stash FILE` for one with a stashed change to `FILE`), a line `---`, then script commands, ending
 with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
 `wye --test FILE --no-lsp PROJECT` with its own copy of `tests/app/fixtures/FIXTURE` and its own
 `WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the

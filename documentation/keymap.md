@@ -146,6 +146,8 @@ A context says where a binding applies. Wye works out the context from what has 
 | `console` | A SQL file or query console |
 | `http` | A request file (`.http`, `.rest`) |
 | `git-log` | The Git Log tab |
+| `git-rebase` | The list of an interactive rebase |
+| `hosting-log` | The log of a check of a pull request |
 | `grid` | A table or query result |
 | `grid-field` | The filter or ordering field of a grid |
 | `containers` | The Containers tab (the graph) |
@@ -172,7 +174,7 @@ Wye tries these steps in order and stops at the first that handles the key:
    modifiers.
 7. Some contexts first try their own bindings and then fall back to another context:
    `review` falls back to `excerpts`, `excerpts` to `editor`, and `debug-console`,
-   `console`, `http` and `git-log` to `editor`.
+   `console`, `http`, `git-log`, `git-rebase` and `hosting-log` to `editor`.
 8. Otherwise: the bindings of the current context and the bindings without a context, in the
    order of the table, your `keymap.json` first. The first match wins.
 
@@ -665,6 +667,30 @@ See [Git](git.md#the-log).
 | Key | Action | Note |
 | --- | --- | --- |
 | `enter` | `git-log-show-commit` |  |
+
+### git-rebase
+
+See [Git](git.md#interactive-rebase).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `p` | `rebase-pick` |  |
+| `r` | `rebase-reword` |  |
+| `e` | `rebase-edit` |  |
+| `s` | `rebase-squash` |  |
+| `f` | `rebase-fixup` |  |
+| `d` | `rebase-drop` |  |
+| `alt-up` | `rebase-move-up` |  |
+| `alt-down` | `rebase-move-down` |  |
+| `cmd-enter` | `rebase-start` |  |
+
+### hosting-log
+
+See [Pull requests](hosting.md#checks).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `hosting-open-log-line` |  |
 
 ### grid
 

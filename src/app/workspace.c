@@ -335,6 +335,16 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-y", "git", "git-unstage-all"},
     {"cmd-y", "editor", "git-stage-hunk"},
     {"enter", "git-log", "git-log-show-commit"},
+    {"enter", "hosting-log", "hosting-open-log-line"},
+    {"p", "git-rebase", "rebase-pick"},
+    {"r", "git-rebase", "rebase-reword"},
+    {"e", "git-rebase", "rebase-edit"},
+    {"s", "git-rebase", "rebase-squash"},
+    {"f", "git-rebase", "rebase-fixup"},
+    {"d", "git-rebase", "rebase-drop"},
+    {"alt-up", "git-rebase", "rebase-move-up"},
+    {"alt-down", "git-rebase", "rebase-move-down"},
+    {"cmd-enter", "git-rebase", "rebase-start"},
     {"cmd-;", "editor", "spell-next"},
     {"cmd-shift-;", "editor", "spell-suggest"},
     {"cmd-shift-y", "editor", "git-unstage-hunk"},
@@ -676,6 +686,7 @@ static void load_theme(App *app) {
                     .row_padding = s->ui_row_padding,
                     .scrollbar_width = s->scrollbar_width,
                     .sticky_scroll = s->sticky_scroll};
+    app->git.blame_gutter = s->git.blame_gutter;
     zen_apply_look(app); // less what zen mode hides
     if (s->show_wrap_guides) {
         memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
@@ -1176,6 +1187,8 @@ void app_drop_doc(App *app, OpenDoc *od) {
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
     if (app->git.log_doc == od) app->git.log_doc = NULL;
+    git_doc_closing(app, od);
+    hosting_doc_closing(app, od);
     array_free(&od->conflicts);
     for (usize i = 0; i < app->docs.len; i++) {
         if (app->docs.items[i] == od) {
@@ -1212,6 +1225,7 @@ static void tab_free(App *app, Tab *t) {
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
+    merge_tab_free(app, t);
     free(t->view.runs);
     free(t->view.bands);
     editor_free(t->ed);
@@ -3813,12 +3827,41 @@ static const Action k_actions[] = {
     {"git-log-show-commit", act_git, GIT_LOG_SHOW, 0},
     {"git-log-cherry-pick", act_git, GIT_LOG_CHERRY_PICK, 0},
     {"git-log-copy-hash", act_git, GIT_LOG_COPY_HASH, 0},
+    {"git-push-force", act_git, GIT_PUSH_FORCE, 0},
+    {"git-pull-rebase", act_git, GIT_PULL_BY_REBASE, 0},
+    {"git-pull-merge", act_git, GIT_PULL_BY_MERGE, 0},
+    {"git-generate-message", act_git, GIT_GENERATE_MESSAGE, 0},
+    {"git-show-line-commit", act_git, GIT_LINE_COMMIT, 0},
+    {"git-log-search", act_git, GIT_LOG_SEARCH, 0},
+    {"git-rebase-interactive", act_git, GIT_REBASE_INTERACTIVE, 0},
+    {"rebase-pick", act_git, GIT_REBASE_SET, REBASE_PICK},
+    {"rebase-reword", act_git, GIT_REBASE_SET, REBASE_REWORD},
+    {"rebase-edit", act_git, GIT_REBASE_SET, REBASE_EDIT},
+    {"rebase-squash", act_git, GIT_REBASE_SET, REBASE_SQUASH},
+    {"rebase-fixup", act_git, GIT_REBASE_SET, REBASE_FIXUP},
+    {"rebase-drop", act_git, GIT_REBASE_SET, REBASE_DROP},
+    {"rebase-move-up", act_git, GIT_REBASE_MOVE, -1},
+    {"rebase-move-down", act_git, GIT_REBASE_MOVE, 1},
+    {"rebase-start", act_git, GIT_REBASE_START, 0},
+    {"git-log-compare", act_git, GIT_LOG_COMPARE, 0},
+    {"git-line-history", act_git, GIT_LINE_HISTORY, 0},
+    {"git-merge-branch", act_git, GIT_MERGE_BRANCH, 0},
+    {"git-rebase-branch", act_git, GIT_REBASE_BRANCH, 0},
+    {"git-toggle-blame", act_git, GIT_TOGGLE_BLAME, 0},
     {"conflict-use-ours", act_conflict, CONFLICT_ACT_OURS, 0},
     {"conflict-use-theirs", act_conflict, CONFLICT_ACT_THEIRS, 0},
     {"conflict-use-both", act_conflict, CONFLICT_ACT_BOTH, 0},
     {"conflict-use-base", act_conflict, CONFLICT_ACT_BASE, 0},
     {"conflict-resolve-with-agent", act_conflict, CONFLICT_ACT_AGENT, 0},
     {"conflict-next", act_conflict, CONFLICT_ACT_NEXT, 0},
+    {"conflict-merge-editor", act_merge, MERGE_TOGGLE, 0},
+    {"merge-reset-result", act_merge, MERGE_RESET, 0},
+    {"hosting-pull-requests", act_hosting, HOSTING_PULLS, 0},
+    {"hosting-refresh", act_hosting, HOSTING_REFRESH, 0},
+    {"hosting-submit-review", act_hosting, HOSTING_SUBMIT, 0},
+    {"hosting-checks", act_hosting, HOSTING_CHECKS, 0},
+    {"hosting-rerun-check", act_hosting, HOSTING_RERUN, 0},
+    {"hosting-open-log-line", act_hosting, HOSTING_OPEN_LOG_LINE, 0},
     {"conflict-previous", act_conflict, CONFLICT_ACT_PREVIOUS, 0},
     {"toggle-terminal", act_terminal, TERMINAL_TOGGLE, 0},
     {"new-terminal", act_terminal, TERMINAL_NEW, 0},
@@ -4079,6 +4122,11 @@ static const Action k_actions[] = {
     {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
     {"review-open", act_review, REVIEW_OPEN, 0},
     {"review-compare", act_review, REVIEW_COMPARE, 0},
+    {"review-choose-branch", act_review, REVIEW_CHOOSE_NEWER, 0},
+    {"review-choose-base", act_review, REVIEW_CHOOSE_OLDER, 0},
+    {"review-layout-unified", act_review, REVIEW_LAYOUT_UNIFIED, 0},
+    {"review-layout-split", act_review, REVIEW_LAYOUT_SPLIT, 0},
+    {"review-toggle-layout", act_review, REVIEW_TOGGLE_LAYOUT, 0},
     {"review-refresh", act_review, REVIEW_REFRESH, 0},
     {"review-next-file", act_review, REVIEW_NEXT_FILE, 0},
     {"review-previous-file", act_review, REVIEW_PREVIOUS_FILE, 0},
@@ -4111,6 +4159,7 @@ static const Action k_actions[] = {
     {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
     {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
     {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
+    {"review-preview-file", act_review, REVIEW_PREVIEW_FILE, 0},
     {"review-comment-resolve", act_review, REVIEW_COMMENT_RESOLVE, 0},
     {"review-comment-reply", act_review, REVIEW_COMMENT_REPLY, 0},
     {"review-comment-delete", act_review, REVIEW_COMMENT_DELETE, 0},
@@ -4296,6 +4345,8 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_CONTAINER) return "container";
         if (review_is(t)) return "review";
         if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
+        if (t && t->kind == TAB_TEXT && git_is_rebase((App *)app, t->od)) return "git-rebase";
+        if (t && t->kind == TAB_TEXT && hosting_is_log((App *)app, t->od)) return "hosting-log";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
         if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
@@ -4410,7 +4461,8 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     }
     // So is the debug console, a SQL file, a request file and the git log.
     if (!strcmp(context, "debug-console") || !strcmp(context, "console") ||
-        !strcmp(context, "http") || !strcmp(context, "git-log")) {
+        !strcmp(context, "http") || !strcmp(context, "git-log") || !strcmp(context, "git-rebase") ||
+        !strcmp(context, "hosting-log")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
@@ -4728,6 +4780,7 @@ void app_tick(App *app) {
     git_tick(app);
     multi_tick(app);
     review_tick(app);
+    hosting_tick(app);
     project_find_tick(app);
     assist_tick(app);
     debug_tick(app);
@@ -4891,6 +4944,7 @@ void app_shutdown_workspace(App *app) {
     assist_shutdown(app);
     menus_shutdown(app);
     git_shutdown(app);
+    hosting_shutdown(app);
     images_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);

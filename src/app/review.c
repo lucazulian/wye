@@ -16,6 +16,7 @@
 #include "workspace/review.h"
 
 #include <math.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -27,6 +28,7 @@
 #define SIDE_LIST_PT 300
 #define SIDE_GUIDE_PT 380
 #define CARD_MAX_PT 760 // comments are not wider than this
+#define SPLIT_MIN_PT 560 // a narrower view shows the unified layout
 
 enum { MODE_DIFF, MODE_GUIDE };
 enum { FOCUS_LIST, FOCUS_FILTER, FOCUS_COMMENT };
@@ -40,6 +42,7 @@ typedef enum RowKind {
     ROW_RESOLVED, // "3 resolved comments from A and B"
     ROW_COMPOSER, // where a comment is being written
     ROW_STEP,     // the space of a step of the guide
+    ROW_PAD,      // split layout: this side has no line beside one of the other side
 } RowKind;
 
 enum { LINE_AUTHOR, LINE_TEXT, LINE_REPLY_AUTHOR, LINE_REPLY_TEXT, LINE_PAD };
@@ -175,6 +178,22 @@ struct Review {
     // Layout of the last frame.
     RectF bar, side, view_area, list_rect, filter_rect;
     RectF tab_guide, tab_diff, files_button, comments_button, regen_button;
+    RectF newer_button, older_button; // the two sides compared, each changed by a click
+    RectF tab_unified, tab_split;
+    RectF checks_button, submit_button; // of a pull request under review
+    u64 marks_serial;                   // moves with every mark of a change as read
+    // The split layout: the older side in a view of its own at the left of the tab's view, row
+    // for row, so that the two scroll as one. Rows that are not lines of a file (headers,
+    // hidden lines, comments) are blank in both and drawn once, across them.
+    bool split;    // asked for
+    bool split_on; // in effect, as last built: the Diff, in a tab wide enough
+    OpenDoc *l_od; // holds the older side's excerpts; kept alive by the tab's document
+    Editor *l_ed;
+    EditorView l_view;
+    ViewHooks l_hooks;
+    RectF left_area, main_area;
+    EditorView wide; // the geometry of the rows drawn across both sides
+    bool wrap_was;   // the tab's soft wrap, off while the sides have to line up
     RectF sticky;
     u32 sticky_file;
     // The guide.
@@ -333,6 +352,7 @@ static void set_file_reviewed(Review *rv, RvFile *f, bool on) {
     for (usize i = 0; i < f->hunks.len; i++)
         review_set_reviewed(&rv->store, f->hunks.items[i].key, on);
     review_mark_path(&rv->store, f->f.path, on);
+    rv->marks_serial++;
     if (settings(rv->app)->collapse_reviewed) {
         f->fold = on;
         f->fold_set = false;
@@ -759,6 +779,9 @@ static void list_apply(Review *rv, ListJob *j) {
         rv->jump[0] = 0;
         if (fi != UINT32_MAX) go_to_file(rv, fi);
     }
+    rv->marks_serial++;
+    // The pull request this is the review of has marks and threads of its own to show.
+    if (j->want_store) hosting_review_listed(app);
     if (first) {
         u32 total_files = (u32)rv->files.len;
         if (rv->total > total_files)
@@ -777,6 +800,7 @@ static void list_apply(Review *rv, ListJob *j) {
 typedef struct Builder {
     Review *rv;
     MultiBuffer *m;
+    MultiBuffer *left; // the older side of the split layout, else NULL
     f32 wrap_w; // for comments
     u32 step;
     const u8 *include; // per change of the file, for a step of the guide; NULL: all
@@ -791,7 +815,8 @@ static Buffer *space_buffer(Review *rv) {
     return rv->blank;
 }
 
-// Blank rows, each described by one Row.
+// Blank rows, each described by one Row. In the split layout the older side gets as many,
+// so that the two stay level.
 static void add_rows(Builder *b, const Row *rows, u32 n) {
     Review *rv = b->rv;
     u32 first = (u32)rv->rows.len;
@@ -804,6 +829,20 @@ static void add_rows(Builder *b, const Row *rows, u32 n) {
     }
     multi_add_space(b->m, space_buffer(rv), NULL, n, GAP_JOINED);
     push_part(b, n ? rows[0].file : UINT32_MAX, -1, first);
+    if (b->left && n && rows[0].kind != ROW_PAD)
+        multi_add_space(b->left, space_buffer(rv), NULL, n, GAP_JOINED);
+}
+
+// Rows of the newer side that stand beside lines only the older side has.
+static void add_pads(Builder *b, u32 file, i32 hunk, u32 n) {
+    if (!n) return;
+    Row *rows = calloc(n, sizeof *rows);
+    ASSERT(rows);
+    for (u32 i = 0; i < n; i++) rows[i] = (Row){.kind = ROW_PAD, .file = file, .step = UINT32_MAX};
+    add_rows(b, rows, n);
+    free(rows);
+    // They stand for lines of a change: the next change stops on them too.
+    b->rv->parts.items[b->rv->parts.len - 1].hunk = hunk;
 }
 
 static Row row_of(u8 kind, u32 file) {
@@ -952,6 +991,36 @@ static bool composer_at(Review *rv, u32 file, const OpenDoc *od, u32 row) {
     return rope_offset_to_point(buf_text(b), buf_anchor_offset(b, rv->c_end)).row == row;
 }
 
+// How far the older side's rows are from the newer side's at a row of the newer side that
+// did not change: what the changes above it added and removed.
+static i64 old_shift(const RvFile *f, u32 new_row) {
+    i64 shift = 0;
+    for (usize h = 0; h < f->hunks.len; h++) {
+        const RvHunk *x = &f->hunks.items[h];
+        if (x->new_start + x->new_count > new_row) break;
+        shift = ((i64)x->old_start + x->old_count) - ((i64)x->new_start + x->new_count);
+    }
+    return shift;
+}
+
+// The split layout's older side for unchanged rows [r0, r1) of the newer side: the same lines
+// as the old revision has them, with its own numbers. Blank where it has none.
+static void left_context(Builder *b, u32 file, u32 r0, u32 r1) {
+    Review *rv = b->rv;
+    const RvFile *f = &rv->files.items[file];
+    u32 n = r1 - r0, have = 0;
+    if (f->before) {
+        i64 o0 = (i64)r0 + old_shift(f, r0);
+        u32 rows = content_rows(f->before->doc->buf);
+        if (o0 >= 0 && o0 < rows) {
+            have = MIN(n, rows - (u32)o0);
+            multi_add(b->left, f->before->doc->buf, f->before, (u32)o0, (u32)o0 + have - 1,
+                      GAP_JOINED, EXCERPT_TEXT);
+        }
+    }
+    if (have < n) multi_add_space(b->left, space_buffer(rv), NULL, n - have, GAP_JOINED);
+}
+
 // Rows [r0, r1) of a document, cut where comments hang below a line.
 static void add_lines(Builder *b, u32 file, OpenDoc *od, u32 r0, u32 r1, ExcerptKind kind,
                       i32 hunk) {
@@ -967,11 +1036,63 @@ static void add_lines(Builder *b, u32 file, OpenDoc *od, u32 r0, u32 r1, Excerpt
         }
         multi_add(b->m, od->doc->buf, od, r0, cut - 1, GAP_JOINED, kind);
         push_part(b, file, hunk, UINT32_MAX);
+        if (b->left) left_context(b, file, r0, cut);
         u64 ids[32];
         u32 n = comments_at(rv, file, od, cut - 1, ids, ARRAY_LEN(ids));
         if (n) add_threads(b, file, ids, n);
         if (composer_at(rv, file, od, cut - 1)) add_composer(b, file);
         r0 = cut;
+    }
+}
+
+// What hangs below a line: its comments, and the comment being written on it.
+static void add_hanging(Builder *b, u32 file, OpenDoc *od, u32 row) {
+    Review *rv = b->rv;
+    u64 ids[32];
+    u32 n = comments_at(rv, file, od, row, ids, ARRAY_LEN(ids));
+    if (n) add_threads(b, file, ids, n);
+    if (composer_at(rv, file, od, row)) add_composer(b, file);
+}
+
+// A change in the split layout: its old lines at the left and its new ones at the right, the
+// first beside the first; the side with fewer lines is blank beside the rest. Cut where
+// comments hang below a line of either side.
+static void add_pair(Builder *b, u32 fi, u32 h) {
+    Review *rv = b->rv;
+    RvFile *f = &rv->files.items[fi];
+    const RvHunk *x = &f->hunks.items[h];
+    u32 oc = f->before ? x->old_count : 0, nc = f->after ? x->new_count : 0, n = MAX(oc, nc);
+    for (u32 i = 0; i < n;) {
+        u32 cut = n;
+        for (u32 k = i; k < n; k++) {
+            u64 id[1];
+            bool hang = false;
+            if (k < oc)
+                hang |= comments_at(rv, fi, f->before, x->old_start + k, id, 1) ||
+                        composer_at(rv, fi, f->before, x->old_start + k);
+            if (k < nc)
+                hang |= comments_at(rv, fi, f->after, x->new_start + k, id, 1) ||
+                        composer_at(rv, fi, f->after, x->new_start + k);
+            if (hang) {
+                cut = k + 1;
+                break;
+            }
+        }
+        u32 lo = MIN(cut, oc), ro = MIN(cut, nc);
+        if (lo > i)
+            multi_add(b->left, f->before->doc->buf, f->before, x->old_start + i,
+                      x->old_start + lo - 1, GAP_JOINED, EXCERPT_DELETED);
+        if (cut > MAX(i, lo))
+            multi_add_space(b->left, space_buffer(rv), NULL, cut - MAX(i, lo), GAP_JOINED);
+        if (ro > i) {
+            multi_add(b->m, f->after->doc->buf, f->after, x->new_start + i, x->new_start + ro - 1,
+                      GAP_JOINED, EXCERPT_ADDED);
+            push_part(b, fi, (i32)h, UINT32_MAX);
+        }
+        add_pads(b, fi, (i32)h, cut - MAX(i, ro));
+        if (cut <= oc) add_hanging(b, fi, f->before, x->old_start + cut - 1);
+        if (cut <= nc) add_hanging(b, fi, f->after, x->new_start + cut - 1);
+        i = cut;
     }
 }
 
@@ -1079,7 +1200,9 @@ static void add_file(Builder *b, u32 fi) {
         for (usize h = 0; h < f->hunks.len; h++) {
             RvHunk *x = &f->hunks.items[h];
             if (b->include && !b->include[h]) continue;
-            if (f->before && x->old_count)
+            if (b->left)
+                add_pair(b, fi, (u32)h);
+            else if (f->before && x->old_count)
                 add_lines(b, fi, f->before, x->old_start, x->old_start + x->old_count,
                           EXCERPT_DELETED, (i32)h);
         }
@@ -1139,12 +1262,16 @@ static void add_file(Builder *b, u32 fi) {
                 continue;
             if (x->new_start == sp.b && (x->new_count || s + 1 < shown.len)) continue;
             if (x->new_start > r) add_lines(b, fi, f->after, r, x->new_start, EXCERPT_TEXT, -1);
-            if (x->old_count && f->before)
-                add_lines(b, fi, f->before, x->old_start, x->old_start + x->old_count,
-                          EXCERPT_DELETED, (i32)h);
-            if (x->new_count)
-                add_lines(b, fi, f->after, x->new_start, x->new_start + x->new_count, EXCERPT_ADDED,
-                          (i32)h);
+            if (b->left) {
+                add_pair(b, fi, (u32)h);
+            } else {
+                if (x->old_count && f->before)
+                    add_lines(b, fi, f->before, x->old_start, x->old_start + x->old_count,
+                              EXCERPT_DELETED, (i32)h);
+                if (x->new_count)
+                    add_lines(b, fi, f->after, x->new_start, x->new_start + x->new_count,
+                              EXCERPT_ADDED, (i32)h);
+            }
             r = MAX(r, x->new_start + x->new_count);
         }
         if (sp.b > r) add_lines(b, fi, f->after, r, sp.b, EXCERPT_TEXT, -1);
@@ -1250,12 +1377,51 @@ static void build_guide(Builder *b) {
     b->step = UINT32_MAX;
 }
 
+// Whether the two sides are shown side by side: asked for, in the Diff, in a tab wide enough
+// for two columns of text.
+static bool split_wanted(const Review *rv) {
+    return rv->split && rv->mode == MODE_DIFF && rv->view_area.w >= px(rv->app, SPLIT_MIN_PT);
+}
+
+static bool left_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset,
+                         f32 y);
+static u32 left_words(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts,
+                      u32 *ends, u32 cap);
+
+// The older side's own excerpts and view, made the first time the split layout is shown.
+static void left_make(Review *rv) {
+    if (rv->l_od) return;
+    Document *doc = doc_new(1);
+    buf_free(doc->buf);
+    MultiBuffer *m = multi_new();
+    doc->buf = multi_buffer(m);
+    rv->l_od = app_add_virtual(rv->app, doc, "Review (older side)");
+    rv->l_od->multi = m;
+    multi_hold(rv->od, rv->l_od);
+    rv->l_ed = editor_new(doc->buf);
+    eview_init(&rv->l_view, rv->l_ed);
+    rv->l_view.od = rv->l_od;
+    rv->l_view.focused = false;
+    rv->l_view.scrollbar_alpha = 0;
+    rv->l_hooks = (ViewHooks){.user = rv, .gap_row = left_gap_row, .words = left_words};
+    rv->l_view.hooks = &rv->l_hooks;
+}
+
 static void rebuild(Review *rv) {
     App *app = rv->app;
     Tab *t = tab_of(app, rv);
     MultiBuffer *m = rv->od->multi;
     if (!m) return;
     rv->build_due = false;
+    bool split = split_wanted(rv);
+    if (split) left_make(rv);
+    if (t && split != rv->split_on) {
+        // The sides line up only when no line takes two rows.
+        if (split) rv->wrap_was = t->view.wrap;
+        t->view.wrap = split ? false : rv->wrap_was;
+    }
+    rv->split_on = split;
+    if (rv->l_od) multi_clear(rv->l_od->multi);
     // Come back to the same line of the same file.
     u32 at = 0;
     OpenDoc *was = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
@@ -1278,6 +1444,7 @@ static void rebuild(Review *rv) {
     f32 gutter = t ? t->view.text_x - t->view.area.x : px(app, 60);
     Builder b = {.rv = rv,
                  .m = m,
+                 .left = split ? rv->l_od->multi : NULL,
                  .wrap_w = MIN(view_w - gutter - px(app, 80), px(app, CARD_MAX_PT) - px(app, 60)),
                  .step = UINT32_MAX};
     rv->built_width = view_w;
@@ -1304,6 +1471,18 @@ static void rebuild(Review *rv) {
         if (f->after && f->live && f->after->missing) multi_protect(m, f->after->doc->buf);
     }
     multi_protect(m, rv->blank);
+    if (split) {
+        MultiBuffer *left = rv->l_od->multi;
+        for (usize i = 0; i < rv->files.len; i++) {
+            RvFile *f = &rv->files.items[i];
+            if (!f->before) continue;
+            multi_hold(rv->l_od, f->before);
+            multi_protect(left, f->before->doc->buf);
+        }
+        multi_protect(left, rv->blank);
+        editor_set_cursor(rv->l_ed, 0);
+        rv->l_view.seen_revision = editor_revision(rv->l_ed);
+    }
     if (t) {
         u32 back;
         if (was_buf && multi_from_source(m, was_buf, at, &back)) {
@@ -1322,6 +1501,12 @@ static void rebuild(Review *rv) {
 }
 
 // --- where things are ---------------------------------------------------------------------
+
+// The geometry the rows that are not lines of a file are drawn and clicked with: the tab's
+// view, or in the split layout the whole width of both sides.
+static EditorView *rows_view(Review *rv, Tab *t) {
+    return rv->split_on ? &rv->wide : &t->view;
+}
 
 // The part an offset of the view is in, and the Row when it is a blank one.
 static Row *row_at(Review *rv, u32 offset, i32 *part) {
@@ -1670,13 +1855,76 @@ static void draw_composer_row(Review *rv, EditorView *view, Row *row, f32 y) {
     gfx_clip(r, NULL);
 }
 
+// What the lines after a row of hidden lines are in: the first line of the function, type or
+// heading around them, as git diff shows after its @@; when they are in none, or it starts on
+// the very line shown, the last line hidden.
+static Str expander_context(const RvFile *f, const Row *row, Arena *arena) {
+    if (row->sub == 2 || !f || !f->after || row->b <= row->a) return S("");
+    const Buffer *buf = f->after->doc->buf;
+    const Rope *rope = buf_text(buf);
+    if (row->b < rope_line_count(rope)) {
+        const Outline *o = outline_of(f->after);
+        u32 around[8];
+        u32 n = o ? outline_enclosing(o->items, o->len, rope_line_start(rope, row->b), around,
+                                      ARRAY_LEN(around))
+                  : 0;
+        // The innermost one that starts above the first line shown.
+        for (u32 i = n; i-- > 0;) {
+            const OutlineItem *it = &o->items[around[i]];
+            if (it->row < row->b) return str_trim(line_text(buf, it->row, arena));
+        }
+    }
+    return str_trim(line_text(buf, row->b - 1, arena));
+}
+
+// The faint band of a row that has no line on this side of the split layout.
+static void draw_pad(EditorView *view, Renderer *r, f32 y) {
+    gfx_rect(r, (RectF){view->area.x, y, view->area.w, view->line_h},
+             color_alpha(g_theme.dim, 0.07f));
+}
+
+static void draw_row(Review *rv, EditorView *view, Renderer *r, FontSet *fonts, Row *row, f32 y);
+
 static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset,
+                         f32 y) {
+    Review *rv = user;
+    Row *row = row_at(rv, offset, NULL);
+    if (!row) return false;
+    if (row->kind == ROW_PAD)
+        draw_pad(view, r, y);
+    else if (!rv->split_on) // else drawn across both sides, after them (draw_wide)
+        draw_row(rv, view, r, fonts, row, y);
+    return true;
+}
+
+// The row of the tab's view level with a row of the older side's: the two have as many.
+static bool level_row(Review *rv, u32 left_offset, Excerpt *ex, Row **row) {
+    Tab *t = tab_of(rv->app, rv);
+    if (!t) return false;
+    u32 drow = dmap_offset_to_point(editor_display(rv->l_ed), left_offset, BIAS_LEFT).row;
+    DisplayMap *dm = editor_display(t->ed);
+    if (drow >= dmap_row_count(dm)) return false;
+    u32 offset = dmap_point_to_offset(dm, (DisplayPoint){drow, 0});
+    *row = row_at(rv, offset, NULL);
+    u32 src;
+    if (!*row && !multi_to_source(rv->od->multi, offset, ex, &src)) return false;
+    return true;
+}
+
+// The older side's blank rows: nothing where a row is drawn across both sides, a faint band
+// beside a line only the newer side has.
+static bool left_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset,
                          f32 y) {
     UNUSED(fonts);
     Review *rv = user;
+    Excerpt ex;
+    Row *row = NULL;
+    if (level_row(rv, offset, &ex, &row) && !row) draw_pad(view, r, y);
+    return true;
+}
+
+static void draw_row(Review *rv, EditorView *view, Renderer *r, FontSet *fonts, Row *row, f32 y) {
     App *app = rv->app;
-    Row *row = row_at(rv, offset, NULL);
-    if (!row) return false;
     f32 lh = view->line_h;
     RectF full = {view->area.x, y, view->area.w, lh};
     f32 base = ui_base(app, y, lh);
@@ -1684,6 +1932,7 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
     switch ((RowKind)row->kind) {
     case ROW_GAP:
     case ROW_STEP:
+    case ROW_PAD:
         break;
     case ROW_FILE:
         if (f) draw_file_header(rv, f, full, false);
@@ -1706,12 +1955,12 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
                 arrow(app, cx, cy, row->sub == 0, g_theme.dim);
             }
         }
-        // The last line folded away above, as git diff shows the function a hunk is in.
-        if (row->sub != 2 && f && f->after && row->b > row->a) {
+        {
             ArenaMark scratch = scratch_begin(NULL);
-            Str line = line_text(f->after->doc->buf, row->b - 1, scratch.arena);
-            draw_text(r, fonts, str_trim(line), view->text_x, y + fontset_metrics(fonts).baseline,
-                      g_theme.dim, view->text_x, full.x + full.w * 0.45f);
+            Str line = expander_context(f, row, scratch.arena);
+            if (line.len)
+                draw_text(r, fonts, line, view->text_x, y + fontset_metrics(fonts).baseline,
+                          g_theme.dim, view->text_x, full.x + full.w * 0.45f);
             scratch_end(scratch);
         }
         char label[96];
@@ -1747,7 +1996,55 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
         draw_composer_row(rv, view, row, y);
         break;
     }
-    return true;
+}
+
+// The file a document is the older side of, or UINT32_MAX.
+static u32 file_of_before(const Review *rv, const OpenDoc *od) {
+    for (usize i = 0; i < rv->files.len; i++)
+        if (rv->files.items[i].before == od) return (u32)i;
+    return UINT32_MAX;
+}
+
+// The words that changed in a removed line of the older side, against the added line it is
+// beside.
+static u32 left_words(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts,
+                      u32 *ends, u32 cap) {
+    UNUSED(view);
+    Review *rv = user;
+    if (!settings(rv->app)->word_diff || !rv->l_od) return 0;
+    Excerpt ex;
+    u32 src;
+    if (!multi_to_source(rv->l_od->multi, row_start, &ex, &src) || ex.kind != EXCERPT_DELETED)
+        return 0;
+    u32 fi = file_of_before(rv, ex.owner);
+    if (fi == UINT32_MAX) return 0;
+    RvFile *f = &rv->files.items[fi];
+    if (!f->after) return 0;
+    const Rope *rope = buf_text(ex.source);
+    u32 row = rope_offset_to_point(rope, src).row;
+    const RvHunk *h = NULL;
+    for (usize i = 0; i < f->hunks.len && !h; i++) {
+        const RvHunk *x = &f->hunks.items[i];
+        if (row >= x->old_start && row < x->old_start + x->old_count) h = x;
+    }
+    if (!h || row - h->old_start >= h->new_count) return 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str mine = line_text(ex.source, row, scratch.arena);
+    Str other = line_text(f->after->doc->buf, h->new_start + (row - h->old_start), scratch.arena);
+    DiffSpans a = {0}, b = {0};
+    u32 n = 0;
+    if (diff_words(mine, other, &a, &b)) {
+        u32 line_start = ex.start + (rope_line_start(rope, row) - ex.source_start);
+        for (usize i = 0; i < a.len && n < cap; i++) {
+            u32 s0 = MAX(line_start + a.items[i].start, row_start);
+            u32 e0 = MIN(line_start + a.items[i].end, row_end);
+            if (e0 > s0) starts[n] = s0, ends[n++] = e0;
+        }
+    }
+    array_free(&a);
+    array_free(&b);
+    scratch_end(scratch);
+    return n;
 }
 
 static u32 hook_words(void *user, EditorView *view, u32 row_start, u32 row_end, u32 *starts,
@@ -1821,6 +2118,58 @@ static void totals(Review *rv, u32 *added, u32 *removed) {
     }
 }
 
+// What the two sides are called in the bar: the branch reviewed (the current branch for the
+// working tree), what it is compared with, and what the label adds to that name, such as
+// "(merge base 1a2b3c4)".
+static void side_names(const Review *rv, Arena *arena, Str *newer, Str *older, Str *detail) {
+    const App *app = rv->app;
+    char n[200], o[200];
+    review_base_sides(&rv->base, n, sizeof n, o, sizeof o);
+    Str label = str_from_cstr(rv->sides.label);
+    *detail = S("");
+    *newer = n[0]                         ? str_dup(arena, str_from_cstr(n))
+             : app->git.status.branch.len ? app->git.status.branch
+                                          : S("HEAD");
+    char pull_branch[200];
+    if (hosting_review_branch((App *)app, rv->spec, pull_branch, sizeof pull_branch))
+        *newer = str_dup(arena, str_from_cstr(pull_branch));
+    switch (rv->base.kind) {
+    case REVIEW_HEAD:
+    case REVIEW_INDEX:
+        *older = label.len ? label : str_dup(arena, str_from_cstr(o));
+        break;
+    case REVIEW_COMMIT:
+        *older = S("its parent");
+        break;
+    default:
+        *older = str_dup(arena, str_from_cstr(o));
+        if (str_starts_with(label, *older))
+            *detail = str_trim(str_sub(label, older->len, label.len));
+        break;
+    }
+}
+
+// A side of the comparison in the bar: its name and a small triangle, in a box that lights up
+// under the pointer.
+static f32 chip(App *app, f32 x, RectF row, Str label, bool strong, RectF *out) {
+    f32 tw = ceilf(text_width(app->ui_fonts, label)) * (strong ? 1.06f : 1.0f);
+    f32 w = tw + px(app, 28);
+    *out = (RectF){x, row.y + px(app, 4), w, row.h - px(app, 8)};
+    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
+    gfx_rect_styled(app->renderer, *out,
+                    hover ? g_theme.line_highlight : color_alpha(g_theme.panel, 0), px(app, 6),
+                    MAX(1, px(app, 1)), g_theme.panel_border);
+    f32 base = ui_base(app, out->y, out->h);
+    if (strong)
+        draw_text_styled(app->renderer, app->ui_fonts, label, x + px(app, 8), base, g_theme.text, x,
+                         x + w - px(app, 16), FONT_BOLD);
+    else
+        draw_text(app->renderer, app->ui_fonts, label, x + px(app, 8), base, g_theme.text, x,
+                  x + w - px(app, 16));
+    chevron(app, x + w - px(app, 16), out->y + out->h * 0.5f, true, g_theme.dim);
+    return x + w;
+}
+
 static void draw_bar(Review *rv) {
     App *app = rv->app;
     Renderer *r = app->renderer;
@@ -1832,23 +2181,19 @@ static void draw_bar(Review *rv) {
     ui_icon_draw(app, UI_BRANCH, (RectF){x, top.y + px(app, 4), px(app, 16), top.h - px(app, 8)},
                  g_theme.accent);
     x += px(app, 22);
-    Str branch = app->git.status.branch.len ? app->git.status.branch : S("HEAD");
-    // Drawn and forgotten: the rows' arena lives until the next rebuild, and this runs each
-    // frame.
+    // The two sides, each a button that asks for another: the branch reviewed, then what it is
+    // compared with. Drawn and forgotten: the rows' arena lives until the next rebuild, and
+    // this runs each frame.
     ArenaMark scratch = scratch_begin(NULL);
-    // Two revisions: the newer one is what is read, its base follows the arrow.
-    if (rv->base.kind == REVIEW_RANGE) {
-        branch = str_fmt(scratch.arena, "%s", rv->base.b);
-    } else if (rv->sides.new_rev[0]) {
-        char spec[256];
-        review_base_spec(&rv->base, spec, sizeof spec);
-        branch = str_fmt(scratch.arena, "%s", spec);
-    }
-    x = draw_text_styled(r, app->ui_fonts, branch, x, base, g_theme.text, bar.x, bar.x + bar.w,
-                         FONT_BOLD);
-    Str against =
-        str_fmt(scratch.arena, "  ←  %s", rv->sides.label[0] ? rv->sides.label : rv->spec);
-    x = draw_text(r, app->ui_fonts, against, x, base, g_theme.dim, bar.x, bar.x + bar.w * 0.7f);
+    Str newer, older, detail;
+    side_names(rv, scratch.arena, &newer, &older, &detail);
+    x = chip(app, x - px(app, 6), top, newer, true, &rv->newer_button);
+    x = draw_text(r, app->ui_fonts, S("←"), x + px(app, 6), base, g_theme.dim, bar.x,
+                  bar.x + bar.w);
+    x = chip(app, x + px(app, 6), top, older, false, &rv->older_button);
+    if (detail.len)
+        x = draw_text(r, app->ui_fonts, detail, x + px(app, 4), base, g_theme.dim, bar.x,
+                      bar.x + bar.w * 0.7f);
     scratch_end(scratch);
     u32 added, removed;
     totals(rv, &added, &removed);
@@ -1879,9 +2224,13 @@ static void draw_bar(Review *rv) {
     x += px(app, 12);
     char label[64];
     rv->files_button = rv->comments_button = rv->regen_button = (RectF){0};
+    rv->tab_unified = rv->tab_split = rv->checks_button = rv->submit_button = (RectF){0};
     if (rv->mode == MODE_DIFF) {
         snprintf(label, sizeof label, "Files %u", total);
         x = pill(app, x, low, label, &rv->files_button, rv->show_files);
+        x += px(app, 8);
+        x = pill(app, x, low, "Unified", &rv->tab_unified, !rv->split);
+        x = pill(app, x, low, "Split", &rv->tab_split, rv->split);
     }
     if (rv->commits) {
         snprintf(label, sizeof label, "Commits %u", rv->commits);
@@ -1892,6 +2241,13 @@ static void draw_bar(Review *rv) {
     snprintf(label, sizeof label, "Comments %u", open_comments(rv));
     f32 cw = ceilf(text_width(app->ui_fonts, str_from_cstr(label))) + px(app, 18);
     pill(app, bar.x + bar.w - cw - px(app, 14), low, label, &rv->comments_button, false);
+    // A pull request: its number, what its checks say, and the button that sends the review.
+    char pull[32], checks[96];
+    if (hosting_review_bar(app, rv->spec, pull, sizeof pull, checks, sizeof checks)) {
+        snprintf(label, sizeof label, "%s%s%s", pull, checks[0] ? " \xc2\xb7 " : "", checks);
+        x = pill(app, x + px(app, 8), low, label, &rv->checks_button, false);
+        x = pill(app, x, low, "Submit Review", &rv->submit_button, false);
+    }
     if (rv->mode == MODE_GUIDE) {
         const char *note = rv->guide_note[0] ? rv->guide_note : "";
         f32 nx = x + px(app, 4);
@@ -2360,6 +2716,8 @@ static void composer_save(Review *rv) {
     if (rv->c_reply) {
         ReviewComment *c = review_find_comment(&rv->store, rv->c_reply);
         if (c) review_add_reply(&rv->store, c, str_from_cstr(rv->author), text, now);
+        // A thread of the service: the reply is sent there, and shown here meanwhile.
+        if (c && c->host) hosting_thread_reply(app, c->host, text);
     } else if (rv->c_od && rv->c_file < rv->files.len) {
         RvFile *f = &rv->files.items[rv->c_file];
         const Buffer *b = rv->c_od->doc->buf;
@@ -2401,6 +2759,26 @@ static void comment_here(Review *rv) {
     Tab *t = tab_of(rv->app, rv);
     if (!t) return;
     SelRange s = editor_primary(t->ed);
+    // In the split layout, a row with no line on the newer side stands beside a removed line:
+    // the comment is on that one.
+    Row *pad = rv->split_on ? row_at(rv, s.start, NULL) : NULL;
+    if (pad && pad->kind == ROW_PAD) {
+        u32 drow = dmap_offset_to_point(editor_display(t->ed), s.start, BIAS_LEFT).row;
+        DisplayMap *ldm = editor_display(rv->l_ed);
+        Excerpt ex;
+        u32 src;
+        if (drow < dmap_row_count(ldm) &&
+            multi_to_source(rv->l_od->multi, dmap_point_to_offset(ldm, (DisplayPoint){drow, 0}),
+                            &ex, &src) &&
+            ex.kind == EXCERPT_DELETED) {
+            u32 fi = file_of_before(rv, ex.owner);
+            u32 line = rope_offset_to_point(buf_text(ex.source), src).row;
+            if (fi != UINT32_MAX) {
+                composer_open(rv, fi, ex.owner, line, line, 0);
+                return;
+            }
+        }
+    }
     Excerpt ea, eb;
     u32 a, b;
     bool ok_a = multi_to_source(rv->od->multi, s.start, &ea, &a);
@@ -2442,6 +2820,7 @@ static void toggle_step(Review *rv, u32 s) {
     bool all = st->hunk_count > 0;
     for (u32 k = 0; k < st->hunk_count; k++) all &= review_is_reviewed(&rv->store, st->hunks[k]);
     for (u32 k = 0; k < st->hunk_count; k++) review_set_reviewed(&rv->store, st->hunks[k], !all);
+    rv->marks_serial++;
     for (usize i = 0; i < rv->files.len; i++) {
         RvFile *f = &rv->files.items[i];
         review_mark_path(&rv->store, f->f.path, file_reviewed(rv, f));
@@ -2470,12 +2849,18 @@ static void expand(Review *rv, Row *row, int how) {
 // of the same names on the row the cursor is in.
 static void comment_resolve(Review *rv, ReviewComment *c) {
     c->resolved = !c->resolved;
+    if (c->host) hosting_thread_resolve(rv->app, c->host, c->resolved);
     if (!c->resolved) array_push(&rv->open_resolved, c->id);
     rv->store_dirty = rv->build_due = true;
     count_comments(rv);
 }
 
 static void comment_delete(Review *rv, u64 id) {
+    ReviewComment *c = review_find_comment(&rv->store, id);
+    if (c && c->host) {
+        app_set_status(rv->app, "a thread of the hosting service is deleted there, not here");
+        return;
+    }
     review_remove_comment(&rv->store, id);
     for (usize i = 0; i < rv->marks.len; i++)
         if (rv->marks.items[i].id == id) {
@@ -2510,7 +2895,7 @@ static Row *cursor_row(Review *rv, Tab *t) {
 
 static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f32 row_y) {
     App *app = rv->app;
-    EditorView *view = &t->view;
+    EditorView *view = rows_view(rv, t);
     f32 lh = view->line_h;
     RectF full = {view->area.x, row_y, view->area.w, lh};
     UNUSED(offset);
@@ -2580,6 +2965,39 @@ static void list_open(Review *rv, u32 index) {
     if (lr->file != UINT32_MAX) go_to_file(rv, lr->file);
 }
 
+// A click on the older side of the split layout. Its rows are level with the tab's view's, so
+// a row drawn across both sides is clicked as there; the + of a line's gutter comments on it,
+// a removed line as it was, an unchanged one as it is now. Anywhere else the cursor of the
+// tab's view goes to the row beside the click: the older side has none of its own.
+static bool left_mouse_down(Review *rv, Tab *t, f32 x, f32 y) {
+    App *app = rv->app;
+    EditorView *left = &rv->l_view;
+    bool in_gap;
+    u32 drow = eview_row_at(left, (f64)(y - left->area.y) + left->scroll_y, &in_gap);
+    DisplayMap *dm = editor_display(t->ed);
+    if (in_gap || drow >= dmap_row_count(dm)) return true;
+    u32 offset = dmap_point_to_offset(dm, (DisplayPoint){drow, 0});
+    f32 row_y = left->area.y + (f32)(eview_row_y(left, drow) - floor(left->scroll_y));
+    Row *row = row_at(rv, offset, NULL);
+    if (row && row->kind != ROW_PAD) return click_row(rv, t, row, offset, x, y, row_y);
+    if (app->focus == FOCUS_REVIEW && rv->focus != FOCUS_COMMENT) app->focus = FOCUS_EDITOR;
+    editor_set_cursor(t->ed, offset);
+    if (x >= left->area.x + px(app, 24) || !settings(app)->comments) return true;
+    Excerpt ex;
+    u32 src;
+    u32 left_offset = dmap_point_to_offset(editor_display(rv->l_ed), (DisplayPoint){drow, 0});
+    if (!multi_to_source(rv->l_od->multi, left_offset, &ex, &src) || ex.kind == EXCERPT_SPACE)
+        return true;
+    if (ex.kind == EXCERPT_DELETED) {
+        u32 fi = file_of_before(rv, ex.owner);
+        u32 line = rope_offset_to_point(buf_text(ex.source), src).row;
+        if (fi != UINT32_MAX) composer_open(rv, fi, ex.owner, line, line, 0);
+    } else {
+        comment_here(rv);
+    }
+    return true;
+}
+
 bool review_mouse_down(App *app, Tab *t, const Event *ev) {
     Review *rv = rv_of(t);
     if (!rv) return false;
@@ -2594,8 +3012,20 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
             rv->show_files = !rv->show_files;
         else if (rect_contains(rv->comments_button, x, y))
             act_review(app, REVIEW_NEXT_COMMENT, 0);
+        else if (rect_contains(rv->checks_button, x, y))
+            app_run_action(app, "hosting-checks");
+        else if (rect_contains(rv->submit_button, x, y))
+            app_run_action(app, "hosting-submit-review");
         else if (rect_contains(rv->regen_button, x, y))
             act_review(app, REVIEW_REGENERATE_GUIDE, 0);
+        else if (rect_contains(rv->tab_unified, x, y))
+            act_review(app, REVIEW_LAYOUT_UNIFIED, 0);
+        else if (rect_contains(rv->tab_split, x, y))
+            act_review(app, REVIEW_LAYOUT_SPLIT, 0);
+        else if (rect_contains(rv->newer_button, x, y))
+            act_review(app, REVIEW_CHOOSE_NEWER, 0);
+        else if (rect_contains(rv->older_button, x, y))
+            act_review(app, REVIEW_CHOOSE_OLDER, 0);
         return true;
     }
     if (rv->side.w > 0 && rect_contains(rv->side, x, y)) {
@@ -2643,7 +3073,9 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
         }
         return true;
     }
-    if (!rect_contains(t->view.area, x, y)) return false;
+    if (rv->split_on && rect_contains(rv->left_area, x, y) && !rect_contains(rv->sticky, x, y))
+        return left_mouse_down(rv, t, x, y);
+    if (!rect_contains(t->view.area, x, y) && !rect_contains(rv->sticky, x, y)) return false;
     if (rect_contains(rv->sticky, x, y) && rv->sticky_file < rv->files.len) {
         Row fake = row_of(ROW_FILE, rv->sticky_file);
         HeaderLayout h = header_layout(app, rv->sticky);
@@ -2682,6 +3114,13 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
 
 bool review_scroll(App *app, Tab *t, const Event *ev) {
     Review *rv = rv_of(t);
+    if (rv && rv->split_on && rect_contains(rv->left_area, ev->x, ev->y)) {
+        // The two sides go up and down as one; each goes sideways on its own.
+        eview_scroll_by(&t->view, 0, ev->scroll_y, false);
+        eview_scroll_by(&rv->l_view, ev->scroll_x, 0, false);
+        app->dirty = true;
+        return true;
+    }
     if (!rv || rv->mode != MODE_DIFF || !rv->show_files || !rect_contains(rv->side, ev->x, ev->y))
         return false;
     rv->list_scroll += ev->scroll_y;
@@ -2771,7 +3210,16 @@ RectF review_layout(App *app, Tab *t, RectF content) {
     if (rv->built_width > 0 && fabsf(rv->built_width - rv->view_area.w) > px(app, 40) &&
         (rv->store.comments.len || rv->composing || rv->mode == MODE_GUIDE))
         rv->build_due = true;
-    return rv->view_area;
+    // The split layout comes and goes with the room there is.
+    if (split_wanted(rv) != rv->split_on) rv->build_due = true;
+    rv->left_area = rv->main_area = rv->view_area;
+    if (rv->split_on && !rv->build_due) {
+        f32 half = floorf(rv->view_area.w * 0.5f);
+        rv->left_area.w = half;
+        rv->main_area.x += half;
+        rv->main_area.w -= half;
+    }
+    return rv->main_area;
 }
 
 // The file whose card is at the top of the view, when its header is above it.
@@ -2791,7 +3239,8 @@ static void draw_sticky(Review *rv, Tab *t) {
     // Not over the next card's own header.
     u32 fi = card_file(rv, (u32)card);
     if (fi >= rv->files.len || rv->files.items[fi].fold) return;
-    RectF row = {view->area.x, view->area.y, view->area.w, view->line_h};
+    const EditorView *across = rows_view(rv, t);
+    RectF row = {across->area.x, view->area.y, across->area.w, view->line_h};
     if ((usize)card + 1 < rv->cards.len) {
         f32 next = offset_y(t, card_offset(rv, (u32)card + 1));
         if (next < row.y + row.h * 2) return;
@@ -2807,13 +3256,13 @@ static void draw_composer(Review *rv, Tab *t) {
     if (!rv->composing || rv->c_part == UINT32_MAX || rv->c_part >= rv->parts.len) return;
     Excerpt ex = multi_excerpt(rv->od->multi, rv->c_part);
     f32 top = offset_y(t, ex.start);
-    ComposerLayout c = composer_layout(rv, &t->view, top, rv->c_rows);
+    ComposerLayout c = composer_layout(rv, rows_view(rv, t), top, rv->c_rows);
     if (c.box.y > t->view.area.y + t->view.area.h || c.box.y + c.box.h < t->view.area.y) return;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     bool typing = app->focus == FOCUS_REVIEW && rv->focus == FOCUS_COMMENT;
     rv->c_view.focused = typing;
     eview_update(&rv->c_view, 1, m, c.text, app->scale, app->now_ns);
-    gfx_clip(app->renderer, &t->view.area);
+    gfx_clip(app->renderer, &rv->view_area);
     eview_draw(&rv->c_view, app->renderer, app->ui_fonts, app->scale, app->now_ns);
     if (!buf_len(rv->c_buf))
         draw_text(app->renderer, app->ui_fonts, rv->c_reply ? S("Reply…") : S("Leave a comment…"),
@@ -2827,14 +3276,19 @@ static void draw_hover(Review *rv, Tab *t) {
     App *app = rv->app;
     EditorView *view = &t->view;
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
+    bool left = rv->split_on && rect_contains(rv->left_area, mx, my);
+    if (left) view = &rv->l_view;
     if (!settings(app)->comments || !rect_contains(view->area, mx, my) || mx > view->text_x) return;
     bool in_gap;
     u32 drow = eview_row_at(view, (f64)(my - view->area.y) + view->scroll_y, &in_gap);
     if (in_gap) return;
-    u32 offset = dmap_point_to_offset(editor_display(t->ed), (DisplayPoint){drow, 0});
+    u32 offset =
+        dmap_point_to_offset(editor_display(left ? rv->l_ed : t->ed), (DisplayPoint){drow, 0});
     Excerpt ex;
     u32 src;
-    if (!multi_to_source(rv->od->multi, offset, &ex, &src) || ex.kind == EXCERPT_SPACE) return;
+    if (!multi_to_source(left ? rv->l_od->multi : rv->od->multi, offset, &ex, &src) ||
+        ex.kind == EXCERPT_SPACE)
+        return;
     f32 y = view->area.y + (f32)(eview_row_y(view, drow) - floor(view->scroll_y));
     f32 d = MIN(view->line_h - px(app, 2), px(app, 18));
     RectF box = {view->area.x + px(app, 3), y + roundf((view->line_h - d) * 0.5f), d, d};
@@ -2844,6 +3298,50 @@ static void draw_hover(Review *rv, Tab *t) {
              g_theme.background);
     gfx_rect(app->renderer, (RectF){box.x + (d - bar) * 0.5f, box.y + d * 0.25f, bar, d * 0.5f},
              g_theme.background);
+}
+
+// The older side of the split layout, level with the tab's view, and the line between them.
+static void draw_left(Review *rv, Tab *t) {
+    App *app = rv->app;
+    Renderer *r = app->renderer;
+    EditorView *left = &rv->l_view;
+    left->wrap = false;
+    left->focused = false;
+    left->scrollbar_alpha = 0;
+    left->hooks = &rv->l_hooks;
+    left->tab_width = t->view.tab_width;
+    left->lsp = NULL;
+    left->tokens = NULL;
+    left->token_count = 0;
+    eview_update(left, 0, fontset_metrics(app->fonts), rv->left_area, app->scale, app->now_ns);
+    left->scroll_y = left->target_y = t->view.scroll_y;
+    gfx_clip(r, &rv->left_area);
+    eview_draw(left, r, app->fonts, app->scale, app->now_ns);
+    gfx_clip(r, &rv->view_area);
+    gfx_rect(r, (RectF){rv->main_area.x, rv->main_area.y, MAX(1, px(app, 1)), rv->main_area.h},
+             g_theme.gutter_line);
+    // Rows across both sides start where the older side's text does.
+    rv->wide = *left;
+    rv->wide.area = rv->view_area;
+}
+
+// The rows that are not lines of a file, across both sides of the split layout.
+static void draw_wide(Review *rv, Tab *t) {
+    App *app = rv->app;
+    Renderer *r = app->renderer;
+    EditorView *view = &t->view;
+    DisplayMap *dm = editor_display(t->ed);
+    bool in_gap;
+    u32 total = dmap_row_count(dm);
+    f32 bottom = rv->view_area.y + rv->view_area.h;
+    for (u32 drow = eview_row_at(view, view->scroll_y, &in_gap); drow < total; drow++) {
+        f32 y = view->area.y + (f32)(eview_row_y(view, drow) - floor(view->scroll_y));
+        if (y > bottom) break;
+        Row *row = row_at(rv, dmap_point_to_offset(dm, (DisplayPoint){drow, 0}), NULL);
+        if (!row || row->kind == ROW_PAD) continue;
+        gfx_rect(r, (RectF){rv->view_area.x, y, rv->view_area.w, view->line_h}, g_theme.background);
+        draw_row(rv, &rv->wide, r, app->fonts, row, y);
+    }
 }
 
 void review_draw(App *app, Tab *t, bool focused) {
@@ -2869,9 +3367,11 @@ void review_draw(App *app, Tab *t, bool focused) {
     t->view.focused = focused && app->focus == FOCUS_EDITOR;
     t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
     t->view.hooks = &rv->hooks;
-    gfx_clip(r, &rv->view_area);
+    if (rv->split_on) draw_left(rv, t);
+    gfx_clip(r, &rv->main_area);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
     gfx_clip(r, &rv->view_area);
+    if (rv->split_on) draw_wide(rv, t);
     draw_hover(rv, t);
     draw_sticky(rv, t);
     gfx_clip(r, NULL);
@@ -2890,6 +3390,7 @@ static Review *review_new(App *app, Tab *t) {
     rv->f_buf = buf_new(1, S(""));
     rv->f_ed = editor_new(rv->f_buf);
     rv->show_files = settings(app)->file_list;
+    rv->split = settings(app)->split;
     rv->hooks = (ViewHooks){.user = rv, .gap_row = hook_gap_row, .words = hook_words};
     rv->hover_row = UINT32_MAX;
     rv->c_part = UINT32_MAX;
@@ -2931,6 +3432,8 @@ static void set_base(Review *rv, const ReviewBase *base) {
     free(rv->od->title);
     char title[300];
     snprintf(title, sizeof title, base->kind == REVIEW_HEAD ? "Review" : "Review: %s", spec);
+    // A pull request is known by its number and title, not by the commits compared.
+    hosting_review_title(app, spec, title, sizeof title);
     rv->od->title = strdup(title);
     ASSERT(rv->od->title);
     list_start(rv);
@@ -3001,20 +3504,21 @@ static void base_answer(App *app, const PickItem *item, Str text) {
     }
 }
 
+enum { ASK_BASE, ASK_NEWER, ASK_OLDER };
+
 typedef struct AskJob {
     App *app;
     Arena *arena;
     char top[4096];
-    bool compare; // two branches, one after the other, rather than one base
+    u8 what; // ASK_BASE: any base; ASK_NEWER, ASK_OLDER: one side of the open review
     Str branches, commits, fallback;
 } AskJob;
 
-// Comparing two branches: the branches offered, and the one chosen first.
-static struct {
-    char names[40][200];
-    u32 count;
-    char current[200], fallback[200], chosen[200];
-} g_compare;
+// The default branch, as last looked up: what a branch that is not checked out is compared
+// with when the review had the last commit or the index as its older side.
+static char g_default_branch[200];
+
+#define WORKING_TREE "working tree"
 
 // What a list answered: the label chosen, else what was typed.
 static void answer_text(const PickItem *item, Str text, char *out, usize cap) {
@@ -3025,71 +3529,104 @@ static void answer_text(const PickItem *item, Str text, char *out, usize cap) {
         snprintf(out, cap, "%.*s", (int)MIN(text.len, cap - 1), text.ptr);
 }
 
-static void compare_push(Picker *p, const char *name, const char *detail) {
+static void side_push(Picker *p, const char *name, const char *detail) {
     PickItem it = {0};
     snprintf(it.label, sizeof it.label, "%s", name);
     snprintf(it.detail, sizeof it.detail, "%s", detail);
     array_push(&p->all, it);
 }
 
-static void compare_second(App *app, const PickItem *item, Str text) {
-    char base[200];
-    answer_text(item, text, base, sizeof base);
-    if (!base[0] || !g_compare.chosen[0]) return;
-    if (!strcmp(base, g_compare.chosen)) {
-        app_set_status(app, "a branch compared with itself has no changes");
+// One side of the open review replaced, the other kept.
+static void side_change(App *app, bool newer_side, const char *chosen) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv || !chosen[0]) return;
+    char newer[200], older[200];
+    review_base_sides(&rv->base, newer, sizeof newer, older, sizeof older);
+    bool two_dots = rv->base.kind == REVIEW_RANGE && !rv->base.symmetric;
+    if (newer_side)
+        snprintf(newer, sizeof newer, "%s", strcmp(chosen, WORKING_TREE) ? chosen : "");
+    else
+        snprintf(older, sizeof older, "%s", chosen);
+    // A branch that is not checked out is compared with a branch: the default one, when the
+    // older side was the last commit, the index or nothing (one commit alone).
+    bool fixed = !strcmp(older, "head") || !strcmp(older, "index") || !older[0];
+    if (newer[0] && fixed && (newer_side || !older[0]))
+        snprintf(older, sizeof older, "%s",
+                 g_default_branch[0] && strcmp(g_default_branch, newer) ? g_default_branch
+                                                                        : "HEAD");
+    if (!newer[0] && !older[0]) snprintf(older, sizeof older, "head");
+    ReviewBase base;
+    if (!strcmp(newer, older)) {
+        app_set_status(app, "review: %s compared with itself has no changes", newer);
         return;
     }
-    // Three dots: what the branch did since it parted from the base, as a pull request shows.
+    if (!review_base_compose(str_from_cstr(newer), str_from_cstr(older), two_dots, &base)) {
+        app_set_status(app, "review: \"%s\" is not a branch, a tag or a commit", chosen);
+        return;
+    }
     char spec[420];
-    snprintf(spec, sizeof spec, "%s...%s", base, g_compare.chosen);
+    review_base_spec(&base, spec, sizeof spec);
     open_spec(app, str_from_cstr(spec), S(""));
 }
 
-static void compare_first(App *app, const PickItem *item, Str text) {
-    answer_text(item, text, g_compare.chosen, sizeof g_compare.chosen);
-    if (!g_compare.chosen[0]) return;
-    char title[300];
-    snprintf(title, sizeof title, "Compare %s with (the branch it goes into)", g_compare.chosen);
-    picker_open_list(app, title, compare_second);
-    Picker *p = &app->picker;
-    array_clear(&p->all);
-    if (g_compare.fallback[0] && strcmp(g_compare.fallback, g_compare.chosen))
-        compare_push(p, g_compare.fallback, "the default branch");
-    for (u32 i = 0; i < g_compare.count; i++) {
-        const char *name = g_compare.names[i];
-        if (strcmp(name, g_compare.chosen) && strcmp(name, g_compare.fallback))
-            compare_push(p, name, !strcmp(name, g_compare.current) ? "the current branch" : "");
-    }
-    p->free_text = true;
-    p->seen_edits = (usize)-1;
+static void newer_answer(App *app, const PickItem *item, Str text) {
+    char chosen[200];
+    answer_text(item, text, chosen, sizeof chosen);
+    side_change(app, true, chosen);
 }
 
-static void compare_posted(AskJob *j) {
+static void older_answer(App *app, const PickItem *item, Str text) {
+    char chosen[200];
+    answer_text(item, text, chosen, sizeof chosen);
+    side_change(app, false, chosen);
+}
+
+// The list for one side: what the review has now first, then the branches by their last
+// commit. A name that is not listed (a tag, a commit) can be typed.
+static void side_posted(AskJob *j) {
     App *app = j->app;
-    g_compare.count = 0;
-    g_compare.chosen[0] = 0;
-    snprintf(g_compare.fallback, sizeof g_compare.fallback, "%.*s", (int)MIN(j->fallback.len, 199),
-             j->fallback.ptr);
-    snprintf(g_compare.current, sizeof g_compare.current, "%.*s",
-             (int)MIN(app->git.status.branch.len, 199), app->git.status.branch.ptr);
-    for (Str s = j->branches; s.len && g_compare.count < ARRAY_LEN(g_compare.names);) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) return;
+    char newer[200], older[200];
+    review_base_sides(&rv->base, newer, sizeof newer, older, sizeof older);
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *current = str_cstr(scratch.arena, app->git.status.branch);
+    bool is_newer = j->what == ASK_NEWER;
+    picker_open_list(app,
+                     is_newer ? "Review which branch (the newer side)"
+                              : "Compare with (the older side: a branch, a tag, a commit)",
+                     is_newer ? newer_answer : older_answer);
+    Picker *p = &app->picker;
+    array_clear(&p->all);
+    if (is_newer) {
+        char detail[64];
+        snprintf(detail, sizeof detail, "%.40s, with what is not committed", current);
+        side_push(p, WORKING_TREE, detail);
+    } else {
+        if (g_default_branch[0] && strcmp(g_default_branch, newer))
+            side_push(p, g_default_branch, "the default branch");
+        if (!newer[0]) {
+            side_push(p, "head", "the last commit");
+            side_push(p, "index", "what is not staged");
+        }
+    }
+    for (Str s = j->branches; s.len;) {
         usize n = str_find_char(s, '\n');
         Str line = str_trim(str_sub(s, 0, n == STR_NPOS ? s.len : n));
         s = str_sub(s, n == STR_NPOS ? s.len : n + 1, s.len);
-        if (!line.len || str_ends_with(line, S("/HEAD"))) continue;
-        snprintf(g_compare.names[g_compare.count++], sizeof g_compare.names[0], "%.*s",
-                 (int)MIN(line.len, 199), line.ptr);
+        if (!line.len || line.len >= 200 || str_ends_with(line, S("/HEAD"))) continue;
+        const char *name = str_cstr(scratch.arena, line);
+        // Not the other side, and not what is listed first.
+        if (!strcmp(name, is_newer ? older : newer)) continue;
+        if (!is_newer && !strcmp(name, g_default_branch)) continue;
+        bool cur = !strcmp(name, current);
+        side_push(p, name,
+                  cur && is_newer                   ? "the current branch, as committed"
+                  : cur                             ? "the current branch"
+                  : !strcmp(name, g_default_branch) ? "the default branch"
+                                                    : "");
     }
-    picker_open_list(app, "Compare branches: the branch to review", compare_first);
-    Picker *p = &app->picker;
-    array_clear(&p->all);
-    if (g_compare.current[0]) compare_push(p, g_compare.current, "the current branch");
-    for (u32 i = 0; i < g_compare.count; i++)
-        if (strcmp(g_compare.names[i], g_compare.current))
-            compare_push(p, g_compare.names[i],
-                         !strcmp(g_compare.names[i], g_compare.fallback) ? "the default branch"
-                                                                         : "");
+    scratch_end(scratch);
     p->free_text = true;
     p->seen_edits = (usize)-1;
 }
@@ -3097,8 +3634,11 @@ static void compare_posted(AskJob *j) {
 static void ask_posted(void *arg) {
     AskJob *j = arg;
     App *app = j->app;
-    if (!app->git.closing && j->compare) {
-        compare_posted(j);
+    if (!app->git.closing)
+        snprintf(g_default_branch, sizeof g_default_branch, "%.*s",
+                 (int)MIN(j->fallback.len, sizeof g_default_branch - 1), j->fallback.ptr);
+    if (!app->git.closing && j->what != ASK_BASE) {
+        side_posted(j);
     } else if (!app->git.closing) {
         Picker *p = &app->picker;
         picker_open_list(app, "Review against (a branch, a commit, A..B, head, index)",
@@ -3152,7 +3692,8 @@ static void ask_work(void *arg) {
     AskJob *j = arg;
     GitResult b =
         git_run(j->arena, j->top,
-                (const char *[]){"for-each-ref", "--sort=-committerdate", "--count=30",
+                (const char *[]){"for-each-ref", "--sort=-committerdate",
+                                 j->what == ASK_BASE ? "--count=30" : "--count=40",
                                  "--format=%(refname:short)", "refs/heads", "refs/remotes", NULL});
     j->branches = b.code == 0 ? b.out : S("");
     GitResult c =
@@ -3162,12 +3703,12 @@ static void ask_work(void *arg) {
     pool_post_main(j->app->pool, ask_posted, j);
 }
 
-static void ask_start(App *app, bool compare) {
+static void ask_start(App *app, u8 what) {
     AskJob *j = calloc(1, sizeof *j);
     ASSERT(j);
     j->app = app;
     j->arena = arena_new(0);
-    j->compare = compare;
+    j->what = what;
     snprintf(j->top, sizeof j->top, "%s", app->git.top);
     pool_submit_named(app->pool, "Review", ask_work, j);
 }
@@ -3186,7 +3727,7 @@ void review_open(App *app, const char *spec, Str jump) {
         open_spec(app, str_from_cstr(spec), jump);
         return;
     }
-    ask_start(app, false);
+    ask_start(app, ASK_BASE);
 }
 
 // --- every loop ----------------------------------------------------------------------------
@@ -3261,6 +3802,7 @@ void review_doc_free(App *app, OpenDoc *od) {
     review_store_free(&rv->store);
     if (rv->c_ed) editor_free(rv->c_ed);
     if (rv->c_buf) buf_free(rv->c_buf);
+    if (rv->l_ed) editor_free(rv->l_ed); // its text goes with the tab's document's sources
     editor_free(rv->f_ed);
     buf_free(rv->f_buf);
     buf_free(rv->blank);
@@ -3269,17 +3811,378 @@ void review_doc_free(App *app, OpenDoc *od) {
     od->review = NULL;
 }
 
+// --- for application tests --------------------------------------------------------------------
+
+bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error) {
+    UNUSED(arg);
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) {
+        *error = S("no review is open");
+        return false;
+    }
+    Str newer, older, detail;
+    side_names(rv, arena, &newer, &older, &detail);
+    if (str_eq(name, S("review.spec"))) {
+        *out = str_dup(arena, str_from_cstr(rv->spec));
+    } else if (str_eq(name, S("review.branch"))) {
+        *out = str_dup(arena, newer);
+    } else if (str_eq(name, S("review.base"))) {
+        *out = str_dup(arena, older);
+    } else if (str_eq(name, S("review.against"))) {
+        // The whole of what follows the arrow: "main (merge base 1a2b3c4)".
+        *out = str_dup(arena, str_from_cstr(rv->sides.label));
+    } else if (str_eq(name, S("review.editable"))) {
+        *out = rv->listed && !rv->sides.new_rev[0] ? S("true") : S("false");
+    } else if (str_eq(name, S("review.files"))) {
+        // The files in order, each with its status letter and counts: "M a.txt +1 -1".
+        *out = S("");
+        for (usize i = 0; i < rv->files.len; i++) {
+            const RvFile *f = &rv->files.items[i];
+            *out = str_fmt(arena, "%.*s%s%c %.*s +%u -%u", STR_ARG(*out), i ? ", " : "",
+                           f->f.status, STR_ARG(f->f.path), f->added, f->removed);
+        }
+    } else if (str_eq(name, S("review.hidden"))) {
+        // Each row of hidden lines as the view has them now: how many, and what the row says
+        // the lines after it are in. "13: int main(void) {; 1: "
+        *out = S("");
+        bool any = false;
+        for (usize i = 0; i < rv->rows.len; i++) {
+            const Row *row = &rv->rows.items[i];
+            if (row->kind != ROW_EXPAND) continue;
+            const RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+            *out = str_fmt(arena, "%.*s%s%u: %.*s", STR_ARG(*out), any ? "; " : "", row->b - row->a,
+                           STR_ARG(expander_context(f, row, arena)));
+            any = true;
+        }
+    } else if (str_eq(name, S("review.layout"))) {
+        // What is shown, then what was asked for when that differs: "unified (split asked)".
+        *out = rv->split_on ? S("split") : rv->split ? S("unified (split asked)") : S("unified");
+    } else if (str_eq(name, S("review.rows"))) {
+        // The display rows of the newer side, and of the older side in the split layout: the
+        // same number when the two are level.
+        Tab *t = tab_of(app, rv);
+        u32 n = t ? dmap_row_count(editor_display(t->ed)) : 0;
+        *out = rv->split_on ? str_fmt(arena, "%u | %u", dmap_row_count(editor_display(rv->l_ed)), n)
+                            : str_fmt(arena, "%u", n);
+    } else if (str_eq(name, S("review.row"))) {
+        // Display row N, from 1: the text of the newer side, or in the split layout
+        // "older | newer". A row that is not a line of a file is empty; one with no line on
+        // a side says "~".
+        Tab *t = tab_of(app, rv);
+        u32 n = 0;
+        for (usize i = 0; i < arg.len && arg.ptr[i] >= '0' && arg.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(arg.ptr[i] - '0');
+        if (!t || n < 1 || n > dmap_row_count(editor_display(t->ed))) {
+            *error = S("there is no such row");
+            return false;
+        }
+        Str side[2] = {S(""), S("")};
+        for (u32 k = 0; k < 2; k++) {
+            if (k == 0 && !rv->split_on) continue;
+            Editor *ed = k == 0 ? rv->l_ed : t->ed;
+            MultiBuffer *m = k == 0 ? rv->l_od->multi : rv->od->multi;
+            DisplayMap *dm = editor_display(ed);
+            if (n > dmap_row_count(dm)) continue;
+            u32 offset = dmap_point_to_offset(dm, (DisplayPoint){n - 1, 0});
+            Excerpt ex;
+            u32 src;
+            if (!multi_to_source(m, offset, &ex, &src) || ex.kind == EXCERPT_SPACE) {
+                Row *row = k == 1 ? row_at(rv, offset, NULL) : NULL;
+                Excerpt other;
+                bool pad = k == 1 ? row && row->kind == ROW_PAD
+                                  : level_row(rv, offset, &other, &row) && !row;
+                side[k] = pad ? S("~") : S("");
+                continue;
+            }
+            const Rope *rope = buf_text(ex.source);
+            side[k] = line_text(ex.source, rope_offset_to_point(rope, src).row, arena);
+        }
+        *out = rv->split_on ? str_fmt(arena, "%.*s | %.*s", STR_ARG(side[0]), STR_ARG(side[1]))
+                            : side[1];
+    } else if (str_eq(name, S("review.reviewed"))) {
+        *out = str_fmt(arena, "%u / %zu", files_reviewed(rv), rv->files.len);
+    } else if (str_eq(name, S("review.mode"))) {
+        *out = rv->mode == MODE_GUIDE ? S("guide") : S("diff");
+    } else if (str_eq(name, S("review.commits"))) {
+        *out = str_fmt(arena, "%u", rv->commits);
+    } else if (str_eq(name, S("review.comments"))) {
+        *out = str_fmt(arena, "%u", open_comments(rv));
+    } else if (str_eq(name, S("review.threads"))) {
+        *out = str_fmt(arena, "%zu", rv->store.comments.len);
+    } else if (str_eq(name, S("review.thread"))) {
+        // "path:LINE author: text | author: reply", then what it is: resolved, of the service.
+        u64 n = 0;
+        for (usize i = 0; i < arg.len && i < 9; i++)
+            n = arg.ptr[i] >= '0' && arg.ptr[i] <= '9' ? n * 10 + (u64)(arg.ptr[i] - '0') : 0;
+        if (!n || n > rv->store.comments.len) {
+            *error = S("review.thread takes the number of a thread, from 1");
+            return false;
+        }
+        const ReviewComment *c = &rv->store.comments.items[n - 1];
+        Str s = str_fmt(arena, "%.*s:%u%s %.*s: %.*s", STR_ARG(c->path), c->last + 1,
+                        c->old_side ? " (old)" : "", STR_ARG(c->author), STR_ARG(c->text));
+        for (u32 k = 0; k < c->reply_count; k++)
+            s = str_fmt(arena, "%.*s | %.*s: %.*s", STR_ARG(s), STR_ARG(c->replies[k].author),
+                        STR_ARG(c->replies[k].text));
+        *out = str_fmt(arena, "%.*s%s%s", STR_ARG(s), c->resolved ? " [resolved]" : "",
+                       c->host ? " [service]" : "");
+    } else if (str_eq(name, S("review.state"))) {
+        *out = rv->listing || !rv->listed ? S("listing") : rv->error[0] ? S("error") : S("ready");
+    } else {
+        *error = str_fmt(arena, "unknown query \"%.*s\"", STR_ARG(name));
+        return false;
+    }
+    return true;
+}
+
+bool review_target(App *app, Str name, RectF *out) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) return false;
+    static const struct {
+        const char *name;
+        usize offset;
+    } k_parts[] = {
+        {"branch", offsetof(Review, newer_button)},
+        {"base", offsetof(Review, older_button)},
+        {"guide", offsetof(Review, tab_guide)},
+        {"diff", offsetof(Review, tab_diff)},
+        {"files", offsetof(Review, files_button)},
+        {"comments", offsetof(Review, comments_button)},
+        {"checks", offsetof(Review, checks_button)},
+        {"submit", offsetof(Review, submit_button)},
+        {"unified", offsetof(Review, tab_unified)},
+        {"split", offsetof(Review, tab_split)},
+        {"older-side", offsetof(Review, left_area)},
+        {"newer-side", offsetof(Review, main_area)},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_parts); i++) {
+        if (!str_eq(name, str_from_cstr(k_parts[i].name))) continue;
+        *out = *(const RectF *)(const void *)((const char *)rv + k_parts[i].offset);
+        return out->w > 0;
+    }
+    return false;
+}
+
+// --- previews -------------------------------------------------------------------------------
+//
+// A Markdown file, a picture or a PDF of the review is shown as it is on the side the cursor is
+// on (the newer one, or the older one for a deleted file or a removed line). The working tree's
+// file is opened where it is; a revision is copied under the data folder, in a folder named by
+// its content, so that the viewer reads a file of the same name.
+
+static bool is_markdown_path(Str path) {
+    return str_ends_with(path, S(".md")) || str_ends_with(path, S(".markdown")) ||
+           str_ends_with(path, S(".mdx"));
+}
+
+static bool previewable(Str path, Arena *arena) {
+    return is_markdown_path(path) || str_ends_with(path, S(".svg")) ||
+           preview_is_image(str_cstr(arena, path));
+}
+
+// Shows a file of the disk as a picture: an SVG is drawn rather than shown as text.
+static void preview_path(App *app, const char *path) {
+    Tab *t = app_open_path(app, path);
+    if (t && t->kind == TAB_TEXT && preview_is_svg(t->od)) {
+        t->kind = TAB_IMAGE;
+        t->zoom = 0; // fit
+        t->pan_x = t->pan_y = 0;
+    }
+    app->focus = FOCUS_EDITOR;
+}
+
+typedef struct PreviewJob {
+    App *app;
+    u64 serial;
+    Arena *arena;
+    char top[4096];
+    ReviewSides sides;
+    bool old_side;
+    Str path, data_dir;
+    Str written; // the copy, empty when the revision could not be read or written
+} PreviewJob;
+
+static void preview_posted(void *arg) {
+    PreviewJob *j = arg;
+    if (review_by_serial(j->app, j->serial)) {
+        if (j->written.len)
+            preview_path(j->app, str_cstr(j->arena, j->written));
+        else
+            app_set_status(j->app, "%.*s cannot be read from git", STR_ARG(j->path));
+    }
+    arena_free(j->arena);
+    free(j);
+}
+
+static void preview_work(void *arg) {
+    PreviewJob *j = arg;
+    Str data;
+    if (review_read_side(j->arena, j->top, &j->sides, j->old_side, j->path, &data)) {
+        char key[33];
+        review_hunk_key(j->path, data, S(""), key);
+        Str dir = str_fmt(j->arena, "%.*s/review-preview/%.16s", STR_ARG(j->data_dir), key);
+        Str file = str_fmt(j->arena, "%.*s/%.*s", STR_ARG(dir), STR_ARG(base_name(j->path)));
+        char *d =
+            str_cstr(j->arena, str_fmt(j->arena, "%.*s/review-preview", STR_ARG(j->data_dir)));
+        if (os_make_dir(d) && os_make_dir(str_cstr(j->arena, dir)) &&
+            os_write_file(str_cstr(j->arena, file), data))
+            j->written = file;
+    }
+    pool_post_main(j->app->pool, preview_posted, j);
+}
+
+static void preview_file(Review *rv, u32 fi, bool old_side) {
+    App *app = rv->app;
+    RvFile *f = &rv->files.items[fi];
+    ArenaMark scratch = scratch_begin(NULL);
+    Str path = old_side && f->f.from.len ? f->f.from : f->f.path;
+    if (!previewable(path, scratch.arena)) {
+        app_set_status(app, "only Markdown files, pictures, SVG and PDF files have a preview");
+        scratch_end(scratch);
+        return;
+    }
+    // A deleted file has only its older side, an added one only its newer.
+    if (f->f.status == 'D') old_side = true;
+    if (f->f.status == 'A') old_side = false;
+    if (is_markdown_path(path) && (old_side ? f->before : f->after)) {
+        // The side's document, as the review has it (the working tree's own when it is live),
+        // rendered in a tab of its own.
+        Tab *t = app_show_doc(app, old_side ? f->before : f->after);
+        t->kind = TAB_MARKDOWN;
+    } else if (!old_side && f->live) {
+        preview_path(app, str_cstr(scratch.arena,
+                                   str_fmt(scratch.arena, "%s/%.*s", rv->top, STR_ARG(path))));
+    } else {
+        PreviewJob *j = calloc(1, sizeof *j);
+        ASSERT(j);
+        j->app = app;
+        j->serial = rv->serial;
+        j->arena = arena_new(0);
+        snprintf(j->top, sizeof j->top, "%s", rv->top);
+        j->sides = rv->sides;
+        j->old_side = old_side;
+        j->path = str_dup(j->arena, path);
+        j->data_dir = str_dup(j->arena, config_data_dir(scratch.arena));
+        pool_submit_named(app->pool, "Review", preview_work, j);
+    }
+    scratch_end(scratch);
+}
+
+// --- for the hosting service (hosting.c) ----------------------------------------------------
+
+const char *review_spec(App *app) {
+    Review *rv = rv_of(review_tab(app));
+    return rv && rv->listed && !rv->listing ? rv->spec : NULL;
+}
+
+u64 review_marks_serial(App *app) {
+    Review *rv = rv_of(review_tab(app));
+    return rv ? rv->marks_serial : 0;
+}
+
+u32 review_file_count(App *app) {
+    Review *rv = rv_of(review_tab(app));
+    return rv ? (u32)rv->files.len : 0;
+}
+
+Str review_file_state(App *app, u32 index, bool *reviewed) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv || index >= rv->files.len) return S("");
+    *reviewed = file_reviewed(rv, &rv->files.items[index]);
+    return rv->files.items[index].f.path;
+}
+
+void review_mark_path_reviewed(App *app, Str path, bool on) {
+    Review *rv = rv_of(review_tab(app));
+    u32 fi = rv ? file_index(rv, path) : UINT32_MAX;
+    if (fi == UINT32_MAX || file_reviewed(rv, &rv->files.items[fi]) == on) return;
+    set_file_reviewed(rv, &rv->files.items[fi], on);
+}
+
+u32 review_set_host_threads(App *app, const ReviewComment *threads, u32 count) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) return 0;
+    // The lines of the comments written here as they are now, before all are placed again.
+    comments_sync(rv);
+    if (rv->composing && rv->c_reply) {
+        ReviewComment *c = review_find_comment(&rv->store, rv->c_reply);
+        if (c && c->host) composer_close(rv);
+    }
+    review_remove_host_comments(&rv->store);
+    u32 shown = 0;
+    for (u32 i = 0; i < count; i++) {
+        ReviewComment c = threads[i];
+        u32 fi = file_index(rv, c.path);
+        if (fi == UINT32_MAX) continue;
+        const RvFile *f = &rv->files.items[fi];
+        if (!(c.old_side ? f->before : f->after)) continue;
+        c.object = str_from_cstr(c.old_side ? rv->sides.old_rev : rv->sides.new_rev);
+        review_add_comment(&rv->store, &c);
+        shown++;
+    }
+    place_comments(rv);
+    count_comments(rv);
+    rv->build_due = true;
+    app->dirty = true;
+    return shown;
+}
+
+u32 review_drafts(App *app, Arena *arena, ReviewComment **out) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) return 0;
+    comments_sync(rv);
+    ReviewComment *list = arena_alloc_n(arena, ReviewComment, rv->store.comments.len + 1);
+    u32 n = 0;
+    for (usize i = 0; i < rv->store.comments.len; i++) {
+        const ReviewComment *c = &rv->store.comments.items[i];
+        if (c->host || c->resolved) continue;
+        list[n] = *c;
+        list[n].path = str_dup(arena, c->path);
+        list[n].text = str_dup(arena, c->text);
+        list[n].replies = NULL;
+        list[n++].reply_count = 0;
+    }
+    *out = list;
+    return n;
+}
+
+void review_drafts_sent(App *app, const u64 *ids, u32 count) {
+    Review *rv = rv_of(review_tab(app));
+    if (!rv) return;
+    for (u32 i = 0; i < count; i++) {
+        ReviewComment *c = review_find_comment(&rv->store, ids[i]);
+        if (c && !c->host) comment_delete(rv, ids[i]);
+    }
+}
+
 // --- actions --------------------------------------------------------------------------------
+
+// Whether a part of the view shows lines of a change: added or removed lines, or in the split
+// layout the blank rows beside lines only the older side has.
+static bool part_changed(Review *rv, u32 p) {
+    Excerpt ex = multi_excerpt(rv->od->multi, p);
+    if (ex.kind == EXCERPT_ADDED || ex.kind == EXCERPT_DELETED) return true;
+    return p < rv->parts.len && rv->parts.items[p].hunk >= 0;
+}
 
 bool review_enabled(App *app, const char *action) {
     Review *rv = active_review(app);
     if ((!strncmp(action, "review-open", 11) && strcmp(action, "review-open-file") != 0) ||
         !strcmp(action, "review-compare"))
         return app->git.repo;
+    if (!strcmp(action, "review-choose-branch") || !strcmp(action, "review-choose-base"))
+        return rv_of(review_tab(app)) != NULL;
     if (!rv) return false;
     if (!strcmp(action, "review-regenerate-guide")) return rv->mode == MODE_GUIDE && !rv->call;
     if (!strcmp(action, "review-send-comments") || !strcmp(action, "review-export-comments"))
         return rv->store.comments.len > 0;
+    if (!strcmp(action, "review-preview-file")) {
+        u32 fi = current_file(rv);
+        ArenaMark scratch = scratch_begin(NULL);
+        bool ok = fi != UINT32_MAX && previewable(rv->files.items[fi].f.path, scratch.arena);
+        scratch_end(scratch);
+        return ok;
+    }
     if (!strcmp(action, "review-stage-file") || !strcmp(action, "review-revert-file"))
         return !rv->sides.new_rev[0] && current_file(rv) != UINT32_MAX;
     return true;
@@ -3331,7 +4234,18 @@ void act_review(App *app, int what, int b) {
             app_set_status(app, "this folder is not in a git repository");
             return;
         }
-        ask_start(app, true);
+        // The current branch against the default one, with what is not committed; the two
+        // sides in the bar then change either.
+        open_default(app, "merge-base");
+        return;
+    }
+    if (what == REVIEW_CHOOSE_NEWER || what == REVIEW_CHOOSE_OLDER) {
+        if (!rv_of(review_tab(app))) {
+            app_set_status(app, "open a review first (Git > Compare Branches)");
+            return;
+        }
+        app_reveal_tab(app, review_tab(app));
+        ask_start(app, what == REVIEW_CHOOSE_NEWER ? ASK_NEWER : ASK_OLDER);
         return;
     }
     Review *rv = active_review(app);
@@ -3405,13 +4319,9 @@ void act_review(App *app, int what, int b) {
         i32 n = (i32)multi_count(m), step = what == REVIEW_NEXT_CHANGE ? 1 : -1;
         for (i32 p = here + step; p >= 0 && p < n; p += step) {
             Excerpt ex = multi_excerpt(m, (u32)p);
-            if (ex.kind != EXCERPT_ADDED && ex.kind != EXCERPT_DELETED) continue;
+            if (!part_changed(rv, (u32)p)) continue;
             // The start of a run of changed lines, not its middle.
-            if (p > 0 && step > 0) {
-                Excerpt prev = multi_excerpt(m, (u32)p - 1);
-                if ((prev.kind == EXCERPT_ADDED || prev.kind == EXCERPT_DELETED) && p - 1 != here)
-                    continue;
-            }
+            if (p > 0 && step > 0 && part_changed(rv, (u32)p - 1) && p - 1 != here) continue;
             editor_set_cursor(t->ed, ex.start);
             t->view.seen_revision = 0;
             break;
@@ -3437,9 +4347,11 @@ void act_review(App *app, int what, int b) {
             app_set_status(app, c->resolved ? "comment resolved" : "comment open again");
         } else if (what == REVIEW_COMMENT_REPLY) {
             composer_open(rv, row->file, NULL, 0, 0, c->id);
-        } else {
+        } else if (!c->host) {
             comment_delete(rv, c->id);
             app_set_status(app, "comment deleted");
+        } else {
+            comment_delete(rv, c->id);
         }
         break;
     }
@@ -3553,6 +4465,15 @@ void act_review(App *app, int what, int b) {
         t->view.seen_revision = editor_revision(t->ed);
         break;
     }
+    case REVIEW_LAYOUT_UNIFIED:
+    case REVIEW_LAYOUT_SPLIT:
+    case REVIEW_TOGGLE_LAYOUT:
+        rv->split = what == REVIEW_TOGGLE_LAYOUT ? !rv->split : what == REVIEW_LAYOUT_SPLIT;
+        if (rv->split && rv->mode != MODE_DIFF) set_mode(rv, MODE_DIFF);
+        rv->build_due = true;
+        if (rv->split && rv->view_area.w > 0 && rv->view_area.w < px(app, SPLIT_MIN_PT))
+            app_set_status(app, "review: the tab is too narrow for two sides; widen it");
+        break;
     case REVIEW_TOGGLE_FILES:
         rv->show_files = !rv->show_files;
         if (rv->mode != MODE_DIFF) set_mode(rv, MODE_DIFF);
@@ -3644,6 +4565,14 @@ void act_review(App *app, int what, int b) {
     }
     case REVIEW_FILE_HISTORY:
         if (fi != UINT32_MAX) git_show_history(app, rv->files.items[fi].f.path);
+        break;
+    case REVIEW_PREVIEW_FILE:
+        if (fi != UINT32_MAX) {
+            // The older side when the cursor is on a removed line.
+            u32 at = 0;
+            OpenDoc *src = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
+            preview_file(rv, fi, src && src == rv->files.items[fi].before);
+        }
         break;
     default:
         break;

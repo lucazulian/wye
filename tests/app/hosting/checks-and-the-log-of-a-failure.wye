@@ -1,0 +1,42 @@
+# The checks of the pull request under review are listed with those that failed first; Enter
+# shows the log of one without its times and colours, and Enter on a line of the log opens
+# the file it names, at its line.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action hosting-checks
+expect-match picker ^Checks of b2b2b2b2b2: 5 passed, 1 failed
+expect picker.items 6
+expect picker.item 1 test (ubuntu, clang)
+expect picker.detail 1 failed
+key enter
+expect tab Check: test (ubuntu, clang)
+expect hosting.log test (ubuntu, clang)
+expect-match status ^the log of test \(ubuntu, clang\)
+expect-match text tests/test_collab.c:214
+expect-not text 2026-
+expect-match text Error: Process completed with exit code 1.
+expect cursor 4:1
+key enter
+expect tab session.c
+expect cursor 88:14
+click tab "Check: test (ubuntu, clang)"
+key down
+key down
+key enter
+expect tab test_collab.c
+expect cursor 214:1
+# A line that names no file says so.
+click tab "Check: test (ubuntu, clang)"
+key up
+key enter
+expect-match status ^this line names no file
+expect tab Check: test (ubuntu, clang)
+text x
+expect-match status ^a check's log is read only
+expect-not text x\x1b
+quit

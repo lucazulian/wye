@@ -1,0 +1,31 @@
+# Write Commit Message asks the model for a message for what is staged, and puts the answer in
+# the message box, without the fence the model wrapped it in and with a blank line after the
+# subject. Nothing is committed until the person commits; undo brings back what was typed.
+project lines
+git
+model
+settings {"ai": {"base_url": "@MODEL@"}, "git": {"commit_message_ai": true}}
+open a.txt
+---
+text X
+action save
+action git-panel
+action git-generate-message
+expect-match status ^nothing is staged
+action git-stage-all
+action git-commit-message
+text my own words
+expect git.message my own words
+action git-generate-message
+expect git.message-state idle
+expect git.message Update the first line\n\nThe file starts with another letter now.
+expect-match status ^message written by the model
+expect focus commit
+expect git "rev-list --count HEAD" 1
+action undo
+expect git.message my own words
+action redo
+action git-commit
+expect git "log -1 --format=%s" Update the first line
+expect git "log -1 --format=%b" The file starts with another letter now.
+quit

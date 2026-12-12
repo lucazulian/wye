@@ -9,8 +9,8 @@
 // "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp", "which tools",
 // "run inside", "run outside", "show rules", "delete one", "rename one", "escape files",
 // "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
-// "hang", "slow", "markdown". Requests are checked, and one that the real service would
-// refuse is refused here with a 400 that says why.
+// "hang", "slow", "markdown"; "Staged changes:" (a commit message is wanted) gets one. Requests are
+// checked, and one that the real service would refuse is refused here with a 400 that says why.
 //
 // It also stands in for llama-server (edit predictions): /health, and
 // /v1/completions answering a Sweep or Zeta 2.1 prompt with the window rewritten by
@@ -368,6 +368,14 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         // An inline completion.
         message_start(&b);
         text_block(&b, &index, has(said, "no completion") ? "" : " + 42;");
+        message_end(&b, "end_turn");
+    } else if (has(said, "Staged changes:")) {
+        // A commit message, in a fence the editor has to take off.
+        message_start(&b);
+        text_block(&b, &index,
+                   has(said, "empty answer") ? "```\n```"
+                                             : "```\nUpdate the first line\nThe file starts with "
+                                               "another letter now.  \n```\n");
         message_end(&b, "end_turn");
     } else if (has(said, "status 400")) {
         reply_error(fd, 400, "invalid_request_error", "the fake was asked to refuse this", NULL);

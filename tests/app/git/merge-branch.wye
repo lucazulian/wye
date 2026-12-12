@@ -1,0 +1,31 @@
+# Merge Branch lists the other branches; the one chosen is merged into the branch checked
+# out, and the open files show the result.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+expect title project topic
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+action git-switch-branch
+text main
+key enter
+expect title project main
+expect-match text ^line 01
+action git-merge-branch
+expect-match picker ^Merge into main
+expect picker.items 1
+expect picker.item 1 topic
+key enter
+expect-match status ^merged the branch
+expect git "log -1 --format=%s" On topic
+expect-match text ^Xline 01
+quit

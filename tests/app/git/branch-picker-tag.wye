@@ -1,0 +1,28 @@
+# The Tags tab of the branch picker lists the tags; choosing one checks out its commit on no
+# branch, and the files show that commit.
+project lines
+git
+open a.txt
+---
+expect git "tag v1" 
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text Second
+action git-commit
+expect git "rev-list --count HEAD" 2
+action git-switch-branch
+click picker-tab 4
+expect picker.tab Tags
+expect picker.header Tags
+expect picker.items 1
+expect picker.item 1 v1
+key enter
+expect picker closed
+expect-match status ^checked out the tag
+expect git "rev-list --count HEAD" 1
+expect git "symbolic-ref -q HEAD" 
+expect-match text ^line 01
+quit

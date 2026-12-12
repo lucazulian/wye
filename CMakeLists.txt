@@ -87,7 +87,7 @@ target_link_libraries(wye_telemetry PUBLIC wye_os)
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/undo_file.c src/text/diff.c src/text/patch.c src/text/markdown.c
+  src/text/document.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c
   src/text/search.c src/text/multibuffer.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
@@ -566,7 +566,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of the workspace: .gitignore rules and the
 # terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
+  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
   src/workspace/worktree.c
   src/workspace/local_history.c
@@ -596,7 +596,8 @@ target_link_libraries(wye_debug PUBLIC wye_language)
 
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
-add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c)
+add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c
+  src/net/hosting_github.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
 # Model providers, tools, MCP, the agent loop and ACP.
@@ -682,6 +683,10 @@ target_link_libraries(fake_pg PRIVATE wye_db)
 add_executable(fake_docker tests/fake_docker.c)
 target_link_libraries(fake_docker PRIVATE wye_net)
 
+# A scripted hosting service (pull requests, checks, review comments) over HTTP.
+add_executable(fake_github tests/fake_github.c)
+target_link_libraries(fake_github PRIVATE wye_base)
+
 # ssh and docker exec for remote projects: runs the command here (tests/fake_remote.c).
 add_executable(fake_remote tests/fake_remote.c)
 target_link_libraries(fake_remote PRIVATE wye_base)
@@ -714,7 +719,7 @@ add_executable(wye_tests
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
   tests/test_test_results.c
-  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_spell.c tests/test_snippets.c
+  tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
@@ -727,7 +732,7 @@ add_executable(wye_tests
   tests/test_docker.c
   tests/test_voice.c
   tests/test_icons.c
-  tests/test_http_file.c tests/test_remote.c
+  tests/test_http_file.c tests/test_remote.c tests/test_hosting.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
   fuzz/fuzz_converge.c)
 target_include_directories(wye_tests PRIVATE tests fuzz)
@@ -744,13 +749,14 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
   WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
   WYE_FAKE_REMOTE="$<TARGET_FILE:fake_remote>"
+  WYE_FAKE_GITHUB="$<TARGET_FILE:fake_github>"
   WYE_HOST_BIN="$<TARGET_FILE:wye-host>"
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap)
 add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
-add_dependencies(wye_tests fake_remote wye-host)
+add_dependencies(wye_tests fake_remote fake_github wye-host)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
 target_link_libraries(wye_tests PRIVATE wye_editor wye_term wye_later)
@@ -766,7 +772,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell)
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -886,7 +892,7 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c
@@ -920,7 +926,7 @@ if(WYE_BUILD_APP)
   # The runner of the application tests (tests/app/<area>/*.wye): `make app-test`.
   add_executable(wye_app_test tests/app_test.c)
   target_link_libraries(wye_app_test PRIVATE wye_os)
-  add_dependencies(wye_app_test wye)
+  add_dependencies(wye_app_test wye fake_github)
   add_test(NAME app COMMAND wye_app_test --wye $<TARGET_FILE:wye>
            --tests ${CMAKE_SOURCE_DIR}/tests/app --work ${CMAKE_BINARY_DIR}/app-test)
   set_tests_properties(app PROPERTIES LABELS app)

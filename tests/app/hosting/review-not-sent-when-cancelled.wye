@@ -1,0 +1,18 @@
+# Cancel, the first answer, sends nothing; and there is nothing to submit without a pull
+# request in the review.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-submit-review
+expect-match status ^open a pull request in the review first
+action hosting-pull-requests
+key enter
+action hosting-submit-review
+expect picker.item 1 Cancel
+key enter
+expect picker closed
+expect-not status review sent
+expect-match git "status --short" ^$
+quit

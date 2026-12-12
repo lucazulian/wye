@@ -75,6 +75,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
+| Pull requests | [Pull requests](documentation/hosting.md) | built; checked with a scripted GitHub (REST and GraphQL), not yet against GitHub itself |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
@@ -98,7 +99,7 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, local history, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
+servers, local history, terminal and tasks, git, review, pull requests, debugger, data sources, containers, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -245,7 +246,7 @@ see [documentation/settings.md](documentation/settings.md#parts-of-the-window) a
 [documentation/settings.example.jsonc](documentation/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
-(`inline_blame`), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
+(`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
 (`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
@@ -253,7 +254,8 @@ has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
 named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), and a database password from `op://...`,
-`$VARIABLE` or `~/.pgpass`. With the 1Password CLI, put the reference in a `.env.tpl`, for
+`$VARIABLE` or `~/.pgpass`. The token for pull requests comes from `GH_TOKEN`, `GITHUB_TOKEN`
+or `gh auth token`, and only when `git.hosting` is set. With the 1Password CLI, put the reference in a `.env.tpl`, for
 example `ANTHROPIC_API_KEY=op://Company/Anthropic/api-key`, and start Wye with:
 
 ```sh
@@ -269,18 +271,19 @@ src/platform   headless: clock, files, child processes, pty, sockets, file watch
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
-               patch, multibuffer, search, Markdown parsing
+               patch, three-way merge, multibuffer, search, Markdown parsing
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
                snippets, language server downloads
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
-               project search, tasks, git
+               project search, tasks, git, interactive rebase lists, review state
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
-src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes
+src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
+               the hosting service's API (pull requests, threads, checks)
 src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server

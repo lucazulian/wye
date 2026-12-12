@@ -324,6 +324,47 @@ static void read_review(const JsonValue *v, ReviewSettings *r) {
     r->file_list = json_bool(json_get(v, "file_list"), r->file_list);
     r->comments = json_bool(json_get(v, "comments"), r->comments);
     r->guide = json_bool(json_get(v, "guide"), r->guide);
+    static const char *const layouts[] = {"unified", "split"};
+    r->split = pick(json_get(v, "layout"), layouts, 2, r->split) != 0;
+}
+
+// An address the hosting service's token may be sent to: https anywhere, plain http to this
+// machine only.
+static bool hosting_api_ok(Str url) {
+    if (!url.len) return true;
+    for (usize i = 0; i < url.len; i++) // mutate: ignore (a bad first byte fails below too)
+        if ((u8)url.ptr[i] <= ' ' || (u8)url.ptr[i] == 0x7f) return false;
+    // The final slashes were dropped: "https://" alone cannot reach here.
+    if (str_starts_with(url, S("https://"))) return true;
+    static const char *const local[] = {"http://127.0.0.1", "http://localhost"};
+    for (usize i = 0; i < ARRAY_LEN(local); i++) {
+        Str prefix = str_from_cstr(local[i]);
+        if (!str_starts_with(url, prefix)) continue;
+        // Then the port or the path, not more of a host name ("localhost.example.com").
+        if (url.len == prefix.len) return true;
+        char next = url.ptr[prefix.len];
+        return next == ':' || next == '/';
+    }
+    return false;
+}
+
+// The keys of "git" beside "git_gutter".
+static void read_git(const JsonValue *v, GitSettings *g) {
+    if (!v || v->type != JSON_OBJECT) return;
+    g->blame_gutter = json_bool(json_get(v, "blame_gutter"), g->blame_gutter);
+    g->commit_message_ai = json_bool(json_get(v, "commit_message_ai"), g->commit_message_ai);
+    g->sign_off = json_bool(json_get(v, "sign_off"), g->sign_off);
+    static const char *const pulls[] = {"ff-only", "rebase", "merge"};
+    g->pull = pick(json_get(v, "pull"), pulls, 3, g->pull);
+    static const char *const hostings[] = {"none", "github"};
+    g->hosting = pick(json_get(v, "hosting"), hostings, 2, g->hosting);
+    const JsonValue *api = json_get(v, "hosting_api");
+    if (api && api->type == JSON_STRING) {
+        Str url = str_trim(api->string);
+        while (url.len && url.ptr[url.len - 1] == '/') url.len--;
+        if (url.len < sizeof g->hosting_api && hosting_api_ok(url))
+            copy_str(g->hosting_api, sizeof g->hosting_api, url);
+    }
 }
 
 // { "font": "Inter", "font_size": 12 }: a font of its own for one part of the window.
@@ -377,6 +418,7 @@ static void read_areas(const JsonValue *root, Settings *s) {
         static const char *const git_gutter[] = {"hide", "tracked_files"};
         s->git_gutter = pick(json_get(git, "git_gutter"), git_gutter, 2, s->git_gutter) != 0;
     }
+    read_git(git, &s->git);
     // "scrollbar": { "show": "auto", "always" or "never", "git_diff": true }; "system" is
     // "auto".
     const JsonValue *scrollbar = json_get(root, "scrollbar");
@@ -738,6 +780,13 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_key(w, "git");
     json_begin_object(w);
     key_str(w, "git_gutter", s->git_gutter ? "tracked_files" : "hide");
+    key_bool(w, "blame_gutter", s->git.blame_gutter);
+    key_bool(w, "commit_message_ai", s->git.commit_message_ai);
+    key_bool(w, "sign_off", s->git.sign_off);
+    static const char *const pulls[] = {"ff-only", "rebase", "merge"};
+    key_str(w, "pull", pulls[MIN(s->git.pull, 2)]); // mutate: ignore (read_git keeps it below 3)
+    key_str(w, "hosting", s->git.hosting == GIT_HOSTING_GITHUB ? "github" : "none");
+    key_str(w, "hosting_api", s->git.hosting_api);
     json_end_object(w);
     key_u32(w, "vertical_scroll_margin", s->vertical_scroll_margin);
     key_u32(w, "horizontal_scroll_margin", s->horizontal_scroll_margin);
@@ -932,6 +981,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "file_list", r->file_list);
     key_bool(w, "comments", r->comments);
     key_bool(w, "guide", r->guide);
+    key_str(w, "layout", r->split ? "split" : "unified");
     json_end_object(w);
 
     // Telemetry

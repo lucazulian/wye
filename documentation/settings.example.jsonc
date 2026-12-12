@@ -60,6 +60,20 @@
     "git": {
         "git_gutter": "tracked_files",  // bars of changed lines: "tracked_files" (default)
                                         // or "hide"
+        "blame_gutter": false,          // a column after the line numbers saying who last
+                                        // changed each line; default: false
+        "commit_message_ai": false,     // Write Message in the commit field: the staged
+                                        // changes go to the model of "ai"; default: false
+        "sign_off": false,              // commits end with Signed-off-by (git commit -s);
+                                        // default: false
+        "pull": "ff-only",              // Git > Pull when both sides moved: "ff-only"
+                                        // (default), "rebase" or "merge"
+        "hosting": "none",              // pull requests, their comments and checks:
+                                        // "none" (default: nothing is asked of any
+                                        // service) or "github"
+        "hosting_api": "",              // the API of an installation of one's own, such as
+                                        // "https://github.example.com/api/v3"; default: ""
+                                        // (the service's own)
     },
     "vertical_scroll_margin": 3,        // lines kept between the cursor and the top or
                                         // bottom, 0..32; default: 3
@@ -530,6 +544,8 @@
         "base_branch": "main",     // what "merge-base" means; default: the remote's HEAD,
                                    // else "main", else "master"
         "context": 3,              // unchanged lines around a change, 0..20; default: 3
+        "layout": "unified",       // "unified": one column; "split": the old and the new
+                                   // side by side; default: "unified"
         "word_diff": true,         // mark the words changed inside a line; default: true
         "ignore_whitespace": false,// blanks ignored, in the list of files (git diff -w) and in
                                    // the changes shown; default: false

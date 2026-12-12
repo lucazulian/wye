@@ -1,0 +1,32 @@
+# Git > Compare Branches opens at once: the current branch against the default one, with what is
+# not committed yet, and the lines of the working tree can be edited. Nothing is asked.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+expect title project topic
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+expect git "rev-list --count main..topic" 1
+disk-append sub/b.txt not committed\n
+action review-compare
+expect picker closed
+expect tab Review: main
+expect review.state ready
+expect review.branch topic
+expect review.base main
+expect-match review.against ^main \(merge base [0-9a-f]{7}\)$
+expect review.editable true
+expect review.commits 1
+expect review.files M a.txt +1 -1, M sub/b.txt +1 -0
+expect-visible review branch
+expect-visible review base
+quit

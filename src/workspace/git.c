@@ -1,6 +1,8 @@
 #include "workspace/git.h"
 
+#include "base/utf8.h"
 #include "platform/os.h"
+#include "workspace/config.h"
 #include "platform/process.h"
 
 #include <stdio.h>
@@ -151,6 +153,47 @@ static u32 count_lines(Str text) {
     return n;
 }
 
+void git_blame_label(const GitBlameLine *line, i64 now, char *out, usize cap) {
+    if (cap < GIT_BLAME_BYTES) {
+        if (cap) out[0] = 0;
+        return;
+    }
+    char age[16];
+    i64 s = MAX(now - line->time, 0); // mutate: ignore (a time ahead is "now" either way)
+    if (s < 60)
+        snprintf(age, sizeof age, "now");
+    else if (s < 3600)
+        snprintf(age, sizeof age, "%lldm", (long long)(s / 60));
+    else if (s < 86400)
+        snprintf(age, sizeof age, "%lldh", (long long)(s / 3600));
+    else if (s < 30 * 86400)
+        snprintf(age, sizeof age, "%lldd", (long long)(s / 86400));
+    else if (s < 365 * 86400)
+        snprintf(age, sizeof age, "%lldmo", (long long)(s / (30 * 86400)));
+    else
+        snprintf(age, sizeof age, "%lldy", (long long)MIN(s / (365 * 86400), 999));
+    // The author takes the columns the age and one space leave: whole characters only, and
+    // none that would break the column (a tab, a control character). At most four bytes a
+    // column, so GIT_BLAME_BYTES always holds the cell.
+    u32 room = GIT_BLAME_COLUMNS - 1 - (u32)strlen(age), used = 0;
+    usize n = 0;
+    Str a = str_trim(line->author);
+    while (used < room && a.len) {
+        u32 cp;
+        bool valid;
+        u32 len = utf8_decode((const u8 *)a.ptr, a.len, &cp, &valid);
+        if (!len) break;
+        if (valid && cp >= 0x20 && cp != 0x7f) {
+            memcpy(out + n, a.ptr, len);
+            n += len;
+            used++;
+        }
+        a = str_sub(a, len, a.len);
+    }
+    for (; used < room + 1; used++) out[n++] = ' ';
+    memcpy(out + n, age, strlen(age) + 1);
+}
+
 u32 git_parse_branches(Str text, Arena *arena, GitBranch **out) {
     *out = arena_alloc_n(arena, GitBranch, count_lines(text));
     u32 n = 0;
@@ -182,6 +225,112 @@ u32 git_parse_stashes(Str text, Arena *arena, GitStash **out) {
         (*out)[n++] = (GitStash){.name = f[0], .when = f[1], .subject = f[2]};
     }
     return n;
+}
+
+bool git_log_filter(Str query, Arena *arena, const char **option, const char **path) {
+    static const struct {
+        const char *prefix, *flag;
+    } k_kinds[] = {{"author:", "--author="}, {"code:", "-S"}, {"path:", NULL}};
+    *option = *path = NULL;
+    query = str_trim(query);
+    for (usize i = 0; i < ARRAY_LEN(k_kinds); i++) {
+        Str prefix = str_from_cstr(k_kinds[i].prefix);
+        if (!str_starts_with(query, prefix)) continue;
+        Str rest = str_trim(str_sub(query, prefix.len, query.len));
+        if (!rest.len) return false;
+        if (k_kinds[i].flag)
+            *option = str_cstr(arena, str_fmt(arena, "%s%.*s", k_kinds[i].flag, STR_ARG(rest)));
+        else
+            *path = str_cstr(arena, rest);
+        return true;
+    }
+    if (!query.len) return false;
+    *option = str_cstr(arena, str_fmt(arena, "--grep=%.*s", STR_ARG(query)));
+    return true;
+}
+
+// --- pull, push and the message ------------------------------------------------------------
+
+const char *git_pull_command(u8 mode) {
+    if (mode == GIT_PULL_REBASE) return "git pull --rebase";
+    if (mode == GIT_PULL_MERGE) return "git pull --no-rebase";
+    return "git pull --ff-only";
+}
+
+const char *git_push_command(bool has_upstream, bool force) {
+    if (force)
+        return has_upstream ? "git push --force-with-lease"
+                            : "git push --force-with-lease -u origin HEAD";
+    return has_upstream ? "git push" : "git push -u origin HEAD";
+}
+
+void git_message_prompt(Str diff, Str subjects, usize budget, Arena *arena, Str *system,
+                        Str *user) {
+    *system = S("You write the message of a git commit from its changes. Answer with only the "
+                "message, no code fence, no quotes and no other text. The first line is a subject "
+                "of at most 72 characters, in the imperative, in the style of the recent subjects "
+                "given. When the change needs explaining, a blank line follows and then a short "
+                "body in plain sentences, wrapped at 72 columns, saying what changed and why. Do "
+                "not describe what the diff does not show, and do not name who wrote it.");
+    bool cut = diff.len > budget;
+    if (cut) {
+        diff.len = budget;
+        while (diff.len && diff.ptr[diff.len - 1] != '\n') diff.len--;
+    }
+    subjects = str_trim(subjects);
+    *user = str_fmt(arena, "%s%.*s%sStaged changes:\n```diff\n%.*s%s```\n%s",
+                    subjects.len ? "Recent subjects:\n" : "", STR_ARG(subjects),
+                    subjects.len ? "\n\n" : "", STR_ARG(diff),
+                    diff.len && diff.ptr[diff.len - 1] != '\n' ? "\n" : "",
+                    cut ? "(the rest of the diff is not shown: over the size limit)\n" : "");
+}
+
+static Str trim_end(Str s) {
+    while (s.len &&
+           (s.ptr[s.len - 1] == ' ' || s.ptr[s.len - 1] == '\t' || s.ptr[s.len - 1] == '\r'))
+        s.len--;
+    return s;
+}
+
+static bool is_fence(Str line) {
+    return str_starts_with(str_trim(line), S("```"));
+}
+
+Str git_message_clean(Str answer, Arena *arena) {
+    answer = str_trim(answer);
+    // A fence around the whole answer: its first and last lines go.
+    usize eol = str_find_char(answer, '\n');
+    if (eol != STR_NPOS && is_fence(str_sub(answer, 0, eol))) {
+        // The last line starts after a line break: there is one, at eol.
+        usize last = answer.len;
+        while (answer.ptr[last - 1] != '\n') last--;
+        if (is_fence(str_sub(answer, last, answer.len)))
+            answer = str_trim(str_sub(answer, eol, last));
+    }
+    if (answer.len >= 2 && str_find_char(answer, '\n') == STR_NPOS) {
+        char q = answer.ptr[0];
+        if ((q == '"' || q == '\'' || q == '`') && answer.ptr[answer.len - 1] == q)
+            answer = str_trim(str_sub(answer, 1, answer.len - 1));
+    }
+    // At most one line is added: the blank one after the subject.
+    char *out = arena_push(arena, answer.len + 2, 1); // mutate: ignore (only room)
+    usize n = 0;
+    u32 lines = 0;
+    bool blank = false; // mutate: ignore (before the first line it changes nothing)
+    while (answer.len) {
+        Str line = trim_end(cut(&answer, '\n'));
+        if (!line.len) {
+            blank = true;
+            continue;
+        }
+        if (lines) out[n++] = '\n';
+        if (lines && (blank || lines == 1)) out[n++] = '\n';
+        memcpy(out + n, line.ptr, line.len);
+        n += line.len;
+        lines++;
+        blank = false;
+    }
+    return (Str){out, n};
 }
 
 // --- hunks --------------------------------------------------------------------------------

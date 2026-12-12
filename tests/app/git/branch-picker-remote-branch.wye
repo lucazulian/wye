@@ -1,0 +1,22 @@
+# The Remote tab of the branch picker lists the branches of the remotes; choosing one checks
+# out a local branch of the same name that follows it. A remote's HEAD is not a branch to pick.
+project lines
+git
+---
+expect git "remote add origin ../nowhere" 
+expect git "update-ref refs/remotes/origin/topic HEAD" 
+expect git "symbolic-ref refs/remotes/origin/HEAD refs/remotes/origin/topic" 
+action git-switch-branch
+click picker-tab 3
+expect picker.tab Remote
+expect picker.header Remote Branches
+expect picker.items 1
+expect picker.item 1 origin/topic
+expect-match picker.sub 1 ^Wye Test • .+ ago • fixture$
+text top
+expect picker.items 1
+key enter
+expect picker closed
+expect title project topic
+expect git "rev-parse --abbrev-ref topic@{upstream}" origin/topic
+quit

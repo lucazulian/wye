@@ -1,0 +1,26 @@
+# With "git.blame_gutter" a column after the line numbers says who last changed each line: the
+# first line of a commit's run names its author, the lines under it are blank, and a line not
+# committed yet says so. Show Commit of Line opens that commit as a review.
+project lines
+git
+settings { "git": { "blame_gutter": true } }
+open a.txt
+---
+settle
+expect git.blame-column shown
+expect git.blame 1 Wye Test
+expect git.blame 2 -
+key cmd-down
+text new last line
+expect git.blame 21 not committed
+expect git.blame 20 -
+action save
+key cmd-up
+action git-show-line-commit
+expect-match review.spec \^!$
+expect-match review.files A a.txt \+20 -0
+action close-tab
+action git-toggle-blame
+expect git.blame-column off
+expect-match status ^blame column hidden
+quit
