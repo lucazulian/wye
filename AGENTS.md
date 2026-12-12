@@ -68,7 +68,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-predict` | Edit predictions from a scripted local model, started as `llama-server` |
 | `make smoke-voice` | Dictation and spoken commands, against `tests/fake_whisper.c` started as `whisper-server`, with a WAV file for the microphone |
 | `make smoke-ext` | An extension brings a language, a theme and commands |
-| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, against `tests/fake_pg.c` |
+| `make smoke-db` | Database panel, table grid, SQL console and its safety rules, query plans and their comparison, against `tests/fake_pg.c` |
 | `make smoke-containers` | Containers tab: graph of 34 containers, a stop from the context menu, detail, logs, a removal declined, against `tests/fake_docker.c` |
 
 Checks that need something outside the repository:

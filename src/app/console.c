@@ -4,8 +4,14 @@
 // the statement under the cursor, or the selection; before anything is sent the tokenizer of
 // db/sql.c says what each statement does, and the safety rules refuse or ask. Results open as
 // grids in the dock, one per result, beside an Output tab that says what each statement did.
+//
+// Explain Plan and Explain Analyze send the statement inside an EXPLAIN (db/plan.c builds it)
+// and show the answer as a plan (plan_view.c) in a tab of the dock, one per console, where the
+// next plan is compared with it. ANALYZE runs the statement: one that writes is refused on a
+// read-only source, and elsewhere asks first and runs in a transaction that is rolled back.
 #include "app/database.h"
 
+#include "db/plan.h"
 #include "db/sql.h"
 #include "platform/os.h"
 
@@ -27,7 +33,19 @@ typedef struct ConsoleRun {
     SqlRange ranges[CONSOLE_MAX_STATEMENTS];
     u32 range_count;
     bool failed;
+    // An EXPLAIN of `sql`: PLAN_* flags, what was sent, where the statement starts in it, and
+    // the answer as it arrives.
+    u8 plan;
+    char *sent;
+    u32 prefix;
+    ByteBuf plan_json;
 } ConsoleRun;
+
+enum {
+    PLAN_EXPLAIN = 1,  // the run is an EXPLAIN
+    PLAN_ANALYZE = 2,  // with ANALYZE: the statement runs
+    PLAN_ROLLBACK = 4, // inside BEGIN and ROLLBACK: the statement writes
+};
 
 struct Console {
     u64 id;
@@ -41,6 +59,7 @@ struct Console {
     char *queued;
     Anchor queued_at;
     bool queued_multi;
+    u8 queued_plan;
 };
 
 // What a confirmed run carries while the question is open.
@@ -49,6 +68,7 @@ static struct {
     char *sql;
     Anchor at;
     bool multi;
+    u8 plan;
 } g_confirm;
 
 u64 console_id(const Console *c) {
@@ -142,7 +162,9 @@ Tab *console_open(App *app, DbSource *s, const char *schema) {
 
 static void run_free(ConsoleRun *r) {
     free(r->sql);
-    r->sql = NULL;
+    free(r->sent);
+    array_free(&r->plan_json);
+    r->sql = r->sent = NULL;
 }
 
 void console_free(App *app, Console *c) {
@@ -223,7 +245,8 @@ static Grid *result_grid(App *app, Console *c, ConsoleRun *run) {
     u32 seen = 0;
     for (usize i = 0; i < dock->tabs.len; i++) {
         Tab *t = dock->tabs.items[i];
-        if (t->kind != TAB_GRID || !t->grid || t->pinned || grid_console(t->grid) != c->id)
+        if (t->kind != TAB_GRID || !t->grid || t->pinned || grid_console(t->grid) != c->id ||
+            grid_plan(t->grid))
             continue;
         if (seen++ == run->results) {
             reuse = t;
@@ -260,16 +283,124 @@ static void mark_error(App *app, Console *c, ConsoleRun *run, u32 position) {
     Tab *t = app_view_of(app, c->od);
     if (!t) return;
     u32 start = buf_anchor_offset(c->od->doc->buf, run->start);
-    u32 at = sql_position_offset(str_from_cstr(run->sql), position);
+    // The server counts in what was sent: an EXPLAIN has the statement after a prefix.
+    u32 at = sql_position_offset(str_from_cstr(run->sent ? run->sent : run->sql), position);
+    at = MIN(at >= run->prefix ? at - run->prefix : 0, (u32)strlen(run->sql));
     u32 len = buf_len(c->od->doc->buf);
     editor_set_cursor(t->ed, MIN(start + at, len));
     t->view.seen_revision = 0;
+}
+
+// The tab of the dock that shows this console's plans: the one it has, unless pinned, or a new
+// one. The keyboard stays in the console.
+static Grid *plan_grid(App *app, Console *c) {
+    Pane *dock = app->dock;
+    for (usize i = 0; i < dock->tabs.len; i++) {
+        Tab *t = dock->tabs.items[i];
+        // Of this console while it is bound to this source: a plan is compared with the
+        // one before it, which must be of the same database.
+        if (t->kind != TAB_GRID || !t->grid || t->pinned || grid_console(t->grid) != c->id ||
+            !grid_plan(t->grid) || strcmp(grid_source(t->grid), c->source))
+            continue;
+        dock->active = (u32)i;
+        app->dock_visible = true;
+        return t->grid;
+    }
+    char title[160];
+    snprintf(title, sizeof title, "Plan · %s", c->source);
+    Pane *pane = app->active_pane;
+    u32 active = pane->active;
+    OpenDoc *od = app_add_virtual(app, doc_new(1), title);
+    Tab *t = app_dock_tab(app, od);
+    t->kind = TAB_GRID;
+    t->grid = grid_new(app, GRID_PLAN, c->source);
+    if (pane != dock) app_activate(app, pane, active);
+    app->focus = FOCUS_EDITOR;
+    return t->grid;
+}
+
+static void error_output(App *app, Console *c, ConsoleRun *run, const PgEvent *e, Str msg) {
+    char line[120];
+    first_line(run->sql, line, sizeof line);
+    database_output(app, "%s> %s%s  —  ERROR%s%.*s: %.*s%s%.*s", c->source,
+                    !run->plan                 ? ""
+                    : run->plan & PLAN_ANALYZE ? "EXPLAIN ANALYZE "
+                                               : "EXPLAIN ",
+                    line, e->has_notice && e->notice.code.len ? " " : "",
+                    STR_ARG(e->has_notice ? e->notice.code : S("")), STR_ARG(msg),
+                    e->has_notice && e->notice.hint.len ? " (hint: " : "",
+                    STR_ARG(e->has_notice ? e->notice.hint : S("")));
+    app_set_status(app, "%.*s", STR_ARG(msg));
+    if (e->has_notice) mark_error(app, c, run, e->notice.position);
+}
+
+// The events of an EXPLAIN: its one row is the plan, which goes to the console's plan tab.
+static void plan_event(App *app, Console *c, ConsoleRun *run, const PgEvent *e) {
+    Grid *g = run->grid ? grid_find(app, run->grid) : NULL;
+    PlanView *view = g ? grid_plan(g) : NULL;
+    const char *what = run->plan & PLAN_ANALYZE ? "EXPLAIN ANALYZE" : "EXPLAIN";
+    switch (e->kind) {
+    case PG_EV_ROWS:
+        // Inside BEGIN and ROLLBACK the EXPLAIN is the second statement: only its rows count.
+        if ((run->plan & PLAN_ROLLBACK) && e->statement != 1) break;
+        // FORMAT JSON answers one row of one column; more rows would be more of the text.
+        for (u32 r = 0; e->page && e->page->cols && r < e->page->rows; r++) {
+            Str cell = e->page->cells[(usize)r * e->page->cols];
+            if (run->plan_json.len) array_push(&run->plan_json, '\n');
+            array_append(&run->plan_json, cell.ptr, cell.len);
+        }
+        break;
+    case PG_EV_COMPLETE: {
+        // BEGIN and ROLLBACK complete too, without rows.
+        if (!run->plan_json.len || run->failed) break;
+        char line[120];
+        first_line(run->sql, line, sizeof line);
+        Str json = {(const char *)run->plan_json.items, run->plan_json.len};
+        if (view && plan_view_set(view, json, run->sql)) {
+            database_output(app, "%s> %s %s  —  plan · %.0f ms", c->source, what, line,
+                            (f64)e->elapsed_ns / 1e6);
+        } else {
+            database_output(app, "%s> %s %s  —  the answer is not a plan", c->source, what, line);
+            app_set_status(app, "the answer is not a plan");
+        }
+        array_clear(&run->plan_json);
+        break;
+    }
+    case PG_EV_NOTICE:
+        database_output(app, "%s> %.*s: %.*s", c->source, STR_ARG(e->notice.severity),
+                        STR_ARG(e->notice.message));
+        break;
+    case PG_EV_ERROR: {
+        run->failed = true;
+        Str msg = e->has_notice && e->notice.message.len ? e->notice.message : e->text;
+        if (view) plan_view_failed(view, msg);
+        error_output(app, c, run, e, msg);
+        break;
+    }
+    case PG_EV_DONE:
+        if (view && plan_view_waiting(view)) plan_view_failed(view, S("no plan came"));
+        // A statement that failed inside BEGIN left the transaction open and aborted.
+        if (run->failed && (run->plan & PLAN_ROLLBACK) && c->link.conn) {
+            PgQuery q = {.sql = S("ROLLBACK")};
+            database_link_run(app, &c->link, &q, (DbPending){.kind = WAIT_QUIET});
+        }
+        run_free(run);
+        array_remove(&c->runs, (usize)(run - c->runs.items));
+        break;
+    default:
+        break;
+    }
+    app->dirty = true;
 }
 
 void console_event(App *app, Console *c, const PgEvent *e, DbPending *p) {
     UNUSED(p);
     ConsoleRun *run = run_of(c, e->request);
     if (!run) return;
+    if (run->plan) {
+        plan_event(app, c, run, e);
+        return;
+    }
     Grid *g = run->grid ? grid_find(app, run->grid) : NULL;
     switch (e->kind) {
     case PG_EV_COLUMNS:
@@ -318,15 +449,7 @@ void console_event(App *app, Console *c, const PgEvent *e, DbPending *p) {
         run->failed = true;
         Str msg = e->has_notice && e->notice.message.len ? e->notice.message : e->text;
         if (g) grid_error(g, msg);
-        char line[120];
-        first_line(run->sql, line, sizeof line);
-        database_output(app, "%s> %s  —  ERROR%s%.*s: %.*s%s%.*s", c->source, line,
-                        e->has_notice && e->notice.code.len ? " " : "",
-                        STR_ARG(e->has_notice ? e->notice.code : S("")), STR_ARG(msg),
-                        e->has_notice && e->notice.hint.len ? " (hint: " : "",
-                        STR_ARG(e->has_notice ? e->notice.hint : S("")));
-        app_set_status(app, "%.*s", STR_ARG(msg));
-        if (e->has_notice) mark_error(app, c, run, e->notice.position);
+        error_output(app, c, run, e, msg);
         break;
     }
     case PG_EV_DONE:
@@ -392,7 +515,43 @@ static void send_schema(App *app, Console *c) {
     scratch_end(scratch);
 }
 
-static void send(App *app, Console *c, const char *sql, Anchor at, bool multi) {
+// Sends the EXPLAIN of a statement; its answer goes to the console's plan tab.
+static void send_plan(App *app, Console *c, const char *sql, Anchor at, u8 plan) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Str built;
+    const char *why = NULL;
+    Str statement = str_from_cstr(sql);
+    if (!plan_explain_sql(scratch.arena, statement, plan & PLAN_ANALYZE, plan & PLAN_ROLLBACK,
+                          &built, &why)) {
+        app_set_status(app, "%s", why);
+        scratch_end(scratch);
+        return;
+    }
+    send_schema(app, c);
+    ConsoleRun run = {.start = at, .sql = strdup(sql), .plan = plan};
+    run.sent = strdup(str_cstr(scratch.arena, built));
+    // The statement is sent as it is, somewhere after the EXPLAIN.
+    usize prefix = str_find(built, str_trim(statement));
+    run.prefix = prefix == STR_NPOS ? 0 : (u32)prefix;
+    run.multi = (plan & PLAN_ROLLBACK) != 0;
+    PgQuery q = {.sql = built, .simple = run.multi};
+    run.request = database_link_run(app, &c->link, &q, (DbPending){.kind = WAIT_CONSOLE});
+    scratch_end(scratch);
+    if (!run.request) {
+        run_free(&run);
+        return;
+    }
+    Grid *g = plan_grid(app, c);
+    run.grid = grid_id(g);
+    grid_plan_begin(g, run.request, c->id);
+    array_push(&c->runs, run);
+}
+
+static void send(App *app, Console *c, const char *sql, Anchor at, bool multi, u8 plan) {
+    if (plan) {
+        send_plan(app, c, sql, at, plan);
+        return;
+    }
     send_schema(app, c);
     ConsoleRun run = {.start = at, .sql = strdup(sql), .multi = multi};
     if (multi)
@@ -408,20 +567,21 @@ static void send(App *app, Console *c, const char *sql, Anchor at, bool multi) {
 }
 
 // Sends now, or once connected.
-static void run_or_queue(App *app, Console *c, const char *sql, Anchor at, bool multi) {
+static void run_or_queue(App *app, Console *c, const char *sql, Anchor at, bool multi, u8 plan) {
     DbSource *s = console_source(app, c);
     if (!s) {
         app_set_status(app, "the data source \"%s\" is not in the settings", c->source);
         return;
     }
     if (c->link.state == LINK_READY || c->link.state == LINK_CONNECTING) {
-        send(app, c, sql, at, multi);
+        send(app, c, sql, at, multi, plan);
         return;
     }
     free(c->queued);
     c->queued = strdup(sql);
     c->queued_at = at;
     c->queued_multi = multi;
+    c->queued_plan = plan;
     if (!database_link_start(app, s, &c->link)) {
         database_output(app, "%s> %s", c->source, c->link.error);
         free(c->queued);
@@ -433,7 +593,7 @@ static void confirm_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Console *c = console_find(app, g_confirm.console);
     if (item->ref == 0 && c && g_confirm.sql) {
-        run_or_queue(app, c, g_confirm.sql, g_confirm.at, g_confirm.multi);
+        run_or_queue(app, c, g_confirm.sql, g_confirm.at, g_confirm.multi, g_confirm.plan);
     } else if (c) {
         char line[120];
         first_line(g_confirm.sql ? g_confirm.sql : "", line, sizeof line);
@@ -499,16 +659,75 @@ static void run_text(App *app, Console *c, Str text, u32 start) {
         g_confirm.sql = strdup(csql);
         g_confirm.at = at;
         g_confirm.multi = n > 1;
+        g_confirm.plan = 0;
         static const char *const choices[] = {"Run", "Cancel"};
         app_ask(app, question, choices, 2, confirm_answer);
     } else {
-        run_or_queue(app, c, csql, at, n > 1);
+        run_or_queue(app, c, csql, at, n > 1, 0);
     }
     scratch_end(scratch);
 }
 
-// The text to run in a tab: the selection, or the statement under the cursor.
-static void run_in(App *app, Tab *t, Console *c) {
+// The plan of one statement. EXPLAIN alone runs nothing; with ANALYZE the statement runs, so
+// one that writes is refused on a read-only source, and elsewhere asks first and is rolled
+// back.
+static void explain_text(App *app, Console *c, Str text, u32 start, bool analyze) {
+    DbSource *s = console_source(app, c);
+    if (!s) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str built;
+    const char *why = NULL;
+    if (!plan_explain_sql(scratch.arena, text, analyze, false, &built, &why)) {
+        app_set_status(app, "%s", why);
+        scratch_end(scratch);
+        return;
+    }
+    SqlRange range;
+    sql_split(text, &range, 1);
+    Str one = str_sub(text, range.start, range.end);
+    char *csql = str_cstr(scratch.arena, one);
+    Anchor at = buf_anchor_at(c->od->doc->buf, start + range.start, BIAS_LEFT);
+    SqlInfo info = sql_classify(one);
+    u8 plan = PLAN_EXPLAIN | (analyze ? PLAN_ANALYZE : 0);
+    if (analyze && info.kind == SQL_WRITE) {
+        char line[120];
+        first_line(csql, line, sizeof line);
+        if (s->cfg.read_only) {
+            database_output(app,
+                            "%s> EXPLAIN ANALYZE %s  —  refused: ANALYZE runs the statement, "
+                            "%s is not one that only reads, and the data source is read-only "
+                            "(Explain Plan shows its plan without running it)",
+                            c->source, line, info.verb[0] ? info.verb : "it");
+            app_set_status(app,
+                           "refused: Explain Analyze would run %s on the read-only \"%s\"; "
+                           "Explain Plan does not run it",
+                           info.verb[0] ? info.verb : "the statement", c->source);
+            scratch_end(scratch);
+            return;
+        }
+        char question[300];
+        snprintf(question, sizeof question,
+                 "Explain Analyze runs this %s on \"%s\"%s, then rolls its changes back. Run "
+                 "it?",
+                 info.verb[0] ? info.verb : "statement", c->source,
+                 s->cfg.production ? " (production)" : "");
+        free(g_confirm.sql);
+        g_confirm.console = c->id;
+        g_confirm.sql = strdup(csql);
+        g_confirm.at = at;
+        g_confirm.multi = false;
+        g_confirm.plan = plan | PLAN_ROLLBACK;
+        static const char *const choices[] = {"Run", "Cancel"};
+        app_ask(app, question, choices, 2, confirm_answer);
+    } else {
+        run_or_queue(app, c, csql, at, false, plan);
+    }
+    scratch_end(scratch);
+}
+
+// The text to run in a tab: the selection, or the statement under the cursor. `explain` is 0
+// to run it, 1 for its plan, 2 for its plan with ANALYZE.
+static void run_in(App *app, Tab *t, Console *c, int explain) {
     ArenaMark scratch = scratch_begin(NULL);
     // The console file of a source is saved as it is used, as a scratch pad would be; another
     // SQL file of the project is the person's to save.
@@ -517,20 +736,19 @@ static void run_in(App *app, Tab *t, Console *c) {
         app_save_now(app, t->od);
     Str text = rope_to_str(buf_text(t->od->doc->buf), scratch.arena);
     SelRange sel = editor_sel(t->ed, 0);
-    if (sel.end > sel.start) {
-        run_text(app, c, str_sub(text, sel.start, sel.end), sel.start);
-    } else {
-        SqlRange r;
-        if (sql_statement_at(text, sel_head(editor_primary(t->ed)), &r))
-            run_text(app, c, str_sub(text, r.start, r.end), r.start);
-        else
-            app_set_status(app, "no statement here");
-    }
+    SqlRange r = {sel.start, sel.end};
+    if (sel.end <= sel.start && !sql_statement_at(text, sel_head(editor_primary(t->ed)), &r))
+        app_set_status(app, "no statement here");
+    else if (explain)
+        explain_text(app, c, str_sub(text, r.start, r.end), r.start, explain == 2);
+    else
+        run_text(app, c, str_sub(text, r.start, r.end), r.start);
     scratch_end(scratch);
 }
 
 static u64 g_choose_for; // the console a source is chosen for... or 0: the active tab
 static bool g_run_after;
+static int g_explain_after; // what runs once the source is chosen: as run_in's `explain`
 
 static void source_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
@@ -538,11 +756,11 @@ static void source_answer(App *app, const PickItem *item, Str text) {
     Tab *t = app_text_tab(app);
     if (!t || item->ref >= d->sources.len) return;
     Console *c = bind(app, t->od, d->sources.items[item->ref]->cfg.name);
-    if (g_run_after) run_in(app, t, c);
+    if (g_run_after) run_in(app, t, c, g_explain_after);
     g_run_after = false;
 }
 
-static void choose_source(App *app, bool run_after) {
+static void choose_source(App *app, bool run_after, int explain) {
     Database *d = database_of(app);
     if (!d->sources.len) {
         app_set_status(app, "no data sources: add one to \"data_sources\" in the settings");
@@ -561,6 +779,7 @@ static void choose_source(App *app, bool run_after) {
     }
     p->seen_edits = (usize)-1;
     g_run_after = run_after;
+    g_explain_after = explain;
     g_choose_for = 0;
 }
 
@@ -647,7 +866,6 @@ bool console_enabled(App *app, const char *action) {
 }
 
 void act_console(App *app, int what, int b) {
-    UNUSED(b);
     Tab *t = app_active_tab(app);
     app->dirty = true;
     if (what == CONSOLE_STOP) {
@@ -673,13 +891,16 @@ void act_console(App *app, int what, int b) {
     Console *c = console_of(app, t->od);
     switch (what) {
     case CONSOLE_RUN:
+    case CONSOLE_EXPLAIN: {
+        int explain = what == CONSOLE_EXPLAIN ? 1 + (b != 0) : 0;
         if (!c)
-            choose_source(app, true);
+            choose_source(app, true, explain);
         else
-            run_in(app, t, c);
+            run_in(app, t, c, explain);
         break;
+    }
     case CONSOLE_SOURCE:
-        choose_source(app, false);
+        choose_source(app, false, 0);
         break;
     case CONSOLE_SCHEMA:
         if (c) choose_schema(app, c);
@@ -700,7 +921,7 @@ void console_tick(App *app) {
         if (!s) continue;
         database_link_poll(app, s, &c->link, c);
         if (c->queued && (c->link.state == LINK_READY || c->link.state == LINK_CONNECTING)) {
-            send(app, c, c->queued, c->queued_at, c->queued_multi);
+            send(app, c, c->queued, c->queued_at, c->queued_multi, c->queued_plan);
             free(c->queued);
             c->queued = NULL;
         } else if (c->queued && c->link.state == LINK_FAILED) {

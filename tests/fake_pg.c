@@ -18,6 +18,11 @@
 //                              (3 columns, a primary key, an index), a view and a function
 //   SELECT * FROM "public"."users" ...   the users, 1000 of them, with LIMIT and a WHERE
 //                              "id > N" honoured
+//   EXPLAIN (...) ...          a plan as JSON: a sort over a scan of orders, an index scan
+//                              under a Limit when the statement has LIMIT, a ModifyTable for
+//                              one that writes; with ANALYZE the nodes have times and rows
+//   BEGIN, ROLLBACK, COMMIT    their tag; SELECT in_transaction says whether the last BEGIN
+//                              of any connection is still open
 //   UPDATE ... WHERE "id" = E'n'   "UPDATE 1": a changed cell of a grid, found by its key
 //   anything else              one row "1", or "UPDATE 0" for a statement that writes
 #include "base/arena.h"
@@ -105,6 +110,75 @@ static bool has(const char *sql, const char *part) {
     return strstr(sql, part) != NULL;
 }
 
+// What EXPLAIN (FORMAT JSON) answers. A scan of orders reads the whole table and is far off
+// its estimate; with a LIMIT the planner uses an index. With ANALYZE the nodes have run.
+static const char *const k_plan_seq =
+    "[{\"Plan\": {\"Node Type\": \"Sort\", \"Startup Cost\": 900.0, \"Total Cost\": 950.0,"
+    " \"Plan Rows\": 50, \"Plan Width\": 40, \"Sort Key\": [\"total DESC\"]%s,"
+    " \"Plans\": [{\"Node Type\": \"Seq Scan\", \"Parent Relationship\": \"Outer\","
+    " \"Relation Name\": \"orders\", \"Schema\": \"public\", \"Alias\": \"orders\","
+    " \"Startup Cost\": 0.0, \"Total Cost\": 800.0, \"Plan Rows\": 50, \"Plan Width\": 40,"
+    " \"Filter\": \"(total > 10)\"%s}]}%s}]";
+static const char *const k_plan_seq_sort =
+    ", \"Sort Method\": \"external merge\", \"Sort Space Used\": 4096,"
+    " \"Sort Space Type\": \"Disk\", \"Actual Startup Time\": 470.0,"
+    " \"Actual Total Time\": 480.0, \"Actual Rows\": 5000, \"Actual Loops\": 1,"
+    " \"Shared Hit Blocks\": 120, \"Shared Read Blocks\": 3000";
+static const char *const k_plan_seq_scan =
+    ", \"Actual Startup Time\": 0.1, \"Actual Total Time\": 400.0, \"Actual Rows\": 5000,"
+    " \"Actual Loops\": 1, \"Rows Removed by Filter\": 95000,"
+    " \"Shared Hit Blocks\": 120, \"Shared Read Blocks\": 3000";
+static const char *const k_plan_index =
+    "[{\"Plan\": {\"Node Type\": \"Limit\", \"Startup Cost\": 0.3, \"Total Cost\": 12.0,"
+    " \"Plan Rows\": 10, \"Plan Width\": 40%s,"
+    " \"Plans\": [{\"Node Type\": \"Index Scan\", \"Parent Relationship\": \"Outer\","
+    " \"Scan Direction\": \"Backward\", \"Index Name\": \"orders_total_idx\","
+    " \"Relation Name\": \"orders\", \"Schema\": \"public\", \"Alias\": \"orders\","
+    " \"Startup Cost\": 0.3, \"Total Cost\": 400.0, \"Plan Rows\": 5000, \"Plan Width\": 40,"
+    " \"Index Cond\": \"(total > 10)\"%s}]}%s}]";
+static const char *const k_plan_index_limit =
+    ", \"Actual Startup Time\": 0.05, \"Actual Total Time\": 0.4, \"Actual Rows\": 10,"
+    " \"Actual Loops\": 1, \"Shared Hit Blocks\": 4, \"Shared Read Blocks\": 0";
+static const char *const k_plan_index_scan =
+    ", \"Actual Startup Time\": 0.04, \"Actual Total Time\": 0.3, \"Actual Rows\": 10,"
+    " \"Actual Loops\": 1, \"Shared Hit Blocks\": 4, \"Shared Read Blocks\": 0";
+// A statement that writes: its plan is the write over a scan.
+static const char *const k_plan_write =
+    "[{\"Plan\": {\"Node Type\": \"ModifyTable\", \"Operation\": \"Update\","
+    " \"Relation Name\": \"users\", \"Alias\": \"users\", \"Total Cost\": 20.0,"
+    " \"Plan Rows\": 0%s,"
+    " \"Plans\": [{\"Node Type\": \"Seq Scan\", \"Relation Name\": \"users\","
+    " \"Alias\": \"users\", \"Total Cost\": 20.0, \"Plan Rows\": 1000%s}]}%s}]";
+
+// Whether a client is inside a BEGIN it has not ended: what a plan run must not leave.
+static bool g_in_transaction;
+
+static void make_plan(Result *r, const char *sql) {
+    bool analyze = strstr(sql, "ANALYZE") != NULL;
+    char json[4096];
+    SqlInfo inner = sql_classify(str_from_cstr(strstr(sql, ") ") ? strstr(sql, ") ") + 2 : sql));
+    if (inner.kind == SQL_WRITE)
+        snprintf(
+            json, sizeof json, k_plan_write,
+            analyze ? ", \"Actual Total Time\": 3.0, \"Actual Rows\": 0, \"Actual Loops\": 1" : "",
+            analyze ? ", \"Actual Total Time\": 2.0, \"Actual Rows\": 1000, \"Actual Loops\": 1"
+                    : "",
+            analyze ? ", \"Planning Time\": 0.1, \"Execution Time\": 3.2" : "");
+    else if (strstr(sql, "LIMIT"))
+        snprintf(json, sizeof json, k_plan_index, analyze ? k_plan_index_limit : "",
+                 analyze ? k_plan_index_scan : "",
+                 analyze ? ", \"Planning Time\": 0.2, \"Execution Time\": 0.5" : "");
+    else
+        snprintf(json, sizeof json, k_plan_seq, analyze ? k_plan_seq_sort : "",
+                 analyze ? k_plan_seq_scan : "",
+                 analyze ? ", \"Planning Time\": 0.3, \"Execution Time\": 481.0" : "");
+    const char *n[] = {"QUERY PLAN"};
+    cols(r, n, 1);
+    const char *a[] = {json};
+    row(r, a);
+    snprintf(r->tag, sizeof r->tag, "EXPLAIN");
+}
+
 static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
     memset(r, 0, sizeof *r);
     UNUSED(nparams);
@@ -125,6 +199,25 @@ static void make_result(Result *r, const char *sql, Str *params, u32 nparams) {
     }
     if (has(sql, "pg_sleep")) {
         r->sleep = true;
+        return;
+    }
+    if (!strncmp(sql, "EXPLAIN (", 9)) {
+        make_plan(r, sql);
+        return;
+    }
+    // Transaction control answers its own tag and no rows.
+    if (!strcmp(sql, "BEGIN") || !strcmp(sql, "ROLLBACK") || !strcmp(sql, "COMMIT")) {
+        g_in_transaction = !strcmp(sql, "BEGIN");
+        r->writes = true;
+        snprintf(r->tag, sizeof r->tag, "%s", sql);
+        return;
+    }
+    if (has(sql, "in_transaction")) {
+        const char *n[] = {"in_transaction"};
+        cols(r, n, 1);
+        const char *a[] = {g_in_transaction ? "t" : "f"};
+        row(r, a);
+        snprintf(r->tag, sizeof r->tag, "SELECT 1");
         return;
     }
     if (has(sql, "'bye'")) r->bye = true;

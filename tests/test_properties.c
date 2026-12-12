@@ -7,11 +7,14 @@
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
+#include "ai/agent.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
 #include "ai/tools.h"
 #include "collab/remote.h"
 #include "db/edit.h"
+#include "db/plan.h"
+#include "db/sql.h"
 #include "editor/editor.h"
 #include "net/http_file.h"
 #include "platform/os.h"
@@ -2533,4 +2536,208 @@ PROP(registry_prop_disabled_round_trip, 200) {
     u32 m = ext_disabled_parse(ext_disabled_write(a, ids, n), a, &back);
     PROP_CHECK_EQ(m, n);
     for (u32 i = 0; i < MIN(m, n); i++) PROP_CHECK_STR(back[i], ids[i]);
+}
+
+// --- query plans ------------------------------------------------------------------------
+
+// A plan as the model sees it: nodes in preorder, each with its parent and the numbers written
+// into the JSON. Times and loops are whole numbers, so the sums are exact.
+typedef struct ModelPlan {
+    u32 count;
+    u32 parent[40], depth[40];
+    u32 ms[40], loops[40], cost[40];
+    const char *type[40], *relation[40];
+} ModelPlan;
+
+static const char *const k_plan_types[] = {"Seq Scan", "Index Scan", "Hash Join", "Sort", "Hash"};
+static const char *const k_plan_relations[] = {"", "a", "b", "c"};
+
+static void model_plan_node(Prop *p, ModelPlan *m, ByteBuf *out, u32 parent, u32 depth) {
+    u32 at = m->count++;
+    m->parent[at] = parent;
+    m->depth[at] = depth;
+    m->ms[at] = prop_u32(p, 50);
+    m->loops[at] = prop_u32(p, 3);
+    m->cost[at] = prop_u32(p, 90);
+    m->type[at] = k_plan_types[prop_pick(p, ARRAY_LEN(k_plan_types))];
+    m->relation[at] = k_plan_relations[prop_pick(p, ARRAY_LEN(k_plan_relations))];
+    char head[256];
+    int n = snprintf(head, sizeof head,
+                     "{\"Node Type\": \"%s\", \"Relation Name\": \"%s\", \"Total Cost\": %u,"
+                     " \"Actual Total Time\": %u, \"Actual Loops\": %u, \"Plans\": [",
+                     m->type[at], m->relation[at], m->cost[at], m->ms[at], m->loops[at]);
+    array_append(out, head, (usize)n);
+    u32 children = 0;
+    while (depth < 6 && m->count < 36 && prop_more(p, &children, 1, 3)) {
+        if (children > 1) array_append(out, ",", 1);
+        model_plan_node(p, m, out, at, depth + 1);
+    }
+    array_append(out, "]}", 2);
+}
+
+static Str model_plan(Prop *p, ModelPlan *m) {
+    ByteBuf out = {0};
+    m->count = 0;
+    array_append(&out, "[{\"Plan\": ", 10);
+    model_plan_node(p, m, &out, PLAN_NONE, 0);
+    array_append(&out, "}]", 2);
+    Str json = str_dup(prop_arena(p), (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return json;
+}
+
+// A plan read back is the tree it was written from, and each node's own time and cost are
+// what its children leave of it, never less than nothing.
+PROP(plan_prop_parse_agrees_with_the_tree_written, 300) {
+    Arena *a = prop_arena(p);
+    ModelPlan m;
+    Str json = model_plan(p, &m);
+    prop_note(p, "%.*s", STR_ARG(json));
+    Plan plan;
+    Str error = S("");
+    PROP_CHECK(plan_parse(a, json, &plan, &error));
+    if (prop_failed(p)) return;
+    PROP_CHECK_EQ(plan.count, m.count);
+    f64 best = 0;
+    for (u32 i = 0; i < m.count; i++) {
+        const PlanNode *n = &plan.nodes[i];
+        PROP_CHECK_EQ(n->parent, m.parent[i]);
+        PROP_CHECK_EQ(n->depth, m.depth[i]);
+        PROP_CHECK_STR(n->type, str_from_cstr(m.type[i]));
+        f64 children_ms = 0, children_cost = 0;
+        u32 children = 0, last = i + 1;
+        for (u32 k = i + 1; k < m.count; k++) {
+            if (m.parent[k] != i) continue;
+            children_ms += (f64)m.ms[k] * m.loops[k];
+            children_cost += m.cost[k];
+            children++;
+        }
+        // The subtree is what follows the node down to the next one that is not deeper.
+        while (last < m.count && m.depth[last] > m.depth[i]) last++;
+        PROP_CHECK_EQ(n->end, last);
+        PROP_CHECK_EQ(n->child_count, children);
+        f64 time = (f64)m.ms[i] * m.loops[i];
+        PROP_CHECK(n->time_ms == time);
+        PROP_CHECK(n->self_ms == (time > children_ms ? time - children_ms : 0));
+        PROP_CHECK(n->self_cost == (m.cost[i] > children_cost ? m.cost[i] - children_cost : 0));
+        PROP_CHECK(n->executed == (m.loops[i] > 0));
+        PROP_CHECK(n->share >= 0 && n->share <= 1);
+        if (n->share > best) best = n->share;
+    }
+    PROP_CHECK(plan.nodes[plan.slowest].share == best);
+}
+
+// Two plans lined up: the two maps are each other's inverse, pairs keep the order of both
+// plans, a pair reads the same relation, the counts add up, and a plan against itself pairs
+// every node with itself.
+PROP(plan_prop_compare_is_an_ordered_pairing, 300) {
+    Arena *a = prop_arena(p);
+    ModelPlan mb, ma;
+    Str jb = model_plan(p, &mb), ja = model_plan(p, &ma);
+    prop_note(p, "before %.*s\nafter %.*s", STR_ARG(jb), STR_ARG(ja));
+    Plan before, after;
+    PROP_CHECK(plan_parse(a, jb, &before, NULL) && plan_parse(a, ja, &after, NULL));
+    if (prop_failed(p)) return;
+    PlanDiff d;
+    plan_compare(a, &before, &after, &d);
+    u32 pairs = 0, changed = 0, last = PLAN_NONE;
+    for (u32 j = 0; j < after.count; j++) {
+        u32 i = d.before_of[j];
+        if (i == PLAN_NONE) continue;
+        PROP_CHECK(i < before.count);
+        if (prop_failed(p)) return;
+        PROP_CHECK_EQ(d.after_of[i], j);
+        PROP_CHECK(last == PLAN_NONE || i > last);
+        last = i;
+        pairs++;
+        PROP_CHECK_STR(before.nodes[i].relation, after.nodes[j].relation);
+        bool same = str_eq(before.nodes[i].type, after.nodes[j].type);
+        PROP_CHECK(same || before.nodes[i].relation.len > 0);
+        changed += !same;
+    }
+    for (u32 i = 0; i < before.count; i++)
+        if (d.after_of[i] != PLAN_NONE) PROP_CHECK_EQ(d.before_of[d.after_of[i]], i);
+    PROP_CHECK_EQ(d.matched, pairs);
+    PROP_CHECK_EQ(d.changed, changed);
+    PROP_CHECK_EQ(d.added, after.count - pairs);
+    PROP_CHECK_EQ(d.removed, before.count - pairs);
+    // The other way round pairs as many: the best pairing has one score.
+    PlanDiff back;
+    plan_compare(a, &after, &before, &back);
+    PROP_CHECK_EQ(3 * back.matched - back.changed, 3 * d.matched - d.changed);
+    PlanDiff self;
+    plan_compare(a, &after, &after, &self);
+    PROP_CHECK_EQ(self.matched, after.count);
+    PROP_CHECK_EQ(self.changed + self.added + self.removed, 0);
+    for (u32 j = 0; j < after.count; j++) PROP_CHECK_EQ(self.before_of[j], j);
+    // The text has a line for the plan, one per node, and one per node that is gone.
+    Str text = plan_text(a, &after, &before, &d);
+    u32 lines = 0;
+    for (usize k = 0; k < text.len; k++) lines += text.ptr[k] == '\n';
+    PROP_CHECK_EQ(lines, 1 + after.count + d.removed);
+}
+
+// The EXPLAIN built for a statement is that statement and nothing more: one statement, or
+// with the transaction around it BEGIN, the EXPLAIN and ROLLBACK, whatever the statement holds.
+PROP(plan_prop_explain_sql_wraps_one_statement, 400) {
+    Arena *a = prop_arena(p);
+    static const char *const k_parts[] = {"SELECT", " ",      "1",      ";",       "'a;b'", "--x\n",
+                                          "/*;*/",  "'",      "/*",     "EXPLAIN", "\n",    "t",
+                                          "$$;$$",  "\"q;\"", "COMMIT", "FROM",    "(",     ")"};
+    Str statement = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 5, 14))
+        statement = str_concat(a, statement, prop_one_of(p, k_parts, ARRAY_LEN(k_parts)));
+    bool analyze = prop_bool(p), rollback = prop_bool(p);
+    prop_note(p, "statement [%.*s] analyze %d rollback %d", STR_ARG(statement), analyze, rollback);
+    Str sql;
+    const char *why = NULL;
+    if (!plan_explain_sql(a, statement, analyze, rollback, &sql, &why)) {
+        PROP_CHECK(why != NULL);
+        return;
+    }
+    SqlRange in[2], out[4];
+    PROP_CHECK_EQ(sql_split(statement, in, 2), 1);
+    u32 count = sql_split(sql, out, 4);
+    PROP_CHECK_EQ(count, rollback ? 3 : 1);
+    if (prop_failed(p)) return;
+    Str explain = str_sub(sql, out[rollback ? 1 : 0].start, out[rollback ? 1 : 0].end);
+    Str head =
+        analyze ? S("EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ") : S("EXPLAIN (FORMAT JSON) ");
+    PROP_CHECK(str_starts_with(explain, head));
+    PROP_CHECK_STR(str_sub(explain, head.len, explain.len),
+                   str_sub(statement, in[0].start, in[0].end));
+    if (rollback) {
+        PROP_CHECK_STR(str_sub(sql, out[0].start, out[0].end), S("BEGIN"));
+        PROP_CHECK_STR(str_sub(sql, out[2].start, out[2].end), S("ROLLBACK"));
+    }
+}
+
+// Any run of changes of one setting, with nothing said in between, leaves at most one mark:
+// none when the setting is back where it began, otherwise one that goes back to the beginning.
+PROP(ai_transcript_prop_changes_leave_one_mark_or_none, 200) {
+    Transcript t = {0};
+    u32 said = 1 + prop_u32(p, 3);
+    for (u32 i = 0; i < said; i++) transcript_add(&t, NOTE_USER, S("said"));
+    static const char *const values[] = {"a", "b", "c", "d"};
+    u32 first = prop_u32(p, 3), now = first, steps = prop_u32(p, 12);
+    for (u32 i = 0; i < steps; i++) {
+        u32 to = prop_u32(p, 3);
+        prop_note(p, "%s -> %s", values[now], values[to]);
+        transcript_change(&t, "model", str_from_cstr(values[now]), str_from_cstr(values[to]),
+                          str_from_cstr(values[to]));
+        now = to;
+    }
+    Str what, before;
+    bool marked = transcript_last_change(&t, &what, &before);
+    PROP_CHECK_EQ(marked, now != first);
+    PROP_CHECK_EQ(t.notes.len, said + (now != first));
+    if (marked) {
+        PROP_CHECK_STR(what, S("model"));
+        PROP_CHECK_STR(before, str_from_cstr(values[first]));
+        const Note *n = &t.notes.items[t.notes.len - 1];
+        PROP_CHECK_STR(((Str){(const char *)n->text.items, n->text.len}),
+                       str_from_cstr(values[now]));
+    }
+    transcript_clear(&t);
 }

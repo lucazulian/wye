@@ -3,7 +3,8 @@
 Wye connects to PostgreSQL databases that you name in the settings. The Database panel shows
 their schemas, tables, views and functions. A table opens as a grid that pages through its rows.
 A SQL file bound to a data source becomes a console: Cmd+Enter runs the statement at the cursor,
-and the results open as grids in the bottom dock.
+and the results open as grids in the bottom dock. Explain Plan shows how the server would run a
+statement, as a tree with the time and rows of each step, next to the plan it had before.
 
 PostgreSQL is the only database supported. Passwords are never written in the settings: they come
 from 1Password, an environment variable, `~/.pgpass`, or a field that asks for them.
@@ -173,6 +174,84 @@ status bar. If the server gives a position, the cursor moves there.
 database or type a name. **History…** lists the statements run on this source in this session,
 newest first (at most 500 in total). Choosing one appends it to the end of the file.
 
+### Query plans
+
+Explain Plan (Cmd+Shift+Enter) asks the server how it would run the statement at the cursor, or
+the selection, with `EXPLAIN (FORMAT JSON)`. Nothing runs: the plan has costs and estimated rows
+only. Explain Analyze (Cmd+Alt+Enter) sends `EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON)`, which
+runs the statement and measures it. Both explain one statement at a time, and refuse one that
+is already an `EXPLAIN`.
+
+The plan opens in a tab of the dock named `Plan · source`, one per console and source. The
+keyboard stays in the console. The toolbar gives the execution and planning time (or the
+estimated cost), then what the baseline took, and two buttons. Below it each node of the plan is
+a row, indented under its parent:
+
+| Column | What it shows |
+| --- | --- |
+| Node | What the node does: `Index Scan using users_pkey on users u`, `Hash Left Join`... |
+| Own time | The time spent in the node itself, without its children (own cost without `ANALYZE`) |
+| The bar | The node's share of the whole plan: red from a quarter, amber from a tenth |
+| Total | The node with its children |
+| Rows | The rows it returned, over all its loops (the planned rows without `ANALYZE`) |
+| Estimate | The planned rows, or how far off they were: `100× under` when 100 times more rows came than planned, `5× over` when fewer came |
+| Loops | How many times the node ran |
+| Change | While comparing: the own time (or cost) against the same node of the baseline, or `new` |
+
+In a narrow dock the Loops, Total, Estimate and Rows columns are left out, in that order.
+
+After the name of a node comes what is worth a look:
+
+| Mark | Meaning |
+| --- | --- |
+| `slow` | A quarter or more of the time is spent in this node itself, and at least 1 ms |
+| `estimate` | Ten times more or fewer rows came than planned. Fewer rows under a `Limit` do not count, since a `Limit` stops its input early |
+| `filter` | A scan removed at least 1000 rows with its filter, ten times more than it kept: an index may help |
+| `disk` | A sort that went to disk, or a hash split in batches: it did not fit in `work_mem` |
+
+The plan opens with its slowest node selected. With room in the dock, the selected node is
+spelt out on the right: its relation and index, its conditions, cost, planned and actual rows,
+buffers, and a sentence for each mark.
+
+| Key or mouse in a plan | What it does |
+| --- | --- |
+| Up, Down, Page Up, Page Down | Move the selection |
+| Cmd+Up, Home; Cmd+Down, End | First node, last node |
+| Left | Close the node, or go to its parent |
+| Right | Open the node, or go to its first child |
+| A click on the triangle, a double click | Open or close the node |
+| Enter | Open the plan as text in a tab: the statement, the tree, the selected node, and the server's JSON |
+| Cmd+C | Copy the tree as text |
+| Cmd+. | Stop the statement being explained |
+
+**Comparing.** When a console explains again, the plan that was shown becomes the baseline, and
+the new plan is drawn against it: the toolbar says `before 481 ms (-99%)`, the Change column
+gives each node's own time against what it was, the detail has a `Before` line, and the toolbar
+counts the nodes that are gone. So the usual round is: Explain Analyze, add an index or rewrite
+the statement, Explain Analyze again. Two analyzed plans compare times; if either is not
+analyzed, costs are compared.
+
+- **Compare** (the button, or Compare Plan with Baseline) puts the comparison away and brings
+  it back.
+- **Keep as Baseline** makes the plan shown the baseline of every plan that follows, instead
+  of each plan being compared with the one before it. Choosing it again lets it go.
+- Pin Plan, in the plan's context menu, keeps the tab as it is: the next plan opens in a new
+  tab, with no baseline.
+
+Nodes are matched in the order of the two trees: a node with the same type on the same table and
+index, or else a node on the same table, which is how a `Seq Scan` that became an `Index Scan`
+is shown as one node that changed.
+
+**Explain Analyze runs the statement.** A statement that only reads is run as it is. One that
+writes is refused on a read-only source, where Explain Plan still shows its plan. On a writable
+source Wye asks first, then sends `BEGIN`, the `EXPLAIN` and `ROLLBACK` together, so the changes
+are measured and taken back. If the statement fails, Wye sends the `ROLLBACK` itself. What a
+transaction cannot take back is not taken back: sequences that advanced, and whatever a
+function did outside the database.
+
+An error in the statement goes to the Output tab and the status bar, and the cursor moves to
+where the server says it is. The statement history does not hold explained statements.
+
 ### The Output tab
 
 Database > Output shows the Output tab in the dock. Each statement run from a console adds a
@@ -220,6 +299,10 @@ replaces an existing file.
 | `db-properties` | | Database; panel menus | Show the properties |
 | `db-output` | | Database | Show the Output tab |
 | `db-run` | Cmd+Enter, Ctrl+Enter in a SQL file | Database; SQL file menu | Run the selection or the statement at the cursor |
+| `db-explain` | Cmd+Shift+Enter in a SQL file | Database; SQL file menu | Show the plan of the statement, without running it |
+| `db-explain-analyze` | Cmd+Alt+Enter in a SQL file | Database; SQL file menu | Run the statement and show its plan with times and rows |
+| `db-plan-compare` | | Database; plan menu | Show the plan against its baseline, or alone |
+| `db-plan-keep-baseline` | | Database; plan menu | Keep the plan shown as the baseline of those that follow, or let it go |
 | `db-stop` | Cmd+. in a SQL file or a grid | Database; SQL file and grid menus | Cancel what runs |
 | `db-choose-source` | | Database; SQL file menu | Bind the SQL file to a source |
 | `db-choose-schema` | | Database; SQL file menu | Set the console's `search_path` |
@@ -248,7 +331,9 @@ The panel keys are the actions `db-panel-up`, `db-panel-down`, `db-panel-expand`
 are `grid-up`, `grid-down`, `grid-left`, `grid-right`, `grid-page-up`, `grid-page-down`,
 `grid-first-row`, `grid-last-row`, `grid-first-column`, `grid-last-column`, `grid-select-up`,
 `grid-select-down`, `grid-select-left`, `grid-select-right`, `grid-apply`, `grid-leave` and
-`grid-next-field`. Their contexts in `keymap.json` are `database` (the panel), `grid`,
+`grid-next-field`. A plan is a grid without cells: it answers `grid-up`, `grid-down`,
+`grid-left`, `grid-right`, the page and first and last keys, `grid-copy` and `grid-view-value`,
+and its context is `grid`. Their contexts in `keymap.json` are `database` (the panel), `grid`,
 `grid-field` and `console` (a SQL file). See [keymap.md](keymap.md).
 
 ## Settings
@@ -407,6 +492,9 @@ name in your own settings, yours wins.
   says "not run".
 - **Nothing runs by itself.** Opening a console, a SQL file or a grid runs no statement. A table
   grid runs only its own paging query, `count(*)` when you ask, and your `WHERE` and `ORDER BY`.
+- **Plans.** The server's answer to `EXPLAIN` is read as untrusted input, at most 4096 nodes.
+  A node's own time is its time over all its loops less its children's. Under a `Gather` the
+  loops of the workers and the leader ran side by side, so they are divided by their number.
 - **Memory.** A result keeps at most `max_result_mb` in memory. Beyond that, the grid says the
   result was cut at the memory limit.
 - **Where state is.** Console files are in `<config folder>/consoles/`. The statement history
@@ -416,16 +504,26 @@ name in your own settings, yours wins.
 ## Limits
 
 - PostgreSQL only. There are no client certificates, no GSSAPI and no SCRAM-SHA-256-PLUS.
-- No import, no explain plans, and no `LISTEN`. Rows cannot be added or deleted from a grid,
+- No import and no `LISTEN`. Rows cannot be added or deleted from a grid,
   only changed; a table without a primary key, a view and a console's result cannot be changed.
 - Changed cells are lost when the grid's tab is closed before they are submitted.
 - Each statement runs on its own, unless the script you run contains `BEGIN`.
+- Query plans: own times are approximate where PostgreSQL's are, under parallel workers and
+  for subplans and CTEs, whose time is counted where they are used; a node never shows less
+  than zero. Two plans are matched in the order of their trees, so when a join swaps its two
+  sides only one of them is matched and the other shows as new. Plans of more than 1024 nodes
+  each are not matched at all, and a plan of more than 4096 nodes is refused. Only the baseline
+  and the plan shown are kept, and neither outlives its tab. There is no graph view, no
+  `EXPLAIN` options of your own (`VERBOSE`, `SETTINGS`, `WAL`), and no advice beyond the four
+  marks. Triggers and JIT times are not shown. The plan view was checked against the scripted
+  server and by eye; its drawing has no test of its own.
 - A statement Wye does not recognise counts as a write. A typo such as `SELEC`, or a `CALL`, is
   refused on a read-only source instead of reaching the server.
 - A console result keeps its rows on the server only until the next statement of that console.
   Running another statement closes it, and the grid says rows were left out.
 - Completion knows schemas, tables and columns, but not keywords or functions.
-- In a SQL file, Cmd+. is Stop and Cmd+Enter runs a statement. A SQL language server's code
+- In a SQL file, Cmd+. is Stop, Cmd+Enter runs a statement, and Cmd+Shift+Enter, which
+  elsewhere inserts a line above, explains it. A SQL language server's code
   actions are reachable only from the menu.
 - Export writes what the grid holds. A result cut at `max_result_mb`, or one whose rows were
   closed by a later statement, exports only the rows it has. There is no Excel format and no

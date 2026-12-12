@@ -354,6 +354,7 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
+    {1, "Undo Agent Change", "agent-undo-change"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
     {1, "-", NULL},
     {1, "Review Agent Changes", "agent-review-changes"},
@@ -365,6 +366,8 @@ static const MenuDef k_bar[] = {
     {1, "New Data Source…", "db-add-source"},
     {1, "-", NULL},
     {1, "Run Statement", "db-run"},
+    {1, "Explain Plan", "db-explain"},
+    {1, "Explain Analyze", "db-explain-analyze"},
     {1, "Stop", "db-stop"},
     {1, "Choose Data Source…", "db-choose-source"},
     {1, "Choose Schema…", "db-choose-schema"},
@@ -383,6 +386,9 @@ static const MenuDef k_bar[] = {
     {1, "Set NULL", "grid-set-null"},
     {1, "Revert Changes", "grid-revert-changes"},
     {1, "Submit Changes…", "grid-submit-changes"},
+    {1, "-", NULL},
+    {1, "Compare Plan with Baseline", "db-plan-compare"},
+    {1, "Keep Plan as Baseline", "db-plan-keep-baseline"},
     {1, "-", NULL},
     {1, "Output", "db-output"},
 
@@ -553,6 +559,8 @@ static const RowDef k_review_menu[] = {
 // First in the menu of a SQL file.
 static const RowDef k_sql_menu[] = {
     {"Run Statement", "db-run"},
+    {"Explain Plan", "db-explain"},
+    {"Explain Analyze", "db-explain-analyze"},
     {"Stop", "db-stop"},
     {"Choose Data Source…", "db-choose-source"},
     {"Choose Schema…", "db-choose-schema"},
@@ -591,6 +599,18 @@ static const RowDef k_grid_menu[] = {
     {"Stop", "db-stop"},
     {"-", NULL},
     {"Pin Result", "pin-tab"},
+};
+
+// The menu of a query plan, which is a grid without cells.
+static const RowDef k_plan_menu[] = {
+    {"Copy Plan", "grid-copy"},
+    {"Open as Text", "grid-view-value"},
+    {"-", NULL},
+    {"Compare with Baseline", "db-plan-compare"},
+    {"Keep as Baseline", "db-plan-keep-baseline"},
+    {"Stop", "db-stop"},
+    {"-", NULL},
+    {"Pin Plan", "pin-tab"},
 };
 
 static const RowDef k_terminal_menu[] = {
@@ -798,11 +818,13 @@ bool menus_enabled(App *app, const char *action) {
     Editor *ed = app_focused_editor(app);
     if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
     // The later phases answer for their own actions.
-    static const char *const console_actions[] = {"db-run", "db-stop", "db-history",
-                                                  "db-choose-source", "db-choose-schema"};
+    static const char *const console_actions[] = {
+        "db-run",           "db-stop",          "db-history",        "db-explain",
+        "db-choose-source", "db-choose-schema", "db-explain-analyze"};
     if (one_of(action, console_actions, ARRAY_LEN(console_actions)))
         return console_enabled(app, action);
-    if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
+    if (!strncmp(action, "grid-", 5) || !strncmp(action, "db-plan-", 8))
+        return grid_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
@@ -1376,6 +1398,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_IMAGE) {
         ctx_open(app, x, y, k_image_menu, ARRAY_LEN(k_image_menu));
+        return;
+    }
+    if (t->kind == TAB_GRID && grid_is_plan(t)) {
+        ctx_open(app, x, y, k_plan_menu, ARRAY_LEN(k_plan_menu));
         return;
     }
     if (t->kind == TAB_GRID) {

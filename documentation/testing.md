@@ -222,6 +222,8 @@ values.
 | `agent.queued` | Number of messages waiting |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
 | `agent.mode` | `ask`, `auto` or `plan` |
+| `agent.model` | The model named under the field: the external agent's, or Wye's own; empty while an external agent has told none |
+| `agent.undo` | The change of the agent's settings that Undo would take back, as the conversation says it; empty for none |
 | `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
 | `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
 | `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
