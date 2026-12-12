@@ -69,6 +69,22 @@ static const MenuDef k_bar[] = {
     {2, "Show Local History…", "local-history"},
     {2, "Restore Deleted File…", "local-history-restore-deleted"},
     {2, "Put Label…", "local-history-put-label"},
+    {1, "Compare", NULL},
+    {2, "Compare Files…", "compare-files"},
+    {2, "Compare Active File with…", "compare-with-file"},
+    {2, "Compare with Saved", "compare-with-saved"},
+    {2, "Compare with Clipboard", "compare-with-clipboard"},
+    {2, "Select for Compare", "compare-select"},
+    {2, "Compare with Selected", "compare-with-selected"},
+    {2, "-", NULL},
+    {2, "Next Change", "compare-next-change"},
+    {2, "Previous Change", "compare-previous-change"},
+    {2, "Split or Unified", "compare-toggle-layout"},
+    {2, "Ignore Whitespace", "compare-toggle-whitespace"},
+    {2, "Swap Sides", "compare-swap"},
+    {2, "Show All Lines", "compare-show-all"},
+    {2, "Copy as Patch", "compare-copy-patch"},
+    {2, "Open File", "compare-open-file"},
     {1, "-", NULL},
     {1, "Share Project…", "collab-share-project"},
     {1, "Join…", "collab-join"},
@@ -491,6 +507,21 @@ static const RowDef k_conflict_menu[] = {
     {"-", NULL},
 };
 
+// A comparison of two files: moving between changes, how it is shown, the new side's file.
+static const RowDef k_compare_menu[] = {
+    {"Next Change", "compare-next-change"},
+    {"Previous Change", "compare-previous-change"},
+    {"-", NULL},
+    {"Split or Unified", "compare-toggle-layout"},
+    {"Ignore Whitespace", "compare-toggle-whitespace"},
+    {"Swap Sides", "compare-swap"},
+    {"Show All Lines", "compare-show-all"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Copy as Patch", "compare-copy-patch"},
+    {"Open File", "compare-open-file"},
+};
+
 // The review of a change: about the file under the pointer, then the view.
 static const RowDef k_review_menu[] = {
     {"Comment on These Lines", "review-comment"},
@@ -626,6 +657,12 @@ static const RowDef k_tab_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
     {"Show Local History…", "local-history"},
     {"-", NULL},
+    {"Compare with Saved", "compare-with-saved"},
+    {"Compare with Clipboard", "compare-with-clipboard"},
+    {"Compare with…", "compare-with-file"},
+    {"Select for Compare", "compare-select"},
+    {"Compare with Selected", "compare-with-selected"},
+    {"-", NULL},
     {"Pin or Unpin Tab", "pin-tab"},
     {"Move Tab Left", "move-tab-left"},
     {"Move Tab Right", "move-tab-right"},
@@ -652,6 +689,10 @@ static const RowDef k_tree_menu[] = {
     {"View History", "git-file-history"},
     {"Show Local History…", "local-history"},
     {"Restore Deleted File…", "local-history-restore-deleted"},
+    {"-", NULL},
+    {"Select for Compare", "compare-select"},
+    {"Compare with Selected", "compare-with-selected"},
+    {"Compare Selected Files", "compare-selected-files"},
     {"-", NULL},
     {"Add Folder to Project…", "add-folder-to-project"},
     {"Remove Folder from Project", "remove-folder-from-project"},
@@ -765,6 +806,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
+    if (!strncmp(action, "compare-", 8)) return compare_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
         !strcmp(action, "debug-at-cursor"))
         return tests_enabled(app, action);
@@ -1342,6 +1384,19 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
         containers_context(app, t, ev);
+        return;
+    }
+    if (compare_is(t)) {
+        if (rect_contains(t->view.area, x, y)) {
+            u32 at = eview_hit(&t->view, x, y);
+            SelRange sel = editor_primary(t->ed);
+            if (!(sel.end > sel.start && at >= sel.start && at <= sel.end))
+                editor_set_cursor(t->ed, at);
+            app->focus = FOCUS_EDITOR;
+        } else if (compare_editor(app)) {
+            app->focus = FOCUS_COMPARE; // Copy takes the old column's selection
+        }
+        ctx_open(app, x, y, k_compare_menu, ARRAY_LEN(k_compare_menu));
         return;
     }
     if (review_is(t)) {

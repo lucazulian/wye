@@ -18,6 +18,7 @@
 #   make smoke-tests  Go tests run from the gutter: a failure, run again, results (needs go)
 #   make smoke-git  staging, commits and branches on a temporary repository
 #   make smoke-review  a branch reviewed: files marked, a comment, the guide, an edit through it
+#   make smoke-compare  wye --diff on two files: both layouts, an edit saved, the patch copied
 #   make smoke-share  two instances editing one file over a socket
 #   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
@@ -54,7 +55,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
 
 all: debug
 
@@ -324,6 +325,19 @@ smoke-review: debug
 	@grep -q '"title":"src"' $(REVIEW_RUN)/store.json
 	@test "$$(ls $(REVIEW_RUN)/config/data/review/*.json | wc -l)" -eq 2
 	@grep -q '"paths":\["a.c"\]' $(REVIEW_RUN)/store.json && echo "smoke-review: ok"
+
+# Two files compared from the command line, with wye --diff: the new one edited and saved
+# through the comparison, the old one left as it was.
+smoke-compare: debug
+	$(eval COMPARE_RUN := $(CURDIR)/build/smoke-compare/$(shell date +%s))
+	@mkdir -p $(COMPARE_RUN)/config && cp -R tests/app/fixtures/compare $(COMPARE_RUN)/project
+	@cp $(COMPARE_RUN)/project/old.txt $(COMPARE_RUN)/old.orig
+	cd $(COMPARE_RUN)/project && WYE_CONFIG_DIR=$(COMPARE_RUN)/config $(CURDIR)/build/debug/wye \
+		--hidden --no-lsp --no-session --script $(CURDIR)/tests/app/compare.script \
+		--diff old.txt new.txt $(COMPARE_RUN)/project 2> $(COMPARE_RUN)/errors.txt; \
+		cat $(COMPARE_RUN)/errors.txt; test ! -s $(COMPARE_RUN)/errors.txt
+	@cmp -s $(COMPARE_RUN)/old.orig $(COMPARE_RUN)/project/old.txt
+	@grep -qx 'line 3 changed again' $(COMPARE_RUN)/project/new.txt && echo "smoke-compare: ok"
 
 # The debugger: a scripted debug adapter, so the outcome is always the same.
 smoke-debug: debug
@@ -720,7 +734,7 @@ werror:
 	cmake --build build/werror
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
-	smoke-terminal smoke-tests smoke-git smoke-review smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
+	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
 	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the

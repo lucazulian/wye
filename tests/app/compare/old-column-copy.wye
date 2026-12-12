@@ -1,0 +1,15 @@
+# Split, the old column takes the keyboard on a click: its text can be selected and copied.
+project compare
+open new.txt
+window 1100 700
+---
+action compare-files:old.txt|new.txt
+action compare-toggle-layout
+click old-text 4:1
+expect focus compare-old
+key shift-down
+key cmd-c
+expect clipboard line 3\n
+click text 4:1
+expect focus editor
+quit

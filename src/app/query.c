@@ -24,7 +24,7 @@ static const char *const k_focus_names[] = {
     [FOCUS_DEBUG] = "debug",     [FOCUS_COLLAB] = "collab",
     [FOCUS_AGENT] = "agent",     [FOCUS_EXTENSIONS] = "extensions",
     [FOCUS_OUTLINE] = "outline", [FOCUS_DATABASE] = "database",
-    [FOCUS_REVIEW] = "review",
+    [FOCUS_REVIEW] = "review",   [FOCUS_COMPARE] = "compare-old",
 };
 
 typedef enum SettingKind { SET_BOOL, SET_U32, SET_F32, SET_TEXT } SettingKind;
@@ -603,6 +603,15 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         Color color;
         const char *note = conflict_note(regions, count, rope_line_start(rope, n - 1), &color);
         *out = str_from_cstr(note ? note : "");
+    } else if (IS("compare")) {
+        NEEDS(compare_is(tab), "the active tab is not a comparison");
+        *out = compare_state(app, arena);
+    } else if (IS("compare.changes")) {
+        NEEDS(compare_is(tab), "the active tab is not a comparison");
+        *out = number(arena, compare_changes(app));
+    } else if (IS("compare.old")) {
+        NEEDS(compare_is(tab), "the active tab is not a comparison");
+        *out = compare_left_text(app, arena);
     } else if (IS("clipboard")) {
         *out = clipboard_get(arena);
     } else if (IS("remote.cursors")) {
@@ -664,6 +673,11 @@ Str app_query_dump(App *app, Arena *arena) {
         if (!str_eq(tree_row_name(app, (u32)i, arena),
                     app->project->entries[app->tree.rows.items[i]].name))
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.name %zu", i + 1)));
+    }
+    if (compare_is(app_active_tab(app))) {
+        dump_one(app, arena, &out, "compare");
+        dump_one(app, arena, &out, "compare.changes");
+        dump_one(app, arena, &out, "compare.old");
     }
     dump_one(app, arena, &out, "text");
     return out;
@@ -922,6 +936,16 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (!visible(r)) return fail(arena, error, spec, "that conflict has no such button");
         if (r.y < t->view.area.y || r.y + r.h > t->view.area.y + t->view.area.h)
             return fail(arena, error, spec, "the band is not on screen; scroll first");
+    } else if (str_eq(kind, S("compare-button"))) {
+        if (!compare_button(app, arg, &r))
+            return fail(arena, error, spec, "no such button of a comparison on screen");
+    } else if (str_eq(kind, S("old-text"))) {
+        unsigned row = 0, col = 0;
+        char buf[64];
+        snprintf(buf, sizeof buf, "%.*s", (int)MIN(arg.len, sizeof buf - 1), arg.ptr);
+        if (sscanf(buf, "%u:%u", &row, &col) != 2 || !compare_left_point(app, row, col, x, y))
+            return fail(arena, error, spec, "no such place in the old column on screen");
+        centre = false;
     } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter"))) {
         Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;

@@ -288,6 +288,7 @@ static Str current_text(App *app, Arena *arena, const char *abs) {
     return os_read_file(arena, abs, &raw) ? doc_decode(arena, raw) : S("");
 }
 
+// The revision at the left, the file as it is now (its unsaved changes included) at the right.
 static void compare(App *app, const LhistEntry *e) {
     struct LocalHist *h = app->lhist;
     ArenaMark scratch = scratch_begin(NULL);
@@ -297,14 +298,16 @@ static void compare(App *app, const LhistEntry *e) {
         char at[32];
         when(e->time_ms, at, sizeof at);
         Str now = current_text(app, a, abs_of(app, a, h->rel));
-        Str diff = lhist_diff_text(a, old, now, str_fmt(a, "%s (%s)", h->rel, at),
-                                   str_fmt(a, "%s (now)", h->rel), 3);
-        if (!diff.len) {
+        OpenDoc *od = app_load_light(app, abs_of(app, a, h->rel));
+        if (str_eq(old, now)) {
             app_set_status(app, "the revision of %s is the text the file has now", at);
+        } else if (!od) {
+            app_set_status(app, "local history: %s cannot be read", h->rel);
         } else {
-            char *title = str_cstr(a, str_fmt(a, "%s: local history, %s", h->rel, at));
-            app_show_doc(app, app_add_revision(app, diff, title, "history.diff"));
+            char *title = str_cstr(a, str_fmt(a, "%s (local history, %s)", h->rel, at));
+            compare_with_text(app, old, title, od);
         }
+        if (od && !od->views && !od->refs) app_drop_doc(app, od);
     }
     scratch_end(scratch);
 }

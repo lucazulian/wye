@@ -1,0 +1,8 @@
+# A file that does not exist is said so, and no tab opens.
+project compare
+open new.txt
+---
+action compare-files:nowhere.txt|new.txt
+expect-match status ^compare: .*nowhere.txt does not exist$
+expect tabs *new.txt
+quit

@@ -260,7 +260,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     Tab *t = p->tabs.items[p->active];
     f64 x = t->view.scroll_x, y = t->view.scroll_y;
     bool moving =
-        eview_update(&t->view, dt, m, review_layout(app, t, p->content), app->scale, app->now_ns);
+        eview_update(&t->view, dt, m, compare_layout(app, t, p->content), app->scale, app->now_ns);
     // Scrolled by the keyboard, a search or a jump: the scroll bar shows, as for the wheel.
     if (t->view.scroll_x != x || t->view.scroll_y != y) app_scrollbar_touch(app, t);
     return moving;
@@ -532,6 +532,7 @@ static void handle_event(App *app, const Event *ev) {
         }
         editor_set_time(t->ed, app->now_ns / 1000000);
         if (review_mouse_down(app, t, ev)) break;
+        if (compare_mouse_down(app, t, ev)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;
@@ -621,6 +622,7 @@ static void handle_event(App *app, const Event *ev) {
                    (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
             preview_mouse_drag(app->drag_tab, ev->x, ev->y);
             app->dirty = true;
+        } else if (app->drag_tab && compare_mouse_drag(app, app->drag_tab, ev->x, ev->y)) {
         } else if (app->drag_tab && app->drag_tab->view.drag) {
             eview_mouse_drag(&app->drag_tab->view, ev->x, ev->y);
             app->dirty = true;
@@ -635,6 +637,7 @@ static void handle_event(App *app, const Event *ev) {
         if (app->drag_tab) {
             Tab *released = app->drag_tab;
             eview_mouse_up(&released->view);
+            compare_mouse_up(app, released);
             // Last: following a link of a preview may close the tab.
             app->drag_tab = NULL;
             if (released->kind == TAB_GRID)
@@ -1703,6 +1706,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->host = argv[++i];
         else if (!strcmp(a, "--join") && has_value)
             opt->join = argv[++i];
+        else if (!strcmp(a, "--diff") && i + 2 < argc)
+            opt->diff_old = argv[++i], opt->diff_new = argv[++i];
         else if (!strcmp(a, "--bench-lsp"))
             opt->bench_lsp = true;
         else if (!strcmp(a, "--no-lsp"))
@@ -1731,12 +1736,14 @@ static bool parse_args(int argc, char **argv, Options *opt) {
                     "           [--continuous] [--no-vsync] [--bench SECONDS] [--screenshot PATH]\n"
                     "           [--script FILE] [--test FILE] [--host SOCKET] [--join SOCKET] "
                     "[--no-lsp]\n"
-                    "           [file or folder]\n");
+                    "           [--diff OLD NEW] [file or folder]\n");
             return false;
         } else
             opt->path = a;
     }
     if (opt->size_pt != 0) opt->size_pt = CLAMP(opt->size_pt, 6.0f, 72.0f);
+    // The project of a comparison is that of its new file, unless a folder is given.
+    if (opt->diff_new && !opt->path) opt->path = opt->diff_new;
     return true;
 }
 

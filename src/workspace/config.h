@@ -120,6 +120,19 @@ typedef struct ReviewSettings {
     bool guide; // the steps of the guide are written by the model of "ai"; else by folder
 } ReviewSettings;
 
+// "compare": how two files are shown side by side or one under the other (compare-files).
+typedef enum CompareLayout {
+    COMPARE_UNIFIED, // removed lines above the added ones, in one column
+    COMPARE_SPLIT,   // the old file at the left, the new one at the right, rows aligned
+} CompareLayout;
+
+typedef struct CompareSettings {
+    u8 layout;      // CompareLayout of a new comparison
+    u32 context;    // unchanged lines shown around a change, 0..20
+    bool word_diff; // words changed inside a line
+    bool ignore_whitespace;
+} CompareSettings;
+
 // "local_history": revisions of the project's files kept apart from git, and undo kept across
 // restarts.
 typedef struct LocalHistorySettings {
@@ -306,6 +319,7 @@ typedef struct Settings {
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     ReviewSettings review;
+    CompareSettings compare;
     TelemetrySettings telemetry;
     ContainersSettings containers;
     HttpClientSettings http_client;

@@ -1,0 +1,21 @@
+# The new side is the file itself: typing in it changes the file, and the diff follows.
+project compare
+open old.txt
+---
+action compare-files:old.txt|new.txt
+expect compare.changes 3
+click text 5:1
+key cmd-right
+text  again
+advance 300
+expect line 5 line 3 changed again
+expect compare unified old.txt → new.txt +3 -2
+key cmd-s
+expect-match file new.txt ^line 1\nline 2\nline 3 changed again\n
+click text 2:1
+key cmd-right
+text !
+advance 300
+expect compare.changes 4
+expect compare unified old.txt → new.txt +4 -3
+quit

@@ -1,0 +1,16 @@
+# Split, a line added on the new side gets a blank row facing it once the diff catches up.
+project compare
+open same.txt
+window 1100 700
+---
+action compare-files:old.txt|new.txt
+action compare-toggle-layout
+click text 3:1
+key cmd-right
+key enter
+text new line
+advance 300
+expect line 4 new line
+expect compare split old.txt → new.txt +4 -2
+expect-match compare.old ^\\nline 1\\nline 2\\nline 3\\n\\nline 4\\n
+quit

@@ -53,7 +53,7 @@ jobs:
         run: make app-test
         continue-on-error: true
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-debug smoke-collab smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
+        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
         continue-on-error: true
       - name: Build the application (release)
         run: |

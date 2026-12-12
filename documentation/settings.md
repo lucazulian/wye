@@ -438,6 +438,7 @@ need; you do not have to keep the rest.
 | `extension_registry` | [Extensions](extensions.md#installing-from-a-registry) |
 | `file_scan_exclusions`, `file_scan_inclusions` | [Projects and files](projects-and-files.md#what-the-project-hides) |
 | `review` | [Review](review.md) |
+| `compare` | [Compare](compare.md) |
 | `collab` | [Collaboration](collaboration.md) |
 | `ai`, `inline_completions`, `mcp_servers`, `agents` | [AI agent](ai-agent.md) |
 | `edit_predictions` | [Edit predictions](edit-predictions.md) |

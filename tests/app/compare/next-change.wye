@@ -1,0 +1,18 @@
+# F7 and Shift+F7 go from change to change, and say so at either end.
+project compare
+open new.txt
+---
+action compare-files:old.txt|new.txt
+expect cursor 4:1
+key f7
+expect cursor 13:1
+key f7
+expect cursor 21:1
+key f7
+expect status compare: no change below
+expect cursor 21:1
+key shift-f7
+expect cursor 13:1
+key shift-f7
+expect cursor 4:1
+quit
