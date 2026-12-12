@@ -1,0 +1,10 @@
+# When nothing matches, the row that says so is inside the finder's box, not over its edge.
+project basic
+open a.txt
+---
+key cmd-p
+expect picker.none none
+text zzzzqq
+expect picker.items 0
+expect picker.none inside
+quit

@@ -234,6 +234,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `picker.tab` | Name of the picker's tab shown, empty when it has none |
 | `picker.header` | The header above the list, empty when there is none |
 | `picker.selected` | Number of the selected item |
+| `picker.cursor` | `end` when the field's cursor is drawn where its text ends, else `N px before the end` |
+| `picker.none` | The row that says nothing matches: `inside` the box, `outside` it, or `none` when there is no such row |
 | `find` | `open` or `closed` |
 | `find.count` | Matches in the active file, or in the output of the terminal in front |
 | `find.current` | Number of the selected match, 0 for none |
@@ -263,6 +265,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `clipboard` | The clipboard's text. A hidden window has a clipboard of its own, never the system's |
 | `remote.cursors` | Carets of other replicas in the active file |
 | `conflicts` | Number of merge conflicts in the active file |
+| `conflict.hover` | The button above a merge conflict under the pointer: `ours`, `theirs`, `both`, `base` or `agent`; empty for none |
+| `conflict.note N` | What is written after line `N` when it is a conflict's marker line: `current change (ours)`, `common ancestor (base)` or `incoming change (theirs)`; empty for any other line |
 | `extensions` | The installed extensions with their versions, `example 1.0.0 (off), quill 0.1.0 (update 0.2.0)` |
 | `misspelled` | The misspelled words of the active file, comma separated, in order |
 | `highlights` | Number of uses of the name at the cursor the language server pointed out |

@@ -1205,7 +1205,7 @@ static const struct {
     {THEME_git_deleted, THEME_bad, 100},
     {THEME_conflict_ours, THEME_good, 16},
     {THEME_conflict_theirs, THEME_accent, 16},
-    {THEME_conflict_base, THEME_warn, 14},
+    {THEME_conflict_base, THEME_dim, 22},
     {THEME_diagnostic_error, THEME_bad, 100},
     {THEME_diagnostic_warning, THEME_warn, 100},
     {THEME_diagnostic_info, THEME_dim, 100},

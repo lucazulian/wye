@@ -222,6 +222,8 @@ typedef struct EditorView {
     ViewButton buttons[VIEW_BUTTONS];
     u32 button_count;
     usize button_edits;
+    // Where the pointer is, set before each frame: the button under it is drawn lit.
+    f32 pointer_x, pointer_y;
     u32 tab_width;
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
@@ -258,9 +260,13 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
 void eview_mouse_drag(EditorView *view, f32 x, f32 y);
 void eview_mouse_up(EditorView *view);
 
-// A one-line text field backed by an Editor (find bar, picker).
-void field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused, Str placeholder,
-                u64 now_ns);
+// A one-line text field backed by an Editor (find bar, picker). Returns where it drew the
+// cursor and where its text ends, x in pixels.
+typedef struct FieldDrawn {
+    f32 cursor_x, text_end_x;
+} FieldDrawn;
+FieldDrawn field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
+                      Str placeholder, u64 now_ns);
 
 // --- frame-time meter ---------------------------------------------------------
 
@@ -662,6 +668,8 @@ typedef struct Picker {
     RectF anchor;
     RectF rect, list, tab_rects[4];
     f32 row_h;
+    FieldDrawn field; // of the last frame
+    RectF none_row;   // the row that says nothing matches, in the last frame; empty for none
 } Picker;
 
 // A panel's scrolling area as drawn in a frame (scrollbar_draw).
@@ -912,6 +920,8 @@ struct App {
     DemoPeer peer;
     LspManager *lsp;
     Assist assist;
+    // The button of a conflict's band under the pointer, as last seen; empty for none.
+    RectF conflict_hot;
     ContextMenu ctx;
     Array(Image *) images;
     u32 image_revision; // changes when an image has been loaded
@@ -1384,6 +1394,16 @@ void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index
 bool conflict_row_color(const ConflictRegion *regions, u32 count, u32 offset, Color *out);
 // A click on a band; false when it is elsewhere.
 bool conflict_click(App *app, Tab *t, f32 x, f32 y);
+// The pointer moved: true when it went onto a button of a band, or off one, so the frame is
+// drawn again.
+bool conflict_hover(App *app, f32 x, f32 y);
+// The button of a band under the pointer ("ours", "theirs", "both", "base", "agent"), or "".
+const char *conflict_hovered(App *app);
+// What names a marker line of a conflict, drawn after its text, and its color; NULL for
+// any other line.
+const char *conflict_note(const ConflictRegion *regions, u32 count, u32 offset, Color *color);
+// Whether an offset is inside a conflict: what a server says about it is not drawn.
+bool conflict_holds(const ConflictRegion *regions, u32 count, u32 offset);
 // Whether the cursor is in a conflict, or (for the next and previous) the file has one.
 bool conflict_enabled(App *app, const char *action);
 void act_conflict(App *app, int what, int b);

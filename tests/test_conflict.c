@@ -217,3 +217,34 @@ TEST(conflict_parts_and_index_of_an_offset) {
     }
     array_free(&r);
 }
+
+TEST(conflict_names_its_marker_lines) {
+    Str three = S("x\n<<<<<<< o\nA\n||||||| b\nB\n=======\nC\n>>>>>>> t\ny\n");
+    Str two = S("<<<<<<< o\n=======\n>>>>>>> t");
+    ConflictRegions r = {0};
+    conflict_parse(three, &r);
+    CHECK_EQ(r.len, 1);
+    if (r.len == 1) {
+        const ConflictRegion *c = &r.items[0];
+        CHECK_EQ(conflict_marker_at(c, 0), CONFLICT_MARKER_NONE);
+        CHECK_EQ(conflict_marker_at(c, 2), CONFLICT_MARKER_OURS);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("A"))), CONFLICT_MARKER_NONE);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("|"))), CONFLICT_MARKER_BASE);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("B"))), CONFLICT_MARKER_NONE);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("="))), CONFLICT_MARKER_SEPARATOR);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("C"))), CONFLICT_MARKER_NONE);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S(">"))), CONFLICT_MARKER_THEIRS);
+        CHECK_EQ(conflict_marker_at(c, (u32)str_find(three, S("y"))), CONFLICT_MARKER_NONE);
+    }
+    // Empty sides, no base and no final newline: every marker line follows the one before.
+    conflict_parse(two, &r);
+    CHECK_EQ(r.len, 1);
+    if (r.len == 1) {
+        const ConflictRegion *c = &r.items[0];
+        CHECK_EQ(conflict_marker_at(c, 0), CONFLICT_MARKER_OURS);
+        CHECK_EQ(conflict_marker_at(c, 10), CONFLICT_MARKER_SEPARATOR);
+        CHECK_EQ(conflict_marker_at(c, 18), CONFLICT_MARKER_THEIRS);
+        CHECK_EQ(conflict_marker_at(c, 5), CONFLICT_MARKER_NONE);
+    }
+    array_free(&r);
+}

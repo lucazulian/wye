@@ -113,6 +113,15 @@ ConflictPart conflict_part_at(const ConflictRegion *r, u32 offset, bool *marker)
     return CONFLICT_PART_THEIRS;
 }
 
+ConflictMarker conflict_marker_at(const ConflictRegion *r, u32 offset) {
+    // Each marker line ends where the lines after it start, and starts where those before end.
+    if (offset == r->whole.start) return CONFLICT_MARKER_OURS;
+    if (r->has_base && offset == r->ours.end) return CONFLICT_MARKER_BASE;
+    if (offset == (r->has_base ? r->base.end : r->ours.end)) return CONFLICT_MARKER_SEPARATOR;
+    if (offset == r->theirs.end) return CONFLICT_MARKER_THEIRS;
+    return CONFLICT_MARKER_NONE;
+}
+
 i32 conflict_index_at(const ConflictRegion *regions, u32 count, u32 offset) {
     u32 lo = 0, hi = count;
     while (lo < hi) {                 // the first region that ends after offset

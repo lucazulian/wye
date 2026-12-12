@@ -1,0 +1,16 @@
+# Each marker line of a conflict says which version the lines after it are, and the others
+# say nothing; once the conflict is solved, no line does.
+project merge
+open ledger.ex
+---
+expect conflict.note 4
+expect conflict.note 5 current change (ours)
+expect conflict.note 6
+expect conflict.note 7 common ancestor (base)
+expect conflict.note 8 incoming change (theirs)
+expect conflict.note 9
+expect conflict.note 10
+click conflict ours
+expect conflicts 0
+expect conflict.note 5
+quit

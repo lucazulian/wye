@@ -85,9 +85,16 @@ file:
 ```
 
 Wye finds every such region in an open file, whether or not git lists it as conflicted, and
-draws it with each side tinted: ours (`conflict_ours`), the common ancestor when git writes it
-(`merge.conflictStyle` `diff3` or `zdiff3`, `conflict_base`) and theirs (`conflict_theirs`), the
-marker lines a little stronger. A row of buttons above the region's first line chooses:
+draws it with each side tinted: ours in green (`conflict_ours`), the common ancestor in grey when
+git writes it (`merge.conflictStyle` `diff3` or `zdiff3`, `conflict_base`) and theirs in blue
+(`conflict_theirs`), the marker lines a little stronger. After its text, each marker line says
+in the same color what the lines below it are: `current change (ours)`, `common ancestor (base)`,
+`incoming change (theirs)`. What a language server reports inside a region (the markers are
+not code, so it usually reports errors there) is neither underlined nor colors the line
+number until the region is solved.
+
+A row of buttons above the region's first line chooses. Each button is tinted with the color of
+the lines it keeps (Use Both is neutral) and lights up under the pointer:
 
 | Button | Action | What it does |
 | --- | --- | --- |
@@ -357,6 +364,9 @@ comments. Enter on a file in the git panel opens the review at that file. See
   the two sides and the result side by side. A file over 16 MB is not searched for conflicts,
   and a region whose markers are longer than seven characters (`conflict-marker-size`) is not
   recognised.
+- Hiding a server's diagnostics inside a region has no automated test: the application tests
+  run without language servers. The colors of the buttons and the notes are drawn, not queried;
+  the tests check which button is under the pointer and what each marker line says.
 - Lines are staged, not unstaged: unstage a whole change with Cmd+Shift+Y.
 - The log shows at most 3,000 commits, has no search of its own beyond Find, and does not
   compare two commits or start an interactive rebase. The graph is drawn with characters, in

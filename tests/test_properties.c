@@ -1130,6 +1130,25 @@ PROP(conflict_prop_regions_are_well_formed, 300) {
         while (sep > 0 && t.ptr[sep - 1] != '\n') sep--;
         PROP_CHECK(str_starts_with(str_sub(t, sep, t.len), S("=======")));
         PROP_CHECK_EQ(g->open_end, t.ptr[g->whole.end - 1] != '\n');
+        // Each line of the region is named by where it ends: a marker line ends where the
+        // lines it opens start; the last marker is the one theirs end at.
+        for (u32 at = g->whole.start; at < g->whole.end;) {
+            const char *nl = memchr(t.ptr + at, '\n', t.len - at);
+            u32 next = nl ? (u32)(nl - t.ptr) + 1 : (u32)t.len;
+            ConflictMarker want = CONFLICT_MARKER_NONE;
+            if (next == g->ours.start && at == g->whole.start)
+                want = CONFLICT_MARKER_OURS;
+            else if (g->has_base && next == g->base.start && at == g->ours.end)
+                want = CONFLICT_MARKER_BASE;
+            else if (next == g->theirs.start && at == after_ours)
+                want = CONFLICT_MARKER_SEPARATOR;
+            else if (at == g->theirs.end)
+                want = CONFLICT_MARKER_THEIRS;
+            static const char k_marks[] = " <|=>";
+            if (want != CONFLICT_MARKER_NONE) PROP_CHECK_EQ(t.ptr[at], k_marks[want]);
+            PROP_CHECK_EQ(conflict_marker_at(g, at), want);
+            at = next;
+        }
         previous_end = g->whole.end;
     }
     for (u32 at = 0; at <= t.len; at++) {

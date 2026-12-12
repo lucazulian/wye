@@ -63,6 +63,16 @@ typedef enum ConflictPart {
 } ConflictPart;
 ConflictPart conflict_part_at(const ConflictRegion *r, u32 offset, bool *marker);
 
+// The marker line that starts at offset, so that it can be named beside the text.
+typedef enum ConflictMarker {
+    CONFLICT_MARKER_NONE, // no marker line starts there
+    CONFLICT_MARKER_OURS, // <<<<<<<
+    CONFLICT_MARKER_BASE, // |||||||
+    CONFLICT_MARKER_SEPARATOR,
+    CONFLICT_MARKER_THEIRS, // >>>>>>>
+} ConflictMarker;
+ConflictMarker conflict_marker_at(const ConflictRegion *r, u32 offset);
+
 // The index of the region holding offset, or -1. A region holds the offsets from its start to
 // its end; the end too when the region is open-ended (nothing comes after it).
 i32 conflict_index_at(const ConflictRegion *regions, u32 count, u32 offset);

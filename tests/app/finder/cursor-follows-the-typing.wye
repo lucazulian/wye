@@ -1,0 +1,16 @@
+# The cursor of the finder's field stays after the last letter typed, in the interface's
+# font, and moves back over the letters with the arrow keys.
+project basic
+open a.txt
+---
+key cmd-p
+expect picker.cursor end
+text ascasda
+expect picker.cursor end
+text WWWmmm
+expect picker.cursor end
+key left
+expect-not picker.cursor end
+key cmd-right
+expect picker.cursor end
+quit

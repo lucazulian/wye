@@ -357,6 +357,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("picker.header")) {
         NEEDS(app->picker.open, "the picker is closed");
         *out = str_dup(arena, str_from_cstr(app->picker.header));
+    } else if (IS("picker.cursor")) {
+        // Where the field's cursor is drawn: at the end of the text, or how far before it.
+        NEEDS(app->picker.open, "the picker is closed");
+        f32 before = app->picker.field.text_end_x - app->picker.field.cursor_x;
+        *out = fabsf(before) <= 1 ? S("end")
+                                  : str_fmt(arena, "%.0f px before the end", (double)before);
+    } else if (IS("picker.none")) {
+        // The row that says nothing matches: whether it is inside the box, above its padding.
+        NEEDS(app->picker.open, "the picker is closed");
+        RectF row = app->picker.none_row, box = app->picker.rect;
+        *out = row.h <= 0 ? S("none")
+               : row.y >= box.y && row.y + row.h <= box.y + box.h - app->picker.row_h * 0.25f
+                   ? S("inside")
+                   : S("outside");
     } else if (IS("picker.selected")) {
         NEEDS(app->picker.open, "the picker is closed");
         *out = number(arena, app->picker.items.len ? app->picker.selected + 1 : 0);
@@ -578,6 +592,17 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("conflicts")) {
         NEEDS(text_tab, "the active tab holds no text");
         *out = number(arena, conflict_count(app));
+    } else if (IS("conflict.hover")) {
+        *out = str_from_cstr(conflict_hovered(app));
+    } else if (IS("conflict.note")) {
+        NEEDS(rope, "the active tab holds no text");
+        u32 n, count;
+        NEEDS(parse_index(arg, &n), "give a line number, from 1");
+        NEEDS(n <= rope_line_count(rope), "there is no such line");
+        const ConflictRegion *regions = conflicts_of(text_tab->od, &count);
+        Color color;
+        const char *note = conflict_note(regions, count, rope_line_start(rope, n - 1), &color);
+        *out = str_from_cstr(note ? note : "");
     } else if (IS("clipboard")) {
         *out = clipboard_get(arena);
     } else if (IS("remote.cursors")) {
