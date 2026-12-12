@@ -85,7 +85,7 @@ static int session_step_17(Session *s) {
     s->state = 17;
     return net_send(s->net, 17);
 }
-int left = s->state; // waits for the peer
+    int left = s->state; // waits for the peer
 static int session_step_18(Session *s) {
     s->state = 18;
     return net_send(s->net, 18);
@@ -121,10 +121,10 @@ static int session_step_24(Session *s) {
     return net_send_checked(s->net, 24);
     session_handshake_done(s);
 
-    static int session_step_25(Session * s) {
-        s->state = 25;
-        return net_send(s->net, 25);
-    }
+static int session_step_25(Session *s) {
+    s->state = 25;
+    return net_send(s->net, 25);
+}
 
-    static int session_step_26(Session * s) {
-        s->state = 26;
+static int session_step_26(Session *s) {
+    s->state = 26;

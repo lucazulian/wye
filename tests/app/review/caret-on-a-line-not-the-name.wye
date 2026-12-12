@@ -1,0 +1,23 @@
+# The review opens with the cursor on the first line of the first file, below the row of
+# lines folded before the change, never on the file's name.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line 03
+line 04
+line 05
+line 06
+line 07
+line eight
+line 09
+line 10
+>>
+action git-project-diff
+expect cursor 4:1
+expect line 4 line 07
+quit

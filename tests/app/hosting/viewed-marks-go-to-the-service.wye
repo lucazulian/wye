@@ -13,7 +13,10 @@ action review-toggle-reviewed
 expect review.reviewed 2 / 3
 expect hosting.viewed src/collab/session.c,src/collab/net.c
 expect-match file .git/fake-github.log markFileAsViewed.*"path":"src/collab/net.c"
-action review-next-file
+# Marking it moved on to the next file not reviewed, tests/test_collab.c.
+expect review.file tests/test_collab.c
+action review-previous-file
+expect review.file src/collab/session.c
 action review-toggle-reviewed
 expect review.reviewed 1 / 3
 expect hosting.viewed src/collab/net.c

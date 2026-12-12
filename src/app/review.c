@@ -205,6 +205,7 @@ struct Review {
     // hidden lines, comments) are blank in both and drawn once, across them.
     bool split;    // asked for
     bool split_on; // in effect, as last built: the Diff, in a tab wide enough
+    bool built;    // built once: a later build keeps the view where it was
     OpenDoc *l_od; // holds the older side's excerpts; kept alive by the tab's document
     Editor *l_ed;
     EditorView l_view;
@@ -715,6 +716,8 @@ static void free_files(Review *rv) {
 }
 
 static void rebuild(Review *rv);
+static i32 card_at(Review *rv, u32 offset);
+static u32 card_caret(Review *rv, u32 card);
 static void go_to_file(Review *rv, u32 fi);
 
 static void list_apply(Review *rv, ListJob *j) {
@@ -1501,6 +1504,8 @@ static void rebuild(Review *rv) {
     u32 at = 0;
     OpenDoc *was = t ? multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at) : NULL;
     Buffer *was_buf = was ? was->doc->buf : NULL;
+    // A cursor on a file's header, or on a row of it that is not a line, comes back to that file.
+    i32 was_card = t && !was_buf && rv->built ? card_at(rv, sel_head(editor_primary(t->ed))) : -1;
     f64 scroll = t ? t->view.target_y : 0;
     if (rv->composing && rv->c_ed) {
         u32 lines = rope_line_count(buf_text(rv->c_buf));
@@ -1560,17 +1565,24 @@ static void rebuild(Review *rv) {
     }
     if (t) {
         u32 back;
+        // The view stays where it was: moving the cursor back must not scroll to it.
+        bool stay = true;
         if (was_buf && multi_from_source(m, was_buf, at, &back)) {
             editor_set_cursor(t->ed, back);
-            t->view.target_y = t->view.scroll_y = scroll;
+        } else if (was_card >= 0 && (usize)was_card < rv->cards.len) {
+            editor_set_cursor(t->ed, card_caret(rv, (u32)was_card));
         } else if (rv->cards.len) {
-            u32 part = rv->cards.items[0] + 1;
-            bool text = part < rv->parts.len && rv->parts.items[part].row == UINT32_MAX;
-            editor_set_cursor(t->ed, multi_excerpt(m, text ? part : rv->cards.items[0]).start +
-                                         (text ? 0 : 1));
+            editor_set_cursor(t->ed, card_caret(rv, 0));
+            stay = rv->built;
         } else {
             editor_set_cursor(t->ed, 0);
+            stay = rv->built;
         }
+        if (stay) {
+            t->view.target_y = t->view.scroll_y = scroll;
+            t->view.seen_revision = editor_revision(t->ed);
+        }
+        rv->built = true;
     }
     app->dirty = true;
 }
@@ -1618,16 +1630,22 @@ static u32 card_offset(Review *rv, u32 card) {
     return multi_excerpt(rv->od->multi, rv->cards.items[card]).start + 1;
 }
 
+// Where the caret goes on a card: its first line of text, past the rows before it (a fold, a
+// note), never over the name of the file. A card with no text keeps it on the header.
+static u32 card_caret(Review *rv, u32 card) {
+    u32 end = card + 1 < rv->cards.len ? rv->cards.items[card + 1] : (u32)rv->parts.len;
+    for (u32 part = rv->cards.items[card] + 1; part < end && part < rv->parts.len; part++)
+        if (rv->parts.items[part].row == UINT32_MAX)
+            return multi_excerpt(rv->od->multi, part).start;
+    return card_offset(rv, card);
+}
+
 // Puts the cursor on a card and its header at the top of the view.
 static void go_to_card(Review *rv, u32 card) {
     Tab *t = tab_of(rv->app, rv);
     if (!t || card >= rv->cards.len) return;
     u32 header = card_offset(rv, card);
-    // The caret goes on the first line of text, not over the name of the file.
-    u32 part = rv->cards.items[card] + 1, caret = header;
-    if (part < rv->parts.len && rv->parts.items[part].row == UINT32_MAX)
-        caret = multi_excerpt(rv->od->multi, part).start;
-    editor_set_cursor(t->ed, caret);
+    editor_set_cursor(t->ed, card_caret(rv, card));
     DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), header, BIAS_LEFT);
     t->view.target_y = MAX(eview_row_y(&t->view, p.row) - t->view.line_h, 0);
     t->view.seen_revision = editor_revision(t->ed);
@@ -4179,6 +4197,12 @@ bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *erro
         }
         *out = rv->split_on ? str_fmt(arena, "%.*s | %.*s", STR_ARG(side[0]), STR_ARG(side[1]))
                             : side[1];
+    } else if (str_eq(name, S("review.file"))) {
+        // The path of the file the cursor is in, empty off every file.
+        Tab *t = tab_of(app, rv);
+        i32 card = t ? card_at(rv, sel_head(editor_primary(t->ed))) : -1;
+        u32 fi = card >= 0 ? card_file(rv, (u32)card) : UINT32_MAX;
+        *out = fi < rv->files.len ? str_dup(arena, rv->files.items[fi].f.path) : S("");
     } else if (str_eq(name, S("review.reviewed"))) {
         *out = str_fmt(arena, "%u / %zu", files_reviewed(rv), rv->files.len);
     } else if (str_eq(name, S("review.mode"))) {

@@ -1,3 +1,5 @@
+# The review is built again as the project is looked at (git, the files on disk): the view stays
+# where it was scrolled to, and does not jump back to the cursor at the top.
 project lines
 git
 settings { "review": { "layout": "unified" } }
@@ -610,9 +612,9 @@ changed 299
 action git-project-diff
 expect scroll 1
 scroll pane 1 by 0 2000
-dump /tmp/wt/d1.txt
+expect scroll 106
 advance 1000
-dump /tmp/wt/d2.txt
+expect scroll 106
 advance 5000
-dump /tmp/wt/d3.txt
+expect scroll 106
 quit

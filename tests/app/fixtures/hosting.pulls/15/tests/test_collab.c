@@ -213,28 +213,28 @@ TEST(collab_case_53) {
     CHECK_EQ(session_step(53), 53);
     CHECK_EQ(session_handshake(3), 1);
 
-    TEST(collab_case_54) {
-        CHECK_EQ(session_step(54), 54);
-    }
+TEST(collab_case_54) {
+    CHECK_EQ(session_step(54), 54);
+}
 
-    TEST(collab_case_55) {
-        CHECK_EQ(session_step(55), 55);
-    }
+TEST(collab_case_55) {
+    CHECK_EQ(session_step(55), 55);
+}
 
-    TEST(collab_case_56) {
-        CHECK_EQ(session_step(56), 56);
-    }
+TEST(collab_case_56) {
+    CHECK_EQ(session_step(56), 56);
+}
 
-    TEST(collab_case_57) {
-        CHECK_EQ(session_step(57), 57);
-    }
+TEST(collab_case_57) {
+    CHECK_EQ(session_step(57), 57);
+}
 
-    TEST(collab_case_58) {
-        CHECK_EQ(session_step(58), 58);
-    }
+TEST(collab_case_58) {
+    CHECK_EQ(session_step(58), 58);
+}
 
-    TEST(collab_case_59) {
-        CHECK_EQ(session_step(59), 59);
-    }
+TEST(collab_case_59) {
+    CHECK_EQ(session_step(59), 59);
+}
 
-    TEST(collab_case_60) {
+TEST(collab_case_60) {

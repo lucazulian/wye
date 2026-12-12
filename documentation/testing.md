@@ -307,6 +307,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `review.layout` | `unified` or `split`, then what was asked when that differs: `unified (split asked)` |
 | `review.rows` | Display rows of the newer side; in the split layout `OLDER \| NEWER` |
 | `review.row N` | Display row `N`, from 1: the newer side's text, or in the split layout `older \| newer`; empty for a row that is not a line, `~` for a side with no line there |
+| `review.file` | The path of the file the cursor is in, empty off every file |
 | `review.reviewed` | Files read of files listed: `1 / 3` |
 | `review.mode` | `diff` or `guide` |
 | `review.commits` | Commits the newer side has that the older side has not |
