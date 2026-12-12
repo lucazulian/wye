@@ -620,6 +620,8 @@ static void draw_pane_content(App *app, Pane *p) {
     t->view.token_count = t->od->token_count;
     t->view.focused = p == app->active_pane && app->focus == FOCUS_EDITOR;
     t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
+    t->view.pointer_x = app->assist.mouse_x;
+    t->view.pointer_y = app->assist.mouse_y;
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
     predict_draw(app, t);
@@ -995,8 +997,10 @@ static void draw_picker(App *app) {
     bool title_line = !p->tab_count && !anchored;
     f32 tabs_h = p->tab_count ? m.line_height + px(app, 10) + px(app, 8) : 0;
     f32 header_h = p->header[0] ? m.line_height + px(app, 10) : 0;
-    // A list of two lines keeps a row for "no matches", or for what Enter would create.
-    u32 slots = shown || !p->two_lines ? shown : 1;
+    // With nothing to list, a row says so, or shows what Enter would create; it is inside the
+    // box, not over its edge.
+    bool says_none = !p->items.len && has_field && p->kind != PICK_INPUT && p->kind != PICK_SECRET;
+    u32 slots = shown ? shown : p->two_lines || says_none ? 1 : 0;
     f32 h = pad + (title_line ? m.line_height + px(app, 6) : 0) + tabs_h +
             (has_field ? field_h + px(app, 8) : 0) + header_h + (f32)slots * rh + pad;
     f32 w, x, y;
@@ -1044,9 +1048,9 @@ static void draw_picker(App *app) {
             gfx_rect(r, (RectF){MIN(end, box.x + box.w - 4), ty, 2, m.line_height}, g_theme.cursor);
         cy += field_h + px(app, 8);
     } else if (has_field) {
-        field_draw(r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
-                   app->focus == FOCUS_PICKER, title_line ? S("") : str_from_cstr(p->title),
-                   app->now_ns);
+        p->field = field_draw(
+            r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
+            app->focus == FOCUS_PICKER, title_line ? S("") : str_from_cstr(p->title), app->now_ns);
         cy += field_h + px(app, 8);
     }
     if (p->header[0]) {
@@ -1056,6 +1060,7 @@ static void draw_picker(App *app) {
         cy += header_h;
     }
     p->list = (RectF){x, cy, w, (f32)slots * rh};
+    p->none_row = says_none ? (RectF){x, cy, w, rh} : (RectF){0};
     if (p->selected < p->first_visible) p->first_visible = p->selected;
     if (p->selected >= p->first_visible + rows) p->first_visible = p->selected + 1 - rows;
     f32 icon_w = roundf(m.line_height);
@@ -1089,10 +1094,11 @@ static void draw_picker(App *app) {
             draw_text(r, app->ui_fonts, detail, x + w - pad - px(app, 4) - detail_w, baseline,
                       g_theme.dim, x, x + w);
     }
-    if (p->items.len || p->kind == PICK_INPUT || p->kind == PICK_SECRET || !has_field) return;
+    if (!says_none) return;
     if (!p->two_lines) {
         draw_text(r, app->ui_fonts, S("no matches"), x + pad + px(app, 4),
-                  cy - px(app, 4) + m.baseline, g_theme.dim, x, x + w);
+                  cy + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.dim, x,
+                  x + w - pad);
         return;
     }
     // Free text that matches nothing is what Enter, or a click here, makes.
@@ -1394,7 +1400,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
             if (row < p->items.len) {
                 p->selected = row;
                 picker_accept(app);
-            } else if (!p->items.len && p->free_text) {
+            } else if (!p->items.len && p->free_text && p->two_lines) {
                 picker_accept(app); // the row that says what Enter would create
             }
         } else if (!rect_contains(p->rect, x, y)) {

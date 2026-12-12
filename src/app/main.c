@@ -559,6 +559,7 @@ static void handle_event(App *app, const Event *ev) {
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
+        if (conflict_hover(app, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
         tab_drag_move(app, ev->x, ev->y);
         if (app->tree_press) {
@@ -1047,7 +1048,7 @@ static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
         "line",     "colors",    "picker.item", "picker.sub", "picker.detail",
         "tree.row", "tree.name", "folded",      "file",       "exists",
-        "setting",  "binding",   "theme.color", "lens"};
+        "setting",  "binding",   "theme.color", "lens",       "conflict.note"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;

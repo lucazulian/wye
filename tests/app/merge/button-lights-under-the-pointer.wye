@@ -1,0 +1,13 @@
+# The button above a conflict that the pointer is on is the one a click would choose, and
+# none is once the pointer leaves the band.
+project merge
+open ledger.ex
+---
+expect conflict.hover
+hover conflict theirs
+expect conflict.hover theirs
+hover conflict agent
+expect conflict.hover agent
+hover text 1:1
+expect conflict.hover
+quit

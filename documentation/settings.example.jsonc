@@ -430,7 +430,7 @@
             "git_deleted": "#d07277",                   // <- bad
             "conflict_ours": "#a1c18128",               // <- good at 16% opacity
             "conflict_theirs": "#74ade828",             // <- accent at 16% opacity
-            "conflict_base": "#dec18423",               // <- warn at 14% opacity
+            "conflict_base": "#878a9838",               // <- dim at 22% opacity
             "diagnostic_error": "#d07277",              // <- bad
             "diagnostic_warning": "#dec184",            // <- warn
             "diagnostic_info": "#878a98",               // <- dim

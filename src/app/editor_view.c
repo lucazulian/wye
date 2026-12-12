@@ -1070,6 +1070,14 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             styles.end = styles.start;
         }
     }
+    // A conflict's markers are no code: what a server makes of them, or of the sides around
+    // them, would only cover the region with errors until it is solved.
+    if (conflicts) {
+        u32 kept = 0;
+        for (u32 i = 0; i < ndiags; i++)
+            if (!conflict_holds(conflicts, nconflicts, diags[i].start)) diags[kept++] = diags[i];
+        ndiags = kept;
+    }
     gfx_clip(r, &area); // a row half scrolled out must not cover the tab bar
     if (!view->plain)
         gfx_rect(r, (RectF){area.x + view->gutter_w, area.y, MAX(1, roundf(scale)), area.h},
@@ -1202,6 +1210,14 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (lens)
             draw_text(r, fonts, str_from_cstr(lens), col_x(&g, row->width + 4), g.baseline,
                       g_theme.dim, g.clip_l, g.clip_r);
+        // What each marker line of a conflict opens.
+        Color note_color;
+        const char *note = !noted && !lens && row->line_end && row->segment == 0 && conflicts
+                               ? conflict_note(conflicts, nconflicts, row->start, &note_color)
+                               : NULL;
+        if (note)
+            draw_text(r, fonts, str_from_cstr(note), col_x(&g, row->width + 4), g.baseline,
+                      note_color, g.clip_l, g.clip_r);
         if (row->fold_marker) {
             f32 x = col_x(&g, row->width + 1);
             gfx_rect_styled(
@@ -1442,39 +1458,42 @@ void eview_mouse_up(EditorView *view) {
 
 // --- one-line field -----------------------------------------------------------
 
-void field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused, Str placeholder,
-                u64 now_ns) {
+FieldDrawn field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
+                      Str placeholder, u64 now_ns) {
     FontMetrics m = fontset_metrics(fonts);
     gfx_rect_styled(r, box, g_theme.background, 4, 1,
                     focused ? g_theme.cursor : g_theme.panel_border);
     f32 pad = roundf(m.space_width * 0.7f);
-    RowGeometry g = {.x0 = box.x + pad,
-                     .y = roundf(box.y + (box.h - m.line_height) * 0.5f),
-                     .cell_w = m.space_width,
-                     .line_h = m.line_height,
-                     .clip_l = box.x + 2,
-                     .clip_r = box.x + box.w - 2};
-    g.baseline = g.y + m.baseline;
-    RectF clip = {g.clip_l, box.y, g.clip_r - g.clip_l, box.h};
+    f32 y = roundf(box.y + (box.h - m.line_height) * 0.5f);
+    f32 clip_l = box.x + 2, clip_r = box.x + box.w - 2;
+    RectF clip = {clip_l, box.y, clip_r - clip_l, box.h};
     gfx_clip(r, &clip);
     ArenaMark scratch = scratch_begin(NULL);
-    DisplayRow row;
-    if (dmap_row(editor_display(ed), 0, scratch.arena, &row)) {
-        // Keep the cursor in sight in a field narrower than its text.
-        SelRange sel = editor_primary(ed);
-        f32 cursor_px = (f32)col_of(&row, sel_head(sel)) * g.cell_w;
-        f32 room = box.w - 2 * pad;
-        if (cursor_px > room) g.x0 -= cursor_px - room;
-        u32 c0, c1;
-        if (focused && row_span(&row, sel.start, sel.end, &c0, &c1))
-            fill_span(r, &g, c0, c1, g_theme.selection);
-        if (row.count == 0)
-            draw_text(r, fonts, placeholder, g.x0, g.baseline, g_theme.dim, g.clip_l, g.clip_r);
-        draw_row_text(r, fonts, &row, &g, NULL);
-        if (focused && (now_ns / CURSOR_BLINK_NS) % 2 == 0)
-            gfx_rect(r, (RectF){col_x(&g, col_of(&row, sel_head(sel))) - 1, g.y, 2, g.line_h},
-                     g_theme.cursor);
+    // A field is one line in the interface's font, which need not be monospaced: positions are
+    // measured on the text as it is drawn, not counted in cells.
+    Str text = rope_to_str(buf_text(editor_buffer(ed)), scratch.arena);
+    usize nl = str_find_char(text, '\n');
+    if (nl != STR_NPOS) text.len = nl; // only the first line shows, as before
+    SelRange sel = editor_primary(ed);
+    u32 head = MIN(sel_head(sel), (u32)text.len);
+    u32 s0 = MIN(sel.start, (u32)text.len), s1 = MIN(sel.end, (u32)text.len);
+    f32 cursor_px = text_width(fonts, str_sub(text, 0, head));
+    // Keep the cursor in sight in a field narrower than its text.
+    f32 x0 = box.x + pad, room = box.w - 2 * pad;
+    if (cursor_px > room) x0 -= cursor_px - room;
+    if (focused && s1 > s0) {
+        f32 a = MAX(roundf(x0 + text_width(fonts, str_sub(text, 0, s0))), clip_l);
+        f32 b = MIN(roundf(x0 + text_width(fonts, str_sub(text, 0, s1))), clip_r);
+        if (b > a) gfx_rect(r, (RectF){a, y, b - a, m.line_height}, g_theme.selection);
     }
+    if (!text.len)
+        draw_text(r, fonts, placeholder, x0, y + m.baseline, g_theme.dim, clip_l, clip_r);
+    else
+        draw_text(r, fonts, text, x0, y + m.baseline, g_theme.text, clip_l - 64, clip_r);
+    FieldDrawn drawn = {roundf(x0 + cursor_px), roundf(x0 + text_width(fonts, text))};
+    if (focused && (now_ns / CURSOR_BLINK_NS) % 2 == 0)
+        gfx_rect(r, (RectF){drawn.cursor_x - 1, y, 2, m.line_height}, g_theme.cursor);
     scratch_end(scratch);
     gfx_clip(r, NULL);
+    return drawn;
 }

@@ -92,6 +92,28 @@ static void add_button(EditorView *view, RectF rect, u32 conflict, ConflictAct a
         view->buttons[view->button_count++] = (ViewButton){rect, conflict, (u8)act};
 }
 
+// A side's color at full strength, for what names it: its band is the same color, faint.
+static Color solid(Color c) {
+    c.a = 1;
+    return c;
+}
+
+// The color of what a button keeps: the tint of that side, white-ish for both.
+static Color act_color(ConflictAct act) {
+    switch (act) {
+    case CONFLICT_ACT_OURS:
+        return solid(g_theme.conflict_ours);
+    case CONFLICT_ACT_THEIRS:
+        return solid(g_theme.conflict_theirs);
+    case CONFLICT_ACT_BASE:
+        return solid(g_theme.conflict_base);
+    case CONFLICT_ACT_AGENT:
+        return g_theme.accent;
+    default:
+        return solid(g_theme.text);
+    }
+}
+
 void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index, f32 y,
                         f32 scale) {
     u32 n;
@@ -125,23 +147,81 @@ void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index
     labels[count] = S("Resolve with Agent");
     acts[count++] = CONFLICT_ACT_AGENT;
 
-    f32 x = view->text_x, gap = roundf(m.space_width * 1.5f), pad = roundf(m.space_width * 0.6f);
+    // Each button a pill in the color of the lines it keeps, lit under the pointer.
+    f32 pad = roundf(m.space_width * 0.8f), gap = roundf(m.space_width * 0.7f);
     f32 bh = lh - roundf(4 * scale), by = y + roundf((lh - bh) * 0.5f);
+    f32 x = view->text_x + pad;
     for (u32 i = 0; i < count; i++) {
         f32 w = ceilf(text_width(fonts, labels[i]));
         if (acts[i] == CONFLICT_ACT_AGENT) {
-            // Apart from the choices, in a box: it starts a conversation rather than an edit.
-            gfx_rect(r, (RectF){x - roundf(gap * 0.5f), by, one, bh}, g_theme.panel_border);
-            x += roundf(gap * 0.5f);
-            gfx_rect_styled(r, (RectF){x - pad, by, w + 2 * pad, bh},
-                            color_alpha(g_theme.accent, 0.14f), roundf(4 * scale), 0,
-                            g_theme.accent);
+            // Apart from the choices: it starts a conversation rather than an edit.
+            gfx_rect(r, (RectF){x, by, one, bh}, g_theme.panel_border);
+            x += gap + one + pad;
         }
+        RectF pill = {x - pad, by, w + 2 * pad, bh};
+        bool hot = rect_contains(pill, view->pointer_x, view->pointer_y);
+        Color tint = act_color(acts[i]);
+        gfx_rect_styled(r, pill, color_alpha(tint, hot ? 0.38f : 0.16f), roundf(4 * scale), one,
+                        color_alpha(tint, hot ? 0.9f : 0.5f));
         draw_text(r, fonts, labels[i], x, y + m.baseline, g_theme.text, area.x, right);
-        add_button(view, (RectF){x - pad, y, w + 2 * pad, lh}, index, acts[i]);
-        x += w + gap + (acts[i] == CONFLICT_ACT_AGENT ? pad : 0);
+        add_button(view, (RectF){pill.x, y, pill.w, lh}, index, acts[i]);
+        x += w + pad + gap + pad;
     }
     scratch_end(scratch);
+}
+
+const char *conflict_note(const ConflictRegion *regions, u32 count, u32 offset, Color *color) {
+    i32 i = conflict_index_at(regions, count, offset);
+    if (i < 0) return NULL;
+    switch (conflict_marker_at(&regions[i], offset)) {
+    case CONFLICT_MARKER_OURS:
+        *color = solid(g_theme.conflict_ours);
+        return "current change (ours)";
+    case CONFLICT_MARKER_BASE:
+        *color = solid(g_theme.conflict_base);
+        return "common ancestor (base)";
+    case CONFLICT_MARKER_SEPARATOR:
+        *color = solid(g_theme.conflict_theirs);
+        return "incoming change (theirs)";
+    default:
+        return NULL;
+    }
+}
+
+bool conflict_holds(const ConflictRegion *regions, u32 count, u32 offset) {
+    return conflict_index_at(regions, count, offset) >= 0;
+}
+
+// The text tab of the pane under a point, when it has buttons drawn.
+static Tab *tab_under(App *app, f32 x, f32 y) {
+    Pane *p = app_pane_at(app, x, y);
+    Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
+    return t && t->kind == TAB_TEXT && t->view.button_count ? t : NULL;
+}
+
+// The button under a point, or NULL; the rest of a band is no button.
+static const ViewButton *button_at(Tab *t, f32 x, f32 y) {
+    if (!t || !rect_contains(t->view.area, x, y)) return NULL;
+    for (u32 i = 0; i < t->view.button_count; i++) {
+        const ViewButton *b = &t->view.buttons[i];
+        if (b->act != CONFLICT_ACT_NONE && rect_contains(b->rect, x, y)) return b;
+    }
+    return NULL;
+}
+
+bool conflict_hover(App *app, f32 x, f32 y) {
+    const ViewButton *b = button_at(tab_under(app, x, y), x, y);
+    RectF hot = b ? b->rect : (RectF){0};
+    if (!memcmp(&hot, &app->conflict_hot, sizeof hot)) return false;
+    app->conflict_hot = hot;
+    return true;
+}
+
+const char *conflict_hovered(App *app) {
+    static const char *const names[] = {"ours", "theirs", "both", "base", "agent"};
+    f32 x = app->assist.mouse_x, y = app->assist.mouse_y;
+    const ViewButton *b = button_at(tab_under(app, x, y), x, y);
+    return b && b->act < ARRAY_LEN(names) ? names[b->act] : "";
 }
 
 // The text tab whose conflicts the commands act on: a file's own view.
