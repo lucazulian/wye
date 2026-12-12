@@ -48,6 +48,9 @@ typedef struct ThreadRecord {
     char branch[160];     // the branch of its worktree
     char base[160];       // what that branch started from
     char mode[16];        // its permission mode (see ai/command.h); empty for the default
+    char review[256];     // the review it talks about (its base, as review_base_spec writes
+                          // it); empty for a thread about nothing in particular
+    char proposals[1024]; // what became of the comments it proposed: "1:accepted,3:dismissed"
     i64 created, updated; // seconds since 1970
     bool archived;        // closed: listed, not shown as a tab
     bool unseen;          // finished or failed since the person last looked

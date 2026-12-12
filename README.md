@@ -41,7 +41,7 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
-  against any base with comments, a debugger (Debug Adapter Protocol), PostgreSQL data sources
+  against any base with comments, which the agent explains and reviews with you, a debugger (Debug Adapter Protocol), PostgreSQL data sources
   (a Database panel, table grids whose cells can be changed and submitted, SQL consoles), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
   Compose project, with their links, stats, logs, shells and actions.
@@ -75,6 +75,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
+| Review with the agent | [Review with the agent](documentation/review-agent.md) | built; checked with a scripted model, not yet with a real one |
 | Pull requests | [Pull requests](documentation/hosting.md) | built; checked with a scripted GitHub (REST and GraphQL), not yet against GitHub itself |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |

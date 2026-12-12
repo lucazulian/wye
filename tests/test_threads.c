@@ -41,6 +41,8 @@ static void sample(ThreadRecord *r) {
     snprintf(r->worktree, sizeof r->worktree, "/data/worktrees/1/fix-the-parser");
     snprintf(r->branch, sizeof r->branch, "wye/fix-the-parser");
     snprintf(r->mode, sizeof r->mode, "ask");
+    snprintf(r->review, sizeof r->review, "main");
+    snprintf(r->proposals, sizeof r->proposals, "1:accepted,2:dismissed");
     r->created = 1700000000;
     r->updated = 1700000100;
     r->unseen = true;
@@ -79,6 +81,8 @@ TEST(threads_round_trip) {
     CHECK_STR(str_from_cstr(back.branch), S("wye/fix-the-parser"));
     CHECK_STR(str_from_cstr(back.worktree), S("/data/worktrees/1/fix-the-parser"));
     CHECK_STR(str_from_cstr(back.mode), S("ask"));
+    CHECK_STR(str_from_cstr(back.review), S("main"));
+    CHECK_STR(str_from_cstr(back.proposals), S("1:accepted,2:dismissed"));
     CHECK_EQ(back.updated, 1700000100);
     CHECK(back.unseen && back.shown && !back.archived);
     CHECK_EQ(back.order, 2);

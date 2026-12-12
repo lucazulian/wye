@@ -127,7 +127,7 @@ wait for real time.
 
 After every command the test settles: it draws frames until nothing is pending, that is no frame
 to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
-file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at. The editor has 3000 frames and 20
+file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository). The editor has 3000 frames and 20
 seconds of real time to become idle; one that never does fails the test. `nosettle` before a
 command skips this once, to check a state in between. `settle` settles explicitly.
 
@@ -217,6 +217,7 @@ values.
 | `agent.draft` | What is typed in the thread's message box |
 | `agent.attached` | The names of what is attached to the next message, comma separated |
 | `agent.last` | The agent's last answer |
+| `agent.shown` | The last answer as the panel lays it out: in a thread about a review, its proposals as cards (Markdown with `wye-proposal:` links) |
 | `agent.transcript` | The whole conversation, as Copy Thread writes it |
 | `agent.queued` | Number of messages waiting |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
@@ -261,6 +262,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the project's repository with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
+| `hints` | `on` while the shortcut hints are shown, else `off` |
+| `hints.shown` | The badges drawn in the last frame, one per line: the action, then its keys |
 | `theme` | Name of the theme in use |
 | `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
@@ -309,6 +312,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `review.commits` | Commits the newer side has that the older side has not |
 | `review.comments` | Comments not resolved, the hosting service's threads included |
 | `review.threads` | Every comment and thread, resolved or not |
+| `review.proposals` | The agent's proposals waiting under their lines, one per line: `path:LINE N`, with ` (old)` before ` N` on removed lines |
 | `review.thread N` | Thread `N`, from 1: `path:LINE author: text \| author: reply`, `(old)` after the line for one on removed lines, then `[resolved]` and `[service]` (a thread of the hosting service) when they apply |
 | `review.state` | `listing`, `ready` or `error` |
 | `hosting.state` | `off` (`git.hosting` is `"none"`), `asking` while a request is out, else `idle` |
@@ -344,7 +348,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
-| `review PART` | A part of the review's bar: `branch`, `base`, `guide`, `diff`, `files`, `comments`, `unified`, `split`, `checks` and `submit` (of a pull request), and the columns `older-side` and `newer-side` of the split layout |
+| `review PART` | A part of the review's bar: `branch`, `base`, `guide`, `diff`, `files`, `comments`, `unified`, `split`, `checks` and `submit` (of a pull request), `explain` and `agent` (the agent's buttons), `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written), the columns `older-side` and `newer-side` of the split layout, and the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

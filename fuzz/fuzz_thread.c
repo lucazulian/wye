@@ -25,6 +25,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         ThreadRecord back;
         ASSERT(thread_decode((Str){(const char *)out.items, out.len}, &back, arena, &why));
         ASSERT(!strcmp(back.id, r.id) && !strcmp(back.name, r.name));
+        ASSERT(!strcmp(back.review, r.review) && !strcmp(back.proposals, r.proposals));
         ASSERT(same_notes(&back.transcript, &r.transcript));
         ASSERT(back.conversation.messages.len == r.conversation.messages.len);
         ASSERT(back.queue.items.len == r.queue.items.len);

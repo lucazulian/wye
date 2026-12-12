@@ -72,6 +72,10 @@ from `topic` into `main` shows. Changes made on `main` since then are not in it.
 has to be checked out. Both sides are revisions, so the review is read-only. The bar shows
 `topic ← main (merge base 1a2b3c4)`.
 
+With `git.hosting` set, a branch that has an open pull request gets its threads, checks and
+Submit Review in this review too (see
+[A branch with a pull request](hosting.md#a-branch-with-a-pull-request)).
+
 Some choices need the other side to follow:
 
 - Choosing a branch for the newer side while the older side is the last commit, the index, or
@@ -121,6 +125,10 @@ The second row has:
   was made.
 - **Comments N**, at the right: the number of unresolved comments. A click goes to the next
   comment.
+- **Explain** and **Ask Agent**, left of Comments while the agent is on: the agent explains the
+  lines selected (or the file, or the whole change), or its thread about the review is shown.
+  See [Review with the agent](review-agent.md). The box of a comment being written has
+  Explain (or Ask Agent once something is written) and Review, about its lines.
 - **#N · checks** and **Submit Review**, for a pull request opened with Git > Pull Requests…:
   what its checks say, which a click lists, and the button that sends the review to the
   hosting service. See [Pull requests](hosting.md).
@@ -188,7 +196,8 @@ In the split layout:
   typing, selections and find. The left column is for reading: it scrolls with the right one,
   and has no cursor of its own.
 - A `+` appears in the gutter of the left column too. On a removed line it starts a comment on
-  that line as it was. With the keyboard, F7 also stops on the blank rows beside lines that were
+  that line as it was; dragged over several lines, on those lines as they were. With the
+  keyboard, F7 also stops on the blank rows beside lines that were
   only removed, and `c` there comments on the removed line.
 - Lines are not wrapped, whatever `soft_wrap` says: a wrapped line would put the two sides out
   of step.
@@ -225,9 +234,16 @@ Saving, committing, or a file changing on disk lists the files again.
 ### Comments
 
 Hover over the gutter of a line and a `+` appears. Clicking it starts a comment on that line.
-Comment on These Lines, Alt+Cmd+M, or `c` on a header or blank row comments on the cursor's line
-or the selected lines. You can comment on added, unchanged or removed lines. A comment on removed
-lines is about the old revision.
+Dragging it up or down selects the lines it passes over, and the comment on all of them starts
+when you let go. Comment on These Lines, Alt+Cmd+M, or `c` on a header or blank row comments on
+the cursor's line or the selected lines. You can comment on added, unchanged or removed lines. A
+comment on removed lines is about the old revision.
+
+A comment is on the lines of one side. When the lines it covers start or end on a removed line:
+
+- with only removed and unchanged lines, it is on the old revision's lines, as they were;
+- with added lines too, it is on the new side's lines inside the selection. Removed lines at its
+  ends are left out.
 
 The comment box opens under the lines:
 
@@ -258,6 +274,8 @@ under "Comments on lines this review no longer shows:".
   a Markdown checklist. Each item gives the file and lines, the author, the text and the replies.
   Resolved comments are checked. The list opens in a tab named `Review Comments.md` and is also
   copied to the clipboard.
+- **The agent** explains the change or the lines selected, and proposes comments you accept,
+  discuss or dismiss: see [Review with the agent](review-agent.md).
 - **Git > Send Review Comments to Agent** attaches the unresolved comments, in the same form, to
   the agent's next message. It also opens the agent panel. See [ai-agent.md](ai-agent.md).
 
@@ -298,7 +316,9 @@ makes it again.
 In Diff, the column at the left lists the files under their folders. Each file shows its count
 of unresolved comments, `+N -M`, and a checkbox. At the top are "N / M reviewed" and a field for
 filtering. The filter keeps the files whose path contains the text, ignoring case. A click on a
-file goes to its card. A click on its checkbox marks it.
+file goes to its card. A click on its checkbox marks it. A name too long for the column ends with
+`…`; the card shows it whole. The list has a scroll bar, shown as `scrollbar.show` says (see
+[settings.md](settings.md)).
 
 `review-focus-files` puts the keyboard in the filter field:
 
@@ -504,4 +524,7 @@ comments are neither shown nor started. Any comments already saved stay saved.
   which (`tests/app/review/split-layout-lines-up.wye`) and by looking at a screenshot; no test
   compares images.
 - The Files column does not list comments.
+- A comment is on one side: lines selected from a removed line into added ones leave the
+  removed lines out (see [Comments](#comments)). A drag along the gutter that ends on a header,
+  a comment or a row of hidden lines starts no comment.
 - The model's guide is only as good as its answer. Check its steps against the changes.

@@ -17,7 +17,8 @@ Keys are written for macOS. On Linux, Cmd is Control.
 
 Every thread is written to a file of its own as it changes: its conversation, its name, the
 draft in its message box, the messages waiting in its queue, its permission mode, its worktree,
-and for an external agent the session it opened. A thread at work is written at most every two
+for an external agent the session it opened, and for a thread about a review the review's base
+and what became of the agent's proposals ([Review with the agent](review-agent.md)). A thread at work is written at most every two
 seconds, and every thread when the project is closed. The files are under the configuration
 folder, in `threads/<a hash of the project's folder>/`.
 

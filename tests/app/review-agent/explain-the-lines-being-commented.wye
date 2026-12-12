@@ -1,0 +1,50 @@
+# The box of a comment being written on lines has the agent's buttons after Cancel, about those
+# lines: Explain while nothing is written, Ask Agent once something is (what is written is the
+# question), and Review. Each closes the box without adding a comment.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+click text 4:1
+key shift-down
+key shift-down
+action review-comment
+expect-visible review comment-explain
+expect-hidden review comment-ask
+expect-visible review comment-review
+click review comment-explain
+expect agent.last Explained: a.txt:2-3 (removed lines, as they were)
+expect review.comments 0
+expect-hidden review comment-review
+# Ask Agent: what is written is the question.
+click text 6:1
+action review-comment
+text why spell it out?
+expect-hidden review comment-explain
+click review comment-ask
+expect agent.last Answered: why spell it out?
+expect-match agent.transcript About a\.txt:3: why spell it out\?
+expect review.comments 0
+# Review: a review of those lines only, its comments as proposals.
+click text 6:1
+action review-comment
+click review comment-review
+expect-match agent.last ^Reviewed: a\.txt:3\n
+expect-match review.proposals a\.txt:3 1
+expect agent.threads 1
+quit

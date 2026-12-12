@@ -70,7 +70,7 @@ typedef struct GitJob {
     GitResult result;
     void (*after)(App *app, struct GitJob *job);
     bool always; // after is called when git failed too: it may have changed files all the same
-    char *path; // what it is about: a document's absolute path
+    char *path;  // what it is about: a document's absolute path
     Str rel;
     Str expected; // what the index has to hold for a change to fit
 } GitJob;
@@ -1898,12 +1898,8 @@ static void open_log(App *app) {
     }
     GitJob *j = job_new(app);
     // Full names tell a branch from a remote one, whatever their names.
-    const char *const args[] = {"log",
-                                "--topo-order",
-                                "--decorate=full",
-                                "-n",
-                                LOG_MAX_COMMITS,
-                                "--format=" GIT_LOG_FORMAT,
+    const char *const args[] = {"log", "--topo-order",  "--decorate=full",
+                                "-n",  LOG_MAX_COMMITS, "--format=" GIT_LOG_FORMAT,
                                 NULL};
     const char *const revisions[] = {"--branches", "--remotes", "--tags", "HEAD", NULL};
     const char **cmd = j->commands[0];

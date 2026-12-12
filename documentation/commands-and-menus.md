@@ -42,6 +42,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
 | `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
+| `review-proposal-VERB:N` | What to do with proposal `N` of the agent's thread about the review open: `accept`, `summary`, `discuss`, `dismiss`, `restore`, `copy`. See [Review with the agent](review-agent.md) |
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
 | `container-select:NAME` | Selects the container `NAME` (or id) in the Containers tab and brings it into view. See [Containers](containers.md) |
@@ -226,6 +227,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
+| Shortcut Hints | `toggle-shortcut-hints` | `ctrl-cmd-/` |
 | Performance | `toggle-performance` |  |
 | Telemetry | `toggle-telemetry` |  |
 | Terminal Panel | `toggle-terminal` | `` ctrl-` `` |
@@ -331,6 +333,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Next Unreviewed File | `review-next-unreviewed` |  |
 | Export Review Comments | `review-export-comments` |  |
 | Send Review Comments to Agent | `review-send-comments` |  |
+| Talk with Agent About Review | `review-agent` |  |
+| Ask Agent for a Review | `review-agent-review` |  |
+| Ask Agent to Explain the Change | `review-agent-explain` |  |
 | Fetch | `git-fetch` |  |
 | Pull | `git-pull` |  |
 | Pull with Rebase | `git-pull-rebase` |  |
@@ -387,6 +392,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
+| Talk About Review | `review-agent` |  |
+| Ask for a Review | `review-agent-review` |  |
+| Explain the Change | `review-agent-explain` |  |
 | Review Agent Changes | `agent-review-changes` |  |
 | Accept All Changes | `agent-accept-all` |  |
 | Reject All Changes | `agent-reject-all` |  |
@@ -486,7 +494,7 @@ commands are about what was clicked.
 | The log of a check | Open File of Log Line, Run Check Again…, Checks…, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
-| A review | Comment on These Lines, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
@@ -936,6 +944,12 @@ is where the action is in the menu bar, when it is there.
 | `reverse-lines` |  | Edit > Lines > Reverse Lines | Reverses the order of the selected lines |
 | `review-choose-base` |  | Git > Compare with Another Branch… | Changes what the review compares with, keeping the branch |
 | `review-choose-branch` |  | Git > Review Another Branch… | Changes the branch reviewed, keeping what it is compared with |
+| `review-accept-proposal` |  | review context menu: Accept Proposal | Makes the agent's proposal the cursor is on a comment |
+| `review-agent` |  | Git > Talk with Agent About Review, Agent > Talk About Review | Opens the agent's thread about the review open, made when there is none |
+| `review-agent-explain` |  | Git > Ask Agent to Explain the Change, Agent > Explain the Change | Asks the agent to explain the change, file by file |
+| `review-agent-review` |  | Git > Ask Agent for a Review, Agent > Ask for a Review | Asks the agent for a review: comments proposed on their lines and a summary |
+| `review-agent-review-selection` |  | review context menu: Review with Agent | Asks the agent to review the lines selected in the review, a file, or the whole change |
+| `review-ask` | `alt-cmd-q` | review context menu: Ask Agent About This | Attaches the lines selected in the review to the agent's next message |
 | `review-collapse-all` |  |  | Folds every file of the review |
 | `review-comment` | `alt-cmd-m` |  | Comments on the selected lines |
 | `review-comment-cancel` | `escape` |  | Drops the comment being written |
@@ -945,8 +959,11 @@ is where the action is in the menu bar, when it is there.
 | `review-comment-save` | `cmd-enter` |  | Saves the comment being written |
 | `review-compare` |  | Git > Compare Branches | Reviews one branch against another (asks for both) |
 | `review-copy-path` |  |  | Copies the path of the file under the cursor |
+| `review-discuss-proposal` |  | review context menu: Discuss Proposal | Attaches the agent's proposal the cursor is on to the next message |
+| `review-dismiss-proposal` |  | review context menu: Dismiss Proposal | Takes away the agent's proposal the cursor is on |
 | `review-diff` |  |  | Shows the review as a diff |
 | `review-expand-all` |  |  | Unfolds every file of the review |
+| `review-explain` | `alt-cmd-e` | review context menu: Explain with Agent | Asks the agent to explain the lines selected in the review, a file, or the whole change |
 | `review-export-comments` |  | Git > Export Review Comments | Exports the review's comments |
 | `review-file-history` |  |  | Shows the history of the file under the cursor |
 | `review-preview-file` |  |  | Shows the file under the cursor rendered (Markdown, a picture, an SVG, a PDF), on the side the cursor is on |
@@ -1044,6 +1061,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-inlay-hints` |  | View > Toggle Inlay Hints | Shows or hides inlay hints |
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
+| `toggle-shortcut-hints` | `ctrl-cmd-/` | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-spell-check` |  | Edit > Spelling > Check Spelling | Turns spell checking on or off for this run |

@@ -25,7 +25,7 @@ struct Window {
     SDL_Cursor *cursors[MOUSE_CURSOR_COUNT]; // made when first asked for
     MouseCursor cursor;
     bool hidden;
-    SDL_AudioStream *audio; // the microphone, while voice input records
+    SDL_AudioStream *audio;   // the microphone, while voice input records
     WindowRedraw live_redraw; // see window_set_live_redraw
     void *live_redraw_user;
     bool in_live_redraw;

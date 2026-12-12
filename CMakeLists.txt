@@ -603,7 +603,7 @@ target_link_libraries(wye_net PUBLIC wye_os)
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c
-  src/ai/rules.c src/ai/thread_file.c)
+  src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader.
@@ -723,7 +723,7 @@ add_executable(wye_tests
   tests/test_review.c
   tests/test_dap.c
   tests/test_net.c
-  tests/test_ai.c tests/test_threads.c
+  tests/test_ai.c tests/test_threads.c tests/test_proposal.c
   tests/test_ext.c tests/test_registry.c
   tests/test_predict.c
   tests/test_telemetry.c
@@ -772,7 +772,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting)
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -892,7 +892,7 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c
                  src/app/agent.c

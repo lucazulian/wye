@@ -93,6 +93,8 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
     put_field(&w, "branch", r->branch);
     put_field(&w, "base", r->base);
     put_field(&w, "mode", r->mode);
+    if (r->review[0]) put_field(&w, "review", r->review);
+    if (r->proposals[0]) put_field(&w, "proposals", r->proposals);
     json_key(&w, "created");
     json_write_int(&w, r->created);
     json_key(&w, "updated");
@@ -339,6 +341,8 @@ bool thread_decode(Str json, ThreadRecord *out, Arena *arena, Str *error) {
     field(&rd, root, "branch", out->branch, sizeof out->branch, false);
     field(&rd, root, "base", out->base, sizeof out->base, false);
     field(&rd, root, "mode", out->mode, sizeof out->mode, false);
+    field(&rd, root, "review", out->review, sizeof out->review, false);
+    field(&rd, root, "proposals", out->proposals, sizeof out->proposals, false);
     out->created = number(root, "created");
     out->updated = number(root, "updated");
     out->archived = json_bool(json_get(root, "archived"), false);

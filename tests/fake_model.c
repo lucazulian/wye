@@ -369,6 +369,69 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         message_start(&b);
         text_block(&b, &index, has(said, "no completion") ? "" : " + 42;");
         message_end(&b, "end_turn");
+    } else if (has(said, "About proposal 1,")) {
+        // A proposal of the review below, written again.
+        message_start(&b);
+        text_block(&b, &index,
+                   "Shorter, then:\n\n<wye-comment path=\"a.txt\" line=\"3\" id=\"1\">\n"
+                   "Spell it as the others: line 03.\n</wye-comment>");
+        message_end(&b, "end_turn");
+    } else if (has(said, "what were you told")) {
+        // What the first message of a thread about a review carried.
+        message_start(&b);
+        text_block(&b, &index,
+                   str_cstr(scratch.arena,
+                            str_fmt(scratch.arena, "brief=%s pull=%s description=%s diff=%s",
+                                    has(said, "<wye-comment") ? "yes" : "no",
+                                    has(said, "reviewing a pull request") ? "yes" : "no",
+                                    has(said, "Its description:") ? "yes" : "no",
+                                    has(said, "```diff") ? "yes" : "no")));
+        message_end(&b, "end_turn");
+    } else if (has(said, "Review this part of the change: ")) {
+        // A review of lines, a file or the change: says where, and proposes on a.txt's line 3.
+        usize at = str_find(said, S("change: ")) + 8;
+        usize nl = str_find(str_sub(said, at, said.len), S("\n"));
+        Str where = str_sub(said, at, nl == STR_NPOS ? said.len : at + nl);
+        message_start(&b);
+        text_block(&b, &index,
+                   str_cstr(scratch.arena, str_fmt(scratch.arena,
+                                                   "Reviewed: %.*s\n\n<wye-comment path=\"a.txt\" "
+                                                   "line=\"3\">\nSay why.\n</wye-comment>",
+                                                   STR_ARG(where))));
+        message_end(&b, "end_turn");
+    } else if (has(said, "\nThe person asks: ") && has(said, "About a.txt")) {
+        // A question about lines: says it back, the last question of the message.
+        Str q = said;
+        for (usize at; (at = str_find(q, S("\nThe person asks: "))) != STR_NPOS;)
+            q = str_sub(q, at + 18, q.len);
+        message_start(&b);
+        text_block(&b, &index,
+                   str_cstr(scratch.arena, str_fmt(scratch.arena, "Answered: %.*s", STR_ARG(q))));
+        message_end(&b, "end_turn");
+    } else if (has(said, "Review these changes")) {
+        // Of the review of the fixture "lines" with a.txt's third line changed.
+        message_start(&b);
+        text_block(&b, &index,
+                   "One thing.\n\n<wye-comment path=\"a.txt\" line=\"3\">\nWhy is three "
+                   "spelled out, when the other lines are numbers?\n</wye-comment>\n\n"
+                   "<wye-comment path=\"a.txt\" line=\"3\" side=\"left\">\nThe old line "
+                   "was fine.\n</wye-comment>\n\n<wye-summary>\nOne question about a.txt."
+                   "\n</wye-summary>");
+        message_end(&b, "end_turn");
+    } else if (has(said, "Explain what this part of the change does: ")) {
+        // Says back where it was asked about.
+        usize at = str_find(said, S("does: ")) + 6;
+        usize nl = str_find(str_sub(said, at, said.len), S("\n"));
+        Str where = str_sub(said, at, nl == STR_NPOS ? said.len : at + nl);
+        message_start(&b);
+        text_block(&b, &index,
+                   (const char *)str_cstr(
+                       scratch.arena, str_fmt(scratch.arena, "Explained: %.*s", STR_ARG(where))));
+        message_end(&b, "end_turn");
+    } else if (has(said, "Explain what these changes do")) {
+        message_start(&b);
+        text_block(&b, &index, "Explained: the whole change.");
+        message_end(&b, "end_turn");
     } else if (has(said, "Staged changes:")) {
         // A commit message, in a fence the editor has to take off.
         message_start(&b);

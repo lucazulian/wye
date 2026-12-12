@@ -1,0 +1,16 @@
+# View > Shortcut Hints shows, over each button whose action has a key, that key; choosing it
+# again hides them.
+project lines
+git
+open a.txt
+---
+expect hints off
+menu View > Shortcut Hints
+expect hints on
+expect-match status shortcut hints shown
+expect-match hints.shown (^|\n)agent-panel ⇧⌘A(\n|$)
+expect-match hints.shown (^|\n)toggle-sidebar ⌘B(\n|$)
+key ctrl-cmd-/
+expect hints off
+expect hints.shown 
+quit

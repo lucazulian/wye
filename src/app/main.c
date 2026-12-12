@@ -276,7 +276,9 @@ static void draw_frame(App *app) {
     }
     u32 generation = fontset_atlas_generation(app->fonts);
     gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
+    hints_begin(app);
     panels_draw(app);
+    hints_draw(app);
     keycast_draw(app);
     Tab *tab = app_active_tab(app);
     if (tab && app->focus == FOCUS_EDITOR)
@@ -639,6 +641,7 @@ static void handle_event(App *app, const Event *ev) {
         if (app->drag_tab) {
             Tab *released = app->drag_tab;
             eview_mouse_up(&released->view);
+            if (released->kind == TAB_TEXT) review_mouse_up(app, released);
             // Last: following a link of a preview may close the tab.
             app->drag_tab = NULL;
             if (released->kind == TAB_GRID)
@@ -887,6 +890,9 @@ static const char *app_pending(App *app, bool animating) {
     if (app->scanning || app->rescan_wanted) return "a scan of the project";
     if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
     if (app->pending_project) return "a project to open";
+    // Whether the project is a repository is known from the first git status: a test that asks
+    // git something right away would otherwise race it.
+    if (!app->no_project && !app->git.checked) return "a first look at git";
     // A turn of the agent ends by itself (a test talks to the scripted model); one that asks
     // waits for the test to answer.
     if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";

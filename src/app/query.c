@@ -528,6 +528,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             return true;
         }
         NEEDS(false, "no such setting is known to the tests");
+    } else if (IS("hints")) {
+        *out = app->hints.on ? S("on") : S("off");
+    } else if (IS("hints.shown")) {
+        // A badge per line, as of the last frame: the action, then its keys.
+        *out = str_dup(arena, str_from_cstr(app->hints.shown));
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
     } else if (IS("theme.color")) {

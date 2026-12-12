@@ -40,11 +40,17 @@ struct Hosting {
     // The pull request under review.
     u32 number;
     char spec[256];
+    // The review was opened as a branch, not from the list: what is sent from it is checked
+    // first against the pull request's commits.
+    bool linked;
     char title[200];
     char head_ref[200];
+    char base_ref[200];
     char head_sha[80];
     char node[160];
     char checks_text[96];
+    char *body;             // its description, NULL when not known
+    char *summary;          // what Submit Review proposes as its summary, NULL for nothing
     Array(KnownFile) files; // as the service has them
     Array(KnownThread) threads;
     u32 outdated; // threads on lines that are gone
@@ -66,6 +72,7 @@ struct Hosting {
 typedef enum JobKind {
     JOB_PULLS,
     JOB_OPEN,
+    JOB_FIND,
     JOB_REFRESH,
     JOB_SET_VIEWED,
     JOB_REPLY,
@@ -92,6 +99,13 @@ typedef struct HostJob {
     HostReview review;
     u64 *sent;
     u32 sent_count;
+    // JOB_FIND: the branch reviewed and what it is compared with. JOB_SUBMIT of a review
+    // opened as a branch: its spec, the files commented on, and whether a comment is on
+    // removed lines.
+    Str branch, older, review_spec;
+    bool check_link, old_lines;
+    Str *paths;
+    u32 path_count;
     // What came.
     bool ok;
     Str error, note;
@@ -204,44 +218,130 @@ static void load_details(HostJob *j, const HostClient *c) {
 
 // The commits of a pull request, here: its head as the service names it when the repository
 // has it, else fetched from the remote's refs/pull/N/head. Then what it is compared with.
-static bool open_work(HostJob *j, const HostClient *c) {
-    if (!hosting_fetch_pull(j->arena, c, j->number, &j->pull, &j->error)) return false;
-    Str head = S("");
-    if (is_hex(j->pull.head_sha))
-        rev_parse(j,
-                  str_cstr(j->arena, str_fmt(j->arena, "%.*s^{commit}", STR_ARG(j->pull.head_sha))),
-                  &head);
-    if (!head.len) {
-        const char *ref = str_cstr(j->arena, str_fmt(j->arena, "refs/pull/%u/head", j->number));
-        GitResult r = git_run(j->arena, j->dir,
-                              (const char *const[]){"fetch", "--quiet", "origin", ref, NULL});
-        if (r.code != 0 || !rev_parse(j, "FETCH_HEAD^{commit}", &head)) {
-            Str why = str_trim(r.err);
-            why = str_sub(why, 0, MIN(str_find_char(why, '\n'), why.len));
-            j->error = str_fmt(j->arena, "the commits of #%u cannot be fetched: %.*s", j->number,
-                               (int)MIN(why.len, 160), why.ptr);
-            return false;
-        }
-    }
-    if (!is_branch(j->pull.base_ref)) {
+// The commit a pull request is at, here: as the service names it when the repository has it,
+// else fetched from the remote's refs/pull/N/head.
+static bool pull_head(HostJob *j, u32 number, Str sha, Str *head) {
+    *head = S("");
+    if (is_hex(sha))
+        rev_parse(j, str_cstr(j->arena, str_fmt(j->arena, "%.*s^{commit}", STR_ARG(sha))), head);
+    if (head->len) return true;
+    const char *ref = str_cstr(j->arena, str_fmt(j->arena, "refs/pull/%u/head", number));
+    GitResult r =
+        git_run(j->arena, j->dir, (const char *const[]){"fetch", "--quiet", "origin", ref, NULL});
+    if (r.code == 0 && rev_parse(j, "FETCH_HEAD^{commit}", head)) return true;
+    Str why = str_trim(r.err);
+    why = str_sub(why, 0, MIN(str_find_char(why, '\n'), why.len));
+    j->error = str_fmt(j->arena, "the commits of #%u cannot be fetched: %.*s", number,
+                       (int)MIN(why.len, 160), why.ptr);
+    return false;
+}
+
+// The base branch of a pull request as a ref here: origin's, else a local one.
+static bool pull_base(HostJob *j, Str base_ref, Str *out) {
+    if (!is_branch(base_ref)) {
         j->error = S("the service names a base branch that is not one");
         return false;
     }
-    const char *remote = str_cstr(
-        j->arena, str_fmt(j->arena, "refs/remotes/origin/%.*s", STR_ARG(j->pull.base_ref)));
-    const char *local =
-        str_cstr(j->arena, str_fmt(j->arena, "refs/heads/%.*s", STR_ARG(j->pull.base_ref)));
-    if (rev_parse(j, remote, NULL)) {
-        j->spec = str_fmt(j->arena, "origin/%.*s...%.*s", STR_ARG(j->pull.base_ref), STR_ARG(head));
-    } else if (rev_parse(j, local, NULL)) {
-        j->spec = str_fmt(j->arena, "%.*s...%.*s", STR_ARG(j->pull.base_ref), STR_ARG(head));
-    } else {
-        j->error = str_fmt(j->arena, "the base branch %.*s is not here: fetch it first",
-                           STR_ARG(j->pull.base_ref));
-        return false;
+    Str remote = str_fmt(j->arena, "origin/%.*s", STR_ARG(base_ref));
+    if (rev_parse(j, str_cstr(j->arena, str_fmt(j->arena, "refs/remotes/%.*s", STR_ARG(remote))),
+                  NULL)) {
+        *out = remote;
+        return true;
     }
+    if (rev_parse(j, str_cstr(j->arena, str_fmt(j->arena, "refs/heads/%.*s", STR_ARG(base_ref))),
+                  NULL)) {
+        *out = base_ref;
+        return true;
+    }
+    j->error =
+        str_fmt(j->arena, "the base branch %.*s is not here: fetch it first", STR_ARG(base_ref));
+    return false;
+}
+
+static bool open_work(HostJob *j, const HostClient *c) {
+    if (!hosting_fetch_pull(j->arena, c, j->number, &j->pull, &j->error)) return false;
+    Str head;
+    if (!pull_head(j, j->number, j->pull.head_sha, &head)) return false;
+    Str base;
+    if (!pull_base(j, j->pull.base_ref, &base)) return false;
+    j->spec = str_fmt(j->arena, "%.*s...%.*s", STR_ARG(base), STR_ARG(head));
     j->sha = j->pull.head_sha;
     load_details(j, c);
+    return true;
+}
+
+// The open pull request of a branch: the one whose head is that branch, and of several the
+// one into the branch it is compared with. None is not a failure.
+static bool find_work(HostJob *j, const HostClient *c) {
+    HostPull *pulls;
+    u32 n;
+    if (!hosting_fetch_pulls(j->arena, c, &pulls, &n, &j->error)) return false;
+    const HostPull *found = NULL;
+    for (u32 i = 0; i < n; i++) {
+        if (!str_eq(pulls[i].head_ref, j->branch)) continue;
+        Str older = j->older;
+        if (str_starts_with(older, S("origin/"))) older = str_sub(older, 7, older.len);
+        if (!found || str_eq(pulls[i].base_ref, older)) found = &pulls[i];
+    }
+    if (!found) return true;
+    j->pull = *found;
+    j->number = found->number;
+    j->sha = found->head_sha;
+    load_details(j, c);
+    return true;
+}
+
+// Before a review opened as a branch is sent: its lines have to be the pull request's, or the
+// comments would land on other lines there. The newer side is the pull request's commit, with
+// nothing changed in the files commented on; a comment on removed lines also needs the older
+// side to be where the pull request parted from its base.
+static bool link_check(HostJob *j) {
+    ReviewBase base;
+    ReviewSides sides;
+    Str head, here;
+    if (!review_base_parse(j->review_spec, &base) ||
+        !review_resolve(j->arena, j->dir, &base, &sides, &j->error))
+        return false;
+    if (!pull_head(j, j->number, j->sha, &head)) return false;
+    bool tree = !sides.new_rev[0];
+    if (!rev_parse(j, tree ? "HEAD^{commit}" : sides.new_rev, &here)) {
+        j->error = S("the newer side of the review is not a commit");
+        return false;
+    }
+    if (!str_eq(here, head)) {
+        j->error = str_fmt(j->arena,
+                           "%.*s is at %.7s here and at %.7s in #%u: push it, or pull, then "
+                           "submit",
+                           STR_ARG(j->branch), here.ptr, head.ptr, j->number);
+        return false;
+    }
+    for (u32 i = 0; tree && i < j->path_count; i++) {
+        GitResult r = git_run(j->arena, j->dir,
+                              (const char *const[]){"status", "--porcelain", "--",
+                                                    str_cstr(j->arena, j->paths[i]), NULL});
+        if (r.code != 0 || str_trim(r.out).len) {
+            j->error = str_fmt(j->arena,
+                               "%.*s has changes that are not in #%u: commit and push them, "
+                               "then submit",
+                               STR_ARG(j->paths[i]), j->number);
+            return false;
+        }
+    }
+    if (j->old_lines) {
+        Str into, parted;
+        if (!pull_base(j, j->older, &into)) return false;
+        GitResult r = git_run(j->arena, j->dir,
+                              (const char *const[]){"merge-base", str_cstr(j->arena, into),
+                                                    str_cstr(j->arena, head), NULL});
+        parted = str_trim(r.out);
+        if (r.code != 0 || !rev_parse(j, sides.old_rev, &here) || !str_eq(parted, here)) {
+            j->error = str_fmt(j->arena,
+                               "the review's older side is not where #%u parted from %.*s: "
+                               "compare with %.*s to comment on removed lines",
+                               j->number, STR_ARG(into), STR_ARG(into));
+            return false;
+        }
+    }
     return true;
 }
 
@@ -261,6 +361,9 @@ static void job_work(void *arg) {
         case JOB_OPEN:
             j->ok = open_work(j, &c);
             break;
+        case JOB_FIND:
+            j->ok = find_work(j, &c);
+            break;
         case JOB_REFRESH:
             load_details(j, &c);
             break;
@@ -277,6 +380,7 @@ static void job_work(void *arg) {
             break;
         case JOB_SUBMIT: {
             u64 id;
+            if (j->check_link && !(j->ok = link_check(j))) break;
             j->ok = hosting_submit_review(j->arena, &c, j->number, &j->review, &id, &j->error);
             if (j->ok) load_details(j, &c);
             break;
@@ -430,8 +534,67 @@ static void apply_details(App *app) {
     app->dirty = true;
 }
 
+static void take_details(App *app, HostJob *j);
+
+// A review of a branch, opened from the bar or the menus rather than from the list, asks
+// whether that branch has an open pull request: it then becomes the pull request's review.
+// Asked when a review is opened (the first time its files are listed); nothing is asked
+// when no service is set.
+static void find_pull(App *app) {
+    const char *spec = review_spec(app);
+    if (!spec || !configured(app) || !app->git.repo) return;
+    struct Hosting *h = state(app);
+    if (h->number && !strcmp(spec, h->spec)) return;
+    ReviewBase base;
+    char newer[200], older[200];
+    if (!review_base_parse(str_from_cstr(spec), &base)) return;
+    // The working tree against a branch is the current branch's change; one commit, the last
+    // commit or the index is no pull request's.
+    if (base.kind == REVIEW_MERGE_BASE) {
+        Str branch = app->git.status.branch;
+        snprintf(newer, sizeof newer, "%.*s", (int)MIN(branch.len, sizeof newer - 1),
+                 branch.ptr ? branch.ptr : "");
+        snprintf(older, sizeof older, "%s", base.a);
+    } else if (base.kind == REVIEW_RANGE) {
+        review_base_sides(&base, newer, sizeof newer, older, sizeof older);
+    } else {
+        return;
+    }
+    if (!is_branch(str_from_cstr(newer)) || is_hex(str_from_cstr(newer))) return;
+    HostJob *j = job_new(app, JOB_FIND);
+    j->spec = str_dup(j->arena, str_from_cstr(spec));
+    j->branch = str_dup(j->arena, str_from_cstr(newer));
+    j->older = str_dup(j->arena, str_from_cstr(older));
+    job_start(j);
+}
+
 void hosting_review_listed(App *app) {
+    find_pull(app);
     apply_details(app);
+}
+
+// The pull request of the branch under review: the review stays as it was opened, and gets
+// the pull request's threads, viewed marks, checks and Submit Review.
+static void found(App *app, HostJob *j) {
+    struct Hosting *h = app->hosting;
+    const char *spec = review_spec(app);
+    if (!j->number || !spec || !str_eq(str_from_cstr(spec), j->spec)) return;
+    if (h->number != j->number || strcmp(h->spec, spec) != 0) {
+        forget_files(h);
+        array_clear(&h->threads);
+        h->checks_text[0] = 0;
+    }
+    h->number = j->number;
+    h->linked = true;
+    copy_str(h->spec, sizeof h->spec, j->spec);
+    copy_str(h->title, sizeof h->title, j->pull.title);
+    copy_str(h->head_sha, sizeof h->head_sha, j->pull.head_sha);
+    copy_str(h->head_ref, sizeof h->head_ref, j->pull.head_ref);
+    copy_str(h->base_ref, sizeof h->base_ref, j->pull.base_ref);
+    copy_str(h->node, sizeof h->node, j->pull.node_id);
+    take_details(app, j);
+    app_set_status(app, "#%u %s is the pull request of %s: Submit Review sends there", h->number,
+                   h->title, h->head_ref);
 }
 
 static void take_details(App *app, HostJob *j) {
@@ -529,12 +692,18 @@ static void opened(App *app, HostJob *j) {
         forget_files(h);
         array_clear(&h->threads);
         h->checks_text[0] = 0;
+        free(h->summary);
+        h->summary = NULL;
     }
     h->number = j->number;
+    h->linked = false;
+    free(h->body);
+    h->body = j->pull.body.len ? strndup(j->pull.body.ptr, j->pull.body.len) : NULL;
     copy_str(h->spec, sizeof h->spec, j->spec);
     copy_str(h->title, sizeof h->title, j->pull.title);
     copy_str(h->head_sha, sizeof h->head_sha, j->pull.head_sha);
     copy_str(h->head_ref, sizeof h->head_ref, j->pull.head_ref);
+    copy_str(h->base_ref, sizeof h->base_ref, j->pull.base_ref);
     copy_str(h->node, sizeof h->node, j->pull.node_id);
     // The review gives its files in a later frame, and the details wait for them.
     take_details(app, j);
@@ -809,11 +978,25 @@ static void summary_answer(App *app, const PickItem *item, Str text) {
         j->sent[i] = mine[i].id;
     }
     j->sent_count = n;
+    if (h->linked) {
+        j->check_link = true;
+        j->review_spec = str_dup(j->arena, str_from_cstr(h->spec));
+        j->branch = str_dup(j->arena, str_from_cstr(h->head_ref));
+        j->older = str_dup(j->arena, str_from_cstr(h->base_ref));
+        j->paths = arena_alloc_n(j->arena, Str, n + 1);
+        for (u32 i = 0; i < n; i++) {
+            j->paths[j->path_count++] = mine[i].path;
+            j->old_lines |= mine[i].old_side;
+        }
+    }
     j->review = (HostReview){.commit_id = j->sha,
                              .body = str_dup(j->arena, str_trim(text)),
                              .event = (HostReviewEvent)h->event,
                              .comments = drafts,
                              .comment_count = n};
+    // It was offered in the field: what was sent is what the person kept of it.
+    free(h->summary);
+    h->summary = NULL;
     app_set_status(app, "sending the review of #%u\xe2\x80\xa6", h->number);
     job_start(j);
 }
@@ -826,6 +1009,8 @@ static void event_answer(App *app, const PickItem *item, Str text) {
                                   HOST_REVIEW_REQUEST_CHANGES};
     h->event = k_events[item->ref];
     picker_open(app, PICK_INPUT, "A summary of the review, or Enter for none", summary_answer);
+    if (h->summary && app->picker.query)
+        editor_insert(app->picker.query, str_from_cstr(h->summary));
 }
 
 static void submit(App *app) {
@@ -870,6 +1055,9 @@ static void job_done(void *arg) {
                 break;
             case JOB_OPEN:
                 opened(app, j);
+                break;
+            case JOB_FIND:
+                found(app, j);
                 break;
             case JOB_REFRESH:
                 if (h->number == j->number) {
@@ -970,6 +1158,8 @@ void hosting_shutdown(App *app) {
     if (h->pulls_arena) arena_free(h->pulls_arena);
     if (h->checks_arena) arena_free(h->checks_arena);
     if (h->detail_arena) arena_free(h->detail_arena);
+    free(h->body);
+    free(h->summary);
     forget_files(h);
     array_free(&h->files);
     array_free(&h->threads);
@@ -991,6 +1181,21 @@ bool hosting_review_branch(App *app, const char *spec, char *out, usize cap) {
     if (!h || !h->number || !h->head_ref[0] || strcmp(spec, h->spec) != 0) return false;
     snprintf(out, cap, "%s", h->head_ref);
     return true;
+}
+
+bool hosting_set_summary(App *app, const char *spec, Str text) {
+    struct Hosting *h = app->hosting;
+    if (!h || !h->number || !configured(app) || strcmp(spec, h->spec) != 0) return false;
+    free(h->summary);
+    h->summary = strndup(text.ptr, text.len);
+    ASSERT(h->summary);
+    return true;
+}
+
+Str hosting_review_body(App *app, const char *spec) {
+    struct Hosting *h = app->hosting;
+    if (!h || !h->number || !h->body || strcmp(spec, h->spec) != 0) return (Str){0};
+    return str_from_cstr(h->body);
 }
 
 bool hosting_review_title(App *app, const char *spec, char *out, usize cap) {

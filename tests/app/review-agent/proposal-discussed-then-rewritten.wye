@@ -1,0 +1,34 @@
+# A proposal discussed goes to the thread as an attachment; the agent's answer with the same
+# number writes it again, and the earlier version is folded.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+action review-agent-review
+action review-proposal-discuss:1
+expect agent.attached About proposal 1
+expect focus agent
+text shorter please
+key enter
+expect agent.last Shorter, then:\n\n<wye-comment path="a.txt" line="3" id="1">\nSpell it as the others: line 03.\n</wye-comment>
+expect-match agent.shown \*\*Proposal 1\*\* · a\.txt:3\n>\n> Spell it as the others
+expect-match agent.transcript About proposal 1
+expect-match review.proposals ^a\.txt:3 1\n
+action review-proposal-accept:1
+expect-match review.thread 1 Spell it as the others: line 03\.$
+quit

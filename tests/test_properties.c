@@ -7,6 +7,7 @@
 #include "base/base64.h"
 #include "base/pool.h"
 #include "base/json.h"
+#include "ai/proposal.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
 #include "ai/tools.h"
@@ -3642,4 +3643,105 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
     PROP_CHECK(str_find(message, S("secret")) == STR_NPOS);
     hosting_one_line(p, message);
     array_free(&buf);
+}
+
+// --- proposals of an agent (ai/proposal) -------------------------------------------------------
+
+// A path of the characters a review's paths have, never empty.
+static Str proposal_path(Prop *p, Arena *a) {
+    static const char k_chars[] = "abcdefghijklmnopqrstuvwxyz0123456789_-./ ";
+    u32 len = 1 + prop_u32(p, 24);
+    char *s = arena_alloc_n(a, char, len);
+    for (u32 i = 0; i < len; i++) s[i] = k_chars[prop_pick(p, (u32)sizeof k_chars - 1)];
+    return (Str){s, len};
+}
+
+// The text of a proposal: trimmed, not empty, without anything that would close its block.
+static Str proposal_text(Prop *p, Arena *a) {
+    Str t = str_trim(prop_utf8(p, 60));
+    if (!t.len || str_find(t, S("</wye-")) != STR_NPOS || str_find(t, S("<wye-")) != STR_NPOS)
+        t = S("A comment.");
+    return str_dup(a, t);
+}
+
+PROP(proposal_prop_format_then_split_gives_it_back, 300) {
+    Arena *a = arena_new(0);
+    Proposal want = {.summary = prop_u32(p, 4) == 0};
+    if (!want.summary) {
+        want.path = proposal_path(p, a);
+        want.last = 1 + prop_u32(p, 5000);
+        want.first = prop_bool(p) ? 1 + prop_u32(p, want.last - 1) : want.last;
+        want.left = prop_bool(p);
+    }
+    want.id = prop_bool(p) ? 1 + prop_u32(p, 300) : 0;
+    want.text = proposal_text(p, a);
+    Str before = prop_bool(p) ? S("Before.\n") : S("");
+    Str block = proposal_format(a, &want);
+    prop_note(p, "%.*s", STR_ARG(block));
+    Str said = str_fmt(a, "%.*s%.*s\nAfter.", STR_ARG(before), STR_ARG(block));
+    ProposalPart *parts;
+    u32 n = proposal_split(a, said, &parts);
+    u32 k = before.len ? 1 : 0;
+    PROP_CHECK_EQ(n, k + 2);
+    if (n == k + 2) {
+        const Proposal *got = &parts[k].p;
+        PROP_CHECK_EQ(parts[k].kind, PROPOSAL_BLOCK);
+        PROP_CHECK_EQ(got->summary, want.summary);
+        PROP_CHECK_STR(got->path, want.path);
+        PROP_CHECK_EQ(got->first, want.first);
+        PROP_CHECK_EQ(got->last, want.last);
+        PROP_CHECK_EQ(got->left, want.left);
+        PROP_CHECK_EQ(got->id, want.id);
+        PROP_CHECK_STR(got->text, want.text);
+        PROP_CHECK_STR(parts[k].text, block);
+    }
+    arena_free(a);
+}
+
+// Whatever is said, the parts are the text in order, each block reads as one, and numbering
+// never goes past what was collected.
+PROP(proposal_prop_parts_cover_what_was_said, 400) {
+    Arena *a = arena_new(0);
+    // Pieces that look like blocks, whole, broken or cut, between free text.
+    static const char *const k_pieces[] = {
+        "<wye-comment path=\"a.c\" line=\"3\">x</wye-comment>",
+        "<wye-summary>s</wye-summary>",
+        "<wye-comment id=\"1\" path=\"b\" line=\"2\" start=\"1\">y</wye-comment>",
+        "<wye-comment path=\"a.c\">",
+        "</wye-comment>",
+        "<wye-summary",
+        "<wye-",
+        "\n",
+        " text ",
+        "<wye-comment path=\"a.c\" line=\"3\" side=\"left\">",
+    };
+    Str said = S("");
+    u32 count = 0;
+    while (prop_more(p, &count, 6, 30))
+        said = prop_bool(p) ? str_fmt(a, "%.*s%s", STR_ARG(said),
+                                      k_pieces[prop_pick(p, ARRAY_LEN(k_pieces))])
+                            : str_fmt(a, "%.*s%.*s", STR_ARG(said), STR_ARG(prop_utf8(p, 8)));
+    prop_note(p, "%.*s", STR_ARG(said));
+    ProposalPart *parts;
+    u32 n = proposal_split(a, said, &parts);
+    usize at = 0;
+    u32 blocks = 0;
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(parts[i].text.len > 0);
+        PROP_CHECK(parts[i].text.ptr == said.ptr + at);
+        at += parts[i].text.len;
+        if (parts[i].kind == PROPOSAL_UNFINISHED) PROP_CHECK_EQ(i, n - 1);
+        if (parts[i].kind != PROPOSAL_BLOCK) continue;
+        blocks++;
+        ProposalPart *again;
+        PROP_CHECK_EQ(proposal_split(a, parts[i].text, &again), 1);
+        PROP_CHECK_EQ(again[0].kind, PROPOSAL_BLOCK);
+    }
+    PROP_CHECK_EQ(at, said.len);
+    ProposalList *list = arena_alloc_n(a, ProposalList, 1);
+    list->count = 0;
+    u32 *ids = arena_alloc_n(a, u32, n + 1);
+    PROP_CHECK_EQ(proposal_collect(list, parts, n, 0, ids), blocks);
+    for (u32 i = 0; i < blocks; i++) PROP_CHECK(ids[i] >= 1 && ids[i] <= list->count);
+    arena_free(a);
 }

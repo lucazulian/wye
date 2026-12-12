@@ -50,8 +50,8 @@ typedef struct AppTest {
     bool git;          // its project is made a repository
     bool github;       // it talks to a scripted hosting service of its own
     pid_t github_pid;
-    char stash[256];   // a file of it changed and stashed, after the commit; empty for none
-    char work[1024];   // its folder under --work
+    char stash[256]; // a file of it changed and stashed, after the commit; empty for none
+    char work[1024]; // its folder under --work
     pid_t pid;
     u64 started_ns;
     bool done, passed, timed_out;

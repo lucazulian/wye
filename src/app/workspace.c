@@ -275,6 +275,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-up", "review", "review-previous-file"},
     {"alt-enter", "review", "review-open-file"},
     {"alt-cmd-m", "review", "review-comment"},
+    {"alt-cmd-e", "review", "review-explain"},
+    {"alt-cmd-q", "review", "review-ask"},
     {"cmd-enter", "review-comment", "review-comment-save"},
     {"escape", "review-comment", "review-comment-cancel"},
     {"enter", "review-comment", "newline"},
@@ -503,6 +505,12 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-enter", "editor", "insert-line-above"},
     {"cmd-enter", "editor", "insert-line-below"},
     {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
+#ifdef __APPLE__
+    {"ctrl-cmd-/", NULL, "toggle-shortcut-hints"},
+#else
+    // Here ctrl-cmd-/ would be Ctrl+/, which comments lines out.
+    {"alt-shift-cmd-/", NULL, "toggle-shortcut-hints"},
+#endif
 #ifdef __APPLE__
     // Not cmd-k z: cmd-k alone is focus-next-pane here.
     {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
@@ -3102,6 +3110,9 @@ static void act_toggle_performance(App *app, int a, int b) {
 static void act_toggle_keystrokes(App *app, int a, int b) {
     keycast_toggle(app);
 }
+static void act_toggle_shortcut_hints(App *app, int a, int b) {
+    hints_toggle(app);
+}
 static void act_close_tab(App *app, int a, int b) {
     Pane *p = app->active_pane;
     if (p->tabs.len) app_close_tab(app, p, p->active, false);
@@ -3726,6 +3737,7 @@ static const Action k_actions[] = {
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
+    {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
     {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
@@ -4143,6 +4155,15 @@ static const Action k_actions[] = {
     {"review-next-comment", act_review, REVIEW_NEXT_COMMENT, 0},
     {"review-export-comments", act_review, REVIEW_EXPORT_COMMENTS, 0},
     {"review-send-comments", act_review, REVIEW_SEND_COMMENTS, 0},
+    {"review-agent", act_review_agent, REVIEW_AGENT_OPEN, 0},
+    {"review-agent-review", act_review_agent, REVIEW_AGENT_REVIEW, 0},
+    {"review-agent-explain", act_review_agent, REVIEW_AGENT_EXPLAIN, 0},
+    {"review-explain", act_review_agent, REVIEW_AGENT_EXPLAIN_SELECTION, 0},
+    {"review-ask", act_review_agent, REVIEW_AGENT_ASK_SELECTION, 0},
+    {"review-agent-review-selection", act_review_agent, REVIEW_AGENT_REVIEW_SELECTION, 0},
+    {"review-accept-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 0},
+    {"review-discuss-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 1},
+    {"review-dismiss-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 2},
     {"review-guide", act_review, REVIEW_GUIDE, 0},
     {"review-diff", act_review, REVIEW_DIFF, 0},
     {"review-regenerate-guide", act_review, REVIEW_REGENERATE_GUIDE, 0},
@@ -4266,6 +4287,7 @@ bool app_run_action(App *app, const char *name) {
         app_add_folder(app, name + 22);
         return true;
     }
+    if (!strncmp(name, "review-proposal-", 16)) return review_agent_proposal_action(app, name);
     if (!strncmp(name, "review-open:", 12)) {
         app->dirty = true;
         review_open(app, name + 12, S(""));
@@ -4781,6 +4803,7 @@ void app_tick(App *app) {
     multi_tick(app);
     review_tick(app);
     hosting_tick(app);
+    review_agent_tick(app);
     project_find_tick(app);
     assist_tick(app);
     debug_tick(app);
@@ -4945,6 +4968,7 @@ void app_shutdown_workspace(App *app) {
     menus_shutdown(app);
     git_shutdown(app);
     hosting_shutdown(app);
+    review_agent_shutdown();
     images_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);

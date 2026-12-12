@@ -143,8 +143,10 @@ typedef struct ThreadMeta {
     char worktree[1024]; // the top of that worktree
     char branch[160];    // that worktree's branch, and what it started from
     char base[160];
-    char mode[16];     // its permission mode; empty: the settings' default
-    char session[256]; // an external agent's session from an earlier run, to load
+    char mode[16];        // its permission mode; empty: the settings' default
+    char review[256];     // the review it talks about (its base); empty for none
+    char proposals[1024]; // what became of the comments it proposed (review_agent.c)
+    char session[256];    // an external agent's session from an earlier run, to load
     i64 created;
     bool unseen; // finished or failed since the person last looked at it
     u64 saved;   // the signature of what was last written
@@ -227,11 +229,12 @@ struct Agent {
     u32 rows_cols;
     int rows_hint;
     bool rows_busy;
-    Arena *rows_arena; // the text and runs of the rows laid out from Markdown
-    Array(Laid) laid;  // one for each note in the rows
-    usize note_rows;   // the rows up to the end of the last note
-    u32 rows_images;   // app->image_revision they were laid out at
-    char link[512];    // the link that was pressed on, followed if the pointer does not move
+    Arena *rows_arena;  // the text and runs of the rows laid out from Markdown
+    Array(Laid) laid;   // one for each note in the rows
+    usize note_rows;    // the rows up to the end of the last note
+    u32 rows_images;    // app->image_revision they were laid out at
+    u64 rows_proposals; // review_agent_revision they were laid out at
+    char link[512];     // the link that was pressed on, followed if the pointer does not move
     f64 scroll;
     bool follow;
     RectF list, box, chooser, top_button, review, accept_all, reject_all;
@@ -239,6 +242,7 @@ struct Agent {
     RectF model_button;                    // the model, at the right of them
     RectF mode_button;                     // the thread's permission mode, beside it
     RectF stop_button, attach_button;
+    RectF ask_review, ask_explain; // a thread about a review: Review and Explain
     // The messages waiting, over the field: a row each, with a button that
     // sends it now and a cross that takes it out.
     RectF queue_rows[QUEUE_SHOWN], queue_now[QUEUE_SHOWN], queue_close[QUEUE_SHOWN];
@@ -1076,6 +1080,8 @@ static u64 slot_signature(const Agent *a, u32 k, Arena *arena) {
     h ^= str_hash(slot_draft(a, k, &s, arena));
     h ^= hash_u64(str_hash(str_from_cstr(s.name)) + (u64)(s.chosen + 1) * 31 + s.meta.unseen);
     h ^= hash_u64(str_hash(str_from_cstr(s.meta.mode)) + str_hash(str_from_cstr(s.meta.root)));
+    h ^= hash_u64(str_hash(str_from_cstr(s.meta.review)) * 3 +
+                  str_hash(str_from_cstr(s.meta.proposals)));
     h ^= str_hash(str_from_cstr(s.config_model));
     return h | 1; // never 0, which stands for never written
 }
@@ -1106,6 +1112,8 @@ static void save_slot(App *app, u32 k, bool archived) {
         memcpy(r.branch, meta->branch, sizeof r.branch);
         memcpy(r.base, meta->base, sizeof r.base);
         memcpy(r.mode, meta->mode, sizeof r.mode);
+        memcpy(r.review, meta->review, sizeof r.review);
+        memcpy(r.proposals, meta->proposals, sizeof r.proposals);
         r.created = meta->created;
         r.updated = (i64)time(NULL);
         r.archived = archived;
@@ -1182,6 +1190,8 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     memcpy(m->branch, r->branch, sizeof m->branch);
     memcpy(m->base, r->base, sizeof m->base);
     memcpy(m->mode, r->mode, sizeof m->mode);
+    memcpy(m->review, r->review, sizeof m->review);
+    memcpy(m->proposals, r->proposals, sizeof m->proposals);
     memcpy(m->session, r->session, sizeof m->session);
     m->created = r->created ? r->created : (i64)time(NULL);
     m->unseen = r->unseen;
@@ -2259,6 +2269,8 @@ static void send(App *app) {
         app_set_status(app, "%d messages are waiting already: take one out first", QUEUE_MAX);
     } else {
         Str text = str_fmt(scratch.arena, "%.*s%.*s", STR_ARG(attached), STR_ARG(typed));
+        if (a->meta.review[0])
+            text = review_agent_wrap(app, a->meta.review, transcript(a), text, scratch.arena);
         Str shown = names.len ? str_fmt(scratch.arena, "%.*s%s[%.*s]", STR_ARG(typed),
                                         typed.len ? "\n" : "", STR_ARG(names))
                               : typed;
@@ -3672,8 +3684,9 @@ static void layout_rows(App *app, u32 cols) {
         snprintf(hint_buf, sizeof hint_buf, "%.*s", STR_ARG(hint_str));
     }
     scratch_end(scratch);
+    u64 proposals = a->meta.review[0] ? review_agent_revision(app) : 0;
     bool same = a->rows_arena && t == a->rows_of && cols == a->rows_cols && hint == a->rows_hint &&
-                app->image_revision == a->rows_images;
+                app->image_revision == a->rows_images && proposals == a->rows_proposals;
     if (same && (!t || t->revision == a->rows_revision) && is_busy == a->rows_busy && a->rows.len)
         return;
     a->rows_of = t;
@@ -3682,6 +3695,7 @@ static void layout_rows(App *app, u32 cols) {
     a->rows_hint = hint;
     a->rows_busy = is_busy;
     a->rows_images = app->image_revision;
+    a->rows_proposals = proposals;
     if (!a->rows_arena) a->rows_arena = arena_new(0);
     if (!same) {
         array_clear(&a->rows);
@@ -3729,6 +3743,10 @@ static void layout_rows(App *app, u32 cols) {
                    .note = (u32)i,
                    .rich = true};
         u32 offset = 0;
+        // In a thread about a review, the comments the agent proposes become cards.
+        if (n->kind == NOTE_ASSISTANT && a->meta.review[0])
+            text = review_agent_markdown(app, a->meta.id, (u32)i, text,
+                                         is_busy && i + 1 == t->notes.len, a->rows_arena);
         rich_rows(app, text, width, &row, &offset);
         if (user) attached_image_rows(app, text, width, &row, &offset);
         if (tool && n->detail.len)
@@ -3836,6 +3854,11 @@ static const Row *row_of_point(const Agent *a, TranscriptPoint p) {
 // Where a link of the conversation leads: a page, or a file of the project.
 static void follow_link(App *app, const char *href) {
     Str h = str_from_cstr(href);
+    if (str_starts_with(h, S("wye-proposal:"))) {
+        if (app->agent->meta.review[0])
+            review_agent_link(app, app->agent->meta.review, app->agent->meta.id, h);
+        return;
+    }
     if (str_starts_with(h, S("file://"))) {
         h = str_sub(h, 7, h.len);
     } else if (str_find(h, S("://")) != STR_NPOS || str_starts_with(h, S("mailto:"))) {
@@ -4352,10 +4375,10 @@ void agent_panel_draw(App *app, RectF area) {
     option_count = MIN(option_count, ACP_MAX_OPTIONS);
     a->option_shown = 0;
     a->model_button = (RectF){0};
-    char labels[ACP_MAX_OPTIONS + 4][200];
-    f32 widths[ACP_MAX_OPTIONS + 4], xs[ACP_MAX_OPTIONS + 4];
-    u32 rowof[ACP_MAX_OPTIONS + 4];
-    bool right[ACP_MAX_OPTIONS + 4];
+    char labels[ACP_MAX_OPTIONS + 6][200];
+    f32 widths[ACP_MAX_OPTIONS + 6], xs[ACP_MAX_OPTIONS + 6];
+    u32 rowof[ACP_MAX_OPTIONS + 6];
+    bool right[ACP_MAX_OPTIONS + 6];
     u32 count = 0;
     for (; count < option_count; count++) {
         const AcpOption *o = &opts[count];
@@ -4397,15 +4420,30 @@ void agent_panel_draw(App *app, RectF area) {
              busy_installing ? busy_installing : "");
     right[count++] = false;
     a->chooser = (RectF){0};
+    // A thread about a review asks for a review, or for the change explained, in one click.
+    u32 review_index = UINT32_MAX, explain_index = UINT32_MAX;
+    a->ask_review = a->ask_explain = (RectF){0};
+    if (a->meta.review[0]) {
+        review_index = count;
+        snprintf(labels[count], sizeof labels[count], "Review");
+        right[count++] = false;
+        explain_index = count;
+        snprintf(labels[count], sizeof labels[count], "Explain");
+        right[count++] = false;
+    }
     f32 inner_l = a_box_left(area, pad, app);
     f32 avail = MAX(area.w - 2 * pad - px(app, 8), px(app, 20)), sep = px(app, 2);
     // The left ones first, then the right ones; each row as full as it can be, and
     // the right ones pushed to the end of their row.
-    u32 order[ACP_MAX_OPTIONS + 4], n = 0, rows = 1;
+    u32 order[ACP_MAX_OPTIONS + 6], n = 0, rows = 1;
     order[n++] = attach_index;
     order[n++] = chooser_index;
+    if (review_index != UINT32_MAX) order[n++] = review_index;
+    if (explain_index != UINT32_MAX) order[n++] = explain_index;
     for (u32 i = 0; i < count; i++)
-        if (!right[i] && i != attach_index && i != chooser_index) order[n++] = i;
+        if (!right[i] && i != attach_index && i != chooser_index && i != review_index &&
+            i != explain_index)
+            order[n++] = i;
     for (u32 i = 0; i < count; i++)
         if (right[i]) order[n++] = i;
     f32 lx = 0;
@@ -4506,6 +4544,9 @@ void agent_panel_draw(App *app, RectF area) {
         } else if (i == chooser_index) {
             a->chooser = b;
             flat_button(app, b, labels[i], g_theme.text, true);
+        } else if (i == review_index || i == explain_index) {
+            *(i == review_index ? &a->ask_review : &a->ask_explain) = b;
+            flat_button(app, b, labels[i], g_theme.accent, false);
         } else {
             a->option_buttons[i] = b;
             bool lit = toggle_on(&opts[i]) >= 0 && opts[i].choices.current == toggle_on(&opts[i]);
@@ -4514,6 +4555,12 @@ void agent_panel_draw(App *app, RectF area) {
     }
     gfx_clip(r, NULL);
     a->option_shown = option_count;
+    app_hint(app, a->model_button, "agent-choose-model");
+    app_hint(app, a->mode_button, "agent-permission-mode");
+    app_hint(app, a->attach_button, "agent-add-file");
+    app_hint(app, a->ask_review, "review-agent-review");
+    app_hint(app, a->ask_explain, "review-agent-explain");
+    app_hint(app, a->stop_button, "agent-stop");
 
     // Over the frame: the tokens, what goes with the message, the changes to review.
     f32 y = a->box.y - gap;
@@ -4919,6 +4966,10 @@ void agent_panel_click(App *app, const Event *ev) {
         act_agent(app, AGENT_REMOVE_ATTACHMENT, chip_close_at(a, x, y) + 1);
     } else if (rect_contains(a->attach_button, x, y)) {
         app_run_action(app, "agent-add-file");
+    } else if (rect_contains(a->ask_review, x, y)) {
+        app_run_action(app, "review-agent-review");
+    } else if (rect_contains(a->ask_explain, x, y)) {
+        app_run_action(app, "review-agent-explain");
     } else if (rect_contains(a->chooser, x, y)) {
         choose_what(app, CHOOSE_AGENT);
     } else if (rect_contains(a->model_button, x, y)) {
@@ -5402,6 +5453,19 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
                                             t->notes.items[i].text.len});
                 break;
             }
+    } else if (IS("agent.shown")) {
+        // The last answer as the panel lays it out: in a thread about a review, its cards.
+        const Transcript *t = slot_transcript(&s);
+        *out = S("");
+        for (usize i = t ? t->notes.len : 0; i-- > 0;)
+            if (t->notes.items[i].kind == NOTE_ASSISTANT) {
+                Str text = str_dup(arena, (Str){(const char *)t->notes.items[i].text.items,
+                                                t->notes.items[i].text.len});
+                const ThreadMeta *m = meta_at(a, k);
+                *out = m->review[0] ? review_agent_markdown(app, m->id, (u32)i, text, false, arena)
+                                    : text;
+                break;
+            }
     } else if (IS("agent.attached")) {
         Str list = S("");
         for (usize i = 0; i < a->attached.len; i++)
@@ -5552,6 +5616,10 @@ bool agent_thread_new(App *app, Str agent, Str worktree, Str prompt, char *id_ou
 }
 
 bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
+    return agent_thread_send_shown(app, id, text, S(""), arena, error);
+}
+
+bool agent_thread_send_shown(App *app, Str id, Str text, Str shown, Arena *arena, Str *error) {
     Agent *a = app->agent;
     i32 k = slot_of(a, id);
     if (k < 0) {
@@ -5577,6 +5645,10 @@ bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
     Slot *s = current ? NULL : &a->slots.items[k];
     int chosen = current ? a->chosen : s->chosen;
     thread_scan(app, m);
+    if (m->review[0]) {
+        Slot now = slot_at(a, (u32)k);
+        text = review_agent_wrap(app, m->review, slot_transcript(&now), text, arena);
+    }
     bool sent;
     if (chosen >= 0) {
         if (current) start_external(app);
@@ -5586,7 +5658,7 @@ bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
                 str_fmt(arena, "%s is not ready yet", installing(a) ? installing(a) : "the agent");
             return false;
         }
-        sent = acp_prompt(acp, text, S(""));
+        sent = acp_prompt(acp, text, shown);
     } else {
         AiAgent **thread = current ? &a->thread : &s->thread;
         AiConfig **config = current ? &a->thread_config : &s->thread_config;
@@ -5598,9 +5670,10 @@ bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error) {
         if (!*thread)
             *thread =
                 new_ai_thread(app, config, current ? NULL : s->config_model, meta_env(app, m));
-        sent = ai_agent_send(*thread, text, S(""));
+        sent = ai_agent_send(*thread, text, shown);
     }
     if (!sent) *error = S("the agent cannot be asked now (its queue may be full)");
+    if (sent && current) a->follow = true;
     app->dirty = true;
     return sent;
 }
@@ -5779,4 +5852,74 @@ bool agent_thread_set_mode(App *app, Str id, Str mode, Arena *arena, Str *error)
     snprintf(meta->mode, sizeof meta->mode, "%s", tool_mode_name(m));
     env_apply(app, meta);
     return true;
+}
+
+// --- a thread about a review (review_agent.c) -------------------------------------------------
+
+// The last thread opened about a review, if one is open.
+static i32 review_slot(Agent *a, const char *spec) {
+    i32 found = -1;
+    for (u32 k = 0; a && k < a->slots.len; k++)
+        if (!strcmp(meta_at(a, k)->review, spec)) found = (i32)k;
+    return found;
+}
+
+bool agent_find_review_thread(App *app, const char *spec, char *id_out) {
+    Agent *a = app->agent;
+    i32 k = review_slot(a, spec);
+    if (k < 0) return false;
+    memcpy(id_out, meta_at(a, (u32)k)->id, sizeof a->meta.id);
+    return true;
+}
+
+bool agent_review_thread(App *app, const char *spec, bool create, char *id_out) {
+    Agent *a = app->agent;
+    if (!a) return false;
+    i32 found = review_slot(a, spec);
+    if (found < 0 && !create) return false;
+    if (found < 0) {
+        // A thread of its own, which only reads: nothing of the project is changed or run.
+        const Transcript *t = transcript(a);
+        bool empty = (!t || !t->notes.len) && !a->meta.review[0] && !a->meta.root[0] &&
+                     !buf_len(a->input_buf) && !a->attached.len;
+        if (!empty) slot_new(app);
+        snprintf(a->meta.review, sizeof a->meta.review, "%s", spec);
+        snprintf(a->meta.mode, sizeof a->meta.mode, "%s", tool_mode_name(TOOL_MODE_PLAN));
+        a->meta.proposals[0] = 0;
+        env_apply(app, &a->meta);
+        char name[64];
+        snprintf(name, sizeof name, "Review: %.50s", spec);
+        snprintf(a->thread_name, sizeof a->thread_name, "%s", name);
+        found = (i32)a->current;
+    } else {
+        slot_switch(app, (u32)found);
+    }
+    memcpy(id_out, a->meta.id, sizeof a->meta.id);
+    app_show_side(app, SIDE_AGENT);
+    app->dirty = true;
+    return true;
+}
+
+const Transcript *agent_thread_transcript(App *app, Str id, bool *working) {
+    Agent *a = app->agent;
+    i32 k = a ? slot_of(a, id) : -1;
+    if (k < 0) return NULL;
+    Slot s = slot_at(a, (u32)k);
+    if (working) *working = slot_busy(&s);
+    return slot_transcript(&s);
+}
+
+char *agent_thread_proposals(App *app, Str id, usize *cap) {
+    Agent *a = app->agent;
+    i32 k = a ? slot_of(a, id) : -1;
+    if (k < 0) return NULL;
+    ThreadMeta *m = meta_at(a, (u32)k);
+    *cap = sizeof m->proposals;
+    return m->proposals;
+}
+
+void agent_focus_field(App *app) {
+    app_show_side(app, SIDE_AGENT);
+    app->focus = FOCUS_AGENT;
+    app->dirty = true;
 }

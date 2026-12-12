@@ -1182,7 +1182,9 @@ TEST(hosting_log_clean_groups_and_control_characters) {
     CHECK_STR(hosting_log_clean(a, S("\x1b[1\x7fx")), S("x"));
     // The bytes that end a CSI sequence are 0x40 to 0x7e; parameters are 0x20 to 0x3f.
     CHECK_STR(hosting_log_clean(a, S("\x1b[ ?0;9~x")), S("x"));
-    CHECK_STR(hosting_log_clean(a, S("\x1b[1\x1f" "x")), S("x"));
+    CHECK_STR(hosting_log_clean(a, S("\x1b[1\x1f"
+                                     "x")),
+              S("x"));
     CHECK_STR(hosting_log_clean(a, S("\x1b[1\x80x")), S("\x80x"));
     CHECK_STR(hosting_log_clean(a, S("\x1b[?x")), S(""));
     CHECK_STR(hosting_log_clean(a, S("\x1b[@@")), S("@"));

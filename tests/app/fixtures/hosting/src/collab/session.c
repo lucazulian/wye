@@ -85,7 +85,7 @@ static int session_step_17(Session *s) {
     s->state = 17;
     return net_send(s->net, 17);
 }
-    int left = s->state; // never read
+int left = s->state; // never read
 static int session_step_18(Session *s) {
     s->state = 18;
     return net_send(s->net, 18);

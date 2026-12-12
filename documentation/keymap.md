@@ -298,6 +298,7 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-n` | `new-file` |  |
 | `cmd-shift-n` | `new-window` |  |
 | `ctrl-alt-cmd-k` | `toggle-keystrokes` |  |
+| `ctrl-cmd-/` | `toggle-shortcut-hints` | macOS only; elsewhere `alt-shift-cmd-/` (Ctrl+Alt+Shift+/) |
 | `ctrl-cmd-z` | `toggle-zen-mode` | macOS only |
 | `alt-shift-cmd-z` | `toggle-zen-mode` | not on macOS |
 | `cmd-o` | `open-file` |  |
@@ -396,6 +397,8 @@ context, an earlier row wins over a later one with the same key.
 | `alt-up` | `review-previous-file` |  |
 | `alt-enter` | `review-open-file` |  |
 | `alt-cmd-m` | `review-comment` |  |
+| `alt-cmd-e` | `review-explain` |  |
+| `alt-cmd-q` | `review-ask` |  |
 
 ### review-list
 

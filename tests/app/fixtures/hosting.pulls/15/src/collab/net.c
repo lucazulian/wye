@@ -37,8 +37,8 @@ int net_frame_9(Net *n) {
     return n->fd + 9;
 }
 
-    return net_checked(n);
-    return n->fd + 10;
+return net_checked(n);
+return n->fd + 10;
 }
 
 int net_frame_11(Net *n) {

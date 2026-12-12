@@ -55,6 +55,30 @@ Enter opens the chosen one in the review tab, titled `Review: #15 Its title`:
 Git > Refresh Pull Request (`hosting-refresh`) asks the service again for the viewed marks, the
 threads and the checks.
 
+## A branch with a pull request
+
+A review of a branch opened any other way also finds the branch's pull request: Compare
+Branches, Review Against Default Branch, or a branch chosen in the review's bar. When the review
+lists its files, Wye asks the service for the open pull requests and takes the one whose branch
+is the branch reviewed. Of several, it takes the one into the branch it is compared with. The
+branch reviewed is the current branch when the newer side is the working tree.
+
+The review stays as it was opened, the working tree against its base, so its lines can still be
+edited. It gets what a pull request opened from the list has: the number and the checks in the
+bar, the threads under their lines, the viewed marks, and Submit Review. The comments already
+written in it go with the review when it is sent.
+
+Before sending, Wye checks that the lines of the review are those of the pull request. Otherwise
+it sends nothing, and the status bar says why:
+
+| What is checked | When it fails |
+| --- | --- |
+| The branch is at the pull request's commit | `fix-handshake is at 1a2b3c4 here and at 5d6e7f8 in #15: push it, or pull, then submit` |
+| A file commented on has no change that is not committed (with the working tree as the newer side) | `src/a.c has changes that are not in #15: commit and push them, then submit` |
+| With a comment on removed lines: the older side is where the pull request parted from its base | `the review's older side is not where #15 parted from origin/main: compare with origin/main to comment on removed lines` |
+
+The comments stay in the review, to be sent once that is fixed.
+
 ## Working on it
 
 | What you do in the review | What is sent |
@@ -75,7 +99,8 @@ Git > Submit Review… (`hosting-submit-review`), or the Submit Review button in
 how to send it: Cancel (the first answer, so Enter alone sends nothing), Comment, Approve or
 Request changes. Then a summary. It may be left empty for an approval, or when there are
 comments of yours to send; the service refuses a comment or a request for changes that says
-nothing at all.
+nothing at all. A summary the agent proposed and you chose with Use as summary
+([Review with the agent](review-agent.md)) is already in the field, to keep or change.
 
 The comments you wrote in this review and did not resolve go with it, each on its lines and its
 side (a comment on removed lines is on the old side). Once the service has the review, those
@@ -142,6 +167,11 @@ start one for each test (the `github` header, see [testing.md](testing.md)).
   wrote to your own comment before submitting are not sent.
 - Pull requests from a fork are opened through `refs/pull/N/head`, which needs the remote
   `origin` to be the repository the pull request was made to.
+- A pull request is looked for when a review of a branch opens. One created after that is found
+  when the review is opened again. A branch whose pull request comes from a fork with the same
+  branch name may be taken for it.
+- In a review of a branch with changes that are not pushed, the service's threads are placed by
+  the lines of the pull request, and may stand under other lines here.
 - Creating, merging or closing a pull request, editing its description, and pending (draft)
   reviews are not done here.
 - The log of a check is its last 4 MB. Its groups are flattened: the name of a group stays, its

@@ -193,6 +193,7 @@ static const MenuDef k_bar[] = {
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "Toggle Keystrokes", "toggle-keystrokes"},
+    {1, "Shortcut Hints", "toggle-shortcut-hints"},
     {1, "Performance", "toggle-performance"},
     {1, "Telemetry", "toggle-telemetry"},
     {1, "-", NULL},
@@ -305,6 +306,9 @@ static const MenuDef k_bar[] = {
     {1, "Next Unreviewed File", "review-next-unreviewed"},
     {1, "Export Review Comments", "review-export-comments"},
     {1, "Send Review Comments to Agent", "review-send-comments"},
+    {1, "Talk with Agent About Review", "review-agent"},
+    {1, "Ask Agent for a Review", "review-agent-review"},
+    {1, "Ask Agent to Explain the Change", "review-agent-explain"},
     {1, "-", NULL},
     {1, "Fetch", "git-fetch"},
     {1, "Pull", "git-pull"},
@@ -364,6 +368,10 @@ static const MenuDef k_bar[] = {
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
+    {1, "-", NULL},
+    {1, "Talk About Review", "review-agent"},
+    {1, "Ask for a Review", "review-agent-review"},
+    {1, "Explain the Change", "review-agent-explain"},
     {1, "-", NULL},
     {1, "Review Agent Changes", "agent-review-changes"},
     {1, "Accept All Changes", "agent-accept-all"},
@@ -546,10 +554,16 @@ static const RowDef k_conflict_menu[] = {
 // The review of a change: about the file under the pointer, then the view.
 static const RowDef k_review_menu[] = {
     {"Comment on These Lines", "review-comment"},
+    {"Explain with Agent", "review-explain"},
+    {"Ask Agent About This", "review-ask"},
+    {"Review with Agent", "review-agent-review-selection"},
     {"Next Comment", "review-next-comment"},
     {"Reply to Comment", "review-comment-reply"},
     {"Resolve or Reopen Comment", "review-comment-resolve"},
     {"Delete Comment", "review-comment-delete"},
+    {"Accept Proposal", "review-accept-proposal"},
+    {"Discuss Proposal", "review-discuss-proposal"},
+    {"Dismiss Proposal", "review-dismiss-proposal"},
     {"Show What Is Folded Here", "review-show-hidden"},
     {"Mark Step Reviewed", "review-toggle-step-reviewed"},
     {"Mark File Reviewed", "review-toggle-reviewed"},
@@ -821,6 +835,9 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "grid-", 5)) return grid_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
+    if (!strncmp(action, "review-agent", 12) || !strcmp(action, "review-explain") ||
+        !strcmp(action, "review-ask") || str_ends_with(str_from_cstr(action), S("-proposal")))
+        return review_agent_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
         !strcmp(action, "debug-at-cursor"))

@@ -1,0 +1,26 @@
+# In the review of a pull request, a proposal on a file the review does not show is copied
+# instead, and the summary proposed is what Submit Review offers, sent as it is kept.
+project hosting
+github
+model
+settings {"ai": {"base_url": "@MODEL@"}, "git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action review-agent-review
+expect-match agent.thread ^Review: 
+expect-match agent.shown \*\*Proposal 3\*\* · the summary
+action review-proposal-accept:1
+expect-match status ^proposal 1 was not added: the review does not show a\.txt; its text is copied$
+expect-match clipboard ^Why is three spelled out
+action review-proposal-summary:3
+expect status proposal 3 is the summary Submit Review proposes
+action hosting-submit-review
+key down
+key enter
+expect-match picker ^A summary of the review
+key enter
+expect-match status ^#15: review sent
+expect-match file .git/fake-github.log "body":"One question about a.txt."
+quit
