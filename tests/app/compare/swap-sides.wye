@@ -1,0 +1,11 @@
+# Swap Sides puts the new file at the left: what was added is removed.
+project compare
+open new.txt
+---
+action compare-files:old.txt|new.txt
+action compare-swap
+expect tab new.txt ↔ old.txt
+expect compare unified new.txt → old.txt +2 -3
+expect line 4 line 3 changed
+expect line 5 line 3
+quit

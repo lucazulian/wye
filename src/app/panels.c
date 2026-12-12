@@ -612,6 +612,10 @@ static void draw_pane_content(App *app, Pane *p) {
         review_draw(app, t, p == app->active_pane);
         return;
     }
+    if (compare_is(t)) {
+        compare_draw(app, t, p == app->active_pane);
+        return;
+    }
     if (large_draw(app, t, p->content)) return; // still loading
     if (p->header.h > 0) project_find_draw(app, p->header);
     crumbs_draw(app, p);

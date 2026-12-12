@@ -173,7 +173,7 @@ void multi_tick(App *app) {
             continue;
         }
         if (multi_sync(od->multi, NULL)) app->dirty = true;
-        if (multi_refused(od->multi) && !review_refused(app, od))
+        if (multi_refused(od->multi) && !review_refused(app, od) && !compare_refused(app, od))
             app_set_status(app, "an edit has to stay inside one excerpt");
     }
     // Indentation follows the file the cursor is in.

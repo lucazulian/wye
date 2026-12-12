@@ -1,0 +1,14 @@
+# Lines that differ only in blanks are the same with Ignore Whitespace.
+project compare
+open old.txt
+---
+disk-write spaced.txt line 1\n  line 2\nline 3\n
+disk-write plain.txt line 1\nline 2\nline 3 \n
+action compare-files:plain.txt|spaced.txt
+expect compare.changes 1
+action compare-toggle-whitespace
+expect compare.changes 0
+expect status compare: The two texts are the same, apart from blanks.
+action compare-toggle-whitespace
+expect compare.changes 1
+quit

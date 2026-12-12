@@ -339,3 +339,79 @@ bool diff_words(Str a, Str b, DiffSpans *old_out, DiffSpans *new_out) {
     spans_of(b, tb, cb, m, new_out);
     return true;
 }
+
+// --- layout of a comparison -----------------------------------------------------------------
+
+typedef struct RowSpan {
+    u32 a, b;
+} RowSpan;
+typedef Array(RowSpan) RowSpans;
+
+// Spans with the same start may come in either order: the merge below keeps the larger end.
+// Answering 0 for "less" still sorts two or three spans with the system's qsort, so that
+// mutant is not seen either.
+static int row_span_cmp(const void *x, const void *y) {
+    const RowSpan *a = x, *b = y;
+    return a->a < b->a ? -1 : a->a > b->a; // mutate: ignore, see above
+}
+
+static void push_block(DiffBlocks *out, DiffBlock b) {
+    if (b.old_count || b.new_count) array_push(out, b);
+}
+
+// The blocks of one run of unchanged lines, [os, os + len) old and [ns, ns + len) new.
+static void layout_run(u32 os, u32 ns, u32 len, bool before, bool after, u32 context,
+                       const u32 *reveal, u32 reveal_count, DiffBlocks *out) {
+    if (!len) return;
+    RowSpans shown = {0};
+    if (before) array_push(&shown, ((RowSpan){0, MIN(context, len)}));
+    if (after) array_push(&shown, ((RowSpan){len - MIN(context, len), len}));
+    for (u32 i = 0; i + 1 < reveal_count; i += 2) {
+        u32 a = MAX(reveal[i], ns), b = MIN(reveal[i + 1], ns + len);
+        if (b > a) array_push(&shown, ((RowSpan){a - ns, b - ns}));
+    }
+    qsort(shown.items, shown.len, sizeof *shown.items, row_span_cmp);
+    u8 place = !before ? DIFF_FOLD_ABOVE : !after ? DIFF_FOLD_BELOW : DIFF_FOLD_BETWEEN;
+    u32 at = 0;
+    for (usize i = 0; i < shown.len; i++) {
+        RowSpan s = shown.items[i];
+        // An empty span or fold left by `<` for `<=` here is dropped by push_block.
+        if (s.b <= at) continue; // mutate: ignore, inside what is already shown
+        if (s.a > at)            // mutate: ignore, see above
+            push_block(out, (DiffBlock){DIFF_FOLD, place, 0, os + at, s.a - at, ns + at, s.a - at});
+        u32 from = MAX(s.a, at);
+        // Spans that overlap or touch become one block.
+        u32 to = s.b;
+        // Reading one span past the length lands inside the array's capacity, unseen by ASan.
+        while (i + 1 < shown.len && shown.items[i + 1].a <= to) { // mutate: ignore
+            i++;
+            to = MAX(to, shown.items[i].b);
+        }
+        push_block(out, (DiffBlock){DIFF_SAME, 0, 0, os + from, to - from, ns + from, to - from});
+        at = to;
+    }
+    if (at < len) // mutate: ignore, an empty fold is dropped by push_block
+        push_block(out, (DiffBlock){DIFF_FOLD, place, 0, os + at, len - at, ns + at, len - at});
+    array_free(&shown); // mutate: ignore, a leak: LeakSanitizer is not in Apple's clang
+}
+
+void diff_layout(const DiffHunk *hunks, u32 hunk_count, u32 old_rows, u32 new_rows, u32 context,
+                 const u32 *reveal, u32 reveal_count, DiffBlocks *out) {
+    if (!hunk_count) return;
+    u32 old_at = 0, new_at = 0;
+    for (u32 h = 0; h <= hunk_count; h++) {
+        // The unchanged lines before hunk h (after the last one when h == hunk_count). Both
+        // sides have as many; the smaller count keeps a block inside both texts if not.
+        u32 old_end = h < hunk_count ? hunks[h].old_start : old_rows;
+        u32 new_end = h < hunk_count ? hunks[h].new_start : new_rows;
+        u32 len =
+            MIN(old_end > old_at ? old_end - old_at : 0, new_end > new_at ? new_end - new_at : 0);
+        layout_run(old_at, new_at, len, h > 0, h < hunk_count, context, reveal, reveal_count, out);
+        if (h == hunk_count) break;
+        DiffHunk k = hunks[h];
+        push_block(out, (DiffBlock){DIFF_CHANGE, 0, h, k.old_start, k.old_count, k.new_start,
+                                    k.new_count});
+        old_at = k.old_start + k.old_count;
+        new_at = k.new_start + k.new_count;
+    }
+}

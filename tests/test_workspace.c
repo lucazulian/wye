@@ -1082,6 +1082,56 @@ TEST(config_settings_review) {
     arena_free(a);
 }
 
+TEST(config_settings_compare) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.compare.layout, COMPARE_UNIFIED);
+    CHECK(s.compare.context == 3 && s.compare.word_diff && !s.compare.ignore_whitespace);
+    CHECK(settings_load(&s,
+                        S("{\"compare\": {\"layout\": \"split\", \"context\": 50,"
+                          " \"word_diff\": false, \"ignore_whitespace\": true}}"),
+                        a, &err));
+    CHECK_EQ(s.compare.layout, COMPARE_SPLIT);
+    CHECK_EQ(s.compare.context, 20);
+    CHECK(!s.compare.word_diff && s.compare.ignore_whitespace);
+    CHECK(
+        settings_load(&s, S("{\"compare\": {\"layout\": \"unified\", \"context\": 0}}"), a, &err));
+    CHECK_EQ(s.compare.layout, COMPARE_UNIFIED);
+    CHECK_EQ(s.compare.context, 0);
+    // An unknown layout or a value of the wrong type keeps what was there.
+    CHECK(settings_load(&s, S("{\"compare\": {\"layout\": \"sideways\", \"context\": \"x\"}}"), a,
+                        &err));
+    CHECK_EQ(s.compare.layout, COMPARE_UNIFIED);
+    CHECK_EQ(s.compare.context, 0);
+    // A file without the key, a key that is not an object, and an object without a layout.
+    CHECK(settings_load(&s, S("{\"tab_width\": 4}"), a, &err));
+    CHECK(settings_load(&s, S("{\"compare\": 5}"), a, &err));
+    CHECK(settings_load(&s, S("{\"compare\": {\"context\": 4}}"), a, &err));
+    CHECK_EQ(s.compare.layout, COMPARE_UNIFIED);
+    CHECK_EQ(s.compare.context, 4);
+    // What is written reads back the same.
+    settings_default(&s);
+    s.compare.layout = COMPARE_SPLIT;
+    s.compare.context = 7;
+    s.compare.word_diff = false;
+    s.compare.ignore_whitespace = true;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    array_free(&out);
+    CHECK_EQ(back.compare.layout, COMPARE_SPLIT);
+    CHECK_EQ(back.compare.context, 7);
+    CHECK(back.compare.ignore_whitespace && !back.compare.word_diff);
+    arena_free(a);
+}
+
 TEST(config_settings_whitespace_on_save) {
     Arena *a = arena_new(0);
     Str err = {0};

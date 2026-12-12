@@ -1,0 +1,17 @@
+# A click on "N unchanged lines" shows them; Show All Lines shows every line, and folds again.
+project compare
+open new.txt
+window 1100 700
+---
+action compare-files:old.txt|new.txt
+expect line 9 
+click text 9:1
+expect line 9 line 7
+expect line 18 line 16
+expect line 19 line 17
+action compare-show-all
+expect status compare: every line shown
+expect line 26 line 24
+action compare-show-all
+expect line 9 
+quit

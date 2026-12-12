@@ -1,0 +1,20 @@
+# Two files are compared in a tab of their own: removed lines above added ones, unchanged lines
+# far from a change folded away.
+project compare
+open new.txt
+---
+action compare-files:old.txt|new.txt
+expect tab old.txt ↔ new.txt
+expect compare unified old.txt → new.txt +3 -2
+expect compare.changes 3
+expect status compare: 3 changes, +3 -2
+expect line 4 line 3
+expect line 5 line 3 changed
+expect line 9 
+expect line 10 line 17
+expect line 13 line 20
+expect line 14 line 21
+expect line 21 added one
+expect line 22 added two
+expect cursor 4:1
+quit

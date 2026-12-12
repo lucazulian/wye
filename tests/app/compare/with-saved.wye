@@ -1,0 +1,12 @@
+# Compare with Saved shows the unsaved changes of a file against the file on disk.
+project compare
+open old.txt
+---
+key cmd-right
+text  edited
+action compare-with-saved
+expect tab old.txt (saved) ↔ old.txt
+expect compare unified old.txt (saved) → old.txt +1 -1
+expect line 2 line 1
+expect line 3 line 1 edited
+quit
