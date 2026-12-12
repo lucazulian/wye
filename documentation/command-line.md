@@ -35,6 +35,7 @@ as a new file.
 | `--screenshot PATH` | Draw the window, save it as a BMP file, and exit. Implies `--no-session` |
 | `--host SOCKET` | Share the open file with another `wye` on this machine, over a Unix socket at `SOCKET` |
 | `--join SOCKET` | Edit the file that another `wye` shares at `SOCKET` |
+| `--diff OLD NEW` | Compare the two files in a tab of their own (see [Compare](compare.md)). The project is the one `NEW` would open, unless a folder is given too; the session is not restored |
 | `--demo-peer` | A simulated second person types in the first file (to see collaboration at work) |
 | `--bench SECONDS` | Scroll through the file for `SECONDS`, print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |

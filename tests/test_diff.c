@@ -396,3 +396,181 @@ TEST(diff_ignoring_space) {
     }
     array_free(&h);
 }
+
+static DiffBlock blk(u8 kind, u32 os, u32 oc, u32 ns, u32 nc) {
+    return (DiffBlock){
+        .kind = kind, .old_start = os, .old_count = oc, .new_start = ns, .new_count = nc};
+}
+
+// The hunk of a change and the place of a fold are checked apart; other blocks have neither.
+static bool same_block(DiffBlock a, DiffBlock b) {
+    return a.kind == b.kind && (a.kind == DIFF_CHANGE || a.hunk == 0) &&
+           (a.kind == DIFF_FOLD || a.place == 0) && a.old_start == b.old_start &&
+           a.old_count == b.old_count && a.new_start == b.new_start && a.new_count == b.new_count;
+}
+
+TEST(diff_layout_folds_lines_far_from_a_change) {
+    DiffHunk h = {5, 1, 5, 1};
+    DiffBlocks out = {0};
+    diff_layout(&h, 1, 10, 10, 2, NULL, 0, &out);
+    CHECK_EQ(out.len, 5);
+    if (out.len == 5) {
+        CHECK(same_block(out.items[0], blk(DIFF_FOLD, 0, 3, 0, 3)));
+        CHECK_EQ(out.items[0].place, DIFF_FOLD_ABOVE);
+        CHECK(same_block(out.items[1], blk(DIFF_SAME, 3, 2, 3, 2)));
+        CHECK(same_block(out.items[2], blk(DIFF_CHANGE, 5, 1, 5, 1)));
+        CHECK_EQ(out.items[2].hunk, 0);
+        CHECK(same_block(out.items[3], blk(DIFF_SAME, 6, 2, 6, 2)));
+        CHECK(same_block(out.items[4], blk(DIFF_FOLD, 8, 2, 8, 2)));
+        CHECK_EQ(out.items[4].place, DIFF_FOLD_BELOW);
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_of_the_same_texts_is_empty) {
+    DiffBlocks out = {0};
+    diff_layout(NULL, 0, 10, 10, 3, NULL, 0, &out);
+    CHECK_EQ(out.len, 0);
+    array_free(&out);
+}
+
+TEST(diff_layout_keeps_close_changes_together) {
+    // Four unchanged lines between two changes, with two of context on each side: no fold.
+    DiffHunk h[2] = {{1, 1, 1, 2}, {6, 1, 7, 0}};
+    DiffBlocks out = {0};
+    diff_layout(h, 2, 8, 8, 2, NULL, 0, &out);
+    CHECK_EQ(out.len, 5);
+    if (out.len == 5) {
+        CHECK(same_block(out.items[0], blk(DIFF_SAME, 0, 1, 0, 1)));
+        CHECK(same_block(out.items[1], blk(DIFF_CHANGE, 1, 1, 1, 2)));
+        CHECK(same_block(out.items[2], blk(DIFF_SAME, 2, 4, 3, 4)));
+        CHECK(same_block(out.items[3], blk(DIFF_CHANGE, 6, 1, 7, 0)));
+        CHECK_EQ(out.items[3].hunk, 1);
+        CHECK(same_block(out.items[4], blk(DIFF_SAME, 7, 1, 7, 1)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_folds_between_far_changes) {
+    DiffHunk h[2] = {{0, 1, 0, 1}, {9, 1, 9, 1}};
+    DiffBlocks out = {0};
+    diff_layout(h, 2, 10, 10, 1, NULL, 0, &out);
+    CHECK_EQ(out.len, 5);
+    if (out.len == 5) {
+        CHECK(same_block(out.items[1], blk(DIFF_SAME, 1, 1, 1, 1)));
+        CHECK(same_block(out.items[2], blk(DIFF_FOLD, 2, 6, 2, 6)));
+        CHECK_EQ(out.items[2].place, DIFF_FOLD_BETWEEN);
+        CHECK(same_block(out.items[3], blk(DIFF_SAME, 8, 1, 8, 1)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_shows_revealed_rows) {
+    DiffHunk h = {10, 1, 10, 1};
+    DiffBlocks out = {0};
+    // Rows 2..4 alone, and 7..8 joined to the context above the change (8..9).
+    u32 reveal[] = {2, 4, 7, 8};
+    diff_layout(&h, 1, 12, 12, 2, reveal, 4, &out);
+    CHECK_EQ(out.len, 6);
+    if (out.len == 6) {
+        CHECK(same_block(out.items[0], blk(DIFF_FOLD, 0, 2, 0, 2)));
+        CHECK(same_block(out.items[1], blk(DIFF_SAME, 2, 2, 2, 2)));
+        CHECK(same_block(out.items[2], blk(DIFF_FOLD, 4, 3, 4, 3)));
+        CHECK(same_block(out.items[3], blk(DIFF_SAME, 7, 3, 7, 3)));
+        CHECK(same_block(out.items[4], blk(DIFF_CHANGE, 10, 1, 10, 1)));
+        CHECK(same_block(out.items[5], blk(DIFF_SAME, 11, 1, 11, 1)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_of_a_deleted_file_is_one_change) {
+    DiffHunk h = {0, 3, 0, 0};
+    DiffBlocks out = {0};
+    diff_layout(&h, 1, 3, 0, 3, NULL, 0, &out);
+    CHECK_EQ(out.len, 1);
+    if (out.len == 1) CHECK(same_block(out.items[0], blk(DIFF_CHANGE, 0, 3, 0, 0)));
+    array_free(&out);
+}
+
+TEST(diff_layout_with_no_context_shows_only_changes) {
+    DiffHunk h = {2, 0, 2, 1};
+    DiffBlocks out = {0};
+    diff_layout(&h, 1, 4, 5, 0, NULL, 0, &out);
+    CHECK_EQ(out.len, 3);
+    if (out.len == 3) {
+        CHECK(same_block(out.items[0], blk(DIFF_FOLD, 0, 2, 0, 2)));
+        CHECK(same_block(out.items[1], blk(DIFF_CHANGE, 2, 0, 2, 1)));
+        CHECK(same_block(out.items[2], blk(DIFF_FOLD, 2, 2, 3, 2)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_reveals_rows_above_the_first_change) {
+    // The revealed rows come before the context of the change in the run, not after it.
+    DiffHunk h = {10, 1, 10, 1};
+    DiffBlocks out = {0};
+    u32 reveal[] = {0, 2};
+    diff_layout(&h, 1, 11, 11, 3, reveal, 2, &out);
+    CHECK_EQ(out.len, 4);
+    if (out.len == 4) {
+        CHECK(same_block(out.items[0], blk(DIFF_SAME, 0, 2, 0, 2)));
+        CHECK(same_block(out.items[1], blk(DIFF_FOLD, 2, 5, 2, 5)));
+        CHECK(same_block(out.items[2], blk(DIFF_SAME, 7, 3, 7, 3)));
+        CHECK(same_block(out.items[3], blk(DIFF_CHANGE, 10, 1, 10, 1)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_ignores_the_last_row_of_an_odd_reveal_list) {
+    DiffHunk h = {10, 1, 10, 1};
+    DiffBlocks out = {0};
+    u32 reveal[] = {2, 4, 6};
+    diff_layout(&h, 1, 11, 11, 1, reveal, 3, &out);
+    CHECK_EQ(out.len, 5);
+    if (out.len == 5) {
+        CHECK(same_block(out.items[1], blk(DIFF_SAME, 2, 2, 2, 2)));
+        CHECK(same_block(out.items[2], blk(DIFF_FOLD, 4, 5, 4, 5)));
+    }
+    array_free(&out);
+}
+
+TEST(diff_layout_keeps_blocks_inside_uneven_hunks) {
+    // Hunks that do not leave as many unchanged lines on both sides, or that overlap, never
+    // give a block reaching into a change.
+    DiffHunk h[2] = {{2, 1, 4, 1}, {1, 1, 6, 1}};
+    DiffBlocks out = {0};
+    diff_layout(h, 2, 3, 8, 5, NULL, 0, &out);
+    CHECK_EQ(out.len, 4);
+    if (out.len == 4) {
+        CHECK(same_block(out.items[0], blk(DIFF_SAME, 0, 2, 0, 2)));
+        CHECK(same_block(out.items[1], blk(DIFF_CHANGE, 2, 1, 4, 1)));
+        CHECK(same_block(out.items[2], blk(DIFF_CHANGE, 1, 1, 6, 1)));
+        CHECK(same_block(out.items[3], blk(DIFF_SAME, 2, 1, 7, 1)));
+    }
+    array_free(&out);
+}
+
+// The rows between two hunks that the layout shows unchanged, with every row in context.
+static u32 rows_between(DiffHunk a, DiffHunk b, u32 old_rows, u32 new_rows) {
+    DiffHunk h[2] = {a, b};
+    DiffBlocks out = {0};
+    diff_layout(h, 2, old_rows, new_rows, 20, NULL, 0, &out);
+    u32 rows = 0;
+    bool between = false;
+    for (usize i = 0; i < out.len; i++) {
+        if (out.items[i].kind == DIFF_CHANGE)
+            between = out.items[i].hunk == 0;
+        else if (between)
+            rows += out.items[i].old_count;
+    }
+    array_free(&out);
+    return rows;
+}
+
+TEST(diff_layout_takes_the_shorter_side_between_hunks) {
+    // One unchanged row on the old side, four on the new: one row is shown, and the other way.
+    CHECK_EQ(rows_between((DiffHunk){1, 1, 1, 1}, (DiffHunk){3, 1, 6, 1}, 5, 8), 1);
+    CHECK_EQ(rows_between((DiffHunk){1, 1, 1, 1}, (DiffHunk){6, 1, 3, 1}, 8, 5), 1);
+    // The second hunk starts before the first ends on the new side: nothing between.
+    CHECK_EQ(rows_between((DiffHunk){1, 1, 1, 2}, (DiffHunk){4, 1, 2, 1}, 6, 4), 0);
+}

@@ -1,0 +1,13 @@
+# Compare Files… asks for the old side, then the new one.
+project compare
+open new.txt
+---
+action compare-files
+expect picker Compare: the old side
+text old.txt
+key enter
+expect picker Compare with: the new side
+text new.txt
+key enter
+expect compare unified old.txt → new.txt +3 -2
+quit

@@ -1,0 +1,11 @@
+# The old side is shown, never changed: typing in its lines is refused.
+project compare
+open new.txt
+---
+action compare-files:old.txt|new.txt
+click text 4:1
+text Z
+expect line 4 line 3
+expect status this side of the comparison cannot be changed here
+expect-match file old.txt ^line 1\nline 2\nline 3\n
+quit

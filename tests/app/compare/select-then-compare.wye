@@ -1,0 +1,11 @@
+# Select for Compare on a file of the tree, then Compare with Selected on another one.
+project compare
+open same.txt
+---
+click tree "old.txt"
+action compare-select
+expect-match status ^compare: old.txt selected
+click tree "new.txt"
+action compare-with-selected
+expect compare unified old.txt → new.txt +3 -2
+quit

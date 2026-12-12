@@ -41,9 +41,10 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
-  against any base with comments, a debugger (Debug Adapter Protocol), PostgreSQL data sources
-  (a Database panel, table grids whose cells can be changed and submitted, SQL consoles, query
-  plans as a tree compared with the plan before), an
+  against any base with comments, two arbitrary files compared side by side or in one column, a
+  debugger (Debug Adapter Protocol), PostgreSQL data sources (a Database panel, table grids
+  whose cells can be changed and submitted, SQL consoles, query plans as a tree compared with
+  the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
   Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
@@ -76,6 +77,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
+| Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
@@ -135,6 +137,7 @@ make smoke-terminal  # a shell, vi, find in the output and a task
 make smoke-tests     # Go tests run from the gutter: a failure, run again, results (needs go)
 make smoke-git       # staging, commits and branches on a temporary repository
 make smoke-review    # a branch reviewed: files marked, a comment, the guide, an edit through it
+make smoke-compare   # wye --diff on two files: both layouts, an edit saved, the patch copied
 make smoke-share     # two instances editing one file over a socket
 make smoke-debug     # breakpoints, stepping and variables, with a scripted debug adapter
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
@@ -170,6 +173,7 @@ make clean           # remove build/
 build/release/wye .                             # open a folder as a project
 build/release/wye src/text/buffer.c             # open one file
 build/release/wye --line 120 src/text/rope.c    # open a file at a line
+build/release/wye --diff old.c new.c            # compare two files
 build/release/wye --demo-peer file              # a simulated second replica types along
 build/release/wye --host /tmp/s file            # share a file with a second wye (--join /tmp/s)
 build/release/wye-relay --port 4747             # a relay for collaboration over the network
@@ -247,7 +251,7 @@ see [documentation/settings.md](documentation/settings.md#parts-of-the-window) a
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
 (`inline_blame`), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
-`file_scan_inclusions`), the review (`review`), collaboration (`collab`), the agent (`ai`,
+`file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
 (`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
 has the table.

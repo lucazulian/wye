@@ -48,9 +48,9 @@ size, or a label of the project (`Label: ...`). Labels are put by hand, when a t
 `Agent changes accepted`). A label stands for the revision the file had at that moment.
 Choosing a row asks what to do:
 
-- **Compare with the current text** opens a read-only tab with the difference between the
-  revision and the text the file has now (its unsaved changes included), as a unified diff.
-  When they are the same, the status bar says so instead.
+- **Compare with the current text** opens a [Compare](compare.md) tab with the revision at the
+  left and the file as it is now at the right (its unsaved changes included). The file's side
+  can be edited there. When they are the same, the status bar says so instead.
 - **Restore this revision** opens the file and replaces its text with the revision's, as one
   edit: undo takes it back, and the file is saved when you save it.
 
@@ -88,6 +88,6 @@ not shown, and a kept undo that does not read back is dropped.
 - Revisions are recorded by Wye: a file changed on disk while Wye does not have it open, or
   changed by a program and then deleted before Wye saw it, has no revision of that state.
 - A folder moved to the Trash is not recorded file by file; the Trash has it.
-- The comparison is a unified diff in a plain tab, without colors and not editable.
+- The revision's side of a comparison cannot be edited; Restore this revision brings it back.
 - A kept undo replays every edit of the file when it is opened again. It does not keep the
   cursors, and it is not kept for a guest's copy of a file shared by someone else.

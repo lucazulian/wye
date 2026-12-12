@@ -769,6 +769,79 @@ PROP(diff_prop_hunks_rebuild_the_new_text, 300) {
     array_free(&hunks);
 }
 
+// Whether row r of the new side is within `context` rows of a change, or revealed.
+static bool layout_wants(const DiffHunks *hunks, u32 r, u32 context, const u32 *reveal, u32 n) {
+    for (u32 i = 0; i + 1 < n; i += 2)
+        if (r >= reveal[i] && r < reveal[i + 1]) return true;
+    for (usize h = 0; h < hunks->len; h++) {
+        DiffHunk k = hunks->items[h];
+        u32 end = k.new_start + k.new_count;
+        if (r < k.new_start && k.new_start - r <= context) return true;
+        if (r >= end && r - end < context) return true;
+    }
+    return false;
+}
+
+PROP(diff_prop_layout_covers_both_sides_in_order, 300) {
+    Str a = prop_lines(p, 16, 4), b = vary(p, a);
+    u32 context = prop_u32(p, 5);
+    u32 reveal[4];
+    u32 nreveal = prop_chance(p, 40) ? 4 : 0;
+    for (u32 i = 0; i < nreveal; i += 2) {
+        reveal[i] = prop_u32(p, 20);
+        reveal[i + 1] = reveal[i] + prop_u32(p, 6);
+    }
+    prop_note(p, "old \"%.*s\"", STR_ARG(a));
+    prop_note(p, "new \"%.*s\" context %u", STR_ARG(b), context);
+    DiffHunks hunks = {0};
+    diff_lines(a, b, &hunks);
+    Lines la = {0}, lb = {0};
+    split_lines(a, &la);
+    split_lines(b, &lb);
+    DiffBlocks blocks = {0};
+    diff_layout(hunks.items, (u32)hunks.len, (u32)la.len, (u32)lb.len, context, reveal, nreveal,
+                &blocks);
+    u32 old_at = 0, new_at = 0, changes = 0, folds = 0;
+    for (usize i = 0; i < blocks.len && !prop_failed(p); i++) {
+        DiffBlock k = blocks.items[i];
+        PROP_CHECK(k.old_count + k.new_count > 0);
+        PROP_CHECK_EQ(k.old_start, old_at);
+        PROP_CHECK_EQ(k.new_start, new_at);
+        if (k.kind == DIFF_CHANGE) {
+            PROP_CHECK_EQ(k.hunk, changes);
+            if (k.hunk < hunks.len) {
+                DiffHunk h = hunks.items[k.hunk];
+                PROP_CHECK(h.old_count == k.old_count && h.new_count == k.new_count);
+            }
+            changes++;
+        } else {
+            PROP_CHECK_EQ(k.old_count, k.new_count);
+            PROP_CHECK(i == 0 || k.kind != DIFF_FOLD || blocks.items[i - 1].kind != DIFF_FOLD);
+            PROP_CHECK(i == 0 || k.kind != DIFF_SAME || blocks.items[i - 1].kind != DIFF_SAME);
+            // Shown rows are wanted, folded ones are not.
+            for (u32 r = k.new_start; r < k.new_start + k.new_count && !prop_failed(p); r++)
+                PROP_CHECK_EQ(layout_wants(&hunks, r, context, reveal, nreveal),
+                              k.kind == DIFF_SAME);
+            folds += k.kind == DIFF_FOLD;
+        }
+        old_at += k.old_count;
+        new_at += k.new_count;
+    }
+    PROP_CHECK_EQ(changes, (u32)hunks.len);
+    if (hunks.len) {
+        PROP_CHECK_EQ(old_at, (u32)la.len);
+        PROP_CHECK_EQ(new_at, (u32)lb.len);
+    } else {
+        PROP_CHECK_EQ(blocks.len, 0);
+    }
+    if (context >= MAX(la.len, lb.len)) PROP_CHECK_EQ(folds, 0);
+    prop_label(p, folds ? "with folds" : hunks.len ? "no fold" : "the same texts");
+    array_free(&blocks);
+    array_free(&la);
+    array_free(&lb);
+    array_free(&hunks);
+}
+
 PROP(diff_prop_words_are_ordered_ranges, 300) {
     Str alphabet = S("abc xyz_();=\t");
     Str a = prop_from(p, alphabet, 40);

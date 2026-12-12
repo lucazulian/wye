@@ -1,0 +1,13 @@
+# A file edited only through a comparison is not lost when its tab closes: Wye asks first.
+project compare
+open same.txt
+---
+action compare-files:old.txt|new.txt
+click text 5:1
+text X
+advance 300
+action close-tab
+expect-match picker ^1 file has unsaved changes$
+key escape
+expect compare.changes 3
+quit

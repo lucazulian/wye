@@ -47,4 +47,36 @@ typedef Array(DiffSpan) DiffSpans;
 // that the whole line changed.
 bool diff_words(Str old_line, Str new_line, DiffSpans *old_out, DiffSpans *new_out);
 
+// What a view of a comparison shows, top to bottom: unchanged lines, changes, and unchanged
+// lines folded away. Unchanged lines are as many on both sides, so a block of them has each
+// side's place and one count (old_count == new_count).
+typedef enum DiffBlockKind {
+    DIFF_SAME,   // unchanged lines that are shown
+    DIFF_CHANGE, // a hunk: old_count removed lines, then new_count added lines
+    DIFF_FOLD,   // unchanged lines folded away
+} DiffBlockKind;
+
+typedef enum DiffFoldPlace {
+    DIFF_FOLD_ABOVE,   // before the first change
+    DIFF_FOLD_BETWEEN, // between two changes
+    DIFF_FOLD_BELOW,   // after the last change
+} DiffFoldPlace;
+
+typedef struct DiffBlock {
+    u8 kind;  // DiffBlockKind
+    u8 place; // DIFF_FOLD: DiffFoldPlace
+    u32 hunk; // DIFF_CHANGE: its index among the hunks
+    u32 old_start, old_count;
+    u32 new_start, new_count;
+} DiffBlock;
+typedef Array(DiffBlock) DiffBlocks;
+
+// The blocks of the hunks diff_lines found between texts of old_rows and new_rows lines.
+// Around each change `context` unchanged lines are shown, and so are the rows of the new side
+// in `reveal`, pairs [a, b); the other unchanged lines are folded. Every row of each side is
+// in exactly one block, in order, no block is empty and no two folds touch. With no hunks
+// there are no blocks: the texts are the same. Appends to *out.
+void diff_layout(const DiffHunk *hunks, u32 hunk_count, u32 old_rows, u32 new_rows, u32 context,
+                 const u32 *reveal, u32 reveal_count, DiffBlocks *out);
+
 #endif

@@ -1,0 +1,12 @@
+# Compare with Clipboard puts the copied text at the left of the active file.
+project compare
+open old.txt
+---
+key cmd-a
+key cmd-c
+click tree "new.txt"
+expect tab new.txt
+action compare-with-clipboard
+expect tab Clipboard ↔ new.txt
+expect compare unified Clipboard → new.txt +3 -2
+quit

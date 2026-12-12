@@ -540,6 +540,17 @@
                                    // without it they are grouped by folder; default: false
     },
 
+    // --- Compare ---------------------------------------------------------------------
+
+    // Two files, or a file and a text, as a diff (File > Compare). The bar's buttons change
+    // one comparison only.
+    "compare": {
+        "layout": "unified",       // a new comparison: "unified" or "split"; default: "unified"
+        "context": 3,              // unchanged lines around a change, 0..20; default: 3
+        "word_diff": true,         // mark the words changed inside a line; default: true
+        "ignore_whitespace": false,// a new comparison ignores blanks; default: false
+    },
+
     // --- Collaboration -------------------------------------------------------------
 
     "collab": {

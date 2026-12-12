@@ -36,6 +36,7 @@
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
+//   compare.c      two files, or a file and a text, as a diff: unified or side by side
 //   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
 //   containers.c   Docker containers as a graph, by Compose project
@@ -414,6 +415,8 @@ struct OpenDoc {
     ConflictRegions conflicts;
     usize conflict_edits;
     struct Review *review; // this is the tab of a review (review.c)
+    // This is the tab of a comparison, or its split's left column (compare.c).
+    struct Compare *compare;
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
     Outline outline;
     Arena *outline_arena;
@@ -515,7 +518,8 @@ typedef enum Focus {
     FOCUS_EXTENSIONS,
     FOCUS_OUTLINE,
     FOCUS_DATABASE,
-    FOCUS_REVIEW, // the review's list of files, its filter, or a comment being written
+    FOCUS_REVIEW,  // the review's list of files, its filter, or a comment being written
+    FOCUS_COMPARE, // the left (old) column of a split comparison
 } Focus;
 
 // What the sidebar shows.
@@ -839,6 +843,7 @@ typedef struct Assist {
 
 typedef struct Options {
     const char *path, *screenshot, *script, *host, *join;
+    const char *diff_old, *diff_new; // --diff OLD NEW: a comparison of two files
     f32 size_pt; // 0: from settings
     f64 bench_seconds;
     u32 start_line;
@@ -1474,6 +1479,54 @@ enum {
     REVIEW_TOGGLE_STEP,
 };
 void act_review(App *app, int what, int b);
+
+// compare.c: two files, or a file and a text taken once, as a diff in a tab of their own.
+// Opens a comparison of two files (paths absolute, relative to the project, or from ~/). False,
+// with the reason in the status bar, when one of them cannot be compared.
+bool compare_files(App *app, const char *old_path, const char *new_path);
+// The new side is a document (a file, open or not); the old one a text taken once, titled.
+void compare_with_text(App *app, Str old_text, const char *old_title, OpenDoc *new_doc);
+void compare_tick(App *app);
+void compare_doc_free(App *app, OpenDoc *od);
+bool compare_is(const Tab *t);
+// Where the text view of the tab goes inside the pane: for a comparison, below its bar (and
+// right of the old column when split); for a review, review_layout; else all of it.
+RectF compare_layout(App *app, Tab *t, RectF content);
+void compare_draw(App *app, Tab *t, bool focused);
+bool compare_mouse_down(App *app, Tab *t, const Event *ev);
+// A drag that started in the split's old column; false when it is not one.
+bool compare_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void compare_mouse_up(App *app, Tab *t);
+// The old column's editor, which has the keyboard with FOCUS_COMPARE.
+Editor *compare_editor(App *app);
+bool compare_enabled(App *app, const char *action);
+// An edit was refused in a comparison's excerpts: says why.
+bool compare_refused(App *app, OpenDoc *od);
+// For app_query and app_target: "LAYOUT OLD → NEW +A -R", the number of changes, the text of
+// the old column, where a row and column of it are, and the buttons of the bar.
+Str compare_state(App *app, Arena *arena);
+u32 compare_changes(App *app);
+Str compare_left_text(App *app, Arena *arena);
+bool compare_left_point(App *app, u32 row, u32 col, f32 *x, f32 *y);
+bool compare_button(App *app, Str name, RectF *out);
+enum {
+    COMPARE_FILES,
+    COMPARE_WITH_FILE,
+    COMPARE_WITH_SAVED,
+    COMPARE_WITH_CLIPBOARD,
+    COMPARE_SELECT,
+    COMPARE_WITH_SELECTED,
+    COMPARE_SELECTED_FILES,
+    COMPARE_SWAP,
+    COMPARE_TOGGLE_LAYOUT,
+    COMPARE_TOGGLE_WHITESPACE,
+    COMPARE_NEXT_CHANGE,
+    COMPARE_PREVIOUS_CHANGE,
+    COMPARE_SHOW_ALL,
+    COMPARE_COPY_PATCH,
+    COMPARE_OPEN_FILE,
+};
+void act_compare(App *app, int what, int b);
 
 // terminal.c
 // Runs a command line in a terminal named after it.
