@@ -834,6 +834,7 @@ static void *record_many(void *arg) {
         lhist_record(str_from_cstr(r->dir), S("shared.txt"), str_from_cstr(text), i, S(""));
         lhist_label(str_from_cstr(r->dir), S("mark"), i);
     }
+    scratch_release(); // lhist_record's scratch arenas belong to this thread
     return NULL;
 }
 
