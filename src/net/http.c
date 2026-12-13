@@ -723,8 +723,11 @@ static void *call_thread(void *arg) {
     }
     if (rfd >= 0) close(rfd);
     if (pid > 0) {
-        if (cancelled(c)) kill(-pid, SIGKILL);
-        int code = ai_reap(pid, cancelled(c) ? 0 : 2000);
+        // Given up (cancelled, or the server went quiet): curl would wait for the server as
+        // long as it keeps the connection, so it is not given time to leave by itself.
+        bool given_up = cancelled(c) || err[0];
+        if (given_up) kill(-pid, SIGKILL);
+        int code = ai_reap(pid, given_up ? 0 : 2000);
         // What curl wrote before leaving says why.
         while (efd >= 0 && said < sizeof curl_said - 1) {
             ssize_t got = read(efd, curl_said + said, sizeof curl_said - 1 - said);

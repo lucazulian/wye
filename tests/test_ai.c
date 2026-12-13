@@ -422,6 +422,9 @@ TEST(ai_http_cancel_and_failures) {
         bool running;
         while ((running = http_poll(c, collect, &body)) && os_now_ns() - start < 10000000000ull)
             os_sleep_ms(1);
+        // Given up as soon as it is quiet: curl, which would wait for the server for ever, is
+        // not given time to leave by itself.
+        CHECK(os_now_ns() - start < 2000000000ull);
         // When this fails on a slow machine, what arrived tells where the call stood: a status
         // and bytes mean it was waiting for more and the idle timeout never fired; nothing
         // means it never got as far as reading (starting curl, or connecting).
