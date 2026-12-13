@@ -16,6 +16,7 @@
 //                      ada; checks 9101-9105 passed, 9106 "test (ubuntu, clang)" failed
 //                  #17 "Rework the operation codec" by linus (codec-rework), a draft, review
 //                      asked of grace; checks 9201 running, 9202 queued
+//   conversation of #15  801 by linus; a new comment is by ada, numbered from 901
 //   comments of #15  501 by ada on src/collab/session.c:88, answered by 502 (grace): resolved,
 //                        thread PRRT_resolved1
 //                    503 by linus on src/collab/session.c:120-124, answered by 505 (ada):
@@ -99,6 +100,16 @@ typedef struct Comment {
     char *body;
 } Comment;
 
+// A comment on a pull request itself, on no line.
+typedef struct Note {
+    long long id;
+    int pull;
+    char author[32];
+    char *body;
+} Note;
+
+#define MAX_NOTES 64
+
 typedef struct Thread {
     char node[40];
     long long first;
@@ -157,6 +168,20 @@ static void add_comment(long long id, long long reply_to, int pull, const char *
     c->body[body.len] = 0;
 }
 
+static Note g_notes[MAX_NOTES];
+static int g_note_count;
+static long long g_next_note = 901;
+
+static void add_note(long long id, int pull, const char *author, Str body) {
+    if (g_note_count == MAX_NOTES) return;
+    Note *n = &g_notes[g_note_count++];
+    *n = (Note){.id = id, .pull = pull};
+    snprintf(n->author, sizeof n->author, "%s", author);
+    n->body = malloc(body.len + 1);
+    memcpy(n->body, body.ptr, body.len);
+    n->body[body.len] = 0;
+}
+
 static void add_thread(const char *node, long long first, int pull, bool resolved) {
     if (g_thread_count == MAX_THREADS) return;
     Thread *t = &g_threads[g_thread_count++];
@@ -175,6 +200,7 @@ static void seed(void) {
                 S("Why was this check dropped?"));
     add_comment(505, 503, 15, "src/collab/session.c", 124, 120, false, ME, SHA_15,
                 S("I think so too."));
+    add_note(801, 15, "linus", S("Can this wait for the release?"));
     add_thread("PRRT_resolved1", 501, 15, true);
     add_thread("PRRT_open1", 503, 15, false);
     add_thread("PRRT_open2", 504, 15, false);
@@ -448,6 +474,50 @@ static void serve_comments(int fd, long long pull, Str path) {
     }
     json_end_array(&w);
     reply_json(fd, 200, &b);
+    array_free(&b);
+}
+
+static void write_note(JsonWriter *w, const Note *n) {
+    char url[160];
+    snprintf(url, sizeof url, "https://example.com/acme/widgets/pull/%d#issuecomment-%lld", n->pull,
+             n->id);
+    json_begin_object(w);
+    key_int(w, "id", n->id);
+    key_str(w, "body", n->body);
+    key_login(w, "user", n->author);
+    key_str(w, "created_at", "2026-12-10T13:00:00Z");
+    key_str(w, "html_url", url);
+    json_end_object(w);
+}
+
+static void serve_notes(int fd, long long pull, Str path) {
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    int total = 0, first, last, seen = 0;
+    for (int i = 0; i < g_note_count; i++) total += g_notes[i].pull == pull;
+    page_of(path, total, &first, &last);
+    json_begin_array(&w);
+    for (int i = 0; i < g_note_count; i++) {
+        if (g_notes[i].pull != pull) continue;
+        int at = seen++;
+        if (at >= first && at < last) write_note(&w, &g_notes[i]);
+    }
+    json_end_array(&w);
+    reply_json(fd, 200, &b);
+    array_free(&b);
+}
+
+static void serve_note(int fd, long long pull, const JsonValue *req) {
+    Str body = json_str(json_get(req, "body"), S(""));
+    if (!body.len || g_note_count == MAX_NOTES) {
+        reply_message(fd, 422, "Validation Failed");
+        return;
+    }
+    add_note(g_next_note++, (int)pull, ME, body);
+    ByteBuf b = {0};
+    JsonWriter w = json_writer(&b);
+    write_note(&w, &g_notes[g_note_count - 1]);
+    reply_json(fd, 201, &b);
     array_free(&b);
 }
 
@@ -763,6 +833,17 @@ static void repo_request(int fd, Str method, Str rest, const JsonValue *req) {
         } else {
             reply_message(fd, 404, "Not Found");
         }
+    } else if (str_starts_with(rest, S("issues/"))) {
+        long long number = leading_number(str_sub(rest, 7, rest.len), &after);
+        bool comments = str_eq(after, S("/comments")) || str_starts_with(after, S("/comments?"));
+        if (!find_pull(number) || !comments)
+            reply_message(fd, 404, "Not Found");
+        else if (get)
+            serve_notes(fd, number, after);
+        else if (post && req)
+            serve_note(fd, number, req);
+        else
+            reply_message(fd, 404, "Not Found");
     } else if (get && str_starts_with(rest, S("commits/"))) {
         Str tail = str_sub(rest, 8, rest.len);
         usize slash = str_find_char(tail, '/');

@@ -1,7 +1,8 @@
-# With git.hosting left as it is, "none", no request leaves the editor: the command says which
-# setting turns the service on.
+# With git.hosting set to "none", no request leaves the editor: the command says which setting
+# turns the service on.
 project hosting
 github
+settings {"git": {"hosting": "none"}}
 open README.md
 ---
 action hosting-pull-requests

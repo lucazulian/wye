@@ -1,0 +1,39 @@
+# Revert on the header of a change asks for a second click, then puts the lines back as they
+# were: an edit of the file, not saved, that undo takes back.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line two
+line 03
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line twenty
+>>
+action git-project-diff
+expect review.changes 2 / 2
+click review hunk-revert:1
+expect review.changes 2 / 2
+click review hunk-revert:1
+advance 1000
+expect review.changes 1 / 1
+expect review.files M a.txt +1 -1
+expect review.hunks @@ -19,2 +19,2 @@
+quit

@@ -326,6 +326,30 @@ bool hosting_req_set_viewed(Arena *arena, const HostClient *c, Str pull_node_id,
 bool hosting_set_viewed(Arena *arena, const HostClient *c, Str pull_node_id, Str path, bool viewed,
                         Str *error);
 
+// --- the conversation --------------------------------------------------------------------------
+
+// A comment on the pull request itself, on no line: what its Conversation shows.
+typedef struct HostNote {
+    u64 id;
+    Str body, author;
+    i64 created; // seconds since 1970, or 0
+    Str url;     // its page; http(s) or empty
+} HostNote;
+
+// The comments of a pull request, the oldest first. `page` counts from 1.
+bool hosting_req_notes(Arena *arena, const HostClient *c, u32 number, u32 page, HostRequest *out);
+// Items with no id are skipped; an answer that is not a list fails. At most HOST_MAX_COMMENTS.
+bool hosting_parse_notes(Arena *arena, Str json, HostNote **out, u32 *count, Str *error);
+bool hosting_parse_note(Arena *arena, Str json, HostNote *out, Str *error);
+// Every page, up to HOST_MAX_COMMENTS.
+bool hosting_fetch_notes(Arena *arena, const HostClient *c, u32 number, HostNote **out, u32 *count,
+                         Str *error);
+// A new comment. False for an empty body or one over HOST_MAX_TEXT.
+bool hosting_req_note(Arena *arena, const HostClient *c, u32 number, Str body, HostRequest *out);
+// *out is the comment as the service stored it.
+bool hosting_post_note(Arena *arena, const HostClient *c, u32 number, Str body, HostNote *out,
+                       Str *error);
+
 // --- reviews -----------------------------------------------------------------------------------
 
 typedef enum HostReviewEvent {

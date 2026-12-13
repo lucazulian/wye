@@ -458,7 +458,7 @@ reviews against the default branch or any other base, and has the review guide a
 comments. Enter on a file in the git panel opens the review at that file. See
 [review.md](review.md).
 
-With `"git": { "hosting": "github" }`, Git > Pull Requests… opens a pull request of the remote
+With `"git": { "hosting": "github" }` (the default), Git > Pull Requests… opens a pull request of the remote
 `origin` in the review, with its threads, viewed files and checks, and Git > Submit Review…
 sends the review back. See [hosting.md](hosting.md).
 
@@ -550,9 +550,9 @@ sends the review back. See [hosting.md](hosting.md).
         // What Git > Pull does when the branch and its upstream have both moved:
         // "ff-only" (default: refuse), "rebase" or "merge".
         "pull": "ff-only",
-        // Pull requests, their threads and checks: "none" (default: no service is asked)
-        // or "github". See hosting.md.
-        "hosting": "none",
+        // Pull requests, their threads and checks: "github" (default: through the GitHub
+        // CLI) or "none" (no service is asked). See hosting.md.
+        "hosting": "github",
         // The API of an installation of one's own, such as
         // "https://github.example.com/api/v3". Default: "" (the remote's host).
         "hosting_api": "",

@@ -1,0 +1,65 @@
+# The changes are read one at a time: the header of each has its own mark, and the bar shows
+# those not read yet, those read, or all of them. Every unchanged line can be shown.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line two
+line 03
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line twenty
+>>
+action git-project-diff
+expect review.section changes
+expect review.filter unreviewed
+expect review.changes 2 / 2
+expect review.hunks @@ -1,3 +1,3 @@; @@ -19,2 +19,2 @@
+click review hunk:1
+expect review.changes 1 / 2
+expect review.hunks @@ -19,2 +19,2 @@
+click review filter-reviewed
+expect review.filter reviewed
+expect review.hunks @@ -1,3 +1,3 @@ [reviewed]
+click review filter-all
+expect review.hunks @@ -1,3 +1,3 @@ [reviewed]; @@ -19,2 +19,2 @@
+# The mark is taken away from the same place.
+click review hunk:1
+expect review.changes 2 / 2
+action review-filter-unreviewed
+expect review.filter unreviewed
+action review-next-change
+action review-toggle-change-reviewed
+expect review.changes 1 / 2
+# Every unchanged line, with all the changes shown.
+action review-filter-all
+expect review.unchanged hidden
+click review unchanged
+expect review.unchanged shown
+expect review.hidden 
+click review unchanged
+expect review.unchanged hidden
+action review-filter-unreviewed
+# With everything read, the list says so.
+action review-next-change
+action review-toggle-change-reviewed
+expect review.changes 0 / 2
+expect review.hunks 
+quit

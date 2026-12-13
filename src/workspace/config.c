@@ -41,6 +41,8 @@ static void read_panel_positions(const JsonValue *v, u8 *dock) {
 
 void settings_default(Settings *s) {
     memset(s, 0, sizeof *s);
+    // Asked only when the person asks, or when a branch reviewed may have a pull request.
+    s->git.hosting = GIT_HOSTING_GITHUB;
     s->font_size = 13;
     s->tab_width = 4;
     s->indent_width = 4;

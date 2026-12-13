@@ -8,6 +8,7 @@
 #   make mutate     mutation testing: make mutate SRC=src/text/rope.c FILTER=rope_ [MUTATE_ARGS=...]
 #   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
+#   make screenshots  macOS: the pictures of the review in the README, taken again
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -46,6 +47,9 @@
 #                   on a build with clang's coverage, a table per file and build/coverage/html
 #   make check      everything a change must pass: format-check, werror, test, app-test and
 #                   every smoke target (needs a display); stops at the first failure
+#   make ci-linux   the Linux jobs of CI in a container (needs Docker): make test with clang
+#                   and -Werror, then with gcc; CI_CC=gcc for one of them
+#   make ci-linux-shell  a shell in that container, on the build of CI_CC (default clang)
 #   make clean
 
 FUZZ_SECONDS ?= 30
@@ -55,7 +59,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -113,6 +117,18 @@ ALL ?=
 app-test: debug
 	build/debug/wye_app_test --wye build/debug/wye --tests tests/app --work build/app-test \
 		$(if $(JOBS),--jobs $(JOBS)) $(foreach t,$(TAGS),--tag $(t)) $(if $(ALL),--all) $(TESTS)
+
+# The pictures of the review in the README, taken again from the scripted GitHub of the tests
+# (tests/app/screenshots/*.wye, each with a hidden window of 1440 by 900 points). macOS: sips
+# turns the BMP files into PNG.
+screenshots: debug
+	@mkdir -p build/screenshots
+	build/debug/wye_app_test --wye build/debug/wye --tests tests/app --work build/app-test \
+		--tag screenshot screenshots/
+	@for name in pull-request pull-request-discussion branch-review; do \
+		sips -s format png build/screenshots/$$name.bmp \
+			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
+	done; echo "screenshots: documentation/screenshots/review-*.png"
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug
@@ -766,6 +782,38 @@ check:
 		echo "== $$t"; $(MAKE) --no-print-directory $$t || exit 1; \
 	done
 	@echo "check: everything passed"
+
+# The Linux jobs of .github/workflows/ci.yml, in a container of the runner's Ubuntu
+# (packaging/ci/Dockerfile): `make test` with each compiler of CI_CC, clang with -Werror and
+# gcc without, as the workflow's matrix. The repository is mounted, not copied, and each
+# compiler has its build folder in build/ci-linux, mounted where the container expects build/:
+# the builds of this machine are not touched and a second run rebuilds only what changed. Like
+# the matrix, a compiler that fails does not stop the other. seccomp is off so that the
+# container may run without address randomisation where ThreadSanitizer needs it.
+CI_CC ?= clang gcc
+CI_IMAGE := wye-ci-linux
+CI_RUN = docker run --rm $(2) --security-opt seccomp=unconfined \
+	--user $$(id -u):$$(id -g) -e HOME=/tmp -e CC=$(1) \
+	-e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0=/src \
+	-v "$(CURDIR)":/src -v "$(CURDIR)/build/ci-linux/$(1)":/src/build $(CI_IMAGE)
+
+ci-linux-image:
+	@docker build -q -t $(CI_IMAGE) - < packaging/ci/Dockerfile > /dev/null
+
+ci-linux: ci-linux-image
+	@failed=""; for cc in $(CI_CC); do \
+		[ $$cc = clang ] && werror=ON || werror=OFF; \
+		echo "== ci-linux: $$cc (WERROR=$$werror)"; \
+		mkdir -p build/ci-linux/$$cc; \
+		$(call CI_RUN,$$cc) make test WERROR=$$werror || failed="$$failed $$cc"; \
+	done; \
+	if [ -n "$$failed" ]; then echo "ci-linux: failed with$$failed"; exit 1; fi; \
+	echo "ci-linux: passed with $(CI_CC)"
+
+# A shell where `make ci-linux` ran, to run one test again or a debugger on it.
+ci-linux-shell: ci-linux-image
+	@mkdir -p build/ci-linux/$(firstword $(CI_CC))
+	@$(call CI_RUN,$(firstword $(CI_CC)),-it) bash
 
 # Which lines the tests run. The unit tests always; the application tests and the smoke
 # targets too where the application is built (they need a display), run from a copy of this

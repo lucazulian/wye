@@ -1,0 +1,24 @@
+# With no token for the hosting service, asking for the pull requests says how to sign in with
+# the GitHub CLI; Connect asks again and says why it could not; the command can be copied.
+project hosting
+signed-out
+open README.md
+---
+action hosting-pull-requests
+expect-match status ^hosting: no token
+expect focus picker
+expect picker Connect with the GitHub CLI. Run this in a terminal, then connect: gh auth login --hostname github.com --scopes repo,read:org
+expect picker.items 4
+expect picker.item 2 Connect with GitHub CLI
+click picker 2
+expect focus picker
+expect-match picker ^Could not connect: no token
+click picker 4
+expect-match status ^command copied
+expect clipboard gh auth login --hostname github.com --scopes repo,read:org
+expect-not focus picker
+# A review looks for its pull request without asking anyone to sign in.
+action review-open:main
+expect review.state ready
+expect-not focus picker
+quit

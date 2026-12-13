@@ -4,6 +4,9 @@ wait 800
 action review-open:main
 wait-for int extra = 1;
 wait 300
+# every change stays in the list, read or not
+action review-filter-all
+wait 200
 shot @DIR@/diff.bmp
 wait 50
 # the first file, a.c, is reviewed and folds; the cursor moves to the next one

@@ -28,11 +28,6 @@ expect agent.threads 1
 action review-agent-explain
 expect agent.last Explained: the whole change.
 expect agent.threads 1
-# The bar's Explain button: what the cursor is on.
-click text 6:1
-click review explain
-expect agent.last Explained: a.txt:3
-expect agent.threads 1
 # Ask Agent shows the thread, the keyboard in its field.
 click review agent
 expect focus agent

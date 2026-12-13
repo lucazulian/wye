@@ -16,6 +16,19 @@ highlighted by tree-sitter.
 | ![Project search](documentation/screenshots/search.png) | ![Markdown preview](documentation/screenshots/preview.png) |
 | Project search: every match in one editable tab | A Markdown file and its preview |
 
+![The changes of a pull request: its header, the sections, the files and the changes with their marks](documentation/screenshots/review-pull-request.png)
+
+A pull request in the [review](documentation/review.md), through the GitHub CLI: who wants to
+merge what, what its checks say, and its changes, each marked as reviewed on its own.
+
+| | |
+| --- | --- |
+| ![The discussion of a pull request](documentation/screenshots/review-pull-request-discussion.png) | ![A branch reviewed against main](documentation/screenshots/review-branch-review.png) |
+| Its discussion: the description, the conversation, the threads and the checks | A branch since `main`, the same way: one change is read and left the list, a comment waits in the Discussion |
+
+The pictures of the review are of the stand-in for GitHub that the tests use
+(`make screenshots` takes them again on macOS).
+
 The editor, its languages, project search, the terminal and git are complete. The debugger,
 network collaboration, the AI agent, edit predictions, extensions, the review, data sources and
 containers are built and tested by machine, some not yet with a real counterpart (see
@@ -129,6 +142,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
+make screenshots     # macOS: the pictures of the review at the top of this page, taken again
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -166,6 +180,8 @@ make coverage        # which lines the tests run: a table per file, build/covera
 make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
 make werror          # the debug build with warnings as errors, as CI -> build/werror
 make check           # format-check, werror, test, app-test and every smoke target, in turn
+make ci-linux        # the Linux jobs of CI in a container: make test with clang, then gcc (Docker)
+make ci-linux-shell  # a shell in that container (CI_CC=gcc for the gcc build)
 make clean           # remove build/
 ```
 
@@ -261,7 +277,7 @@ has the table.
 Secrets are never written in the settings. The model key is read from the environment variable
 named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), and a database password from `op://...`,
 `$VARIABLE` or `~/.pgpass`. The token for pull requests comes from `GH_TOKEN`, `GITHUB_TOKEN`
-or `gh auth token`, and only when `git.hosting` is set. With the 1Password CLI, put the reference in a `.env.tpl`, for
+or `gh auth token` (sign in with `gh auth login`), unless `git.hosting` is `"none"`. With the 1Password CLI, put the reference in a `.env.tpl`, for
 example `ANTHROPIC_API_KEY=op://Company/Anthropic/api-key`, and start Wye with:
 
 ```sh

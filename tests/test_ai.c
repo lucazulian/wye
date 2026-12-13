@@ -2264,8 +2264,10 @@ TEST(ai_external_agent_queue) {
     CHECK(acp_prompt(a, S("hello"), S("third")));
     CHECK_EQ(q->items.len, 2);
     CHECK_EQ(acp_said(a), 1);
+    // One poll reads everything the agent has sent, so a quick agent may be at its second
+    // turn when the state is first seen: however far it is, each message went once, in turn.
     acp_run(a, ACP_WORKING, false);
-    CHECK_EQ(q->items.len, 2);
+    CHECK_EQ(q->items.len + acp_said(a), 3);
     // The state is not READY between two of them: the next goes as one ends.
     acp_run(a, ACP_READY, false);
     CHECK(acp_state(a) == ACP_READY);
@@ -2287,7 +2289,8 @@ TEST(ai_external_agent_queue) {
     }
     CHECK(!acp_send_now(a, 2));
     CHECK(acp_send_now(a, 1));
-    CHECK_STR(q->items.items[0].shown, S("fifth"));
+    CHECK_EQ(q->items.len, 2);
+    if (q->items.len) CHECK_STR(q->items.items[0].shown, S("fifth"));
     acp_run(a, ACP_READY, false);
     CHECK(acp_state(a) == ACP_READY);
     CHECK_EQ(q->items.len, 0);

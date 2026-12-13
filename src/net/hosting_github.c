@@ -912,6 +912,77 @@ bool hosting_req_comments(Arena *arena, const HostClient *c, u32 number, u32 pag
     return ok;
 }
 
+// --- the conversation ------------------------------------------------------------------------
+
+static bool note_from(Arena *arena, const JsonValue *v, HostNote *n) {
+    *n = (HostNote){0};
+    n->id = id_field(v, "id");
+    if (!n->id) return false;
+    n->body = text_field(arena, v, "body");
+    n->author = name_field(arena, json_get(v, "user"), "login");
+    n->created = time_field(v, "created_at");
+    n->url = url_field(arena, v, "html_url");
+    return true;
+}
+
+bool hosting_req_notes(Arena *arena, const HostClient *c, u32 number, u32 page, HostRequest *out) {
+    *out = (HostRequest){0};
+    if (!number) return false;
+    ArenaMark scratch = scratch_begin(arena);
+    Str tail = str_fmt(scratch.arena, "issues/%u/comments?per_page=%u&page=%u", number,
+                       page_size(c), MAX(page, 1u));
+    bool ok = req_repo(arena, c, "GET", tail, out);
+    scratch_end(scratch);
+    return ok;
+}
+
+bool hosting_parse_notes(Arena *arena, Str json, HostNote **out, u32 *count, Str *error) {
+    *out = NULL;
+    *count = 0;
+    ArenaMark scratch = scratch_begin(arena);
+    const JsonValue *v = parse_json(scratch.arena, arena, json, JSON_ARRAY, error);
+    if (v) {
+        u32 n = MIN(v->item_count, (u32)HOST_MAX_COMMENTS);
+        *out = arena_alloc_n(arena, HostNote, n ? n : 1);
+        for (u32 i = 0; i < n; i++)
+            if (note_from(arena, v->items[i], &(*out)[*count])) (*count)++;
+    }
+    scratch_end(scratch);
+    return v != NULL;
+}
+
+bool hosting_parse_note(Arena *arena, Str json, HostNote *out, Str *error) {
+    *out = (HostNote){0};
+    ArenaMark scratch = scratch_begin(arena);
+    const JsonValue *v = parse_json(scratch.arena, arena, json, JSON_OBJECT, error);
+    bool ok = v && note_from(arena, v, out);
+    scratch_end(scratch);
+    if (v && !ok) {
+        *out = (HostNote){0};
+        return fail(arena, error, "the answer is not a comment");
+    }
+    return ok;
+}
+
+bool hosting_req_note(Arena *arena, const HostClient *c, u32 number, Str body, HostRequest *out) {
+    *out = (HostRequest){0};
+    if (!number || !body.len || body.len > HOST_MAX_TEXT) return false;
+    ArenaMark scratch = scratch_begin(arena);
+    Str tail = str_fmt(scratch.arena, "issues/%u/comments", number);
+    bool ok = req_repo(arena, c, "POST", tail, out);
+    scratch_end(scratch);
+    if (!ok) return false;
+    ByteBuf buf = {0};
+    JsonWriter w = json_writer(&buf);
+    json_begin_object(&w);
+    json_key(&w, "body");
+    json_write_str(&w, body);
+    json_end_object(&w);
+    out->body = str_dup(arena, (Str){(const char *)buf.items, buf.len});
+    array_free(&buf);
+    return true;
+}
+
 bool hosting_parse_comments(Arena *arena, Str json, HostComment **out, u32 *count, Str *error) {
     *out = NULL;
     *count = 0;
@@ -1538,6 +1609,43 @@ bool hosting_submit_review(Arena *arena, const HostClient *c, u32 number, const 
     HostResponse res;
     if (!hosting_req_review(arena, c, number, review, &req, error)) return false;
     return ask(arena, c, &req, &res, error) && hosting_parse_review(arena, res.body, id, error);
+}
+
+bool hosting_fetch_notes(Arena *arena, const HostClient *c, u32 number, HostNote **out, u32 *count,
+                         Str *error) {
+    *out = NULL;
+    *count = 0;
+    Array(HostNote) all = {0};
+    bool ok = true;
+    for (u32 page = 1; ok && all.len < HOST_MAX_COMMENTS; page++) {
+        HostRequest req;
+        HostResponse res;
+        HostNote *got = NULL;
+        u32 n = 0;
+        if (!hosting_req_notes(arena, c, number, page, &req)) ok = bad_request(arena, error);
+        ok = ok && ask(arena, c, &req, &res, error) &&
+             hosting_parse_notes(arena, res.body, &got, &n, error);
+        if (!ok) break;
+        n = MIN(n, (u32)(HOST_MAX_COMMENTS - all.len));
+        array_append(&all, got, n);
+        if (n < page_size(c)) break;
+    }
+    if (ok) {
+        *out = arena_alloc_n(arena, HostNote, all.len ? all.len : 1);
+        if (all.len) memcpy(*out, all.items, all.len * sizeof **out);
+        *count = (u32)all.len;
+    }
+    array_free(&all);
+    return ok;
+}
+
+bool hosting_post_note(Arena *arena, const HostClient *c, u32 number, Str body, HostNote *out,
+                       Str *error) {
+    *out = (HostNote){0};
+    HostRequest req;
+    HostResponse res;
+    if (!hosting_req_note(arena, c, number, body, &req)) return bad_request(arena, error);
+    return ask(arena, c, &req, &res, error) && hosting_parse_note(arena, res.body, out, error);
 }
 
 bool hosting_reply(Arena *arena, const HostClient *c, u32 number, u64 comment, Str body,

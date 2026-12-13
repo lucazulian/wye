@@ -47,7 +47,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Git](git.md) | Change marks, staging, the git panel, commits, branches, blame |
 | [Review](review.md) | Reviewing a change against any base: cards, comments, the guide |
 | [Review with the agent](review-agent.md) | The agent explains a change, proposes review comments you accept, discuss or dismiss |
-| [Pull requests](hosting.md) | GitHub pull requests in the review: viewed files, threads, submitting a review, checks and their logs |
+| [Pull requests](hosting.md) | GitHub pull requests in the review, through `gh`: discussion, changes and commits, viewed files, threads, submitting a review, checks and their logs |
 | [Compare](compare.md) | Two files, or a file and its saved version, the clipboard or a revision, as a diff: unified or split |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
 | [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console, query plans |

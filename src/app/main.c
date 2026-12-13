@@ -1541,6 +1541,8 @@ static bool script_step(App *app, Script *s) {
 //   git                    for the runner: the project is made a git repository
 //   github                 for the runner: a scripted hosting service of the test's own, whose
 //                          address is in WYE_TEST_GITHUB; "@GITHUB@" in settings is that address
+//   signed-out             for the runner: a repository whose "origin" is on the hosting
+//                          service, with no token to ask it anything
 //   model                  the agent talks to the scripted model whose address the runner
 //                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address
 // "@BIN@" in settings is the folder of the scripted stand-ins (fake_acp...), which the runner
@@ -1574,7 +1576,7 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
             ended = true;
         } else if (str_eq(word, S("project")) || str_eq(word, S("tags")) ||
                    str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash")) ||
-                   str_eq(word, S("github"))) {
+                   str_eq(word, S("github")) || str_eq(word, S("signed-out"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {

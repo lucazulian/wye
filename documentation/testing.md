@@ -14,6 +14,8 @@ make app-test                       # every test, in parallel
 make app-test TESTS="undo find"     # only the tests whose name contains "undo" or "find"
 make app-test TAGS=slow             # only the tests tagged slow (they are skipped otherwise)
 make app-test ALL=1 JOBS=4          # slow ones too, four at a time
+make screenshots                    # macOS: the tests tagged screenshot, which take the README's
+                                    # pictures of the review (documentation/screenshots/review-*.png)
 ```
 
 `make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
@@ -86,12 +88,13 @@ ends without it is malformed, so a truncated file cannot pass.
 | `settings JSON` | Written as `settings.json` before the editor starts. `settings <<` takes the lines up to `>>` |
 | `keymap JSON` | The same for `keymap.json` |
 | `window W H` | The window's size in points. Default `1200 800` |
-| `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine` |
+| `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine`, and `screenshot` for a test that takes a picture of the documentation with `shot` (run only by `make screenshots`) |
 | `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
 | `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
-| `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
+| `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
+| `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `# ...` | A comment |
 
@@ -320,6 +323,16 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `review.threads` | Every comment and thread, resolved or not |
 | `review.proposals` | The agent's proposals waiting under their lines, one per line: `path:LINE N`, with ` (old)` before ` N` on removed lines |
 | `review.thread N` | Thread `N`, from 1: `path:LINE author: text \| author: reply`, `(old)` after the line for one on removed lines, then `[resolved]` and `[service]` (a thread of the hosting service) when they apply |
+| `review.section` | `changes`, `commits` or `discussion` |
+| `review.filter` | `unreviewed`, `reviewed` or `all` |
+| `review.changes` | Changes not read yet of all of them: `2 / 5` |
+| `review.hunks` | The header of each change shown, in order, with `[reviewed]` after one that is read: `@@ -1,3 +1,3 @@ [reviewed]; @@ -19,2 +19,2 @@` |
+| `review.unchanged` | `shown` when every unchanged line is, else `hidden` |
+| `review.log` | The subjects of the commits listed, the newest first, joined by ` \| ` |
+| `review.commit` | The subject of the commit shown alone; empty with all the changes |
+| `review.discussion` | What the Discussion lists, `open` or `resolved`, then each thread as ` \| path:LINE text` |
+| `review.conversation` | The comments on the pull request itself, the oldest first: `author: text \| author: text` |
+| `review.selected` | The commit or thread of a page the keys are on, from 1; 0 on the changes |
 | `review.state` | `listing`, `ready` or `error` |
 | `hosting.state` | `off` (`git.hosting` is `"none"`), `asking` while a request is out, else `idle` |
 | `hosting.pull` | The pull request opened in the review: `#15 Fix the session handshake`; empty for none |
@@ -356,7 +369,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
-| `review PART` | A part of the review's bar: `branch`, `base`, `guide`, `diff`, `files`, `comments`, `unified`, `split`, `checks` and `submit` (of a pull request), `explain` and `agent` (the agent's buttons), `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written), the columns `older-side` and `newer-side` of the split layout, and the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
+| `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

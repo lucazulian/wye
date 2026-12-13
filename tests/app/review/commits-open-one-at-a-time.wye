@@ -1,0 +1,55 @@
+# The Commits list what is reviewed commit by commit; one of them opens alone, in place of all
+# the changes, until Show all changes.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line two
+line 03
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line twenty
+>>
+action git-project-diff
+expect review.files M a.txt +2 -2
+click review tab-commits
+expect review.section commits
+expect focus review
+expect review.log fixture
+expect review.selected 1
+key enter
+expect review.section changes
+expect review.commit fixture
+expect-match review.files A a.txt \+20 -0
+expect-visible review all-changes
+# A comment belongs to all the changes.
+action review-comment
+expect-match status ^comments are written on all the changes
+click review all-changes
+expect review.commit 
+expect review.files M a.txt +2 -2
+expect-hidden review all-changes
+# Escape leaves the list for the changes.
+action review-section-commits
+expect review.section commits
+key escape
+expect review.section changes
+expect focus editor
+quit

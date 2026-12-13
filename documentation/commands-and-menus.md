@@ -333,6 +333,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | History of Selected Lines | `git-line-history` |  |
 | Pull Requests… | `hosting-pull-requests` |  |
 | Submit Review… | `hosting-submit-review` |  |
+| Comment on Pull Request… | `hosting-comment` |  |
 | Refresh Pull Request | `hosting-refresh` |  |
 | Checks… | `hosting-checks` |  |
 | Open File of Log Line | `hosting-open-log-line` |  |
@@ -343,6 +344,13 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Compare Branches | `review-compare` |  |
 | Review Another Branch… | `review-choose-branch` |  |
 | Compare with Another Branch… | `review-choose-base` |  |
+| Review: Changes | `review-section-changes` |  |
+| Review: Commits | `review-section-commits` |  |
+| Review: Discussion | `review-section-discussion` |  |
+| Review: Unreviewed Changes | `review-filter-unreviewed` |  |
+| Review: Reviewed Changes | `review-filter-reviewed` |  |
+| Review: All Changes | `review-filter-all` |  |
+| Review: Show Unchanged Lines | `review-toggle-unchanged` |  |
 | Review Guide | `review-guide` |  |
 | Review Side by Side | `review-toggle-layout` |  |
 | Next Unreviewed File | `review-next-unreviewed` |  |
@@ -514,7 +522,7 @@ commands are about what was clicked.
 | The log of a check | Open File of Log Line, Run Check Again…, Checks…, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
-| A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark Change Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unreviewed Changes, Reviewed Changes, All Changes, Show or Hide Unchanged Lines, Commits, Discussion, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
@@ -856,8 +864,10 @@ is where the action is in the menu bar, when it is there.
 | `grid-up` | `up` |  | Moves up a row |
 | `grid-view-value` | `enter` |  | Shows the whole value of the cell |
 | `hosting-checks` |  | Git > Checks… | Lists the checks of the pull request under review, or of HEAD |
+| `hosting-comment` |  | Git > Comment on Pull Request… | Asks for a comment and adds it to the conversation of the pull request under review |
 | `hosting-open-log-line` | `enter` (in a check's log) | Git > Open File of Log Line | Opens the file the line of a check's log names, at its line |
-| `hosting-pull-requests` |  | Git > Pull Requests… | Lists the open pull requests; Enter opens one in the review |
+| `hosting-pull-menu` |  |  | What can be done with the pull request under review: Refresh, Copy GitHub link, Open on GitHub, Checks… |
+| `hosting-pull-requests` |  | Git > Pull Requests… | Lists the open pull requests; Enter opens one in the review. Without a token, says how to sign in with `gh` |
 | `hosting-refresh` |  | Git > Refresh Pull Request | Asks the service again for the viewed files, threads and checks |
 | `hosting-rerun-check` |  | Git > Run Check Again… | In a check's log: asks, then runs the check again |
 | `hosting-submit-review` |  | Git > Submit Review… | Sends the review of the pull request: comment, approve or request changes |
@@ -1008,6 +1018,9 @@ is where the action is in the menu bar, when it is there.
 | `review-export-comments` |  | Git > Export Review Comments | Exports the review's comments |
 | `review-file-history` |  |  | Shows the history of the file under the cursor |
 | `review-preview-file` |  |  | Shows the file under the cursor rendered (Markdown, a picture, an SVG, a PDF), on the side the cursor is on |
+| `review-filter-all` |  | Git > Review: All Changes | Shows every change of the review |
+| `review-filter-reviewed` |  | Git > Review: Reviewed Changes | Shows the changes marked as reviewed |
+| `review-filter-unreviewed` |  | Git > Review: Unreviewed Changes | Shows the changes not reviewed yet |
 | `review-focus-files` |  |  | Moves the keyboard to the filter of the file list |
 | `review-guide` |  | Git > Review Guide | Shows the review as a guide, in steps |
 | `review-layout-split` |  |  | Shows the review with the older side at the left |
@@ -1034,7 +1047,12 @@ is where the action is in the menu bar, when it is there.
 | `review-stage-file` |  |  | Stages the file under the cursor |
 | `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
 | `review-toggle-files` |  |  | Shows or hides the list of files |
+| `review-section-changes` |  | Git > Review: Changes | Shows the changes of the review |
+| `review-section-commits` |  | Git > Review: Commits | Lists the commits of the review; Enter shows one alone |
+| `review-section-discussion` |  | Git > Review: Discussion | Lists the comments of the review, open or resolved |
+| `review-toggle-change-reviewed` |  |  | Marks the change the cursor is in reviewed, or not |
 | `review-toggle-layout` |  | Git > Review Side by Side | Switches between the unified and the split layout |
+| `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `review-toggle-reviewed` | `space` |  | Marks the file reviewed, or not |
 | `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
 | `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |

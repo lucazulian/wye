@@ -45,6 +45,12 @@ static void check_comment(const HostComment *c) {
     web(c->url);
 }
 
+static void check_note(const HostNote *n) {
+    if (!n->id || n->body.len > HOST_MAX_TEXT || n->created < 0) abort();
+    one_line(n->author);
+    web(n->url);
+}
+
 static void check(Arena *arena, Str text) {
     usize size = text.len;
     Str error = S("");
@@ -112,6 +118,18 @@ static void check(Arena *arena, Str text) {
     if (hosting_parse_comment(arena, text, &comment, &error))
         check_comment(&comment);
     else if (comment.id)
+        abort();
+
+    HostNote *notes, note;
+    if (hosting_parse_notes(arena, text, &notes, &count, &error)) {
+        if (count > HOST_MAX_COMMENTS) abort();
+        for (u32 i = 0; i < count; i++) check_note(&notes[i]);
+    } else if (count || notes) {
+        abort();
+    }
+    if (hosting_parse_note(arena, text, &note, &error))
+        check_note(&note);
+    else if (note.id)
         abort();
 
     HostThreadState *states;

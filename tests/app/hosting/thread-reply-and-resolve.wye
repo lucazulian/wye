@@ -8,6 +8,8 @@ open README.md
 action hosting-pull-requests
 key enter
 expect review.comments 2
+# The threads are on changes read and not read: all of them are shown.
+action review-filter-all
 action review-next-comment
 # A thread of the service is not deleted from here.
 action review-comment-delete

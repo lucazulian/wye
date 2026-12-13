@@ -44,6 +44,11 @@ struct Hosting {
     // first against the pull request's commits.
     bool linked;
     char title[200];
+    char author[128];
+    char url[512]; // its page, for a browser
+    bool draft;
+    bool connecting;        // "Connect" was pressed: a failure now says why
+    char connect_host[128]; // where the last question found no token
     char head_ref[200];
     char base_ref[200];
     char head_sha[80];
@@ -60,6 +65,8 @@ struct Hosting {
     u32 detail_file_count;
     HostThread *detail_threads;
     u32 detail_thread_count;
+    HostNote *notes; // its conversation, in the detail arena
+    u32 note_count;
     bool detail_due, have_files, have_threads;
     bool marking;     // a viewed mark is on its way
     u64 marks_seen;   // the review's marks as last compared with the service's
@@ -78,6 +85,7 @@ typedef enum JobKind {
     JOB_REPLY,
     JOB_RESOLVE,
     JOB_SUBMIT,
+    JOB_NOTE, // a comment on the pull request itself
     JOB_CHECKS,
     JOB_LOG,
     JOB_RERUN,
@@ -91,6 +99,10 @@ typedef struct HostJob {
     char *dir;
     Str api; // from the settings; empty: the service's own
     bool cli;
+    bool scripted; // a hidden window or a test: only a service on this machine is asked
+    bool mute;     // a scripted run with no scripted service: no token is looked for
+    bool no_token; // it failed for want of a token; `host` is where one is needed
+    Str host;
     // What is asked.
     u32 number;
     Str sha, path, node, body, name;
@@ -119,6 +131,8 @@ typedef struct HostJob {
     Str pull_node;
     HostThread *threads;
     u32 thread_count;
+    HostNote *notes;
+    u32 note_count;
     bool have_files, have_threads, have_checks;
     HostCheck *checks;
     u32 check_count;
@@ -188,7 +202,19 @@ static bool client_make(HostJob *j, HostClient *c) {
     if (!api.len) api = hosting_api_base(j->arena, remote.host);
     HostTokenSource src = {.use_cli = j->cli, .host = remote.host};
     Str token;
-    if (!hosting_token(j->arena, &src, &token, &j->error)) return false;
+    j->host = remote.host;
+    // A scripted run talks to a stand-in on this machine or to nobody.
+    bool local =
+        str_starts_with(api, S("http://127.0.0.1")) || str_starts_with(api, S("http://localhost"));
+    if (j->mute || (j->scripted && !local)) {
+        j->no_token = true;
+        j->error = S("no token: sign in with `gh auth login`");
+        return false;
+    }
+    if (!hosting_token(j->arena, &src, &token, &j->error)) {
+        j->no_token = true;
+        return false;
+    }
     *c = (HostClient){.api_base = api, .token = token, .owner = remote.owner, .repo = remote.repo};
     return true;
 }
@@ -211,6 +237,9 @@ static void load_details(HostJob *j, const HostClient *c) {
     j->have_threads =
         hosting_fetch_threads(j->arena, c, j->number, &j->threads, &j->thread_count, &error);
     if (!j->have_threads && !j->note.len) j->note = error;
+    // The conversation is only shown: without it the review is still whole.
+    if (!hosting_fetch_notes(j->arena, c, j->number, &j->notes, &j->note_count, &error))
+        j->note_count = 0;
     j->have_checks = is_hex(j->sha) &&
                      hosting_fetch_checks(j->arena, c, j->sha, &j->checks, &j->check_count, &error);
     if (!j->have_checks && !j->note.len) j->note = error;
@@ -385,6 +414,12 @@ static void job_work(void *arg) {
             if (j->ok) load_details(j, &c);
             break;
         }
+        case JOB_NOTE: {
+            HostNote made;
+            j->ok = hosting_post_note(j->arena, &c, j->number, j->body, &made, &j->error);
+            if (j->ok) load_details(j, &c);
+            break;
+        }
         case JOB_CHECKS:
             if (!j->sha.len && !rev_parse(j, "HEAD^{commit}", &j->sha)) {
                 j->ok = false;
@@ -419,6 +454,9 @@ static HostJob *job_new(App *app, JobKind kind) {
     j->api = str_dup(j->arena, str_from_cstr(app->settings.git.hosting_api));
     // The tests have a token in the environment and no program to ask.
     j->cli = getenv("WYE_TEST_GITHUB") == NULL;
+    // A hidden window is a scripted run: it asks nothing of the person's own account.
+    j->scripted = app->opt.hidden || app->opt.test;
+    j->mute = j->cli && j->scripted;
     return j;
 }
 
@@ -588,6 +626,9 @@ static void found(App *app, HostJob *j) {
     h->linked = true;
     copy_str(h->spec, sizeof h->spec, j->spec);
     copy_str(h->title, sizeof h->title, j->pull.title);
+    copy_str(h->author, sizeof h->author, j->pull.author);
+    copy_str(h->url, sizeof h->url, j->pull.url);
+    h->draft = j->pull.draft;
     copy_str(h->head_sha, sizeof h->head_sha, j->pull.head_sha);
     copy_str(h->head_ref, sizeof h->head_ref, j->pull.head_ref);
     copy_str(h->base_ref, sizeof h->base_ref, j->pull.base_ref);
@@ -606,6 +647,8 @@ static void take_details(App *app, HostJob *j) {
     h->detail_file_count = j->file_count;
     h->detail_threads = j->threads;
     h->detail_thread_count = j->thread_count;
+    h->notes = j->notes;
+    h->note_count = j->note_count;
     h->have_files = j->have_files;
     h->have_threads = j->have_threads;
     h->detail_due = true;
@@ -701,6 +744,9 @@ static void opened(App *app, HostJob *j) {
     h->body = j->pull.body.len ? strndup(j->pull.body.ptr, j->pull.body.len) : NULL;
     copy_str(h->spec, sizeof h->spec, j->spec);
     copy_str(h->title, sizeof h->title, j->pull.title);
+    copy_str(h->author, sizeof h->author, j->pull.author);
+    copy_str(h->url, sizeof h->url, j->pull.url);
+    h->draft = j->pull.draft;
     copy_str(h->head_sha, sizeof h->head_sha, j->pull.head_sha);
     copy_str(h->head_ref, sizeof h->head_ref, j->pull.head_ref);
     copy_str(h->base_ref, sizeof h->base_ref, j->pull.base_ref);
@@ -924,6 +970,36 @@ static void rerun_answer(App *app, const PickItem *item, Str text) {
     job_start(j);
 }
 
+// --- the pull request's menu ---------------------------------------------------------------------
+
+static void menu_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct Hosting *h = app->hosting;
+    if (!h || !h->number) return;
+    switch (item->ref) {
+    case 1:
+        act_hosting(app, HOSTING_REFRESH, 0);
+        break;
+    case 2:
+        if (h->url[0] && clipboard_set(str_from_cstr(h->url)))
+            app_set_status(app, "link copied");
+        else
+            app_set_status(app, "the service gave no link to #%u", h->number);
+        break;
+    case 3:
+        if (h->url[0])
+            window_open_url(app->window, h->url);
+        else
+            app_set_status(app, "the service gave no link to #%u", h->number);
+        break;
+    case 4:
+        act_hosting(app, HOSTING_CHECKS, 0);
+        break;
+    default:
+        break;
+    }
+}
+
 // --- sending ------------------------------------------------------------------------------------
 
 static KnownThread *known_thread(struct Hosting *h, u64 id) {
@@ -966,6 +1042,13 @@ static void summary_answer(App *app, const PickItem *item, Str text) {
     ReviewComment *mine;
     u32 n = review_drafts(app, j->arena, &mine);
     n = MIN(n, HOST_MAX_DRAFTS);
+    // A comment with nothing in it is no review.
+    if (!n && h->event == HOST_REVIEW_COMMENT && !str_trim(text).len) {
+        arena_free(j->arena);
+        free(j);
+        app_set_status(app, "Nothing to submit yet.");
+        return;
+    }
     HostDraftComment *drafts = arena_alloc_n(j->arena, HostDraftComment, n + 1);
     j->sent = arena_alloc_n(j->arena, u64, n + 1);
     for (u32 i = 0; i < n; i++) {
@@ -1001,6 +1084,23 @@ static void summary_answer(App *app, const PickItem *item, Str text) {
     job_start(j);
 }
 
+static void note_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(item);
+    struct Hosting *h = app->hosting;
+    text = str_trim(text);
+    if (!h || !reviewing(app) || !text.len || !ready(app)) return;
+    if (text.len > HOST_MAX_TEXT) {
+        app_set_status(app, "the comment is too long for the service");
+        return;
+    }
+    HostJob *j = job_new(app, JOB_NOTE);
+    j->number = h->number;
+    j->sha = str_dup(j->arena, str_from_cstr(h->head_sha));
+    j->body = str_dup(j->arena, text);
+    app_set_status(app, "sending the comment on #%u\xe2\x80\xa6", h->number);
+    job_start(j);
+}
+
 static void event_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     struct Hosting *h = app->hosting;
@@ -1026,12 +1126,71 @@ static void submit(App *app) {
     scratch_end(scratch);
     static const char *const choices[] = {"Cancel", "Comment", "Approve", "Request changes"};
     char title[200];
-    snprintf(title, sizeof title, "Send the review of #%u, with %u comment%s written here, as",
-             h->number, n, n == 1 ? "" : "s");
-    app_ask(app, title, choices, 4, event_answer);
+    // The service takes no verdict from the author of the pull request.
+    bool own = h->login[0] && !strcmp(h->login, h->author);
+    if (own)
+        snprintf(title, sizeof title,
+                 "#%u is your own pull request: its review, with %u comment%s written here, is "
+                 "sent as",
+                 h->number, n, n == 1 ? "" : "s");
+    else
+        snprintf(title, sizeof title, "Send the review of #%u, with %u comment%s written here, as",
+                 h->number, n, n == 1 ? "" : "s");
+    app_ask(app, title, choices, own ? 2 : 4, event_answer);
 }
 
 // --- answers ------------------------------------------------------------------------------------
+
+// --- signing in ---------------------------------------------------------------------------------
+//
+// No token: the person signs in with the service's command-line program, in a terminal, and
+// asks again. Wye never sees a password and keeps no token.
+
+static void connect_command(const struct Hosting *h, char *out, usize cap) {
+    snprintf(out, cap, "gh auth login --hostname %s --scopes repo,read:org",
+             h->connect_host[0] ? h->connect_host : "github.com");
+}
+
+static void connect_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    struct Hosting *h = app->hosting;
+    if (!h) return;
+    char command[400];
+    connect_command(h, command, sizeof command);
+    switch (item->ref) {
+    case 1:
+        h->connecting = true;
+        app_run_action(app, "hosting-pull-requests");
+        break;
+    case 2:
+        terminal_run(app, "gh auth login", str_from_cstr(command), app->root, NULL);
+        break;
+    case 3:
+        app_set_status(app, clipboard_set(str_from_cstr(command))
+                                ? "command copied: run it in a terminal, then connect"
+                                : "the command could not be copied");
+        break;
+    default:
+        break;
+    }
+}
+
+static void connect_ask(App *app, const HostJob *j) {
+    struct Hosting *h = app->hosting;
+    copy_str(h->connect_host, sizeof h->connect_host, j->host);
+    char command[400], title[600];
+    connect_command(h, command, sizeof command);
+    if (h->connecting)
+        snprintf(title, sizeof title, "Could not connect: %.*s", (int)MIN(j->error.len, 200),
+                 j->error.ptr);
+    else
+        snprintf(title, sizeof title,
+                 "Connect with the GitHub CLI. Run this in a terminal, then connect: %s", command);
+    h->connecting = false;
+    static const char *const k_choices[] = {"Cancel", "Connect with GitHub CLI",
+                                            "Run gh auth login in a terminal", "Copy the command"};
+    app_ask(app, title, k_choices, ARRAY_LEN(k_choices), connect_answer);
+}
 
 static void job_done(void *arg) {
     HostJob *j = arg;
@@ -1048,7 +1207,11 @@ static void job_done(void *arg) {
         }
         if (!j->ok) {
             app_set_status(app, "hosting: %.*s", (int)MIN(j->error.len, 220), j->error.ptr);
+            // Asked by the person, and there is no token: how to sign in. A review that only
+            // looked for its pull request stays quiet.
+            if (j->no_token && j->kind != JOB_FIND) connect_ask(app, j);
         } else {
+            h->connecting = false;
             switch (j->kind) {
             case JOB_PULLS:
                 pulls_ready(app, j);
@@ -1077,6 +1240,12 @@ static void job_done(void *arg) {
                     const char *said = k_said[j->review.event];
                     take_details(app, j);
                     app_set_status(app, "#%u: %s", h->number, said);
+                }
+                break;
+            case JOB_NOTE:
+                if (h->number == j->number) {
+                    take_details(app, j);
+                    app_set_status(app, "#%u: comment sent", h->number);
                 }
                 break;
             case JOB_REPLY:
@@ -1176,6 +1345,21 @@ bool hosting_review_bar(App *app, const char *spec, char *pull, usize pull_cap, 
     return true;
 }
 
+bool hosting_review_pull(App *app, const char *spec, HostingPull *out) {
+    struct Hosting *h = app->hosting;
+    if (!h || !h->number || !configured(app) || strcmp(spec, h->spec) != 0) return false;
+    *out = (HostingPull){.number = h->number,
+                         .title = h->title,
+                         .author = h->author,
+                         .head = h->head_ref,
+                         .base = h->base_ref,
+                         .checks = h->checks_text,
+                         .draft = h->draft,
+                         .linked = h->linked,
+                         .mine = h->login[0] && !strcmp(h->login, h->author)};
+    return true;
+}
+
 bool hosting_review_branch(App *app, const char *spec, char *out, usize cap) {
     struct Hosting *h = app->hosting;
     if (!h || !h->number || !h->head_ref[0] || strcmp(spec, h->spec) != 0) return false;
@@ -1189,6 +1373,15 @@ bool hosting_set_summary(App *app, const char *spec, Str text) {
     free(h->summary);
     h->summary = strndup(text.ptr, text.len);
     ASSERT(h->summary);
+    return true;
+}
+
+bool hosting_review_note(App *app, const char *spec, u32 index, Str *author, Str *body, i64 *time) {
+    struct Hosting *h = app->hosting;
+    if (!h || !h->number || strcmp(spec, h->spec) != 0 || index >= h->note_count) return false;
+    *author = h->notes[index].author;
+    *body = h->notes[index].body;
+    *time = h->notes[index].created;
     return true;
 }
 
@@ -1213,7 +1406,8 @@ bool hosting_enabled(App *app, const char *action) {
         return t && hosting_is_log(app, t->od);
     }
     if (!app->git.repo) return false;
-    if (!strcmp(action, "hosting-submit-review") || !strcmp(action, "hosting-refresh"))
+    if (!strcmp(action, "hosting-submit-review") || !strcmp(action, "hosting-refresh") ||
+        !strcmp(action, "hosting-pull-menu") || !strcmp(action, "hosting-comment"))
         return configured(app) && reviewing(app);
     return true;
 }
@@ -1242,6 +1436,17 @@ void act_hosting(App *app, int what, int b) {
     case HOSTING_SUBMIT:
         submit(app);
         break;
+    case HOSTING_COMMENT: {
+        if (!ready(app)) return;
+        if (!reviewing(app)) {
+            app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+            return;
+        }
+        char title[120];
+        snprintf(title, sizeof title, "A comment on #%u, for its conversation", h->number);
+        picker_open(app, PICK_INPUT, title, note_answer);
+        break;
+    }
     case HOSTING_CHECKS: {
         if (!ready(app)) return;
         // Of the pull request under review, else of the commit checked out.
@@ -1265,6 +1470,18 @@ void act_hosting(App *app, int what, int b) {
     case HOSTING_OPEN_LOG_LINE:
         open_log_line(app);
         break;
+    case HOSTING_MENU: {
+        if (!reviewing(app)) {
+            app_set_status(app, "open a pull request in the review first (hosting-pull-requests)");
+            return;
+        }
+        static const char *const choices[] = {"Cancel", "Refresh", "Copy GitHub link",
+                                              "Open on GitHub", "Checks\xe2\x80\xa6"};
+        char title[260];
+        snprintf(title, sizeof title, "#%u %s", h->number, h->title);
+        app_ask(app, title, choices, 5, menu_answer);
+        break;
+    }
     }
 }
 

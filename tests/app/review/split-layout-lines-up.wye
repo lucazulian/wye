@@ -1,6 +1,6 @@
 # The split layout puts the old lines at the left and the new ones at the right, row for row:
 # a changed line beside what it was, a removed line beside nothing, added lines beside
-# nothing. Both sides have as many rows, and a click on Unified goes back to one column.
+# nothing. Both sides have as many rows, and the unified layout goes back to one column.
 project lines
 git
 settings { "review": { "layout": "split", "context": 1 } }
@@ -32,25 +32,26 @@ line 20
 action git-project-diff
 expect review.files M a.txt +3 -2
 expect review.layout split
-expect-visible review split
-expect review.rows 16 | 16
-expect review.row 3 line 01 | line 01
-expect review.row 4 line 02 | line two
-expect review.row 5 line 03 | line 03
-expect review.row 6 line 04 | line 04
-expect review.row 7 line 05 | ~
-expect review.row 8 line 06 | line 06
-expect review.row 9  | 
+expect review.rows 17 | 17
+# Row 3 is the header of the first change, row 10 that of the second.
+expect review.row 3  | 
+expect review.row 4 line 01 | line 01
+expect review.row 5 line 02 | line two
+expect review.row 6 line 03 | line 03
+expect review.row 7 line 04 | line 04
+expect review.row 8 line 05 | ~
+expect review.row 9 line 06 | line 06
+expect review.row 10  | 
 expect review.hidden 3: line 09; 9: 
-expect review.row 10 line 10 | line 10
-expect review.row 11 ~ | new A
-expect review.row 12 ~ | new B
-expect review.row 13 line 11 | line 11
-click review unified
+expect review.row 11 line 10 | line 10
+expect review.row 12 ~ | new A
+expect review.row 13 ~ | new B
+expect review.row 14 line 11 | line 11
+action review-layout-unified
 expect review.layout unified
-expect review.row 4 line 02
-expect review.row 5 line two
+expect review.row 5 line 02
+expect review.row 6 line two
 action review-toggle-layout
 expect review.layout split
-expect review.row 4 line 02 | line two
+expect review.row 5 line 02 | line two
 quit

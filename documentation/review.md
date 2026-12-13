@@ -4,8 +4,9 @@ The review shows a change as a list of cards, one card per file, in a single tab
 compare the working tree with the last commit, a branch with the point where it left the default
 branch, one commit, or any range, and change either side from the top bar. The lines show in one
 column or with the old and the new side by side. Inside a changed line, the words that changed
-are marked. You can mark files as reviewed, leave comments under the lines they are about, and read the change
-in steps with the Guide. Marks and comments are kept between runs, outside the repository.
+are marked. You mark each change as reviewed, and the review shows what is left to read. You
+leave comments under the lines they are about and find them again in the Discussion, read the
+change commit by commit, or in steps with the Guide. Marks and comments are kept between runs, outside the repository.
 
 The review needs the project to be in a git repository. See [git.md](git.md) for the rest of
 Wye's git support.
@@ -104,34 +105,92 @@ current one. The tab is named "Review" for `head`, and "Review: BASE" otherwise.
 
 ### The top bar
 
-The first row shows:
+The bar has the same rows for every review; a pull request opened from Git > Pull Requests…
+(see [Pull requests](hosting.md)) names itself in place of the branches.
 
-- the branch reviewed, in bold: the current branch when the new side is the working tree, the
-  newer revision otherwise. It is a button: a click chooses another branch to review;
-- after `←`, what it is compared with, for example "the last commit", "the index",
-  "main (merge base 1a2b3c4)" or "the commit 1a2b3c4". It is a button too: a click chooses
-  what to compare with (see [Comparing branches](#comparing-branches));
-- the lines added and removed, as `+N -M`;
-- at the right, "N / M reviewed" with a progress bar.
+The first row shows what is reviewed:
 
-The second row has:
+- for a branch or the working tree, the branch reviewed, then "since" and what it is compared
+  with, for example "the last commit", "main" with "(merge base 1a2b3c4)" after it, or "its
+  parent" for one commit. Both are buttons: a click chooses another branch to review, or
+  something else to compare with (see [Comparing branches](#comparing-branches)). When the
+  branch has a pull request, `#N` and what its checks say follow; a click lists the checks;
+- for a pull request, `#N` and its title; a second row has **Open** or **Draft**, "AUTHOR wants
+  to merge HEAD into BASE", the lines added and removed, and what its checks say;
+- at the right, **Agent** while the agent is on (its thread about the review, see
+  [Review with the agent](review-agent.md)) and, with a pull request, **Review (N)**, which
+  sends the review with the N comments written here, and `⋯`, its menu.
 
-- **Guide** and **Diff**: the two ways to read the change.
-- **Files N**, in Diff only: shows or hides the Files column.
-- **Unified** and **Split**, in Diff only: the two layouts (see [Layouts](#layouts)).
-- **Commits N**: the number of commits the change spans. It is shown for a branch, a range or
-  one commit.
-- **Regenerate**, in Guide only: writes the guide again. A note next to it says how the guide
-  was made.
-- **Comments N**, at the right: the number of unresolved comments. A click goes to the next
-  comment.
-- **Explain** and **Ask Agent**, left of Comments while the agent is on: the agent explains the
-  lines selected (or the file, or the whole change), or its thread about the review is shown.
-  See [Review with the agent](review-agent.md). The box of a comment being written has
-  Explain (or Ask Agent once something is written) and Review, about its lines.
-- **#N · checks** and **Submit Review**, for a pull request opened with Git > Pull Requests…:
-  what its checks say, which a click lists, and the button that sends the review to the
-  hosting service. See [Pull requests](hosting.md).
+The next row has the sections of the tab:
+
+| Section | What it shows |
+| --- | --- |
+| **Review** (**Changes** for a pull request) | The changes, as cards. Its number is the changes not read yet, or the files of a pull request |
+| **Commits** | The commits of what is reviewed. See [Commits](#commits) |
+| **Discussion** | The comments, those open and those resolved. See [Discussion](#discussion) |
+
+A pull request has them in the order Discussion, Changes, Commits.
+
+With the changes shown, a last row chooses which of them:
+
+- **Unreviewed**, **Reviewed** and **All**, each with its count of changes. A review opens on
+  Unreviewed: what is marked as read leaves the list, and when nothing is left it says "All
+  changes reviewed.";
+- "N files", `+N −M`;
+- **Show unchanged lines**, which shows every file whole, and **Hide unchanged lines**, which
+  goes back to the lines around the changes. It applies with **All**.
+
+In the Guide the last row has **Guide**, **Changes** (back to the cards) and **Regenerate**,
+with a note that says how the guide was made. The Guide is opened with Git > Review Guide; the
+split layout with Git > Review Side by Side or the card menu (see [Layouts](#layouts)).
+
+### Changes, one at a time
+
+Each change of a file has a header row above its lines:
+
+- `@@ -A,B +C,D @@` as `git diff` writes it, then the function, type or section the lines are
+  in. The row also stands for the unchanged lines hidden above it: a click on it shows them
+  (see [File cards](#file-cards));
+- **Revert**, when the review is of the working tree: the first click asks ("Click again to
+  revert", for four seconds), the second puts the lines back as they were on the old side. It
+  is an edit of the file, not saved, which undo takes back;
+- **Mark as reviewed**, a checkbox. `review-toggle-change-reviewed` does the same for the change
+  the cursor is in.
+
+A change is known by its lines: when they are edited it is not reviewed any more, and the same
+change is read wherever it shows, among all the changes or in one commit.
+
+### Commits
+
+The Commits list the commits of what is reviewed, the newest first, at most 300: those of the
+branch or range, the one commit, or the last commits of the current branch when the working
+tree is reviewed. Each row has the short hash, the subject, the author and how long ago.
+
+A click, or Enter on the row chosen with Up and Down (`k`, `j`), shows that commit alone: its
+changes take the place of all of them, under a row "Commit 1a2b3c4: subject". The marks are the
+same ones. **Show all changes** goes back. While one commit is shown no comment is written, and
+none is listed under the lines: comments are on all the changes.
+
+Escape leaves the list for the changes.
+
+### Discussion
+
+The Discussion lists the comments of the review as cards: **Open** and **Resolved**, each with
+its count. A card has where the comment is (`path:LINE`), the first lines it is on, who wrote
+it and when, its text and its replies. A click on the card, or Enter on the one chosen with Up
+and Down, shows the comment where it was made, among all the changes.
+
+| Button | What it does |
+| --- | --- |
+| **Reply** | Goes to the comment among the changes and starts the answer there |
+| **Resolve**, **Unresolve** | Marks it resolved, or open again |
+| **Copy and resolve** | Copies where it is, its lines and what was said, as text, and resolves it |
+
+For a pull request the Discussion starts with what the pull request says it is and its
+conversation (the comments on the whole of it), and ends with a card that has what its checks
+say, **Show checks**, and **Comment**, which asks for a comment and adds it to the
+conversation. A comment written here and not sent yet says **Draft**. See
+[Pull requests](hosting.md).
 
 ### File cards
 
@@ -313,10 +372,12 @@ makes it again.
 
 ### The Files column
 
-In Diff, the column at the left lists the files under their folders. Each file shows its count
-of unresolved comments, `+N -M`, and a checkbox. At the top are "N / M reviewed" and a field for
+With the changes shown, the column at the left lists under their folders the files that have a
+change the bar's choice shows. Each file has a letter for what happened to it (`A` added, `M`
+modified, `D` deleted, `R` renamed), its name, its count of unresolved comments, and a mark
+when all of it is read. At the top is a field for
 filtering. The filter keeps the files whose path contains the text, ignoring case. A click on a
-file goes to its card. A click on its checkbox marks it. A name too long for the column ends with
+file goes to its card. A name too long for the column ends with
 `…`; the card shows it whole. The list has a scroll bar, shown as `scrollbar.show` says (see
 [settings.md](settings.md)).
 
@@ -398,7 +459,11 @@ content, and opened from there; the project is not touched.
 | `review-compare` | | Git: Compare Branches | Review the current branch against the default branch (`merge-base`) |
 | `review-choose-branch` | | Git: Review Another Branch…; card menu; the branch in the bar | Choose the newer side of the open review |
 | `review-choose-base` | | Git: Compare with Another Branch…; card menu; the name after `←` in the bar | Choose the older side of the open review |
-| `review-layout-unified`, `review-layout-split` | | Card menu: Unified Layout, Split Layout; **Unified**, **Split** in the bar | Choose the layout |
+| `review-section-changes`, `review-section-commits`, `review-section-discussion` | | Git: Review: Changes, Commits, Discussion; card menu; the bar | Show that section |
+| `review-filter-unreviewed`, `review-filter-reviewed`, `review-filter-all` | | Git: Review: Unreviewed Changes, Reviewed Changes, All Changes; card menu; the bar | Choose which changes are shown |
+| `review-toggle-unchanged` | | Git: Review: Show Unchanged Lines; card menu; the bar | Show every unchanged line, or only those around the changes |
+| `review-toggle-change-reviewed` | | Card menu: Mark Change Reviewed; **Mark as reviewed** on the change | Mark the change the cursor is in reviewed, or not |
+| `review-layout-unified`, `review-layout-split` | | Card menu: Unified Layout, Split Layout | Choose the layout |
 | `review-toggle-layout` | | Git: Review Side by Side | Switch between the two layouts |
 | `review-refresh` | | Card menu | List the files again |
 | `review-next-file`, `review-previous-file` | Alt+Down, Alt+Up | | Next or previous card |
@@ -423,9 +488,9 @@ content, and opened from there; the project is not touched.
 | `review-next-step`, `review-previous-step` | | | Next or previous step of the Guide |
 | `review-toggle-files` | | | Show or hide the Files column |
 | `review-focus-files` | | | Go to the Files filter |
-| `review-list-up`, `review-list-down` | Up, Down, `k`, `j` in the list | | Move in the Files list |
-| `review-list-open` | Enter in the list; Down, Enter in the filter | | Go to the selected file |
-| `review-list-leave` | Escape in the list or filter | | Clear the filter or leave the column |
+| `review-list-up`, `review-list-down` | Up, Down, `k`, `j` in the list | | Move in the Files list, the Commits or the Discussion |
+| `review-list-open` | Enter in the list; Down, Enter in the filter | | Go to the selected file; show the commit alone; show the comment |
+| `review-list-leave` | Escape in the list or filter | | Clear the filter or leave the column; leave the Commits or the Discussion for the changes |
 | `review-open-file` | Alt+Enter | Card menu: Open File | Open the file in an editor tab |
 | `review-copy-path` | | Card menu | Copy the file's path |
 | `review-file-history` | | Card menu | The file's git history |
@@ -437,7 +502,7 @@ The contexts in `keymap.json` are:
 
 - `review`: the cards. Keys not bound there fall back to `excerpts`, then to `editor`.
 - `review-comment`: the comment box.
-- `review-list`: the Files list.
+- `review-list`: the Files list, the Commits and the Discussion.
 - `review-filter`: its filter field.
 
 See [keymap.md](keymap.md).
@@ -523,7 +588,22 @@ comments are neither shown nor started. Any comments already saved stay saved.
 - The drawing of the two columns is checked by an application test of which line is beside
   which (`tests/app/review/split-layout-lines-up.wye`) and by looking at a screenshot; no test
   compares images.
-- The Files column does not list comments.
+- The Files column does not list comments; the Discussion does.
+- With **Unreviewed** or **Reviewed** chosen, comments on changes the choice hides are not
+  under the lines, and `review-next-comment` does not stop on them: choose **All**, or go
+  from the Discussion. **Show unchanged lines** applies with **All**.
+- One commit shown alone has no comments and takes none. Its marks are those of the review,
+  shared through the lines of each change: a commit that changes lines again that a later
+  commit of the review also changes has changes of its own, marked on their own.
+- The Commits list at most 300 commits and cannot be searched. A commit's message is not
+  shown past its subject.
+- The Discussion shows Markdown as it is written. A reply and a new comment are written among
+  the changes, not in the Discussion.
+- There is no button for the Guide or for the split layout in the bar: both are in the Git
+  menu, the card menu and the palette.
+- The pages (Commits, Discussion), the bar and the headers of the changes are drawn by code no
+  headless test reaches: they are checked by the application tests of `tests/app/review` and
+  `tests/app/hosting`, through what a click on them does, and by looking at screenshots.
 - A comment is on one side: lines selected from a removed line into added ones leave the
   removed lines out (see [Comments](#comments)). A drag along the gutter that ends on a header,
   a comment or a row of hidden lines starts no comment.

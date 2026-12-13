@@ -68,9 +68,11 @@
                                         // default: false
         "pull": "ff-only",              // Git > Pull when both sides moved: "ff-only"
                                         // (default), "rebase" or "merge"
-        "hosting": "none",              // pull requests, their comments and checks:
-                                        // "none" (default: nothing is asked of any
-                                        // service) or "github"
+        "hosting": "github",            // pull requests, their comments and checks:
+                                        // "github" (default: through the GitHub CLI,
+                                        // `gh`, asked only for a repository hosted
+                                        // there) or "none" (nothing is asked of any
+                                        // service)
         "hosting_api": "",              // the API of an installation of one's own, such as
                                         // "https://github.example.com/api/v3"; default: ""
                                         // (the service's own)

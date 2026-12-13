@@ -1,0 +1,15 @@
+# The picture of a pull request's discussion in the README: `make screenshots`.
+project hosting
+github
+tags screenshot
+window 1440 900
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect hosting.pull #15 Fix the session handshake
+click review tab-discussion
+expect review.section discussion
+shot build/screenshots/pull-request-discussion.bmp
+quit

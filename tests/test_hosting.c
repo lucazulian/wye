@@ -2087,3 +2087,118 @@ TEST(hosting_failures_are_told_without_the_token) {
     CHECK(str_find(error, S(TOKEN)) == STR_NPOS);
     fake_stop(&f);
 }
+
+TEST(hosting_notes_request_and_answer) {
+    Arena *a = arena_new(0);
+    HostClient c = client();
+    HostRequest r;
+    CHECK(hosting_req_notes(a, &c, 15, 2, &r));
+    CHECK(!strcmp(r.method, "GET"));
+    CHECK_STR(r.url, S(BASE "issues/15/comments?per_page=100&page=2"));
+    CHECK(hosting_req_notes(a, &c, 15, 0, &r));
+    CHECK_STR(r.url, S(BASE "issues/15/comments?per_page=100&page=1"));
+    CHECK(!hosting_req_notes(a, &c, 0, 1, &r));
+
+    HostNote *n;
+    u32 count;
+    Str error = S("");
+    CHECK(hosting_parse_notes(
+        a,
+        S("[{\"id\":801,\"body\":\"Can this\\nwait?\",\"user\":{\"login\":\"linus\"},"
+          "\"created_at\":\"2026-12-10T13:00:00Z\",\"html_url\":\"https://example.com/n/801\"},"
+          "{\"body\":\"no id\"},7,"
+          "{\"id\":802,\"html_url\":\"javascript:alert(1)\",\"user\":null}]"),
+        &n, &count, &error));
+    CHECK_EQ(count, 2);
+    CHECK_EQ(n[0].id, 801);
+    CHECK_STR(n[0].body, S("Can this\nwait?"));
+    CHECK_STR(n[0].author, S("linus"));
+    CHECK_EQ(n[0].created, 1796907600);
+    CHECK_STR(n[0].url, S("https://example.com/n/801"));
+    // What is missing is empty, and a link that is no web address is not kept.
+    CHECK_EQ(n[1].id, 802);
+    CHECK_STR(n[1].body, S(""));
+    CHECK_STR(n[1].author, S(""));
+    CHECK_EQ(n[1].created, 0);
+    CHECK_STR(n[1].url, S(""));
+    CHECK(hosting_parse_notes(a, S("[]"), &n, &count, &error));
+    CHECK_EQ(count, 0);
+    CHECK(!hosting_parse_notes(a, S("{\"id\":1}"), &n, &count, &error));
+    CHECK_EQ(count, 0);
+    CHECK(error.len > 0);
+
+    HostNote one;
+    CHECK(hosting_parse_note(a, S("{\"id\":901,\"body\":\"x\"}"), &one, &error));
+    CHECK_EQ(one.id, 901);
+    CHECK_STR(one.body, S("x"));
+    error = S("");
+    CHECK(!hosting_parse_note(a, S("{\"body\":\"x\"}"), &one, &error));
+    CHECK_EQ(one.id, 0);
+    CHECK_STR(one.body, S(""));
+    CHECK_STR(error, S("the answer is not a comment"));
+    CHECK(!hosting_parse_note(a, S("[1]"), &one, &error));
+    arena_free(a);
+}
+
+TEST(hosting_note_request_holds_the_text) {
+    Arena *a = arena_new(0);
+    HostClient c = client();
+    HostRequest r;
+    CHECK(hosting_req_note(a, &c, 15, S("A \"word\".\n"), &r));
+    CHECK(!strcmp(r.method, "POST"));
+    CHECK_STR(r.url, S(BASE "issues/15/comments"));
+    CHECK_STR(r.body, S("{\"body\":\"A \\\"word\\\".\\n\"}"));
+    CHECK(!hosting_req_note(a, &c, 0, S("x"), &r));
+    CHECK(!hosting_req_note(a, &c, 15, S(""), &r));
+    // As long as a body may be, and one byte more.
+    char *big = arena_alloc_n(a, char, HOST_MAX_TEXT + 1);
+    memset(big, 'a', HOST_MAX_TEXT + 1);
+    CHECK(hosting_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT}, &r));
+    CHECK(!hosting_req_note(a, &c, 15, (Str){big, HOST_MAX_TEXT + 1}, &r));
+    CHECK_STR(r.url, S(""));
+    // A client that names no repository cannot be asked.
+    HostClient nowhere = c;
+    nowhere.repo = S("");
+    CHECK(!hosting_req_note(a, &nowhere, 15, S("x"), &r));
+    CHECK(!hosting_req_notes(a, &nowhere, 15, 1, &r));
+    arena_free(a);
+}
+
+TEST(hosting_fetch_notes_and_post_one) {
+    Fake f = fake_start();
+    Arena *a = f.arena;
+    Str error = S("");
+    HostNote *n;
+    u32 count;
+    CHECK(hosting_fetch_notes(a, &f.client, 15, &n, &count, &error));
+    CHECK_EQ(count, 1);
+    CHECK_EQ(n[0].id, 801);
+    CHECK_STR(n[0].author, S("linus"));
+    CHECK_STR(n[0].body, S("Can this wait for the release?"));
+    HostNote made;
+    CHECK(hosting_post_note(a, &f.client, 15, S("It cannot."), &made, &error));
+    CHECK_EQ(made.id, 901);
+    CHECK_STR(made.author, S("ada"));
+    CHECK_STR(made.body, S("It cannot."));
+    CHECK(asked(&f, "POST /repos/acme/widgets/issues/15/comments auth=yes {\"body\":\"It "
+                    "cannot.\"}"));
+    // A page at a time: every one is asked for.
+    f.client.page = 1;
+    CHECK(hosting_fetch_notes(a, &f.client, 15, &n, &count, &error));
+    CHECK_EQ(count, 2);
+    CHECK_EQ(n[1].id, 901);
+    f.client.page = 0;
+    CHECK(hosting_fetch_notes(a, &f.client, 12, &n, &count, &error));
+    CHECK_EQ(count, 0);
+    error = S("");
+    CHECK(!hosting_fetch_notes(a, &f.client, 99, &n, &count, &error));
+    CHECK(error.len > 0);
+    count = 7;
+    CHECK(!hosting_fetch_notes(a, &f.client, 0, &n, &count, &error));
+    CHECK_EQ(count, 0);
+    error = S("");
+    CHECK(!hosting_post_note(a, &f.client, 15, S(""), &made, &error));
+    CHECK_EQ(made.id, 0);
+    CHECK(error.len > 0);
+    fake_stop(&f);
+}

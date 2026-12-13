@@ -1,0 +1,25 @@
+# The Discussion of a pull request shows what it says it is, its conversation and its threads;
+# a comment written from there joins the conversation on the service.
+project hosting
+github
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+click review tab-discussion
+expect review.section discussion
+expect review.conversation linus: Can this wait for the release?
+expect-match review.discussion ^open \| src/collab/session.c:124 Should this loop
+expect-visible review page-checks
+click review page-comment
+expect-match picker ^A comment on #15
+text It cannot.
+key enter
+expect-match status ^#15: comment sent
+expect-match file .git/fake-github.log POST /repos/acme/widgets/issues/15/comments auth=yes .*It cannot
+expect review.conversation linus: Can this wait for the release? | ada: It cannot.
+# The checks, from the same place.
+action hosting-checks
+expect-match picker 5 passed, 1 failed
+quit

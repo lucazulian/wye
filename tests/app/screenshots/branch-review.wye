@@ -1,0 +1,23 @@
+# The picture of a branch reviewed against main in the README: `make screenshots`. One change is
+# marked as reviewed and a comment is written under a line.
+project hosting
+github
+tags screenshot
+window 1440 900
+settings {"git": {"hosting": "none"}}
+open README.md
+---
+advance 1000
+expect git "checkout --quiet -b fix-handshake refs/pull/15/head" 
+advance 3000
+action review-open:main
+expect review.state ready
+expect review.branch fix-handshake
+action review-next-change
+action review-comment
+text Should the old name stay for a release?
+key cmd-enter
+expect review.comments 1
+click review hunk:1
+shot build/screenshots/branch-review.bmp
+quit

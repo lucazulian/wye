@@ -1613,6 +1613,8 @@ enum {
     HOSTING_CHECKS,
     HOSTING_RERUN,
     HOSTING_OPEN_LOG_LINE,
+    HOSTING_MENU,    // what can be done with the pull request under review
+    HOSTING_COMMENT, // a comment on the pull request itself, asked for and sent
 };
 void act_hosting(App *app, int what, int b);
 bool hosting_enabled(App *app, const char *action);
@@ -1630,6 +1632,16 @@ bool hosting_review_bar(App *app, const char *spec, char *pull, usize pull_cap, 
 // The branch the bar names as the newer side when `spec` is that pull request: its head branch
 // on the service, rather than the commit it is compared by.
 bool hosting_review_branch(App *app, const char *spec, char *out, usize cap);
+// The pull request under review with this base, as the review's header shows it. The strings
+// are the hosting state's own: valid until the next answer of the service.
+typedef struct HostingPull {
+    u32 number;
+    const char *title, *author, *head, *base, *checks;
+    bool draft;
+    bool linked; // found for a branch under review, not opened from the list
+    bool mine;   // written by the person signed in
+} HostingPull;
+bool hosting_review_pull(App *app, const char *spec, HostingPull *out);
 // The review tab's title when `spec` is that pull request: "Review: #15 Its title".
 bool hosting_review_title(App *app, const char *spec, char *out, usize cap);
 // What Submit Review proposes as the summary of the pull request `spec`, in place of the last;
@@ -1637,6 +1649,8 @@ bool hosting_review_title(App *app, const char *spec, char *out, usize cap);
 bool hosting_set_summary(App *app, const char *spec, Str text);
 // The description of the pull request `spec`, empty when not known.
 Str hosting_review_body(App *app, const char *spec);
+// A comment of the pull request's conversation, the oldest first; false past the last.
+bool hosting_review_note(App *app, const char *spec, u32 index, Str *author, Str *body, i64 *time);
 // A reply to, and the resolved state of, a thread of the service shown in the review.
 void hosting_thread_reply(App *app, u64 thread, Str text);
 void hosting_thread_resolve(App *app, u64 thread, bool resolved);
@@ -1692,6 +1706,10 @@ enum {
     REVIEW_LAYOUT_UNIFIED,
     REVIEW_LAYOUT_SPLIT,
     REVIEW_TOGGLE_LAYOUT,
+    REVIEW_SECTION,          // b: 0 the changes, 1 the commits, 2 the discussion
+    REVIEW_FILTER,           // b: 0 unreviewed, 1 reviewed, 2 all
+    REVIEW_TOGGLE_UNCHANGED, // every unchanged line, or only those around the changes
+    REVIEW_TOGGLE_HUNK,      // the change the cursor is in: reviewed, or not
 };
 void act_review(App *app, int what, int b);
 

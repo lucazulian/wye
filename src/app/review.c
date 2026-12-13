@@ -31,6 +31,12 @@
 #define SPLIT_MIN_PT 560 // a narrower view shows the unified layout
 
 enum { MODE_DIFF, MODE_GUIDE };
+// The sections of the tab, as the bar names them: a pull request has Discussion, Changes and
+// Commits; any other review has Review (its changes), Commits and Discussion.
+enum { SEC_CHANGES, SEC_COMMITS, SEC_DISCUSSION, SEC_COUNT };
+// Which changes the Changes show.
+enum { FILTER_UNREVIEWED, FILTER_REVIEWED, FILTER_ALL, FILTER_COUNT };
+#define REVERT_ARMED_NS 4000000000ull // "Click again to revert" waits this long
 enum { FOCUS_LIST, FOCUS_FILTER, FOCUS_COMMENT };
 
 typedef enum RowKind {
@@ -38,6 +44,7 @@ typedef enum RowKind {
     ROW_FILE,     // a file's header
     ROW_NOTE,     // a line about the file: binary, too big, renamed only
     ROW_EXPAND,   // "N unchanged lines"
+    ROW_HUNK,     // the header of the changes that follow: where they are, and their mark
     ROW_THREAD,   // a line of a comment and its replies
     ROW_RESOLVED, // "3 resolved comments from A and B"
     ROW_COMPOSER, // where a comment is being written
@@ -53,7 +60,8 @@ typedef struct Row {
     u8 sub;           // EXPAND: 0 above the first excerpt, 1 between two, 2 below; THREAD: LINE_*
     bool blocked;     // EXPAND: the lines hold changes of another step of the guide
     u32 file;         // UINT32_MAX for none
-    u32 a, b;         // EXPAND: rows of the new side not shown, [a, b); RESOLVED: how many
+    u32 a, b;         // EXPAND, HUNK: rows of the new side not shown, [a, b); RESOLVED: how many
+    u32 h0, h1;       // HUNK: the changes it stands above, [h0, h1) of the file
     u32 step;         // UINT32_MAX for none
     u64 id;           // THREAD, RESOLVED, COMPOSER: the comment
     u32 index, count; // place in its block of rows
@@ -124,6 +132,33 @@ typedef struct ListRow {
     Str folder;
 } ListRow;
 
+// A commit of what is reviewed, as the Commits list it.
+typedef struct RvCommit {
+    Str sha, subject, author; // in the list arena
+    i64 time;
+} RvCommit;
+
+#define LOG_MAX 300 // commits listed
+
+// What takes a click on a page (Commits, Discussion), as last drawn.
+enum {
+    HIT_COMMIT, // index: of the commit
+    HIT_THREAD, // index: of the comment in the store, as for the next three
+    HIT_REPLY,
+    HIT_RESOLVE,
+    HIT_COPY,
+    HIT_OPEN,     // the threads not resolved
+    HIT_RESOLVED, // the resolved ones
+    HIT_CHECKS,
+    HIT_NOTE, // a comment on the pull request itself
+};
+
+typedef struct PageHit {
+    RectF r;
+    u8 what;
+    u32 index;
+} PageHit;
+
 typedef struct StepPlace {
     u32 first_part, last_part;
 } StepPlace;
@@ -139,6 +174,19 @@ struct Review {
     char author[128];
     char error[300];
     u32 commits;
+    // The commits of what is reviewed, the newest first, and the one shown alone: its changes
+    // take the place of all of them until "Show all changes".
+    RvCommit *log;
+    u32 log_count;
+    char commit[80], commit_subject[200];
+    u64 show_thread; // the comment to go to when the files are listed again
+    // The pages, drawn where the changes are: Commits and Discussion.
+    f64 page_scroll;
+    u32 page_sel;       // the commit or the thread the keys are on
+    bool page_reveal;   // bring it into view at the next frame
+    bool page_resolved; // the Discussion lists the resolved threads
+    Array(PageHit) hits;
+    RectF all_button; // "Show all changes"
     // The files, as last listed.
     Arena *list_arena;
     RvFiles files;
@@ -157,6 +205,13 @@ struct Review {
     Array(u64) open_resolved;
     // The view.
     u8 mode;
+    u8 section; // SEC_*
+    u8 filter;  // FILTER_*
+    bool full;  // every unchanged line is shown
+    // "Revert" pressed once on a change: the second press within REVERT_ARMED_NS does it.
+    u32 armed_file;
+    char armed_key[33];
+    u64 armed_ns;
     bool show_files;
     bool build_due;
     Arena *rows_arena;
@@ -193,13 +248,15 @@ struct Review {
     f64 list_scroll;
     // Layout of the last frame.
     RectF bar, side, view_area, list_rect, filter_rect;
-    RectF tab_guide, tab_diff, files_button, comments_button, regen_button;
-    RectF explain_button, agent_button; // the agent: explain what the cursor is on, ask it
+    RectF tab_guide, tab_diff, regen_button;
+    RectF agent_button;                 // the thread of the agent about the review
     RectF c_explain, c_ask, c_review;   // the agent's in the comment being written, last drawn
     RectF newer_button, older_button;   // the two sides compared, each changed by a click
-    RectF tab_unified, tab_split;
     RectF checks_button, submit_button; // of a pull request under review
-    u64 marks_serial;                   // moves with every mark of a change as read
+    RectF more_button;                  // its menu
+    RectF sec_tab[SEC_COUNT], filter_tab[FILTER_COUNT];
+    RectF full_button; // "Show unchanged lines"
+    u64 marks_serial;  // moves with every mark of a change as read
     // The split layout: the older side in a view of its own at the left of the tab's view, row
     // for row, so that the two scroll as one. Rows that are not lines of a file (headers,
     // hidden lines, comments) are blank in both and drawn once, across them.
@@ -379,6 +436,50 @@ static void set_file_reviewed(Review *rv, RvFile *f, bool on) {
     rv->store_dirty = rv->build_due = true;
 }
 
+// A unit of the review is one change, or a file that has none (binary, renamed only).
+static void unit_counts(const Review *rv, u32 *total, u32 *unreviewed) {
+    *total = *unreviewed = 0;
+    for (usize i = 0; i < rv->files.len; i++) {
+        const RvFile *f = &rv->files.items[i];
+        if (!f->hunks.len) {
+            *total += 1;
+            *unreviewed += !review_is_reviewed(&rv->store, f->key);
+        }
+        for (usize h = 0; h < f->hunks.len; h++) {
+            *total += 1;
+            *unreviewed += !review_is_reviewed(&rv->store, f->hunks.items[h].key);
+        }
+    }
+}
+
+// Whether the bar's filter shows a change with this key.
+static bool key_shown(const Review *rv, const char *key) {
+    if (rv->filter == FILTER_ALL) return true;
+    return review_is_reviewed(&rv->store, key) == (rv->filter == FILTER_REVIEWED);
+}
+
+static bool file_shown(const Review *rv, const RvFile *f) {
+    if (!f->hunks.len) return key_shown(rv, f->key);
+    for (usize h = 0; h < f->hunks.len; h++)
+        if (key_shown(rv, f->hunks.items[h].key)) return true;
+    return false;
+}
+
+static bool hunks_reviewed(const Review *rv, const RvFile *f, u32 h0, u32 h1) {
+    for (u32 h = h0; h < h1 && h < f->hunks.len; h++)
+        if (!review_is_reviewed(&rv->store, f->hunks.items[h].key)) return false;
+    return h1 > h0;
+}
+
+static void set_hunks_reviewed(Review *rv, RvFile *f, u32 h0, u32 h1, bool on) {
+    for (u32 h = h0; h < h1 && h < f->hunks.len; h++)
+        review_set_reviewed(&rv->store, f->hunks.items[h].key, on);
+    // The file is marked once all of it is read, as when its own box is ticked.
+    review_mark_path(&rv->store, f->f.path, file_reviewed(rv, f));
+    rv->marks_serial++;
+    rv->store_dirty = rv->build_due = true;
+}
+
 // --- comments -------------------------------------------------------------------------------
 
 static RvMark *mark_of(Review *rv, u64 id) {
@@ -445,6 +546,8 @@ static void place_proposal(Review *rv, const RvProposal *p) {
 
 static void place_comments(Review *rv) {
     array_clear(&rv->marks);
+    // One commit alone: the comments are on all the changes, whose lines are not these.
+    if (rv->commit[0]) return;
     for (usize i = 0; i < rv->store.comments.len; i++)
         place_comment(rv, &rv->store.comments.items[i]);
     for (usize i = 0; i < rv->proposals.len; i++) place_proposal(rv, &rv->proposals.items[i]);
@@ -504,6 +607,14 @@ static void count_comments(Review *rv) {
 static u32 open_comments(const Review *rv) {
     u32 n = 0;
     for (usize i = 0; i < rv->store.comments.len; i++) n += !rv->store.comments.items[i].resolved;
+    return n;
+}
+
+// The comments written here that a review of the pull request would send.
+static u32 review_draft_count(const Review *rv) {
+    u32 n = 0;
+    for (usize i = 0; i < rv->store.comments.len; i++)
+        n += !rv->store.comments.items[i].host && !rv->store.comments.items[i].resolved;
     return n;
 }
 
@@ -570,6 +681,8 @@ typedef struct ListJob {
     char top[4096], data[4096];
     ReviewBase base;
     bool ignore_space, want_store;
+    bool commit_view;      // `base` is one commit of the review, whose store is `store_base`'s
+    ReviewBase store_base; // the review kept
     // What it found.
     bool ok;
     Str error;
@@ -577,8 +690,42 @@ typedef struct ListJob {
     ReviewFile *files;
     ListFile *texts;
     u32 count, total, commits;
+    RvCommit *log;
+    u32 log_count;
     Str author, store_json, store_path;
 } ListJob;
+
+// What `git log --format=%H%x1f%s%x1f%an%x1f%at%x1e` printed.
+static u32 parse_log(Arena *a, Str out, RvCommit **list) {
+    RvCommit *v = arena_alloc_n(a, RvCommit, LOG_MAX + 1);
+    u32 n = 0;
+    while (out.len && n < LOG_MAX) {
+        usize end = str_find_char(out, '\x1e');
+        Str rec = str_trim(str_sub(out, 0, end == STR_NPOS ? out.len : end));
+        out = end == STR_NPOS ? S("") : str_sub(out, end + 1, out.len);
+        Str part[4] = {S(""), S(""), S(""), S("")};
+        u32 k = 0;
+        while (k < 4) {
+            usize cut = str_find_char(rec, '\x1f');
+            part[k++] = str_sub(rec, 0, cut == STR_NPOS ? rec.len : cut);
+            if (cut == STR_NPOS) break;
+            rec = str_sub(rec, cut + 1, rec.len);
+        }
+        if (k != 4 || part[0].len < 7) continue;
+        v[n++] =
+            (RvCommit){part[0], part[1], part[2], (i64)strtoll(str_cstr(a, part[3]), NULL, 10)};
+    }
+    *list = v;
+    return n;
+}
+
+static RvCommit *log_copy(Arena *a, const RvCommit *src, u32 n) {
+    RvCommit *v = arena_alloc_n(a, RvCommit, n + 1);
+    for (u32 i = 0; i < n; i++)
+        v[i] = (RvCommit){str_dup(a, src[i].sha), str_dup(a, src[i].subject),
+                          str_dup(a, src[i].author), src[i].time};
+    return v;
+}
 
 static Review *review_by_serial(App *app, u64 serial) {
     Tab *t = review_tab(app);
@@ -587,6 +734,7 @@ static Review *review_by_serial(App *app, u64 serial) {
 }
 
 static void list_apply(Review *rv, ListJob *j);
+static void thread_show(Review *rv, u64 id, bool reply);
 
 static void list_posted(void *arg) {
     ListJob *j = arg;
@@ -637,9 +785,20 @@ static void list_work(void *arg) {
     } else if (j->ok && j->base.kind == REVIEW_COMMIT) {
         j->commits = 1;
     }
+    // The commits: of the range, of the one commit, or the last of HEAD when the working tree
+    // is what is reviewed.
+    if (j->ok && !j->commit_view) {
+        char most[16];
+        snprintf(most, sizeof most, "%d", j->base.kind == REVIEW_COMMIT ? 1 : LOG_MAX);
+        const char *of = range ? range : j->base.kind == REVIEW_COMMIT ? j->sides.new_rev : "HEAD";
+        GitResult lg = git_run(
+            a, j->top,
+            (const char *[]){"log", "--format=%H%x1f%s%x1f%an%x1f%at%x1e", "-n", most, of, NULL});
+        if (lg.code == 0) j->log_count = parse_log(a, lg.out, &j->log);
+    }
     if (j->want_store) {
         char spec[256];
-        review_base_spec(&j->base, spec, sizeof spec);
+        review_base_spec(&j->store_base, spec, sizeof spec);
         j->store_path = review_store_path(a, str_from_cstr(j->data), str_from_cstr(j->top),
                                           str_from_cstr(spec));
         if (!os_read_file(a, str_cstr(a, j->store_path), &j->store_json)) j->store_json = S("");
@@ -664,7 +823,13 @@ static void list_start(Review *rv) {
     ArenaMark scratch = scratch_begin(NULL);
     snprintf(j->data, sizeof j->data, "%.*s", STR_ARG(config_data_dir(scratch.arena)));
     scratch_end(scratch);
-    j->base = rv->base;
+    j->base = j->store_base = rv->base;
+    if (rv->commit[0]) {
+        char one[100];
+        snprintf(one, sizeof one, "%.70s^!", rv->commit);
+        j->commit_view = review_base_parse(str_from_cstr(one), &j->base);
+        if (!j->commit_view) j->base = rv->base;
+    }
     j->ignore_space = settings(app)->ignore_whitespace;
     j->want_store = !rv->store_loaded;
     pool_submit_named(app->pool, "Review", list_work, j);
@@ -731,7 +896,7 @@ static void list_apply(Review *rv, ListJob *j) {
     }
     rv->error[0] = 0;
     rv->sides = j->sides;
-    rv->commits = j->commits;
+    if (!j->commit_view) rv->commits = j->commits;
     if (j->author.len) snprintf(rv->author, sizeof rv->author, "%.*s", STR_ARG(j->author));
     if (j->want_store) {
         snprintf(rv->store_path, sizeof rv->store_path, "%.*s", STR_ARG(j->store_path));
@@ -747,6 +912,9 @@ static void list_apply(Review *rv, ListJob *j) {
     rv->files = (RvFiles){0};
     Arena *keep = rv->list_arena;
     rv->list_arena = arena_new(0);
+    // One commit shown alone keeps the list it was chosen from.
+    if (!j->commit_view) rv->log_count = j->log_count;
+    rv->log = log_copy(rv->list_arena, j->commit_view ? rv->log : j->log, rv->log_count);
     for (u32 i = 0; i < j->count; i++) {
         ReviewFile src = j->files[i];
         RvFile f = {.f = src};
@@ -836,6 +1004,11 @@ static void list_apply(Review *rv, ListJob *j) {
     rv->marks_serial++;
     // The pull request this is the review of has marks and threads of its own to show.
     if (j->want_store) hosting_review_listed(app);
+    if (rv->show_thread && !rv->commit[0]) {
+        u64 id = rv->show_thread;
+        rv->show_thread = 0;
+        thread_show(rv, id, false);
+    }
     if (first) {
         u32 total_files = (u32)rv->files.len;
         if (rv->total > total_files)
@@ -858,6 +1031,7 @@ typedef struct Builder {
     f32 wrap_w;        // for comments
     u32 step;
     const u8 *include; // per change of the file, for a step of the guide; NULL: all
+    bool filtered;     // include is the bar's filter, not a step
 } Builder;
 
 static void push_part(Builder *b, u32 file, i32 hunk, u32 row) {
@@ -898,6 +1072,8 @@ static void add_pads(Builder *b, u32 file, i32 hunk, u32 n) {
     // They stand for lines of a change: the next change stops on them too.
     b->rv->parts.items[b->rv->parts.len - 1].hunk = hunk;
 }
+
+static i64 old_shift(const RvFile *f, u32 new_row);
 
 static Row row_of(u8 kind, u32 file) {
     return (Row){.kind = kind, .file = file, .step = UINT32_MAX};
@@ -1233,6 +1409,41 @@ static void add_expander(Builder *b, u32 file, u8 sub, u32 a, u32 z, bool blocke
     add_rows(b, &r, 1);
 }
 
+// The header of the changes [h0, h1) of a file, which are shown with the rows [first, end) of
+// the newer side around them: "@@ -12,7 +12,9 @@", as a patch names them, and the mark of
+// those changes. It also stands for the unchanged rows [a, z) hidden above it, which it
+// unfolds as an expander does.
+static void add_hunk_row(Builder *b, u32 file, u8 sub, u32 a, u32 z, bool blocked, u32 h0, u32 h1,
+                         u32 first, u32 end) {
+    const RvFile *f = &b->rv->files.items[file];
+    Row r = row_of(ROW_HUNK, file);
+    r.sub = sub;
+    r.a = a;
+    r.b = z;
+    r.blocked = blocked;
+    r.h0 = h0;
+    r.h1 = h1;
+    u32 added = 0, removed = 0;
+    for (u32 h = h0; h < h1; h++) {
+        added += f->hunks.items[h].new_count;
+        removed += f->hunks.items[h].old_count;
+    }
+    u32 new_count = end - first, old_count = new_count - added + removed;
+    i64 old_first = (i64)first + old_shift(f, first);
+    r.text = str_fmt(b->rv->rows_arena, "@@ -%lld,%u +%u,%u @@",
+                     (long long)(old_count ? old_first + 1 : old_first), old_count,
+                     new_count ? first + 1 : first, new_count);
+    add_rows(b, &r, 1);
+}
+
+// Whether change h of a file is shown in the span [a, z) of its newer side; `more` says that
+// another span follows.
+static bool hunk_in_span(const Builder *b, const RvFile *f, usize h, u32 a, u32 z, bool more) {
+    const RvHunk *x = &f->hunks.items[h];
+    if ((b->include && !b->include[h]) || x->new_start < a || x->new_start > z) return false;
+    return !(x->new_start == z && (x->new_count || more));
+}
+
 // Comments that found no line shown: at the end of their file.
 static void add_left_over(Builder *b, u32 file) {
     Review *rv = b->rv;
@@ -1242,6 +1453,8 @@ static void add_left_over(Builder *b, u32 file) {
         RvMark *m = &rv->marks.items[i];
         if (m->file == file && !m->placed && m->id < PROPOSAL_MARK) ids[n++] = m->id;
     }
+    // With changes filtered out, a comment not shown may be on one of them.
+    if (b->filtered && b->include) return;
     if (n && settings(rv->app)->comments && b->step == UINT32_MAX) {
         add_note(b, file, "Comments on lines this review no longer shows:");
         add_threads(b, file, ids, n);
@@ -1278,6 +1491,7 @@ static void add_file(Builder *b, u32 fi) {
         for (usize h = 0; h < f->hunks.len; h++) {
             RvHunk *x = &f->hunks.items[h];
             if (b->include && !b->include[h]) continue;
+            add_hunk_row(b, fi, 0, 0, 0, false, (u32)h, (u32)h + 1, 0, 0);
             if (b->left)
                 add_pair(b, fi, (u32)h);
             else if (f->before && x->old_count)
@@ -1295,7 +1509,8 @@ static void add_file(Builder *b, u32 fi) {
         spans_add(&shown, a, MIN(x->new_start + x->new_count + ctx, rows));
         if (!x->new_count && x->new_start >= rows) spans_add(&shown, a, rows);
     }
-    if (!b->include) {
+    if (rv->full && !b->include) spans_add(&shown, 0, rows);
+    if (!b->include || b->filtered) {
         for (usize i = 0; i + 1 < f->reveal.len; i += 2)
             spans_add(&shown, MIN(f->reveal.items[i], rows), MIN(f->reveal.items[i + 1], rows));
         // The lines of the comments on the newer side, wherever they are.
@@ -1324,6 +1539,7 @@ static void add_file(Builder *b, u32 fi) {
     u32 prev = 0;
     for (usize s = 0; s < shown.len; s++) {
         Span sp = shown.items[s];
+        bool above = false, above_blocked = false;
         if (sp.a > prev) {
             bool blocked = false;
             for (usize h = 0; blocked_any && h < f->hunks.len; h++) {
@@ -1331,14 +1547,25 @@ static void add_file(Builder *b, u32 fi) {
                 blocked |= !b->include[h] && x->new_start < sp.a &&
                            x->new_start + MAX(x->new_count, 1) > prev;
             }
-            add_expander(b, fi, s == 0 ? 0 : 1, prev, sp.a, blocked);
+            above = true;
+            above_blocked = blocked;
         }
+        // The changes of this span have one header, which also unfolds what is hidden above.
+        u32 h0 = UINT32_MAX, h1 = 0;
+        for (usize h = 0; h < f->hunks.len; h++) {
+            if (!hunk_in_span(b, f, h, sp.a, sp.b, s + 1 < shown.len)) continue;
+            h0 = MIN(h0, (u32)h);
+            h1 = (u32)h + 1;
+        }
+        if (h1)
+            add_hunk_row(b, fi, s == 0 ? 0 : 1, above ? prev : sp.a, sp.a, above_blocked, h0, h1,
+                         sp.a, sp.b);
+        else if (above)
+            add_expander(b, fi, s == 0 ? 0 : 1, prev, sp.a, above_blocked);
         u32 r = sp.a;
         for (usize h = 0; h < f->hunks.len; h++) {
             RvHunk *x = &f->hunks.items[h];
-            if ((b->include && !b->include[h]) || x->new_start < sp.a || x->new_start > sp.b)
-                continue;
-            if (x->new_start == sp.b && (x->new_count || s + 1 < shown.len)) continue;
+            if (!hunk_in_span(b, f, h, sp.a, sp.b, s + 1 < shown.len)) continue;
             if (x->new_start > r) add_lines(b, fi, f->after, r, x->new_start, EXCERPT_TEXT, -1);
             if (b->left) {
                 add_pair(b, fi, (u32)h);
@@ -1516,6 +1743,7 @@ static void rebuild(Review *rv) {
     array_clear(&rv->parts);
     array_clear(&rv->cards);
     array_clear(&rv->steps);
+    array_clear(&rv->list); // listed again: the filter may show other files
     if (rv->rows_arena) arena_free(rv->rows_arena);
     rv->rows_arena = arena_new(0);
     for (usize i = 0; i < rv->marks.len; i++) rv->marks.items[i].placed = false;
@@ -1539,7 +1767,31 @@ static void rebuild(Review *rv) {
     } else if (rv->mode == MODE_GUIDE && rv->guide.step_count) {
         build_guide(&b);
     } else {
-        for (usize fi = 0; fi < rv->files.len; fi++) add_file(&b, (u32)fi);
+        // Only what the bar's filter asks for: the changes not read yet, those read, or all.
+        u32 shown = 0;
+        for (usize fi = 0; fi < rv->files.len; fi++) {
+            RvFile *f = &rv->files.items[fi];
+            if (!file_shown(rv, f)) continue;
+            u8 *include = arena_push_zero(rv->rows_arena, f->hunks.len + 1, 1);
+            bool all = true;
+            for (usize h = 0; h < f->hunks.len; h++) {
+                include[h] = key_shown(rv, f->hunks.items[h].key);
+                all &= include[h] != 0;
+            }
+            b.filtered = true;
+            b.include = all ? NULL : include;
+            add_file(&b, (u32)fi);
+            b.include = NULL;
+            b.filtered = false;
+            shown++;
+        }
+        if (!shown)
+            add_note(&b, UINT32_MAX,
+                     rv->filter == FILTER_UNREVIEWED ? "All changes reviewed."
+                     : rv->filter == FILTER_REVIEWED
+                         ? "Nothing reviewed yet. Mark as reviewed, on a change, or Reviewed, on "
+                           "a file, puts it here."
+                         : "No changes.");
     }
     Row end[2] = {row_of(ROW_GAP, UINT32_MAX), row_of(ROW_GAP, UINT32_MAX)};
     add_rows(&b, end, 2);
@@ -1784,19 +2036,16 @@ static void draw_file_header(Review *rv, RvFile *f, RectF row, bool sticky) {
     f32 base = ui_base(app, row.y, row.h);
     chevron(app, h.fold.x + px(app, 12), row.y + row.h * 0.5f, !f->fold, g_theme.dim);
     f32 x = h.name.x;
-    x += file_icon_draw(app, f->f.path, false, false, x, row.y, row.h, g_theme.dim);
-    x += px(app, 4);
     f32 limit = h.counts_x - px(app, 90);
+    FontMetrics cm = fontset_metrics(app->fonts);
+    f32 mono = row.y + roundf((row.h - cm.line_height) * 0.5f) + cm.baseline;
     if (f->f.from.len) {
         ArenaMark scratch = scratch_begin(NULL);
         Str from = str_fmt(scratch.arena, "%.*s → ", STR_ARG(f->f.from));
-        x = draw_text(r, app->ui_fonts, from, x, base, g_theme.dim, row.x, limit);
+        x = draw_text(r, app->fonts, from, x, mono, g_theme.dim, row.x, limit);
         scratch_end(scratch);
     }
-    x = draw_text_styled(r, app->ui_fonts, base_name(f->f.path), x, base, name_color(f), row.x,
-                         limit, FONT_BOLD);
-    x = draw_text(r, app->ui_fonts, folder_of(f->f.path), x + px(app, 8), base, g_theme.dim, row.x,
-                  limit);
+    x = draw_text(r, app->fonts, f->f.path, x, mono, name_color(f), row.x, limit);
     if (file_stale(rv, f))
         draw_text(r, app->ui_fonts, S("changed since reviewed"), x + px(app, 10), base,
                   g_theme.warn, row.x, limit + px(app, 80));
@@ -2056,6 +2305,93 @@ static bool left_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
     return true;
 }
 
+typedef struct HunkLayout {
+    RectF check, mark, revert; // the box, the box with its label, "Revert"
+    bool armed;
+} HunkLayout;
+
+// A change can be put back when its lines are the working tree's and there is an older side
+// to take them from.
+static bool hunk_revertable(const Review *rv, const RvFile *f) {
+    return f && f->live && f->after && !f->after->missing && f->before && !rv->sides.new_rev[0];
+}
+
+static bool hunk_armed(const Review *rv, const Row *row) {
+    const RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+    return f && row->h0 < f->hunks.len && rv->armed_file == row->file &&
+           !memcmp(rv->armed_key, f->hunks.items[row->h0].key, 32) &&
+           rv->app->now_ns - rv->armed_ns < REVERT_ARMED_NS;
+}
+
+// The right end of a change's header, under the Reviewed box of the file's.
+static HunkLayout hunk_layout(Review *rv, const Row *row, RectF full) {
+    App *app = rv->app;
+    HunkLayout h = {0};
+    f32 side = px(app, 13), right = full.x + full.w - px(app, 32);
+    f32 label = ceilf(text_width(app->ui_fonts, S("Mark as reviewed")));
+    h.check = (RectF){right - label - px(app, 6) - side, full.y + roundf((full.h - side) * 0.5f),
+                      side, side};
+    h.mark = (RectF){h.check.x - px(app, 6), full.y, right - h.check.x + px(app, 6), full.h};
+    const RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+    if (hunk_revertable(rv, f)) {
+        h.armed = hunk_armed(rv, row);
+        f32 w =
+            ceilf(text_width(app->ui_fonts, h.armed ? S("Click again to revert") : S("Revert"))) +
+            px(app, 16);
+        h.revert = (RectF){h.mark.x - px(app, 10) - w, full.y + px(app, 2), w, full.h - px(app, 4)};
+    }
+    return h;
+}
+
+static Str expander_context(const RvFile *f, const Row *row, Arena *arena);
+
+static void draw_hunk_row(Review *rv, EditorView *view, FontSet *fonts, Row *row, f32 y) {
+    App *app = rv->app;
+    Renderer *r = app->renderer;
+    f32 lh = view->line_h;
+    RectF full = {view->area.x, y, view->area.w, lh};
+    RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+    if (!f) return;
+    bool hover = rect_contains(full, app->assist.mouse_x, app->assist.mouse_y);
+    bool unfolds = row->b > row->a && !row->blocked;
+    gfx_rect(r, full, color_alpha(g_theme.accent, hover && unfolds ? 0.10f : 0.06f));
+    f32 cx = view->area.x + px(app, 18), cy = y + lh * 0.5f;
+    if (unfolds) {
+        if (row->sub == 1) {
+            arrow(app, cx, cy - lh * 0.22f, false, g_theme.dim);
+            arrow(app, cx, cy + lh * 0.22f, true, g_theme.dim);
+        } else {
+            arrow(app, cx, cy, true, g_theme.dim);
+        }
+    }
+    HunkLayout h = hunk_layout(rv, row, full);
+    f32 limit = (h.revert.w > 0 ? h.revert.x : h.mark.x) - px(app, 12);
+    f32 base = y + fontset_metrics(fonts).baseline;
+    f32 x = draw_text(r, fonts, row->text, view->text_x, base, g_theme.dim, view->text_x, limit);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str where = expander_context(f, row, scratch.arena);
+    if (where.len)
+        draw_text(r, fonts, where, x + px(app, 10), base, color_alpha(g_theme.dim, 0.8f),
+                  view->text_x, limit);
+    scratch_end(scratch);
+    f32 ui = ui_base(app, y, lh);
+    if (h.revert.w > 0) {
+        bool over = rect_contains(h.revert, app->assist.mouse_x, app->assist.mouse_y);
+        if (h.armed || over)
+            gfx_rect_styled(r, h.revert,
+                            h.armed ? color_alpha(g_theme.bad, 0.18f) : g_theme.line_highlight,
+                            px(app, 5), 0, g_theme.panel_border);
+        draw_text(r, app->ui_fonts, h.armed ? S("Click again to revert") : S("Revert"),
+                  h.revert.x + px(app, 8), ui, h.armed ? g_theme.bad : g_theme.dim, h.revert.x,
+                  h.revert.x + h.revert.w);
+    }
+    bool done = hunks_reviewed(rv, f, row->h0, row->h1);
+    checkbox(app, h.check, done, false);
+    draw_text(r, app->ui_fonts, done ? S("Reviewed") : S("Mark as reviewed"),
+              h.check.x + h.check.w + px(app, 6), ui, done ? g_theme.text : g_theme.dim, full.x,
+              full.x + full.w);
+}
+
 static void draw_row(Review *rv, EditorView *view, Renderer *r, FontSet *fonts, Row *row, f32 y) {
     App *app = rv->app;
     f32 lh = view->line_h;
@@ -2099,13 +2435,18 @@ static void draw_row(Review *rv, EditorView *view, Renderer *r, FontSet *fonts, 
         char label[96];
         u32 n = row->b - row->a;
         snprintf(label, sizeof label,
-                 row->blocked ? "%u lines, with changes of another step" : "%u unchanged line%s", n,
-                 n == 1 ? "" : "s");
+                 row->blocked ? (rv->mode == MODE_GUIDE ? "%u lines, with changes of another step"
+                                                        : "%u lines, with changes not shown")
+                              : "%u unchanged line%s",
+                 n, n == 1 ? "" : "s");
         f32 lx = full.x + full.w * 0.5f;
         draw_text(r, app->ui_fonts, str_from_cstr(label), lx, base, g_theme.dim, full.x,
                   full.x + full.w);
         break;
     }
+    case ROW_HUNK:
+        draw_hunk_row(rv, view, fonts, row, y);
+        break;
     case ROW_THREAD:
         draw_thread_row(rv, view, row, y);
         break;
@@ -2308,16 +2649,101 @@ static void hint_bar(Review *rv) {
     App *app = rv->app;
     app_hint(app, rv->newer_button, "review-choose-branch");
     app_hint(app, rv->older_button, "review-choose-base");
-    app_hint(app, rv->tab_guide, "review-guide");
+    app_hint(app, rv->sec_tab[SEC_CHANGES], "review-section-changes");
+    app_hint(app, rv->sec_tab[SEC_COMMITS], "review-section-commits");
+    app_hint(app, rv->sec_tab[SEC_DISCUSSION], "review-section-discussion");
+    app_hint(app, rv->filter_tab[FILTER_UNREVIEWED], "review-filter-unreviewed");
+    app_hint(app, rv->filter_tab[FILTER_REVIEWED], "review-filter-reviewed");
+    app_hint(app, rv->filter_tab[FILTER_ALL], "review-filter-all");
+    app_hint(app, rv->full_button, "review-toggle-unchanged");
     app_hint(app, rv->tab_diff, "review-diff");
-    app_hint(app, rv->files_button, "review-focus-files");
-    app_hint(app, rv->comments_button, "review-next-comment");
-    app_hint(app, rv->explain_button, "review-explain");
     app_hint(app, rv->agent_button, "review-agent");
-    app_hint(app, rv->tab_unified, "review-layout-unified");
-    app_hint(app, rv->tab_split, "review-layout-split");
     app_hint(app, rv->checks_button, "hosting-checks");
     app_hint(app, rv->submit_button, "hosting-submit-review");
+}
+
+static f32 bar_row_h(App *app) {
+    return fontset_metrics(app->ui_fonts).line_height + px(app, 14);
+}
+
+// Whether the review is a pull request's own page, opened from the list: its header names
+// the pull request, where any other review names the branch and what it is compared with.
+static bool pull_page(const Review *rv, HostingPull *pull) {
+    HostingPull p;
+    bool is = hosting_review_pull(rv->app, rv->spec, &p);
+    if (pull) *pull = is ? p : (HostingPull){0};
+    return is && !p.linked;
+}
+
+static u32 bar_rows(const Review *rv) {
+    return 2 + (pull_page(rv, NULL) ? 1 : 0) + (rv->section == SEC_CHANGES ? 1 : 0) +
+           (rv->section == SEC_CHANGES && rv->commit[0] ? 1 : 0);
+}
+
+// A tab of the bar: its label, and a count in a small pill when there is one (count < 0: none).
+static f32 bar_tab(App *app, f32 x, RectF row, const char *label, i64 count, bool on, RectF *out) {
+    Renderer *r = app->renderer;
+    Str t = str_from_cstr(label);
+    char num[24];
+    snprintf(num, sizeof num, "%lld", (long long)count);
+    f32 tw = ceilf(text_width(app->ui_fonts, t)) * (on ? 1.06f : 1.0f);
+    f32 nw = count >= 0 ? ceilf(text_width(app->ui_fonts, str_from_cstr(num))) + px(app, 12) : 0;
+    f32 w = tw + px(app, 20) + (nw > 0 ? nw + px(app, 6) : 0);
+    *out = (RectF){x, row.y + px(app, 4), w, row.h - px(app, 8)};
+    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
+    gfx_rect_styled(r, *out,
+                    on      ? color_alpha(g_theme.accent, 0.22f)
+                    : hover ? color_alpha(g_theme.line_highlight, 0.6f)
+                            : color_alpha(g_theme.panel, 0),
+                    px(app, 6), 0, g_theme.panel_border);
+    f32 base = ui_base(app, out->y, out->h);
+    if (on)
+        draw_text_styled(r, app->ui_fonts, t, x + px(app, 10), base, g_theme.text, x, x + w,
+                         FONT_BOLD);
+    else
+        draw_text(r, app->ui_fonts, t, x + px(app, 10), base, g_theme.dim, x, x + w);
+    if (nw > 0) {
+        RectF pill_box = {x + px(app, 10) + tw + px(app, 6), out->y + px(app, 3), nw,
+                          out->h - px(app, 6)};
+        gfx_rect_styled(r, pill_box, color_alpha(g_theme.panel, 0), pill_box.h * 0.5f,
+                        MAX(1, px(app, 1)), g_theme.panel_border);
+        draw_text(r, app->ui_fonts, str_from_cstr(num), pill_box.x + px(app, 6), base, g_theme.dim,
+                  pill_box.x, pill_box.x + pill_box.w);
+    }
+    return x + w + px(app, 4);
+}
+
+// A button at the right of a row, laid out from the right: plain (0), with a border (1), or
+// the one that matters (2). Returns where the next one ends.
+static f32 bar_button(App *app, f32 right, RectF row, const char *label, int style, RectF *out) {
+    Renderer *r = app->renderer;
+    Str t = str_from_cstr(label);
+    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 22);
+    *out = (RectF){right - w, row.y + px(app, 4), w, row.h - px(app, 8)};
+    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
+    Color fill = style == 2 ? color_alpha(g_theme.accent, hover ? 1.0f : 0.9f)
+                 : hover    ? g_theme.line_highlight
+                            : color_alpha(g_theme.panel, 0);
+    gfx_rect_styled(r, *out, fill, px(app, 6), style == 1 ? MAX(1, px(app, 1)) : 0,
+                    g_theme.panel_border);
+    draw_text(r, app->ui_fonts, t, out->x + px(app, 11), ui_base(app, out->y, out->h),
+              style == 2   ? g_theme.background
+              : style == 1 ? g_theme.text
+                           : g_theme.dim,
+              out->x, out->x + w);
+    return out->x - px(app, 6);
+}
+
+// A word in a tinted box: the state of a pull request.
+static f32 bar_label(App *app, f32 x, RectF row, const char *label, Color c) {
+    Str t = str_from_cstr(label);
+    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 14);
+    RectF box = {x, row.y + px(app, 5), w, row.h - px(app, 10)};
+    gfx_rect_styled(app->renderer, box, color_alpha(c, 0.14f), box.h * 0.5f, MAX(1, px(app, 1)),
+                    color_alpha(c, 0.6f));
+    draw_text(app->renderer, app->ui_fonts, t, x + px(app, 7), ui_base(app, box.y, box.h), c, x,
+              x + w);
+    return x + w;
 }
 
 static void draw_bar(Review *rv) {
@@ -2325,99 +2751,170 @@ static void draw_bar(Review *rv) {
     Renderer *r = app->renderer;
     RectF bar = rv->bar;
     gfx_rect(r, bar, g_theme.background);
-    f32 row_h = bar.h * 0.5f;
-    RectF top = {bar.x, bar.y, bar.w, row_h}, low = {bar.x, bar.y + row_h, bar.w, row_h};
-    f32 base = ui_base(app, top.y, top.h), x = bar.x + px(app, 14);
-    ui_icon_draw(app, UI_BRANCH, (RectF){x, top.y + px(app, 4), px(app, 16), top.h - px(app, 8)},
-                 g_theme.accent);
-    x += px(app, 22);
-    // The two sides, each a button that asks for another: the branch reviewed, then what it is
-    // compared with. Drawn and forgotten: the rows' arena lives until the next rebuild, and
-    // this runs each frame.
-    ArenaMark scratch = scratch_begin(NULL);
-    Str newer, older, detail;
-    side_names(rv, scratch.arena, &newer, &older, &detail);
-    x = chip(app, x - px(app, 6), top, newer, true, &rv->newer_button);
-    x = draw_text(r, app->ui_fonts, S("←"), x + px(app, 6), base, g_theme.dim, bar.x,
-                  bar.x + bar.w);
-    x = chip(app, x + px(app, 6), top, older, false, &rv->older_button);
-    if (detail.len)
-        x = draw_text(r, app->ui_fonts, detail, x + px(app, 4), base, g_theme.dim, bar.x,
-                      bar.x + bar.w * 0.7f);
-    scratch_end(scratch);
+    f32 rh = bar_row_h(app), left = bar.x + px(app, 14), right = bar.x + bar.w - px(app, 14);
+    HostingPull pull;
+    bool page = pull_page(rv, &pull);
+    rv->newer_button = rv->older_button = rv->checks_button = rv->submit_button = (RectF){0};
+    rv->more_button = rv->agent_button = rv->full_button = rv->tab_diff = (RectF){0};
+    rv->regen_button = rv->all_button = (RectF){0};
+    memset(rv->sec_tab, 0, sizeof rv->sec_tab);
+    memset(rv->filter_tab, 0, sizeof rv->filter_tab);
     u32 added, removed;
     totals(rv, &added, &removed);
-    char counts[48];
-    snprintf(counts, sizeof counts, "+%u", added);
-    x = draw_text(r, app->ui_fonts, str_from_cstr(counts), x + px(app, 12), base, g_theme.good,
-                  bar.x, bar.x + bar.w);
-    snprintf(counts, sizeof counts, "-%u", removed);
-    draw_text(r, app->ui_fonts, str_from_cstr(counts), x + px(app, 6), base, g_theme.bad, bar.x,
-              bar.x + bar.w);
-    // How far the reading is, at the right.
-    char done[64];
-    u32 n = files_reviewed(rv), total = (u32)rv->files.len;
-    snprintf(done, sizeof done, "%u / %u reviewed", n, total);
-    f32 dw = ceilf(text_width(app->ui_fonts, str_from_cstr(done)));
-    f32 meter = px(app, 80), right = bar.x + bar.w - px(app, 14);
-    RectF track = {right - meter, top.y + top.h * 0.5f - px(app, 2), meter, px(app, 4)};
-    gfx_rect_styled(r, track, g_theme.line_highlight, px(app, 2), 0, g_theme.line_highlight);
-    if (total)
-        gfx_rect_styled(r, (RectF){track.x, track.y, track.w * (f32)n / (f32)total, track.h},
-                        g_theme.good, px(app, 2), 0, g_theme.good);
-    draw_text(r, app->ui_fonts, str_from_cstr(done), track.x - dw - px(app, 10), base,
-              n == total && total ? g_theme.good : g_theme.dim, bar.x, bar.x + bar.w);
-    // The second row: the two views, the list of files, the comments.
-    x = bar.x + px(app, 10);
-    x = pill(app, x, low, "Guide", &rv->tab_guide, rv->mode == MODE_GUIDE);
-    x = pill(app, x, low, "Diff", &rv->tab_diff, rv->mode == MODE_DIFF);
-    x += px(app, 12);
-    char label[64];
-    rv->files_button = rv->comments_button = rv->regen_button = (RectF){0};
-    rv->tab_unified = rv->tab_split = rv->checks_button = rv->submit_button = (RectF){0};
-    if (rv->mode == MODE_DIFF) {
-        snprintf(label, sizeof label, "Files %u", total);
-        x = pill(app, x, low, label, &rv->files_button, rv->show_files);
-        x += px(app, 8);
-        x = pill(app, x, low, "Unified", &rv->tab_unified, !rv->split);
-        x = pill(app, x, low, "Split", &rv->tab_split, rv->split);
+    char label[160];
+    ArenaMark scratch = scratch_begin(NULL);
+
+    // The first row: what is reviewed, and at the right what can be done with it.
+    RectF row = {bar.x, bar.y, bar.w, rh};
+    f32 base = ui_base(app, row.y, row.h), end = right;
+    if (pull.number) {
+        end = bar_button(app, end, row, "\xe2\x8b\xaf", 0, &rv->more_button);
+        u32 drafts = review_draft_count(rv);
+        if (drafts)
+            snprintf(label, sizeof label, "Review (%u)", drafts);
+        else
+            snprintf(label, sizeof label, "Review");
+        end = bar_button(app, end, row, label, 2, &rv->submit_button);
     }
-    if (rv->commits) {
-        snprintf(label, sizeof label, "Commits %u", rv->commits);
-        x = draw_text(r, app->ui_fonts, str_from_cstr(label), x + px(app, 8),
-                      ui_base(app, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w) +
-            px(app, 8);
-    }
-    snprintf(label, sizeof label, "Comments %u", open_comments(rv));
-    f32 cw = ceilf(text_width(app->ui_fonts, str_from_cstr(label))) + px(app, 18);
-    pill(app, bar.x + bar.w - cw - px(app, 14), low, label, &rv->comments_button, false);
-    // The agent, left of the comments: Explain the lines selected, the file or the change, and
-    // Ask Agent, its thread about the review.
-    rv->explain_button = rv->agent_button = (RectF){0};
-    if (app->agent) {
-        f32 aw = ceilf(text_width(app->ui_fonts, S("Ask Agent"))) + px(app, 18);
-        f32 ew = ceilf(text_width(app->ui_fonts, S("Explain"))) + px(app, 18);
-        f32 ax = rv->comments_button.x - px(app, 10) - aw;
-        if (ax - ew - px(app, 4) > x + px(app, 8)) {
-            pill(app, ax, low, "Ask Agent", &rv->agent_button, false);
-            pill(app, ax - ew - px(app, 4), low, "Explain", &rv->explain_button, false);
+    if (app->agent) end = bar_button(app, end, row, "Agent", 0, &rv->agent_button);
+    f32 x = left;
+    ui_icon_draw(app, UI_BRANCH, (RectF){x, row.y + px(app, 6), px(app, 16), row.h - px(app, 12)},
+                 page && pull.draft ? g_theme.dim
+                 : page             ? g_theme.good
+                                    : g_theme.accent);
+    x += px(app, 24);
+    if (page) {
+        snprintf(label, sizeof label, "#%u ", pull.number);
+        x = draw_text(r, app->ui_fonts, str_from_cstr(label), x, base, g_theme.dim, bar.x, end);
+        draw_text_styled(r, app->ui_fonts, str_from_cstr(pull.title), x, base, g_theme.text, bar.x,
+                         end - px(app, 8), FONT_BOLD);
+    } else {
+        // The two sides, each a button that asks for another: the branch reviewed, then what it
+        // is compared with.
+        Str newer, older, detail;
+        side_names(rv, scratch.arena, &newer, &older, &detail);
+        x = chip(app, x - px(app, 6), row, newer, true, &rv->newer_button);
+        x = draw_text(r, app->ui_fonts, S("since"), x + px(app, 8), base, g_theme.dim, bar.x, end);
+        x = chip(app, x + px(app, 8), row, older, false, &rv->older_button);
+        if (detail.len)
+            x = draw_text(r, app->ui_fonts, detail, x + px(app, 6), base, g_theme.dim, bar.x,
+                          MIN(end, bar.x + bar.w * 0.7f));
+        if (pull.number) {
+            // The branch has a pull request: its number and what its checks say.
+            snprintf(label, sizeof label, "#%u%s%s", pull.number,
+                     pull.checks[0] ? " \xc2\xb7 " : "", pull.checks);
+            if (x + px(app, 12) + text_width(app->ui_fonts, str_from_cstr(label)) < end)
+                pill(app, x + px(app, 12), row, label, &rv->checks_button, false);
         }
     }
-    // A pull request: its number, what its checks say, and the button that sends the review.
-    char pull[32], checks[96];
-    if (hosting_review_bar(app, rv->spec, pull, sizeof pull, checks, sizeof checks)) {
-        snprintf(label, sizeof label, "%s%s%s", pull, checks[0] ? " \xc2\xb7 " : "", checks);
-        x = pill(app, x + px(app, 8), low, label, &rv->checks_button, false);
-        x = pill(app, x, low, "Submit Review", &rv->submit_button, false);
+
+    // A pull request: its state, and who wants to merge what into what.
+    if (page) {
+        row.y += rh;
+        base = ui_base(app, row.y, row.h);
+        x = bar_label(app, left, row, pull.draft ? "Draft" : "Open",
+                      pull.draft ? g_theme.dim : g_theme.good);
+        x = draw_text_styled(r, app->ui_fonts, str_from_cstr(pull.author), x + px(app, 10), base,
+                             g_theme.text, bar.x, right, FONT_BOLD);
+        x = draw_text(r, app->ui_fonts, S(" wants to merge "), x, base, g_theme.dim, bar.x, right);
+        f32 mono = row.y + roundf((row.h - fontset_metrics(app->fonts).line_height) * 0.5f) +
+                   fontset_metrics(app->fonts).baseline;
+        x = draw_text(r, app->fonts, str_from_cstr(pull.head), x, mono, g_theme.accent, bar.x,
+                      right);
+        x = draw_text(r, app->ui_fonts, S(" into "), x, base, g_theme.dim, bar.x, right);
+        x = draw_text(r, app->fonts, str_from_cstr(pull.base), x, mono, g_theme.accent, bar.x,
+                      right);
+        snprintf(label, sizeof label, "+%u", added);
+        x = draw_text(r, app->ui_fonts, str_from_cstr(label), x + px(app, 14), base, g_theme.good,
+                      bar.x, right);
+        snprintf(label, sizeof label, "\xe2\x88\x92%u", removed);
+        x = draw_text(r, app->ui_fonts, str_from_cstr(label), x + px(app, 6), base, g_theme.bad,
+                      bar.x, right);
+        if (pull.checks[0] &&
+            x + px(app, 14) + text_width(app->ui_fonts, str_from_cstr(pull.checks)) < right)
+            pill(app, x + px(app, 14), row, pull.checks, &rv->checks_button, false);
     }
-    if (rv->mode == MODE_GUIDE) {
-        const char *note = rv->guide_note[0] ? rv->guide_note : "";
-        f32 nx = x + px(app, 4);
-        if (!rv->call) nx = pill(app, nx, low, "Regenerate", &rv->regen_button, false);
-        draw_text(r, app->ui_fonts, str_from_cstr(note), nx + px(app, 6),
-                  ui_base(app, low.y, low.h), g_theme.dim, bar.x,
-                  rv->comments_button.x - px(app, 8));
+
+    // The sections.
+    row.y += rh;
+    x = bar.x + px(app, 10);
+    u32 total, unreviewed;
+    unit_counts(rv, &total, &unreviewed);
+    static const u8 k_pull_order[] = {SEC_DISCUSSION, SEC_CHANGES, SEC_COMMITS};
+    static const u8 k_local_order[] = {SEC_CHANGES, SEC_COMMITS, SEC_DISCUSSION};
+    for (u32 i = 0; i < SEC_COUNT; i++) {
+        u8 sec = page ? k_pull_order[i] : k_local_order[i];
+        const char *name = sec == SEC_COMMITS      ? "Commits"
+                           : sec == SEC_DISCUSSION ? "Discussion"
+                           : page                  ? "Changes"
+                                                   : "Review";
+        i64 count = sec == SEC_COMMITS      ? (rv->commits ? (i64)rv->commits : -1)
+                    : sec == SEC_DISCUSSION ? (page ? -1 : (i64)open_comments(rv))
+                    : !rv->listed           ? -1
+                    : page                  ? (i64)rv->files.len
+                                            : (i64)unreviewed;
+        if (sec == SEC_DISCUSSION && count == 0) count = -1;
+        x = bar_tab(app, x, row, name, count, rv->section == sec, &rv->sec_tab[sec]);
     }
+
+    // The Changes: which of them are shown, and how much there is.
+    if (rv->section == SEC_CHANGES) {
+        gfx_rect(r, (RectF){bar.x, row.y + rh - MAX(1, px(app, 1)), bar.w, MAX(1, px(app, 1))},
+                 g_theme.gutter_line);
+        if (rv->commit[0]) {
+            // One commit alone, and the way back.
+            row.y += rh;
+            gfx_rect(r, row, color_alpha(g_theme.accent, 0.10f));
+            base = ui_base(app, row.y, row.h);
+            end = bar_button(app, right, row, "Show all changes", 1, &rv->all_button);
+            snprintf(label, sizeof label, "Commit %.7s: ", rv->commit);
+            x = draw_text(r, app->ui_fonts, str_from_cstr(label), left, base, g_theme.dim, bar.x,
+                          end);
+            draw_text_styled(r, app->ui_fonts, str_from_cstr(rv->commit_subject), x, base,
+                             g_theme.text, bar.x, end - px(app, 8), FONT_BOLD);
+        }
+        row.y += rh;
+        base = ui_base(app, row.y, row.h);
+        x = bar.x + px(app, 10);
+        if (rv->mode == MODE_GUIDE) {
+            x = bar_tab(app, x, row, "Guide", -1, true, &rv->tab_guide);
+            x = bar_tab(app, x, row, "Changes", -1, false, &rv->tab_diff);
+            if (!rv->call)
+                x = pill(app, x + px(app, 8), row, "Regenerate", &rv->regen_button, false);
+            draw_text(r, app->ui_fonts, str_from_cstr(rv->guide_note), x + px(app, 6), base,
+                      g_theme.dim, bar.x, right);
+        } else {
+            rv->tab_guide = (RectF){0};
+            x = bar_tab(app, x, row, "Unreviewed", rv->listed ? (i64)unreviewed : -1,
+                        rv->filter == FILTER_UNREVIEWED, &rv->filter_tab[FILTER_UNREVIEWED]);
+            x = bar_tab(app, x, row, "Reviewed", rv->listed ? (i64)(total - unreviewed) : -1,
+                        rv->filter == FILTER_REVIEWED, &rv->filter_tab[FILTER_REVIEWED]);
+            x = bar_tab(app, x, row, "All", rv->listed ? (i64)total : -1, rv->filter == FILTER_ALL,
+                        &rv->filter_tab[FILTER_ALL]);
+            end = bar_button(app, right, row,
+                             rv->full ? "Hide unchanged lines" : "Show unchanged lines", 0,
+                             &rv->full_button);
+            // How much changed, when there is room for it.
+            char files[48], add[24], del[24];
+            snprintf(files, sizeof files, "%zu file%s", rv->files.len,
+                     rv->files.len == 1 ? "" : "s");
+            snprintf(add, sizeof add, "+%u", added);
+            snprintf(del, sizeof del, "\xe2\x88\x92%u", removed);
+            f32 w = text_width(app->ui_fonts, str_from_cstr(files)) +
+                    text_width(app->ui_fonts, str_from_cstr(add)) +
+                    text_width(app->ui_fonts, str_from_cstr(del)) + px(app, 30);
+            if (rv->listed && end - w > x + px(app, 8)) {
+                f32 cx = end - w;
+                cx = draw_text(r, app->ui_fonts, str_from_cstr(files), cx, base, g_theme.dim, bar.x,
+                               end);
+                cx = draw_text(r, app->ui_fonts, str_from_cstr(add), cx + px(app, 10), base,
+                               g_theme.good, bar.x, end);
+                draw_text(r, app->ui_fonts, str_from_cstr(del), cx + px(app, 6), base, g_theme.bad,
+                          bar.x, end);
+            }
+        }
+    }
+    scratch_end(scratch);
     gfx_rect(r, (RectF){bar.x, bar.y + bar.h - MAX(1, px(app, 1)), bar.w, MAX(1, px(app, 1))},
              g_theme.gutter_line);
 }
@@ -2429,6 +2926,8 @@ static void list_rows(Review *rv) {
     Str folder = S("\x01");
     for (usize i = 0; i < rv->files.len; i++) {
         RvFile *f = &rv->files.items[i];
+        // The list is of what the cards show.
+        if (rv->mode == MODE_DIFF && !file_shown(rv, f)) continue;
         if (filter.len) {
             bool hit = false;
             for (usize k = 0; k + filter.len <= f->f.path.len && !hit; k++) {
@@ -2463,20 +2962,7 @@ static void draw_files(Review *rv) {
     gfx_rect(r, side, g_theme.background);
     f32 pad = px(app, 12), rh = list_row_h(app);
     FontMetrics um = fontset_metrics(app->ui_fonts);
-    f32 y = side.y + px(app, 10);
-    // Progress.
-    u32 n = files_reviewed(rv), total = (u32)rv->files.len;
-    char done[64];
-    snprintf(done, sizeof done, "%u / %u reviewed", n, total);
-    draw_text(r, app->ui_fonts, str_from_cstr(done), side.x + pad, y + um.baseline,
-              n == total && total ? g_theme.good : g_theme.dim, side.x, side.x + side.w);
-    y += um.line_height + px(app, 6);
-    RectF track = {side.x + pad, y, side.w - 2 * pad, px(app, 3)};
-    gfx_rect_styled(r, track, g_theme.line_highlight, px(app, 2), 0, g_theme.line_highlight);
-    if (total)
-        gfx_rect_styled(r, (RectF){track.x, track.y, track.w * (f32)n / (f32)total, track.h},
-                        g_theme.good, px(app, 2), 0, g_theme.good);
-    y += px(app, 10);
+    f32 y = side.y + px(app, 8);
     rv->filter_rect = (RectF){side.x + pad, y, side.w - 2 * pad, um.line_height + px(app, 10)};
     bool typing = app->focus == FOCUS_REVIEW && rv->focus == FOCUS_FILTER;
     field_draw(r, app->ui_fonts, rv->f_ed, rv->filter_rect, typing, S("Filter files"), app->now_ns);
@@ -2504,8 +2990,11 @@ static void draw_files(Review *rv) {
         RectF rowr = {side.x + px(app, 6), ry, side.w - px(app, 12), rh};
         f32 base = ui_base(app, ry, rh);
         if (lr->file == UINT32_MAX) {
-            draw_text(r, app->ui_fonts, lr->folder, side.x + pad, base, g_theme.dim, side.x,
-                      side.x + side.w - pad);
+            // A folder: its icon and its path, without the last "/".
+            f32 fx = side.x + pad;
+            fx += file_icon_draw(app, lr->folder, true, true, fx, ry, rh, g_theme.dim) + px(app, 4);
+            draw_text(r, app->ui_fonts, str_sub(lr->folder, 0, lr->folder.len - 1), fx, base,
+                      g_theme.dim, side.x, side.x + side.w - pad);
             continue;
         }
         RvFile *f = &rv->files.items[lr->file];
@@ -2514,14 +3003,23 @@ static void draw_files(Review *rv) {
             gfx_rect_styled(r, rowr,
                             keys && i == rv->list_sel ? g_theme.selection : g_theme.line_highlight,
                             px(app, 6), 0, g_theme.line_highlight);
-        f32 x = side.x + pad + (lr->folder.len ? px(app, 10) : 0);
-        x += file_icon_draw(app, f->f.path, false, false, x, ry, rh, g_theme.dim) + px(app, 4);
+        f32 x = side.x + pad + (lr->folder.len ? px(app, 14) : 0);
+        // What happened to it, as git says it: Added, Modified, Deleted, Renamed.
+        char letter[2] = {f->f.status ? f->f.status : 'M', 0};
+        bool read = file_reviewed(rv, f);
+        draw_text_styled(r, app->ui_fonts, str_from_cstr(letter), x, base,
+                         f->f.status == 'A'   ? g_theme.good
+                         : f->f.status == 'D' ? g_theme.bad
+                                              : g_theme.warn,
+                         side.x, side.x + side.w, FONT_BOLD);
+        x += px(app, 18);
         f32 counts = side.x + side.w - pad - px(app, 22);
         // A name longer than the room ends with an ellipsis rather than being cut.
         ArenaMark fit = scratch_begin(NULL);
         Str name = text_fit(fit.arena, app->ui_fonts, base_name(f->f.path),
-                            MAX(counts - px(app, 60) - x, 0));
-        x = draw_text(r, app->ui_fonts, name, x, base, name_color(f), side.x, counts - px(app, 60));
+                            MAX(counts - px(app, 30) - x, 0));
+        x = draw_text(r, app->ui_fonts, name, x, base, read ? g_theme.dim : g_theme.text, side.x,
+                      counts - px(app, 30));
         scratch_end(fit);
         if (f->open) {
             char c[16];
@@ -2534,10 +3032,22 @@ static void draw_files(Review *rv) {
             draw_text(r, app->ui_fonts, str_from_cstr(c), badge.x + px(app, 5), base, g_theme.text,
                       badge.x, badge.x + badge.w);
         }
-        draw_counts(app, f, counts, base, side.x);
+        // Read: a check. Partly read: a dot. A click there marks the whole file, or unmarks it.
         RectF box = {side.x + side.w - pad - px(app, 13), ry + roundf((rh - px(app, 13)) * 0.5f),
                      px(app, 13), px(app, 13)};
-        checkbox(app, box, file_reviewed(rv, f), false);
+        bool partly = false;
+        for (usize h = 0; !read && h < f->hunks.len; h++)
+            partly |= review_is_reviewed(&rv->store, f->hunks.items[h].key);
+        if (read) {
+            ui_icon_draw(app, UI_CHECK, box, g_theme.good);
+        } else if (partly) {
+            f32 d = px(app, 7);
+            gfx_rect_styled(r,
+                            (RectF){box.x + (box.w - d) * 0.5f, box.y + (box.h - d) * 0.5f, d, d},
+                            g_theme.warn, d * 0.5f, 0, g_theme.warn);
+        } else if (rect_contains(rowr, app->assist.mouse_x, app->assist.mouse_y)) {
+            checkbox(app, box, false, false);
+        }
     }
     gfx_clip(r, NULL);
     scrollbar_draw(app, &rv->list, rv->list_rect, rv->list_scroll, max, 0, 0);
@@ -2830,6 +3340,38 @@ static void set_mode(Review *rv, u8 mode) {
     if (t) t->view.target_y = t->view.scroll_y = 0;
 }
 
+static void composer_close(Review *rv);
+
+// A page takes the keys of a list; the changes give them back to the text.
+static void set_section(Review *rv, u8 section) {
+    App *app = rv->app;
+    if (section >= SEC_COUNT || rv->section == section) return;
+    rv->section = section;
+    rv->page_sel = 0;
+    rv->page_scroll = 0;
+    rv->build_due = true;
+    if (tab_of(app, rv) == app_active_tab(app)) {
+        if (section != SEC_CHANGES) {
+            if (rv->composing) composer_close(rv);
+            rv->focus = FOCUS_LIST;
+            app->focus = FOCUS_REVIEW;
+        } else if (app->focus == FOCUS_REVIEW) {
+            app->focus = FOCUS_EDITOR;
+        }
+    }
+    app->dirty = true;
+}
+
+static void set_filter(Review *rv, u8 filter) {
+    if (filter >= FILTER_COUNT) return;
+    if (rv->mode != MODE_DIFF) set_mode(rv, MODE_DIFF);
+    if (rv->filter == filter) return;
+    rv->filter = filter;
+    rv->built = false; // another list of changes: from its top
+    rv->build_due = true;
+    rv->app->dirty = true;
+}
+
 // --- comments being written ------------------------------------------------------------------
 
 static void composer_close(Review *rv) {
@@ -2842,6 +3384,10 @@ static void composer_close(Review *rv) {
 
 static void composer_open(Review *rv, u32 file, OpenDoc *od, u32 first, u32 last, u64 reply) {
     App *app = rv->app;
+    if (rv->commit[0]) {
+        app_set_status(app, "comments are written on all the changes: Show all changes first");
+        return;
+    }
     if (!settings(app)->comments) {
         app_set_status(app, "comments are off (\"review\": {\"comments\": false})");
         return;
@@ -3115,6 +3661,31 @@ static void file_menu(Review *rv, f32 x, f32 y) {
     menus_context(app, &ev);
 }
 
+// Puts the changes [h0, h1) of a file of the working tree back as the older side has them: an
+// edit of the open file like any other, undone with Undo and kept by saving.
+static void revert_hunks(Review *rv, RvFile *f, u32 h0, u32 h1) {
+    App *app = rv->app;
+    if (!hunk_revertable(rv, f)) return;
+    const Rope *rope = buf_text(f->after->doc->buf);
+    u32 lines = rope_line_count(rope), len = rope_len(rope);
+    Replacement *edits = calloc(h1 - h0 + 1, sizeof *edits);
+    ASSERT(edits);
+    u32 n = 0;
+    for (u32 h = h0; h < h1 && h < f->hunks.len; h++) {
+        const RvHunk *x = &f->hunks.items[h];
+        u32 a = x->new_start < lines ? rope_line_start(rope, x->new_start) : len;
+        u32 z = x->new_start + x->new_count < lines
+                    ? rope_line_start(rope, x->new_start + x->new_count)
+                    : len;
+        edits[n++] = (Replacement){a, z, lines_of(f->old_text, x->old_start, x->old_count)};
+    }
+    app_edit_doc(app, f->after, edits, n);
+    free(edits);
+    rv->armed_ns = 0;
+    rv->build_due = true;
+    app_set_status(app, "reverted in %.*s: save it to keep that, or undo", STR_ARG(f->f.path));
+}
+
 static void expand(Review *rv, Row *row, int how) {
     if (row->blocked || row->file >= rv->files.len) return;
     RvFile *f = &rv->files.items[row->file];
@@ -3203,6 +3774,27 @@ static bool click_row(Review *rv, Tab *t, Row *row, u32 offset, f32 x, f32 y, f3
         expand(rv, row, how);
         return true;
     }
+    case ROW_HUNK: {
+        RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+        if (!f) return true;
+        HunkLayout h = hunk_layout(rv, row, full);
+        if (rect_contains(h.mark, x, y)) {
+            set_hunks_reviewed(rv, f, row->h0, row->h1, !hunks_reviewed(rv, f, row->h0, row->h1));
+        } else if (h.revert.w > 0 && rect_contains(h.revert, x, y)) {
+            if (h.armed) {
+                revert_hunks(rv, f, row->h0, row->h1);
+            } else if (row->h0 < f->hunks.len) {
+                rv->armed_file = row->file;
+                memcpy(rv->armed_key, f->hunks.items[row->h0].key, sizeof rv->armed_key);
+                rv->armed_ns = app->now_ns;
+            }
+        } else if (row->b > row->a && !row->blocked) {
+            int how = 0;
+            if (x < view->text_x) how = row->sub == 0 ? -1 : (y < row_y + lh * 0.5f ? 1 : -1);
+            expand(rv, row, how);
+        }
+        return true;
+    }
     case ROW_RESOLVED: {
         resolved_show(rv, row);
         return true;
@@ -3261,6 +3853,446 @@ static void list_open(Review *rv, u32 index) {
     if (lr->file != UINT32_MAX) go_to_file(rv, lr->file);
 }
 
+// --- the pages: Commits and Discussion --------------------------------------------------------
+//
+// Drawn where the changes are, over the view, which stays as it was underneath. What takes a
+// click is noted while drawing (rv->hits); the keys of a list move rv->page_sel.
+
+// One commit's changes in place of all of them, with the marks of the review: a change read
+// here is read there, as both are known by their lines.
+static void commit_open(Review *rv, u32 index) {
+    if (index >= rv->log_count || rv->listing) return;
+    const RvCommit *c = &rv->log[index];
+    snprintf(rv->commit, sizeof rv->commit, "%.*s", (int)MIN(c->sha.len, sizeof rv->commit - 1),
+             c->sha.ptr);
+    snprintf(rv->commit_subject, sizeof rv->commit_subject, "%.*s",
+             (int)MIN(c->subject.len, sizeof rv->commit_subject - 1), c->subject.ptr);
+    if (rv->composing) composer_close(rv);
+    comments_sync(rv);
+    rv->built = false;
+    rv->mode = MODE_DIFF;
+    set_section(rv, SEC_CHANGES);
+    rv->build_due = true;
+    list_start(rv);
+}
+
+static void commit_close(Review *rv) {
+    if (!rv->commit[0]) return;
+    rv->commit[0] = rv->commit_subject[0] = 0;
+    rv->built = false;
+    rv->build_due = true;
+    if (rv->listing)
+        rv->list_again = true;
+    else
+        list_start(rv);
+}
+
+static bool thread_listed(const Review *rv, const ReviewComment *c) {
+    return c->resolved == rv->page_resolved;
+}
+
+static u32 page_items(const Review *rv) {
+    if (rv->section == SEC_COMMITS) return rv->log_count;
+    u32 n = 0;
+    for (usize i = 0; i < rv->store.comments.len; i++)
+        n += thread_listed(rv, &rv->store.comments.items[i]);
+    return n;
+}
+
+// The comment the Discussion lists at a place, counted from 0; NULL past the last.
+static ReviewComment *page_thread(Review *rv, u32 nth) {
+    for (usize i = 0; i < rv->store.comments.len; i++) {
+        ReviewComment *c = &rv->store.comments.items[i];
+        if (thread_listed(rv, c) && nth-- == 0) return c;
+    }
+    return NULL;
+}
+
+// Shows a comment where it was made, among all the changes, and starts a reply when asked.
+static void thread_show(Review *rv, u64 id, bool reply) {
+    App *app = rv->app;
+    ReviewComment *c = review_find_comment(&rv->store, id);
+    Tab *t = tab_of(app, rv);
+    if (!c || !t) return;
+    if (rv->commit[0]) {
+        // Its lines are not this commit's: once all the changes are back.
+        rv->show_thread = id;
+        commit_close(rv);
+        return;
+    }
+    if (c->resolved && !resolved_open(rv, id)) array_push(&rv->open_resolved, id);
+    rv->mode = MODE_DIFF;
+    rv->filter = FILTER_ALL;
+    set_section(rv, SEC_CHANGES);
+    rebuild(rv);
+    app->focus = FOCUS_EDITOR;
+    for (usize p = 0; p < rv->parts.len; p++) {
+        u32 first = rv->parts.items[p].row;
+        if (first == UINT32_MAX) continue;
+        Excerpt e = multi_excerpt(rv->od->multi, (u32)p);
+        for (u32 k = 0; first < rv->rows.len && k < rv->rows.items[first].count; k++) {
+            const Row *row = &rv->rows.items[first + k];
+            if (row->kind != ROW_THREAD || row->id != id) continue;
+            editor_set_cursor(t->ed, e.start + k);
+            DisplayPoint at = dmap_offset_to_point(editor_display(t->ed), e.start + k, BIAS_LEFT);
+            t->view.target_y = MAX(eview_row_y(&t->view, at.row) - 4 * t->view.line_h, 0);
+            t->view.seen_revision = editor_revision(t->ed);
+            if (reply) composer_open(rv, row->file, NULL, 0, 0, id);
+            app->dirty = true;
+            return;
+        }
+    }
+    app_set_status(app, "the lines of this comment are not among the changes any more");
+}
+
+// A comment as text for somewhere else: where it is, the lines, what was said.
+static Str thread_text(const ReviewComment *c, Arena *arena) {
+    Str s = str_fmt(arena, "%.*s:%u\n", STR_ARG(c->path), c->last + 1);
+    Str quote = c->quote;
+    while (quote.len) {
+        usize nl = str_find_char(quote, '\n');
+        s = str_fmt(arena, "%.*s> %.*s\n", STR_ARG(s), (int)(nl == STR_NPOS ? quote.len : nl),
+                    quote.ptr);
+        quote = nl == STR_NPOS ? S("") : str_sub(quote, nl + 1, quote.len);
+    }
+    s = str_fmt(arena, "%.*s\n%.*s\n", STR_ARG(s), STR_ARG(c->text));
+    for (u32 k = 0; k < c->reply_count; k++)
+        s = str_fmt(arena, "%.*s\n%.*s: %.*s\n", STR_ARG(s), STR_ARG(c->replies[k].author),
+                    STR_ARG(c->replies[k].text));
+    return s;
+}
+
+static void page_hit(Review *rv, PageHit h) {
+    App *app = rv->app;
+    ReviewComment *c =
+        h.what >= HIT_THREAD && h.what <= HIT_COPY && h.index < rv->store.comments.len
+            ? &rv->store.comments.items[h.index]
+            : NULL;
+    switch (h.what) {
+    case HIT_COMMIT:
+        commit_open(rv, h.index);
+        break;
+    case HIT_THREAD:
+        if (c) thread_show(rv, c->id, false);
+        break;
+    case HIT_REPLY:
+        if (c) thread_show(rv, c->id, true);
+        break;
+    case HIT_RESOLVE:
+        if (c) comment_resolve(rv, c);
+        break;
+    case HIT_COPY:
+        if (c) {
+            ArenaMark scratch = scratch_begin(NULL);
+            bool copied = clipboard_set(thread_text(c, scratch.arena));
+            scratch_end(scratch);
+            if (!c->resolved) comment_resolve(rv, c);
+            app_set_status(app, copied ? "comment copied and resolved" : "comment resolved");
+        }
+        break;
+    case HIT_OPEN:
+    case HIT_RESOLVED:
+        rv->page_resolved = h.what == HIT_RESOLVED;
+        rv->page_sel = 0;
+        rv->page_scroll = 0;
+        break;
+    case HIT_CHECKS:
+        app_run_action(app, "hosting-checks");
+        break;
+    case HIT_NOTE:
+        app_run_action(app, "hosting-comment");
+        break;
+    default:
+        break;
+    }
+    app->dirty = true;
+}
+
+static bool page_mouse_down(Review *rv, f32 x, f32 y) {
+    rv->focus = FOCUS_LIST;
+    rv->app->focus = FOCUS_REVIEW;
+    // The buttons of a card were noted after the card.
+    for (usize i = rv->hits.len; i-- > 0;) {
+        PageHit h = rv->hits.items[i];
+        if (!rect_contains(h.r, x, y)) continue;
+        page_hit(rv, h);
+        break;
+    }
+    return true;
+}
+
+static void page_note(Review *rv, RectF r, u8 what, u32 index) {
+    PageHit h = {r, what, index};
+    array_push(&rv->hits, h);
+}
+
+static f32 code_base(App *app, f32 y, f32 h) {
+    FontMetrics m = fontset_metrics(app->fonts);
+    return y + roundf((h - m.line_height) * 0.5f) + m.baseline;
+}
+
+// A word that takes a click, laid out from the right. Returns where the next one ends.
+static f32 page_button(Review *rv, f32 right, f32 y, f32 h, const char *label, u8 what, u32 index) {
+    App *app = rv->app;
+    Str t = str_from_cstr(label);
+    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 12);
+    RectF b = {right - w, y + px(app, 1), w, h - px(app, 2)};
+    bool hover = rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
+    if (hover)
+        gfx_rect_styled(app->renderer, b, g_theme.line_highlight, px(app, 4), 0, g_theme.dim);
+    draw_text(app->renderer, app->ui_fonts, t, b.x + px(app, 6), ui_base(app, y, h),
+              hover ? g_theme.text : g_theme.dim, b.x, b.x + w);
+    page_note(rv, b, what, index);
+    return b.x - px(app, 4);
+}
+
+static f32 page_line_h(App *app) {
+    return fontset_metrics(app->ui_fonts).line_height + px(app, 6);
+}
+
+// A text in lines no wider than `w`, from `y` down; returns the height it takes. Only
+// measured when `draw` is false.
+static f32 page_text(App *app, Str text, f32 x, f32 y, f32 w, Color c, bool draw) {
+    f32 lh = page_line_h(app), h = 0;
+    u32 lines = 0;
+    while (text.len && lines++ < 400) {
+        Str line = wrap_next(app->ui_fonts, &text, w);
+        if (draw)
+            draw_text(app->renderer, app->ui_fonts, line, x, ui_base(app, y + h, lh), c, x, x + w);
+        h += lh;
+    }
+    return h;
+}
+
+// One comment of the Discussion with its replies, in a box `w` wide at `y`. Returns its height.
+static f32 thread_card(Review *rv, u32 index, f32 x, f32 y, f32 w, bool draw, bool draft) {
+    App *app = rv->app;
+    Renderer *r = app->renderer;
+    const ReviewComment *c = &rv->store.comments.items[index];
+    f32 lh = page_line_h(app), pad = px(app, 12), cy = y + px(app, 8);
+    ArenaMark scratch = scratch_begin(NULL);
+    if (draw) {
+        f32 right = x + w - pad + px(app, 6);
+        if (!c->resolved)
+            right = page_button(rv, right, cy, lh, "Copy and resolve", HIT_COPY, index);
+        right = page_button(rv, right, cy, lh, c->resolved ? "Unresolve" : "Resolve", HIT_RESOLVE,
+                            index);
+        right = page_button(rv, right, cy, lh, "Reply", HIT_REPLY, index);
+        Str place = str_fmt(scratch.arena, "%.*s:%u%s", STR_ARG(c->path), c->last + 1,
+                            c->old_side ? " (old)" : "");
+        draw_text(r, app->fonts, place, x + pad, code_base(app, cy, lh), g_theme.accent, x,
+                  right - px(app, 8));
+    }
+    cy += lh;
+    // The lines it is on, as they were: the first few.
+    Str quote = c->quote;
+    f32 quote_top = cy;
+    for (u32 k = 0; k < 3 && quote.len; k++) {
+        usize nl = str_find_char(quote, '\n');
+        Str line = str_sub(quote, 0, nl == STR_NPOS ? quote.len : nl);
+        quote = nl == STR_NPOS ? S("") : str_sub(quote, nl + 1, quote.len);
+        if (draw)
+            draw_text(r, app->fonts, line, x + pad + px(app, 10), code_base(app, cy, lh),
+                      g_theme.dim, x, x + w - pad);
+        cy += lh;
+    }
+    if (draw && cy > quote_top)
+        gfx_rect(r,
+                 (RectF){x + pad, quote_top + px(app, 2), MAX(2, px(app, 2)),
+                         cy - quote_top - px(app, 4)},
+                 g_theme.panel_border);
+    for (u32 k = 0; k <= c->reply_count; k++) {
+        Str author = k ? c->replies[k - 1].author : c->author;
+        Str text = k ? c->replies[k - 1].text : c->text;
+        i64 when = k ? c->replies[k - 1].time : c->time;
+        f32 in = k ? px(app, 24) : 0;
+        if (draw) {
+            f32 base = ui_base(app, cy, lh);
+            f32 nx = draw_text_styled(r, app->ui_fonts, author, x + pad + in, base, g_theme.text, x,
+                                      x + w - pad, FONT_BOLD);
+            char since[32] = "";
+            if (when > 0) ago(when, since, sizeof since);
+            nx = draw_text(r, app->ui_fonts, str_from_cstr(since), nx + px(app, 8), base,
+                           g_theme.dim, x, x + w - pad);
+            if (!k && draft)
+                draw_text(r, app->ui_fonts, S("Draft"), nx + px(app, 10), base,
+                          g_theme.diagnostic_warning, x, x + w - pad);
+        }
+        cy += lh;
+        cy += page_text(app, text, x + pad + in, cy, w - 2 * pad - in, g_theme.text, draw);
+    }
+    scratch_end(scratch);
+    return cy + px(app, 8) - y;
+}
+
+static void draw_page(Review *rv, bool focused) {
+    App *app = rv->app;
+    Renderer *r = app->renderer;
+    RectF area = rv->view_area;
+    array_clear(&rv->hits);
+    gfx_rect(r, area, g_theme.background);
+    gfx_clip(r, &area);
+    f32 lh = page_line_h(app), line = MAX(1, px(app, 1));
+    f32 w = MIN(area.w - px(app, 48), px(app, 900)), x = area.x + px(app, 24);
+    f32 y = area.y + px(app, 14) - (f32)floor(rv->page_scroll);
+    HostingPull pull;
+    bool page = pull_page(rv, &pull);
+    RectF sel_box = {0};
+    ArenaMark scratch = scratch_begin(NULL);
+    if (rv->error[0] || !rv->listed) {
+        draw_text(r, app->ui_fonts,
+                  rv->error[0] ? str_from_cstr(rv->error) : S("Listing\xe2\x80\xa6"), x,
+                  ui_base(app, y, lh), g_theme.dim, x, x + w);
+        y += lh;
+    } else if (rv->section == SEC_COMMITS) {
+        if (!rv->log_count) {
+            draw_text(r, app->ui_fonts, S("No commits."), x, ui_base(app, y, lh), g_theme.dim, x,
+                      x + w);
+            y += lh;
+        }
+        f32 sha_w = ceilf(text_width(app->fonts, S("0000000"))) + px(app, 16);
+        for (u32 i = 0; i < rv->log_count; i++) {
+            const RvCommit *c = &rv->log[i];
+            RectF row = {x, y, w, lh + px(app, 6)};
+            bool sel = rv->page_sel == i;
+            bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y) &&
+                         rect_contains(area, app->assist.mouse_x, app->assist.mouse_y);
+            if ((sel && focused) || hover)
+                gfx_rect_styled(r, row,
+                                sel && focused ? color_alpha(g_theme.accent, 0.18f)
+                                               : color_alpha(g_theme.line_highlight, 0.6f),
+                                px(app, 6), 0, g_theme.panel_border);
+            if (sel) sel_box = row;
+            page_note(rv, row, HIT_COMMIT, i);
+            char since[32] = "";
+            if (c->time > 0) ago(c->time, since, sizeof since);
+            Str who = str_fmt(scratch.arena, "%.*s%s%s", STR_ARG(c->author),
+                              since[0] ? " \xc2\xb7 " : "", since);
+            f32 ww = ceilf(text_width(app->ui_fonts, who)), end = x + w - px(app, 10);
+            draw_text(r, app->fonts, str_sub(c->sha, 0, MIN(c->sha.len, 7)), x + px(app, 10),
+                      code_base(app, row.y, row.h), g_theme.accent, x, x + w);
+            draw_text(r, app->ui_fonts, c->subject, x + px(app, 10) + sha_w,
+                      ui_base(app, row.y, row.h), g_theme.text, x, end - ww - px(app, 12));
+            draw_text(r, app->ui_fonts, who, end - ww, ui_base(app, row.y, row.h), g_theme.dim, x,
+                      end);
+            y += row.h;
+        }
+    } else {
+        if (page) {
+            // What the pull request says it is.
+            Str body = hosting_review_body(app, rv->spec);
+            if (!str_trim(body).len) body = S("No description provided.");
+            f32 inner = w - px(app, 24);
+            f32 h = lh + page_text(app, body, x, y, inner, g_theme.text, false) + px(app, 16);
+            gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, px(app, 8), line,
+                            g_theme.panel_border);
+            f32 base = ui_base(app, y + px(app, 8), lh);
+            f32 nx = draw_text_styled(r, app->ui_fonts, str_from_cstr(pull.author), x + px(app, 12),
+                                      base, g_theme.text, x, x + w, FONT_BOLD);
+            draw_text(r, app->ui_fonts, S("opened this pull request"), nx + px(app, 6), base,
+                      g_theme.dim, x, x + w - px(app, 12));
+            page_text(app, body, x + px(app, 12), y + px(app, 8) + lh, inner, g_theme.text, true);
+            y += h + px(app, 12);
+            // Its conversation: what was said of the whole of it.
+            Str who, said;
+            i64 when;
+            for (u32 k = 0; hosting_review_note(app, rv->spec, k, &who, &said, &when); k++) {
+                h = lh + page_text(app, said, x, y, inner, g_theme.text, false) + px(app, 16);
+                gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, px(app, 8), line,
+                                g_theme.panel_border);
+                base = ui_base(app, y + px(app, 8), lh);
+                nx = draw_text_styled(r, app->ui_fonts, who, x + px(app, 12), base, g_theme.text, x,
+                                      x + w, FONT_BOLD);
+                char since[32] = "";
+                if (when > 0) ago(when, since, sizeof since);
+                nx = draw_text(r, app->ui_fonts, S("commented"), nx + px(app, 6), base, g_theme.dim,
+                               x, x + w - px(app, 12));
+                draw_text(r, app->ui_fonts, str_from_cstr(since), nx + px(app, 8), base,
+                          g_theme.dim, x, x + w - px(app, 12));
+                page_text(app, said, x + px(app, 12), y + px(app, 8) + lh, inner, g_theme.text,
+                          true);
+                y += h + px(app, 12);
+            }
+        }
+        // Which threads: those to answer, or those done with.
+        u32 open = open_comments(rv), all = (u32)rv->store.comments.len;
+        RectF tabs = {x, y, w, bar_row_h(app)}, tab;
+        f32 tx = bar_tab(app, x, tabs, "Open", open, !rv->page_resolved, &tab);
+        page_note(rv, tab, HIT_OPEN, 0);
+        bar_tab(app, tx, tabs, "Resolved", all - open, rv->page_resolved, &tab);
+        page_note(rv, tab, HIT_RESOLVED, 0);
+        y += tabs.h + px(app, 8);
+        u32 nth = 0;
+        for (usize i = 0; i < rv->store.comments.len; i++) {
+            const ReviewComment *c = &rv->store.comments.items[i];
+            if (!thread_listed(rv, c)) continue;
+            bool draft = pull.number && !c->host && !c->resolved;
+            f32 h = thread_card(rv, (u32)i, x, y, w, false, draft);
+            RectF box = {x, y, w, h};
+            bool sel = rv->page_sel == nth;
+            if (y + h >= area.y && y <= area.y + area.h) {
+                gfx_rect_styled(r, box, g_theme.panel, px(app, 8), line,
+                                sel && focused ? g_theme.accent : g_theme.panel_border);
+                page_note(rv, box, HIT_THREAD, (u32)i);
+                thread_card(rv, (u32)i, x, y, w, true, draft);
+            }
+            if (sel) sel_box = box;
+            y += h + px(app, 10);
+            nth++;
+        }
+        if (!nth) {
+            draw_text(r, app->ui_fonts,
+                      rv->page_resolved ? S("No resolved threads.")
+                      : all             ? S("No open threads.")
+                                        : S("No comments yet. Comment on a line of the changes "
+                                            "with the + beside it."),
+                      x, ui_base(app, y, lh), g_theme.dim, x, x + w);
+            y += lh;
+        }
+        if (page) {
+            // Where the pull request stands.
+            y += px(app, 6);
+            u32 drafts = review_draft_count(rv);
+            f32 h = lh * (drafts ? 2 : 1) + px(app, 16);
+            gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, px(app, 8), line,
+                            g_theme.panel_border);
+            f32 cy = y + px(app, 8), base = ui_base(app, cy, lh);
+            f32 nx = draw_text_styled(r, app->ui_fonts, S("Checks"), x + px(app, 12), base,
+                                      g_theme.text, x, x + w, FONT_BOLD);
+            draw_text(r, app->ui_fonts,
+                      pull.checks[0] ? str_from_cstr(pull.checks) : S("none reported yet"),
+                      nx + px(app, 10), base, g_theme.dim, x, x + w - px(app, 120));
+            f32 bx = page_button(rv, x + w - px(app, 8), cy, lh, "Show checks", HIT_CHECKS, 0);
+            page_button(rv, bx, cy, lh, "Comment", HIT_NOTE, 0);
+            if (drafts) {
+                Str note = str_fmt(scratch.arena,
+                                   "%u draft comment%s: sent with the review (Review, above).",
+                                   drafts, drafts == 1 ? "" : "s");
+                draw_text(r, app->ui_fonts, note, x + px(app, 12), ui_base(app, cy + lh, lh),
+                          g_theme.dim, x, x + w - px(app, 12));
+            }
+            y += h;
+        }
+    }
+    scratch_end(scratch);
+    gfx_clip(r, NULL);
+    f64 height = (f64)(y - area.y) + floor(rv->page_scroll) + px(app, 24);
+    f64 max = MAX(height - area.h, 0);
+    // The commit or thread the keys moved to comes into view.
+    if (rv->page_reveal && sel_box.h > 0) {
+        if (sel_box.y < area.y) rv->page_scroll -= area.y - sel_box.y + px(app, 8);
+        if (sel_box.y + sel_box.h > area.y + area.h)
+            rv->page_scroll += sel_box.y + sel_box.h - (area.y + area.h) + px(app, 8);
+        app->dirty = true;
+    }
+    rv->page_reveal = false;
+    if (rv->page_scroll > max || rv->page_scroll < 0) {
+        rv->page_scroll = CLAMP(rv->page_scroll, 0, max);
+        app->dirty = true;
+    }
+    scrollbar_draw(app, &rv->hits, area, rv->page_scroll, max, 0, 0);
+}
+
 // A click on the older side of the split layout. Its rows are level with the tab's view's, so
 // a row drawn across both sides is clicked as there; the + of a line's gutter comments on it,
 // a removed line as it was, an unchanged one as it is now. Anywhere else the cursor of the
@@ -3294,16 +4326,18 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
     f32 x = ev->x, y = ev->y;
     app->dirty = true;
     if (rect_contains(rv->bar, x, y)) {
-        if (rect_contains(rv->tab_guide, x, y))
-            set_mode(rv, MODE_GUIDE);
-        else if (rect_contains(rv->tab_diff, x, y))
+        for (u8 i = 0; i < SEC_COUNT; i++)
+            if (rect_contains(rv->sec_tab[i], x, y)) set_section(rv, i);
+        for (u8 i = 0; i < FILTER_COUNT; i++)
+            if (rect_contains(rv->filter_tab[i], x, y)) set_filter(rv, i);
+        if (rect_contains(rv->tab_diff, x, y))
             set_mode(rv, MODE_DIFF);
-        else if (rect_contains(rv->files_button, x, y))
-            rv->show_files = !rv->show_files;
-        else if (rect_contains(rv->comments_button, x, y))
-            act_review(app, REVIEW_NEXT_COMMENT, 0);
-        else if (rect_contains(rv->explain_button, x, y))
-            app_run_action(app, "review-explain");
+        else if (rect_contains(rv->all_button, x, y))
+            commit_close(rv);
+        else if (rect_contains(rv->full_button, x, y))
+            act_review(app, REVIEW_TOGGLE_UNCHANGED, 0);
+        else if (rect_contains(rv->more_button, x, y))
+            app_run_action(app, "hosting-pull-menu");
         else if (rect_contains(rv->agent_button, x, y))
             app_run_action(app, "review-agent");
         else if (rect_contains(rv->checks_button, x, y))
@@ -3312,16 +4346,13 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
             app_run_action(app, "hosting-submit-review");
         else if (rect_contains(rv->regen_button, x, y))
             act_review(app, REVIEW_REGENERATE_GUIDE, 0);
-        else if (rect_contains(rv->tab_unified, x, y))
-            act_review(app, REVIEW_LAYOUT_UNIFIED, 0);
-        else if (rect_contains(rv->tab_split, x, y))
-            act_review(app, REVIEW_LAYOUT_SPLIT, 0);
         else if (rect_contains(rv->newer_button, x, y))
             act_review(app, REVIEW_CHOOSE_NEWER, 0);
         else if (rect_contains(rv->older_button, x, y))
             act_review(app, REVIEW_CHOOSE_OLDER, 0);
         return true;
     }
+    if (rv->section != SEC_CHANGES) return page_mouse_down(rv, x, y);
     if (rv->side.w > 0 && rect_contains(rv->side, x, y)) {
         if (rv->mode == MODE_GUIDE) {
             for (u32 s = 0; s < rv->guide.step_count; s++) {
@@ -3407,6 +4438,11 @@ bool review_mouse_down(App *app, Tab *t, const Event *ev) {
 
 bool review_scroll(App *app, Tab *t, const Event *ev) {
     Review *rv = rv_of(t);
+    if (rv && rv->section != SEC_CHANGES) {
+        rv->page_scroll += ev->scroll_y;
+        app->dirty = true;
+        return true;
+    }
     if (rv && rv->split_on && rect_contains(rv->left_area, ev->x, ev->y)) {
         // The two sides go up and down as one; each goes sideways on its own.
         eview_scroll_by(&t->view, 0, ev->scroll_y, false);
@@ -3487,15 +4523,14 @@ bool review_refused(App *app, OpenDoc *od) {
 RectF review_layout(App *app, Tab *t, RectF content) {
     Review *rv = rv_of(t);
     if (!rv) return content;
-    FontMetrics um = fontset_metrics(app->ui_fonts);
-    f32 bar_h = 2 * (um.line_height + px(app, 14));
+    f32 bar_h = (f32)bar_rows(rv) * bar_row_h(app);
     rv->bar = (RectF){content.x, content.y, content.w, bar_h};
     f32 side_w = 0;
     if (rv->mode == MODE_GUIDE && rv->guide.step_count)
         side_w = MIN(px(app, SIDE_GUIDE_PT), content.w * 0.38f);
     else if (rv->mode == MODE_DIFF && rv->show_files)
         side_w = MIN(px(app, SIDE_LIST_PT), content.w * 0.32f);
-    if (content.w < px(app, 500)) side_w = 0;
+    if (content.w < px(app, 500) || rv->section != SEC_CHANGES) side_w = 0;
     rv->side = (RectF){content.x, content.y + bar_h, side_w, content.h - bar_h};
     rv->view_area =
         (RectF){content.x + side_w, content.y + bar_h, content.w - side_w, content.h - bar_h};
@@ -3651,6 +4686,10 @@ void review_draw(App *app, Tab *t, bool focused) {
     }
     draw_bar(rv);
     hint_bar(rv);
+    if (rv->section != SEC_CHANGES) {
+        draw_page(rv, focused && app->focus == FOCUS_REVIEW);
+        return;
+    }
     if (rv->side.w > 0) {
         if (rv->mode == MODE_GUIDE)
             draw_guide_side(rv, t);
@@ -3715,6 +4754,12 @@ static void set_base(Review *rv, const ReviewBase *base) {
         rv->guide_asked = false;
         rv->guide.step_count = 0;
         rv->commits = 0;
+        rv->log = NULL;
+        rv->log_count = 0;
+        rv->commit[0] = rv->commit_subject[0] = 0;
+        rv->show_thread = 0;
+        rv->page_sel = 0;
+        rv->page_scroll = 0;
         free_files(rv);
         rv->mode = MODE_DIFF;
         // Another change: a filter typed for the last one would hide its files.
@@ -4094,6 +5139,7 @@ void review_doc_free(App *app, OpenDoc *od) {
     array_free(&rv->cards);
     array_free(&rv->steps);
     array_free(&rv->list);
+    array_free(&rv->hits);
     if (rv->rows_arena) arena_free(rv->rows_arena);
     if (rv->list_arena) arena_free(rv->list_arena);
     if (rv->guide_arena) arena_free(rv->guide_arena);
@@ -4146,7 +5192,8 @@ bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *erro
         bool any = false;
         for (usize i = 0; i < rv->rows.len; i++) {
             const Row *row = &rv->rows.items[i];
-            if (row->kind != ROW_EXPAND) continue;
+            // The header of a change stands for the lines hidden above it.
+            if (row->kind != ROW_EXPAND && !(row->kind == ROW_HUNK && row->b > row->a)) continue;
             const RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
             *out = str_fmt(arena, "%.*s%s%u: %.*s", STR_ARG(*out), any ? "; " : "", row->b - row->a,
                            STR_ARG(expander_context(f, row, arena)));
@@ -4239,6 +5286,61 @@ bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *erro
                         STR_ARG(c->replies[k].text));
         *out = str_fmt(arena, "%.*s%s%s", STR_ARG(s), c->resolved ? " [resolved]" : "",
                        c->host ? " [service]" : "");
+    } else if (str_eq(name, S("review.section"))) {
+        static const char *const k_names[] = {"changes", "commits", "discussion"};
+        *out = str_from_cstr(k_names[rv->section]);
+    } else if (str_eq(name, S("review.filter"))) {
+        static const char *const k_names[] = {"unreviewed", "reviewed", "all"};
+        *out = str_from_cstr(k_names[rv->filter]);
+    } else if (str_eq(name, S("review.changes"))) {
+        // The changes not read yet, of all of them: "2 / 5".
+        u32 total, unreviewed;
+        unit_counts(rv, &total, &unreviewed);
+        *out = str_fmt(arena, "%u / %u", unreviewed, total);
+    } else if (str_eq(name, S("review.hunks"))) {
+        // The header of each change shown, in order: "@@ -1,3 +1,4 @@", then "[reviewed]".
+        *out = S("");
+        bool any = false;
+        for (usize i = 0; i < rv->rows.len; i++) {
+            const Row *row = &rv->rows.items[i];
+            const RvFile *f = row->file < rv->files.len ? &rv->files.items[row->file] : NULL;
+            if (row->kind != ROW_HUNK || !f) continue;
+            *out =
+                str_fmt(arena, "%.*s%s%.*s%s", STR_ARG(*out), any ? "; " : "", STR_ARG(row->text),
+                        hunks_reviewed(rv, f, row->h0, row->h1) ? " [reviewed]" : "");
+            any = true;
+        }
+    } else if (str_eq(name, S("review.unchanged"))) {
+        *out = rv->full ? S("shown") : S("hidden");
+    } else if (str_eq(name, S("review.log"))) {
+        // The subjects of the commits listed, the newest first.
+        *out = S("");
+        for (u32 i = 0; i < rv->log_count; i++)
+            *out = str_fmt(arena, "%.*s%s%.*s", STR_ARG(*out), i ? " | " : "",
+                           STR_ARG(rv->log[i].subject));
+    } else if (str_eq(name, S("review.commit"))) {
+        // The subject of the commit shown alone, empty with all the changes.
+        *out = str_dup(arena, str_from_cstr(rv->commit[0] ? rv->commit_subject : ""));
+    } else if (str_eq(name, S("review.discussion"))) {
+        // What the Discussion lists, "open" or "resolved", then each thread: "path:LINE text".
+        *out = rv->page_resolved ? S("resolved") : S("open");
+        for (usize i = 0; i < rv->store.comments.len; i++) {
+            const ReviewComment *c = &rv->store.comments.items[i];
+            if (!thread_listed(rv, c)) continue;
+            *out = str_fmt(arena, "%.*s | %.*s:%u %.*s", STR_ARG(*out), STR_ARG(c->path),
+                           c->last + 1, STR_ARG(c->text));
+        }
+    } else if (str_eq(name, S("review.conversation"))) {
+        // The comments on the pull request itself: "author: text", the oldest first.
+        *out = S("");
+        Str who, said;
+        i64 when;
+        for (u32 k = 0; hosting_review_note(app, rv->spec, k, &who, &said, &when); k++)
+            *out = str_fmt(arena, "%.*s%s%.*s: %.*s", STR_ARG(*out), k ? " | " : "", STR_ARG(who),
+                           STR_ARG(said));
+    } else if (str_eq(name, S("review.selected"))) {
+        // The commit or thread of a page the keys are on, from 1; 0 on the changes.
+        *out = str_fmt(arena, "%u", rv->section == SEC_CHANGES ? 0 : rv->page_sel + 1);
     } else if (str_eq(name, S("review.state"))) {
         *out = rv->listing || !rv->listed ? S("listing") : rv->error[0] ? S("error") : S("ready");
     } else {
@@ -4259,17 +5361,21 @@ bool review_target(App *app, Str name, RectF *out) {
         {"base", offsetof(Review, older_button)},
         {"guide", offsetof(Review, tab_guide)},
         {"diff", offsetof(Review, tab_diff)},
-        {"files", offsetof(Review, files_button)},
-        {"comments", offsetof(Review, comments_button)},
-        {"explain", offsetof(Review, explain_button)},
+        {"tab-changes", offsetof(Review, sec_tab[SEC_CHANGES])},
+        {"tab-commits", offsetof(Review, sec_tab[SEC_COMMITS])},
+        {"tab-discussion", offsetof(Review, sec_tab[SEC_DISCUSSION])},
+        {"filter-unreviewed", offsetof(Review, filter_tab[FILTER_UNREVIEWED])},
+        {"filter-reviewed", offsetof(Review, filter_tab[FILTER_REVIEWED])},
+        {"filter-all", offsetof(Review, filter_tab[FILTER_ALL])},
+        {"unchanged", offsetof(Review, full_button)},
+        {"all-changes", offsetof(Review, all_button)},
+        {"more", offsetof(Review, more_button)},
         {"agent", offsetof(Review, agent_button)},
         {"comment-explain", offsetof(Review, c_explain)},
         {"comment-ask", offsetof(Review, c_ask)},
         {"comment-review", offsetof(Review, c_review)},
         {"checks", offsetof(Review, checks_button)},
         {"submit", offsetof(Review, submit_button)},
-        {"unified", offsetof(Review, tab_unified)},
-        {"split", offsetof(Review, tab_split)},
         {"older-side", offsetof(Review, left_area)},
         {"newer-side", offsetof(Review, main_area)},
     };
@@ -4290,6 +5396,82 @@ bool review_target(App *app, Str name, RectF *out) {
         f32 d = MIN(view->line_h - px(app, 2), px(app, 18));
         *out = (RectF){view->area.x + px(app, 3), y + roundf((view->line_h - d) * 0.5f), d, d};
         return y >= view->area.y && y + view->line_h <= view->area.y + view->area.h;
+    }
+    // Of a page: "commit:N" a commit of the Commits; of the Discussion "thread:N" a thread
+    // listed and "thread-reply:N", "thread-resolve:N", "thread-copy:N" its buttons, N from 1;
+    // "threads-open", "threads-resolved" and "page-checks".
+    static const struct {
+        const char *name;
+        u8 what;
+        bool counted;
+    } k_hits[] = {
+        {"commit:", HIT_COMMIT, true},
+        {"thread:", HIT_THREAD, true},
+        {"thread-reply:", HIT_REPLY, true},
+        {"thread-resolve:", HIT_RESOLVE, true},
+        {"thread-copy:", HIT_COPY, true},
+        {"threads-open", HIT_OPEN, false},
+        {"threads-resolved", HIT_RESOLVED, false},
+        {"page-checks", HIT_CHECKS, false},
+        {"page-comment", HIT_NOTE, false},
+    };
+    for (usize k = 0; k < ARRAY_LEN(k_hits); k++) {
+        Str prefix = str_from_cstr(k_hits[k].name);
+        if (k_hits[k].counted ? !str_starts_with(name, prefix) : !str_eq(name, prefix)) continue;
+        if (rv->section == SEC_CHANGES) return false;
+        u32 n = 0;
+        for (usize i = prefix.len; i < name.len && i < prefix.len + 6; i++) {
+            if (name.ptr[i] < '0' || name.ptr[i] > '9') return false;
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        }
+        if (k_hits[k].counted && !n) return false;
+        // The buttons of the Nth thread are those noted with its place in the store.
+        u32 index = n ? n - 1 : 0;
+        if (k_hits[k].counted && k_hits[k].what != HIT_COMMIT) {
+            ReviewComment *c = page_thread(rv, n - 1);
+            if (!c) return false;
+            index = (u32)(c - rv->store.comments.items);
+        }
+        for (usize i = rv->hits.len; i-- > 0;) {
+            const PageHit *h = &rv->hits.items[i];
+            if (h->what != k_hits[k].what || h->index != index) continue;
+            *out = h->r;
+            // A card is clicked where it has no button: its upper left.
+            if (h->what == HIT_THREAD) *out = (RectF){h->r.x, h->r.y, px(app, 40), px(app, 24)};
+            return rect_contains(rv->view_area, out->x + out->w * 0.5f, out->y + out->h * 0.5f);
+        }
+        return false;
+    }
+    // "hunk:N", "hunk-revert:N": the mark and the Revert of the Nth change shown, from 1.
+    bool revert = str_starts_with(name, S("hunk-revert:"));
+    if (revert || str_starts_with(name, S("hunk:"))) {
+        Tab *t = review_tab(app);
+        EditorView *view = &t->view;
+        u32 n = 0, seen = 0;
+        for (usize i = str_find_char(name, ':') + 1; i < name.len; i++) {
+            if (name.ptr[i] < '0' || name.ptr[i] > '9') return false;
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        }
+        if (rv->section != SEC_CHANGES) return false;
+        for (usize p = 0; n && p < rv->parts.len; p++) {
+            u32 first = rv->parts.items[p].row;
+            if (first == UINT32_MAX) continue;
+            Excerpt e = multi_excerpt(rv->od->multi, (u32)p);
+            for (u32 k = 0; first < rv->rows.len && k < rv->rows.items[first].count; k++) {
+                const Row *row = &rv->rows.items[first + k];
+                if (row->kind != ROW_HUNK || ++seen != n) continue;
+                DisplayPoint at =
+                    dmap_offset_to_point(editor_display(t->ed), e.start + k, BIAS_LEFT);
+                f32 y = view->area.y + (f32)(eview_row_y(view, at.row) - floor(view->scroll_y));
+                EditorView *across = rv->split_on ? &rv->wide : view;
+                HunkLayout h =
+                    hunk_layout(rv, row, (RectF){across->area.x, y, across->area.w, view->line_h});
+                *out = revert ? h.revert : h.check;
+                return out->w > 0 && y >= view->area.y &&
+                       y + view->line_h <= view->area.y + view->area.h;
+            }
+        }
+        return false;
     }
     // "proposal-accept:N", "proposal-discuss:N", "proposal-dismiss:N": a button of proposal N
     // under its lines.
@@ -4447,7 +5629,8 @@ u64 review_marks_serial(App *app) {
 
 u32 review_file_count(App *app) {
     Review *rv = rv_of(review_tab(app));
-    return rv ? (u32)rv->files.len : 0;
+    // One commit alone says nothing of the files of the whole change.
+    return rv && !rv->commit[0] ? (u32)rv->files.len : 0;
 }
 
 Str review_file_state(App *app, u32 index, bool *reviewed) {
@@ -4459,7 +5642,7 @@ Str review_file_state(App *app, u32 index, bool *reviewed) {
 
 void review_mark_path_reviewed(App *app, Str path, bool on) {
     Review *rv = rv_of(review_tab(app));
-    u32 fi = rv ? file_index(rv, path) : UINT32_MAX;
+    u32 fi = rv && !rv->commit[0] ? file_index(rv, path) : UINT32_MAX;
     if (fi == UINT32_MAX || file_reviewed(rv, &rv->files.items[fi]) == on) return;
     set_file_reviewed(rv, &rv->files.items[fi], on);
 }
@@ -4804,8 +5987,36 @@ void act_review(App *app, int what, int b) {
         break;
     }
     case REVIEW_GUIDE:
+        set_section(rv, SEC_CHANGES);
         set_mode(rv, MODE_GUIDE);
         break;
+    case REVIEW_SECTION:
+        set_section(rv, (u8)b);
+        break;
+    case REVIEW_FILTER:
+        set_section(rv, SEC_CHANGES);
+        set_filter(rv, (u8)b);
+        break;
+    case REVIEW_TOGGLE_UNCHANGED:
+        rv->full = !rv->full;
+        rv->build_due = true;
+        break;
+    case REVIEW_TOGGLE_HUNK: {
+        // The change the cursor is in, or the first one below a header it is on.
+        Tab *tab = tab_of(app, rv);
+        u32 offset = tab ? sel_head(editor_primary(tab->ed)) : 0;
+        i32 part = tab ? multi_excerpt_at(rv->od->multi, offset) : -1;
+        for (i32 p = part; p >= 0 && (usize)p < rv->parts.len; p--) {
+            u32 ri = rv->parts.items[p].row;
+            Row *row = ri < rv->rows.len ? &rv->rows.items[ri] : NULL;
+            if (row && row->kind == ROW_FILE) break;
+            if (!row || row->kind != ROW_HUNK || row->file >= rv->files.len) continue;
+            RvFile *f = &rv->files.items[row->file];
+            set_hunks_reviewed(rv, f, row->h0, row->h1, !hunks_reviewed(rv, f, row->h0, row->h1));
+            break;
+        }
+        break;
+    }
     case REVIEW_DIFF:
         set_mode(rv, MODE_DIFF);
         break;
@@ -4852,7 +6063,12 @@ void act_review(App *app, int what, int b) {
         break;
     case REVIEW_LIST_UP:
     case REVIEW_LIST_DOWN:
-        if (rv->list.len) {
+        if (rv->section != SEC_CHANGES) {
+            u32 n = page_items(rv);
+            if (what == REVIEW_LIST_UP && rv->page_sel > 0) rv->page_sel--;
+            if (what == REVIEW_LIST_DOWN && rv->page_sel + 1 < n) rv->page_sel++;
+            rv->page_reveal = true;
+        } else if (rv->list.len) {
             i32 d = what == REVIEW_LIST_UP ? -1 : 1;
             i64 i = (i64)rv->list_sel + d;
             while (i >= 0 && i < (i64)rv->list.len && rv->list.items[i].file == UINT32_MAX) i += d;
@@ -4860,6 +6076,15 @@ void act_review(App *app, int what, int b) {
         }
         break;
     case REVIEW_LIST_OPEN:
+        if (rv->section == SEC_COMMITS) {
+            commit_open(rv, rv->page_sel);
+            break;
+        }
+        if (rv->section == SEC_DISCUSSION) {
+            ReviewComment *c = page_thread(rv, rv->page_sel);
+            if (c) thread_show(rv, c->id, false);
+            break;
+        }
         if (rv->focus == FOCUS_FILTER) {
             rv->focus = FOCUS_LIST;
             for (usize i = 0; i < rv->list.len; i++)
@@ -4872,7 +6097,9 @@ void act_review(App *app, int what, int b) {
         app->focus = FOCUS_EDITOR; // the file opened takes the keys
         break;
     case REVIEW_LIST_LEAVE:
-        if (rv->focus == FOCUS_FILTER && buf_len(rv->f_buf)) {
+        if (rv->section != SEC_CHANGES) {
+            set_section(rv, SEC_CHANGES);
+        } else if (rv->focus == FOCUS_FILTER && buf_len(rv->f_buf)) {
             editor_select_all(rv->f_ed);
             editor_insert(rv->f_ed, S(""));
         } else {

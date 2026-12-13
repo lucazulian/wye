@@ -32,6 +32,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
+| `make screenshots` | macOS: the README's pictures of the review again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -82,6 +83,7 @@ Checks that need something outside the repository:
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
 | `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
 | `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
+| `make ci-linux` | Docker running; the Linux jobs of CI in a container of Ubuntu 24.04 (`packaging/ci/Dockerfile`): `make test` with clang and `-Werror`, then with gcc, each in `build/ci-linux/<compiler>`. `CI_CC=gcc` runs one; `make ci-linux-shell` opens a shell there |
 
 Presets (`CMakePresets.json`): `debug` (ASan+UBSan), `tsan` (headless), `sanopt` (optimised +
 ASan+UBSan, headless), `release`, `fuzz` (libFuzzer, needs upstream clang, not Apple clang),
@@ -108,7 +110,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    conventions). CI fails otherwise.
 2. `make` with no new warnings. CI builds with `-Werror` (clang on Linux and macOS), so a
    warning is a failure there: check with `make werror` (`make WERROR=ON` does not change a
-   build folder that is already configured).
+   build folder that is already configured). A change to a headless module also builds on
+   Linux with clang and gcc: `make ci-linux` where Docker runs.
 3. `build/debug/wye_tests <filter>` while iterating, then `make test` (both sanitizer builds).
 4. `make app-test` and the `make smoke-*` target of the area you touched, if you touched
    `src/app` or something it shows; a behaviour a person can see gets a test in `tests/app/`. These need a window server (macOS desktop session); they cannot run on a headless
@@ -185,7 +188,7 @@ icons          Wye's own SVG icons, embedded at build time
 tools          fetch_grammars.py, gen_unicode.py (generators)
 third_party    vendored tree-sitter and grammars, at pinned commits
 cmake          embed.cmake (files into C arrays), version.cmake
-packaging      macOS Info.plist
+packaging      macOS Info.plist, the Nix package, the image of `make ci-linux` (ci/Dockerfile)
 documentation  the documentation: one file per feature, with its settings, and every setting
                in settings.example.jsonc
 .wye           this project's own tasks.json, as Wye reads it
@@ -594,4 +597,6 @@ with a placeholder. Do not make a request to a real model service from a test.
   `make format-check` against the base of the pull request or the previous push; a libFuzzer
   job runs every target for a minute; the convergence run is nightly. Code in headless modules must therefore
   compile on Linux with both compilers even though development happens on macOS.
+  `make ci-linux` runs the two Linux jobs in a container; the macOS job is the same commands
+  run here. What differs from a real run is in `documentation/building.md`.
 - gcc's ASan runs the tests with `detect_stack_use_after_return=0`; do not "fix" that.

@@ -3635,6 +3635,63 @@ PROP(hosting_prop_comments_written_are_read_back, 300) {
     array_free(&buf);
 }
 
+// A conversation written as the service writes it is read back whole, and a comment asked to
+// be sent carries its text.
+PROP(hosting_prop_notes_written_are_read_back, 300) {
+    Arena *a = prop_arena(p);
+    HostClient c = {.api_base = S("https://api.example.com"), .owner = S("o"), .repo = S("r")};
+    HostNote want[12];
+    memset(want, 0, sizeof want);
+    ByteBuf buf = {0};
+    JsonWriter w = json_writer(&buf);
+    u32 count = 0;
+    json_begin_array(&w);
+    while (prop_more(p, &count, 4, ARRAY_LEN(want))) {
+        HostNote *n = &want[count - 1];
+        n->id = prop_u64(p, 9007199254740991ull) + 1;
+        n->body = prop_utf8(p, 60);
+        n->author = prop_from(p, S("abc-019"), 10);
+        json_begin_object(&w);
+        json_key(&w, "id");
+        json_write_num(&w, (f64)n->id);
+        json_key(&w, "body");
+        json_write_str(&w, n->body);
+        json_key(&w, "user");
+        json_begin_object(&w);
+        json_key(&w, "login");
+        json_write_str(&w, n->author);
+        json_end_object(&w);
+        json_end_object(&w);
+    }
+    json_end_array(&w);
+    HostNote *got;
+    u32 n;
+    Str error = S("");
+    PROP_CHECK(hosting_parse_notes(a, (Str){(const char *)buf.items, buf.len}, &got, &n, &error));
+    PROP_CHECK_EQ(n, count);
+    for (u32 i = 0; i < MIN(n, count); i++) {
+        PROP_CHECK_EQ(got[i].id, want[i].id);
+        PROP_CHECK_STR(got[i].body, want[i].body);
+        PROP_CHECK_STR(got[i].author, want[i].author);
+    }
+    array_free(&buf);
+
+    Str text = prop_utf8(p, 60);
+    u32 number = prop_u32(p, 100000);
+    HostRequest req;
+    bool sent = hosting_req_note(a, &c, number, text, &req);
+    PROP_CHECK_EQ(sent, number != 0 && text.len != 0);
+    if (!sent) {
+        PROP_CHECK(!req.url.len && !req.body.len);
+        return;
+    }
+    PROP_CHECK_STR(req.url,
+                   str_fmt(a, "https://api.example.com/repos/o/r/issues/%u/comments", number));
+    const JsonValue *v = json_parse(a, req.body, NULL);
+    PROP_CHECK(v != NULL);
+    PROP_CHECK_STR(json_str(json_get(v, "body"), S("?")), text);
+}
+
 static void hosting_one_line(Prop *p, Str s) {
     PROP_CHECK(s.len <= HOST_MAX_NAME);
     for (usize i = 0; i < s.len; i++) PROP_CHECK((u8)s.ptr[i] >= ' ' && s.ptr[i] != 0x7f);
@@ -3706,6 +3763,17 @@ PROP(hosting_prop_parsers_bound_any_json, 400) {
     } else {
         PROP_CHECK(!count && !comments);
     }
+    HostNote *notes, note;
+    if (hosting_parse_notes(a, text, &notes, &count, &error)) {
+        PROP_CHECK(count <= HOST_MAX_COMMENTS);
+        for (u32 i = 0; i < count; i++) {
+            PROP_CHECK(notes[i].id && notes[i].body.len <= HOST_MAX_TEXT);
+            hosting_one_line(p, notes[i].author);
+        }
+    } else {
+        PROP_CHECK(!count && !notes);
+    }
+    PROP_CHECK_EQ(hosting_parse_note(a, text, &note, &error), note.id != 0);
     HostThreadState *states;
     Str next, node;
     if (hosting_parse_thread_states(a, text, &states, &count, &next, &error)) {

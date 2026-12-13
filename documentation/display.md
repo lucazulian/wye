@@ -257,7 +257,7 @@ bubbles over a corner of the window, for screencasts and presentations. See
 View > Shortcut Hints (`toggle-shortcut-hints`, Ctrl+Cmd+/; Ctrl+Alt+Shift+/ outside macOS) shows, beside each button whose
 action has a key, that key in a yellow badge: the buttons of the status bar, the titles of the
 side panels, the preview and new terminal buttons of a tab bar, the bar of a review (its
-branches, Guide and Diff, Files, Explain, Ask Agent, Comments, Unified and Split, the checks and Submit Review of a
+branches, its sections, the choice of changes, Show unchanged lines, Agent, the checks and Review of a
 pull request) and the agent's field (its model, mode, attach, stop, Review and Explain
 buttons). A badge sits right of its button, above it along the status bar, and moves out of the
 way of a badge drawn before. The keys are those of the keymap, as the menus show them, so a key

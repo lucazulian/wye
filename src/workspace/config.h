@@ -131,7 +131,7 @@ typedef struct GitSettings {
     bool commit_message_ai; // Git > Write Commit Message asks the model of "ai"
     bool sign_off;          // commits get a Signed-off-by line (git commit --signoff)
     u8 pull;                // GitPull
-    u8 hosting;             // GitHosting: nothing is asked of a service with "none"
+    u8 hosting;             // GitHosting, "github" unless set: nothing is asked with "none"
     // Where the service's API is, for an installation of one's own; empty for the service's
     // own address. https, or http to this machine alone.
     char hosting_api[256];

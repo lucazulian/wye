@@ -19,8 +19,11 @@
 // gives its address as WYE_TEST_GITHUB ("@GITHUB@" in the settings) and a placeholder token as
 // GH_TOKEN, makes "origin" the repository the stand-in serves (acme/widgets) and has git fetch
 // that address from the project itself, so nothing reaches a network; the requests it got are
-// in .git/fake-github.log. Every test also gets WYE_TEST_BIN,
+// in .git/fake-github.log; `signed-out`: as `git`, with "origin" a repository of the service
+// and nothing to answer for it, as on a machine where `gh` was never signed in (a test's
+// window looks for no token of the person's). Every test also gets WYE_TEST_BIN,
 // the folder of the editor and of the stand-ins built beside it ("@BIN@" in its settings). Tests
+// tagged `screenshot` run only with --tag screenshot (they write pictures under build/); tests
 // tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
 // where a colour emoji font is installed. FILTER words select the tests whose name contains one of
 // them.
@@ -49,6 +52,7 @@ typedef struct AppTest {
     bool model;        // it talks to the scripted model
     bool git;          // its project is made a repository
     bool github;       // it talks to a scripted hosting service of its own
+    bool signed_out;   // "origin" names a repository of the service, which nothing answers for
     pid_t github_pid;
     char stash[256]; // a file of it changed and stashed, after the commit; empty for none
     char work[1024]; // its folder under --work
@@ -83,6 +87,7 @@ static void read_header(AppTest *t) {
         if (!strcmp(line, "model")) t->model = true;
         if (!strcmp(line, "git")) t->git = true;
         if (!strcmp(line, "github")) t->git = t->github = true;
+        if (!strcmp(line, "signed-out")) t->git = t->signed_out = true;
         if (!strncmp(line, "stash ", 6)) {
             snprintf(t->stash, sizeof t->stash, "%s", line + 6);
             t->git = true;
@@ -312,6 +317,11 @@ static bool start(AppTest *t) {
         fprintf(stderr, "%s: cannot stash a change to %s\n", t->name, t->stash);
         return false;
     }
+    if (t->signed_out &&
+        !git_in(project, (const char *const[]){"remote", "add", "origin", GITHUB_REMOTE, NULL})) {
+        fprintf(stderr, "%s: cannot give the project a remote\n", t->name);
+        return false;
+    }
     char github[64] = "";
     t->github_pid = 0;
     if (t->github && (!make_pulls(t, project) || !make_github_remote(project) ||
@@ -425,6 +435,12 @@ static bool selected(const AppTest *t, char **filters, int nfilters, char **tags
     if (!all && has_tag(t, "slow")) {
         bool asked = false;
         for (int i = 0; i < ntags; i++) asked |= !strcmp(tags[i], "slow");
+        if (!asked) return false;
+    }
+    // A test that takes a picture of the documentation writes outside its own folder.
+    if (has_tag(t, "screenshot")) {
+        bool asked = false;
+        for (int i = 0; i < ntags; i++) asked |= !strcmp(tags[i], "screenshot");
         if (!asked) return false;
     }
     return true;

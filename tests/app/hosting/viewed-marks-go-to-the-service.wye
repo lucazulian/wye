@@ -8,6 +8,7 @@ open README.md
 action hosting-pull-requests
 key enter
 expect review.reviewed 1 / 3
+action review-filter-all
 expect hosting.viewed src/collab/session.c
 action review-toggle-reviewed
 expect review.reviewed 2 / 3

@@ -1095,8 +1095,10 @@ TEST(config_settings_git) {
     settings_default(&s);
     CHECK(!s.git.blame_gutter && !s.git.commit_message_ai && !s.git.sign_off);
     CHECK_EQ(s.git.pull, GIT_PULL_FF_ONLY);
-    CHECK_EQ(s.git.hosting, GIT_HOSTING_NONE);
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITHUB);
     CHECK_STR(str_from_cstr(s.git.hosting_api), S(""));
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting\": \"none\"}}"), a, &err));
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_NONE);
     CHECK(settings_load(&s,
                         S("{\"git\": {\"blame_gutter\": true, \"commit_message_ai\": true,"
                           " \"sign_off\": true, \"pull\": \"rebase\", \"hosting\": \"github\","
