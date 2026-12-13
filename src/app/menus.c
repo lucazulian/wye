@@ -209,6 +209,7 @@ static const MenuDef k_bar[] = {
     {1, "Toggle Fold", "toggle-fold"},
     {1, "Toggle Inlay Hints", "toggle-inlay-hints"},
     {1, "Toggle Keystrokes", "toggle-keystrokes"},
+    {1, "Shortcut Hints", "toggle-shortcut-hints"},
     {1, "Performance", "toggle-performance"},
     {1, "Telemetry", "toggle-telemetry"},
     {1, "-", NULL},
@@ -265,6 +266,8 @@ static const MenuDef k_bar[] = {
     {1, "Next Change", "git-next-change"},
     {1, "Previous Change", "git-previous-change"},
     {1, "-", NULL},
+    {1, "Merge Editor", "conflict-merge-editor"},
+    {1, "Reset Result to Conflicts", "merge-reset-result"},
     {1, "Next Conflict", "conflict-next"},
     {1, "Previous Conflict", "conflict-previous"},
     {1, "Use Ours", "conflict-use-ours"},
@@ -277,32 +280,66 @@ static const MenuDef k_bar[] = {
     {1, "Abort Merge or Rebase…", "git-abort"},
     {1, "-", NULL},
     {1, "Stage All", "git-stage-all"},
+    {1, "Write Commit Message", "git-generate-message"},
     {1, "Commit", "git-commit"},
     {1, "Amend Last Commit", "git-amend"},
     {1, "Switch Branch…", "git-switch-branch"},
+    {1, "Merge Branch…", "git-merge-branch"},
+    {1, "Rebase onto Branch…", "git-rebase-branch"},
+    {1, "Interactive Rebase…", "git-rebase-interactive"},
+    {1, "Start Rebase", "rebase-start"},
     {1, "-", NULL},
     {1, "Stash Changes", "git-stash"},
     {1, "Pop Stash…", "git-stash-pop"},
     {1, "Apply Stash…", "git-stash-apply"},
     {1, "Drop Stash…", "git-stash-drop"},
     {1, "-", NULL},
+    {1, "Show Blame Column", "git-toggle-blame"},
+    {1, "Show Commit of Line", "git-show-line-commit"},
     {1, "Log", "git-log"},
     {1, "Show Commit", "git-log-show-commit"},
     {1, "Cherry-Pick Commit", "git-log-cherry-pick"},
     {1, "Copy Commit Hash", "git-log-copy-hash"},
+    {1, "Search Log…", "git-log-search"},
+    {1, "Compare Selected Commits", "git-log-compare"},
+    {1, "History of Selected Lines", "git-line-history"},
+    {1, "-", NULL},
+    {1, "Pull Requests…", "hosting-pull-requests"},
+    {1, "Submit Review…", "hosting-submit-review"},
+    {1, "Comment on Pull Request…", "hosting-comment"},
+    {1, "Refresh Pull Request", "hosting-refresh"},
+    {1, "Checks…", "hosting-checks"},
+    {1, "Open File of Log Line", "hosting-open-log-line"},
+    {1, "Run Check Again…", "hosting-rerun-check"},
     {1, "-", NULL},
     {1, "Review Changes", "git-project-diff"},
     {1, "Review Against Default Branch", "review-open:merge-base"},
     {1, "Review Against…", "review-open"},
-    {1, "Compare Branches…", "review-compare"},
+    {1, "Compare Branches", "review-compare"},
+    {1, "Review Another Branch…", "review-choose-branch"},
+    {1, "Compare with Another Branch…", "review-choose-base"},
+    {1, "Review: Changes", "review-section-changes"},
+    {1, "Review: Commits", "review-section-commits"},
+    {1, "Review: Discussion", "review-section-discussion"},
+    {1, "Review: Unreviewed Changes", "review-filter-unreviewed"},
+    {1, "Review: Reviewed Changes", "review-filter-reviewed"},
+    {1, "Review: All Changes", "review-filter-all"},
+    {1, "Review: Show Unchanged Lines", "review-toggle-unchanged"},
     {1, "Review Guide", "review-guide"},
+    {1, "Review Side by Side", "review-toggle-layout"},
     {1, "Next Unreviewed File", "review-next-unreviewed"},
     {1, "Export Review Comments", "review-export-comments"},
     {1, "Send Review Comments to Agent", "review-send-comments"},
+    {1, "Talk with Agent About Review", "review-agent"},
+    {1, "Ask Agent for a Review", "review-agent-review"},
+    {1, "Ask Agent to Explain the Change", "review-agent-explain"},
     {1, "-", NULL},
     {1, "Fetch", "git-fetch"},
     {1, "Pull", "git-pull"},
+    {1, "Pull with Rebase", "git-pull-rebase"},
+    {1, "Pull with Merge", "git-pull-merge"},
     {1, "Push", "git-push"},
+    {1, "Force Push…", "git-push-force"},
 
     {0, "Run", NULL},
     {1, "Spawn Task…", "spawn-task"},
@@ -356,6 +393,10 @@ static const MenuDef k_bar[] = {
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
     {1, "Undo Agent Change", "agent-undo-change"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
+    {1, "-", NULL},
+    {1, "Talk About Review", "review-agent"},
+    {1, "Ask for a Review", "review-agent-review"},
+    {1, "Explain the Change", "review-agent-explain"},
     {1, "-", NULL},
     {1, "Review Agent Changes", "agent-review-changes"},
     {1, "Accept All Changes", "agent-accept-all"},
@@ -500,6 +541,33 @@ static const RowDef k_log_menu[] = {
     {"Show Commit", "git-log-show-commit"},
     {"Cherry-Pick Commit", "git-log-cherry-pick"},
     {"Copy Commit Hash", "git-log-copy-hash"},
+    {"Compare Selected Commits", "git-log-compare"},
+    {"Search Log…", "git-log-search"},
+    {"Rebase Interactively from Here", "git-rebase-interactive"},
+    {"-", NULL},
+};
+
+// Above the editor's own rows in the log of a check.
+static const RowDef k_check_log_menu[] = {
+    {"Open File of Log Line", "hosting-open-log-line"},
+    {"Run Check Again…", "hosting-rerun-check"},
+    {"Checks…", "hosting-checks"},
+    {"-", NULL},
+};
+
+// Above the editor's own rows in the list of an interactive rebase.
+static const RowDef k_rebase_menu[] = {
+    {"Pick", "rebase-pick"},
+    {"Reword", "rebase-reword"},
+    {"Edit", "rebase-edit"},
+    {"Squash into Previous", "rebase-squash"},
+    {"Fixup into Previous", "rebase-fixup"},
+    {"Drop", "rebase-drop"},
+    {"-", NULL},
+    {"Move Up", "rebase-move-up"},
+    {"Move Down", "rebase-move-down"},
+    {"-", NULL},
+    {"Start Rebase", "rebase-start"},
     {"-", NULL},
 };
 
@@ -531,21 +599,39 @@ static const RowDef k_compare_menu[] = {
 // The review of a change: about the file under the pointer, then the view.
 static const RowDef k_review_menu[] = {
     {"Comment on These Lines", "review-comment"},
+    {"Explain with Agent", "review-explain"},
+    {"Ask Agent About This", "review-ask"},
+    {"Review with Agent", "review-agent-review-selection"},
     {"Next Comment", "review-next-comment"},
     {"Reply to Comment", "review-comment-reply"},
     {"Resolve or Reopen Comment", "review-comment-resolve"},
     {"Delete Comment", "review-comment-delete"},
+    {"Accept Proposal", "review-accept-proposal"},
+    {"Discuss Proposal", "review-discuss-proposal"},
+    {"Dismiss Proposal", "review-dismiss-proposal"},
     {"Show What Is Folded Here", "review-show-hidden"},
     {"Mark Step Reviewed", "review-toggle-step-reviewed"},
+    {"Mark Change Reviewed", "review-toggle-change-reviewed"},
     {"Mark File Reviewed", "review-toggle-reviewed"},
     {"Fold File", "review-toggle-file"},
     {"-", NULL},
     {"Open File", "review-open-file"},
     {"Copy Path", "review-copy-path"},
     {"File History", "review-file-history"},
+    {"Preview File", "review-preview-file"},
     {"Stage File", "review-stage-file"},
     {"Revert File…", "review-revert-file"},
     {"-", NULL},
+    {"Review Another Branch…", "review-choose-branch"},
+    {"Compare with Another Branch…", "review-choose-base"},
+    {"Unreviewed Changes", "review-filter-unreviewed"},
+    {"Reviewed Changes", "review-filter-reviewed"},
+    {"All Changes", "review-filter-all"},
+    {"Show or Hide Unchanged Lines", "review-toggle-unchanged"},
+    {"Commits", "review-section-commits"},
+    {"Discussion", "review-section-discussion"},
+    {"Unified Layout", "review-layout-unified"},
+    {"Split Layout", "review-layout-split"},
     {"Collapse All Files", "review-collapse-all"},
     {"Expand All Files", "review-expand-all"},
     {"Next Unreviewed File", "review-next-unreviewed"},
@@ -827,6 +913,9 @@ bool menus_enabled(App *app, const char *action) {
         return grid_enabled(app, action);
     if (!strncmp(action, "container", 9) || !strncmp(action, "compose-", 8))
         return containers_enabled(app, action);
+    if (!strncmp(action, "review-agent", 12) || !strcmp(action, "review-explain") ||
+        !strcmp(action, "review-ask") || str_ends_with(str_from_cstr(action), S("-proposal")))
+        return review_agent_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "compare-", 8)) return compare_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
@@ -879,6 +968,13 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "git-stage-lines")) return git_hunk_here(app);
     if (!strncmp(action, "spell-", 6) || !strcmp(action, "toggle-spell-check"))
         return spell_enabled(app, action);
+    if (!strcmp(action, "conflict-merge-editor") || !strcmp(action, "merge-reset-result"))
+        return merge_enabled(app, action);
+    if (!strncmp(action, "hosting-", 8)) return hosting_enabled(app, action);
+    if (!strncmp(action, "rebase-", 7)) {
+        Tab *t = app_text_tab(app);
+        return t && git_is_rebase(app, t->od);
+    }
     if (!strncmp(action, "git-", 4))
         return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
@@ -1461,6 +1557,20 @@ void menus_context(App *app, const Event *ev) {
         RowDef rows[ARRAY_LEN(k_spell_menu) + ARRAY_LEN(k_editor_menu)];
         memcpy(rows, k_spell_menu, sizeof k_spell_menu);
         memcpy(rows + ARRAY_LEN(k_spell_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    if (git_is_rebase(app, t->od)) {
+        RowDef rows[ARRAY_LEN(k_rebase_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_rebase_menu, sizeof k_rebase_menu);
+        memcpy(rows + ARRAY_LEN(k_rebase_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    if (hosting_is_log(app, t->od)) {
+        RowDef rows[ARRAY_LEN(k_check_log_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_check_log_menu, sizeof k_check_log_menu);
+        memcpy(rows + ARRAY_LEN(k_check_log_menu), k_editor_menu, sizeof k_editor_menu);
         ctx_open(app, x, y, rows, ARRAY_LEN(rows));
         return;
     }

@@ -1,0 +1,30 @@
+# In the split layout the next change also stops beside a line that was only removed, where the
+# newer side is blank; a comment started there is on the removed line, as it was, and stays
+# under it in the unified layout.
+project lines
+git
+settings { "review": { "layout": "split", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line 04
+line 05
+>>
+action git-project-diff
+expect review.layout split
+expect review.row 5 line 03 | ~
+action review-next-change
+expect cursor 5:1
+text c
+expect focus review
+text Why did this go?
+key cmd-enter
+expect review.comments 1
+expect review.row 5 line 03 | ~
+expect review.row 6  | 
+action review-export-comments
+expect-match text `a.txt` line 3 \(removed lines, as they were\)
+expect-match text Why did this go\?
+quit

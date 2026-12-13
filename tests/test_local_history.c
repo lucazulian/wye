@@ -1,4 +1,8 @@
 // Local history (workspace/local_history) and undo kept across restarts (text/undo_file).
+// nftw needs this on Linux.
+#if !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "test.h"
 
 #include "base/sha256.h"
@@ -830,6 +834,7 @@ static void *record_many(void *arg) {
         lhist_record(str_from_cstr(r->dir), S("shared.txt"), str_from_cstr(text), i, S(""));
         lhist_label(str_from_cstr(r->dir), S("mark"), i);
     }
+    scratch_release(); // lhist_record's scratch arenas belong to this thread
     return NULL;
 }
 

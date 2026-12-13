@@ -1,0 +1,20 @@
+# The ⋯ of a pull request's bar lists what can be done with it; its link is copied from there.
+project hosting
+github
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+click review more
+expect picker #15 Fix the session handshake
+expect picker.items 5
+expect picker.item 1 Cancel
+expect picker.item 2 Refresh
+expect picker.item 3 Copy GitHub link
+expect picker.item 4 Open on GitHub
+expect picker.item 5 Checks…
+click picker 3
+expect status link copied
+expect-match clipboard ^https://
+quit

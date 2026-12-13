@@ -1,0 +1,40 @@
+# Lines of the review explained by the agent: it is told where they are and given them as a
+# diff. Without a selection, the whole change.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+click text 6:1
+key alt-cmd-e
+expect agent.last Explained: a.txt:3
+expect-match agent.thread ^Review: 
+expect agent.threads 1
+# The same thread: one per review.
+action review-agent-explain
+expect agent.last Explained: the whole change.
+expect agent.threads 1
+# Ask Agent shows the thread, the keyboard in its field.
+click review agent
+expect focus agent
+expect agent.threads 1
+# Asked about: the lines are attached and the field waits.
+click text 6:1
+key alt-cmd-q
+expect agent.attached About a.txt:3
+expect focus agent
+quit

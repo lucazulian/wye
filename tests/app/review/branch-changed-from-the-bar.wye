@@ -1,0 +1,52 @@
+# A click on the branch reviewed, in the review's bar, lists the working tree and the branches.
+# A branch that is not checked out is reviewed as committed, from where it parted from the
+# base, and cannot be edited; the working tree comes back the same way.
+project lines
+git
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+action git-switch-branch
+text main
+key enter
+expect title project main
+action review-compare
+expect review.branch main
+expect review.base main
+expect review.files 
+click review branch
+expect picker Review which branch (the newer side)
+expect picker.item 1 working tree
+expect picker.detail 1 main, with what is not committed
+expect picker.item 2 topic
+text topic
+key enter
+expect tab Review: main...topic
+expect review.branch topic
+expect review.base main
+expect review.editable false
+expect review.commits 1
+expect review.files M a.txt +1 -1
+# the same branch on both sides is refused, and the review stays
+action review-choose-base
+text topic
+key enter
+expect status review: topic compared with itself has no changes
+expect tab Review: main...topic
+# back to the working tree, against the same base
+action review-choose-branch
+text working
+key enter
+expect tab Review: main
+expect review.branch main
+expect review.editable true
+quit

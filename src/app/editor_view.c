@@ -394,6 +394,12 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
                m.space_width);
     if (!g_look.line_numbers) view->gutter_w = roundf(pad * 1.6f); // room for the change marks
     if (view->plain) view->gutter_w = 0;
+    view->blame_w = 0;
+    if (g_look.blame_gutter && g_look.line_numbers && !view->plain && view->od &&
+        git_blame_shown(view->od)) {
+        view->blame_w = roundf((f32)(GIT_BLAME_COLUMNS + 2) * m.space_width);
+        view->gutter_w += view->blame_w;
+    }
     view->text_x = area.x + view->gutter_w + pad;
 
     f32 text_w = area.x + area.w - view->text_x - roundf(14 * scale);
@@ -819,8 +825,8 @@ static void draw_sticky(EditorView *view, Renderer *r, FontSet *fonts, const Out
             char number[16];
             int len = snprintf(number, sizeof number, "%u", it->row + 1);
             draw_text(r, fonts, (Str){number, (usize)len},
-                      area.x + view->gutter_w - pad - (f32)len * m.space_width, g.baseline,
-                      g_theme.line_number, area.x, area.x + view->gutter_w);
+                      area.x + view->gutter_w - view->blame_w - pad - (f32)len * m.space_width,
+                      g.baseline, g_theme.line_number, area.x, area.x + view->gutter_w);
         }
         DisplayRow row;
         if (!dmap_row(dm, dmap_buffer_row_to_display(dm, it->row), arena, &row)) continue;
@@ -1150,7 +1156,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         }
         if (debug_marks)
             debug_draw_marks(r, debug_marks, (RectF){area.x, y, area.w, m.line_height},
-                             view->gutter_w, scale);
+                             view->gutter_w - view->blame_w, scale);
         // Relative numbers count from the cursor's line, which keeps its own.
         u32 shown = line + 1;
         if (g_look.relative_line_numbers && od == view->od && row->buffer_row != primary_row)
@@ -1170,8 +1176,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 worst = diags[i].severity;
         if (worst < LSP_INFO) color = severity_color(worst);
         if (g_look.line_numbers)
-            draw_text(r, fonts, (Str){number, (usize)n}, area.x + view->gutter_w - pad - number_w,
-                      y + m.baseline, color, area.x, area.x + view->gutter_w);
+            draw_text(r, fonts, (Str){number, (usize)n},
+                      area.x + view->gutter_w - view->blame_w - pad - number_w, y + m.baseline,
+                      color, area.x, area.x + view->gutter_w);
+        // The blame column, after the numbers: the first line of each commit's run says who.
+        char who[GIT_BLAME_BYTES];
+        if (view->blame_w > 0 && od == view->od && git_blame_cell(od, line, who, sizeof who))
+            draw_text(r, fonts, str_from_cstr(who),
+                      area.x + view->gutter_w - view->blame_w + m.space_width, y + m.baseline,
+                      g_theme.dim, area.x, area.x + view->gutter_w);
         if (row->fold_marker && g_look.gutter_folds)
             draw_text(r, fonts, S("+"), area.x + roundf(4 * scale), y + m.baseline, g_theme.warn,
                       area.x, area.x + view->gutter_w);

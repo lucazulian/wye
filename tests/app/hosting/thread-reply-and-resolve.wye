@@ -1,0 +1,41 @@
+# A thread of the service is resolved and another answered from the review: the new state and
+# the reply go to the service, and are there when it is asked again.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect review.comments 2
+# The threads are on changes read and not read: all of them are shown.
+action review-filter-all
+action review-next-comment
+# A thread of the service is not deleted from here.
+action review-comment-delete
+expect-match status ^a thread of the hosting service is deleted there
+expect review.threads 3
+action review-comment-resolve
+expect-match status ^thread resolved
+expect review.comments 1
+expect-match file .git/fake-github.log resolveReviewThread.*PRRT_open2
+# The other open thread is in a file the service has as viewed, which is folded here.
+action review-expand-all
+# Stops: the resolved thread of net.c, the resolved one at session.c:88, the open one.
+action review-next-comment
+action review-next-comment
+action review-next-comment
+action review-comment-reply
+expect focus review
+text It should, after ten seconds.
+key cmd-enter
+expect-match status ^reply sent
+expect-match file .git/fake-github.log POST /repos/acme/widgets/pulls/15/comments/503/replies auth=yes .*It should, after ten seconds
+expect-match review.thread 2 \| ada: I think so too. \| Wye Test: It should, after ten seconds. \[service\]$
+action hosting-refresh
+expect-match status ^#15 is as the service has it
+expect review.threads 3
+expect review.comments 1
+expect-match review.thread 2 \| ada: I think so too. \| ada: It should, after ten seconds. \[service\]$
+expect review.thread 3 src/collab/net.c:40 (old) ada: Why was this check dropped? [resolved] [service]
+quit

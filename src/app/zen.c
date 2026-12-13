@@ -24,6 +24,7 @@ void zen_apply_look(App *app) {
     bool hide = app->zen.on && s->zen.hide_line_numbers;
     g_look.line_numbers = s->line_numbers && !hide;
     g_look.git_gutter = s->git_gutter && !hide;
+    g_look.blame_gutter = app->git.blame_gutter && !hide;
     g_look.gutter_folds = s->gutter_folds && !hide;
     g_look.gutter_runnables = s->gutter_runnables && !hide;
 }

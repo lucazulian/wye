@@ -1,0 +1,22 @@
+# With "git.sign_off" a commit ends with a Signed-off-by line for the person git is set up
+# with, and an amend does not add a second one.
+project lines
+git
+settings { "git": { "sign_off": true } }
+open a.txt
+---
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+expect focus commit
+text Change the first line
+action git-commit
+expect-match status ^committed
+expect-match git "log -1 --format=%b" ^Signed-off-by: Wye Test <
+action git-stage-all
+action git-amend
+expect git "rev-list --count HEAD" 2
+expect-match git "log -1 --format=%B" ^Change the first line\n\nSigned-off-by: Wye Test <[^\n]*>$
+quit

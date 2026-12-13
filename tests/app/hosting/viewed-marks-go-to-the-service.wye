@@ -1,0 +1,30 @@
+# A file marked as read in the review of a pull request is marked as viewed on the service,
+# and one whose mark is taken away loses it there.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+expect review.reviewed 1 / 3
+action review-filter-all
+expect hosting.viewed src/collab/session.c
+action review-toggle-reviewed
+expect review.reviewed 2 / 3
+expect hosting.viewed src/collab/session.c,src/collab/net.c
+expect-match file .git/fake-github.log markFileAsViewed.*"path":"src/collab/net.c"
+# Marking it moved on to the next file not reviewed, tests/test_collab.c.
+expect review.file tests/test_collab.c
+action review-previous-file
+expect review.file src/collab/session.c
+action review-toggle-reviewed
+expect review.reviewed 1 / 3
+expect hosting.viewed src/collab/net.c
+expect-match file .git/fake-github.log unmarkFileAsViewed.*"path":"src/collab/session.c"
+# Asked again, the service has what was sent.
+action hosting-refresh
+expect-match status ^#15 is as the service has it
+expect hosting.viewed src/collab/net.c
+expect review.reviewed 1 / 3
+quit

@@ -1,0 +1,50 @@
+# The row that stands for unchanged lines says which function the lines after it are in, as
+# git diff does after @@: here main, not the last line hidden. Lines in no function, and the
+# row below the last change, keep to the last hidden line and to nothing.
+project code
+git
+settings { "review": { "context": 1 } }
+open main.c
+---
+disk-write main.c <<
+#include <stdio.h>
+
+static int helper(int a) {
+    if (a > 0) {
+        return a * 2;
+    }
+    return 0;
+}
+
+int main(void) {
+    int values[3] = {1, 2, 3};
+    for (int i = 0; i < 3; i++) {
+        printf("%d\n", helper(values[i]));
+    }
+    return 1;
+}
+>>
+action git-project-diff
+expect review.files M main.c +1 -1
+expect review.hidden 13: int main(void) {
+disk-write main.c <<
+#include <stdlib.h>
+
+static int helper(int a) {
+    if (a > 0) {
+        return a * 2;
+    }
+    return 0;
+}
+
+int main(void) {
+    int values[3] = {1, 2, 3};
+    for (int i = 0; i < 3; i++) {
+        printf("%d\n", helper(values[i]));
+    }
+    return 0;
+}
+>>
+action review-refresh
+expect review.hidden 14: 
+quit

@@ -1,11 +1,13 @@
 // What git and a model say, on arbitrary bytes: the parsers of status, blame, branches,
-// stashes, a log and its graph, name-status, numstat, a stored review, a guide and the conflict
-// markers of a merge never read past their input, and what they return stays inside it; a store
-// that loads writes out to one that loads again the same.
+// stashes, a log and its graph, name-status, numstat, a stored review, a guide, the conflict
+// markers of a merge and the todo list of a rebase never read past their input, and what they
+// return stays inside it; a store that loads writes out to one that loads again the same, and
+// so does a todo list, whatever is moved in it.
 #include "base/arena.h"
 #include "base/array.h"
 #include "workspace/conflict.h"
 #include "workspace/git.h"
+#include "workspace/rebase.h"
 #include "workspace/review.h"
 
 #include <string.h>
@@ -19,7 +21,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (!size) return 0;
     Arena *a = arena_new(0);
     Str in = {(const char *)data + 1, size - 1};
-    switch (data[0] % 8) {
+    switch (data[0] % 9) {
     case 0: {
         GitStatus s;
         git_parse_status(in, a, &s);
@@ -135,6 +137,39 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             end = c->whole.end;
         }
         array_free(&r);
+        break;
+    }
+    case 7: {
+        RebaseTodo todo = {0}, again = {0};
+        bool read = rebase_parse(in, &todo);
+        ASSERT(read || !todo.len);
+        for (usize i = 0; i < todo.len; i++) {
+            const RebaseEntry *e = &todo.items[i];
+            ASSERT(e->text.len + e->hash.len && inside(in, e->text) && inside(in, e->hash));
+            ASSERT(inside(in, e->subject) && (e->action == REBASE_OTHER) == !e->hash.len);
+        }
+        // The first bytes of the todo are also what is done to it.
+        for (usize i = 0; i + 2 < in.len && i < 24 && todo.len; i += 3) {
+            u32 from = (u8)in.ptr[i] % todo.len, to = (u8)in.ptr[i + 1] % todo.len;
+            bool commit = todo.items[from].action != REBASE_OTHER;
+            ASSERT(rebase_move(&todo, from, to) == commit);
+            RebaseAction action = (RebaseAction)((u8)in.ptr[i + 2] % 6);
+            ASSERT(rebase_set_action(&todo, commit ? to : from, action) == commit);
+        }
+        u32 index = 0;
+        RebaseProblem problem = rebase_validate(&todo, &index);
+        ASSERT(problem == REBASE_NOTHING_TO_DO || index < todo.len);
+        ASSERT((problem == REBASE_OK) == !rebase_problem_text(problem).len);
+        Str text = rebase_serialize(&todo, a);
+        ASSERT(rebase_parse(text, &again) && again.len == todo.len);
+        for (usize i = 0; i < todo.len; i++) {
+            ASSERT(again.items[i].action == todo.items[i].action);
+            ASSERT(str_eq(again.items[i].hash, todo.items[i].hash));
+            ASSERT(str_eq(again.items[i].subject, todo.items[i].subject));
+            ASSERT(str_eq(again.items[i].text, todo.items[i].text));
+        }
+        array_free(&todo);
+        array_free(&again);
         break;
     }
     default: {

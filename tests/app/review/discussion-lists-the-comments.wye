@@ -1,0 +1,66 @@
+# The Discussion lists the comments of the review, those open and those resolved; from there a
+# comment is resolved, copied, answered or shown where it was made.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line two
+line 03
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+line 11
+line 12
+line 13
+line 14
+line 15
+line 16
+line 17
+line 18
+line 19
+line twenty
+>>
+action git-project-diff
+drag review plus:5 to review plus:5
+text Why two?
+key cmd-enter
+expect review.comments 1
+click review tab-discussion
+expect review.section discussion
+expect review.discussion open | a.txt:2 Why two?
+click review thread-resolve:1
+expect review.discussion open
+expect review.comments 0
+click review threads-resolved
+expect review.discussion resolved | a.txt:2 Why two?
+click review thread-resolve:1
+expect review.discussion resolved
+click review threads-open
+expect review.discussion open | a.txt:2 Why two?
+# Reply goes to the comment among the changes and starts the answer there.
+click review thread-reply:1
+expect review.section changes
+expect focus review
+text Because.
+key cmd-enter
+expect-match review.thread 1 Why two\? \| .*: Because\.$
+# Copy and resolve: the comment as text, and it is done with.
+action review-section-discussion
+click review thread-copy:1
+expect-match clipboard ^a.txt:2\\n> line 02\\n\\nWhy two\?
+expect review.comments 0
+expect review.discussion open
+# A thread listed is shown where it is.
+click review threads-resolved
+key enter
+expect review.section changes
+expect review.filter all
+expect focus editor
+quit

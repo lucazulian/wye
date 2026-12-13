@@ -29,6 +29,7 @@
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
+//   hints.c        shortcut hints: the key of each button, over it
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
@@ -36,6 +37,9 @@
 //   console.c      SQL consoles: running statements, safety questions, results, history
 //   http_client.c  request files (.http, .rest): sending one, the answer in the dock
 //   review.c       reviewing a change against any base: files, comments, the guide
+//   review_agent.c talking with the agent about a review: its proposals, explanations
+//   merge.c        the merge editor: the two sides of a file in conflict beside it
+//   hosting.c      the hosting service: pull requests, their threads, viewed marks and checks
 //   compare.c      two files, or a file and a text, as a diff: unified or side by side
 //   conflicts.c    merge conflicts in a file: their colors, the buttons above each, the choices
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
@@ -67,6 +71,8 @@
 #include "workspace/config.h"
 #include "workspace/conflict.h"
 #include "workspace/git.h"
+#include "workspace/rebase.h"
+#include "workspace/review.h"
 #include "workspace/icon_theme.h"
 #include "workspace/ignore.h"
 #include "workspace/project.h"
@@ -101,16 +107,17 @@ typedef struct Look {
     bool gutter_folds;
     bool gutter_runnables;
     bool git_gutter;
-    bool scrollbar_git_diff;          // marks of the changed lines on the scroll bar
-    u32 vertical_scroll_margin;       // lines
-    u32 horizontal_scroll_margin;     // columns
-    u8 scroll_beyond_last_line;       // ScrollBeyond
-    u8 scrollbar_show;                // ScrollbarShow
-    u8 current_line_highlight;        // LineHighlight
-    u8 show_whitespace;               // ShowWhitespace
-    f32 row_padding;                  // points
-    f32 scrollbar_width;              // points; 0 for the default
-    bool sticky_scroll;               // headers of the scopes around the top line stay at the top
+    bool blame_gutter;            // who last changed each line, in a column after the line numbers
+    bool scrollbar_git_diff;      // marks of the changed lines on the scroll bar
+    u32 vertical_scroll_margin;   // lines
+    u32 horizontal_scroll_margin; // columns
+    u8 scroll_beyond_last_line;   // ScrollBeyond
+    u8 scrollbar_show;            // ScrollbarShow
+    u8 current_line_highlight;    // LineHighlight
+    u8 show_whitespace;           // ShowWhitespace
+    f32 row_padding;              // points
+    f32 scrollbar_width;          // points; 0 for the default
+    bool sticky_scroll;           // headers of the scopes around the top line stay at the top
     u32 wrap_guides[WRAP_GUIDES_MAX]; // columns; none when "show_wrap_guides" is false
     u32 wrap_guide_count;
 } Look;
@@ -238,6 +245,7 @@ typedef struct EditorView {
     // Geometry of the last layout, in framebuffer pixels.
     RectF area;
     f32 gutter_w, text_x, cell_w, line_h;
+    f32 blame_w; // the part of gutter_w that is the blame column; 0 without one
     f32 cursor_x, cursor_y;
 } EditorView;
 
@@ -441,6 +449,8 @@ typedef struct Grid Grid;
 
 typedef struct ContainerDetail ContainerDetail;
 
+typedef struct MergeView MergeView;
+
 typedef struct Tab {
     TabKind kind;
     MarkdownView *md;
@@ -463,7 +473,8 @@ typedef struct Tab {
     // offset and a scroll in points (a restored session); 0 for neither.
     u32 load_line, load_offset;
     f64 load_scroll;
-    bool pinned; // kept at the left, not closed by Close Others and Close All
+    bool pinned;             // kept at the left, not closed by Close Others and Close All
+    struct MergeView *merge; // the two sides of a file in conflict, beside it; NULL for none
 } Tab;
 
 typedef Array(Tab *) Tabs;
@@ -589,9 +600,12 @@ typedef struct GitScrollMark {
     f32 top, height;
 } GitScrollMark;
 
+typedef struct ModelCall ModelCall; // ai/provider.h
+
 typedef struct Git {
     bool checked, repo, refreshing, refresh_again, busy, closing;
-    bool bases_stale; // the commit or the index is not the one the documents were compared with
+    bool blame_gutter; // the blame column: "git.blame_gutter", until Show Blame Column flips it
+    bool bases_stale;  // the commit or the index is not the one the documents were compared with
     int wanted; // GIT_STAGE_HUNK, _UNSTAGE_HUNK or _STAGE_LINES, as soon as what we know is current
     char git_dir[4096]; // HEAD and index are in it
     i64 stamp;          // of those two files
@@ -607,6 +621,9 @@ typedef struct Git {
     f64 scroll;
     f32 row_h;
     RectF list, box, button;
+    RectF generate;          // "Write Message", in the box's corner; empty when it is not offered
+    bool message_asking;     // the staged changes are being read for the model
+    ModelCall *message_call; // the model is writing the message
     Buffer *message_buf;
     Editor *message;
     EditorView message_view;
@@ -617,6 +634,16 @@ typedef struct Git {
     Arena *log_arena;
     Str *log_hashes;
     u32 log_count;
+    char log_filter[200]; // what the log was searched for; empty for all of it
+    // The interactive rebase being prepared: its read-only tab, the list as git wrote it
+    // (the entries point into rebase_text), what it rebases onto, and where HEAD was.
+    OpenDoc *rebase_doc;
+    Arena *rebase_arena;
+    Str rebase_text;
+    RebaseTodo rebase_todo;
+    char rebase_onto[80]; // "HASH^", or "--root" for a list that starts at the first commit
+    char rebase_head[80];
+    bool onto_rebase; // the list of branches is for a rebase, not a merge
 } Git;
 
 typedef enum PickerKind {
@@ -740,6 +767,12 @@ typedef struct Image {
 } Image;
 
 #define STATUS_ITEMS 24
+#define HINT_SPOTS 96
+typedef struct HintSpot {
+    RectF rect;
+    char action[64];
+} HintSpot;
+
 typedef struct StatusItem {
     RectF rect;
     const char *action, *tip;
@@ -912,6 +945,7 @@ struct App {
     FindBar find;
     ProjectFind pfind;
     Git git;
+    struct Hosting *hosting; // hosting.c; NULL until the service is first asked
     Picker picker;
     FileTree tree;
     struct {
@@ -930,7 +964,7 @@ struct App {
     RectF conflict_hot;
     ContextMenu ctx;
     Array(Image *) images;
-    u32 image_revision; // changes when an image has been loaded
+    u32 image_revision;       // changes when an image has been loaded
     Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
     bool about_open;
     int about_button; // 0 OK, 1 Copy
@@ -960,6 +994,13 @@ struct App {
         bool on;
         u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
     } keycast;
+    struct {
+        bool on;
+        // The buttons that have an action, as drawn this frame; their keys are shown over them.
+        HintSpot spots[HINT_SPOTS];
+        u32 count;
+        char shown[1024]; // "action keys" of each badge drawn last frame, for the tests
+    } hints;              // hints.c
     UsageMeter usage;
     bool perf_open;    // the performance panel above the status bar
     RectF perf_rect;   // of the last frame
@@ -1305,6 +1346,13 @@ void git_tick(App *app);
 void git_refresh(App *app);
 void git_doc_free(OpenDoc *od);
 GitMark git_mark_at(const OpenDoc *od, u32 row);
+// The blame column. Whether a document has one to show (its file is committed and who wrote
+// it is known), and a row's cell: false for a row that shows nothing, which is one written by
+// the same commit as the row above.
+bool git_blame_shown(const OpenDoc *od);
+bool git_blame_cell(const OpenDoc *od, u32 row, char *out, usize cap);
+// A click in the blame column shows the commit of the row. False when it was not there.
+bool git_blame_click(App *app, Tab *t, f32 x, f32 y);
 // The changes since the last commit, in order of their rows; none when git does not know the file.
 const GitHunk *git_hunks_of(const OpenDoc *od, usize *count);
 // The marks an editor's scroll bar shows (editor_view.c); none when it cannot scroll.
@@ -1355,23 +1403,57 @@ enum {
     GIT_HISTORY,
     GIT_RESTORE,
     GIT_IGNORE,
-    GIT_AMEND,           // the staged changes and the message, into the last commit
-    GIT_STAGE_LINES,     // the changed lines of the selection
-    GIT_STASH,           // every change, untracked files included, into a new stash
-    GIT_STASH_POP,       // a stash chosen from a list: applied, then dropped
-    GIT_STASH_APPLY,     // applied, and kept
-    GIT_STASH_DROP,      // dropped, after asking
-    GIT_MARK_RESOLVED,   // the file of a merge conflict, staged once its markers are gone
-    GIT_CONTINUE,        // the merge, rebase, cherry-pick or revert under way
-    GIT_ABORT,           // the same, given up after asking
-    GIT_LOG,             // the history with its graph, in a tab
-    GIT_LOG_SHOW,        // in the log: the commit of the cursor's line, in the review
-    GIT_LOG_CHERRY_PICK, // in the log: that commit, onto the branch checked out
-    GIT_LOG_COPY_HASH,   // in the log: its hash, to the clipboard
+    GIT_AMEND,              // the staged changes and the message, into the last commit
+    GIT_STAGE_LINES,        // the changed lines of the selection
+    GIT_STASH,              // every change, untracked files included, into a new stash
+    GIT_STASH_POP,          // a stash chosen from a list: applied, then dropped
+    GIT_STASH_APPLY,        // applied, and kept
+    GIT_STASH_DROP,         // dropped, after asking
+    GIT_MARK_RESOLVED,      // the file of a merge conflict, staged once its markers are gone
+    GIT_CONTINUE,           // the merge, rebase, cherry-pick or revert under way
+    GIT_ABORT,              // the same, given up after asking
+    GIT_LOG,                // the history with its graph, in a tab
+    GIT_LOG_SHOW,           // in the log: the commit of the cursor's line, in the review
+    GIT_LOG_CHERRY_PICK,    // in the log: that commit, onto the branch checked out
+    GIT_LOG_COPY_HASH,      // in the log: its hash, to the clipboard
+    GIT_PUSH_FORCE,         // push --force-with-lease, asked first
+    GIT_PULL_BY_REBASE,     // pull, with the local commits again on top
+    GIT_PULL_BY_MERGE,      // pull, with a merge commit
+    GIT_GENERATE_MESSAGE,   // the commit message, asked of the model
+    GIT_REBASE_INTERACTIVE, // the list of an interactive rebase, from a commit chosen
+    GIT_REBASE_SET,         // b: the RebaseAction the cursor's commit gets
+    GIT_REBASE_MOVE,        // b: -1 up, 1 down
+    GIT_REBASE_START,       // run the rebase with the list as it is
+    GIT_LOG_SEARCH,         // the log again, with only the commits a search finds
+    GIT_LOG_COMPARE,        // in the log: the two ends of the selection, compared in a review
+    GIT_LINE_HISTORY,       // git log -L of the selected lines, in a terminal
+    GIT_MERGE_BRANCH,       // merge a branch chosen from a list into this one
+    GIT_REBASE_BRANCH,      // rebase this branch onto one chosen from a list
+    GIT_LINE_COMMIT,        // the commit that last changed the cursor's line, in a review
+    GIT_TOGGLE_BLAME,       // the blame column, on or off until the settings are read again
 };
 void act_git(App *app, int what, int b);
 // Whether a git action can run now, for the menus.
 bool git_enabled(App *app, const char *action);
+// The tab of the interactive rebase's list.
+bool git_is_rebase(App *app, const OpenDoc *od);
+// A document is being closed: what git.c kept about it goes.
+void git_doc_closing(App *app, OpenDoc *od);
+// The model was asked for a commit message and has not answered yet.
+bool git_writing_message(const App *app);
+// merge.c: the merge editor, the two sides of a file in conflict beside the file.
+enum { MERGE_TOGGLE, MERGE_RESET };
+void act_merge(App *app, int what, int b);
+bool merge_enabled(App *app, const char *action);
+void merge_tab_free(App *app, Tab *t);
+// The part of a tab's content the file itself takes: all of it without the editor.
+RectF merge_layout(App *app, Tab *t, RectF content);
+void merge_draw(App *app, Tab *t);
+bool merge_scroll(App *app, Tab *t, const Event *ev);
+bool merge_mouse_down(App *app, Tab *t, const Event *ev);
+bool merge_query(App *app, Str name, Arena *arena, Str *out);
+// The queries "git.message", "git.pull"...: false when the name is not one of them.
+bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out);
 // The tab is the history of git_log: a context of its own for keys and its menu.
 bool git_is_log(App *app, const OpenDoc *od);
 // A command that changes the repository, run after the ones before it; `done` is said when it
@@ -1428,6 +1510,8 @@ bool review_is(const Tab *t);
 RectF review_layout(App *app, Tab *t, RectF content);
 void review_draw(App *app, Tab *t, bool focused);
 bool review_mouse_down(App *app, Tab *t, const Event *ev);
+// The button let go: a press on the + of the gutter starts its comment.
+void review_mouse_up(App *app, Tab *t);
 bool review_scroll(App *app, Tab *t, const Event *ev);
 // Text typed while a review has the keyboard; true when it was the review's.
 bool review_type(App *app, Str text);
@@ -1437,6 +1521,145 @@ const char *review_context(App *app);
 bool review_enabled(App *app, const char *action);
 // An edit was refused in the review's excerpts: says why.
 bool review_refused(App *app, OpenDoc *od);
+// What the review holds, for application tests: the queries named "review.*" (query.c).
+bool review_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error);
+// Where a part of the review's bar is drawn: "branch", "base", "guide", "diff", "files",
+// "comments", "unified", "split", "older-side", "newer-side". False when there is no review,
+// or it does not show that part.
+bool review_target(App *app, Str name, RectF *out);
+// For hosting.c. The base of the review as its tab names it, NULL until its files are listed;
+// a number that moves whenever a change is marked as read or not; the files and whether each
+// is wholly read; a file marked from outside.
+const char *review_spec(App *app);
+u64 review_marks_serial(App *app);
+u32 review_file_count(App *app);
+Str review_file_state(App *app, u32 index, bool *reviewed);
+void review_mark_path_reviewed(App *app, Str path, bool on);
+// The service's threads (ReviewComment.host set, rows from 0), in place of those given before;
+// returns how many are on files and sides the review has.
+u32 review_set_host_threads(App *app, const ReviewComment *threads, u32 count);
+// The comments written here and not resolved, copied; and those that were sent, dropped.
+u32 review_drafts(App *app, Arena *arena, ReviewComment **out);
+void review_drafts_sent(App *app, const u64 *ids, u32 count);
+
+// For review_agent.c. A comment the agent proposes, as the review shows it under its lines.
+typedef struct ReviewProposal {
+    u32 number;
+    Str path;
+    bool left;       // on removed lines, numbered as in the older side
+    u32 first, last; // lines from 1
+    Str text;
+    bool rewritten;
+} ReviewProposal;
+// The proposals still waiting for the person, of the agent's thread about the review open with
+// this base, in place of those given before. Copied.
+void review_set_proposals(App *app, const char *spec, const ReviewProposal *list, u32 count);
+// Makes a proposal a comment of the person's on its lines. False, with why, when the review
+// does not show that file, side or lines; for a pull request, lines its diff does not have.
+bool review_accept_proposal(App *app, const ReviewProposal *p, Arena *arena, Str *why);
+// What the agent is told about the review: what is compared, the files and the diff, at most
+// `budget` bytes of it (*cut says whether more was left out); the comments written so far.
+Str review_agent_context(App *app, Arena *arena, usize budget, bool *cut);
+// What the cursor or the selection of the review is on, for the agent: where (a file and its
+// lines, a file, the whole change) and the lines themselves as a diff. False when the review
+// is not the active tab.
+bool review_selection(App *app, Arena *arena, Str *where, Str *lines);
+// What is written in the review's comment on lines being written (empty for none, or for a
+// reply), and the comment closed without being added.
+Str review_comment_draft(App *app, Arena *arena);
+void review_comment_drop(App *app);
+// The number of the agent's proposal the review's cursor is on, 0 for none.
+u32 review_proposal_here(App *app);
+
+struct Transcript;
+// review_agent.c: talking with the agent about the review open. A thread of the agent panel
+// belongs to the review's base; its first message carries the diff, the comments the agent
+// proposes (ai/proposal.h) show as cards in the panel and under their lines in the review.
+// The text a message of a thread about review `spec` is sent as: the first one also tells the
+// agent what it is reviewing.
+Str review_agent_wrap(App *app, const char *spec, const struct Transcript *t, Str text,
+                      Arena *arena);
+// An answer of the agent in that thread, as the panel lays it out: its proposals as cards
+// with their buttons (links "wye-proposal:VERB:N"). `streaming`: the answer is still coming.
+Str review_agent_markdown(App *app, const char *thread, u32 note, Str text, bool streaming,
+                          Arena *arena);
+// Moves when what the cards show changes other than with the transcript.
+u64 review_agent_revision(App *app);
+// A card's button was pressed.
+void review_agent_link(App *app, const char *spec, const char *thread, Str href);
+void review_agent_shutdown(void);
+// Every frame: the review open gets the proposals waiting of its thread.
+void review_agent_tick(App *app);
+// "review-proposal-VERB:N" (accept, discuss, dismiss, restore, copy, summary).
+bool review_agent_proposal_action(App *app, const char *name);
+enum {
+    REVIEW_AGENT_OPEN,    // the thread about the review open
+    REVIEW_AGENT_REVIEW,  // asks it for a review
+    REVIEW_AGENT_EXPLAIN, // asks it to explain the change
+    REVIEW_AGENT_EXPLAIN_SELECTION,
+    REVIEW_AGENT_ASK_SELECTION,
+    REVIEW_AGENT_REVIEW_SELECTION, // a review of the selection, the file or the change
+    REVIEW_AGENT_PROPOSAL,         // b: 0 accept, 1 discuss, 2 dismiss the proposal at the cursor
+};
+void act_review_agent(App *app, int what, int b);
+bool review_agent_enabled(App *app, const char *action);
+
+// hosting.c: the pull requests of the service the repository is hosted on, their review
+// threads, viewed marks and checks. Nothing is asked unless git.hosting names a service.
+enum {
+    HOSTING_PULLS,
+    HOSTING_REFRESH,
+    HOSTING_SUBMIT,
+    HOSTING_CHECKS,
+    HOSTING_RERUN,
+    HOSTING_OPEN_LOG_LINE,
+    HOSTING_MENU,    // what can be done with the pull request under review
+    HOSTING_COMMENT, // a comment on the pull request itself, asked for and sent
+};
+void act_hosting(App *app, int what, int b);
+bool hosting_enabled(App *app, const char *action);
+void hosting_tick(App *app);
+void hosting_shutdown(App *app);
+// A request is out, or an answer has something left to apply (the tests wait for it).
+bool hosting_busy(const App *app);
+// The review listed its files for the first time: if it is a pull request's, its viewed marks
+// and threads are applied.
+void hosting_review_listed(App *app);
+// What the review's bar says when `spec` is the pull request under review: "#15" and its
+// checks in a few words (empty until they are known). False when it is not.
+bool hosting_review_bar(App *app, const char *spec, char *pull, usize pull_cap, char *checks,
+                        usize checks_cap);
+// The branch the bar names as the newer side when `spec` is that pull request: its head branch
+// on the service, rather than the commit it is compared by.
+bool hosting_review_branch(App *app, const char *spec, char *out, usize cap);
+// The pull request under review with this base, as the review's header shows it. The strings
+// are the hosting state's own: valid until the next answer of the service.
+typedef struct HostingPull {
+    u32 number;
+    const char *title, *author, *head, *base, *checks;
+    bool draft;
+    bool linked; // found for a branch under review, not opened from the list
+    bool mine;   // written by the person signed in
+} HostingPull;
+bool hosting_review_pull(App *app, const char *spec, HostingPull *out);
+// The review tab's title when `spec` is that pull request: "Review: #15 Its title".
+bool hosting_review_title(App *app, const char *spec, char *out, usize cap);
+// What Submit Review proposes as the summary of the pull request `spec`, in place of the last;
+// false when `spec` is not the pull request reviewed.
+bool hosting_set_summary(App *app, const char *spec, Str text);
+// The description of the pull request `spec`, empty when not known.
+Str hosting_review_body(App *app, const char *spec);
+// A comment of the pull request's conversation, the oldest first; false past the last.
+bool hosting_review_note(App *app, const char *spec, u32 index, Str *author, Str *body, i64 *time);
+// A reply to, and the resolved state of, a thread of the service shown in the review.
+void hosting_thread_reply(App *app, u64 thread, Str text);
+void hosting_thread_resolve(App *app, u64 thread, bool resolved);
+// Whether the tab's document is a check's log.
+bool hosting_is_log(App *app, const OpenDoc *od);
+void hosting_doc_closing(App *app, OpenDoc *od);
+// The queries named "hosting.*" (query.c).
+bool hosting_query(App *app, Str name, Str arg, Arena *arena, Str *out);
+
 enum {
     REVIEW_OPEN,
     REVIEW_COMPARE,
@@ -1472,11 +1695,21 @@ enum {
     REVIEW_STAGE_FILE,
     REVIEW_REVERT_FILE,
     REVIEW_FILE_HISTORY,
+    REVIEW_PREVIEW_FILE,
     REVIEW_COMMENT_RESOLVE,
     REVIEW_COMMENT_REPLY,
     REVIEW_COMMENT_DELETE,
     REVIEW_SHOW_HIDDEN,
     REVIEW_TOGGLE_STEP,
+    REVIEW_CHOOSE_NEWER,
+    REVIEW_CHOOSE_OLDER,
+    REVIEW_LAYOUT_UNIFIED,
+    REVIEW_LAYOUT_SPLIT,
+    REVIEW_TOGGLE_LAYOUT,
+    REVIEW_SECTION,          // b: 0 the changes, 1 the commits, 2 the discussion
+    REVIEW_FILTER,           // b: 0 unreviewed, 1 reviewed, 2 all
+    REVIEW_TOGGLE_UNCHANGED, // every unchanged line, or only those around the changes
+    REVIEW_TOGGLE_HUNK,      // the change the cursor is in: reviewed, or not
 };
 void act_review(App *app, int what, int b);
 
@@ -1681,6 +1914,14 @@ void markdown_shutdown(void);
 // Colors the code of a block in the language its fence names: a SyntaxStyle
 // for each byte of `code`, left as it is when the language is not known.
 void markdown_code_styles(App *app, Str language, Str code, u8 *styles);
+
+// hints.c: shortcut hints. While they are on, each button drawn with an action has the key of
+// that action shown over its corner, in a badge; buttons whose action has no key have none.
+// A button that has an action, drawn this frame.
+void app_hint(App *app, RectF rect, const char *action);
+void hints_begin(App *app); // at the start of a frame
+void hints_draw(App *app);  // over everything else
+void hints_toggle(App *app);
 
 // keycast.c
 void keycast_key_event(App *app, u32 mods, u32 key);
@@ -2131,6 +2372,21 @@ Str agent_threads_json(App *app, Arena *arena);
 bool agent_thread_new(App *app, Str agent, Str worktree, Str prompt, char *id_out, Arena *arena,
                       Str *error);
 bool agent_thread_send(App *app, Str id, Str text, Arena *arena, Str *error);
+// The same, with what the transcript shows of the message (empty: all of it).
+bool agent_thread_send_shown(App *app, Str id, Str text, Str shown, Arena *arena, Str *error);
+// For review_agent.c. The open thread about the review with this base (the last one opened),
+// without showing it; false when there is none.
+bool agent_find_review_thread(App *app, const char *spec, char *id_out);
+// That thread, made when there is none and `create` (a thread that only reads, in plan mode),
+// shown in the panel. id_out holds 40 bytes.
+bool agent_review_thread(App *app, const char *spec, bool create, char *id_out);
+// What a thread shows, and whether a turn is under way; NULL for no such thread.
+const struct Transcript *agent_thread_transcript(App *app, Str id, bool *working);
+// The thread's record of what became of its proposals, to read and change in place; kept with
+// the thread. NULL for no such thread.
+char *agent_thread_proposals(App *app, Str id, usize *cap);
+// Shows the panel with the keyboard in its field.
+void agent_focus_field(App *app);
 int agent_thread_state(App *app, Str id);
 bool agent_thread_text(App *app, Str id, bool whole, Arena *arena, Str *out);
 bool agent_thread_diff(App *app, Str id, Arena *arena, Str *out);

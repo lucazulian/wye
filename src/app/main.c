@@ -260,7 +260,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     Tab *t = p->tabs.items[p->active];
     f64 x = t->view.scroll_x, y = t->view.scroll_y;
     bool moving =
-        eview_update(&t->view, dt, m, compare_layout(app, t, p->content), app->scale, app->now_ns);
+        eview_update(&t->view, dt, m, merge_layout(app, t, compare_layout(app, t, p->content)),
+                     app->scale, app->now_ns);
     // Scrolled by the keyboard, a search or a jump: the scroll bar shows, as for the wheel.
     if (t->view.scroll_x != x || t->view.scroll_y != y) app_scrollbar_touch(app, t);
     return moving;
@@ -275,7 +276,9 @@ static void draw_frame(App *app) {
     }
     u32 generation = fontset_atlas_generation(app->fonts);
     gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
+    hints_begin(app);
     panels_draw(app);
+    hints_draw(app);
     keycast_draw(app);
     Tab *tab = app_active_tab(app);
     if (tab && app->focus == FOCUS_EDITOR)
@@ -448,6 +451,7 @@ static void handle_event(App *app, const Event *ev) {
             break;
         }
         if (review_scroll(app, pane->tabs.items[pane->active], ev)) break;
+        if (merge_scroll(app, pane->tabs.items[pane->active], ev)) break;
         EditorView *view = &pane->tabs.items[pane->active]->view;
         // A trackpad already delivers smooth motion; a wheel notch is animated.
         if (ev->mods & MOD_SHIFT) {
@@ -532,8 +536,10 @@ static void handle_event(App *app, const Event *ev) {
         }
         editor_set_time(t->ed, app->now_ns / 1000000);
         if (review_mouse_down(app, t, ev)) break;
+        if (merge_mouse_down(app, t, ev)) break;
         if (compare_mouse_down(app, t, ev)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
+        if (git_blame_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
         const u32 cmd = MOD_SUPER;
 #else
@@ -637,6 +643,7 @@ static void handle_event(App *app, const Event *ev) {
         if (app->drag_tab) {
             Tab *released = app->drag_tab;
             eview_mouse_up(&released->view);
+            if (released->kind == TAB_TEXT) review_mouse_up(app, released);
             compare_mouse_up(app, released);
             // Last: following a link of a preview may close the tab.
             app->drag_tab = NULL;
@@ -886,11 +893,16 @@ static const char *app_pending(App *app, bool animating) {
     if (app->scanning || app->rescan_wanted) return "a scan of the project";
     if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
     if (app->pending_project) return "a project to open";
+    // Whether the project is a repository is known from the first git status: a test that asks
+    // git something right away would otherwise race it.
+    if (!app->no_project && !app->git.checked) return "a first look at git";
     // A turn of the agent ends by itself (a test talks to the scripted model); one that asks
     // waits for the test to answer.
     if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";
     if (agent_starting(app)) return "an external agent starting";
     if (http_client_busy(app)) return "an HTTP request on its way";
+    if (git_writing_message(app)) return "a commit message being written";
+    if (hosting_busy(app)) return "the hosting service being asked";
     return NULL;
 }
 
@@ -1049,9 +1061,9 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line",     "colors",    "picker.item", "picker.sub", "picker.detail",
-        "tree.row", "tree.name", "folded",      "file",       "exists",
-        "setting",  "binding",   "theme.color", "lens",       "conflict.note"};
+        "line",        "colors", "picker.item",   "picker.sub", "picker.detail", "tree.row",
+        "tree.name",   "folded", "file",          "exists",     "setting",       "binding",
+        "theme.color", "lens",   "conflict.note", "review.row", "git.blame",     "review.thread"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1527,6 +1539,10 @@ static bool script_step(App *app, Script *s) {
 //   window W H             the window's size in points (1200 800 when not given)
 //   watcher                the real file watchers run (a test otherwise has none)
 //   git                    for the runner: the project is made a git repository
+//   github                 for the runner: a scripted hosting service of the test's own, whose
+//                          address is in WYE_TEST_GITHUB; "@GITHUB@" in settings is that address
+//   signed-out             for the runner: a repository whose "origin" is on the hosting
+//                          service, with no token to ask it anything
 //   model                  the agent talks to the scripted model whose address the runner
 //                          puts in WYE_TEST_MODEL; "@MODEL@" in settings is that address
 // "@BIN@" in settings is the folder of the scripted stand-ins (fake_acp...), which the runner
@@ -1559,7 +1575,8 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
         if (str_eq(word, S("---"))) {
             ended = true;
         } else if (str_eq(word, S("project")) || str_eq(word, S("tags")) ||
-                   str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash"))) {
+                   str_eq(word, S("exits")) || str_eq(word, S("git")) || str_eq(word, S("stash")) ||
+                   str_eq(word, S("github")) || str_eq(word, S("signed-out"))) {
             // the runner's
         } else if (str_eq(word, S("model"))) {
             if (!model_url || !*model_url) {
@@ -1582,6 +1599,10 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
             for (usize at; model_url && (at = str_find(json, S("@MODEL@"))) != STR_NPOS;)
                 json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, model_url,
                                (int)(json.len - at - 7), json.ptr + at + 7);
+            const char *github = getenv("WYE_TEST_GITHUB");
+            for (usize at; github && (at = str_find(json, S("@GITHUB@"))) != STR_NPOS;)
+                json = str_fmt(a, "%.*s%s%.*s", (int)at, json.ptr, github, (int)(json.len - at - 8),
+                               json.ptr + at + 8);
             // Where the stand-ins were built, which only the run knows too.
             const char *bin = getenv("WYE_TEST_BIN");
             for (usize at; bin && (at = str_find(json, S("@BIN@"))) != STR_NPOS;)

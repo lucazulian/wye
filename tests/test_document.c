@@ -75,6 +75,10 @@ TEST(os_thread_cpu) {
     CHECK(os_thread_cpu_ns() - before >= 20000000ull);
 }
 
+// What reading a process's time can lose: Linux counts user and system time apart, each in
+// ticks of 10 ms rounded down, so 40 ms busy is often read as 30.
+#define TICKS_LOST_NS 20000000ull
+
 // The pid of a process now, from os_children_usage, with its processor time and name.
 static bool child_listed(pid_t pid, u64 *cpu, char *name, usize cap) {
     OsChildUsage kids[32];
@@ -135,10 +139,10 @@ TEST(os_children_usage) {
     u64 cpu = 0;
     char name[64] = "";
     u64 start = os_now_ns();
-    while (os_now_ns() - start < 5000000000ull &&
-           !(child_listed(child, &cpu, name, sizeof name) && cpu >= 240000000ull))
+    while (os_now_ns() - start < 5000000000ull && !(child_listed(child, &cpu, name, sizeof name) &&
+                                                    cpu >= 4 * (60000000ull - TICKS_LOST_NS)))
         os_sleep_ms(10);
-    CHECK(cpu >= 240000000ull); // the time of all four
+    CHECK(cpu >= 4 * (60000000ull - TICKS_LOST_NS)); // the time of all four
     // And no more than four processes can have used since they started.
     CHECK(cpu <= 4 * (os_now_ns() - start) + 100000000ull);
     CHECK(name[0] != 0); // the program's own name until one is given
@@ -167,7 +171,7 @@ TEST(os_children_usage) {
         test_child();
         pid_t far = fork();
         if (far == 0) {
-            busy_ms(40);
+            busy_ms(60);
             pause();
             _exit(0);
         }
@@ -187,9 +191,9 @@ TEST(os_children_usage) {
     cpu = 0;
     start = os_now_ns();
     while (os_now_ns() - start < 5000000000ull &&
-           !(child_listed(far, &cpu, name, sizeof name) && cpu >= 40000000ull))
+           !(child_listed(far, &cpu, name, sizeof name) && cpu >= 60000000ull - TICKS_LOST_NS))
         os_sleep_ms(10);
-    CHECK(cpu >= 40000000ull);
+    CHECK(cpu >= 60000000ull - TICKS_LOST_NS);
     CHECK_STR(str_from_cstr(name), S("Apart"));
     kill(far, SIGKILL);
     // Once it has gone, it is dropped.

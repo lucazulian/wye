@@ -1,0 +1,46 @@
+# A comment on lines selected across a change, where they start or end on a removed line. With
+# unchanged and removed lines only, it is on the older side's lines, as they were. With added
+# lines too, it is on the newer side's lines the selection covers.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+expect review.row 4 line 02
+expect review.row 5 line 03
+expect review.row 6 line three
+expect review.row 7 line 04
+click text 5:1
+key shift-down
+key shift-down
+action review-comment
+expect focus review
+text Removed and added
+key cmd-enter
+expect review.comments 1
+# The comment's rows come under line three: the rows above it stay where they were.
+click text 4:1
+key shift-down
+key shift-down
+action review-comment
+expect focus review
+text Unchanged and removed
+key cmd-enter
+expect review.comments 2
+action review-export-comments
+expect-match text `a.txt` lines 2-3 \(removed lines, as they were\), Wye Test:\n  Unchanged and removed
+expect-match text `a.txt` line 3, Wye Test:\n  Removed and added
+quit

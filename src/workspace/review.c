@@ -13,6 +13,9 @@
 // A ref git will not take for an option or for more than one word.
 static bool plain_ref(Str s, char *out, usize cap) {
     if (!s.len || s.len >= cap || s.ptr[0] == '-') return false;
+    // git has no ref that starts or ends with a dot, and one beside the dots of a range would
+    // read as part of them.
+    if (s.ptr[0] == '.' || s.ptr[s.len - 1] == '.') return false;
     for (usize i = 0; i < s.len; i++) {
         u8 c = (u8)s.ptr[i];
         if (c <= ' ' || c == 0x7f || c == ':' || c == '\\') return false;
@@ -68,6 +71,45 @@ void review_base_spec(const ReviewBase *b, char *out, usize cap) {
         snprintf(out, cap, "%s%s%s", b->a, b->symmetric ? "..." : "..", b->b);
         break;
     }
+}
+
+void review_base_sides(const ReviewBase *b, char *newer, usize ncap, char *older, usize ocap) {
+    newer[0] = older[0] = 0;
+    switch (b->kind) {
+    case REVIEW_HEAD:
+        snprintf(older, ocap, "head");
+        break;
+    case REVIEW_INDEX:
+        snprintf(older, ocap, "index");
+        break;
+    case REVIEW_MERGE_BASE:
+        snprintf(older, ocap, "%s", b->a);
+        break;
+    case REVIEW_COMMIT:
+        snprintf(newer, ncap, "%s", b->a);
+        break;
+    case REVIEW_RANGE:
+        snprintf(newer, ncap, "%s", b->b);
+        snprintf(older, ocap, "%s", b->a);
+        break; // mutate: ignore (the last case)
+    }
+}
+
+bool review_base_compose(Str newer, Str older, bool two_dots, ReviewBase *out) {
+    newer = str_trim(newer);
+    older = str_trim(older);
+    if (!newer.len) {
+        return review_base_parse(older, out) && out->kind != REVIEW_RANGE &&
+               out->kind != REVIEW_COMMIT;
+    }
+    memset(out, 0, sizeof *out); // mutate: ignore (every field is set below)
+    // "A...B^!" would read as one commit, not as two sides.
+    if (str_ends_with(newer, S("^!")) || str_ends_with(older, S("^!"))) return false;
+    if (str_eq(older, S("head")) || str_eq(older, S("index"))) older = S("HEAD");
+    if (str_eq(newer, older)) return false;
+    out->kind = REVIEW_RANGE;
+    out->symmetric = !two_dots;
+    return plain_ref(older, out->a, sizeof out->a) && plain_ref(newer, out->b, sizeof out->b);
 }
 
 static Str first_line(Str s) {
@@ -514,6 +556,7 @@ void review_store_write(const ReviewStore *s, ByteBuf *out) {
     json_begin_array(&w);
     for (usize i = 0; i < s->comments.len; i++) {
         const ReviewComment *c = &s->comments.items[i];
+        if (c->host) continue; // the service keeps its own
         json_begin_object(&w);
         json_key(&w, "id");
         json_write_int(&w, (i64)c->id);
@@ -679,6 +722,13 @@ void review_remove_comment(ReviewStore *s, u64 id) {
         s->comments.len--;
         return;
     }
+}
+
+void review_remove_host_comments(ReviewStore *s) {
+    usize kept = 0;
+    for (usize i = 0; i < s->comments.len; i++)
+        if (!s->comments.items[i].host) s->comments.items[kept++] = s->comments.items[i];
+    s->comments.len = kept;
 }
 
 // Text on the lines after the first, indented to stay inside its list item.

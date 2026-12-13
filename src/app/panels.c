@@ -303,6 +303,8 @@ static void draw_tabbar(App *app, Pane *p) {
         gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
         gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
     }
+    app_hint(app, p->preview_button, "markdown-preview");
+    app_hint(app, p->new_button, "new-terminal");
     RectF room = {p->tabbar.x, p->tabbar.y, p->tabbar.w - button - plus, p->tabbar.h};
     if (button > 0) {
         bool hover = rect_contains(p->preview_button, app->assist.mouse_x, app->assist.mouse_y);
@@ -630,6 +632,7 @@ static void draw_pane_content(App *app, Pane *p) {
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
     predict_draw(app, t);
     gfx_clip(r, NULL);
+    merge_draw(app, t);
 }
 
 static void draw_pane(App *app, Pane *p) {
@@ -721,6 +724,13 @@ static void draw_side_dock(App *app, SideDock *d) {
         draw_text(r, app->ui_fonts, titles[i], hx,
                   rect.y + roundf((head_h - m.line_height) * 0.5f) + m.baseline,
                   on ? g_theme.text : g_theme.dim, hx, hx + w);
+        static const char *const k_side_actions[SIDE_COUNT] = {
+            [SIDE_FILES] = "focus-file-tree",  [SIDE_GIT] = "git-panel",
+            [SIDE_AGENT] = "agent-panel",      [SIDE_DEBUG] = "debugger-panel",
+            [SIDE_COLLAB] = "collab-panel",    [SIDE_OUTLINE] = "outline-panel",
+            [SIDE_DATABASE] = "database-panel"};
+        f32 title_w = MIN(w, ceilf(text_width(app->ui_fonts, titles[i])) + px(app, 4));
+        app_hint(app, (RectF){hx, rect.y, title_w, head_h}, k_side_actions[d->tab_panel[i]]);
         hx += w;
     }
     if (d->side != SIDE_FILES) {

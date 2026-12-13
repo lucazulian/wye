@@ -1,0 +1,21 @@
+# In the log, a selection from one commit to another compares the two in a review: what the
+# newer has that the older has not. With no selection there is nothing to compare.
+project lines
+git
+open a.txt
+---
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text Change the first letter
+action git-commit
+action git-log
+action git-log-compare
+expect-match status ^select from one commit to another
+key shift-down
+action git-log-compare
+expect-match review.spec ^[0-9a-f]+\.\.[0-9a-f]+$
+expect review.files M a.txt +1 -1
+quit

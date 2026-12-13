@@ -490,7 +490,7 @@ void lhist_prune(Str dir, i64 now_ms, const LhistLimits *limits, LhistPruned *ou
         }
     }
     // Too big: the oldest revisions go until it fits.
-    qsort(slots.items, slots.len, sizeof *slots.items, oldest_first);
+    if (slots.len) qsort(slots.items, slots.len, sizeof *slots.items, oldest_first);
     for (usize s = 0; total > limits->max_bytes; s++) {
         if (s == slots.len) break; // mutate: ignore (total counts what slots name: 0 by then)
         LhistEntry *e = &indexes[slots.items[s].index].items[slots.items[s].item];

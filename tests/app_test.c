@@ -14,8 +14,16 @@
 // `tags WORD...`, `exits N` (the status that passes, for tests of the harness itself), and
 // `model`: the runner then starts one tests/fake_model (found beside --wye) for the whole run
 // and gives its address to every test as WYE_TEST_MODEL; `git`: the copy of the fixture is made
-// a git repository, everything in it committed on "main". Every test also gets WYE_TEST_BIN,
+// a git repository, everything in it committed on "main"; `github`: as `git`, and the runner
+// starts a tests/fake_github for that test alone (its state changes with what a test does),
+// gives its address as WYE_TEST_GITHUB ("@GITHUB@" in the settings) and a placeholder token as
+// GH_TOKEN, makes "origin" the repository the stand-in serves (acme/widgets) and has git fetch
+// that address from the project itself, so nothing reaches a network; the requests it got are
+// in .git/fake-github.log; `signed-out`: as `git`, with "origin" a repository of the service
+// and nothing to answer for it, as on a machine where `gh` was never signed in (a test's
+// window looks for no token of the person's). Every test also gets WYE_TEST_BIN,
 // the folder of the editor and of the stand-ins built beside it ("@BIN@" in its settings). Tests
+// tagged `screenshot` run only with --tag screenshot (they write pictures under build/); tests
 // tagged `slow` run only with --tag slow or --all; `macos` only on macOS; `needs-emoji-font` only
 // where a colour emoji font is installed. FILTER words select the tests whose name contains one of
 // them.
@@ -43,8 +51,11 @@ typedef struct AppTest {
     int exits;         // the exit status that passes: 0, or what a test of the harness expects
     bool model;        // it talks to the scripted model
     bool git;          // its project is made a repository
-    char stash[256];   // a file of it changed and stashed, after the commit; empty for none
-    char work[1024];   // its folder under --work
+    bool github;       // it talks to a scripted hosting service of its own
+    bool signed_out;   // "origin" names a repository of the service, which nothing answers for
+    pid_t github_pid;
+    char stash[256]; // a file of it changed and stashed, after the commit; empty for none
+    char work[1024]; // its folder under --work
     pid_t pid;
     u64 started_ns;
     bool done, passed, timed_out;
@@ -75,6 +86,8 @@ static void read_header(AppTest *t) {
         if (!strncmp(line, "exits ", 6)) t->exits = atoi(line + 6);
         if (!strcmp(line, "model")) t->model = true;
         if (!strcmp(line, "git")) t->git = true;
+        if (!strcmp(line, "github")) t->git = t->github = true;
+        if (!strcmp(line, "signed-out")) t->git = t->signed_out = true;
         if (!strncmp(line, "stash ", 6)) {
             snprintf(t->stash, sizeof t->stash, "%s", line + 6);
             t->git = true;
@@ -193,6 +206,84 @@ static bool make_stash(const char *dir, const char *file) {
                            "push", "--quiet", "-m", "kept for later", NULL});
 }
 
+#define GITHUB_REMOTE "https://github.com/acme/widgets.git"
+
+// The scripted hosting service of one test; its address in url. 0 when it cannot be started.
+static pid_t start_github(const AppTest *t, const char *project, char *url, usize cap) {
+    char program[1200], port_file[1200], log[1300];
+    snprintf(program, sizeof program, "%s", g_wye);
+    char *slash = strrchr(program, '/');
+    if (!slash) return 0;
+    snprintf(slash + 1, sizeof program - (usize)(slash + 1 - program), "fake_github");
+    snprintf(port_file, sizeof port_file, "%s/fake-github.port", t->work);
+    snprintf(log, sizeof log, "%s/.git/fake-github.log", project);
+    pid_t pid = fork();
+    if (pid < 0) return 0;
+    if (pid == 0) {
+        int null = open("/dev/null", O_RDWR);
+        if (null >= 0) {
+            dup2(null, 0);
+            dup2(null, 1);
+        }
+        execl(program, program, "--stay", "--port-file", port_file, "--log", log, (char *)NULL);
+        _exit(127);
+    }
+    for (int i = 0; i < 200; i++) {
+        FILE *f = fopen(port_file, "r");
+        int port = 0;
+        char end = 0;
+        if (f) {
+            // Whole only with its newline: the file may be read while it is being written.
+            if (fscanf(f, "%d%c", &port, &end) != 2 || end != '\n') port = 0;
+            fclose(f);
+        }
+        if (port > 0) {
+            snprintf(url, cap, "http://127.0.0.1:%d", port);
+            return pid;
+        }
+        usleep(50000);
+    }
+    kill(pid, SIGKILL);
+    waitpid(pid, NULL, 0);
+    return 0;
+}
+
+// "origin" is the repository the stand-in serves, and what git fetches from that address is
+// the project itself: a pull request's commits are refs the test makes in it.
+static bool make_github_remote(const char *project) {
+    char rewrite[1400];
+    snprintf(rewrite, sizeof rewrite, "url.%s.insteadOf", project);
+    return git_in(project, (const char *const[]){"remote", "add", "origin", GITHUB_REMOTE, NULL}) &&
+           git_in(project, (const char *const[]){"config", rewrite, GITHUB_REMOTE, NULL});
+}
+
+// The pull requests a fixture comes with: each folder fixtures/NAME.pulls/N is the whole project
+// as that pull request has it, committed on top of main as refs/pull/N/head, which is where
+// the service keeps the commits of a pull request.
+static bool make_pulls(const AppTest *t, const char *project) {
+    char dir[1300];
+    snprintf(dir, sizeof dir, "%s/fixtures/%s.pulls", g_tests_dir, t->project);
+    DIR *d = opendir(dir);
+    if (!d) return true;
+    bool ok = true;
+    for (struct dirent *e; ok && (e = readdir(d));) {
+        if (e->d_name[0] < '1' || e->d_name[0] > '9') continue;
+        char tree[1600], ref[300];
+        snprintf(tree, sizeof tree, "--work-tree=%s/%s", dir, e->d_name);
+        snprintf(ref, sizeof ref, "refs/pull/%s/head", e->d_name);
+        ok =
+            git_in(project, (const char *const[]){"checkout", "--quiet", "-b", "wye-pull", NULL}) &&
+            git_in(project, (const char *const[]){tree, "add", "-A", NULL}) &&
+            git_in(project, (const char *const[]){"commit", "--quiet", "-m", ref, NULL}) &&
+            git_in(project, (const char *const[]){"update-ref", ref, "HEAD", NULL}) &&
+            git_in(project,
+                   (const char *const[]){"checkout", "--quiet", "--force", "main", NULL}) &&
+            git_in(project, (const char *const[]){"branch", "--quiet", "-D", "wye-pull", NULL});
+    }
+    closedir(d);
+    return ok;
+}
+
 static bool start(AppTest *t) {
     snprintf(t->work, sizeof t->work, "%s/%s", g_work_dir, t->name);
     for (char *p = t->work + strlen(g_work_dir) + 1; *p; p++)
@@ -226,10 +317,27 @@ static bool start(AppTest *t) {
         fprintf(stderr, "%s: cannot stash a change to %s\n", t->name, t->stash);
         return false;
     }
+    if (t->signed_out &&
+        !git_in(project, (const char *const[]){"remote", "add", "origin", GITHUB_REMOTE, NULL})) {
+        fprintf(stderr, "%s: cannot give the project a remote\n", t->name);
+        return false;
+    }
+    char github[64] = "";
+    t->github_pid = 0;
+    if (t->github && (!make_pulls(t, project) || !make_github_remote(project) ||
+                      !(t->github_pid = start_github(t, project, github, sizeof github)))) {
+        fprintf(stderr, "%s: the scripted hosting service cannot be started\n", t->name);
+        return false;
+    }
     fflush(stdout);
     pid_t pid = fork();
     if (pid < 0) return false;
     if (pid == 0) {
+        if (t->github) {
+            setenv("WYE_TEST_GITHUB", github, 1);
+            setenv("GH_TOKEN", "test-token", 1); // a placeholder: the stand-in takes any
+            unsetenv("GITHUB_TOKEN");
+        }
         int fd = open(output, O_WRONLY | O_CREAT | O_TRUNC, 0644);
         if (fd >= 0) {
             dup2(fd, 1);
@@ -272,8 +380,10 @@ static pid_t start_model(void) {
     for (int i = 0; i < 200; i++) {
         FILE *f = fopen(port_file, "r");
         int port = 0;
+        char end = 0;
         if (f) {
-            if (fscanf(f, "%d", &port) != 1) port = 0;
+            // Whole only with its newline: the file may be read while it is being written.
+            if (fscanf(f, "%d%c", &port, &end) != 2 || end != '\n') port = 0;
             fclose(f);
         }
         if (port > 0) {
@@ -325,6 +435,12 @@ static bool selected(const AppTest *t, char **filters, int nfilters, char **tags
     if (!all && has_tag(t, "slow")) {
         bool asked = false;
         for (int i = 0; i < ntags; i++) asked |= !strcmp(tags[i], "slow");
+        if (!asked) return false;
+    }
+    // A test that takes a picture of the documentation writes outside its own folder.
+    if (has_tag(t, "screenshot")) {
+        bool asked = false;
+        for (int i = 0; i < ntags; i++) asked |= !strcmp(tags[i], "screenshot");
         if (!asked) return false;
     }
     return true;
@@ -441,6 +557,11 @@ int main(int argc, char **argv) {
                 r = t->pid;
             }
             if (r != t->pid) continue;
+            if (t->github_pid) {
+                kill(t->github_pid, SIGTERM);
+                waitpid(t->github_pid, NULL, 0);
+                t->github_pid = 0;
+            }
             t->done = true;
             reaped = true;
             running--;

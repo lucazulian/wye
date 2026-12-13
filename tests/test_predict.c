@@ -1233,7 +1233,8 @@ TEST(predict_server_is_started_again_when_it_dies) {
     CHECK_EQ(setup.state, PREDICT_SETUP_READY);
     CHECK_EQ(pid_in(t.data, "dies"), pid);
 
-    kill((pid_t)pid, SIGKILL);
+    // Not when the server never started: 0 would be this process's whole group.
+    if (pid > 1) kill((pid_t)pid, SIGKILL);
     CHECK(gone(pid));
     predict_server_unreachable(s);
     CHECK_EQ(setup_wait(s, PREDICT_SETUP_STARTING, &setup, NULL, 3000), PREDICT_SETUP_STARTING);

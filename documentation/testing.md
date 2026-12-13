@@ -14,6 +14,8 @@ make app-test                       # every test, in parallel
 make app-test TESTS="undo find"     # only the tests whose name contains "undo" or "find"
 make app-test TAGS=slow             # only the tests tagged slow (they are skipped otherwise)
 make app-test ALL=1 JOBS=4          # slow ones too, four at a time
+make screenshots                    # macOS: the tests tagged screenshot, which take the README's
+                                    # pictures of the review (documentation/screenshots/review-*.png)
 ```
 
 `make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
@@ -86,11 +88,13 @@ ends without it is malformed, so a truncated file cannot pass.
 | `settings JSON` | Written as `settings.json` before the editor starts. `settings <<` takes the lines up to `>>` |
 | `keymap JSON` | The same for `keymap.json` |
 | `window W H` | The window's size in points. Default `1200 800` |
-| `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine` |
+| `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine`, and `screenshot` for a test that takes a picture of the documentation with `shot` (run only by `make screenshots`) |
 | `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
 | `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
+| `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
+| `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
 | `# ...` | A comment |
 
@@ -126,7 +130,7 @@ wait for real time.
 
 After every command the test settles: it draws frames until nothing is pending, that is no frame
 to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
-file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at. The editor has 3000 frames and 20
+file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository). The editor has 3000 frames and 20
 seconds of real time to become idle; one that never does fails the test. `nosettle` before a
 command skips this once, to check a state in between. `settle` settles explicitly.
 
@@ -194,6 +198,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers` or `container` |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -218,6 +223,7 @@ values.
 | `agent.draft` | What is typed in the thread's message box |
 | `agent.attached` | The names of what is attached to the next message, comma separated |
 | `agent.last` | The agent's last answer |
+| `agent.shown` | The last answer as the panel lays it out: in a thread about a review, its proposals as cards (Markdown with `wye-proposal:` links) |
 | `agent.transcript` | The whole conversation, as Copy Thread writes it |
 | `agent.queued` | Number of messages waiting |
 | `agent.kept`, `agent.closed` | Number of threads kept on disk for the project; of those, the closed ones |
@@ -264,6 +270,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the project's repository with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
+| `hints` | `on` while the shortcut hints are shown, else `off` |
+| `hints.shown` | The badges drawn in the last frame, one per line: the action, then its keys |
 | `theme` | Name of the theme in use |
 | `theme.color NAME` | A color of the theme in use, by its name in [Themes](themes.md#all-colors), as `#rrggbbaa` (`theme.color background` -> `#1e1e2eff`) |
 | `binding ACTION` | The key bound to an action, as the menus show it |
@@ -289,6 +297,49 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
 | `http` | `idle`, or `sending NAME` while a request of a request file is on its way |
 | `http.response` | The text of the Response tab of the HTTP client; empty when there is none |
+| `git.message` | The text of the commit message field |
+| `git.message-state` | `writing` while the model is asked for a commit message, else `idle` |
+| `git.blame-column` | `off`, `on` (asked for, not drawn in the active tab) or `shown` |
+| `git.blame N` | The blame column's cell for line `N`, without its age: `Ada Lovelace`, `not committed`, or `-` for a line with none |
+| `git.pull`, `git.push` | The command Pull and Push run now: `git pull --rebase`, `git push -u origin HEAD` |
+| `merge` | `closed`, `narrow` (the merge editor is on but the tab is too narrow for its sides), or the names of its two sides: `Ours · HEAD \| Theirs · topic` |
+| `merge.chunks` | What the three-way merge found: `1 ours, 2 theirs, 0 same, 1 conflict` |
+| `merge.top` | The first line on screen of each column, from 1: `ours 3 \| result 5 \| theirs 4` |
+| `merge.ours`, `merge.theirs` | The text of a side of the merge editor |
+| `review.spec` | What the review compares, as written: `main...topic`, `head` |
+| `review.branch`, `review.base` | The two sides as the bar names them: the branch reviewed (the current branch for the working tree) and what it is compared with |
+| `review.against` | The whole of what follows the arrow: `main (merge base 1a2b3c4)` |
+| `review.editable` | `true` when the newer side is the working tree, whose files can be edited from the review |
+| `review.files` | The files in order, each with its status letter and counts: `M a.txt +1 -1, A b.txt +3 -0` |
+| `review.hidden` | Each row of hidden lines: how many, and the function the lines after it are in: `13: int main(void) {; 1: ` |
+| `review.layout` | `unified` or `split`, then what was asked when that differs: `unified (split asked)` |
+| `review.rows` | Display rows of the newer side; in the split layout `OLDER \| NEWER` |
+| `review.row N` | Display row `N`, from 1: the newer side's text, or in the split layout `older \| newer`; empty for a row that is not a line, `~` for a side with no line there |
+| `review.file` | The path of the file the cursor is in, empty off every file |
+| `review.reviewed` | Files read of files listed: `1 / 3` |
+| `review.mode` | `diff` or `guide` |
+| `review.commits` | Commits the newer side has that the older side has not |
+| `review.comments` | Comments not resolved, the hosting service's threads included |
+| `review.threads` | Every comment and thread, resolved or not |
+| `review.proposals` | The agent's proposals waiting under their lines, one per line: `path:LINE N`, with ` (old)` before ` N` on removed lines |
+| `review.thread N` | Thread `N`, from 1: `path:LINE author: text \| author: reply`, `(old)` after the line for one on removed lines, then `[resolved]` and `[service]` (a thread of the hosting service) when they apply |
+| `review.section` | `changes`, `commits` or `discussion` |
+| `review.filter` | `unreviewed`, `reviewed` or `all` |
+| `review.changes` | Changes not read yet of all of them: `2 / 5` |
+| `review.hunks` | The header of each change shown, in order, with `[reviewed]` after one that is read: `@@ -1,3 +1,3 @@ [reviewed]; @@ -19,2 +19,2 @@` |
+| `review.unchanged` | `shown` when every unchanged line is, else `hidden` |
+| `review.log` | The subjects of the commits listed, the newest first, joined by ` \| ` |
+| `review.commit` | The subject of the commit shown alone; empty with all the changes |
+| `review.discussion` | What the Discussion lists, `open` or `resolved`, then each thread as ` \| path:LINE text` |
+| `review.conversation` | The comments on the pull request itself, the oldest first: `author: text \| author: text` |
+| `review.selected` | The commit or thread of a page the keys are on, from 1; 0 on the changes |
+| `review.state` | `listing`, `ready` or `error` |
+| `hosting.state` | `off` (`git.hosting` is `"none"`), `asking` while a request is out, else `idle` |
+| `hosting.pull` | The pull request opened in the review: `#15 Fix the session handshake`; empty for none |
+| `hosting.checks` | What its checks say: `5 passed, 1 failed` |
+| `hosting.viewed` | The files the service has as viewed, comma separated |
+| `hosting.outdated` | Threads not shown because their lines are gone |
+| `hosting.log` | The name of the check whose log is open; empty for none |
 
 A query that has no answer now (`line 9` of a three-line file, `cursor` on an image) fails the
 test. An unknown query makes the test malformed.
@@ -318,6 +369,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
+| `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

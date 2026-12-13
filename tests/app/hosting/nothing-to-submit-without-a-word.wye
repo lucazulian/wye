@@ -1,0 +1,17 @@
+# A review sent as a comment, with no comment written here and no summary, is not sent.
+project hosting
+github
+settings {"git": {"hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action hosting-submit-review
+key down
+expect picker.item 2 Comment
+key enter
+expect-match picker ^A summary of the review
+key enter
+expect status Nothing to submit yet.
+expect-not file .git/fake-github.log /pulls/15/reviews
+quit

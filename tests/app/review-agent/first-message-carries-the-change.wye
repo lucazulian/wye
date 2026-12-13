@@ -1,0 +1,22 @@
+# The first message of a thread about a pull request's review tells the agent how to propose
+# comments, what the pull request is with its description, and gives it the diff; the
+# transcript shows only what the person asked.
+project hosting
+github
+model
+settings {"ai": {"base_url": "@MODEL@"}, "git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+key enter
+action review-agent
+expect focus agent
+text what were you told
+key enter
+expect agent.last brief=yes pull=yes description=yes diff=yes
+expect agent.transcript ## You\n\nwhat were you told\n\n## Agent\n\nbrief=yes pull=yes description=yes diff=yes\n
+# Later messages are sent as they are.
+text what were you told
+key enter
+expect agent.last brief=no pull=no description=no diff=no
+quit

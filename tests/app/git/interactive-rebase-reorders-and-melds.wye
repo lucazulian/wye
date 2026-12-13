@@ -1,0 +1,64 @@
+# Interactive Rebase lists the commits from the one chosen, oldest first. A commit can be
+# moved, melded into the one before it (fixup) or dropped; Start Rebase rewrites the branch.
+project lines
+git
+open a.txt
+---
+disk-write one.txt one\n
+action git-stage-all
+action git-panel
+action git-commit-message
+text Add one
+action git-commit
+disk-write two.txt two\n
+action git-stage-all
+text Add two
+action git-commit
+disk-write one.txt one more\n
+action git-stage-all
+text Fix one
+action git-commit
+disk-write three.txt three\n
+action git-stage-all
+text Add three
+action git-commit
+expect git "rev-list --count HEAD" 5
+action git-rebase-interactive
+expect-match picker ^Rebase from which commit
+expect picker.items 5
+expect picker.item 1 Add three
+expect picker.item 4 Add one
+text Add one
+key enter
+expect tab Interactive Rebase
+expect lines 5
+expect-match line 1 ^pick    [0-9a-f]+  Add one$
+expect-match line 2 ^pick    [0-9a-f]+  Add two$
+expect-match line 3 ^pick    [0-9a-f]+  Fix one$
+expect-match line 4 ^pick    [0-9a-f]+  Add three$
+# Typing does not change the list.
+text x
+expect-match status ^p pick, r reword
+key cmd-up
+# "Fix one" goes up, under "Add one", and is melded into it.
+key down
+key down
+expect cursor 3:1
+key alt-up
+expect-match line 2 ^pick    [0-9a-f]+  Fix one$
+expect cursor 2:1
+key f
+expect-match line 2 ^fixup   [0-9a-f]+  Fix one$
+expect cursor 3:1
+# "Add three" is dropped.
+key down
+key d
+expect-match line 4 ^drop    [0-9a-f]+  Add three$
+key cmd-enter
+expect-match status ^rebased
+expect tab a.txt
+expect git "rev-list --count HEAD" 3
+expect git "log --format=%s" Add two\nAdd one\nfixture
+expect file one.txt one more\n
+expect exists three.txt false
+quit

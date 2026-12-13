@@ -46,6 +46,17 @@ bool review_base_parse(Str spec, ReviewBase *out);
 // The spec again, as review_base_parse reads it: the key under which a review is kept.
 void review_base_spec(const ReviewBase *b, char *out, usize cap);
 
+// The two sides of a base as a person names them, each changed on its own: `newer` is the
+// branch reviewed, empty for the working tree; `older` is what it is compared with ("head",
+// "index" or a ref). One commit ("REV^!") gives REV and an empty older side.
+void review_base_sides(const ReviewBase *b, char *newer, usize ncap, char *older, usize ocap);
+// The base that compares the two. With the working tree as the newer side, `older` is read as
+// review_base_parse reads it, and may not be a range or one commit. With a ref as the newer
+// side the base is "OLDER...NEWER" (what NEWER did since it parted from OLDER), or with
+// `two_dots` "OLDER..NEWER" (the two tips); "head" and "index" then both stand for HEAD. False
+// for a side that is not a plain ref, or when both sides are the same ref.
+bool review_base_compose(Str newer, Str older, bool two_dots, ReviewBase *out);
+
 // Both sides as object names.
 typedef struct ReviewSides {
     char old_rev[160]; // a commit or a tree; "" with old_index
@@ -106,6 +117,9 @@ typedef struct ReviewComment {
     Str author, text;
     i64 time;
     bool resolved;
+    // The id the hosting service knows this thread by, 0 for a comment written here. A thread
+    // of the service is shown with the others and is never written to the store's file.
+    u64 host;
     ReviewReply *replies;
     u32 reply_count;
 } ReviewComment;
@@ -153,6 +167,8 @@ ReviewComment *review_add_comment(ReviewStore *s, const ReviewComment *c);
 void review_add_reply(ReviewStore *s, ReviewComment *c, Str author, Str text, i64 time);
 ReviewComment *review_find_comment(ReviewStore *s, u64 id);
 void review_remove_comment(ReviewStore *s, u64 id);
+// Removes the threads of the hosting service, before they are given again.
+void review_remove_host_comments(ReviewStore *s);
 // Sets text in the store's arena.
 Str review_store_str(ReviewStore *s, Str text);
 

@@ -1,0 +1,33 @@
+# A review of the branch checked out, opened with Compare Branches rather than from the list of
+# pull requests, finds the branch's open pull request: the review stays the working tree against
+# its base, and gets the threads, the viewed marks, the checks and Submit Review, which sends
+# the comments written in it.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+expect git "checkout --quiet -b fix-handshake refs/pull/15/head" 
+advance 3000
+action review-compare
+expect review.spec main
+expect review.branch fix-handshake
+expect hosting.pull #15 Fix the session handshake
+expect hosting.checks 5 passed, 1 failed
+expect review.threads 3
+expect review.reviewed 1 / 3
+expect-visible review submit
+action review-next-file
+action review-next-change
+action review-comment
+text Please keep the old name.
+key cmd-enter
+action hosting-submit-review
+expect-match picker ^Send the review of #15, with 1 comment written here, as
+key down
+key enter
+key enter
+expect-match status ^#15: review sent as a comment
+expect-match file .git/fake-github.log POST /repos/acme/widgets/pulls/15/reviews auth=yes
+expect-match file .git/fake-github.log "body":"Please keep the old name."
+quit

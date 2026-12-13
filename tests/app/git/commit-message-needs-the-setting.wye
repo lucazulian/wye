@@ -1,0 +1,15 @@
+# With "git.commit_message_ai" off, which is the default, no model is asked for a commit
+# message: the staged changes stay on the machine and the box keeps what it had.
+project lines
+git
+model
+open a.txt
+---
+text X
+action save
+action git-stage-all
+action git-generate-message
+expect-match status ^"git.commit_message_ai" is off
+expect git.message-state idle
+expect git.message 
+quit

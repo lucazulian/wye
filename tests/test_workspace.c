@@ -1064,12 +1064,18 @@ TEST(config_settings_review) {
     CHECK_STR(str_from_cstr(s.review.base), S("head"));
     CHECK(s.review.context == 3 && s.review.word_diff && s.review.collapse_reviewed);
     CHECK(s.review.file_list && s.review.comments && !s.review.guide);
-    CHECK(!s.review.ignore_whitespace && !s.review.base_branch[0]);
+    CHECK(!s.review.ignore_whitespace && !s.review.base_branch[0] && !s.review.split);
     CHECK(settings_load(&s,
                         S("{\"review\": {\"base\": \"merge-base\", \"base_branch\": \"develop\","
                           " \"context\": 99, \"word_diff\": false, \"ignore_whitespace\": true,"
-                          " \"guide\": true, \"comments\": false}}"),
+                          " \"guide\": true, \"comments\": false, \"layout\": \"split\"}}"),
                         a, &err));
+    CHECK(s.review.split);
+    // A layout that is neither keeps the one there was.
+    CHECK(settings_load(&s, S("{\"review\": {\"layout\": \"sideways\"}}"), a, &err));
+    CHECK(s.review.split);
+    CHECK(settings_load(&s, S("{\"review\": {\"layout\": \"unified\"}}"), a, &err));
+    CHECK(!s.review.split);
     CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
     CHECK_STR(str_from_cstr(s.review.base_branch), S("develop"));
     CHECK_EQ(s.review.context, 20);
@@ -1079,6 +1085,90 @@ TEST(config_settings_review) {
     CHECK(settings_load(&s, S("{\"review\": {\"base\": 7, \"context\": \"x\"}}"), a, &err));
     CHECK_STR(str_from_cstr(s.review.base), S("merge-base"));
     CHECK_EQ(s.review.context, 20);
+    arena_free(a);
+}
+
+TEST(config_settings_git) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(!s.git.blame_gutter && !s.git.commit_message_ai && !s.git.sign_off);
+    CHECK_EQ(s.git.pull, GIT_PULL_FF_ONLY);
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITHUB);
+    CHECK_STR(str_from_cstr(s.git.hosting_api), S(""));
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting\": \"none\"}}"), a, &err));
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_NONE);
+    CHECK(settings_load(&s,
+                        S("{\"git\": {\"blame_gutter\": true, \"commit_message_ai\": true,"
+                          " \"sign_off\": true, \"pull\": \"rebase\", \"hosting\": \"github\","
+                          " \"hosting_api\": \" https://git.example.com/api/v3/ \"}}"),
+                        a, &err));
+    CHECK(s.git.blame_gutter && s.git.commit_message_ai && s.git.sign_off && s.git_gutter);
+    CHECK_EQ(s.git.pull, GIT_PULL_REBASE);
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITHUB);
+    CHECK_STR(str_from_cstr(s.git.hosting_api), S("https://git.example.com/api/v3"));
+    CHECK(settings_load(&s, S("{\"git\": {\"pull\": \"merge\"}}"), a, &err));
+    CHECK_EQ(s.git.pull, GIT_PULL_MERGE);
+    // What is not one of the choices, or of the wrong type, keeps what was there.
+    CHECK(settings_load(&s,
+                        S("{\"git\": {\"pull\": \"force\", \"hosting\": \"gitlab\","
+                          " \"sign_off\": \"yes\", \"hosting_api\": 3}}"),
+                        a, &err));
+    CHECK_EQ(s.git.pull, GIT_PULL_MERGE);
+    CHECK_EQ(s.git.hosting, GIT_HOSTING_GITHUB);
+    CHECK(s.git.sign_off);
+    CHECK_STR(str_from_cstr(s.git.hosting_api), S("https://git.example.com/api/v3"));
+    // The token goes over https, or to this machine: any other address is refused.
+    static const char *const refused[] = {
+        "http://git.example.com",
+        "ftp://git.example.com",
+        "git.example.com",
+        "http://localhost.evil.io",
+        "http://127.0.0.1.evil.io",
+        "https://",
+        "https://a b.example.com",
+        "http://localhostx",
+        "https://a\\u007f.example.com",
+        "https:///",
+        "https://a\\tb",
+    };
+    for (usize i = 0; i < ARRAY_LEN(refused); i++) {
+        Str json = str_fmt(a, "{\"git\": {\"hosting_api\": \"%s\"}}", refused[i]);
+        CHECK(settings_load(&s, json, a, &err));
+        CHECK_STR(str_from_cstr(s.git.hosting_api), S("https://git.example.com/api/v3"));
+    }
+    static const char *const taken[] = {"http://127.0.0.1:8080",
+                                        "http://localhost:9/api",
+                                        "http://localhost",
+                                        "https://api.example.com",
+                                        "https://x",
+                                        "https://example.com/~ada"};
+    for (usize i = 0; i < ARRAY_LEN(taken); i++) {
+        Str json = str_fmt(a, "{\"git\": {\"hosting_api\": \"%s\"}}", taken[i]);
+        CHECK(settings_load(&s, json, a, &err));
+        CHECK_STR(str_from_cstr(s.git.hosting_api), str_from_cstr(taken[i]));
+    }
+    // Bytes above ASCII are not control characters.
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting_api\": \"https://a.example/\\u0080\"}}"), a,
+                        &err));
+    CHECK_STR(str_from_cstr(s.git.hosting_api), S("https://a.example/\xc2\x80"));
+    // An address longer than the setting holds is refused rather than cut.
+    usize most = sizeof s.git.hosting_api - 1;
+    char fits[300], over[300];
+    memset(fits, 'a', sizeof fits);
+    memset(over, 'b', sizeof over);
+    memcpy(fits, "https://", 8);
+    memcpy(over, "https://", 8);
+    CHECK(settings_load(&s, str_fmt(a, "{\"git\": {\"hosting_api\": \"%.*s\"}}", (int)most, fits),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.git.hosting_api), ((Str){fits, most}));
+    CHECK(settings_load(
+        &s, str_fmt(a, "{\"git\": {\"hosting_api\": \"%.*s\"}}", (int)most + 1, over), a, &err));
+    CHECK_STR(str_from_cstr(s.git.hosting_api), ((Str){fits, most}));
+    // Empty goes back to the service's own address.
+    CHECK(settings_load(&s, S("{\"git\": {\"hosting_api\": \"\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.git.hosting_api), S(""));
     arena_free(a);
 }
 

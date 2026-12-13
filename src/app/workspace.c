@@ -278,6 +278,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-up", "review", "review-previous-file"},
     {"alt-enter", "review", "review-open-file"},
     {"alt-cmd-m", "review", "review-comment"},
+    {"alt-cmd-e", "review", "review-explain"},
+    {"alt-cmd-q", "review", "review-ask"},
     {"cmd-enter", "review-comment", "review-comment-save"},
     {"escape", "review-comment", "review-comment-cancel"},
     {"enter", "review-comment", "newline"},
@@ -342,6 +344,16 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-y", "git", "git-unstage-all"},
     {"cmd-y", "editor", "git-stage-hunk"},
     {"enter", "git-log", "git-log-show-commit"},
+    {"enter", "hosting-log", "hosting-open-log-line"},
+    {"p", "git-rebase", "rebase-pick"},
+    {"r", "git-rebase", "rebase-reword"},
+    {"e", "git-rebase", "rebase-edit"},
+    {"s", "git-rebase", "rebase-squash"},
+    {"f", "git-rebase", "rebase-fixup"},
+    {"d", "git-rebase", "rebase-drop"},
+    {"alt-up", "git-rebase", "rebase-move-up"},
+    {"alt-down", "git-rebase", "rebase-move-down"},
+    {"cmd-enter", "git-rebase", "rebase-start"},
     {"cmd-;", "editor", "spell-next"},
     {"cmd-shift-;", "editor", "spell-suggest"},
     {"cmd-shift-y", "editor", "git-unstage-hunk"},
@@ -500,6 +512,12 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-enter", "editor", "insert-line-above"},
     {"cmd-enter", "editor", "insert-line-below"},
     {"ctrl-alt-cmd-k", NULL, "toggle-keystrokes"}, // KeyCastr's
+#ifdef __APPLE__
+    {"ctrl-cmd-/", NULL, "toggle-shortcut-hints"},
+#else
+    // Here ctrl-cmd-/ would be Ctrl+/, which comments lines out.
+    {"alt-shift-cmd-/", NULL, "toggle-shortcut-hints"},
+#endif
 #ifdef __APPLE__
     // Not cmd-k z: cmd-k alone is focus-next-pane here.
     {"ctrl-cmd-z", NULL, "toggle-zen-mode"},
@@ -683,6 +701,7 @@ static void load_theme(App *app) {
                     .row_padding = s->ui_row_padding,
                     .scrollbar_width = s->scrollbar_width,
                     .sticky_scroll = s->sticky_scroll};
+    app->git.blame_gutter = s->git.blame_gutter;
     zen_apply_look(app); // less what zen mode hides
     if (s->show_wrap_guides) {
         memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
@@ -1184,6 +1203,8 @@ void app_drop_doc(App *app, OpenDoc *od) {
     if (od->multi) multi_release(app, od);
     git_doc_free(od);
     if (app->git.log_doc == od) app->git.log_doc = NULL;
+    git_doc_closing(app, od);
+    hosting_doc_closing(app, od);
     array_free(&od->conflicts);
     for (usize i = 0; i < app->docs.len; i++) {
         if (app->docs.items[i] == od) {
@@ -1220,6 +1241,7 @@ static void tab_free(App *app, Tab *t) {
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
+    merge_tab_free(app, t);
     free(t->view.runs);
     free(t->view.bands);
     editor_free(t->ed);
@@ -3096,6 +3118,9 @@ static void act_toggle_performance(App *app, int a, int b) {
 static void act_toggle_keystrokes(App *app, int a, int b) {
     keycast_toggle(app);
 }
+static void act_toggle_shortcut_hints(App *app, int a, int b) {
+    hints_toggle(app);
+}
 static void act_close_tab(App *app, int a, int b) {
     Pane *p = app->active_pane;
     if (p->tabs.len) app_close_tab(app, p, p->active, false);
@@ -3720,6 +3745,7 @@ static const Action k_actions[] = {
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
+    {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
     {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
@@ -3821,12 +3847,43 @@ static const Action k_actions[] = {
     {"git-log-show-commit", act_git, GIT_LOG_SHOW, 0},
     {"git-log-cherry-pick", act_git, GIT_LOG_CHERRY_PICK, 0},
     {"git-log-copy-hash", act_git, GIT_LOG_COPY_HASH, 0},
+    {"git-push-force", act_git, GIT_PUSH_FORCE, 0},
+    {"git-pull-rebase", act_git, GIT_PULL_BY_REBASE, 0},
+    {"git-pull-merge", act_git, GIT_PULL_BY_MERGE, 0},
+    {"git-generate-message", act_git, GIT_GENERATE_MESSAGE, 0},
+    {"git-show-line-commit", act_git, GIT_LINE_COMMIT, 0},
+    {"git-log-search", act_git, GIT_LOG_SEARCH, 0},
+    {"git-rebase-interactive", act_git, GIT_REBASE_INTERACTIVE, 0},
+    {"rebase-pick", act_git, GIT_REBASE_SET, REBASE_PICK},
+    {"rebase-reword", act_git, GIT_REBASE_SET, REBASE_REWORD},
+    {"rebase-edit", act_git, GIT_REBASE_SET, REBASE_EDIT},
+    {"rebase-squash", act_git, GIT_REBASE_SET, REBASE_SQUASH},
+    {"rebase-fixup", act_git, GIT_REBASE_SET, REBASE_FIXUP},
+    {"rebase-drop", act_git, GIT_REBASE_SET, REBASE_DROP},
+    {"rebase-move-up", act_git, GIT_REBASE_MOVE, -1},
+    {"rebase-move-down", act_git, GIT_REBASE_MOVE, 1},
+    {"rebase-start", act_git, GIT_REBASE_START, 0},
+    {"git-log-compare", act_git, GIT_LOG_COMPARE, 0},
+    {"git-line-history", act_git, GIT_LINE_HISTORY, 0},
+    {"git-merge-branch", act_git, GIT_MERGE_BRANCH, 0},
+    {"git-rebase-branch", act_git, GIT_REBASE_BRANCH, 0},
+    {"git-toggle-blame", act_git, GIT_TOGGLE_BLAME, 0},
     {"conflict-use-ours", act_conflict, CONFLICT_ACT_OURS, 0},
     {"conflict-use-theirs", act_conflict, CONFLICT_ACT_THEIRS, 0},
     {"conflict-use-both", act_conflict, CONFLICT_ACT_BOTH, 0},
     {"conflict-use-base", act_conflict, CONFLICT_ACT_BASE, 0},
     {"conflict-resolve-with-agent", act_conflict, CONFLICT_ACT_AGENT, 0},
     {"conflict-next", act_conflict, CONFLICT_ACT_NEXT, 0},
+    {"conflict-merge-editor", act_merge, MERGE_TOGGLE, 0},
+    {"merge-reset-result", act_merge, MERGE_RESET, 0},
+    {"hosting-pull-requests", act_hosting, HOSTING_PULLS, 0},
+    {"hosting-refresh", act_hosting, HOSTING_REFRESH, 0},
+    {"hosting-submit-review", act_hosting, HOSTING_SUBMIT, 0},
+    {"hosting-checks", act_hosting, HOSTING_CHECKS, 0},
+    {"hosting-rerun-check", act_hosting, HOSTING_RERUN, 0},
+    {"hosting-open-log-line", act_hosting, HOSTING_OPEN_LOG_LINE, 0},
+    {"hosting-pull-menu", act_hosting, HOSTING_MENU, 0},
+    {"hosting-comment", act_hosting, HOSTING_COMMENT, 0},
     {"conflict-previous", act_conflict, CONFLICT_ACT_PREVIOUS, 0},
     {"toggle-terminal", act_terminal, TERMINAL_TOGGLE, 0},
     {"new-terminal", act_terminal, TERMINAL_NEW, 0},
@@ -4092,6 +4149,19 @@ static const Action k_actions[] = {
     {"grid-next-field", act_grid, GRID_NEXT_FIELD, 0},
     {"review-open", act_review, REVIEW_OPEN, 0},
     {"review-compare", act_review, REVIEW_COMPARE, 0},
+    {"review-choose-branch", act_review, REVIEW_CHOOSE_NEWER, 0},
+    {"review-choose-base", act_review, REVIEW_CHOOSE_OLDER, 0},
+    {"review-layout-unified", act_review, REVIEW_LAYOUT_UNIFIED, 0},
+    {"review-layout-split", act_review, REVIEW_LAYOUT_SPLIT, 0},
+    {"review-toggle-layout", act_review, REVIEW_TOGGLE_LAYOUT, 0},
+    {"review-section-changes", act_review, REVIEW_SECTION, 0},
+    {"review-section-commits", act_review, REVIEW_SECTION, 1},
+    {"review-section-discussion", act_review, REVIEW_SECTION, 2},
+    {"review-filter-unreviewed", act_review, REVIEW_FILTER, 0},
+    {"review-filter-reviewed", act_review, REVIEW_FILTER, 1},
+    {"review-filter-all", act_review, REVIEW_FILTER, 2},
+    {"review-toggle-unchanged", act_review, REVIEW_TOGGLE_UNCHANGED, 0},
+    {"review-toggle-change-reviewed", act_review, REVIEW_TOGGLE_HUNK, 0},
     {"review-refresh", act_review, REVIEW_REFRESH, 0},
     {"review-next-file", act_review, REVIEW_NEXT_FILE, 0},
     {"review-previous-file", act_review, REVIEW_PREVIOUS_FILE, 0},
@@ -4108,6 +4178,15 @@ static const Action k_actions[] = {
     {"review-next-comment", act_review, REVIEW_NEXT_COMMENT, 0},
     {"review-export-comments", act_review, REVIEW_EXPORT_COMMENTS, 0},
     {"review-send-comments", act_review, REVIEW_SEND_COMMENTS, 0},
+    {"review-agent", act_review_agent, REVIEW_AGENT_OPEN, 0},
+    {"review-agent-review", act_review_agent, REVIEW_AGENT_REVIEW, 0},
+    {"review-agent-explain", act_review_agent, REVIEW_AGENT_EXPLAIN, 0},
+    {"review-explain", act_review_agent, REVIEW_AGENT_EXPLAIN_SELECTION, 0},
+    {"review-ask", act_review_agent, REVIEW_AGENT_ASK_SELECTION, 0},
+    {"review-agent-review-selection", act_review_agent, REVIEW_AGENT_REVIEW_SELECTION, 0},
+    {"review-accept-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 0},
+    {"review-discuss-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 1},
+    {"review-dismiss-proposal", act_review_agent, REVIEW_AGENT_PROPOSAL, 2},
     {"review-guide", act_review, REVIEW_GUIDE, 0},
     {"review-diff", act_review, REVIEW_DIFF, 0},
     {"review-regenerate-guide", act_review, REVIEW_REGENERATE_GUIDE, 0},
@@ -4124,6 +4203,7 @@ static const Action k_actions[] = {
     {"review-stage-file", act_review, REVIEW_STAGE_FILE, 0},
     {"review-revert-file", act_review, REVIEW_REVERT_FILE, 0},
     {"review-file-history", act_review, REVIEW_FILE_HISTORY, 0},
+    {"review-preview-file", act_review, REVIEW_PREVIEW_FILE, 0},
     {"review-comment-resolve", act_review, REVIEW_COMMENT_RESOLVE, 0},
     {"review-comment-reply", act_review, REVIEW_COMMENT_REPLY, 0},
     {"review-comment-delete", act_review, REVIEW_COMMENT_DELETE, 0},
@@ -4245,6 +4325,7 @@ bool app_run_action(App *app, const char *name) {
         app_add_folder(app, name + 22);
         return true;
     }
+    if (!strncmp(name, "review-proposal-", 16)) return review_agent_proposal_action(app, name);
     // "compare-files:OLD|NEW": two paths, which may not hold a "|".
     if (!strncmp(name, "compare-files:", 14)) {
         app->dirty = true;
@@ -4341,6 +4422,8 @@ static const char *focus_context(const App *app) {
         if (review_is(t)) return "review";
         if (compare_is(t)) return "compare";
         if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
+        if (t && t->kind == TAB_TEXT && git_is_rebase((App *)app, t->od)) return "git-rebase";
+        if (t && t->kind == TAB_TEXT && hosting_is_log((App *)app, t->od)) return "hosting-log";
         if (t && t->kind == TAB_TEXT && t->od->multi) return "excerpts";
         if (t && t->kind == TAB_TEXT && debug_is_console((App *)app, t->od)) return "debug-console";
         if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
@@ -4465,7 +4548,8 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     }
     // So is the debug console, a SQL file, a request file and the git log.
     if (!strcmp(context, "debug-console") || !strcmp(context, "console") ||
-        !strcmp(context, "http") || !strcmp(context, "git-log")) {
+        !strcmp(context, "http") || !strcmp(context, "git-log") || !strcmp(context, "git-rebase") ||
+        !strcmp(context, "hosting-log")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
     }
@@ -4783,6 +4867,8 @@ void app_tick(App *app) {
     git_tick(app);
     multi_tick(app);
     review_tick(app);
+    hosting_tick(app);
+    review_agent_tick(app);
     compare_tick(app);
     project_find_tick(app);
     assist_tick(app);
@@ -4957,6 +5043,8 @@ void app_shutdown_workspace(App *app) {
     assist_shutdown(app);
     menus_shutdown(app);
     git_shutdown(app);
+    hosting_shutdown(app);
+    review_agent_shutdown();
     images_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);

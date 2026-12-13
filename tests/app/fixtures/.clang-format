@@ -1,0 +1,4 @@
+# The fixtures are projects as a test finds them, some on purpose not formatted or not even
+# valid C: clang-format, and make format-check, leave them as they are.
+DisableFormat: true
+SortIncludes: Never

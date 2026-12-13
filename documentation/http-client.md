@@ -96,7 +96,8 @@ looked for in this order:
 | `{{$timestamp}}` | Seconds since 1970 |
 | `{{$randomInt}}`, `{{$random.integer}}` | A random integer from 0 to 999 |
 
-Braces that do not close are left as they are, so JSON with `{{` in it is safe.
+Braces that do not close, and braces with no name in them (`{{}}`), are left as they are, so JSON
+with `{{` in it is safe.
 
 ### Secrets
 

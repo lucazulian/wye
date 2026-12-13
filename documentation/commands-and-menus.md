@@ -42,6 +42,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
 | `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
+| `review-proposal-VERB:N` | What to do with proposal `N` of the agent's thread about the review open: `accept`, `summary`, `discuss`, `dismiss`, `restore`, `copy`. See [Review with the agent](review-agent.md) |
 | `review-open:BASE` | Reviews the changes against `BASE`: `head` (uncommitted changes), `index` (unstaged changes), `merge-base` (the default branch), a branch or commit (changes since the two diverged), `REF^!` (one commit), or `A..B` and `A...B`. See [Review](review.md) |
 | `compare-files:OLD|NEW` | Compares the file `OLD` with the file `NEW`, in a new tab. Paths are absolute, relative to the project folder or start with `~/`, and may not contain `|`. See [Compare](compare.md) |
 | `grid-export:FORMAT:PATH` | Exports the active grid to `PATH`, in `csv`, `tsv`, `json`, `sql`, `md` or `html`. An existing file is not replaced. See [Data sources](data-sources.md) |
@@ -241,6 +242,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
 | Toggle Keystrokes | `toggle-keystrokes` | `ctrl-alt-cmd-k` |
+| Shortcut Hints | `toggle-shortcut-hints` | `ctrl-cmd-/` |
 | Performance | `toggle-performance` |  |
 | Telemetry | `toggle-telemetry` |  |
 | Terminal Panel | `toggle-terminal` | `` ctrl-` `` |
@@ -295,6 +297,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Show Change | `git-show-change` | `cmd-'` |
 | Next Change | `git-next-change` | `f7` |
 | Previous Change | `git-previous-change` | `shift-f7` |
+| Merge Editor | `conflict-merge-editor` |  |
+| Reset Result to Conflicts | `merge-reset-result` |  |
 | Next Conflict | `conflict-next` |  |
 | Previous Conflict | `conflict-previous` |  |
 | Use Ours | `conflict-use-ours` |  |
@@ -306,28 +310,61 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Continue Merge or Rebase | `git-continue` |  |
 | Abort Merge or Rebase… | `git-abort` |  |
 | Stage All | `git-stage-all` | `cmd-y` |
+| Write Commit Message | `git-generate-message` |  |
 | Commit | `git-commit` | `cmd-enter` |
 | Amend Last Commit | `git-amend` |  |
 | Switch Branch… | `git-switch-branch` |  |
+| Merge Branch… | `git-merge-branch` |  |
+| Rebase onto Branch… | `git-rebase-branch` |  |
+| Interactive Rebase… | `git-rebase-interactive` |  |
+| Start Rebase | `rebase-start` | `cmd-enter` (in the rebase list) |
 | Stash Changes | `git-stash` |  |
 | Pop Stash… | `git-stash-pop` |  |
 | Apply Stash… | `git-stash-apply` |  |
 | Drop Stash… | `git-stash-drop` |  |
+| Show Blame Column | `git-toggle-blame` |  |
+| Show Commit of Line | `git-show-line-commit` |  |
 | Log | `git-log` |  |
 | Show Commit | `git-log-show-commit` | `enter` (in the log) |
 | Cherry-Pick Commit | `git-log-cherry-pick` |  |
 | Copy Commit Hash | `git-log-copy-hash` |  |
+| Search Log… | `git-log-search` |  |
+| Compare Selected Commits | `git-log-compare` |  |
+| History of Selected Lines | `git-line-history` |  |
+| Pull Requests… | `hosting-pull-requests` |  |
+| Submit Review… | `hosting-submit-review` |  |
+| Comment on Pull Request… | `hosting-comment` |  |
+| Refresh Pull Request | `hosting-refresh` |  |
+| Checks… | `hosting-checks` |  |
+| Open File of Log Line | `hosting-open-log-line` |  |
+| Run Check Again… | `hosting-rerun-check` |  |
 | Review Changes | `git-project-diff` | `ctrl-shift-d` |
 | Review Against Default Branch | `review-open:merge-base` |  |
 | Review Against… | `review-open` |  |
-| Compare Branches… | `review-compare` |  |
+| Compare Branches | `review-compare` |  |
+| Review Another Branch… | `review-choose-branch` |  |
+| Compare with Another Branch… | `review-choose-base` |  |
+| Review: Changes | `review-section-changes` |  |
+| Review: Commits | `review-section-commits` |  |
+| Review: Discussion | `review-section-discussion` |  |
+| Review: Unreviewed Changes | `review-filter-unreviewed` |  |
+| Review: Reviewed Changes | `review-filter-reviewed` |  |
+| Review: All Changes | `review-filter-all` |  |
+| Review: Show Unchanged Lines | `review-toggle-unchanged` |  |
 | Review Guide | `review-guide` |  |
+| Review Side by Side | `review-toggle-layout` |  |
 | Next Unreviewed File | `review-next-unreviewed` |  |
 | Export Review Comments | `review-export-comments` |  |
 | Send Review Comments to Agent | `review-send-comments` |  |
+| Talk with Agent About Review | `review-agent` |  |
+| Ask Agent for a Review | `review-agent-review` |  |
+| Ask Agent to Explain the Change | `review-agent-explain` |  |
 | Fetch | `git-fetch` |  |
 | Pull | `git-pull` |  |
+| Pull with Rebase | `git-pull-rebase` |  |
+| Pull with Merge | `git-pull-merge` |  |
 | Push | `git-push` |  |
+| Force Push… | `git-push-force` |  |
 
 ### Run
 
@@ -379,6 +416,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
 | Undo Agent Change | `agent-undo-change` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
+| Talk About Review | `review-agent` |  |
+| Ask for a Review | `review-agent-review` |  |
+| Explain the Change | `review-agent-explain` |  |
 | Review Agent Changes | `agent-review-changes` |  |
 | Accept All Changes | `agent-accept-all` |  |
 | Reject All Changes | `agent-reject-all` |  |
@@ -477,10 +517,12 @@ commands are about what was clicked.
 | A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
 | A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
-| The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, then the menu of a text file |
+| The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, Compare Selected Commits, Search Log…, Rebase Interactively from Here, then the menu of a text file |
+| The list of an interactive rebase | Pick, Reword, Edit, Squash into Previous, Fixup into Previous, Drop; Move Up, Move Down; Start Rebase, then the menu of a text file |
+| The log of a check | Open File of Log Line, Run Check Again…, Checks…, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
-| A review | Comment on These Lines, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Show What Is Folded Here, Mark Step Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Stage File, Revert File…; Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
+| A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark Change Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unreviewed Changes, Reviewed Changes, All Changes, Show or Hide Unchanged Lines, Commits, Discussion, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
@@ -521,20 +563,20 @@ is where the action is in the menu bar, when it is there.
 | `agent-add-tree-file` |  |  | Adds the file selected in the file tree to the agent thread |
 | `agent-choose-model` |  |  | Chooses the agent's model |
 | `agent-close-thread` |  | Agent > Close Thread | Closes the current agent thread; it is kept and can be opened again |
+| `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
+| `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |
+| `agent-copy-thread` |  |  | Copies the whole agent thread as Markdown |
 | `agent-delete-thread` |  | Agent > Delete Thread… | Deletes the current agent thread, after asking |
+| `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
+| `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
 | `agent-new-thread` |  | Agent > New Thread | Starts a new agent thread |
 | `agent-new-worktree-thread` |  | Agent > New Thread in Worktree… | Starts an agent thread in a git worktree of its own (asks its name) |
 | `agent-next-attention` | `alt-cmd-a` | Agent > Next Thread Needing You | Shows the next agent thread that asks, failed or finished |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
 | `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
-| `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
-| `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
-| `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
-| `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |
-| `agent-copy-thread` |  |  | Copies the whole agent thread as Markdown |
-| `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
-| `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
+| `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
+| `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
 | `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |
 | `agent-queue-remove` |  |  | Takes the last queued message out of the agent's queue |
@@ -570,6 +612,32 @@ is where the action is in the menu bar, when it is there.
 | `collab-share-project` |  | File > Share Project… | Shares the project through the relay |
 | `collab-toggle-read-only` |  |  | Lets guests edit, or not |
 | `command-palette` | `cmd-shift-p` | Go > Command Palette… | Opens the command palette |
+| `complete` | `ctrl-space` |  | Asks for completions at the cursor |
+| `completion-accept` | `tab` |  | Accepts the selected completion |
+| `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
+| `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
+| `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
+| `compare-files` |  | File > Compare > Compare Files… | Asks for two files and compares them (see [Compare](compare.md)) |
+| `compare-with-file` |  | File > Compare > Compare Active File with… | Asks for a file and compares it with the active file |
+| `compare-with-saved` |  | File > Compare > Compare with Saved | Compares the active file with its version on disk |
+| `compare-with-clipboard` |  | File > Compare > Compare with Clipboard | Compares the text on the clipboard with the active file |
+| `compare-select` |  | File > Compare > Select for Compare | Remembers the active file, or the file selected in the tree, for Compare with Selected |
+| `compare-with-selected` |  | File > Compare > Compare with Selected | Compares the remembered file with the active file, or the file selected in the tree |
+| `compare-selected-files` |  |  | Compares the two files selected in the file tree (its menu) |
+| `compare-next-change` | `f7` (in a comparison) | File > Compare > Next Change | Goes to the next change of a comparison |
+| `compare-previous-change` | `shift-f7` (in a comparison) | File > Compare > Previous Change | Goes to the previous change |
+| `compare-toggle-layout` |  | File > Compare > Split or Unified | Switches a comparison between unified and split |
+| `compare-toggle-whitespace` |  | File > Compare > Ignore Whitespace | Compares with blanks ignored, or not |
+| `compare-swap` |  | File > Compare > Swap Sides | Swaps the old and the new side |
+| `compare-show-all` |  | File > Compare > Show All Lines | Shows every line, or folds the unchanged ones again |
+| `compare-copy-patch` |  | File > Compare > Copy as Patch | Puts the changes on the clipboard as a unified diff |
+| `compare-open-file` | `alt-enter` (in a comparison) | File > Compare > Open File | Opens the new side's file in an editor tab |
+| `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
+| `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
+| `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
+| `compose-up` |  | Containers > Compose Up | Brings the chosen Compose project up |
+| `configure-snippets` |  | Wye > Settings > Configure Snippets | Opens your snippets file of the file's language (`snippets/<language>.json`), made if missing. See [Snippets](snippets.md) |
+| `conflict-merge-editor` |  | Git > Merge Editor | Shows the two sides of a file in conflict beside it, or hides them |
 | `conflict-next` |  | Git > Next Conflict | Goes to the next merge conflict of the file |
 | `conflict-previous` |  | Git > Previous Conflict | Goes to the previous merge conflict of the file |
 | `conflict-resolve-with-agent` |  | Git > Resolve Conflict with Agent | Asks a new agent thread to resolve the conflict at the cursor |
@@ -577,16 +645,6 @@ is where the action is in the menu bar, when it is there.
 | `conflict-use-both` |  | Git > Use Both | Keeps both sides of the conflict at the cursor, ours first |
 | `conflict-use-ours` |  | Git > Use Ours | Keeps our side of the conflict at the cursor |
 | `conflict-use-theirs` |  | Git > Use Theirs | Keeps their side of the conflict at the cursor |
-| `complete` | `ctrl-space` |  | Asks for completions at the cursor |
-| `completion-accept` | `tab` |  | Accepts the selected completion |
-| `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
-| `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
-| `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
-| `configure-snippets` |  | Wye > Settings > Configure Snippets | Opens your snippets file of the file's language (`snippets/<language>.json`), made if missing. See [Snippets](snippets.md) |
-| `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
-| `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
-| `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
-| `compose-up` |  | Containers > Compose Up | Brings the chosen Compose project up |
 | `container-config` |  | Containers > Detail > Config | Shows the detail's Config view |
 | `container-copy-id` |  | Containers > Copy ID | Copies the container's id |
 | `container-copy-name` |  | Containers > Copy Name | Copies the container's name |
@@ -659,9 +717,9 @@ is where the action is in the menu bar, when it is there.
 | `db-show-ddl` |  | Database > Show DDL | Shows the definition (DDL) of the selected object |
 | `db-stop` | `cmd-.` | Database > Stop | Stops the running statement |
 | `debug-add-watch` |  | Run > Add Watch… | Adds a watch expression |
+| `debug-at-cursor` | `alt-f5` | Run > Debug at Cursor | Debugs the test or program of the cursor's line, with its ▶'s debug configuration |
 | `debug-clear-breakpoints` |  | Run > Clear All Breakpoints | Removes every breakpoint |
 | `debug-console` |  |  | Opens the debugger's console |
-| `debug-at-cursor` | `alt-f5` | Run > Debug at Cursor | Debugs the test or program of the cursor's line, with its ▶'s debug configuration |
 | `debug-continue` |  | Run > Continue | Continues the paused program |
 | `debug-edit-configurations` |  | Run > Edit Debug Configurations | Opens the project's debug configurations |
 | `debug-evaluate` | `enter` |  | Evaluates the console's line |
@@ -723,12 +781,17 @@ is where the action is in the menu bar, when it is there.
 | `git-continue` |  | Git > Continue Merge or Rebase | Continues the merge, rebase, cherry-pick or revert under way, in a terminal |
 | `git-fetch` |  | Git > Fetch | Fetches from the remote |
 | `git-file-history` |  |  | Shows the history of the file |
+| `git-generate-message` |  | Git > Write Commit Message | Asks the model for a commit message from the staged changes (`git.commit_message_ai`) |
 | `git-ignore-file` |  |  | Adds the file to `.gitignore` |
+| `git-line-history` |  | Git > History of Selected Lines | Runs `git log -L` on the selected lines in a terminal |
 | `git-log` |  | Git > Log | Opens the history with its graph |
 | `git-log-cherry-pick` |  | Git > Cherry-Pick Commit | Cherry-picks the commit of the log's line |
+| `git-log-compare` |  | Git > Compare Selected Commits | Reviews the commits between the two ends of the selection in the log |
 | `git-log-copy-hash` |  | Git > Copy Commit Hash | Copies the hash of the commit of the log's line |
+| `git-log-search` |  | Git > Search Log… | Filters the log by words of a message, `author:`, `path:` or `code:` |
 | `git-log-show-commit` | `enter` (in the log) | Git > Show Commit | Reviews the commit of the log's line |
 | `git-mark-resolved` |  | Git > Mark Resolved | Stages the file once no merge conflict is left in it |
+| `git-merge-branch` |  | Git > Merge Branch… | Merges a chosen branch into the one checked out |
 | `git-next-change` | `f7` | Git > Next Change | Goes to the next changed block of the file |
 | `git-next-file` | `down` |  | Selects the next file of the Git panel |
 | `git-open-file-diff` | `enter` |  | Opens the diff of the selected file |
@@ -737,10 +800,16 @@ is where the action is in the menu bar, when it is there.
 | `git-previous-file` | `up` |  | Selects the previous file of the Git panel |
 | `git-project-diff` | `ctrl-shift-d` (macOS), `alt-cmd-d` (not macOS) | View > Review Changes | Opens the review of the working tree's changes |
 | `git-pull` |  | Git > Pull | Pulls from the remote |
+| `git-pull-merge` |  | Git > Pull with Merge | Pulls with `--no-rebase`, whatever `git.pull` says |
+| `git-pull-rebase` |  | Git > Pull with Rebase | Pulls with `--rebase`, whatever `git.pull` says |
 | `git-push` |  | Git > Push | Pushes to the remote |
+| `git-push-force` |  | Git > Force Push… | Asks, then pushes with `--force-with-lease` |
+| `git-rebase-branch` |  | Git > Rebase onto Branch… | Rebases the branch checked out onto a chosen branch |
+| `git-rebase-interactive` |  | Git > Interactive Rebase… | Lists the commits from a chosen one, to reorder, squash, drop or reword |
 | `git-restore-file` |  |  | Discards the changes of the selected file |
 | `git-revert-hunk` | `alt-cmd-z` | Git > Revert Change | Discards the changed block at the cursor |
 | `git-show-change` | `cmd-'` | Git > Show Change | Shows the old text of the changed block |
+| `git-show-line-commit` |  | Git > Show Commit of Line | Shows the commit that last changed the cursor's line |
 | `git-stage-all` | `cmd-y` | Git > Stage All | Stages every change |
 | `git-stage-hunk` | `cmd-y` | Git > Stage Change | Stages the changed block at the cursor |
 | `git-stage-lines` |  | Git > Stage Selected Lines | Stages the changed lines of the selection |
@@ -749,6 +818,7 @@ is where the action is in the menu bar, when it is there.
 | `git-stash-drop` |  | Git > Drop Stash… | Drops a stash (asks which, then asks again) |
 | `git-stash-pop` |  | Git > Pop Stash… | Applies a stash and drops it (asks which) |
 | `git-switch-branch` |  | Git > Switch Branch… | Switches to another branch (asks which), creates one, or applies a stash |
+| `git-toggle-blame` |  | Git > Show Blame Column | Shows or hides the blame column beside the line numbers |
 | `git-toggle-staged` | `space` |  | Stages or unstages the selected file |
 | `git-unstage-all` | `cmd-shift-y` |  | Unstages every change |
 | `git-unstage-hunk` | `cmd-shift-y` | Git > Unstage Change | Unstages the changed block at the cursor |
@@ -793,6 +863,14 @@ is where the action is in the menu bar, when it is there.
 | `grid-submit-changes` | `cmd-enter` | Database > Submit Changes… | Shows the UPDATE statements of the changed cells, then runs them once confirmed |
 | `grid-up` | `up` |  | Moves up a row |
 | `grid-view-value` | `enter` |  | Shows the whole value of the cell |
+| `hosting-checks` |  | Git > Checks… | Lists the checks of the pull request under review, or of HEAD |
+| `hosting-comment` |  | Git > Comment on Pull Request… | Asks for a comment and adds it to the conversation of the pull request under review |
+| `hosting-open-log-line` | `enter` (in a check's log) | Git > Open File of Log Line | Opens the file the line of a check's log names, at its line |
+| `hosting-pull-menu` |  |  | What can be done with the pull request under review: Refresh, Copy GitHub link, Open on GitHub, Checks… |
+| `hosting-pull-requests` |  | Git > Pull Requests… | Lists the open pull requests; Enter opens one in the review. Without a token, says how to sign in with `gh` |
+| `hosting-refresh` |  | Git > Refresh Pull Request | Asks the service again for the viewed files, threads and checks |
+| `hosting-rerun-check` |  | Git > Run Check Again… | In a check's log: asks, then runs the check again |
+| `hosting-submit-review` |  | Git > Submit Review… | Sends the review of the pull request: comment, approve or request changes |
 | `hover` | `cmd-i` |  | Shows information about the symbol |
 | `http-cancel-request` | `cmd-.` | Run > Stop HTTP Request | Stops the HTTP request on its way |
 | `http-choose-environment` |  | Run > HTTP Environment… | Chooses the environment of `http-client.env.json` for the session |
@@ -817,6 +895,7 @@ is where the action is in the menu bar, when it is there.
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
 | `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
 | `menu-previous` | `up`, `ctrl-p` |  | Selects the previous item of the context menu |
+| `merge-reset-result` |  | Git > Reset Result to Conflicts | Puts the conflict markers back in the file of the merge editor |
 | `move-document-end` | `cmd-down` |  | Moves to the end of the file |
 | `move-document-start` | `cmd-up` |  | Moves to the start of the file |
 | `move-down` | `down` |  | Moves down a line |
@@ -892,6 +971,15 @@ is where the action is in the menu bar, when it is there.
 | `project-find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word project search |
 | `project-search` | `enter` |  | Runs the project search |
 | `quit` | `cmd-q` | Wye > Quit Wye | Quits Wye (asks about unsaved files) |
+| `rebase-drop` | `d` (in the rebase list) |  | Leaves the commit out |
+| `rebase-edit` | `e` (in the rebase list) |  | Stops at the commit to change it |
+| `rebase-fixup` | `f` (in the rebase list) |  | Melds the commit into the one above, keeping its message |
+| `rebase-move-down` | `alt-down` (in the rebase list) |  | Moves the commit of the line down |
+| `rebase-move-up` | `alt-up` (in the rebase list) |  | Moves the commit of the line up |
+| `rebase-pick` | `p` (in the rebase list) |  | Keeps the commit of the line |
+| `rebase-reword` | `r` (in the rebase list) |  | Keeps the commit and asks for a new message |
+| `rebase-squash` | `s` (in the rebase list) |  | Melds the commit into the one above, with both messages |
+| `rebase-start` | `cmd-enter` (in the rebase list) | Git > Start Rebase | Rebases as the list says |
 | `redo` | `cmd-shift-z` | Edit > Redo | Redoes |
 | `reload-extensions` |  | Wye > Extensions > Reload Extensions | Reloads the installed extensions |
 | `remove-extension` | `cmd-backspace` |  | Removes the selected extension |
@@ -905,17 +993,38 @@ is where the action is in the menu bar, when it is there.
 | `reveal-in-file-manager` |  |  | Shows the file in Finder or the file manager |
 | `reveal-in-file-tree` |  |  | Selects the file in the file tree |
 | `reverse-lines` |  | Edit > Lines > Reverse Lines | Reverses the order of the selected lines |
+| `review-choose-base` |  | Git > Compare with Another Branch… | Changes what the review compares with, keeping the branch |
+| `review-choose-branch` |  | Git > Review Another Branch… | Changes the branch reviewed, keeping what it is compared with |
+| `review-accept-proposal` |  | review context menu: Accept Proposal | Makes the agent's proposal the cursor is on a comment |
+| `review-agent` |  | Git > Talk with Agent About Review, Agent > Talk About Review | Opens the agent's thread about the review open, made when there is none |
+| `review-agent-explain` |  | Git > Ask Agent to Explain the Change, Agent > Explain the Change | Asks the agent to explain the change, file by file |
+| `review-agent-review` |  | Git > Ask Agent for a Review, Agent > Ask for a Review | Asks the agent for a review: comments proposed on their lines and a summary |
+| `review-agent-review-selection` |  | review context menu: Review with Agent | Asks the agent to review the lines selected in the review, a file, or the whole change |
+| `review-ask` | `alt-cmd-q` | review context menu: Ask Agent About This | Attaches the lines selected in the review to the agent's next message |
 | `review-collapse-all` |  |  | Folds every file of the review |
 | `review-comment` | `alt-cmd-m` |  | Comments on the selected lines |
 | `review-comment-cancel` | `escape` |  | Drops the comment being written |
+| `review-comment-delete` |  |  | Deletes the review comment the cursor is on |
+| `review-comment-reply` |  |  | Starts a reply to the review comment the cursor is on |
+| `review-comment-resolve` |  |  | Resolves the review comment the cursor is on, or opens it again |
 | `review-comment-save` | `cmd-enter` |  | Saves the comment being written |
+| `review-compare` |  | Git > Compare Branches | Reviews one branch against another (asks for both) |
 | `review-copy-path` |  |  | Copies the path of the file under the cursor |
+| `review-discuss-proposal` |  | review context menu: Discuss Proposal | Attaches the agent's proposal the cursor is on to the next message |
+| `review-dismiss-proposal` |  | review context menu: Dismiss Proposal | Takes away the agent's proposal the cursor is on |
 | `review-diff` |  |  | Shows the review as a diff |
 | `review-expand-all` |  |  | Unfolds every file of the review |
+| `review-explain` | `alt-cmd-e` | review context menu: Explain with Agent | Asks the agent to explain the lines selected in the review, a file, or the whole change |
 | `review-export-comments` |  | Git > Export Review Comments | Exports the review's comments |
 | `review-file-history` |  |  | Shows the history of the file under the cursor |
+| `review-preview-file` |  |  | Shows the file under the cursor rendered (Markdown, a picture, an SVG, a PDF), on the side the cursor is on |
+| `review-filter-all` |  | Git > Review: All Changes | Shows every change of the review |
+| `review-filter-reviewed` |  | Git > Review: Reviewed Changes | Shows the changes marked as reviewed |
+| `review-filter-unreviewed` |  | Git > Review: Unreviewed Changes | Shows the changes not reviewed yet |
 | `review-focus-files` |  |  | Moves the keyboard to the filter of the file list |
 | `review-guide` |  | Git > Review Guide | Shows the review as a guide, in steps |
+| `review-layout-split` |  |  | Shows the review with the older side at the left |
+| `review-layout-unified` |  |  | Shows the review as one column |
 | `review-list-down` | `down`, `j` |  | Selects the next file of the list |
 | `review-list-leave` | `escape` |  | Clears the filter, or leaves the file list |
 | `review-list-open` | `enter`, `down` |  | Opens the selected file of the list |
@@ -925,25 +1034,6 @@ is where the action is in the menu bar, when it is there.
 | `review-next-file` | `alt-down` |  | Goes to the next file of the review |
 | `review-next-step` |  |  | Goes to the next step of the guide |
 | `review-next-unreviewed` |  | Git > Next Unreviewed File | Goes to the next file not yet marked reviewed |
-| `review-comment-delete` |  |  | Deletes the review comment the cursor is on |
-| `review-comment-reply` |  |  | Starts a reply to the review comment the cursor is on |
-| `review-comment-resolve` |  |  | Resolves the review comment the cursor is on, or opens it again |
-| `review-compare` |  | Git > Compare Branches… | Reviews one branch against another (asks for both) |
-| `compare-files` |  | File > Compare > Compare Files… | Asks for two files and compares them (see [Compare](compare.md)) |
-| `compare-with-file` |  | File > Compare > Compare Active File with… | Asks for a file and compares it with the active file |
-| `compare-with-saved` |  | File > Compare > Compare with Saved | Compares the active file with its version on disk |
-| `compare-with-clipboard` |  | File > Compare > Compare with Clipboard | Compares the text on the clipboard with the active file |
-| `compare-select` |  | File > Compare > Select for Compare | Remembers the active file, or the file selected in the tree, for Compare with Selected |
-| `compare-with-selected` |  | File > Compare > Compare with Selected | Compares the remembered file with the active file, or the file selected in the tree |
-| `compare-selected-files` |  |  | Compares the two files selected in the file tree (its menu) |
-| `compare-next-change` | `f7` (in a comparison) | File > Compare > Next Change | Goes to the next change of a comparison |
-| `compare-previous-change` | `shift-f7` (in a comparison) | File > Compare > Previous Change | Goes to the previous change |
-| `compare-toggle-layout` |  | File > Compare > Split or Unified | Switches a comparison between unified and split |
-| `compare-toggle-whitespace` |  | File > Compare > Ignore Whitespace | Compares with blanks ignored, or not |
-| `compare-swap` |  | File > Compare > Swap Sides | Swaps the old and the new side |
-| `compare-show-all` |  | File > Compare > Show All Lines | Shows every line, or folds the unchanged ones again |
-| `compare-copy-patch` |  | File > Compare > Copy as Patch | Puts the changes on the clipboard as a unified diff |
-| `compare-open-file` | `alt-enter` (in a comparison) | File > Compare > Open File | Opens the new side's file in an editor tab |
 | `review-open` |  | Git > Review Against… | Reviews the changes against a base (asks which) |
 | `review-open-file` | `alt-enter` |  | Opens the file under the cursor |
 | `review-previous-change` | `shift-f7` |  | Goes to the previous change of the review |
@@ -953,10 +1043,16 @@ is where the action is in the menu bar, when it is there.
 | `review-regenerate-guide` |  |  | Writes the guide again |
 | `review-revert-file` |  |  | Discards the changes of the file under the cursor (asks first) |
 | `review-send-comments` |  | Git > Send Review Comments to Agent | Sends the review's comments to the agent |
+| `review-show-hidden` |  |  | Shows the unchanged lines or the resolved comments folded where the cursor is |
 | `review-stage-file` |  |  | Stages the file under the cursor |
 | `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
-| `review-show-hidden` |  |  | Shows the unchanged lines or the resolved comments folded where the cursor is |
 | `review-toggle-files` |  |  | Shows or hides the list of files |
+| `review-section-changes` |  | Git > Review: Changes | Shows the changes of the review |
+| `review-section-commits` |  | Git > Review: Commits | Lists the commits of the review; Enter shows one alone |
+| `review-section-discussion` |  | Git > Review: Discussion | Lists the comments of the review, open or resolved |
+| `review-toggle-change-reviewed` |  |  | Marks the change the cursor is in reviewed, or not |
+| `review-toggle-layout` |  | Git > Review Side by Side | Switches between the unified and the split layout |
+| `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `review-toggle-reviewed` | `space` |  | Marks the file reviewed, or not |
 | `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
 | `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |
@@ -1005,16 +1101,16 @@ is where the action is in the menu bar, when it is there.
 | `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
 | `telemetry-export` |  | The telemetry panel's Export button | Writes everything measured to a JSON file and opens it |
 | `telemetry-reports` |  |  | Opens the telemetry panel on its Reports page |
-| `test-results` |  | Run > Test Results… | Lists the results of the last test run, failures first |
-| `test-run-again` |  | Run > Run Last Tests Again | Runs the last test run again |
-| `test-run-failed` |  | Run > Run Failed Tests Again | Runs again only the tests that failed |
-| `test-show-failures` |  | Run > Show Test Failures | Opens the failures of the last run as excerpts |
 | `terminal-clear` | `cmd-k` (macOS), `ctrl-shift-k` (not macOS) |  | Clears the terminal |
 | `terminal-copy` | `cmd-c` (macOS), `ctrl-shift-c` (not macOS) |  | Copies the terminal's selection |
 | `terminal-page-down` | `shift-pagedown` |  | Scrolls the terminal down a page |
 | `terminal-page-up` | `shift-pageup` |  | Scrolls the terminal up a page |
 | `terminal-paste` | `cmd-v` (macOS), `ctrl-shift-v` (not macOS) |  | Pastes into the terminal |
 | `terminal-rename` |  |  | Renames the terminal tab |
+| `test-results` |  | Run > Test Results… | Lists the results of the last test run, failures first |
+| `test-run-again` |  | Run > Run Last Tests Again | Runs the last test run again |
+| `test-run-failed` |  | Run > Run Failed Tests Again | Runs again only the tests that failed |
+| `test-show-failures` |  | Run > Show Test Failures | Opens the failures of the last run as excerpts |
 | `toggle-block-comment` | `alt-cmd-/` | Edit > Toggle Block Comment | Comments or uncomments the selection as a block |
 | `toggle-comment` | `cmd-/` | Edit > Toggle Comment | Comments or uncomments the lines |
 | `toggle-extension` |  | Wye > Extensions > Turn Extension Off or On | Turns the selected extension off, or on again |
@@ -1024,10 +1120,11 @@ is where the action is in the menu bar, when it is there.
 | `toggle-inlay-hints` |  | View > Toggle Inlay Hints | Shows or hides inlay hints |
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
+| `toggle-shortcut-hints` | `ctrl-cmd-/` | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
+| `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-spell-check` |  | Edit > Spelling > Check Spelling | Turns spell checking on or off for this run |
 | `toggle-telemetry` |  | View > Telemetry | Shows or hides the telemetry panel |
-| `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |
 | `toggle-wrap` | `alt-z` | View > Toggle Soft Wrap | Turns soft wrap on or off |
 | `toggle-zen-mode` | `ctrl-cmd-z` (`alt-shift-cmd-z` outside macOS) | View > Zen Mode, status bar button | Turns zen mode on or off: the text alone, in a column in the middle |

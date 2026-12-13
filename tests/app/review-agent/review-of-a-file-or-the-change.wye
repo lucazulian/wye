@@ -1,0 +1,30 @@
+# Review with Agent asks for a review of what the cursor is on: the lines selected, the whole file
+# on its header, the whole change elsewhere.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+click text 6:1
+action review-agent-review-selection
+expect agent.last Reviewed: a.txt:3\n\n<wye-comment path="a.txt" line="3">\nSay why.\n</wye-comment>
+expect-match agent.transcript Review a\.txt:3
+# On the file's header: the file.
+key cmd-up
+action review-agent-review-selection
+expect-match agent.last ^Reviewed: a\.txt \(the whole file's changes\)
+quit

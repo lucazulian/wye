@@ -118,7 +118,24 @@ typedef struct ReviewSettings {
     bool file_list;         // the list of files beside the diff
     bool comments;
     bool guide; // the steps of the guide are written by the model of "ai"; else by folder
+    bool split; // "layout": "split": old lines on the left, new on the right; else "unified"
 } ReviewSettings;
+
+typedef enum GitPull { GIT_PULL_FF_ONLY, GIT_PULL_REBASE, GIT_PULL_MERGE } GitPull;
+typedef enum GitHosting { GIT_HOSTING_NONE, GIT_HOSTING_GITHUB } GitHosting;
+
+// The rest of "git", beside "git_gutter": commits, pulling, and the service that hosts the
+// repository's pull requests.
+typedef struct GitSettings {
+    bool blame_gutter;      // who last changed each line, beside the line numbers
+    bool commit_message_ai; // Git > Write Commit Message asks the model of "ai"
+    bool sign_off;          // commits get a Signed-off-by line (git commit --signoff)
+    u8 pull;                // GitPull
+    u8 hosting;             // GitHosting, "github" unless set: nothing is asked with "none"
+    // Where the service's API is, for an installation of one's own; empty for the service's
+    // own address. https, or http to this machine alone.
+    char hosting_api[256];
+} GitSettings;
 
 // "compare": how two files are shown side by side or one under the other (compare-files).
 typedef enum CompareLayout {
@@ -319,6 +336,7 @@ typedef struct Settings {
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     ReviewSettings review;
+    GitSettings git;
     CompareSettings compare;
     TelemetrySettings telemetry;
     ContainersSettings containers;

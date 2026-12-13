@@ -1,0 +1,17 @@
+# A picture is previewed from git when the working tree no longer has it: the older side is
+# copied out and shown as a picture, not as text.
+project pictures
+git
+open notes.txt
+---
+disk-delete pic.png
+action git-project-diff
+expect review.files D pic.png +0 -0
+action review-preview-file
+expect tab pic.png
+expect tab.kind image
+expect preview 13 x 9   0.2 KB   100%
+expect exists pic.png false
+# The copy is under the data folder: the project is left as it was.
+expect git "status --short" D pic.png
+quit

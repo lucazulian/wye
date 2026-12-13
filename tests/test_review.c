@@ -38,6 +38,75 @@ TEST(review_base_specs) {
     CHECK(!review_base_parse(S("a..-b"), &b));
     CHECK(!review_base_parse(S(""), &b));
     CHECK(!review_base_parse(S("..b"), &b));
+    // A dot at either end of a ref would join the dots of a range.
+    CHECK(!review_base_parse(S("."), &b));
+    CHECK(!review_base_parse(S("a...."), &b));
+    CHECK(!review_base_parse(S(".a..b"), &b));
+    CHECK(!review_base_compose(S("."), S("a"), true, &b));
+    CHECK(!review_base_compose(S("b"), S("a."), false, &b));
+    // One commit is not a side of two.
+    CHECK(!review_base_compose(S("b^!"), S("a"), false, &b));
+    CHECK(!review_base_compose(S("b"), S("a^!"), false, &b));
+}
+
+TEST(review_base_sides_changed_one_at_a_time) {
+    ReviewBase b;
+    char newer[200], older[200], spec[256];
+    // The working tree against a branch: the newer side is empty.
+    CHECK(review_base_parse(S("main"), &b));
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    CHECK_STR(str_from_cstr(newer), S(""));
+    CHECK_STR(str_from_cstr(older), S("main"));
+    // Another base for the working tree.
+    CHECK(review_base_compose(S(""), S("develop"), false, &b) && b.kind == REVIEW_MERGE_BASE);
+    CHECK_STR(str_from_cstr(b.a), S("develop"));
+    CHECK(review_base_compose(S(""), S("head"), false, &b) && b.kind == REVIEW_HEAD);
+    CHECK(review_base_compose(S(""), S("index"), false, &b) && b.kind == REVIEW_INDEX);
+    // Another branch reviewed: what it did since it parted from the base.
+    CHECK(review_base_compose(S("topic"), S("main"), false, &b));
+    review_base_spec(&b, spec, sizeof spec);
+    CHECK_STR(str_from_cstr(spec), S("main...topic"));
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    CHECK_STR(str_from_cstr(newer), S("topic"));
+    CHECK_STR(str_from_cstr(older), S("main"));
+    CHECK(review_base_compose(S("topic"), S("main"), true, &b));
+    review_base_spec(&b, spec, sizeof spec);
+    CHECK_STR(str_from_cstr(spec), S("main..topic"));
+    // Blanks around a side, as a picker's text may have them, are not part of the name.
+    CHECK(review_base_compose(S(" topic\n"), S("\tmain "), false, &b));
+    review_base_spec(&b, spec, sizeof spec);
+    CHECK_STR(str_from_cstr(spec), S("main...topic"));
+    CHECK(review_base_compose(S("  "), S(" develop "), false, &b) && b.kind == REVIEW_MERGE_BASE);
+    CHECK_STR(str_from_cstr(b.a), S("develop"));
+    // One commit: it is the newer side, and its parent the older, which has no name of its own.
+    CHECK(review_base_parse(S("abc1234^!"), &b));
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    CHECK_STR(str_from_cstr(newer), S("abc1234"));
+    CHECK_STR(str_from_cstr(older), S(""));
+    // The last commit and the index are no base for a branch that is not checked out: HEAD is.
+    CHECK(review_base_compose(S("topic"), S("head"), false, &b));
+    review_base_spec(&b, spec, sizeof spec);
+    CHECK_STR(str_from_cstr(spec), S("HEAD...topic"));
+    CHECK(review_base_compose(S("topic"), S("index"), false, &b));
+    CHECK_STR(str_from_cstr(b.a), S("HEAD"));
+    // One commit has itself as the newer side, and nothing chosen as the older one.
+    CHECK(review_base_parse(S("1a2b3c^!"), &b));
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    CHECK_STR(str_from_cstr(newer), S("1a2b3c"));
+    CHECK_STR(str_from_cstr(older), S(""));
+    CHECK(review_base_parse(S("index"), &b));
+    review_base_sides(&b, newer, sizeof newer, older, sizeof older);
+    CHECK_STR(str_from_cstr(older), S("index"));
+    // Refused: a branch against itself, a range or a commit as one side, an option.
+    CHECK(!review_base_compose(S("main"), S("main"), false, &b));
+    CHECK(!review_base_compose(S("HEAD"), S("head"), false, &b));
+    CHECK(!review_base_compose(S(""), S("a..b"), false, &b));
+    CHECK(!review_base_compose(S(""), S("a^!"), false, &b));
+    CHECK(!review_base_compose(S(""), S(""), false, &b));
+    CHECK(!review_base_compose(S("a..b"), S("main"), false, &b));
+    CHECK(!review_base_compose(S("topic"), S("--all"), false, &b));
+    CHECK(!review_base_compose(S("-x"), S("main"), false, &b));
+    CHECK(!review_base_compose(S("topic"), S(""), false, &b));
 }
 
 TEST(review_name_status_and_numstat) {
@@ -135,6 +204,34 @@ TEST(review_store_round_trip) {
     array_free(&out);
     review_store_free(&s);
     review_store_free(&t);
+}
+
+TEST(review_store_keeps_the_service_threads_out_of_the_file) {
+    ReviewStore s, back;
+    review_store_init(&s);
+    review_store_init(&back);
+    ReviewComment mine = {.path = S("a.c"), .first = 1, .last = 1, .text = S("mine")};
+    ReviewComment theirs = {
+        .path = S("a.c"), .first = 2, .last = 2, .text = S("theirs"), .host = 503};
+    review_add_comment(&s, &theirs);
+    review_add_comment(&s, &mine);
+    review_add_comment(&s, &theirs);
+    CHECK_EQ(s.comments.len, 3);
+    CHECK_EQ(s.comments.items[0].host, 503);
+    ByteBuf out = {0};
+    review_store_write(&s, &out);
+    CHECK(review_store_load(&back, (Str){(const char *)out.items, out.len}));
+    CHECK_EQ(back.comments.len, 1);
+    CHECK_STR(back.comments.items[0].text, S("mine"));
+    CHECK_EQ(back.comments.items[0].host, 0);
+    review_remove_host_comments(&s);
+    CHECK_EQ(s.comments.len, 1);
+    CHECK_STR(s.comments.items[0].text, S("mine"));
+    review_remove_host_comments(&s);
+    CHECK_EQ(s.comments.len, 1);
+    array_free(&out);
+    review_store_free(&s);
+    review_store_free(&back);
 }
 
 TEST(review_store_refuses_bad_files) {

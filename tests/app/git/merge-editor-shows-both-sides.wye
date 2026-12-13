@@ -1,0 +1,56 @@
+# The merge editor puts the two sides of a file in conflict beside it: ours at the left, theirs
+# at the right, read-only, and the file itself in the middle, where the conflict is resolved
+# as anywhere. Reset Result to Conflicts puts every conflict back, with the base's lines.
+project lines
+git
+window 1400 800
+open a.txt
+---
+action git-switch-branch
+text topic
+key enter
+text T
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text On topic
+action git-commit
+action git-switch-branch
+text main
+key enter
+click tab "a.txt"
+click text 1:1
+text M
+key cmd-down
+text last on main
+action save
+action git-stage-all
+action git-commit-message
+text On main
+action git-commit
+action git-merge-branch
+key enter
+expect conflicts 1
+expect merge closed
+action conflict-merge-editor
+expect merge HEAD | topic
+expect merge.chunks 1 ours, 0 theirs, 0 same, 1 conflict
+expect-match merge.ours ^Mline 01\n
+expect-match merge.ours last on main$
+expect-match merge.theirs ^Tline 01\n
+expect-match merge.top ^ours 1 \| result 1 \| theirs 1$
+action conflict-next
+action conflict-use-theirs
+expect conflicts 0
+expect-match text ^Tline 01\nline 02
+expect-match text last on main$
+action merge-reset-result
+expect conflicts 1
+expect-match text ^<<<<<<< HEAD\nMline 01\n\|\|\|\|\|\|\| base\nline 01\n=======\nTline 01\n>>>>>>> topic\nline 02
+click text 2:1
+action undo
+expect conflicts 0
+action conflict-merge-editor
+expect merge closed
+quit

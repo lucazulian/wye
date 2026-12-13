@@ -252,6 +252,22 @@ View > Toggle Keystrokes (`toggle-keystrokes`, Ctrl+Alt+Cmd+K) shows the keys yo
 bubbles over a corner of the window, for screencasts and presentations. See
 [Keystrokes overlay](keystrokes.md).
 
+### Shortcut hints
+
+View > Shortcut Hints (`toggle-shortcut-hints`, Ctrl+Cmd+/; Ctrl+Alt+Shift+/ outside macOS) shows, beside each button whose
+action has a key, that key in a yellow badge: the buttons of the status bar, the titles of the
+side panels, the preview and new terminal buttons of a tab bar, the bar of a review (its
+branches, its sections, the choice of changes, Show unchanged lines, Agent, the checks and Review of a
+pull request) and the agent's field (its model, mode, attach, stop, Review and Explain
+buttons). A badge sits right of its button, above it along the status bar, and moves out of the
+way of a badge drawn before. The keys are those of the keymap, as the menus show them, so a key
+changed in `keymap.json` shows at once. Choosing it again hides them; they are off when Wye
+starts.
+
+Limits: only the buttons named above have badges; menus show their keys themselves. A button
+whose action has no key has no badge, which is the case of most of the review bar's buttons.
+The badges were checked by eye on the Metal renderer only.
+
 ### Zen mode
 
 View > Zen Mode (`toggle-zen-mode`, Ctrl+Cmd+Z), or the zen button in the status bar, leaves

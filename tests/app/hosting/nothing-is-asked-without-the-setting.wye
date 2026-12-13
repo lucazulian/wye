@@ -1,0 +1,15 @@
+# With git.hosting set to "none", no request leaves the editor: the command says which setting
+# turns the service on.
+project hosting
+github
+settings {"git": {"hosting": "none"}}
+open README.md
+---
+action hosting-pull-requests
+expect-match status ^no hosting service is asked: set git.hosting
+expect picker closed
+expect hosting.state off
+action hosting-checks
+expect-match status ^no hosting service is asked
+expect exists .git/fake-github.log false
+quit

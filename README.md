@@ -16,6 +16,19 @@ highlighted by tree-sitter.
 | ![Project search](documentation/screenshots/search.png) | ![Markdown preview](documentation/screenshots/preview.png) |
 | Project search: every match in one editable tab | A Markdown file and its preview |
 
+![The changes of a pull request: its header, the sections, the files and the changes with their marks](documentation/screenshots/review-pull-request.png)
+
+A pull request in the [review](documentation/review.md), through the GitHub CLI: who wants to
+merge what, what its checks say, and its changes, each marked as reviewed on its own.
+
+| | |
+| --- | --- |
+| ![The discussion of a pull request](documentation/screenshots/review-pull-request-discussion.png) | ![A branch reviewed against main](documentation/screenshots/review-branch-review.png) |
+| Its discussion: the description, the conversation, the threads and the checks | A branch since `main`, the same way: one change is read and left the list, a comment waits in the Discussion |
+
+The pictures of the review are of the stand-in for GitHub that the tests use
+(`make screenshots` takes them again on macOS).
+
 The editor, its languages, project search, the terminal and git are complete. The debugger,
 network collaboration, the AI agent, edit predictions, extensions, the review, data sources and
 containers are built and tested by machine, some not yet with a real counterpart (see
@@ -41,10 +54,10 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
-  against any base with comments, two arbitrary files compared side by side or in one column, a
-  debugger (Debug Adapter Protocol), PostgreSQL data sources (a Database panel, table grids
-  whose cells can be changed and submitted, SQL consoles, query plans as a tree compared with
-  the plan before), an
+  against any base with comments, which the agent explains and reviews with you, two arbitrary
+  files compared side by side or in one column, a debugger (Debug Adapter Protocol), PostgreSQL
+  data sources (a Database panel, table grids whose cells can be changed and submitted, SQL
+  consoles, query plans as a tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
   Compose project, with their links, stats, logs, shells and actions.
 - **Working with others and with models**: a folder shared over the network through a relay
@@ -77,6 +90,8 @@ other side of the protocol, so the outcome is the same on every run.
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
 | Review | [Review](documentation/review.md) | built; checked on a temporary repository, not yet on a real 32-file branch |
+| Review with the agent | [Review with the agent](documentation/review-agent.md) | built; checked with a scripted model, not yet with a real one |
+| Pull requests | [Pull requests](documentation/hosting.md) | built; checked with a scripted GitHub (REST and GraphQL), not yet against GitHub itself |
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
@@ -101,7 +116,7 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, local history, terminal and tasks, git, review, debugger, data sources, containers, telemetry,
+servers, local history, terminal and tasks, git, review, pull requests, debugger, data sources, containers, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -127,6 +142,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
+make screenshots     # macOS: the pictures of the review at the top of this page, taken again
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -164,6 +180,8 @@ make coverage        # which lines the tests run: a table per file, build/covera
 make format-check    # lines changed since main (BASE=...) must be clang-formatted, as in CI
 make werror          # the debug build with warnings as errors, as CI -> build/werror
 make check           # format-check, werror, test, app-test and every smoke target, in turn
+make ci-linux        # the Linux jobs of CI in a container: make test with clang, then gcc (Docker)
+make ci-linux-shell  # a shell in that container (CI_CC=gcc for the gcc build)
 make clean           # remove build/
 ```
 
@@ -250,7 +268,7 @@ see [documentation/settings.md](documentation/settings.md#parts-of-the-window) a
 [documentation/settings.example.jsonc](documentation/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
-(`inline_blame`), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
+(`inline_blame`, `git`: blame column, commit messages, pull, pull requests), large files (`large_files`: read in the background, plain, read-only), the project scan (`file_scan_exclusions`,
 `file_scan_inclusions`), the review (`review`), comparing two files (`compare`), collaboration (`collab`), the agent (`ai`,
 `mcp_servers`, `agents`), edit predictions (`edit_predictions`), voice input (`voice`), data sources
 (`data_sources`), local history (`local_history`), zen mode (`zen_mode`) and telemetry (`telemetry`); [documentation/settings.md](documentation/settings.md#settings-described-elsewhere)
@@ -258,7 +276,8 @@ has the table.
 
 Secrets are never written in the settings. The model key is read from the environment variable
 named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), and a database password from `op://...`,
-`$VARIABLE` or `~/.pgpass`. With the 1Password CLI, put the reference in a `.env.tpl`, for
+`$VARIABLE` or `~/.pgpass`. The token for pull requests comes from `GH_TOKEN`, `GITHUB_TOKEN`
+or `gh auth token` (sign in with `gh auth login`), unless `git.hosting` is `"none"`. With the 1Password CLI, put the reference in a `.env.tpl`, for
 example `ANTHROPIC_API_KEY=op://Company/Anthropic/api-key`, and start Wye with:
 
 ```sh
@@ -274,18 +293,19 @@ src/platform   headless: clock, files, child processes, pty, sockets, file watch
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
-               patch, multibuffer, search, Markdown parsing
+               patch, three-way merge, multibuffer, search, Markdown parsing
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
                snippets, language server downloads
 src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
-               project search, tasks, git
+               project search, tasks, git, interactive rebase lists, review state
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
-src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes
+src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
+               the hosting service's API (pull requests, threads, checks)
 src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server

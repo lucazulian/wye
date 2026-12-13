@@ -1,0 +1,30 @@
+# Dragging the + of the gutter down over several lines comments on all of them, removed and added
+# lines included, once the button is let go.
+project lines
+git
+settings { "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+expect review.row 4 line 02
+expect review.row 7 line 04
+drag review plus:4 to review plus:7
+expect focus review
+text About these lines
+key cmd-enter
+expect review.comments 1
+action review-export-comments
+expect-match text `a.txt` lines 2-4,
+quit

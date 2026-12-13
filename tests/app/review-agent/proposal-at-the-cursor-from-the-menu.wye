@@ -1,0 +1,40 @@
+# The proposal the review's cursor is on is accepted, discussed or dismissed from the review's
+# context menu, as from its buttons; elsewhere those entries are disabled.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+action review-agent-review
+# On a line of the diff there is no proposal to act on.
+click text 9:1
+action review-accept-proposal
+expect review.comments 0
+# Proposal 2 is the card under the removed line 3, rows 6 to 8.
+rclick text 6:1
+key escape
+action review-dismiss-proposal
+expect review.proposals a.txt:3 1
+# Its card is gone: proposal 1's is now under line three, row 7.
+expect review.row 6 line three
+rclick text 7:1
+key escape
+action review-accept-proposal
+expect review.comments 1
+expect-match review.thread 1 Why is three spelled out
+expect review.proposals 
+quit

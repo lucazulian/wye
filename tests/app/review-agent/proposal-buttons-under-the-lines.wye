@@ -1,0 +1,33 @@
+# The buttons of a proposal waiting under its lines in the review: Accept makes it a comment,
+# Dismiss takes it away, Discuss attaches it to the next message.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+action review-agent-review
+expect-visible review proposal-accept:1
+click review proposal-accept:1
+expect review.comments 1
+expect-match review.thread 1 Why is three spelled out
+expect review.proposals a.txt:3 (old) 2
+click review proposal-discuss:2
+expect agent.attached About proposal 2
+click review proposal-dismiss:2
+expect review.proposals 
+expect-hidden review proposal-accept:2
+quit

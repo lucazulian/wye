@@ -179,6 +179,48 @@ machine. Each prints `NAME: ok` at the end when it passes.
 `make predict` also takes `PREDICT_DATA=folder` (where downloads go) and
 `LLAMA_SERVER=path` (a `llama-server` that is already installed).
 
+### The jobs of CI, on your machine
+
+CI is `.github/workflows/ci.yml`. No command runs it whole on your machine, but each job can be
+run closely.
+
+| Job of CI | On your machine | Needs |
+| --- | --- | --- |
+| Linux clang, Linux gcc | `make ci-linux` | Docker running |
+| macOS | `make check`, then the two release builds below | macOS, a display |
+| Format | `make format-check BASE=commit` | `clang-format` 23 |
+| Fuzz (libFuzzer) | `make fuzz` runs the same targets with the bundled driver, not libFuzzer | Nothing else |
+| Convergence (nightly) | `make converge DURATION=2700` | Nothing else |
+
+`make ci-linux` builds an image of Ubuntu 24.04, the system of the runner, from
+`packaging/ci/Dockerfile` (named `wye-ci-linux`; the first time needs the network), and runs
+`make test` in it twice: with clang and warnings as errors, then with gcc, as the two Linux
+jobs do. Your working tree is mounted in the container, so it tests what you have now,
+uncommitted changes included. Each compiler keeps its build in `build/ci-linux/clang` or
+`build/ci-linux/gcc`: your own builds are not touched, and a second run rebuilds only what
+changed. A compiler that fails does not stop the other; the last line names those that failed.
+
+```sh
+make ci-linux              # both compilers
+make ci-linux CI_CC=gcc    # one of them
+make ci-linux-shell        # a shell in the container, on the clang build (CI_CC=gcc for the other)
+```
+
+In the shell the repository is `/src` and the build is `/src/build`, so the usual commands
+work: `build/debug/wye_tests filter`, `make test`, `make fuzz`.
+
+The macOS job also builds the release application twice, the second time with the OpenGL
+renderer, which nothing else compiles on macOS:
+
+```sh
+cmake --preset release -DWYE_APP=ON -DWYE_WERROR=ON && cmake --build build/release
+cmake --preset release -B build/opengl -DWYE_APP=ON -DWYE_WERROR=ON -DWYE_RENDERER=OPENGL
+cmake --build build/opengl --target wye
+```
+
+The Format job compares with the base of the pull request, or with the commit before the push:
+give that commit as `BASE`. What these runs do not reproduce is under [Limits](#limits).
+
 ## CMake presets
 
 The presets are in `CMakePresets.json`. All use Ninja.
@@ -251,6 +293,15 @@ window, and File > Open Folder… picks one.
   the command palette and the keys; see [Commands and menus](commands-and-menus.md).
 - Linux builds and tests the headless modules in CI; the editor window on Linux is not
   checked by CI.
+- `make ci-linux` is close to the Linux jobs of CI, not identical. The container has the
+  processor of your machine (arm64 on Apple silicon; the runners are x86-64), the versions of
+  clang, gcc and CMake that Ubuntu 24.04 packages, which the runner's image may have replaced
+  with newer ones, and none of the other programs a runner has installed. Where the kernel
+  randomises addresses with more than 28 bits, the container runs without address
+  randomisation, while CI lowers the setting on its runner. It runs with seccomp off, as your
+  user. The libFuzzer job is not run by it.
+- The macOS job runs on a runner with its own versions of Xcode and of the Homebrew packages;
+  yours may differ.
 - The Nix package is not built by CI. There is no `flake.nix`: use `default.nix`, or call
   `packaging/nix/package.nix` from a flake of your own. `wye --version` in a Nix build names
   the commit `unknown`, since the source it builds has no `.git`; `wye-relay` and `wye-host`

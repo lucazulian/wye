@@ -1,0 +1,27 @@
+# The review of a branch with a pull request is not sent while a file commented on has changes
+# that are not in the pull request: its lines there would not be these.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+expect git "checkout --quiet -b fix-handshake refs/pull/15/head" 
+advance 3000
+action review-compare
+expect hosting.pull #15 Fix the session handshake
+action review-next-file
+action review-next-change
+text // not pushed
+action save
+action review-comment
+text Please keep the old name.
+key cmd-enter
+action hosting-submit-review
+key down
+key enter
+key enter
+expect-match status has changes that are not in #15: commit and push them, then submit$
+# Still a comment of the review, to be sent once the change is pushed.
+expect review.threads 4
+expect review.comments 3
+quit

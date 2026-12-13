@@ -405,7 +405,9 @@ Str command_output(Command *c, Arena *arena, bool *truncated) {
     pthread_mutex_lock(&c->lock);
     usize from = c->out.len > c->cap ? c->out.len - c->cap : 0;
     u64 dropped = c->dropped + from;
-    Str kept = str_dup(arena, (Str){(const char *)c->out.items + from, c->out.len - from});
+    // No output yet leaves the buffer without memory: no offset is applied to NULL.
+    const char *out = c->out.items ? (const char *)c->out.items + from : NULL;
+    Str kept = str_dup(arena, (Str){out, c->out.len - from});
     pthread_mutex_unlock(&c->lock);
     if (truncated) *truncated = dropped > 0;
     if (!dropped) return kept;

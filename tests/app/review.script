@@ -4,6 +4,9 @@ wait 800
 action review-open:main
 wait-for int extra = 1;
 wait 300
+# every change stays in the list, read or not
+action review-filter-all
+wait 200
 shot @DIR@/diff.bmp
 wait 50
 # the first file, a.c, is reviewed and folds; the cursor moves to the next one
@@ -50,13 +53,11 @@ action review-toggle-step-reviewed
 wait 100
 action review-export-comments
 wait-for - [x] `old.txt` line 1 (removed lines, as they were), Ada Test:\n  This should stay zero.\n  - Ada Test: Agreed.
-# two branches chosen in turn: topic, against main; its first file marked in its own state
-action review-compare
+# the branch reviewed changed from the bar: topic as committed, against main; its first file
+# marked in its own state
+action review-choose-branch
 wait 800
 text topic
-key enter
-wait 800
-text main
 key enter
 wait 1500
 shot @DIR@/compare.bmp

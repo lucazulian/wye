@@ -1,0 +1,24 @@
+# The review of a branch with a pull request is not sent while the branch has commits the pull
+# request does not: the status bar says to push first.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+expect git "checkout --quiet -b fix-handshake refs/pull/15/head" 
+expect git "commit --quiet --allow-empty -m Later" 
+advance 3000
+action review-compare
+expect hosting.pull #15 Fix the session handshake
+action review-next-file
+action review-next-change
+action review-comment
+text Please keep the old name.
+key cmd-enter
+action hosting-submit-review
+key down
+key enter
+key enter
+expect-match status ^hosting: fix-handshake is at [0-9a-f]{7} here and at [0-9a-f]{7} in #15: push it, or pull, then submit$
+expect review.comments 3
+quit

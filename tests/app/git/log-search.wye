@@ -1,0 +1,42 @@
+# Search Log shows only the commits a search finds: by words of the message, by author, by a
+# file touched or by text added or removed. A search for nothing shows them all again.
+project lines
+git
+open a.txt
+---
+text X
+action save
+action git-stage-all
+action git-panel
+action git-commit-message
+text Change the first letter
+action git-commit
+expect git "rev-list --count HEAD" 2
+action git-log
+expect lines 3
+action git-log-search
+text FIRST letter
+key enter
+expect lines 2
+expect-match text Change the first letter
+expect-match status ^1 commit for "FIRST letter"
+action git-log-search
+text author:nobody
+key enter
+expect text no commits match the search\n
+action git-log-search
+text code:Xline
+key enter
+expect lines 2
+expect-match text Change the first letter
+action git-log-search
+text path:sub
+key enter
+expect lines 2
+expect-match text fixture
+action git-log-search
+key enter
+expect lines 3
+expect-match status ^2 commits; Enter
+expect tabs a.txt,*Git Log
+quit

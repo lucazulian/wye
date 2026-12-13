@@ -1374,7 +1374,8 @@ static void reflow_main(Term *t, u32 cols, u32 *cx, u32 *cy, bool *pending) {
                 lcap = MAX(n + len, lcap * 2);
                 logical = xrealloc(logical, lcap, sizeof(TermCell));
             }
-            memcpy(logical + n, l->cells, len * sizeof(TermCell));
+            // Before the first line, logical has no memory: no offset is applied to NULL.
+            if (len) memcpy(logical + n, l->cells, len * sizeof(TermCell));
             n += len;
             free(l->cells);
             l->cells = NULL;

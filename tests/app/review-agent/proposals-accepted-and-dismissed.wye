@@ -1,0 +1,46 @@
+# The agent asked for a review answers with proposals: each shows as a card in the panel and
+# waits under its lines in the review, until it is accepted as a comment or dismissed.
+project lines
+git
+model
+settings { "ai": { "base_url": "@MODEL@" }, "review": { "layout": "unified", "context": 1 } }
+open a.txt
+---
+disk-write a.txt <<
+line 01
+line 02
+line three
+line 04
+line 05
+line 06
+line 07
+line 08
+line 09
+line 10
+>>
+action git-project-diff
+action review-agent-review
+expect agent.mode plan
+expect-match agent.thread ^Review: 
+expect-match agent.transcript Review these changes
+expect-match agent.shown \*\*Proposal 1\*\* · a\.txt:3\n>\n> Why is three spelled out
+expect-match agent.shown \[Accept\]\(wye-proposal:accept:1\)
+expect-match agent.shown \*\*Proposal 2\*\* · a\.txt:3 \(removed lines\)
+expect-match agent.shown \[Use as summary\]\(wye-proposal:summary:3\)
+expect-match review.proposals ^a\.txt:3 1\na\.txt:3 \(old\) 2$
+action review-proposal-accept:1
+expect review.comments 1
+expect-match review.thread 1 ^a\.txt:3 .*: Why is three spelled out
+expect-match status proposal 1 is now a comment on a\.txt:3
+expect review.proposals a.txt:3 (old) 2
+expect-match agent.shown \*\*Proposal 1\*\* · a\.txt:3 — \*accepted\*
+action review-proposal-dismiss:2
+expect review.proposals 
+expect-match agent.shown \*\*Proposal 2\*\* · a\.txt:3 \(removed lines\) — \*dismissed\* · \[Restore\]
+action review-proposal-restore:2
+expect review.proposals a.txt:3 (old) 2
+# Without a pull request, the summary is copied.
+action review-proposal-summary:3
+expect-match status proposal 3 is copied
+expect-match agent.shown \*\*Proposal 3\*\* · the summary — \*used as the summary\*
+quit

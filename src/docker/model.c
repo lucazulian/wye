@@ -692,7 +692,7 @@ void docker_machine_merge(DockerMachine *m, const DockerContainer *list, u32 cou
         }
     }
     free(sorted);
-    qsort(next.items, next.len, sizeof *next.items, by_name);
+    if (next.len) qsort(next.items, next.len, sizeof *next.items, by_name);
     array_free(&m->entries);
     m->entries.items = next.items;
     m->entries.len = next.len;

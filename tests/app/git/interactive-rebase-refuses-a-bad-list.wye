@@ -1,0 +1,41 @@
+# A list git would refuse is not started: a fixup with nothing before it to meld into, or
+# nothing left to do. The first commit cannot move above the list, and a branch that moved
+# since the list was made asks for the list again.
+project lines
+git
+---
+disk-write one.txt one\n
+action git-stage-all
+action git-panel
+action git-commit-message
+text Add one
+action git-commit
+disk-write two.txt two\n
+action git-stage-all
+text Add two
+action git-commit
+action git-rebase-interactive
+key enter
+expect lines 2
+expect-match line 1 ^pick    [0-9a-f]+  Add two$
+key alt-up
+expect-match status ^it is the first already
+key f
+key cmd-enter
+expect-not status rebased
+expect tab Interactive Rebase
+expect git "log -1 --format=%s" Add two
+key d
+key cmd-enter
+expect tab Interactive Rebase
+expect git "rev-list --count HEAD" 3
+key cmd-up
+key p
+expect-match line 1 ^pick 
+expect git "commit -q --allow-empty -m Later" 
+key cmd-enter
+expect-match status ^the branch moved since this list was made
+expect git "log -1 --format=%s" Later
+expect git "rev-list --count HEAD" 4
+expect tab Interactive Rebase
+quit

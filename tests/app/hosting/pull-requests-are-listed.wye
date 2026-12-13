@@ -1,0 +1,23 @@
+# The list has the pull requests a review is asked of first, then the person's own, then the
+# others, each with its author and branches; a draft says so.
+project hosting
+github
+settings {"git": {"hosting": "github", "hosting_api": "@GITHUB@"}}
+open README.md
+---
+action hosting-pull-requests
+expect-match picker ^Open a pull request in the review
+expect picker.items 3
+expect picker.item 1 #15 Fix the session handshake
+expect picker.detail 1 to review
+expect-match picker.sub 1 ^grace • fix-handshake → main
+expect picker.item 2 #12 Add a relay timeout
+expect picker.detail 2 yours
+expect picker.item 3 #17 Rework the operation codec
+expect picker.detail 3 draft
+text relay
+expect picker.items 1
+expect picker.item 1 #12 Add a relay timeout
+key escape
+expect picker closed
+quit

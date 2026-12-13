@@ -1,6 +1,7 @@
 #include "test.h"
 
 #include "base/rng.h"
+#include "workspace/config.h"
 #include "workspace/git.h"
 
 TEST(git_status_parsing) {
@@ -326,5 +327,166 @@ TEST(git_stage_lines_examples) {
     CHECK_STR(git_stage_lines(a, S("a\nb"), S("a\nb\n"), 1, 1), S("a\nb\n"));
     CHECK_STR(git_stage_lines(a, S("a\nb\n"), S("a\nb"), 1, 1), S("a\nb"));
     CHECK_STR(git_stage_lines(a, S("a\nb"), S("a\nb\n"), 0, 0), S("a\nb"));
+    arena_free(a);
+}
+
+TEST(git_blame_label_examples) {
+    char out[GIT_BLAME_BYTES];
+    i64 now = 2000000000;
+    GitBlameLine b = {.author = S("Ada Lovelace"), .time = now - 90 * 86400};
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("Ada Lovelace  3mo"));
+    static const struct {
+        i64 ago;
+        const char *want;
+    } k_ages[] = {{0, "Ada Lovelace  now"},
+                  {59, "Ada Lovelace  now"},
+                  {60, "Ada Lovelace   1m"},
+                  {3599, "Ada Lovelace  59m"},
+                  {3600, "Ada Lovelace   1h"},
+                  {86399, "Ada Lovelace  23h"},
+                  {86400, "Ada Lovelace   1d"},
+                  {30 * 86400 - 1, "Ada Lovelace  29d"},
+                  {30 * 86400, "Ada Lovelace  1mo"},
+                  {60 * 86400 - 1, "Ada Lovelace  1mo"},
+                  {365 * 86400 - 1, "Ada Lovelace 12mo"},
+                  {2 * 365 * 86400 - 1, "Ada Lovelace   1y"},
+                  {1500ll * 365 * 86400, "Ada Lovelace 999y"},
+                  {365 * 86400, "Ada Lovelace   1y"},
+                  {-500, "Ada Lovelace  now"},
+                  {40ll * 365 * 86400, "Ada Lovelace  40y"}};
+    for (usize i = 0; i < ARRAY_LEN(k_ages); i++) {
+        b.time = now - k_ages[i].ago;
+        git_blame_label(&b, now, out, sizeof out);
+        CHECK_STR(str_from_cstr(out), str_from_cstr(k_ages[i].want));
+    }
+    // A long name is cut to whole characters; a short one is padded; nothing breaks the column.
+    b = (GitBlameLine){.author = S("Augusta Ada King, Countess"), .time = now - 7200};
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("Augusta Ada Ki 2h"));
+    b.author = S("J\xc3\xb6rg \xe6\x9d\x8e");
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("J\xc3\xb6rg \xe6\x9d\x8e         2h"));
+    b.author = S(" a\tb\x01\xff ");
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("ab             2h"));
+    b.author = S("");
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_STR(str_from_cstr(out), S("               2h"));
+    // Characters of four bytes fill the cell's columns and still fit.
+    b.author = S("\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80"
+                 "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80"
+                 "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80"
+                 "\xf0\x9f\x98\x80\xf0\x9f\x98\x80\xf0\x9f\x98\x80");
+    git_blame_label(&b, now, out, sizeof out);
+    CHECK_EQ(strlen(out), 14 * 4 + 3);
+    // A buffer too small for a cell gets nothing rather than a part.
+    char tiny[12] = "x";
+    git_blame_label(&b, now, tiny, sizeof tiny);
+    CHECK_STR(str_from_cstr(tiny), S(""));
+    char almost[GIT_BLAME_BYTES - 1] = "x";
+    git_blame_label(&b, now, almost, sizeof almost);
+    CHECK_STR(str_from_cstr(almost), S(""));
+    git_blame_label(&b, now, almost, 0);
+    CHECK_STR(str_from_cstr(almost), S(""));
+}
+
+TEST(git_log_filter_examples) {
+    Arena *a = arena_new(0);
+    const char *option, *path;
+    CHECK(git_log_filter(S("fix the lexer"), a, &option, &path));
+    CHECK(!strcmp(option, "--grep=fix the lexer") && !path);
+    CHECK(git_log_filter(S("  author: Ada  "), a, &option, &path));
+    CHECK(!strcmp(option, "--author=Ada") && !path);
+    CHECK(git_log_filter(S("code:rope_split("), a, &option, &path));
+    CHECK(!strcmp(option, "-Srope_split(") && !path);
+    CHECK(git_log_filter(S("path: src/text"), a, &option, &path));
+    CHECK(!option && !strcmp(path, "src/text"));
+    // A word that only looks like an option is searched for, never passed as one.
+    CHECK(git_log_filter(S("--all"), a, &option, &path));
+    CHECK(!strcmp(option, "--grep=--all") && !path);
+    CHECK(git_log_filter(S("Author:x"), a, &option, &path));
+    CHECK(!strcmp(option, "--grep=Author:x"));
+    CHECK(!git_log_filter(S(""), a, &option, &path) && !option && !path);
+    CHECK(!git_log_filter(S("  \t"), a, &option, &path));
+    CHECK(!git_log_filter(S("author:"), a, &option, &path) && !option && !path);
+    CHECK(!git_log_filter(S("path:  "), a, &option, &path) && !option && !path);
+    CHECK(!git_log_filter(S("code:"), a, &option, &path));
+    arena_free(a);
+}
+
+TEST(git_pull_and_push_commands) {
+    CHECK(!strcmp(git_pull_command(GIT_PULL_FF_ONLY), "git pull --ff-only"));
+    CHECK(!strcmp(git_pull_command(GIT_PULL_REBASE), "git pull --rebase"));
+    CHECK(!strcmp(git_pull_command(GIT_PULL_MERGE), "git pull --no-rebase"));
+    CHECK(!strcmp(git_pull_command(200), "git pull --ff-only"));
+    CHECK(!strcmp(git_push_command(true, false), "git push"));
+    CHECK(!strcmp(git_push_command(false, false), "git push -u origin HEAD"));
+    CHECK(!strcmp(git_push_command(true, true), "git push --force-with-lease"));
+    CHECK(!strcmp(git_push_command(false, true), "git push --force-with-lease -u origin HEAD"));
+    // Never the force that does not look first.
+    CHECK(!strstr(git_push_command(true, true), "--force "));
+}
+
+TEST(git_message_prompt_holds_the_diff_and_the_style) {
+    Arena *a = arena_new(0);
+    Str system, user;
+    git_message_prompt(S("+one\n-two\n"), S("Add the parser\nFix the lexer\n"), 1000, a, &system,
+                       &user);
+    CHECK(str_find(system, S("imperative")) != STR_NPOS);
+    CHECK_STR(user, S("Recent subjects:\nAdd the parser\nFix the lexer\n\n"
+                      "Staged changes:\n```diff\n+one\n-two\n```\n"));
+    // No commits yet: no subjects, and nothing said of them. A last line without its end
+    // still closes before the fence.
+    git_message_prompt(S("+one"), S(" \n"), 1000, a, &system, &user);
+    CHECK_STR(user, S("Staged changes:\n```diff\n+one\n```\n"));
+    // Over the budget: cut after a whole line, and said.
+    git_message_prompt(S("+one\n-two\n+three\n"), S(""), 8, a, &system, &user);
+    CHECK_STR(user, S("Staged changes:\n```diff\n+one\n```\n"
+                      "(the rest of the diff is not shown: over the size limit)\n"));
+    git_message_prompt(S("+one\n-two\n"), S(""), 10, a, &system, &user);
+    CHECK_STR(user, S("Staged changes:\n```diff\n+one\n-two\n```\n"));
+    git_message_prompt(S("+one\n-two\n"), S(""), 9, a, &system, &user);
+    CHECK_STR(user, S("Staged changes:\n```diff\n+one\n```\n"
+                      "(the rest of the diff is not shown: over the size limit)\n"));
+    // A first line longer than the budget: nothing of it, but still said.
+    git_message_prompt(S("+a very long line\n"), S(""), 4, a, &system, &user);
+    CHECK_STR(user, S("Staged changes:\n```diff\n```\n"
+                      "(the rest of the diff is not shown: over the size limit)\n"));
+    arena_free(a);
+}
+
+TEST(git_message_clean_examples) {
+    Arena *a = arena_new(0);
+    CHECK_STR(git_message_clean(S("Add the parser"), a), S("Add the parser"));
+    CHECK_STR(git_message_clean(S("  Add the parser \n\n"), a), S("Add the parser"));
+    // Quotes alone are an empty answer; a fence with no line between is one too.
+    CHECK_STR(git_message_clean(S("\"\""), a), S(""));
+    CHECK_STR(git_message_clean(S("``"), a), S(""));
+    CHECK_STR(git_message_clean(S("\"x"), a), S("\"x"));
+    CHECK_STR(git_message_clean(S("```\n```"), a), S(""));
+    CHECK_STR(git_message_clean(S("```\nAdd it"), a), S("```\n\nAdd it"));
+    CHECK_STR(git_message_clean(S("```\nAdd the parser\n```"), a), S("Add the parser"));
+    CHECK_STR(git_message_clean(S("```text\nAdd the parser\n\nBody.\n```\n"), a),
+              S("Add the parser\n\nBody."));
+    CHECK_STR(git_message_clean(S("\"Add the parser\""), a), S("Add the parser"));
+    CHECK_STR(git_message_clean(S("'Add the parser'"), a), S("Add the parser"));
+    CHECK_STR(git_message_clean(S("`Add the parser`"), a), S("Add the parser"));
+    // Quotes that are part of the subject stay, and so does a lone one.
+    CHECK_STR(git_message_clean(S("Rename \"a\" to \"b\""), a), S("Rename \"a\" to \"b\""));
+    CHECK_STR(git_message_clean(S("\"Quoted\" start, 'end"), a), S("\"Quoted\" start, 'end"));
+    CHECK_STR(git_message_clean(S("\""), a), S("\""));
+    // One blank line after the subject, whether the answer had none or many.
+    CHECK_STR(git_message_clean(S("Subject\nBody one\nBody two"), a),
+              S("Subject\n\nBody one\nBody two"));
+    CHECK_STR(git_message_clean(S("Subject\n\n\n\nBody one\n\n\nBody two\n"), a),
+              S("Subject\n\nBody one\n\nBody two"));
+    CHECK_STR(git_message_clean(S("Subject  \r\n\r\nBody\t\r\n"), a), S("Subject\n\nBody"));
+    // A fence that only opens, or one inside the body, is kept as written.
+    CHECK_STR(git_message_clean(S("```\nSubject"), a), S("```\n\nSubject"));
+    CHECK_STR(git_message_clean(S("Subject\n\n```\ncode\n```"), a), S("Subject\n\n```\ncode\n```"));
+    CHECK_STR(git_message_clean(S(""), a), S(""));
+    CHECK_STR(git_message_clean(S(" \n\t\n"), a), S(""));
+    CHECK_STR(git_message_clean(S("```\n```"), a), S(""));
     arena_free(a);
 }

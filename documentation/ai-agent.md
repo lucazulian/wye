@@ -243,6 +243,9 @@ What you add shows as a chip above the text of the message, with a cross to take
   is still on disk, also in a thread from an earlier run.
 - **Review comments**: Git > Send Review Comments to Agent (`review-send-comments`) adds the
   comments of the current review to the next message. See [review.md](review.md).
+- **Lines of a review**: `alt-cmd-q` (`review-ask`) in the review adds the lines selected, as a
+  diff, to the next message of the review's own thread. See
+  [Review with the agent](review-agent.md).
 
 Text added to one message is limited to 64 KB. A project file that does not fit goes by path
 instead (its chip says "by path"): the message asks the agent to read it with its tools. Only

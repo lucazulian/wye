@@ -75,7 +75,8 @@ static int sign(i64 d) {
 }
 
 static int text_cmp(Str a, Str b) {
-    int c = memcmp(a.ptr, b.ptr, MIN(a.len, b.len));
+    usize n = MIN(a.len, b.len);
+    int c = n ? memcmp(a.ptr, b.ptr, n) : 0; // an empty Str may have no pointer
     return c ? sign(c) : sign((i64)a.len - (i64)b.len);
 }
 
