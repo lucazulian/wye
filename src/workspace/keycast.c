@@ -9,19 +9,20 @@ const char *const k_keycast_positions[KEYCAST_POSITION_COUNT] = {
 // KeyCastr's defaults: commands only, 16 points, black at 80% under white,
 // gone 2 s after the last key in 0.2 s, a new bubble after half a second.
 void keycast_settings_default(KeycastSettings *s) {
-    *s = (KeycastSettings){.show = false,
-                           .mode = KEYCAST_COMMANDS,
-                           .position = KEYCAST_BOTTOM_LEFT,
-                           .mouse = false,
-                           .mac = true,
-                           .margin_x = 10,
-                           .margin_y = 10,
-                           .font_size = 16,
-                           .fade_delay = 2.0f,
-                           .fade_duration = 0.2f,
-                           .keystroke_delay = 0.5f,
-                           .background = 0x000000cc,
-                           .text = 0xffffffff};
+    // Field by field after zeroing: a compound literal may bring its padding from the stack,
+    // and settings are compared whole.
+    memset(s, 0, sizeof *s);
+    s->mode = KEYCAST_COMMANDS;
+    s->position = KEYCAST_BOTTOM_LEFT;
+    s->mac = true;
+    s->margin_x = 10;
+    s->margin_y = 10;
+    s->font_size = 16;
+    s->fade_delay = 2.0f;
+    s->fade_duration = 0.2f;
+    s->keystroke_delay = 0.5f;
+    s->background = 0x000000cc;
+    s->text = 0xffffffff;
 }
 
 typedef struct KeyName {

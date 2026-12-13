@@ -71,11 +71,13 @@ void settings_default(Settings *s) {
     s->tree_indent_guides = true;
     s->tree_auto_fold = true;
     keycast_settings_default(&s->keystrokes);
-    s->zen = (ZenSettings){.hide_tab_bar = true,
-                           .hide_status_bar = true,
-                           .hide_line_numbers = true,
-                           .center_layout = true,
-                           .max_width = 100};
+    // Field by field: a compound literal may bring its padding from the stack, over the zeros
+    // above, and settings are compared whole.
+    s->zen.hide_tab_bar = true;
+    s->zen.hide_status_bar = true;
+    s->zen.hide_line_numbers = true;
+    s->zen.center_layout = true;
+    s->zen.max_width = 100;
     copy_str(s->review.base, sizeof s->review.base, S("head"));
     s->review.context = 3;
     s->review.word_diff = true;
