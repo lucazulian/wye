@@ -449,7 +449,10 @@ changes the colors (see [Themes](themes.md)).
   priority of operators: `Head :- A, B` is read as `(Head :- A), B`. Colors do not depend on
   it, but the outline finds a clause's head only in the simplest shapes, and a string
   followed by a list in the arguments of a call (`f("a", [b])`) is a syntax error to it.
-- F# signature files (`.fsi`) are not colored: their grammar is not built in.
+- F# signature files (`.fsi`) are not colored: their grammar is not built in. The F# grammar
+  can read some text in two ways (`s"${x}"` as a call of `s` taken as a name, or as a dotted
+  name of one part), and after an edit Wye may keep the other reading than a fresh parse would.
+  Both are valid trees, so the syntax fuzz target does not require them to be equal for F#.
 - `cfg` files are taken for INI, which most are.
 - A `.pio` file is PIO assembly: PlatformIO, whose name it recalls, has no such files. PIO
   assembly has no indentation rules of its own in Wye, and no language server is built in.

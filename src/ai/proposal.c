@@ -215,17 +215,24 @@ u32 proposal_collect(ProposalList *list, const ProposalPart *parts, u32 n, u32 n
     return blocks;
 }
 
+// The text is joined rather than printed: "%.*s" stops at a NUL, and a model's text is any bytes.
+// The path cannot hold one (path_ok refuses control characters).
+static Str format_block(Arena *arena, Str open, Str text, Str close) {
+    return str_concat(arena, str_concat(arena, open, text), close);
+}
+
 Str proposal_format(Arena *arena, const Proposal *p) {
     if (p->summary)
-        return p->id ? str_fmt(arena, "<wye-summary id=\"%u\">\n%.*s\n</wye-summary>", p->id,
-                               STR_ARG(p->text))
-                     : str_fmt(arena, "<wye-summary>\n%.*s\n</wye-summary>", STR_ARG(p->text));
+        return format_block(arena,
+                            p->id ? str_fmt(arena, "<wye-summary id=\"%u\">\n", p->id)
+                                  : S("<wye-summary>\n"),
+                            p->text, S("\n</wye-summary>"));
     Str attrs = str_fmt(arena, "path=\"%.*s\" line=\"%u\"", STR_ARG(p->path), p->last);
     if (p->first != p->last) attrs = str_fmt(arena, "%.*s start=\"%u\"", STR_ARG(attrs), p->first);
     if (p->left) attrs = str_fmt(arena, "%.*s side=\"left\"", STR_ARG(attrs));
     if (p->id) attrs = str_fmt(arena, "%.*s id=\"%u\"", STR_ARG(attrs), p->id);
-    return str_fmt(arena, "<wye-comment %.*s>\n%.*s\n</wye-comment>", STR_ARG(attrs),
-                   STR_ARG(p->text));
+    return format_block(arena, str_fmt(arena, "<wye-comment %.*s>\n", STR_ARG(attrs)), p->text,
+                        S("\n</wye-comment>"));
 }
 
 Str proposal_where(Arena *arena, const Proposal *p) {

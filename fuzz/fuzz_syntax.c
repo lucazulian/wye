@@ -107,14 +107,24 @@ static const char *k_languages[] = {
     "markdown", "c",     "racket",  "nix",   "xml",      "dtd", "asm",       "commonlisp", "elisp",
     "lisp",     "php",   "fsharp",  "julia", "nim",      "elm", "gitcommit", "kotlin",     "csharp",
     "swift",    "scala", "graphql", "hcl",   "openscad", "stl", "pio"};
+// Grammars with two valid trees for one text: an incremental parse, which reuses nodes, may keep
+// the other one, without an error in either. F#: `s"${x}"` after other code is an application of
+// `s` read as an identifier, or as a long identifier of one part.
+static const char *k_ambiguous[] = {"fsharp"};
+
+static bool is_ambiguous(const char *name) {
+    for (usize i = 0; i < ARRAY_LEN(k_ambiguous); i++)
+        if (strcmp(name, k_ambiguous[i]) == 0) return true;
+    return false;
+}
 
 int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     static LanguageRegistry *reg;
     if (!reg) reg = registry_new(true);
     if (size < 2) return 0;
-    const Language *lang =
-        registry_find(reg, str_from_cstr(k_languages[data[0] % ARRAY_LEN(k_languages)]));
+    const char *name = k_languages[data[0] % ARRAY_LEN(k_languages)];
+    const Language *lang = registry_find(reg, str_from_cstr(name));
     Buffer *buf = buf_new(1, S("int main(void) {\n    return 0;\n}\n"));
     Syntax *syn = syntax_new(buf, reg, lang, NULL);
     for (usize i = 1; i + 2 < size; i += 3) {
@@ -131,9 +141,11 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Str text = rope_to_str(buf_text(buf), scratch.arena);
     char *incremental = syntax_sexp(syn), *full = language_sexp(lang, text);
     ASSERT(incremental && full);
-    // Error recovery may differ between an incremental and a fresh parse, so
-    // equality is required only when the text has no syntax errors.
-    if (!strstr(full, "ERROR") && !strstr(full, "MISSING")) ASSERT(strcmp(incremental, full) == 0);
+    // Error recovery may differ between an incremental and a fresh parse, and so may the tree
+    // an ambiguous grammar keeps, so equality is required only when the text has no syntax
+    // errors and the grammar has one tree for it.
+    if (!strstr(full, "ERROR") && !strstr(full, "MISSING") && !is_ambiguous(name))
+        ASSERT(strcmp(incremental, full) == 0);
     free(incremental);
     free(full);
     // Guard bytes around the style buffer catch any write outside the range.

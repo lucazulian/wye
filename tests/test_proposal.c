@@ -344,3 +344,19 @@ TEST(proposal_cut_off_at_the_bounds_of_a_tag) {
     CHECK_STR(parts[1].text, S("<wye-summary>y"));
     scratch_end(scratch);
 }
+
+// A text with a NUL byte in it is written whole: a model's answer is any bytes.
+TEST(proposal_format_keeps_a_nul_in_the_text) {
+    Arena *a = arena_new(0);
+    Str text = {"before\0after", 12};
+    Proposal summary = {.summary = true, .text = text};
+    Proposal comment = {.path = S("a.c"), .first = 3, .last = 3, .text = text};
+    const Proposal *both[] = {&summary, &comment};
+    for (usize i = 0; i < ARRAY_LEN(both); i++) {
+        ProposalPart *parts;
+        CHECK_EQ(proposal_split(a, proposal_format(a, both[i]), &parts), 1);
+        CHECK_EQ(parts[0].kind, PROPOSAL_BLOCK);
+        CHECK_STR(parts[0].p.text, text);
+    }
+    arena_free(a);
+}
