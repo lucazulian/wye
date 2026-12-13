@@ -333,6 +333,12 @@ what to run before a change is done. In short: `make format-check`, `make werror
 `make test` pass, a bug fixed comes with a test that failed before, and a change a person can
 see updates its page in [documentation/](documentation/README.md).
 
+## Sponsoring
+
+Wye is free software, written and maintained in spare time. If it is useful to you, you can
+[sponsor its development](https://github.com/sponsors/lucazulian): it goes toward prebuilt
+releases, more platforms and faster fixes.
+
 ## License
 
 Copyright (C) 2026 Luca Zulian
