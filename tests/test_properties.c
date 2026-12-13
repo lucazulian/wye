@@ -1634,15 +1634,19 @@ PROP(http_file_prop_written_requests_parse_back, 300) {
     } want[5];
     for (u32 i = 0; i < count; i++) {
         want[i].method = str_from_cstr(k_methods[prop_u32(p, ARRAY_LEN(k_methods) - 1)]);
-        want[i].url = str_fmt(a, "http://%.*s/%.*s", STR_ARG(http_word(p, a, 10)),
-                              STR_ARG(http_word(p, a, 10)));
+        // Drawn first: STR_ARG names its argument twice, so a generator in it would be drawn
+        // twice, its length from one word and its bytes from another.
+        Str host = http_word(p, a, 10), path = http_word(p, a, 10);
+        want[i].url = str_fmt(a, "http://%.*s/%.*s", STR_ARG(host), STR_ARG(path));
         want[i].name = prop_bool(p) ? http_word(p, a, 12) : S("");
         want[i].header = prop_bool(p);
         want[i].header_name = http_word(p, a, 8);
         want[i].header_value = http_word(p, a, 8);
-        want[i].body = prop_bool(p) ? str_fmt(a, "{\"%.*s\":\n %u}", STR_ARG(http_word(p, a, 6)),
-                                              prop_u32(p, 1000))
-                                    : S("");
+        want[i].body = S("");
+        if (prop_bool(p)) {
+            Str key = http_word(p, a, 6);
+            want[i].body = str_fmt(a, "{\"%.*s\":\n %u}", STR_ARG(key), prop_u32(p, 1000));
+        }
         text =
             str_fmt(a, "%.*s###%s%.*s\n%s%.*s %.*s\n", STR_ARG(text), want[i].name.len ? " " : "",
                     STR_ARG(want[i].name), prop_bool(p) ? "# a comment\n" : "",
@@ -1990,7 +1994,8 @@ PROP(db_edit_prop_changes_follow_a_model, 300) {
     u32 count = 0;
     while (prop_more(p, &count, 12, 40)) {
         u32 row = prop_u32(p, 5), col = prop_u32(p, 2);
-        Str original;
+        // A NULL cell leaves it unset, and "the value read" of one is then the empty text.
+        Str original = S("");
         bool original_null = !edit_original(NULL, row, col, &original);
         u32 what = prop_u32(p, 3);
         if (what == 3) {
@@ -2355,8 +2360,8 @@ PROP(user_snippets_prop_written_file_reads_back, 300) {
     u32 n = 0;
     while (prop_more(p, &n, 3, ARRAY_LEN(want))) {
         GenSnippet *g = &want[n - 1];
-        *g =
-            (GenSnippet){.name = str_fmt(a, "s%u%.*s", n, STR_ARG(prop_from(p, S("ab \"\\x"), 6)))};
+        Str name = prop_from(p, S("ab \"\\x"), 6);
+        *g = (GenSnippet){.name = str_fmt(a, "s%u%.*s", n, STR_ARG(name))};
         while (prop_more(p, &g->prefix_count, 2, ARRAY_LEN(g->prefixes)))
             g->prefixes[g->prefix_count - 1] = prop_from(p, S("ab#.Z"), 4);
         g->body = prop_snippet_text(p);
@@ -2436,9 +2441,11 @@ PROP(user_snippets_prop_match_agrees_with_a_model, 400) {
     Arena *a = prop_arena(p);
     Str file = S("{");
     u32 n = 0;
-    while (prop_more(p, &n, 4, 8))
+    while (prop_more(p, &n, 4, 8)) {
+        Str prefix = prop_from(p, S("aB#."), 5);
         file = str_fmt(a, "%.*s%s\"s%u\": {\"prefix\": \"%.*s\", \"body\": \"\"}", STR_ARG(file),
-                       n > 1 ? "," : "", n, STR_ARG(prop_from(p, S("aB#."), 5)));
+                       n > 1 ? "," : "", n, STR_ARG(prefix));
+    }
     file = str_concat(a, file, S("}"));
     UserSnippets set = {0};
     PROP_CHECK(user_snippets_parse(&set, file, S(""), NULL));
@@ -2478,11 +2485,12 @@ PROP(user_snippets_prop_match_agrees_with_a_model, 400) {
 // kept has prefixes, and a refusal says why.
 PROP(user_snippets_prop_damaged_file_reads_or_fails_cleanly, 300) {
     Arena *a = prop_arena(p);
+    Str body = prop_from(p, S("ab$1"), 6);
     Str text =
         str_fmt(a,
                 "{ // mine\n \"a\": {\"prefix\": [\"x\", \"y\"], \"body\": [\"%.*s\", \"z\"],"
                 " \"description\": \"d\"}, \"b\": {\"prefix\": \"q\", \"body\": \"r\"},}",
-                STR_ARG(prop_from(p, S("ab$1"), 6)));
+                STR_ARG(body));
     char *bytes = (char *)text.ptr;
     u32 damage = 0;
     while (prop_more(p, &damage, 2, 4))
@@ -3250,8 +3258,10 @@ PROP(hosting_prop_remote_written_is_parsed_back, 500) {
     Arena *a = prop_arena(p);
     Str host = str_concat(a, prop_from(p, S("abc019"), 6), S("x"));
     u32 labels = 0;
-    while (prop_more(p, &labels, 1, 3))
-        host = str_fmt(a, "%.*s.%.*sy", STR_ARG(host), STR_ARG(prop_from(p, S("abc019-"), 5)));
+    while (prop_more(p, &labels, 1, 3)) {
+        Str label = prop_from(p, S("abc019-"), 5);
+        host = str_fmt(a, "%.*s.%.*sy", STR_ARG(host), STR_ARG(label));
+    }
     HostRemote r = {host, hosting_name(p, 12), hosting_name(p, 12)};
     HostRemoteForm form = (HostRemoteForm)prop_pick(p, 3);
     Str url = hosting_remote_url(a, &r, form);
@@ -3406,8 +3416,9 @@ PROP(hosting_prop_planted_refs_are_the_ones_found, 500) {
             continue;
         }
         Str dir = prop_one_of(p, k_dirs, ARRAY_LEN(k_dirs));
-        Str path = str_fmt(a, "%.*sf%.*s%.*s", STR_ARG(dir), STR_ARG(prop_from(p, S("ab_1-"), 6)),
-                           STR_ARG(prop_one_of(p, k_exts, ARRAY_LEN(k_exts))));
+        Str name = prop_from(p, S("ab_1-"), 6);
+        Str ext = prop_one_of(p, k_exts, ARRAY_LEN(k_exts));
+        Str path = str_fmt(a, "%.*sf%.*s%.*s", STR_ARG(dir), STR_ARG(name), STR_ARG(ext));
         lines[planted] = prop_range_u32(p, 1, 9999999);
         cols[planted] = prop_bool(p) ? prop_range_u32(p, 1, 500) : 0;
         text = cols[planted]

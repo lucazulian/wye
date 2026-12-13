@@ -150,6 +150,9 @@ TEST(http_file_expands_variables) {
     // Braces that do not close are text.
     CHECK(http_file_expand(a, &f, &src, S("{\"a\": {{\"b\": 1}"), &out, &error));
     CHECK_STR(out, S("{\"a\": {{\"b\": 1}"));
+    // So are braces that name nothing, found by fuzz_http_file: they failed without a name.
+    CHECK(http_file_expand(a, &f, &src, S("{{}}|{{  }}|{{user}}"), &out, &error));
+    CHECK_STR(out, S("{{}}|{{  }}|ada"));
     // Built-in values.
     CHECK(http_file_expand(a, &f, &src, S("{{$uuid}}"), &out, &error));
     CHECK_EQ(out.len, 36);

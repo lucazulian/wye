@@ -286,6 +286,11 @@ static bool expand(Arena *arena, const HttpFile *f, const HttpVarSource *src, St
         close += open + 2;
         array_append(&b, (const u8 *)text.ptr + i, open - i);
         Str name = str_trim(str_sub(text, open + 2, close));
+        if (!name.len) { // braces that name nothing are text, as those that do not close
+            array_append(&b, (const u8 *)text.ptr + open, close + 2 - open);
+            i = close + 2;
+            continue;
+        }
         Str value;
         bool found;
         if (str_starts_with(name, S("$"))) {

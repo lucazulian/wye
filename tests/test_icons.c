@@ -96,6 +96,27 @@ TEST(svg_shapes_and_styles) {
              4);
 }
 
+// An attribute named without a value, found by fuzz_icons: its value has no bytes and no
+// pointer, which reading a number from it must not step from.
+TEST(svg_attribute_without_a_value) {
+    Arena *a = arena_new(0);
+    Str in = S("<s<\nopacity\n/\n");
+    Str wrapped[] = {
+        in,
+        str_fmt(a, "<svg viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"#000\">%.*s</svg>",
+                STR_ARG(in)),
+        S("<svg viewBox=\"0 0 24 24\"><rect opacity width=\"9\" height=\"9\"/></svg>"),
+    };
+    u8 pixels[16 * 16];
+    for (usize i = 0; i < ARRAY_LEN(wrapped); i++) {
+        Str why = {0};
+        bool ok = svg_check(wrapped[i], a, &why);
+        CHECK_EQ(ok, why.len == 0);
+        svg_render(wrapped[i], 16, pixels);
+    }
+    arena_free(a);
+}
+
 // A viewBox so small that the scale is infinite, and an arc whose end points nearly meet: both
 // gave coordinates that are not numbers, which the rasteriser turned into integers.
 TEST(svg_degenerate_numbers_draw_nothing_wrong) {

@@ -457,7 +457,8 @@ static bool next_tag(Doc *d, Tag *t) {
         const char *key = d->p;
         while (d->p < d->end && !is_space(*d->p) && *d->p != '=' && *d->p != '>' && *d->p != '/')
             d->p++;
-        Str k = {key, (usize)(d->p - key)}, v = {0};
+        // A name without a value has an empty one, with a pointer: what reads it may step from it.
+        Str k = {key, (usize)(d->p - key)}, v = S("");
         while (d->p < d->end && is_space(*d->p)) d->p++;
         if (d->p < d->end && *d->p == '=') {
             d->p++;
