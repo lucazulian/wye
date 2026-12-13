@@ -1,4 +1,8 @@
 // Local history (workspace/local_history) and undo kept across restarts (text/undo_file).
+// nftw needs this on Linux.
+#if !defined(__APPLE__) && !defined(_XOPEN_SOURCE)
+#define _XOPEN_SOURCE 700
+#endif
 #include "test.h"
 
 #include "base/sha256.h"
