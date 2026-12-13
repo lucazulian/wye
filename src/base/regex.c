@@ -746,7 +746,9 @@ bool regex_search(const Regex *re, Str text, usize from, RegexMatch *groups, u32
         }
         if (clist->len == 0 && matched) break;
         u32 cp = 0;
-        usize n = utf8_decode((const u8 *)text.ptr + pos, text.len - pos, &cp, NULL);
+        // At the end there is nothing to decode, and an empty text may have no pointer.
+        usize n =
+            pos < text.len ? utf8_decode((const u8 *)text.ptr + pos, text.len - pos, &cp, NULL) : 0;
         u32 folded = re->icase && cp >= 'A' && cp <= 'Z' ? cp + ('a' - 'A') : cp;
         vm.gen++;
         nlist->len = 0;
