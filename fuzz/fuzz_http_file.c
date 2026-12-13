@@ -58,8 +58,12 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Str trimmed = str_trim(body);
     if (utf8_valid(body) && json_parse(arena, body, NULL) &&
         (str_starts_with(trimmed, S("{")) || str_starts_with(trimmed, S("[")))) {
+        // JSON with a comment is shown as it came, blank lines and all: the body is then the
+        // end of what is shown. Otherwise it is reindented, after the last blank line.
+        bool as_it_came =
+            str_ends_with(shown, body) || str_ends_with(shown, str_concat(arena, body, S("\n")));
         Str rest = str_sub(shown, blank + 2, shown.len);
-        if (!json_parse(arena, rest, NULL)) abort();
+        if (!as_it_came && !json_parse(arena, rest, NULL)) abort();
     }
     arena_free(arena);
     return 0;
