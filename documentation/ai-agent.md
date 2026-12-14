@@ -224,6 +224,8 @@ in the message box. A click in the message box, or showing another thread, drops
 ### Adding context to a message
 
 What you add shows as a chip above the text of the message, with a cross to take it out again.
+A click on the chip of a file, a selection or pasted text goes to that file, with the lines it
+is of selected (`agent-open-attachment` does it for the last one added).
 
 - **A selection**: Add to Agent Thread in the editor's context menu (`agent-add-selection`). It
   adds the selection, or the cursor's line, with its file name and line numbers.
@@ -317,6 +319,7 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 | `agent-add-tree-file` | | File tree context menu: Add to Agent Thread | Add the file to the next message |
 | `agent-add-file` | | | Pick a project file to add to the next message |
 | `agent-paste-as-text` | | Panel context menu: Paste as Text | Paste the clipboard in the message field as text, also when it is lines copied from a file |
+| `agent-open-attachment` | | A click on a chip; panel context menu: Go to Last Attachment | Go to the file an attachment is of, its lines selected |
 | `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
 | `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
@@ -538,7 +541,9 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 - Text pasted from a file is recognised only when they were copied in this window, from one selection
   of one file, and are still what the clipboard holds: text cut, copied with several cursors,
   copied as a whole line without a selection, or copied in another program is pasted as text.
-  The lines are those the file had when it was copied. Text pasted in the message field is put
+  The lines are those the file had when it was copied: a click on the chip selects the lines
+  that have those numbers now, which are others when the file was edited above them since. A
+  picture and review comments have no file to go to. Text pasted in the message field is put
   on one line.
 
 - Tried only against scripted stand-ins of the model, MCP servers and external agents, not

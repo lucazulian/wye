@@ -1,0 +1,23 @@
+# A click on an attachment, or its action, goes to the file it is of, its lines selected: also
+# when the file's tab was closed since.
+project code
+open main.c
+model
+---
+key down
+key down
+key shift-down
+key shift-down
+key shift-down
+key cmd-c
+action agent-panel
+key cmd-v
+expect agent.attached main.c:3-5
+click pane 1
+action close-tab
+expect tabs
+action agent-open-attachment
+expect tab main.c
+expect focus editor
+expect selection static int helper(int a) {\n    if (a > 0) {\n        return a * 2;
+quit
