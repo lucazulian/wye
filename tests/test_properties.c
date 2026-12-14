@@ -3874,10 +3874,12 @@ PROP(proposal_prop_parts_cover_what_was_said, 400) {
     };
     Str said = S("");
     u32 count = 0;
-    while (prop_more(p, &count, 6, 30))
-        said = prop_bool(p) ? str_fmt(a, "%.*s%s", STR_ARG(said),
-                                      k_pieces[prop_pick(p, ARRAY_LEN(k_pieces))])
-                            : str_fmt(a, "%.*s%.*s", STR_ARG(said), STR_ARG(prop_utf8(p, 8)));
+    while (prop_more(p, &count, 6, 30)) {
+        // Drawn once: STR_ARG names its argument twice.
+        Str piece = prop_bool(p) ? str_from_cstr(k_pieces[prop_pick(p, ARRAY_LEN(k_pieces))])
+                                 : prop_utf8(p, 8);
+        said = str_fmt(a, "%.*s%.*s", STR_ARG(said), STR_ARG(piece));
+    }
     prop_note(p, "%.*s", STR_ARG(said));
     ProposalPart *parts;
     u32 n = proposal_split(a, said, &parts);
@@ -4120,9 +4122,13 @@ PROP(command_rules_prop_allow_takes_its_words_and_nothing_more, 300) {
     Arena *arena = arena_new(0);
     Str rule = S("");
     u32 n = 0;
-    while (prop_more(p, &n, 2, CMDRULE_MAX_WORDS))
-        rule = str_fmt(arena, "%.*s%s%.*s", STR_ARG(rule), prop_bool(p) ? "  " : " ",
-                       STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+    // Each draw on its own line: STR_ARG names its argument twice, and the order in which a
+    // call's arguments are worked out is the compiler's.
+    while (prop_more(p, &n, 2, CMDRULE_MAX_WORDS)) {
+        const char *space = prop_bool(p) ? "  " : " ";
+        Str word = prop_one_of(p, words, ARRAY_LEN(words));
+        rule = str_fmt(arena, "%.*s%s%.*s", STR_ARG(rule), space, STR_ARG(word));
+    }
     Str norm, again;
     bool ok = cmdrules_normalize(arena, rule, &norm);
     PROP_CHECK(ok == (n > 0));
@@ -4133,15 +4139,16 @@ PROP(command_rules_prop_allow_takes_its_words_and_nothing_more, 300) {
         cmdrules_add(&r, false, norm);
         Str cmd = norm;
         u32 more = 0;
-        while (prop_more(p, &more, 2, 6))
-            cmd = str_fmt(arena, "%.*s %.*s", STR_ARG(cmd),
-                          STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+        while (prop_more(p, &more, 2, 6)) {
+            Str word = prop_one_of(p, words, ARRAY_LEN(words));
+            cmd = str_fmt(arena, "%.*s %.*s", STR_ARG(cmd), STR_ARG(word));
+        }
         prop_note(p, "rule \"%.*s\", command \"%.*s\"", STR_ARG(norm), STR_ARG(cmd));
         PROP_CHECK(cmdrules_allows(&r, cmd));
         u32 at = prop_u32(p, (u32)cmd.len);
-        Str spoiled = str_fmt(arena, "%.*s%.*s%.*s", (int)at, cmd.ptr,
-                              STR_ARG(prop_one_of(p, bad, ARRAY_LEN(bad))), (int)(cmd.len - at),
-                              cmd.ptr + at);
+        Str inserted = prop_one_of(p, bad, ARRAY_LEN(bad));
+        Str spoiled = str_fmt(arena, "%.*s%.*s%.*s", (int)at, cmd.ptr, STR_ARG(inserted),
+                              (int)(cmd.len - at), cmd.ptr + at);
         prop_note(p, "spoiled \"%.*s\"", STR_ARG(spoiled));
         PROP_CHECK(!cmdrules_allows(&r, spoiled));
         cmdrules_free(&r);
@@ -4159,15 +4166,18 @@ PROP(command_rules_prop_deny_finds_its_words_anywhere, 300) {
     cmdrules_add(&r, true, S("git push"));
     Str before = S(""), after = S("");
     u32 n = 0;
-    while (prop_more(p, &n, 3, 8))
-        before = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(before),
-                         STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))),
-                         STR_ARG(prop_one_of(p, seps, ARRAY_LEN(seps))));
+    // Each draw on its own line, as above.
+    while (prop_more(p, &n, 3, 8)) {
+        Str word = prop_one_of(p, words, ARRAY_LEN(words));
+        Str sep = prop_one_of(p, seps, ARRAY_LEN(seps));
+        before = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(before), STR_ARG(word), STR_ARG(sep));
+    }
     n = 0;
-    while (prop_more(p, &n, 3, 8))
-        after = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(after),
-                        STR_ARG(prop_one_of(p, seps, ARRAY_LEN(seps))),
-                        STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+    while (prop_more(p, &n, 3, 8)) {
+        Str sep = prop_one_of(p, seps, ARRAY_LEN(seps));
+        Str word = prop_one_of(p, words, ARRAY_LEN(words));
+        after = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(after), STR_ARG(sep), STR_ARG(word));
+    }
     Str cmd = str_fmt(arena, "%.*sgit push%.*s", STR_ARG(before), STR_ARG(after));
     prop_note(p, "command \"%.*s\"", STR_ARG(cmd));
     PROP_CHECK(cmdrules_denies(&r, cmd) != NULL);
