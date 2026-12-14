@@ -589,6 +589,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
+| `agent-paste-as-text` |  |  | Pastes the clipboard in the agent's message field as text, also when it is lines copied from a file |
 | `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
 | `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |

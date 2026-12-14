@@ -1,0 +1,18 @@
+# A word or two copied from a file are attached as their file and line as well; Paste as Text
+# puts them in the sentence.
+project code
+open main.c
+model
+---
+key down
+key down
+key alt-shift-right
+key alt-shift-right
+key cmd-c
+action agent-panel
+key cmd-v
+expect agent.attached main.c:3-3
+expect agent.draft
+action agent-paste-as-text
+expect agent.draft static int
+quit

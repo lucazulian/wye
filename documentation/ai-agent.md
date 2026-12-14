@@ -227,6 +227,10 @@ What you add shows as a chip above the text of the message, with a cross to take
 
 - **A selection**: Add to Agent Thread in the editor's context menu (`agent-add-selection`). It
   adds the selection, or the cursor's line, with its file name and line numbers.
+- **Text pasted from a file**: copy a selection in an editor (Cmd+C) and paste it in the
+  message field (Cmd+V). It is added as its file and lines (`main.c:3-5`) instead of being
+  typed in, as Add to Agent Thread would add it, whether it is a word or many lines. Paste as
+  Text in the panel's context menu (`agent-paste-as-text`) pastes the text itself.
 - **A file**: drop it on the panel from the Finder, drag it from the file tree, choose Add to
   Agent Thread in the file tree's context menu (`agent-add-tree-file`), or run `agent-add-file`
   from the command palette to pick one of the project's files.
@@ -312,6 +316,7 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 | `agent-add-selection` | | Editor context menu: Add to Agent Thread | Add the selection to the next message |
 | `agent-add-tree-file` | | File tree context menu: Add to Agent Thread | Add the file to the next message |
 | `agent-add-file` | | | Pick a project file to add to the next message |
+| `agent-paste-as-text` | | Panel context menu: Paste as Text | Paste the clipboard in the message field as text, also when it is lines copied from a file |
 | `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
 | `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
@@ -529,6 +534,12 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   it is up to them.
 
 ## Limits
+
+- Text pasted from a file is recognised only when they were copied in this window, from one selection
+  of one file, and are still what the clipboard holds: text cut, copied with several cursors,
+  copied as a whole line without a selection, or copied in another program is pasted as text.
+  The lines are those the file had when it was copied. Text pasted in the message field is put
+  on one line.
 
 - Tried only against scripted stand-ins of the model, MCP servers and external agents, not
   against the real services.

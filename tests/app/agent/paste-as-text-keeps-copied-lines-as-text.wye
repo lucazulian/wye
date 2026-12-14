@@ -1,0 +1,18 @@
+# Paste as Text puts copied lines in the message box as they are; the paste after it is an
+# attachment again.
+project code
+open main.c
+model
+---
+key down
+key down
+key shift-down
+key shift-down
+key cmd-c
+action agent-panel
+action agent-paste-as-text
+expect agent.attached
+expect-match agent.draft ^static int helper
+key cmd-v
+expect agent.attached main.c:3-4
+quit

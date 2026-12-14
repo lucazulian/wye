@@ -1,0 +1,23 @@
+# Lines copied from a file and pasted in the message box go with the message as that file and
+# its lines, not as text.
+project code
+open main.c
+model
+---
+key down
+key down
+key shift-down
+key shift-down
+key shift-down
+key cmd-c
+action agent-panel
+expect agent.attached
+key cmd-v
+expect agent.attached main.c:3-5
+expect agent.draft
+# Pasted again, it is attached again: each is taken off on its own.
+key cmd-v
+expect agent.attached main.c:3-5,main.c:3-5
+action agent-remove-attachment
+expect agent.attached main.c:3-5
+quit
