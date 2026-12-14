@@ -1,0 +1,13 @@
+# The board is drawn from the text as it is, saved or not: a pad added far to the right makes
+# it wider.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+expect-match preview ^11\.8 x 2\.0 mm
+action markdown-preview
+text %ADD20C,1.1*%D20*X300000Y50000D03*
+action markdown-preview
+expect-match preview ^26\.3 x 2\.0 mm
+quit

@@ -473,6 +473,8 @@ server or an agent.
         "permission_mode": "ask",    // "ask", "auto" or "plan"; default: "ask"
         "command_network": false,    // default: false
         "command_timeout": 600,      // seconds, 1..600; default: 600
+        "allowed_commands": [],      // lists of words, such as "make test"; default: []
+        "denied_commands": [],       // default: []
     },
 
     // Ghost-text completions while typing. Default: true.

@@ -107,6 +107,8 @@ static const char *k_languages[] = {
     "markdown", "c",     "racket",  "nix",   "xml",      "dtd", "asm",       "commonlisp", "elisp",
     "lisp",     "php",   "fsharp",  "julia", "nim",      "elm", "gitcommit", "kotlin",     "csharp",
     "swift",    "scala", "graphql", "hcl",   "openscad", "stl", "pio"};
+// Signature files, apart: the name is longer than the columns above.
+static const char *k_more_languages[] = {"fsharp_signature"};
 // Grammars with two valid trees for one text: an incremental parse, which reuses nodes, may keep
 // the other one, without an error in either. F#: `s"${x}"` after other code is an application of
 // `s` read as an identifier, or as a long identifier of one part.
@@ -123,7 +125,10 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     static LanguageRegistry *reg;
     if (!reg) reg = registry_new(true);
     if (size < 2) return 0;
-    const char *name = k_languages[data[0] % ARRAY_LEN(k_languages)];
+    usize pick = data[0] % (ARRAY_LEN(k_languages) + ARRAY_LEN(k_more_languages));
+    const char *name = pick < ARRAY_LEN(k_languages)
+                           ? k_languages[pick]
+                           : k_more_languages[pick - ARRAY_LEN(k_languages)];
     const Language *lang = registry_find(reg, str_from_cstr(name));
     Buffer *buf = buf_new(1, S("int main(void) {\n    return 0;\n}\n"));
     Syntax *syn = syntax_new(buf, reg, lang, NULL);

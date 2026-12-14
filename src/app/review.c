@@ -11,6 +11,7 @@
 
 #include "ai/provider.h"
 #include "base/utf8.h"
+#include "pcb/pcb.h"
 #include "platform/os.h"
 #include "text/diff.h"
 #include "workspace/review.h"
@@ -5523,14 +5524,15 @@ static bool is_markdown_path(Str path) {
 }
 
 static bool previewable(Str path, Arena *arena) {
-    return is_markdown_path(path) || str_ends_with(path, S(".svg")) ||
+    return is_markdown_path(path) || str_ends_with(path, S(".svg")) || pcb_is_board_file(path) ||
            preview_is_image(str_cstr(arena, path));
 }
 
-// Shows a file of the disk as a picture: an SVG is drawn rather than shown as text.
+// Shows a file of the disk as a picture: an SVG or a circuit board is drawn rather than
+// shown as text.
 static void preview_path(App *app, const char *path) {
     Tab *t = app_open_path(app, path);
-    if (t && t->kind == TAB_TEXT && preview_is_svg(t->od)) {
+    if (t && t->kind == TAB_TEXT && preview_is_drawn(t->od)) {
         t->kind = TAB_IMAGE;
         t->zoom = 0; // fit
         t->pan_x = t->pan_y = 0;

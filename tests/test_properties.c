@@ -9,6 +9,7 @@
 #include "base/json.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
+#include "ai/command_rules.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
 #include "ai/tools.h"
@@ -19,6 +20,7 @@
 #include "editor/editor.h"
 #include "net/hosting.h"
 #include "net/http_file.h"
+#include "pcb/pcb.h"
 #include "platform/os.h"
 #include "base/utf8.h"
 #include "telemetry/cpu.h"
@@ -4103,4 +4105,537 @@ PROP(ai_transcript_prop_changes_leave_one_mark_or_none, 200) {
                        str_from_cstr(values[now]));
     }
     transcript_clear(&t);
+}
+
+// --- rules for agents' commands (ai/command_rules) -----------------------------------------------
+
+// A rule normalized is normalized again unchanged, and the command it stands for, with any
+// plain words after it, runs without asking; the same with a control character anywhere after
+// the rule never does.
+PROP(command_rules_prop_allow_takes_its_words_and_nothing_more, 300) {
+    static const char *const words[] = {"make",  "test",  "go", "-v",     "./...",
+                                        "build", "a.txt", "x",  "--fast", "lint"};
+    static const char *const bad[] = {";", "&",  "|",  ">",  "<",  "$(", "`",
+                                      "'", "\"", "\\", "\n", "$X", "(",  ")"};
+    Arena *arena = arena_new(0);
+    Str rule = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 2, CMDRULE_MAX_WORDS))
+        rule = str_fmt(arena, "%.*s%s%.*s", STR_ARG(rule), prop_bool(p) ? "  " : " ",
+                       STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+    Str norm, again;
+    bool ok = cmdrules_normalize(arena, rule, &norm);
+    PROP_CHECK(ok == (n > 0));
+    if (ok) {
+        PROP_CHECK(cmdrules_normalize(arena, norm, &again));
+        PROP_CHECK_STR(again, norm);
+        CommandRules r = {0};
+        cmdrules_add(&r, false, norm);
+        Str cmd = norm;
+        u32 more = 0;
+        while (prop_more(p, &more, 2, 6))
+            cmd = str_fmt(arena, "%.*s %.*s", STR_ARG(cmd),
+                          STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+        prop_note(p, "rule \"%.*s\", command \"%.*s\"", STR_ARG(norm), STR_ARG(cmd));
+        PROP_CHECK(cmdrules_allows(&r, cmd));
+        u32 at = prop_u32(p, (u32)cmd.len);
+        Str spoiled = str_fmt(arena, "%.*s%.*s%.*s", (int)at, cmd.ptr,
+                              STR_ARG(prop_one_of(p, bad, ARRAY_LEN(bad))), (int)(cmd.len - at),
+                              cmd.ptr + at);
+        prop_note(p, "spoiled \"%.*s\"", STR_ARG(spoiled));
+        PROP_CHECK(!cmdrules_allows(&r, spoiled));
+        cmdrules_free(&r);
+    }
+    arena_free(arena);
+}
+
+// A deny rule's words, put anywhere among other words and separators, are always refused.
+PROP(command_rules_prop_deny_finds_its_words_anywhere, 300) {
+    static const char *const words[] = {"cd", "a", "echo", "git", "status", "-C", "."};
+    static const char *const seps[] = {" ",  " && ", ";",  " | ", "\n",     " '",
+                                       "' ", "$(",   ") ", "`",   " > out "};
+    Arena *arena = arena_new(0);
+    CommandRules r = {0};
+    cmdrules_add(&r, true, S("git push"));
+    Str before = S(""), after = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 3, 8))
+        before = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(before),
+                         STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))),
+                         STR_ARG(prop_one_of(p, seps, ARRAY_LEN(seps))));
+    n = 0;
+    while (prop_more(p, &n, 3, 8))
+        after = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(after),
+                        STR_ARG(prop_one_of(p, seps, ARRAY_LEN(seps))),
+                        STR_ARG(prop_one_of(p, words, ARRAY_LEN(words))));
+    Str cmd = str_fmt(arena, "%.*sgit push%.*s", STR_ARG(before), STR_ARG(after));
+    prop_note(p, "command \"%.*s\"", STR_ARG(cmd));
+    PROP_CHECK(cmdrules_denies(&r, cmd) != NULL);
+    // Without the rule's words together, nothing is refused.
+    Str other = str_fmt(arena, "%.*sgit status%.*s", STR_ARG(before), STR_ARG(after));
+    PROP_CHECK(str_find(other, S("push")) != STR_NPOS || cmdrules_denies(&r, other) == NULL);
+    cmdrules_free(&r);
+    arena_free(arena);
+}
+
+// --- circuit boards ----------------------------------------------------------------------------
+
+static f64 pcbp_area(const PcbLayer *layer, const PcbPrim *prim) {
+    f64 area = 0;
+    for (u32 i = 0; i < prim->count; i++) {
+        PcbPoint a = layer->points.items[prim->first + i];
+        PcbPoint b = layer->points.items[prim->first + (i + 1) % prim->count];
+        area += a.x * b.y - b.x * a.y;
+    }
+    return fabs(area) / 2;
+}
+
+// A length on a grid of a thousandth of a millimetre, so that it is written exactly.
+static f64 pcbp_mm(Prop *p, i64 lo, i64 hi) {
+    return (f64)prop_i64(p, lo * 1000, hi * 1000) / 1000;
+}
+
+// A number written as a decimal reads back as the number.
+PROP(pcb_prop_number_reads_what_printf_writes, 300) {
+    f64 want = (f64)prop_i64(p, -2000000000, 2000000000) / pow(10, (f64)prop_u32(p, 6));
+    char text[64];
+    snprintf(text, sizeof text, "%.*f", (int)prop_u32(p, 9), want);
+    prop_note(p, "text \"%s\"", text);
+    f64 got = 0;
+    PROP_CHECK(pcb_number(str_from_cstr(text), &got));
+    PROP_CHECK(fabs(got - strtod(text, NULL)) <= 1e-9 * MAX(1, fabs(got)));
+    // With anything after it, it is not a number.
+    char more[80];
+    snprintf(more, sizeof more, "%s%c", text, "x- ,"[prop_u32(p, 3)]);
+    PROP_CHECK(!pcb_number(str_from_cstr(more), &got));
+}
+
+// A Gerber file of flashes, written with any digits, unit and zero omission, puts each flash
+// where the numbers say.
+PROP(pcb_prop_gerber_flashes_land_where_the_format_says, 200) {
+    Arena *arena = arena_new(0);
+    int int_digits = (int)prop_range_u32(p, 1, 6), dec_digits = (int)prop_range_u32(p, 2, 6);
+    bool inches = prop_bool(p), trailing = prop_bool(p);
+    f64 unit = inches ? 25.4 : 1, ten = pow(10, dec_digits);
+    i64 limit = (i64)MIN(pow(10, int_digits + dec_digits) - 1, 3000 * ten);
+    Str text =
+        str_fmt(arena, "%%FS%cAX%d%dY%d%d*%%%%MO%s*%%%%ADD10C,0.5*%%D10*", trailing ? 'T' : 'L',
+                int_digits, dec_digits, int_digits, dec_digits, inches ? "IN" : "MM");
+    PcbPoint want[16];
+    u32 n = 0;
+    while (n < 16 && prop_more(p, &n, 4, 16)) {
+        i64 v[2];
+        char digits[2][32];
+        for (int k = 0; k < 2; k++) {
+            v[k] = prop_i64(p, -limit, limit);
+            i64 mag = v[k] < 0 ? -v[k] : v[k];
+            if (trailing) {
+                // Every digit from the first place, then the zeros at the end left out.
+                snprintf(digits[k], sizeof digits[k], "%s%0*lld", v[k] < 0 ? "-" : "",
+                         int_digits + dec_digits, (long long)mag);
+                usize len = strlen(digits[k]);
+                while (len > 1 && digits[k][len - 1] == '0' && digits[k][len - 2] != '-') len--;
+                digits[k][len] = 0;
+            } else {
+                snprintf(digits[k], sizeof digits[k], "%lld", (long long)v[k]);
+            }
+        }
+        want[n - 1] = (PcbPoint){(f64)v[0] / ten * unit, (f64)v[1] / ten * unit};
+        text = str_fmt(arena, "%.*sX%sY%sD03*", STR_ARG(text), digits[0], digits[1]);
+    }
+    prop_note(p, "file \"%.*s\"", STR_ARG(text));
+    PcbBoard *board = pcb_board_new();
+    Str error = {0};
+    PROP_CHECK(gerber_read(board, text, S("a.gbr"), arena, &error));
+    const PcbLayer *layer = board->layers.items[0];
+    PROP_CHECK_EQ(layer->prims.len, n);
+    for (u32 i = 0; i < n && i < layer->prims.len; i++) {
+        PROP_CHECK(fabs(layer->prims.items[i].a.x - want[i].x) < 1e-6);
+        PROP_CHECK(fabs(layer->prims.items[i].a.y - want[i].y) < 1e-6);
+    }
+    pcb_board_free(board);
+    arena_free(arena);
+}
+
+// A drill file's holes are where its lines say, whatever tool and unit it uses.
+PROP(pcb_prop_excellon_holes_land_where_the_lines_say, 200) {
+    Arena *arena = arena_new(0);
+    bool inches = prop_bool(p);
+    f64 unit = inches ? 25.4 : 1;
+    f64 diameter = (f64)prop_range_u32(p, 1, 5000) / 1000;
+    Str text = str_fmt(arena, "M48\n%s\nT7C%.3f\n%%\nT7\n", inches ? "INCH" : "METRIC", diameter);
+    PcbPoint want[16];
+    u32 n = 0;
+    while (n < 16 && prop_more(p, &n, 4, 16)) {
+        want[n - 1] = (PcbPoint){pcbp_mm(p, -900, 900), pcbp_mm(p, -900, 900)};
+        text = str_fmt(arena, "%.*sX%.3fY%.3f\n", STR_ARG(text), want[n - 1].x, want[n - 1].y);
+    }
+    prop_note(p, "file \"%.*s\"", STR_ARG(text));
+    PcbBoard *board = pcb_board_new();
+    Str error = {0};
+    PROP_CHECK(excellon_read(board, text, S("a.drl"), arena, &error));
+    const PcbLayer *layer = board->layers.items[0];
+    PROP_CHECK_EQ(layer->prims.len, n);
+    for (u32 i = 0; i < n && i < layer->prims.len; i++) {
+        const PcbPrim *hole = &layer->prims.items[i];
+        PROP_CHECK(fabs(hole->a.x - want[i].x * unit) < 1e-6);
+        PROP_CHECK(fabs(hole->a.y - want[i].y * unit) < 1e-6);
+        PROP_CHECK(fabs(hole->r - diameter * unit / 2) < 1e-9);
+    }
+    pcb_board_free(board);
+    arena_free(arena);
+}
+
+// A KiCad board's tracks are read back as written, with y turned up.
+PROP(pcb_prop_kicad_tracks_are_read_as_written, 200) {
+    Arena *arena = arena_new(0);
+    static const char *const layers[] = {"F.Cu", "B.Cu", "In1.Cu"};
+    Str text = S("(kicad_pcb (layers (0 \"F.Cu\" signal) (1 \"In1.Cu\" signal) (31 \"B.Cu\" x))");
+    PcbPoint a[12], b[12];
+    f64 width[12];
+    u32 on[12], n = 0;
+    while (n < 12 && prop_more(p, &n, 3, 12)) {
+        u32 i = n - 1;
+        a[i] = (PcbPoint){pcbp_mm(p, -500, 500), pcbp_mm(p, -500, 500)};
+        b[i] = (PcbPoint){pcbp_mm(p, -500, 500), pcbp_mm(p, -500, 500)};
+        width[i] = (f64)prop_range_u32(p, 1, 3000) / 1000;
+        on[i] = prop_pick(p, 3);
+        text = str_fmt(arena,
+                       "%.*s\n  (segment (start %.3f %.3f) (end %.3f %.3f) (width %.3f)"
+                       " (layer \"%s\") (net %u))",
+                       STR_ARG(text), a[i].x, a[i].y, b[i].x, b[i].y, width[i], layers[on[i]], i);
+    }
+    text = str_concat(arena, text, S(")"));
+    PcbBoard *board = pcb_board_new();
+    Str error = {0};
+    PROP_CHECK(kicad_read(board, text, arena, &error));
+    u32 seen[3] = {0, 0, 0};
+    for (u32 i = 0; i < n; i++) {
+        const PcbLayer *layer = pcb_layer_find(board, str_from_cstr(layers[on[i]]));
+        PROP_CHECK(layer && seen[on[i]] < layer->prims.len);
+        if (!layer || seen[on[i]] >= layer->prims.len) break;
+        const PcbPrim *track = &layer->prims.items[seen[on[i]]++];
+        PROP_CHECK(fabs(track->a.x - a[i].x) < 1e-9 && fabs(track->a.y + a[i].y) < 1e-9);
+        PROP_CHECK(fabs(track->b.x - b[i].x) < 1e-9 && fabs(track->b.y + b[i].y) < 1e-9);
+        PROP_CHECK(fabs(track->r - width[i] / 2) < 1e-9);
+    }
+    pcb_board_free(board);
+    arena_free(arena);
+}
+
+// Placing a shape and placing it back the other way leaves it where it was.
+PROP(pcb_prop_place_is_undone_by_its_inverse, 300) {
+    PcbPlace place = {.at = {pcbp_mm(p, -100, 100), pcbp_mm(p, -100, 100)},
+                      .turn = (f64)prop_i64(p, -720, 720) * M_PI / 180,
+                      .scale = (f64)prop_range_u32(p, 1, 80) / 10,
+                      .mirror_x = prop_bool(p),
+                      .mirror_y = prop_bool(p)};
+    PcbPoint from = {pcbp_mm(p, -100, 100), pcbp_mm(p, -100, 100)};
+    PcbPoint to = pcb_place(&place, from);
+    // Undone in the reverse order: moved back, scaled and turned back, mirrored again.
+    PcbPlace back = {.turn = -place.turn, .scale = 1 / place.scale};
+    PcbPoint mid = pcb_place(&back, (PcbPoint){to.x - place.at.x, to.y - place.at.y});
+    PcbPlace mirror = {.mirror_x = place.mirror_x, .mirror_y = place.mirror_y};
+    PcbPoint got = pcb_place(&mirror, mid);
+    PROP_CHECK(fabs(got.x - from.x) < 1e-6 && fabs(got.y - from.y) < 1e-6);
+    // Distances grow by the scale and by nothing else.
+    PcbPoint origin = pcb_place(&place, (PcbPoint){0, 0});
+    PROP_CHECK(fabs(hypot(to.x - origin.x, to.y - origin.y) - place.scale * hypot(from.x, from.y)) <
+               1e-6);
+}
+
+// An arc through three points of a circle has that circle's centre, starts at the first,
+// passes the second and ends at the third.
+PROP(pcb_prop_arc_through_three_points_of_a_circle, 300) {
+    PcbPoint c = {pcbp_mm(p, -50, 50), pcbp_mm(p, -50, 50)};
+    f64 r = (f64)prop_range_u32(p, 100, 20000) / 1000;
+    f64 from = (f64)prop_u32(p, 359) * M_PI / 180;
+    f64 sweep = (f64)prop_range_u32(p, 10, 350) * M_PI / 180 * (prop_bool(p) ? 1 : -1);
+    PcbPoint a = {c.x + r * cos(from), c.y + r * sin(from)};
+    PcbPoint mid = {c.x + r * cos(from + sweep / 2), c.y + r * sin(from + sweep / 2)};
+    PcbPoint b = {c.x + r * cos(from + sweep), c.y + r * sin(from + sweep)};
+    prop_note(p, "radius %g from %g sweep %g", r, from, sweep);
+    PcbPoint got_c;
+    f64 got_sweep;
+    PROP_CHECK(pcb_arc_through(a, mid, b, &got_c, &got_sweep));
+    PROP_CHECK(fabs(got_c.x - c.x) < 1e-6 && fabs(got_c.y - c.y) < 1e-6);
+    PROP_CHECK(fabs(got_sweep - sweep) < 1e-6);
+    PcbPoints points = {0};
+    PROP_CHECK(pcb_arc_points(got_c, a, got_sweep, &points));
+    PROP_CHECK(points.len >= 1);
+    for (usize i = 0; i < points.len; i++)
+        PROP_CHECK(fabs(hypot(points.items[i].x - c.x, points.items[i].y - c.y) - r) < 1e-6);
+    if (points.len)
+        PROP_CHECK(fabs(array_last(&points).x - b.x) < 1e-6 &&
+                   fabs(array_last(&points).y - b.y) < 1e-6);
+    // The chords are never further from the arc than a few thousandths of a millimetre.
+    if (points.len > 1) {
+        PcbPoint m = {(points.items[0].x + points.items[1].x) / 2,
+                      (points.items[0].y + points.items[1].y) / 2};
+        PROP_CHECK(r - hypot(m.x - c.x, m.y - c.y) < 0.0021);
+    }
+    array_free(&points);
+}
+
+// The sides of a polygon, given as an outline's strokes in any order and either direction,
+// are joined back into that polygon.
+PROP(pcb_prop_outline_strokes_in_any_order_make_the_board, 200) {
+    PcbPoint corner[12];
+    u32 n = prop_range_u32(p, 3, 12);
+    // Corners around a centre, each in its own slice of the turn: never crossing.
+    for (u32 i = 0; i < n; i++) {
+        f64 angle = 2 * M_PI * ((f64)i + (f64)prop_u32(p, 60) / 100) / (f64)n;
+        f64 r = (f64)prop_range_u32(p, 5000, 40000) / 1000;
+        corner[i] = (PcbPoint){r * cos(angle), r * sin(angle)};
+    }
+    PcbBoard *board = pcb_board_new();
+    PcbLayer *outline = pcb_layer_add(board, S("Edge"), PCB_OUTLINE, PCB_BOTH);
+    u32 order[12];
+    for (u32 i = 0; i < n; i++) order[i] = i;
+    for (u32 i = n; i > 1; i--) {
+        u32 j = prop_u32(p, i - 1), swap = order[i - 1];
+        order[i - 1] = order[j];
+        order[j] = swap;
+    }
+    f64 want = 0;
+    for (u32 i = 0; i < n; i++) {
+        PcbPoint a = corner[order[i]], b = corner[(order[i] + 1) % n];
+        want += corner[i].x * corner[(i + 1) % n].y - corner[(i + 1) % n].x * corner[i].y;
+        if (prop_bool(p))
+            PROP_CHECK(pcb_add_stroke(board, outline, b, a, 0.1, false));
+        else
+            PROP_CHECK(pcb_add_stroke(board, outline, a, b, 0.1, false));
+    }
+    pcb_finish(board);
+    PROP_CHECK(board->outline_closed);
+    PROP_CHECK_EQ(board->substrate.prims.len, 1);
+    if (board->substrate.prims.len == 1) {
+        const PcbPrim *shape = &board->substrate.prims.items[0];
+        PROP_CHECK_EQ(shape->count, n);
+        PROP_CHECK(fabs(pcbp_area(&board->substrate, shape) - fabs(want) / 2) < 1e-6);
+    }
+    // With one side missing there is no loop, and the board is the box around its strokes.
+    PcbBoard *open = pcb_board_new();
+    PcbLayer *edge = pcb_layer_add(open, S("Edge"), PCB_OUTLINE, PCB_BOTH);
+    for (u32 i = 0; i + 1 < n; i++)
+        pcb_add_stroke(open, edge, corner[i], corner[i + 1], 0.1, false);
+    pcb_finish(open);
+    PROP_CHECK(!open->outline_closed);
+    PROP_CHECK_EQ(open->substrate.prims.len, 1);
+    PROP_CHECK_EQ(open->substrate.prims.items[0].count, 4);
+    pcb_board_free(open);
+    pcb_board_free(board);
+}
+
+// What a layer's picture gives for a polygon is the polygon's area, in pixels, wherever it is
+// on the pixel grid.
+PROP(pcb_prop_render_covers_a_polygon_by_its_area, 200) {
+    PcbBoard *board = pcb_board_new();
+    PcbLayer *layer = pcb_layer_add(board, S("L"), PCB_COPPER, PCB_TOP);
+    PcbPoint pts[8];
+    u32 n = prop_range_u32(p, 3, 8);
+    f64 cx = 6 + (f64)prop_u32(p, 1000) / 1000, cy = -6 - (f64)prop_u32(p, 1000) / 1000;
+    for (u32 i = 0; i < n; i++) {
+        f64 angle = 2 * M_PI * ((f64)i + (f64)prop_u32(p, 60) / 100) / (f64)n;
+        f64 r = (f64)prop_range_u32(p, 500, 5000) / 1000;
+        pts[i] = (PcbPoint){cx + r * cos(angle), cy + r * sin(angle)};
+    }
+    // Wound either way.
+    if (prop_bool(p)) {
+        for (u32 i = 0; i < n / 2; i++) {
+            PcbPoint swap = pts[i];
+            pts[i] = pts[n - 1 - i];
+            pts[n - 1 - i] = swap;
+        }
+    }
+    PROP_CHECK(pcb_add_polygon(board, layer, pts, n, false, false));
+    f64 scale = (f64)prop_range_u32(p, 30, 160) / 10;
+    PcbView view = {.x = 0,
+                    .y = 0,
+                    .scale = scale,
+                    .width = (int)(13 * scale) + 1,
+                    .height = (int)(13 * scale) + 1};
+    usize count = (usize)view.width * (usize)view.height;
+    u8 *cover = malloc(count);
+    PROP_CHECK(pcb_render_layer(layer, &view, cover));
+    f64 sum = 0;
+    usize edge = 0;
+    for (usize i = 0; i < count; i++) {
+        sum += cover[i];
+        edge += cover[i] > 0 && cover[i] < 255;
+    }
+    // Each pixel of the edge is off by half a level at most.
+    f64 want = pcbp_area(layer, &layer->prims.items[0]) * scale * scale;
+    prop_note(p, "scale %g area %g px, covered %g", scale, want, sum / 255);
+    PROP_CHECK(fabs(sum / 255 - want) <= (f64)edge * 0.5 / 255 + 1);
+    free(cover);
+    pcb_board_free(board);
+}
+
+// A picture of part of a layer is that part of the picture of the whole: what is outside
+// the picture changes nothing inside it.
+PROP(pcb_prop_render_of_a_part_is_a_part_of_the_render, 150) {
+    PcbBoard *board = pcb_board_new();
+    PcbLayer *layer = pcb_layer_add(board, S("L"), PCB_COPPER, PCB_TOP);
+    u32 n = 0;
+    while (prop_more(p, &n, 5, 12)) {
+        PcbPoint a = {pcbp_mm(p, -2, 12), -pcbp_mm(p, -2, 12)};
+        PcbPoint b = {a.x + pcbp_mm(p, -6, 6), a.y + pcbp_mm(p, -6, 6)};
+        bool clear = prop_chance(p, 25);
+        f64 size = (f64)prop_range_u32(p, 10, 3000) / 1000;
+        switch (prop_pick(p, 4)) {
+        case 0:
+            PROP_CHECK(pcb_add_circle(board, layer, a, size, clear));
+            break;
+        case 1:
+            PROP_CHECK(pcb_add_stroke(board, layer, a, b, size, clear));
+            break;
+        case 2: {
+            PcbPoint tri[3] = {a, b, {a.x + pcbp_mm(p, -6, 6), a.y + pcbp_mm(p, -6, 6)}};
+            PROP_CHECK(pcb_add_polygon(board, layer, tri, 3, clear, false));
+            break;
+        }
+        default: {
+            // A pad with a hole: a group.
+            PROP_CHECK(pcb_add_group(board, layer, 2, clear));
+            PROP_CHECK(pcb_add_circle(board, layer, a, size, false));
+            PROP_CHECK(pcb_add_circle(board, layer, a, size / 2, true));
+            break;
+        }
+        }
+    }
+    f64 scale = (f64)prop_range_u32(p, 2, 12);
+    PcbView whole = {.x = -3,
+                     .y = -3,
+                     .scale = scale,
+                     .width = (int)(16 * scale),
+                     .height = (int)(16 * scale),
+                     .bottom = prop_bool(p)};
+    if (whole.bottom) whole.x = -13;
+    int w = (int)prop_range_u32(p, 1, (u32)whole.width),
+        h = (int)prop_range_u32(p, 1, (u32)whole.height);
+    int dx = (int)prop_u32(p, (u32)(whole.width - w)),
+        dy = (int)prop_u32(p, (u32)(whole.height - h));
+    PcbView part = whole;
+    part.x += dx / scale;
+    part.y += dy / scale;
+    part.width = w;
+    part.height = h;
+    prop_note(p, "scale %g, part %dx%d at %d,%d of %dx%d", scale, w, h, dx, dy, whole.width,
+              whole.height);
+    u8 *all = malloc((usize)whole.width * (usize)whole.height), *some = malloc((usize)w * (usize)h);
+    PROP_CHECK(pcb_render_layer(layer, &whole, all));
+    PROP_CHECK(pcb_render_layer(layer, &part, some));
+    int worst = 0;
+    for (int y = 0; y < h; y++)
+        for (int x = 0; x < w; x++)
+            worst = MAX(worst, abs(some[y * w + x] - all[(y + dy) * whole.width + x + dx]));
+    // Not a level more than what the two ways of adding the same numbers can differ by.
+    PROP_CHECK(worst <= 3);
+    free(all);
+    free(some);
+    pcb_board_free(board);
+}
+
+// Whatever a reader is given, it returns: with a board within its limits, or with a message.
+PROP(pcb_prop_readers_take_any_text, 300) {
+    Arena *arena = arena_new(0);
+    static const char *const words[] = {
+        "%FSLAX24Y24*%",
+        "%MOMM*%",
+        "%ADD10C,1*%",
+        "%ADD11R,2X1X0.5*%",
+        "D10*",
+        "D11*",
+        "X100Y200D03*",
+        "X5000D01*",
+        "G36*",
+        "G37*",
+        "G03*",
+        "G75*",
+        "I100J0",
+        "%LPC*%",
+        "%SRX2Y2I3J3*%",
+        "%AMX*1,1,$1,0,0*%",
+        "%ADD12X,2*%",
+        "D12*",
+        "M48\n",
+        "METRIC\n",
+        "T1C0.8\n",
+        "%\n",
+        "T1\n",
+        "X1.5Y2.5\n",
+        "G85",
+        "R3X1\n",
+        "(kicad_pcb ",
+        "(segment ",
+        "(start 1 2) ",
+        "(end 3 4) ",
+        "(layer \"F.Cu\") ",
+        "(width 0.2) ",
+        ")",
+        "(",
+        "\"",
+        "*",
+        "%",
+    };
+    Str text = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 12, 60))
+        text = str_concat(arena, text,
+                          prop_chance(p, 10) ? prop_bytes(p, 6)
+                                             : prop_one_of(p, words, ARRAY_LEN(words)));
+    static const PcbFormat formats[] = {PCB_FORMAT_GERBER, PCB_FORMAT_EXCELLON, PCB_FORMAT_KICAD};
+    for (usize f = 0; f < ARRAY_LEN(formats); f++) {
+        PcbBoard *board = pcb_board_new();
+        Str error = {0};
+        bool ok = pcb_read(board, formats[f], text, S("x.gbr"), arena, &error);
+        PROP_CHECK(ok || error.len > 0);
+        PROP_CHECK(board->items <= PCB_MAX_ITEMS && board->layers.len <= PCB_MAX_LAYERS);
+        pcb_finish(board);
+        u8 rgba[24 * 24 * 4];
+        PcbView view = {
+            .x = -5, .y = -5, .scale = 2, .width = 24, .height = 24, .show = PCB_SHOW_DEFAULT};
+        PROP_CHECK(pcb_render(board, &view, rgba));
+        pcb_board_free(board);
+    }
+    arena_free(arena);
+}
+
+// A stroke's picture is, pixel by pixel, what the pixel's distance from the centre line says:
+// the rows and columns the renderer skips as out of reach hold nothing of it.
+PROP(pcb_prop_render_of_a_stroke_is_its_distance_from_each_pixel, 200) {
+    PcbBoard *board = pcb_board_new();
+    PcbLayer *layer = pcb_layer_add(board, S("L"), PCB_COPPER, PCB_TOP);
+    PcbPoint a = {pcbp_mm(p, -2, 10), -pcbp_mm(p, -2, 10)};
+    PcbPoint b = prop_chance(p, 15) ? a : (PcbPoint){pcbp_mm(p, -2, 10), -pcbp_mm(p, -2, 10)};
+    f64 width = (f64)prop_range_u32(p, 0, 3000) / 1000;
+    f64 scale = (f64)prop_range_u32(p, 10, 120) / 10;
+    PROP_CHECK(pcb_add_stroke(board, layer, a, b, width, false));
+    PcbView view = {
+        .x = -1, .y = -1, .scale = scale, .width = (int)(10 * scale), .height = (int)(10 * scale)};
+    prop_note(p, "(%g, %g) to (%g, %g), %g wide, at %g pixels a millimetre", a.x, a.y, b.x, b.y,
+              width, scale);
+    u8 *got = malloc((usize)view.width * (usize)view.height);
+    PROP_CHECK(pcb_render_layer(layer, &view, got));
+    f64 ax = (a.x - view.x) * scale, ay = (-a.y - view.y) * scale;
+    f64 bx = (b.x - view.x) * scale, by = (-b.y - view.y) * scale;
+    // Half the width, never under a third of a pixel, and half a pixel of soft edge.
+    f64 radius = MAX(width / 2 * scale, 0.35);
+    int worst = 0;
+    for (int y = 0; y < view.height; y++) {
+        for (int x = 0; x < view.width; x++) {
+            f64 px = x + 0.5, py = y + 0.5, dx = bx - ax, dy = by - ay;
+            f64 len2 = dx * dx + dy * dy;
+            f64 t = len2 > 0 ? ((px - ax) * dx + (py - ay) * dy) / len2 : 0;
+            t = CLAMP(t, 0, 1);
+            f64 d = hypot(px - (ax + dx * t), py - (ay + dy * t));
+            f64 coverage = CLAMP(radius + 0.5 - d, 0, 1);
+            int want = (int)(coverage * 255 + 0.5);
+            worst = MAX(worst, abs(want - got[y * view.width + x]));
+        }
+    }
+    PROP_CHECK(worst <= 1);
+    free(got);
+    pcb_board_free(board);
 }

@@ -1,0 +1,25 @@
+# A thread in a worktree commits on its own branch from a confined command; the project's branch
+# is left as it was, and the repository's configuration stays closed to its commands.
+project lines
+model
+git
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+action agent-new-worktree-thread
+text fix
+key enter
+expect-match agent.branch ^wye/fix-
+action agent-permission-mode
+key down
+key enter
+expect agent.mode auto
+text run this: echo more >> a.txt && git commit --quiet -am "More lines" && git log -1 --format=%s
+key enter
+expect agent.last ran: Exit status 0. | More lines
+text run this: git config core.hooksPath /tmp
+key enter
+expect-match agent.last ^failed: Exit status
+quit

@@ -57,6 +57,9 @@ typedef enum HostRemoteForm {
 // and a final "/". Anything else is refused: another scheme, a password, more or fewer than two
 // path parts, a query, characters a host or a name cannot hold.
 bool hosting_remote_parse(Arena *arena, Str url, HostRemote *out);
+// The page that opens a pull request of `branch` into `base`:
+// https://HOST/OWNER/REPO/compare/BASE...BRANCH?expand=1, the names escaped for a URL.
+Str hosting_compare_url(Arena *arena, const HostRemote *remote, Str base, Str branch);
 // The URL of a remote in one of the forms above; what hosting_remote_parse reads back.
 Str hosting_remote_url(Arena *arena, const HostRemote *remote, HostRemoteForm form);
 // Where the API of a host answers when the settings name none: the public service's address for

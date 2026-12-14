@@ -72,6 +72,21 @@ TEST(hosting_remote_parse_reads_the_forms_git_writes) {
     CHECK(remote_is("ssh://h:1/o/r", "h", "o", "r"));
 }
 
+// The page that opens a pull request: the branches escaped in its path.
+TEST(hosting_compare_url_of_a_branch) {
+    Arena *arena = arena_new(0);
+    HostRemote r;
+    CHECK(hosting_remote_parse(arena, S("git@github.com:me/proj.git"), &r));
+    CHECK_STR(hosting_compare_url(arena, &r, S("main"), S("wye/fix-ab12")),
+              S("https://github.com/me/proj/compare/main...wye/fix-ab12?expand=1"));
+    CHECK_STR(hosting_compare_url(arena, &r, S("release#1"), S("a b&c?")),
+              S("https://github.com/me/proj/compare/release%231...a%20b%26c%3F?expand=1"));
+    // Every byte that is not plain is escaped, the edges of the plain ranges kept.
+    CHECK_STR(hosting_compare_url(arena, &r, S("azAZ09-._~/"), S("`{@[:\xc3\xa9")),
+              S("https://github.com/me/proj/compare/azAZ09-._~/...%60%7B%40%5B%3A%C3%A9?expand=1"));
+    arena_free(arena);
+}
+
 TEST(hosting_remote_parse_refuses_anything_odd) {
     CHECK(remote_refused(""));
     CHECK(remote_refused("github.com"));

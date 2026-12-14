@@ -1238,6 +1238,7 @@ static void tab_free(App *app, Tab *t) {
     if (app->bars.what == t) app->bars.what = NULL;
     assist_tab_closed(app, t);
     markdown_view_free(t);
+    pcb_tab_free(app, t);
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
@@ -2296,7 +2297,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             Tab *t = p->tabs.items[i];
             if (!t->od->path || t->od->title) continue; // unsaved scratch files are not restored
             json_begin_object(w);
-            if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_svg(t->od))) {
+            if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_drawn(t->od))) {
                 json_key(w, "preview");
                 json_write_bool(w, true);
             }
@@ -3016,7 +3017,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
 static void act_save_as(App *app, int a, int b) {
     NEED_ANY_TAB();
     if (tab->od->title) return;
-    if (tab->kind == TAB_IMAGE && !preview_is_svg(tab->od)) {
+    if (tab->kind == TAB_IMAGE && !preview_is_drawn(tab->od)) {
         app_set_status(app, "images cannot be edited");
         return;
     }
@@ -3941,6 +3942,16 @@ static const Action k_actions[] = {
     {"image-zoom-out", act_preview, PREVIEW_ZOOM_OUT, 0},
     {"image-actual-size", act_preview, PREVIEW_ZOOM_RESET, 0},
     {"image-fit", act_preview, PREVIEW_ZOOM_FIT, 0},
+    {"pcb-flip", act_pcb, PCB_FLIP, 0},
+    {"pcb-whole-board", act_pcb, PCB_WHOLE, 0},
+    {"pcb-toggle-copper", act_pcb, PCB_TOGGLE, 0},
+    {"pcb-toggle-mask", act_pcb, PCB_TOGGLE, 1},
+    {"pcb-toggle-silkscreen", act_pcb, PCB_TOGGLE, 2},
+    {"pcb-toggle-paste", act_pcb, PCB_TOGGLE, 3},
+    {"pcb-toggle-outline", act_pcb, PCB_TOGGLE, 4},
+    {"pcb-toggle-holes", act_pcb, PCB_TOGGLE, 5},
+    {"pcb-toggle-drawings", act_pcb, PCB_TOGGLE, 6},
+    {"pcb-toggle-inner-layers", act_pcb, PCB_TOGGLE, 7},
     {"menu-next", act_menu, 1, 0},
     {"menu-previous", act_menu, -1, 0},
     {"menu-confirm", act_menu, 0, 0},
@@ -4012,6 +4023,8 @@ static const Action k_actions[] = {
     {"agent-threads", act_agent, AGENT_THREADS, 0},
     {"agent-new-worktree-thread", act_agent, AGENT_NEW_WORKTREE_THREAD, 0},
     {"agent-open-worktree", act_agent, AGENT_OPEN_WORKTREE, 0},
+    {"agent-review-worktree", act_agent, AGENT_REVIEW_WORKTREE, 0},
+    {"agent-take-work", act_agent, AGENT_TAKE_WORK, 0},
     {"agent-permission-mode", act_agent, AGENT_PERMISSION_MODE, 0},
     {"agent-toggle-plan-mode", act_agent, AGENT_TOGGLE_PLAN_MODE, 0},
     {"agent-trust-folder", act_agent, AGENT_TRUST_FOLDER, 0},
@@ -5046,6 +5059,7 @@ void app_shutdown_workspace(App *app) {
     hosting_shutdown(app);
     review_agent_shutdown();
     images_shutdown(app);
+    pcbs_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);
     project_snapshot_free(app->project);

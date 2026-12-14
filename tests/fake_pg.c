@@ -25,6 +25,9 @@
 //                              of any connection is still open
 //   UPDATE ... WHERE "id" = E'n'   "UPDATE 1": a changed cell of a grid, found by its key
 //   anything else              one row "1", or "UPDATE 0" for a statement that writes
+//
+// A user name with '#' in it ("me#app", as Warpgate takes them) gets a notice with a login
+// link before AuthenticationOk.
 #include "base/arena.h"
 #include "base/array.h"
 #include "db/pg_proto.h"
@@ -457,6 +460,11 @@ static u16 rd_u16(const u8 *p) {
 
 static void finish_auth(Conn *c) {
     c->authed = true;
+    // A bastion such as Warpgate takes "user#target" and, before letting the session in,
+    // sends the link where the login is approved as a notice.
+    if (strchr(c->user, '#'))
+        be_notice(&c->out, 'N', "NOTICE", "00000",
+                  "approve this login at https://gate.example/login security key 4F2A", 0);
     be_auth(&c->out, 0, NULL, 0);
     be_param(&c->out, "server_version", "16.4 (fake)");
     be_param(&c->out, "server_encoding", "UTF8");

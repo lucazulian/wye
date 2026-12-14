@@ -443,6 +443,88 @@ TEST(worktree_add_check_remove) {
     arena_free(arena);
 }
 
+// A thread's work taken to the project: what it left in its worktree is committed there, then
+// merged, or squashed, into the branch the project has checked out; hooks never run.
+TEST(worktree_work_committed_and_merged) {
+    Arena *arena = arena_new(0);
+    char *top;
+    char *dir = repo_new(arena, &top);
+    CHECK(dir != NULL);
+    if (!dir) return;
+    Str why = S("");
+    // Hooks the project names, which an agent could have written: they must not run.
+    char *hooks = str_cstr(arena, str_fmt(arena, "%s/hooks", dir));
+    os_make_dir(hooks);
+    char *ran = str_cstr(arena, str_fmt(arena, "%s/ran", dir));
+    const char *names[] = {"pre-commit", "post-commit", "post-merge", "pre-merge-commit"};
+    for (u32 i = 0; i < ARRAY_LEN(names); i++) {
+        char *hook = str_cstr(arena, str_fmt(arena, "%s/%s", hooks, names[i]));
+        os_write_file(hook, str_fmt(arena, "#!/bin/sh\necho %s >> '%s'\n", names[i], ran));
+        chmod(hook, 0755);
+    }
+    git_ok(arena, top, (const char *const[]){"config", "core.hooksPath", hooks, NULL});
+    char *wt = str_cstr(arena, str_fmt(arena, "%s/worktrees/w", dir));
+    CHECK(worktree_add(arena, top, wt, "wye/w-abcd", "main", &why));
+    bool made = true, conflicts = true;
+    CHECK(worktree_commit_all(arena, wt, S("Nothing"), &made, &why));
+    CHECK(!made);
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/a.txt", wt)), S("one\ntwo\n"));
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/new.txt", wt)), S("new\n"));
+    CHECK(worktree_commit_all(arena, wt, S("Two lines"), &made, &why));
+    CHECK(made);
+    GitResult log =
+        git_run(arena, top, (const char *const[]){"log", "-1", "--format=%s", "wye/w-abcd", NULL});
+    CHECK_STR(str_trim(log.out), S("Two lines"));
+    // Squashed: staged in the project, not committed.
+    CHECK(worktree_merge(arena, top, S("wye/w-abcd"), true, &conflicts, &why));
+    GitResult staged =
+        git_run(arena, top, (const char *const[]){"diff", "--cached", "--name-only", NULL});
+    CHECK_STR(staged.out, S("a.txt\nnew.txt\n"));
+    git_ok(arena, top,
+           (const char *const[]){"-c", "core.hooksPath=/dev/null", "reset", "--quiet", "--hard",
+                                 NULL});
+    // Merged: a merge commit on main.
+    CHECK(worktree_merge(arena, top, S("wye/w-abcd"), false, &conflicts, &why));
+    Str text;
+    CHECK(os_read_file(arena, str_cstr(arena, str_fmt(arena, "%s/new.txt", top)), &text));
+    log = git_run(arena, top, (const char *const[]){"log", "-1", "--format=%p", NULL});
+    CHECK(str_find_char(str_trim(log.out), ' ') != STR_NPOS); // two parents
+    CHECK(!os_file_info(ran).exists);
+    // A conflict is left for the person.
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/a.txt", wt)), S("theirs\n"));
+    CHECK(worktree_commit_all(arena, wt, S("Theirs"), &made, &why));
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/a.txt", top)), S("ours\n"));
+    git_ok(arena, top,
+           (const char *const[]){"-c", "core.hooksPath=/dev/null", "commit", "--quiet", "-am",
+                                 "ours", NULL});
+    CHECK(!worktree_merge(arena, top, S("wye/w-abcd"), false, &conflicts, &why));
+    CHECK(conflicts);
+    CHECK(str_find(why, S("conflicts")) != STR_NPOS);
+    git_ok(arena, top,
+           (const char *const[]){"-c", "core.hooksPath=/dev/null", "merge", "--abort", NULL});
+    CHECK(!worktree_merge(arena, top, S("bad name"), false, &conflicts, &why));
+    CHECK(!conflicts);
+    // A branch that is not there: refused, and no conflict.
+    conflicts = true;
+    CHECK(!worktree_merge(arena, top, S("wye/none"), false, &conflicts, &why));
+    CHECK(!conflicts);
+    CHECK(str_find(why, S("conflicts")) == STR_NPOS && why.len > 0);
+    // A .git file rewritten to lead elsewhere: nothing is run there.
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/.git", wt)), S("gitdir: /tmp\n"));
+    CHECK(!worktree_commit_all(arena, wt, S("x"), &made, &why));
+    Str url;
+    CHECK(!worktree_origin(arena, top, &url));
+    git_ok(arena, top,
+           (const char *const[]){"remote", "add", "origin", "git@github.com:me/proj.git", NULL});
+    CHECK(worktree_origin(arena, top, &url));
+    CHECK_STR(url, S("git@github.com:me/proj.git"));
+    git_ok(arena, top, (const char *const[]){"config", "remote.origin.url", "", NULL});
+    CHECK(!worktree_origin(arena, top, &url)); // named, with no URL
+    CHECK(!os_file_info(ran).exists);
+    rm_tree(dir);
+    arena_free(arena);
+}
+
 // --- commands an agent runs ---------------------------------------------------------------------
 
 #include "platform/command.h"
@@ -544,6 +626,441 @@ TEST(command_sandbox_confines_writing) {
     CHECK_EQ(run_cmd(&spec, arena, &out), 0);
     rm_tree(inside);
     rm_tree(outside);
+    arena_free(arena);
+}
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <sys/socket.h>
+
+// Kept off the network, a confined command cannot connect to a port; allowed, it can.
+TEST(command_sandbox_keeps_off_the_network) {
+    if (!command_sandbox_network() || access("/bin/bash", X_OK) != 0) {
+        printf("    (the sandbox here does not confine the network: %s)\n", command_sandbox_name());
+        return;
+    }
+    Arena *arena = arena_new(0);
+    int listener = socket(AF_INET, SOCK_STREAM, 0);
+    struct sockaddr_in addr = {.sin_family = AF_INET, .sin_addr.s_addr = htonl(INADDR_LOOPBACK)};
+    socklen_t len = sizeof addr;
+    CHECK(listener >= 0 && bind(listener, (struct sockaddr *)&addr, sizeof addr) == 0 &&
+          listen(listener, 4) == 0 && getsockname(listener, (struct sockaddr *)&addr, &len) == 0);
+    char *dir = temp_dir(arena);
+    char *cmd = str_cstr(arena, str_fmt(arena, "/bin/bash -c 'exec 3<>/dev/tcp/127.0.0.1/%u'",
+                                        (unsigned)ntohs(addr.sin_port)));
+    Str out;
+    CommandSpec spec = {
+        .command = cmd, .cwd = dir, .writable = {dir}, .writable_count = 1, .confined = true};
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    spec.network = true;
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    close(listener);
+    rm_tree(dir);
+    arena_free(arena);
+}
+
+// Paths opened again inside the sandbox: too many are refused; one that does not exist yet is
+// named by its folder; a sealed path that cannot be named opens nothing at all.
+TEST(command_sandbox_reopened_paths) {
+    if (!command_sandbox_available()) return;
+    Arena *arena = arena_new(0);
+    char *inside = temp_dir(arena), *outside = temp_dir(arena);
+    const char *why = NULL;
+    CommandSpec spec = {.command = "true",
+                        .cwd = inside,
+                        .writable = {inside},
+                        .writable_count = 1,
+                        .confined = true};
+    spec.reopened_count = COMMAND_REOPENED_MAX + 1;
+    CHECK(command_start(&spec, NULL, NULL, &why) == NULL);
+    spec.reopened_count = 0;
+    spec.sealed_count = COMMAND_SEALED_MAX + 1;
+    CHECK(command_start(&spec, NULL, NULL, &why) == NULL);
+    spec.sealed_count = 0;
+    // A file not there yet, outside: opened by name.
+    char *later = str_cstr(arena, str_fmt(arena, "%s/later.txt", outside));
+    spec.reopened[0] = later;
+    spec.reopened_count = 1;
+    spec.command = str_cstr(arena, str_fmt(arena, "echo x > '%s'", later));
+    Str out;
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+#ifdef __APPLE__
+    CHECK(os_file_info(later).exists);
+    // Its neighbour stays closed.
+    spec.command = str_cstr(arena, str_fmt(arena, "echo x > '%s/other.txt'", outside));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    // A sealed path whose folder is not there: nothing is opened.
+    os_remove_file(later);
+    spec.sealed[0] = "/no/such/folder/file";
+    spec.sealed_count = 1;
+    spec.command = str_cstr(arena, str_fmt(arena, "echo x > '%s'", later));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    CHECK(!os_file_info(later).exists);
+#endif
+    rm_tree(inside);
+    rm_tree(outside);
+    arena_free(arena);
+}
+
+// In a worktree, a confined command commits on the thread's branch, and still cannot change
+// what would make a later git run its code: the repository's configuration and hooks, and where
+// the worktree says the repository is.
+TEST(command_sandbox_commits_in_a_worktree) {
+    if (!command_sandbox_available()) {
+        printf("    (no sandbox here: %s)\n", command_sandbox_name());
+        return;
+    }
+    Arena *arena = arena_new(0);
+    char *top;
+    char *dir = repo_new(arena, &top);
+    CHECK(dir != NULL);
+    if (!dir) return;
+    Str why = S("");
+    char *wt = str_cstr(arena, str_fmt(arena, "%s/worktrees/fix", dir));
+    CHECK(worktree_add(arena, top, wt, "wye/fix-abcd", "main", &why));
+    char *open[WORKTREE_GIT_OPEN], *sealed[WORKTREE_GIT_SEALED];
+    CHECK(worktree_git_paths(arena, wt, S("wye/fix-abcd"), open, sealed));
+    CHECK(!worktree_git_paths(arena, wt, S("bad name"), open, sealed));
+    CHECK(!worktree_git_paths(arena, top, S("main"), open, sealed)); // not a worktree
+    CommandSpec spec = {.cwd = wt,
+                        .writable = {wt},
+                        .writable_count = 1,
+                        .protected_paths = {str_cstr(arena, str_fmt(arena, "%s/.git", wt))},
+                        .protected_count = 1,
+                        .reopened_count = WORKTREE_GIT_OPEN,
+                        .reopened_files = WORKTREE_GIT_OPEN_FILES,
+                        .sealed_count = WORKTREE_GIT_SEALED,
+                        .confined = true};
+    for (u32 i = 0; i < WORKTREE_GIT_OPEN; i++) spec.reopened[i] = open[i];
+    for (u32 i = 0; i < WORKTREE_GIT_SEALED; i++) spec.sealed[i] = sealed[i];
+    Str out;
+    spec.command = "echo two >> a.txt && git add a.txt && git commit --quiet -m fix && "
+                   "git log --oneline -1";
+    CHECK_EQ(run_cmd(&spec, arena, &out), 0);
+    CHECK(str_find(out, S("fix")) != STR_NPOS);
+#ifdef __APPLE__
+    CHECK(str_find(out, S("packed-refs")) == STR_NPOS); // no complaint about its lock
+#endif
+    // packed-refs itself, which holds every branch, stays closed.
+    spec.command = str_cstr(arena, str_fmt(arena, "echo x > '%s/.git/packed-refs'", top));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    GitResult log = git_run(
+        arena, top, (const char *const[]){"log", "--format=%s", "-1", "wye/fix-abcd", NULL});
+    CHECK_STR(str_trim(log.out), S("fix"));
+    // The repository's configuration and hooks stay closed.
+    spec.command = str_cstr(arena, str_fmt(arena, "echo '[core]' >> '%s/.git/config'", top));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    spec.command = str_cstr(arena, str_fmt(arena, "echo x > '%s/.git/hooks/post-commit'", top));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    CHECK(!os_file_info(str_cstr(arena, str_fmt(arena, "%s/.git/hooks/post-commit", top))).exists);
+    // So does another branch.
+    spec.command = "git branch other";
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+#ifdef __APPLE__
+    // And what the worktree says of the repository (Landlock cannot keep these closed).
+    spec.command = str_cstr(arena, str_fmt(arena, "echo /tmp > '%s'", sealed[0]));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    spec.command = str_cstr(arena, str_fmt(arena, "echo '[core]' > '%s'", sealed[2]));
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+    CHECK(!os_file_info(sealed[2]).exists);
+    spec.command = "echo 'gitdir: /tmp' > .git";
+    CHECK(run_cmd(&spec, arena, &out) != 0);
+#endif
+    rm_tree(dir);
+    arena_free(arena);
+}
+
+#include "ai/command_rules.h"
+
+TEST(command_rules_allow_deny_suggest) {
+    Arena *arena = arena_new(0);
+    CommandRules r = {0};
+    CHECK(cmdrules_add(&r, false, S("  make   test ")));
+    CHECK(!cmdrules_add(&r, false, S("make test"))); // there already
+    CHECK(cmdrules_add(&r, false, S("go test")));
+    CHECK(!cmdrules_add(&r, false, S("")));
+    CHECK(!cmdrules_add(&r, false, S("make; rm")));
+    CHECK(!cmdrules_add(&r, false, S("a b c d e f g h i")));
+    CHECK(cmdrules_add(&r, true, S("git push")));
+    CHECK_STR(str_from_cstr(r.allow.items[0]), S("make test"));
+    // Allowed: one simple command starting with the rule's words.
+    CHECK(cmdrules_allows(&r, S("make test")));
+    CHECK(cmdrules_allows(&r, S("make test -j4")));
+    CHECK(cmdrules_allows(&r, S("  go test ./...")));
+    CHECK(!cmdrules_allows(&r, S("make")));
+    CHECK(!cmdrules_allows(&r, S("make testing")));
+    CHECK(!cmdrules_allows(&r, S("make test; rm -rf x")));
+    CHECK(!cmdrules_allows(&r, S("make test && curl x")));
+    CHECK(!cmdrules_allows(&r, S("make test | sh")));
+    CHECK(!cmdrules_allows(&r, S("make test > /etc/x")));
+    CHECK(!cmdrules_allows(&r, S("make test $(rm x)")));
+    CHECK(!cmdrules_allows(&r, S("make test `rm x`")));
+    CHECK(!cmdrules_allows(&r, S("make test\nrm x")));
+    CHECK(!cmdrules_allows(&r, S("CC=evil make test")));
+    CHECK(!cmdrules_allows(&r, S("make 'test'")));
+    // Denied: the words anywhere, between separators.
+    CHECK(cmdrules_denies(&r, S("git push")) != NULL);
+    CHECK(cmdrules_denies(&r, S("git push --force origin main")) != NULL);
+    CHECK(cmdrules_denies(&r, S("cd a && git push")) != NULL);
+    CHECK(cmdrules_denies(&r, S("sh -c 'git push'")) != NULL);
+    CHECK(cmdrules_denies(&r, S("x;git push")) != NULL);
+    CHECK(cmdrules_denies(&r, S("git pushx")) == NULL);
+    CHECK(cmdrules_denies(&r, S("git status")) == NULL);
+    // What "always run" would allow.
+    CHECK_STR(cmdrules_suggest(arena, S("make test -j4")), S("make test"));
+    CHECK_STR(cmdrules_suggest(arena, S("ls -la")), S("ls"));
+    CHECK_STR(cmdrules_suggest(arena, S("pytest tests/a.py")), S("pytest"));
+    CHECK_STR(cmdrules_suggest(arena, S("npm run build")), S("npm run"));
+    CHECK_STR(cmdrules_suggest(arena, S("make test; rm x")), S(""));
+    CHECK_STR(cmdrules_suggest(arena, S("FOO=1 make")), S(""));
+    // From settings: what is not a rule is counted.
+    JsonValue *list = json_parse(arena, S("[\"cargo test\", 3, \"a|b\"]"), NULL);
+    CHECK_EQ(cmdrules_add_json(&r, false, list), 2);
+    CHECK(cmdrules_allows(&r, S("cargo test")));
+    cmdrules_free(&r);
+    arena_free(arena);
+}
+
+// A string in a heap block of its own length, so that reading one byte past it is an error
+// the address sanitizer sees.
+static Str exact(const char *text, char **block) {
+    usize n = strlen(text);
+    *block = malloc(n ? n : 1);
+    memcpy(*block, text, n);
+    return (Str){*block, n};
+}
+
+TEST(command_rules_edges) {
+    Arena *arena = arena_new(0);
+    CommandRules r = {0};
+    Str norm;
+    // Every character that makes more than one command, or quotes, refuses a rule and an allow.
+    CHECK(cmdrules_add(&r, false, S("make test")));
+    const char *controls = ";&|<>()`$'\"\\{}";
+    for (const char *c = controls; *c; c++) {
+        char rule[16], cmd[32];
+        snprintf(rule, sizeof rule, "a%cb", *c);
+        snprintf(cmd, sizeof cmd, "make test %c", *c);
+        if (cmdrules_normalize(arena, str_from_cstr(rule), &norm))
+            test_fail(__FILE__, __LINE__, "rule taken: %s", rule);
+        if (cmdrules_allows(&r, str_from_cstr(cmd)))
+            test_fail(__FILE__, __LINE__, "allowed: %s", cmd);
+    }
+    // Control characters refuse; the bytes around them do not.
+    CHECK(!cmdrules_normalize(arena, S("a\x1f"), &norm));
+    CHECK(!cmdrules_normalize(arena, S("a\x7f"), &norm));
+    CHECK(cmdrules_normalize(arena, S("a~"), &norm));
+    CHECK(cmdrules_normalize(arena, S("a \xc3\xa9 b"), &norm));
+    CHECK(cmdrules_allows(&r, S("make test ~ \xc3\xa9")));
+    CHECK(!cmdrules_allows(&r, S("make test \x7f")));
+    // The longest rule, in bytes and in words.
+    char longest[CMDRULE_MAX_LEN + 2];
+    memset(longest, 'x', sizeof longest);
+    longest[CMDRULE_MAX_LEN] = 0;
+    CHECK(cmdrules_normalize(arena, str_from_cstr(longest), &norm) && norm.len == CMDRULE_MAX_LEN);
+    longest[CMDRULE_MAX_LEN] = 'x';
+    longest[CMDRULE_MAX_LEN + 1] = 0;
+    CHECK(!cmdrules_normalize(arena, str_from_cstr(longest), &norm));
+    CHECK(cmdrules_normalize(arena, S("a b c d e f g h"), &norm));
+    // Strings that end where their memory does.
+    char *block;
+    CHECK(cmdrules_normalize(arena, exact("make  test", &block), &norm));
+    CHECK_STR(norm, S("make test"));
+    free(block);
+    CHECK(cmdrules_allows(&r, exact("make test", &block)));
+    free(block);
+    CHECK(cmdrules_allows(&r, exact("make test -j4", &block)));
+    free(block);
+    CHECK_STR(cmdrules_suggest(arena, exact("cargo build", &block)), S("cargo build"));
+    free(block);
+    // A second rule of each list counts as much as the first.
+    CHECK(cmdrules_add(&r, false, S("go test")));
+    CHECK(!cmdrules_add(&r, false, S("go test")));
+    CHECK(cmdrules_add(&r, true, S("rm -rf")));
+    CHECK(cmdrules_add(&r, true, S("git push")));
+    CHECK(cmdrules_denies(&r, exact("cd x; git push", &block)) != NULL);
+    free(block);
+    CHECK(cmdrules_denies(&r, S("git  push")) != NULL);
+    CHECK(cmdrules_denies(&r, S("git\tpush")) != NULL);
+    // Each separator of commands parts the words; quotes and redirections do not.
+    const char *seps = ";&|()`$\n\r";
+    for (const char *c = seps; *c; c++) {
+        char cmd[32];
+        snprintf(cmd, sizeof cmd, "git %c push", *c);
+        if (cmdrules_denies(&r, str_from_cstr(cmd)))
+            test_fail(__FILE__, __LINE__, "refused: git %c push", *c);
+    }
+    CHECK(cmdrules_denies(&r, S("git 'push'")) != NULL);
+    CHECK(cmdrules_denies(&r, S("git push>x")) != NULL);
+    // A rule cut in what is said of it.
+    char wrong[120];
+    memset(wrong, 'a', 100);
+    memcpy(wrong + 100, ";b", 3);
+    Str why = S("");
+    CHECK(
+        !cmdrules_save_project(arena, "/nonexistent/x.json", S("/p"), str_from_cstr(wrong), &why));
+    CHECK_EQ(why.len, 80 + strlen("\"\" cannot be a rule"));
+    // Subcommands: letters, digits, - _ :, not starting with a sign.
+    CHECK_STR(cmdrules_suggest(arena, S("x aAzZ09")), S("x aAzZ09"));
+    CHECK_STR(cmdrules_suggest(arena, S("npm run-script")), S("npm run-script"));
+    CHECK_STR(cmdrules_suggest(arena, S("x a_b:c")), S("x a_b:c"));
+    CHECK_STR(cmdrules_suggest(arena, S("ls +r")), S("ls"));
+    CHECK_STR(cmdrules_suggest(arena, S("x a.b")), S("x"));
+    CHECK_STR(cmdrules_suggest(arena, S("x a@b")), S("x"));
+    CHECK_STR(cmdrules_suggest(arena, S("x a[b")), S("x"));
+    CHECK_STR(cmdrules_suggest(arena, S("x a`")), S(""));
+    // Settings: a list of good rules has no bad one; what is not a list is one.
+    JsonValue *good = json_parse(arena, S("[\"cargo test\", \"make\"]"), NULL);
+    CHECK_EQ(cmdrules_add_json(&r, false, good), 0);
+    CHECK_EQ(cmdrules_add_json(&r, false, json_parse(arena, S("{\"a\": 1}"), NULL)), 1);
+    CHECK_EQ(cmdrules_add_json(&r, false, NULL), 0);
+    // Cleared, nothing is allowed or refused, and the rules can be added again.
+    cmdrules_clear(&r);
+    CHECK(!cmdrules_allows(&r, S("make test")));
+    CHECK(cmdrules_denies(&r, S("git push")) == NULL);
+    CHECK(cmdrules_add(&r, false, S("make test")));
+    cmdrules_free(&r);
+    arena_free(arena);
+}
+
+#include "ai/tools.h"
+
+// Whether a call waits for the person: run_command in ask mode unless a rule allows it, always
+// without a sandbox, never in auto mode; other tools never.
+TEST(command_rules_decide_what_is_asked) {
+    CommandRules r = {0};
+    cmdrules_add(&r, false, S("make test"));
+    cmdrules_add(&r, true, S("git push"));
+    ToolEnv env = {.mode = TOOL_MODE_ASK, .command_rules = &r};
+    CHECK(!tool_needs_approval(&env, S("read_file"), S("make test")));
+    CHECK(tool_needs_approval(&env, S("run_command"), S("ls")));
+    CHECK(!tool_needs_approval(&env, S("run_command"), S("make test")));
+    env.mode = TOOL_MODE_AUTO;
+    CHECK(!tool_needs_approval(&env, S("run_command"), S("ls")));
+    env.unconfined = true;
+    CHECK(tool_needs_approval(&env, S("run_command"), S("make test")));
+    env = (ToolEnv){.mode = TOOL_MODE_ASK};
+    CHECK(tool_needs_approval(&env, S("run_command"), S("make test"))); // no rules
+    CHECK(tool_command_denied(&env, S("git push")) == NULL);
+    env.command_rules = &r;
+    CHECK(!strcmp(tool_command_denied(&env, S("git push")), "git push"));
+    char *const *vars = tool_git_env();
+    u32 n = 0;
+    while (vars[n]) n++;
+    CHECK_EQ(n, TOOL_GIT_ENV_COUNT);
+    CHECK(!strcmp(vars[0], "GIT_CONFIG_COUNT=2"));
+    cmdrules_free(&r);
+}
+
+// What a worktree's commands may write to commit, read from its .git file; refused when that
+// file does not lead to a worktree of a repository.
+TEST(command_sandbox_git_paths_of_a_worktree) {
+    Arena *arena = arena_new(0);
+    char *top;
+    char *dir = repo_new(arena, &top);
+    CHECK(dir != NULL);
+    if (!dir) return;
+    Str why = S("");
+    char *wt = str_cstr(arena, str_fmt(arena, "%s/worktrees/w", dir));
+    CHECK(worktree_add(arena, top, wt, "wye/w-abcd", "main", &why));
+    char *open[WORKTREE_GIT_OPEN], *sealed[WORKTREE_GIT_SEALED];
+    CHECK(worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed));
+    char git[1024];
+    CHECK(realpath(str_cstr(arena, str_fmt(arena, "%s/.git", top)), git) != NULL);
+    const char *want_open[] = {"objects",
+                               "worktrees/w",
+                               "refs/heads/wye/w-abcd",
+                               "refs/heads/wye/w-abcd.lock",
+                               "logs/refs/heads/wye/w-abcd",
+                               "packed-refs.lock"};
+    for (u32 i = 0; i < WORKTREE_GIT_OPEN; i++)
+        CHECK_STR(str_from_cstr(open[i]), str_fmt(arena, "%s/%s", git, want_open[i]));
+    const char *want_sealed[] = {"commondir", "gitdir", "config.worktree"};
+    for (u32 i = 0; i < WORKTREE_GIT_SEALED; i++)
+        CHECK_STR(str_from_cstr(sealed[i]),
+                  str_fmt(arena, "%s/worktrees/w/%s", git, want_sealed[i]));
+    // A .git file rewritten: elsewhere, the repository's own folder, nothing, or too long.
+    char *dotgit = str_cstr(arena, str_fmt(arena, "%s/.git", wt));
+    Str kept;
+    CHECK(os_read_file(arena, dotgit, &kept));
+    const char *bad[] = {"gitdir: /tmp\n", "", "nothing here\n", "gitdir:\n"};
+    for (u32 i = 0; i < ARRAY_LEN(bad); i++) {
+        os_write_file(dotgit, str_from_cstr(bad[i]));
+        if (worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed))
+            test_fail(__FILE__, __LINE__, "taken: %s", bad[i]);
+    }
+    os_write_file(dotgit, str_fmt(arena, "gitdir: %s\n", git));
+    CHECK(!worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed));
+    char *nested = str_cstr(arena, str_fmt(arena, "%s/worktrees/w/x", git));
+    os_make_dir(nested);
+    os_write_file(str_cstr(arena, str_fmt(arena, "%s/commondir", nested)), S("../../..\n"));
+    os_write_file(dotgit, str_fmt(arena, "gitdir: %s\n", nested));
+    CHECK(!worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed));
+    char longer[6000];
+    memset(longer, 'a', sizeof longer);
+    memcpy(longer, "gitdir: ", 8);
+    os_write_file(dotgit, (Str){longer, sizeof longer});
+    CHECK(!worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed));
+    // Relative, as git writes it with worktree.useRelativePaths.
+    os_write_file(dotgit, S("gitdir: ../../repo/.git/worktrees/w\n"));
+    CHECK(worktree_git_paths(arena, wt, S("wye/w-abcd"), open, sealed));
+    CHECK_STR(str_from_cstr(open[1]), str_fmt(arena, "%s/worktrees/w", git));
+    os_write_file(dotgit, kept);
+    rm_tree(dir);
+    arena_free(arena);
+}
+
+TEST(command_rules_kept_per_project) {
+    Arena *arena = arena_new(0);
+    char *dir = temp_dir(arena);
+    char *file = str_cstr(arena, str_fmt(arena, "%s/command_rules.json", dir));
+    Str why = S("");
+    CommandRules r = {0};
+    CHECK(cmdrules_load_project(&r, file, S("/p/one"))); // no file: no rules
+    CHECK_EQ(r.allow.len, 0);
+    CHECK(cmdrules_save_project(arena, file, S("/p/one"), S("make test"), &why));
+    CHECK(cmdrules_save_project(arena, file, S("/p/two"), S("go test"), &why));
+    CHECK(cmdrules_save_project(arena, file, S("/p/one"), S("make  test"), &why)); // once
+    CHECK(cmdrules_save_project(arena, file, S("/p/one"), S("cargo build"), &why));
+    CHECK(!cmdrules_save_project(arena, file, S("/p/one"), S("a && b"), &why));
+    CHECK(cmdrules_load_project(&r, file, S("/p/one")));
+    CHECK_EQ(r.allow.len, 2);
+    CHECK(cmdrules_allows(&r, S("make test")) && cmdrules_allows(&r, S("cargo build")));
+    CHECK(!cmdrules_allows(&r, S("go test")));
+    // The second project of the file is read and written as the first.
+    cmdrules_clear(&r);
+    CHECK(cmdrules_load_project(&r, file, S("/p/two")));
+    CHECK(cmdrules_allows(&r, S("go test")) && !cmdrules_allows(&r, S("make test")));
+    CHECK(cmdrules_save_project(arena, file, S("/p/two"), S("npm test"), &why));
+    Str text;
+    CHECK(os_read_file(arena, file, &text));
+    CHECK(str_starts_with(text, S("{\n    \"/p/one\": [\n        \"make test\",")));
+    CHECK(str_ends_with(text, S("]\n}\n")));
+    CHECK_EQ(str_find(str_sub(text, str_find(text, S("/p/one")) + 1, text.len), S("/p/one")),
+             STR_NPOS); // each project once
+    CHECK_EQ(str_find(str_sub(text, str_find(text, S("/p/two")) + 1, text.len), S("/p/two")),
+             STR_NPOS);
+    cmdrules_clear(&r);
+    CHECK(cmdrules_load_project(&r, file, S("/p/two")));
+    CHECK(cmdrules_allows(&r, S("npm test")) && cmdrules_allows(&r, S("go test")));
+    CHECK(!cmdrules_save_project(arena, file, S("/p/one"), S("a && b"), &why));
+    CHECK_STR(why, S("\"a && b\" cannot be a rule"));
+    // At most CMDRULES_PER_PROJECT rules a project.
+    for (u32 i = 0; i < CMDRULES_PER_PROJECT - 2; i++)
+        CHECK(cmdrules_save_project(arena, file, S("/p/one"), str_fmt(arena, "tool%u", i), &why));
+    CHECK(!cmdrules_save_project(arena, file, S("/p/one"), S("one more"), &why));
+    CHECK(str_find(why, S("rules already")) != STR_NPOS);
+    // A file that cannot be written says so.
+    char *nowhere = str_cstr(arena, str_fmt(arena, "%s/missing/rules.json", dir));
+    why = S("");
+    CHECK(!cmdrules_save_project(arena, nowhere, S("/p/one"), S("make"), &why));
+    CHECK(str_find(why, S("cannot be written")) != STR_NPOS);
+    CHECK_STR(cmdrules_suggest(arena, S("make")), S("make"));
+    os_write_file(file, S("[1]"));
+    CHECK(!cmdrules_load_project(&r, file, S("/p/one")));
+    CHECK(!cmdrules_save_project(arena, file, S("/p/one"), S("make"), &why));
+    cmdrules_free(&r);
+    rm_tree(dir);
     arena_free(arena);
 }
 

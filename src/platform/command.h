@@ -3,9 +3,9 @@
 // it write only inside the folders it is given: sandbox-exec on macOS, Landlock on Linux.
 // Headless.
 //
-// The sandbox confines writing, not reading: a command can read what the person can. On macOS
-// it can also be kept off the network; Linux's Landlock cannot do that before ABI 4, which is
-// not used here.
+// The sandbox confines writing, not reading: a command can read what the person can. It can also
+// be kept off the network: on macOS wholly, on Linux from Landlock's ABI 4 (Linux 6.7) for TCP,
+// connections and bound ports, not UDP.
 #ifndef WYE_COMMAND_H
 #define WYE_COMMAND_H
 
@@ -14,6 +14,8 @@
 
 #define COMMAND_OUTPUT_MAX KB(64) // bytes of output kept: the last ones
 #define COMMAND_WRITABLE_MAX 8
+#define COMMAND_REOPENED_MAX 8
+#define COMMAND_SEALED_MAX 8
 
 typedef struct CommandSpec {
     const char *command; // for /bin/sh -c
@@ -26,6 +28,18 @@ typedef struct CommandSpec {
     // later outside the sandbox). macOS only: Landlock cannot take back what it allowed.
     const char *protected_paths[4];
     u32 protected_count;
+    // Paths it may write after all, inside protected ones or anywhere, each with what is below
+    // it (a git worktree's index, the repository's objects and the branch's ref, so that it can
+    // commit), and paths inside those it may still not write. A path that does not exist yet
+    // may be named. On Linux, where Landlock takes a folder, a path that is not a folder opens
+    // its folder, and the sealed paths are not kept closed.
+    const char *reopened[COMMAND_REOPENED_MAX];
+    u32 reopened_count;
+    // The last this many of `reopened` are single files whose folder must not be opened: left
+    // out on Linux.
+    u32 reopened_files;
+    const char *sealed[COMMAND_SEALED_MAX];
+    u32 sealed_count;
     bool confined;    // run in the sandbox; command_start fails where there is none
     bool network;     // it may reach the network (macOS sandbox only)
     char *const *env; // NAME=value for its environment, beside Wye's own; may be NULL
@@ -54,6 +68,9 @@ void command_free(Command *c);
 
 // Whether commands can be confined on this system, and by what ("sandbox-exec", "Landlock").
 bool command_sandbox_available(void);
+// Whether the sandbox also keeps them off the network: on macOS, and on Linux with Landlock's
+// ABI 4 (Linux 6.7), for TCP only.
+bool command_sandbox_network(void);
 const char *command_sandbox_name(void);
 
 // A word for /bin/sh: in single quotes, with the quotes it holds written as '\''.

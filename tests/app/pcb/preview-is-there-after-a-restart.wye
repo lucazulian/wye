@@ -1,0 +1,9 @@
+# A board shown when the window closes is shown again when it opens.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+restart
+expect-match preview ^11\.8 x 2\.0 mm   1 layer
+quit

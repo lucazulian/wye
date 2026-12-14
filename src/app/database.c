@@ -497,6 +497,19 @@ static void link_lost(App *app, DbSource *s, DbLink *link, Console *console, con
     if (console) console_link_lost(app, console, why);
 }
 
+// In the Output tab, and in the status bar on one line, since the Output tab may be behind
+// another and the connection may be waiting on what the notice says.
+static void session_notice(App *app, DbSource *s, const PgEvent *e) {
+    Str severity = e->notice.severity.len ? e->notice.severity : S("NOTICE");
+    Str msg = e->has_notice ? e->notice.message : e->text;
+    database_output(app, "%s> %.*s: %.*s", s->cfg.name, STR_ARG(severity), STR_ARG(msg));
+    char line[300];
+    snprintf(line, sizeof line, "%.*s", (int)MIN(msg.len, sizeof line - 1), msg.ptr);
+    for (char *p = line; *p; p++)
+        if (*p == '\n' || *p == '\r' || *p == '\t') *p = ' ';
+    app_set_status(app, "%s: %s", s->cfg.name, line);
+}
+
 void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console) {
     if (link->state == LINK_RESOLVING && link->job) link_resolved(app, s, link);
     if (link->state == LINK_ASKING && !(app->picker.open && app->picker.kind == PICK_SECRET))
@@ -549,6 +562,15 @@ void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console) {
             }
             return;
         }
+        case PG_EV_NOTICE:
+            // A notice of the session itself, not of a statement: a bastion such as Warpgate
+            // sends the link where the login is approved this way, while the connection waits.
+            if (!e.request) {
+                session_notice(app, s, &e);
+                pg_event_free(&e);
+                continue;
+            }
+            break;
         default:
             break;
         }

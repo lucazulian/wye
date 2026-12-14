@@ -1,0 +1,26 @@
+# Each kind of layer is shown or hidden by its action; the status bar says what differs from
+# the usual.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+action pcb-whole-board
+expect-not preview mask
+action pcb-toggle-mask
+expect status mask hidden
+expect-match preview files   no mask$
+action pcb-toggle-paste
+expect status paste shown
+expect-match preview files   no mask   with paste$
+action pcb-toggle-mask
+action pcb-toggle-paste
+expect-match preview files$
+action pcb-toggle-copper
+action pcb-toggle-silkscreen
+action pcb-toggle-outline
+action pcb-toggle-holes
+action pcb-toggle-drawings
+action pcb-toggle-inner-layers
+expect-match preview no copper   no silkscreen   no outline   no holes   with drawings   with inner layers$
+quit

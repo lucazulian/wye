@@ -983,6 +983,29 @@ static const LanguageCase k_language_cases[] = {
       {"\"Hello", SYN_string}},
      "Demo.Lib,Shape,Point,area,answer,greet",
      "//"},
+    {"Lib.fsi",
+     "src/Lib.fsi",
+     "fsharp_signature",
+     {{"module", SYN_keyword},
+      {"/// A shape", SYN_comment},
+      {"Circle of", SYN_type},
+      {"radius", SYN_variable},
+      {"Width", SYN_function},
+      {"area", SYN_function},
+      {"answer", SYN_constant},
+      {"42", SYN_number}},
+     "Demo.Lib,Shape,Point,Canvas,Width,area,answer,greet",
+     "//"},
+    // An MSBuild project is XML.
+    {"App.csproj",
+     "src/App/App.csproj",
+     "xml",
+     {{"<!-- The", SYN_comment},
+      {"Project Sdk", SYN_tag},
+      {"Sdk=", SYN_attribute},
+      {"\"Serilog\"", SYN_string}},
+     NULL,
+     ""},
     {"main.jl",
      "src/main.jl",
      "julia",
@@ -1371,6 +1394,37 @@ TEST(syntax_sample_files) {
         buf_free(b);
         arena_free(a);
     }
+}
+
+// F# signature files fold their types, members and comments.
+TEST(syntax_fsharp_signature_folds) {
+    Buffer *b = buf_new(1, S("module Demo.Lib\n"
+                             "\n"
+                             "(* block\n"
+                             "   comment *)\n"
+                             "type Shape =\n"
+                             "    | Circle of float\n"
+                             "    | Square of float\n"
+                             "\n"
+                             "val area:\n"
+                             "    shape: Shape ->\n"
+                             "        float\n"));
+    const Language *lang = registry_for_path(reg(), S("Lib.fsi"));
+    CHECK(lang != NULL);
+    if (!lang) {
+        buf_free(b);
+        return;
+    }
+    Syntax *syn = syntax_new(b, reg(), lang, NULL);
+    u32 end = 0;
+    CHECK(syntax_fold_at(syn, 2, &end) && end == 3);
+    CHECK(syntax_fold_at(syn, 4, &end) && end == 6);
+    CHECK(syntax_fold_at(syn, 8, &end) && end == 10);
+    LanguageSettings set = language_settings(lang);
+    CHECK_STR(str_from_cstr(set.block_comment[0]), S("(*"));
+    CHECK_EQ(set.indent_width, 4);
+    syntax_free(syn);
+    buf_free(b);
 }
 
 // Nix: attribute sets, functions with formals, let, strings with interpolation and paths.
@@ -2308,6 +2362,18 @@ TEST(language_all_queries_compile) {
                                      {"index.php", "php"},
                                      {"App.m", "objc"},
                                      {"Lib.fs", "fsharp"},
+                                     {"Lib.fsi", "fsharp_signature"},
+                                     {"App.csproj", "xml"},
+                                     {"Lib.fsproj", "xml"},
+                                     {"Old.vbproj", "xml"},
+                                     {"App.slnx", "xml"},
+                                     {"Directory.Build.props", "xml"},
+                                     {"Demo.nuspec", "xml"},
+                                     {"nuget.config", "xml"},
+                                     {"NuGet.Config", "xml"},
+                                     {"src/App/app.config", "xml"},
+                                     {"Web.config", "xml"},
+                                     {"packages.config", "xml"},
                                      {"main.jl", "julia"},
                                      {"app.nim", "nim"},
                                      {"Main.elm", "elm"},

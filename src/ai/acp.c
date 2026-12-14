@@ -507,7 +507,8 @@ void acp_answer(AcpAgent *a, const char *option_id) {
         // Wye's own question, about a command the agent wants to run.
         a->run_question = false;
         a->question.request = 0;
-        run_answered(a, option_id && !strcmp(option_id, "wye-run"));
+        run_answered(a, option_id &&
+                            (!strcmp(option_id, "wye-run") || !strcmp(option_id, "wye-always")));
         a->transcript.revision++;
         return;
     }
@@ -707,11 +708,16 @@ static void terminal_start(AcpAgent *a, const char *raw_id, const char *line, co
             .protected_paths = {str_cstr(scratch.arena,
                                          str_fmt(scratch.arena, "%s/.git", a->env->root))},
             .protected_count = 1,
+            .reopened_count = a->env->git_open_count,
+            .reopened_files = a->env->git_open_files,
+            .sealed_count = a->env->git_sealed_count,
             .confined = !a->env->unconfined,
             .network = a->env->network,
             .env = env,
             .timeout_ms = a->env->timeout_ms ? a->env->timeout_ms : TOOL_COMMAND_TIMEOUT * 1000,
             .output_max = output_max};
+        memcpy(spec.reopened, a->env->git_open, sizeof spec.reopened);
+        memcpy(spec.sealed, a->env->git_sealed, sizeof spec.sealed);
         c = command_start(&spec, a->wake, a->user, &why);
         scratch_end(scratch);
     }
@@ -750,18 +756,30 @@ static void terminal_create(AcpAgent *a, const JsonValue *id, const JsonValue *p
     if (!why && env && (env->type != JSON_ARRAY || env->item_count > 64))
         why = "env has to be a list of names and values";
     Str line = why ? S("") : command_quote(arena, command->string);
+    // The words as they are, for the person's rules: no shell reads them.
+    Str plain = why ? S("") : command->string;
     for (u32 i = 0; !why && args && i < args->item_count; i++) {
         const JsonValue *w = args->items[i];
         if (w->type != JSON_STRING || w->string.len > 20000 ||
-            memchr(w->string.ptr ? w->string.ptr : "", 0, w->string.len))
+            memchr(w->string.ptr ? w->string.ptr : "", 0, w->string.len)) {
             why = "args has to be a list of words";
-        else
+        } else {
             line = str_fmt(arena, "%.*s %.*s", STR_ARG(line),
                            STR_ARG(command_quote(arena, w->string)));
+            plain = str_fmt(arena, "%.*s %.*s", STR_ARG(plain), STR_ARG(w->string));
+        }
     }
-    char **vars = calloc((env ? env->item_count : 0) + 1, sizeof *vars);
+    const char *denied = why ? NULL : tool_command_denied(a->env, plain);
+    if (denied)
+        why = str_cstr(arena,
+                       str_fmt(arena, "the person's rules refuse commands with \"%s\"", denied));
+    char **vars = calloc((env ? env->item_count : 0) + TOOL_GIT_ENV_COUNT + 1, sizeof *vars);
     ASSERT(vars);
-    for (u32 i = 0, n = 0; !why && env && i < env->item_count; i++) {
+    u32 n = 0;
+    // In a worktree, git's upkeep is off first: the agent's own variables come after, and win.
+    for (u32 i = 0; !why && a->env->git_open_count && i < TOOL_GIT_ENV_COUNT; i++)
+        vars[n++] = strdup(tool_git_env()[i]);
+    for (u32 i = 0; !why && env && i < env->item_count; i++) {
         Str name = json_str(json_get(env->items[i], "name"), S(""));
         Str value = json_str(json_get(env->items[i], "value"), S(""));
         bool ok = name.len && name.len < 128 && !(name.ptr[0] >= '0' && name.ptr[0] <= '9') &&
@@ -794,7 +812,7 @@ static void terminal_create(AcpAgent *a, const JsonValue *id, const JsonValue *p
         return;
     }
     char *raw = raw_of(id), *line_c = str_cstr(arena, line);
-    if (!tool_needs_approval(a->env, S("run_command"))) {
+    if (!tool_needs_approval(a->env, S("run_command"), plain)) {
         terminal_start(a, raw, line_c, dir, vars, output_max);
         free(raw);
         for (char **e = vars; *e; e++) free(*e);
@@ -812,6 +830,14 @@ static void terminal_create(AcpAgent *a, const JsonValue *id, const JsonValue *p
     snprintf(q.options[1].id, sizeof q.options[1].id, "wye-refuse");
     snprintf(q.options[1].name, sizeof q.options[1].name, "Refuse");
     snprintf(q.options[1].kind, sizeof q.options[1].kind, "reject_once");
+    Str rule = a->env->unconfined ? S("") : cmdrules_suggest(arena, plain);
+    if (rule.len && rule.len < sizeof q.rule && rule.len <= 50) {
+        memcpy(q.rule, rule.ptr, rule.len);
+        snprintf(q.options[2].id, sizeof q.options[2].id, "wye-always");
+        snprintf(q.options[2].name, sizeof q.options[2].name, "Always Run \"%.50s\" Here", q.rule);
+        snprintf(q.options[2].kind, sizeof q.options[2].kind, "allow_always");
+        q.count = 3;
+    }
     a->question = q;
     a->run_question = true;
     a->transcript.revision++;

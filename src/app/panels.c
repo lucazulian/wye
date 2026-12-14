@@ -316,7 +316,7 @@ static void draw_tabbar(App *app, Pane *p) {
     for (usize i = 0; i < p->tabs.len; i++) {
         Tab *t = p->tabs.items[i];
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
-        if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_svg(t->od)))
+        if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_drawn(t->od)))
             name = str_concat(scratch.arena, S("Preview "), name);
         // A grid or a SQL file of a data source carries its colour, and says PROD.
         Color source_color;

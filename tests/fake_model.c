@@ -7,8 +7,8 @@
 // It prints "PORT n" and serves until its stdin closes (--stay: until killed).
 // What it answers depends on what the last message of the person says:
 // "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp", "which tools",
-// "run inside", "run outside", "show rules", "delete one", "rename one", "escape files",
-// "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
+// "run inside", "run outside", "run this: COMMAND", "show rules", "delete one", "rename one",
+// "escape files", "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
 // "hang", "slow", "markdown"; "Staged changes:" (a commit message is wanted) gets one. Requests are
 // checked, and one that the real service would refuse is refused here with a 400 that says why.
 //
@@ -510,6 +510,32 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
         text_block(&b, &index,
                    str_cstr(scratch.arena, str_fmt(scratch.arena, "tools: %.*s", STR_ARG(names))));
         message_end(&b, "end_turn");
+    } else if (has(said, "run this: ")) {
+        // The command written after it, then what it gave, as for "run inside".
+        message_start(&b);
+        if (turn == 0) {
+            usize at = str_find(said, S("run this: ")) + 10;
+            Str cmd = str_trim(str_sub(said, at, said.len));
+            ByteBuf in = {0};
+            JsonWriter w = json_writer(&in);
+            json_begin_object(&w);
+            json_key(&w, "command");
+            json_write_str(&w, cmd);
+            json_end_object(&w);
+            tool_block(&b, &index, "toolu_cmd", "run_command",
+                       str_cstr(scratch.arena, (Str){(const char *)in.items, in.len}));
+            array_free(&in);
+            message_end(&b, "tool_use");
+        } else {
+            Str first = str_sub(result, 0, MIN(str_find_char(result, '\n'), result.len));
+            Str rest = str_sub(result, MIN(first.len + 1, result.len), result.len);
+            while (rest.len && rest.ptr[rest.len - 1] == '\n') rest.len--;
+            text_block(&b, &index,
+                       str_cstr(scratch.arena, str_fmt(scratch.arena, "%s %.*s | %.*s",
+                                                       failed ? "failed:" : "ran:", STR_ARG(first),
+                                                       (int)MIN(rest.len, 200), rest.ptr)));
+            message_end(&b, "end_turn");
+        }
     } else if (has(said, "run inside") || has(said, "run outside")) {
         // A command that writes in the project, or one that tries to write outside it.
         message_start(&b);

@@ -12,6 +12,7 @@
 #include <pthread.h>
 #include <signal.h>
 #include <stdatomic.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -83,13 +84,26 @@ static u64 landlock_writes(int abi) {
 }
 
 // In the child, before exec: writing is allowed below the given folders and to a few devices
-// only. Returns false when the kernel refused.
-static bool landlock_confine(const int *dirs, u32 count, const int *files, u32 file_count) {
+// only, and without `network`, from ABI 4 (Linux 6.7), no TCP connection is made or port bound.
+// Returns false when the kernel refused.
+static bool landlock_confine(const int *dirs, u32 count, const int *files, u32 file_count,
+                             bool network) {
     int abi = landlock_abi();
     if (abi < 1) return false;
     u64 writes = landlock_writes(abi);
     struct landlock_ruleset_attr attr = {.handled_access_fs = writes};
-    int ruleset = (int)syscall(SYS_landlock_create_ruleset, &attr, sizeof attr, 0);
+    usize attr_size = sizeof attr;
+#ifdef LANDLOCK_ACCESS_NET_CONNECT_TCP
+    // Handled and given to no port: refused everywhere. An older kernel takes the smaller
+    // attribute, without the field.
+    if (!network && abi >= 4)
+        attr.handled_access_net = LANDLOCK_ACCESS_NET_BIND_TCP | LANDLOCK_ACCESS_NET_CONNECT_TCP;
+    else
+        attr_size = offsetof(struct landlock_ruleset_attr, handled_access_net);
+#else
+    UNUSED(network);
+#endif
+    int ruleset = (int)syscall(SYS_landlock_create_ruleset, &attr, attr_size, 0);
     if (ruleset < 0) return false;
     for (u32 i = 0; i < count; i++) {
         struct landlock_path_beneath_attr rule = {.allowed_access = writes, .parent_fd = dirs[i]};
@@ -110,6 +124,16 @@ static bool landlock_confine(const int *dirs, u32 count, const int *files, u32 f
     return syscall(SYS_landlock_restrict_self, ruleset, 0) == 0;
 }
 #endif
+
+bool command_sandbox_network(void) {
+#ifdef __APPLE__
+    return command_sandbox_available();
+#elif defined(HAVE_LANDLOCK) && defined(LANDLOCK_ACCESS_NET_CONNECT_TCP)
+    return landlock_abi() >= 4;
+#else
+    return false;
+#endif
+}
 
 bool command_sandbox_available(void) {
 #ifdef __APPLE__
@@ -135,7 +159,8 @@ const char *command_sandbox_name(void) {
 // The sandbox's profile: everything allowed but writing outside the folders, and the network
 // unless it is wanted. NULL when a folder's name cannot be written in the profile's language.
 static char *mac_profile(Arena *arena, char *const *dirs, u32 count, char *const *kept,
-                         u32 kept_count, bool network) {
+                         u32 kept_count, char *const *reopened, u32 reopened_count,
+                         char *const *sealed, u32 sealed_count, bool network) {
     Str p = S("(version 1)\n(allow default)\n(deny file-write*)\n(allow file-write*\n"
               "  (literal \"/dev/null\") (literal \"/dev/zero\") (literal \"/dev/tty\")\n"
               "  (literal \"/dev/dtracehelper\") (regex #\"^/dev/fd/\")");
@@ -149,6 +174,14 @@ static char *mac_profile(Arena *arena, char *const *dirs, u32 count, char *const
         if (strpbrk(kept[i], "\"\\\n")) return NULL;
         p = str_fmt(arena, "%.*s(deny file-write* (subpath \"%s\"))\n", STR_ARG(p), kept[i]);
     }
+    for (u32 i = 0; i < reopened_count; i++) {
+        if (strpbrk(reopened[i], "\"\\\n")) return NULL;
+        p = str_fmt(arena, "%.*s(allow file-write* (subpath \"%s\"))\n", STR_ARG(p), reopened[i]);
+    }
+    for (u32 i = 0; i < sealed_count; i++) {
+        if (strpbrk(sealed[i], "\"\\\n")) return NULL;
+        p = str_fmt(arena, "%.*s(deny file-write* (subpath \"%s\"))\n", STR_ARG(p), sealed[i]);
+    }
     // Local sockets too: a command must not reach Wye's own control socket either.
     if (!network) p = str_fmt(arena, "%.*s(deny network*)\n", STR_ARG(p));
     return str_cstr(arena, p);
@@ -156,6 +189,20 @@ static char *mac_profile(Arena *arena, char *const *dirs, u32 count, char *const
 #endif
 
 // --- running -----------------------------------------------------------------------------------
+
+// A path's real name, also for one that does not exist yet: its folder's real name and its own.
+// False when neither it nor its folder is there.
+static bool resolve_maybe(const char *path, char *out) {
+    if (realpath(path, out)) return true;
+    const char *slash = strrchr(path, '/');
+    if (!slash || slash == path || !slash[1]) return false;
+    char dir[PATH_MAX], real[PATH_MAX];
+    if ((usize)(slash - path) >= sizeof dir) return false;
+    memcpy(dir, path, (usize)(slash - path));
+    dir[slash - path] = 0;
+    if (!realpath(dir, real)) return false;
+    return snprintf(out, PATH_MAX, "%s%s", real, slash) < PATH_MAX;
+}
 
 Str command_quote(Arena *arena, Str word) {
     Str out = S("'");
@@ -245,7 +292,8 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
         *error = "this system has no sandbox for commands";
         return NULL;
     }
-    if (spec->writable_count > COMMAND_WRITABLE_MAX) {
+    if (spec->writable_count > COMMAND_WRITABLE_MAX ||
+        spec->reopened_count > COMMAND_REOPENED_MAX || spec->sealed_count > COMMAND_SEALED_MAX) {
         *error = "too many folders to write in";
         return NULL;
     }
@@ -280,6 +328,24 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
         dirs[ndirs++] = str_cstr(a, str_from_cstr(resolved));
     }
     dirs[ndirs++] = c->tmpdir;
+    char *reopened[COMMAND_REOPENED_MAX], *sealed[COMMAND_SEALED_MAX];
+    u32 nreopened = 0, nsealed = 0;
+    for (u32 i = 0; i < spec->reopened_count; i++) {
+        char resolved[PATH_MAX];
+        if (resolve_maybe(spec->reopened[i], resolved))
+            reopened[nreopened++] = str_cstr(a, str_from_cstr(resolved));
+    }
+    for (u32 i = 0; i < spec->sealed_count; i++) {
+        char resolved[PATH_MAX];
+        if (!resolve_maybe(spec->sealed[i], resolved)) {
+            // What cannot be named cannot be kept closed: nothing is opened then.
+            nreopened = 0;
+            break;
+        }
+        sealed[nsealed++] = str_cstr(a, str_from_cstr(resolved));
+    }
+    UNUSED(sealed); // Landlock cannot keep them closed
+    UNUSED(nsealed);
     char *tmp_var[] = {str_cstr(a, str_fmt(a, "TMPDIR=%s", c->tmpdir)), NULL};
     char **env = process_environment(a, tmp_var, spec->env);
     const char *argv[8];
@@ -292,7 +358,9 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
         if (realpath(spec->protected_paths[i], resolved))
             kept[nkept++] = str_cstr(a, str_from_cstr(resolved));
     }
-    char *profile = spec->confined ? mac_profile(a, dirs, ndirs, kept, nkept, spec->network) : NULL;
+    char *profile = spec->confined ? mac_profile(a, dirs, ndirs, kept, nkept, reopened, nreopened,
+                                                 sealed, nsealed, spec->network)
+                                   : NULL;
     if (spec->confined && !profile) {
         *error = "a folder's name cannot be given to the sandbox";
         goto fail;
@@ -308,11 +376,25 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
     argv[argc++] = spec->command;
     argv[argc] = NULL;
 #ifdef HAVE_LANDLOCK
-    int dir_fds[COMMAND_WRITABLE_MAX + 1], file_fds[3];
+    int dir_fds[COMMAND_WRITABLE_MAX + 1 + COMMAND_REOPENED_MAX], file_fds[3];
     static const char *const devices[] = {"/dev/null", "/dev/zero", "/dev/tty"};
     u32 nfds = 0;
     for (u32 i = 0; spec->confined && i < ndirs; i++) {
         dir_fds[nfds] = open(dirs[i], PATH_FD_FLAGS | O_CLOEXEC | O_DIRECTORY);
+        if (dir_fds[nfds] >= 0) nfds++;
+    }
+    // Landlock takes folders: a file to write opens the folder it is in, unless it is one of the
+    // files whose folder stays closed.
+    u32 by_folder = spec->reopened_files < nreopened ? nreopened - spec->reopened_files : 0;
+    for (u32 i = 0; spec->confined && i < by_folder; i++) {
+        struct stat st;
+        char *dir = reopened[i];
+        if (stat(dir, &st) != 0 || !S_ISDIR(st.st_mode)) {
+            dir = str_cstr(a, str_from_cstr(dir));
+            char *slash = strrchr(dir, '/');
+            if (slash && slash != dir) *slash = 0;
+        }
+        dir_fds[nfds] = open(dir, PATH_FD_FLAGS | O_CLOEXEC | O_DIRECTORY);
         if (dir_fds[nfds] >= 0) nfds++;
     }
     for (u32 i = 0; i < 3; i++)
@@ -341,7 +423,7 @@ Command *command_start(const CommandSpec *spec, void (*wake)(void *user), void *
             _exit(126);
         }
 #ifdef HAVE_LANDLOCK
-        if (spec->confined && !landlock_confine(dir_fds, nfds, file_fds, 3)) {
+        if (spec->confined && !landlock_confine(dir_fds, nfds, file_fds, 3, spec->network)) {
             static const char msg[] = "wye: the sandbox could not be set up\n";
             ssize_t ignored = write(2, msg, sizeof msg - 1);
             (void)ignored;

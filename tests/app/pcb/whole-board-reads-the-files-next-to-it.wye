@@ -1,0 +1,14 @@
+# Whole Board adds the other Gerber and drill files of the same board in the folder: the six
+# named "board", not the file of another board, the one that cannot be read or the KiCad file.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+action pcb-whole-board
+expect status the whole board, from the files next to this one
+expect-match preview ^20\.1 x 10\.1 mm   6 layers   top   [0-9]+%   6 files$
+action pcb-whole-board
+expect status this file alone
+expect-match preview ^11\.8 x 2\.0 mm   1 layer   top   [0-9]+%$
+quit

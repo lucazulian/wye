@@ -680,8 +680,9 @@ static void start_tools(AiAgent *a, const AiMessage *m) {
             p.server = from->server;
             p.call = mcp_call(from->server, str_from_cstr(mcp_tool(from->server, from->tool)->name),
                               str_from_cstr(b->text));
-        } else if (tool_needs_approval(a->env, name) && a->env->commands &&
-                   a->env->mode != TOOL_MODE_PLAN) {
+        } else if (tool_needs_approval(a->env, name, json_str(json_get(input, "command"), S(""))) &&
+                   a->env->commands && a->env->mode != TOOL_MODE_PLAN &&
+                   !tool_command_denied(a->env, json_str(json_get(input, "command"), S("")))) {
             p.waiting = true; // until the person says yes (tools_step asks)
             p.input = dup_str(str_from_cstr(b->text));
         } else {

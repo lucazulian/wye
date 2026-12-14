@@ -118,7 +118,7 @@ Each language has at most one server. The keys are the language names used in th
 | Java (`java`) | Eclipse JDT Language Server, as `jdtls` | Not downloaded: `brew install jdtls`, or your system's package | Yes |
 | Kotlin (`kotlin`) | JetBrains' kotlin-lsp, run as `kotlin-lsp --stdio` | Not downloaded: `brew install JetBrains/utils/kotlin-lsp`, or from its releases | Yes |
 | C# (`csharp`) | csharp-ls | Not downloaded: `dotnet tool install --global csharp-ls` | Yes |
-| F# (`fsharp`) | FsAutoComplete | Not downloaded: `dotnet tool install --global fsautocomplete` | Yes |
+| F# (`fsharp`, `fsharp_signature`) | FsAutoComplete | Not downloaded: `dotnet tool install --global fsautocomplete` | Yes |
 | Swift (`swift`) | sourcekit-lsp | Comes with Swift (Xcode on macOS) | Yes |
 | Nim (`nim`) | nimlangserver | Not downloaded: `nimble install nimlangserver` | Yes |
 | OpenSCAD (`openscad`) | openscad-lsp, run as `openscad-lsp --stdio` | Not downloaded: `cargo install openscad-lsp` | No |

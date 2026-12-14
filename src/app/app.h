@@ -14,6 +14,7 @@
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
 //   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
 //   preview.c      image files; markdown_view.c  Markdown as it reads; pdf_view.c  PDF pages
+//   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
 //   about.c        the About panel
 //   defaults.c     the default settings and keys, as read-only tabs
 //   assist.c       what language servers offer: completion (with user snippets), hover...
@@ -451,9 +452,12 @@ typedef struct ContainerDetail ContainerDetail;
 
 typedef struct MergeView MergeView;
 
+typedef struct Pcb Pcb;
+
 typedef struct Tab {
     TabKind kind;
     MarkdownView *md;
+    Pcb *pcb; // the circuit board this tab draws (pcb_view.c)
     TermView *term;
     Grid *grid;
     ContainerDetail *cdetail; // TAB_CONTAINER
@@ -966,6 +970,8 @@ struct App {
     Array(Image *) images;
     u32 image_revision;       // changes when an image has been loaded
     Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
+    Array(Pcb *) pcbs;        // circuit boards being shown (pcb_view.c)
+    u64 pcb_serial;
     bool about_open;
     int about_button; // 0 OK, 1 Copy
     Share *share;     // a buffer shared with another Wye on this machine
@@ -1845,7 +1851,12 @@ bool preview_is_image(const char *path);
 bool preview_is_pdf(const char *path);
 // An SVG file, open as text: its preview is the picture the text draws.
 bool preview_is_svg(const OpenDoc *od);
-// The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG, else TAB_MARKDOWN.
+// A circuit board's file (Gerber, drill, KiCad), open as text: its preview is the board.
+bool preview_is_pcb(const OpenDoc *od);
+// Text whose preview is a picture: an SVG or a circuit board.
+bool preview_is_drawn(const OpenDoc *od);
+// The kind of tab that shows a document as it reads: TAB_IMAGE for an SVG or a circuit board,
+// else TAB_MARKDOWN.
 TabKind preview_kind(const OpenDoc *od);
 // An image file, being loaded or ready. Valid until the next images_tick.
 const Image *image_get(App *app, const char *path);
@@ -1880,6 +1891,25 @@ enum {
 void act_preview(App *app, int what, int b);
 // A line of text in the middle of a tab, such as "loading...".
 void preview_draw_message(App *app, RectF area, Str text);
+
+// pcb_view.c: a circuit board drawn from the text of its file, on the thread pool, at the
+// size it is shown. The tab's zoom 0 fits the board to the pane and 1 is its real size; pan_x
+// and pan_y are how far its middle is from the pane's, in pixels.
+void pcb_draw(App *app, Tab *t, RectF area);
+void pcb_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y);
+void pcb_set_zoom(App *app, Tab *t, f32 zoom);
+void pcb_status(App *app, Tab *t, char *out, usize cap);
+void pcb_tab_free(App *app, Tab *t);
+void pcbs_shutdown(App *app);
+// Whether the active tab shows a board, which is what the pcb- actions need.
+bool pcb_enabled(App *app);
+enum {
+    PCB_FLIP,   // the other side
+    PCB_WHOLE,  // with or without the other files of the board
+    PCB_TOGGLE, // show or hide a kind of layer: 0 copper, 1 mask, 2 silkscreen, 3 paste,
+                // 4 outline, 5 holes, 6 drawings, 7 inner layers
+};
+void act_pcb(App *app, int what, int kind);
 
 // pdf_view.c: a PDF file as its pages, one under the other, drawn by the system on the
 // thread pool. The tab's zoom 0 fits the widest page to the pane; pan_y is how far the pages
@@ -2402,6 +2432,8 @@ enum {
     AGENT_THREADS,
     AGENT_NEW_WORKTREE_THREAD,
     AGENT_OPEN_WORKTREE,
+    AGENT_REVIEW_WORKTREE,
+    AGENT_TAKE_WORK,
     AGENT_PERMISSION_MODE,
     AGENT_TOGGLE_PLAN_MODE,
     AGENT_TRUST_FOLDER,

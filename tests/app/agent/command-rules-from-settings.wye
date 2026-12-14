@@ -1,0 +1,32 @@
+# The person's settings allow some commands without asking and refuse others in every mode.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "allowed_commands": ["echo"], "denied_commands": ["git push", "rm -rf"]}}
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+expect agent.mode ask
+text run this: echo allowed
+key enter
+expect agent.last ran: Exit status 0. | allowed
+# Allowed only alone: with more after it, it is asked.
+text run this: echo a; echo b
+key enter
+expect agent.state asking
+key enter
+expect-match agent.last ^failed: The person declined
+# Refused without asking, also in auto mode.
+text run this: cd . && git push origin main
+key enter
+expect-match agent.last ^failed: .*the person's rules refuse commands with "git push"
+action agent-permission-mode
+expect-match picker.item 2 ^Run commands without asking
+key down
+key enter
+expect agent.mode auto
+text run this: rm -rf build
+key enter
+expect-match agent.last ^failed: .*refuse commands with "rm -rf"
+quit

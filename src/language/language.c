@@ -349,6 +349,7 @@ GRAMMAR(scheme)
 GRAMMAR(php)
 GRAMMAR(objc)
 GRAMMAR(fsharp)
+GRAMMAR(fsharp_signature)
 GRAMMAR(julia)
 GRAMMAR(nim)
 GRAMMAR(elm)
@@ -434,6 +435,10 @@ Q(fsharp, highlights)
 Q(fsharp, folds)
 Q(fsharp, indents)
 Q(fsharp, outline)
+Q(fsharp_signature, highlights)
+Q(fsharp_signature, folds)
+Q(fsharp_signature, indents)
+Q(fsharp_signature, outline)
 Q(julia, highlights)
 Q(julia, folds)
 Q(julia, indents)
@@ -909,6 +914,16 @@ static const Builtin k_builtin[] = {
      k_query_fsharp_indents,
      k_query_fsharp_outline,
      {.indent_width = 4, .use_tabs = 0}},
+    // Signature files have a grammar of their own, which upstream's highlights do not fit.
+    {"fsharp_signature",
+     tree_sitter_fsharp_signature,
+     "fsi",
+     "",
+     "",
+     k_query_fsharp_signature_highlights,
+     "",
+     STD(fsharp_signature),
+     {.indent_width = 4, .use_tabs = 0}},
     {"julia",
      tree_sitter_julia,
      "jl",
@@ -1111,9 +1126,12 @@ static const Builtin k_builtin[] = {
      {.indent_width = 2, .use_tabs = 0}},
     {"xml",
      tree_sitter_xml,
-     "xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl "
-     "xib storyboard",
-     "pom.xml",
+     "xml xsd xsl xslt svg plist rss atom xaml axaml csproj fsproj vbproj vcxproj proj shproj "
+     "projitems sqlproj props targets slnx nuspec pubxml runsettings ruleset resx wsdl xib "
+     "storyboard",
+     // Maven's project, and .NET's configuration files: not every *.config is XML.
+     "pom.xml app.config App.config web.config Web.config nuget.config NuGet.config NuGet.Config "
+     "packages.config",
      "",
      k_query_xml_highlights,
      "",
@@ -1235,6 +1253,7 @@ static const struct {
     {"php", "//", "/*", "*/"},
     {"objc", "//", "/*", "*/"},
     {"fsharp", "//", "(*", "*)"},
+    {"fsharp_signature", "//", "(*", "*)"},
     {"julia", "#", "#=", "=#"},
     {"nim", "#", "#[", "]#"},
     {"elm", "--", "{-", "-}"},

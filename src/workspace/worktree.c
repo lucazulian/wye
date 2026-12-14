@@ -3,7 +3,10 @@
 #include "platform/os.h"
 #include "workspace/git.h"
 
+#include <limits.h>
 #include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 #include <unistd.h>
 
 Str worktree_slug(Arena *arena, Str title) {
@@ -177,4 +180,112 @@ u32 worktree_link(Arena *arena, const char *repo, const char *path, const Str *l
         if (symlink(from, to) == 0) made++;
     }
     return made;
+}
+
+// A path written in one of git's files, read against the folder that file is in.
+static bool git_file_path(Arena *arena, const char *file, Str prefix, const char *base, char *out) {
+    Str text;
+    if (!os_read_file(arena, file, &text) || text.len > 4096) return false;
+    Str line = first_line(text);
+    if (!str_starts_with(line, prefix)) return false;
+    line = str_trim(str_sub(line, prefix.len, line.len));
+    if (!line.len || memchr(line.ptr, 0, line.len)) return false;
+    char *joined = line.ptr[0] == '/'
+                       ? str_cstr(arena, line)
+                       : str_cstr(arena, str_fmt(arena, "%s/%.*s", base, STR_ARG(line)));
+    return realpath(joined, out) != NULL;
+}
+
+bool worktree_git_paths(Arena *arena, const char *path, Str branch, char *open[WORKTREE_GIT_OPEN],
+                        char *sealed[WORKTREE_GIT_SEALED]) {
+    if (!worktree_branch_valid(branch)) return false;
+    char gitdir[PATH_MAX], common[PATH_MAX];
+    ArenaMark scratch = scratch_begin(arena);
+    bool ok = git_file_path(scratch.arena,
+                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", path)),
+                            S("gitdir:"), path, gitdir) &&
+              git_file_path(scratch.arena,
+                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/commondir", gitdir)),
+                            S(""), gitdir, common);
+    scratch_end(scratch);
+    if (!ok) return false;
+    // The worktree's folder is one name directly under the repository's worktrees/.
+    Str dir = str_from_cstr(gitdir), under = str_fmt(arena, "%s/worktrees/", common);
+    if (!str_starts_with(dir, under) || dir.len == under.len ||
+        str_find_char(str_sub(dir, under.len, dir.len), '/') != STR_NPOS)
+        return false;
+    open[0] = str_cstr(arena, str_fmt(arena, "%s/objects", common));
+    open[1] = str_cstr(arena, str_from_cstr(gitdir));
+    open[2] = str_cstr(arena, str_fmt(arena, "%s/refs/heads/%.*s", common, STR_ARG(branch)));
+    open[3] = str_cstr(arena, str_fmt(arena, "%s/refs/heads/%.*s.lock", common, STR_ARG(branch)));
+    open[4] = str_cstr(arena, str_fmt(arena, "%s/logs/refs/heads/%.*s", common, STR_ARG(branch)));
+    open[5] = str_cstr(arena, str_fmt(arena, "%s/packed-refs.lock", common));
+    sealed[0] = str_cstr(arena, str_fmt(arena, "%s/commondir", gitdir));
+    sealed[1] = str_cstr(arena, str_fmt(arena, "%s/gitdir", gitdir));
+    sealed[2] = str_cstr(arena, str_fmt(arena, "%s/config.worktree", gitdir));
+    return true;
+}
+
+// git with its hooks and file system monitor turned off, for what Wye does on a thread's work.
+static GitResult git_plain(Arena *arena, const char *dir, const char *const *args) {
+    const char *argv[24] = {"-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"};
+    u32 n = 4;
+    for (u32 i = 0; args[i] && n + 1 < ARRAY_LEN(argv); i++) argv[n++] = args[i];
+    argv[n] = NULL;
+    return git_run(arena, dir, argv);
+}
+
+bool worktree_commit_all(Arena *arena, const char *path, Str message, bool *made, Str *error) {
+    *made = false;
+    char *open[WORKTREE_GIT_OPEN], *sealed[WORKTREE_GIT_SEALED];
+    // Its .git file has to lead where a worktree's does: an agent could have rewritten it.
+    if (!worktree_git_paths(arena, path, S("x"), open, sealed)) {
+        *error = S("its .git file does not lead to a worktree of the repository");
+        return false;
+    }
+    GitResult r = git_plain(arena, path, (const char *const[]){"add", "--all", NULL});
+    if (r.code != 0) {
+        *error = said(arena, r);
+        return false;
+    }
+    r = git_plain(arena, path, (const char *const[]){"diff", "--cached", "--quiet", NULL});
+    if (r.code == 0) return true; // nothing to commit
+    char *msg = str_cstr(arena, message.len ? message : S("Work of an agent thread"));
+    r = git_plain(arena, path,
+                  (const char *const[]){"commit", "--quiet", "--no-verify", "-m", msg, NULL});
+    if (r.code != 0) {
+        *error = said(arena, r);
+        return false;
+    }
+    *made = true;
+    return true;
+}
+
+bool worktree_merge(Arena *arena, const char *top, Str branch, bool squash, bool *conflicts,
+                    Str *error) {
+    *conflicts = false;
+    if (!worktree_branch_valid(branch)) {
+        *error = str_fmt(arena, "\"%.*s\" is not a branch", STR_ARG(branch));
+        return false;
+    }
+    char *b = str_cstr(arena, branch);
+    GitResult r = squash
+                      ? git_plain(arena, top, (const char *const[]){"merge", "--squash", b, NULL})
+                      : git_plain(arena, top,
+                                  (const char *const[]){"merge", "--no-ff", "--no-edit", b, NULL});
+    if (r.code == 0) return true;
+    GitResult u =
+        git_run(arena, top, (const char *const[]){"diff", "--name-only", "--diff-filter=U", NULL});
+    *conflicts = u.code == 0 && str_trim(u.out).len > 0;
+    *error = *conflicts ? S("the merge stopped on conflicts: resolve them, then commit")
+                        : said(arena, r);
+    return false;
+}
+
+bool worktree_origin(Arena *arena, const char *top, Str *url) {
+    // As written, before any url.*.insteadOf: the name the hosting service knows.
+    GitResult r =
+        git_run(arena, top, (const char *const[]){"config", "--get", "remote.origin.url", NULL});
+    *url = first_line(r.out);
+    return r.code == 0 && url->len > 0;
 }

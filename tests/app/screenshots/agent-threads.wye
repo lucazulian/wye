@@ -1,0 +1,48 @@
+# The pictures of agent threads in the README: `make screenshots`. Three threads, each in a git
+# worktree of its own: one finished with changes to review, one running commands on its own in
+# the sandbox, one waiting for a yes before a command; then the list of all of them.
+project lines
+model
+git
+tags screenshot
+window 1440 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 440}
+open a.txt
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text say hello
+key enter
+action agent-rename-thread
+text greeting
+key enter
+action agent-new-worktree-thread
+text parser
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+action agent-new-worktree-thread
+text docs
+key enter
+action agent-permission-mode
+key down
+key enter
+text run this: git log --oneline -1
+key enter
+expect-match agent.last ^ran: Exit status 0
+action agent-new-worktree-thread
+text tests
+key enter
+text run this: make test
+key enter
+expect agent.state asking
+shot build/screenshots/agent-threads.bmp
+key escape
+action agent-threads
+expect picker.items 4
+shot build/screenshots/agent-threads-overview.bmp
+key escape
+quit

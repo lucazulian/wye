@@ -204,6 +204,18 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Preview", "markdown-preview"},
     {1, "Preview to the Side", "markdown-preview-to-the-side"},
+    {1, "Circuit Board", NULL},
+    {2, "Other Side", "pcb-flip"},
+    {2, "Whole Board", "pcb-whole-board"},
+    {2, "-", NULL},
+    {2, "Copper", "pcb-toggle-copper"},
+    {2, "Inner Layers", "pcb-toggle-inner-layers"},
+    {2, "Solder Mask", "pcb-toggle-mask"},
+    {2, "Silkscreen", "pcb-toggle-silkscreen"},
+    {2, "Paste", "pcb-toggle-paste"},
+    {2, "Outline", "pcb-toggle-outline"},
+    {2, "Holes", "pcb-toggle-holes"},
+    {2, "Drawings", "pcb-toggle-drawings"},
     {1, "-", NULL},
     {1, "Toggle Soft Wrap", "toggle-wrap"},
     {1, "Toggle Fold", "toggle-fold"},
@@ -388,6 +400,8 @@ static const MenuDef k_bar[] = {
     {1, "Close Thread", "agent-close-thread"},
     {1, "Delete Thread…", "agent-delete-thread"},
     {1, "Open Worktree in New Window", "agent-open-worktree"},
+    {1, "Review Thread's Branch", "agent-review-worktree"},
+    {1, "Take Thread's Work…", "agent-take-work"},
     {1, "-", NULL},
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
@@ -737,6 +751,32 @@ static const RowDef k_svg_menu[] = {
     {"Reveal in File Tree", "reveal-in-file-tree"},
 };
 
+// A circuit board's picture: the way back to its text, the image's commands and its own.
+static const RowDef k_pcb_menu[] = {
+    {"Edit Text", "markdown-preview"},
+    {"-", NULL},
+    {"Zoom In", "image-zoom-in"},
+    {"Zoom Out", "image-zoom-out"},
+    {"Actual Size", "image-actual-size"},
+    {"Fit to View", "image-fit"},
+    {"-", NULL},
+    {"Other Side", "pcb-flip"},
+    {"Whole Board", "pcb-whole-board"},
+    {"-", NULL},
+    {"Copper", "pcb-toggle-copper"},
+    {"Inner Layers", "pcb-toggle-inner-layers"},
+    {"Solder Mask", "pcb-toggle-mask"},
+    {"Silkscreen", "pcb-toggle-silkscreen"},
+    {"Paste", "pcb-toggle-paste"},
+    {"Outline", "pcb-toggle-outline"},
+    {"Holes", "pcb-toggle-holes"},
+    {"Drawings", "pcb-toggle-drawings"},
+    {"-", NULL},
+    {"Copy Path", "copy-path"},
+    {REVEAL, "reveal-in-file-manager"},
+    {"Reveal in File Tree", "reveal-in-file-tree"},
+};
+
 static const RowDef k_image_menu[] = {
     {"Zoom In", "image-zoom-in"},
     {"Zoom Out", "image-zoom-out"},
@@ -938,6 +978,7 @@ bool menus_enabled(App *app, const char *action) {
         if (!strcmp(action, lsp[i].action))
             return tab && lsp_doc_can(tab->od->lsp, lsp[i].capability);
     if (!strncmp(action, "markdown-preview", 16)) return preview_available(app);
+    if (!strncmp(action, "pcb-", 4)) return pcb_enabled(app);
     // A terminal's output can be searched.
     static const char *const in_terminal[] = {"find", "find-next", "find-previous"};
     if (tab && tab->kind == TAB_TERMINAL && one_of(action, in_terminal, ARRAY_LEN(in_terminal)))
@@ -1490,6 +1531,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_IMAGE && preview_is_svg(t->od)) {
         ctx_open(app, x, y, k_svg_menu, ARRAY_LEN(k_svg_menu));
+        return;
+    }
+    if (t->kind == TAB_IMAGE && preview_is_pcb(t->od)) {
+        ctx_open(app, x, y, k_pcb_menu, ARRAY_LEN(k_pcb_menu));
         return;
     }
     if (t->kind == TAB_IMAGE) {

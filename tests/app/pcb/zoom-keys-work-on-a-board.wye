@@ -1,0 +1,16 @@
+# The image viewer's zoom keys work on a board: at 100% it has its real size.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+key cmd-0
+expect-match preview top   100%$
+key cmd-=
+expect-match preview top   110%$
+key cmd--
+key cmd--
+expect-match preview top   91%$
+key cmd-shift-0
+expect-not preview 91%
+quit

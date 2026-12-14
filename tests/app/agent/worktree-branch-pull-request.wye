@@ -1,0 +1,23 @@
+# A worktree thread's branch goes to the hosting service: pushed to origin, then the page that
+# opens its pull request against the branch it started from.
+project lines
+model
+git
+github
+---
+action agent-panel
+action agent-new-worktree-thread
+text feature
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+action agent-accept-all
+action save-all
+action agent-take-work
+key down
+key down
+expect picker.item 3 Push and Open a Pull Request
+key enter
+expect-match status ^pushing wye/feature-[0-9a-f]+; the pull request opens at https://[^ ]+/compare/main\.\.\.wye/feature-[0-9a-f]+\?expand=1 \(what was left in its worktree was committed first\)$
+quit

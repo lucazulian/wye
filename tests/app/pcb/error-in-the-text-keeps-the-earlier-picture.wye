@@ -1,0 +1,13 @@
+# Text being typed is often not a board for a moment: the last picture stays, and the status
+# bar says so.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+expect-not preview earlier picture
+action markdown-preview
+text Q5*
+action markdown-preview
+expect-match preview ^11\.8 x 2\.0 mm .* the text has an error: an earlier picture$
+quit

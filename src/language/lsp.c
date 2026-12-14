@@ -54,7 +54,7 @@ const char *lsp_language_id(const char *language, const char *path) {
         {"bash", "shellscript"},    {"ocaml_interface", "ocaml.interface"},
         {"lean", "lean4"},          {"gomod", "go.mod"},
         {"tsx", "typescriptreact"}, {"objc", "objective-c"},
-        {"arduino", "cpp"},
+        {"arduino", "cpp"},         {"fsharp_signature", "fsharp"},
     };
     // terraform-ls reads variable definitions apart from modules.
     if (!strcmp(language, "terraform") && str_ends_with(str_from_cstr(path), S(".tfvars")))
@@ -82,6 +82,7 @@ static const struct {
     {"kotlin", "kotlin-lsp", true, NULL, NULL},
     {"csharp", "csharp-ls", true, NULL, NULL},
     {"fsharp", "fsautocomplete", true, NULL, NULL},
+    {"fsharp_signature", "fsautocomplete", true, NULL, NULL},
     {"swift", "sourcekit-lsp", true, NULL, NULL},
     {"nim", "nimlangserver", true, NULL, NULL},
     {"elm", "elm-language-server", false, NULL, NULL},

@@ -8,7 +8,7 @@
 #   make mutate     mutation testing: make mutate SRC=src/text/rope.c FILTER=rope_ [MUTATE_ARGS=...]
 #   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
-#   make screenshots  macOS: the pictures of the review in the README, taken again
+#   make screenshots  macOS: the pictures of the review and of agent threads in the README, taken again
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -86,7 +86,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -118,7 +118,8 @@ app-test: debug
 	build/debug/wye_app_test --wye build/debug/wye --tests tests/app --work build/app-test \
 		$(if $(JOBS),--jobs $(JOBS)) $(foreach t,$(TAGS),--tag $(t)) $(if $(ALL),--all) $(TESTS)
 
-# The pictures of the review in the README, taken again from the scripted GitHub of the tests
+# The pictures of the review and of agent threads in the README, taken again from the scripted
+# GitHub and the scripted model of the tests
 # (tests/app/screenshots/*.wye, each with a hidden window of 1440 by 900 points). macOS: sips
 # turns the BMP files into PNG.
 screenshots: debug
@@ -128,7 +129,11 @@ screenshots: debug
 	@for name in pull-request pull-request-discussion branch-review; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png"
+	done
+	@for name in agent-threads agent-threads-overview; do \
+		sips -s format png build/screenshots/$$name.bmp \
+			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png"
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug
@@ -602,7 +607,7 @@ smoke-db: debug
 	trap "kill $$pg" EXIT; \
 	for i in $$(seq 100); do test -s $(DB_RUN)/port && break; sleep 0.1; done; \
 	port=$$(cat $(DB_RUN)/port); \
-	printf '{ "inline_blame": false, "data_sources": {\n  "dev": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me", "password": "$$WYE_SMOKE_PG_PASSWORD", "color": "green" },\n  "ask": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me" },\n  "scratch": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me", "password": "$$WYE_SMOKE_PG_PASSWORD", "read_only": false, "production": true } } }\n' \
+	printf '{ "inline_blame": false, "data_sources": {\n  "dev": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me#app", "password": "$$WYE_SMOKE_PG_PASSWORD", "color": "green" },\n  "ask": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me" },\n  "scratch": { "host": "127.0.0.1", "port": %s, "database": "app", "user": "me", "password": "$$WYE_SMOKE_PG_PASSWORD", "read_only": false, "production": true } } }\n' \
 		$$port $$port $$port > $(DB_RUN)/config/settings.json; \
 	PGPASSFILE=$(DB_RUN)/no-pgpass WYE_SMOKE_PG_PASSWORD=smoke-pass WYE_TRASH_DIR=$(DB_RUN)/trash \
 		WYE_CONFIG_DIR=$(DB_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
@@ -623,6 +628,7 @@ smoke-db: debug
 	@grep -q '^source dev \[connected\]' $(DB_RUN)/final.txt
 	@grep -q '^source ask \[connected\]' $(DB_RUN)/final.txt
 	@grep -q 'dev> NOTICE: a notice from the server' $(DB_RUN)/final.txt
+	@grep -q 'dev> NOTICE: approve this login at https://gate.example/login' $(DB_RUN)/final.txt
 	@grep -q 'refused: UPDATE is not a statement that only reads.*"read_only": false' $(DB_RUN)/final.txt
 	@grep -q 'ERROR 42P01: relation "missing_table" does not exist' $(DB_RUN)/final.txt
 	@grep -q 'ERROR 57014: canceling statement' $(DB_RUN)/final.txt

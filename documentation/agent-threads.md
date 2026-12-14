@@ -1,14 +1,18 @@
 # Agent threads: kept, watched, in worktrees, running commands, driven from scripts
 
+![Three threads, each in a worktree of its own: one asks before it runs make test](screenshots/agent-threads.png)
+
 This page covers what the agent panel ([ai-agent.md](ai-agent.md)) does with many threads:
 
 - **Threads are kept** on disk and come back when the project is opened again.
 - **Threads that need you are marked**: a thread that finished or failed while you looked
   elsewhere stays marked until you see it, and the application icon counts them.
 - **A thread can work in a git worktree of its own**, so that several agents change one
-  repository at once without seeing each other's files.
+  repository at once without seeing each other's files. Its commands can commit on its branch,
+  and its work is reviewed, merged or sent as a pull request from the same window.
 - **Agents can run commands**, in a folder you trusted, after your yes or confined by a sandbox,
-  and a thread can be put in **plan mode**, where nothing is changed or run.
+  and a thread can be put in **plan mode**, where nothing is changed or run. Rules of yours let
+  some commands run without asking and refuse others.
 - **Scripts and other agents drive Wye** through its control socket, with `wye ctl`.
 
 Keys are written for macOS. On Linux, Cmd is Control.
@@ -40,6 +44,21 @@ has words, skipping blank lines and pasted pictures ("Image" when there are only
 **Closing a thread keeps it.** Threads… (`agent-threads`) lists the open threads, those that
 need you first, then the closed ones, the last updated first; choosing one shows it or opens it
 again. Delete Thread… removes the shown thread's file, after you say so.
+
+The list is also the overview of what every thread is doing. Under each title it says:
+
+| Part | Example | |
+| --- | --- | --- |
+| State | `asking` | As on the thread's tab (see below) |
+| Permission mode | `Auto commands` | As under its message box: `Ask before commands`, `Auto commands`, `Plan`, or `No commands` in a folder not trusted |
+| Where it works | `wye/parser-3f2a` | Its worktree's branch, or `project folder` |
+| Changes to review | `3 changes to review` | The files whose changes it proposed that are not accepted or rejected yet |
+| Last activity | `active 5 min ago` | When something last changed in it: a message, an answer, its mode |
+| Agent | `Wye Agent` | Wye Agent or the external agent's name |
+
+A closed thread shows its branch, when it was last active and its agent.
+
+![The list of threads: state, permission mode, branch, changes and activity of each](screenshots/agent-threads-overview.png)
 
 `"ai": { "keep_threads": false }` writes nothing. Run with `--no-session`, or with
 `"restore_session": false`, the threads are kept and listed but not opened at the start.
@@ -87,6 +106,27 @@ works in a git worktree of its own:
   terminal in the worktree.
 - Open Worktree in New Window (`agent-open-worktree`) starts another Wye on the worktree, where
   its git panel, review and terminals are the worktree's.
+- **Its commands can commit** on its branch, also confined by the sandbox (see
+  [Commands](#commands-permission-modes-and-plan-mode)).
+- Review Thread's Branch (`agent-review-worktree`) opens the review of its branch since the
+  branch it started from, in this window: the same review as for any branch
+  ([Review](review.md)), with comments and the agent to talk to. What the agent left in the
+  worktree without committing is committed first, with the thread's title as the message.
+- Take Thread's Work… (`agent-take-work`) commits what was left the same way, then asks what to
+  do with the branch:
+
+  | Choice | What happens |
+  | --- | --- |
+  | Merge into the Project's Branch | `git merge --no-ff`: a merge commit on the branch the project has checked out |
+  | Squash into the Project's Branch | `git merge --squash`: its changes staged there, to commit from the git panel |
+  | Push and Open a Pull Request | `git push -u origin BRANCH` in a terminal, where git can ask for what it needs, then the hosting service's page that opens a pull request of the branch into the one it started from (GitHub and GitHub Enterprise: `origin` has to name a repository there) |
+
+  A merge that stops on conflicts leaves them for you, as git does; the status bar says so.
+  Both refuse while the thread's proposals are open in the editor: accept or reject them, and
+  save, first.
+- The commits and merges Wye makes for a thread run no git hooks and no file system monitor
+  (`core.hooksPath` and `core.fsmonitor` are turned off for them): a hook could be a file the
+  agent wrote, as with a `core.hooksPath` inside the project.
 - **Closing the thread removes the worktree when nothing in it would be lost**: no unsaved file,
   no change that is not committed (untracked files count), and no commit that is neither on its
   base branch nor pushed. Otherwise it is kept, and the status bar says why. The branch always
@@ -106,9 +146,42 @@ and its output (the end of it, when long) goes to the agent and is shown under i
 conversation.
 
 **Sandbox.** Where the system has one, a command may write only inside the thread's folder and
-its temporary folder: `sandbox-exec` on macOS, Landlock on Linux. On macOS it is also kept off
-the network (`"ai.command_network": true` allows it) and cannot write the repository's `.git`.
-Reading is not confined. Where there is no sandbox, every command is asked.
+its temporary folder: `sandbox-exec` on macOS, Landlock on Linux. It is also kept off the
+network (`"ai.command_network": true` allows it): wholly on macOS, and on Linux from 6.7
+(Landlock's ABI 4) for TCP, so no connection is made and no port bound. On macOS it cannot
+write the repository's `.git`. Reading is not confined. Where there is no sandbox, every command
+is asked.
+
+**Committing in a worktree.** A thread in a worktree may commit on its own branch from its
+commands, so the agent can keep its work in commits as it goes. The sandbox opens what a commit
+needs of the repository's git data, and nothing else: its objects, the worktree's own index and
+`HEAD`, the branch's ref and its log, and the lock git takes on `packed-refs` (macOS). The
+repository's configuration and hooks, its other branches, `packed-refs` itself, and the files
+that say where the repository is (the worktree's `.git` file, its `commondir`, `gitdir` and
+`config.worktree`) stay closed, so that a command cannot make a later git run code of its
+choosing. Git's upkeep after a commit (`maintenance.auto`, `gc.auto`) is turned off for these
+commands, as it writes elsewhere.
+
+**Rules for commands.** Your settings can let some commands run without asking, and refuse
+others in every mode:
+
+- `"ai.allowed_commands"`: in ask mode, a command runs without asking when it is one simple
+  command whose first words are those of a rule: `"make test"` takes `make test` and
+  `make test -j4`, not `make testing`, nor anything with `;`, `&`, `|`, `<`, `>`, `$`, a quote or
+  a backquote in it, nor one that starts by setting a variable (`CC=x make test`).
+- `"ai.denied_commands"`: a command is refused, also in auto mode, when the words of a rule
+  appear one after the other in any of the commands it holds, quoted or not: `"git push"`
+  refuses `git push`, `cd a && git push origin main`, `sh -c 'git push'` and even
+  `echo git push`, but not `git status; push`. The agent is told it was refused by your rules.
+- When a command is asked, the question also offers to always run commands that start as this
+  one does in this project: its program, and its second word when that is a subcommand
+  (`make test`, `git status`, `cargo build`), not an option or a path. That rule is written to
+  `command_rules.json` in the configuration folder, under the project's folder: never in the
+  project, which an agent can write. It applies to every thread of the project, Wye Agent's and
+  external agents' alike.
+
+Rules spare questions and stop the usual mistakes; they are not a boundary an agent cannot get
+around (`git -C . push` is not `git push`). The sandbox is.
 
 Each thread has a **permission mode**, shown at the right under the message box, and chosen
 there, with Permission Mode… (`agent-permission-mode`), or set by default with
@@ -181,14 +254,16 @@ sandbox keeps them off local sockets on macOS.
 | `agent-delete-thread` | | Agent > Delete Thread… | Delete the thread shown, after asking |
 | `agent-new-worktree-thread` | | Agent > New Thread in Worktree… | A thread in a git worktree of its own |
 | `agent-open-worktree` | | Agent > Open Worktree in New Window | Another Wye on the thread's worktree |
+| `agent-review-worktree` | | Agent > Review Thread's Branch | Commit what the thread left, review its branch here |
+| `agent-take-work` | | Agent > Take Thread's Work… | Commit what it left, then merge, squash, or push and open a pull request |
 | `agent-permission-mode` | | Agent > Permission Mode… | Ask, Auto or Plan for the thread shown |
 | `agent-toggle-plan-mode` | Shift+Tab (in the message box) | Agent > Plan Mode On/Off | Plan mode on or off |
 | `agent-trust-folder` | | Agent > Let Agents Run Commands Here… | Trust the project's folder |
 
 The Agent menu also has Agent Panel, New Thread, Rename Thread…, Copy Thread, Close Thread,
 Review Agent Changes, Accept All Changes and Reject All Changes. The panel's context menu has
-Threads…, Next Thread Needing You, Delete Thread…, New Thread in Worktree…, Permission Mode…
-and Plan Mode On/Off.
+Threads…, Next Thread Needing You, Delete Thread…, New Thread in Worktree…, Review Thread's
+Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
 
 ## Settings
 
@@ -211,6 +286,12 @@ and Plan Mode On/Off.
         // Seconds a command may run, 1..600; a value outside is brought into the range.
         // Default: 600
         "command_timeout": 600,
+        // Commands run without asking in ask mode: one simple command starting with these
+        // words. Only from your own settings. Default: []
+        "allowed_commands": ["make test", "go test"],
+        // Commands refused in every mode: these words one after the other anywhere in them.
+        // Default: []
+        "denied_commands": ["git push"],
     },
 }
 ```
@@ -226,19 +307,32 @@ and Plan Mode On/Off.
 - A worktree's files are read when the thread starts and before each message: a file a command
   creates during a turn is not in `list_files` until the next message. A worktree is not made
   again for a thread opened after its worktree was removed. The branch name cannot be chosen
-  beyond its first part. There is no review of a worktree in the same window: open it in a new
-  one.
+  beyond its first part.
+- Review Thread's Branch reviews what is committed: it commits what was left first, so the
+  review is always of commits, never of the worktree's files as they are. Its files cannot be
+  edited from that review; open the worktree in a new window for that.
+- Take Thread's Work… merges into the branch the project has checked out, whatever it is, not
+  necessarily the one the thread started from. A pull request is opened only on GitHub (or GitHub
+  Enterprise) and only through its web page: Wye does not fill in its title or text. The push
+  runs in a terminal and is not followed: the page opens whether or not it succeeded.
 - Removing a worktree is refused while one of its files is open with unsaved changes, which
   includes the agent's proposals that nobody accepted or rejected.
 - Commands run without a terminal: they cannot be typed into, and one waiting for input waits
   until its time runs out. They end with their turn; nothing they start outlives it.
-- On Linux the sandbox does not keep commands off the network or out of `.git`, and needs a
-  kernel with Landlock; without it, commands are asked each time and run unconfined. On macOS,
-  `sandbox-exec` is deprecated by Apple but still works. Neither confines reading.
-- Commands in the sandbox cannot commit in a worktree: its git data is in the main repository,
-  outside the folder they may write.
+- On Linux the sandbox needs a kernel with Landlock; without it, commands are asked each time and
+  run unconfined. It keeps commands off TCP only from Linux 6.7 (Landlock's ABI 4), and never
+  off UDP or local sockets. It cannot keep `.git` closed inside the folder it opens, nor, in a
+  worktree, the files that say where the repository is (`commondir`, `gitdir`,
+  `config.worktree`): Landlock cannot take back what it allowed. It opens the folder of the
+  branch's ref (`refs/heads/wye/`), so a command there can also change the other threads'
+  branches, and not the lock on `packed-refs`, so a commit says it could not take it (the commit
+  is made). On macOS, `sandbox-exec` is deprecated by Apple but still works. Neither confines
+  reading.
+- Allow and deny rules read the command's words, not what the shell will do: see Rules for
+  commands. A project's allow rules can be removed only by editing `command_rules.json`.
 - In ask mode an external agent's command may be asked twice: by the agent, then by Wye.
 - `wye ctl` waits for one window: two windows on one project share a socket path, and the second
   has no socket. The socket is not given to terminals as `WYE_SOCKET`.
-- The control socket and the worktree commands were checked on macOS only; the Landlock code was
-  not run.
+- The control socket was checked on macOS only. The sandbox was checked on macOS and, by the unit
+  tests (writing, committing in a worktree, the network), on Linux 7.0 in the container of
+  `make ci-linux`, where Landlock has ABI 4 or later; not on a Linux desktop.

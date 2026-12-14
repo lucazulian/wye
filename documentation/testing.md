@@ -209,7 +209,7 @@ values.
 | `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
 | `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
 | `status` | The status bar's message |
-| `preview` | What the status bar says about the image or PDF of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown` |
+| `preview` | What the status bar says about the image, PDF or circuit board of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read |
 | `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
 | `compare.changes` | Number of changes of the active comparison |
 | `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |

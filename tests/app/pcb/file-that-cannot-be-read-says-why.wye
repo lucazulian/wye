@@ -1,0 +1,8 @@
+# A file that is not a board says what stopped it, in the status bar.
+project board
+window 480 360
+open broken.gbr
+---
+action markdown-preview
+expect preview an aperture is used that is not defined
+quit

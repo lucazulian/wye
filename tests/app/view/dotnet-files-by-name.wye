@@ -1,0 +1,21 @@
+# The files of an F# and .NET project open with their language: an F# signature file as
+# fsharp_signature, MSBuild projects, an XML solution and NuGet's configuration as XML.
+project basic
+open a.txt
+---
+disk-write Lib.fsi module Demo.Lib\n\nval area: shape: float -> float\n
+disk-write App.csproj <Project Sdk="Microsoft.NET.Sdk">\n</Project>\n
+disk-write Lib.fsproj <Project Sdk="Microsoft.NET.Sdk">\n</Project>\n
+disk-write App.slnx <Solution>\n  <Project Path="App.csproj" />\n</Solution>\n
+disk-write nuget.config <?xml version="1.0"?>\n<configuration/>\n
+click tree "Lib.fsi"
+expect syntax fsharp_signature
+click tree "App.csproj"
+expect syntax xml
+click tree "Lib.fsproj"
+expect syntax xml
+click tree "App.slnx"
+expect syntax xml
+click tree "nuget.config"
+expect syntax xml
+quit

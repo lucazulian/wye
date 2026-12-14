@@ -1,0 +1,35 @@
+# A worktree thread's work is reviewed in this window and merged into the project's branch:
+# what the agent left in its worktree is committed first, with the thread's title.
+project lines
+model
+git
+---
+action agent-panel
+action agent-new-worktree-thread
+text fix lines
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+# Its proposals are still open in the editor: they come first.
+action agent-review-worktree
+expect status accept or reject the thread's proposed changes first, and save its files
+action agent-accept-all
+action save-all
+action agent-review-worktree
+expect-match review.spec ^main\.\.\.wye/fix-lines-
+expect review.files M a.txt +3 -2, A c.txt +2 -0, M sub/b.txt +1 -1
+expect exists c.txt false
+action agent-take-work
+expect-match picker ^Take the work of wye/fix-lines-
+expect picker.item 1 Merge into the Project's Branch
+key enter
+expect-match status ^wye/fix-lines-[0-9a-f]+ merged into main$
+expect exists c.txt true
+# Without a remote, no pull request.
+action agent-take-work
+key down
+key down
+key enter
+expect-match status the repository has no remote named origin$
+quit

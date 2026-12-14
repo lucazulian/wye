@@ -49,7 +49,7 @@ naming the repository and the exact commit.
 | `tree-sitter-java/` | Generated Java parser and highlight query | MIT |
 | `tree-sitter-kotlin/` | Generated Kotlin parser (34 MB), scanner and highlight query | MIT |
 | `tree-sitter-c-sharp/` | Generated C# parser (38 MB), scanner and highlight query | MIT |
-| `tree-sitter-fsharp/` | Generated F# parser (56 MB) and scanner, with its shared scanner header and highlight query; the signature-file grammar is left out | MIT |
+| `tree-sitter-fsharp/` | Generated F# parser (56 MB) and scanner, with its shared scanner header and highlight query, and the grammar of signature files (`fsharp_signature/`, 17 MB), which Wye colors with its own queries | MIT |
 | `tree-sitter-swift/` | Generated Swift parser (v0.7.1, 17 MB), scanner and highlight query, from the package its authors publish: the repository does not hold the generated parser | MIT |
 | `tree-sitter-julia/` | Generated Julia parser (v0.25.0, 23 MB), scanner and highlight query | MIT |
 | `tree-sitter-nim/` | Generated Nim parser (39 MB), scanner and highlight query | MPL 2.0 |

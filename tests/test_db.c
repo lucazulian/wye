@@ -1085,6 +1085,40 @@ static u64 run_sql(DbConn *c, const char *sql, u32 page_rows) {
     return db_run(c, &q);
 }
 
+// As through Warpgate: a clear-text password over TLS, then a notice with the login link
+// before the session is ready. The notice belongs to no request.
+TEST(db_e2e_notice_before_connected) {
+    FakePg f = pg_start("password", true);
+    char password[] = "s3cret";
+    DbConnect o = pg_options(&f, DB_SSL_REQUIRE);
+    o.user = "me#app";
+    DbConn *c = db_open(&o, password, NULL, NULL);
+    bool notice = false;
+    u64 end = os_now_ns() + 5000000000ull;
+    while (os_now_ns() < end) {
+        PgEvent e;
+        if (!db_poll(c, &e)) {
+            os_sleep_ms(1);
+            continue;
+        }
+        PgEventKind kind = e.kind;
+        if (kind == PG_EV_NOTICE) {
+            CHECK_EQ(e.request, 0);
+            CHECK(str_find(e.notice.message, S("https://gate.example/login")) != STR_NPOS);
+            notice = true;
+        }
+        pg_event_free(&e);
+        if (kind == PG_EV_CONNECTED || kind == PG_EV_FAILED || kind == PG_EV_LOST) {
+            CHECK(kind == PG_EV_CONNECTED);
+            break;
+        }
+    }
+    CHECK(notice);
+    CHECK(db_ready(c));
+    db_close(c);
+    pg_stop(&f);
+}
+
 TEST(db_e2e_tls_scram_and_paging) {
     FakePg f = pg_start("scram", true);
     char ca[128], password[] = "s3cret";

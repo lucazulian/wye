@@ -1,0 +1,32 @@
+# A command asked once can be allowed for the project: the next ones that start with its program
+# and subcommand ("echo first") run without asking, in this thread and in the others.
+project lines
+model
+---
+action agent-panel
+action agent-trust-folder
+key down
+key enter
+text run this: echo first
+key enter
+expect agent.state asking
+expect picker.item 4 Run, and always run "echo first" in this project without asking
+key down
+key down
+key down
+key enter
+expect agent.last ran: Exit status 0. | first
+expect-match status "echo first" now run without asking in this project
+text run this: echo first again
+key enter
+expect agent.last ran: Exit status 0. | first again
+action agent-new-thread
+text run this: echo first more
+key enter
+expect agent.last ran: Exit status 0. | first more
+# Another command is still asked.
+text run this: echo second
+key enter
+expect agent.state asking
+key enter
+quit

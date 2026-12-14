@@ -1,0 +1,10 @@
+# The board's actions do nothing on a tab of text, and say so.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action pcb-flip
+expect status no circuit board is shown
+action pcb-toggle-copper
+expect status no circuit board is shown
+quit

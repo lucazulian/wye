@@ -873,6 +873,7 @@ TEST(lsp_language_id_names_in_the_protocol) {
     CHECK(!strcmp(lsp_language_id("objc", "/p/App.m"), "objective-c"));
     CHECK(!strcmp(lsp_language_id("tsx", "/p/App.tsx"), "typescriptreact"));
     CHECK(!strcmp(lsp_language_id("arduino", "/p/Blink.ino"), "cpp"));
+    CHECK(!strcmp(lsp_language_id("fsharp_signature", "/p/Lib.fsi"), "fsharp"));
     CHECK(!strcmp(lsp_language_id("terraform", "/p/main.tf"), "terraform"));
     CHECK(!strcmp(lsp_language_id("terraform", "/p/prod.tfvars"), "terraform-vars"));
     CHECK(!strcmp(lsp_language_id("terraform", "/p/tfvars"), "terraform"));

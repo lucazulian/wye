@@ -217,12 +217,13 @@ GRAMMARS = {
         "tree-sitter-grammars/tree-sitter-objc", "181a81b8f23a2d593e7ab4259981f50122909fda",
         ["LICENSE", "src/parser.c", "queries/highlights.scm"] + HEADERS,
     ),
-    # F# source files; the grammar of signature files (.fsi) is left out. A scanner header is
-    # shared by the two.
+    # F# source files (fsharp) and signature files, .fsi (fsharp_signature). A scanner header
+    # is shared by the two.
     "tree-sitter-fsharp": (
         "ionide/tree-sitter-fsharp", "2e040feeae1044d9b763b592d83f829de5b4ec82",
         ["LICENSE", "common/scanner.h", "queries/highlights.scm"]
-        + [f"fsharp/{f}" for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
+        + [f"{sub}/{f}" for sub in ("fsharp", "fsharp_signature")
+           for f in ["src/parser.c", "src/scanner.c"] + HEADERS],
     ),
     # v0.25.0.
     "tree-sitter-julia": (

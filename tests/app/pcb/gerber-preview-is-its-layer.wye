@@ -1,0 +1,12 @@
+# A Gerber file opens as its text; its preview is the layer it draws, fitted to the pane.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+expect-match text ^G04 Two pads
+action markdown-preview
+expect-match preview ^11\.8 x 2\.0 mm   1 layer   top   [0-9]+%$
+# The same action goes back to the text.
+action markdown-preview
+expect-match text ^G04 Two pads
+quit

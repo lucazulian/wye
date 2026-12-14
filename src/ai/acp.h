@@ -28,6 +28,9 @@ typedef struct AcpQuestion {
     struct {
         char id[64], name[80], kind[24];
     } options[ACP_MAX_OPTIONS];
+    // Wye's own question about a command: the allow rule its option "wye-always" adds, which
+    // the app keeps for the project before it answers; "" when there is none.
+    char rule[CMDRULE_MAX_LEN + 1];
 } AcpQuestion;
 
 #define ACP_MAX_MODELS 48

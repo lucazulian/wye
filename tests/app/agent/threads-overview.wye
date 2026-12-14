@@ -1,0 +1,32 @@
+# The list of threads tells each one's state, permission mode, branch, the changes it proposed
+# that are still to review, and when it last did something.
+project lines
+model
+git
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+action agent-new-worktree-thread
+text first
+key enter
+text edit three
+key enter
+expect agent.last Done: three files changed.
+action agent-threads
+expect picker.items 2
+expect-match picker.sub 1 ^idle · No commands · project folder · nothing to review, active just now · Wye Agent$
+expect-match picker.sub 2 ^idle · No commands · wye/first-[0-9a-f]+ · 3 changes to review, active just now · Wye Agent$
+key escape
+# Trusted, and in auto mode: the list says so.
+action agent-trust-folder
+key down
+key enter
+action agent-permission-mode
+key down
+key enter
+action agent-threads
+expect-match picker.sub 2 ^idle · Auto commands · wye/first-
+key escape
+quit

@@ -14,10 +14,12 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
+#include "ai/command_rules.h"
 #include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
 #include "base/utf8.h"
+#include "net/hosting.h"
 #include "platform/command.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -149,6 +151,7 @@ typedef struct ThreadMeta {
     char proposals[1024]; // what became of the comments it proposed (review_agent.c)
     char session[256];    // an external agent's session from an earlier run, to load
     i64 created;
+    i64 active;  // when something last changed in it, seconds since 1970
     bool unseen; // finished or failed since the person last looked at it
     u64 saved;   // the signature of what was last written
     u64 save_ns; // when it was last written
@@ -164,6 +167,10 @@ typedef struct ThreadMeta {
     bool scanning;
     bool making;        // its worktree is being made
     char *start_prompt; // sent once the worktree is made (a thread started by a script)
+    // The git data its commands may write to commit in its worktree (worktree_git_paths), held
+    // here for env; NULL until it is first looked up, and for a thread without a worktree.
+    Arena *git_arena;
+    char git_for[1024]; // the worktree they are of
 } ThreadMeta;
 
 // What a thread's tools are given as their `user`: the application, and whose they are.
@@ -283,6 +290,8 @@ struct Agent {
     bool trusted;          // the person trusted the project's folder: commands may run
     u8 default_mode;       // ai.permission_mode, a ToolMode
     bool command_network;  // ai.command_network
+    // ai.allowed_commands and ai.denied_commands, with the project's own allow rules.
+    CommandRules command_rules;
     u32 command_timeout;   // ai.command_timeout, seconds
     u64 asked_ai;          // the question of Wye's agent that is on screen
     bool sandbox;          // commands can be confined on this system
@@ -644,6 +653,30 @@ static void free_externals(Agent *a) {
     a->externals.len = 0;
 }
 
+// Where the projects' allow rules are kept: in the configuration folder, never in the project,
+// which an agent can write.
+static char *rules_file(Arena *arena) {
+    return str_cstr(arena, str_fmt(arena, "%.*s/command_rules.json", STR_ARG(config_dir(arena))));
+}
+
+// The person chose to always run commands that start as this one does, in this project.
+static void keep_rule(App *app, Str rule) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str why = S("");
+    if (app->no_project || !cmdrules_save_project(scratch.arena, rules_file(scratch.arena),
+                                                  str_from_cstr(app->root), rule, &why)) {
+        app_set_status(app, "the rule is not kept: %.*s", STR_ARG(why));
+    } else {
+        cmdrules_add(&a->command_rules, false, rule);
+        app_set_status(app,
+                       "commands starting with \"%.*s\" now run without asking in this "
+                       "project",
+                       STR_ARG(rule));
+    }
+    scratch_end(scratch);
+}
+
 void agent_configure(App *app, const JsonValue *settings) {
     Agent *a = app->agent;
     ai_config_load(&a->config, json_get(settings, "ai"));
@@ -659,6 +692,24 @@ void agent_configure(App *app, const JsonValue *settings) {
     a->command_timeout =
         (u32)CLAMP(json_int(json_path(settings, "ai.command_timeout"), TOOL_COMMAND_TIMEOUT), 1,
                    TOOL_COMMAND_TIMEOUT);
+    cmdrules_clear(&a->command_rules);
+    u32 bad =
+        cmdrules_add_json(&a->command_rules, false, json_path(settings, "ai.allowed_commands")) +
+        cmdrules_add_json(&a->command_rules, true, json_path(settings, "ai.denied_commands"));
+    if (bad)
+        app_set_status(app,
+                       "ai.allowed_commands and ai.denied_commands are lists of words, such "
+                       "as \"make test\": %u left out",
+                       bad);
+    if (!app->no_project) {
+        ArenaMark scratch = scratch_begin(NULL);
+        if (!cmdrules_load_project(&a->command_rules, rules_file(scratch.arena),
+                                   str_from_cstr(app->root)))
+            app_set_status(app, "%s is not a JSON object of folders and lists of commands",
+                           rules_file(scratch.arena));
+        scratch_end(scratch);
+    }
+    a->env.command_rules = &a->command_rules;
     a->trusted = !app->no_project && config_is_trusted(str_from_cstr(app->root));
     free_words(a->notify_command);
     a->notify_command = words_of(json_path(settings, "ai.notify_command"));
@@ -833,6 +884,7 @@ void agent_shutdown(App *app) {
     array_free(&g_listed);
     free(a->threads_dir);
     free_words(a->notify_command);
+    cmdrules_free(&a->command_rules);
     for (u32 i = 0; i < a->slots.len; i++)
         if (i != a->current) slot_free(&a->slots.items[i]);
     stop_servers(app);
@@ -974,7 +1026,7 @@ static void input_stash(Agent *a, Slot *s);
 static void meta_new(ThreadMeta *m) {
     *m = (ThreadMeta){0};
     thread_new_id(m->id, sizeof m->id);
-    m->created = (i64)time(NULL);
+    m->created = m->active = (i64)time(NULL);
 }
 
 static void meta_free(ThreadMeta *m) {
@@ -991,6 +1043,9 @@ static void meta_free(ThreadMeta *m) {
     project_snapshot_free(m->project);
     project_snapshot_free(m->next_project);
     m->project = m->next_project = NULL;
+    if (m->git_arena) arena_free(m->git_arena);
+    m->git_arena = NULL;
+    m->git_for[0] = 0;
 }
 
 static void env_apply(App *app, ThreadMeta *m);
@@ -1046,6 +1101,27 @@ static void env_apply(App *app, ThreadMeta *m) {
     m->env->network = a->command_network;
     m->env->timeout_ms = a->command_timeout * 1000;
     m->env->rules = a->project_rules;
+    m->env->command_rules = &a->command_rules;
+    // In a worktree its commands may commit on its branch.
+    if (strcmp(m->git_for, m->worktree) != 0) {
+        if (m->git_arena) arena_free(m->git_arena);
+        m->git_arena = NULL;
+        m->env->git_open_count = m->env->git_sealed_count = 0;
+        snprintf(m->git_for, sizeof m->git_for, "%s", m->worktree);
+        char *open[WORKTREE_GIT_OPEN], *sealed[WORKTREE_GIT_SEALED];
+        Arena *arena = m->worktree[0] ? arena_new(0) : NULL;
+        if (arena &&
+            worktree_git_paths(arena, m->worktree, str_from_cstr(m->branch), open, sealed)) {
+            m->git_arena = arena;
+            for (u32 i = 0; i < WORKTREE_GIT_OPEN; i++) m->env->git_open[i] = open[i];
+            for (u32 i = 0; i < WORKTREE_GIT_SEALED; i++) m->env->git_sealed[i] = sealed[i];
+            m->env->git_open_count = WORKTREE_GIT_OPEN;
+            m->env->git_open_files = WORKTREE_GIT_OPEN_FILES;
+            m->env->git_sealed_count = WORKTREE_GIT_SEALED;
+        } else if (arena) {
+            arena_free(arena);
+        }
+    }
 }
 
 static const MessageQueue *slot_queue(const Slot *s) {
@@ -1129,7 +1205,9 @@ static void save_slot(App *app, u32 k, bool archived) {
         if (!thread_save(a->threads_dir, &r))
             app_set_status(app, "the thread could not be kept: %s", strerror(errno));
     }
-    meta->saved = slot_signature(a, k, scratch.arena);
+    u64 signature = slot_signature(a, k, scratch.arena);
+    if (signature != meta->saved && worth) meta->active = (i64)time(NULL);
+    meta->saved = signature;
     meta->save_ns = os_now_ns();
     scratch_end(scratch);
 }
@@ -1196,6 +1274,7 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     memcpy(m->proposals, r->proposals, sizeof m->proposals);
     memcpy(m->session, r->session, sizeof m->session);
     m->created = r->created ? r->created : (i64)time(NULL);
+    m->active = r->updated ? r->updated : m->created;
     m->unseen = r->unseen;
     snprintf(s.name, sizeof s.name, "%s", r->name);
     snprintf(s.model, sizeof s.model, "%s", a->model);
@@ -1304,6 +1383,27 @@ static void ago(i64 when, char *out, usize cap) {
 
 static void thread_opened(App *app, const PickItem *item, Str text);
 
+// What the list of threads says of an open one, under its title: what it is doing, what it may
+// do, where it works, what it proposed that is still to review, and when it last did something.
+static void thread_overview(App *app, u32 k, char *out, usize cap) {
+    Agent *a = app->agent;
+    Slot s = slot_at(a, k);
+    const ThreadMeta *m = &s.meta;
+    u32 changes = 0;
+    for (usize i = 0; i < a->changes.len; i++)
+        changes += !strcmp(a->changes.items[i].thread, m->id);
+    char when[32], count[40];
+    ago(m->active, when, sizeof when);
+    if (changes)
+        snprintf(count, sizeof count, "%u change%s to review", changes, changes == 1 ? "" : "s");
+    else
+        snprintf(count, sizeof count, "nothing to review");
+    snprintf(out, cap, "%s \xc2\xb7 %s \xc2\xb7 %s \xc2\xb7 %s%s%s \xc2\xb7 %s",
+             thread_state_name(slot_state(&s)), mode_label(app, m),
+             m->branch[0] ? m->branch : "project folder", count, when[0] ? ", active " : "", when,
+             slot_agent_name(a, &s)[0] ? slot_agent_name(a, &s) : "Wye Agent");
+}
+
 static void threads_list_open(App *app) {
     Agent *a = app->agent;
     array_clear(&app->picker.all);
@@ -1318,9 +1418,8 @@ static void threads_list_open(App *app) {
             slot_title(&s, title, sizeof title);
             snprintf(item.label, sizeof item.label, "%s%s", title,
                      k == a->current ? "  \xe2\x9c\x93" : "");
-            snprintf(item.detail, sizeof item.detail, "%s%s%s%s%s", thread_state_name(st),
-                     s.meta.branch[0] ? ", " : "", s.meta.branch, s.chosen >= 0 ? ", " : "",
-                     slot_agent_name(a, &s));
+            snprintf(item.detail, sizeof item.detail, "%s", thread_state_name(st));
+            thread_overview(app, k, item.sub, sizeof item.sub);
             array_push(&app->picker.all, item);
             Listed l = {.open = (i32)k};
             memcpy(l.id, s.meta.id, sizeof l.id);
@@ -1339,9 +1438,10 @@ static void threads_list_open(App *app) {
         char when[32];
         ago(list[i].updated, when, sizeof when);
         snprintf(item.label, sizeof item.label, "%s", list[i].title);
-        snprintf(item.detail, sizeof item.detail, "closed, %s%s%s%s%s", when,
-                 list[i].branch[0] ? ", " : "", list[i].branch, list[i].agent[0] ? ", " : "",
-                 list[i].agent);
+        snprintf(item.detail, sizeof item.detail, "closed");
+        snprintf(item.sub, sizeof item.sub, "closed \xc2\xb7 %s \xc2\xb7 active %s%s%s",
+                 list[i].branch[0] ? list[i].branch : "project folder", when,
+                 list[i].agent[0] ? " \xc2\xb7 " : "", list[i].agent);
         array_push(&app->picker.all, item);
         Listed l = {.open = -1};
         memcpy(l.id, list[i].id, sizeof l.id);
@@ -1349,6 +1449,7 @@ static void threads_list_open(App *app) {
     }
     scratch_end(scratch);
     picker_open_list(app, "Open a thread...", thread_opened);
+    app->picker.two_lines = true;
 }
 
 // Opens a thread by its id: shows it when it is open, reads it from its file otherwise.
@@ -1812,6 +1913,178 @@ static void open_worktree_window(App *app) {
     if (!self || !process_spawn_detached(argv, a->meta.root))
         app_set_status(app, "cannot start Wye on %s: %s", a->meta.root, strerror(errno));
     scratch_end(scratch);
+}
+
+// --- a thread's work, taken to the project -------------------------------------------------------
+
+// What the person does with a worktree thread's branch. Each first commits what the agent left
+// in the worktree, with the thread's title as the message.
+typedef enum WorkKind {
+    WORK_REVIEW, // review the branch since its base, in this window
+    WORK_MERGE,  // merge it into the branch the project has checked out
+    WORK_SQUASH, // the same, staged and not committed
+    WORK_PULL,   // push it to origin and open a pull request
+} WorkKind;
+
+typedef struct WorkJob {
+    App *app;
+    WorkKind kind;
+    char *root, *path, *branch, *base, *title;
+    bool ok, made, conflicts;
+    char into[200]; // the project's branch, for a merge
+    char top[1024]; // the repository's top
+    char url[600];  // the pull request's page
+    char said[600];
+} WorkJob;
+
+static void work_free(WorkJob *j) {
+    free(j->root);
+    free(j->path);
+    free(j->branch);
+    free(j->base);
+    free(j->title);
+    free(j);
+}
+
+static void work_done(void *arg);
+
+static void work_run(void *arg) {
+    WorkJob *j = arg;
+    Arena *arena = arena_new(0);
+    Str why = S(""), top, into;
+    j->ok = worktree_commit_all(arena, j->path, str_from_cstr(j->title), &j->made, &why);
+    if (j->ok && j->kind != WORK_REVIEW) {
+        j->ok = worktree_repo_of(arena, j->root, &top, &into, &why);
+        if (j->ok) {
+            snprintf(j->top, sizeof j->top, "%.*s", STR_ARG(top));
+            snprintf(j->into, sizeof j->into, "%.*s", STR_ARG(into));
+        }
+    }
+    if (j->ok && (j->kind == WORK_MERGE || j->kind == WORK_SQUASH))
+        j->ok = worktree_merge(arena, j->top, str_from_cstr(j->branch), j->kind == WORK_SQUASH,
+                               &j->conflicts, &why);
+    if (j->ok && j->kind == WORK_PULL) {
+        Str url;
+        HostRemote remote;
+        if (!worktree_origin(arena, j->top, &url)) {
+            j->ok = false;
+            why = S("the repository has no remote named origin");
+        } else if (!hosting_remote_parse(arena, url, &remote)) {
+            j->ok = false;
+            why = str_fmt(arena,
+                          "origin (%.*s) is not a repository Wye can open a pull request "
+                          "on",
+                          (int)MIN(url.len, 200), url.ptr);
+        } else {
+            Str page = hosting_compare_url(arena, &remote, str_from_cstr(j->base),
+                                           str_from_cstr(j->branch));
+            snprintf(j->url, sizeof j->url, "%.*s", STR_ARG(page));
+        }
+    }
+    if (!j->ok) snprintf(j->said, sizeof j->said, "%.*s", STR_ARG(why));
+    arena_free(arena);
+    pool_post_main(j->app->pool, work_done, j);
+}
+
+static void work_done(void *arg) {
+    WorkJob *j = arg;
+    App *app = j->app;
+    if (!app->agent) {
+        work_free(j);
+        return;
+    }
+    const char *committed = j->made ? " (what was left in its worktree was committed first)" : "";
+    ArenaMark scratch = scratch_begin(NULL);
+    if (!j->ok) {
+        app_set_status(app, "%s: %s", j->branch, j->said);
+    } else if (j->kind == WORK_REVIEW) {
+        review_open(app,
+                    str_cstr(scratch.arena, str_fmt(scratch.arena, "%s...%s", j->base, j->branch)),
+                    S(""));
+        app_set_status(app, "reviewing %s since %s%s", j->branch, j->base, committed);
+    } else if (j->kind == WORK_MERGE) {
+        app_set_status(app, "%s merged into %s%s", j->branch, j->into, committed);
+    } else if (j->kind == WORK_SQUASH) {
+        app_set_status(app, "the changes of %s are staged on %s: commit them from the git panel%s",
+                       j->branch, j->into, committed);
+    } else {
+        // Pushed in a terminal, where git can ask for what it needs; then the page that opens
+        // the pull request.
+        Str cmd = str_fmt(scratch.arena, "git -c core.hooksPath=/dev/null push -u origin %.*s",
+                          STR_ARG(command_quote(scratch.arena, str_from_cstr(j->branch))));
+        if (!app->opt.hidden) terminal_run(app, "push", cmd, j->top, NULL);
+        window_open_url(app->window, j->url);
+        app_set_status(app, "pushing %s; the pull request opens at %s%s", j->branch, j->url,
+                       committed);
+    }
+    scratch_end(scratch);
+    work_free(j);
+    app->dirty = true;
+}
+
+static void work_start(App *app, WorkKind kind) {
+    Agent *a = app->agent;
+    if (!a->meta.worktree[0] || a->meta.making) {
+        app_set_status(app, a->meta.making ? "the thread's worktree is still being made"
+                                           : "this thread works in the project's folder, not "
+                                             "in a worktree of its own");
+        return;
+    }
+    if (unsaved_under(app, a->meta.worktree)) {
+        app_set_status(app, "accept or reject the thread's proposed changes first, and save its "
+                            "files");
+        return;
+    }
+    WorkJob *j = calloc(1, sizeof *j);
+    ASSERT(j);
+    char title[96];
+    Slot s = live(a);
+    slot_title(&s, title, sizeof title);
+    j->app = app;
+    j->kind = kind;
+    j->root = strdup(app->root);
+    j->path = strdup(a->meta.worktree);
+    j->branch = strdup(a->meta.branch);
+    j->base = strdup(a->meta.base);
+    j->title = strdup(title);
+    pool_submit_named(app->pool, "Agent", work_run, j);
+    app_set_status(app, "%s...", kind == WORK_REVIEW ? "preparing the review" : "working");
+}
+
+static void work_chosen(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    work_start(app, (WorkKind)item->ref);
+}
+
+// Merge, squash or a pull request: chosen in a list that names the branch.
+static void work_choose(App *app) {
+    Agent *a = app->agent;
+    if (!a->meta.worktree[0]) {
+        work_start(app, WORK_MERGE); // says why not
+        return;
+    }
+    array_clear(&app->picker.all);
+    static const struct {
+        WorkKind kind;
+        const char *label, *sub;
+    } k_choices[] = {
+        {WORK_MERGE, "Merge into the Project's Branch",
+         "a merge commit on the branch the project has checked out"},
+        {WORK_SQUASH, "Squash into the Project's Branch",
+         "its changes staged there, to commit from the git panel"},
+        {WORK_PULL, "Push and Open a Pull Request",
+         "pushed to origin in a terminal, then the page that opens the pull request"},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(k_choices); i++) {
+        PickItem item = {.ref = k_choices[i].kind};
+        snprintf(item.label, sizeof item.label, "%s", k_choices[i].label);
+        snprintf(item.sub, sizeof item.sub, "%s", k_choices[i].sub);
+        array_push(&app->picker.all, item);
+    }
+    char title[200];
+    snprintf(title, sizeof title, "Take the work of %s...", a->meta.branch);
+    picker_open_list(app, title, work_chosen);
+    app->picker.two_lines = true;
 }
 
 // The working marks turn one step at a time; the loop is woken for each.
@@ -2754,6 +3027,8 @@ static void permission_answer(App *app, const PickItem *item, Str text) {
     const AcpQuestion *q = a->acp ? acp_question(a->acp) : NULL;
     a->asking = false;
     if (!q || q->request != a->asked || item->ref >= q->count) return;
+    if (!strcmp(q->options[item->ref].id, "wye-always") && q->rule[0])
+        keep_rule(app, str_from_cstr(q->rule));
     acp_answer(a->acp, q->options[item->ref].id);
 }
 
@@ -2769,6 +3044,11 @@ static void ai_permission_answer(App *app, const PickItem *item, Str text) {
         snprintf(a->meta.mode, sizeof a->meta.mode, "%s", tool_mode_name(TOOL_MODE_AUTO));
         env_apply(app, &a->meta);
         app_set_status(app, "this thread's commands now run without asking, in the sandbox");
+    }
+    if (item->ref == 3) {
+        ArenaMark scratch = scratch_begin(NULL);
+        keep_rule(app, cmdrules_suggest(scratch.arena, str_from_cstr(q->command)));
+        scratch_end(scratch);
     }
     ai_agent_answer(a->thread, q->request, item->ref >= 1);
 }
@@ -2786,12 +3066,19 @@ static void ai_permission_tick(App *app) {
         ai_agent_answer(a->thread, q->request, false);
     } else if (q->request != a->asked_ai && !app->picker.open) {
         // "Refuse" first: an Enter meant for something else must not say yes.
+        ArenaMark scratch = scratch_begin(NULL);
+        Str rule = cmdrules_suggest(scratch.arena, str_from_cstr(q->command));
+        const char *always = str_cstr(scratch.arena, str_fmt(scratch.arena,
+                                                             "Run, and always run \"%.*s\" in "
+                                                             "this project without asking",
+                                                             STR_ARG(rule)));
         const char *choices[] = {"Refuse",
                                  q->unconfined ? "Run (not confined: no sandbox here)" : "Run",
-                                 "Run, and run this thread's commands without asking"};
+                                 "Run, and run this thread's commands without asking", always};
         a->asked_ai = q->request;
         a->asking = true;
-        app_ask(app, q->title, choices, q->unconfined ? 2 : 3, ai_permission_answer);
+        app_ask(app, q->title, choices, q->unconfined ? 2 : rule.len ? 4 : 3, ai_permission_answer);
+        scratch_end(scratch);
     }
 }
 
@@ -5144,6 +5431,8 @@ void agent_panel_context(App *app, const Event *ev) {
         {"-", ""},
         {"New Thread", "agent-new-thread"},
         {"New Thread in Worktree...", "agent-new-worktree-thread"},
+        {"Review Thread's Branch", "agent-review-worktree"},
+        {"Take Thread's Work...", "agent-take-work"},
         {"Next Thread", "agent-next-thread"},
         {"Threads...", "agent-threads"},
         {"Next Thread Needing You", "agent-next-attention"},
@@ -5212,6 +5501,8 @@ bool agent_enabled(App *app, const char *action) {
         return false;
     }
     if (!strcmp(action, "agent-open-worktree")) return a->meta.root[0] != 0;
+    if (!strcmp(action, "agent-review-worktree") || !strcmp(action, "agent-take-work"))
+        return a->meta.worktree[0] != 0 && !a->meta.making;
     if (!strcmp(action, "agent-trust-folder")) return !app->no_project && !a->trusted;
     if (!strcmp(action, "agent-new-worktree-thread")) return !app->no_project;
     if (!strcmp(action, "agent-delete-thread")) {
@@ -5265,6 +5556,12 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_OPEN_WORKTREE:
         open_worktree_window(app);
+        break;
+    case AGENT_REVIEW_WORKTREE:
+        work_start(app, WORK_REVIEW);
+        break;
+    case AGENT_TAKE_WORK:
+        work_choose(app);
         break;
     case AGENT_PERMISSION_MODE:
         mode_choose(app);

@@ -40,6 +40,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `elm` | `elm` | | 4 spaces | `--`, `{- -}` |
 | `erlang` | `erl hrl escript` | | 4 spaces | `%` |
 | `fsharp` | `fs fsx` | | 4 spaces | `//`, `(* *)` |
+| `fsharp_signature` | `fsi` | | 4 spaces | `//`, `(* *)` |
 | `gitcommit` | | `COMMIT_EDITMSG MERGE_MSG TAG_EDITMSG SQUASH_MSG` | | `#` |
 | `gleam` | `gleam` | | 2 spaces | `//` |
 | `go` | `go` | | tabs | `//`, `/* */` |
@@ -90,7 +91,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `tsv` | `tsv` | | | none |
 | `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
-| `xml` | `xml xsd xsl xslt svg plist rss atom xaml csproj fsproj vbproj props targets resx wsdl xib storyboard` | `pom.xml` | 2 spaces | `<!-- -->` |
+| `xml` | `xml xsd xsl xslt svg plist rss atom xaml axaml csproj fsproj vbproj vcxproj proj shproj projitems sqlproj props targets slnx nuspec pubxml runsettings ruleset resx wsdl xib storyboard` | `pom.xml app.config App.config web.config Web.config nuget.config NuGet.config NuGet.Config packages.config` | 2 spaces | `<!-- -->` |
 | `yaml` | `yml yaml` | | 2 spaces | `#` |
 | `zig` | `zig zon` | | 4 spaces | `//` |
 
@@ -110,7 +111,10 @@ and the outline lists headings, by their text, and elements with an `id`. Code b
 In XML, the outline lists the elements that have an `id`, `xml:id` or `name` attribute, by its
 value, nested as in the document; an internal DTD subset is colored too. A DTD file on its own
 (`dtd`) is colored the same way, and its outline lists the elements, attribute lists, entities
-and notations it declares.
+and notations it declares. The files of .NET's build are XML too: MSBuild projects (`.csproj`,
+`.fsproj`, `.vbproj`, `.vcxproj`, `Directory.Build.props`...), solutions in the XML format
+(`.slnx`), NuGet's `.nuspec` and `nuget.config`, and the applications' `app.config` and
+`web.config`.
 In Racket, which list is a definition is told by its first symbol: the outline lists `define`
 forms, `struct` and modules, by the name they define, with what a module defines under it. A
 macro the file defines (`define-syntax`, `define-syntax-rule`, `define-simple-macro` and the
@@ -126,6 +130,9 @@ enums and their cases, functions and methods, constructors, and the properties a
 that classes declare (in Kotlin and Swift, the properties; in Protocol Buffers, messages,
 enums, services and their methods). An Objective-C method is listed by the first part of its
 selector (`greet` for `greet:times:`).
+F# signature files (`.fsi`) are `fsharp_signature`, a grammar of their own; F#'s queries do not
+fit it, so they are colored, folded and outlined by Wye's own queries, with F#'s colors: the
+outline lists namespaces, modules, types, exceptions, values (`val`) and the members of types.
 Scala is colored by its grammar's own query, Scala 2 and Scala 3 alike, with or without
 braces; the outline lists classes, objects, traits, enums, types, methods, and the values of
 a class or of the file. In GraphQL, the outline lists the schema, types, interfaces, inputs,
@@ -449,8 +456,8 @@ changes the colors (see [Themes](themes.md)).
   priority of operators: `Head :- A, B` is read as `(Head :- A), B`. Colors do not depend on
   it, but the outline finds a clause's head only in the simplest shapes, and a string
   followed by a list in the arguments of a call (`f("a", [b])`) is a syntax error to it.
-- F# signature files (`.fsi`) are not colored: their grammar is not built in. The F# grammar
-  can read some text in two ways (`s"${x}"` as a call of `s` taken as a name, or as a dotted
+- In an F# signature file, a comment after a type is part of the type for the grammar, so the
+  type's fold reaches it. The F# grammar can read some text in two ways (`s"${x}"` as a call of `s` taken as a name, or as a dotted
   name of one part), and after an edit Wye may keep the other reading than a fresh parse would.
   Both are valid trees, so the syntax fuzz target does not require them to be equal for F#.
 - `cfg` files are taken for INI, which most are.

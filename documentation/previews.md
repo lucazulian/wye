@@ -1,7 +1,8 @@
 # Previews
 
 Some files are better seen than read as text. Wye shows Markdown as it reads, image files in a
-viewer, SVG files as the picture their text draws, and PDF files as their pages.
+viewer, SVG files as the picture their text draws, and PDF files as their pages. The files of
+a printed circuit board are drawn as the board: see [Circuit boards](circuit-boards.md).
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 
@@ -147,6 +148,7 @@ cannot be shown". Files over 256 MB, or with more than 20000 pages, are not open
 | Markdown preview | Edit Markdown, Copy, Select All, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
 | Image, PDF | Zoom In, Zoom Out, Actual Size, Fit to View, Copy Path, Reveal in Finder or File Manager, Open in Terminal, Reveal in File Tree |
 | SVG picture | Edit SVG, then the same as an image |
+| Circuit board | Edit Text, the zoom commands, then the board's own: see [Circuit boards](circuit-boards.md) |
 
 A tab showing a preview is restored as a preview with the session.
 

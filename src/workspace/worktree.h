@@ -40,6 +40,45 @@ const char *worktree_unsafe(Arena *arena, const char *path, const char *base);
 // git worktree prune. The branch is kept.
 bool worktree_remove(Arena *arena, const char *repo, const char *path, Str *error);
 
+// What a command confined to a worktree may write of the repository's git data so that it can
+// commit on the worktree's branch, and what it may not even then:
+//   open:   the repository's objects, the worktree's own git folder (its index and HEAD), the
+//           branch's ref, its lock and its log;
+//   sealed: the files of the worktree's git folder that say where the repository is and how
+//           git is configured there (commondir, gitdir, config.worktree), which would let a
+//           later git run code of the command's choosing.
+// The hooks and the configuration of the repository stay closed, being in neither. Reads the
+// worktree's .git file and its commondir, without running git; false when `path` is not a
+// worktree of a repository (its git folder not under the repository's worktrees/), or the
+// branch is not one git takes. The paths are absolute, in arena; open has 6, sealed 3. The last
+// WORKTREE_GIT_OPEN_FILES of open are files in the repository's git folder itself, which a
+// sandbox that opens folders must leave out: the lock git takes on packed-refs during a commit
+// (packed-refs itself stays closed, so the lock can never replace it).
+#define WORKTREE_GIT_OPEN 6
+#define WORKTREE_GIT_OPEN_FILES 1
+#define WORKTREE_GIT_SEALED 3
+bool worktree_git_paths(Arena *arena, const char *path, Str branch, char *open[WORKTREE_GIT_OPEN],
+                        char *sealed[WORKTREE_GIT_SEALED]);
+
+// The work of a thread, taken to its project: what an agent left in its worktree is committed
+// there, then its branch is merged into the branch the repository's top has checked out. Git
+// runs these without hooks and without a file system monitor, which would run code the agent
+// could have written (a core.hooksPath inside the project, a hook the merge brings).
+
+// Commits every change in the worktree (new files too, ignored ones not) with `message`.
+// *made is false when there was nothing to commit. False, with why, when the worktree's .git
+// file does not lead to a worktree of a repository, or git fails.
+bool worktree_commit_all(Arena *arena, const char *path, Str message, bool *made, Str *error);
+// Merges `branch` into what `top` has checked out: a merge commit, or with `squash` the changes
+// staged and not committed. False, with why, when git refuses (changes in the way, a branch
+// that is not one) or the merge stopped on conflicts (*conflicts true; they are left for the
+// person to resolve).
+bool worktree_merge(Arena *arena, const char *top, Str branch, bool squash, bool *conflicts,
+                    Str *error);
+// The URL of the repository's `origin` remote as written in its configuration (before any
+// url.*.insteadOf); false when there is none.
+bool worktree_origin(Arena *arena, const char *top, Str *url);
+
 // The lines of a .agents/linked file: paths relative to the repository's top, one per line,
 // "#" starting a comment. Absolute paths, paths with a "." or ".." part and empty lines are left
 // out. Returns how many were kept (at most `max`), in arena.

@@ -1,0 +1,11 @@
+G04 The mask opens over the two pads*
+%TF.FileFunction,Soldermask,Top*%
+%FSLAX46Y46*%
+%MOMM*%
+%ADD10R,1.700000X1.700000*%
+%ADD11C,2.200000*%
+D10*
+X5000000Y5000000D03*
+D11*
+X15000000Y5000000D03*
+M02*

@@ -1,8 +1,9 @@
 // Tabs that show something instead of text to edit: image files here, SVG files as the
-// picture their text draws, Markdown as it reads in markdown_view.c and PDF files in
-// pdf_view.c. Also the cache of decoded images.
+// picture their text draws, Markdown as it reads in markdown_view.c, PDF files in
+// pdf_view.c and circuit boards in pcb_view.c. Also the cache of decoded images.
 #include "app/app.h"
 
+#include "pcb/pcb.h"
 #include "platform/os.h"
 
 #include <math.h>
@@ -48,8 +49,20 @@ bool preview_is_svg(const OpenDoc *od) {
     return od->doc && od->path && !od->multi && has_extension(od->path, ".svg");
 }
 
+bool preview_is_pcb(const OpenDoc *od) {
+    return od->doc && od->path && !od->multi && pcb_is_board_file(str_from_cstr(od->path));
+}
+
+bool preview_is_drawn(const OpenDoc *od) {
+    return preview_is_svg(od) || preview_is_pcb(od);
+}
+
+static bool is_pcb_tab(const Tab *t) {
+    return t->kind == TAB_IMAGE && preview_is_pcb(t->od);
+}
+
 TabKind preview_kind(const OpenDoc *od) {
-    return preview_is_svg(od) ? TAB_IMAGE : TAB_MARKDOWN;
+    return preview_is_drawn(od) ? TAB_IMAGE : TAB_MARKDOWN;
 }
 
 // --- images -------------------------------------------------------------------------
@@ -301,6 +314,10 @@ void preview_status(App *app, Tab *t, char *out, usize cap) {
         pdf_status(app, t, out, cap);
         return;
     }
+    if (is_pcb_tab(t)) {
+        pcb_status(app, t, out, cap);
+        return;
+    }
     const Image *im = tab_image(app, t);
     if (im->state == IMAGE_READY)
         snprintf(out, cap, "%.0f x %.0f   %.1f KB   %.0f%%%s", (f64)points_w(im), (f64)points_h(im),
@@ -319,6 +336,8 @@ void preview_draw(App *app, Tab *t, RectF area) {
     gfx_clip(app->renderer, &area);
     if (is_pdf_tab(t))
         pdf_draw(app, t, area);
+    else if (is_pcb_tab(t))
+        pcb_draw(app, t, area);
     else if (t->kind == TAB_IMAGE)
         draw_image_tab(app, t, area);
     else
@@ -333,6 +352,8 @@ void preview_scroll(App *app, Tab *t, const Event *ev) {
         f32 factor = powf(1.01f, -ev->scroll_y / app->scale);
         if (is_pdf_tab(t))
             pdf_zoom_at(app, t, factor, ev->x, ev->y);
+        else if (is_pcb_tab(t))
+            pcb_zoom_at(app, t, factor, ev->x, ev->y);
         else
             zoom_at(app, t, factor, ev->x, ev->y);
     } else {
@@ -376,11 +397,11 @@ static bool is_markdown(const Tab *t) {
 }
 
 bool preview_available_for(const Tab *t) {
-    if (preview_is_svg(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_IMAGE;
+    if (preview_is_drawn(t->od)) return t->kind == TAB_TEXT || t->kind == TAB_IMAGE;
     return t->kind == TAB_MARKDOWN || (t->kind == TAB_TEXT && is_markdown(t));
 }
 
-// An SVG between its text and its picture, in the same tab.
+// An SVG or a circuit board between its text and its picture, in the same tab.
 static void svg_toggle(App *app, Tab *t) {
     if (t->kind == TAB_TEXT) {
         t->kind = TAB_IMAGE;
@@ -404,10 +425,10 @@ void act_preview(App *app, int what, int b) {
     if (!t) return;
     if (what == PREVIEW_OPEN || what == PREVIEW_OPEN_SIDE) {
         if (!preview_available(app))
-            app_set_status(app, "only Markdown and SVG files have a preview");
+            app_set_status(app, "only Markdown, SVG and circuit board files have a preview");
         else if (what == PREVIEW_OPEN_SIDE && t->kind == TAB_TEXT)
             app_open_preview(app, t);
-        else if (preview_is_svg(t->od))
+        else if (preview_is_drawn(t->od))
             svg_toggle(app, t);
         else
             markdown_toggle(app, t);
@@ -421,6 +442,13 @@ void act_preview(App *app, int what, int b) {
         if (what == PREVIEW_ZOOM_RESET || what == PREVIEW_ZOOM_FIT)
             pdf_set_zoom(app, t, what == PREVIEW_ZOOM_FIT ? 0 : 1);
         if (what >= PREVIEW_UP) pdf_move(app, t, what);
+    } else if (is_pcb_tab(t)) {
+        f32 cx = t->view.area.x + t->view.area.w * 0.5f,
+            cy = t->view.area.y + t->view.area.h * 0.5f;
+        if (what == PREVIEW_ZOOM_IN) pcb_zoom_at(app, t, 1.1f, cx, cy);
+        if (what == PREVIEW_ZOOM_OUT) pcb_zoom_at(app, t, 1 / 1.1f, cx, cy);
+        if (what == PREVIEW_ZOOM_RESET || what == PREVIEW_ZOOM_FIT)
+            pcb_set_zoom(app, t, what == PREVIEW_ZOOM_FIT ? 0 : 1);
     } else if (t->kind == TAB_IMAGE) {
         f32 cx = t->view.area.x + t->view.area.w * 0.5f,
             cy = t->view.area.y + t->view.area.h * 0.5f;

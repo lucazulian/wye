@@ -155,6 +155,8 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-php/php/src/parser.c third_party/tree-sitter-php/php/src/scanner.c
   third_party/tree-sitter-objc/src/parser.c
   third_party/tree-sitter-fsharp/fsharp/src/parser.c third_party/tree-sitter-fsharp/fsharp/src/scanner.c
+  third_party/tree-sitter-fsharp/fsharp_signature/src/parser.c
+  third_party/tree-sitter-fsharp/fsharp_signature/src/scanner.c
   third_party/tree-sitter-julia/src/parser.c third_party/tree-sitter-julia/src/scanner.c
   third_party/tree-sitter-nim/src/parser.c third_party/tree-sitter-nim/src/scanner.c
   third_party/tree-sitter-elm/src/parser.c third_party/tree-sitter-elm/src/scanner.c
@@ -180,7 +182,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-xml/dtd/src/parser.c third_party/tree-sitter-xml/dtd/src/scanner.c)
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
-# OCaml's two, Racket's, Nix's, XML's, DTD's, PHP's and F#'s (the last four through a shared
+# OCaml's two, Racket's, Nix's, XML's, DTD's, PHP's and F#'s two (the last four through a shared
 # common/scanner.h, which looks for them too), and Git commit messages'.
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
@@ -193,7 +195,7 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
-foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp gitcommit)
+foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp fsharp/fsharp_signature gitcommit)
   set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
 endforeach()
@@ -410,6 +412,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_fsharp_folds ${Q}/fsharp/folds.scm
   k_query_fsharp_indents ${Q}/fsharp/indents.scm
   k_query_fsharp_outline ${Q}/fsharp/outline.scm
+  k_query_fsharp_signature_highlights ${Q}/fsharp/highlights_signature.scm
+  k_query_fsharp_signature_folds ${Q}/fsharp/folds_signature.scm
+  k_query_fsharp_signature_indents ${Q}/fsharp/indents_signature.scm
+  k_query_fsharp_signature_outline ${Q}/fsharp/outline_signature.scm
   k_query_julia_highlights ${TP}/tree-sitter-julia/queries/highlights.scm
   k_query_julia_folds ${Q}/julia/folds.scm
   k_query_julia_indents ${Q}/julia/indents.scm
@@ -603,7 +609,7 @@ target_link_libraries(wye_net PUBLIC wye_os)
 # Model providers, tools, MCP, the agent loop and ACP.
 add_library(wye_ai STATIC
   src/ai/provider.c src/ai/tools.c src/ai/mcp.c src/ai/agent.c src/ai/acp.c
-  src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c)
+  src/ai/rules.c src/ai/thread_file.c src/ai/proposal.c src/ai/command_rules.c)
 target_link_libraries(wye_ai PUBLIC wye_net wye_language wye_workspace)
 
 # The WebAssembly interpreter and the extension loader.
@@ -638,10 +644,16 @@ add_library(wye_docker STATIC
   src/docker/engine.c)
 target_link_libraries(wye_docker PUBLIC wye_net)
 
+# Printed circuit boards: the Gerber, Excellon and KiCad readers and the renderer that draws
+# a board into pixels on the processor. Over base only.
+add_library(wye_pcb STATIC
+  src/pcb/pcb.c src/pcb/gerber.c src/pcb/excellon.c src/pcb/kicad.c src/pcb/render.c)
+target_link_libraries(wye_pcb PUBLIC wye_base)
+
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_voice)
+  wye_docker wye_voice wye_pcb)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -731,6 +743,7 @@ add_executable(wye_tests
   tests/test_db.c
   tests/test_plan.c
   tests/test_docker.c
+  tests/test_pcb.c
   tests/test_voice.c
   tests/test_icons.c
   tests/test_http_file.c tests/test_remote.c tests/test_hosting.c
@@ -773,7 +786,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan)
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -892,7 +905,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c
                  src/app/collab.c

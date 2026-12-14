@@ -238,6 +238,16 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Editor Layout > Move Tab to Next Pane | `move-tab-to-next-pane` |  |
 | Preview | `markdown-preview` | `cmd-shift-v` |
 | Preview to the Side | `markdown-preview-to-the-side` | `alt-cmd-v` |
+| Circuit Board > Other Side | `pcb-flip` |  |
+| Circuit Board > Whole Board | `pcb-whole-board` |  |
+| Circuit Board > Copper | `pcb-toggle-copper` |  |
+| Circuit Board > Inner Layers | `pcb-toggle-inner-layers` |  |
+| Circuit Board > Solder Mask | `pcb-toggle-mask` |  |
+| Circuit Board > Silkscreen | `pcb-toggle-silkscreen` |  |
+| Circuit Board > Paste | `pcb-toggle-paste` |  |
+| Circuit Board > Outline | `pcb-toggle-outline` |  |
+| Circuit Board > Holes | `pcb-toggle-holes` |  |
+| Circuit Board > Drawings | `pcb-toggle-drawings` |  |
 | Toggle Soft Wrap | `toggle-wrap` | `alt-z` |
 | Toggle Fold | `toggle-fold` | `alt-cmd-[` |
 | Toggle Inlay Hints | `toggle-inlay-hints` |  |
@@ -412,6 +422,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Close Thread | `agent-close-thread` |  |
 | Delete Thread… | `agent-delete-thread` |  |
 | Open Worktree in New Window | `agent-open-worktree` |  |
+| Review Thread's Branch | `agent-review-worktree` |  |
+| Take Thread's Work… | `agent-take-work` |  |
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
 | Undo Agent Change | `agent-undo-change` |  |
@@ -531,6 +543,7 @@ commands are about what was clicked.
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
+| A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
 | The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
@@ -586,8 +599,10 @@ is where the action is in the menu bar, when it is there.
 | `agent-remove-attachment` |  |  | Removes the last attachment from the next message to the agent |
 | `agent-rename-thread` |  |  | Renames the current agent thread |
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
+| `agent-review-worktree` |  | Agent > Review Thread's Branch | Commits what the thread left in its worktree and reviews its branch since its base, in this window |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
 | `agent-stop` | `ctrl-c` |  | Stops the agent |
+| `agent-take-work` |  | Agent > Take Thread's Work… | Commits what the thread left in its worktree, then merges or squashes its branch into the project's, or pushes it and opens a pull request |
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
@@ -875,10 +890,10 @@ is where the action is in the menu bar, when it is there.
 | `http-cancel-request` | `cmd-.` | Run > Stop HTTP Request | Stops the HTTP request on its way |
 | `http-choose-environment` |  | Run > HTTP Environment… | Chooses the environment of `http-client.env.json` for the session |
 | `http-send-request` | `cmd-enter`, `ctrl-enter` | Run > Send HTTP Request | Sends the request under the cursor of a `.http` or `.rest` file |
-| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image or PDF at its actual size |
-| `image-fit` | `cmd-shift-0` |  | Fits the image to the view, or a PDF to its width |
-| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image or PDF |
-| `image-zoom-out` | `cmd--` |  | Zooms out of the image or PDF |
+| `image-actual-size` | `cmd-0`, `cmd-1` |  | Shows the image, PDF or circuit board at its actual size |
+| `image-fit` | `cmd-shift-0` |  | Fits the image or the circuit board to the view, or a PDF to its width |
+| `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image, PDF or circuit board |
+| `image-zoom-out` | `cmd--` |  | Zooms out of the image, PDF or circuit board |
 | `indent` | `tab` |  | Indents (Tab) |
 | `insert-line-above` | `cmd-shift-enter` | Edit > Lines > Insert Line Above | Inserts a line above |
 | `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
@@ -890,7 +905,7 @@ is where the action is in the menu bar, when it is there.
 | `local-history` |  | File > Local History > Show Local History… | Lists the file's revisions in the local history, to compare or restore one |
 | `local-history-put-label` |  | File > Local History > Put Label… | Marks this moment of the project in the local history with a label |
 | `local-history-restore-deleted` |  | File > Local History > Restore Deleted File… | Lists the files of the local history that are no longer in the project, to bring one back |
-| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown or SVG file and its preview |
+| `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG or circuit board file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
 | `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
@@ -938,6 +953,16 @@ is where the action is in the menu bar, when it is there.
 | `outline-panel` | `cmd-shift-b` | View > Outline Panel | Shows or focuses the Outline panel |
 | `outline-previous` | `up` |  | Selects the previous symbol of the outline |
 | `paste` | `cmd-v` | Edit > Paste | Pastes |
+| `pcb-flip` |  | View > Circuit Board > Other Side | Shows the circuit board from its other side |
+| `pcb-toggle-copper` |  | View > Circuit Board > Copper | Shows or hides the copper of a circuit board |
+| `pcb-toggle-drawings` |  | View > Circuit Board > Drawings | Shows or hides the drawing layers of a circuit board |
+| `pcb-toggle-holes` |  | View > Circuit Board > Holes | Shows or hides the holes of a circuit board |
+| `pcb-toggle-inner-layers` |  | View > Circuit Board > Inner Layers | Shows or hides the inner copper layers of a circuit board |
+| `pcb-toggle-mask` |  | View > Circuit Board > Solder Mask | Shows or hides the solder mask of a circuit board |
+| `pcb-toggle-outline` |  | View > Circuit Board > Outline | Shows or hides the outline of a circuit board |
+| `pcb-toggle-paste` |  | View > Circuit Board > Paste | Shows or hides the solder paste of a circuit board |
+| `pcb-toggle-silkscreen` |  | View > Circuit Board > Silkscreen | Shows or hides the silkscreen of a circuit board |
+| `pcb-whole-board` |  | View > Circuit Board > Whole Board | Draws a Gerber or drill file with the other files of its board, or alone |
 | `picker-confirm` | `enter` |  | Chooses the selected item of the picker |
 | `picker-next` | `down`, `ctrl-n` |  | Selects the next item of the picker |
 | `picker-next-tab` | `tab` |  | Shows the next tab of a picker that has tabs (the branch picker) |

@@ -257,6 +257,8 @@ where the server says it is. The statement history does not hold explained state
 Database > Output shows the Output tab in the dock. Each statement run from a console adds a
 line with the time, the source, the first line of the statement, and what happened: the command
 tag and the time, a notice, an error, "not run" when you declined a question, or "refused".
+A notice the server sends while a connection is being opened, before any statement, gets a line
+too (`source> NOTICE: message`), and is shown in the status bar.
 
 ### Export
 
@@ -462,6 +464,47 @@ port. It uses your own ssh configuration, keys and agent. It runs in batch mode,
 ask for a password or passphrase. Wye waits up to 15 seconds for the tunnel to open. The
 database's certificate is still checked against `"host"`. The tunnel closes on Disconnect.
 
+### Through Warpgate
+
+[Warpgate](https://warpgate.null.page/) is a bastion that speaks PostgreSQL itself. Wye connects
+to Warpgate as if it were the database, and Warpgate connects to the database (its "target").
+Nothing in Wye is specific to Warpgate: these are ordinary settings.
+
+```jsonc
+{
+    "data_sources": {
+        "app-prod": {
+            "host": "warpgate.example.com", // the Warpgate host
+            "port": 55432,                  // Warpgate's PostgreSQL port (its default: 55432)
+            "user": "me#app-db",            // your Warpgate user, "#", the target's name
+            "database": "app",
+            "password": "op://Company/Warpgate/password", // your Warpgate password
+            "sslmode": "require",
+            "production": true,
+        },
+    },
+}
+```
+
+- **User.** Warpgate reads the target from the user name: `user#target` (or `user:target`).
+  The password is your Warpgate password, not the database's: Warpgate holds the database's
+  own credentials.
+- **TLS.** Warpgate accepts only TLS and asks for the password in clear text inside it, which
+  Wye sends only over TLS. `sslmode` must therefore be `require` or stricter; with the default
+  `prefer` the connection still uses TLS when Warpgate offers it. Use `require` for a
+  self-signed certificate. When the certificate comes from a CA, use `verify-full`, with
+  `sslrootcert` for a company CA.
+- **Approval in the browser.** When Warpgate needs a one-time code, single sign-on or an
+  administrator's approval, it holds the connection and sends a login link with a security key
+  as a PostgreSQL notice. Wye shows it in the status bar and as a line of the Output tab
+  (Database > Output), such as `app-prod> NOTICE: ...`. Open the link, approve the login, and
+  the connection goes on. You can also approve it from Warpgate's web interface. `connect_timeout`
+  covers only opening the connection and TLS, so Wye waits for the approval without a limit.
+  Warpgate can remember an approval for a while; until then, every connection asks again, and
+  each console has its own connection.
+- **Tickets.** A Warpgate ticket stands for a user and a target, so it is meant for programs
+  rather than people. Wye has nothing of its own for tickets.
+
 ### Project data sources
 
 A project may have `.wye/data_sources.json`, holding the same object either alone or under
@@ -532,3 +575,8 @@ name in your own settings, yours wins.
 - The statement history is not kept after Wye quits.
 - A typed password stays in memory until the source is disconnected or Wye quits.
 - An SSH tunnel cannot ask for a password.
+- Warpgate: the settings above follow Warpgate's documentation and Wye's protocol code. They
+  were checked against the scripted server, which sends a login link as a notice the way
+  Warpgate's documentation describes, but not against a running Warpgate. Whether Warpgate
+  passes on a Stop (PostgreSQL's cancel request) is not known. Wye does not open the login link
+  itself or make it clickable: copy it from the Output tab.

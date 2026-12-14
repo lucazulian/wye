@@ -159,6 +159,32 @@ Str hosting_remote_url(Arena *arena, const HostRemote *r, HostRemoteForm form) {
     return str_fmt(arena, fmt, STR_ARG(r->host), STR_ARG(r->owner), STR_ARG(r->repo));
 }
 
+// A branch's name in a URL's path: what is not a letter, a digit or one of -._~/ escaped.
+static Str url_path_escape(Arena *arena, Str s) {
+    char *out = arena_push(arena, s.len * 3 + 1, 1);
+    usize n = 0;
+    for (usize i = 0; i < s.len; i++) {
+        u8 c = (u8)s.ptr[i];
+        bool plain = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') ||
+                     c == '-' || c == '.' || c == '_' || c == '~' || c == '/';
+        if (plain) {
+            out[n++] = (char)c;
+        } else {
+            static const char hex[] = "0123456789ABCDEF";
+            out[n++] = '%';
+            out[n++] = hex[c >> 4];
+            out[n++] = hex[c & 15];
+        }
+    }
+    return (Str){out, n};
+}
+
+Str hosting_compare_url(Arena *arena, const HostRemote *remote, Str base, Str branch) {
+    return str_fmt(arena, "https://%.*s/%.*s/%.*s/compare/%.*s...%.*s?expand=1",
+                   STR_ARG(remote->host), STR_ARG(remote->owner), STR_ARG(remote->repo),
+                   STR_ARG(url_path_escape(arena, base)), STR_ARG(url_path_escape(arena, branch)));
+}
+
 Str hosting_api_base(Arena *arena, Str host) {
     if (eq_nocase(host, S(PUBLIC_HOST))) return S(PUBLIC_API);
     return str_fmt(arena, "https://%.*s/api/v3", STR_ARG(host));

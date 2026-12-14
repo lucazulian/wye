@@ -11,7 +11,9 @@
 #ifndef WYE_AI_TOOLS_H
 #define WYE_AI_TOOLS_H
 
+#include "ai/command_rules.h"
 #include "ai/provider.h"
+#include "platform/command.h"
 #include "workspace/project_search.h"
 
 #define TOOL_MAX_RESULT KB(256)  // text handed back by one call
@@ -54,6 +56,15 @@ typedef struct ToolEnv {
     bool unconfined; // there is no sandbox here: commands are not confined
     bool network;    // confined commands may still reach the network
     u32 timeout_ms;  // a command's time at most; 0: TOOL_COMMAND_TIMEOUT
+    // Commands run without asking, or refused (ai/command_rules.h); may be NULL. The app's.
+    const CommandRules *command_rules;
+    // In a worktree: the paths of the repository's git data a command may still write, so that
+    // it can commit, and those inside them it may not (platform/command.h). The app's.
+    const char *git_open[COMMAND_REOPENED_MAX];
+    u32 git_open_count;
+    u32 git_open_files; // the last of git_open that are single files (CommandSpec.reopened_files)
+    const char *git_sealed[COMMAND_SEALED_MAX];
+    u32 git_sealed_count;
     bool rules;      // the project's rules file (ai/rules.h) goes into the system prompt
 } ToolEnv;
 
@@ -64,8 +75,16 @@ bool tools_is_builtin(Str name);
 // run_command only where commands are allowed, delete_file and rename_file only where the
 // environment can propose them. Returns how many were written to out.
 u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap);
-// Whether a call needs the person's yes first: run_command in ask mode, or with no sandbox.
-bool tool_needs_approval(const ToolEnv *env, Str name);
+// Whether a call needs the person's yes first: run_command in ask mode, unless an allow rule
+// takes `command`, or with no sandbox.
+bool tool_needs_approval(const ToolEnv *env, Str name, Str command);
+// The deny rule that refuses `command`, or NULL.
+const char *tool_command_denied(const ToolEnv *env, Str command);
+// NAME=value lines for the environment of a command in a worktree: git's own upkeep after a
+// commit (packing refs, collecting garbage) is turned off, as it writes where the sandbox does
+// not let the command write. TOOL_GIT_ENV_COUNT of them, then NULL.
+#define TOOL_GIT_ENV_COUNT 5
+char *const *tool_git_env(void);
 
 // The absolute path a model's path stands for (in arena), or NULL and why:
 // outside the project, through a link that leaves it, or inside .git.

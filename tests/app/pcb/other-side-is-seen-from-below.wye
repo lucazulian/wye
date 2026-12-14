@@ -1,0 +1,14 @@
+# Other Side turns the board over, from the menu bar too.
+project board
+window 480 360
+open board-F_Cu.gbr
+---
+action markdown-preview
+action pcb-whole-board
+action pcb-flip
+expect status the board from below
+expect-match preview 6 layers   bottom
+menu View > Circuit Board > Other Side
+expect status the board from above
+expect-match preview 6 layers   top
+quit

@@ -1,0 +1,10 @@
+# A KiCad file holds every layer of its board.
+project board
+window 480 360
+open board.kicad_pcb
+---
+action markdown-preview
+expect-match preview ^20\.1 x 10\.1 mm   8 layers   top   [0-9]+%$
+action pcb-whole-board
+expect status a KiCad file is the whole board already
+quit

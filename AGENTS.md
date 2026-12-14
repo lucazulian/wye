@@ -32,7 +32,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png` |
+| `make screenshots` | macOS: the README's pictures of the review and of agent threads again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png` and `agent-threads*.png` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -125,6 +125,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/docker`: `make smoke-containers`, `build/sanopt/fuzz_docker --seconds 60`, and
    `make docker` when Docker is running.
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
+   For `src/pcb` or `src/app/pcb_view.c`: `build/sanopt/fuzz_pcb --seconds 60` and
+   `make app-test TESTS=pcb/`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
 9. Property tests and a mutation run for the code you changed (see "Every feature is covered"
    under Tests): `build/debug/wye_tests _prop_` for its properties, and
@@ -174,6 +176,8 @@ src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data so
                changed cells turned into UPDATEs (edit.c)
 src/docker     Docker: endpoint, Engine API engine, decoders and the machine, Compose topology,
                graph layout (pure geometry)
+src/pcb        circuit boards: the board as layers of shapes (pcb.c), the Gerber, Excellon and
+               KiCad readers, the renderer that draws a board into pixels (render.c)
 src/gfx        gfx.h and its two backends: renderer_metal.m (Metal, macOS) and renderer.c
                (OpenGL 3.3), with batch.c shared by both; fonts, shaping, glyph atlas
 src/app        the executable; the map of its files is the comment at the top of app.h
@@ -208,6 +212,7 @@ wye_os <- wye_net
 wye_net + wye_language + wye_workspace <- wye_ai
 wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
 wye_net <- wye_docker
+wye_base <- wye_pcb
 wye_language <- wye_debug
 wye_os <- wye_db
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
@@ -328,7 +333,7 @@ TEST(rope_insert_at_end) {
 
 - A test registers itself; the name is what the runner's filter matches, so start it with the
   area (`buffer_`, `lsp_`, `wasm_`, `relay_`...). Checks record a failure and carry on.
-- One runner, `wye_tests`, capped at 1024 tests (`g_tests` in `tests/test_main.c`).
+- One runner, `wye_tests`, capped at 2048 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,

@@ -323,7 +323,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("status")) {
         *out = str_dup(arena, str_from_cstr(app->status));
     } else if (IS("preview")) {
-        // What the status bar says about an image or a PDF: size, zoom, the page.
+        // What the status bar says about an image, a PDF or a circuit board: size, zoom, the page.
         NEEDS(tab && tab->kind == TAB_IMAGE, "the active tab shows no picture");
         char line[256];
         preview_status(app, tab, line, sizeof line);

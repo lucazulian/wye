@@ -111,8 +111,23 @@ u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
     return n;
 }
 
-bool tool_needs_approval(const ToolEnv *env, Str name) {
-    return str_eq(name, S("run_command")) && (env->mode != TOOL_MODE_AUTO || env->unconfined);
+bool tool_needs_approval(const ToolEnv *env, Str name, Str command) {
+    if (!str_eq(name, S("run_command"))) return false;
+    if (env->unconfined) return true;
+    if (env->mode == TOOL_MODE_AUTO) return false;
+    return !(env->command_rules && cmdrules_allows(env->command_rules, command));
+}
+
+char *const *tool_git_env(void) {
+    static char *const k_env[TOOL_GIT_ENV_COUNT + 1] = {
+        "GIT_CONFIG_COUNT=2",       "GIT_CONFIG_KEY_0=maintenance.auto",
+        "GIT_CONFIG_VALUE_0=false", "GIT_CONFIG_KEY_1=gc.auto",
+        "GIT_CONFIG_VALUE_1=0",     NULL};
+    return k_env;
+}
+
+const char *tool_command_denied(const ToolEnv *env, Str command) {
+    return env->command_rules ? cmdrules_denies(env->command_rules, command) : NULL;
 }
 
 const AiTool *tools_builtin(u32 *count) {
@@ -552,6 +567,17 @@ static void start_command(ToolRun *run, const JsonValue *input) {
         fail_with(run, "command has to be a line of text for /bin/sh");
         return;
     }
+    const char *denied = tool_command_denied(env, cmd->string);
+    if (denied) {
+        ArenaMark scratch = scratch_begin(NULL);
+        fail_with(run, str_cstr(scratch.arena,
+                                str_fmt(scratch.arena,
+                                        "the person's rules refuse commands with \"%s\": do not "
+                                        "run it another way; ask them, or go on without it",
+                                        denied)));
+        scratch_end(scratch);
+        return;
+    }
     u32 limit = env->timeout_ms ? env->timeout_ms : TOOL_COMMAND_TIMEOUT * 1000;
     i64 asked = json_int(json_get(input, "timeout_seconds"), 120);
     u32 timeout = (u32)MIN((u64)CLAMP(asked, 1, TOOL_COMMAND_TIMEOUT) * 1000, (u64)limit);
@@ -563,10 +589,16 @@ static void start_command(ToolRun *run, const JsonValue *input) {
         .writable_count = 1,
         .protected_paths = {str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", env->root))},
         .protected_count = 1,
+        .reopened_count = env->git_open_count,
+        .reopened_files = env->git_open_files,
+        .sealed_count = env->git_sealed_count,
         .confined = !env->unconfined,
         .network = env->network,
+        .env = env->git_open_count ? tool_git_env() : NULL,
         .timeout_ms = timeout,
         .output_max = TOOL_MAX_RESULT / 2};
+    memcpy(spec.reopened, env->git_open, sizeof spec.reopened);
+    memcpy(spec.sealed, env->git_sealed, sizeof spec.sealed);
     const char *why = NULL;
     run->command = command_start(&spec, NULL, NULL, &why);
     if (!run->command) fail_with(run, why ? why : "the command cannot be started");

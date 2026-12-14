@@ -26,8 +26,31 @@ merge what, what its checks say, and its changes, each marked as reviewed on its
 | ![The discussion of a pull request](documentation/screenshots/review-pull-request-discussion.png) | ![A branch reviewed against main](documentation/screenshots/review-branch-review.png) |
 | Its discussion: the description, the conversation, the threads and the checks | A branch since `main`, the same way: one change is read and left the list, a comment waits in the Discussion |
 
-The pictures of the review are of the stand-in for GitHub that the tests use
-(`make screenshots` takes them again on macOS).
+| | |
+| --- | --- |
+| ![Three agent threads, each in a worktree of its own; one asks before it runs make test](documentation/screenshots/agent-threads.png) | ![The list of threads: state, permission mode, branch, changes and activity of each](documentation/screenshots/agent-threads-overview.png) |
+| [Agent threads](documentation/agent-threads.md), each in a git worktree of its own: one waits for a yes before a command, with the choice to always allow it in this project | Every thread at a glance: what it is doing, what it may run, its branch, what it proposed and when it last did something |
+
+The pictures of the review are of the stand-in for GitHub that the tests use, those of the
+threads of the scripted model (`make screenshots` takes them again on macOS).
+
+### Agents in worktrees, under control
+
+Several agents work on one repository at once, each in a git worktree of its own on a branch
+`wye/NAME-...`. What each may do is chosen per thread: ask before every command, run commands on
+their own in a sandbox that lets them write only in their worktree (and commit on their own
+branch, nothing else of the repository), or plan without changing anything. Rules of yours let
+`make test` run without asking and refuse `git push` in every mode. When a thread is done, its
+branch is reviewed in the same window, then merged, squashed, or pushed with a pull request.
+Scripts and other agents drive it all through `wye ctl`:
+
+```sh
+id=$(wye ctl new --worktree fix-parser "Fix the off-by-one in src/parser.c")
+wye ctl wait "$id" --timeout 900
+wye ctl diff "$id" > fix.diff
+```
+
+See [Agent threads](documentation/agent-threads.md).
 
 The editor, its languages, project search, the terminal and git are complete. The debugger,
 network collaboration, the AI agent, edit predictions, extensions, the review, data sources and
@@ -37,20 +60,21 @@ containers are built and tested by machine, some not yet with a real counterpart
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
   that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
-  indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin,
-  Scala, C#, F#, Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang, Go, Zig, Ruby,
-  R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs Lisp, the other Lisps
-  (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML, XML, DTD,
-  CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env` files,
-  CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry Pi
-  Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git
+  indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
+  C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
+  Go, Zig, Ruby, R, Julia, Nim, Elm, Ada, Prolog, Lua, Clojure, Racket, Common Lisp, Emacs Lisp, the
+  other Lisps (Scheme, Fennel, Hy, LFE, Arc), Nix, Gleam, Roc, Haskell, OCaml, Lean, Bash, HTML,
+  XML, DTD, CSS, SCSS, Less, Dockerfile, Makefile, JSON (and JSON Lines), YAML, TOML, INI, `.env`
+  files, CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry
+  Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git
   commit messages, assembly and tree-sitter queries.
   Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
 - **Project**: file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project
-  search and replace in one editable tab, image, Markdown, SVG and PDF previews.
+  search and replace in one editable tab, image, Markdown, SVG and PDF previews, and printed
+  circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
@@ -85,7 +109,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
 | AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one |
-| Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept, unseen marks, a worktree per thread, commands with permission modes and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox not run |
+| Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
 | Extensions | [Extensions](documentation/extensions.md) | done |
@@ -95,6 +119,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
 
 Every page ends with a "Limits" section that says what the feature does not do.
@@ -142,7 +167,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: the pictures of the review at the top of this page, taken again
+make screenshots     # macOS: the pictures of the review and of agent threads at the top, taken again
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -313,6 +338,7 @@ src/ext        WebAssembly interpreter, extension loader
 src/db         PostgreSQL protocol, connections, catalog, SQL tokenizer, data source settings,
                query plans (plan.c)
 src/docker     Docker: endpoint, Engine API engine, decoders, Compose topology, graph layout
+src/pcb        circuit boards: Gerber, Excellon and KiCad readers, a renderer on the processor
 src/gfx        renderer (Metal on macOS, OpenGL elsewhere), fonts, shaping, glyph atlas
 src/app        the executable
 tests          unit tests (one runner, `wye_tests [filter]`), scripted stand-ins (fake_*.c)
