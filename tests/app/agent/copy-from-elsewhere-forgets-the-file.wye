@@ -1,0 +1,20 @@
+# What is on the clipboard is attached only while it is what was copied from the file: a cut,
+# or a copy made in the message box, is pasted as text.
+project code
+open main.c
+model
+---
+key down
+key down
+key shift-down
+key shift-down
+key cmd-x
+action agent-panel
+key cmd-v
+expect agent.attached
+expect-match agent.draft ^static int helper
+key cmd-a
+key cmd-c
+key cmd-v
+expect agent.attached
+quit

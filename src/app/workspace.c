@@ -2621,8 +2621,15 @@ static void act_copy(App *app, int cut, int b) {
     }
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
+    // Where it is copied from, taken before a cut removes it; what is cut has no lines to name.
+    Tab *from = app->focus == FOCUS_EDITOR && !cut ? app_active_tab(app) : NULL;
+    Str picked =
+        from && editor_sel_count(ed) == 1
+            ? editor_text(ed, scratch.arena, editor_primary(ed).start, editor_primary(ed).end)
+            : S("");
     Str s = editor_copy(ed, scratch.arena, cut != 0);
     if (s.len) clipboard_set(s);
+    agent_note_copy(app, s.len && str_eq(s, picked) ? from : NULL, s);
     scratch_end(scratch);
 }
 static void act_paste(App *app, int a, int b) {
@@ -2647,6 +2654,11 @@ static void act_paste(App *app, int a, int b) {
     }
     s = text_normalize_newlines(scratch.arena, s);
     if (!utf8_valid(s)) s = utf8_sanitize(scratch.arena, s);
+    // Lines copied from a file go with the agent's message as that file and its lines.
+    if (app->focus == FOCUS_AGENT && agent_paste_reference(app, s)) {
+        scratch_end(scratch);
+        return;
+    }
     bool comment = app->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
     if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT && !comment) {
         // One-line fields: newlines become spaces.
@@ -4054,6 +4066,8 @@ static const Action k_actions[] = {
     {"dismiss-inline-completion", act_agent, AGENT_DISMISS_COMPLETION, 0},
     {"agent-choose-model", act_agent, AGENT_CHOOSE, 0},
     {"agent-remove-attachment", act_agent, AGENT_REMOVE_ATTACHMENT, 0},
+    {"agent-paste-as-text", act_agent, AGENT_PASTE_TEXT, 0},
+    {"agent-open-attachment", act_agent, AGENT_OPEN_ATTACHMENT, 0},
     {"agent-options", act_agent, AGENT_OPTIONS, 0},
     {"agent-undo-change", act_agent, AGENT_UNDO_CHANGE, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},

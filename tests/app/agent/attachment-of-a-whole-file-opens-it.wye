@@ -1,0 +1,15 @@
+# An attached file is opened by its attachment; with nothing attached the action says so.
+project code
+model
+---
+action agent-panel
+action agent-open-attachment
+expect status nothing is attached to the next message
+action agent-add-file
+text main
+key enter
+expect agent.attached main.c
+action agent-open-attachment
+expect tab main.c
+expect focus editor
+quit

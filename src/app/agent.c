@@ -133,6 +133,10 @@ typedef struct Attachment {
     char *block; // the text it adds in front of the message; "" for an image
     char *image; // an image's bytes in base64, or NULL
     const char *mime;
+    // The file it is of and its lines there, counted from 1, for a click to go to; a whole
+    // file has no lines, and what is not of a file no path.
+    char *path;
+    u32 first, last;
     RectF chip, close;
 } Attachment;
 
@@ -226,6 +230,12 @@ struct Agent {
     EditorView input_view;
     Attachments attached;
     usize attached_bytes;
+    // What was last copied from a file, and the attachment it would be: pasted in the field,
+    // it goes in as its file and lines rather than as text (agent_note_copy).
+    char *copied_text, *copied_name, *copied_block, *copied_path;
+    u32 copied_first, copied_last;
+    // The next paste in the field is text whatever it is.
+    bool paste_plain;
     // 1 + the person's note whose message is in the field, to be sent again in
     // its place; 0 when the field holds a new message.
     u32 editing;
@@ -845,6 +855,7 @@ static void attached_remove(Agent *a, usize index) {
     free(at->name);
     free(at->block);
     free(at->image);
+    free(at->path);
     array_remove(&a->attached, index);
 }
 
@@ -853,11 +864,26 @@ static void clear_attached(Agent *a) {
 }
 
 static void attached_add(Agent *a, Str name, Str block) {
-    Attachment at = {
-        strndup(name.ptr, name.len), strndup(block.ptr, block.len), NULL, NULL, {0}, {0}};
+    Attachment at = {.name = strndup(name.ptr, name.len), .block = strndup(block.ptr, block.len)};
     ASSERT(at.name && at.block);
     array_push(&a->attached, at);
     a->attached_bytes += block.len;
+}
+
+static void copied_forget(Agent *a) {
+    free(a->copied_text);
+    free(a->copied_name);
+    free(a->copied_block);
+    free(a->copied_path);
+    a->copied_text = a->copied_name = a->copied_block = a->copied_path = NULL;
+}
+
+// Where the attachment added last comes from.
+static void attached_place(Agent *a, const char *path, u32 first, u32 last) {
+    Attachment *at = &array_last(&a->attached);
+    at->path = path ? strdup(path) : NULL;
+    at->first = first;
+    at->last = last;
 }
 
 const AiConfig *agent_config(App *app) {
@@ -903,6 +929,7 @@ void agent_shutdown(App *app) {
     array_free(&a->slot_tabs);
     clear_attached(a);
     array_free(&a->attached);
+    copied_forget(a);
     editor_free(a->input);
     buf_free(a->input_buf);
     ai_config_free(&a->config);
@@ -2735,6 +2762,31 @@ static void queue_empty(App *app) {
     app_set_status(app, "%u queued message%s thrown away", n, n == 1 ? "" : "s");
 }
 
+// What the text of a tab from `start` to `end` is as an attachment: its name, the file with
+// its lines, and the block that goes in front of the message. False when it is not text of
+// one file.
+static bool selection_block(App *app, Tab *t, u32 start, u32 end, Arena *arena, Str *name,
+                            Str *block, const char **file, u32 *first, u32 *last) {
+    // Where that is in its file, when the tab shows excerpts of several.
+    u32 from = start, to = end;
+    OpenDoc *od = multi_source_at(app, t, start, &from);
+    OpenDoc *end_od = multi_source_at(app, t, end, &to);
+    Str text = editor_text(t->ed, arena, start, end);
+    if (!od || end_od != od || !text.len) return false;
+    const Rope *source = buf_text(od->doc->buf);
+    u32 first_row = rope_offset_to_point(source, from).row + 1;
+    u32 last_row = rope_offset_to_point(source, MAX(to, from + 1) - 1).row + 1;
+    Str path = app_display_path(app, od, arena);
+    *block =
+        str_fmt(arena, "From %.*s, lines %u to %u:\n```\n%.*s%s```\n\n", STR_ARG(path), first_row,
+                last_row, STR_ARG(text), text.ptr[text.len - 1] == '\n' ? "" : "\n");
+    *name = str_fmt(arena, "%.*s:%u-%u", STR_ARG(path), first_row, last_row);
+    *file = od->path;
+    *first = first_row;
+    *last = last_row;
+    return true;
+}
+
 // The selection, or the line of the cursor, with its file and lines.
 static void add_selection(App *app) {
     Agent *a = app->agent;
@@ -2752,29 +2804,58 @@ static void add_selection(App *app) {
         start = rope_line_start(rope, row);
         end = rope_line_end(rope, row);
     }
-    // Where that is in its file, when the tab shows excerpts of several.
-    u32 from = start, to = end;
-    OpenDoc *od = multi_source_at(app, t, start, &from);
-    OpenDoc *last = multi_source_at(app, t, end, &to);
-    Str text = editor_text(t->ed, scratch.arena, start, end);
-    if (!od || last != od || !text.len) {
+    Str name, block;
+    const char *file;
+    u32 first, last;
+    if (!selection_block(app, t, start, end, scratch.arena, &name, &block, &file, &first, &last)) {
         app_set_status(app, "select text of one file first");
-    } else if (a->attached_bytes + text.len > MAX_ATTACHED) {
+    } else if (a->attached_bytes + block.len > MAX_ATTACHED) {
         app_set_status(app, "that is too much to add to one message");
     } else {
-        const Rope *source = buf_text(od->doc->buf);
-        u32 first_row = rope_offset_to_point(source, from).row + 1;
-        u32 last_row = rope_offset_to_point(source, MAX(to, from + 1) - 1).row + 1;
-        Str path = app_display_path(app, od, scratch.arena);
-        Str block =
-            str_fmt(scratch.arena, "From %.*s, lines %u to %u:\n```\n%.*s%s```\n\n", STR_ARG(path),
-                    first_row, last_row, STR_ARG(text), text.ptr[text.len - 1] == '\n' ? "" : "\n");
-        attached_add(a, str_fmt(scratch.arena, "%.*s:%u-%u", STR_ARG(path), first_row, last_row),
-                     block);
+        attached_add(a, name, block);
+        attached_place(a, file, first, last);
         app_show_side(app, SIDE_AGENT);
         app->focus = FOCUS_AGENT;
     }
     scratch_end(scratch);
+}
+
+void agent_note_copy(App *app, Tab *t, Str text) {
+    Agent *a = app->agent;
+    if (!a) return;
+    copied_forget(a);
+    if (!t || t->kind != TAB_TEXT || editor_sel_count(t->ed) != 1) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    SelRange sel = editor_primary(t->ed);
+    Str name, block;
+    const char *file;
+    // Only what is exactly one selection of one file: a line copied with nothing selected,
+    // or the pieces of several cursors, has no one place to name.
+    if (sel.start != sel.end &&
+        str_eq(editor_text(t->ed, scratch.arena, sel.start, sel.end), text) &&
+        selection_block(app, t, sel.start, sel.end, scratch.arena, &name, &block, &file,
+                        &a->copied_first, &a->copied_last)) {
+        a->copied_path = file ? strdup(file) : NULL;
+        a->copied_text = strndup(text.ptr, text.len);
+        a->copied_name = strndup(name.ptr, name.len);
+        a->copied_block = strndup(block.ptr, block.len);
+        ASSERT(a->copied_text && a->copied_name && a->copied_block);
+    }
+    scratch_end(scratch);
+}
+
+bool agent_paste_reference(App *app, Str text) {
+    Agent *a = app->agent;
+    if (!a) return false;
+    bool plain = a->paste_plain;
+    a->paste_plain = false;
+    if (plain || !a->copied_text || !str_eq(str_from_cstr(a->copied_text), text)) return false;
+    usize size = strlen(a->copied_block);
+    if (a->attached_bytes + size > MAX_ATTACHED) return false;
+    attached_add(a, str_from_cstr(a->copied_name), (Str){a->copied_block, size});
+    attached_place(a, a->copied_path, a->copied_first, a->copied_last);
+    app->dirty = true;
+    return true;
 }
 
 // --- the model or agent to talk to ---------------------------------------------------------------
@@ -5299,6 +5380,34 @@ void agent_drop_hover(App *app, bool over) {
     app->dirty = true;
 }
 
+static int chip_at(const Agent *a, f32 x, f32 y) {
+    for (usize i = 0; i < a->attached.len; i++)
+        if (rect_contains(a->attached.items[i].chip, x, y)) return (int)i;
+    return -1;
+}
+
+// Shows what an attachment is of: its file, with its lines selected.
+static void open_attachment(App *app, const Attachment *at) {
+    FileInfo info = at->path ? os_file_info(at->path) : (FileInfo){0};
+    if (!at->path) {
+        app_set_status(app, "%s is not part of a file", at->name);
+        return;
+    }
+    Tab *t = info.exists && !info.is_dir ? app_open_path(app, at->path) : NULL;
+    if (!t) {
+        app_set_status(app, "%s is not there any more", at->path);
+        return;
+    }
+    app->focus = FOCUS_EDITOR;
+    if (!at->first || t->kind != TAB_TEXT) return;
+    // The lines as they are numbered now: the file may have changed since.
+    const Rope *text = buf_text(editor_buffer(t->ed));
+    u32 rows = rope_offset_to_point(text, rope_len(text)).row + 1;
+    u32 first = MIN(at->first, rows), last = CLAMP(at->last, first, rows);
+    editor_select(t->ed, rope_line_end(text, last - 1), rope_line_start(text, first - 1));
+    app->dirty = true;
+}
+
 static int chip_close_at(const Agent *a, f32 x, f32 y) {
     for (usize i = 0; i < a->attached.len; i++)
         if (rect_contains(a->attached.items[i].close, x, y)) return (int)i;
@@ -5377,6 +5486,8 @@ void agent_panel_click(App *app, const Event *ev) {
         act_agent(app, AGENT_STOP, 0);
     } else if (chip_close_at(a, x, y) >= 0) {
         act_agent(app, AGENT_REMOVE_ATTACHMENT, chip_close_at(a, x, y) + 1);
+    } else if (chip_at(a, x, y) >= 0) {
+        act_agent(app, AGENT_OPEN_ATTACHMENT, chip_at(a, x, y) + 1);
     } else if (rect_contains(a->attach_button, x, y)) {
         app_run_action(app, "agent-add-file");
     } else if (rect_contains(a->ask_review, x, y)) {
@@ -5443,6 +5554,8 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Choose Model or Agent...", "agent-choose-model"},
         {"Agent Options...", "agent-options"},
         {"Remove Last Attachment", "agent-remove-attachment"},
+        {"Paste as Text", "agent-paste-as-text"},
+        {"Go to Last Attachment", "agent-open-attachment"},
         {"Permission Mode...", "agent-permission-mode"},
         {"Plan Mode On/Off", "agent-toggle-plan-mode"},
         {"Undo Agent Change", "agent-undo-change"},
@@ -5661,6 +5774,22 @@ void act_agent(App *app, int what, int b) {
     case AGENT_CHOOSE:
         choose(app);
         break;
+    case AGENT_OPEN_ATTACHMENT:
+        // b: which one, counted from 1; without it, the last one added.
+        if (!a->attached.len)
+            app_set_status(app, "nothing is attached to the next message");
+        else
+            open_attachment(
+                app, &a->attached.items[b <= 0 || (usize)b > a->attached.len ? a->attached.len - 1
+                                                                             : (usize)b - 1]);
+        break;
+    case AGENT_PASTE_TEXT:
+        a->paste_plain = true;
+        app_show_side(app, SIDE_AGENT);
+        app->focus = FOCUS_AGENT;
+        app_run_action(app, "paste");
+        a->paste_plain = false;
+        break;
     case AGENT_REMOVE_ATTACHMENT:
         // b: which one, counted from 1; without it, the last one added.
         if (!a->attached.len)
@@ -5787,6 +5916,7 @@ bool agent_add_file(App *app, const char *path) {
         Str block = str_fmt(scratch.arena, "From %.*s:\n```\n%.*s%s```\n\n", STR_ARG(shown),
                             STR_ARG(text), !text.len || text.ptr[text.len - 1] == '\n' ? "" : "\n");
         attached_add(a, shown, block);
+        attached_place(a, path, 0, 0);
         added = true;
     } else if (in_project || a->chosen >= 0) {
         // Too long to go in the message: both Wye's agent and external ones can
@@ -5799,6 +5929,7 @@ bool agent_add_file(App *app, const char *path) {
                             "is too long to include, read it with your tools.\n\n",
                             STR_ARG(shown), lines);
         attached_add(a, str_fmt(scratch.arena, "%.*s (by path)", STR_ARG(shown)), block);
+        attached_place(a, path, 0, 0);
         added = true;
     } else {
         app_set_status(app,

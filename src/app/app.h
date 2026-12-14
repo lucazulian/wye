@@ -2387,6 +2387,12 @@ bool agent_paste_image(App *app, Str bytes);
 // The model settings of the agent, for others who ask a model (the review's guide).
 typedef struct AiConfig AiConfig;
 const AiConfig *agent_config(App *app);
+// Remembers that `text` was just copied from the selection of a tab, so that pasting it in
+// the agent's field can name its file and lines. Anything else copied forgets it.
+void agent_note_copy(App *app, Tab *t, Str text);
+// Pasting `text` in the agent's field: true when it was lines copied from a file, which then
+// go with the next message as an attachment instead of as text.
+bool agent_paste_reference(App *app, Str text);
 // Text that goes with the next message of the agent panel, under a name; shows the panel.
 void agent_attach_text(App *app, Str name, Str block);
 void agent_drop_hover(App *app, bool over);
@@ -2461,6 +2467,8 @@ enum {
     AGENT_DISMISS_COMPLETION,
     AGENT_CHOOSE,
     AGENT_REMOVE_ATTACHMENT,
+    AGENT_PASTE_TEXT,
+    AGENT_OPEN_ATTACHMENT,
     AGENT_OPTIONS,
     AGENT_UNDO_CHANGE,
 };
