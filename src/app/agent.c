@@ -6487,7 +6487,11 @@ const Transcript *agent_thread_transcript(App *app, Str id, bool *working) {
     if (k < 0) return NULL;
     Slot s = slot_at(a, (u32)k);
     if (working) *working = slot_busy(&s);
-    return slot_transcript(&s);
+    const Transcript *t = slot_transcript(&s);
+    // A thread read back from disk has its transcript in its meta, here in the copy `s`,
+    // which is gone on return: the slot's own is the one to give.
+    if (t == &s.meta.history) t = &meta_at(a, (u32)k)->history;
+    return t;
 }
 
 char *agent_thread_proposals(App *app, Str id, usize *cap) {
