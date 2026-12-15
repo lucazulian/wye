@@ -48,6 +48,7 @@ struct TermView {
     i32 hit;
     u64 hits_generation;
     u32 watch; // a test run waiting for the end of this one (tests.c), or 0
+    u32 mark;  // what terminal_ended finds it by, or 0
 };
 
 static f32 px(const App *app, f32 points) {
@@ -164,6 +165,23 @@ Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, cha
     term_feed(t->term->term, (const u8 *)echo.ptr, echo.len);
     scratch_end(scratch);
     return t;
+}
+
+void terminal_mark(Tab *t, u32 mark) {
+    if (t && t->term) t->term->mark = mark;
+}
+
+bool terminal_ended(App *app, u32 mark, int *code) {
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (!v || v->mark != mark) continue;
+        if (!v->ended) return false;
+        *code = pty_exit_code(v->pty);
+        return true;
+    }
+    *code = -1; // closed before it ended
+    return true;
 }
 
 void terminal_watch(Tab *t, u32 serial) {

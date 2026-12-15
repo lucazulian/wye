@@ -1,0 +1,20 @@
+# An external agent that refuses for want of a sign-in asks how to sign in; the way chosen is
+# carried out and the conversation goes on.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp", "--auth", "signed-in"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect-match agent.transcript Authentication required
+expect picker Scripted: Sign in with
+text Fake Account
+key enter
+expect picker closed
+expect-match agent.transcript Signed in\.
+text hello
+key enter
+expect agent.state idle
+expect-match agent.transcript Hello from the agent
+quit

@@ -321,6 +321,7 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 | `agent-paste-as-text` | | Panel context menu: Paste as Text | Paste the clipboard in the message field as text, also when it is lines copied from a file |
 | `agent-open-attachment` | | A click on a chip; panel context menu: Go to Last Attachment | Go to the file an attachment is of, its lines selected |
 | `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
+| `agent-sign-in` | | Agent > Sign In to Agent…; panel context menu | Ask how to sign in to the external agent in use, with the ways it offers |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
 | `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
 | `agent-review-changes` | | Panel context menu: Review Changes | Open the Agent Changes tab |
@@ -432,6 +433,23 @@ turns what it writes into proposed changes, with the same confinement to the pro
   the thread's permission mode.
 - What an external agent reads and where it sends it is up to that program, not Wye.
 
+### Signing in to an external agent
+
+An agent that keeps an account of its own, as Claude Agent does, refuses to open a session or
+to answer when nobody is signed in, or when the sign-in has expired. The conversation then
+says "Authentication required", and Wye asks how to sign in, with the ways the agent offers:
+for Claude Agent, Claude Subscription and Anthropic Console.
+
+- A way that is a command of the agent's (both of Claude Agent's are) runs in a terminal of
+  the dock, where it opens the browser or asks what it needs. When it ends with success the
+  agent goes on by itself: the session that was refused is opened, and a message you had
+  written meanwhile is sent. When it fails, or you close the terminal, Wye says so and asks
+  again.
+- Any other way is carried out by the agent itself, on Wye's request.
+- Closing the question leaves the agent waiting. The next message you send asks again, and so
+  does Sign In to Agent… in the Agent menu and the panel's context menu (`agent-sign-in`),
+  which also serves to sign in again or to another account at any time.
+
 ## Settings
 
 All keys are optional. They are read from your own `settings.json` (see
@@ -537,6 +555,15 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   it is up to them.
 
 ## Limits
+
+- Signing in to an external agent is the agent's own: Wye only runs the command the agent
+  names, or sends its request, and never sees or keeps the account. An agent that names no way
+  of signing in says "Authentication required" and has to be signed in with its own program.
+  Each thread asks for itself: a sign-in made in one does not wake another that was refused,
+  where Sign In to Agent… asks again. A message that was refused
+  because the sign-in had expired is not sent again by itself. In a remote project the
+  command runs where terminals run. Checked with a scripted agent, and the ways Claude Agent
+  0.115 offers were read from it; a real sign-in to Claude was not carried out from Wye.
 
 - Text pasted from a file is recognised only when they were copied in this window, from one selection
   of one file, and are still what the clipboard holds: text cut, copied with several cursors,

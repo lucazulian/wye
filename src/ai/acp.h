@@ -12,6 +12,7 @@
 
 #define ACP_MAX_OPTIONS 8
 #define ACP_MAX_TERMINALS 16 // commands of one agent alive at once
+#define ACP_MAX_AUTH 8       // ways of signing in an agent offers
 
 typedef enum AcpState {
     ACP_STARTING, // the program is being started and a session opened
@@ -93,6 +94,36 @@ void acp_cancel(AcpAgent *a);
 const AcpQuestion *acp_question(const AcpAgent *a);
 // The chosen option of the question, or NULL to refuse by cancelling.
 void acp_answer(AcpAgent *a, const char *option_id);
+// Signing in. An agent that keeps an account of its own (a subscription, a key it stores) says
+// in its first answer how one signs in to it, and refuses a session or a message with the
+// protocol's "authentication required" when nobody is signed in or the sign-in has expired.
+// The ways it offers are then asked of the person as a question (acp_question), whose answer
+// is one of them. A way is either the agent's own to carry out, on an "authenticate" request,
+// or a command to run in a terminal, where the person types what it asks: that one the
+// application runs.
+//
+// Whether the agent refused for want of a sign-in and none has been made since.
+bool acp_needs_auth(const AcpAgent *a);
+// Whether a sign-in is under way: a way was chosen and has not ended. While none is, an agent
+// that needs one only waits for the person.
+bool acp_auth_busy(const AcpAgent *a);
+// How many ways of signing in the agent offers.
+u32 acp_auth_count(const AcpAgent *a);
+// Asks the person how to sign in, whether or not the agent refused: to sign in again, or to
+// another account. False when the agent offers no way, failed, or something else is asked.
+bool acp_ask_auth(AcpAgent *a);
+// The command line of a way of signing in as the agent describes it, for a shell: the
+// command and the arguments of its "_meta": {"terminal-auth": {"command", "args"}}, each
+// word in single quotes so that it reaches the program as it is. Empty when the way has no
+// command, or one that is not plain text (a control character, a word of 4096 bytes or
+// more, more than 64 arguments, an argument that is not a string).
+Str acp_login_line(Arena *arena, const JsonValue *method);
+// The sign-in the person chose, when it is a command for a terminal and has not been taken
+// yet: its command line for a shell, every word quoted, and the name to show. Taken once.
+bool acp_login_take(AcpAgent *a, Arena *arena, Str *command, Str *label);
+// The command of acp_login_take ended, with success or not: the session that was refused is
+// opened, or the person is asked again.
+void acp_login_done(AcpAgent *a, bool ok);
 // What the agent offers to choose from; count is 0 while it offers nothing.
 const AcpModels *acp_models(const AcpAgent *a);
 // Asks the agent to use another of its models, by value. False when it

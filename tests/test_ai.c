@@ -2917,3 +2917,276 @@ TEST(ai_config_write_reads_back_and_never_writes_the_key) {
     unsetenv("WYE_TEST_WRITE_KEY");
     scratch_end(scratch);
 }
+
+// --- an external agent that wants a sign-in ------------------------------------------------------
+
+// The scripted agent started so that it refuses sessions until somebody signs in; `file` is
+// the path whose being there is a sign-in, and is not there yet.
+static AcpAgent *acp_unsigned(World *w, char *file) {
+    snprintf(file, 64, "/tmp/wye-acp-auth-XXXXXX");
+    CHECK(os_temp_file(file));
+    remove(file);
+    char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, true);
+    return a;
+}
+
+TEST(ai_external_agent_asks_how_to_sign_in_when_it_refuses_a_session) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    CHECK_EQ(acp_state(a), ACP_STARTING);
+    CHECK(acp_needs_auth(a));
+    CHECK_STR(acp_last(a, NOTE_ERROR), S("Authentication required: Authentication required"));
+    // The ways the agent offers, less the one whose name is not text to show.
+    const AcpQuestion *q = acp_question(a);
+    CHECK(q->request != 0);
+    CHECK_STR(str_from_cstr(q->title), S("Sign in with"));
+    CHECK_EQ(q->count, 4);
+    CHECK_EQ(acp_auth_count(a), 4);
+    CHECK_STR(str_from_cstr(q->options[0].id), S("fake-login"));
+    CHECK_STR(str_from_cstr(q->options[0].name), S("Fake Account"));
+    CHECK_STR(str_from_cstr(q->options[2].name), S("Fake Terminal"));
+    CHECK_STR(str_from_cstr(q->options[3].name), S("Odd Words"));
+    // A way the agent refuses: said, and asked again.
+    u64 first = q->request;
+    acp_answer(a, "fake-broken");
+    CHECK_EQ(acp_question(a)->request, 0);
+    acp_run(a, ACP_READY, true);
+    CHECK_STR(acp_last(a, NOTE_ERROR), S("the agent refused: that account is closed"));
+    CHECK(acp_question(a)->request != 0 && acp_question(a)->request != first);
+    CHECK(acp_needs_auth(a));
+    // One it takes: the session that was refused is opened.
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_READY, false);
+    CHECK_EQ(acp_state(a), ACP_READY);
+    CHECK(!acp_needs_auth(a));
+    CHECK_EQ(acp_question(a)->request, 0);
+    CHECK_STR(str_from_cstr(acp_session(a)), S("sess_1"));
+    CHECK_STR(acp_last(a, NOTE_INFO), S("Signed in."));
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    // A question of the agent's own after that is answered to the agent.
+    CHECK(acp_prompt(a, S("edit"), S("")));
+    acp_run(a, ACP_READY, true);
+    CHECK_STR(str_from_cstr(acp_question(a)->title), S("Edit a.txt"));
+    acp_answer(a, "allow-once");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("wrote: yes, outside: refused, ignored: refused"));
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_sends_what_was_said_before_the_sign_in) {
+    World *w = world_new(false);
+    char file[64];
+    snprintf(file, sizeof file, "/tmp/wye-acp-auth-XXXXXX");
+    CHECK(os_temp_file(file));
+    remove(file);
+    char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_question(a)->request != 0);
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_gives_a_terminal_sign_in_to_run_and_goes_on_when_it_ends) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str command = S("unset"), label = S("unset");
+    // Nothing to run until the person chooses a way that is a command.
+    CHECK(!acp_login_take(a, scratch.arena, &command, &label));
+    CHECK(!acp_auth_busy(a)); // it only waits for the person
+    acp_answer(a, "fake-terminal");
+    CHECK(acp_auth_busy(a));
+    CHECK(acp_login_take(a, scratch.arena, &command, &label));
+    CHECK(acp_auth_busy(a)); // until its terminal ends
+    CHECK_STR(command, str_fmt(scratch.arena, "'/usr/bin/touch' '%s'", file));
+    CHECK_STR(label, S("Fake Login"));
+    CHECK(!acp_login_take(a, scratch.arena, &command, &label)); // taken once
+    CHECK(!acp_ask_auth(a));                                    // not asked again while it runs
+    // It ended badly: said, and asked again, for the panel to draw.
+    u64 revision = acp_transcript(a)->revision;
+    acp_login_done(a, false);
+    CHECK(acp_transcript(a)->revision > revision);
+    CHECK(!acp_auth_busy(a));
+    CHECK_STR(acp_last(a, NOTE_ERROR), S("The sign-in did not finish."));
+    CHECK(acp_question(a)->request != 0);
+    CHECK(acp_needs_auth(a));
+    // Run for good, as the application's terminal would.
+    acp_answer(a, "fake-terminal");
+    CHECK(acp_login_take(a, scratch.arena, &command, &label));
+    CHECK_EQ(system(str_cstr(scratch.arena, command)), 0);
+    acp_login_done(a, true);
+    acp_login_done(a, true); // only the first counts
+    acp_run(a, ACP_READY, false);
+    CHECK_EQ(acp_state(a), ACP_READY);
+    CHECK(!acp_needs_auth(a));
+    CHECK_STR(str_from_cstr(acp_session(a)), S("sess_1"));
+    scratch_end(scratch);
+    remove(file);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_quotes_every_word_of_a_sign_in_command) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str command, label;
+    acp_answer(a, "fake-odd");
+    CHECK(acp_login_take(a, scratch.arena, &command, &label));
+    // A quote, a space and a variable reach the program as they are.
+    CHECK_STR(command, S("'echo' 'it'\\''s' 'a b' '$HOME'"));
+    CHECK_STR(label, S("Odd Words")); // no label of its own: the way's name
+    scratch_end(scratch);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_asks_again_after_the_question_is_put_away) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    acp_answer(a, NULL);
+    CHECK_EQ(acp_question(a)->request, 0);
+    CHECK(acp_needs_auth(a));
+    // A message said to it brings the question back; so does asking for it.
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    CHECK(acp_question(a)->request != 0);
+    acp_answer(a, NULL);
+    u64 revision = acp_transcript(a)->revision;
+    CHECK(acp_ask_auth(a));
+    CHECK(acp_transcript(a)->revision > revision);
+    CHECK(acp_question(a)->request != 0);
+    CHECK(!acp_ask_auth(a)); // it is being asked already
+    acp_answer(a, "no-such-way");
+    CHECK_EQ(acp_question(a)->request, 0);
+    CHECK(acp_needs_auth(a));
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_asks_to_sign_in_again_when_a_message_is_refused) {
+    World *w = world_new(false);
+    char file[64];
+    AcpAgent *a = acp_unsigned(w, file);
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_prompt(a, S("expire"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    // The session stays; the person is asked how to sign in.
+    CHECK_EQ(acp_state(a), ACP_READY);
+    CHECK(acp_needs_auth(a));
+    CHECK_STR(acp_last(a, NOTE_ERROR), S("Authentication required: Authentication required"));
+    CHECK(acp_question(a)->request != 0);
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_READY, true);
+    for (int i = 0; i < 200 && acp_needs_auth(a); i++) {
+        acp_poll(a);
+        os_sleep_ms(1);
+    }
+    CHECK(!acp_needs_auth(a));
+    CHECK(acp_prompt(a, S("hello"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_loads_its_session_once_signed_in) {
+    World *w = world_new(false);
+    char file[64];
+    snprintf(file, sizeof file, "/tmp/wye-acp-auth-XXXXXX");
+    CHECK(os_temp_file(file));
+    remove(file);
+    char *argv[] = {WYE_FAKE_ACP, "--auth", file, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    Transcript history = {0};
+    MessageQueue queue = {0};
+    transcript_add(&history, NOTE_USER, S("kept from before"));
+    acp_restore(a, "sess_1", &history, &queue);
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_needs_auth(a));
+    CHECK_EQ(acp_state(a), ACP_STARTING);
+    acp_answer(a, "fake-login");
+    acp_run(a, ACP_READY, false);
+    // Loaded, not started anew: the agent told the conversation again itself.
+    CHECK_EQ(acp_state(a), ACP_READY);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("Hello from the agent"));
+    Transcript *t = acp_transcript(a);
+    bool forgot = false;
+    for (usize i = 0; i < t->notes.len; i++)
+        forgot |= str_find(buf_str(&t->notes.items[i].text), S("does not remember")) != STR_NPOS;
+    CHECK(!forgot);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_without_ways_to_sign_in_has_nothing_to_ask) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    acp_run(a, ACP_READY, false);
+    CHECK_EQ(acp_auth_count(a), 0);
+    CHECK(!acp_needs_auth(a));
+    CHECK(!acp_ask_auth(a));
+    CHECK_EQ(acp_question(a)->request, 0);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(ai_external_agent_login_line_refuses_what_is_not_a_plain_command) {
+    Arena *arena = arena_new(0);
+#define LINE(json) acp_login_line(arena, json_parse(arena, S(json), NULL))
+#define METHOD(body) "{\"_meta\":{\"terminal-auth\":{" body "}}}"
+    CHECK_STR(LINE(METHOD("\"command\":\"/bin/x\",\"args\":[\"auth\",\"login\"]")),
+              S("'/bin/x' 'auth' 'login'"));
+    CHECK_STR(LINE(METHOD("\"command\":\"/bin/x\"")), S("'/bin/x'"));
+    CHECK_STR(LINE("{\"id\":\"plain\"}"), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"\"")), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"a\\nb\"")), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"x\",\"args\":[\"a\\u001bb\"]")), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"x\",\"args\":[\"a\\u007fb\"]")), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"x\",\"args\":[1]")), S(""));
+    CHECK_STR(LINE(METHOD("\"command\":\"x\",\"args\":[\"\"]")), S("'x' ''"));
+#undef LINE
+#undef METHOD
+    // 64 arguments at most, and no word of 4096 bytes.
+    for (int count = 64; count <= 65; count++) {
+        Str json = S("{\"_meta\":{\"terminal-auth\":{\"command\":\"x\",\"args\":[");
+        for (int i = 0; i < count; i++)
+            json = str_fmt(arena, "%.*s%s\"a\"", STR_ARG(json), i ? "," : "");
+        json = str_concat(arena, json, S("]}}}"));
+        Str line = acp_login_line(arena, json_parse(arena, json, NULL));
+        CHECK_EQ(line.len, count == 64 ? 3 + 64 * 4 : 0);
+    }
+    for (int len = 4095; len <= 4096; len++) {
+        char *word = arena_push(arena, (usize)len + 1, 1);
+        memset(word, 'w', (usize)len);
+        word[len] = 0;
+        Str as_command =
+            str_fmt(arena, "{\"_meta\":{\"terminal-auth\":{\"command\":\"%s\"}}}", word);
+        Str as_arg = str_fmt(
+            arena, "{\"_meta\":{\"terminal-auth\":{\"command\":\"x\",\"args\":[\"%s\"]}}}", word);
+        CHECK_EQ(acp_login_line(arena, json_parse(arena, as_command, NULL)).len,
+                 len == 4095 ? 4097 : 0);
+        CHECK_EQ(acp_login_line(arena, json_parse(arena, as_arg, NULL)).len,
+                 len == 4095 ? 4 + 4097 : 0);
+    }
+    arena_free(arena);
+}

@@ -1,0 +1,17 @@
+# A way of signing in that is a command runs in a terminal of the dock; when it ends well the
+# agent goes on by itself.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp", "--auth", "signed-in"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+text Fake Terminal
+key enter
+expect-match agent.transcript Signed in\.
+text hello
+key enter
+expect agent.state idle
+expect-match agent.transcript Hello from the agent
+quit
