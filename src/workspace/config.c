@@ -2,6 +2,7 @@
 
 #include "base/json.h"
 #include "platform/os.h"
+#include "platform/serial.h"
 #include "workspace/icon_theme.h"
 #include "workspace/project.h"
 #include "workspace/theme_palettes.h"
@@ -120,6 +121,7 @@ void settings_default(Settings *s) {
     s->vertical_scroll_margin = 3;
     s->horizontal_scroll_margin = 4;
     s->terminal_scrollback = 10000;
+    s->serial_baud = 115200;
     s->current_line_highlight = LINE_HIGHLIGHT_ALL;
     s->show_tab_bar = true;
     s->tab_close_button = TAB_CLOSE_HOVER;
@@ -457,13 +459,15 @@ static void read_areas(const JsonValue *root, Settings *s) {
     static const char *const beyond[] = {"one_page", "off", "vertical_scroll_margin"};
     s->scroll_beyond_last_line =
         pick(json_get(root, "scroll_beyond_last_line"), beyond, 3, s->scroll_beyond_last_line);
-    // "file_tree": { "font", "font_size", "indent_size", "indent_guides", "auto_fold_dirs" }
+    // "file_tree": { "font", "font_size", "indent_size", "indent_guides", "auto_fold_dirs",
+    // "sizes" }
     const JsonValue *tree = json_get(root, "file_tree");
     if (tree && tree->type == JSON_OBJECT) {
         read_area_font(tree, &s->tree_font, 48);
         s->tree_indent = (f32)CLAMP(json_num(json_get(tree, "indent_size"), s->tree_indent), 0, 40);
         s->tree_indent_guides = json_bool(json_get(tree, "indent_guides"), s->tree_indent_guides);
         s->tree_auto_fold = json_bool(json_get(tree, "auto_fold_dirs"), s->tree_auto_fold);
+        s->tree_sizes = json_bool(json_get(tree, "sizes"), s->tree_sizes);
     }
     // "status_bar": { "show", "font", "font_size" }
     const JsonValue *status = json_get(root, "status_bar");
@@ -483,6 +487,15 @@ static void read_areas(const JsonValue *root, Settings *s) {
         s->terminal_scrollback =
             (u32)CLAMP(json_int(json_get(term, "max_scroll_history_lines"), s->terminal_scrollback),
                        0, 100000);
+    }
+    // "serial": { "baud": 115200, "enter": "cr" }
+    const JsonValue *serial = json_get(root, "serial");
+    if (serial && serial->type == JSON_OBJECT) {
+        // A speed no port takes is not kept: the monitor would never open.
+        i64 baud = json_int(json_get(serial, "baud"), s->serial_baud);
+        if (baud > 0 && baud <= UINT32_MAX && serial_baud_ok((u32)baud)) s->serial_baud = (u32)baud;
+        static const char *const enter[] = {"cr", "lf", "crlf"};
+        s->serial_enter = pick(json_get(serial, "enter"), enter, 3, s->serial_enter);
     }
     // "active_pane_modifiers": { "border_size": 2, "inactive_opacity": 0.6 }
     const JsonValue *pane = json_get(root, "active_pane_modifiers");
@@ -927,6 +940,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_f32(w, "indent_size", s->tree_indent);
     key_bool(w, "indent_guides", s->tree_indent_guides);
     key_bool(w, "auto_fold_dirs", s->tree_auto_fold);
+    key_bool(w, "sizes", s->tree_sizes);
     json_end_object(w);
     json_key(w, "status_bar");
     json_begin_object(w);
@@ -940,6 +954,12 @@ void settings_write(JsonWriter *w, const Settings *s) {
     static const char *const term_cursor[] = {"block", "bar", "underline", "hollow"};
     key_name(w, "cursor_shape", term_cursor, 4, s->terminal_cursor);
     key_u32(w, "max_scroll_history_lines", s->terminal_scrollback);
+    json_end_object(w);
+    json_key(w, "serial");
+    json_begin_object(w);
+    key_u32(w, "baud", s->serial_baud);
+    static const char *const serial_enter[] = {"cr", "lf", "crlf"};
+    key_name(w, "enter", serial_enter, 3, s->serial_enter);
     json_end_object(w);
 
     // Keystrokes

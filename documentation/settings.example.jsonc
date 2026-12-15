@@ -260,6 +260,8 @@
         "indent_guides": true,          // the same as tree_indent_guides, and wins; default: true
         "auto_fold_dirs": true,         // a folder holding only a folder shares its row:
                                         // "src / main"; default: true
+        "sizes": false,                 // each entry with its size on disk, and a bar for its
+                                        // part of its folder; default: false
     },
     "status_bar": {
         "show": true,                   // the same as show_status_bar, and wins; default: true
@@ -274,6 +276,20 @@
                                         // "bar", "underline" or "hollow"
         "max_scroll_history_lines": 10000, // lines kept above the screen, 0..100000, for
                                         // terminals opened after the change; default: 10000
+    },
+
+    // --- Boards --------------------------------------------------------------------
+
+    // The serial monitor (Run > Serial Monitor..., and "monitor" in a task): what a board
+    // prints on its serial port, and what is typed sent to it. See documentation/embedded.md.
+    "serial": {
+        "baud": 115200,                 // bits per second, for a monitor that names none: 300,
+                                        // 600, 1200, 2400, 4800, 9600, 19200, 38400, 57600,
+                                        // 115200, 230400, and 460800, 500000, 921600, 1000000,
+                                        // 1500000, 2000000, 3000000 where the system has them;
+                                        // another value is ignored; default: 115200. A board
+                                        // whose serial port is USB itself ignores the speed
+        "enter": "cr",                  // what Enter sends: "cr" (default), "lf" or "crlf"
     },
 
     // --- Keystrokes ----------------------------------------------------------------

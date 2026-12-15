@@ -46,6 +46,7 @@ these:
 | --- | --- | --- | --- |
 | `focus-file-tree` | Cmd+Shift+E | View > File Tree | Show the tree and move the keyboard there, or back to the text |
 | `toggle-sidebar` | Cmd+B | View > Toggle Sidebar | Show or hide the dock that holds the tree |
+| `toggle-file-sizes` | | View > File Sizes in the Tree; tree context menu > Show or Hide File Sizes | Show or hide the size of each entry (see [Sizes on disk](#sizes-on-disk)) |
 | `reveal-in-file-tree` | | Context menus of the editor, tabs and previews | Select the current file in the tree |
 | `tree-previous`, `tree-next` | Up, Down (in the tree) | | Move the selection |
 | `tree-select-previous`, `tree-select-next` | Shift+Up, Shift+Down (in the tree) | | Grow or shrink a selection of several rows |
@@ -111,6 +112,39 @@ Rules for changing files:
 The tree shows an icon for each file by name or extension, and colors names by their git
 state (see [Git](git.md)). The open file is highlighted. Indent guides draw a line under each
 open folder.
+
+### Sizes on disk
+
+View > File Sizes in the Tree (`toggle-file-sizes`, also in the tree's context menu) shows at
+the right of every row what the entry takes on disk:
+
+```
+v documentation            29 MB
+  > examples / rp2040-blink  25 MB
+  > screenshots             3.8 MB
+    building.md              19 KB
+    embedded.md              23 KB
+```
+
+- A file shows the length of its contents. A folder shows the sum of everything under it,
+  including what the tree does not list: files a `.gitignore` hides, `.git`, whatever
+  `file_scan_exclusions` leaves out. A folder is as heavy as it is on disk, not as it looks.
+- Sizes are in units of 1024: `B`, `KB`, `MB`, `GB` and up. Bytes are exact; above them there
+  is one decimal below ten (`1.5 KB`) and none from ten on (`340 MB`).
+- Behind each size there is a bar as long as the entry's part of the folder that holds it: a
+  bar across the whole column is all of its folder, half the column is half. The entries that
+  are half of their folder or more have their size in the brighter color. What makes a
+  folder heavy is the longest bar among its rows; open that one and look again.
+- Folders that share a row (`examples / rp2040-blink`) show what the first of them weighs.
+- The column stays at the right edge when names are scrolled sideways, and names end before
+  it. A panel too narrow for both shows the names alone.
+- When the sizes are turned on, the status bar says what the whole project takes, and how
+  many folders could not be read, if any.
+
+The folders are added up in the background, after every scan of the project: a file saved,
+made or deleted changes the numbers. A row shows `…` until its folder has been weighed.
+`"file_tree": { "sizes": true }` shows the sizes from the start; the menu entry changes that
+until Wye quits or the settings are read again.
 
 ### What the project hides
 
@@ -291,6 +325,7 @@ server have a limit of their own, 400 KB, past which the grammar's colors stay.
         "indent_size": 0,        // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,   // the same as tree_indent_guides, and wins; default: true
         "auto_fold_dirs": true,  // folders holding one folder share a row; default: true
+        "sizes": false,          // each entry with its size on disk; default: false
     },
 }
 ```
@@ -329,6 +364,15 @@ Environment variables:
 
 ## Limits
 
+- Sizes in the tree are the lengths of files, as `ls -l` gives them, not the blocks they
+  occupy: a sparse, compressed or cloned file takes less on disk than it shows, and `du` may
+  say another number. A symbolic link counts as itself and is not followed; a file with
+  several names is counted once, in the folder the walk meets first, so of two folders that
+  share a file either may show it. Folders nested more than 256 deep are not entered. Every
+  change on disk weighs the whole project again, which on a very large folder (hundreds of
+  thousands of files) keeps one thread busy for a while. Sizes are not shown for a project
+  shared by someone else. There is no sorting by size. The drawing of the column (the bar,
+  the colors, the narrow panel) is checked by eye only: no test reads pixels.
 - The tree moves and copies one entry at a time. Language servers and git are not told of a
   move. A move between two file systems fails.
 - Only `.gitignore` files and `file_scan_exclusions` hide files. A `file_scan_inclusions`

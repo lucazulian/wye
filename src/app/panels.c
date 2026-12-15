@@ -26,6 +26,14 @@ static f32 tree_row_height(const App *app) {
     return fontset_metrics(app->tree_fonts).line_height + px(app, g_look.row_padding);
 }
 
+// The room the sizes take at the right of the tree, with the gap that parts them from the
+// names: 0 when they are not shown, or when the panel is too narrow to show names as well.
+static f32 tree_sizes_width(App *app, f32 pad) {
+    if (!tree_sizes_shown(app)) return 0;
+    f32 w = text_width(app->tree_fonts, S("1023 MB")) + 2 * pad;
+    return w * 2 <= app->tree.rect.w ? w : 0;
+}
+
 // How far the tree scrolls sideways: its widest row, measured again only when the rows, the
 // font, the scale or the indent change, against the panel's width.
 static f64 tree_max_scroll_x(App *app, f32 indent, f32 pad) {
@@ -35,9 +43,10 @@ static f64 tree_max_scroll_x(App *app, f32 indent, f32 pad) {
         f32 f[3];
         u32 u[3];
     } k = {{indent, fontset_metrics(fonts).line_height, app->scale}};
-    u64 key = hash_u64(t->rows_stamp ^ ((u64)k.u[0] << 32 | k.u[1]) ^ ((u64)k.u[2] << 17) ^
-                       (u64)app->settings.file_icons) |
-              1;
+    u64 key =
+        hash_u64(t->rows_stamp ^ ((u64)k.u[0] << 32 | k.u[1]) ^ ((u64)k.u[2] << 17) ^
+                 (u64)app->settings.file_icons ^ ((u64)(tree_sizes_width(app, pad) > 0) << 1)) |
+        1;
     if (key != t->content_key) {
         t->content_key = key;
         f32 widest = 0, icon = app->settings.file_icons ? file_icon_width(app) : 0;
@@ -51,7 +60,8 @@ static f64 tree_max_scroll_x(App *app, f32 indent, f32 pad) {
             widest = MAX(widest, w);
         }
         scratch_end(scratch);
-        t->content_w = widest + 2 * pad;
+        // Names end where the sizes start: the column is room they do not have.
+        t->content_w = widest + 2 * pad + tree_sizes_width(app, pad);
     }
     return MAX((f64)t->content_w - t->rect.w, 0);
 }
@@ -803,6 +813,9 @@ static void draw_side_dock(App *app, SideDock *d) {
         (u32)(((f64)(app->assist.mouse_y - t->rect.y) + t->scroll) / rh) != app->tree_press - 1;
     if (dropping && drop_row == UINT32_MAX)
         gfx_rect_styled(r, t->rect, (Color){0}, 0, MAX(1, px(app, 1)), g_theme.accent);
+    // Sizes stay at the right edge whatever the names are scrolled to; names stop before them.
+    f32 sizes_w = tree_sizes_width(app, pad);
+    f32 names_end = rect.x + rect.w - 2 - sizes_w;
     for (u32 row = first; row < t->rows.len; row++) {
         f32 y = t->rect.y + (f32)row * rh - (f32)floor(t->scroll);
         if (y > t->rect.y + t->rect.h) break;
@@ -846,7 +859,26 @@ static void draw_side_dock(App *app, SideDock *d) {
         Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
         draw_text(r, fonts, tree_row_name(app, row, scratch.arena), x + icon, baseline,
                   e->mount ? plain : git_tree_color(app, e->path, e->is_dir, plain), rect.x,
-                  rect.x + rect.w - 2);
+                  names_end);
+        if (sizes_w > 0) {
+            // The size, at the right; behind it a bar as long as the entry's part of the
+            // folder that holds it, so that what makes a folder heavy is seen at a glance.
+            f32 col_w = sizes_w - 2 * pad, col_x = rect.x + rect.w - pad - col_w;
+            u64 bytes = 0;
+            f32 share = -1;
+            char size[16] = "…";
+            if (tree_row_size(app, row, &bytes, &share)) disk_size_text(bytes, size, sizeof size);
+            // A part too small for one pixel has no bar: a row of ticks would say nothing.
+            f32 bar = share > 0 ? roundf(col_w * share) : 0;
+            if (bar >= 1) {
+                f32 inset = roundf(rh * 0.18f);
+                gfx_rect_styled(r, (RectF){col_x + col_w - bar, y + inset, bar, rh - 2 * inset},
+                                color_alpha(g_theme.accent, 0.22f), px(app, 2), 0, (Color){0});
+            }
+            Str label = str_from_cstr(size);
+            draw_text(r, fonts, label, col_x + col_w - text_width(fonts, label) - px(app, 3),
+                      baseline, share >= 0.5f ? g_theme.text : g_theme.dim, col_x, col_x + col_w);
+        }
     }
     scratch_end(scratch);
     scrollbar_draw(app, t, t->rect, t->scroll, max_scroll, t->scroll_x, max_x);

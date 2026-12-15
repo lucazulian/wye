@@ -2,18 +2,22 @@
 #include "app/app.h"
 
 #include "base/utf8.h"
+#include "device/flash.h"
 #include "platform/os.h"
 #include "platform/pty.h"
+#include "platform/serial.h"
 #include "term/keys.h"
 #include "term/term.h"
 #include "workspace/tasks.h"
 
 #include <errno.h>
 #include <math.h>
+#include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
 
 #define FEED_PER_FRAME KB(256) // a flood of output must not freeze the window
+#define MONITOR_RETRY_NS 250000000ull // how often a serial monitor looks for its port again
 
 // A place in the output that stays put while more arrives: lines are counted
 // from the oldest one kept.
@@ -48,6 +52,20 @@ struct TermView {
     i32 hit;
     u64 hits_generation;
     u32 watch; // a test run waiting for the end of this one (tests.c), or 0
+    // What follows the task's command once it has ended with 0: a flash, a monitor (device.c).
+    DeviceJob *after;
+    // A serial monitor: no program, but a board's port, opened again whenever it is back.
+    bool monitor;
+    Serial *serial;
+    char port[256];      // which port, as device_pick_port takes it; "" for the only one on USB
+    char port_name[128]; // the one that is open, or was last
+    u32 baud;
+    u64 retry_ns;   // when to look for the port again
+    bool on_hold;   // a flash has the port: it is not opened until that has ended
+    u8 enter;       // SerialEnter: what Enter sends
+    bool mid_line;  // the last byte shown was not the end of a line
+    bool after_cr;  // the last byte the board sent was a carriage return
+    char said[200]; // what was last said about the port, not to say it twice
 };
 
 static f32 px(const App *app, f32 points) {
@@ -63,6 +81,7 @@ static void on_write(void *user, const u8 *data, usize len) {
 
 static void on_title(void *user, Str title) {
     TermView *v = user;
+    if (v->monitor) return; // the tab is named after the port, whatever the board prints
     if (title.len) snprintf(v->title, sizeof v->title, "%.*s", (int)MIN(title.len, 40), title.ptr);
     while (*v->title && !utf8_valid(str_from_cstr(v->title))) v->title[strlen(v->title) - 1] = 0;
 }
@@ -76,6 +95,8 @@ void terminal_free(Tab *t) {
     if (!v) return;
     if (v->watch) tests_finished(NULL, v->watch, -1, S("")); // closed before it ended
     pty_free(v->pty);
+    serial_close(v->serial);
+    free(v->after);
     term_free(v->term);
     free(v->hits);
     array_free(&v->pending);
@@ -95,10 +116,9 @@ static const char *shell_path(void) {
     return shell && *shell == '/' ? shell : "/bin/sh";
 }
 
-static Tab *start(App *app, const char *label, char *const argv[], const char *cwd,
-                  char *const env[]) {
-    const char *name = strrchr(argv[0], '/');
-    OpenDoc *od = app_add_virtual(app, doc_new(1), label ? label : name ? name + 1 : argv[0]);
+// A tab in the dock with a screen, and nothing writing to it yet.
+static Tab *new_view(App *app, const char *title, const char *label, const char *cwd) {
+    OpenDoc *od = app_add_virtual(app, doc_new(1), title);
     Tab *t = app_dock_tab(app, od);
     t->kind = TAB_TERMINAL;
     TermView *v = calloc(1, sizeof *v);
@@ -110,6 +130,14 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
     snprintf(v->cwd, sizeof v->cwd, "%s", cwd ? cwd : "");
     v->term = term_new(v->cols, v->rows, app->settings.terminal_scrollback,
                        (TermCallbacks){.user = v, .write = on_write, .title = on_title});
+    return t;
+}
+
+static Tab *start(App *app, const char *label, char *const argv[], const char *cwd,
+                  char *const env[]) {
+    const char *name = strrchr(argv[0], '/');
+    Tab *t = new_view(app, label ? label : name ? name + 1 : argv[0], label, cwd);
+    TermView *v = t->term;
     v->pty = pty_start(argv, cwd, env, v->cols, v->rows, wake, app);
     if (v->pty) os_child_named(pty_pid(v->pty), label ? label : "Terminal");
     if (!v->pty) {
@@ -134,6 +162,180 @@ static Tab *new_shell(App *app, const char *cwd) {
     scratch_end(scratch);
     char *argv[] = {(char *)shell_path(), "-l", NULL};
     return start(app, NULL, argv, cwd, NULL);
+}
+
+// --- serial monitors --------------------------------------------------------------------
+
+// What the board sent, with a line feed alone made the end of a line: firmware often prints
+// "\n" and nothing else, which a terminal would show as a staircase.
+static void monitor_feed(TermView *v, const u8 *data, usize len) {
+    for (usize i = 0; i < len; i++) {
+        if (data[i] == '\n' && !v->after_cr) array_push(&v->pending, (u8)'\r');
+        array_push(&v->pending, data[i]);
+        v->after_cr = data[i] == '\r';
+        v->mid_line = data[i] != '\n';
+    }
+}
+
+// A line of the monitor's own, dimmed, apart from what the board prints.
+static void monitor_say(TermView *v, const char *fmt, ...) WYE_PRINTF(2, 3);
+static void monitor_say(TermView *v, const char *fmt, ...) {
+    char text[sizeof v->said];
+    va_list args;
+    va_start(args, fmt);
+    vsnprintf(text, sizeof text, fmt, args);
+    va_end(args);
+    while (*text && !utf8_valid(str_from_cstr(text))) text[strlen(text) - 1] = 0;
+    if (!strcmp(text, v->said)) return;
+    snprintf(v->said, sizeof v->said, "%s", text);
+    char line[sizeof text + 32];
+    int n =
+        snprintf(line, sizeof line, "%s\x1b[2m[%s]\x1b[0m\r\n", v->mid_line ? "\r\n" : "", text);
+    array_append(&v->pending, (const u8 *)line, (usize)n);
+    v->mid_line = v->after_cr = false;
+}
+
+static void monitor_release(TermView *v) {
+    serial_close(v->serial);
+    v->serial = NULL;
+}
+
+// Opens the port when it is there. Until it is, the monitor says once what it waits for.
+static void monitor_connect(App *app, TermView *v) {
+    SerialPort *ports = malloc(SERIAL_MAX_PORTS * sizeof *ports);
+    ASSERT(ports);
+    u32 count = serial_list(device_ports_dir(), ports, SERIAL_MAX_PORTS);
+    int at = device_pick_port(ports, count, v->port);
+    if (at >= 0) {
+        v->serial = serial_open(ports[at].path, v->baud, wake, app);
+        if (v->serial) {
+            snprintf(v->port_name, sizeof v->port_name, "%s", ports[at].name);
+            monitor_say(v, "%s at %u baud", v->port_name, v->baud);
+            snprintf(v->title, sizeof v->title, "Serial %.50s", v->port_name);
+        } else {
+            monitor_say(v, "cannot open %s: %s", ports[at].name, strerror(errno));
+        }
+    } else if (at == -2) {
+        monitor_say(v, "several serial ports%s%s: choose one with Run > Serial Monitor",
+                    v->port[0] ? " match " : "", v->port);
+    } else if (v->port[0]) {
+        monitor_say(v, "waiting for a serial port named %s", v->port);
+    } else {
+        monitor_say(v, "waiting for a board on a USB serial port");
+    }
+    free(ports);
+}
+
+static void monitor_tick(App *app, TermView *v) {
+    if (v->serial) {
+        ByteBuf raw = {0};
+        bool open = serial_read(v->serial, &raw);
+        monitor_feed(v, raw.items, raw.len);
+        array_free(&raw);
+        if (open) return;
+        // Unplugged, or restarting: the same monitor shows it again when it is back.
+        monitor_release(v);
+        monitor_say(v, "%s is gone: waiting for it", v->port_name);
+        snprintf(v->title, sizeof v->title, "Serial (waiting)");
+        v->retry_ns = app->now_ns + MONITOR_RETRY_NS;
+    } else if (!v->on_hold && app->now_ns >= v->retry_ns) {
+        monitor_connect(app, v);
+        v->retry_ns = app->now_ns + MONITOR_RETRY_NS;
+    }
+}
+
+Tab *terminal_monitor(App *app, const char *port, u32 baud) {
+    Pane *d = app->dock;
+    if (!baud) baud = app->settings.serial_baud;
+    for (usize i = 0; i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (!v || !v->monitor || strcmp(v->port, port) != 0) continue;
+        // The one there is, at the speed now asked for.
+        if (v->baud != baud) {
+            v->baud = baud;
+            monitor_release(v);
+            v->retry_ns = 0;
+        }
+        app->dock_visible = true;
+        app_activate(app, d, (u32)i);
+        app->focus = FOCUS_EDITOR;
+        app->dirty = true;
+        return d->tabs.items[i];
+    }
+    Tab *t = new_view(app, "Serial (waiting)", NULL, NULL);
+    TermView *v = t->term;
+    v->monitor = true;
+    v->enter = app->settings.serial_enter;
+    v->baud = baud;
+    snprintf(v->port, sizeof v->port, "%s", port);
+    snprintf(v->title, sizeof v->title, "Serial (waiting)");
+    app->focus = FOCUS_EDITOR;
+    app->dirty = true;
+    return t;
+}
+
+void terminal_monitors_hold(App *app, bool hold) {
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (!v || !v->monitor || v->on_hold == hold) continue;
+        v->on_hold = hold;
+        v->retry_ns = 0;
+        if (hold && v->serial) {
+            monitor_release(v);
+            monitor_say(v, "%s is left to the flash", v->port_name);
+            snprintf(v->title, sizeof v->title, "Serial (waiting)");
+        }
+    }
+    app->dirty = true;
+}
+
+bool terminal_monitor_waiting(App *app) {
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (v && v->monitor && !v->serial && !v->on_hold) return true;
+    }
+    return false;
+}
+
+Str terminal_monitor_state(App *app, Arena *arena) {
+    Str out = S("");
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (!v || !v->monitor) continue;
+        out = str_fmt(arena, "%.*smonitor: %s %s %u\n", STR_ARG(out),
+                      v->serial    ? "open"
+                      : v->on_hold ? "held"
+                                   : "waiting",
+                      v->serial    ? v->port_name
+                      : v->port[0] ? v->port
+                                   : "-",
+                      v->baud);
+    }
+    return out;
+}
+
+void terminal_note(App *app, const char *label, const char *text) {
+    Pane *d = app->dock;
+    TermView *v = NULL;
+    for (usize i = 0; d && i < d->tabs.len && !v; i++) {
+        TermView *at = d->tabs.items[i]->term;
+        if (at && !at->monitor && at->label && !strcmp(at->label, label)) v = at;
+    }
+    bool fresh = !v;
+    if (fresh) {
+        // No task ran under this name: a tab that holds only these lines.
+        v = new_view(app, label, label, NULL)->term;
+        v->ended = true;
+        app->focus = FOCUS_EDITOR;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str line = str_fmt(scratch.arena, "%s\x1b[2m[%s]\x1b[0m", fresh ? "" : "\r\n", text);
+    term_feed(v->term, (const u8 *)line.ptr, line.len);
+    scratch_end(scratch);
+    app->dirty = true;
 }
 
 usize terminal_memory(App *app) {
@@ -259,7 +461,9 @@ void terminal_tick(App *app) {
         Tab *t = d->tabs.items[i];
         TermView *v = t->term;
         if (!v || v->ended) continue;
-        bool open = v->pending.len > v->fed || pty_read(v->pty, &v->pending);
+        if (v->monitor) monitor_tick(app, v);
+        // A monitor is never over: its port goes and comes back.
+        bool open = v->monitor || v->pending.len > v->fed || pty_read(v->pty, &v->pending);
         usize n = MIN(v->pending.len - v->fed, FEED_PER_FRAME);
         if (n) term_feed(v->term, v->pending.items + v->fed, n);
         v->fed += n;
@@ -289,6 +493,10 @@ void terminal_tick(App *app) {
         v->ended = true;
         app->dirty = true;
         int code = pty_exit_code(v->pty);
+        // What the task does next is for a command that worked.
+        DeviceJob *after = code == 0 ? v->after : NULL;
+        if (v->after && !after) free(v->after);
+        v->after = NULL;
         if (!v->label && code == 0) { // "exit" closes the tab, as everywhere
             app_close_tab(app, d, (u32)i, true);
             return;
@@ -306,6 +514,12 @@ void terminal_tick(App *app) {
             ArenaMark scratch = scratch_begin(NULL);
             tests_finished(app, serial, code, terminal_screen_text(t, scratch.arena));
             scratch_end(scratch);
+        }
+        if (after) {
+            // It may open a tab: nothing of this loop is used after it.
+            device_run(app, after);
+            free(after);
+            return;
         }
     }
 }
@@ -621,6 +835,23 @@ void terminal_draw(App *app, Tab *t, bool focused) {
 // --- input --------------------------------------------------------------------------------
 
 static void send(TermView *v, const char *data, usize len) {
+    if (v->monitor && v->serial && len) {
+        // Enter is a carriage return here; a board is sent what the settings say it reads.
+        static const char *const enter[] = {"\r", "\n", "\r\n"};
+        const char *end = enter[v->enter < ARRAY_LEN(enter) ? v->enter : 0];
+        ByteBuf out = {0};
+        for (usize i = 0; i < len; i++) {
+            if (data[i] == '\r')
+                array_append(&out, (const u8 *)end, strlen(end));
+            else
+                array_push(&out, (u8)data[i]);
+        }
+        v->scroll = 0;
+        v->has_selection = false;
+        serial_write(v->serial, out.items, out.len);
+        array_free(&out);
+        return;
+    }
     if (!v->pty || v->ended || !len) return;
     v->scroll = 0;
     v->has_selection = false;
@@ -825,10 +1056,36 @@ static void run_task(App *app, Str label, int row, bool typed) {
     else if (cwd.ptr[0] != '/')
         cwd = str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(cwd));
     snprintf(app->last_task, sizeof app->last_task, "%.*s", (int)MIN(label.len, 250), label.ptr);
+    // What the task does with a board, after its command or instead of one.
+    DeviceJob *job = NULL;
+    if (task && (task->flash.len || task->monitor)) {
+        job = calloc(1, sizeof *job);
+        ASSERT(job);
+        snprintf(job->label, sizeof job->label, "%.*s", (int)MIN(label.len, 250), label.ptr);
+        Str file = task->flash;
+        if (file.len && file.ptr[0] != '/')
+            file = str_fmt(scratch.arena, "%s/%.*s", app->root, STR_ARG(file));
+        if (file.len >= sizeof job->flash) file.len = 0; // no path is that long
+        snprintf(job->flash, sizeof job->flash, "%.*s", STR_ARG(file));
+        snprintf(job->port, sizeof job->port, "%.*s", STR_ARG(task->flash_port));
+        snprintf(job->volume, sizeof job->volume, "%.*s", STR_ARG(task->flash_volume));
+        job->monitor = task->monitor;
+        snprintf(job->monitor_port, sizeof job->monitor_port, "%.*s", STR_ARG(task->monitor_port));
+        job->monitor_baud = task->monitor_baud;
+    }
     // What is not the name of a task is a command typed there and then.
-    if (label.len)
-        terminal_run(app, str_cstr(scratch.arena, label), task ? task->command : label,
-                     str_cstr(scratch.arena, cwd), task_env(app, scratch.arena, task));
+    if (label.len && (!task || task->command.len)) {
+        Tab *t = terminal_run(app, str_cstr(scratch.arena, label), task ? task->command : label,
+                              str_cstr(scratch.arena, cwd), task_env(app, scratch.arena, task));
+        if (t->term->ended) {
+            free(job); // the command could not even start
+        } else {
+            t->term->after = job;
+        }
+    } else if (job) {
+        device_run(app, job);
+        free(job);
+    }
     tasks_free(&tasks);
     scratch_end(scratch);
 }
@@ -850,7 +1107,14 @@ static void pick_task(App *app) {
         snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(tasks.items[i].label.len, 250),
                  tasks.items[i].label.ptr);
         // The command is shown: a project's tasks are somebody else's code.
-        Str c = tasks.items[i].command;
+        // And what it writes to a board, which is no less theirs.
+        const Task *task = &tasks.items[i];
+        Str c = task->command;
+        if (task->flash.len)
+            c = str_fmt(scratch.arena, "%.*s%sflash %.*s", STR_ARG(c), c.len ? " + " : "",
+                        STR_ARG(task->flash));
+        if (task->monitor)
+            c = str_fmt(scratch.arena, "%.*s%smonitor", STR_ARG(c), c.len ? " + " : "");
         snprintf(item.detail, sizeof item.detail, "%.*s%s", (int)MIN(c.len, 50), c.ptr,
                  c.len > 50 ? "..." : "");
         while (*item.detail && !utf8_valid(str_from_cstr(item.detail)))
@@ -920,11 +1184,12 @@ void act_terminal(App *app, int what, int b) {
         break;
     case TERMINAL_CLEAR:
         if (v) {
-            // The scrollback goes; the shell draws its prompt again.
+            // The scrollback goes.
             term_feed(v->term, (const u8 *)"\x1b[3J\x1b[2J\x1b[H", 11);
             v->scroll = 0;
             v->last_scrollback = 0;
-            if (!term_alt_screen(v->term)) send(v, "\x0c", 1);
+            // A shell is asked to draw its prompt again; a board is asked nothing.
+            if (!v->monitor && !term_alt_screen(v->term)) send(v, "\x0c", 1);
         }
         break;
     case TERMINAL_RENAME:

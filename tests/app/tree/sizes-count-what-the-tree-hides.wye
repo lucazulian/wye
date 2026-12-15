@@ -1,0 +1,15 @@
+# A folder weighs what is in it, also what .gitignore keeps out of the tree.
+project basic
+open a.txt
+---
+action toggle-file-sizes
+expect tree.size 1 12 B 12%
+disk-write sub/ignored.txt 0123456789012345678901234567
+expect tree.rows 5
+expect tree.size 1 40 B 31%
+key cmd-shift-e
+key right
+expect tree.rows 6
+expect tree.row 2 sub/c.txt
+expect tree.size 2 12 B 30%
+quit

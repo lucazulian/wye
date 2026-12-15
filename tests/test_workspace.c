@@ -555,6 +555,46 @@ TEST(config_keystrokes_settings) {
     arena_free(a);
 }
 
+TEST(config_serial_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.serial_baud, 115200);
+    CHECK_EQ(s.serial_enter, SERIAL_ENTER_CR);
+    CHECK(settings_load(&s, S("{\"serial\": {\"baud\": 9600, \"enter\": \"crlf\"}}"), a, &err));
+    CHECK_EQ(s.serial_baud, 9600);
+    CHECK_EQ(s.serial_enter, SERIAL_ENTER_CRLF);
+    CHECK(settings_load(&s, S("{\"serial\": {\"enter\": \"lf\"}}"), a, &err));
+    CHECK_EQ(s.serial_baud, 9600);
+    CHECK_EQ(s.serial_enter, SERIAL_ENTER_LF);
+    // A speed no serial port has, and an end of line nobody knows, change nothing.
+    CHECK(
+        settings_load(&s, S("{\"serial\": {\"baud\": 12345, \"enter\": \"sometimes\"}}"), a, &err));
+    CHECK_EQ(s.serial_baud, 9600);
+    CHECK_EQ(s.serial_enter, SERIAL_ENTER_LF);
+    CHECK(settings_load(&s, S("{\"serial\": {\"baud\": -1}}"), a, &err));
+    CHECK(settings_load(&s, S("{\"serial\": {\"baud\": 99999999999}}"), a, &err));
+    CHECK(settings_load(&s, S("{\"serial\": {\"baud\": \"fast\"}}"), a, &err));
+    CHECK(settings_load(&s, S("{\"serial\": 9600}"), a, &err));
+    CHECK_EQ(s.serial_baud, 9600);
+    // What is written is read back the same.
+    s.serial_baud = 57600;
+    s.serial_enter = SERIAL_ENTER_CRLF;
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    json_begin_object(&w);
+    settings_write(&w, &s);
+    json_end_object(&w);
+    Settings back;
+    settings_default(&back);
+    CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+    CHECK_EQ(back.serial_baud, 57600);
+    CHECK_EQ(back.serial_enter, SERIAL_ENTER_CRLF);
+    array_free(&out);
+    arena_free(a);
+}
+
 // The example lists every key: it must parse, and say what the defaults are.
 TEST(config_settings_example_parses) {
     Arena *a = arena_new(0);
@@ -589,6 +629,7 @@ TEST(config_settings_example_parses) {
     CHECK(s.scrollbar_show == d.scrollbar_show && s.tab_close_position == d.tab_close_position);
     CHECK(s.terminal_cursor == d.terminal_cursor);
     CHECK(s.terminal_scrollback == d.terminal_scrollback);
+    CHECK(s.serial_baud == d.serial_baud && s.serial_enter == d.serial_enter);
     CHECK(s.theme_mode == THEME_MODE_FIXED);
     CHECK_STR(str_from_cstr(settings_theme_name(&s, false)), S("wye-dark"));
     arena_free(a);
@@ -687,6 +728,7 @@ TEST(config_settings_areas) {
     CHECK(s.tab_icons);      // file icons in the tabs too
     CHECK(!s.ui_font[0]);    // the system's interface font
     CHECK(s.tree_auto_fold); // folders with one folder inside share a row
+    CHECK(!s.tree_sizes);    // no sizes beside the tree's entries
     CHECK(s.border_width == 1 && s.inactive_pane_opacity == 1 && s.active_pane_border == 0);
     CHECK(s.current_line_highlight == LINE_HIGHLIGHT_ALL && s.show_wrap_guides);
     CHECK(!s.tab_font.font[0] && s.tab_font.size == 0 && s.wrap_guide_count == 0);
@@ -695,7 +737,8 @@ TEST(config_settings_areas) {
                           "false, \"git_status\": true, \"close_button\": \"always\","
                           " \"indicator\": \"bottom\"},"
                           " \"file_tree\": {\"font_size\": 12, \"indent_size\": 50,"
-                          " \"indent_guides\": false, \"auto_fold_dirs\": false},"
+                          " \"indent_guides\": false, \"auto_fold_dirs\": false,"
+                          " \"sizes\": true},"
                           " \"status_bar\": {\"show\": false, \"font\": \"Menlo\"},"
                           " \"terminal\": {\"font\": \"Iosevka\", \"font_size\": 2,"
                           " \"line_height\": 1.2},"
@@ -710,7 +753,7 @@ TEST(config_settings_areas) {
     CHECK(!s.tab_icons && s.tab_git_status);
     CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_indicator == TAB_INDICATOR_BOTTOM);
     CHECK(s.tree_font.size == 12 && s.tree_indent == 40 && !s.tree_indent_guides);
-    CHECK(!s.tree_auto_fold);
+    CHECK(!s.tree_auto_fold && s.tree_sizes);
     CHECK(!s.show_status_bar);
     CHECK_STR(str_from_cstr(s.status_font.font), S("Menlo"));
     CHECK_STR(str_from_cstr(s.terminal_font.font), S("Iosevka"));

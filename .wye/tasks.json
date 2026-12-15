@@ -2,5 +2,20 @@
     { "label": "build", "command": "make" },
     { "label": "test", "command": "make test" },
     { "label": "release", "command": "make release" },
-    { "label": "app", "command": "make app" }
+    { "label": "app", "command": "make app" },
+    // The example for the Raspberry Pi Pico (documentation/embedded.md), from here: its own
+    // tasks, run in its folder. A "flash" is a path in this project, not in "cwd".
+    {
+        "label": "pico: sdk",
+        "cwd": "documentation/examples/rp2040-blink",
+        "command": "test -d sdk || (git clone --depth 1 --branch 2.3.1 https://github.com/raspberrypi/pico-sdk sdk && git -C sdk submodule update --init --depth 1 lib/tinyusb)"
+    },
+    {
+        "label": "pico: deploy",
+        "cwd": "documentation/examples/rp2040-blink",
+        "command": "test -f \"$PICO_SDK_PATH/pico_sdk_init.cmake\" || export PICO_SDK_PATH=\"$PWD/sdk\"; command -v arm-none-eabi-gcc >/dev/null || PATH=\"$PATH:$(ls -d /Applications/ArmGNUToolchain/*/arm-none-eabi/bin 2>/dev/null | tail -1)\"; cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build",
+        "flash": "documentation/examples/rp2040-blink/build/blink.uf2",
+        "monitor": true
+    },
+    { "label": "pico: monitor", "monitor": true }
 ]

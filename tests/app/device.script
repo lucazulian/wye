@@ -1,0 +1,35 @@
+# A board on USB: the serial monitor, and a task that builds, flashes and shows the monitor.
+# Run with `make smoke-device`; @DIR@ is the folder of the run. The board is
+# tests/fake_board.c: a pseudo-terminal for its serial port, a folder for its bootloader drive.
+wait 600
+# with one board there is nothing to choose: the monitor opens on it
+menu Run > Serial Monitor…
+wait-for boot 1
+expect-match device monitor: open cu.usbmodem-fake 115200
+# what is typed goes to the board; Enter is a carriage return
+text hello\n
+wait-for echo: hello (cr)
+# the board printed a line feed alone: the monitor still starts each line at the left
+shot @DIR@/monitor.bmp
+# the task: its command, then the flash, then the monitor again
+key alt-shift-t
+wait 300
+text deploy
+wait 200
+key enter
+# the monitor let go of the port, the board restarted into its bootloader, took the file,
+# and started again: the same monitor shows it
+wait-for boot 2 after 2 blocks
+expect-match device flash: done: flashed firmware.uf2 to FAKE-BOARD: 1 KB, for RP2040
+expect-match device monitor: open cu.usbmodem-fake 115200
+text again\n
+wait-for echo: again (cr)
+dump @DIR@/state.txt
+# a file that is not firmware is refused, and nothing is sent to the board
+menu Run > Flash Firmware…
+wait 300
+text README.md
+key enter
+wait 500
+expect-match device flash: failed: README.md is not a UF2 file
+quit

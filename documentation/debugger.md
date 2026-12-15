@@ -4,6 +4,10 @@ Wye debugs programs through the Debug Adapter Protocol. It starts a
 debug adapter such as `lldb-dap`, `gdb` or `debugpy`, and gives you breakpoints, stepping, the
 call stack, variables, watches and a console. What to run is described in a `debug.json` file.
 
+A program on a microcontroller, behind a debug probe or in an emulator, is debugged with Wye's
+own `gdb-mi` adapter, which also shows the processor's registers and the chip's peripherals:
+see [Boards and microcontrollers](embedded.md).
+
 ## Getting started
 
 1. Choose Run > Edit Debug Configurations. Wye creates `.wye/debug.json` in the project, with a
@@ -80,7 +84,9 @@ F5 (or Run > Start Debugging) reads the configurations again, then:
   with several, F5 asks, with the one used last at the top;
 - a single configuration of your own (from your configuration folder) starts at once;
 - a project's configuration is a command line written by somebody else: Wye shows it in the
-  list, with its adapter and program, and runs it only when you choose it there.
+  list, with its adapter and program, and runs it only when you choose it there. A
+  configuration that starts a gdb server shows the server's command line instead of the
+  program; one that only connects shows where, after the program.
 
 Restart Debugging never asks: it starts the last configuration again.
 
@@ -145,6 +151,7 @@ allowed. Up to 256 configurations are read; a file over 4 MB is ignored.
         // Which adapter runs it. "type" is accepted too. Default: "lldb-dap".
         //   "lldb-dap" or "lldb"     lldb-dap, for C, C++, Rust, Zig...
         //   "gdb"                    gdb --interpreter=dap
+        //   "gdb-mi"                 gdb through a gdb server, for boards: see embedded.md
         //   "debugpy" or "python"    python3 -m debugpy.adapter
         //   any other name           needs "command"
         "adapter": "lldb-dap",
@@ -201,6 +208,7 @@ Details:
 | `lldb-dap` | `lldb-dap` in `PATH`. On macOS also Xcode (`/Applications/Xcode.app`), the Command Line Tools, and `xcrun lldb-dap`. Then `lldb-vscode`, its name before LLVM 18 |
 | `gdb` | `gdb` in `PATH`, run as `gdb --interpreter=dap` |
 | `debugpy` | `python3` in `PATH`, run as `python3 -m debugpy.adapter`; debugpy must be installed for that Python |
+| `gdb-mi` | `wye-gdb` beside Wye's own executable, else Wye itself as `wye gdb-adapter`. The gdb it drives is named by the configuration's `gdb` |
 
 `PATH` here includes `/opt/homebrew/bin`, `/usr/local/bin` and the usual folders below your home
 folder (see [terminal-and-tasks.md](terminal-and-tasks.md)). When the adapter is missing, the
@@ -235,7 +243,7 @@ The debugger has no keys in `settings.json`. Its panel can be moved with `panel_
 ## Limits
 
 - Tried with `lldb-dap` only. `gdb` and `debugpy` are started the documented way but have not
-  been tried.
+  been tried. `gdb-mi` has its own state in [Boards and microcontrollers](embedded.md).
 - No conditional breakpoints, hit counts, logpoints, function or data breakpoints. Exceptions
   stop where the adapter's defaults say.
 - Variables cannot be changed from the panel. With `lldb-dap` the console can (`expr x = 5`);

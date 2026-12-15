@@ -1,0 +1,29 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- A made-up chip for tests/fake_gdb.c: one peripheral at 0x40000000. -->
+<device schemaVersion="1.1">
+  <name>FAKE</name>
+  <size>32</size>
+  <access>read-write</access>
+  <peripherals>
+    <peripheral>
+      <name>TIMER</name>
+      <baseAddress>0x40000000</baseAddress>
+      <registers>
+        <register>
+          <name>CTRL</name>
+          <addressOffset>0</addressOffset>
+          <fields>
+            <field><name>ENABLE</name><bitRange>[0:0]</bitRange></field>
+            <field><name>DIV</name><bitRange>[15:8]</bitRange></field>
+          </fields>
+        </register>
+        <register><name>COUNT</name><addressOffset>4</addressOffset></register>
+        <register>
+          <name>CLEAR</name>
+          <addressOffset>8</addressOffset>
+          <access>write-only</access>
+        </register>
+      </registers>
+    </peripheral>
+  </peripherals>
+</device>

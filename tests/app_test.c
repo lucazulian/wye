@@ -289,12 +289,13 @@ static bool start(AppTest *t) {
     for (char *p = t->work + strlen(g_work_dir) + 1; *p; p++)
         if (*p == '/') *p = '~'; // one folder per test, whatever its area
     remove_tree(t->work);
-    char project[1200], config[1200], output[1200], trash[1200], data[1200];
+    char project[1200], config[1200], output[1200], trash[1200], data[1200], devices[1200];
     snprintf(project, sizeof project, "%s/project", t->work);
     snprintf(config, sizeof config, "%s/config", t->work);
     snprintf(output, sizeof output, "%s/output.txt", t->work);
     snprintf(trash, sizeof trash, "%s/trash", t->work);
     snprintf(data, sizeof data, "%s/data", t->work);
+    snprintf(devices, sizeof devices, "%s/devices", t->work);
     if (!os_make_dir(t->work) || !os_make_dir(config) || !os_make_dir(trash)) {
         fprintf(stderr, "%s: cannot make %s\n", t->name, t->work);
         return false;
@@ -347,6 +348,8 @@ static bool start(AppTest *t) {
         setenv("WYE_CONFIG_DIR", config, 1);
         setenv("WYE_TRASH_DIR", trash, 1);
         setenv("WYE_DATA_DIR", data, 1);
+        // No board of the person's is seen, and none is written to: the folder does not exist.
+        setenv("WYE_DEVICES_DIR", devices, 1);
         setenv("WYE_IGNORE_INSTALLED_SERVERS", "1", 1);
         execl(g_wye, g_wye, "--test", t->file, "--no-lsp", project, (char *)NULL);
         _exit(127);

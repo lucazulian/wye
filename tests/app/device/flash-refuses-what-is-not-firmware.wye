@@ -1,0 +1,11 @@
+# A file that is not UF2 firmware is refused before anything is asked of a board.
+project device
+open main.c
+---
+menu Run > Flash Firmware…
+expect-match picker Flash which UF2 file
+text notes.txt
+key enter
+expect picker closed
+expect-match device flash: failed: notes.txt is not a UF2 file
+quit

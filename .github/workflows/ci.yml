@@ -53,7 +53,7 @@ jobs:
         run: make app-test
         continue-on-error: true
       - name: Scripted application smoke test (needs a window server)
-        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
+        run: make smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
         continue-on-error: true
       - name: Build the application (release)
         run: |
@@ -110,7 +110,7 @@ jobs:
           cmake --build build/fuzz
       - name: Run
         run: |
-          for target in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb; do
+          for target in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd; do
             echo "::group::fuzz_$target"
             mkdir -p corpus/$target
             build/fuzz/fuzz_$target -max_total_time=60 -max_len=4096 -print_final_stats=1 corpus/$target

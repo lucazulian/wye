@@ -1,0 +1,10 @@
+# A task that only opens the monitor needs no command, and its speed is the task's own.
+project device
+open main.c
+---
+key alt-shift-t
+text watch
+key enter
+expect tab Serial (waiting)
+expect-match device monitor: waiting - 9600
+quit

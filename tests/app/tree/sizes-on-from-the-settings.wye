@@ -1,0 +1,13 @@
+# "file_tree": { "sizes": true } shows the sizes from the start, without a word in the status bar.
+project basic
+open a.txt
+settings {"file_tree": {"sizes": true}}
+---
+expect tree.sizes on
+expect tree.size 3 29 B 29%
+expect-not status the project takes 99 B on disk
+# The action hides them until the settings are read again.
+action toggle-file-sizes
+expect tree.sizes off
+expect status file sizes hidden
+quit

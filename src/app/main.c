@@ -27,6 +27,7 @@
 #include "base/arena.h"
 #include "base/regex.h"
 #include "base/utf8.h"
+#include "debug/gdb_adapter.h"
 #include "platform/os.h"
 
 #include <ctype.h>
@@ -1061,9 +1062,10 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line",        "colors", "picker.item",   "picker.sub", "picker.detail", "tree.row",
-        "tree.name",   "folded", "file",          "exists",     "setting",       "binding",
-        "theme.color", "lens",   "conflict.note", "review.row", "git.blame",     "review.thread"};
+        "line",          "colors",     "picker.item", "picker.sub",   "picker.detail",
+        "tree.row",      "tree.size",  "tree.name",   "folded",       "file",
+        "exists",        "setting",    "binding",     "theme.color",  "lens",
+        "conflict.note", "review.row", "git.blame",   "review.thread"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1771,6 +1773,9 @@ static bool parse_args(int argc, char **argv, Options *opt) {
 int main(int argc, char **argv) {
     // wye ctl ...: a client of a running Wye's control socket; nothing else starts.
     if (argc >= 2 && !strcmp(argv[1], "ctl")) return control_main(argc - 2, argv + 2);
+    // wye gdb-adapter: the debug adapter that drives gdb, on stdin and stdout, for where the
+    // editor is installed without wye-gdb beside it.
+    if (argc == 2 && !strcmp(argv[1], "gdb-adapter")) return gdb_adapter_run(0, 1);
     // wye --write-icon PATH SIZE: export the logo as a PNG (used to build Wye.app).
     if (argc == 4 && !strcmp(argv[1], "--write-icon")) {
         int size = CLAMP(atoi(argv[3]), 16, 2048);
@@ -1879,11 +1884,14 @@ int main(int argc, char **argv) {
             u32 idle_ms = app_scrollbar_wait_ms(&app, app.peer.buf ? 100 : 265);
             if (window_wait(
                     app.window, &ev,
-                    containers_wait_ms(
+                    device_wait_ms(
                         &app,
-                        control_wait_ms(
-                            &app, agent_wait_ms(&app, voice_wait_ms(&app, predict_wait_ms(
-                                                                              &app, idle_ms))))))) {
+                        containers_wait_ms(
+                            &app,
+                            control_wait_ms(
+                                &app,
+                                agent_wait_ms(&app, voice_wait_ms(&app, predict_wait_ms(
+                                                                            &app, idle_ms)))))))) {
                 g_between_frames = false;
                 if (!script.test) app.now_ns = os_now_ns();
                 handle_event(&app, &ev);

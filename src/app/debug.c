@@ -471,6 +471,19 @@ static void start(App *app, bool again) {
             Str how = c->command.len ? c->command.items[0] : c->adapter;
             snprintf(item.detail, sizeof item.detail, "%.*s %.*s", (int)MIN(how.len, 20), how.ptr,
                      (int)MIN(program.len, 36), program.ptr);
+            // Where gdb connects, and the server a configuration starts for it: a command
+            // line like the adapter's, to be seen before it is chosen.
+            const JsonValue *server = json_get(c->raw, "server");
+            Str target = json_str(json_get(c->raw, "target"), S(""));
+            Str runs = server && server->type == JSON_ARRAY ? json_str(json_at(server, 0), S(""))
+                                                            : json_str(server, S(""));
+            usize used = strlen(item.detail);
+            if (runs.len)
+                snprintf(item.detail, sizeof item.detail, "%.*s, server: %.*s",
+                         (int)MIN(how.len, 12), how.ptr, (int)MIN(runs.len, 44), runs.ptr);
+            else if (target.len)
+                snprintf(item.detail + used, sizeof item.detail - used, " at %.*s",
+                         (int)MIN(target.len, 40), target.ptr);
             while (*item.label && !utf8_valid(str_from_cstr(item.label)))
                 item.label[strlen(item.label) - 1] = 0;
             while (*item.detail && !utf8_valid(str_from_cstr(item.detail)))
@@ -493,6 +506,9 @@ static void edit_configs(App *app) {
               "//\n"
               "//   adapter   \"lldb-dap\" (C, C++, Rust, Zig...), \"gdb\", \"debugpy\" (Python),\n"
               "//             or any other with \"command\": [\"path/to/adapter\", \"arguments\"]\n"
+              "//             \"gdb-mi\" for a board behind a debug probe or an emulator: gdb\n"
+              "//             connects to \"target\" (\"localhost:3333\"), after starting the gdb\n"
+              "//             server named by \"server\"; see documentation/embedded.md\n"
               "//   request   \"launch\" (the default) or \"attach\" (then give \"pid\")\n"
               "//   program   what to debug; relative paths start at the project's folder,\n"
               "//             and so does \"cwd\"\n"

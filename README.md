@@ -72,14 +72,17 @@ containers are built and tested by machine, some not yet with a real counterpart
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
-- **Project**: file tree (move, copy, duplicate, drag and drop), fuzzy file finder, project
+- **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
+  entry, on request), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown, SVG and PDF previews, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
   against any base with comments, which the agent explains and reviews with you, two arbitrary
-  files compared side by side or in one column, a debugger (Debug Adapter Protocol), PostgreSQL
+  files compared side by side or in one column, a debugger (Debug Adapter Protocol), boards
+  and microcontrollers (a serial monitor, UF2 firmware flashed over USB from a task, debugging
+  through gdb and a probe with registers and peripherals), PostgreSQL
   data sources (a Database panel, table grids whose cells can be changed and submitted, SQL
   consoles, query plans as a tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
@@ -107,6 +110,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Terminal and tasks | [Terminal and tasks](documentation/terminal-and-tasks.md) | done, needs hands-on use |
 | Git | [Git](documentation/git.md) | done; Wye's own commits still to be made with it |
 | Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
+| Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
 | AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
@@ -141,7 +145,8 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, local history, terminal and tasks, git, review, pull requests, debugger, data sources, containers, telemetry,
+servers, local history, terminal and tasks, git, review, pull requests, debugger, boards and
+microcontrollers, data sources, containers, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -181,6 +186,8 @@ make smoke-review    # a branch reviewed: files marked, a comment, the guide, an
 make smoke-compare   # wye --diff on two files: both layouts, an edit saved, the patch copied
 make smoke-share     # two instances editing one file over a socket
 make smoke-debug     # breakpoints, stepping and variables, with a scripted debug adapter
+make smoke-gdb       # a board debugged through a scripted gdb: flash, registers, peripherals
+make smoke-device    # a scripted board on USB: the serial monitor, a task that flashes it
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
 make smoke-remote    # a folder opened over a scripted ssh and in a scripted container
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
@@ -327,7 +334,9 @@ src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git, interactive rebase lists, review state
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
-src/debug      DAP client and launch configurations
+src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
+               its records (gdbmi.c), chip descriptions (svd.c)
+src/device     boards on USB: UF2 firmware files and bootloader drives, the flash
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
                the hosting service's API (pull requests, threads, checks)

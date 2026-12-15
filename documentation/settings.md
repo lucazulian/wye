@@ -238,6 +238,7 @@ is reported in the status bar. File icons keep the size of the text font.
 | `file_tree.indent_size` | 0 to 40 | 0 | Points each level of folders is indented by; 0 is the width of two digits of the tree's font |
 | `file_tree.indent_guides` | `true`, `false` | `true` | The same as `tree_indent_guides`; this one wins when both are present |
 | `file_tree.auto_fold_dirs` | `true`, `false` | `true` | A folder whose only entry is a folder shares its row with it: `src / main`. The row acts on the last folder |
+| `file_tree.sizes` | `true`, `false` | `false` | Each entry of the tree with its size on disk, and a bar for its part of the folder that holds it. View > File Sizes in the Tree turns it on and off until the settings are read again |
 | `status_bar.show` | `true`, `false` | `true` | The same as `show_status_bar`; this one wins when both are present |
 | `status_bar.font` | A family name or a path | `""` | The font of the status bar, which takes the height of this font |
 | `status_bar.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
@@ -246,6 +247,8 @@ is reported in the status bar. File icons keep the size of the text font.
 | `terminal.line_height` | 1.0 to 3.0, or 0 | 0 | Height of a terminal line as a multiple of the size; 0 follows `line_height` |
 | `terminal.cursor_shape` | `"block"`, `"bar"`, `"underline"`, `"hollow"` | `"block"` | The cursor's shape until the program in the terminal asks for one. An unfocused terminal draws an outline |
 | `terminal.max_scroll_history_lines` | 0 to 100000 | 10000 | Lines kept above the screen. Applies to terminals opened after the change |
+| `serial.baud` | A speed serial ports have: 300 to 230400, and higher ones where the system has them | 115200 | Bits per second of a serial monitor that names no speed; see [Boards and microcontrollers](embedded.md). Another value is ignored |
+| `serial.enter` | `"cr"`, `"lf"`, `"crlf"` | `"cr"` | What Enter sends in a serial monitor |
 
 The colors of these parts are in the theme: `tab_bar`, `tab_active_text`, `status_bar`,
 `terminal_background` and the others listed in [Themes](themes.md#all-colors).
@@ -384,6 +387,7 @@ need; you do not have to keep the rest.
         "indent_size": 0,            // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,       // the same as tree_indent_guides; default: true
         "auto_fold_dirs": true,      // folders holding one folder share a row; default: true
+        "sizes": false,              // each entry with its size on disk; default: false
     },
     "status_bar": {
         "show": true,                // the same as show_status_bar; default: true
@@ -396,6 +400,10 @@ need; you do not have to keep the rest.
         "line_height": 0,            // 1.0..3.0, 0 = line_height; default: 0
         "cursor_shape": "block",     // "block", "bar", "underline", "hollow"; default: "block"
         "max_scroll_history_lines": 10000, // 0..100000; default: 10000
+    },
+    "serial": {
+        "baud": 115200,              // a serial monitor's speed; default: 115200
+        "enter": "cr",               // what Enter sends: "cr", "lf", "crlf"; default: "cr"
     },
 
     // --- Keystrokes ---

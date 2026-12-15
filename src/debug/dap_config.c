@@ -96,6 +96,20 @@ char **dap_adapter_command(const DapConfig *config, Arena *arena, Str *error) {
         *error = S("gdb is not installed");
         return NULL;
     }
+    if (str_eq(adapter, S("gdb-mi"))) {
+        // Wye's own adapter (debug/gdb_adapter.h): a program beside the editor, or the
+        // editor itself where it is installed alone.
+        char *self = process_self(arena);
+        char *slash = self ? strrchr(self, '/') : NULL;
+        if (slash) {
+            char *beside =
+                str_cstr(arena, str_fmt(arena, "%.*s/wye-gdb", (int)(slash - self), self));
+            if (os_file_info(beside).exists) return words(arena, beside, 0, 0);
+            if (!strcmp(slash + 1, "wye")) return words(arena, self, "gdb-adapter", 0);
+        }
+        *error = S("wye-gdb, the adapter that drives gdb, is not beside the editor");
+        return NULL;
+    }
     if (str_eq(adapter, S("debugpy")) || str_eq(adapter, S("python"))) {
         if ((program = process_find(arena, "python3")) != NULL)
             return words(arena, program, "-m", "debugpy.adapter");

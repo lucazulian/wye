@@ -12,11 +12,22 @@ typedef struct Task {
     Str cwd;        // empty for the project's folder
     Array(Str) env; // "NAME=value"
     bool project;   // from the project's file rather than the person's own
+    // What follows the command when it ended with 0 (or stands alone, without a command).
+    Str flash;        // a UF2 file to write to the board over USB; empty for none
+    Str flash_port;   // which serial port is the board's; empty for the only one on USB
+    Str flash_volume; // which bootloader drive; empty for the only one
+    bool monitor;     // then show what the board prints, in a serial monitor
+    Str monitor_port; // empty: the flash's port
+    u32 monitor_baud; // 0: the settings' speed
 } Task;
 typedef Array(Task) Tasks;
 
 // Appends the tasks of a file: a list of
 //   { "label": "test", "command": "make", "args": ["test"], "cwd": "", "env": {} }
+// and, for a board on USB,
+//   { "label": "flash", "command": "make firmware", "flash": "build/app.uf2", "monitor": true }
+// where "flash" may be { "file", "port", "volume" } and "monitor" { "port", "baud" }. A task
+// needs a command, a flash or a monitor.
 bool tasks_load(Tasks *tasks, Str json, bool project, Arena *arena, Str *error);
 // The task a label names: the person's own before a project's of the same name. For a label
 // that was typed, not chosen from the list, a project's task is no answer: what was typed is

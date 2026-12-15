@@ -66,12 +66,12 @@ add_library(wye_base STATIC
   src/base/regex.c src/base/fuzzy.c src/base/json.c src/base/sha256.c src/base/secret.c
   src/base/keys.c
   src/base/md5.c src/base/base64.c
-  src/base/png.c src/base/svg.c)
+  src/base/png.c src/base/svg.c src/base/xml.c)
 target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
   src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c
-  src/platform/crash.c src/platform/command.c)
+  src/platform/crash.c src/platform/command.c src/platform/serial.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 # Private: OpenSSL's headers are for tls.c alone; what links wye_os still gets the libraries.
 target_link_libraries(wye_os PRIVATE OpenSSL::SSL OpenSSL::Crypto)
@@ -572,7 +572,7 @@ configure_file(tests/data/quill-night.json ${TEST_EXT_DIR}/themes/night.json COP
 # Headless building blocks of the workspace: .gitignore rules and the
 # terminal core.
 add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
-  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
+  src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
   src/workspace/worktree.c
   src/workspace/local_history.c
@@ -595,10 +595,18 @@ target_link_libraries(wye-host PRIVATE wye_collab)
 add_executable(collab_soak tests/collab_soak.c)
 target_link_libraries(collab_soak PRIVATE wye_collab)
 
-# The debug adapter client.
+# A board on USB: UF2 files, bootloader drives, the flash. Over base and platform only.
+add_library(wye_device STATIC src/device/uf2.c src/device/flash.c)
+target_link_libraries(wye_device PUBLIC wye_os)
+
+# The debug adapter client, and the adapter that drives gdb for targets behind a gdb server.
 add_library(wye_debug STATIC
-  src/debug/dap.c src/debug/dap_config.c)
+  src/debug/dap.c src/debug/dap_config.c
+  src/debug/gdbmi.c src/debug/svd.c src/debug/gdb_adapter.c)
 target_link_libraries(wye_debug PUBLIC wye_language)
+# That adapter as a program of its own, which the editor starts beside itself. Headless.
+add_executable(wye-gdb src/debug/gdb_main.c)
+target_link_libraries(wye-gdb PRIVATE wye_debug)
 
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
@@ -653,7 +661,7 @@ target_link_libraries(wye_pcb PUBLIC wye_base)
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_voice wye_pcb)
+  wye_docker wye_voice wye_pcb wye_device)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -665,9 +673,16 @@ enable_testing()
 add_executable(fake_lsp tests/fake_lsp.c)
 target_link_libraries(fake_lsp PRIVATE wye_language)
 
+# A scripted board on USB: a serial port (a pseudo-terminal) and a bootloader drive (a folder).
+add_executable(fake_board tests/fake_board.c)
+
 # A scripted debug adapter, likewise.
 add_executable(fake_dap tests/fake_dap.c)
 target_link_libraries(fake_dap PRIVATE wye_language)
+
+# A scripted gdb, speaking its machine interface, with a made-up target behind it.
+add_executable(fake_gdb tests/fake_gdb.c)
+target_link_libraries(fake_gdb PRIVATE wye_debug)
 
 # The debugger against a real lldb-dap: make dap.
 add_executable(dap_check tests/dap_check.c)
@@ -734,6 +749,7 @@ add_executable(wye_tests
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
+  tests/test_device.c tests/test_gdb.c tests/test_svd.c tests/test_disk_usage.c
   tests/test_net.c
   tests/test_ai.c tests/test_threads.c tests/test_proposal.c
   tests/test_ext.c tests/test_registry.c
@@ -756,6 +772,9 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_INJECT_DIR="${CMAKE_BINARY_DIR}/test-grammars-inject"
   WYE_FAKE_LSP="$<TARGET_FILE:fake_lsp>"
   WYE_FAKE_DAP="$<TARGET_FILE:fake_dap>"
+  WYE_FAKE_BOARD="$<TARGET_FILE:fake_board>"
+  WYE_FAKE_GDB="$<TARGET_FILE:fake_gdb>"
+  WYE_GDB_BIN="$<TARGET_FILE:wye-gdb>"
   WYE_FAKE_MODEL="$<TARGET_FILE:fake_model>"
   WYE_FAKE_MCP="$<TARGET_FILE:fake_mcp>"
   WYE_FAKE_ACP="$<TARGET_FILE:fake_acp>"
@@ -768,7 +787,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
-add_dependencies(wye_tests fake_dap)
+add_dependencies(wye_tests fake_dap fake_board fake_gdb wye-gdb)
 add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
 add_dependencies(wye_tests fake_remote fake_github wye-host)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
@@ -786,7 +805,7 @@ endif()
 # libFuzzer binaries; otherwise fuzz/fuzz_main.c drives them with random input.
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
-        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb)
+        dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -907,7 +926,7 @@ if(WYE_BUILD_APP)
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
-                 src/app/debug.c
+                 src/app/debug.c src/app/device.c
                  src/app/collab.c
                  src/app/agent.c
                  src/app/control.c ${CMAKE_BINARY_DIR}/embedded_skill.c
