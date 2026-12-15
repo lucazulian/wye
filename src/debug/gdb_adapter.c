@@ -16,13 +16,13 @@
 #include <string.h>
 #include <unistd.h>
 
-#define MAX_INPUT MB(16)    // of the client, not yet a whole message
-#define MAX_LINE MB(8)      // of gdb
-#define MAX_FRAMES 200      // of one stack
-#define MAX_FRAME_IDS 20000 // handed out between two stops
-#define MAX_REFS 100000     // things that can be opened, between two stops
-#define MAX_CHILDREN 2000   // asked of gdb under one variable
-#define MAX_BREAKS 1024     // in one file
+#define MAX_CLIENT_INPUT MB(16) // of the client, not yet a whole message
+#define MAX_LINE MB(8)          // of gdb
+#define MAX_FRAMES 200          // of one stack
+#define MAX_FRAME_IDS 20000     // handed out between two stops
+#define MAX_REFS 100000         // things that can be opened, between two stops
+#define MAX_CHILDREN 2000       // asked of gdb under one variable
+#define MAX_BREAKS 1024         // in one file
 #define MAX_ALL_BREAKS 8192
 #define MAX_THREADS 1024
 #define MAX_TEXT 4096       // of a name or a value
@@ -508,6 +508,9 @@ static void on_gdb_line(Adapter *a, Str line) {
             *a->wait.out = (MiRecord){.token = a->wait.token, .klass = S("error")};
             a->wait.out->results.type = MI_TUPLE;
         }
+        // The program runs from this answer on, not from the "*running" that follows it: a
+        // pause asked in between is for a program that runs.
+        if (str_eq(a->wait.out->klass, S("running"))) a->running = true;
         a->wait.done = true;
         return;
     }
@@ -1727,7 +1730,7 @@ int gdb_adapter_run(int in_fd, int out_fd) {
     while (!a->quit) {
         Str body;
         int got = rpc_next(&a->in, &a->in_pos, &body);
-        if (got < 0 || (got == 0 && a->in.len - a->in_pos > MAX_INPUT)) {
+        if (got < 0 || (got == 0 && a->in.len - a->in_pos > MAX_CLIENT_INPUT)) {
             a->broken = true;
             break;
         }

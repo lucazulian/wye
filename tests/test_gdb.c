@@ -638,6 +638,28 @@ TEST(gdb_adapter_sets_a_breakpoint_while_the_program_runs) {
     breakpoint_while_running("");
 }
 
+// gdb answers a continue before it reports the program as running: a pause asked in between
+// is not lost.
+TEST(gdb_adapter_pauses_a_program_it_has_just_set_going) {
+    Fixture *f = setup("late");
+    DapSession *s = f->s;
+    start(f, USUAL);
+    WAIT_FOR(f, dap_state(s) == DAP_RUNNING && told(f, "-exec-continue"));
+    dap_pause(s);
+    WAIT_FOR(f, dap_state(s) == DAP_STOPPED);
+    CHECK_STR(str_from_cstr(dap_status(s)), S("stopped: pause"));
+    CHECK(told(f, "-exec-interrupt"));
+    // And once more, from a stop.
+    dap_continue(s);
+    WAIT_FOR(f, dap_state(s) == DAP_RUNNING);
+    dap_pause(s);
+    WAIT_FOR(f, dap_state(s) == DAP_STOPPED);
+    CHECK_STR(str_from_cstr(dap_status(s)), S("stopped: pause"));
+    dap_stop(s);
+    WAIT_FOR(f, dap_state(s) == DAP_OFF);
+    teardown(f);
+}
+
 TEST(gdb_adapter_interrupts_a_gdb_that_cannot_listen) {
     breakpoint_while_running("sync");
 }

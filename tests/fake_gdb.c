@@ -15,6 +15,7 @@
 //   sync       no command is read while the program runs; only Ctrl-C (SIGINT) stops it
 //   exits      the program ends with code 3 instead of going from line 10 back to 6
 //   dies       gdb ends in the middle of writing the program to the target
+//   late       "*running" comes a while after the "^running" that answers a continue
 #include "base/array.h"
 #include "debug/gdbmi.h"
 
@@ -40,7 +41,7 @@ typedef struct Break {
 static char g_cwd[1024];
 static FILE *g_log;
 static int g_refuse;
-static bool g_sync, g_exits, g_dies;
+static bool g_sync, g_exits, g_dies, g_late;
 static bool g_connected, g_running, g_has_program;
 static int g_line = 1;
 static Break g_breaks[MAX_BREAKS];
@@ -131,6 +132,7 @@ static void break_remove(int number) {
 // The program goes on from where it stands, to the next breakpoint, or for good.
 static void resume(const char *token) {
     say("%s^running", token);
+    if (g_late) usleep(300000);
     say("*running,thread-id=\"all\"");
     prompt();
     g_running = true;
@@ -531,6 +533,7 @@ static void read_mode(void) {
         if (!strcmp(word, "sync")) g_sync = true;
         if (!strcmp(word, "exits")) g_exits = true;
         if (!strcmp(word, "dies")) g_dies = true;
+        if (!strcmp(word, "late")) g_late = true;
     }
     fclose(f);
 }

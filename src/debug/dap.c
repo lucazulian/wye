@@ -12,7 +12,7 @@
 #include <stdlib.h>
 
 #define MAX_PENDING 4096
-#define MAX_INPUT MB(32)                 // one message of the adapter
+#define MAX_ADAPTER_INPUT MB(32)         // one message of the adapter
 #define MAX_BAD_MESSAGES 16              // framed, but not JSON
 #define MAX_EXPANDED 256                 // rows of the tree remembered as open
 #define MAX_PATH_TEXT 1024               // of such a row
@@ -1181,7 +1181,7 @@ bool dap_poll(DapSession *s) {
             Str body;
             int got = rpc_next(&s->in, &s->in_pos, &body);
             if (got < 0) wrong = "the debug adapter sent something that is not its protocol";
-            if (got == 0 && s->in.len - s->in_pos > MAX_INPUT)
+            if (got == 0 && s->in.len - s->in_pos > MAX_ADAPTER_INPUT)
                 wrong = "the debug adapter sent a message too large to read";
             if (got <= 0) break;
             Arena *arena = arena_new(0);
