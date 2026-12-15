@@ -8,7 +8,7 @@ version: the commands, the layout, the rules and the recipes.
 
 A code editor written from scratch in C11, with real-time collaboration designed in from the
 first line: the text buffer is a CRDT, positions are anchors, every edit is a serializable
-operation. One executable (`wye`), plus two headless ones (`wye-relay`, `wye-host`).
+operation. One executable (`wye`), plus three headless ones (`wye-relay`, `wye-host`, `wye-gdb`).
 
 - [documentation/](documentation/README.md) has one page per feature: what it does, its keys,
   menus and settings, and under "Limits" what it does not do. Read the page of the area you are
@@ -62,6 +62,8 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-review` | A branch reviewed against `main`: files marked, a comment, the guide, an edit |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` |
+| `make smoke-gdb` | A board debugged through gdb: the gdb server started, the program written, a breakpoint, registers, peripherals, a pause, against `tests/fake_gdb.c` behind the real `wye-gdb` |
+| `make smoke-device` | A board on USB: the serial monitor and a task that flashes a UF2 file and reopens the monitor, against `tests/fake_board.c` |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times |
 | `make smoke-remote` | Open Remote Project over a scripted ssh and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` |
@@ -127,6 +129,9 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/voice` or `src/app/voice.c`: `make smoke-voice` and `fuzz_voice`.
    For `src/pcb` or `src/app/pcb_view.c`: `build/sanopt/fuzz_pcb --seconds 60` and
    `make app-test TESTS=pcb/`.
+   For `src/device`, `src/platform/serial.c` or `src/app/device.c`: `make smoke-device` and
+   `fuzz_uf2`. For the gdb adapter, `src/debug/gdbmi.c` or `svd.c`: `make smoke-gdb`,
+   `fuzz_gdbmi` and `fuzz_svd`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
 9. Property tests and a mutation run for the code you changed (see "Every feature is covered"
    under Tests): `build/debug/wye_tests _prop_` for its properties, and
@@ -141,8 +146,9 @@ is no display is a fact to state, not to hide.
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
-               fuzzy matching, JSON, SHA-256, PNG, SVG
-src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c (headless),
+               fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c)
+src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c, serial.c
+               (serial ports) (headless),
                command.c (an agent's command, in the sandbox: sandbox-exec, Landlock)
                tls.c: the only file that includes OpenSSL
                window_sdl.c: the only file that includes SDL
@@ -156,9 +162,13 @@ src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
                tasks, git, a git worktree per agent thread (worktree.c), the list of an
-               interactive rebase (rebase.c), what a review keeps (review.c)
+               interactive rebase (rebase.c), what a review keeps (review.c), what the
+               folders of a project weigh on disk (disk_usage.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
-src/debug      DAP client and launch configurations
+src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
+               that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)
+               and chip descriptions, CMSIS-SVD (svd.c)
+src/device     boards on USB: UF2 files and bootloader drives (uf2.c), the flash (flash.c)
 src/collab     share.c (one buffer over a socket), net, crypto, relay, session, hosting;
                relay_main.c -> wye-relay, host_main.c -> wye-host,
                remote.c: remote projects over ssh and docker exec
@@ -213,6 +223,7 @@ wye_net + wye_language + wye_workspace <- wye_ai
 wye_ai <- wye_predict <- wye_voice (which reuses predict_fetch for its downloads)
 wye_net <- wye_docker
 wye_base <- wye_pcb
+wye_os <- wye_device
 wye_language <- wye_debug
 wye_os <- wye_db
 wye_os + SDL3 <- wye_window        wye_base + FreeType/HarfBuzz/Metal or GL <- wye_gfx
@@ -220,7 +231,7 @@ everything <- wye (src/app)
 ```
 
 Everything except `wye_window`, `wye_gfx` and `src/app` is headless and must stay so: it is
-what the tests, the fuzzers, `wye-relay` and `wye-host` link. Never include `gfx/`, `platform/window.h`
+what the tests, the fuzzers, `wye-relay`, `wye-host` and `wye-gdb` link. Never include `gfx/`, `platform/window.h`
 or `app/` from a headless module. If a feature needs both, the logic goes in the headless
 module with tests, and only what is drawn goes in `src/app`.
 
@@ -336,8 +347,9 @@ TEST(rope_insert_at_end) {
 - One runner, `wye_tests`, capped at 2048 tests (`g_tests` in `tests/test_main.c`).
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
-  (`fake_lsp`, `fake_dap`, `fake_model`, `fake_mcp`, `fake_acp`, `fake_pg`, `fake_docker`,
-  `fake_whisper`, `fake_remote`, `fake_github`), which run as real child processes; their paths reach the tests as compile
+  (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_acp`,
+  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`), which run as real
+  child processes; their paths reach the tests as compile
   definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
 - **A bug fixed is a test added**, written first and seen to fail.
@@ -429,7 +441,8 @@ window on a project you then drive, other than a throwaway one.
 
 Environment: `WYE_CONFIG_DIR` (else `$XDG_CONFIG_HOME/wye`, else `~/.config/wye`),
 `WYE_DATA_DIR`, `WYE_TRASH_DIR`, `WYE_IGNORE_INSTALLED_SERVERS`, `WYE_COLLAB_INVITE_FILE`,
-`WYE_RELAY_PASSWORD`, `DOCKER_HOST`, `DOCKER_CONFIG` and `DOCKER_CONTEXT` (the Containers tab),
+`WYE_RELAY_PASSWORD`, `WYE_DEVICES_DIR` (a folder that stands for the system's serial ports and
+bootloader drives), `DOCKER_HOST`, `DOCKER_CONFIG` and `DOCKER_CONTEXT` (the Containers tab),
 the AI key named by `ai.api_key_env` (default `ANTHROPIC_API_KEY`), the variables data sources
 name as `"password": "$NAME"`, the transcription key named by
 `voice.api_key_env`, and `PGPASSFILE`. A run with voice input also sets

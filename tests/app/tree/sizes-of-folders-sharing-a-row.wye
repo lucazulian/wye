@@ -1,0 +1,16 @@
+# Folders that share a row weigh what the first of them does, as a part of what holds it.
+project folders
+---
+action toggle-file-sizes
+expect status the project takes 54 B on disk
+expect tree.name 1 app
+expect tree.size 1 42 B 78%
+expect tree.name 2 docs / guide
+expect tree.size 2 8 B 15%
+expect tree.size 3 4 B 7%
+key cmd-shift-e
+key right
+expect tree.name 2 lib / core
+expect tree.size 2 33 B 79%
+expect tree.size 3 9 B 21%
+quit

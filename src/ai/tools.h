@@ -65,7 +65,7 @@ typedef struct ToolEnv {
     u32 git_open_files; // the last of git_open that are single files (CommandSpec.reopened_files)
     const char *git_sealed[COMMAND_SEALED_MAX];
     u32 git_sealed_count;
-    bool rules;      // the project's rules file (ai/rules.h) goes into the system prompt
+    bool rules; // the project's rules file (ai/rules.h) goes into the system prompt
 } ToolEnv;
 
 // Every tool, as they are described to a model.

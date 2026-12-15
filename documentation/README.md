@@ -51,6 +51,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Pull requests](hosting.md) | GitHub pull requests in the review, through `gh`: discussion, changes and commits, viewed files, threads, submitting a review, checks and their logs |
 | [Compare](compare.md) | Two files, or a file and its saved version, the clipboard or a revision, as a diff: unified or split |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
+| [Boards and microcontrollers](embedded.md) | The serial monitor, flashing a UF2 file over USB, debugging through gdb and a probe, registers and peripherals; an example for the Raspberry Pi Pico |
 | [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console, query plans |
 | [HTTP client](http-client.md) | Request files (`.http`, `.rest`): sending requests, variables, environments, the answer |
 | [Containers](containers.md) | Docker containers as a graph by Compose project: state, links, stats, logs, actions |

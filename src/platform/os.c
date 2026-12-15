@@ -313,6 +313,23 @@ u32 os_font_dirs(char dirs[OS_FONT_DIRS][512]) {
     return n;
 }
 
+u32 os_volume_dirs(char dirs[OS_VOLUME_DIRS][512]) {
+    u32 n = 0;
+#ifdef __APPLE__
+    snprintf(dirs[n++], sizeof dirs[0], "/Volumes");
+#else
+    // Where udisks mounts for the person logged in, now and before; then by hand.
+    const char *user = getenv("USER");
+    if (user && *user && !strchr(user, '/')) {
+        snprintf(dirs[n++], sizeof dirs[0], "/run/media/%s", user);
+        snprintf(dirs[n++], sizeof dirs[0], "/media/%s", user);
+    }
+    snprintf(dirs[n++], sizeof dirs[0], "/media");
+    snprintf(dirs[n++], sizeof dirs[0], "/mnt");
+#endif
+    return n;
+}
+
 bool os_temp_file(char *path) {
     int fd = mkstemp(path);
     if (fd >= 0) close(fd);

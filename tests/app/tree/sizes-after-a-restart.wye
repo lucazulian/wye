@@ -1,0 +1,12 @@
+# Sizes set in the settings are there again after the workspace was shut down and started.
+project basic
+open a.txt
+settings {"file_tree": {"sizes": true}}
+---
+expect tree.size 3 29 B 29%
+disk-write later.txt 0123456789
+restart
+expect tree.sizes on
+expect tree.row 4 b.txt
+expect tree.size 4 25 B 23%
+quit

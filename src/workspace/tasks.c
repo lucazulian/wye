@@ -36,14 +36,35 @@ bool tasks_load(Tasks *tasks, Str json, bool project, Arena *arena, Str *error) 
         Task t = {.command = json_str(json_get(v, "command"), S("")),
                   .cwd = json_str(json_get(v, "cwd"), S("")),
                   .project = project};
-        if (!t.command.len) continue;
-        for (u32 k = 0; args && args->type == JSON_ARRAY && k < args->item_count; k++)
+        const JsonValue *flash = json_get(v, "flash"), *monitor = json_get(v, "monitor");
+        if (flash && flash->type == JSON_STRING) {
+            t.flash = flash->string;
+        } else if (flash && flash->type == JSON_OBJECT) {
+            t.flash = json_str(json_get(flash, "file"), S(""));
+            t.flash_port = json_str(json_get(flash, "port"), S(""));
+            t.flash_volume = json_str(json_get(flash, "volume"), S(""));
+        }
+        if (monitor && monitor->type == JSON_OBJECT) {
+            t.monitor = true;
+            t.monitor_port = json_str(json_get(monitor, "port"), S(""));
+            i64 baud = json_int(json_get(monitor, "baud"), 0);
+            t.monitor_baud = baud > 0 && baud <= 4000000 ? (u32)baud : 0;
+        } else {
+            t.monitor = json_bool(monitor, false);
+        }
+        if (!t.monitor_port.len) t.monitor_port = t.flash_port;
+        if (!t.command.len && !t.flash.len && !t.monitor) continue;
+        for (u32 k = 0; t.command.len && args && args->type == JSON_ARRAY && k < args->item_count;
+             k++)
             t.command = str_fmt(arena, "%.*s %.*s", STR_ARG(t.command),
                                 STR_ARG(tasks_quote(arena, json_str(args->items[k], S("")))));
         for (u32 k = 0; env && env->type == JSON_OBJECT && k < env->member_count; k++)
             array_push(&t.env, str_fmt(arena, "%.*s=%.*s", STR_ARG(env->members[k].key),
                                        STR_ARG(json_str(env->members[k].value, S("")))));
-        t.label = json_str(json_get(v, "label"), t.command);
+        Str fallback = t.command.len ? t.command
+                       : t.flash.len ? str_fmt(arena, "flash %.*s", STR_ARG(t.flash))
+                                     : S("serial monitor");
+        t.label = json_str(json_get(v, "label"), fallback);
         array_push(tasks, t);
     }
     return true;

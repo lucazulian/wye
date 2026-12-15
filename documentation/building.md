@@ -155,6 +155,8 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-review` | A branch reviewed: files marked, a comment, the guide, an edit through it |
 | `make smoke-share` | Two instances editing one file over a Unix socket |
 | `make smoke-debug` | Breakpoints, stepping and variables, against a scripted debug adapter |
+| `make smoke-gdb` | A board debugged through gdb, against a scripted gdb behind the real adapter |
+| `make smoke-device` | A board on USB: the serial monitor and a flash, against a scripted board |
 | `make smoke-remote` | Open Remote Project over a scripted `ssh` and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |

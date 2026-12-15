@@ -1,0 +1,70 @@
+# Debugging a board through gdb: the server started, the program written, a breakpoint,
+# registers and peripherals, a step, the console, a pause, and the end.
+# Run with `make smoke-gdb`; @DIR@ is the folder of the run. gdb is tests/fake_gdb.c, which
+# is also the probe and the board: the "program" is prog.c, ten lines.
+wait 600
+key cmd-p
+text prog.c
+key enter
+wait 500
+key cmd-up
+key down
+key down
+key f9
+# the project's configuration is shown before it runs; Enter chooses it
+key f5
+wait 300
+shot @DIR@/picker.bmp
+key enter
+wait-debug mark: prog.c:3
+wait-debug counter = 3
+debug-state @DIR@/stop1.txt
+# the panel from the keyboard: down to Registers, and open them
+action debugger-panel
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key right
+wait-debug pc = 0x1000000c
+# Peripherals are read only when asked for: the chip's, then one's registers, then the
+# fields of a register
+key down
+key down
+key down
+key down
+key down
+key right
+wait-debug TIMER = 0x40000000
+key down
+key right
+wait-debug CTRL = 0x03020100
+key down
+key right
+wait-debug DIV [15:8] = 0x1
+debug-state @DIR@/stop2.txt
+shot @DIR@/panel.bmp
+wait 50
+# a step; what was open stays open
+key f10
+wait-debug mark: prog.c:4
+wait-debug pc = 0x10000010
+# the console: an expression, then a command of gdb
+action debug-console
+text counter\n
+wait-for 4
+text info line\n
+wait-for Line 4 of "prog.c".
+# nothing ahead to stop at: it runs until it is paused
+key f5
+wait-debug state: running
+action debug-pause
+wait-debug mark: prog.c:10
+debug-state @DIR@/stop3.txt
+key shift-f5
+wait-debug state: ended
+debug-state @DIR@/end.txt
+quit

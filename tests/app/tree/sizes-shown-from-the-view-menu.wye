@@ -1,0 +1,22 @@
+# View > File Sizes in the Tree shows what each entry takes on disk, and its part of its folder.
+project basic
+open a.txt
+---
+expect tree.sizes off
+menu View > File Sizes in the Tree
+expect tree.sizes on
+expect status the project takes 99 B on disk
+expect tree.row 1 sub
+expect tree.size 1 12 B 12%
+expect tree.row 3 a.txt
+expect tree.size 3 29 B 29%
+expect tree.size 4 25 B 25%
+# A file alone in its folder is all of it.
+key cmd-shift-e
+key right
+expect tree.row 2 sub/c.txt
+expect tree.size 2 12 B 100%
+menu View > File Sizes in the Tree
+expect tree.sizes off
+expect status file sizes hidden
+quit

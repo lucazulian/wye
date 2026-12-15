@@ -15,6 +15,11 @@
 #include "ai/rules.h"
 #include "ai/tools.h"
 #include "collab/remote.h"
+#include "base/xml.h"
+#include "debug/gdbmi.h"
+#include "debug/svd.h"
+#include "device/flash.h"
+#include "device/uf2.h"
 #include "db/edit.h"
 #include "db/plan.h"
 #include "db/sql.h"
@@ -23,6 +28,7 @@
 #include "net/http_file.h"
 #include "pcb/pcb.h"
 #include "platform/os.h"
+#include "platform/process.h"
 #include "base/utf8.h"
 #include "telemetry/cpu.h"
 #include "telemetry/memory.h"
@@ -38,6 +44,7 @@
 #include "voice/voice.h"
 #include "workspace/config.h"
 #include "workspace/conflict.h"
+#include "workspace/disk_usage.h"
 #include "workspace/git.h"
 #include "workspace/local_history.h"
 #include "workspace/rebase.h"
@@ -4649,6 +4656,395 @@ PROP(pcb_prop_render_of_a_stroke_is_its_distance_from_each_pixel, 200) {
     PROP_CHECK(worst <= 1);
     free(got);
     pcb_board_free(board);
+}
+
+// --- boards: gdb's records, chip descriptions, UF2 files, serial ports --------------------
+
+// Any bytes, quoted for a command line of gdb, are one line that gdb's reader gives back.
+PROP(gdbmi_prop_quoted_text_is_read_back, 300) {
+    Str text = prop_bytes(p, 80);
+    ByteBuf line = {0};
+    array_push(&line, (u8)'~');
+    mi_quote(&line, text);
+    bool one_line = true;
+    for (usize i = 0; i < line.len; i++) one_line &= line.items[i] != '\n' && line.items[i] != '\r';
+    PROP_CHECK(one_line);
+    Arena *arena = arena_new(0);
+    MiRecord r;
+    PROP_CHECK(mi_parse(arena, (Str){(const char *)line.items, line.len}, &r));
+    PROP_CHECK_EQ(r.kind, MI_CONSOLE);
+    PROP_CHECK_STR(r.text, text);
+    array_free(&line);
+    arena_free(arena);
+}
+
+// A value of a record, written as gdb writes it; the same draws describe it in `model`, one
+// line a value, so that what is read back can be compared.
+static void mip_value(Prop *p, ByteBuf *mi, ByteBuf *model, u32 depth) {
+    static const char *const names[] = {"frame", "line", "thread-id", "bkpt", "a", "x_1"};
+    u32 kind = depth >= 4 ? 0 : prop_pick(p, 3);
+    if (kind == 0) {
+        Str text = prop_bytes(p, 12);
+        mi_quote(mi, text);
+        array_append(model, (const u8 *)"s", 1);
+        array_append(model, (const u8 *)text.ptr, text.len);
+        array_push(model, (u8)'\n');
+        return;
+    }
+    bool tuple = kind == 1, named = tuple || prop_bool(p);
+    array_push(mi, (u8)(tuple ? '{' : '['));
+    array_append(model, (const u8 *)(tuple ? "{\n" : "[\n"), 2);
+    u32 count = 0;
+    while (prop_more(p, &count, 2, 5)) {
+        if (count > 1) array_push(mi, (u8)',');
+        if (named) {
+            const char *name = names[prop_pick(p, ARRAY_LEN(names))];
+            array_append(mi, (const u8 *)name, strlen(name));
+            array_push(mi, (u8)'=');
+            array_append(model, (const u8 *)name, strlen(name));
+            array_push(model, (u8)'=');
+        }
+        mip_value(p, mi, model, depth + 1);
+    }
+    array_push(mi, (u8)(tuple ? '}' : ']'));
+    array_append(model, (const u8 *)"end\n", 4);
+}
+
+static void mip_describe(const MiValue *v, ByteBuf *out) {
+    if (v->name.len) {
+        array_append(out, (const u8 *)v->name.ptr, v->name.len);
+        array_push(out, (u8)'=');
+    }
+    if (v->type == MI_STRING) {
+        array_append(out, (const u8 *)"s", 1);
+        array_append(out, (const u8 *)v->string.ptr, v->string.len);
+        array_push(out, (u8)'\n');
+        return;
+    }
+    array_append(out, (const u8 *)(v->type == MI_TUPLE ? "{\n" : "[\n"), 2);
+    for (u32 i = 0; i < v->count; i++) mip_describe(v->items[i], out);
+    array_append(out, (const u8 *)"end\n", 4);
+}
+
+PROP(gdbmi_prop_a_record_is_read_as_it_was_written, 300) {
+    static const char *const classes[] = {"done", "stopped", "breakpoint-modified", "error"};
+    static const char marks[] = "^*+=";
+    ByteBuf mi = {0}, model = {0}, got = {0};
+    bool has_token = prop_bool(p);
+    u32 token = prop_u32(p, 99999), mark = prop_pick(p, 4);
+    const char *klass = classes[prop_pick(p, ARRAY_LEN(classes))];
+    char head[64];
+    int n = has_token ? snprintf(head, sizeof head, "%u%c%s", token, marks[mark], klass)
+                      : snprintf(head, sizeof head, "%c%s", marks[mark], klass);
+    array_append(&mi, (const u8 *)head, (usize)n);
+    u32 count = 0;
+    while (prop_more(p, &count, 2, 5)) {
+        char name[16];
+        int len = snprintf(name, sizeof name, ",r%u=", count);
+        array_append(&mi, (const u8 *)name, (usize)len);
+        array_append(&model, (const u8 *)name + 1, (usize)len - 1);
+        mip_value(p, &mi, &model, 0);
+    }
+    prop_note(p, "%.*s", (int)mi.len, (const char *)mi.items);
+    Arena *arena = arena_new(0);
+    MiRecord r;
+    PROP_CHECK(mi_parse(arena, (Str){(const char *)mi.items, mi.len}, &r));
+    PROP_CHECK_EQ(r.token, has_token ? (i64)token : -1);
+    PROP_CHECK_EQ(r.kind,
+                  (int)mark); // MI_RESULT, MI_EXEC, MI_STATUS, MI_NOTIFY: the order of the marks
+    PROP_CHECK_STR(r.klass, str_from_cstr(klass));
+    for (u32 i = 0; i < r.results.count; i++) mip_describe(r.results.items[i], &got);
+    PROP_CHECK_STR(((Str){(const char *)got.items, got.len}),
+                   ((Str){(const char *)model.items, model.len}));
+    // Cut anywhere, it is refused or read, and never read as more than there was.
+    usize cut = prop_u32(p, (u32)mi.len);
+    MiRecord part;
+    if (mi_parse(arena, (Str){(const char *)mi.items, cut}, &part))
+        PROP_CHECK(part.results.count <= r.results.count);
+    array_free(&mi);
+    array_free(&model);
+    array_free(&got);
+    arena_free(arena);
+}
+
+// Text written with entities, named or numbered, decodes to the text.
+PROP(xml_prop_escaped_text_decodes_to_the_text, 300) {
+    Str text = prop_utf8(p, 60);
+    ByteBuf escaped = {0};
+    for (usize i = 0; i < text.len;) {
+        u32 cp;
+        bool valid;
+        u32 len = utf8_decode((const u8 *)text.ptr + i, text.len - i, &cp, &valid);
+        char buf[16];
+        const char *named = cp == '<'    ? "&lt;"
+                            : cp == '>'  ? "&gt;"
+                            : cp == '&'  ? "&amp;"
+                            : cp == '"'  ? "&quot;"
+                            : cp == '\'' ? "&apos;"
+                                         : NULL;
+        if (named) {
+            array_append(&escaped, (const u8 *)named, strlen(named));
+        } else if (cp && prop_chance(p, 25)) {
+            int n = prop_bool(p) ? snprintf(buf, sizeof buf, "&#%u;", cp)
+                                 : snprintf(buf, sizeof buf, "&#x%X;", cp);
+            array_append(&escaped, (const u8 *)buf, (usize)n);
+        } else {
+            array_append(&escaped, (const u8 *)text.ptr + i, len);
+        }
+        i += len;
+    }
+    Arena *arena = arena_new(0);
+    PROP_CHECK_STR(xml_decode(arena, (Str){(const char *)escaped.items, escaped.len}), text);
+    // And as the text of an element, the reader gives it whole.
+    Str doc = str_fmt(arena, "<a>x%.*sx</a>", (int)escaped.len, (const char *)escaped.items);
+    Xml x;
+    xml_init(&x, doc);
+    Str leaf;
+    PROP_CHECK_EQ(xml_next(&x), XML_OPEN);
+    PROP_CHECK(xml_leaf(&x, arena, &leaf));
+    PROP_CHECK_STR(leaf, str_fmt(arena, "x%.*sx", STR_ARG(text)));
+    array_free(&escaped);
+    arena_free(arena);
+}
+
+// Whatever the pieces of a document are put together into, reading it ends, in no more
+// events than it has bytes, and elements that were opened in order close in order.
+PROP(xml_prop_reading_ends_and_nests, 300) {
+    static const char *const pieces[] = {
+        "<a>", "</a>",  "<b x='1'>",  "</b>",          "<c/>",  "text", " ", "<",
+        ">",   "&amp;", "<!-- c -->", "<![CDATA[x]]>", "<?p?>", "'",    "/"};
+    ByteBuf doc = {0};
+    u32 count = 0;
+    while (prop_more(p, &count, 8, 40)) {
+        const char *piece = pieces[prop_pick(p, ARRAY_LEN(pieces))];
+        array_append(&doc, (const u8 *)piece, strlen(piece));
+    }
+    prop_note(p, "%.*s", (int)doc.len, (const char *)doc.items);
+    Xml x;
+    xml_init(&x, (Str){(const char *)doc.items, doc.len});
+    char open[XML_MAX_DEPTH + 1];
+    u32 depth = 0, events = 0;
+    bool nests = true;
+    for (;;) {
+        XmlEvent ev = xml_next(&x);
+        if (ev == XML_END || ev == XML_ERROR) {
+            if (ev == XML_END) PROP_CHECK_EQ(depth, 0);
+            if (ev == XML_ERROR) PROP_CHECK(x.error != NULL);
+            break;
+        }
+        if (++events > 2 * doc.len + 2) break;
+        if (ev == XML_OPEN && depth < XML_MAX_DEPTH) open[depth++] = x.name.len ? x.name.ptr[0] : 0;
+        if (ev == XML_CLOSE) {
+            nests &= depth > 0 && x.name.len && open[depth - 1] == x.name.ptr[0];
+            if (depth) depth--;
+        }
+    }
+    PROP_CHECK(events <= 2 * doc.len + 2);
+    PROP_CHECK(nests);
+    array_free(&doc);
+}
+
+// An array of registers is written out as the file says: so many, so far apart, each named
+// with its index.
+PROP(svd_prop_an_array_is_its_registers_one_by_one, 200) {
+    static const u32 sizes[] = {8, 16, 32, 64};
+    u32 size = sizes[prop_pick(p, 4)];
+    u32 dim = prop_range_u32(p, 1, 40), step = prop_range_u32(p, size / 8, 64);
+    u32 base = prop_u32(p, 0xfffff), offset = prop_u32(p, 0xffff), from = prop_u32(p, 50);
+    bool ranged = prop_bool(p), placed = prop_bool(p);
+    u32 lsb = prop_u32(p, size - 1), width = prop_range_u32(p, 1, size - lsb);
+    Arena *arena = arena_new(0);
+    Str index = ranged ? str_fmt(arena, "<dimIndex>%u-%u</dimIndex>", from, from + dim - 1) : S("");
+    Str xml = str_fmt(arena,
+                      "<device><peripherals><peripheral><name>P</name>"
+                      "<baseAddress>0x%x</baseAddress><registers><register><dim>%u</dim>"
+                      "<dimIncrement>%u</dimIncrement>%.*s<name>R%s</name><size>%u</size>"
+                      "<addressOffset>%u</addressOffset><fields><field><name>F</name>"
+                      "<bitRange>[%u:%u]</bitRange></field></fields></register></registers>"
+                      "</peripheral></peripherals></device>",
+                      base, dim, step, STR_ARG(index), placed ? "%s_X" : "", size, offset,
+                      lsb + width - 1, lsb);
+    prop_note(p, "%.*s", STR_ARG(xml));
+    Svd svd;
+    PROP_CHECK(svd_parse(xml, arena, &svd, NULL));
+    PROP_CHECK_EQ(svd.peripheral_count, 1);
+    if (svd.peripheral_count == 1) {
+        const SvdPeripheral *per = &svd.peripherals[0];
+        PROP_CHECK_EQ(per->base, base);
+        PROP_CHECK_EQ(per->register_count, dim);
+        for (u32 i = 0; i < per->register_count && i < dim; i++) {
+            const SvdRegister *r = &per->registers[i];
+            PROP_CHECK_EQ(r->offset, (u64)offset + (u64)i * step);
+            PROP_CHECK_EQ(r->size, size);
+            PROP_CHECK_STR(r->name,
+                           str_fmt(arena, "R%u%s", ranged ? from + i : i, placed ? "_X" : ""));
+            PROP_CHECK_EQ(r->field_count, 1);
+            if (r->field_count == 1) {
+                PROP_CHECK(r->fields[0].lsb == lsb && r->fields[0].width == width);
+                // The field's bits, by the slow way: one at a time.
+                u64 value = prop_u64(p, UINT64_MAX), want = 0;
+                for (u32 bit = 0; bit < width; bit++) want |= ((value >> (lsb + bit)) & 1) << bit;
+                PROP_CHECK_EQ(svd_field_value(&r->fields[0], value), want);
+            }
+        }
+    }
+    arena_free(arena);
+}
+
+static void uf2p_put32(u8 *at, u32 v) {
+    at[0] = (u8)v, at[1] = (u8)(v >> 8), at[2] = (u8)(v >> 16), at[3] = (u8)(v >> 24);
+}
+
+// Firmware made of blocks that follow each other is taken for what it is; with any of a
+// block's three marks damaged, it is not UF2 any more.
+PROP(uf2_prop_blocks_in_order_are_a_file_and_a_damaged_mark_is_not, 200) {
+    u32 blocks = prop_range_u32(p, 1, 12), payload = prop_range_u32(p, 1, UF2_MAX_PAYLOAD);
+    u32 base = prop_u32(p, 0x1fffffff), family = prop_u32(p, UINT32_MAX);
+    bool has_family = prop_bool(p);
+    usize size = (usize)blocks * UF2_BLOCK;
+    u8 *file = calloc(1, size);
+    for (u32 i = 0; i < blocks; i++) {
+        u8 *b = file + (usize)i * UF2_BLOCK;
+        uf2p_put32(b, 0x0A324655);
+        uf2p_put32(b + 4, 0x9E5D5157);
+        uf2p_put32(b + 8, has_family ? 0x2000 : 0);
+        uf2p_put32(b + 12, base + i * payload);
+        uf2p_put32(b + 16, payload);
+        uf2p_put32(b + 20, i);
+        uf2p_put32(b + 24, blocks);
+        uf2p_put32(b + 28, has_family ? family : 0);
+        uf2p_put32(b + UF2_BLOCK - 4, 0x0AB16F30);
+    }
+    Uf2Info info;
+    const char *why = NULL;
+    PROP_CHECK(uf2_check((Str){(const char *)file, size}, &info, &why));
+    PROP_CHECK(info.blocks == blocks && info.flash == blocks);
+    PROP_CHECK_EQ(info.bytes, (u64)blocks * payload);
+    PROP_CHECK(info.first == base && info.last == base + blocks * payload);
+    PROP_CHECK(info.has_family == has_family && (!has_family || info.family == family));
+    // A file cut short is not one either.
+    PROP_CHECK(
+        !uf2_check((Str){(const char *)file, size - 1 - prop_u32(p, UF2_BLOCK - 2)}, &info, &why));
+    static const u32 marks[] = {0, 4, UF2_BLOCK - 4};
+    u32 at = prop_pick(p, blocks) * UF2_BLOCK + marks[prop_pick(p, 3)] + prop_pick(p, 4);
+    file[at] ^= (u8)(1u << prop_pick(p, 8));
+    why = NULL;
+    PROP_CHECK(!uf2_check((Str){(const char *)file, size}, &info, &why));
+    PROP_CHECK(why != NULL && *why);
+    free(file);
+}
+
+// Which port a pattern means, against the rule said slowly: the port of that very name;
+// else the only one whose name holds the pattern; with no pattern, the only one on USB.
+PROP(device_prop_the_port_chosen_is_the_only_one_that_fits, 300) {
+    static const char *const names[] = {"cu.usbmodem101", "cu.usbmodem1012", "cu.usbserial-A",
+                                        "ttyACM0",        "ttyACM1",         "cu.Bluetooth"};
+    static const char *const patterns[] = {
+        "", "usbmodem", "cu.usbmodem101", "ACM", "ttyACM1", "nothing", "cu.", "A"};
+    SerialPort ports[6] = {0};
+    u32 count = 0;
+    for (u32 i = 0; i < ARRAY_LEN(names); i++) {
+        if (!prop_bool(p)) continue;
+        snprintf(ports[count].name, sizeof ports[count].name, "%s", names[i]);
+        snprintf(ports[count].path, sizeof ports[count].path, "/dev/%s", names[i]);
+        ports[count].usb = prop_bool(p);
+        count++;
+    }
+    const char *pattern = patterns[prop_pick(p, ARRAY_LEN(patterns))];
+    int exact = -1, fits = 0, fit = -1;
+    for (u32 i = 0; i < count; i++) {
+        if (*pattern && !strcmp(ports[i].name, pattern) && exact < 0) exact = (int)i;
+        bool ok = *pattern ? strstr(ports[i].name, pattern) != NULL : ports[i].usb;
+        if (ok) fits++, fit = (int)i;
+    }
+    int want = exact >= 0 ? exact : fits == 1 ? fit : fits == 0 ? -1 : -2;
+    prop_note(p, "%u ports, pattern \"%s\"", count, pattern);
+    PROP_CHECK_EQ(device_pick_port(ports, count, pattern), want);
+    // By its path a port is always found, whatever else is plugged in.
+    if (count) {
+        u32 any = prop_pick(p, count);
+        PROP_CHECK_EQ(device_pick_port(ports, count, ports[any].path), (int)any);
+    }
+}
+
+// What a size reads as, in bytes: the number before the unit, times the unit.
+static f64 size_text_value(u64 bytes, usize *len) {
+    static const char *const units[] = {"B", "KB", "MB", "GB", "TB", "PB", "EB"};
+    char text[32], unit[8] = "";
+    f64 number = -1;
+    *len = disk_size_text(bytes, text, sizeof text);
+    if (sscanf(text, "%lf %7s", &number, unit) != 2) return -1;
+    f64 scale = 1;
+    for (usize i = 0; i < ARRAY_LEN(units); i++, scale *= 1024)
+        if (!strcmp(unit, units[i])) return number * scale;
+    return -1;
+}
+
+// A size as text is never far from the size, and a larger size never reads as a smaller one.
+PROP(disk_prop_size_text_is_close_and_keeps_the_order, 2000) {
+    u64 a = prop_u64(p, UINT64_MAX) >> prop_u32(p, 63);
+    u64 b = prop_u64(p, UINT64_MAX) >> prop_u32(p, 63);
+    if (a > b) {
+        u64 swap = a;
+        a = b;
+        b = swap;
+    }
+    prop_note(p, "%llu and %llu", (unsigned long long)a, (unsigned long long)b);
+    usize len_a, len_b;
+    f64 read_a = size_text_value(a, &len_a), read_b = size_text_value(b, &len_b);
+    PROP_CHECK(read_a >= 0 && read_b >= 0);
+    PROP_CHECK(len_a <= 7 && len_b <= 7);
+    PROP_CHECK(read_a <= read_b);
+    // Bytes are exact; above them the last digit shown is the nearest, which is within a
+    // twentieth of the size where one decimal follows a 1.
+    if (a < 1024) PROP_CHECK(read_a == (f64)a);
+    f64 off = read_a > (f64)a ? read_a - (f64)a : (f64)a - read_a;
+    PROP_CHECK(off <= (f64)a * 0.05);
+}
+
+// Each folder weighs what the files under it weigh together, wherever they were put.
+PROP(disk_prop_a_folder_weighs_the_files_under_it, 40) {
+    static const char *const folders[] = {"", "a", "a/b", "a/b/c", "d", ".hidden"};
+    char dir[64];
+    snprintf(dir, sizeof dir, "/tmp/wye-usage-prop-XXXXXX");
+    if (!mkdtemp(dir)) {
+        PROP_CHECK(false);
+        return;
+    }
+    Arena *arena = arena_new(0);
+    for (usize i = 1; i < ARRAY_LEN(folders); i++)
+        os_make_dir(str_cstr(arena, str_fmt(arena, "%s/%s", dir, folders[i])));
+    u64 want[ARRAY_LEN(folders)] = {0};
+    u32 files = 0, drawn = 0;
+    while (prop_more(p, &drawn, 4, 12)) {
+        u32 where = prop_pick(p, ARRAY_LEN(folders)), bytes = prop_u32(p, 3000);
+        prop_note(p, "%u bytes in \"%s\"", bytes, folders[where]);
+        char *text = arena_alloc_n(arena, char, bytes + 1);
+        memset(text, 'x', bytes);
+        char *path = str_cstr(arena, str_fmt(arena, "%s/%s/f%u", dir, folders[where], files++));
+        PROP_CHECK(os_write_file(path, (Str){text, bytes}));
+        // It weighs on its folder and on every folder above that one.
+        for (usize i = 0; i < ARRAY_LEN(folders); i++) {
+            usize len = strlen(folders[i]);
+            bool above = !len || (!strncmp(folders[where], folders[i], len) &&
+                                  (!folders[where][len] || folders[where][len] == '/'));
+            if (above) want[i] += bytes;
+        }
+    }
+    DiskRoot root = {dir, ""};
+    DiskUsage *u = disk_usage_scan(&root, 1, NULL);
+    PROP_CHECK(u != NULL);
+    for (usize i = 0; u && i < ARRAY_LEN(folders); i++) {
+        u64 got = UINT64_MAX;
+        PROP_CHECK(disk_usage_folder(u, str_from_cstr(folders[i]), &got));
+        PROP_CHECK_EQ(got, want[i]);
+    }
+    disk_usage_free(u);
+    char *argv[] = {"rm", "-rf", dir, NULL};
+    char out[16], err[64];
+    usize len;
+    process_capture(argv, out, sizeof out, &len, err, sizeof err, 5000);
+    arena_free(arena);
 }
 
 // A sign-in's command line, read as a shell reads single quotes, gives back the command and

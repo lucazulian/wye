@@ -1,0 +1,16 @@
+# The list of tasks says what each one does with a board after its command: the file it
+# writes there and the monitor it opens are a project's choice, shown before it is run.
+project device
+open main.c
+---
+key alt-shift-t
+expect picker.items 3
+expect picker.item 1 deploy
+expect picker.detail 1 make + flash build/firmware.uf2 + monitor
+expect picker.item 2 flash only
+expect picker.detail 2 flash build/firmware.uf2
+expect picker.item 3 watch
+expect picker.detail 3 monitor
+key escape
+expect picker closed
+quit

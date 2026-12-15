@@ -396,6 +396,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                               run->name);
         }
         *out = all;
+    } else if (IS("device")) {
+        *out = device_state(app, arena);
     } else if (IS("find")) {
         *out = app->find.open ? S("open") : S("closed");
     } else if (IS("find.count") && tab && tab->kind == TAB_TERMINAL) {
@@ -432,6 +434,30 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         u32 n;
         NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
         *out = str_dup(arena, tree_row_name(app, n - 1, arena));
+    } else if (IS("tree.sizes")) {
+        // Whether the tree shows sizes, and whether the folders have been weighed.
+        *out = !tree_sizes_shown(app)     ? S("off")
+               : app->tree_sizes.scanning ? S("weighing")
+               : app->tree_sizes.usage    ? S("on")
+                                          : S("waiting");
+    } else if (IS("tree.size")) {
+        // What the row shows as its size, and its part of the folder holding it in
+        // hundredths: "1.5 KB 37%". "…" while it is not known, "" when sizes are not shown.
+        tree_rows(app);
+        u32 n;
+        NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
+        u64 bytes = 0;
+        f32 share = -1;
+        char size[16];
+        if (!tree_sizes_shown(app)) {
+            *out = S("");
+        } else if (!tree_row_size(app, n - 1, &bytes, &share)) {
+            *out = S("…");
+        } else {
+            disk_size_text(bytes, size, sizeof size);
+            *out = share < 0 ? str_fmt(arena, "%s", size)
+                             : str_fmt(arena, "%s %d%%", size, (int)(share * 100 + 0.5f));
+        }
     } else if (IS("tree.marked")) {
         // How many entries are selected together: 0 when the selection is one row.
         *out = number(arena, tree_marked_count(app));
@@ -670,13 +696,13 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 
 Str app_query_dump(App *app, Arena *arena) {
     static const char *const k_plain[] = {
-        "tab",          "tabs",        "panes",        "pane",           "layout",
-        "scrollbars",   "focus",       "dirty",        "cursor",         "cursors",
-        "selection",    "selections",  "lines",        "rows",           "scroll",
-        "status",       "picker",      "picker.items", "find",           "find.count",
-        "find.current", "find.error",  "find.options", "tree.rows",      "tree.selected",
-        "tree.marked",  "theme",       "clipboard",    "remote.cursors", "conflicts",
-        "about",        "performance", "telemetry"};
+        "tab",          "tabs",       "panes",        "pane",      "layout",
+        "scrollbars",   "focus",      "dirty",        "cursor",    "cursors",
+        "selection",    "selections", "lines",        "rows",      "scroll",
+        "status",       "picker",     "picker.items", "find",      "find.count",
+        "find.current", "find.error", "find.options", "tree.rows", "tree.selected",
+        "tree.marked",  "tree.sizes", "theme",        "clipboard", "remote.cursors",
+        "conflicts",    "about",      "performance",  "telemetry", "device"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -691,6 +717,8 @@ Str app_query_dump(App *app, Arena *arena) {
         if (!str_eq(tree_row_name(app, (u32)i, arena),
                     app->project->entries[app->tree.rows.items[i]].name))
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.name %zu", i + 1)));
+        if (tree_sizes_shown(app))
+            dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.size %zu", i + 1)));
     }
     if (compare_is(app_active_tab(app))) {
         dump_one(app, arena, &out, "compare");

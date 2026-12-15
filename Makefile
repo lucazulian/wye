@@ -22,6 +22,8 @@
 #   make smoke-compare  wye --diff on two files: both layouts, an edit saved, the patch copied
 #   make smoke-share  two instances editing one file over a socket
 #   make smoke-debug  breakpoints, stepping and variables with a scripted debug adapter
+#   make smoke-gdb    a board debugged through a scripted gdb: flash, breakpoint, registers, peripherals
+#   make smoke-device  a scripted board on USB: the serial monitor, a task that flashes a UF2 file
 #   make smoke-collab  a project shared through a relay, a disconnection in the middle
 #   make smoke-remote  a folder opened over a scripted ssh and in a scripted container
 #   make collab-soak  relay, host and guests as processes typing at each other: DURATION=600
@@ -59,7 +61,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -86,7 +88,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -383,6 +385,55 @@ smoke-debug: debug
 	@printf 'hello from the program\ncounter\n4\nnonsense\nerror: no such thing\nthe program is done\n' > $(DEBUG_RUN)/console.expected
 	@sed -n '/^console:/,$$p' $(DEBUG_RUN)/end.txt | grep -E '^(hello|counter$$|4$$|nonsense|error|the program)' | cmp - $(DEBUG_RUN)/console.expected
 	@grep -q '"rows":\[2,8\]' $(DEBUG_RUN)/config/debug/*.json && echo "smoke-debug: ok"
+
+# A board on USB. tests/fake_board.c stands for it in the run's folder: its serial port is a
+# pseudo-terminal, its bootloader drive a folder. The monitor shows what it prints; a task
+# copies the firmware, the board is sent to its bootloader, takes the file and starts again.
+smoke-device: debug
+	$(eval DEVICE_RUN := $(CURDIR)/build/smoke-device/$(shell date +%s))
+	@mkdir -p $(DEVICE_RUN)/project/.wye $(DEVICE_RUN)/config
+	@printf 'not firmware\n' > $(DEVICE_RUN)/project/README.md
+	@printf '[{"label": "deploy", "command": "cp %s firmware.uf2", "flash": "firmware.uf2", "monitor": true}]\n' \
+		$(CURDIR)/tests/data/device/blink.uf2 > $(DEVICE_RUN)/project/.wye/tasks.json
+	@sed "s|@DIR@|$(DEVICE_RUN)|" tests/app/device.script > $(DEVICE_RUN)/script
+	@build/debug/fake_board $(DEVICE_RUN)/board --stay & BOARD=$$!; \
+	trap 'kill $$BOARD 2> /dev/null' EXIT; \
+	for i in $$(seq 100); do test -s $(DEVICE_RUN)/board/ready && break; sleep 0.1; done; \
+	SHELL=/bin/sh WYE_DEVICES_DIR=$(DEVICE_RUN)/board WYE_CONFIG_DIR=$(DEVICE_RUN)/config \
+		build/debug/wye --hidden --no-lsp --no-session --script $(DEVICE_RUN)/script \
+		$(DEVICE_RUN)/project 2> $(DEVICE_RUN)/errors.txt; STATUS=$$?; \
+	cat $(DEVICE_RUN)/errors.txt; test $$STATUS -eq 0 && test ! -s $(DEVICE_RUN)/errors.txt
+	@cmp $(DEVICE_RUN)/board/flashed.uf2 tests/data/device/blink.uf2
+	@grep -q '^2$$' $(DEVICE_RUN)/board/ready
+	@test ! -e $(DEVICE_RUN)/board/volumes/FAKE-UF2 && echo "smoke-device: ok"
+
+# Debugging through gdb. tests/fake_gdb.c stands for gdb, the probe and the board; the
+# adapter between it and the editor is the real one (wye-gdb). The configuration starts a
+# gdb server too, which has to be gone when the session is over.
+smoke-gdb: debug
+	$(eval GDB_RUN := $(CURDIR)/build/smoke-gdb/$(shell date +%s))
+	@mkdir -p $(GDB_RUN)/project/.wye $(GDB_RUN)/config
+	@seq -f 'int line%g;' 1 10 > $(GDB_RUN)/project/prog.c
+	@printf 'not really a program\n' > $(GDB_RUN)/project/prog.elf
+	@cp tests/data/device/board.svd $(GDB_RUN)/project/board.svd
+	@printf '[{ "label": "board", "adapter": "gdb-mi", "gdb": "%s", "program": "prog.elf",\n  "server": "echo $$$$ > server.pid; echo probe ready; exec sleep 600",\n  "target": "localhost:3333", "connectCommands": ["monitor reset halt"], "load": true,\n  "svd": "board.svd" }]\n' \
+		$(CURDIR)/build/debug/fake_gdb > $(GDB_RUN)/project/.wye/debug.json
+	@sed "s|@DIR@|$(GDB_RUN)|" tests/app/gdb.script > $(GDB_RUN)/script
+	WYE_CONFIG_DIR=$(GDB_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(GDB_RUN)/script $(GDB_RUN)/project 2> $(GDB_RUN)/errors.txt; \
+		cat $(GDB_RUN)/errors.txt; test ! -s $(GDB_RUN)/errors.txt
+	@grep -q '^state: stopped: breakpoint$$' $(GDB_RUN)/stop1.txt && grep -q '^frame: \* main prog.c:3$$' $(GDB_RUN)/stop1.txt
+	@grep -q '^var:   counter = 3$$' $(GDB_RUN)/stop1.txt && grep -q '^break: prog.c:3 placed$$' $(GDB_RUN)/stop1.txt
+	@grep -q '^var: Peripherals$$' $(GDB_RUN)/stop1.txt && ! grep -q 'TIMER' $(GDB_RUN)/stop1.txt
+	@printf 'probe ready\ntarget halted due to debug-request\nLoading section .text, 800 bytes\nLoading section .data, 200 bytes\nWrote 1000 bytes to the target.\n' > $(GDB_RUN)/console.expected
+	@sed -n '/^probe ready/,$$p' $(GDB_RUN)/stop1.txt | cmp - $(GDB_RUN)/console.expected
+	@grep -q '^var:   sp = 0x20001000$$' $(GDB_RUN)/stop2.txt && grep -q '^var:     COUNT = 0x07060504$$' $(GDB_RUN)/stop2.txt
+	@grep -q '^var:     CLEAR = <write-only>$$' $(GDB_RUN)/stop2.txt && grep -q '^var:       ENABLE \[0\] = 0$$' $(GDB_RUN)/stop2.txt
+	@grep -q '^state: stopped: pause$$' $(GDB_RUN)/stop3.txt && grep -q '^frame: \* loop prog.c:10$$' $(GDB_RUN)/stop3.txt
+	@grep -q '^frame:   main prog.c:5$$' $(GDB_RUN)/stop3.txt && grep -q '^Line 4 of "prog.c".$$' $(GDB_RUN)/stop3.txt
+	@! grep -q '^frame' $(GDB_RUN)/end.txt && grep -q '^-target-detach$$' $(GDB_RUN)/project/gdb.log
+	@grep -q '^-target-download$$' $(GDB_RUN)/project/gdb.log && ! grep -q 'data-read-memory-bytes 0x40000008' $(GDB_RUN)/project/gdb.log
+	@! kill -0 $$(cat $(GDB_RUN)/project/server.pid) 2> /dev/null && echo "smoke-gdb: ok"
 
 # Collaboration: host, guest and relay on this machine.
 # Three processes: the relay, the host's window and the guest's. Both type in
@@ -773,7 +824,7 @@ werror:
 	cmake --build build/werror
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
-	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-collab smoke-agent smoke-control \
+	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
 	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
@@ -848,7 +899,7 @@ coverage: build/coverage/build.ninja
 	else echo "coverage: the application is not built here: unit tests only"; fi
 	@$(call LLVM_TOOL,profdata) merge -sparse build/coverage/prof/*.profraw -o build/coverage/wye.profdata
 	@objects="build/coverage/wye_tests"; \
-	for o in wye wye-relay wye-host; do [ -x build/coverage/$$o ] && objects="$$objects -object build/coverage/$$o"; done; \
+	for o in wye wye-relay wye-host wye-gdb; do [ -x build/coverage/$$o ] && objects="$$objects -object build/coverage/$$o"; done; \
 	$(call LLVM_TOOL,cov) show $$objects -instr-profile=build/coverage/wye.profdata \
 		-ignore-filename-regex='$(COVERAGE_IGNORE)' -format=html -output-dir=build/coverage/html > /dev/null; \
 	$(call LLVM_TOOL,cov) report $$objects -instr-profile=build/coverage/wye.profdata \

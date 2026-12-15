@@ -923,10 +923,18 @@ static void tab_reveal(App *app, Tab *t) {
     t->view.seen_revision = 0; // makes the view bring its cursor back into sight
 }
 
+static void tree_sizes_drop(App *app);
+
 void app_apply_settings(App *app) {
     load_theme(app);
     load_icon_theme(app);
     if (app->fonts) app_update_fonts(app);
+    // "file_tree": { "sizes" } may have been turned on or off.
+    app->tree.content_key = 0;
+    if (!app->settings.tree_sizes)
+        tree_sizes_drop(app);
+    else if (app->pool && app->project && !app->tree_sizes.usage)
+        tree_sizes_refresh(app);
     app_each_tab(app, app->root_pane, tab_apply_settings);
     app_each_tab(app, app->root_pane, tab_reveal);
     app->dirty = true;
@@ -964,6 +972,8 @@ static void scan_done(void *arg) {
     } else {
         project_snapshot_free(job->snap);
     }
+    // What the scan was started for may have changed what the folders weigh.
+    tree_sizes_refresh(app);
     free(job->root);
     for (u32 i = 0; i < job->folder_count; i++) free(job->folders[i]);
     free(job->folders);
@@ -1006,6 +1016,148 @@ static void start_scan(App *app) {
 
 void app_rescan(App *app) {
     start_scan(app);
+}
+
+// --- sizes in the file tree ----------------------------------------------------------
+
+typedef struct SizesJob {
+    App *app;
+    DiskRoot *roots;
+    u32 count;
+    DiskUsage *usage;
+} SizesJob;
+
+bool tree_sizes_shown(const App *app) {
+    return app->settings.tree_sizes && !app->no_project && !collab_is_guest(app);
+}
+
+static void sizes_done(void *arg) {
+    SizesJob *job = arg;
+    App *app = job->app;
+    TreeSizes *ts = &app->tree_sizes;
+    ts->scanning = false;
+    atomic_store(&ts->cancel, false);
+    // A walk of the folder that was open when it started says nothing of another one.
+    bool same = !strcmp(job->roots[0].path, app->root);
+    if (job->usage && same && tree_sizes_shown(app)) {
+        disk_usage_free(ts->usage);
+        ts->usage = job->usage;
+        job->usage = NULL;
+        map_clear(&ts->files);
+        u64 total = 0;
+        if (ts->announce && disk_usage_folder(ts->usage, S(""), &total)) {
+            char size[16];
+            disk_size_text(total, size, sizeof size);
+            u32 unread = disk_usage_unread(ts->usage);
+            if (unread)
+                app_set_status(app,
+                               "the project takes %s on disk, without %u folder%s that "
+                               "cannot be read",
+                               size, unread, unread == 1 ? "" : "s");
+            else
+                app_set_status(app, "the project takes %s on disk", size);
+        }
+        ts->announce = false;
+        app->dirty = true;
+    }
+    disk_usage_free(job->usage);
+    for (u32 i = 0; i < job->count; i++) {
+        free((char *)job->roots[i].path);
+        free((char *)job->roots[i].prefix);
+    }
+    free(job->roots);
+    free(job);
+    if (ts->wanted) tree_sizes_refresh(app);
+}
+
+static void sizes_work(void *arg) {
+    SizesJob *job = arg;
+    u64 started = tel_now();
+    job->usage = disk_usage_scan(job->roots, job->count, &job->app->tree_sizes.cancel);
+    tel_record_since(TEL_PROJECT, "sizes", started);
+    pool_post_main(job->app->pool, sizes_done, job);
+}
+
+void tree_sizes_refresh(App *app) {
+    TreeSizes *ts = &app->tree_sizes;
+    ts->wanted = false;
+    if (!tree_sizes_shown(app)) return;
+    if (ts->scanning) {
+        ts->wanted = true;
+        return;
+    }
+    SizesJob *job = calloc(1, sizeof *job);
+    ASSERT(job);
+    job->app = app;
+    u32 mounts = app->project ? app->project->mount_count : 0;
+    job->roots = calloc(mounts + 1, sizeof *job->roots);
+    ASSERT(job->roots);
+    job->roots[job->count++] = (DiskRoot){dup_cstr(app->root), dup_cstr("")};
+    for (u32 i = 0; i < mounts; i++)
+        job->roots[job->count++] = (DiskRoot){dup_cstr(app->project->mounts[i].path),
+                                              dup_cstr(app->project->mounts[i].name)};
+    ts->scanning = true;
+    pool_submit_named(app->pool, "File sizes", sizes_work, job);
+}
+
+// Forgets the sizes and stops a walk that is still running: its result is dropped.
+static void tree_sizes_drop(App *app) {
+    TreeSizes *ts = &app->tree_sizes;
+    if (ts->scanning) atomic_store(&ts->cancel, true);
+    ts->wanted = ts->announce = false;
+    disk_usage_free(ts->usage);
+    ts->usage = NULL;
+    map_free(&ts->files);
+}
+
+bool tree_entry_size(App *app, const ProjectEntry *e, u64 *bytes, f32 *share) {
+    TreeSizes *ts = &app->tree_sizes;
+    *share = -1;
+    if (!ts->usage) return false;
+    if (e->is_dir) {
+        if (!disk_usage_folder(ts->usage, e->path, bytes)) return false;
+    } else {
+        u64 key = str_hash(e->path);
+        if (!map_get(&ts->files, key, bytes)) {
+            ArenaMark scratch = scratch_begin(NULL);
+            Str abs = project_abs_path(app->project, app->root, scratch.arena, e->path);
+            *bytes = os_file_info(str_cstr(scratch.arena, abs)).size;
+            scratch_end(scratch);
+            map_put(&ts->files, key, *bytes);
+        }
+    }
+    // A folder added to the project is inside no folder of it.
+    if (e->mount && e->depth == 0) return true;
+    usize slash = e->path.len;
+    while (slash > 0 && e->path.ptr[slash - 1] != '/') slash--;
+    u64 parent = 0;
+    if (disk_usage_folder(ts->usage, (Str){e->path.ptr, slash ? slash - 1 : 0}, &parent) && parent)
+        *share = (f32)MIN((f64)*bytes / (f64)parent, 1.0);
+    return true;
+}
+
+bool tree_row_size(App *app, u32 row, u64 *bytes, f32 *share) {
+    const FileTree *t = &app->tree;
+    u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
+    return tree_entry_size(app, &app->project->entries[first], bytes, share);
+}
+
+static void act_toggle_file_sizes(App *app, int a, int b) {
+    UNUSED(a);
+    UNUSED(b);
+    app->settings.tree_sizes = !app->settings.tree_sizes;
+    app->tree.content_key = 0;
+    app->dirty = true;
+    if (!app->settings.tree_sizes) {
+        tree_sizes_drop(app);
+        app_set_status(app, "file sizes hidden");
+    } else if (!tree_sizes_shown(app)) {
+        app_set_status(app, app->no_project ? "no folder is open: there are no sizes to show"
+                                            : "sizes are not shown for another person's files");
+    } else {
+        app->tree_sizes.announce = true;
+        tree_sizes_refresh(app);
+    }
 }
 
 // On a watcher's thread. A change the scan would not show, such as one in .git or
@@ -3774,6 +3926,7 @@ static const Action k_actions[] = {
     {"split-down", act_split, UI_COLUMN, 0},
     {"focus-next-pane", act_next_pane, 0, 0},
     {"toggle-sidebar", act_sidebar, 0, 0},
+    {"toggle-file-sizes", act_toggle_file_sizes, 0, 0},
     {"focus-file-tree", act_focus_tree, 0, 0},
     {"toggle-file-tree", act_status, STATUS_FILES, 0},
     {"toggle-git-panel", act_status, STATUS_GIT, 0},
@@ -3916,6 +4069,9 @@ static const Action k_actions[] = {
     {"test-results", act_tests, TESTS_RESULTS, 0},
     {"test-show-failures", act_tests, TESTS_FAILURES, 0},
     {"edit-tasks", act_terminal, TASK_EDIT, 0},
+    {"serial-monitor", act_device, DEVICE_MONITOR, 0},
+    {"device-flash", act_device, DEVICE_FLASH, 0},
+    {"device-flash-stop", act_device, DEVICE_STOP, 0},
     {"find-in-project", act_project_find, PFIND_OPEN, 0},
     {"replace-in-project", act_project_find, PFIND_OPEN, 1},
     {"find-in-folder", act_project_find, PFIND_IN_FOLDER, 0},
@@ -4892,6 +5048,7 @@ void app_tick(App *app) {
         }
     }
     terminal_tick(app);
+    device_tick(app);
     git_tick(app);
     multi_tick(app);
     review_tick(app);
@@ -4948,6 +5105,7 @@ void app_init_workspace(App *app, const char *path) {
     // Extensions first: they bring languages and themes the rest may ask for.
     ext_init(app);
     debug_init(app);
+    device_init(app);
     tests_init(app);
     collab_init(app);
     agent_init(app);
@@ -5049,8 +5207,15 @@ void app_shutdown_workspace(App *app) {
     array_free(&app->changed_paths);
     project_find_shutdown(app); // ends a search that is still running
     git_closing(app);
+    tree_sizes_drop(app);
     pool_wait_idle(app->pool);
     pool_run_main(app->pool); // a scan that just finished hands over its snapshot
+    // That scan may have started a walk for the sizes, which is not left to finish later,
+    // in a workspace that is no longer this one.
+    tree_sizes_drop(app);
+    pool_wait_idle(app->pool);
+    pool_run_main(app->pool);
+    tree_sizes_drop(app);
     peer_stop(app);
     // While the tabs and documents they point into still exist.
     predict_shutdown(app);
@@ -5060,6 +5225,7 @@ void app_shutdown_workspace(App *app) {
     agent_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
+    device_shutdown(app);
     http_client_shutdown(app);
     pane_free(app, app->dock);
     app->dock = NULL;

@@ -179,6 +179,10 @@ The file is a JSON list. Comments and trailing commas are allowed.
 ]
 ```
 
+A task can also write a UF2 firmware file to a board over USB and open a serial monitor, with
+`"flash"` and `"monitor"`; such a task needs no `command`. See
+[Boards and microcontrollers](embedded.md#tasks-that-flash-and-monitor).
+
 Every task, and every command typed in the list, also gets these variables, taken from the text
 tab in front when it is started:
 

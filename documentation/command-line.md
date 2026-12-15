@@ -50,6 +50,7 @@ Two more forms must be the only arguments:
 | --- | --- |
 | `wye --version` | Prints `wye VERSION` and exits |
 | `wye --write-icon PATH SIZE` | Writes Wye's icon as a PNG of `SIZE` pixels (16 to 2048) and exits. `make app` uses it |
+| `wye gdb-adapter` | Runs the debug adapter that drives gdb, on standard input and output, and no window. Wye starts it itself for the `gdb-mi` adapter when `wye-gdb` is not beside it. See [Boards and microcontrollers](embedded.md) |
 | `wye ctl [options] COMMAND...` | Drives a running Wye through its control socket: agent threads, actions, queries, files. Exits 0 when done, 1 when Wye refused or a wait timed out, 2 for a wrong command line, 3 when no Wye has the project open. See [Agent threads](agent-threads.md#driving-wye-from-scripts-wye-ctl) |
 
 `--host` and `--join` share one file between two processes on one machine. To share a whole
@@ -147,6 +148,7 @@ nobody saved, and says how many.
 | `XDG_DATA_HOME` | `wye` | Used for the data folder, and on Linux for the Trash (`$XDG_DATA_HOME/Trash`, else `~/.local/share/Trash`) |
 | `HOME` | all | The fallback for the folders above, and the start of file dialogs |
 | `WYE_TRASH_DIR` | `wye` | Files moved to the Trash go into this folder instead (used by the checks) |
+| `WYE_DEVICES_DIR` | `wye` | A folder that stands for the system's boards (used by the checks): the entries of its `dev` folder are the serial ports, and bootloader drives are looked for in its `volumes` folder |
 | `SHELL` | `wye` | The shell of the terminal, when it is an absolute path; else `/bin/sh` |
 | `PATH` | `wye` | Where language servers, debug adapters, `git` and other programs are looked up |
 | `USER` | `wye` | Your default name in collaboration, and the default user of a data source |

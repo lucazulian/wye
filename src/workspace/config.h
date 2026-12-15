@@ -70,6 +70,9 @@ typedef enum ThemeMode {
     THEME_MODE_DARK,
 } ThemeMode;
 
+// What Enter sends to a board in a serial monitor ("serial": { "enter" }).
+typedef enum SerialEnter { SERIAL_ENTER_CR, SERIAL_ENTER_LF, SERIAL_ENTER_CRLF } SerialEnter;
+
 // The cursor of terminals when the program in them asks for none ("terminal": { "cursor_shape" }).
 typedef enum TermCursorSetting {
     TERM_CURSOR_BLOCK,
@@ -271,6 +274,8 @@ typedef struct Settings {
     f32 terminal_line_height;         // times the size; 0: the text's
     u8 terminal_cursor;               // TermCursorSetting, unless the program asks for a shape
     u32 terminal_scrollback;          // lines kept above the screen of a new terminal
+    u32 serial_baud;                  // "serial": { "baud" }: the speed of a serial monitor
+    u8 serial_enter;                  // SerialEnter
     u8 tab_close_button;              // TabCloseButton
     u8 tab_close_position;            // TabClosePosition
     u8 tab_indicator;                 // TabIndicator
@@ -333,6 +338,7 @@ typedef struct Settings {
     bool tab_icons;             // in the tabs as well
     bool tree_indent_guides;    // a vertical line under each open folder of the file tree
     bool tree_auto_fold;        // a folder whose only entry is a folder shares its row
+    bool tree_sizes;            // each entry of the file tree with its size on disk
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
     ReviewSettings review;

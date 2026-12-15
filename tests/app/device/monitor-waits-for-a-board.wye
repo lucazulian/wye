@@ -1,0 +1,10 @@
+# With no board plugged in, the serial monitor opens all the same and says what it waits for.
+project device
+open main.c
+---
+menu Run > Serial Monitor…
+expect tab Serial (waiting)
+expect-match text waiting for a board on a USB serial port
+expect-match device flash: none
+expect-match device monitor: waiting - 115200
+quit

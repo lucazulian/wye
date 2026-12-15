@@ -54,6 +54,12 @@ int process_start_on(char *const argv[], int fd, const char *log_path);
 bool process_ended(int pid, int *code);
 // Ends such a child and what it started: SIGTERM, then after grace_ms SIGKILL. Waits for it.
 void process_end(int pid, u32 grace_ms);
+// What Ctrl-C at a terminal would do to the process and what it started (SIGINT). A debugger
+// takes it as "stop the program", and goes on.
+void process_interrupt(Process *p);
+// Asks the process and what it started to end (SIGTERM), without waiting; process_stop still
+// has to follow. For when there is no time to be patient with each child in turn.
+void process_terminate(Process *p);
 // Ends the process: closes its stdin, waits up to grace_ms for it to leave,
 // then terminates it and everything it started. Returns its exit code, or -1
 // when it did not end by itself.

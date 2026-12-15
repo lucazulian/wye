@@ -1,0 +1,5 @@
+[
+    {"label": "deploy", "command": "make", "flash": "build/firmware.uf2", "monitor": true},
+    {"label": "flash only", "flash": "build/firmware.uf2"},
+    {"label": "watch", "monitor": {"baud": 9600}}
+]

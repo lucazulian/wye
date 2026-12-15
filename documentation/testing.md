@@ -37,7 +37,8 @@ FAIL  undo/typing-groups-and-redo (exit status 1, expected 0)
 Each test runs as its own process, with its own folder under `build/app-test/`: a copy of its
 fixture as the project, an empty configuration folder, the Trash, and the output of the run. A
 test that passes has its folder removed; a failed one leaves it, with the command that runs it
-again by hand.
+again by hand. A test sees no board: `WYE_DEVICES_DIR` names a folder that does not exist, so
+the serial ports and drives of the machine are neither listed nor written to.
 
 The runner's options, for running it directly:
 
@@ -261,6 +262,8 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `tree.scroll` | First row of the file tree on screen, from 1 |
 | `tree.scroll-x` | How far the file tree is scrolled sideways, in points |
 | `tree.marked` | How many entries are selected together (Cmd or Shift clicks); 0 for one row |
+| `tree.sizes` | Sizes in the file tree: `off`, `weighing` while the folders are added up, `on`, or `waiting` before the first time |
+| `tree.size N` | What row `N` shows as its size, and its part of the folder holding it: `1.5 KB 37%`; `…` while it is not known, nothing when sizes are off |
 | `scroll` | First display row on screen, from 1 |
 | `scroll-x` | How far the active editor is scrolled sideways, in points |
 | `rows` | Display rows of the active view, soft wrap and folds included |
@@ -296,6 +299,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `voice.language` | The language voice input transcribes: `auto` or a code |
 | `voice.microphone` | The recording device voice input uses, `(default)` for the system's |
 | `http` | `idle`, or `sending NAME` while a request of a request file is on its way |
+| `device` | A line `flash: none`, or `flash: working: ...`, `done: ...`, `failed: ...` with the flash's last words; then a line for each serial monitor, `monitor: open PORT BAUD`, `waiting` or `held` (left to a flash) |
 | `http.response` | The text of the Response tab of the HTTP client; empty when there is none |
 | `git.message` | The text of the commit message field |
 | `git.message-state` | `writing` while the model is asked for a commit message, else `idle` |

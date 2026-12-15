@@ -352,6 +352,14 @@ static bool wait_exit(pid_t pid, u32 ms, int *status) {
     }
 }
 
+void process_interrupt(Process *p) {
+    if (p) kill(-p->pid, SIGINT);
+}
+
+void process_terminate(Process *p) {
+    if (p) kill(-p->pid, SIGTERM);
+}
+
 int process_stop(Process *p, u32 grace_ms) {
     if (!p) return -1;
     int status = -1;

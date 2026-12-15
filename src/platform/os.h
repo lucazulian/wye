@@ -44,6 +44,10 @@ void os_random(void *out, usize len);
 // The folders fonts are installed in, the person's before the system's. Returns how many.
 #define OS_FONT_DIRS 8
 u32 os_font_dirs(char dirs[OS_FONT_DIRS][512]);
+// The folders removable volumes are mounted in (a board's bootloader shows as one). Returns how
+// many.
+#define OS_VOLUME_DIRS 4
+u32 os_volume_dirs(char dirs[OS_VOLUME_DIRS][512]);
 // Makes an empty private file; path ends in "XXXXXX", which is replaced.
 bool os_temp_file(char *path);
 // True also when it is there already.

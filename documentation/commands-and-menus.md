@@ -229,6 +229,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Reset Zoom | `font-reset` | `cmd-0` |
 | Toggle Sidebar | `toggle-sidebar` | `cmd-b` |
 | File Tree | `focus-file-tree` | `cmd-shift-e` |
+| File Sizes in the Tree | `toggle-file-sizes` |  |
 | Editor Layout > Split Right | `split-right` | `cmd-\` |
 | Editor Layout > Split Down | `split-down` | `cmd-shift-\` |
 | Editor Layout > Focus Next Pane | `focus-next-pane` | `cmd-k` |
@@ -285,7 +286,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Go to Type Definition | `go-to-type-definition` |  |
 | Go to Implementation | `go-to-implementation` | `cmd-f12` |
 | Find All References | `find-references` | `shift-f12` |
-| Show Callers | `show-incoming-calls` |  |
+| Show Callers | `serial-monitor` |  | Run > Serial Monitor… | Opens a serial monitor on a port (asks which) |
+| `show-incoming-calls` |  |
 | Show Calls | `show-outgoing-calls` |  |
 | Show Supertypes | `show-supertypes` |  |
 | Show Subtypes | `show-subtypes` |  |
@@ -407,6 +409,9 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | HTTP Environment… | `http-choose-environment` |  |
 | New Terminal | `new-terminal` | `cmd-t` |
 | Open in Terminal | `open-in-terminal` |  |
+| Serial Monitor… | `serial-monitor` |  |
+| Flash Firmware… | `device-flash` |  |
+| Stop Flashing | `device-flash-stop` |  |
 
 ### Agent
 
@@ -765,6 +770,8 @@ is where the action is in the menu bar, when it is there.
 | `delete-right` | `delete` |  | Deletes the character after the cursor |
 | `delete-word-left` | `alt-backspace` |  | Deletes the word before the cursor |
 | `delete-word-right` | `alt-delete` |  | Deletes the word after the cursor |
+| `device-flash` |  | Run > Flash Firmware… | Writes a UF2 firmware file to a board on USB (asks which file) |
+| `device-flash-stop` |  | Run > Stop Flashing | Gives up a flash that is waiting for the board's drive |
 | `dismiss-inline-completion` | `escape` |  | Drops the inline completion |
 | `duplicate-line-down` | `alt-shift-down` | Edit > Lines > Duplicate Line Down | Duplicates the line below |
 | `duplicate-line-up` | `alt-shift-up` | Edit > Lines > Duplicate Line Up | Duplicates the line above |
@@ -1152,6 +1159,7 @@ is where the action is in the menu bar, when it is there.
 | `toggle-shortcut-hints` | `ctrl-cmd-/` | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
+| `toggle-file-sizes` |  | View > File Sizes in the Tree; the tree's context menu > Show or Hide File Sizes | Shows or hides, beside each entry of the file tree, its size on disk |
 | `toggle-spell-check` |  | Edit > Spelling > Check Spelling | Turns spell checking on or off for this run |
 | `toggle-telemetry` |  | View > Telemetry | Shows or hides the telemetry panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |

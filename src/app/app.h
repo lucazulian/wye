@@ -21,6 +21,7 @@
 //   lsp_more.c     more of it: highlights, code lenses, links, hierarchies, file renames...
 //   spell.c        spell checking: dictionaries, the words each view marks, suggestions
 //   debug.c        the debugger: breakpoints, stack, variables, console
+//   device.c       a board on USB: flashing a UF2 file, choosing a serial monitor's port
 //   collab.c       sharing a project with other people, and joining one; remote projects
 //                  over ssh and in containers (collab/remote.h)
 //   agent.c        inline completions and the agent panel
@@ -71,6 +72,7 @@
 #include "ui/layout.h"
 #include "workspace/config.h"
 #include "workspace/conflict.h"
+#include "workspace/disk_usage.h"
 #include "workspace/git.h"
 #include "workspace/rebase.h"
 #include "workspace/review.h"
@@ -745,6 +747,17 @@ typedef struct FileTree {
     f32 row_h;
 } FileTree;
 
+// The sizes the file tree shows beside its entries ("file_tree": { "sizes": true }). Folders
+// are weighed by a walk on the thread pool, after every scan of the project; files are asked
+// their length when a row first shows them.
+typedef struct TreeSizes {
+    DiskUsage *usage; // the last walk that finished; NULL before the first
+    bool scanning, wanted;
+    bool announce;      // the next walk to finish says what the project weighs
+    atomic_bool cancel; // stops a walk nobody waits for any more
+    Map files;          // hash of a file's project path -> its length, for this `usage`
+} TreeSizes;
+
 // A context menu: the one opened with the right mouse button.
 typedef struct MenuRow {
     char label[64];
@@ -881,7 +894,7 @@ typedef struct Assist {
 typedef struct Options {
     const char *path, *screenshot, *script, *host, *join;
     const char *diff_old, *diff_new; // --diff OLD NEW: a comparison of two files
-    f32 size_pt; // 0: from settings
+    f32 size_pt;                     // 0: from settings
     f64 bench_seconds;
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
@@ -952,6 +965,7 @@ struct App {
     struct Hosting *hosting; // hosting.c; NULL until the service is first asked
     Picker picker;
     FileTree tree;
+    TreeSizes tree_sizes;
     struct {
         const void *what; // the Tab, or panel, whose scroll bars show (app_scrollbar_alpha)
         u64 at_ns;        // when it last scrolled, or the pointer left its scroll bar
@@ -978,6 +992,7 @@ struct App {
     OpenDoc *share_od;
     ShareState share_state;
     struct Debug *debug;           // debug.c
+    struct Device *device;         // device.c
     struct Tests *tests;           // tests.c
     struct LocalHist *lhist;       // local_history.c
     struct Collab *collab;         // collab.c
@@ -1131,6 +1146,16 @@ void tree_activate(App *app, u32 row);
 bool tree_row_is_file(App *app, u32 row);
 // The name a row shows: the entry's, or "a / b / c" for a chain of folders sharing it.
 Str tree_row_name(App *app, u32 row, Arena *arena);
+// Whether the tree shows sizes: the setting is on and the files are this machine's.
+bool tree_sizes_shown(const App *app);
+// Weighs the folders again, when sizes are shown.
+void tree_sizes_refresh(App *app);
+// The size of an entry, false while it is not known yet. *share is its part of the folder
+// that holds it, from 0 to 1, or less than 0 when that says nothing.
+bool tree_entry_size(App *app, const ProjectEntry *e, u64 *bytes, f32 *share);
+// The same for a row of the tree. Folders that share a row ("a / b / c") weigh what the
+// first of them does, and its part is of the folder that holds that one.
+bool tree_row_size(App *app, u32 row, u64 *bytes, f32 *share);
 // The button went down on the file of a row and comes up at x, y: on the row
 // it opens the file, on the agent panel it adds the file to the message.
 // The button comes up after going down on a row: on the same row it opens it, on the agent
@@ -1798,6 +1823,44 @@ u32 terminal_find_count(const Tab *t);
 i32 terminal_find_current(const Tab *t); // -1 when none is chosen
 // Everything a terminal tab holds, its scrollback and its screen, as text (scripted tests).
 Str terminal_screen_text(const Tab *t, Arena *arena);
+// A serial monitor in the dock: what a board prints on a serial port, and what is typed sent
+// to it. `port` says which (the path, the name or a part of the name; "" for the only one on
+// USB) and baud the speed (0: the settings'). The monitor of that port is shown when there is
+// one already. The port is opened when it is there, and again each time it comes back.
+Tab *terminal_monitor(App *app, const char *port, u32 baud);
+// While a flash has the board, monitors let go of their ports and do not open them.
+void terminal_monitors_hold(App *app, bool hold);
+// Whether a monitor is looking for its port: the loop then comes back to look again.
+bool terminal_monitor_waiting(App *app);
+// One line per monitor: "monitor: open NAME BAUD", "monitor: waiting PATTERN BAUD"...
+Str terminal_monitor_state(App *app, Arena *arena);
+// A dimmed line of Wye's own at the end of the tab of the task `label`, when it is there.
+void terminal_note(App *app, const char *label, const char *text);
+
+// device.c: a board on USB. Flashing a UF2 file, then the serial monitor.
+typedef struct DeviceJob {
+    char label[256];        // of the task it belongs to; "" for none
+    char flash[1024];       // the UF2 file, absolute; "" for no flash
+    char port[256];         // the board's serial port, as device_pick_port takes it
+    char volume[128];       // its bootloader drive; "" for the only one
+    bool monitor;           // then (or at once, without a flash) the serial monitor
+    char monitor_port[256]; // of the monitor; "" for the only one on USB
+    u32 monitor_baud;       // 0: the settings'
+} DeviceJob;
+void device_init(App *app);
+void device_shutdown(App *app);
+// Starts the job. One flash at a time: another is refused while one is under way.
+void device_run(App *app, const DeviceJob *job);
+void device_tick(App *app);
+u32 device_wait_ms(App *app, u32 ms);
+// Where serial ports and bootloader drives are looked for: NULL for the system's places, or
+// the "dev" and "volumes" folders of WYE_DEVICES_DIR (the tests' stand-in for a board).
+const char *device_ports_dir(void);
+const char *device_volumes_dir(void);
+// "flash: ..." (how the last flash stands) and a line per monitor, for scripted tests.
+Str device_state(App *app, Arena *arena);
+enum { DEVICE_MONITOR, DEVICE_FLASH, DEVICE_STOP };
+void act_device(App *app, int what, int b);
 enum {
     TERMINAL_TOGGLE,
     TERMINAL_NEW,

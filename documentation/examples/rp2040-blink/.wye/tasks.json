@@ -1,0 +1,22 @@
+// Run > Spawn Task... (Alt+Shift+T).
+//
+//   sdk      once: fetches the Pico SDK into ./sdk. Not needed when PICO_SDK_PATH names one.
+//   deploy   builds, writes blink.uf2 to the board over USB, and shows what the board prints.
+//   monitor  only shows what the board prints.
+//
+// The SDK is the one PICO_SDK_PATH names when there is one there, else ./sdk. The compiler is
+// arm-none-eabi-gcc on the PATH, else the one Arm's installer for macOS puts under
+// /Applications/ArmGNUToolchain.
+[
+    {
+        "label": "sdk",
+        "command": "test -d sdk || (git clone --depth 1 --branch 2.3.1 https://github.com/raspberrypi/pico-sdk sdk && git -C sdk submodule update --init --depth 1 lib/tinyusb)",
+    },
+    {
+        "label": "deploy",
+        "command": "test -f \"$PICO_SDK_PATH/pico_sdk_init.cmake\" || export PICO_SDK_PATH=\"$PWD/sdk\"; command -v arm-none-eabi-gcc >/dev/null || PATH=\"$PATH:$(ls -d /Applications/ArmGNUToolchain/*/arm-none-eabi/bin 2>/dev/null | tail -1)\"; cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug && cmake --build build",
+        "flash": "build/blink.uf2",
+        "monitor": true,
+    },
+    { "label": "monitor", "monitor": true },
+]
