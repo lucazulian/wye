@@ -16,7 +16,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#define FEED_PER_FRAME KB(256) // a flood of output must not freeze the window
+#define FEED_PER_FRAME KB(256)        // a flood of output must not freeze the window
 #define MONITOR_RETRY_NS 250000000ull // how often a serial monitor looks for its port again
 
 // A place in the output that stays put while more arrives: lines are counted

@@ -894,7 +894,7 @@ typedef struct Assist {
 typedef struct Options {
     const char *path, *screenshot, *script, *host, *join;
     const char *diff_old, *diff_new; // --diff OLD NEW: a comparison of two files
-    f32 size_pt; // 0: from settings
+    f32 size_pt;                     // 0: from settings
     f64 bench_seconds;
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;

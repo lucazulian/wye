@@ -311,9 +311,9 @@ struct Agent {
     bool command_network;  // ai.command_network
     // ai.allowed_commands and ai.denied_commands, with the project's own allow rules.
     CommandRules command_rules;
-    u32 command_timeout;   // ai.command_timeout, seconds
-    u64 asked_ai;          // the question of Wye's agent that is on screen
-    bool sandbox;          // commands can be confined on this system
+    u32 command_timeout; // ai.command_timeout, seconds
+    u64 asked_ai;        // the question of Wye's agent that is on screen
+    bool sandbox;        // commands can be confined on this system
     // What each thread was doing, to tell the person when one finishes or asks.
     // watched[k] is whose state watch[k] holds: the slots move when one is closed.
     Array(AiWatch) watch;
