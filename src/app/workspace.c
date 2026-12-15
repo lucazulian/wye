@@ -4224,6 +4224,7 @@ static const Action k_actions[] = {
     {"agent-remove-attachment", act_agent, AGENT_REMOVE_ATTACHMENT, 0},
     {"agent-paste-as-text", act_agent, AGENT_PASTE_TEXT, 0},
     {"agent-open-attachment", act_agent, AGENT_OPEN_ATTACHMENT, 0},
+    {"agent-sign-in", act_agent, AGENT_SIGN_IN, 0},
     {"agent-options", act_agent, AGENT_OPTIONS, 0},
     {"agent-undo-change", act_agent, AGENT_UNDO_CHANGE, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},

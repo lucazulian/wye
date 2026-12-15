@@ -77,9 +77,26 @@ struct AcpAgent {
     AcpPendingRun run; // asked of the person; request NULL when nothing is
     bool run_question; // the question shown is the run's, not the agent's
     usize plan_note;   // 1 + the note that shows the turn's plan; 0 for none
+    // Signing in: the ways the agent offers, each with the command line a terminal runs for
+    // it when it has one, and where the person's choice has got to.
+    struct {
+        char id[64], name[80], label[80];
+        char *line;
+    } auth[ACP_MAX_AUTH];
+    u32 auth_count;
+    bool needs_auth;    // refused for want of a sign-in
+    bool auth_question; // the question shown asks how to sign in
+    i64 auth_id;        // the "authenticate" request under way
+    i32 login;          // the way chosen whose command waits to be taken; -1 for none
+    bool login_running; // taken: its terminal has not ended yet
     void (*wake)(void *user);
     void *user;
 };
+
+// The JSON-RPC code the protocol gives a request refused for want of a sign-in.
+#define AUTH_REQUIRED (-32000)
+// What tells an agent that a sign-in it names as a command can be run here, in a terminal.
+#define AUTH_CAPABILITY "\"_meta\":{\"terminal-auth\":true}"
 
 static char *dup_str(Str s) {
     char *out = malloc(s.len + 1);
@@ -112,6 +129,7 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
     a->wake = wake;
     a->user = user;
     a->started_ns = os_now_ns();
+    a->login = -1;
     a->models.current = -1;
     a->model_wanted = -1;
     const char *tmp = getenv("TMPDIR");
@@ -130,10 +148,10 @@ AcpAgent *acp_start(const char *name, char *const argv[], char *const env_vars[]
         &a->peer, "initialize",
         env->commands
             ? S("{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,"
-                "\"writeTextFile\":true},\"terminal\":true},"
+                "\"writeTextFile\":true},\"terminal\":true," AUTH_CAPABILITY "},"
                 "\"clientInfo\":{\"name\":\"wye\",\"title\":\"Wye\",\"version\":\"0.9\"}}")
             : S("{\"protocolVersion\":1,\"clientCapabilities\":{\"fs\":{\"readTextFile\":true,"
-                "\"writeTextFile\":true},\"terminal\":false},"
+                "\"writeTextFile\":true},\"terminal\":false," AUTH_CAPABILITY "},"
                 "\"clientInfo\":{\"name\":\"wye\",\"title\":\"Wye\",\"version\":\"0.9\"}}"));
     return a;
 }
@@ -161,6 +179,7 @@ void acp_stop(AcpAgent *a) {
     free(a->queued);
     free(a->queued_shown);
     free(a->question_id);
+    for (u32 i = 0; i < a->auth_count; i++) free(a->auth[i].line);
     free(a);
 }
 
@@ -465,12 +484,16 @@ static void take_next(AcpAgent *a) {
     }
 }
 
+static bool auth_ask(AcpAgent *a);
+
 bool acp_prompt_with(AcpAgent *a, Str text, Str shown, const AcpImage *images, u32 count) {
     if ((!text.len && !count) || a->state == ACP_FAILED) return false;
     if (count && !acp_takes_images(a)) return false;
     // Behind what waits already: the messages go in the order they were written.
     if (!queue_push(&a->queue, text, shown, images, count)) return false;
     take_next(a);
+    // Said to an agent that still waits for a sign-in: the question that was put away is back.
+    if (a->needs_auth && !acp_auth_busy(a)) auth_ask(a);
     return true;
 }
 
@@ -502,7 +525,176 @@ static Str session_params(AcpAgent *a, Arena *arena) {
 
 static void run_answered(AcpAgent *a, bool allow);
 
+// --- signing in ----------------------------------------------------------------------------------
+
+static bool plain_text(Str s) {
+    for (usize i = 0; i < s.len; i++)
+        if ((u8)s.ptr[i] < 0x20 || s.ptr[i] == 0x7f) return false;
+    return true;
+}
+
+Str acp_login_line(Arena *arena, const JsonValue *method) {
+    const JsonValue *term = json_get(json_get(method, "_meta"), "terminal-auth");
+    Str command = json_str(json_get(term, "command"), S(""));
+    const JsonValue *args = json_get(term, "args");
+    u32 count = args && args->type == JSON_ARRAY ? args->item_count : 0;
+    if (!command.len || !plain_text(command) || command.len >= 4096 || count > 64) return S("");
+    ByteBuf line = {0};
+    for (u32 k = 0; k <= count; k++) {
+        const JsonValue *item = k ? args->items[k - 1] : NULL;
+        Str word = k ? json_str(item, S("")) : command;
+        if ((k && item->type != JSON_STRING) || !plain_text(word) || word.len >= 4096) {
+            array_free(&line);
+            return S("");
+        }
+        // In single quotes, so that the terminal's shell reads the word as it is.
+        if (k) array_push(&line, ' ');
+        array_push(&line, '\'');
+        for (usize i = 0; i < word.len; i++) {
+            if (word.ptr[i] == '\'')
+                array_append(&line, "'\\''", 4);
+            else
+                array_push(&line, (u8)word.ptr[i]);
+        }
+        array_push(&line, '\'');
+    }
+    Str out = str_dup(arena, (Str){(const char *)line.items, line.len});
+    array_free(&line);
+    return out;
+}
+
+// The ways of signing in of the agent's first answer. One with a command for a terminal
+// keeps its line; a way whose words are not text to show a person is left out, and so is
+// one whose command cannot be run as it is written.
+static void read_auth_methods(AcpAgent *a, const JsonValue *methods) {
+    if (!methods || methods->type != JSON_ARRAY) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    for (u32 i = 0; i < methods->item_count && a->auth_count < ACP_MAX_AUTH; i++) {
+        const JsonValue *m = methods->items[i];
+        Str id = json_str(json_get(m, "id"), S("")), name = json_str(json_get(m, "name"), id);
+        const JsonValue *term = json_get(json_get(m, "_meta"), "terminal-auth");
+        Str label = json_str(json_get(term, "label"), name);
+        Str line = acp_login_line(scratch.arena, m);
+        if (!id.len || id.len >= sizeof a->auth[0].id || !plain_text(id) || !name.len ||
+            !plain_text(name) || !plain_text(label) || (term && !line.len))
+            continue;
+        u32 at = a->auth_count++;
+        copy(a->auth[at].id, sizeof a->auth[at].id, id);
+        copy(a->auth[at].name, sizeof a->auth[at].name, name);
+        copy(a->auth[at].label, sizeof a->auth[at].label, label.len ? label : name);
+        if (line.len) a->auth[at].line = dup_str(line);
+    }
+    scratch_end(scratch);
+}
+
+// The question that asks how to sign in. False when something else is being asked.
+static bool auth_ask(AcpAgent *a) {
+    if (a->question.request || a->run.request || !a->auth_count) return false;
+    AcpQuestion q = {.request = ++a->questions, .count = MIN(a->auth_count, ACP_MAX_OPTIONS)};
+    snprintf(q.title, sizeof q.title, "Sign in with");
+    for (u32 i = 0; i < q.count; i++) {
+        snprintf(q.options[i].id, sizeof q.options[i].id, "%s", a->auth[i].id);
+        snprintf(q.options[i].name, sizeof q.options[i].name, "%s", a->auth[i].name);
+    }
+    a->question = q;
+    a->auth_question = true;
+    a->transcript.revision++;
+    return true;
+}
+
+// The agent refused a request with "authentication required".
+static void auth_needed(AcpAgent *a, Str said) {
+    a->needs_auth = true;
+    ArenaMark scratch = scratch_begin(NULL);
+    transcript_add(&a->transcript, NOTE_ERROR,
+                   a->auth_count
+                       ? str_fmt(scratch.arena, "Authentication required: %.*s",
+                                 (int)MIN(said.len, 160), said.ptr)
+                       : str_fmt(scratch.arena,
+                                 "Authentication required: %.*s. This agent names no way of "
+                                 "signing in from here: sign in with its own program, then "
+                                 "start a new thread.",
+                                 (int)MIN(said.len, 160), said.ptr));
+    scratch_end(scratch);
+    auth_ask(a);
+}
+
+static void open_session(AcpAgent *a, bool load);
+
+// Signed in: the session that was refused is opened; one that is open goes on.
+static void auth_finished(AcpAgent *a) {
+    a->needs_auth = false;
+    transcript_add(&a->transcript, NOTE_INFO, S("Signed in."));
+    if (!a->session[0] && !a->session_id && !a->load_id && a->state != ACP_FAILED)
+        open_session(a, a->load[0] && a->can_load);
+}
+
+static void auth_chosen(AcpAgent *a, const char *id) {
+    for (u32 i = 0; i < a->auth_count; i++) {
+        if (strcmp(a->auth[i].id, id)) continue;
+        if (a->auth[i].line) {
+            a->login = (i32)i; // the application runs it
+            return;
+        }
+        ByteBuf params = {0};
+        JsonWriter w = json_writer(&params);
+        json_begin_object(&w);
+        json_key(&w, "methodId");
+        json_write_str(&w, str_from_cstr(id));
+        json_end_object(&w);
+        a->auth_id = rpc_peer_request(&a->peer, "authenticate",
+                                      (Str){(const char *)params.items, params.len});
+        array_free(&params);
+        return;
+    }
+}
+
+bool acp_needs_auth(const AcpAgent *a) {
+    return a->needs_auth;
+}
+
+bool acp_auth_busy(const AcpAgent *a) {
+    return a->auth_id || a->login >= 0 || a->login_running;
+}
+
+u32 acp_auth_count(const AcpAgent *a) {
+    return a->auth_count;
+}
+
+bool acp_ask_auth(AcpAgent *a) {
+    return a->state != ACP_FAILED && !acp_auth_busy(a) && auth_ask(a);
+}
+
+bool acp_login_take(AcpAgent *a, Arena *arena, Str *command, Str *label) {
+    if (a->login < 0 || (u32)a->login >= a->auth_count) return false;
+    u32 at = (u32)a->login;
+    a->login = -1;
+    a->login_running = true;
+    *command = str_dup(arena, str_from_cstr(a->auth[at].line));
+    *label = str_dup(arena, str_from_cstr(a->auth[at].label));
+    return true;
+}
+
+void acp_login_done(AcpAgent *a, bool ok) {
+    if (!a->login_running) return;
+    a->login_running = false;
+    if (ok) {
+        auth_finished(a);
+    } else {
+        transcript_add(&a->transcript, NOTE_ERROR, S("The sign-in did not finish."));
+        auth_ask(a);
+    }
+    a->transcript.revision++;
+}
+
 void acp_answer(AcpAgent *a, const char *option_id) {
+    if (a->auth_question) {
+        a->auth_question = false;
+        a->question.request = 0;
+        a->transcript.revision++;
+        if (option_id) auth_chosen(a, option_id);
+        return;
+    }
     if (a->run_question) {
         // Wye's own question, about a command the agent wants to run.
         a->run_question = false;
@@ -1390,7 +1582,17 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
     char why[240];
     Str said = json_str(json_get(error, "message"), S("no reason given"));
     snprintf(why, sizeof why, "the agent refused: %.*s", (int)MIN(said.len, 180), said.ptr);
-    if (id && id == a->init_id) {
+    bool unsigned_in = error && json_int(json_get(error, "code"), 0) == AUTH_REQUIRED;
+    if (id && id == a->auth_id) {
+        a->auth_id = 0;
+        if (error) {
+            transcript_add(&a->transcript, NOTE_ERROR, str_from_cstr(why));
+            auth_ask(a);
+        } else {
+            auth_finished(a);
+        }
+        a->transcript.revision++;
+    } else if (id && id == a->init_id) {
         a->init_id = 0;
         if (error || !result) {
             failed(a, why);
@@ -1403,12 +1605,18 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             false);
         a->can_load =
             json_bool(json_get(json_get(result, "agentCapabilities"), "loadSession"), false);
+        read_auth_methods(a, json_get(result, "authMethods"));
         if (a->load[0] && a->can_load)
             open_session(a, true);
         else
             open_session(a, false);
     } else if (id && id == a->load_id) {
         a->load_id = 0;
+        if (unsigned_in) {
+            // Not forgotten: it is loaded once somebody has signed in.
+            auth_needed(a, said);
+            return;
+        }
         if (error) {
             // The agent forgot it: what it may have told again goes, the copy kept stays.
             transcript_clear(&a->transcript);
@@ -1428,6 +1636,11 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
     } else if (id && id == a->session_id) {
         a->session_id = 0;
         Str session = json_str(json_get(result, "sessionId"), S(""));
+        if (unsigned_in && a->auth_count) {
+            // The session is asked for again once somebody has signed in.
+            auth_needed(a, said);
+            return;
+        }
         if (error || !session.len || session.len >= sizeof a->session) {
             // Most often: the agent wants its own sign-in done first.
             failed(a, error ? why : "the agent opened no session");
@@ -1481,7 +1694,9 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             if (a->transcript.notes.items[i].status == NOTE_RUNNING)
                 a->transcript.notes.items[i].status = NOTE_DONE;
         usize notes = a->transcript.notes.len;
-        if (error)
+        if (unsigned_in)
+            auth_needed(a, said); // the sign-in expired, or somebody signed out
+        else if (error)
             transcript_add(&a->transcript, NOTE_ERROR, str_from_cstr(why));
         else if (str_eq(reason, S("cancelled")))
             transcript_add(&a->transcript, NOTE_INFO, S("Stopped."));

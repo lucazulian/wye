@@ -412,6 +412,7 @@ static const MenuDef k_bar[] = {
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
     {1, "Undo Agent Change", "agent-undo-change"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
+    {1, "Sign In to Agent…", "agent-sign-in"},
     {1, "-", NULL},
     {1, "Talk About Review", "review-agent"},
     {1, "Ask for a Review", "review-agent-review"},

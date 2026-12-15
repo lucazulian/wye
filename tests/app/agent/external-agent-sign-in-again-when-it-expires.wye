@@ -1,0 +1,32 @@
+# A sign-in that expires in the middle of a conversation is asked for again; put away, the
+# question comes back from Sign In to Agent. An agent that names no way of signing in says so.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp", "--auth", "signed-in"]}, "Plain": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+text Fake Account
+key enter
+text expire
+key enter
+expect picker Scripted: Sign in with
+key escape
+expect picker closed
+menu Agent > Sign In to Agent…
+expect picker Scripted: Sign in with
+text Fake Account
+key enter
+expect picker closed
+text hello
+key enter
+expect agent.state idle
+expect-match agent.transcript Hello from the agent
+action agent-new-thread
+action agent-choose-model
+text Plain
+key enter
+action agent-sign-in
+expect status Plain names no way of signing in from here
+quit

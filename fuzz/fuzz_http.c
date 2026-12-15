@@ -224,6 +224,10 @@ static void check_mcp(Arena *a, Str s) {
     // No folder for pictures: nothing is written.
     ASSERT(utf8_valid(acp_block_markdown(a, v, NULL)));
     ASSERT(utf8_valid(acp_tool_markdown(a, v, NULL)));
+    // A sign-in's command line: nothing a terminal would act on but the words themselves.
+    Str login = acp_login_line(a, v);
+    ASSERT(!login.len || (login.ptr[0] == '\'' && login.ptr[login.len - 1] == '\''));
+    for (usize i = 0; i < login.len; i++) ASSERT((u8)login.ptr[i] >= 0x20 && login.ptr[i] != 0x7f);
     for (u32 i = 0; v->type == JSON_ARRAY && i < v->item_count; i++)
         ASSERT(utf8_valid(acp_block_markdown(a, v->items[i], NULL)));
 }

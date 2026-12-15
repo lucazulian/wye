@@ -7,6 +7,10 @@
 //   "terminal" runs a command through the client's terminal, says its exit code and output
 //            ("terminal env": the output comes from an environment variable it sets)
 //   "plan"   sends a plan, then the same plan with a step done
+//   "expire" forgets that anybody signed in, and refuses with "authentication required"
+// Started with --auth FILE it wants a sign-in before it opens or loads a session: one is
+// made by an "authenticate" request for "fake-login" ("fake-broken" is refused), or by FILE
+// being there, which is what its terminal sign-in, a command that makes FILE, leaves.
 // It says it can load sessions (unless started with --no-load): loading "sess_1" tells a
 // conversation again ("hello" and its answer); any other session is refused.
 #include "base/arena.h"
@@ -50,7 +54,7 @@ static void respond(const JsonValue *id, const char *result) {
     finish(&w, &out);
 }
 
-static void respond_error(const JsonValue *id, const char *message) {
+static void respond_code(const JsonValue *id, int code, const char *message) {
     ByteBuf out = {0};
     JsonWriter w = begin(&out);
     json_key(&w, "id");
@@ -58,11 +62,15 @@ static void respond_error(const JsonValue *id, const char *message) {
     json_key(&w, "error");
     json_begin_object(&w);
     json_key(&w, "code");
-    json_write_int(&w, -32602);
+    json_write_int(&w, code);
     json_key(&w, "message");
     json_write_str(&w, str_from_cstr(message));
     json_end_object(&w);
     finish(&w, &out);
+}
+
+static void respond_error(const JsonValue *id, const char *message) {
+    respond_code(id, -32602, message);
 }
 
 static void request(i64 id, const char *method, Str params) {
@@ -287,8 +295,19 @@ static const char *config_options(void) {
                 g_model, g_mode));
 }
 
+// With --auth: whether somebody signed in, by a request or by the file being there.
+static const char *g_auth_file;
+static bool g_signed_in;
+
+static bool signed_in(void) {
+    FILE *f = g_auth_file ? fopen(g_auth_file, "r") : NULL;
+    if (f) fclose(f);
+    return !g_auth_file || g_signed_in || f;
+}
+
 int main(int argc, char **argv) {
     bool can_load = !(argc > 1 && !strcmp(argv[1], "--no-load"));
+    if (argc > 2 && !strcmp(argv[1], "--auth")) g_auth_file = argv[2];
     g_arena = arena_new(0);
     for (;;) {
         arena_clear(g_arena);
@@ -297,12 +316,49 @@ int main(int argc, char **argv) {
         Str method = json_str(json_get(msg, "method"), S(""));
         if (str_eq(method, S("initialize"))) {
             if (json_int(json_get(params, "protocolVersion"), 0) != 1) exit(3);
+            // The client says it can run a sign-in in a terminal.
+            if (!json_bool(json_get(json_get(json_get(params, "clientCapabilities"), "_meta"),
+                                    "terminal-auth"),
+                           false))
+                exit(7);
+            if (g_auth_file) {
+                respond(
+                    id,
+                    str_cstr(
+                        g_arena,
+                        str_fmt(
+                            g_arena,
+                            "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":true,"
+                            "\"promptCapabilities\":{\"image\":true}},\"authMethods\":["
+                            "{\"id\":\"fake-login\",\"name\":\"Fake "
+                            "Account\",\"description\":\"x\"},"
+                            "{\"id\":\"fake-broken\",\"name\":\"Broken Account\"},"
+                            "{\"id\":\"fake-terminal\",\"name\":\"Fake Terminal\",\"_meta\":"
+                            "{\"terminal-auth\":{\"command\":\"/usr/bin/touch\",\"args\":[\"%s\"],"
+                            "\"label\":\"Fake Login\"}}},"
+                            "{\"id\":\"bad\\u0007id\",\"name\":\"Never Shown\"},"
+                            "{\"id\":\"fake-odd\",\"name\":\"Odd "
+                            "Words\",\"_meta\":{\"terminal-auth\":"
+                            "{\"command\":\"echo\",\"args\":[\"it's\",\"a b\",\"$HOME\"]}}}]}",
+                            g_auth_file)));
+                continue;
+            }
             respond(id,
                     can_load
                         ? "{\"protocolVersion\":1,\"agentCapabilities\":{\"loadSession\":"
                           "true,\"promptCapabilities\":{\"image\":true}},\"authMethods\":[]}"
                         : "{\"protocolVersion\":1,\"agentCapabilities\":{\"promptCapabilities\":"
                           "{\"image\":true}},\"authMethods\":[]}");
+        } else if (str_eq(method, S("authenticate"))) {
+            if (str_eq(json_str(json_get(params, "methodId"), S("")), S("fake-login"))) {
+                g_signed_in = true;
+                respond(id, "{}");
+            } else {
+                respond_error(id, "that account is closed");
+            }
+        } else if (!signed_in() &&
+                   (str_eq(method, S("session/load")) || str_eq(method, S("session/new")))) {
+            respond_code(id, -32000, "Authentication required");
         } else if (str_eq(method, S("session/load"))) {
             Str cwd = json_str(json_get(params, "cwd"), S(""));
             if (!can_load) exit(6);
@@ -362,6 +418,16 @@ int main(int argc, char **argv) {
                                    STR_ARG(json_str(json_get(json_at(blocks, 1), "text"), S(""))));
                 update(str_cstr(g_arena, said));
                 respond(id, "{\"stopReason\":\"end_turn\"}");
+                continue;
+            }
+            if (str_eq(json_str(json_get(first, "text"), S("")), S("expire"))) {
+                g_signed_in = false;
+                if (g_auth_file) remove(g_auth_file);
+                respond_code(id, -32000, "Authentication required");
+                continue;
+            }
+            if (!signed_in()) { // nobody has signed in again since
+                respond_code(id, -32000, "Authentication required");
                 continue;
             }
             prompt(id, json_str(json_get(first, "text"), S("")));

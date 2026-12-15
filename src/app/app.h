@@ -1795,6 +1795,11 @@ void act_compare(App *app, int what, int b);
 // terminal.c
 // Runs a command line in a terminal named after it.
 Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
+// Gives a terminal tab a number (not 0) to ask about it by.
+void terminal_mark(Tab *t, u32 mark);
+// Whether the program of the terminal marked so has ended, with its exit code; a terminal
+// that was closed, or never was, has ended with -1.
+bool terminal_ended(App *app, u32 mark, int *code);
 // When the program of a terminal tab ends, tests_finished(serial) gets its output.
 void terminal_watch(Tab *t, u32 serial);
 void terminal_free(Tab *t);
@@ -2532,6 +2537,7 @@ enum {
     AGENT_REMOVE_ATTACHMENT,
     AGENT_PASTE_TEXT,
     AGENT_OPEN_ATTACHMENT,
+    AGENT_SIGN_IN,
     AGENT_OPTIONS,
     AGENT_UNDO_CHANGE,
 };
