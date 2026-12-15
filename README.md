@@ -86,7 +86,8 @@ containers are built and tested by machine, some not yet with a real counterpart
   data sources (a Database panel, table grids whose cells can be changed and submitted, SQL
   consoles, query plans as a tree compared with the plan before), an
   HTTP client for `.http` request files, and the Docker containers of the machine as a graph by
-  Compose project, with their links, stats, logs, shells and actions.
+  Compose project, with their links, stats, logs, shells and actions; statistics of the project
+  or a folder (languages, lines of code, comments, folders, the longest files).
 - **Working with others and with models**: a folder shared over the network through a relay
   that cannot read the traffic, a remote folder edited over ssh or inside a container
   (`wye-host` on the far side), an AI agent that follows the project's rules file
@@ -123,6 +124,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Compare | [Compare](documentation/compare.md) | built; checked with application tests, a smoke target and screenshots, not yet in daily use |
 | Data sources | [Data sources](documentation/data-sources.md) | built; checked against a scripted server and PostgreSQL 18.6, not yet with 1Password |
 | Containers | [Containers](documentation/containers.md) | built; checked with a scripted Engine API (34 containers) and the real Docker |
+| Project statistics | [Project statistics](documentation/project-statistics.md) | built; checked with unit, property and application tests, a fuzz target and screenshots on macOS (Metal and OpenGL), not yet on Linux |
 | Circuit boards | [Circuit boards](documentation/circuit-boards.md) | built; checked with unit, property and application tests and a fuzz target on small hand-written boards, not yet on boards from real projects |
 | Application tests | [Application tests](documentation/testing.md) | assertions, named targets, runner, fixtures and controlled clock built; no golden images, no events through SDL, no record and replay |
 
@@ -146,7 +148,7 @@ each with its keys, menus and settings. Start from:
 
 The other pages (editing, display, projects and files, search, previews, languages, language
 servers, local history, terminal and tasks, git, review, pull requests, debugger, boards and
-microcontrollers, data sources, containers, telemetry,
+microcontrollers, data sources, containers, project statistics, telemetry,
 collaboration, AI agent, edit predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
@@ -332,7 +334,8 @@ src/display    display map: folds, inlays, tabs, soft wrap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
-               project search, tasks, git, interactive rebase lists, review state
+               project search, tasks, git, interactive rebase lists, review state,
+               what the files of a folder are made of (code_stats.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
                its records (gdbmi.c), chip descriptions (svd.c)

@@ -1,0 +1,19 @@
+# A folder of the Statistics tab is entered with a click, and the path at the top, or
+# Backspace, goes back up.
+project stats
+---
+action project-statistics
+click statistics-folder 1
+expect-match statistics scope: src
+expect-match statistics folders: util 5, \. 5
+expect-match statistics files: 3,
+click statistics-folder 1
+expect-match statistics scope: src/util
+expect-match statistics languages: C 1, Python 1
+key backspace
+expect-match statistics scope: src
+expect-match statistics folders: util
+click statistics-crumb 0
+expect-match statistics scope: /
+expect-match statistics files: 5,
+quit

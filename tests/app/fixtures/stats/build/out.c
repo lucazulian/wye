@@ -1,0 +1,2 @@
+int ignored;
+int too;

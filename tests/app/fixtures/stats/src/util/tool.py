@@ -1,0 +1,2 @@
+# tool
+print(1)

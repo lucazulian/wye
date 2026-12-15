@@ -616,6 +616,10 @@ static void draw_pane_content(App *app, Pane *p) {
         containers_draw(app, t, p->content, p == app->active_pane && app->focus == FOCUS_EDITOR);
         return;
     }
+    if (t->kind == TAB_STATS) {
+        stats_draw(app, t, p->content);
+        return;
+    }
     if (t->kind != TAB_TEXT) {
         preview_draw(app, t, p->content);
         return;

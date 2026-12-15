@@ -1,0 +1,10 @@
+# A file added on disk is counted once the tab is refreshed.
+project stats
+---
+action project-statistics
+expect-match statistics files: 5,
+disk-write src/more.c int more;\n
+action statistics-refresh
+expect-match statistics files: 6,
+expect-match statistics languages: C 5,
+quit

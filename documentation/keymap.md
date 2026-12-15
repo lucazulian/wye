@@ -154,6 +154,7 @@ A context says where a binding applies. Wye works out the context from what has 
 | `grid-field` | The filter or ordering field of a grid |
 | `containers` | The Containers tab (the graph) |
 | `container` | A container's detail, in the dock |
+| `statistics` | The Statistics tab |
 | `image` | An image or SVG picture |
 | `preview` | A Markdown preview |
 
@@ -758,6 +759,22 @@ See [Containers](containers.md).
 | `cmd-0` | `containers-fit` |  |
 | `shift-f10` | `containers-context-menu` |  |
 | `cmd-r` | `containers-refresh` |  |
+
+### statistics
+
+See [Project statistics](project-statistics.md).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-r` | `statistics-refresh` |  |
+| `backspace` | `statistics-up` | The folder above |
+| `cmd-up` | `statistics-up` |  |
+| `up` | `statistics-scroll-up` |  |
+| `down` | `statistics-scroll-down` |  |
+| `pageup` | `statistics-page-up` |  |
+| `pagedown` | `statistics-page-down` |  |
+| `home` | `statistics-top` |  |
+| `end` | `statistics-bottom` |  |
 
 ### grid-field
 

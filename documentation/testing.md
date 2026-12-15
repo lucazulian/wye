@@ -212,6 +212,7 @@ values.
 | `status` | The status bar's message |
 | `preview` | What the status bar says about the image, PDF or circuit board of the active tab: `page 2 of 3   792 x 612   1.2 KB   92%`; for a PDF also `loading` or `this PDF cannot be shown`; for a board `20.1 x 10.1 mm   6 layers   top   150%`, or what stopped its file from being read |
 | `compare` | The active comparison: `LAYOUT OLD → NEW +ADDED -REMOVED`, as `unified old.txt → new.txt +3 -2` |
+| `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |
 | `compare.changes` | Number of changes of the active comparison |
 | `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |
 | `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
@@ -370,6 +371,7 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `status` | The status bar |
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
 | `compare-button NAME` | A button of the active comparison's bar: `unified`, `split`, `whitespace`, `swap`, `previous` or `next` |
+| `statistics-folder N`, `statistics-file N`, `statistics-crumb N`, `statistics-button NAME` | A part of the Statistics tab: the `N`th folder that can be entered and the `N`th longest file, from 1; a part of the path at the top, from 0 for the project; the button `refresh`, `ignored` or `more` (the other languages) |
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |

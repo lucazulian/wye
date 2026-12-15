@@ -1,0 +1,16 @@
+# Project Statistics, from the View menu, counts the project's files by language and tells
+# code from comments and blank lines; what .gitignore hides is left out.
+project stats
+---
+menu View > Project Statistics
+expect tab Statistics
+expect tab.kind statistics
+expect-match statistics state: done
+expect-match statistics files: 5, 0 binary, 0 unread, 2 folders
+expect-match statistics lines: 8 code, 4 comment, 2 blank
+expect-match statistics languages: C 4, Markdown 2, Python 1, Ignore rules 1
+expect-match statistics folders: src 10, \. 4
+expect-match statistics longest: src/main.c 5, README.md 3,
+expect-visible statistics-folder 1
+expect-visible statistics-file 1
+quit

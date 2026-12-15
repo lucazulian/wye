@@ -234,6 +234,7 @@ static const MenuDef k_bar[] = {
     {1, "Agent Panel", "agent-panel"},
     {1, "Database Panel", "database-panel"},
     {1, "Containers", "containers-show"},
+    {1, "Project Statistics", "project-statistics"},
     {1, "Review Changes", "git-project-diff"},
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
@@ -824,11 +825,18 @@ static const RowDef k_tab_menu[] = {
     {"Split Down", "split-down"},
 };
 
+static const RowDef k_stats_menu[] = {
+    {"Refresh", "statistics-refresh"},
+    {"Include Ignored Files", "statistics-toggle-ignored"},
+    {"Up One Folder", "statistics-up"},
+};
+
 static const RowDef k_tree_menu[] = {
     {"New File…", "tree-new-file"},
     {"New Folder…", "tree-new-folder"},
     {"-", NULL},
     {"Find in Folder…", "find-in-folder"},
+    {"Folder Statistics", "folder-statistics"},
     {REVEAL, "reveal-in-file-manager"},
     {"Open in Terminal", "open-in-terminal"},
     {"Add to Agent Thread", "agent-add-tree-file"},
@@ -1027,6 +1035,9 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "git-", 4))
         return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
+    if (!strncmp(action, "statistics-", 11) || !strcmp(action, "project-statistics") ||
+        !strcmp(action, "folder-statistics"))
+        return stats_enabled(app, action);
     if (!strncmp(action, "local-history", 13)) return localhist_enabled(app, action);
     if (!strcmp(action, "terminal-copy")) return tab && terminal_has_selection(tab);
     if (!strcmp(action, "open-excerpt")) return tab && tab->od->multi;
@@ -1559,6 +1570,10 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
         containers_context(app, t, ev);
+        return;
+    }
+    if (t->kind == TAB_STATS) {
+        ctx_open(app, x, y, k_stats_menu, ARRAY_LEN(k_stats_menu));
         return;
     }
     if (compare_is(t)) {

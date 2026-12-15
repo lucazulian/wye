@@ -268,7 +268,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             [TAB_TEXT] = "text",           [TAB_MARKDOWN] = "markdown",
             [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
             [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
-            [TAB_CONTAINER] = "container",
+            [TAB_CONTAINER] = "container", [TAB_STATS] = "statistics",
         };
         *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
     } else if (IS("panes")) {
@@ -647,6 +647,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         Color color;
         const char *note = conflict_note(regions, count, rope_line_start(rope, n - 1), &color);
         *out = str_from_cstr(note ? note : "");
+    } else if (IS("statistics")) {
+        *out = stats_state(app, arena);
     } else if (IS("compare")) {
         NEEDS(compare_is(tab), "the active tab is not a comparison");
         *out = compare_state(app, arena);
@@ -702,7 +704,8 @@ Str app_query_dump(App *app, Arena *arena) {
         "status",       "picker",     "picker.items", "find",      "find.count",
         "find.current", "find.error", "find.options", "tree.rows", "tree.selected",
         "tree.marked",  "tree.sizes", "theme",        "clipboard", "remote.cursors",
-        "conflicts",    "about",      "performance",  "telemetry", "device"};
+        "conflicts",    "about",      "performance",  "telemetry", "device",
+        "statistics"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -986,6 +989,12 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (!visible(r)) return fail(arena, error, spec, "that conflict has no such button");
         if (r.y < t->view.area.y || r.y + r.h > t->view.area.y + t->view.area.h)
             return fail(arena, error, spec, "the band is not on screen; scroll first");
+    } else if (str_starts_with(kind, S("statistics-"))) {
+        Str part = str_sub(kind, 11, kind.len);
+        // "statistics-button refresh" names the button; the others are numbered.
+        if (str_eq(part, S("button"))) part = arg, arg = S("");
+        if (!stats_target(app, part, arg, &r))
+            return fail(arena, error, spec, "no such part of the Statistics tab on screen");
     } else if (str_eq(kind, S("compare-button"))) {
         if (!compare_button(app, arg, &r))
             return fail(arena, error, spec, "no such button of a comparison on screen");

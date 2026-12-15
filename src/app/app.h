@@ -47,6 +47,7 @@
 //   telemetry.c    what the editor measures about itself: its panel and status bar button
 //   containers.c   Docker containers as a graph, by Compose project
 //   container_detail.c  a container's detail in the dock, its logs, shell and actions
+//   stats_view.c   statistics of the project or a folder: languages, lines, folders, files
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
 //   query.c        what the application holds and where its parts are, for application tests
 #ifndef WYE_APP_H
@@ -442,6 +443,7 @@ typedef enum TabKind {
     TAB_GRID,       // a table or a query result (grid.c)
     TAB_CONTAINERS, // the containers of the machine as a graph (containers.c), one per window
     TAB_CONTAINER,  // one container's detail, in the dock (container_detail.c)
+    TAB_STATS,      // what the files of a folder are made of (stats_view.c), one per window
 } TabKind;
 
 typedef struct TermView TermView;
@@ -1002,6 +1004,7 @@ struct App {
     struct Voice *voice;           // voice.c
     struct Database *db;           // database.c, grid.c, console.c
     struct Containers *containers; // containers.c, container_detail.c
+    struct Stats *stats;           // stats_view.c
     struct {
         bool on;
         bool reveal;            // the hidden status bar is shown under the pointer
@@ -2893,6 +2896,32 @@ enum {
     CONTAINER_DETAIL_VIEW, // b: 0 Info, 1 Stats, 2 Env, 3 Config
 };
 void act_containers(App *app, int what, int b);
+
+// stats_view.c: the Statistics tab, what the files of the project or of one of its folders are
+// made of, counted on the thread pool (workspace/code_stats.h).
+enum {
+    STATS_SHOW_PROJECT,
+    STATS_SHOW_FOLDER, // the file tree's selection, or the active file's folder
+    STATS_REFRESH,
+    STATS_IGNORED, // count what .gitignore hides too, or not
+    STATS_UP,      // the folder above
+    STATS_SCROLL,  // b: ±1 a line, ±2 a page, ±3 to an end
+};
+void act_stats(App *app, int what, int b);
+bool stats_enabled(App *app, const char *action);
+bool stats_is(const Tab *t);
+void stats_draw(App *app, Tab *t, RectF area);
+void stats_mouse_down(App *app, Tab *t, const Event *ev);
+void stats_mouse_up(App *app, Tab *t, f32 x, f32 y);
+void stats_mouse_move(App *app, f32 x, f32 y);
+void stats_scroll(App *app, Tab *t, const Event *ev);
+void stats_tab_free(App *app, Tab *t);
+void stats_shutdown(App *app);
+void stats_fonts_shutdown(void);
+// For tests: what the tab shows, as text, and where a part of it is ("folder 1", "file 2",
+// "crumb 0", "refresh", "ignored", "more").
+Str stats_state(App *app, Arena *arena);
+bool stats_target(App *app, Str what, Str arg, RectF *out);
 
 // panels.c
 void panels_layout(App *app);

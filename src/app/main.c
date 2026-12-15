@@ -128,6 +128,7 @@ static void free_fonts(App *app) {
     markdown_shutdown(); // its sets draw into the atlas of these
     keycast_shutdown();
     containers_fonts_shutdown();
+    stats_fonts_shutdown();
     for (u32 i = 0; area_sets(app, i); i++) {
         FontSet **fs = area_sets(app, i);
         if (*fs != app->ui_fonts && *fs != app->fonts) fontset_free(*fs);
@@ -256,6 +257,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
+    if (p->tabs.items[p->active]->kind == TAB_STATS) return false; // laid out as it is drawn
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     Tab *t = p->tabs.items[p->active];
@@ -447,6 +449,10 @@ static void handle_event(App *app, const Event *ev) {
             containers_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_STATS) {
+            stats_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
             preview_scroll(app, pane->tabs.items[pane->active], ev);
             break;
@@ -530,6 +536,11 @@ static void handle_event(App *app, const Event *ev) {
             containers_mouse_down(app, t, ev);
             break;
         }
+        if (t->kind == TAB_STATS) {
+            app->drag_tab = t; // a click may close it, and then clears this
+            stats_mouse_down(app, t, ev);
+            break;
+        }
         if (t->kind != TAB_TEXT) {
             app->drag_tab = t; // a click may close it, and then clears this
             preview_mouse_down(app, t, ev);
@@ -562,6 +573,7 @@ static void handle_event(App *app, const Event *ev) {
         app->assist.mouse_ns = app->now_ns;
         menus_mouse_move(app, ev->x, ev->y);
         status_bar_mouse_move(app, ev->x, ev->y);
+        stats_mouse_move(app, ev->x, ev->y);
         app_scrollbar_hover(app, ev->x, ev->y);
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
@@ -652,6 +664,8 @@ static void handle_event(App *app, const Event *ev) {
                 grid_mouse_up(app, released);
             else if (released->kind == TAB_CONTAINERS || released->kind == TAB_CONTAINER)
                 containers_mouse_up(app, released, ev->x, ev->y);
+            else if (released->kind == TAB_STATS)
+                stats_mouse_up(app, released, ev->x, ev->y);
             else
                 preview_mouse_up(app, released, ev->x, ev->y);
         }

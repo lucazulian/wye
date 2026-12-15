@@ -1,0 +1,14 @@
+# The Statistics tab counts what .gitignore hides once its button asks for it, and leaves it
+# out again when asked again.
+project stats
+---
+action project-statistics
+expect-match statistics ignored: left out
+click statistics-button ignored
+expect-match statistics ignored: included
+expect-match statistics files: 6,
+expect-match statistics languages: C 6,
+expect-match statistics folders: src 10, \. 4, build 2
+action statistics-toggle-ignored
+expect-match statistics files: 5,
+quit

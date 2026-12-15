@@ -209,8 +209,8 @@ void status_bar_draw(App *app) {
     // Once the Containers tab has been opened: running over all, and a way back to it.
     if (containers_status_text(app, text, sizeof text))
         right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
-    if (tab &&
-        (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER)) {
+    if (tab && (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS ||
+                tab->kind == TAB_CONTAINER || tab->kind == TAB_STATS)) {
         // The grid and the graph say what they hold in their own bars.
     } else if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);

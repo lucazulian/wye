@@ -44,6 +44,7 @@
 #include "voice/voice.h"
 #include "workspace/config.h"
 #include "workspace/conflict.h"
+#include "workspace/code_stats.h"
 #include "workspace/disk_usage.h"
 #include "workspace/git.h"
 #include "workspace/local_history.h"
@@ -5040,6 +5041,134 @@ PROP(disk_prop_a_folder_weighs_the_files_under_it, 40) {
         PROP_CHECK_EQ(got, want[i]);
     }
     disk_usage_free(u);
+    char *argv[] = {"rm", "-rf", dir, NULL};
+    char out[16], err[64];
+    usize len;
+    process_capture(argv, out, sizeof out, &len, err, sizeof err, 5000);
+    arena_free(arena);
+}
+
+// Text made of the pieces comment markers and strings are made of, for the line counter.
+static Str code_prop_text(Prop *p) {
+    static const char *const pieces[] = {
+        "x",  " ",  "\t", "\r", "\n",   "\n",  "//", "/*", "*/", "#",  "--", "--[[", "]]",
+        "{-", "-}", "(*", "*)", "<!--", "-->", "\"", "'",  "`",  "\\", ";",  "%",
+    };
+    ByteBuf b = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 20, 80)) {
+        Str piece = prop_one_of(p, pieces, ARRAY_LEN(pieces));
+        array_append(&b, (const u8 *)piece.ptr, piece.len);
+    }
+    Str text = str_dup(prop_arena(p), (Str){(const char *)b.items, b.len});
+    array_free(&b);
+    return text;
+}
+
+static const char *const k_code_prop_paths[] = {
+    "a.c",   "a.rs",     "a.py",  "a.lua",     "a.hs",  "a.ml", "a.html",
+    "a.sql", "Makefile", "a.txt", "a.unknown", "a.php", "a.jl", "a.css",
+};
+
+// Every line is of one kind, code, comment or blank, and the blank ones are the lines with
+// nothing but white space, whatever the language.
+PROP(code_stats_prop_every_line_is_of_one_kind, 1000) {
+    Str text = code_prop_text(p);
+    Str path = prop_one_of(p, k_code_prop_paths, ARRAY_LEN(k_code_prop_paths));
+    prop_note(p, "%.*s: \"%.*s\"", STR_ARG(path), STR_ARG(text));
+    u64 lines = 0, blank = 0, filled = 0;
+    for (usize i = 0; i < text.len;) {
+        usize end = i;
+        bool empty = true;
+        for (; end < text.len && text.ptr[end] != '\n'; end++)
+            empty &= strchr(" \t\r\f\v", text.ptr[end]) != NULL;
+        lines++;
+        blank += empty;
+        filled += !empty;
+        i = end + 1;
+    }
+    CodeLines l = code_count_lines(text, code_syntax_for_path(path));
+    PROP_CHECK_EQ(code_lines_total(l), lines);
+    PROP_CHECK_EQ(l.blank, blank);
+    // Without a language, nothing is a comment.
+    CodeLines plain = code_count_lines(text, NULL);
+    PROP_CHECK_EQ(plain.code, filled);
+    PROP_CHECK_EQ(plain.comment, 0);
+}
+
+// A line that is only a line comment is a comment wherever it is added: after code, in a
+// string left open on the line before, inside a block.
+PROP(code_stats_prop_a_comment_line_is_a_comment_anywhere, 1000) {
+    Str text = code_prop_text(p);
+    Str ended = str_fmt(prop_arena(p), "%.*s\n", STR_ARG(text));
+    Str more = str_fmt(prop_arena(p), "%.*s// x\n", STR_ARG(ended));
+    prop_note(p, "\"%.*s\"", STR_ARG(text));
+    const CodeSyntax *c = code_syntax_for_path(S("a.c"));
+    CodeLines before = code_count_lines(ended, c), after = code_count_lines(more, c);
+    PROP_CHECK_EQ(after.comment, before.comment + 1);
+    PROP_CHECK_EQ(after.code, before.code);
+    PROP_CHECK_EQ(after.blank, before.blank);
+}
+
+// A scan's parts add up to its whole: languages and binary files to the files, folders to the
+// files and lines, languages to the lines.
+PROP(code_stats_prop_a_scan_adds_up, 30) {
+    static const char *const folders[] = {"", "a", "a/b", "d"};
+    static const char *const names[] = {"x.c", "y.py", "z.md", "w.bin", "v.zz", "NOTES"};
+    char dir[64];
+    snprintf(dir, sizeof dir, "/tmp/wye-stats-prop-XXXXXX");
+    if (!mkdtemp(dir)) {
+        PROP_CHECK(false);
+        return;
+    }
+    Arena *arena = arena_new(0);
+    for (usize i = 1; i < ARRAY_LEN(folders); i++)
+        os_make_dir(str_cstr(arena, str_fmt(arena, "%s/%s", dir, folders[i])));
+    u32 files = 0, drawn = 0;
+    while (prop_more(p, &drawn, 5, 15)) {
+        u32 where = prop_pick(p, ARRAY_LEN(folders)), name = prop_pick(p, ARRAY_LEN(names));
+        Str text = code_prop_text(p);
+        if (name == 3) text = str_fmt(arena, "%.*s%c", STR_ARG(text), 0);
+        char *path = str_cstr(
+            arena, str_fmt(arena, "%s/%s/%u%s", dir, folders[where], files++, names[name]));
+        prop_note(p, "%s", path);
+        PROP_CHECK(os_write_file(path, text));
+    }
+    ProjectSnapshot *snap = project_scan(dir);
+    PROP_CHECK(snap != NULL);
+    CodeStats *s = snap ? code_stats_scan(snap, S(""), NULL, NULL) : NULL;
+    if (s) {
+        PROP_CHECK_EQ(s->files, files);
+        u64 lang_files = 0, folder_files = 0, folder_lines = 0, folder_code = 0, bytes = 0;
+        CodeLines sum = {0};
+        for (u32 i = 0; i < s->language_count; i++) {
+            lang_files += s->languages[i].files;
+            sum.code += s->languages[i].lines.code;
+            sum.comment += s->languages[i].lines.comment;
+            sum.blank += s->languages[i].lines.blank;
+            bytes += s->languages[i].bytes;
+            if (i) PROP_CHECK(s->languages[i - 1].lines.code >= s->languages[i].lines.code);
+        }
+        for (u32 i = 0; i < s->folder_count; i++) {
+            folder_files += s->folders[i].files;
+            folder_lines += s->folders[i].lines;
+            folder_code += s->folders[i].code;
+            if (i) PROP_CHECK(s->folders[i - 1].lines >= s->folders[i].lines);
+        }
+        for (u32 i = 1; i < s->largest_count; i++)
+            PROP_CHECK(s->largest[i - 1].lines >= s->largest[i].lines);
+        PROP_CHECK_EQ(lang_files + s->binary + s->unread, s->files);
+        PROP_CHECK_EQ(folder_files, s->files);
+        PROP_CHECK_EQ(folder_lines, code_lines_total(s->lines));
+        PROP_CHECK_EQ(folder_code, s->lines.code);
+        PROP_CHECK_EQ(sum.code, s->lines.code);
+        PROP_CHECK_EQ(sum.comment, s->lines.comment);
+        PROP_CHECK_EQ(sum.blank, s->lines.blank);
+        PROP_CHECK_EQ(bytes + s->binary_bytes, s->bytes);
+        PROP_CHECK(s->largest_count <= CODE_STATS_LARGEST);
+    }
+    code_stats_free(s);
+    project_snapshot_free(snap);
     char *argv[] = {"rm", "-rf", dir, NULL};
     char out[16], err[64];
     usize len;

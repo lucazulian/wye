@@ -194,6 +194,16 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-0", "containers", "containers-fit"},
     {"shift-f10", "containers", "containers-context-menu"},
     {"cmd-r", "containers", "containers-refresh"},
+    // The Statistics tab: refresh, the folder above, and scrolling by keys.
+    {"cmd-r", "statistics", "statistics-refresh"},
+    {"backspace", "statistics", "statistics-up"},
+    {"cmd-up", "statistics", "statistics-up"},
+    {"up", "statistics", "statistics-scroll-up"},
+    {"down", "statistics", "statistics-scroll-down"},
+    {"pageup", "statistics", "statistics-page-up"},
+    {"pagedown", "statistics", "statistics-page-down"},
+    {"home", "statistics", "statistics-top"},
+    {"end", "statistics", "statistics-bottom"},
     {"up", "grid", "grid-up"},
     {"down", "grid", "grid-down"},
     {"left", "grid", "grid-left"},
@@ -1394,6 +1404,7 @@ static void tab_free(App *app, Tab *t) {
     terminal_free(t);
     grid_free(app, t);
     containers_tab_free(app, t);
+    stats_tab_free(app, t);
     merge_tab_free(app, t);
     free(t->view.runs);
     free(t->view.bands);
@@ -4409,6 +4420,17 @@ static const Action k_actions[] = {
     {"compare-copy-patch", act_compare, COMPARE_COPY_PATCH, 0},
     {"compare-open-file", act_compare, COMPARE_OPEN_FILE, 0},
     {"containers-show", act_containers, CONTAINERS_SHOW, 0},
+    {"project-statistics", act_stats, STATS_SHOW_PROJECT, 0},
+    {"folder-statistics", act_stats, STATS_SHOW_FOLDER, 0},
+    {"statistics-refresh", act_stats, STATS_REFRESH, 0},
+    {"statistics-toggle-ignored", act_stats, STATS_IGNORED, 0},
+    {"statistics-up", act_stats, STATS_UP, 0},
+    {"statistics-scroll-up", act_stats, STATS_SCROLL, -1},
+    {"statistics-scroll-down", act_stats, STATS_SCROLL, 1},
+    {"statistics-page-up", act_stats, STATS_SCROLL, -2},
+    {"statistics-page-down", act_stats, STATS_SCROLL, 2},
+    {"statistics-top", act_stats, STATS_SCROLL, -3},
+    {"statistics-bottom", act_stats, STATS_SCROLL, 3},
     {"containers-fit", act_containers, CONTAINERS_FIT, 0},
     {"containers-fit-project", act_containers, CONTAINERS_FIT_PROJECT, 0},
     {"containers-zoom-in", act_containers, CONTAINERS_ZOOM_IN, 0},
@@ -4603,6 +4625,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_GRID) return grid_field(t) ? "grid-field" : "grid";
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
+        if (t && t->kind == TAB_STATS) return "statistics";
         if (review_is(t)) return "review";
         if (compare_is(t)) return "compare";
         if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
@@ -5233,6 +5256,7 @@ void app_shutdown_workspace(App *app) {
     tests_shutdown(app);      // after the terminals, which may be waited for
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine
+    stats_shutdown(app);      // after its tab, which stopped its count
     share_stop(app);
     assist_shutdown(app);
     menus_shutdown(app);

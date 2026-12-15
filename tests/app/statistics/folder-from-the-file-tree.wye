@@ -1,0 +1,13 @@
+# Folder Statistics counts the folder chosen in the file tree, or the folder of the file open.
+project stats
+open src/util/tool.py
+---
+action folder-statistics
+expect-match statistics scope: src/util
+expect-match statistics files: 2,
+click tree "src"
+action folder-statistics
+expect-match statistics scope: src
+expect-match statistics files: 3,
+expect tabs tool.py,*Statistics
+quit

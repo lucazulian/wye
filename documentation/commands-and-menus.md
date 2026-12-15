@@ -264,6 +264,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Agent Panel | `agent-panel` | `cmd-shift-a` |
 | Database Panel | `database-panel` | `cmd-shift-j` |
 | Containers | `containers-show` |  |
+| Project Statistics | `project-statistics` |  |
 | Review Changes | `git-project-diff` | `ctrl-shift-d` |
 | Problems | `problems` | `cmd-shift-m` |
 | Language Servers | `language-servers` |  |
@@ -546,13 +547,14 @@ commands are about what was clicked.
 | A container's card, or its detail | Start, Stop, Restart, Recreate, Rebuild; Show Logs, Open Shell, Open Port in Browser, Open Compose File; Copy Name, Copy ID; Remove… |
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
+| The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
 | A terminal, or a terminal's tab | Copy, Paste, Find, Clear; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
-| The file tree | New File…, New Folder…; Find in Folder…, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
+| The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
 
@@ -795,6 +797,7 @@ is where the action is in the menu bar, when it is there.
 | `find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word search |
 | `focus-file-tree` | `cmd-shift-e` | View > File Tree | Moves the keyboard to the file tree, or back |
 | `focus-next-pane` | `cmd-k` | View > Editor Layout > Focus Next Pane | Moves the keyboard to the next pane |
+| `folder-statistics` |  |  | Opens the Statistics tab on the folder selected in the file tree, or the active file's folder. See [Project statistics](project-statistics.md) |
 | `font-bigger` | `cmd-=`, `cmd-shift-=` | View > Zoom In | Makes the text bigger |
 | `font-reset` | `cmd-0` | View > Reset Zoom | Sets the text size back to 13 points |
 | `font-smaller` | `cmd--` | View > Zoom Out | Makes the text smaller |
@@ -1006,6 +1009,7 @@ is where the action is in the menu bar, when it is there.
 | `project-find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression project search |
 | `project-find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word project search |
 | `project-search` | `enter` |  | Runs the project search |
+| `project-statistics` |  | View > Project Statistics | Opens the Statistics tab on the whole project |
 | `quit` | `cmd-q` | Wye > Quit Wye | Quits Wye (asks about unsaved files) |
 | `rebase-drop` | `d` (in the rebase list) |  | Leaves the commit out |
 | `rebase-edit` | `e` (in the rebase list) |  | Stops at the commit to change it |
@@ -1134,6 +1138,15 @@ is where the action is in the menu bar, when it is there.
 | `spell-suggest` | `cmd-shift-;` | Edit > Spelling > Spelling Suggestions… | Lists corrections of the word at the cursor (asks which) |
 | `split-down` | `cmd-shift-\` | View > Editor Layout > Split Down | Splits the pane, the new one below |
 | `split-right` | `cmd-\` | View > Editor Layout > Split Right | Splits the pane, the new one on the right |
+| `statistics-bottom` | `end` |  | Scrolls the Statistics tab to its end |
+| `statistics-page-down` | `pagedown` |  | Scrolls the Statistics tab down a page |
+| `statistics-page-up` | `pageup` |  | Scrolls the Statistics tab up a page |
+| `statistics-refresh` | `cmd-r` |  | Counts the Statistics tab's folder again |
+| `statistics-scroll-down` | `down` |  | Scrolls the Statistics tab down a little |
+| `statistics-scroll-up` | `up` |  | Scrolls the Statistics tab up a little |
+| `statistics-toggle-ignored` |  |  | Counts what `.gitignore` hides too in the Statistics tab, or leaves it out again |
+| `statistics-top` | `home` |  | Scrolls the Statistics tab to its top |
+| `statistics-up` | `backspace`, `cmd-up` |  | Counts the folder above the Statistics tab's folder |
 | `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
 | `telemetry-export` |  | The telemetry panel's Export button | Writes everything measured to a JSON file and opens it |
 | `telemetry-reports` |  |  | Opens the telemetry panel on its Reports page |

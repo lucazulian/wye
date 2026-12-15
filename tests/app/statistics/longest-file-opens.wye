@@ -1,0 +1,7 @@
+# A file of the longest ones opens with a click.
+project stats
+---
+action project-statistics
+click statistics-file 2
+expect tab README.md
+quit

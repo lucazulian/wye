@@ -163,7 +163,8 @@ src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
                tasks, git, a git worktree per agent thread (worktree.c), the list of an
                interactive rebase (rebase.c), what a review keeps (review.c), what the
-               folders of a project weigh on disk (disk_usage.c)
+               folders of a project weigh on disk (disk_usage.c), what their files are
+               made of: languages, lines of code, comments (code_stats.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)
