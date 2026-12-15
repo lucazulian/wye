@@ -9,6 +9,7 @@
 #include "base/json.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
+#include "ai/acp.h"
 #include "ai/command_rules.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
@@ -4648,4 +4649,73 @@ PROP(pcb_prop_render_of_a_stroke_is_its_distance_from_each_pixel, 200) {
     PROP_CHECK(worst <= 1);
     free(got);
     pcb_board_free(board);
+}
+
+// A sign-in's command line, read as a shell reads single quotes, gives back the command and
+// its arguments as the agent wrote them: no word is split, joined or expanded.
+PROP(acp_prop_login_line_keeps_every_word_as_it_is, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const pieces[] = {"a",    "login", " ",  "'",     "\"", "$HOME",
+                                         "`id`", ";",     "\\", "--x=1", "&&", "|",
+                                         "*",    "~",     "é",  "''",    "' '"};
+    Str words[9];
+    u32 count = 0;
+    while (count < 9 && prop_more(p, &count, 3, 9)) {
+        Str word = count == 1 ? S("x") : S(""); // a command is never empty
+        u32 n = 0;
+        while (prop_more(p, &n, 2, 6))
+            word = str_concat(arena, word, prop_one_of(p, pieces, ARRAY_LEN(pieces)));
+        words[count - 1] = word;
+    }
+    if (!prop_assume(p, count > 0)) return;
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_object(&w);
+    json_key(&w, "_meta");
+    json_begin_object(&w);
+    json_key(&w, "terminal-auth");
+    json_begin_object(&w);
+    json_key(&w, "command");
+    json_write_str(&w, words[0]);
+    json_key(&w, "args");
+    json_begin_array(&w);
+    for (u32 i = 1; i < count; i++) json_write_str(&w, words[i]);
+    json_end_array(&w);
+    json_end_object(&w);
+    json_end_object(&w);
+    json_end_object(&w);
+    const JsonValue *method = json_parse(arena, (Str){(const char *)json.items, json.len}, NULL);
+    Str line = acp_login_line(arena, method);
+    prop_note(p, "line: %.*s", STR_ARG(line));
+    // The shell's reading: text in single quotes is itself, \' outside them is a quote, a
+    // space outside them ends a word. Anything else outside quotes would be the shell's to act on.
+    Str got[16];
+    u32 n = 0;
+    ByteBuf word = {0};
+    bool quoted = false, bare = false;
+    for (usize i = 0; i < line.len; i++) {
+        char c = line.ptr[i];
+        if (quoted) {
+            if (c == '\'')
+                quoted = false;
+            else
+                array_push(&word, (u8)c);
+        } else if (c == '\'') {
+            quoted = true;
+        } else if (c == '\\' && i + 1 < line.len && line.ptr[i + 1] == '\'') {
+            array_push(&word, '\'');
+            i++;
+        } else if (c == ' ') {
+            if (n < 16) got[n++] = str_dup(arena, (Str){(const char *)word.items, word.len});
+            array_clear(&word);
+        } else {
+            bare = true;
+        }
+    }
+    if (n < 16) got[n++] = str_dup(arena, (Str){(const char *)word.items, word.len});
+    PROP_CHECK(!quoted && !bare);
+    PROP_CHECK_EQ(n, count);
+    for (u32 i = 0; i < count && i < n; i++) PROP_CHECK_STR(got[i], words[i]);
+    array_free(&word);
+    array_free(&json);
 }

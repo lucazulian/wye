@@ -142,6 +142,12 @@ typedef struct Attachment {
 
 typedef Array(Attachment) Attachments;
 
+// A sign-in to an external agent that runs in a terminal of the dock.
+typedef struct Login {
+    u32 mark; // the terminal's (terminal_mark)
+    AcpAgent *acp;
+} Login;
+
 // What a thread is besides its conversation: who it is on disk and where it works. The
 // thread shown keeps its own in Agent, the others in their Slot.
 typedef struct ThreadMeta {
@@ -284,6 +290,9 @@ struct Agent {
     // The threads. The one shown lives in the fields above; slots[current] is
     // only filled while another one is shown.
     Array(Slot) slots;
+    // Sign-ins running in a terminal: the terminal's mark and the agent that waits for it.
+    Array(Login) logins;
+    u32 login_mark;
     u32 current;
     char thread_name[64];  // of the thread shown
     ThreadMeta meta;       // of the thread shown
@@ -929,6 +938,7 @@ void agent_shutdown(App *app) {
     array_free(&a->slot_tabs);
     clear_attached(a);
     array_free(&a->attached);
+    array_free(&a->logins);
     copied_forget(a);
     editor_free(a->input);
     buf_free(a->input_buf);
@@ -2335,6 +2345,49 @@ static void slot_rename(App *app) {
     slot_title(&s, title, sizeof title);
     picker_open(app, PICK_INPUT, "Rename thread (empty: from its first message)", renamed);
     if (a->thread_name[0]) editor_insert(app->picker.query, str_from_cstr(title));
+}
+
+// Whether an external agent is still one of the threads': one whose thread was closed is gone.
+static bool acp_alive(const Agent *a, const AcpAgent *acp) {
+    if (a->acp == acp) return true;
+    for (u32 i = 0; i < a->slots.len; i++)
+        if (i != a->current && a->slots.items[i].acp == acp) return true;
+    return false;
+}
+
+// A sign-in the person chose that is a command: run in a terminal, where it asks what it
+// needs, and the agent told when it ends.
+static void login_start(App *app, AcpAgent *acp) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str command, label;
+    if (acp && acp_login_take(acp, scratch.arena, &command, &label)) {
+        Tab *t = terminal_run(app, str_cstr(scratch.arena, label), command, app->root, NULL);
+        if (t) {
+            Login login = {++a->login_mark, acp};
+            terminal_mark(t, login.mark);
+            array_push(&a->logins, login);
+            app_set_status(app, "sign in in the terminal: the agent goes on when it ends");
+        } else {
+            acp_login_done(acp, false);
+        }
+    }
+    scratch_end(scratch);
+}
+
+static void logins_tick(App *app) {
+    Agent *a = app->agent;
+    login_start(app, a->acp);
+    for (u32 i = 0; i < a->slots.len; i++)
+        if (i != a->current) login_start(app, a->slots.items[i].acp);
+    for (usize i = a->logins.len; i-- > 0;) {
+        Login login = a->logins.items[i];
+        int code;
+        if (!terminal_ended(app, login.mark, &code)) continue;
+        array_remove(&a->logins, i);
+        if (acp_alive(a, login.acp)) acp_login_done(login.acp, code == 0);
+        app->dirty = true;
+    }
 }
 
 // The threads not shown go on: their answers come in, their tools run.
@@ -3850,6 +3903,7 @@ void agent_tick(App *app) {
     }
     if (a->acp) acp_poll(a->acp);
     slots_tick(app);
+    logins_tick(app);
     permission_tick(app);
     notify_tick(app);
     // Threads in the project's folder see its files as they are now; one in a worktree takes
@@ -5553,6 +5607,7 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Stop", "agent-stop"},
         {"Choose Model or Agent...", "agent-choose-model"},
         {"Agent Options...", "agent-options"},
+        {"Sign In to Agent...", "agent-sign-in"},
         {"Remove Last Attachment", "agent-remove-attachment"},
         {"Paste as Text", "agent-paste-as-text"},
         {"Go to Last Attachment", "agent-open-attachment"},
@@ -5602,6 +5657,8 @@ bool agent_enabled(App *app, const char *action) {
         return editing_note(a, &note);
     }
     if (!strcmp(action, "agent-stop")) return busy(a);
+    if (!strcmp(action, "agent-sign-in"))
+        return a->chosen >= 0 && a->acp && acp_auth_count(a->acp) > 0;
     if (!strcmp(action, "agent-undo-change")) {
         Str what, before;
         return transcript(a) && transcript_last_change(transcript(a), &what, &before);
@@ -5783,6 +5840,17 @@ void act_agent(App *app, int what, int b) {
                 app, &a->attached.items[b <= 0 || (usize)b > a->attached.len ? a->attached.len - 1
                                                                              : (usize)b - 1]);
         break;
+    case AGENT_SIGN_IN:
+        if (a->chosen < 0)
+            app_set_status(app,
+                           "Wye Agent takes its key from the environment: nothing to sign in to");
+        else if (!a->acp)
+            app_set_status(app, "%s is not running", agent_name(a));
+        else if (!acp_auth_count(a->acp))
+            app_set_status(app, "%s names no way of signing in from here", agent_name(a));
+        else if (!acp_ask_auth(a->acp))
+            app_set_status(app, "%s is busy with another question or sign-in", agent_name(a));
+        break;
     case AGENT_PASTE_TEXT:
         a->paste_plain = true;
         app_show_side(app, SIDE_AGENT);
@@ -5950,7 +6018,10 @@ bool agent_add_file(App *app, const char *path) {
 
 bool agent_starting(App *app) {
     Agent *a = app->agent;
-    return a && a->acp && acp_state(a->acp) == ACP_STARTING;
+    if (!a || !a->acp) return false;
+    // One that waits for the person to say how to sign in is not on its way anywhere.
+    if (acp_auth_busy(a->acp)) return true;
+    return acp_state(a->acp) == ACP_STARTING && !acp_needs_auth(a->acp);
 }
 
 bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error) {

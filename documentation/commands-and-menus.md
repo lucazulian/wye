@@ -428,6 +428,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
 | Undo Agent Change | `agent-undo-change` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
+| Sign In to Agent… | `agent-sign-in` |  |
 | Talk About Review | `review-agent` |  |
 | Ask for a Review | `review-agent-review` |  |
 | Explain the Change | `review-agent-explain` |  |
@@ -603,6 +604,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
 | `agent-review-worktree` |  | Agent > Review Thread's Branch | Commits what the thread left in its worktree and reviews its branch since its base, in this window |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
+| `agent-sign-in` |  | Agent > Sign In to Agent… | Asks how to sign in to the external agent in use, with the ways it offers |
 | `agent-stop` | `ctrl-c` |  | Stops the agent |
 | `agent-take-work` |  | Agent > Take Thread's Work… | Commits what the thread left in its worktree, then merges or squashes its branch into the project's, or pushes it and opens a pull request |
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
