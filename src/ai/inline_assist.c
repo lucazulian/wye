@@ -29,8 +29,9 @@ Str inline_assist_command_system(void) {
 }
 
 Str inline_assist_command_message(Arena *arena, Str screen, Str shell, Str prompt) {
-    return str_fmt(arena, "Shell: %.*s\n\nThe terminal shows:\n<screen>\n%.*s\n</screen>\n\n"
-                          "Write a command that does this: %.*s",
+    return str_fmt(arena,
+                   "Shell: %.*s\n\nThe terminal shows:\n<screen>\n%.*s\n</screen>\n\n"
+                   "Write a command that does this: %.*s",
                    STR_ARG(shell.len ? shell : S("sh")), STR_ARG(screen), STR_ARG(prompt));
 }
 
@@ -39,7 +40,7 @@ static bool fence_line(Str line) {
     line = str_trim(line);
     // A run of three needs line.ptr[0] == line.ptr[1], and past the trimmed line is white space:
     // starting at 1, comparing with ptr[1] or reading one byte further changes nothing.
-    usize n = 0; // mutate: ignore (see above)
+    usize n = 0;           // mutate: ignore (see above)
     while (n < line.len && // mutate: ignore (see above)
            (line.ptr[n] == '`' || line.ptr[n] == '~') &&
            line.ptr[n] == line.ptr[0]) // mutate: ignore (see above)
@@ -101,7 +102,7 @@ bool inline_assist_command(Arena *arena, Str answer, Str *out, bool *more) {
     // A trimmed line of two bytes cannot end in a space, and what follows the sign is trimmed at
     // the end: the mutants of the next line change nothing.
     if (line.len > 2 && line.ptr[0] == '$' && line.ptr[1] == ' ') // mutate: ignore
-        line = str_sub(line, 2, line.len); // mutate: ignore (see above)
+        line = str_sub(line, 2, line.len);                        // mutate: ignore (see above)
     char *o = arena_push(arena, line.len + 1, 1); // mutate: ignore (the last byte is not used)
     usize n = 0;
     // Past a trimmed line comes white space or nothing, which is trimmed off; a space made a

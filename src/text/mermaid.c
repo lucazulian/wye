@@ -146,7 +146,8 @@ static bool read_edge(Reader *r, MermaidEdge *e) {
     // "-->|text|": a label after the link.
     if (r->at < r->s.len && r->s.ptr[r->at] == '|') {
         usize close = str_find_char(str_sub(r->s, r->at + 1, r->s.len), '|');
-        if (close == STR_NPOS) return false; // mutate: ignore: without it the node after fails to read
+        if (close == STR_NPOS)
+            return false; // mutate: ignore: without it the node after fails to read
         e->label = label_of(r->arena, str_sub(r->s, r->at + 1, r->at + 1 + close));
         r->at += close + 2;
     }
@@ -197,7 +198,9 @@ bool mermaid_parse(Arena *arena, Str source, MermaidGraph *out) {
             // "graph TD" or "flowchart LR": what it is, and which way it runs.
             bool graph = first_word_is(line, "graph"), flow = first_word_is(line, "flowchart");
             if (!graph && !flow) return false;
-            Str way = str_trim(str_sub(line, graph ? 5 : 9, line.len)); // mutate: ignore: the blank after the word is trimmed
+            Str way =
+                str_trim(str_sub(line, graph ? 5 : 9,
+                                 line.len)); // mutate: ignore: the blank after the word is trimmed
             out->across = str_eq(way, S("LR")) || str_eq(way, S("RL"));
             if (way.len && !out->across && !str_eq(way, S("TD")) && !str_eq(way, S("TB")) &&
                 !str_eq(way, S("BT")))
@@ -337,7 +340,7 @@ void mermaid_layout(MermaidGraph *g, f32 cell_w, f32 line_h, f32 gap) {
         for (u32 a = 0; a < m; a++) g->nodes[in_rank[a]].order = a;
     }
     // Along a layer nodes follow one another; layers are centred on the longest.
-    f32 along[MERMAID_MAX_NODES] = {0}; // what is laid along each layer
+    f32 along[MERMAID_MAX_NODES] = {0};              // what is laid along each layer
     f32 thick[MERMAID_MAX_NODES] = {0}, longest = 0; // mutate: ignore: maxima of sizes
     for (u32 i = n; i-- > 0;) {
         const MermaidNode *node = &g->nodes[i];
@@ -432,9 +435,9 @@ void mermaid_layout(MermaidGraph *g, f32 cell_w, f32 line_h, f32 gap) {
         }
         // The label: on the longest piece, in its middle.
         // mutate: ignore on the choice: piece 0 is a short stub, and ties do not occur.
-        u32 best = 0;                                     // mutate: ignore
-        f32 best_len = -1;                                // mutate: ignore
-        for (u32 c = 0; c + 1 < MERMAID_POINTS; c++) {    // mutate: ignore
+        u32 best = 0;                                  // mutate: ignore
+        f32 best_len = -1;                             // mutate: ignore
+        for (u32 c = 0; c + 1 < MERMAID_POINTS; c++) { // mutate: ignore
             f32 len = fabsf(edge->px[c + 1] - edge->px[c]) + fabsf(edge->py[c + 1] - edge->py[c]);
             // The middle piece of a link to the next layer, where it crosses the room.
             if (b->rank == a->rank + 1 && c == 1) len += 1e6f;
@@ -459,7 +462,7 @@ void mermaid_layout(MermaidGraph *g, f32 cell_w, f32 line_h, f32 gap) {
     }
     // mutate: ignore below: a link starts on its node, which is inside already; one past is
     // unused, with corners at -5.
-    for (u32 e = 0; e < g->edge_count; e++) // mutate: ignore
+    for (u32 e = 0; e < g->edge_count; e++)        // mutate: ignore
         for (u32 c = 0; c < MERMAID_POINTS; c++) { // mutate: ignore
             width = MAX(width, g->edges[e].px[c]);
             height = MAX(height, g->edges[e].py[c]);

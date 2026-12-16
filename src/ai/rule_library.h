@@ -13,8 +13,8 @@
 #include "base/arena.h"
 #include "base/str.h"
 
-#define RULE_MAX KB(64)       // bytes of one rule sent to a model
-#define RULE_LIBRARY_MAX 256  // files listed
+#define RULE_MAX KB(64)          // bytes of one rule sent to a model
+#define RULE_LIBRARY_MAX 256     // files listed
 #define RULE_DEFAULT_MAX KB(128) // bytes of all the default rules together in a prompt
 
 typedef struct Rule {

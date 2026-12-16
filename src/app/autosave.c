@@ -108,7 +108,8 @@ void editorconfig_indent(App *app, OpenDoc *od, u32 *indent, u32 *tab, bool *use
     if (ec->tab_width) *tab = CLAMP(ec->tab_width, 1, 16);
     if (ec->indent_size) *indent = CLAMP(ec->indent_size, 1, 16);
     // "indent_size = tab" with no tab_width: a level is a tab of the width the settings give.
-    else if (ec->indent_size_is_tab) *indent = *tab;
+    else if (ec->indent_size_is_tab)
+        *indent = *tab;
 }
 
 void editorconfig_on_save(App *app, OpenDoc *od, bool *trim, bool *newline) {

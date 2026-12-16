@@ -44,8 +44,8 @@
 #define MAX_ATTACHED KB(64)
 #define MAX_IMAGE MB(5) // Anthropic's limit for one image
 #define MAX_IMAGES 8
-#define QUEUE_SHOWN 4  // messages waiting that the panel lists; the rest are counted
-#define BOXES_SHOWN 32 // the person's messages on screen, remembered for the pointer
+#define QUEUE_SHOWN 4           // messages waiting that the panel lists; the rest are counted
+#define BOXES_SHOWN 32          // the person's messages on screen, remembered for the pointer
 #define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
 #define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"

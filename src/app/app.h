@@ -118,24 +118,24 @@ typedef struct Look {
     bool gutter_folds;
     bool gutter_runnables;
     bool git_gutter;
-    bool blame_gutter;            // who last changed each line, in a column after the line numbers
-    bool scrollbar_git_diff;      // marks of the changed lines on the scroll bar
-    u8 scrollbar_diagnostics;     // ScrollbarDiagnostics: marks of the diagnostics there
+    bool blame_gutter;             // who last changed each line, in a column after the line numbers
+    bool scrollbar_git_diff;       // marks of the changed lines on the scroll bar
+    u8 scrollbar_diagnostics;      // ScrollbarDiagnostics: marks of the diagnostics there
     bool scrollbar_search_results; // marks of the find bar's matches there
     bool indent_guides;            // a line at each level of indentation
     bool colorize_brackets;        // brackets colored by depth
     bool inline_diagnostics;       // a line's first diagnostic written after its text
     bool color_swatches;           // a square of its color before a color in a stylesheet
     bool minimap;                  // the whole file in small beside the scroll bar
-    u32 vertical_scroll_margin;   // lines
-    u32 horizontal_scroll_margin; // columns
-    u8 scroll_beyond_last_line;   // ScrollBeyond
-    u8 scrollbar_show;            // ScrollbarShow
-    u8 current_line_highlight;    // LineHighlight
-    u8 show_whitespace;           // ShowWhitespace
-    f32 row_padding;              // points
-    f32 scrollbar_width;          // points; 0 for the default
-    bool sticky_scroll;           // headers of the scopes around the top line stay at the top
+    u32 vertical_scroll_margin;    // lines
+    u32 horizontal_scroll_margin;  // columns
+    u8 scroll_beyond_last_line;    // ScrollBeyond
+    u8 scrollbar_show;             // ScrollbarShow
+    u8 current_line_highlight;     // LineHighlight
+    u8 show_whitespace;            // ShowWhitespace
+    f32 row_padding;               // points
+    f32 scrollbar_width;           // points; 0 for the default
+    bool sticky_scroll;            // headers of the scopes around the top line stay at the top
     u32 wrap_guides[WRAP_GUIDES_MAX]; // columns; none when "show_wrap_guides" is false
     u32 wrap_guide_count;
 } Look;
@@ -261,7 +261,7 @@ typedef struct EditorView {
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
     bool focused;
-    f32 scrollbar_alpha;   // 1 drawn, 0 hidden, between while fading (app_scrollbar_alpha)
+    f32 scrollbar_alpha; // 1 drawn, 0 hidden, between while fading (app_scrollbar_alpha)
     int drag; // 0 none, 1 by character, 2 by word, 3 by line, 4 by column, 5 in the minimap
     DisplayPoint col_tail; // where an Alt-drag column selection started
     f32 drag_x, drag_y;
@@ -519,7 +519,7 @@ typedef struct Tab {
     // offset and a scroll in points (a restored session); 0 for neither.
     u32 load_line, load_offset;
     f64 load_scroll;
-    bool pinned;             // kept at the left, not closed by Close Others and Close All
+    bool pinned; // kept at the left, not closed by Close Others and Close All
     // A preview ("preview_tabs"): opened by one click in the file tree, its name in italics,
     // and replaced by the next file opened that way until it is edited, clicked twice or pinned.
     bool preview;

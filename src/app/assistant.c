@@ -180,8 +180,8 @@ static void put_in_file(App *app, Str answer) {
     Buffer *buf = od->doc->buf;
     u32 a = buf_anchor_offset(buf, g_ia.start), z = buf_anchor_offset(buf, g_ia.end);
     Str now = rope_to_str(buf_text(buf), scratch.arena);
-    Str whole = str_fmt(scratch.arena, "%.*s%.*s%.*s", STR_ARG(str_sub(now, 0, a)),
-                        STR_ARG(text), STR_ARG(str_sub(now, z, now.len)));
+    Str whole = str_fmt(scratch.arena, "%.*s%.*s%.*s", STR_ARG(str_sub(now, 0, a)), STR_ARG(text),
+                        STR_ARG(str_sub(now, z, now.len)));
     const char *why = od->path ? agent_propose_file(app, od->path, whole) : "no name";
     if (!why) {
         app_set_status(app, "inline assist: Alt+Cmd+Y accepts the change, Alt+Cmd+N rejects it");

@@ -17,7 +17,7 @@ u32 minimap_row_at(u32 first, u32 rows, f32 y, f32 line_h) {
 }
 
 u32 minimap_top_for(u32 row, u32 visible, u32 rows) {
-    u32 last_top = rows > visible ? rows - visible : 0; // mutate: ignore: equal gives 0 too
+    u32 last_top = rows > visible ? rows - visible : 0;  // mutate: ignore: equal gives 0 too
     u32 top = row > visible / 2 ? row - visible / 2 : 0; // mutate: ignore: equal gives 0
     return MIN(top, last_top);
 }

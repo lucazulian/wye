@@ -163,14 +163,14 @@ static EmmetSyntax syntax_of(TagKind k) {
 // name of HTML on its own; in a stylesheet, one at the start of a declaration.
 static bool plainly_emmet(Str abbrev, Str line_before, TagKind k) {
     static const char *const k_tags[] = {
-        "a",       "abbr",   "address", "article", "aside",  "audio",  "b",        "blockquote",
-        "body",    "br",     "button",  "canvas",  "code",   "dd",     "div",      "dl",
-        "dt",      "em",     "fieldset", "figure", "footer", "form",   "h1",       "h2",
-        "h3",      "h4",     "h5",      "h6",      "head",   "header", "hr",       "html",
-        "i",       "iframe", "img",     "input",   "label",  "li",     "link",     "main",
-        "meta",    "nav",    "ol",      "option",  "p",      "pre",    "section",  "select",
-        "small",   "span",   "strong",  "style",   "table",  "tbody",  "td",       "textarea",
-        "tfoot",   "th",     "thead",   "title",   "tr",     "ul",     "video",    "script"};
+        "a",     "abbr",   "address",  "article", "aside",  "audio",  "b",       "blockquote",
+        "body",  "br",     "button",   "canvas",  "code",   "dd",     "div",     "dl",
+        "dt",    "em",     "fieldset", "figure",  "footer", "form",   "h1",      "h2",
+        "h3",    "h4",     "h5",       "h6",      "head",   "header", "hr",      "html",
+        "i",     "iframe", "img",      "input",   "label",  "li",     "link",    "main",
+        "meta",  "nav",    "ol",       "option",  "p",      "pre",    "section", "select",
+        "small", "span",   "strong",   "style",   "table",  "tbody",  "td",      "textarea",
+        "tfoot", "th",     "thead",    "title",   "tr",     "ul",     "video",   "script"};
     if (k == TAGS_CSS) return !str_trim(str_sub(line_before, 0, line_before.len - abbrev.len)).len;
     for (usize i = 0; i < abbrev.len; i++)
         if (strchr(".#>+*[{(^!:$@", abbrev.ptr[i])) return true;

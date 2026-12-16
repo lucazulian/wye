@@ -29,9 +29,9 @@
 #include <string.h>
 #include <time.h>
 
-#define FETCH_MAX MB(2)         // bytes of a page fetched for a message
-#define FETCH_SHOWN KB(64)      // of its text added to the message
-#define FETCHES_MAX 4           // pages being fetched at once
+#define FETCH_MAX MB(2)             // bytes of a page fetched for a message
+#define FETCH_SHOWN KB(64)          // of its text added to the message
+#define FETCHES_MAX 4               // pages being fetched at once
 #define RULES_LOOK_NS 1000000000ull // the rules folder is read again at most this often
 
 typedef struct Fetch {
@@ -159,8 +159,8 @@ static void the_person_rules(App *app) {
     arena_clear(g_ctx.rules_arena);
     ArenaMark scratch = scratch_begin(g_ctx.rules_arena);
     Rule *rules;
-    u32 n = rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena,
-                              &rules);
+    u32 n =
+        rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena, &rules);
     Rule *on = arena_alloc_n(scratch.arena, Rule, n + 1);
     u32 count = 0;
     for (u32 i = 0; i < n; i++)
@@ -182,8 +182,8 @@ u32 agent_default_rule_count(App *app) {
 
 static void open_rule(App *app, Str name) {
     ArenaMark scratch = scratch_begin(NULL);
-    Str path = str_fmt(scratch.arena, "%.*s/%.*s.md", STR_ARG(rules_dir(scratch.arena)),
-                       STR_ARG(name));
+    Str path =
+        str_fmt(scratch.arena, "%.*s/%.*s.md", STR_ARG(rules_dir(scratch.arena)), STR_ARG(name));
     app_open_path(app, str_cstr(scratch.arena, path));
     scratch_end(scratch);
 }
@@ -200,8 +200,8 @@ static void new_rule_answer(App *app, const PickItem *item, Str text) {
     Str dir = rules_dir(scratch.arena);
     os_make_dir(str_cstr(scratch.arena, config_dir(scratch.arena)));
     os_make_dir(str_cstr(scratch.arena, dir));
-    char *path = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/%.*s.md", STR_ARG(dir),
-                                                 STR_ARG(text)));
+    char *path = str_cstr(scratch.arena,
+                          str_fmt(scratch.arena, "%.*s/%.*s.md", STR_ARG(dir), STR_ARG(text)));
     if (!os_file_info(path).exists) {
         Str body = str_fmt(scratch.arena,
                            "---\ntitle: %.*s\ndefault: false\n---\n\nWrite the rule here.\n",
@@ -248,8 +248,8 @@ static u32 choice_add(Str text, u32 start, u32 end) {
 static void list_rules(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     Rule *rules;
-    u32 n = rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena,
-                              &rules);
+    u32 n =
+        rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena, &rules);
     for (u32 i = 0; i < n; i++) {
         PickItem item = {.ref = choice_add(rules[i].name, 0, 0)};
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(rules[i].title));
@@ -302,8 +302,9 @@ void act_agent_toggle_default_rule(App *app, int a, int b) {
     Replacement rep = {(u32)span.start, (u32)span.old_end,
                        str_sub(changed, span.start, span.new_end)};
     app_edit_doc(app, t->od, &rep, 1);
-    app_set_status(app, r.is_default ? "%.*s: no longer a default rule (save to apply)"
-                                     : "%.*s: a default rule (save to apply)",
+    app_set_status(app,
+                   r.is_default ? "%.*s: no longer a default rule (save to apply)"
+                                : "%.*s: a default rule (save to apply)",
                    STR_ARG(r.title));
     g_ctx.rules_ns = 0;
     scratch_end(scratch);
@@ -337,8 +338,8 @@ static Str relative(App *app, Str path) {
 static void attach_file(App *app, const char *path) {
     ArenaMark scratch = scratch_begin(NULL);
     if (agent_add_file(app, path))
-        replace_trigger(app, str_fmt(scratch.arena, "@%.*s ",
-                                     STR_ARG(relative(app, str_from_cstr(path)))));
+        replace_trigger(
+            app, str_fmt(scratch.arena, "@%.*s ", STR_ARG(relative(app, str_from_cstr(path)))));
     scratch_end(scratch);
 }
 
@@ -353,9 +354,9 @@ static void attach_symbol(App *app, const Choice *c) {
     Str text = rope_to_str(rope, scratch.arena);
     text = str_sub(text, rope_line_start(rope, first - 1), end);
     Str path = relative(app, str_from_cstr(c->text));
-    Str block = str_fmt(scratch.arena, "From %.*s, lines %u to %u:\n```\n%.*s%s```\n\n",
-                        STR_ARG(path), first, last, STR_ARG(text),
-                        text.len && text.ptr[text.len - 1] == '\n' ? "" : "\n");
+    Str block =
+        str_fmt(scratch.arena, "From %.*s, lines %u to %u:\n```\n%.*s%s```\n\n", STR_ARG(path),
+                first, last, STR_ARG(text), text.len && text.ptr[text.len - 1] == '\n' ? "" : "\n");
     Str name = str_fmt(scratch.arena, "%.*s:%u-%u", STR_ARG(path), first, last);
     agent_attach_text(app, name, block);
     replace_trigger(app, str_fmt(scratch.arena, "@%.*s ", STR_ARG(name)));
@@ -372,8 +373,9 @@ static void attach_thread(App *app, const Choice *c) {
     }
     if (text.len > FETCH_SHOWN) text = str_sub(text, text.len - FETCH_SHOWN, text.len);
     while (text.len && !utf8_valid(text)) text = str_sub(text, 1, text.len);
-    Str block = str_fmt(scratch.arena, "Another conversation of this project:\n<thread>\n%.*s\n"
-                                       "</thread>\n\n",
+    Str block = str_fmt(scratch.arena,
+                        "Another conversation of this project:\n<thread>\n%.*s\n"
+                        "</thread>\n\n",
                         STR_ARG(text));
     Str name = str_fmt(scratch.arena, "thread %s", c->text);
     agent_attach_text(app, name, block);
@@ -384,8 +386,8 @@ static void attach_thread(App *app, const Choice *c) {
 static void attach_rule(App *app, const Choice *c) {
     ArenaMark scratch = scratch_begin(NULL);
     Rule *rules;
-    u32 n = rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena,
-                              &rules);
+    u32 n =
+        rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena, &rules);
     for (u32 i = 0; i < n; i++) {
         if (!str_eq(rules[i].name, str_from_cstr(c->text))) continue;
         Str name = str_fmt(scratch.arena, "rule %.*s", STR_ARG(rules[i].name));
@@ -406,8 +408,8 @@ static bool fetch_start(App *app, Str url) {
     for (u32 i = 0; i < FETCHES_MAX; i++) {
         Fetch *f = &g_ctx.fetches[i];
         if (f->call) continue;
-        HttpRequest req = {.method = "GET", .url = url, .body_limit = FETCH_MAX,
-                           .idle_timeout_ms = 30000};
+        HttpRequest req = {
+            .method = "GET", .url = url, .body_limit = FETCH_MAX, .idle_timeout_ms = 30000};
         f->call = http_start(&req, wake, app);
         f->url = strndup(url.ptr, url.len);
         array_clear(&f->body);
@@ -447,9 +449,10 @@ static void fetch_done(App *app, Fetch *f) {
         bool cut = text.len > FETCH_SHOWN;
         if (cut) text = str_sub(text, 0, FETCH_SHOWN);
         while (text.len && !utf8_valid(text)) text.len--;
-        Str block = str_fmt(scratch.arena, "The page at %s%s%.*s%s:\n<page>\n%.*s\n</page>%s\n\n",
-                            f->url, title.len ? " (" : "", STR_ARG(title), title.len ? ")" : "",
-                            STR_ARG(text), cut ? "\n(The page goes on; the rest was left out.)" : "");
+        Str block =
+            str_fmt(scratch.arena, "The page at %s%s%.*s%s:\n<page>\n%.*s\n</page>%s\n\n", f->url,
+                    title.len ? " (" : "", STR_ARG(title), title.len ? ")" : "", STR_ARG(text),
+                    cut ? "\n(The page goes on; the rest was left out.)" : "");
         agent_attach_text(app, str_from_cstr(f->url), block);
         app_set_status(app, "added %s", f->url);
     }
@@ -630,9 +633,9 @@ static void slash_symbols(App *app) {
         list = str_fmt(scratch.arena, "%.*s%*s%.*s (line %u)\n", STR_ARG(list),
                        (int)(o->items[i].depth * 2), "", STR_ARG(o->items[i].name),
                        o->items[i].row + 1);
-    agent_attach_text(app, str_fmt(scratch.arena, "symbols of %.*s", STR_ARG(path)),
-                      str_fmt(scratch.arena, "The symbols of %.*s:\n%.*s\n", STR_ARG(path),
-                              STR_ARG(list)));
+    agent_attach_text(
+        app, str_fmt(scratch.arena, "symbols of %.*s", STR_ARG(path)),
+        str_fmt(scratch.arena, "The symbols of %.*s:\n%.*s\n", STR_ARG(path), STR_ARG(list)));
     scratch_end(scratch);
 }
 
@@ -652,15 +655,16 @@ static void slash_diagnostics(App *app) {
     if (!shown)
         app_set_status(app, "no errors or warnings in the project");
     else
-        agent_attach_text(app, str_fmt(scratch.arena, "%u problems", shown),
-                          str_fmt(scratch.arena, "The problems of the project:\n%.*s\n",
-                                  STR_ARG(list)));
+        agent_attach_text(
+            app, str_fmt(scratch.arena, "%u problems", shown),
+            str_fmt(scratch.arena, "The problems of the project:\n%.*s\n", STR_ARG(list)));
     scratch_end(scratch);
 }
 
 static void slash_terminal(App *app) {
     Pane *dock = app->dock;
-    Tab *t = dock && dock->tabs.len ? dock->tabs.items[MIN(dock->active, dock->tabs.len - 1)] : NULL;
+    Tab *t =
+        dock && dock->tabs.len ? dock->tabs.items[MIN(dock->active, dock->tabs.len - 1)] : NULL;
     if (!t || t->kind != TAB_TERMINAL) {
         app_set_status(app, "no terminal is open");
         return;
@@ -669,9 +673,9 @@ static void slash_terminal(App *app) {
     Str screen = terminal_screen_text(t, scratch.arena);
     if (screen.len > FETCH_SHOWN) screen = str_sub(screen, screen.len - FETCH_SHOWN, screen.len);
     while (screen.len && !utf8_valid(screen)) screen = str_sub(screen, 1, screen.len);
-    agent_attach_text(app, S("terminal"),
-                      str_fmt(scratch.arena, "What the terminal shows:\n```\n%.*s\n```\n\n",
-                              STR_ARG(screen)));
+    agent_attach_text(
+        app, S("terminal"),
+        str_fmt(scratch.arena, "What the terminal shows:\n```\n%.*s\n```\n\n", STR_ARG(screen)));
     scratch_end(scratch);
 }
 
@@ -842,8 +846,9 @@ void act_agent_restore_checkpoint(App *app, int a, int b) {
     bool complete = checkpoints_complete(c, index);
     for (u32 i = 0; i < n; i++) restored += agent_restore_file(app, &files[i]);
     checkpoints_drop_from(c, index);
-    app_set_status(app, complete ? "restored %u files as they were before that message"
-                                 : "restored %u files; some were too large to keep",
+    app_set_status(app,
+                   complete ? "restored %u files as they were before that message"
+                            : "restored %u files; some were too large to keep",
                    restored);
     scratch_end(scratch);
     app->dirty = true;

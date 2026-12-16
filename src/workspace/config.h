@@ -310,17 +310,17 @@ typedef struct Settings {
     u32 wrap_guide_count;
     bool show_wrap_guides;
     bool line_numbers;
-    bool relative_line_numbers;   // distance from the cursor's line, which keeps its own number
-    u32 min_line_number_digits;   // the gutter is at least this many digits wide
-    bool gutter_folds;            // the mark of a folded line
-    bool gutter_runnables;        // the triangle of a test or main that can be run
-    bool git_gutter;              // the bars of lines changed since the last commit
-    u32 vertical_scroll_margin;   // lines kept between the cursor and the top or bottom
-    u32 horizontal_scroll_margin; // columns kept between the cursor and the left or right
-    u8 scroll_beyond_last_line;   // ScrollBeyond
-    u8 scrollbar_show;            // ScrollbarShow
-    bool scrollbar_git_diff;      // the changed lines marked on an editor's scroll bar
-    u8 scrollbar_diagnostics;     // ScrollbarDiagnostics: which diagnostics are marked there
+    bool relative_line_numbers;    // distance from the cursor's line, which keeps its own number
+    u32 min_line_number_digits;    // the gutter is at least this many digits wide
+    bool gutter_folds;             // the mark of a folded line
+    bool gutter_runnables;         // the triangle of a test or main that can be run
+    bool git_gutter;               // the bars of lines changed since the last commit
+    u32 vertical_scroll_margin;    // lines kept between the cursor and the top or bottom
+    u32 horizontal_scroll_margin;  // columns kept between the cursor and the left or right
+    u8 scroll_beyond_last_line;    // ScrollBeyond
+    u8 scrollbar_show;             // ScrollbarShow
+    bool scrollbar_git_diff;       // the changed lines marked on an editor's scroll bar
+    u8 scrollbar_diagnostics;      // ScrollbarDiagnostics: which diagnostics are marked there
     bool scrollbar_search_results; // the matches of the find bar marked there
     bool indent_guides;            // a thin line at each level of indentation, in the text
     bool colorize_brackets;        // brackets in a color by how deep they are nested
@@ -330,8 +330,8 @@ typedef struct Settings {
     bool preview_tabs;             // a file opened by one click replaces the last such tab
     // Of the whole window, 0.3..1: below 1 what is behind it shows through.
     f32 window_opacity;
-    u8 current_line_highlight;    // LineHighlight
-    u8 show_whitespace;           // ShowWhitespace
+    u8 current_line_highlight; // LineHighlight
+    u8 show_whitespace;        // ShowWhitespace
     bool show_tab_bar;
     bool breadcrumbs;   // the file and the symbols around the cursor, under the tab bar
     bool sticky_scroll; // the headers of the scopes around the top line stay at the top

@@ -110,9 +110,8 @@ TEST(inline_assist_fences_are_three_of_one_kind) {
     static const struct {
         const char *answer, *want;
     } cases[] = {
-        {"```\nX\n```", "X"},          {"~~~\nX\n~~~", "X"},
-        {"  ```js\nX\n  ```  ", "X"},   {"``\nX\n``", "``\nX\n``"},
-        {"`~~\nX\n`~~", "`~~\nX\n`~~"}, {"``x\nX\n``x", "``x\nX\n``x"},
+        {"```\nX\n```", "X"},       {"~~~\nX\n~~~", "X"},           {"  ```js\nX\n  ```  ", "X"},
+        {"``\nX\n``", "``\nX\n``"}, {"`~~\nX\n`~~", "`~~\nX\n`~~"}, {"``x\nX\n``x", "``x\nX\n``x"},
     };
     for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
         CHECK(inline_assist_answer(a, str_from_cstr(cases[i].answer), S("x"), &out));
@@ -130,7 +129,11 @@ TEST(inline_assist_command_keeps_printable_text) {
     bool more;
     CHECK(inline_assist_command(a, S("echo ! ~ x"), &out, &more));
     CHECK_STR(out, S("echo ! ~ x"));
-    CHECK(inline_assist_command(a, S("a\x1f" "b\x7f" "c"), &out, &more));
+    CHECK(inline_assist_command(a,
+                                S("a\x1f"
+                                  "b\x7f"
+                                  "c"),
+                                &out, &more));
     CHECK_STR(out, S("a b c"));
     CHECK(inline_assist_command(a, S("$ a"), &out, &more));
     CHECK_STR(out, S("a"));
@@ -139,8 +142,14 @@ TEST(inline_assist_command_keeps_printable_text) {
     // C1 controls written as characters, at both ends of their range; a no-break space stays.
     CHECK(inline_assist_command(a, S("\xc2\x85x"), &out, &more));
     CHECK_STR(out, S("x"));
-    CHECK(inline_assist_command(a, S("a\xc2\x80" "b\xc2\x9f" "c\xc2\xa0" "d"), &out, &more));
-    CHECK_STR(out, S("a  b  c\xc2\xa0" "d"));
+    CHECK(inline_assist_command(a,
+                                S("a\xc2\x80"
+                                  "b\xc2\x9f"
+                                  "c\xc2\xa0"
+                                  "d"),
+                                &out, &more));
+    CHECK_STR(out, S("a  b  c\xc2\xa0"
+                     "d"));
     // An answer of the largest length allowed.
     char *big = arena_push(a, INLINE_ASSIST_MAX_ANSWER, 1);
     memset(big, 'a', INLINE_ASSIST_MAX_ANSWER);

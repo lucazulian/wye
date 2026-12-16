@@ -15,7 +15,7 @@
 #include "base/arena.h"
 #include "base/str.h"
 
-#define CHECKPOINT_MAX 256        // checkpoints kept in a thread; the oldest go first
+#define CHECKPOINT_MAX 256          // checkpoints kept in a thread; the oldest go first
 #define CHECKPOINT_MAX_BYTES MB(64) // texts kept in a thread at most; past it, nothing more is
 
 typedef struct Checkpoints Checkpoints;

@@ -11,7 +11,7 @@
 #include "base/arena.h"
 #include "base/str.h"
 
-#define INLINE_ASSIST_CONTEXT KB(8)    // bytes of the file before and after the part sent
+#define INLINE_ASSIST_CONTEXT KB(8)      // bytes of the file before and after the part sent
 #define INLINE_ASSIST_MAX_ANSWER KB(256) // longer answers are refused
 
 typedef struct InlineAssistFile {
