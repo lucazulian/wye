@@ -845,13 +845,16 @@ typedef struct World {
     Fake fake;
     // Where the agent said it was, without changing anything: the last places, in order.
     char visited[8][300];
-    u32 visit_lines[8], visits;
+    u32 visit_lines[8], visit_counts[8], visits;
+    ToolVisit visit_how[8];
 } World;
 
-static void world_visit(void *user, const char *abs, u32 line) {
+static void world_visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit how) {
     World *w = user;
     if (w->visits >= ARRAY_LEN(w->visited)) return;
     snprintf(w->visited[w->visits], sizeof w->visited[0], "%s", abs);
+    w->visit_counts[w->visits] = lines;
+    w->visit_how[w->visits] = how;
     w->visit_lines[w->visits++] = line;
 }
 
@@ -3411,7 +3414,8 @@ TEST(ai_external_agent_login_line_refuses_what_is_not_a_plain_command) {
 
 // --- following an agent ----------------------------------------------------------------------
 
-// Reading a file tells whoever follows where the agent is: the file, and the first line asked.
+// Reading a file tells whoever follows where the agent is: the file, the first line asked, and
+// how many lines it reads (0: to the end).
 TEST(ai_tool_read_file_says_where_the_agent_is) {
     World *w = world_new(false);
     bool err;
@@ -3422,9 +3426,12 @@ TEST(ai_tool_read_file_says_where_the_agent_is) {
     CHECK_EQ(w->visits, 3);
     CHECK_STR(world_visited(w, 0), S("a.txt"));
     CHECK_EQ(w->visit_lines[0], 7);
+    CHECK_EQ(w->visit_counts[0], 2);
     CHECK_STR(world_visited(w, 1), S("sub/b.txt"));
     CHECK_EQ(w->visit_lines[1], 1);
+    CHECK_EQ(w->visit_counts[1], 0);
     CHECK_EQ(w->visit_lines[2], 1);
+    for (u32 i = 0; i < 3; i++) CHECK_EQ(w->visit_how[i], TOOL_VISIT_READ);
     // A file that cannot be read is no place to go to, and nothing asks when nobody follows.
     run_tool(w, "read_file", "{\"path\":\"missing.txt\"}", &err);
     CHECK(err);
@@ -3484,6 +3491,45 @@ TEST(acp_tool_location_takes_only_a_line_number_for_a_line) {
     }
 }
 
+TEST(acp_tool_visit_by_kind) {
+    CHECK_EQ(acp_tool_visit(S("read")), TOOL_VISIT_READ);
+    CHECK_EQ(acp_tool_visit(S("edit")), TOOL_VISIT_WRITE);
+    CHECK_EQ(acp_tool_visit(S("delete")), TOOL_VISIT_WRITE);
+    CHECK_EQ(acp_tool_visit(S("move")), TOOL_VISIT_WRITE);
+    static const char *const at[] = {"search", "execute", "think", "fetch", "other", "", "Read"};
+    for (usize i = 0; i < ARRAY_LEN(at); i++)
+        CHECK_EQ(acp_tool_visit(str_from_cstr(at[i])), TOOL_VISIT_AT);
+}
+
+// The path of the last diff of a tool call's content, or "" when it shows none.
+static Str diff_path_of(const char *json, Arena *arena) {
+    const JsonValue *v = json_parse(arena, str_from_cstr(json), NULL);
+    Str p = S("");
+    return acp_tool_diff_path(v, &p) ? p : S("");
+}
+
+TEST(acp_tool_diff_path_is_the_last_diff_with_a_path) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    CHECK_STR(diff_path_of("[{\"type\":\"diff\",\"path\":\"/p/a.c\",\"newText\":\"x\"}]", a),
+              S("/p/a.c"));
+    CHECK_STR(diff_path_of("[{\"type\":\"diff\",\"path\":\"/p/a.c\"},{\"type\":\"content\"},"
+                           "{\"type\":\"diff\",\"path\":\"/p/b.c\"},{\"type\":\"diff\"}]",
+                           a),
+              S("/p/b.c"));
+    static const char *const none[] = {
+        "[]",
+        "null",
+        "{\"type\":\"diff\",\"path\":\"/p/a.c\"}",
+        "[{\"type\":\"content\",\"path\":\"/p/a.c\"}]",
+        "[{\"type\":\"diff\",\"path\":\"\"}]",
+        "[{\"type\":\"diff\",\"path\":7}]",
+        "[{\"path\":\"/p/a.c\"}]",
+    };
+    for (usize i = 0; i < ARRAY_LEN(none); i++) CHECK_STR(diff_path_of(none[i], a), S(""));
+    scratch_end(scratch);
+}
+
 TEST(acp_tool_location_of_what_is_no_list_of_places_is_none) {
     Str path;
     u32 line;
@@ -3507,6 +3553,35 @@ TEST(ai_external_agent_says_where_it_is) {
     CHECK_EQ(w->visits, 1);
     CHECK_STR(world_visited(w, 0), S("sub/b.txt"));
     CHECK_EQ(w->visit_lines[0], 2);
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_READ);
+    acp_stop(a);
+    world_free(w);
+}
+
+// An agent that writes files itself says which: an edit as it starts and once it is done, by
+// its kind, and a call of no kind that shows a diff, at the file of the diff.
+TEST(ai_external_agent_writing_on_disk_says_where_it_writes) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("edit on disk"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_question(a)->request != 0);
+    CHECK_EQ(w->visits, 1);
+    acp_answer(a, "allow-once");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("edited on disk"));
+    CHECK_EQ(w->visits, 3);
+    CHECK_STR(world_visited(w, 0), S("sub/b.txt"));
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_WRITE);
+    CHECK_EQ(w->visit_lines[0], 0);
+    CHECK_STR(world_visited(w, 1), S("sub/b.txt"));
+    CHECK_EQ(w->visit_how[1], TOOL_VISIT_WROTE);
+    CHECK_EQ(w->visit_lines[1], 2);
+    CHECK_STR(world_visited(w, 2), S("a.txt"));
+    CHECK_EQ(w->visit_how[2], TOOL_VISIT_WROTE);
+    CHECK_EQ(w->visit_lines[2], 0);
     acp_stop(a);
     world_free(w);
 }
@@ -3522,6 +3597,7 @@ TEST(ai_external_agent_reading_a_file_says_where_it_is) {
     CHECK(w->visits >= 1);
     CHECK_STR(world_visited(w, 0), S("a.txt"));
     CHECK_EQ(w->visit_lines[0], 1);
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_READ);
     acp_stop(a);
     world_free(w);
 }

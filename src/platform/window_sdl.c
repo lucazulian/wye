@@ -466,10 +466,17 @@ void window_set_icon(Window *w, const u8 *rgba, int width, int height) {
 void window_set_cursor(Window *w, MouseCursor cursor) {
     static const SDL_SystemCursor k_shapes[MOUSE_CURSOR_COUNT] = {
         SDL_SYSTEM_CURSOR_DEFAULT, SDL_SYSTEM_CURSOR_EW_RESIZE, SDL_SYSTEM_CURSOR_NS_RESIZE};
-    if (cursor == w->cursor || cursor >= MOUSE_CURSOR_COUNT) return;
-    if (!w->cursors[cursor]) w->cursors[cursor] = SDL_CreateSystemCursor(k_shapes[cursor]);
-    if (!w->cursors[cursor] || !SDL_SetCursor(w->cursors[cursor])) return;
-    w->cursor = cursor;
+    if (cursor >= MOUSE_CURSOR_COUNT) return;
+    if (cursor != w->cursor) {
+        if (!w->cursors[cursor]) w->cursors[cursor] = SDL_CreateSystemCursor(k_shapes[cursor]);
+        if (!w->cursors[cursor] || !SDL_SetCursor(w->cursors[cursor])) return;
+        w->cursor = cursor;
+    }
+#ifdef __APPLE__
+    // Asked again at every move of the pointer: SDL alone leaves the arrow on screen until the
+    // pointer leaves the window (see cocoa_set_cursor).
+    if (!w->hidden) cocoa_set_cursor(cursor);
+#endif
 }
 
 void window_set_ime_rect(Window *w, f32 x, f32 y, f32 width, f32 height) {

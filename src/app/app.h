@@ -208,8 +208,27 @@ typedef struct ViewButton {
 
 #define TAB_BAR_BUTTONS 4
 
+// Where an agent is or was in a document, as it is drawn (agent_mark_of): lines first to last
+// of the buffer, tinted by `tint` (0 to 1), with a bar in the gutter, and the label that names
+// the agent at the first one when `label` is not empty.
+typedef struct AgentMark {
+    bool shown;
+    bool read; // it read these lines; else it wrote them
+    bool bar;
+    u32 first, last;
+    f32 tint;
+    char label[32];
+} AgentMark;
+
 typedef struct EditorView {
     const ViewHooks *hooks; // NULL for none
+    // Set by the owner before each draw: where an agent is in the text. The view then says
+    // where the first of those lines was drawn, for the label (agent_label_shown): its top
+    // agent_label_y, the end of its text agent_label_x, the right edge of the text area
+    // agent_label_right.
+    AgentMark agent;
+    bool agent_label_shown;
+    f32 agent_label_x, agent_label_y, agent_label_right;
     // The ▶ of the gutter, as of syntax generation run_gen of run_syntax.
     ViewRun *runs;
     u32 run_count;
@@ -461,10 +480,11 @@ struct OpenDoc {
     struct Review *review; // this is the tab of a review (review.c)
     // This is the tab of a comparison, or its split's left column (compare.c).
     struct Compare *compare;
-    // What an agent last wrote in this text (agent.c): the lines from agent_from to agent_to,
-    // tinted for agent_fade_ns from agent_ns on, and marked in the gutter until the change
-    // is accepted or rejected.
-    bool agent_mark;
+    // Where an agent last was in this text (agent.c): the lines from agent_from to agent_to,
+    // which it read (agent_read) or wrote, tinted for agent_fade_ns from agent_ns on. What it
+    // wrote through Wye is also marked in the gutter (agent_bar) until the change is accepted
+    // or rejected. agent_mark_of says what is drawn.
+    bool agent_mark, agent_read, agent_bar;
     Anchor agent_from, agent_to;
     u64 agent_ns, agent_fade_ns;
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
@@ -2404,6 +2424,9 @@ void localhist_init(App *app);
 void localhist_shutdown(App *app);
 // Records the document's file as it is on disk now, on the thread pool, under a label ("Saved").
 void localhist_record(App *app, OpenDoc *od, const char *label);
+// A document changed on disk is read again when it has no unsaved changes, or marked as in
+// conflict (workspace.c). True when it was read again.
+bool app_follow_disk(App *app, OpenDoc *od);
 // Records a file that is about to go to the Trash, as it is now.
 void localhist_trashing(App *app, const char *abs);
 // Marks this moment of the project: a test run, a change of an agent accepted.
@@ -2724,6 +2747,15 @@ void agent_configure(App *app, const JsonValue *settings);
 // under config_threads_dir). Call once the settings are read.
 void agent_restore_threads(App *app);
 void agent_tick(App *app);
+// What of an agent's place in this document is drawn now (OpenDoc.agent_mark): false when
+// nothing is.
+bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out);
+// A document was read again from disk while it had no unsaved changes; `before` is its text
+// until then. When an agent at work said it changes that file, what changed is its doing:
+// marked, and gone to when it is followed.
+void agent_disk_changed(App *app, OpenDoc *od, const Rope *before);
+// The label of an agent's place over a view just drawn (EditorView.agent_label_shown).
+void agent_label_draw(App *app, const EditorView *view, RectF clip);
 // About how many bytes the agent's threads hold: their conversations and the rows laid out
 // from them. For the performance panel.
 usize agent_memory(App *app);

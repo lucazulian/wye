@@ -1,0 +1,15 @@
+# The pointer turns into a resize arrow over each edge that can be dragged: the sidebar's and
+# the divider between two panes, and back to an arrow over the text.
+project basic
+open a.txt
+---
+key cmd-\
+hover sidebar-edge
+expect pointer resize-columns
+hover divider 1
+expect pointer resize-columns
+hover text 1:1 in pane 1
+expect pointer arrow
+hover sidebar-edge
+expect pointer resize-columns
+quit

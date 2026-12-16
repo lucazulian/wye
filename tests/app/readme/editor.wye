@@ -17,5 +17,6 @@ action go-to-line
 text 20
 key enter
 action reveal-in-file-tree
+advance 4000
 shot build/screenshots/editor.bmp
 quit

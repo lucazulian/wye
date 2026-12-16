@@ -228,6 +228,9 @@ static void check_mcp(Arena *a, Str s) {
     Str where = {0};
     u32 where_line = 0;
     if (acp_tool_location(v, &where, &where_line)) ASSERT(where.len > 0 && where.ptr != NULL);
+    // The file its diffs change: likewise.
+    Str changed = {0};
+    if (acp_tool_diff_path(v, &changed)) ASSERT(changed.len > 0 && changed.ptr != NULL);
     // A sign-in's command line: nothing a terminal would act on but the words themselves.
     Str login = acp_login_line(a, v);
     ASSERT(!login.len || (login.ptr[0] == '\'' && login.ptr[login.len - 1] == '\''));

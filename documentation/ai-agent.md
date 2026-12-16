@@ -381,23 +381,42 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 
 ### Following the agent
 
-![An agent followed: the editor went to the lines it wrote, which are tinted and marked in the gutter](screenshots/agent-follow.png)
+![An agent followed: the editor went to the lines it wrote, which are tinted, marked in the gutter and labelled AGENT · writing](screenshots/agent-follow.png)
 
 A file the agent writes opens behind the tab you are looking at. Two things show where it
 works.
 
-**The mark of its last change.** In each file, the lines the agent last wrote are tinted in
-the accent color for two seconds, and marked with a thin bar in the gutter, beside the bar of
-git's changes. The bar stays while the file has a change left to review, and goes when the
-last one is accepted or rejected. The mark is kept as anchors in the text: lines typed above
-it move it down with the text it is on. Where the agent only took text out, the mark is the
-line it was taken from.
+**The mark of where it is.** In each file, the lines the agent last wrote are tinted in the
+accent color for two seconds (`ai.change_highlight_ms`), and marked with a thin bar in the
+gutter, beside the bar of git's changes. A label at the end of the first of them says
+`AGENT · writing`. While the editors follow the agent, the lines it reads are marked the same
+way, more lightly and without the bar, with the label `AGENT · reading`. The place the agent
+was at last stays faintly tinted, with its label, until it goes elsewhere or finishes its
+answer. The bar of a change proposed through Wye stays while the file has a change left to
+review, and goes when the last one is accepted or rejected. The mark is kept as anchors in the
+text: lines typed above it move it down with the text it is on. Where the agent only took text
+out, the mark is the line it was taken from.
+
+It does not matter which agent it is:
+
+- Wye Agent proposes its changes through Wye and reads with `read_file`, from the line it asks
+  for and as many lines as it asks.
+- An external agent that asks Wye to read and write files (`fs/read_text_file`,
+  `fs/write_text_file`) is marked at what it reads and proposes.
+- An external agent that writes files itself, as Claude's adapter does, only says where it
+  works, with the `locations` of its tool calls, and their `kind`: `read`, or `edit`,
+  `delete`, `move` for a change. A call that shows a diff is a change of the diff's file,
+  whatever its kind, and is gone to even without locations. While the agent answers, what
+  changes on disk in the file it said it changes is marked as its doing, as soon as Wye reads
+  the file again; a file it made is marked whole. A file it reads is marked from the line it
+  names to the end.
 
 **Follow.** Follow Agent On/Off (`agent-follow`; the sight icon under the message box, lit
 while it is on; the Agent menu and the panel's context menu) makes the editors go where the
 agent of the thread shown goes:
 
-- to each file it writes, the cursor where the new text starts;
+- to each file it writes, the cursor where the new text starts (for an agent that writes on
+  disk itself, first where it says it is about to write, then where the text changed);
 - to each file it proposes to delete or rename;
 - to each file it reads, at the first line it asked for. Wye Agent reads with `read_file`. An
   external agent says where it is with the `locations` of each tool call (the last one that
@@ -680,8 +699,9 @@ server or an agent.
         // The editors follow the agent from the start, and again with each message sent:
         // true or false. Default: false.
         "follow": false,
-        // Milliseconds the lines an agent last wrote in a file stay tinted, 0..60000; 0: no
-        // tint, only the bar in the gutter. Default: 2000.
+        // Milliseconds the lines an agent last read or wrote in a file stay tinted, with the
+        // AGENT label at them, 0..60000; 0: no tint, only the bar in the gutter for what it
+        // wrote, and the label only while it works there. Default: 2000.
         "change_highlight_ms": 2000,
         "permission_mode": "ask",    // "ask", "auto" or "plan"; default: "ask"
         "command_network": false,    // default: false
@@ -806,17 +826,25 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   one that uses the word for something else gets the icon all the same. The name under the
   pointer was looked at in a picture; no test checks it.
 - Following the agent: only the thread shown is followed; one that works behind it opens its
-  files without bringing them to the front. One mark is kept per file, of the last change
-  only, and the tint and the bar are not drawn in the Agent Changes tab. A mark cannot tell
-  the agent's text from what you typed inside it afterwards. A file that is not UTF-8 text is
-  not gone to. An external agent is followed where Wye hears of it: the files it asks Wye to
-  read or write and the `locations` of its tool calls, whose line is taken as counted from 1.
-  A file it reads or writes on disk by itself without saying so is not followed, a location
-  outside the thread's folder is passed over, and so are the calls an agent tells again when
-  it loads a session of an earlier run. Checked with the scripted model and the scripted
-  agent, not with a real one. The tint and the bar are drawing code: they are covered by the
-  `agent.mark` and `agent.tint` queries of the application tests and were looked at in a
-  screenshot with the Metal renderer, not by unit tests or mutation testing.
+  files without bringing them to the front. One mark is kept per file, of the last place
+  only, and the tint, the bar and the label are not drawn in the Agent Changes tab. A mark
+  cannot tell the agent's text from what you typed inside it afterwards. A file that is not
+  UTF-8 text is not gone to. What an agent reads is marked only while it is followed. An
+  external agent is followed where Wye hears of it: the files it asks Wye to read or write,
+  the `locations` of its tool calls, whose line is taken as counted from 1, and the files of
+  their diffs. A file it reads or writes on disk by itself without saying so is not followed,
+  a location outside the thread's folder is passed over, and so are the calls an agent tells
+  again when it loads a session of an earlier run. Of an agent that writes on disk itself,
+  the change is marked only in a file that has no unsaved changes, as one span from the first
+  to the last line that differ, and only if Wye had the file before the write: a file it did
+  not have is marked whole. Anything that changes on disk in that file while the agent
+  answers is taken for the agent's. The read of a location has no length, so it is marked to
+  the end of the file. Checked with the scripted model and the scripted agent, not with a
+  real one; what Claude's adapter sends (`claude-agent-acp` 0.115.1) was read from its code,
+  and the scripted agent sends the same. The tint, the bar and the label are drawing code:
+  they are covered by the `agent.mark`, `agent.tint` and `agent.label` queries of the
+  application tests and were looked at in a screenshot with the Metal renderer, not by unit
+  tests or mutation testing.
 - Times are those of the computer's clock, in its time zone, and are not changed when the
   clock or the zone is. Threads kept before Wye recorded times show none for what was said
   then. An external agent that loads a session tells the conversation again without times:

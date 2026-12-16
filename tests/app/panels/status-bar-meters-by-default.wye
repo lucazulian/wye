@@ -1,9 +1,10 @@
 # The status bar ends with the meters of CPU, memory and frame times, and a click on one opens
-# the performance panel.
+# the performance panel. Both are there from the first frame, before anything was measured, so
+# the bar does not move when the first reading comes.
 project basic
 open a.txt
 ---
-expect-match status.right toggle-performance$
+expect-match status.right toggle-performance toggle-performance$
 expect-visible status-item toggle-performance
 click status-item toggle-performance
 expect performance open

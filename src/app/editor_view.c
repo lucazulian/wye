@@ -1274,18 +1274,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         gfx_clip(r, &area);
         gfx_rect(r, (RectF){area.x, area.y, view->gutter_w, area.h}, g_theme.gutter_background);
     }
-    // The lines an agent last wrote in this file (agent.c): tinted for a moment, and marked
-    // in the gutter while the change waits to be accepted.
-    bool agent_marked = false;
-    u32 agent_first = 0, agent_last = 0;
-    f32 agent_tint = 0;
-    if (!excerpts && !view->plain && view->od && view->od->agent_mark &&
-        view->od->doc->buf == buf) {
-        agent_marked = true;
-        follow_lines(buf_text(buf), buf_anchor_offset(buf, view->od->agent_from),
-                     buf_anchor_offset(buf, view->od->agent_to), &agent_first, &agent_last);
-        agent_tint = follow_fade(view->od->agent_ns, now_ns, view->od->agent_fade_ns);
-    }
+    // Where an agent is or last was in this file (agent.c, set by the owner): the lines it
+    // read or wrote tinted for a moment, what it wrote marked in the gutter while the change
+    // waits to be accepted, and the label at the first line, drawn by the owner.
+    const AgentMark *agent = &view->agent;
+    bool agent_marked =
+        agent->shown && !excerpts && !view->plain && view->od && view->od->doc->buf == buf;
+    u32 agent_first = agent->first, agent_last = agent->last;
+    f32 agent_tint = agent_marked ? agent->tint : 0;
+    view->agent_label_shown = false;
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
@@ -1293,9 +1290,18 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         OpenDoc *od;
         u32 line;
         ExcerptKind kind = EXCERPT_TEXT;
-        if (agent_tint > 0 && row->buffer_row >= agent_first && row->buffer_row <= agent_last)
+        bool agent_row =
+            agent_marked && row->buffer_row >= agent_first && row->buffer_row <= agent_last;
+        if (agent_row && agent_tint > 0)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
-                     color_alpha(g_theme.accent, 0.2f * agent_tint));
+                     color_alpha(g_theme.accent, (agent->read ? 0.12f : 0.2f) * agent_tint));
+        // The label goes at the first row shown of those lines.
+        if (agent_row && agent->label[0] && !view->agent_label_shown) {
+            view->agent_label_shown = true;
+            view->agent_label_x = col_x(&g, col_of(row, row->end));
+            view->agent_label_right = g.clip_r;
+            view->agent_label_y = g.y;
+        }
         if (excerpts && row_source(view, row, &od, &line, &kind) && kind != EXCERPT_TEXT) {
             bool added = kind == EXCERPT_ADDED;
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
@@ -1454,7 +1460,8 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 gfx_rect(r, (RectF){area.x, y, w, m.line_height}, c);
         }
         // What an agent last wrote here: a thinner bar beside that one.
-        if (agent_marked && row->buffer_row >= agent_first && row->buffer_row <= agent_last)
+        if (agent_marked && agent->bar && row->buffer_row >= agent_first &&
+            row->buffer_row <= agent_last)
             gfx_rect(r, (RectF){area.x + roundf(4 * scale), y, roundf(2 * scale), m.line_height},
                      g_theme.accent);
         u32 debug_marks = debug_row_marks(od, line);

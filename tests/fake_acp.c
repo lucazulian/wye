@@ -20,6 +20,7 @@
 
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static Arena *g_arena;
 static char g_cwd[4096];
@@ -135,8 +136,62 @@ static Str file_params(const char *name, Str content, bool with_content) {
     return s;
 }
 
+// Replaces the first `old` in a file of the project with `new`, on disk, as an agent that
+// edits files by itself does.
+static void edit_on_disk(const char *name, const char *old, const char *new) {
+    char path[4200], text[8192];
+    snprintf(path, sizeof path, "%s/%s", g_cwd, name);
+    FILE *f = fopen(path, "rb");
+    if (!f) return;
+    size_t n = fread(text, 1, sizeof text - 1, f);
+    fclose(f);
+    text[n] = 0;
+    char *at = strstr(text, old);
+    if (!at) return;
+    f = fopen(path, "wb");
+    if (!f) return;
+    fwrite(text, 1, (size_t)(at - text), f);
+    fputs(new, f);
+    fputs(at + strlen(old), f);
+    fclose(f);
+}
+
 static void prompt(const JsonValue *id, Str text) {
     bool cancelled = false;
+    if (str_find(text, S("on disk")) != STR_NPOS) {
+        // An agent that writes files itself, as Claude's adapter does, and only says where: an
+        // edit of sub/b.txt, asked first, then a call of no kind that shows a diff of a.txt.
+        update(str_cstr(g_arena,
+                        str_fmt(g_arena,
+                                "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t7\",\"title\":"
+                                "\"Edit sub/b.txt\",\"kind\":\"edit\",\"status\":\"pending\","
+                                "\"locations\":[{\"path\":\"%s/sub/b.txt\"}]}",
+                                g_cwd)));
+        request(105, "session/request_permission",
+                S("{\"sessionId\":\"sess_1\",\"toolCall\":{\"toolCallId\":\"t7\"},"
+                  "\"options\":[{\"optionId\":\"allow-once\",\"name\":\"Allow once\","
+                  "\"kind\":\"allow_once\"},{\"optionId\":\"reject-once\",\"name\":"
+                  "\"Reject\",\"kind\":\"reject_once\"}]}"));
+        wait_reply(105, &cancelled);
+        edit_on_disk("sub/b.txt", "beta\n", "beta, changed on disk\n");
+        update(str_cstr(g_arena, str_fmt(g_arena,
+                                         "{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":"
+                                         "\"t7\",\"status\":\"completed\",\"locations\":[{"
+                                         "\"path\":\"%s/sub/b.txt\",\"line\":2}]}",
+                                         g_cwd)));
+        edit_on_disk("a.txt", "line 05\n", "line 05, changed on disk\n");
+        update(str_cstr(
+            g_arena, str_fmt(g_arena,
+                             "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t8\",\"title\":"
+                             "\"Change a.txt\",\"status\":\"completed\",\"content\":[{\"type\":"
+                             "\"diff\",\"path\":\"%s/a.txt\",\"oldText\":\"line 05\",\"newText\":"
+                             "\"line 05, changed on disk\"}]}",
+                             g_cwd)));
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"edited on disk\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("locate")) != STR_NPOS) {
         // Where it says it is: a line of a file of the project, then a file outside it, then a
         // call that failed, neither of which anybody is to be led to.

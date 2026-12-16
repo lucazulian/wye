@@ -4957,25 +4957,38 @@ void app_type_text(App *app, Str s) {
 
 // --- housekeeping ---------------------------------------------------------------
 
+bool app_follow_disk(App *app, OpenDoc *od) {
+    // A file still loading is looked at once it is in: its load saw what was on disk.
+    if (!od->path || app->peer.od == od || od->load) return false;
+    if (doc_disk_state(od->doc) != DISK_MODIFIED) return false;
+    if (doc_is_dirty(od->doc)) {
+        if (!od->conflict) {
+            od->conflict = true;
+            app_set_status(app, "%s changed on disk; saving will ask what to do", od->path);
+        }
+        return false;
+    }
+    // Nothing to lose: follow the file.
+    predict_not_typing(app, od);
+    Rope before = rope_clone(buf_text(od->doc->buf));
+    bool reloaded = doc_reload(od->doc);
+    if (reloaded) {
+        localhist_record(app, od, "Changed on disk");
+        config_changed(app, od->path);
+        agent_disk_changed(app, od, &before);
+        app->dirty = true;
+    }
+    rope_free(&before);
+    return reloaded;
+}
+
 static void check_disk(App *app) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
-        // A file still loading is looked at once it is in: its load saw what was on disk.
         if (!od->path || app->peer.od == od || od->load) continue;
         DiskState state = doc_disk_state(od->doc);
         if (state == DISK_MODIFIED) {
-            if (!doc_is_dirty(od->doc)) {
-                // Nothing to lose: follow the file.
-                predict_not_typing(app, od);
-                if (doc_reload(od->doc)) {
-                    localhist_record(app, od, "Changed on disk");
-                    config_changed(app, od->path);
-                    app->dirty = true;
-                }
-            } else if (!od->conflict) {
-                od->conflict = true;
-                app_set_status(app, "%s changed on disk; saving will ask what to do", od->path);
-            }
+            app_follow_disk(app, od);
         } else if (state == DISK_DELETED && !od->missing) {
             od->missing = true;
             app_set_status(app, "%s was deleted on disk", od->path);

@@ -7,5 +7,6 @@ open documentation/collaboration.md
 ---
 action markdown-preview-to-the-side
 expect panes 2
+advance 4000
 shot build/screenshots/preview.bmp
 quit

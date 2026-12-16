@@ -234,6 +234,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("cursor")) {
         NEEDS(ed, "the active tab holds no text");
         *out = point_text(rope, sel_head(editor_primary(ed)), arena);
+    } else if (IS("pointer")) {
+        // The shape of the mouse pointer where it was last moved to.
+        static const char *const k_shapes[MOUSE_CURSOR_COUNT] = {"arrow", "resize-columns",
+                                                                 "resize-rows"};
+        *out = str_from_cstr(
+            k_shapes[panels_cursor_at(app, app->assist.mouse_x, app->assist.mouse_y)]);
     } else if (IS("cursors")) {
         NEEDS(ed, "the active tab holds no text");
         *out = number(arena, editor_sel_count(ed));

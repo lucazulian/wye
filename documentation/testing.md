@@ -199,6 +199,7 @@ values.
 | `lines` | Number of lines |
 | `cursor` | `row:col` of the primary cursor, from 1:1. The column counts characters |
 | `cursors` | Number of selections |
+| `pointer` | The mouse pointer's shape where it was last moved: `arrow`, `resize-columns` over an edge dragged sideways, `resize-rows` over one dragged up and down |
 | `selection` | Text of the primary selection |
 | `selections` | Every selection as `row:col-row:col`, from where it started to the cursor, comma separated |
 | `completion` | `closed`, or the labels the completion menu shows (the first 20), comma separated, the selected one marked with `*`, a snippet followed by ` (snippet)`: `*fori (snippet),for` |
@@ -250,8 +251,9 @@ values.
 | `agent.toggles` | The on/off controls under the message box, in their order: `Fast mode=off:icon,Verbose=off:text,Follow=on:icon`, where `icon` or `text` says how each is shown |
 | `agent.times` | The marks of time on screen in the agent panel, from the top, separated by ` \| `: days, pauses, the times of your messages, the ends of turns, and the time of a note under the pointer; a mark under the pointer as it says it then |
 | `agent.following` | `true` while the editors follow the agent, else `false` |
-| `agent.mark` | The lines an agent last wrote in the file in front, from 1, as `5-7`; empty for none |
-| `agent.tint` | How much of their tint is left, in hundredths: `100` when just written, `0` once it is gone or without a mark |
+| `agent.mark` | The lines where an agent last was in the file in front, read or written, from 1, as `5-7`, while they are marked; empty for none |
+| `agent.tint` | How much of their tint is left, in hundredths: `100` when just read or written, `0` once it is gone or without a mark |
+| `agent.label` | The label drawn at those lines: `AGENT · reading` or `AGENT · writing`; empty when none is |
 
 An `agent.` query is about the thread shown; `agent.last:2` asks the same of the second thread
 (from 1), for every `agent.` query but `agent.threads`, `agent.states`, `agent.attention`,

@@ -429,6 +429,43 @@ void cocoa_set_badge(u32 count) {
     }
 }
 
+// One of the system's own pointers that AppKit does not name, loaded as SDL loads it for
+// SDL_CreateSystemCursor, or the public one that looks most like it.
+static NSCursor *hidden_cursor(NSString *name, NSCursor *fallback) {
+    NSString *dir = [@"/System/Library/Frameworks/ApplicationServices.framework/Versions/A/"
+                     @"Frameworks/HIServices.framework/Versions/A/Resources/cursors"
+        stringByAppendingPathComponent:name];
+    NSDictionary *info = [NSDictionary
+        dictionaryWithContentsOfFile:[dir stringByAppendingPathComponent:@"info.plist"]];
+    NSImage *image =
+        [[NSImage alloc] initWithContentsOfFile:[dir stringByAppendingPathComponent:@"cursor.pdf"]];
+    if (!info || !image || !image.isValid || [[info valueForKey:@"frames"] integerValue] > 1)
+        return fallback;
+    NSPoint hot = NSMakePoint([[info valueForKey:@"hotx"] doubleValue],
+                              [[info valueForKey:@"hoty"] doubleValue]);
+    return [[NSCursor alloc] initWithImage:image hotSpot:hot];
+}
+
+void cocoa_set_cursor(MouseCursor cursor) {
+    static NSCursor *shapes[MOUSE_CURSOR_COUNT];
+    if (cursor >= MOUSE_CURSOR_COUNT) return;
+    @autoreleasepool {
+        if (!shapes[cursor]) {
+            switch (cursor) {
+            case MOUSE_RESIZE_COLUMNS:
+                shapes[cursor] = hidden_cursor(@"resizeeastwest", [NSCursor resizeLeftRightCursor]);
+                break;
+            case MOUSE_RESIZE_ROWS:
+                shapes[cursor] = hidden_cursor(@"resizenorthsouth", [NSCursor resizeUpDownCursor]);
+                break;
+            default:
+                shapes[cursor] = [NSCursor arrowCursor];
+            }
+        }
+        if ([NSCursor currentCursor] != shapes[cursor]) [shapes[cursor] set];
+    }
+}
+
 // Whether an event falls on the band of the title bar, past its buttons.
 static bool in_titlebar(NSWindow *w, NSEvent *event) {
     if (!(w.styleMask & NSWindowStyleMaskFullSizeContentView) ||

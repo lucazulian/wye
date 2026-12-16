@@ -5460,6 +5460,50 @@ PROP(acp_prop_tool_location_is_the_last_that_names_a_file, 200) {
     scratch_end(scratch);
 }
 
+// The file a tool call changes by its content: the path of the last diff that names one,
+// whatever else the content holds.
+PROP(acp_prop_tool_diff_path_is_the_last_diff_that_names_a_file, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_array(&w);
+    Str want = S("");
+    u32 count = 0;
+    while (prop_more(p, &count, 3, 6)) {
+        // 0 a string, 1 text content with a path, 2 a diff with no path, 3 one with an empty
+        // path, 4 one with a path that is a number, 5 a diff with a path.
+        u32 kind = prop_pick(p, 6);
+        if (kind == 0) {
+            json_write_str(&w, S("not a block"));
+            continue;
+        }
+        Str path = str_fmt(arena, "/p/f%u.c", prop_u32(p, 9));
+        json_begin_object(&w);
+        json_key(&w, "type");
+        json_write_str(&w, kind == 1 ? S("content") : S("diff"));
+        if (kind == 1 || kind >= 3) {
+            json_key(&w, "path");
+            if (kind == 4)
+                json_write_raw(&w, S("7"));
+            else
+                json_write_str(&w, kind == 3 ? S("") : path);
+        }
+        json_end_object(&w);
+        if (kind == 5) want = path;
+    }
+    json_end_array(&w);
+    Str text = str_dup(arena, (Str){(const char *)json.items, json.len});
+    array_free(&json);
+    prop_note(p, "content: %.*s", STR_ARG(text));
+    const JsonValue *v = json_parse(arena, text, NULL);
+    PROP_CHECK(v != NULL);
+    Str path = S("");
+    PROP_CHECK_EQ(acp_tool_diff_path(v, &path), want.len > 0);
+    if (want.len) PROP_CHECK_STR(path, want);
+    scratch_end(scratch);
+}
+
 // --- colors, guides, minimap, formulas, flowcharts -------------------------------------------
 
 // A color written from its four parts reads back as those parts, in each of the forms.

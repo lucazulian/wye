@@ -744,8 +744,10 @@ static void draw_pane_content(App *app, Pane *p) {
     t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
     t->view.pointer_x = app->assist.mouse_x;
     t->view.pointer_y = app->assist.mouse_y;
+    agent_mark_of(app, t->od, &t->view.agent);
     gfx_clip(r, &p->content);
     eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
+    agent_label_draw(app, &t->view, p->content);
     predict_draw(app, t);
     gfx_clip(r, NULL);
     merge_draw(app, t);

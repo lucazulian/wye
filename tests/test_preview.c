@@ -918,6 +918,19 @@ TEST(mermaid_ids_labels_and_what_is_refused) {
     CHECK_EQ(g.nodes[0].label.len, MERMAID_MAX_LABEL - 1);
     CHECK(utf8_valid(g.nodes[0].label));
     array_free(&long_label);
+    // An id with no shape is its own label, cut as a label is.
+    ByteBuf long_id = {0};
+    array_append(&long_id, (const u8 *)"graph TD\n  x", 12);
+    for (int i = 0; i < 70; i++) array_append(&long_id, (const u8 *)"\xC3\xA9", 2);
+    CHECK(mermaid_parse(a, (Str){(const char *)long_id.items, long_id.len}, &g));
+    CHECK_EQ(g.nodes[0].id.len, 141);
+    CHECK_EQ(g.nodes[0].label.len, MERMAID_MAX_LABEL - 1);
+    CHECK(utf8_valid(g.nodes[0].label));
+    array_free(&long_id);
+    // A source that is not text is refused, whatever holds the stray byte.
+    CHECK(!flowchart(a, "graph TD\n  A\xEE --> B\n", &g));
+    CHECK(!flowchart(a, "graph TD\n  A[x\xFF] --> B\n", &g));
+    CHECK(!flowchart(a, "graph TD\n  A -->|\xC3| B\n", &g));
     arena_free(a);
 }
 

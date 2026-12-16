@@ -4,7 +4,7 @@ project basic
 settings { "panel_positions": { "agent": "right", "git": "bottom" } }
 open a.txt
 ---
-expect-match status.right toggle-terminal toggle-performance toggle-git-panel agent-panel$
+expect-match status.right toggle-terminal toggle-performance toggle-performance toggle-git-panel agent-panel$
 click status-item agent-panel
 expect focus agent
 quit

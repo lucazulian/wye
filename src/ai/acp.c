@@ -774,7 +774,9 @@ static void read_file(AcpAgent *a, const JsonValue *id, const JsonValue *params,
     i64 line = json_int(json_get(params, "line"), 1),
         limit = json_int(json_get(params, "limit"), 0);
     u32 at = (u32)CLAMP(line, 1, (i64)UINT32_MAX); // mutate: ignore: 0 is the first line too
-    if (a->env->visit) a->env->visit(a->env->user, abs, at);
+    if (a->env->visit)
+        a->env->visit(a->env->user, abs, at, (u32)CLAMP(limit, 0, (i64)UINT32_MAX),
+                      TOOL_VISIT_READ);
     usize start = 0;
     for (i64 k = 1; k < line && start < text.len; k++) {
         usize nl = str_find_char(str_sub(text, start, text.len), '\n');
@@ -1475,6 +1477,17 @@ Str acp_tool_markdown(Arena *arena, const JsonValue *content, const char *image_
     return out;
 }
 
+bool acp_tool_diff_path(const JsonValue *content, Str *path) {
+    for (u32 i = content && content->type == JSON_ARRAY ? content->item_count : 0; i-- > 0;) {
+        const JsonValue *c = content->items[i], *file = json_get(c, "path");
+        if (!str_eq(json_str(json_get(c, "type"), S("")), S("diff"))) continue;
+        if (!file || file->type != JSON_STRING || !file->string.len) continue;
+        *path = file->string;
+        return true;
+    }
+    return false;
+}
+
 bool acp_tool_location(const JsonValue *locations, Str *path, u32 *line) {
     for (u32 i = locations && locations->type == JSON_ARRAY ? locations->item_count : 0; i-- > 0;) {
         const JsonValue *at = locations->items[i], *file = json_get(at, "path");
@@ -1487,17 +1500,33 @@ bool acp_tool_location(const JsonValue *locations, Str *path, u32 *line) {
     return false;
 }
 
+ToolVisit acp_tool_visit(Str kind) {
+    if (str_eq(kind, S("read"))) return TOOL_VISIT_READ;
+    if (str_eq(kind, S("edit")) || str_eq(kind, S("delete")) || str_eq(kind, S("move")))
+        return TOOL_VISIT_WRITE;
+    return TOOL_VISIT_AT;
+}
+
 // Tells whoever follows the agent where a tool call says it is. Only while it answers: an
 // agent that loads a session tells its old calls again, and nobody is to be led through those.
-static void visit_locations(AcpAgent *a, const JsonValue *locations) {
-    Str path;
-    u32 line;
-    if (!a->env->visit || a->state != ACP_WORKING || !acp_tool_location(locations, &path, &line))
-        return;
+// A call that shows a diff changes that file whatever its kind says, and one with no
+// locations is at the file of its diff.
+static void visit_locations(AcpAgent *a, const JsonValue *locations, const JsonValue *content,
+                            ToolVisit how, bool done) {
+    Str path, diff;
+    u32 line = 0;
+    if (!a->env->visit || a->state != ACP_WORKING) return;
+    bool diffs = acp_tool_diff_path(content, &diff);
+    if (diffs) how = TOOL_VISIT_WRITE;
+    if (how == TOOL_VISIT_WRITE && done) how = TOOL_VISIT_WROTE;
+    if (!acp_tool_location(locations, &path, &line)) {
+        if (!diffs) return;
+        path = diff;
+    }
     ArenaMark scratch = scratch_begin(NULL);
     const char *why;
     char *abs = tool_resolve(a->env->root, path, scratch.arena, &why);
-    if (abs) a->env->visit(a->env->user, abs, line);
+    if (abs) a->env->visit(a->env->user, abs, line, 0, how);
     scratch_end(scratch); // mutate: ignore: only the scratch arena would grow
 }
 
@@ -1556,8 +1585,14 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         }
         if (str_eq(status, S("completed"))) n->status = NOTE_DONE;
         if (str_eq(status, S("failed"))) n->status = NOTE_FAILED;
+        // The kind comes with the call, and an update may leave it out.
+        const JsonValue *call_kind = json_get(u, "kind");
+        if (call_kind && call_kind->type == JSON_STRING)
+            n->visit = (u8)acp_tool_visit(call_kind->string);
         note_touch(n);
-        if (n->status != NOTE_FAILED) visit_locations(a, json_get(u, "locations"));
+        if (n->status != NOTE_FAILED)
+            visit_locations(a, json_get(u, "locations"), content, (ToolVisit)n->visit,
+                            n->status == NOTE_DONE);
         // A terminal of Wye's in it: its output is shown under the call as it comes.
         for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
             if (!str_eq(json_str(json_get(content->items[i], "type"), S("")), S("terminal")))

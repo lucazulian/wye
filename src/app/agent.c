@@ -378,6 +378,11 @@ struct Agent {
     bool asked_now;     // the event being handled sent the agent a message
     u64 tint_ns;        // ai.change_highlight_ms: how long the lines last written stay tinted
     u64 tint_until_ns;  // when the last tint is gone: frames are drawn until then
+    u64 here_ns;        // OpenDoc.agent_ns of the last place marked: where the agent is
+    // The file an external agent said it changes, while it works: what changes in it on disk
+    // is its doing (agent_disk_changed). wrote_follow: it was the thread followed.
+    char wrote_path[1024];
+    bool wrote_follow;
     Ghost ghost;
 };
 
@@ -507,38 +512,118 @@ static void follow_to(App *app, OpenDoc *od, bool place, u32 offset) {
     app->dirty = true;
 }
 
-// Bytes [at, end) of a document are what an agent last wrote in it: tinted for a while, and
-// marked in the gutter until the change is accepted or rejected. Anchors, so that the place
-// stays the same text whatever is typed around it.
-static void mark_written(App *app, OpenDoc *od, u32 at, u32 end) {
+// What an agent did at bytes [at, end) of a document, for agent_mark.
+typedef enum MarkKind {
+    MARK_READ,     // read
+    MARK_PROPOSED, // written through Wye: a change to review
+    MARK_ON_DISK,  // written on disk by the agent itself
+} MarkKind;
+
+// Bytes [at, end) of a document are where an agent last was in it: tinted for a while, and
+// what it proposed marked in the gutter until the change is accepted or rejected. Anchors, so
+// that the place stays the same text whatever is typed around it.
+static void mark_place(App *app, OpenDoc *od, u32 at, u32 end, MarkKind kind) {
     Agent *a = app->agent;
     Buffer *buf = od->doc->buf;
     od->agent_mark = true;
+    od->agent_read = kind == MARK_READ;
+    od->agent_bar = kind == MARK_PROPOSED;
     od->agent_from = buf_anchor_at(buf, at, BIAS_RIGHT);
     od->agent_to = buf_anchor_at(buf, end, BIAS_LEFT);
     od->agent_ns = app->now_ns;
     od->agent_fade_ns = a->tint_ns;
+    a->here_ns = app->now_ns;
     a->tint_until_ns = MAX(a->tint_until_ns, app->now_ns + a->tint_ns);
+    app->dirty = true;
 }
 
-// The marks of files with no change left to review are taken away.
+static void mark_written(App *app, OpenDoc *od, u32 at, u32 end) {
+    mark_place(app, od, at, end, MARK_PROPOSED);
+}
+
+// The bars of files with no change left to review are taken away.
 static void marks_settle(App *app) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
-        if (od->agent_mark && !(od->path && change_for(app->agent, od->path)))
-            od->agent_mark = false;
+        if (od->agent_bar && !(od->path && change_for(app->agent, od->path))) od->agent_bar = false;
     }
 }
 
-// The agent is at a file without changing it (ToolEnv.visit): when it is followed, the file
-// comes to the front at that line. A file that is not text is left alone.
-static void visit(void *user, const char *abs, u32 line) {
+static bool busy(const Agent *a);
+
+bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out) {
+    Agent *a = app->agent;
+    *out = (AgentMark){0};
+    if (!a || !od || !od->agent_mark || od->multi) return false;
+    const Buffer *buf = od->doc->buf;
+    follow_lines(buf_text(buf), buf_anchor_offset(buf, od->agent_from),
+                 buf_anchor_offset(buf, od->agent_to), &out->first, &out->last);
+    f32 fade = follow_fade(od->agent_ns, app->now_ns, od->agent_fade_ns);
+    // The last place of an agent at work stays lit, more faintly, until it goes elsewhere.
+    bool here = od->agent_ns == a->here_ns && busy(a);
+    out->read = od->agent_read;
+    out->tint = here ? MAX(fade, 0.35f) : fade;
+    out->bar = od->agent_bar || (!od->agent_read && fade > 0);
+    if (here || fade > 0)
+        snprintf(out->label, sizeof out->label, "AGENT \xc2\xb7 %s",
+                 od->agent_read ? "reading" : "writing");
+    out->shown = out->bar || out->tint > 0 || out->label[0];
+    return out->shown;
+}
+
+void agent_label_draw(App *app, const EditorView *view, RectF clip) {
+    if (!view->agent_label_shown || !view->agent.label[0]) return;
+    FontMetrics m = fontset_metrics(app->fonts);
+    Str label = str_from_cstr(view->agent.label);
+    f32 h = MIN(m.line_height, ceilf(fontset_metrics(app->ui_fonts).line_height + px(app, 4)));
+    f32 w = ui_badge_width(app, label);
+    // After the end of the line, or against the right edge when the line reaches it.
+    f32 x = MIN(view->agent_label_x + 2 * px(app, UI_PAD),
+                view->agent_label_right - w - px(app, UI_PAD));
+    RectF box = {roundf(x), roundf(view->agent_label_y + (m.line_height - h) * 0.5f), w, h};
+    gfx_clip(app->renderer, &clip);
+    // Opaque under the badge's light fill, so that the text of a long line does not show.
+    gfx_rect_styled(app->renderer, box, g_theme.background, box.h * 0.5f, 0, g_theme.background);
+    ui_badge(app, box, label, g_theme.accent, true);
+}
+
+void agent_disk_changed(App *app, OpenDoc *od, const Rope *before) {
+    Agent *a = app->agent;
+    if (!a || !a->wrote_path[0] || !od->path || strcmp(od->path, a->wrote_path)) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str was = rope_to_str(before, scratch.arena),
+        now = rope_to_str(buf_text(od->doc->buf), scratch.arena);
+    FollowSpan span = follow_span(was, now);
+    if (span.start != was.len || span.start != now.len) {
+        mark_place(app, od, (u32)span.start, (u32)span.new_end, MARK_ON_DISK);
+        if (a->wrote_follow && a->following) follow_to(app, od, true, (u32)span.start);
+    }
+    scratch_end(scratch);
+}
+
+// The agent is at a file (ToolEnv.visit). An external agent that writes on disk by itself
+// says which file it changes: what changes there while it works is marked as its doing, now
+// if the file was written already, or when Wye sees it change. When it is followed, the file
+// comes to the front at that line, and what it reads is marked. A file that is not text is
+// left alone.
+static void visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit how) {
     ThreadCtx *ctx = user;
     App *app = ctx->app;
-    if (!followed(app->agent, ctx)) return;
+    Agent *a = app->agent;
+    bool follow = followed(a, ctx);
     abs = own_name(app, abs);
     OpenDoc *od = app_find_doc(app, abs);
+    if (how == TOOL_VISIT_WRITE || how == TOOL_VISIT_WROTE) {
+        snprintf(a->wrote_path, sizeof a->wrote_path, "%s", abs);
+        a->wrote_follow = follow;
+        u64 marked = od ? od->agent_ns : 0;
+        // Marked and gone to by agent_disk_changed, at what changed.
+        if (od && app_follow_disk(app, od) && od->agent_ns != marked) return;
+    }
+    if (!follow) return;
+    bool loaded = false;
     if (!od) {
+        loaded = true;
         FileInfo info = os_file_info(abs);
         if (!info.exists || info.is_dir) return;
         od = app_load_doc(app, abs);
@@ -548,7 +633,19 @@ static void visit(void *user, const char *abs, u32 line) {
         }
     }
     if (!od || od->doc->lossy || od->multi || od->title) return;
-    follow_to(app, od, true, follow_line_offset(buf_text(od->doc->buf), line));
+    const Rope *text = buf_text(od->doc->buf);
+    u32 at = follow_line_offset(text, line);
+    if (how == TOOL_VISIT_READ) {
+        u32 from = MAX(line, 1);
+        u32 end = lines && from + lines <= rope_line_count(text)
+                      ? follow_line_offset(text, from + lines)
+                      : rope_len(text);
+        mark_place(app, od, at, end, MARK_READ);
+    } else if (how == TOOL_VISIT_WROTE && loaded) {
+        // Not open until it was written: a file the agent has just made, all of it its own.
+        mark_place(app, od, 0, rope_len(text), MARK_ON_DISK);
+    }
+    follow_to(app, od, true, at);
 }
 
 // The document of a file an agent changes, opened or made, and its record, which keeps the
@@ -4142,6 +4239,8 @@ void agent_tick(App *app) {
         marks_settle(app);
         app->dirty = true;
     }
+    // Once the agent has finished, what changes on disk is no longer its doing.
+    if (a->wrote_path[0] && !busy(a)) a->wrote_path[0] = 0;
     ghost_tick(app);
 }
 
@@ -6891,21 +6990,18 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         *out = list;
     } else if (IS("agent.following")) {
         *out = a->following ? S("true") : S("false");
-    } else if (IS("agent.mark") || IS("agent.tint")) {
-        // Of the file in front: the lines an agent last wrote in it, from 1, as "3-5"; and
-        // how much of their tint is left, in hundredths.
+    } else if (IS("agent.mark") || IS("agent.tint") || IS("agent.label")) {
+        // Of the file in front: the lines where an agent last was in it, from 1, as "3-5";
+        // how much of their tint is left, in hundredths; and the label drawn at them.
         Tab *t = app_text_tab(app);
-        const OpenDoc *od = t ? t->od : NULL;
-        *out = IS("agent.tint") ? S("0") : S("");
-        if (od && od->agent_mark && !od->multi) {
-            const Buffer *buf = od->doc->buf;
-            u32 first, last;
-            follow_lines(buf_text(buf), buf_anchor_offset(buf, od->agent_from),
-                         buf_anchor_offset(buf, od->agent_to), &first, &last);
-            f32 tint = follow_fade(od->agent_ns, app->now_ns, od->agent_fade_ns);
-            *out = IS("agent.tint") ? str_fmt(arena, "%d", (int)roundf(tint * 100))
-                                    : str_fmt(arena, "%u-%u", first + 1, last + 1);
-        }
+        AgentMark mark;
+        bool shown = agent_mark_of(app, t ? t->od : NULL, &mark);
+        if (IS("agent.tint"))
+            *out = str_fmt(arena, "%d", (int)roundf(mark.tint * 100));
+        else if (IS("agent.label"))
+            *out = str_dup(arena, str_from_cstr(mark.label));
+        else
+            *out = shown ? str_fmt(arena, "%u-%u", mark.first + 1, mark.last + 1) : S("");
     } else if (IS("agent.mode")) {
         *out = str_dup(arena, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
     } else if (IS("agent.undo")) {

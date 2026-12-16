@@ -39,6 +39,11 @@ void cocoa_unify_titlebar(void *nswindow);
 float cocoa_titlebar_height(void *nswindow, float *buttons_end);
 // The Dock icon's badge: a number, or none for 0.
 void cocoa_set_badge(u32 count);
+// Puts the pointer's shape on screen now. SDL shows its cursor through a cursor rectangle
+// over the whole view, which AppKit applies only when the pointer enters it: a shape asked
+// for while the pointer is already in the window does not show until it leaves and comes
+// back. The images are those SDL loads, so the two never disagree on what is drawn.
+void cocoa_set_cursor(MouseCursor cursor);
 #endif
 
 #endif

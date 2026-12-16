@@ -191,10 +191,11 @@ A tab showing a preview is restored as a preview with the session.
 - Of Mermaid only flowcharts are drawn. Sequence, class, state and Gantt diagrams, pie
   charts and the rest show as the code they are, and so does a flowchart with something
   that is not understood: several nodes joined with `&`, a link that starts with an arrow
-  (`<-->`), more than 128 nodes or 256 links, a source over 32 KB. Subgraphs are read as
+  (`<-->`), more than 128 nodes or 256 links, a source over 32 KB or one that is not
+  valid UTF-8. Subgraphs are read as
   their nodes and links, without their frame or title; styles, classes and click actions
   are passed over; `BT` and `RL` are drawn as `TD` and `LR`. Labels are one line (`<br>` is
-  a blank) of at most 120 bytes. A diagram wider than the column is not scaled down: its
+  a blank) of at most 120 bytes; a node with no shape shows its id, cut the same way. A diagram wider than the column is not scaled down: its
   right part is cut. Links may cross one another and share a stretch where several leave or
   reach one node, and a label may sit on another link's line; no link goes through a node.
   A dotted link is dashed in the picture.

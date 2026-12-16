@@ -10,5 +10,6 @@ action find-in-project
 text anchor_resolve
 key enter
 expect-match tab ^Project Search$
+advance 4000
 shot build/screenshots/search.bmp
 quit

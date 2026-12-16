@@ -346,8 +346,9 @@ numbers are hidden, and the text stands in a column in the middle of the window.
 | `toggle-performance` | | View > Performance; a click on the meters | Show or hide the performance panel |
 
 The right end of the status bar has two small meters: Wye's CPU and memory, and the time taken
-by each frame. Each keeps the width of its widest usual reading, so nothing in the bar moves
-while the numbers change. `"status_bar": { "meters": false }` takes them away; the panel opens
+by each frame. Each keeps the width of its widest usual reading and is there from the first
+frame, with `CPU` and `RAM` alone until the first reading, so nothing in the bar moves while
+the numbers change. `"status_bar": { "meters": false }` takes them away; the panel opens
 from the menu all the same. Left of them, while `telemetry` is on, is the Telemetry
 button: see [Telemetry](telemetry.md). A click on either opens a panel with the last two minutes in four charts:
 frame time (with the 8 ms budget line), frames drawn per second, CPU (as a percentage of one

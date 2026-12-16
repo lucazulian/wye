@@ -1,0 +1,21 @@
+# Wye Agent reads a part of a file: followed, the editors go there, and the lines it read are
+# marked, with the agent's label at the first one, until the tint fades.
+project lines
+model
+open a.txt
+---
+action agent-panel
+action agent-follow
+text read a line
+key enter
+expect agent.last read it
+expect tabs a.txt,*b.txt
+expect cursor 2:1
+expect agent.mark 2-2
+expect agent.label AGENT · reading
+expect focus agent
+advance 3000
+expect agent.tint 0
+expect agent.mark
+expect agent.label
+quit

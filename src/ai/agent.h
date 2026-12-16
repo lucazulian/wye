@@ -31,6 +31,7 @@ typedef struct Note {
     ByteBuf text;
     ByteBuf detail; // Markdown shown under a tool call's line: its output, its diffs
     char id[80];    // of a tool call
+    u8 visit;       // what an external agent's tool call does at its files: a ToolVisit
     // Milliseconds since 1970: when the note began, and when it last changed (its text grew, a
     // call ended). 0 when not known, as in a thread kept by a version that did not say.
     i64 at, until;

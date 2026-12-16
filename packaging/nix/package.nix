@@ -1,6 +1,6 @@
 # Wye as a Nix package, built from this checkout. default.nix at the root calls it with
 # nixpkgs; a nixpkgs-style caller can take it with callPackage. Adapted from a derivation
-# a user wrote for the v0.9.3 tag.
+# a user wrote. release.nix builds a tag from GitHub with it.
 {
   cmake,
   copyDesktopItems,
