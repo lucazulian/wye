@@ -3,6 +3,7 @@
 # tinted and marked in the gutter, and Follow is lit under the message box.
 project code
 model
+git
 tags screenshot
 window 1440 900
 settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 440}

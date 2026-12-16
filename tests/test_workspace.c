@@ -743,7 +743,7 @@ TEST(config_settings_areas) {
                           " \"indent_guides\": false, \"auto_fold_dirs\": false,"
                           " \"sizes\": true},"
                           " \"status_bar\": {\"show\": false, \"font\": \"Menlo\","
-                          " \"meters\": true},"
+                          " \"meters\": false},"
                           " \"tab_bar\": {\"show_nav_history_buttons\": false,"
                           " \"show_tab_bar_buttons\": false},"
                           " \"terminal\": {\"font\": \"Iosevka\", \"font_size\": 2,"
@@ -760,7 +760,7 @@ TEST(config_settings_areas) {
     CHECK(s.tab_close_button == TAB_CLOSE_ALWAYS && s.tab_indicator == TAB_INDICATOR_BOTTOM);
     CHECK(s.tree_font.size == 12 && s.tree_indent == 40 && !s.tree_indent_guides);
     CHECK(!s.tree_auto_fold && s.tree_sizes);
-    CHECK(!s.show_status_bar && s.status_meters);
+    CHECK(!s.show_status_bar && !s.status_meters);
     CHECK(!s.tab_nav_buttons && !s.tab_bar_buttons && s.show_tab_bar);
     CHECK_STR(str_from_cstr(s.status_font.font), S("Menlo"));
     CHECK_STR(str_from_cstr(s.terminal_font.font), S("Iosevka"));
@@ -1918,8 +1918,8 @@ TEST(config_status_meters_tab_buttons_and_tree_diagnostics) {
     Str err = {0};
     Settings s;
     settings_default(&s);
-    // The meters are asked for; the buttons of the tab bar and the marks of the tree are there.
-    CHECK(!s.status_meters && s.tab_nav_buttons && s.tab_bar_buttons);
+    // The meters, the buttons of the tab bar and the marks of the tree are there.
+    CHECK(s.status_meters && s.tab_nav_buttons && s.tab_bar_buttons);
     CHECK_EQ(s.tree_diagnostics, TREE_DIAG_ALL);
     CHECK(settings_load(&s, S("{\"file_tree\": {\"diagnostics\": \"errors\"}}"), a, &err));
     CHECK_EQ(s.tree_diagnostics, TREE_DIAG_ERRORS);
@@ -1930,15 +1930,15 @@ TEST(config_status_meters_tab_buttons_and_tree_diagnostics) {
     CHECK_EQ(s.tree_diagnostics, TREE_DIAG_OFF);
     CHECK(settings_load(&s,
                         S("{\"file_tree\": {\"diagnostics\": \"all\"},"
-                          " \"status_bar\": {\"meters\": true},"
+                          " \"status_bar\": {\"meters\": false},"
                           " \"tab_bar\": {\"show_tab_bar_buttons\": false}}"),
                         a, &err));
     CHECK_EQ(s.tree_diagnostics, TREE_DIAG_ALL);
-    CHECK(s.status_meters && s.tab_nav_buttons && !s.tab_bar_buttons);
+    CHECK(!s.status_meters && s.tab_nav_buttons && !s.tab_bar_buttons);
     CHECK(settings_load(&s,
                         S("{\"tab_bar\": {\"show_nav_history_buttons\": false},"
                           " \"status_bar\": {\"font_size\": 12}}"),
                         a, &err));
-    CHECK(s.status_meters && !s.tab_nav_buttons && !s.tab_bar_buttons);
+    CHECK(!s.status_meters && !s.tab_nav_buttons && !s.tab_bar_buttons);
     arena_free(a);
 }

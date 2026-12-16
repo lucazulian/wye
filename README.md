@@ -328,7 +328,10 @@ each take a font and a size of their own (`tabs`, `file_tree`, `status_bar`, `te
 a theme has a color for each part of the window (tab bar, borders, status bar, popups, gutter,
 git, diagnostics, the terminal's ANSI colors) that follows a general color unless it is named.
 The gutter, scrolling, scroll bars, the tabs' cross and the terminal's cursor have settings of
-their own, and `theme` can name a light and a dark theme that follow the system;
+their own. So have the buttons of the tab bar (`tab_bar.show_nav_history_buttons`,
+`tab_bar.show_tab_bar_buttons`), the meters of the status bar (`status_bar.meters`) and the
+marks of problems in the file tree (`file_tree.diagnostics`). `theme` can name a light and a
+dark theme that follow the system;
 see [documentation/settings.md](documentation/settings.md#parts-of-the-window) and
 [documentation/themes.md](documentation/themes.md#derived-colors).
 

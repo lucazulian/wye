@@ -133,6 +133,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `fuzz_uf2`. For the gdb adapter, `src/debug/gdbmi.c` or `svd.c`: `make smoke-gdb`,
    `fuzz_gdbmi` and `fuzz_svd`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
+   A change to what the interface looks like also takes the pictures again: `make screenshots`
+   (see Documentation).
 9. Property tests and a mutation run for the code you changed (see "Every feature is covered"
    under Tests): `build/debug/wye_tests _prop_` for its properties, and
    `make mutate SRC=<changed .c> FILTER=<area>` (narrowed with `MUTATE_ARGS="--diff main"`
@@ -586,6 +588,14 @@ A language that does not need to be built in is an extension: see
   them in a complete `jsonc` example, each key with its default and its possible values or
   range. The code is the reference: check names, defaults and keys against `k_actions`,
   `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against another page.
+- **Every change to the interface takes the pictures again, in the same change**: all of
+  `documentation/screenshots/`, which the README and the pages show, with `make screenshots`
+  (macOS, needs a display). Look at each picture afterwards: the README's first of all. A
+  picture that shows the old interface is as wrong as a page that describes it. A change that
+  a picture should show and none does gets a script in `tests/app/screenshots/` or
+  `tests/app/readme/`. The pictures hold the time of day and commit names, so they differ a
+  little at every run: that is not a reason to leave them out. Where there is no display, say
+  that they were not taken.
 - A page says what the feature is, how to use it (keys and menus), its settings, and its
   **Limits**: what is not done. A change in behaviour corrects all of them.
 - State is reported honestly, in the page's Limits and in the README's "State" table: what was

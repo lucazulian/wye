@@ -613,6 +613,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-next-attention` | `alt-cmd-a` | Agent > Next Thread Needing You | Shows the next agent thread that asks, failed or finished |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
 | `agent-open-attachment` |  |  | Goes to the file the last attachment of the agent's next message is of, its lines selected |
+| `agent-open-image` |  |  | Opens a picture of the agent's conversation in a tab: the one the context menu was opened on, else the last one |
 | `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |

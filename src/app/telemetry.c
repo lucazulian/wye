@@ -202,14 +202,18 @@ f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h) {
     }
     char count[16] = "";
     if (t->unseen) snprintf(count, sizeof count, "%u", MIN(t->unseen, 999u));
-    f32 pad = px(app, 6), icon = t->unseen ? px(app, 18) : 0;
+    // The place of the warning and its count is kept while there is none, when there can be
+    // one: the button is as wide with it as without.
+    f32 pad = px(app, 6), icon = tel_diagnostics_on() || t->unseen ? px(app, 18) : 0;
     // As wide as the widest reading format_ms gives under ten seconds, so the button and what
     // is left of it stay still while the number changes.
     f32 label_w =
         MAX(text_width(fonts, str_from_cstr(label)),
             MAX(text_width(fonts, S("Input 88.88 ms")), text_width(fonts, S("Input 8888 ms"))));
     f32 w = ceilf(label_w) + 2 * pad;
-    if (t->unseen) w += icon + ceilf(text_width(fonts, str_from_cstr(count))) + pad / 2;
+    if (icon > 0)
+        w += icon + pad / 2 +
+             ceilf(MAX(text_width(fonts, str_from_cstr(count)), text_width(fonts, S("888"))));
     RectF box = {right - w, top, w, h};
     gfx_rect_styled(app->renderer, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.panel_border);

@@ -47,6 +47,7 @@
 #define QUEUE_SHOWN 4           // messages waiting that the panel lists; the rest are counted
 #define BOXES_SHOWN 32          // the person's messages on screen, remembered for the pointer
 #define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
+#define PICTURES_SHOWN 16       // pictures on screen, remembered for the pointer
 #define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
@@ -291,8 +292,16 @@ struct Agent {
     } code_blocks[CODE_BLOCKS_SHOWN];
     u32 code_blocks_shown;
     RectF code_copy;
-    i32 code_copy_block;     // the block the button is on; -1 for none
-    u32 menu_code;           // the block the context menu was opened on, from 1; 0 for none
+    i32 code_copy_block; // the block the button is on; -1 for none
+    u32 menu_code;       // the block the context menu was opened on, from 1; 0 for none
+    // The pictures on screen in the last frame, whole, and their files; the paths are the
+    // rows', valid until they are laid out again.
+    struct {
+        RectF rect;
+        const char *path;
+    } pictures[PICTURES_SHOWN];
+    u32 pictures_shown;
+    char menu_picture[1024]; // the picture the context menu was opened on; "" for none
     u64 code_copied_ns;      // when a block was copied with its button: it says Copied a moment
     const char *code_copied; // the text of that block
     RectF follow_button;     // Follow, lit while the editors follow the agent
@@ -5137,8 +5146,45 @@ static void rich_image(App *app, const Row *row, f32 x, f32 ry) {
     band.h = MIN(ry + a->row_h, a->list.y + a->list.h) - band.y;
     if (band.h <= 0) return;
     gfx_clip(app->renderer, &band);
-    gfx_image(app->renderer, im->texture,
-              (RectF){x, ry - (f32)row->image_row * a->row_h, row->image_w, row->image_h});
+    RectF whole = {x, ry - (f32)row->image_row * a->row_h, row->image_w, row->image_h};
+    gfx_image(app->renderer, im->texture, whole);
+    // Each of its rows draws a part of it: one entry for the picture.
+    u32 k = a->pictures_shown;
+    if (k && a->pictures[k - 1].path == row->image && a->pictures[k - 1].rect.y == whole.y) return;
+    if (k < PICTURES_SHOWN) {
+        a->pictures[k].rect = whole;
+        a->pictures[k].path = row->image;
+        a->pictures_shown++;
+    }
+}
+
+// The picture of the conversation under a point, or -1.
+static int picture_at(const Agent *a, f32 x, f32 y) {
+    if (!rect_contains(a->list, x, y)) return -1;
+    for (u32 i = 0; i < a->pictures_shown; i++)
+        if (rect_contains(a->pictures[i].rect, x, y)) return (int)i;
+    return -1;
+}
+
+// Opens a picture of the conversation in a tab, where it can be zoomed: the one the context
+// menu was opened on, or the `which`-th on screen, else the last one of the conversation.
+static void open_picture(App *app, int which) {
+    Agent *a = app->agent;
+    const char *path = NULL;
+    if (which > 0 && (u32)which <= a->pictures_shown) path = a->pictures[which - 1].path;
+    if (!path && a->menu_picture[0]) path = a->menu_picture;
+    for (usize i = a->rows.len; !path && i-- > 0;)
+        if (a->rows.items[i].image) path = a->rows.items[i].image;
+    if (!path) {
+        app_set_status(app, "the conversation shows no picture");
+        return;
+    }
+    // The path is the rows', which opening a tab may lay out again.
+    char *copy = strdup(path);
+    ASSERT(copy);
+    a->menu_picture[0] = 0;
+    if (!app_open_path(app, copy)) app_set_status(app, "cannot open %s", copy);
+    free(copy);
 }
 
 static f32 field_height(App *app, RectF area) {
@@ -5641,6 +5687,7 @@ void agent_panel_draw(App *app, RectF area) {
     a->boxes_shown = 0;
     a->stamps_shown = 0;
     a->code_blocks_shown = 0;
+    a->pictures_shown = 0;
     a->edit_button = (RectF){0};
     a->undo_button = (RectF){0};
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
@@ -6064,6 +6111,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : chip_close_at(a, x, y) >= 0           ? 200 + chip_close_at(a, x, y)
               : rect_contains(a->code_copy, x, y)     ? 108
               : code_block_at(a, x, y) >= 0           ? 2000 + code_block_at(a, x, y)
+              : picture_at(a, x, y) >= 0              ? 3000 + picture_at(a, x, y)
               : stamp >= 0                            ? 4000 + stamp
               : box >= 0                              ? 1000 + box
               : timed >= 0                            ? 10000 + timed
@@ -6100,6 +6148,8 @@ void agent_panel_click(App *app, const Event *ev) {
         act_agent(app, AGENT_NEW_THREAD, 0);
     } else if (ev->button == 1 && rect_contains(a->code_copy, x, y) && a->code_copy_block >= 0) {
         act_agent(app, AGENT_COPY_CODE, a->code_copy_block + 1);
+    } else if (ev->button == 1 && picture_at(a, x, y) >= 0) {
+        act_agent(app, AGENT_OPEN_IMAGE, picture_at(a, x, y) + 1);
     } else if (rect_contains(a->stop_button, x, y)) {
         act_agent(app, AGENT_STOP, 0);
     } else if (rect_contains(a->send_button, x, y)) {
@@ -6156,10 +6206,14 @@ void agent_panel_context(App *app, const Event *ev) {
     TranscriptPoint p;
     a->menu_note = point_at(app, ev->x, ev->y, false, &p) ? p.note + 1 : 0;
     a->menu_code = (u32)(code_block_at(a, ev->x, ev->y) + 1);
+    int picture = picture_at(a, ev->x, ev->y);
+    snprintf(a->menu_picture, sizeof a->menu_picture, "%s",
+             picture >= 0 ? a->pictures[picture].path : "");
     static const MenuRowDef rows[] = {
         {"Copy", "agent-copy"},
         {"Copy Message", "agent-copy-message"},
         {"Copy Code Block", "agent-copy-code"},
+        {"Open Image", "agent-open-image"},
         {"Copy Thread", "agent-copy-thread"},
         {"Edit Message", "agent-edit-message"},
         {"Cancel Editing", "agent-edit-cancel"},
@@ -6232,6 +6286,18 @@ bool agent_target(App *app, Str name, RectF *out) {
         *out = n >= 1 && n <= a->code_blocks_shown ? a->code_blocks[n - 1].rect : (RectF){0};
         return out->w > 0;
     }
+    // "image-N": the N-th picture on screen.
+    if (str_starts_with(name, S("image-"))) {
+        u32 n = 0;
+        for (usize i = 6; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = n >= 1 && n <= a->pictures_shown ? a->pictures[n - 1].rect : (RectF){0};
+        // Its part in the list, so a click lands on what is seen.
+        f32 top = MAX(out->y, a->list.y), bottom = MIN(out->y + out->h, a->list.y + a->list.h);
+        out->y = top;
+        out->h = MAX(bottom - top, 0);
+        return out->w > 0 && out->h > 0;
+    }
     // "note-N": the first row of the N-th note of the conversation, when it is on screen.
     if (str_starts_with(name, S("note-"))) {
         u32 n = 0;
@@ -6277,6 +6343,12 @@ bool agent_enabled(App *app, const char *action) {
     if (!strcmp(action, "agent-copy")) {
         SelRange sel = editor_primary(a->input);
         return (a->selected && a->sel_of == transcript(a)) || sel.start != sel.end;
+    }
+    if (!strcmp(action, "agent-open-image")) {
+        if (a->menu_picture[0]) return true;
+        for (usize i = 0; i < a->rows.len; i++)
+            if (a->rows.items[i].image) return true;
+        return false;
     }
     if (!strcmp(action, "agent-copy-code")) {
         const Transcript *t = transcript(a);
@@ -6438,6 +6510,9 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_COPY_CODE:
         copy_code(app, b);
+        break;
+    case AGENT_OPEN_IMAGE:
+        open_picture(app, b);
         break;
     case AGENT_COPY_THREAD:
         copy_thread(app);

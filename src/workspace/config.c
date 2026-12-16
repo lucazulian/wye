@@ -141,6 +141,7 @@ void settings_default(Settings *s) {
     s->breadcrumbs = true;
     s->sticky_scroll = true;
     s->show_status_bar = true;
+    s->status_meters = true;
     s->tab_nav_buttons = true;
     s->tab_bar_buttons = true;
     s->tree_diagnostics = TREE_DIAG_ALL;

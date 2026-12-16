@@ -64,6 +64,8 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   its list of what was attached, and the images an external agent sends (PNG, JPEG, GIF, WebP, at
   most 20 MB). Those are written to `$TMPDIR/wye-agent-images-UID`, named after their contents.
   An image at a web address is not fetched: its description is shown instead.
+  A click on a picture opens its file in a tab, at its full size and with the zoom of the
+  image viewer (`agent-open-image`; see [Previews](previews.md)).
 - What else an external agent sends shows as follows: a link to a resource as a link, an
   embedded resource as its text in a code block, audio as its type.
 - The menu at the top, with the agent's name (**Wye Agent** for the model of the settings),
@@ -446,6 +448,7 @@ resolution it writes is marked in the file like any other change.
 | `agent-sign-in` | | Agent > Sign In to Agent…; panel context menu | Ask how to sign in to the external agent in use, with the ways it offers |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
 | `agent-copy-code` | | Panel context menu: Copy Code Block; the Copy button over a code block | Copy the code of a block of the conversation: the one pointed at, else the last one of the agent's last answer |
+| `agent-open-image` | | Panel context menu: Open Image; a click on a picture | Open a picture of the conversation in a tab, where it can be zoomed: the one clicked or pointed at, else the last one of the conversation |
 | `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
 | `agent-mention` | `@` in the message box | Agent > Mention…; panel context menu | List files, symbols, threads and rules to add, or fetch an address |
 | `agent-mention-symbol`, `agent-mention-thread`, `agent-mention-rule` | | | The same list, at that tab |

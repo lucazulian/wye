@@ -303,7 +303,7 @@ Its colors are the theme's `status_bar`, `status_bar_border` and `status_bar_tex
 | --- | --- |
 | Left | Buttons for the sidebar, the file tree, the git panel, the debugger, collaboration, the agent and the database panels, each only when its panel is docked on the left; the Containers tab and Find in Project; the language servers (a menu with each server's state and log, restart, trust, inlay hints); the count of errors and warnings in the project, which opens the Problems tab |
 | Middle | The last message; else the problem at the cursor (a click goes to the next one); else what a language server is doing; else the file's path, with `*` when it has unsaved changes, and for a large file what is off for it in parentheses (`large file: read-only`, or `loading 42%, read-only until loaded`). Cut with an ellipsis when it does not fit |
-| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; in a SQL file or console, its data source and schema and whether it is connecting, running or has more rows (`no data source` when it has none; a click chooses one, see [Data sources](data-sources.md)); the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); voice input, red while it records (see [Voice input](voice-input.md)); the edit prediction model; the zen mode button (lit while it is on, see [Zen mode](zen-mode.md)); the terminal button; the buttons of the panels docked on the right or at the bottom; telemetry (`Input` and its time); with `status_bar.meters`, CPU and memory and the frame-time meter. These last three keep the width of their widest usual reading, so they and the items left of them do not move as the numbers change |
+| Right | The git branch with `*` when there are changes and `+n`/`-n` ahead and behind (a click switches branch); the line and column, and the number of cursors (a click asks for a line); `wrap` when soft wrap is on; in a SQL file or console, its data source and schema and whether it is connecting, running or has more rows (`no data source` when it has none; a click chooses one, see [Data sources](data-sources.md)); the file's language (a click changes it); once the Containers tab has been opened, `31/34 containers` (running over all; a click shows the tab, see [Containers](containers.md)); voice input, red while it records (see [Voice input](voice-input.md)); the edit prediction model; the zen mode button (lit while it is on, see [Zen mode](zen-mode.md)); the terminal button; telemetry (`Input` and its time, and a warning sign with the count of problems not seen yet); CPU and memory and the frame-time meter, unless `status_bar.meters` is off; at the very end, the buttons of the panels docked on the right or at the bottom. Telemetry and the two meters keep the width of their widest usual reading, and telemetry keeps the place of its warning while there is none (when `telemetry.diagnostics` is on), so they and the items left of them do not move as the numbers change |
 
 A panel's button is on the side of the window its panel opens on: move a panel with
 `panel_positions` and its button moves with it. The sidebar button follows the file tree.
@@ -345,9 +345,10 @@ numbers are hidden, and the text stands in a column in the middle of the window.
 | --- | --- | --- | --- |
 | `toggle-performance` | | View > Performance; a click on the meters | Show or hide the performance panel |
 
-With `"status_bar": { "meters": true }` the right end of the status bar has two small meters:
-Wye's CPU and memory, and the time taken by each frame. They are off by default; the panel
-opens from the menu all the same. Left of them, while `telemetry` is on, is the Telemetry
+The right end of the status bar has two small meters: Wye's CPU and memory, and the time taken
+by each frame. Each keeps the width of its widest usual reading, so nothing in the bar moves
+while the numbers change. `"status_bar": { "meters": false }` takes them away; the panel opens
+from the menu all the same. Left of them, while `telemetry` is on, is the Telemetry
 button: see [Telemetry](telemetry.md). A click on either opens a panel with the last two minutes in four charts:
 frame time (with the 8 ms budget line), frames drawn per second, CPU (as a percentage of one
 core, so it can pass 100%) and memory. Those charts are Wye's own: programs it started, such as
@@ -475,8 +476,8 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
         "show": true,                  // the same as show_status_bar, and wins; default: true
         "font": "",                    // family name or path; default: "" (ui_font)
         "font_size": 0,                // points, 6..48, 0 follows ui_font_size; default: 0
-        "meters": false,               // CPU, memory and frame times at its right end;
-                                       // default: false
+        "meters": true,                // CPU, memory and frame times at its right end;
+                                       // default: true
     },
     "ui": {
         "border_width": 1,             // points, 0..8, lines between panes and docks;

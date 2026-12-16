@@ -245,7 +245,7 @@ is reported in the status bar. File icons keep the size of the text font.
 | `status_bar.show` | `true`, `false` | `true` | The same as `show_status_bar`; this one wins when both are present |
 | `status_bar.font` | A family name or a path | `""` | The font of the status bar, which takes the height of this font |
 | `status_bar.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
-| `status_bar.meters` | `true`, `false` | `false` | CPU, memory and frame times at the right end of the bar; a click opens the performance panel |
+| `status_bar.meters` | `true`, `false` | `true` | CPU, memory and frame times at the right end of the bar; a click opens the performance panel |
 | `terminal.font` | A family name or a path | `""` | The font of terminals. It should be monospaced: cells are as wide as its space |
 | `terminal.font_size` | 6 to 72, or 0 | 0 | Its size in points; 0 follows `font_size`, and so Cmd+= and Cmd+- |
 | `terminal.line_height` | 1.0 to 3.0, or 0 | 0 | Height of a terminal line as a multiple of the size; 0 follows `line_height` |
@@ -402,7 +402,7 @@ need; you do not have to keep the rest.
         "show": true,                // the same as show_status_bar; default: true
         "font": "",                  // family name or path; default: "" (the interface font)
         "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
-        "meters": false,             // CPU, memory and frame times; default: false
+        "meters": true,              // CPU, memory and frame times; default: true
     },
     "terminal": {
         "font": "",                  // family name or path; default: "" (the text font)
