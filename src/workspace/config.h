@@ -250,6 +250,29 @@ u8 large_file_flags(const LargeFileSettings *l, u64 bytes);
 // Whether a file of this many bytes is read on the thread pool.
 bool large_file_background(const LargeFileSettings *l, u64 bytes);
 
+// "scrollbar": { "diagnostics" }: the least severe diagnostics still marked on the scroll bar.
+typedef enum ScrollbarDiagnostics {
+    SCROLLBAR_DIAG_NONE,
+    SCROLLBAR_DIAG_ERROR,
+    SCROLLBAR_DIAG_WARNING,
+    SCROLLBAR_DIAG_INFORMATION,
+    SCROLLBAR_DIAG_ALL,
+} ScrollbarDiagnostics;
+
+// "minimap": { "show" }
+typedef enum MinimapShow { MINIMAP_NEVER, MINIMAP_ALWAYS } MinimapShow;
+
+// "autosave": "off", "on_focus_change", "on_window_change" or
+// { "after_delay": { "milliseconds": 1000 } }.
+typedef enum AutosaveMode {
+    AUTOSAVE_OFF,
+    AUTOSAVE_ON_FOCUS_CHANGE,  // a file is saved when its tab stops being the active one
+    AUTOSAVE_ON_WINDOW_CHANGE, // every file is saved when the window loses the focus
+    AUTOSAVE_AFTER_DELAY,      // a file is saved once nothing was typed in it for a while
+} AutosaveMode;
+#define AUTOSAVE_DELAY_MIN_MS 50u
+#define AUTOSAVE_DELAY_MAX_MS 600000u
+
 typedef struct Settings {
     f32 font_size;  // points
     char font[512]; // the primary font: a family name or a path; empty for the built-in choice
@@ -297,6 +320,16 @@ typedef struct Settings {
     u8 scroll_beyond_last_line;   // ScrollBeyond
     u8 scrollbar_show;            // ScrollbarShow
     bool scrollbar_git_diff;      // the changed lines marked on an editor's scroll bar
+    u8 scrollbar_diagnostics;     // ScrollbarDiagnostics: which diagnostics are marked there
+    bool scrollbar_search_results; // the matches of the find bar marked there
+    bool indent_guides;            // a thin line at each level of indentation, in the text
+    bool colorize_brackets;        // brackets in a color by how deep they are nested
+    bool inline_diagnostics;       // the first diagnostic of a line written after its text
+    bool color_swatches;           // a square of its color before a color written in a stylesheet
+    u8 minimap_show;               // MinimapShow
+    bool preview_tabs;             // a file opened by one click replaces the last such tab
+    // Of the whole window, 0.3..1: below 1 what is behind it shows through.
+    f32 window_opacity;
     u8 current_line_highlight;    // LineHighlight
     u8 show_whitespace;           // ShowWhitespace
     bool show_tab_bar;
@@ -322,6 +355,16 @@ typedef struct Settings {
     // since they are a line break there.
     bool remove_trailing_whitespace_on_save;
     bool ensure_final_newline_on_save;
+    u8 autosave;           // AutosaveMode
+    u32 autosave_delay_ms; // AUTOSAVE_AFTER_DELAY: AUTOSAVE_DELAY_MIN_MS..AUTOSAVE_DELAY_MAX_MS
+    // The rules of the .editorconfig files above a file (indentation, whitespace on save,
+    // the wrap guide) win over these settings for that file.
+    bool editorconfig;
+    bool auto_close_tags; // typing the '>' of an HTML, XML or JSX tag writes its closing tag
+    bool linked_edits;    // renaming a tag renames the tag it pairs with as it is typed
+    bool emmet_tab;       // "emmet": { "expand_with_tab" }: Tab expands an abbreviation
+    // "diagnostics": { "include_warnings" }: the Problems view lists warnings, not only errors.
+    bool problems_include_warnings;
     bool inlay_hints;
     bool semantic_highlighting;
     bool document_highlights; // the other uses of the name at the cursor, from the server

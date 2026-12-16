@@ -137,6 +137,33 @@ static Str file_params(const char *name, Str content, bool with_content) {
 
 static void prompt(const JsonValue *id, Str text) {
     bool cancelled = false;
+    if (str_find(text, S("locate")) != STR_NPOS) {
+        // Where it says it is: a line of a file of the project, then a file outside it, then a
+        // call that failed, neither of which anybody is to be led to.
+        update(str_cstr(
+            g_arena,
+            str_fmt(g_arena,
+                    "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t3\",\"title\":"
+                    "\"Looking at sub/b.txt\",\"kind\":\"read\",\"status\":\"in_progress\","
+                    "\"locations\":[{\"path\":\"%s/a.txt\"},{\"path\":\"%s/sub/b.txt\","
+                    "\"line\":2},{\"line\":9}]}",
+                    g_cwd, g_cwd)));
+        update("{\"sessionUpdate\":\"tool_call_update\",\"toolCallId\":\"t3\",\"status\":"
+               "\"completed\"}");
+        update("{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t4\",\"title\":"
+               "\"Looking outside\",\"kind\":\"read\",\"status\":\"completed\","
+               "\"locations\":[{\"path\":\"/etc/hosts\",\"line\":1}]}");
+        update(str_cstr(g_arena,
+                        str_fmt(g_arena,
+                                "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t6\",\"title\":"
+                                "\"A call that fails\",\"kind\":\"read\",\"status\":\"failed\","
+                                "\"locations\":[{\"path\":\"%s/a.txt\",\"line\":5}]}",
+                                g_cwd)));
+        update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
+               "\"text\":\"located\"}}");
+        respond(id, "{\"stopReason\":\"end_turn\"}");
+        return;
+    }
     if (str_find(text, S("terminal")) != STR_NPOS) {
         // A command through the client's terminal: create, show, wait, read, release.
         request(200, "terminal/create",
@@ -279,6 +306,17 @@ static void prompt(const JsonValue *id, Str text) {
 static char g_model[32] = "default";
 static char g_mode[32] = "ask";
 
+// With --toggles: two on/off options more, one whose name Wye has an icon for.
+static bool g_toggles, g_fast, g_verbose;
+
+static const char *toggle_option(const char *id, const char *name, bool on) {
+    return str_cstr(g_arena, str_fmt(g_arena,
+                                     ",{\"id\":\"%s\",\"name\":\"%s\",\"type\":\"select\","
+                                     "\"currentValue\":\"%s\",\"options\":[{\"value\":\"on\","
+                                     "\"name\":\"On\"},{\"value\":\"off\",\"name\":\"Off\"}]}",
+                                     id, name, on ? "on" : "off"));
+}
+
 static const char *config_options(void) {
     return str_cstr(
         g_arena,
@@ -291,8 +329,9 @@ static const char *config_options(void) {
                 "\"name\":\"Fast\"}]}]}"
                 ",{\"id\":\"mode\",\"name\":\"Mode\",\"category\":\"mode\",\"type\":\"select\","
                 "\"currentValue\":\"%s\",\"options\":[{\"value\":\"ask\",\"name\":\"Ask\"},"
-                "{\"value\":\"auto\",\"name\":\"Auto\"}]}]",
-                g_model, g_mode));
+                "{\"value\":\"auto\",\"name\":\"Auto\"}]}%s%s]",
+                g_model, g_mode, g_toggles ? toggle_option("fast_mode", "Fast mode", g_fast) : "",
+                g_toggles ? toggle_option("verbose", "Verbose", g_verbose) : ""));
 }
 
 // With --auth: whether somebody signed in, by a request or by the file being there.
@@ -307,6 +346,9 @@ static bool signed_in(void) {
 
 int main(int argc, char **argv) {
     bool can_load = !(argc > 1 && !strcmp(argv[1], "--no-load"));
+    // With --replay-call, a loaded session tells a tool call again, with where it was.
+    bool replay_call = argc > 1 && !strcmp(argv[1], "--replay-call");
+    g_toggles = argc > 1 && !strcmp(argv[1], "--toggles");
     if (argc > 2 && !strcmp(argv[1], "--auth")) g_auth_file = argv[2];
     g_arena = arena_new(0);
     for (;;) {
@@ -373,6 +415,14 @@ int main(int argc, char **argv) {
                    "\"text\":\"hello\"}}");
             update("{\"sessionUpdate\":\"agent_message_chunk\",\"content\":{\"type\":\"text\","
                    "\"text\":\"Hello from the agent\"}}");
+            if (replay_call)
+                update(str_cstr(
+                    g_arena,
+                    str_fmt(g_arena,
+                            "{\"sessionUpdate\":\"tool_call\",\"toolCallId\":\"t8\",\"title\":"
+                            "\"Read before\",\"kind\":\"read\",\"status\":\"completed\","
+                            "\"locations\":[{\"path\":\"%s/a.txt\",\"line\":7}]}",
+                            g_cwd)));
             respond(id, str_cstr(g_arena,
                                  str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
         } else if (str_eq(method, S("session/new"))) {
@@ -387,6 +437,15 @@ int main(int argc, char **argv) {
                                          config_options())));
         } else if (str_eq(method, S("session/set_config_option"))) {
             Str value = json_str(json_get(params, "value"), S(""));
+            Str config = json_str(json_get(params, "configId"), S(""));
+            bool fast = str_eq(config, S("fast_mode"));
+            if (g_toggles && (fast || str_eq(config, S("verbose"))) &&
+                (str_eq(value, S("on")) || str_eq(value, S("off")))) {
+                *(fast ? &g_fast : &g_verbose) = str_eq(value, S("on"));
+                respond(id, str_cstr(g_arena,
+                                     str_fmt(g_arena, "{\"configOptions\":%s}", config_options())));
+                continue;
+            }
             if (str_eq(json_str(json_get(params, "configId"), S("")), S("mode")) &&
                 (str_eq(value, S("ask")) || str_eq(value, S("auto")))) {
                 memcpy(g_mode, value.ptr, value.len);

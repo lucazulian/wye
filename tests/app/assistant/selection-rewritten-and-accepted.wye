@@ -1,0 +1,18 @@
+# Ctrl+Enter asks how to change the selection; the model's new text is proposed like the agent's
+# changes, with the fence it came in taken off, and Alt+Cmd+Y accepts it.
+project lines
+model
+open a.txt
+---
+key shift-down
+key shift-down
+key ctrl-enter
+expect focus picker
+text make it uppercase
+key enter
+expect line 1 LINE 01
+expect line 2 LINE 02
+expect line 3 line 03
+key alt-cmd-y
+expect line 1 LINE 01
+quit

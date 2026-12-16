@@ -1275,6 +1275,72 @@ BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 
     return BRACKET_UNKNOWN;
 }
 
+// 1 for an opening bracket token, 2 for a closing one, 0 for anything else. A bracket of
+// the language is a one-byte anonymous token.
+static int bracket_token(TSNode node) {
+    // A named node or a type of two characters is never a one-byte bracket either way: the
+    // two tests below each hide the other (mutate: ignore).
+    bool one_byte = ts_node_end_byte(node) - ts_node_start_byte(node) == 1;
+    if (ts_node_is_named(node) || !one_byte) return 0; // mutate: ignore
+    const char *type = ts_node_type(node);
+    if (!type[0] || type[1]) return 0; // mutate: ignore
+    return strchr("([{", type[0]) ? 1 : strchr(")]}", type[0]) ? 2 : 0;
+}
+
+#define BRACKET_NESTING_MAX 512 // levels of the tree whose open brackets are counted
+
+u32 syntax_bracket_depths(const Syntax *syn, u32 start, u32 end, SyntaxBracket *out, u32 cap) {
+    // mutate: ignore below: when one of these holds, so does another, or nothing is found.
+    if (!syn->lang || !syn->has_tree || !syn->cur.root || start >= end || !cap) // mutate: ignore
+        return 0;
+    // From the root, in the order of the text. open[d]: the brackets opened and not yet
+    // closed among the children of the node at depth d of the tree, on the way down to the
+    // current node; total is their sum. A bracket only pairs with one of the same node, so
+    // what a child leaves open does not count once its node is done with. Children wholly
+    // before the range are not entered: their brackets close inside them.
+    TSTreeCursor cur = ts_tree_cursor_new(ts_tree_root_node(syn->cur.root));
+    u32 open[BRACKET_NESTING_MAX], total = 0, n = 0;
+    u32 height = 0; // how many nodes are above the current one
+    for (;;) {
+        TSNode node = ts_tree_cursor_current_node(&cur);
+        u32 a = ts_node_start_byte(node), b = ts_node_end_byte(node);
+        if (a >= end) break; // and so does everything after it
+        bool counted = height <= BRACKET_NESTING_MAX;
+        if (ts_node_child_count(node) == 0) {
+            // A token, never the root: height is 1 or more.
+            int token = bracket_token(node);
+            if (token == 2 && counted && open[height - 1]) {
+                open[height - 1]--;
+                total--;
+            }
+            if (token && a >= start && n < cap) out[n++] = (SyntaxBracket){a, total};
+            if (token == 1 && counted) {
+                open[height - 1]++;
+                total++;
+            }
+        } else if (b > start && ts_tree_cursor_goto_first_child(&cur)) { // mutate: ignore: >=
+            // enters a node that ends where the range starts, whose brackets close in it.
+            if (height < BRACKET_NESTING_MAX) open[height] = 0;
+            height++;
+            continue;
+        }
+        // The next node: a brother, or the brother of the nearest parent that has one.
+        bool more = true;
+        while (!ts_tree_cursor_goto_next_sibling(&cur)) {
+            if (!ts_tree_cursor_goto_parent(&cur)) {
+                more = false;
+                break;
+            }
+            height--;
+            // What this list left open no longer counts.
+            if (height < BRACKET_NESTING_MAX) total -= open[height];
+        }
+        if (!more) break;
+    }
+    ts_tree_cursor_delete(&cur); // mutate: ignore: a leak, which ASan reports
+    return n;
+}
+
 static int outline_cmp(const void *a, const void *b) {
     u32 x = ((const OutlineItem *)a)->offset, y = ((const OutlineItem *)b)->offset;
     return x < y ? -1 : x > y;

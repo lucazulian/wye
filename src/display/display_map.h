@@ -101,7 +101,8 @@ bool dmap_is_hidden(const DisplayMap *dm, u32 buffer_row);
 void dmap_set_inlays(DisplayMap *dm, const InlaySpec *inlays, u32 count);
 // The same for one owner's inlays, leaving those of the others: hints from a language
 // server and a predicted edit do not erase each other. dmap_set_inlays is owner 0.
-enum { DMAP_INLAYS_HINTS, DMAP_INLAYS_PREDICTION, DMAP_INLAY_OWNERS };
+// DMAP_INLAYS_SWATCH: the room an editor leaves before a color for a square of it.
+enum { DMAP_INLAYS_HINTS, DMAP_INLAYS_PREDICTION, DMAP_INLAYS_SWATCH, DMAP_INLAY_OWNERS };
 void dmap_set_inlays_of(DisplayMap *dm, u32 owner, const InlaySpec *inlays, u32 count);
 
 void dmap_check(const DisplayMap *dm);

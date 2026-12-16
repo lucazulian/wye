@@ -1,0 +1,37 @@
+# A file opened by one click in the file tree is a preview: the next file opened that way
+# takes its tab. A preview is kept once it is clicked again in the tree, clicked twice on its
+# tab, edited or pinned; a file opened from the finder is never a preview.
+project basic
+---
+click tree "a.txt"
+expect tabs *a.txt
+expect tab.preview true
+click tree "b.txt"
+expect tabs *b.txt
+expect tab.preview true
+# Clicked again in the tree: it stays, and the next one opens beside it.
+click tree "b.txt"
+expect tab.preview false
+click tree "notes.md"
+expect tabs b.txt,*notes.md
+expect tab.preview true
+# Edited: kept.
+text x
+expect tab.preview false
+click tree "a.txt"
+expect tabs b.txt,notes.md,*a.txt
+expect tab.preview true
+# Clicked twice on its tab: kept.
+double-click tab "a.txt"
+expect tab.preview false
+# A file that is open already only comes to the front.
+click tree "b.txt"
+expect tabs *b.txt,notes.md,a.txt
+expect tab.preview false
+# From the finder: a tab to keep.
+key cmd-p
+text c.txt
+key enter
+expect tab c.txt
+expect tab.preview false
+quit

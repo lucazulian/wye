@@ -6,11 +6,15 @@
 //
 // It prints "PORT n" and serves until its stdin closes (--stay: until killed).
 // What it answers depends on what the last message of the person says:
-// "say hello", "edit three", "edit again", "bad path", "bad json", "use mcp", "which tools",
-// "run inside", "run outside", "run this: COMMAND", "show rules", "delete one", "rename one",
-// "escape files", "search", "refuse", "max tokens", "overloaded", "busy once", "status 400",
-// "hang", "slow", "markdown"; "Staged changes:" (a commit message is wanted) gets one. Requests are
-// checked, and one that the real service would refuse is refused here with a 400 that says why.
+// "say hello", "edit three", "edit again", "cap what helper returns", "bad path", "bad json",
+// "Please resolve the merge conflict in `ledger.ex`" (what Resolve with Agent asks),
+// "use mcp", "which tools", "run inside", "run outside", "run this: COMMAND", "show rules",
+// "show my rules" (the person's own rules the system prompt names),
+// "delete one", "rename one", "escape files", "search", "refuse", "max tokens", "overloaded",
+// "busy once", "status 400", "hang", "slow", "markdown"; "Staged changes:" (a commit message is
+// wanted) gets one. The inline assistant gets the part it sent in capitals, fenced, and a command
+// for a terminal gets "ls -la | head", fenced, with a sentence after it. Requests are checked, and
+// one that the real service would refuse is refused here with a 400 that says why.
 //
 // It also stands in for llama-server (edit predictions): /health, and
 // /v1/completions answering a Sweep or Zeta 2.1 prompt with the window rewritten by
@@ -364,7 +368,27 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
     int delay = 0;
     ArenaMark scratch = scratch_begin(NULL);
 
-    if (!json_get(req, "tools") && has(json_str(json_get(req, "system"), S("")), "cursor")) {
+    Str system_text = json_str(json_get(req, "system"), S(""));
+    if (!json_get(req, "tools") && has(system_text, "You rewrite a part of a file")) {
+        // The inline assistant: the part between <part> and </part> in capitals, in a fence
+        // the editor has to take off.
+        usize at = str_find(said, S("<part>\n")), end = str_find(said, S("</part>"));
+        Str part =
+            at != STR_NPOS && end != STR_NPOS && end >= at + 7 ? str_sub(said, at + 7, end) : S("");
+        char *up = str_cstr(scratch.arena, part);
+        for (char *c = up; *c; c++)
+            if (*c >= 'a' && *c <= 'z') *c = (char)(*c - 'a' + 'A');
+        message_start(&b);
+        bool nl = part.len && part.ptr[part.len - 1] == '\n';
+        text_block(
+            &b, &index,
+            str_cstr(scratch.arena, str_fmt(scratch.arena, "```\n%s%s```", up, nl ? "" : "\n")));
+        message_end(&b, "end_turn");
+    } else if (!json_get(req, "tools") && has(system_text, "You write one shell command")) {
+        message_start(&b);
+        text_block(&b, &index, "```sh\nls -la | head\n```\nThis lists the files.");
+        message_end(&b, "end_turn");
+    } else if (!json_get(req, "tools") && has(system_text, "cursor")) {
         // An inline completion.
         message_start(&b);
         text_block(&b, &index, has(said, "no completion") ? "" : " + 42;");
@@ -555,6 +579,20 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
                                                        (int)MIN(rest.len, 200), rest.ptr)));
             message_end(&b, "end_turn");
         }
+    } else if (has(said, "show my rules")) {
+        // The names of the person's own rules the system prompt quotes, in their order.
+        Str system = json_str(json_get(req, "system"), S("")), names = S("");
+        for (usize at; (at = str_find(system, S("<rule name=\""))) != STR_NPOS;) {
+            system = str_sub(system, at + 12, system.len);
+            usize quote = MIN(str_find_char(system, '"'), system.len);
+            names = str_fmt(scratch.arena, "%.*s%s%.*s", STR_ARG(names), names.len ? "," : "",
+                            (int)quote, system.ptr);
+        }
+        message_start(&b);
+        text_block(&b, &index,
+                   str_cstr(scratch.arena, str_fmt(scratch.arena, "my rules: %.*s",
+                                                   STR_ARG(names.len ? names : S("none")))));
+        message_end(&b, "end_turn");
     } else if (has(said, "show rules")) {
         // What the system prompt quotes of the project's rules: the file's name and its
         // first line, and whether it was cut.
@@ -712,6 +750,43 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
             text_block(&b, &index, failed ? "An edit failed." : "Done: three files changed.");
             message_end(&b, "end_turn");
         }
+    } else if (has(said, "Please resolve the merge conflict in `ledger.ex`")) {
+        // Resolve with Agent on the first conflict of the fixture `merge`: both sides are kept.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_30", "edit_file",
+                       "{\"path\": \"ledger.ex\", \"old_text\": \"<<<<<<< HEAD\\n"
+                       "  alias Ledger.CostCenters\\n||||||| 3c86260a37\\n=======\\n"
+                       "  alias Ledger.CashBalance\\n>>>>>>> env/prod\\n\", \"new_text\": "
+                       "\"  alias Ledger.CashBalance\\n  alias Ledger.CostCenters\\n\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index, failed ? "The edit failed." : "Resolved: both aliases stay.");
+            message_end(&b, "end_turn");
+        }
+    } else if (has(said, "cap what helper returns")) {
+        // One change of several lines in a file of code, read first: for the picture of an
+        // agent being followed (tests/app/screenshots/agent-follow.wye).
+        message_start(&b);
+        if (turn == 0) {
+            text_block(&b, &index, "I will read `main.c` first.");
+            tool_block(&b, &index, "toolu_20", "read_file", "{\"path\": \"main.c\"}");
+            message_end(&b, "tool_use");
+        } else if (turn == 1) {
+            text_block(&b, &index, "`helper` doubles what it is given, with no upper bound.");
+            tool_block(&b, &index, "toolu_21", "edit_file",
+                       "{\"path\": \"main.c\", \"old_text\": \"        return a * 2;\\n\", "
+                       "\"new_text\": \"        int doubled = a * 2;\\n"
+                       "        // Never more than the limit the callers expect.\\n"
+                       "        return doubled > 100 ? 100 : doubled;\\n\"}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index,
+                       failed ? "The edit failed."
+                              : "Done: `helper` now returns at most 100. The change is in "
+                                "`main.c`, lines 5 to 7, for you to review.");
+            message_end(&b, "end_turn");
+        }
     } else if (has(said, "edit again")) {
         message_start(&b);
         if (turn == 0) {
@@ -803,6 +878,12 @@ static void openai(int fd, const JsonValue *req) {
 static void pages(int fd, Str method, Str path, Str head, Str body) {
     if (str_eq(path, S("/plain"))) {
         reply(fd, 200, "text/plain", S("hello"), NULL);
+    } else if (str_eq(path, S("/page"))) {
+        // A web page to be read as text (@-mentions of an address, /fetch).
+        reply(fd, 200, "text/html; charset=utf-8",
+              S("<html><head><title>Fetched page</title><script>hidden()</script></head>"
+                "<body><h1>Wye</h1><p>A page &amp; its text.</p></body></html>"),
+              NULL);
     } else if (str_eq(path, S("/chunked"))) {
         send_str(fd, "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n"
                      "6;note=1\r\nhello \r\n5\r\nworld\r\n0\r\nX-Sum: 11\r\n\r\n");

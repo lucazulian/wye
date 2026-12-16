@@ -368,6 +368,10 @@ const AcpOption *acp_options(const AcpAgent *a, u32 *count) {
     return a->options;
 }
 
+bool acp_changing(const AcpAgent *a) {
+    return a->state != ACP_FAILED && (a->model_request != 0 || a->option_request != 0);
+}
+
 bool acp_set_option(AcpAgent *a, const char *id, const char *value) {
     i32 which = -1, index = -1;
     for (u32 i = 0; i < a->option_count; i++)
@@ -769,6 +773,8 @@ static void read_file(AcpAgent *a, const JsonValue *id, const JsonValue *params,
     // "line" counts from 1; "limit" is a number of lines.
     i64 line = json_int(json_get(params, "line"), 1),
         limit = json_int(json_get(params, "limit"), 0);
+    u32 at = (u32)CLAMP(line, 1, (i64)UINT32_MAX); // mutate: ignore: 0 is the first line too
+    if (a->env->visit) a->env->visit(a->env->user, abs, at);
     usize start = 0;
     for (i64 k = 1; k < line && start < text.len; k++) {
         usize nl = str_find_char(str_sub(text, start, text.len), '\n');
@@ -1467,6 +1473,32 @@ Str acp_tool_markdown(Arena *arena, const JsonValue *content, const char *image_
     return out;
 }
 
+bool acp_tool_location(const JsonValue *locations, Str *path, u32 *line) {
+    for (u32 i = locations && locations->type == JSON_ARRAY ? locations->item_count : 0; i-- > 0;) {
+        const JsonValue *at = locations->items[i], *file = json_get(at, "path");
+        if (!file || file->type != JSON_STRING || !file->string.len) continue;
+        i64 n = json_int(json_get(at, "line"), 0);
+        *path = file->string;
+        *line = n > 0 && n <= (i64)UINT32_MAX ? (u32)n : 0; // mutate: ignore: 0 gives 0 anyway
+        return true;
+    }
+    return false;
+}
+
+// Tells whoever follows the agent where a tool call says it is. Only while it answers: an
+// agent that loads a session tells its old calls again, and nobody is to be led through those.
+static void visit_locations(AcpAgent *a, const JsonValue *locations) {
+    Str path;
+    u32 line;
+    if (!a->env->visit || a->state != ACP_WORKING || !acp_tool_location(locations, &path, &line))
+        return;
+    ArenaMark scratch = scratch_begin(NULL);
+    const char *why;
+    char *abs = tool_resolve(a->env->root, path, scratch.arena, &why);
+    if (abs) a->env->visit(a->env->user, abs, line);
+    scratch_end(scratch); // mutate: ignore: only the scratch arena would grow
+}
+
 static void on_update(AcpAgent *a, const JsonValue *params) {
     const JsonValue *u = json_get(params, "update");
     Str kind = json_str(json_get(u, "sessionUpdate"), S(""));
@@ -1522,6 +1554,7 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         }
         if (str_eq(status, S("completed"))) n->status = NOTE_DONE;
         if (str_eq(status, S("failed"))) n->status = NOTE_FAILED;
+        if (n->status != NOTE_FAILED) visit_locations(a, json_get(u, "locations"));
         // A terminal of Wye's in it: its output is shown under the call as it comes.
         for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
             if (!str_eq(json_str(json_get(content->items[i], "type"), S("")), S("terminal")))

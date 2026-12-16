@@ -1,0 +1,8 @@
+# Without the setting there is no minimap, and none in a view too narrow to spare the room.
+project lines
+window 900 420
+open a.txt
+---
+expect minimap off
+expect-hidden minimap
+quit

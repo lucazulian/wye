@@ -1,0 +1,36 @@
+# Turning Follow on or off is marked in the conversation like the agent's other settings, with
+# Undo beside the mark. Going back to what it was takes the mark away, whoever does it: the
+# action, Undo, or the person going their own way in the editors.
+project lines
+model
+open a.txt
+---
+action agent-panel
+# Nothing is marked in a conversation that has not begun.
+action agent-follow
+expect agent.undo
+action agent-follow
+text say hello
+key enter
+expect-match agent.last ^Hello
+action agent-follow
+expect agent.following true
+expect agent.undo Follow on
+expect-match agent.transcript Follow on
+# Off again: the mark goes, as nothing changed after all.
+action agent-follow
+expect agent.following false
+expect agent.undo
+# Undo takes it back.
+action agent-follow
+expect agent.undo Follow on
+action agent-undo-change
+expect agent.following false
+expect agent.undo
+# Ended by a click in the editors: the mark goes the same way.
+action agent-follow
+expect agent.undo Follow on
+click text 3:1
+expect agent.following false
+expect agent.undo
+quit

@@ -141,6 +141,8 @@ static const MenuDef k_bar[] = {
     {1, "Format Selection", "format-selection"},
     {1, "Code Actions…", "code-actions"},
     {1, "Code Lens…", "code-lens"},
+    {1, "Inline Assist…", "inline-assist"},
+    {1, "Expand Emmet Abbreviation", "emmet-expand"},
     {1, "Spelling", NULL},
     {2, "Spelling Suggestions…", "spell-suggest"},
     {2, "Add to Dictionary", "spell-add-word"},
@@ -270,6 +272,7 @@ static const MenuDef k_bar[] = {
     {1, "Go to Matching Bracket", "jump-to-bracket"},
     {1, "Next Tab", "next-tab"},
     {1, "Previous Tab", "previous-tab"},
+    {1, "Switch Tab…", "tab-switcher"},
 
     {0, "Git", NULL},
     {1, "Stage Change", "git-stage-hunk"},
@@ -411,9 +414,18 @@ static const MenuDef k_bar[] = {
     {1, "-", NULL},
     {1, "Permission Mode…", "agent-permission-mode"},
     {1, "Plan Mode On/Off", "agent-toggle-plan-mode"},
+    {1, "Follow Agent On/Off", "agent-follow"},
     {1, "Undo Agent Change", "agent-undo-change"},
+    {1, "Restore Checkpoint", "agent-restore-checkpoint"},
+    {1, "Profile…", "agent-profile"},
     {1, "Let Agents Run Commands Here…", "agent-trust-folder"},
     {1, "Sign In to Agent…", "agent-sign-in"},
+    {1, "-", NULL},
+    {1, "Mention…", "agent-mention"},
+    {1, "Slash Command…", "agent-slash-command"},
+    {1, "Rules Library…", "agent-rules-library"},
+    {1, "New Rule…", "agent-new-rule"},
+    {1, "Default Rule On/Off", "agent-toggle-default-rule"},
     {1, "-", NULL},
     {1, "Talk About Review", "review-agent"},
     {1, "Ask for a Review", "review-agent-review"},
@@ -520,6 +532,7 @@ static const RowDef k_editor_menu[] = {
     {"Format Selection", "format-selection"},
     {"Code Actions…", "code-actions"},
     {"Code Lens…", "code-lens"},
+    {"Inline Assist…", "inline-assist"},
     {"-", NULL},
     {"Show Change", "git-show-change"},
     {"Stage Change", "git-stage-hunk"},
@@ -720,16 +733,19 @@ static const RowDef k_plan_menu[] = {
     {"Pin Plan", "pin-tab"},
 };
 
+// clang-format off
 static const RowDef k_terminal_menu[] = {
     {"Copy", "terminal-copy"},
     {"Paste", "terminal-paste"},
     {"Find", "find"},
     {"Clear", "terminal-clear"},
+    {"Inline Assist…", "inline-assist"},
     {"-", NULL},
     {"New Terminal", "new-terminal"},
     {"Rename…", "terminal-rename"},
     {"Close", "close-tab"},
 };
+// clang-format on
 
 static const RowDef k_preview_menu[] = {
     {"Edit Markdown", "markdown-preview"},

@@ -1,0 +1,19 @@
+# With "ai.follow" the agent is followed from the start, and again with each message sent
+# after the person went their own way. "ai.change_highlight_ms": 0 leaves the lines untinted.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "follow": true, "change_highlight_ms": 0}}
+open sub/b.txt
+---
+expect agent.following true
+key down
+expect agent.following false
+action agent-panel
+text edit three
+key enter
+expect agent.last Done: three files changed.
+expect agent.following true
+expect tab c.txt
+expect agent.mark 1-2
+expect agent.tint 0
+quit

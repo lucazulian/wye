@@ -98,6 +98,11 @@ void *window_surface(Window *window);
 // Metal: nothing, gfx_present did it.
 void window_swap(Window *window);
 void window_set_title(Window *window, const char *title);
+// How opaque the whole window is, text included: 1 is opaque, less lets what is behind it
+// show through. Where the system cannot do it nothing changes. window_opacity says what the
+// window has now.
+void window_set_opacity(Window *window, f32 opacity);
+f32 window_opacity(Window *window);
 // The band at the top of the window that the application draws its own title in, under the
 // system's window buttons: on macOS the title bar, made transparent, with the content reaching
 // the top of the window. Its height in points, and in *buttons_end (when not NULL) where the

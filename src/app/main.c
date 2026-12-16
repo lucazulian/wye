@@ -355,7 +355,7 @@ static void scroll_keep_axis(App *app, f32 *dx, f32 *dy) {
     if (app->scroll_axis == 2) *dy = 0;
 }
 
-static void handle_event(App *app, const Event *ev) {
+static void dispatch_event(App *app, const Event *ev) {
     // The settings may turn the direction of scrolling around, for everything at once.
     Event flipped;
     if (ev->kind == EV_SCROLL &&
@@ -472,6 +472,7 @@ static void handle_event(App *app, const Event *ev) {
     }
     case EV_KEY_UP:
         predict_mods(app, ev->mods);
+        tab_switcher_mods(app, ev->mods);
         voice_key_up(app, ev->key);
         break;
     case EV_KEY_DOWN:
@@ -482,9 +483,10 @@ static void handle_event(App *app, const Event *ev) {
         // The action may have closed or replaced the tab: look it up again. A shortcut written
         // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
         // Cmd+Shift+7) is found through that character, if the key itself is not bound.
-        if (app_key_press(app, ev->mods, ev->key, ev->key_char) &&
-            (tab = app_active_tab(app)) != NULL)
-            tab->view.composing[0] = 0;
+        app->key_down_mods = ev->mods;
+        bool pressed = app_key_press(app, ev->mods, ev->key, ev->key_char);
+        app->key_down_mods = 0;
+        if (pressed && (tab = app_active_tab(app)) != NULL) tab->view.composing[0] = 0;
         voice_key_dispatched(app);
         break;
     case EV_TEXT:
@@ -578,6 +580,9 @@ static void handle_event(App *app, const Event *ev) {
         // The preview button lights up under the pointer.
         Pane *over = app_pane_at(app, ev->x, ev->y);
         if (over && rect_contains(over->tabbar, ev->x, ev->y)) app->dirty = true;
+        // The icons of a side dock's header light up under the pointer.
+        SideDock *dock_under = app_dock_at(app, ev->x, ev->y);
+        if (dock_under && app_dock_header_hover(app, dock_under, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_hover(app, ev->x, ev->y)) app->dirty = true;
         if (conflict_hover(app, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
@@ -726,6 +731,13 @@ static void handle_event(App *app, const Event *ev) {
     default:
         break;
     }
+}
+
+static void handle_event(App *app, const Event *ev) {
+    // Doing something in the editors ends following the agent: known once it is done.
+    bool acts = agent_input(app, ev);
+    dispatch_event(app, ev);
+    if (acts) agent_acted(app);
 }
 
 // --- scripted input -------------------------------------------------------------
@@ -915,7 +927,10 @@ static const char *app_pending(App *app, bool animating) {
     // waits for the test to answer.
     if (agent_activity(app) == AGENT_WORKING) return "an agent thread at work";
     if (agent_starting(app)) return "an external agent starting";
+    if (agent_changing(app)) return "an external agent changing a setting";
     if (http_client_busy(app)) return "an HTTP request on its way";
+    if (inline_assist_busy(app)) return "the inline assistant asking the model";
+    if (agent_context_busy(app)) return "a page being fetched for the agent";
     if (git_writing_message(app)) return "a commit message being written";
     if (hosting_busy(app)) return "the hosting service being asked";
     return NULL;
@@ -1025,14 +1040,14 @@ static bool script_block(Script *s, Arena *arena, Str *out) {
     return false;
 }
 
-// A value written on one line: \n, \t and \\ are understood.
+// A value written on one line: \n, \r, \t and \\ are understood.
 static Str unescape(Str v, Arena *arena) {
     char *o = arena_push(arena, v.len + 1, 1);
     usize n = 0;
     for (usize i = 0; i < v.len; i++) {
-        if (v.ptr[i] == '\\' && i + 1 < v.len && strchr("nt\\", v.ptr[i + 1])) {
+        if (v.ptr[i] == '\\' && i + 1 < v.len && strchr("nrt\\", v.ptr[i + 1])) {
             char c = v.ptr[++i];
-            o[n++] = c == 'n' ? '\n' : c == 't' ? '\t' : '\\';
+            o[n++] = c == 'n' ? '\n' : c == 'r' ? '\r' : c == 't' ? '\t' : '\\';
         } else {
             o[n++] = v.ptr[i];
         }
@@ -1301,6 +1316,14 @@ static bool script_step(App *app, Script *s) {
         if (!script_line(s, &whole)) return false;
         char buf[1024];
         snprintf(buf, sizeof buf, "%.*s", (int)MIN(whole.len, sizeof buf - 1), whole.ptr);
+        // The scripted model's address, which only the run knows, in a command too (an address
+        // typed for the agent to fetch).
+        const char *model_url = s->test ? getenv("WYE_TEST_MODEL") : NULL;
+        for (char *at; model_url && (at = strstr(buf, "@MODEL@")) != NULL;) {
+            char rest[sizeof buf];
+            snprintf(rest, sizeof rest, "%s", at + 7);
+            snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", model_url, rest);
+        }
         char *cmd = buf;
         while (*cmd == ' ') cmd++;
         if (!*cmd || *cmd == '#') continue;
@@ -1326,6 +1349,10 @@ static bool script_step(App *app, Script *s) {
                 handle_event(app, &ev);
             else
                 script_error(app, s, "bad key \"%s\"", arg);
+        } else if (!strcmp(cmd, "release")) {
+            // Every modifier let go: a key press leaves them held until this.
+            Event ev = {.kind = EV_KEY_UP, .key = KEY_UNKNOWN};
+            handle_event(app, &ev);
         } else if (!strcmp(cmd, "text") || !strcmp(cmd, "text-file")) {
             Event ev = {.kind = EV_TEXT};
             char line_of_file[sizeof ev.text] = "";
@@ -1479,6 +1506,12 @@ static bool script_step(App *app, Script *s) {
                 script_error(app, s, "hold-loads: give on or off");
             else
                 app->loads_held = !strcmp(arg, "on");
+        } else if (!strcmp(cmd, "window-focus")) {
+            // The window gains or loses the keyboard, as switching to another program does.
+            if (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)
+                script_error(app, s, "window-focus: give on or off");
+            else
+                app->test_window_focus = !strcmp(arg, "on") ? 1 : 2;
         } else if (!strcmp(cmd, "restart")) {
             app_restart_workspace(app);
         } else if (!strcmp(cmd, "wait-file")) {
@@ -1904,8 +1937,10 @@ int main(int argc, char **argv) {
                             &app,
                             control_wait_ms(
                                 &app,
-                                agent_wait_ms(&app, voice_wait_ms(&app, predict_wait_ms(
-                                                                            &app, idle_ms)))))))) {
+                                agent_wait_ms(
+                                    &app, voice_wait_ms(&app, predict_wait_ms(
+                                                                  &app, autosave_wait_ms(
+                                                                            &app, idle_ms))))))))) {
                 g_between_frames = false;
                 if (!script.test) app.now_ns = os_now_ns();
                 handle_event(&app, &ev);

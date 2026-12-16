@@ -1,0 +1,12 @@
+# "color_swatches": false: a stylesheet shows its colors as text alone.
+project code
+settings {"color_swatches": false}
+open main.c
+---
+disk-write style.css .card { color: #e066b0; }\n
+action find-file
+text style.css
+key enter
+expect tab style.css
+expect swatches 0
+quit

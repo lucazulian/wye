@@ -1,0 +1,12 @@
+# "auto_close_tags": false: the '>' is only a '>'.
+project basic
+settings {"auto_close_tags": false}
+---
+disk-write page.html x
+key cmd-p
+text page.html
+key enter
+key cmd-a
+text <div>
+expect line 1 <div>
+quit

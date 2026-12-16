@@ -50,6 +50,9 @@ typedef struct ToolEnv {
     const char *(*propose_rename)(void *user, const char *from, const char *to);
     // Texts being edited, searched instead of what is on disk. May be NULL.
     u32 (*open_texts)(void *user, Arena *arena, OpenText **out);
+    // The agent is at a file without changing it: it read it, or says it works there. `line`
+    // counts from 1; 0 is no line in particular. For whoever follows the agent; may be NULL.
+    void (*visit)(void *user, const char *abs, u32 line);
     // Commands. The app sets these, and may change them between calls.
     u8 mode;         // ToolMode
     bool commands;   // the person trusted the folder: run_command exists
@@ -65,7 +68,11 @@ typedef struct ToolEnv {
     u32 git_open_files; // the last of git_open that are single files (CommandSpec.reopened_files)
     const char *git_sealed[COMMAND_SEALED_MAX];
     u32 git_sealed_count;
-    bool rules; // the project's rules file (ai/rules.h) goes into the system prompt
+    bool rules;     // the project's rules file (ai/rules.h) goes into the system prompt
+    u64 tools_off;  // a profile's (ai/profile.h): bit i, the i-th of tools_builtin() is not offered
+    bool mcp_off;   // nor the MCP servers' tools
+    Str user_rules; // the person's default rules (ai/rule_library.h), as rule_library_prompt gives
+                    // them; owned by the app
 } ToolEnv;
 
 // Every tool, as they are described to a model.
@@ -73,7 +80,8 @@ const AiTool *tools_builtin(u32 *count);
 bool tools_is_builtin(Str name);
 // The tools this environment offers now: in plan mode none that changes anything,
 // run_command only where commands are allowed, delete_file and rename_file only where the
-// environment can propose them. Returns how many were written to out.
+// environment can propose them, none that the profile turned off (tools_off). Returns how many
+// were written to out.
 u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap);
 // Whether a call needs the person's yes first: run_command in ask mode, unless an allow rule
 // takes `command`, or with no sandbox.

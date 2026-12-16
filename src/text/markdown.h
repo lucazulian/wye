@@ -8,7 +8,9 @@
 #include "base/base.h"
 #include "base/str.h"
 
-enum { MD_BOLD = 1, MD_ITALIC = 2, MD_CODE = 4, MD_STRIKE = 8 };
+// MD_FOOTNOTE: the mark of a footnote, "[1]", which links to it. MD_MATH: a formula, already
+// turned into text (text/md_math.h).
+enum { MD_BOLD = 1, MD_ITALIC = 2, MD_CODE = 4, MD_STRIKE = 8, MD_FOOTNOTE = 16, MD_MATH = 32 };
 
 typedef struct MdSpan {
     Str text; // one line; for an image, its description
@@ -25,7 +27,15 @@ typedef struct MdSpans {
     u32 count;
 } MdSpans;
 
-typedef enum MdKind { MD_PARAGRAPH, MD_HEADING, MD_CODE_BLOCK, MD_RULE, MD_TABLE } MdKind;
+// MD_MATH_BLOCK: a formula on lines of its own ($$ ... $$, or a ```math block), as text.
+typedef enum MdKind {
+    MD_PARAGRAPH,
+    MD_HEADING,
+    MD_CODE_BLOCK,
+    MD_RULE,
+    MD_TABLE,
+    MD_MATH_BLOCK,
+} MdKind;
 typedef enum MdAlign { MD_LEFT, MD_CENTER, MD_RIGHT } MdAlign;
 
 typedef struct MdBlock {
@@ -39,6 +49,7 @@ typedef struct MdBlock {
     i8 task;    // likewise: -1 no checkbox, 0 empty, 1 checked
     MdSpans text;
     Str code, language;
+    Str anchor; // what a link "#anchor" goes to: a footnote's text is "fn-1"; empty for none
     // Tables: rows x columns cells, the first row being the header.
     MdSpans *cells;
     MdAlign *aligns;
@@ -47,6 +58,11 @@ typedef struct MdBlock {
 
 typedef Array(MdBlock) MdBlocks;
 
+// Footnotes: "[^id]" in the text is a mark, numbered in the order the marks appear, and
+// "[^id]: text" (with its following indented lines) is the note, which shows nowhere but at
+// the end of the document, after a rule, under its number. A mark without a note stays as
+// it was written.
+//
 // Everything is allocated in the arena, except the array itself.
 void markdown_parse(Arena *arena, Str text, MdBlocks *out);
 // The text of a heading as a link target: "Using it!" -> "using-it".

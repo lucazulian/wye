@@ -1,0 +1,15 @@
+# Pinning a preview keeps it, and Enter in the file tree opens a tab to keep.
+project basic
+---
+click tree "a.txt"
+expect tab.preview true
+action pin-tab
+expect tab.preview false
+click tree "b.txt"
+expect tabs a.txt,*b.txt
+expect tab.preview true
+action focus-file-tree
+key down
+key enter
+expect tab.preview false
+quit

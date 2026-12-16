@@ -1,0 +1,15 @@
+# With nothing selected the cursor's line is rewritten; Alt+Cmd+N rejects the change and puts
+# the line back.
+project lines
+model
+open a.txt
+---
+key down
+action inline-assist
+text shout
+key enter
+expect line 2 LINE 02
+expect line 3 line 03
+key alt-cmd-n
+expect line 2 line 02
+quit

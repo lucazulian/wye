@@ -8,7 +8,7 @@
 #   make mutate     mutation testing: make mutate SRC=src/text/rope.c FILTER=rope_ [MUTATE_ARGS=...]
 #   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
-#   make screenshots  macOS: the pictures of the review and of agent threads in the README, taken again
+#   make screenshots  macOS: the pictures of the review, the agent and the Markdown preview in the README, taken again
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -88,7 +88,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -132,10 +132,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview; do \
+	@for name in agent-threads agent-threads-overview agent-follow markdown-preview; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png"
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug

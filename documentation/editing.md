@@ -208,7 +208,8 @@ To search every file of the project, see [Search](search.md).
 | `save-all` | Alt+Cmd+S | File > Save All | Save every changed file |
 | `new-file` | Cmd+N | File > New File | A new untitled tab |
 
-- A dot on a tab marks unsaved changes. There is no autosave.
+- A dot on a tab marks unsaved changes; with `"autosave"` files are also saved by themselves
+  (see below).
 - Saving writes a temporary file next to the original and renames it over, keeping the file's
   permissions, line endings (LF or CRLF) and byte order mark.
 - A file that does not exist opens empty and is created by the first save.
@@ -224,7 +225,26 @@ To search every file of the project, see [Search](search.md).
 3. `format_on_save` asks the language server to format the file, then writes it (see
    [Language servers](language-servers.md)).
 
-These changes are edits like any other, so undo takes them back.
+These changes are edits like any other, so undo takes them back. The `.editorconfig` files
+above a file can turn the first two on or off for it, and set its line endings (see
+[EditorConfig](editorconfig.md)).
+
+**Autosave.** `"autosave"` saves files without being asked, as Zed does:
+
+| Value | When a file is saved |
+| --- | --- |
+| `"off"` | Never (the default) |
+| `"on_focus_change"` | When its tab stops being the one being typed in: another tab is chosen, or the keyboard goes to a panel, a terminal or another window |
+| `"on_window_change"` | Every changed file, when the window loses the keyboard to another program |
+| `{"after_delay": {"milliseconds": 1000}}` | Once nothing was typed in it for that long (50 to 600000 ms; `"after_delay"` alone is 1000) |
+
+Autosave writes the text as it is: it does not format the file or apply
+`remove_trailing_whitespace_on_save` and `ensure_final_newline_on_save`, which would move the
+text under the cursor while you type; Cmd+S still does all three. It saves only what can be
+saved without a question: a file that has a name, is loaded, and did not change on disk since
+it was read. An untitled file, a file changed on disk (yellow tab), a file of another Wye
+(collaboration) and a read-only large file wait for an explicit save. The status bar says
+nothing about it.
 
 ### Files changed on disk
 
@@ -251,6 +271,13 @@ can also be set per language under `"languages"`, see [Languages](languages.md).
     "remove_trailing_whitespace_on_save": false, // default: false
     "ensure_final_newline_on_save": false,       // default: false
     "format_on_save": false,                    // needs a language server; default: false
+    // "off" (default), "on_focus_change", "on_window_change", "after_delay" (1000 ms), or
+    // { "after_delay": { "milliseconds": 50..600000 } }
+    "autosave": "off",
+    "editorconfig": true,       // .editorconfig rules win over these; default: true
+    "auto_close_tags": true,    // HTML, XML, JSX: '>' writes the closing tag; default: true
+    "linked_edits": true,       // a tag renamed renames its pair; default: true
+    "emmet": { "expand_with_tab": true }, // Tab expands Emmet abbreviations; default: true
     "languages": {
         // Per language; wins over the values above.
         // Keys: tab_width (1..16), indent_width (1..16), use_tabs, format_on_save.
@@ -261,13 +288,18 @@ can also be set per language under `"languages"`, see [Languages](languages.md).
 
 Built-in languages already have their own conventions. For example Python and Rust indent by
 4 spaces, JavaScript, YAML and Ruby by 2, Go uses tabs, and Makefiles use tabs 8 columns wide.
+An `.editorconfig` file in the project wins over both: see [EditorConfig](editorconfig.md).
+Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-and-emmet.md).
 
 ## Limits
 
 - Bracket pairing knows only `()`, `[]`, `{}` and `"`. Single quotes and backticks are not paired.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
-- There are no macros and no autosave.
+- There are no macros.
+- Autosave is checked by application tests with the test's clock (after a delay, on another tab
+  chosen, on the window losing the keyboard as a test says it does); the window really losing
+  the focus to another program was tried by hand only.
 - Case-insensitive search folds ASCII letters only.
 - On Linux, where Cmd is Control, a few default keys fall on the same key and the first binding
   wins. For example Ctrl+G is Go to Line (so Find Next has no key there) and Ctrl+Up goes to the

@@ -439,8 +439,10 @@ static void ask(AiAgent *a) {
     tools_builtin(&builtin_total);
     AiTool *tools = arena_alloc_n(scratch.arena, AiTool, builtin_total + a->offered.len);
     u32 builtin_count = tools_offered(a->env, tools, builtin_total);
-    u32 n = builtin_count + (u32)a->offered.len;
-    for (usize i = 0; i < a->offered.len; i++) {
+    // A profile without the servers' tools offers none of them.
+    u32 mcp_count = a->env->mcp_off ? 0 : (u32)a->offered.len;
+    u32 n = builtin_count + mcp_count;
+    for (usize i = 0; i < mcp_count; i++) {
         const McpTool *t = mcp_tool(a->offered.items[i].server, a->offered.items[i].tool);
         tools[builtin_count + i] =
             (AiTool){str_from_cstr(a->offered.items[i].name),
@@ -481,6 +483,7 @@ static void ask(AiAgent *a) {
     if (a->env->rules) rules_read(a->env->root, scratch.arena, &rules);
     snprintf(a->rules, sizeof a->rules, "%s", rules.name ? rules.name : "");
     system = str_concat(scratch.arena, system, rules_prompt(scratch.arena, &rules));
+    system = str_concat(scratch.arena, system, a->env->user_rules);
     AiRequest r = {.config = a->config,
                    .model = a->config->model,
                    .system = system,
@@ -652,6 +655,16 @@ static void answer_all(AiAgent *a, const AiMessage *asked, const char *words) {
         ai_message_free(&results);
 }
 
+// Whether the profile leaves a built-in tool offered; names that are not one are not its to
+// refuse (tool_start refuses them).
+static bool profile_allows(const ToolEnv *env, Str name) {
+    u32 count;
+    const AiTool *tools = tools_builtin(&count);
+    for (u32 i = 0; i < count; i++)
+        if (str_eq(tools[i].name, name)) return !(env->tools_off >> i & 1);
+    return true;
+}
+
 static void start_tools(AiAgent *a, const AiMessage *m) {
     pending_clear(a);
     for (usize i = 0; i < m->blocks.len; i++) {
@@ -676,6 +689,10 @@ static void start_tools(AiAgent *a, const AiMessage *m) {
                                        "The input was not a valid JSON object (%.*s). Send the "
                                        "call again.",
                                        (int)MIN(why.len, 200), why.ptr));
+        } else if (from ? a->env->mcp_off : !profile_allows(a->env, name)) {
+            // The profile changed since the tools were offered, or the model names one anyway.
+            p.done = p.is_error = true;
+            p.result = dup_str(S("the person's profile does not offer this tool"));
         } else if (from) {
             p.server = from->server;
             p.call = mcp_call(from->server, str_from_cstr(mcp_tool(from->server, from->tool)->name),

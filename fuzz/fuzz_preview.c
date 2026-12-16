@@ -3,6 +3,8 @@
 #include "base/arena.h"
 #include "base/png.h"
 #include "base/utf8.h"
+#include "text/md_math.h"
+#include "text/mermaid.h"
 #include "text/markdown.h"
 #include "text/markdown_cells.h"
 
@@ -30,6 +32,25 @@ static void check_markdown(Str text) {
         if (b->kind == MD_HEADING) ASSERT(utf8_valid(markdown_slug(a, b->text)));
     }
     array_free(&blocks);
+    // A formula as text, and a flowchart read and laid out: text that is valid, a picture
+    // that holds its nodes and whose links join nodes that exist.
+    ASSERT(utf8_valid(md_math_text(a, text)));
+    MermaidGraph graph;
+    if (mermaid_parse(a, text, &graph)) {
+        ASSERT(graph.node_count > 0 && graph.node_count <= MERMAID_MAX_NODES);
+        ASSERT(graph.edge_count <= MERMAID_MAX_EDGES);
+        mermaid_layout(&graph, 8, 16, 24);
+        for (u32 i = 0; i < graph.node_count; i++) {
+            const MermaidNode *n = &graph.nodes[i];
+            ASSERT(utf8_valid(n->label) && n->label.len <= MERMAID_MAX_LABEL);
+            ASSERT(n->x >= 0 && n->y >= 0 && n->w > 0 && n->h > 0);
+            ASSERT(n->x + n->w <= graph.width + 1 && n->y + n->h <= graph.height + 1);
+        }
+        for (u32 i = 0; i < graph.edge_count; i++) {
+            ASSERT(graph.edges[i].from < graph.node_count && graph.edges[i].to < graph.node_count);
+            ASSERT(utf8_valid(graph.edges[i].label));
+        }
+    }
     // The same on a grid: rows that fit it, with their runs inside them.
     u32 cols = 8 + (u32)(text.len * 7 % 90);
     MdCells cells = {0};

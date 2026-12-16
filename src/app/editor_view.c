@@ -2,6 +2,10 @@
 // mouse input into editor commands.
 #include "app/app.h"
 
+#include "ai/follow.h"
+#include "base/css_color.h"
+#include "display/indent_guides.h"
+#include "display/minimap.h"
 #include "workspace/spell.h"
 
 #include "base/utf8.h"
@@ -378,6 +382,51 @@ static void update_bands(EditorView *view) {
     }
 }
 
+// The room left before a color of a stylesheet, as an inlay: two cells, where its square is
+// drawn.
+#define SWATCH_TEXT "  "
+#define SWATCH_MAX 4096         // colors of one file that get a square
+#define SWATCH_MAX_BYTES MB(2)  // a longer stylesheet gets none
+#define BRACKETS_ON_SCREEN 2048 // brackets colored by depth in one frame
+#define MINIMAP_COLUMNS 90      // of the text, shown in the minimap
+#define MINIMAP_MIN_WIDTH 6     // a view narrower than this many minimaps has none
+#define DRAG_MINIMAP 5          // EditorView.drag while the pointer drags in the minimap
+
+// Whether a language is a stylesheet, where colors are written as values.
+static bool is_stylesheet(const Language *lang) {
+    if (!lang) return false;
+    Str name = language_name(lang);
+    return str_eq(name, S("css")) || str_eq(name, S("scss")) || str_eq(name, S("less"));
+}
+
+// Leaves two cells before each color of a stylesheet, for its square: as inlays of their own,
+// found again when the text changes. Taken away when the setting or the language says no.
+static void update_swatches(EditorView *view) {
+    Buffer *buf = editor_buffer(view->ed);
+    bool want = g_look.color_swatches && !view->plain && view->od && !view->od->multi &&
+                view->od->doc->buf == buf && view->syntax &&
+                is_stylesheet(syntax_language(view->syntax)) && buf_len(buf) <= SWATCH_MAX_BYTES;
+    usize edits = buf_text_edit_count(buf);
+    if (want == view->swatches && (!want || edits == view->swatch_edits)) return;
+    view->swatches = want;
+    view->swatch_edits = edits;
+    DisplayMap *dm = editor_display(view->ed);
+    view->swatch_count = 0;
+    if (!want) {
+        dmap_set_inlays_of(dm, DMAP_INLAYS_SWATCH, NULL, 0);
+        return;
+    }
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(buf_text(buf), scratch.arena);
+    CssColor *colors = arena_alloc_n(scratch.arena, CssColor, SWATCH_MAX);
+    u32 n = css_colors_find(text, colors, SWATCH_MAX);
+    InlaySpec *inlays = arena_alloc_n(scratch.arena, InlaySpec, MAX(n, 1));
+    for (u32 i = 0; i < n; i++) inlays[i] = (InlaySpec){colors[i].start, S(SWATCH_TEXT)};
+    dmap_set_inlays_of(dm, DMAP_INLAYS_SWATCH, inlays, n);
+    view->swatch_count = n;
+    scratch_end(scratch);
+}
+
 bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale, u64 now_ns) {
     Editor *ed = view->ed;
     const Rope *rope = buf_text(editor_buffer(ed));
@@ -401,15 +450,23 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         view->gutter_w += view->blame_w;
     }
     view->text_x = area.x + view->gutter_w + pad;
+    // The minimap: a strip left of the scroll bar, one pixel a column and two a row (times
+    // the display's scale), in a view of a file wide enough to spare it.
+    f32 map_w = roundf(MINIMAP_COLUMNS * scale), bar_w = roundf(14 * scale);
+    bool has_map = g_look.minimap && !view->plain && !(view->od && view->od->multi) &&
+                   area.w >= MINIMAP_MIN_WIDTH * map_w;
+    view->minimap =
+        has_map ? (RectF){area.x + area.w - bar_w - map_w, area.y, map_w, area.h} : (RectF){0};
+    view->minimap_line = roundf(2 * scale);
 
-    f32 text_w = area.x + area.w - view->text_x - roundf(14 * scale);
+    f32 text_w = area.x + area.w - view->text_x - roundf(14 * scale) - view->minimap.w;
     u32 cols = text_w > 0 ? (u32)(text_w / view->cell_w) : 8;
     dmap_set_wrap_width(editor_display(ed), view->wrap ? cols : 0);
     editor_set_page_rows(ed, (u32)MAX(1, area.h / view->line_h - 2));
 
     // Dragging past the top or bottom edge keeps scrolling and selecting.
     bool moving = false;
-    if (view->drag) {
+    if (view->drag && view->drag != DRAG_MINIMAP) {
         f32 over = view->drag_y < area.y            ? view->drag_y - area.y
                    : view->drag_y > area.y + area.h ? view->drag_y - (area.y + area.h)
                                                     : 0;
@@ -420,6 +477,7 @@ bool eview_update(EditorView *view, f64 dt, FontMetrics m, RectF area, f32 scale
         }
     }
 
+    update_swatches(view);
     update_bands(view);
     update_peek(view);
     if (editor_revision(ed) != view->seen_revision) {
@@ -507,8 +565,51 @@ static u8 style_at(const Styles *st, u32 offset) {
 // Draws the clusters of a row on the cell grid. Runs of plain ASCII in one
 // style are shaped and drawn together; everything else goes cluster by
 // cluster so wide characters and fallback fonts stay aligned to their cells.
+// What paints parts of a row beside its syntax: brackets by depth, squares of color.
+typedef struct RowPaint {
+    const SyntaxBracket *brackets; // in the order of the text; NULL for none
+    u32 bracket_count;
+    const Rope *swatch_text; // the text the colors are read from; NULL: no squares
+    f32 scale;
+} RowPaint;
+
+// The color of a bracket by its depth, when the cluster is one the syntax tree knows.
+static bool bracket_color(const RowPaint *p, const DisplayCluster *c, Color *out) {
+    if (!p || !p->bracket_count || c->kind != CLUSTER_TEXT || c->text.len != 1 ||
+        !strchr("()[]{}", c->text.ptr[0]))
+        return false;
+    u32 lo = 0, hi = p->bracket_count;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (p->brackets[mid].offset < c->offset)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    if (lo == p->bracket_count || p->brackets[lo].offset != c->offset) return false;
+    *out = theme_remote(p->brackets[lo].depth);
+    return true;
+}
+
+// The square of a color, in the two cells left before where it is written.
+static void draw_swatch(Renderer *r, const RowPaint *p, const DisplayCluster *c,
+                        const RowGeometry *g) {
+    char text[48];
+    u32 len = rope_len(p->swatch_text);
+    u32 n = rope_read(p->swatch_text, MIN(c->offset, len), MIN(c->offset + sizeof text, len), text);
+    CssColor color;
+    if (!css_color_parse((Str){text, n}, &color)) return;
+    f32 side = roundf(MIN(g->cell_w * 1.5f, g->line_h * 0.62f));
+    RectF box = {col_x(g, c->col) + roundf((2 * g->cell_w - side) * 0.5f),
+                 g->y + roundf((g->line_h - side) * 0.5f), side, side};
+    if (box.x < g->clip_l || box.x + side > g->clip_r) return;
+    Color fill = {color.r / 255.0f, color.g / 255.0f, color.b / 255.0f, color.a / 255.0f};
+    gfx_rect_styled(r, box, fill, roundf(2 * p->scale), MAX(1, roundf(p->scale)),
+                    g_theme.gutter_line);
+}
+
 static void draw_row_text(Renderer *r, FontSet *fonts, const DisplayRow *row, const RowGeometry *g,
-                          const Styles *styles) {
+                          const Styles *styles, const RowPaint *paint) {
     u32 i = 0;
     while (i < row->count) {
         const DisplayCluster *c = &row->clusters[i];
@@ -518,17 +619,32 @@ static void draw_row_text(Renderer *r, FontSet *fonts, const DisplayRow *row, co
             i++;
             continue;
         }
+        // The two blank cells left before a color: its square goes over the pair.
+        if (c->kind == CLUSTER_INLAY && paint && paint->swatch_text && str_eq(c->text, S(" ")) &&
+            i + 1 < row->count && row->clusters[i + 1].kind == CLUSTER_INLAY &&
+            row->clusters[i + 1].offset == c->offset && str_eq(row->clusters[i + 1].text, S(" ")) &&
+            !(i > 0 && row->clusters[i - 1].kind == CLUSTER_INLAY &&
+              row->clusters[i - 1].offset == c->offset)) {
+            draw_swatch(r, paint, c, g);
+            i += 2;
+            continue;
+        }
         u32 j = i + 1;
         u8 style = c->kind == CLUSTER_TEXT ? style_at(styles, c->offset) : 0;
-        if (c->kind == CLUSTER_TEXT && c->text.len == 1) {
+        Color by_depth, other;
+        bool bracket = bracket_color(paint, c, &by_depth);
+        if (c->kind == CLUSTER_TEXT && c->text.len == 1 && !bracket) {
             while (j < row->count && row->clusters[j].kind == CLUSTER_TEXT &&
                    row->clusters[j].text.len == 1 &&
                    row->clusters[j].text.ptr == c->text.ptr + (j - i) &&
-                   style_at(styles, row->clusters[j].offset) == style)
+                   style_at(styles, row->clusters[j].offset) == style &&
+                   !bracket_color(paint, &row->clusters[j], &other))
                 j++;
         }
         Str run = {c->text.ptr, c->kind == CLUSTER_TEXT && c->text.len == 1 ? j - i : c->text.len};
-        Color color = c->kind == CLUSTER_INLAY ? g_theme.inlay : theme_syntax(style);
+        Color color = c->kind == CLUSTER_INLAY ? g_theme.inlay
+                      : bracket                ? by_depth
+                                               : theme_syntax(style);
         if (col_x(g, row->clusters[j - 1].col + row->clusters[j - 1].width) >= g->clip_l)
             draw_text_styled(r, fonts, run, x, g->baseline, color, g->clip_l - 64, g->clip_r,
                              theme_font_style(style));
@@ -839,7 +955,7 @@ static void draw_sticky(EditorView *view, Renderer *r, FontSet *fonts, const Out
         }
         RectF text_clip = {g.clip_l, g.y, g.clip_r - g.clip_l, g.line_h};
         gfx_clip(r, &text_clip);
-        draw_row_text(r, fonts, &row, &g, &st);
+        draw_row_text(r, fonts, &row, &g, &st, NULL);
         gfx_clip(r, &area);
         view->sticky_offsets[i] = it->offset;
     }
@@ -896,6 +1012,155 @@ static void draw_scrollbar_git(EditorView *view, Renderer *r, RectF track, f32 s
         if (m.kind == GIT_REMOVED) top -= height * 0.5f;
         top = CLAMP(top, track.y, track.y + track.h - height);
         gfx_rect(r, (RectF){track.x, roundf(top), track.w, roundf(height)}, c);
+    }
+    scratch_end(scratch);
+}
+
+// How many lines of the minimap fit in its strip, and how many rows the view shows.
+static u32 minimap_fit(const EditorView *view) {
+    return (u32)(view->minimap.h / MAX(view->minimap_line, 1));
+}
+
+static u32 rows_on_screen(const EditorView *view) {
+    return (u32)MAX(view->area.h / MAX(view->line_h, 1), 1);
+}
+
+bool eview_minimap(EditorView *view, u32 *rows, u32 *first, u32 *last, u32 *top, u32 *bottom) {
+    if (view->minimap.w <= 0) return false;
+    u32 n = dmap_row_count(editor_display(view->ed));
+    f64 max = eview_max_scroll(view);
+    u32 from = minimap_first_row(n, minimap_fit(view), max > 0 ? view->scroll_y / max : 0);
+    u32 on_top = eview_row_at(view, view->scroll_y, NULL);
+    *rows = n;
+    *first = from + 1;
+    *last = MIN(from + minimap_fit(view), n);
+    *top = on_top + 1;
+    *bottom = MIN(on_top + rows_on_screen(view), n);
+    return true;
+}
+
+// The whole text in small: each row a thin line of runs in the colors of its syntax, the
+// rows on screen under a lighter band.
+static void draw_minimap(EditorView *view, Renderer *r, f32 scale) {
+    RectF strip = view->minimap;
+    DisplayMap *dm = editor_display(view->ed);
+    Buffer *buf = editor_buffer(view->ed);
+    u32 rows = dmap_row_count(dm), fit = minimap_fit(view);
+    f64 max = eview_max_scroll(view);
+    u32 first = minimap_first_row(rows, fit, max > 0 ? view->scroll_y / max : 0);
+    u32 last = MIN(first + fit, rows);
+    view->minimap_first = first;
+    f32 line = view->minimap_line, cell = MAX(1, roundf(scale));
+    gfx_clip(r, &strip);
+    gfx_rect(r, strip, g_theme.background);
+    gfx_rect(r, (RectF){strip.x, strip.y, MAX(1, roundf(scale)), strip.h}, g_theme.gutter_line);
+    // The rows on screen.
+    u32 top = eview_row_at(view, view->scroll_y, NULL);
+    if (top + 1 > first && top < last + rows_on_screen(view))
+        gfx_rect(r,
+                 (RectF){strip.x, strip.y + ((f32)top - (f32)first) * line, strip.w,
+                         (f32)rows_on_screen(view) * line},
+                 color_alpha(g_theme.scrollbar, 0.35f));
+    ArenaMark scratch = scratch_begin(NULL);
+    DisplayRow *drows = arena_alloc_n(scratch.arena, DisplayRow, MAX(last - first, 1));
+    u32 n = 0;
+    for (u32 row = first; row < last; row++)
+        if (dmap_row(dm, row, scratch.arena, &drows[n])) n++;
+    // The colors of what is shown, as in the text.
+    Styles styles = {NULL, n ? drows[0].start : 0, n ? MIN(drows[n - 1].end + 1, buf_len(buf)) : 0};
+    if (view->syntax && styles.end > styles.start) {
+        u8 *bytes = arena_push_zero(scratch.arena, (usize)styles.end - styles.start + 1, 1);
+        syntax_highlight(view->syntax, styles.start, styles.end, bytes);
+        styles.bytes = bytes;
+    }
+    for (u32 k = 0; k < n; k++) {
+        const DisplayRow *row = &drows[k];
+        f32 y = strip.y + (f32)k * line;
+        u32 i = 0;
+        while (i < row->count && row->clusters[i].col < MINIMAP_COLUMNS) {
+            const DisplayCluster *c = &row->clusters[i];
+            if (is_blank(c) || c->kind == CLUSTER_INLAY) {
+                i++;
+                continue;
+            }
+            // A run of what is not blank in one color.
+            u8 style = style_at(&styles, c->offset);
+            u32 j = i + 1;
+            while (j < row->count && !is_blank(&row->clusters[j]) &&
+                   row->clusters[j].kind == CLUSTER_TEXT &&
+                   style_at(&styles, row->clusters[j].offset) == style)
+                j++;
+            u32 end = MIN(row->clusters[j - 1].col + row->clusters[j - 1].width, MINIMAP_COLUMNS);
+            gfx_rect(r,
+                     (RectF){strip.x + roundf(3 * scale) + (f32)c->col * cell, y,
+                             (f32)(end - c->col) * cell, MAX(1, line - cell)},
+                     color_alpha(theme_syntax(style), 0.6f));
+            i = j;
+        }
+    }
+    scratch_end(scratch);
+    gfx_clip(r, NULL);
+}
+
+// A click or a drag in the minimap: the row under the pointer goes to the middle of the view.
+static void minimap_scroll(EditorView *view, f32 y) {
+    u32 rows = dmap_row_count(editor_display(view->ed));
+    u32 row = minimap_row_at(view->minimap_first, rows, y - view->minimap.y, view->minimap_line);
+    f64 to = eview_row_y(view, minimap_top_for(row, rows_on_screen(view), rows));
+    view->target_y = view->scroll_y = clampd(to, 0, eview_max_scroll(view));
+}
+
+usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max) {
+    f64 total = eview_max_scroll(view) + view->area.h;
+    if (eview_max_scroll(view) <= 0 || total <= 0 || (view->od && view->od->multi)) return 0;
+    Editor *ed = view->ed;
+    const Rope *rope = buf_text(editor_buffer(ed));
+    usize n = 0;
+    ArenaMark scratch = scratch_begin(NULL);
+    if (g_look.scrollbar_search_results && editor_find_count(ed) > 0) {
+        u32 cap = (u32)MIN(max, 1024);
+        SelRange *found = arena_alloc_n(scratch.arena, SelRange, MAX(cap, 1));
+        u32 count = editor_find_in_range(ed, 0, rope_len(rope), found, cap);
+        for (u32 i = 0; i < count && n < max; i++) {
+            f32 top =
+                (f32)(line_y(view, rope, rope_offset_to_point(rope, found[i].start).row) / total);
+            // One mark for the matches that fall on the same place of the track.
+            if (n && out[n - 1].kind == 0 && fabsf(out[n - 1].top - top) < 0.002f) continue;
+            out[n++] = (ScrollMark){0, top};
+        }
+    }
+    if (g_look.scrollbar_diagnostics != SCROLLBAR_DIAG_NONE) {
+        LspDiagnostic *diags;
+        u32 ndiags = lsp_diagnostics(view->lsp, scratch.arena, &diags);
+        // LspSeverity counts up from the worst: the setting says how far down to go.
+        u32 least = g_look.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL
+                        ? LSP_HINT
+                        : (u32)g_look.scrollbar_diagnostics;
+        for (u32 i = 0; i < ndiags && n < max; i++) {
+            if ((u32)diags[i].severity > least) continue;
+            u32 row = rope_offset_to_point(rope, MIN(diags[i].start, rope_len(rope))).row;
+            out[n++] = (ScrollMark){(u8)diags[i].severity, (f32)(line_y(view, rope, row) / total)};
+        }
+    }
+    scratch_end(scratch);
+    return n;
+}
+
+// Matches at the left of the scroll bar's track and diagnostics at its right, over the marks
+// of git and under the thumb.
+static void draw_scrollbar_marks(EditorView *view, Renderer *r, RectF track, f32 scale, f32 alpha) {
+    ArenaMark scratch = scratch_begin(NULL);
+    usize max = 2048;
+    ScrollMark *marks = arena_alloc_n(scratch.arena, ScrollMark, max);
+    usize n = eview_scrollbar_marks(view, marks, max);
+    f32 h = MAX(2, roundf(2 * scale)), half = roundf(track.w * 0.5f);
+    for (usize i = 0; i < n; i++) {
+        bool match = marks[i].kind == 0;
+        Color c = match ? g_theme.find_current : severity_color((LspSeverity)marks[i].kind);
+        c.a = 1;
+        f32 y = CLAMP(track.y + marks[i].top * track.h, track.y, track.y + track.h - h);
+        gfx_rect(r, (RectF){match ? track.x : track.x + track.w - half, roundf(y), half, h},
+                 color_alpha(c, alpha));
     }
     scratch_end(scratch);
 }
@@ -994,7 +1259,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                      .cell_w = view->cell_w,
                      .line_h = m.line_height,
                      .clip_l = view->text_x - pad * 0.5f,
-                     .clip_r = area.x + area.w};
+                     .clip_r = view->minimap.w > 0 ? view->minimap.x : area.x + area.w};
     RectF text_clip = {g.clip_l, area.y, g.clip_r - g.clip_l, area.h};
 
     // Pass 1: backgrounds.
@@ -1008,6 +1273,18 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         gfx_clip(r, &area);
         gfx_rect(r, (RectF){area.x, area.y, view->gutter_w, area.h}, g_theme.gutter_background);
     }
+    // The lines an agent last wrote in this file (agent.c): tinted for a moment, and marked
+    // in the gutter while the change waits to be accepted.
+    bool agent_marked = false;
+    u32 agent_first = 0, agent_last = 0;
+    f32 agent_tint = 0;
+    if (!excerpts && !view->plain && view->od && view->od->agent_mark &&
+        view->od->doc->buf == buf) {
+        agent_marked = true;
+        follow_lines(buf_text(buf), buf_anchor_offset(buf, view->od->agent_from),
+                     buf_anchor_offset(buf, view->od->agent_to), &agent_first, &agent_last);
+        agent_tint = follow_fade(view->od->agent_ns, now_ns, view->od->agent_fade_ns);
+    }
     gfx_clip(r, &text_clip);
     for (u32 k = 0; k < nrows; k++) {
         const DisplayRow *row = &drows[k];
@@ -1015,6 +1292,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         OpenDoc *od;
         u32 line;
         ExcerptKind kind = EXCERPT_TEXT;
+        if (agent_tint > 0 && row->buffer_row >= agent_first && row->buffer_row <= agent_last)
+            gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
+                     color_alpha(g_theme.accent, 0.2f * agent_tint));
         if (excerpts && row_source(view, row, &od, &line, &kind) && kind != EXCERPT_TEXT) {
             bool added = kind == EXCERPT_ADDED;
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h},
@@ -1037,8 +1317,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (peek && row->buffer_row >= change.hunk.row &&
             row->buffer_row < change.hunk.row + change.hunk.count)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, color_alpha(g_theme.good, 0.14f));
-        if (view->focused && (g_look.current_line_highlight & LINE_HIGHLIGHT_LINE) &&
-            primary.start == primary.end && row->buffer_row == primary_row)
+        // Not in a field such as the message to the agent: its frame has one color.
+        if (view->focused && !view->plain &&
+            (g_look.current_line_highlight & LINE_HIGHLIGHT_LINE) && primary.start == primary.end &&
+            row->buffer_row == primary_row)
             gfx_rect(r, (RectF){area.x, g.y, area.w, g.line_h}, g_theme.line_highlight);
         for (usize i = 0; i < spans.len; i++) {
             u32 c0, c1;
@@ -1046,9 +1328,47 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
                 fill_span(r, &g, c0, c1, spans.items[i].color);
         }
     }
+    // Indent guides: a thin line at each level of indentation a row is inside, behind the
+    // text. A row that wraps keeps them on every row it takes.
+    if (g_look.indent_guides && !excerpts && !view->plain && nrows) {
+        u32 *indent = arena_alloc_n(scratch.arena, u32, nrows);
+        u32 *extent = arena_alloc_n(scratch.arena, u32, nrows);
+        bool *blank = arena_alloc_n(scratch.arena, bool, nrows);
+        bool *tabs = arena_alloc_n(scratch.arena, bool, nrows);
+        for (u32 k = 0; k < nrows; k++) {
+            const DisplayRow *row = &drows[k];
+            u32 first_text = 0;
+            while (first_text < row->count && is_blank(&row->clusters[first_text])) first_text++;
+            blank[k] = first_text == row->count;
+            indent[k] = blank[k] ? row->width : row->clusters[first_text].col;
+            tabs[k] = row->count > 0 && row->clusters[0].kind == CLUSTER_TAB;
+            // The rest of a wrapped line: as its first row, when that one is on screen.
+            if (row->segment > 0) {
+                blank[k] = k == 0;
+                indent[k] = k ? indent[k - 1] : 0;
+                tabs[k] = k ? tabs[k - 1] : false;
+            }
+        }
+        indent_guide_extents(indent, blank, nrows, extent);
+        f32 hair = MAX(1, roundf(scale));
+        for (u32 k = 0; k < nrows; k++) {
+            u32 step = tabs[k] ? MAX(view->tab_width, 1) : editor_indent_width(ed);
+            u32 count = indent_guide_count(extent[k], step);
+            for (u32 i = 0; i < count; i++) {
+                f32 x = col_x(&g, i * step);
+                if (x >= g.clip_l && x < g.clip_r)
+                    gfx_rect(r, (RectF){x, ROW_Y(k), hair, g.line_h}, g_theme.gutter_line);
+            }
+        }
+    }
     // Wrap guides: a thin line at each column of "wrap_guides", behind the text.
     for (u32 i = 0; i < g_look.wrap_guide_count; i++) {
         f32 x = col_x(&g, g_look.wrap_guides[i]);
+        if (x >= g.clip_l && x < g.clip_r)
+            gfx_rect(r, (RectF){x, area.y, MAX(1, roundf(scale)), area.h}, g_theme.wrap_guide);
+    }
+    if (view->ec_guide) {
+        f32 x = col_x(&g, view->ec_guide);
         if (x >= g.clip_l && x < g.clip_r)
             gfx_rect(r, (RectF){x, area.y, MAX(1, roundf(scale)), area.h}, g_theme.wrap_guide);
     }
@@ -1132,6 +1452,10 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             else
                 gfx_rect(r, (RectF){area.x, y, w, m.line_height}, c);
         }
+        // What an agent last wrote here: a thinner bar beside that one.
+        if (agent_marked && row->buffer_row >= agent_first && row->buffer_row <= agent_last)
+            gfx_rect(r, (RectF){area.x + roundf(4 * scale), y, roundf(2 * scale), m.line_height},
+                     g_theme.accent);
         u32 debug_marks = debug_row_marks(od, line);
         // A target that can be run, unless a breakpoint sits there.
         if (g_look.gutter_runnables && !(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) &&
@@ -1191,6 +1515,14 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     }
 
     // Pass 3: text, then carets on top.
+    RowPaint paint = {.scale = scale};
+    if (g_look.colorize_brackets && view->syntax && !excerpts && vis_end > vis_start) {
+        SyntaxBracket *found = arena_alloc_n(scratch.arena, SyntaxBracket, BRACKETS_ON_SCREEN);
+        paint.bracket_count = syntax_bracket_depths(
+            view->syntax, vis_start, MIN(vis_end, buf_len(buf)), found, BRACKETS_ON_SCREEN);
+        paint.brackets = found;
+    }
+    if (view->swatches) paint.swatch_text = buf_text(buf);
     // The selections on screen, for marks of blank characters inside them.
     SelRange *ws_sels = NULL;
     u32 ws_nsels = 0;
@@ -1206,7 +1538,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         const DisplayRow *row = &drows[k];
         g.y = ROW_Y(k);
         g.baseline = g.y + m.baseline;
-        draw_row_text(r, fonts, row, &g, &styles);
+        draw_row_text(r, fonts, row, &g, &styles, &paint);
         OpenDoc *ws_od;
         u32 ws_line;
         ExcerptKind ws_kind;
@@ -1231,6 +1563,23 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
         if (note)
             draw_text(r, fonts, str_from_cstr(note), col_x(&g, row->width + 4), g.baseline,
                       note_color, g.clip_l, g.clip_r);
+        // The line's worst diagnostic, written after its text where nothing else is.
+        if (g_look.inline_diagnostics && !excerpts && !noted && !lens && !note && row->line_end &&
+            !row->fold_marker) {
+            u32 line_start = rope_line_start(buf_text(buf), row->buffer_row);
+            const LspDiagnostic *worst = NULL;
+            for (u32 i = 0; i < ndiags && diags[i].start <= row->end; i++)
+                if (diags[i].start >= line_start && (!worst || diags[i].severity < worst->severity))
+                    worst = &diags[i];
+            if (worst) {
+                Str message = worst->message;
+                usize cut = MIN(MIN(str_find_char(message, '\n'), message.len), 240);
+                while (cut > 0 && cut < message.len && !utf8_is_boundary((u8)message.ptr[cut]))
+                    cut--;
+                draw_text(r, fonts, str_sub(message, 0, cut), col_x(&g, row->width + 4), g.baseline,
+                          color_alpha(severity_color(worst->severity), 0.75f), g.clip_l, g.clip_r);
+            }
+        }
         if (row->fold_marker) {
             f32 x = col_x(&g, row->width + 1);
             gfx_rect_styled(
@@ -1350,6 +1699,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
     gfx_clip(r, NULL);
 #undef ROW_Y
 
+    if (view->minimap.w > 0) draw_minimap(view, r, scale);
     // Scrollbar thumb.
     f64 max_scroll = eview_max_scroll(view);
     if (max_scroll > 0 && g_look.scrollbar_show != SCROLLBAR_NEVER && view->scrollbar_alpha > 0) {
@@ -1360,6 +1710,9 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             draw_scrollbar_git(view, r,
                                (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
                                scale, view->scrollbar_alpha);
+        draw_scrollbar_marks(view, r,
+                             (RectF){area.x + area.w - w - roundf(3 * scale), area.y, w, area.h},
+                             scale, view->scrollbar_alpha);
         Color c = color_alpha(g_theme.scrollbar, view->scrollbar_alpha);
         gfx_rect_styled(r, (RectF){area.x + area.w - w - roundf(3 * scale), thumb_y, w, thumb_h}, c,
                         w * 0.5f, 0, c);
@@ -1403,6 +1756,11 @@ u32 eview_hit(EditorView *view, f32 x, f32 y) {
 
 void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, bool add) {
     Editor *ed = view->ed;
+    if (view->minimap.w > 0 && rect_contains(view->minimap, x, y)) {
+        minimap_scroll(view, y);
+        view->drag = DRAG_MINIMAP;
+        return;
+    }
     u32 offset = eview_hit(view, x, y);
     view->drag_x = x;
     view->drag_y = y;
@@ -1447,6 +1805,10 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
 
 void eview_mouse_drag(EditorView *view, f32 x, f32 y) {
     if (!view->drag) return;
+    if (view->drag == DRAG_MINIMAP) {
+        minimap_scroll(view, y);
+        return;
+    }
     view->drag_x = x;
     view->drag_y = y;
     f32 cy = CLAMP(y, view->area.y, view->area.y + view->area.h - 1);

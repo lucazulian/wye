@@ -361,7 +361,10 @@ static void draw_tabbar(App *app, Pane *p) {
         if (icon > 0)
             file_icon_draw(app, app_display_path(app, t->od, scratch.arena), false, false,
                            x + lead + pad, p->tabbar.y, p->tabbar.h, color);
-        draw_text(r, fonts, name, x + lead + pad + icon, baseline, name_color, x, x + w);
+        // A preview that was edited is one to keep.
+        if (t->preview && dirty) t->preview = false;
+        draw_text_styled(r, fonts, name, x + lead + pad + icon, baseline, name_color, x, x + w,
+                         t->preview ? FONT_ITALIC : FONT_REGULAR);
         if (colored)
             gfx_rect(r,
                      (RectF){x, p->tabbar.y + p->tabbar.h - MAX(2, px(app, 2)) - 1, w - 1,
@@ -687,6 +690,15 @@ static f32 dock_grab(const App *app, const SideDock *d, f32 x, f32 y) {
     }
 }
 
+bool app_dock_header_hover(App *app, SideDock *d, f32 x, f32 y) {
+    int now = -1;
+    for (u32 i = 1; i < d->tab_count; i++)
+        if (rect_contains(d->tabs[i], x, y)) now = (int)i;
+    bool changed = now != d->tab_hovered;
+    d->tab_hovered = now;
+    return changed;
+}
+
 static void draw_side_dock(App *app, SideDock *d) {
     if (!d->visible || d->rect.w <= 0 || d->rect.h <= 0) return;
     Renderer *r = app->renderer;
@@ -729,21 +741,46 @@ static void draw_side_dock(App *app, SideDock *d) {
         head_h = 0;
     }
     d->tab_count = tabs;
-    f32 rest_w = 0;
-    for (u32 i = 1; i < tabs; i++) rest_w += text_width(app->ui_fonts, titles[i]) + pad;
+    // The first tab says the project's name, or the panel's; the others are icons: the tree
+    // for the files, a branch for git with the number of changed files beside it.
+    f32 tab_icon = file_icon_width(app);
+    f32 tab_w[SIDE_COUNT] = {0}, rest_w = 0;
+    char count[16] = "";
+    if (app->git.status.count) snprintf(count, sizeof count, "%u", app->git.status.count);
+    for (u32 i = 1; i < tabs; i++) {
+        tab_w[i] = tab_icon + px(app, 8);
+        if (d->tab_panel[i] == SIDE_GIT && count[0])
+            tab_w[i] += text_width(app->ui_fonts, str_from_cstr(count)) + px(app, 3);
+        rest_w += tab_w[i];
+    }
     for (u32 i = 0; i < tabs; i++) {
         bool on = d->side == d->tab_panel[i];
-        f32 w = i ? text_width(app->ui_fonts, titles[i]) + pad : rect.w - rest_w - 2 * pad;
+        f32 w = i ? tab_w[i] : rect.w - rest_w - 2 * pad;
         d->tabs[i] = (RectF){hx, rect.y, w, head_h};
-        draw_text(r, app->ui_fonts, titles[i], hx,
-                  rect.y + roundf((head_h - m.line_height) * 0.5f) + m.baseline,
-                  on ? g_theme.text : g_theme.dim, hx, hx + w);
+        Color tone = on ? g_theme.text : g_theme.dim;
+        f32 base = rect.y + roundf((head_h - m.line_height) * 0.5f) + m.baseline;
+        if (i == 0) {
+            draw_text(r, app->ui_fonts, titles[i], hx, base, tone, hx, hx + w);
+        } else {
+            bool hot = rect_contains(d->tabs[i], app->assist.mouse_x, app->assist.mouse_y);
+            if (hot || on)
+                gfx_rect_styled(r, (RectF){hx, rect.y + px(app, 3), w, head_h - px(app, 6)},
+                                color_alpha(g_theme.dim, on ? 0.18f : 0.12f), px(app, 4), 0,
+                                g_theme.sidebar);
+            UiIcon icon = d->tab_panel[i] == SIDE_GIT ? UI_BRANCH : UI_TREE;
+            ui_icon_draw(app, icon, (RectF){hx + px(app, 4), rect.y, tab_icon, head_h},
+                         hot ? g_theme.text : tone);
+            if (d->tab_panel[i] == SIDE_GIT && count[0])
+                draw_text(r, app->ui_fonts, str_from_cstr(count),
+                          hx + px(app, 4) + tab_icon + px(app, 3), base, hot ? g_theme.text : tone,
+                          hx, hx + w);
+        }
         static const char *const k_side_actions[SIDE_COUNT] = {
             [SIDE_FILES] = "focus-file-tree",  [SIDE_GIT] = "git-panel",
             [SIDE_AGENT] = "agent-panel",      [SIDE_DEBUG] = "debugger-panel",
             [SIDE_COLLAB] = "collab-panel",    [SIDE_OUTLINE] = "outline-panel",
             [SIDE_DATABASE] = "database-panel"};
-        f32 title_w = MIN(w, ceilf(text_width(app->ui_fonts, titles[i])) + px(app, 4));
+        f32 title_w = i ? w : MIN(w, ceilf(text_width(app->ui_fonts, titles[i])) + px(app, 4));
         app_hint(app, (RectF){hx, rect.y, title_w, head_h}, k_side_actions[d->tab_panel[i]]);
         hx += w;
     }
@@ -1572,7 +1609,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
                 app->tree_press = row + 1;
             } else if (row < t->rows.len) {
                 tree_unmark(app);
-                tree_activate(app, row);
+                tree_activate(app, row, true);
             } else {
                 tree_unmark(app);
             }
@@ -1640,6 +1677,8 @@ bool panels_mouse_down(App *app, const Event *ev) {
                     app->tab_drag.x0 = x;
                     app->tab_drag.y0 = y;
                 }
+                // A preview clicked twice is kept.
+                if (ev->clicks == 2) pane->tabs.items[i]->preview = false;
                 // A terminal is renamed with a double click.
                 if (ev->clicks == 2 && pane == app->dock &&
                     pane->tabs.items[i]->kind == TAB_TERMINAL)

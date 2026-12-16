@@ -1,0 +1,20 @@
+# Changing the name of an opening tag changes its closing tag as it is typed, backspace too; a
+# space after the name starts its attributes and leaves the pair alone.
+project basic
+---
+disk-write page.html <<
+<div><p>text</p></div>
+>>
+key cmd-p
+text page.html
+key enter
+click text 1:5
+key backspace
+key backspace
+key backspace
+expect line 1 <><p>text</p></>
+text section
+expect line 1 <section><p>text</p></section>
+text  id="x"
+expect line 1 <section id="x"><p>text</p></section>
+quit

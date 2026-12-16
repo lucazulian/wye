@@ -2787,3 +2787,179 @@ TEST(syntax_memory_counts_trees) {
     }
     buf_free(b);
 }
+
+// --- brackets by depth -----------------------------------------------------------------------
+
+static u32 depth_at(const SyntaxBracket *b, u32 n, u32 offset) {
+    for (u32 i = 0; i < n; i++)
+        if (b[i].offset == offset) return b[i].depth;
+    return 99; // not a bracket
+}
+
+TEST(syntax_bracket_depths_count_the_pairs_around) {
+    Buffer *b =
+        buf_new(1, S("int f(void) {\n    char *s = \"a ) } b\"; /* ( */\n    g(x[1]);\n}\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    SyntaxBracket br[32];
+    u32 n = syntax_bracket_depths(syn, 0, (u32)text.len, br, ARRAY_LEN(br));
+    // f( ) { g( x[ ] ) }: eight brackets, none of those in the string or the comment.
+    CHECK_EQ(n, 8);
+    for (u32 i = 1; i < n; i++) CHECK(br[i].offset > br[i - 1].offset);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("(void"))), 0);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S(") {"))), 0);
+    u32 brace = (u32)str_find(text, S("{"));
+    CHECK_EQ(depth_at(br, n, brace), 0);
+    CHECK_EQ(depth_at(br, n, (u32)text.len - 2), 0);
+    // The call is inside the braces, the index inside the call: a pair has one depth.
+    u32 call = (u32)str_find(text, S("(x["));
+    CHECK_EQ(depth_at(br, n, call), 1);
+    CHECK_EQ(depth_at(br, n, call + 5), 1);
+    CHECK_EQ(depth_at(br, n, call + 2), 2);
+    CHECK_EQ(depth_at(br, n, call + 4), 2);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S(") }"))), 99);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("( */"))), 99);
+    // A part of the text: the same depths, only for the brackets in it.
+    u32 from = call, to = call + 6;
+    n = syntax_bracket_depths(syn, from, to, br, ARRAY_LEN(br));
+    CHECK_EQ(n, 4);
+    CHECK_EQ(br[0].offset, call);
+    CHECK_EQ(br[0].depth, 1);
+    CHECK_EQ(br[1].depth, 2);
+    CHECK_EQ(br[3].offset, call + 5);
+    CHECK_EQ(br[3].depth, 1);
+    // No room, nothing asked, the range the wrong way round.
+    CHECK_EQ(syntax_bracket_depths(syn, 0, (u32)text.len, br, 3), 3);
+    CHECK_EQ(syntax_bracket_depths(syn, 0, (u32)text.len, br, 0), 0);
+    CHECK_EQ(syntax_bracket_depths(syn, 9, 9, br, ARRAY_LEN(br)), 0);
+    CHECK_EQ(syntax_bracket_depths(syn, 9, 4, br, ARRAY_LEN(br)), 0);
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// The depth is what the text shows: brackets that close before others open do not hold them,
+// whatever node they belong to.
+TEST(syntax_bracket_depths_follow_the_text_not_the_nodes) {
+    Buffer *b = buf_new(1, S("int f(void) { y = (int)g(1); return x[h(2)] + k(3)[4]; }\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    SyntaxBracket br[32];
+    u32 n = syntax_bracket_depths(syn, 0, (u32)text.len, br, ARRAY_LEN(br));
+    CHECK_EQ(n, 16);
+    // The cast's parentheses close before g's open: both pairs are inside the braces alone.
+    u32 cast = (u32)str_find(text, S("(int)"));
+    CHECK_EQ(depth_at(br, n, cast), 1);
+    CHECK_EQ(depth_at(br, n, cast + 4), 1);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("(1)"))), 1);
+    // An index holds what is between its brackets: h's parentheses are one deeper.
+    u32 index = (u32)str_find(text, S("[h("));
+    CHECK_EQ(depth_at(br, n, index), 1);
+    CHECK_EQ(depth_at(br, n, index + 2), 2);
+    CHECK_EQ(depth_at(br, n, index + 4), 2);
+    CHECK_EQ(depth_at(br, n, index + 5), 1);
+    // The call before an index is not inside it.
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("(3)"))), 1);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("[4]"))), 1);
+    // Asked from the middle of the index: the same depths, as if read from the start.
+    u32 from = index + 1;
+    n = syntax_bracket_depths(syn, from, (u32)text.len, br, ARRAY_LEN(br));
+    CHECK_EQ(br[0].offset, index + 2);
+    CHECK_EQ(br[0].depth, 2);
+    CHECK_EQ(depth_at(br, n, index + 5), 1);
+    // A bracket right at the end of the range is not in it; one right at its start is.
+    n = syntax_bracket_depths(syn, cast, cast + 4, br, ARRAY_LEN(br));
+    CHECK_EQ(n, 1);
+    CHECK_EQ(br[0].offset, cast);
+    n = syntax_bracket_depths(syn, cast + 1, cast + 5, br, ARRAY_LEN(br));
+    CHECK_EQ(n, 1);
+    CHECK_EQ(br[0].offset, cast + 4);
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// A closing bracket that nothing opened is shown at the depth it is at, and does not take
+// one away from what is around it.
+TEST(syntax_bracket_depths_of_a_closer_with_no_opener) {
+    Buffer *b = buf_new(1, S("[1, [2]]]\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("json")), NULL);
+    SyntaxBracket br[16];
+    u32 n = syntax_bracket_depths(syn, 0, 10, br, ARRAY_LEN(br));
+    CHECK(n >= 4);
+    CHECK_EQ(br[0].depth, 0);
+    CHECK_EQ(br[1].depth, 1);
+    CHECK_EQ(br[2].depth, 1);
+    CHECK_EQ(br[3].depth, 0);
+    for (u32 i = 4; i < n; i++) CHECK_EQ(br[i].depth, 0);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+// After an error a node may leave a bracket open: the brackets after the node do not count
+// it, as it pairs with nothing outside the node.
+TEST(syntax_bracket_depths_after_a_bracket_left_open) {
+    Buffer *b = buf_new(1, S("int f(void) {\n    g(1;\n    h(2);\n}\n"));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("c")), NULL);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str text = rope_to_str(buf_text(b), scratch.arena);
+    SyntaxBracket br[16];
+    u32 n = syntax_bracket_depths(syn, 0, (u32)text.len, br, ARRAY_LEN(br));
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("(1"))), 1);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S("(2"))), 1);
+    CHECK_EQ(depth_at(br, n, (u32)str_find(text, S(");"))), 1);
+    CHECK_EQ(depth_at(br, n, (u32)text.len - 2), 0);
+    scratch_end(scratch);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+TEST(syntax_bracket_depths_of_an_empty_document) {
+    Buffer *b = buf_new(1, S(""));
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("json")), NULL);
+    SyntaxBracket br[4] = {{7, 7}};
+    CHECK_EQ(syntax_bracket_depths(syn, 0, 1, br, ARRAY_LEN(br)), 0);
+    CHECK_EQ(br[0].offset, 7);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+TEST(syntax_bracket_depths_need_a_tree) {
+    Buffer *b = buf_new(1, S("(a [b] {c})"));
+    Syntax *syn = syntax_new(b, reg(), NULL, NULL);
+    SyntaxBracket br[8];
+    CHECK_EQ(syntax_bracket_depths(syn, 0, 11, br, ARRAY_LEN(br)), 0);
+    syntax_free(syn);
+    buf_free(b);
+}
+
+TEST(syntax_bracket_depths_of_deeply_nested_text) {
+    // A thousand lists inside one another, in JSON: deeper than what is remembered, and
+    // nothing is read past the end of the table of ancestors.
+    ByteBuf text = {0};
+    for (int i = 0; i < 1000; i++) array_push(&text, '[');
+    for (int i = 0; i < 1000; i++) array_push(&text, ']');
+    Buffer *b = buf_new(1, (Str){(const char *)text.items, text.len});
+    Syntax *syn = syntax_new(b, reg(), registry_find(reg(), S("json")), NULL);
+    SyntaxBracket *br = malloc(2000 * sizeof *br);
+    u32 n = syntax_bracket_depths(syn, 0, 2000, br, 2000);
+    CHECK_EQ(n, 2000);
+    CHECK_EQ(br[0].depth, 0);
+    CHECK_EQ(br[1999].depth, 0);
+    CHECK_EQ(br[5].depth, 5);
+    CHECK_EQ(br[1994].depth, 5);
+    // The open brackets of the first 512 levels of the tree are counted, no deeper: a
+    // bracket's depth grows with its nesting up to 511, then stays there.
+    CHECK_EQ(br[400].depth, 400);
+    CHECK_EQ(br[510].depth, 510);
+    CHECK_EQ(br[511].depth, 511);
+    CHECK_EQ(br[515].depth, 511);
+    CHECK_EQ(br[999].depth, 511);
+    CHECK_EQ(br[1000].depth, 511);
+    free(br);
+    array_free(&text);
+    syntax_free(syn);
+    buf_free(b);
+}

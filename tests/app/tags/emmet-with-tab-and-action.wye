@@ -1,0 +1,22 @@
+# Tab expands an Emmet abbreviation in HTML, with its tab stops; a plain word that is no tag
+# is left to Tab's indentation, and Edit > Expand Emmet Abbreviation expands it all the same.
+project basic
+---
+disk-write page.html x
+key cmd-p
+text page.html
+key enter
+key cmd-a
+text ul>li.item*2
+key tab
+expect text <ul>\n  <li class="item"></li>\n  <li class="item"></li>\n</ul>
+expect cursor 2:20
+key cmd-a
+text widget
+key tab
+expect-not text <widget></widget>
+key cmd-a
+text widget
+menu Edit > Expand Emmet Abbreviation
+expect text <widget></widget>
+quit

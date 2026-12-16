@@ -6,6 +6,7 @@
 #include "base/utf8.h"
 #include "platform/os.h"
 #include "text/markdown.h"
+#include "text/mermaid.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -57,12 +58,13 @@ static void need_fonts(App *app) {
 // --- layout -------------------------------------------------------------------------
 
 typedef enum Tone { T_TEXT, T_DIM, T_LINK, T_CODE_BG, T_LINE, T_QUOTE, T_ACCENT, T_SYNTAX } Tone;
-typedef enum OpKindMd { O_TEXT, O_RECT, O_IMAGE, O_CHECK } OpKindMd;
+// O_SHAPE: a node of a diagram, in its MermaidShape.
+typedef enum OpKindMd { O_TEXT, O_RECT, O_IMAGE, O_CHECK, O_SHAPE } OpKindMd;
 
 // Something to draw, in the coordinates of the page.
 typedef struct Op {
     OpKindMd kind;
-    u8 font, style, tone, syntax;
+    u8 font, style, tone, syntax, shape;
     bool strike, checked;
     f32 x, y, w, h; // text: y is the baseline
     Str text;       // text, or the path of an image
@@ -95,6 +97,7 @@ struct MarkdownView {
     usize edits;
     f32 font_px;
     u32 images;
+    u32 diagrams; // flowcharts drawn in this layout
     u64 laid_out_ns;
     bool valid;
     u32 follow_head; // cursor of the editor being followed
@@ -253,8 +256,9 @@ static void flow_spans(Flow *f, MdSpans spans, u8 font, u8 base_style, u8 base_t
             put_image(f, s, font);
             continue;
         }
+        // A formula is set in italics, as its letters are in print.
         u8 style = base_style | (s->flags & MD_BOLD ? FONT_BOLD : 0) |
-                   (s->flags & MD_ITALIC ? FONT_ITALIC : 0);
+                   (s->flags & (MD_ITALIC | MD_MATH) ? FONT_ITALIC : 0);
         u8 tone = s->href.len ? T_LINK : base_tone;
         u8 face = s->flags & MD_CODE && font == F_BODY ? F_CODE : font;
         for (usize at = 0; at < s->text.len;) {
@@ -354,6 +358,94 @@ static void layout_code(Flow *f, const MdBlock *b) {
     f->y = y + pad;
 }
 
+// A piece of a link of a diagram, from (x0, y0) to (x1, y1), which is level or upright: one
+// bar, or a row of dashes for a dotted link.
+static void diagram_piece(Flow *f, f32 x0, f32 y0, f32 x1, f32 y1, f32 thick, bool dotted) {
+    App *app = f->app;
+    bool level = fabsf(y1 - y0) < 0.5f;
+    f32 from = level ? MIN(x0, x1) : MIN(y0, y1), to = level ? MAX(x0, x1) : MAX(y0, y1);
+    f32 dash = dotted ? px(app, 4) : to - from, step = dotted ? px(app, 8) : to - from + 1;
+    for (f32 at = from; at < to; at += MAX(step, 1)) {
+        f32 len = MIN(dash, to - at);
+        Op *op = level ? add_op(f->v, O_RECT, roundf(at), roundf(y0 - thick * 0.5f), len, thick)
+                       : add_op(f->v, O_RECT, roundf(x0 - thick * 0.5f), roundf(at), thick, len);
+        op->tone = T_DIM;
+    }
+}
+
+// A flowchart written in Mermaid, drawn: its nodes in their shapes, its links in three
+// straight pieces with an arrow, the labels in the font of code. False when the block is
+// not a flowchart this understands: it then shows as the code it is.
+static bool layout_diagram(Flow *f, const MdBlock *b) {
+    App *app = f->app;
+    MarkdownView *v = f->v;
+    MermaidGraph g;
+    if (!mermaid_parse(v->arena, b->code, &g)) return false;
+    FontMetrics m = fontset_metrics(g_fonts[F_CODE]);
+    mermaid_layout(&g, m.space_width, m.line_height, px(app, 30));
+    f32 pad = px(app, 14), thin = MAX(1, roundf(px(app, 1.25f)));
+    // Centred in the column when it is narrower.
+    f32 x0 = f->x + MAX(pad, roundf((f->w - g.width) * 0.5f)), y0 = f->y + pad;
+    add_op(v, O_RECT, f->x, f->y, f->w, g.height + 2 * pad)->tone = T_CODE_BG;
+    for (u32 i = 0; i < g.edge_count; i++) {
+        const MermaidEdge *e = &g.edges[i];
+        f32 thick = e->line == MERMAID_THICK ? thin * 2.5f : thin;
+        u32 last = 1; // the last piece that has a length
+        for (u32 k = 0; k + 1 < MERMAID_POINTS; k++) {
+            diagram_piece(f, x0 + e->px[k], y0 + e->py[k], x0 + e->px[k + 1], y0 + e->py[k + 1],
+                          thick, e->line == MERMAID_DOTTED);
+            if (e->px[k] != e->px[k + 1] || e->py[k] != e->py[k + 1]) last = k + 1;
+        }
+        if (e->arrow) {
+            // A head of bars that get shorter towards the node, along the last piece.
+            f32 tx = x0 + e->px[last], ty = y0 + e->py[last];
+            bool level = fabsf(e->py[last] - e->py[last - 1]) < 0.5f;
+            f32 way = level ? (e->px[last] >= e->px[last - 1] ? 1.0f : -1.0f)
+                            : (e->py[last] >= e->py[last - 1] ? 1.0f : -1.0f);
+            u32 steps = (u32)MAX(px(app, 6), 3);
+            for (u32 k = 0; k < steps; k++) {
+                f32 half = (f32)(k + 1) * 0.55f, back = (f32)(k + 1) * way;
+                Op *op = level ? add_op(v, O_RECT, roundf(tx - back - (way > 0 ? 0 : 1)),
+                                        roundf(ty - half), 1, roundf(half * 2))
+                               : add_op(v, O_RECT, roundf(tx - half),
+                                        roundf(ty - back - (way > 0 ? 0 : 1)), roundf(half * 2), 1);
+                op->tone = T_DIM;
+            }
+        }
+    }
+    for (u32 i = 0; i < g.node_count; i++) {
+        const MermaidNode *n = &g.nodes[i];
+        add_op(v, O_SHAPE, roundf(x0 + n->x), roundf(y0 + n->y), roundf(n->w), roundf(n->h))
+            ->shape = n->shape;
+        f32 w = text_width(g_fonts[F_CODE], n->label);
+        v->pend_newlines = 1;
+        Op *op = add_op(v, O_TEXT, roundf(x0 + n->x + (n->w - w) * 0.5f),
+                        roundf(y0 + n->y + (n->h - m.line_height) * 0.5f + m.baseline), w,
+                        m.line_height);
+        op->font = F_CODE;
+        op->text = n->label;
+    }
+    // The labels of links last, each over a patch of the background so that it reads.
+    for (u32 i = 0; i < g.edge_count; i++) {
+        const MermaidEdge *e = &g.edges[i];
+        if (!e->label.len) continue;
+        f32 w = text_width(g_fonts[F_CODE], e->label);
+        f32 lx = roundf(x0 + e->label_x - w * 0.5f), ly = roundf(y0 + e->label_y);
+        add_op(v, O_RECT, lx - px(app, 3), ly - roundf(m.line_height * 0.5f), w + px(app, 6),
+               m.line_height)
+            ->tone = T_CODE_BG;
+        v->pend_newlines = 1;
+        Op *op =
+            add_op(v, O_TEXT, lx, ly - roundf(m.line_height * 0.5f) + m.baseline, w, m.line_height);
+        op->font = F_CODE;
+        op->tone = T_DIM;
+        op->text = e->label;
+    }
+    v->diagrams++;
+    f->y += g.height + 2 * pad;
+    return true;
+}
+
 static f32 natural_width(MdSpans s, u8 style) {
     f32 w = 0;
     for (u32 i = 0; i < s.count; i++)
@@ -446,6 +538,7 @@ static void layout(App *app, Tab *t, f32 width) {
     v->valid = true;
     v->has_sel = v->selecting = false;
     v->pend_newlines = v->pend_before = GAP_NONE;
+    v->diagrams = 0;
     MdBlocks blocks = {0};
     if (rope_len(rope) <= MAX_TEXT_BYTES)
         markdown_parse(v->arena, rope_to_str(rope, v->arena), &blocks);
@@ -474,7 +567,9 @@ static void layout(App *app, Tab *t, f32 width) {
         }
         f.x = margin + (f32)b->quote * px(app, 16) + (f32)b->indent * step;
         f.w = MAX(margin + column - f.x, px(app, 60));
-        Mark mark = {b->row, f.y, b->kind == MD_HEADING ? markdown_slug(v->arena, b->text) : S("")};
+        // What a link "#..." goes to: a heading by its text, a footnote by its number.
+        Mark mark = {b->row, f.y,
+                     b->kind == MD_HEADING ? markdown_slug(v->arena, b->text) : b->anchor};
         array_push(&v->marks, mark);
         if (b->marker.len) {
             f32 mw = text_width(g_fonts[F_BODY], b->marker);
@@ -501,7 +596,12 @@ static void layout(App *app, Tab *t, f32 width) {
                 f.y += px(app, 1);
             }
         } else if (b->kind == MD_CODE_BLOCK) {
-            layout_code(&f, b);
+            if (!str_eq(b->language, S("mermaid")) || !layout_diagram(&f, b)) layout_code(&f, b);
+        } else if (b->kind == MD_MATH_BLOCK) {
+            // A formula on lines of its own: in the middle of the column.
+            f.align = MD_CENTER;
+            flow_spans(&f, b->text, F_BODY, FONT_ITALIC, T_TEXT);
+            f.align = MD_LEFT;
         } else if (b->kind == MD_RULE) {
             add_op(v, O_RECT, f.x, f.y + px(app, 6), f.w, MAX(2, px(app, 2)))->tone = T_LINE;
             f.y += px(app, 14);
@@ -731,6 +831,29 @@ Str markdown_selected_text(const Tab *t, Arena *arena) {
     return text;
 }
 
+Str markdown_page_text(const Tab *t, Arena *arena) {
+    const MarkdownView *v = t->md;
+    if (!v) return S("");
+    ByteBuf out = {0};
+    for (usize i = 0; i < v->ops.len; i++) {
+        const Op *op = &v->ops.items[i];
+        if (op->kind != O_TEXT) continue;
+        if (out.len) {
+            for (u8 n = 0; n < op->newlines; n++) array_push(&out, '\n');
+            if (op->before == GAP_SPACE) array_push(&out, ' ');
+            if (op->before == GAP_TAB) array_push(&out, '\t');
+        }
+        array_append(&out, (const u8 *)op->text.ptr, op->text.len);
+    }
+    Str text = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return text;
+}
+
+u32 markdown_diagrams(const Tab *t) {
+    return t->md ? t->md->diagrams : 0;
+}
+
 bool markdown_copy(Tab *t) {
     ArenaMark scratch = scratch_begin(NULL);
     Str text = markdown_selected_text(t, scratch.arena);
@@ -769,6 +892,30 @@ void markdown_draw(App *app, Tab *t, RectF area) {
         } else if (op->kind == O_IMAGE) {
             const Image *im = image_get(app, op->text.ptr);
             gfx_image(r, im->texture, (RectF){x, y, op->w, op->h});
+        } else if (op->kind == O_SHAPE) {
+            Color fill = color_alpha(g_theme.accent, 0.14f), edge = g_theme.accent;
+            RectF box = {x, y, op->w, op->h};
+            if (op->shape == MERMAID_DIAMOND) {
+                // Rows of bars from the points to the middle: the outline, then the inside.
+                f32 half_h = op->h * 0.5f, rows = MAX(half_h, 1);
+                for (int pass = 0; pass < 2; pass++) {
+                    f32 inset = pass ? line * 1.5f : 0;
+                    for (f32 k = 0; k < op->h; k += 1) {
+                        f32 away = fabsf(k + 0.5f - half_h) / rows;
+                        f32 half_w = op->w * 0.5f * (1 - away) - inset * 1.4f;
+                        if (half_w <= 0 || k < inset || k > op->h - inset) continue;
+                        gfx_rect(r, (RectF){x + op->w * 0.5f - half_w, y + k, half_w * 2, 1},
+                                 pass ? g_theme.background : edge);
+                        if (pass)
+                            gfx_rect(r, (RectF){x + op->w * 0.5f - half_w, y + k, half_w * 2, 1},
+                                     fill);
+                    }
+                }
+            } else {
+                f32 radius = op->shape == MERMAID_BOX ? px(app, 3) : MIN(op->w, op->h) * 0.5f;
+                gfx_rect_styled(r, box, g_theme.background, radius, 0, g_theme.background);
+                gfx_rect_styled(r, box, fill, radius, MAX(line, roundf(px(app, 1.25f))), edge);
+            }
         } else if (op->kind == O_CHECK) {
             gfx_rect_styled(r, (RectF){x, y, op->w, op->h},
                             op->checked ? g_theme.accent : g_theme.background, px(app, 3), line,

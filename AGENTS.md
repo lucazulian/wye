@@ -32,7 +32,8 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review and of agent threads again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png` and `agent-threads*.png` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and
+`markdown-preview.png` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -146,7 +147,8 @@ is no display is a fact to state, not to hide.
 
 ```
 src/base       arenas, strings, arrays, hash maps, UTF-8, graphemes, thread pool, regex,
-               fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c)
+               fuzzy matching, JSON, SHA-256, PNG, SVG, a small XML reader (xml.c), the colors
+               written in a stylesheet (css_color.c)
 src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c, serial.c
                (serial ports) (headless),
                command.c (an agent's command, in the sandbox: sandbox-exec, Landlock)
@@ -154,10 +156,12 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                window_sdl.c: the only file that includes SDL
                cocoa.m: Objective-C (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
-               three-way merge (merge3.c), multibuffer, search, Markdown parsing
+               three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
+               text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c)
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
                language server download (install.c)
-src/display    display map: folds, inlays, tabs, soft wrap
+src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
+               and of the minimap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes, project search,
@@ -178,7 +182,8 @@ src/net        HTTP client (http.c), child processes with pipes (spawn.c),
                request files .http/.rest (http_file.c),
                the hosting service's API: pull requests, threads, checks (hosting_github.c)
 src/ai         model providers, tools, MCP, agent loop, ACP,
-               threads kept on disk (thread_file.c)
+               threads kept on disk (thread_file.c), what following an agent through the
+               files needs (follow.c)
 src/ext        WebAssembly interpreter, extension loader
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: settings and models, WAV and the speech listener, transcription
@@ -417,6 +422,8 @@ too, plus those of the previous section):
 | `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N` |
 | `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
 | `hold-loads on`, `hold-loads off` | Files read in the background wait to start, so a test sees them loading |
+| `release` | Every modifier key let go (a `key` press leaves them held until this) |
+| `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does |
 | `restart` | Shut the workspace down and start it again |
 | `advance MS`, `settle`, `nosettle` | The test's clock and settling (`advance` only with `--test`) |
 | `quit` | Ends the run |

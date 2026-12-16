@@ -1,0 +1,20 @@
+# The top of the dock that holds the files: the project's name, then git as an icon (a
+# branch, with the number of changed files beside it, where there are any). With another panel
+# in the dock, its name comes first and the files are an icon too. A click on an icon shows
+# its panel.
+project lines
+git
+model
+window 700 300
+settings {"show_sidebar": true, "panel_positions": {"agent": "left"}}
+open a.txt
+---
+expect dock.header *project, git
+action agent-panel
+expect dock.header *Agent, files, git
+click dock-icon files
+expect dock.header *project, git
+action agent-panel
+click dock-icon git
+expect dock.header project, *git
+quit

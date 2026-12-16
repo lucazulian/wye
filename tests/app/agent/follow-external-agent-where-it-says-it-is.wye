@@ -1,0 +1,21 @@
+# An external agent says with each tool call where it is working. Followed, the editors go
+# to that file and line; a file outside the project and a call that failed lead nowhere.
+project lines
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+open a.txt
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+action agent-follow
+text locate
+key enter
+expect agent.last located
+expect tabs a.txt,*b.txt
+expect cursor 2:1
+expect agent.following true
+# Nothing was written: there is nothing to mark.
+expect agent.mark
+quit

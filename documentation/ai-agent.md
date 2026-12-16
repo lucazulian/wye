@@ -68,10 +68,20 @@ Open it with Cmd+Shift+A, View > Agent Panel, or the spark icon in the status ba
   embedded resource as its text in a code block, audio as its type.
 - The menu at the top, with the agent's name (**Wye Agent** for the model of the settings),
   chooses who is asked: the model of the settings, the completion model, or an external agent.
-  Choosing starts a new thread. **+** next to it starts a new thread too. While the agent
-  works, a button with a red square appears beside **+**: it stops the agent's turn.
+  Choosing starts a new thread. **+** next to it starts a new thread too.
+- A round button stands in the message box, at the end of its first line. While the agent is
+  idle it is **Send**, an arrow, in the accent color once there is something to send: a click
+  sends the message, as Enter does. While the agent works it is **Stop**, red with a square in
+  it: a click stops the agent's turn, as Ctrl+C in the field does. The text you type makes
+  room for it.
 - Under the field, at the right, is the model in use. Clicking it lists the models of that agent.
-  An external agent that offers modes or other options shows them in the same row. A thread
+  An external agent that offers modes or other options shows them in the same row. An option
+  that is only on or off shows as an icon where Wye has one that says what it does, in the
+  accent color on a light fill while it is on: a sight for Follow (the editors keep the agent
+  in view), a bolt for an option named after speed (Fast mode), one node over three for
+  Ultracode (work handed out to several agents). The pointer over an icon shows its name and
+  whether it is on. An on/off option Wye has no icon for keeps its name, lit while it is on.
+  A thread
   kept from an earlier run starts its external agent as soon as the panel shows it, so its
   models and options can be chosen before the first message.
 - A line above the field shows what the thread used: input tokens (and how many were cached),
@@ -89,8 +99,8 @@ says the same, with "Working" or "Waiting for your answer". With the panel out o
 spark icon in the status bar does it for every thread: it pulses towards the accent color while
 one works, and turns yellow while one waits for an answer. Each thread has its own
 message box: what is typed or attached in one stays there when you show another, and is dropped when the thread is closed. Right-click in
-the panel for Copy, Copy Message, Copy Thread, Edit Message, Cancel Editing, New Thread, Next
-Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Send Next Queued Message Now, Edit Last Queued Message,
+the panel for Copy, Copy Message, Copy Code Block, Copy Thread, Edit Message, Cancel Editing, New Thread, Next
+Thread, Rename Thread…, Close Thread, Stop, Choose Model or Agent…, Follow Agent On/Off, Send Next Queued Message Now, Edit Last Queued Message,
 Remove Last Queued Message, Clear Queue, Review Changes, Accept All Changes, Reject All Changes,
 and Inline Completions On/Off.
 
@@ -168,8 +178,10 @@ messages has a blank line more above it, so a turn starts where a frame is.
 When you change a setting of the agent in the middle of a conversation, the conversation says
 so where it happened, in dim text between two rules: `Switched to Fast` for another model of an
 external agent, `Mode: Auto` or `Thinking on` for one of its options, `Permission mode: plan`
-for the thread's permission mode. The mark is kept with the thread and is part of what Copy
-Thread copies.
+for the thread's permission mode, `Follow on` or `Follow off` for following the agent, also
+when it ends because you did something in the editors or starts with a message under
+`"ai": {"follow": true}`. The mark is kept with the thread and is part of what Copy Thread
+copies.
 
 While nothing was said after it, **Undo** stands beside the mark. Clicking it, or Undo Agent
 Change (`agent-undo-change`) in the Agent menu and the panel's context menu, sets the value
@@ -210,6 +222,7 @@ The text of the conversation can be selected with the mouse and copied:
 | Extend the selection | Shift-click |
 | Copy the selection | Cmd+C, or Copy in the panel's context menu |
 | Copy one message | Right-click it, then Copy Message. Without a message under the pointer, or from the command palette, the agent's last answer is copied |
+| Copy a code block | Point at it: **Copy** shows at its top right, and a click copies its code without the fences (the button says Copied a moment). Or right-click it and choose Copy Code Block. From the command palette, `agent-copy-code` copies the last code block of the agent's last answer |
 | Copy the whole thread | Copy Thread in the panel's context menu |
 
 A selection is copied as the panel shows it, without the Markdown marks: lines wrapped by the
@@ -253,9 +266,63 @@ is of selected (`agent-open-attachment` does it for the last one added).
   diff, to the next message of the review's own thread. See
   [Review with the agent](review-agent.md).
 
+**Mentions.** Type `@` at the start of the message or after a space (in a word, as in an
+address of mail, it stays text) and a list opens, with four tabs (Tab and Shift+Tab go from one
+to the next):
+
+| Tab | What is added |
+| --- | --- |
+| Files | A file of the project, as Add File adds it |
+| Symbols | A function, type or other symbol of the files that are open (by their outline), with its lines |
+| Threads | Another thread of the project: its conversation, as Copy Thread writes it (the last 64 KB) |
+| Rules | A rule of your rules library (see below) |
+
+Type to narrow the list, Enter to choose: the thing is attached (a chip) and its name takes the
+`@`'s place in the message (`look at @src/main.c`). Escape leaves the `@` as it is. An address
+typed in the list (`https://...` or `http://...`) is fetched instead: the page comes as text,
+its headings, lists, links and code kept, its scripts, styles and navigation left out, at most
+64 KB of it, under its title. `agent-mention` opens the list from the palette or the Agent
+menu; `agent-mention-symbol`, `-thread` and `-rule` open it at that tab.
+
+**Slash commands.** Type `/` as the first character of the message and a list of commands
+opens; the one chosen adds what it says, and the `/` is taken out of the message:
+
+| Command | Adds |
+| --- | --- |
+| `/file` | A file of the project (the Files tab of the mentions) |
+| `/selection` | The selection of the file in front, or its cursor's line, as Add to Agent Thread does |
+| `/tab` | The file in front |
+| `/symbols` | The outline of the file in front: its symbols and their lines |
+| `/diagnostics` | The errors and warnings the language servers report for the project, one a line |
+| `/terminal` | What the terminal of the dock in front shows (the last 64 KB) |
+| `/now` | The date, the time and the time zone |
+| `/fetch` | A web page, asked for by its address |
+| `/rule` | A rule of your library |
+| `/thread` | Another thread's conversation |
+
+Elsewhere in a message `/` is a `/`. `agent-slash-command` opens the list from anywhere.
+
 Text added to one message is limited to 64 KB. A project file that does not fit goes by path
 instead (its chip says "by path"): the message asks the agent to read it with its tools. Only
 text and images can be added; other binary files are refused.
+
+### Checkpoints
+
+Before each message you send, Wye keeps what the files the agent then changes were: when it
+first changes one while working on your message, the file's text, whether it existed, and the
+deletion or new name already proposed for it. **Restore Checkpoint** (`agent-restore-checkpoint`,
+in the panel's context menu on one of your messages, and in the Agent menu for your last one)
+puts every file the agent changed since that message back as it was then: texts, files it made
+(emptied, as a rejected new file is), deletions and new names it proposed. The conversation
+stays as it is; edit the message (Edit Message) to send it again differently. The restored text
+is an edit of each file, which undo takes back, and the files are not saved: save them as
+usual. A message after which nothing was changed restores nothing, and says so.
+
+Checkpoints are kept for the thread while Wye runs. Once a checkpoint is restored, it and those
+of the later messages are forgotten, since the files are now as they were before all of them;
+sending an edited message again forgets those of the messages it replaces. At most 256
+checkpoints and 64 MB of text are kept for a thread; past that a file changed is not kept, and
+a restore says that some files could not be put back.
 
 ### Proposed changes and the "Agent Changes" tab
 
@@ -293,6 +360,44 @@ other changes:
 
 The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 
+### Following the agent
+
+![An agent followed: the editor went to the lines it wrote, which are tinted and marked in the gutter](screenshots/agent-follow.png)
+
+A file the agent writes opens behind the tab you are looking at. Two things show where it
+works.
+
+**The mark of its last change.** In each file, the lines the agent last wrote are tinted in
+the accent color for two seconds, and marked with a thin bar in the gutter, beside the bar of
+git's changes. The bar stays while the file has a change left to review, and goes when the
+last one is accepted or rejected. The mark is kept as anchors in the text: lines typed above
+it move it down with the text it is on. Where the agent only took text out, the mark is the
+line it was taken from.
+
+**Follow.** Follow Agent On/Off (`agent-follow`; the sight icon under the message box, lit
+while it is on; the Agent menu and the panel's context menu) makes the editors go where the
+agent of the thread shown goes:
+
+- to each file it writes, the cursor where the new text starts;
+- to each file it proposes to delete or rename;
+- to each file it reads, at the first line it asked for. Wye Agent reads with `read_file`. An
+  external agent says where it is with the `locations` of each tool call (the last one that
+  names a file is used) and with the files it asks Wye for.
+
+The keyboard stays where it is, so you can go on writing to the agent or in a terminal.
+Following ends as soon as you do something in the editors: a key or typing there, a click or
+the wheel anywhere but in the agent's panel. The status bar says "no longer following the
+agent", and the conversation is marked `Follow off` with **Undo** beside it, which starts it
+again (see [Changes of the agent's settings](#changes-of-the-agents-settings)). Writing to
+the agent, choosing in a list such as the command palette, a key that takes the keyboard to
+another panel, and a click or key that asks the agent something (Resolve with Agent above a
+conflict) do not end it. With `"ai": {"follow": true}` following is
+on from the start, and comes back with each message you send.
+
+It works the same whatever the agent was asked: a message of yours, a comment of a review, or
+Resolve with Agent above a merge conflict ([git.md](git.md#merge-conflicts)), where the
+resolution it writes is marked in the file like any other change.
+
 ### Actions, keys and menus
 
 | Action | Default key | Menu | What it does |
@@ -323,7 +428,17 @@ The panel counts them: "Proposed: 2 files, 1 deleted, 1 renamed".
 | `agent-remove-attachment` | | Panel context menu: Remove Last Attachment | Remove the last thing attached to the next message (the × of a chip removes that one) |
 | `agent-sign-in` | | Agent > Sign In to Agent…; panel context menu | Ask how to sign in to the external agent in use, with the ways it offers |
 | `agent-options` | | Panel context menu: Agent Options… | List the options of the external agent in use: choosing one flips an on/off option, or lists its values |
+| `agent-copy-code` | | Panel context menu: Copy Code Block; the Copy button over a code block | Copy the code of a block of the conversation: the one pointed at, else the last one of the agent's last answer |
 | `agent-undo-change` | | Agent > Undo Agent Change; panel context menu | Take back the last change of the agent's model, option or permission mode, while nothing was said after it |
+| `agent-mention` | `@` in the message box | Agent > Mention…; panel context menu | List files, symbols, threads and rules to add, or fetch an address |
+| `agent-mention-symbol`, `agent-mention-thread`, `agent-mention-rule` | | | The same list, at that tab |
+| `agent-slash-command` | `/` first in the message box | Agent > Slash Command…; panel context menu | List the slash commands |
+| `agent-restore-checkpoint` | | Agent > Restore Checkpoint; panel context menu on a message of yours | Put the files back as they were before that message (the last one from the Agent menu) |
+| `agent-profile` | | Agent > Profile…; panel context menu | Choose the profile of Wye Agent for this run |
+| `agent-rules-library` | | Agent > Rules Library…; panel context menu | List your rules to edit one, or name a new one |
+| `agent-new-rule` | | Agent > New Rule… | Make a rule of the library and open it |
+| `agent-toggle-default-rule` | | Agent > Default Rule On/Off | Make the rule in front a default rule, or not (save it to apply) |
+| `agent-follow` | | Agent > Follow Agent On/Off; panel context menu; the sight icon under the message box | The editors go where the agent of the thread shown reads and writes, until you do something in them |
 | `agent-review-changes` | | Panel context menu: Review Changes | Open the Agent Changes tab |
 | `agent-accept-change` | Alt+Cmd+Y (editor) | | Accept the proposed change at the cursor |
 | `agent-reject-change` | Alt+Cmd+N (editor) | | Reject the proposed change at the cursor |
@@ -379,6 +494,26 @@ be that of a file that exists or go through a file.
 A request that fails for a passing reason is retried up to three times. One message may lead to
 at most 60 requests.
 
+### Profiles
+
+A profile is the set of tools Wye Agent is offered, as in Zed. Three are built in:
+
+| Profile | Tools |
+| --- | --- |
+| Write (`write`) | All of them, and the MCP servers' tools: the default |
+| Ask (`ask`) | `list_files`, `read_file`, `search`: it reads and answers, and changes nothing |
+| Minimal (`minimal`) | None: a conversation with the model alone |
+
+Agent > Profile… (`agent-profile`) chooses one for the run; `"ai": {"default_profile": ...}`
+is the one a run starts with. `"ai": {"profiles": {...}}` adds profiles of your own, or replaces
+a built-in one by its id: each offers the tools it sets to `true`, and the MCP servers' tools
+with `"enable_all_context_servers": true`. A profile is applied to every thread of Wye Agent
+from its next request; a tool it does not offer is refused if the model asks for it all the
+same. Over the message box the panel names the profile, when it is not one that offers every
+tool ("Profile: Ask"). The permission mode (ask, auto, plan) is apart from the profile and
+applies too: plan mode offers only the tools that read, whatever the profile. External agents
+have their own tools and modes: profiles are for Wye Agent.
+
 ### Project rules
 
 Wye Agent follows the project's rules file, the instructions a project writes for coding
@@ -403,6 +538,32 @@ not UTF-8 text is passed over. The file is text for the model to read: Wye runs 
 and the agent is told that your requests come first. It goes to the agent's provider like the
 files the agent reads, even when the ignore rules leave it out. `"ai": {"project_rules": false}`
 turns this off. External agents read their own rules files themselves: Wye does not add them.
+
+### Your rules library
+
+Rules of your own, for every project, are Markdown files in the `rules` folder of the
+configuration folder (`~/.config/wye/rules/NAME.md`). Agent > Rules Library…
+(`agent-rules-library`) lists them, the default ones marked: choose one to edit it, or type a
+name that is not there to make it. Agent > New Rule… (`agent-new-rule`) makes one. A rule
+starts with a header:
+
+```markdown
+---
+title: Commit messages
+default: true
+---
+
+Write commit subjects in the imperative, at most 72 characters.
+```
+
+A **default** rule goes to Wye Agent with every message, after the project's rules file, in the
+same way; Agent > Default Rule On/Off (`agent-toggle-default-rule`) turns `default:` on or off
+in the rule in front (save it to apply). Any rule can also go with one message: `@` and its
+Rules tab, or `/rule`. The panel counts the default ones beside the project's rules file
+("Rules: AGENTS.md + 2 of yours"). At most 64 KB of a rule and 128 KB of all the default ones
+together are sent; a file whose name is not letters, digits, spaces, `-`, `_` and `.`, a link,
+a folder or a file that is not UTF-8 text is passed over. The folder is read again at most once
+a second. External agents do not get your rules.
 
 ## MCP servers
 
@@ -496,11 +657,31 @@ server or an agent.
         "keep_threads": true,        // default: true
         // Wye Agent follows the project's rules file (AGENTS.md...): true or false. Default: true.
         "project_rules": true,
+        // The editors follow the agent from the start, and again with each message sent:
+        // true or false. Default: false.
+        "follow": false,
+        // Milliseconds the lines an agent last wrote in a file stay tinted, 0..60000; 0: no
+        // tint, only the bar in the gutter. Default: 2000.
+        "change_highlight_ms": 2000,
         "permission_mode": "ask",    // "ask", "auto" or "plan"; default: "ask"
         "command_network": false,    // default: false
         "command_timeout": 600,      // seconds, 1..600; default: 600
         "allowed_commands": [],      // lists of words, such as "make test"; default: []
         "denied_commands": [],       // default: []
+        // The profile a run starts with: "write" (every tool), "ask" (list_files,
+        // read_file, search), "minimal" (none), or one of "profiles". Default: "write"
+        "default_profile": "write",
+        // Profiles of your own, or a built-in one replaced by its id: the tools set to true
+        // are offered (list_files, read_file, search, edit_file, write_file, delete_file,
+        // rename_file, run_command), and the MCP servers' tools with
+        // "enable_all_context_servers": true (default: false). Default: {}
+        "profiles": {
+            "review": {
+                "name": "Review",
+                "tools": { "list_files": true, "read_file": true, "search": true },
+                "enable_all_context_servers": false,
+            },
+        },
     },
 
     // Ghost-text completions while typing. Default: true.
@@ -588,8 +769,34 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
 - The agent runs commands only in a trusted folder ([agent-threads.md](agent-threads.md)). It
   deletes and renames only files, one at a time, never folders. A rename or deletion the person
   makes in the file tree while one is proposed is not followed by the proposal.
-- Only one rules file is used, from the top of the folder: rules files in subfolders, and the
-  person's own rules for every project, are not read.
+- Only one rules file of the project is used, from the top of the folder: rules files in
+  subfolders are not read. Your own rules (the rules library) go to Wye Agent only.
+- Mentions: symbols are those of the files that are open, by their outline, not the whole
+  project's; a page is fetched as it is served, without running its scripts, and an address
+  that needs signing in gives that page. A fetch for `https://` needs `curl`, as the agent does.
+- Profiles are chosen for the run, for every thread of Wye Agent at once, not per thread, and
+  the panel does not keep the choice across restarts.
+- Checkpoints are kept in memory for the run: they do not come back with a thread from an
+  earlier run. They record what the agent changes through Wye (its tools, and the files an
+  external agent asks Wye to write); a command the agent runs that writes files on disk
+  (`run_command`), and changes you make yourself after a message, are not recorded, and a
+  restore does not undo them. Checked with the scripted model, not a real one.
+- The icons of on/off options are chosen by a word in the option's id or name (`follow`,
+  `fast`, `ultracode`): an agent that names such an option otherwise shows it by name, and
+  one that uses the word for something else gets the icon all the same. The name under the
+  pointer was looked at in a picture; no test checks it.
+- Following the agent: only the thread shown is followed; one that works behind it opens its
+  files without bringing them to the front. One mark is kept per file, of the last change
+  only, and the tint and the bar are not drawn in the Agent Changes tab. A mark cannot tell
+  the agent's text from what you typed inside it afterwards. A file that is not UTF-8 text is
+  not gone to. An external agent is followed where Wye hears of it: the files it asks Wye to
+  read or write and the `locations` of its tool calls, whose line is taken as counted from 1.
+  A file it reads or writes on disk by itself without saying so is not followed, a location
+  outside the thread's folder is passed over, and so are the calls an agent tells again when
+  it loads a session of an earlier run. Checked with the scripted model and the scripted
+  agent, not with a real one. The tint and the bar are drawing code: they are covered by the
+  `agent.mark` and `agent.tint` queries of the application tests and were looked at in a
+  screenshot with the Metal renderer, not by unit tests or mutation testing.
 - A long thread is not summarised: the whole conversation is sent with every request, and a
   thread ends when the model's context is full.
 - Over the conversation the pointer stays an arrow, not a text cursor.

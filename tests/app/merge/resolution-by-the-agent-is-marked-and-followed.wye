@@ -1,0 +1,18 @@
+# Resolve with Agent, followed: the agent replaces the conflict with its resolution, the
+# cursor is on what it wrote, and those lines are marked in the file as its last change.
+project merge
+open ledger.ex
+model
+---
+expect conflicts 1
+action agent-follow
+click conflict agent
+expect agent.last Resolved: both aliases stay.
+expect conflicts 0
+expect agent.following true
+expect tab ledger.ex
+expect agent.mark 5-6
+expect cursor 5:1
+expect-match text alias Ecto.Multi\\n  alias Ledger.CashBalance\\n  alias Ledger.CostCenters\\n  alias Ledger.Documents
+expect agent.changes ledger.ex
+quit

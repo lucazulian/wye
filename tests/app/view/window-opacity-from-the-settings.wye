@@ -1,0 +1,7 @@
+# "window": { "opacity": 0.8 } makes the whole window let what is behind it show through.
+project basic
+settings {"window": {"opacity": 0.8}}
+open a.txt
+---
+expect window.opacity 80
+quit

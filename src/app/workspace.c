@@ -142,6 +142,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-c", "agent", "agent-copy"},
     {"escape", "agent", "agent-edit-cancel"},
     {"tab", "ghost", "accept-inline-completion"},
+    {"tab", "emmet", "emmet-expand-or-tab"},
     {"escape", "ghost", "dismiss-inline-completion"},
     {"cmd-shift-a", NULL, "agent-panel"},
     {"alt-cmd-a", NULL, "agent-next-attention"},
@@ -322,6 +323,7 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-shift-h", NULL, "replace-in-project"},
     {"cmd-t", NULL, "go-to-project-symbol"},
     {"ctrl-`", "terminal", "toggle-terminal"},
+    {"ctrl-enter", "terminal", "inline-assist"},
     {"shift-pageup", "terminal", "terminal-page-up"},
     {"shift-pagedown", "terminal", "terminal-page-down"},
 #ifdef __APPLE__
@@ -544,8 +546,9 @@ static const DefaultBinding k_default_keymap[] = {
     {"cmd-w", NULL, "close-tab"},
     {"cmd-shift-]", NULL, "next-tab"},
     {"cmd-shift-[", NULL, "previous-tab"},
-    {"ctrl-tab", NULL, "next-tab"},
-    {"ctrl-shift-tab", NULL, "previous-tab"},
+    {"ctrl-tab", NULL, "tab-switcher"},
+    {"ctrl-enter", NULL, "inline-assist"},
+    {"ctrl-shift-tab", NULL, "tab-switcher-previous"},
     {"cmd-\\", NULL, "split-right"},
     {"cmd-shift-\\", NULL, "split-down"},
     {"cmd-k", NULL, "focus-next-pane"},
@@ -706,6 +709,13 @@ static void load_theme(App *app) {
                     .scroll_beyond_last_line = s->scroll_beyond_last_line,
                     .scrollbar_show = s->scrollbar_show,
                     .scrollbar_git_diff = s->scrollbar_git_diff,
+                    .scrollbar_diagnostics = s->scrollbar_diagnostics,
+                    .scrollbar_search_results = s->scrollbar_search_results,
+                    .indent_guides = s->indent_guides,
+                    .colorize_brackets = s->colorize_brackets,
+                    .inline_diagnostics = s->inline_diagnostics,
+                    .color_swatches = s->color_swatches,
+                    .minimap = s->minimap_show == MINIMAP_ALWAYS,
                     .current_line_highlight = s->current_line_highlight,
                     .show_whitespace = s->show_whitespace,
                     .row_padding = s->ui_row_padding,
@@ -718,6 +728,7 @@ static void load_theme(App *app) {
         g_look.wrap_guide_count = s->wrap_guide_count;
     }
     if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
+    if (app->window) window_set_opacity(app->window, s->window_opacity);
     ThemeSpec spec;
     // With a mode, the light or the dark theme; it then stands in "theme" for the rest.
     const char *chosen =
@@ -836,6 +847,7 @@ static void load_settings(App *app) {
         debug_configure(app, root);
         collab_configure(app, root);
         agent_configure(app, root);
+        agent_context_configure(app, root);
         predict_configure(app, root);
         voice_configure(app, root);
         ext_configure(app, root);
@@ -845,6 +857,7 @@ static void load_settings(App *app) {
         debug_configure(app, NULL);
         collab_configure(app, NULL);
         agent_configure(app, NULL);
+        agent_context_configure(app, NULL);
         predict_configure(app, NULL);
         voice_configure(app, NULL);
         ext_configure(app, NULL);
@@ -882,6 +895,10 @@ void app_indent_like(App *app, Tab *t, OpenDoc *od) {
         if (ls.tab_width) tab = ls.tab_width;
         if (ls.use_tabs >= 0) use_tabs = ls.use_tabs != 0;
     }
+    // And an .editorconfig's rules win over both.
+    editorconfig_indent(app, od, &indent, &tab, &use_tabs);
+    t->view.ec_guide =
+        app->settings.show_wrap_guides ? editorconfig_rules(app, od)->max_line_length : 0;
     editor_set_indent(t->ed, indent, use_tabs);
     dmap_set_tab_width(editor_display(t->ed), tab);
     t->view.tab_width = tab;
@@ -967,6 +984,22 @@ typedef struct ScanJob {
     ProjectSnapshot *snap;
 } ScanJob;
 
+static void editorconfig_refresh_tab(App *app, Tab *t) {
+    if (t->kind == TAB_TEXT && t->od) app_indent_like(app, t, t->od);
+}
+
+// The tabs are set up again when the .editorconfig rules of one of their files changed.
+static void editorconfig_refresh(App *app) {
+    editorconfig_forget(app);
+    bool changed = false;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        EditorConfig before = od->ec;
+        changed |= memcmp(&before, editorconfig_rules(app, od), sizeof before) != 0;
+    }
+    if (changed) app_each_tab(app, app->root_pane, editorconfig_refresh_tab);
+}
+
 static void scan_done(void *arg) {
     ScanJob *job = arg;
     App *app = job->app;
@@ -979,6 +1012,8 @@ static void scan_done(void *arg) {
         app->tree.rows_stamp = 0;
         app->picker.seen_edits = (usize)-1; // an open file finder lists the new files
         app->dirty = true;
+        // A .editorconfig may have been written, changed or removed by another program.
+        editorconfig_refresh(app);
     } else {
         project_snapshot_free(job->snap);
     }
@@ -1650,6 +1685,42 @@ void app_keep_dirty(App *app, OpenDoc *od) {
     }
 }
 
+Tab *app_open_as_preview(App *app, const char *path) {
+    if (!app->settings.preview_tabs) return app_open_path(app, path);
+    app_leave_dock(app);
+    Pane *pane = app->active_pane;
+    // Whether the pane shows the file already, and in front: an empty tab that the file
+    // takes over does not count.
+    char *abs = absolute_path(app, path);
+    bool was_open = false, was_front = false;
+    for (usize i = 0; i < pane->tabs.len; i++) {
+        const char *shown = pane->tabs.items[i]->od->path;
+        if (!shown || strcmp(shown, abs) != 0) continue;
+        was_open = true;
+        was_front = i == pane->active;
+    }
+    free(abs);
+    Tab *t = app_open_path(app, path);
+    if (!t || app->active_pane != pane) return t;
+    if (was_open) {
+        // In front as a preview, and asked for again: it stays.
+        if (was_front) t->preview = false;
+        return t;
+    }
+    t->preview = true;
+    // The pane's other preview makes room, unless it was edited since: that one is kept.
+    for (usize i = 0; i < pane->tabs.len; i++) {
+        Tab *other = pane->tabs.items[i];
+        if (other == t || !other->preview) continue;
+        other->preview = false;
+        if (app_is_dirty(other->od)) continue;
+        app_close_tab(app, pane, (u32)i, true);
+        break;
+    }
+    app_reveal_tab(app, t);
+    return t;
+}
+
 Tab *app_open_path(App *app, const char *path) {
     app_leave_dock(app);
     Tab *shared;
@@ -2231,7 +2302,7 @@ static void tree_set_expanded(App *app, const ProjectEntry *e, bool expanded) {
     app->dirty = true;
 }
 
-void tree_activate(App *app, u32 row) {
+void tree_activate(App *app, u32 row, bool preview) {
     const ProjectEntry *e = tree_entry(app, row);
     if (!e) return;
     app->tree.selected = row;
@@ -2241,7 +2312,10 @@ void tree_activate(App *app, u32 row) {
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    app_open_path(app, str_cstr(scratch.arena, e->path));
+    if (preview)
+        app_open_as_preview(app, str_cstr(scratch.arena, e->path));
+    else
+        app_open_path(app, str_cstr(scratch.arena, e->path));
     scratch_end(scratch);
     app->focus = FOCUS_EDITOR;
 }
@@ -2304,7 +2378,7 @@ void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
     } else if (onto && onto->side == SIDE_FILES && rect_contains(t->rect, x, y) &&
                (u32)(((f64)(y - t->rect.y) + t->scroll) / t->row_h) == row) {
         tree_unmark(app);
-        tree_activate(app, row);
+        tree_activate(app, row, true);
     } else if (onto && onto->side == SIDE_FILES && (count || !tree_top(e)) &&
                tree_drop_folder(app, x, y, scratch.arena, &into)) {
         char *dir = str_cstr(scratch.arena, into);
@@ -2829,6 +2903,9 @@ static void act_paste(App *app, int a, int b) {
         for (usize i = 0; i < s.len; i++) flat[i] = s.ptr[i] == '\n' ? ' ' : s.ptr[i];
         s = (Str){flat, s.len};
     }
+    // A name or a path copied from a terminal comes with blanks around it, which would keep
+    // a list from finding it: the field of a list takes the text without them.
+    if (app->focus == FOCUS_PICKER) s = str_trim(s);
     if (s.len) editor_paste(ed, s);
     scratch_end(scratch);
 }
@@ -3086,7 +3163,10 @@ static void config_changed(App *app, const char *path) {
     Str dir = config_dir(scratch.arena), file = str_from_cstr(path);
     // The files the settings are read from, not everything kept beside them (consoles, logs).
     Str rest = str_starts_with(file, dir) ? str_sub(file, dir.len, file.len) : S("");
-    if (str_eq(rest, S("/settings.json")) || str_eq(rest, S("/keymap.json")) ||
+    bool ec = str_ends_with(file, S("/.editorconfig"));
+    if (str_starts_with(rest, S("/rules/"))) agent_context_rules_changed(app);
+    if (ec) editorconfig_forget(app);
+    if (ec || str_eq(rest, S("/settings.json")) || str_eq(rest, S("/keymap.json")) ||
         str_starts_with(rest, S("/themes/")) || str_starts_with(rest, S("/icon_themes/"))) {
         load_settings(app);
         load_keymap(app);
@@ -3110,6 +3190,8 @@ bool app_save_now(App *app, OpenDoc *od) {
     if (refuse_while_loading(app, od)) return false;
     lsp_cancel(od->lsp, od->format_request);
     od->format_request = od->format_deadline_ns = 0;
+    bool trim = false, newline = false; // done by whitespace_on_save; here the line endings
+    editorconfig_on_save(app, od, &trim, &newline);
     if (!doc_save(od->doc, NULL)) {
         app_set_status(app, "cannot save: %s", strerror(errno));
         return false;
@@ -3146,6 +3228,7 @@ static Editor *doc_editor(App *app, const OpenDoc *od) {
 static void whitespace_on_save(App *app, OpenDoc *od) {
     bool trim = app->settings.remove_trailing_whitespace_on_save;
     bool newline = app->settings.ensure_final_newline_on_save;
+    if (!od->multi) editorconfig_on_save(app, od, &trim, &newline);
     if ((!trim && !newline) || od->multi || (od->path && preview_is_image(od->path))) return;
     Editor *ed = doc_editor(app, od);
     if (!ed) return;
@@ -3427,6 +3510,7 @@ static void act_pin(App *app, int a, int b) {
     NEED_ANY_TAB();
     Pane *p = app->active_pane;
     tab->pinned = !tab->pinned;
+    tab->preview = false; // a tab worth pinning is one to keep
     // A pinned tab joins the pinned ones at the left; unpinned, it goes just after them.
     array_remove(&p->tabs, p->active);
     tab_put(app, p, tab, pinned_count(p, tab));
@@ -3751,7 +3835,7 @@ static void act_tree_expand(App *app, int expand, int b) {
     }
 }
 static void act_tree_open(App *app, int a, int b) {
-    tree_activate(app, app->tree.selected);
+    tree_activate(app, app->tree.selected, false);
 }
 
 // Configuration files.
@@ -3933,6 +4017,22 @@ static const Action k_actions[] = {
     {"close-tab", act_close_tab, 0, 0},
     {"next-tab", act_cycle_tab, 1, 0},
     {"previous-tab", act_cycle_tab, -1, 0},
+    {"tab-switcher", act_tab_switcher, 0, 0},
+    {"inline-assist", act_inline_assist, 0, 0},
+    {"inline-assist-cancel", act_inline_assist_cancel, 0, 0},
+    {"emmet-expand", act_emmet_expand, 0, 0},
+    {"emmet-expand-or-tab", act_emmet_expand, 1, 0},
+    {"agent-mention", act_agent_mention, 0, 0},
+    {"agent-mention-symbol", act_agent_mention, 1, 0},
+    {"agent-mention-thread", act_agent_mention, 2, 0},
+    {"agent-mention-rule", act_agent_mention, 3, 0},
+    {"agent-slash-command", act_agent_slash, 0, 0},
+    {"agent-rules-library", act_agent_rules_library, 0, 0},
+    {"agent-new-rule", act_agent_new_rule, 0, 0},
+    {"agent-toggle-default-rule", act_agent_toggle_default_rule, 0, 0},
+    {"agent-profile", act_agent_profile, 0, 0},
+    {"agent-restore-checkpoint", act_agent_restore_checkpoint, 0, 0},
+    {"tab-switcher-previous", act_tab_switcher, 1, 0},
     {"split-right", act_split, UI_ROW, 0},
     {"split-down", act_split, UI_COLUMN, 0},
     {"focus-next-pane", act_next_pane, 0, 0},
@@ -4217,6 +4317,7 @@ static const Action k_actions[] = {
     {"agent-queue-clear", act_agent, AGENT_QUEUE_CLEAR, 0},
     {"agent-copy", act_agent, AGENT_COPY, 0},
     {"agent-copy-message", act_agent, AGENT_COPY_MESSAGE, 0},
+    {"agent-copy-code", act_agent, AGENT_COPY_CODE, 0},
     {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
     {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
     {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
@@ -4238,6 +4339,7 @@ static const Action k_actions[] = {
     {"agent-sign-in", act_agent, AGENT_SIGN_IN, 0},
     {"agent-options", act_agent, AGENT_OPTIONS, 0},
     {"agent-undo-change", act_agent, AGENT_UNDO_CHANGE, 0},
+    {"agent-follow", act_agent, AGENT_FOLLOW, 0},
     {"prediction-accept", act_predict, PREDICT_ACCEPT, 0},
     {"prediction-accept-word", act_predict, PREDICT_ACCEPT_WORD, 0},
     {"prediction-accept-line", act_predict, PREDICT_ACCEPT_LINE, 0},
@@ -4675,6 +4777,16 @@ static bool dispatch_in(App *app, const char *context, bool only, u32 mods, u32 
     return false;
 }
 
+// Whether a key has a binding of this context: asked before working out whether it applies.
+static bool bound_in(App *app, const char *context, u32 mods, u32 key) {
+    for (usize i = 0; i < app->keymap.len; i++) {
+        const Binding *b = &app->keymap.items[i];
+        if (b->action[0] && !strcmp(b->context, context) && binding_matches(app, b, mods, key))
+            return true;
+    }
+    return false;
+}
+
 static bool dispatch_key(App *app, u32 mods, u32 key) {
     // An open context menu takes the keyboard; any other key dismisses it.
     if (app->ctx.open) {
@@ -4688,6 +4800,10 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     // So does a completion shown as ghost text: Tab takes it, Escape drops it.
     if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
         dispatch_in(app, "ghost", true, mods, key))
+        return true;
+    // Tab expands an Emmet abbreviation that is plainly one.
+    if (app->focus == FOCUS_EDITOR && !app->chord.key && bound_in(app, "emmet", mods, key) &&
+        emmet_tab_applies(app) && dispatch_in(app, "emmet", true, mods, key))
         return true;
     // A recording takes Enter and Escape.
     if (voice_listening(app) && dispatch_in(app, "voice", true, mods, key)) return true;
@@ -4828,8 +4944,11 @@ void app_type_text(App *app, Str s) {
     if (app->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
         assist_typed(app, s);
-    } else
+        tags_typed(app, s);
+    } else {
         editor_insert(ed, s);
+        if (app->focus == FOCUS_AGENT) agent_context_typed(app, s);
+    }
     app->dirty = true;
 }
 
@@ -5086,6 +5205,11 @@ void app_tick(App *app) {
     control_tick(app);
     predict_tick(app);
     voice_tick(app);
+    autosave_tick(app);
+    inline_assist_tick(app);
+    agent_context_tick(app);
+    tags_tick(app);
+    tab_switcher_note_active(app);
     ext_tick(app);
     database_tick(app);
     containers_tick(app);
@@ -5246,6 +5370,8 @@ void app_shutdown_workspace(App *app) {
     voice_shutdown(app);
     control_shutdown(app); // its waits name threads
     agent_shutdown(app);
+    agent_context_shutdown(app);
+    inline_assist_shutdown();
     collab_shutdown(app);
     debug_shutdown(app);
     device_shutdown(app);

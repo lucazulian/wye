@@ -11,8 +11,19 @@
 #include "ai/agent.h"
 #include "ai/acp.h"
 #include "ai/command_rules.h"
+#include "ai/follow.h"
+#include "ai/inline_assist.h"
+#include "base/css_color.h"
+#include "display/indent_guides.h"
+#include "display/minimap.h"
+#include "text/md_math.h"
+#include "text/mermaid.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
+#include "ai/checkpoint.h"
+#include "ai/html_text.h"
+#include "ai/profile.h"
+#include "ai/rule_library.h"
 #include "ai/tools.h"
 #include "collab/remote.h"
 #include "base/xml.h"
@@ -24,6 +35,9 @@
 #include "db/plan.h"
 #include "db/sql.h"
 #include "editor/editor.h"
+#include "editor/emmet.h"
+#include "editor/html_tags.h"
+#include "language/snippet.h"
 #include "net/hosting.h"
 #include "net/http_file.h"
 #include "pcb/pcb.h"
@@ -42,6 +56,7 @@
 #include "text/rope.h"
 #include "text/undo_file.h"
 #include "voice/voice.h"
+#include "workspace/editorconfig.h"
 #include "workspace/config.h"
 #include "workspace/conflict.h"
 #include "workspace/code_stats.h"
@@ -5243,4 +5258,859 @@ PROP(acp_prop_login_line_keeps_every_word_as_it_is, 300) {
     for (u32 i = 0; i < count && i < n; i++) PROP_CHECK_STR(got[i], words[i]);
     array_free(&word);
     array_free(&json);
+}
+
+// --- following an agent ----------------------------------------------------------------------
+
+// The span is a replacement that turns the old text into the new one, cuts no character in
+// two, and leaves out everything the two share at the start and at the end that it can.
+PROP(follow_prop_span_turns_the_text_before_into_the_text_after, 300) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    // Texts that share much: one made from the other by replacing a piece of it.
+    Str before = prop_utf8(p, 60);
+    Str after = prop_utf8(p, 60);
+    if (prop_chance(p, 80)) {
+        Str piece = prop_utf8(p, 12);
+        usize a = prop_u32(p, (u32)before.len), b = a + prop_u32(p, (u32)(before.len - a));
+        while (a > 0 && !utf8_is_boundary((u8)before.ptr[a])) a--;
+        while (b < before.len && !utf8_is_boundary((u8)before.ptr[b])) b++;
+        after = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(str_sub(before, 0, a)), STR_ARG(piece),
+                        STR_ARG(str_sub(before, b, before.len)));
+    }
+    FollowSpan s = follow_span(before, after);
+    prop_note(p, "span %zu..%zu -> %zu", s.start, s.old_end, s.new_end);
+    PROP_CHECK(s.start <= s.old_end && s.old_end <= before.len);
+    PROP_CHECK(s.start <= s.new_end && s.new_end <= after.len);
+    if (s.start <= s.old_end && s.old_end <= before.len && s.start <= s.new_end &&
+        s.new_end <= after.len) {
+        Str made = str_fmt(arena, "%.*s%.*s%.*s", STR_ARG(str_sub(before, 0, s.start)),
+                           STR_ARG(str_sub(after, s.start, s.new_end)),
+                           STR_ARG(str_sub(before, s.old_end, before.len)));
+        PROP_CHECK_STR(made, after);
+        PROP_CHECK(utf8_valid(str_sub(before, s.start, s.old_end)));
+        PROP_CHECK(utf8_valid(str_sub(after, s.start, s.new_end)));
+        // Nothing shared is left at its ends, unless taking it would cut a character.
+        Str old_part = str_sub(before, s.start, s.old_end);
+        Str new_part = str_sub(after, s.start, s.new_end);
+        if (old_part.len && new_part.len) {
+            bool same_first = old_part.ptr[0] == new_part.ptr[0];
+            bool same_last = old_part.ptr[old_part.len - 1] == new_part.ptr[new_part.len - 1];
+            PROP_CHECK(!same_first || (u8)old_part.ptr[0] >= 0x80);
+            PROP_CHECK(!same_last || (u8)old_part.ptr[old_part.len - 1] >= 0x80);
+        }
+        PROP_CHECK((s.old_end == s.start && s.new_end == s.start) == str_eq(before, after));
+    }
+    scratch_end(scratch);
+}
+
+// The lines of a range agree with counting line breaks by hand.
+PROP(follow_prop_lines_agree_with_counting_line_breaks, 300) {
+    Str text = prop_lines(p, 8, 6);
+    u32 start = prop_u32(p, (u32)text.len + 2), end = prop_u32(p, (u32)text.len + 2);
+    prop_note(p, "range %u..%u of %zu bytes", start, end, text.len);
+    Rope rope = rope_from_str(text);
+    u32 first, last;
+    follow_lines(&rope, start, end, &first, &last);
+    rope_free(&rope);
+    u32 s = MIN(start, (u32)text.len), e = MIN(MAX(end, s), (u32)text.len);
+    u32 want_first = 0, want_last = 0;
+    for (u32 i = 0; i < e; i++) {
+        if (text.ptr[i] != '\n') continue;
+        if (i < s) want_first++;
+        want_last++;
+    }
+    // The line after whole lines is not one of them.
+    if (e > s && text.ptr[e - 1] == '\n') want_last--;
+    PROP_CHECK_EQ(first, want_first);
+    PROP_CHECK_EQ(last, want_last);
+    PROP_CHECK(first <= last);
+}
+
+// A line an agent names is where that line starts, and never past the text.
+PROP(follow_prop_line_offset_is_the_start_of_that_line, 200) {
+    Str text = prop_lines(p, 8, 6);
+    u32 line = prop_u32(p, 12);
+    Rope rope = rope_from_str(text);
+    u32 at = follow_line_offset(&rope, line);
+    rope_free(&rope);
+    u32 breaks = 0, want = 0, lines = 1;
+    for (usize i = 0; i < text.len; i++) lines += text.ptr[i] == '\n';
+    u32 row = line == 0 ? 0 : MIN(line, lines) - 1;
+    for (u32 i = 0; i < text.len && breaks < row; i++)
+        if (text.ptr[i] == '\n') {
+            breaks++;
+            want = i + 1;
+        }
+    PROP_CHECK_EQ(at, want);
+    PROP_CHECK(at <= text.len);
+}
+
+// The tint only goes down with time, from 1 to 0, and is gone once its time is over.
+PROP(follow_prop_fade_never_grows, 200) {
+    u64 marked = prop_u64(p, 1000000), fade = prop_u64(p, 5000);
+    u64 a = marked + prop_u64(p, 8000), b = a + prop_u64(p, 8000);
+    f32 fa = follow_fade(marked, a, fade), fb = follow_fade(marked, b, fade);
+    prop_note(p, "fade %llu: %f then %f", (unsigned long long)fade, (double)fa, (double)fb);
+    PROP_CHECK(fa >= 0 && fa <= 1 && fb >= 0 && fb <= 1);
+    PROP_CHECK(fb <= fa);
+    PROP_CHECK((fb == 0) == (b - marked >= fade));
+}
+
+// Where a tool call says the agent is: the last location that names a file, whatever else
+// the list holds.
+PROP(acp_prop_tool_location_is_the_last_that_names_a_file, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_array(&w);
+    Str want_path = S("");
+    u32 want_line = 0, count = 0;
+    bool any = false;
+    while (prop_more(p, &count, 3, 6)) {
+        u32 kind = prop_pick(p, 5);
+        if (kind == 0) {
+            json_write_str(&w, S("not a place"));
+            continue;
+        }
+        json_begin_object(&w);
+        Str path = kind == 1 ? S("") : str_fmt(arena, "/p/f%u.c", prop_u32(p, 9));
+        if (kind != 2) {
+            json_key(&w, "path");
+            json_write_str(&w, path);
+        }
+        i64 line = prop_i64(p, -3, 5000000000ll);
+        bool with_line = prop_bool(p);
+        if (with_line) {
+            json_key(&w, "line");
+            json_write_raw(&w, str_fmt(arena, "%lld", (long long)line));
+        }
+        json_end_object(&w);
+        if (kind != 2 && path.len) {
+            any = true;
+            want_path = path;
+            want_line = with_line && line > 0 && line <= (i64)UINT32_MAX ? (u32)line : 0;
+        }
+    }
+    json_end_array(&w);
+    Str text = str_dup(arena, (Str){(const char *)json.items, json.len});
+    array_free(&json);
+    prop_note(p, "locations: %.*s", STR_ARG(text));
+    const JsonValue *v = json_parse(arena, text, NULL);
+    PROP_CHECK(v != NULL);
+    Str path = S("");
+    u32 line = 0;
+    bool found = acp_tool_location(v, &path, &line);
+    PROP_CHECK_EQ(found, any);
+    if (found && any) {
+        PROP_CHECK_STR(path, want_path);
+        PROP_CHECK_EQ(line, want_line);
+    }
+    scratch_end(scratch);
+}
+
+// --- colors, guides, minimap, formulas, flowcharts -------------------------------------------
+
+// A color written from its four parts reads back as those parts, in each of the forms.
+PROP(css_prop_color_written_then_read_is_the_same, 300) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    u32 r = prop_u32(p, 255), g = prop_u32(p, 255), b = prop_u32(p, 255), a = prop_u32(p, 255);
+    u32 form = prop_pick(p, 4);
+    Str text = form == 0   ? str_fmt(arena, "#%02x%02x%02x%02x", r, g, b, a)
+               : form == 1 ? str_fmt(arena, "#%02X%02X%02X", r, g, b)
+               : form == 2 ? str_fmt(arena, "rgb(%u, %u, %u)", r, g, b)
+                           : str_fmt(arena, "rgb(%u %u %u / %u%%)", r, g, b, a * 100 / 255);
+    prop_note(p, "color: %.*s", STR_ARG(text));
+    CssColor c = {0};
+    PROP_CHECK_EQ(css_color_parse(text, &c), text.len);
+    PROP_CHECK_EQ(c.r, r);
+    PROP_CHECK_EQ(c.g, g);
+    PROP_CHECK_EQ(c.b, b);
+    if (form == 0) PROP_CHECK_EQ(c.a, a);
+    if (form == 1 || form == 2) PROP_CHECK_EQ(c.a, 255);
+    // Found again in a declaration, where it is, whatever stands around it.
+    Str before = prop_from(p, S("ab -{};\n"), 12);
+    Str line = str_fmt(arena, "%.*s\nx: %.*s;", STR_ARG(before), STR_ARG(text));
+    CssColor found[4];
+    u32 n = css_colors_find(line, found, ARRAY_LEN(found));
+    PROP_CHECK(n >= 1);
+    if (n) {
+        PROP_CHECK_EQ(found[n - 1].start, before.len + 4);
+        PROP_CHECK_EQ(found[n - 1].len, text.len);
+    }
+    scratch_end(scratch);
+}
+
+// Whatever the text, the colors found lie inside it, in order, without overlapping.
+PROP(css_prop_colors_found_lie_in_the_text_in_order, 300) {
+    Str text = prop_from(p, S("#0f9aAg rgb(,1 2%)/hsl\n:;."), 80);
+    CssColor found[8];
+    u32 n = css_colors_find(text, found, ARRAY_LEN(found));
+    PROP_CHECK(n <= ARRAY_LEN(found));
+    for (u32 i = 0; i < n; i++) {
+        PROP_CHECK(found[i].len > 0 && (usize)found[i].start + found[i].len <= text.len);
+        if (i) PROP_CHECK(found[i].start >= found[i - 1].start + found[i - 1].len);
+    }
+}
+
+// The guides of a row never reach past the indentation of a row with text beside it.
+PROP(guides_prop_blank_rows_stay_within_their_neighbours, 300) {
+    u32 indent[16], extent[16], n = 0;
+    bool blank[16];
+    while (n < 16 && prop_more(p, &n, 6, 16)) {
+        indent[n - 1] = prop_u32(p, 12);
+        blank[n - 1] = prop_chance(p, 40);
+    }
+    indent_guide_extents(indent, blank, n, extent);
+    for (u32 i = 0; i < n; i++) {
+        if (!blank[i]) {
+            PROP_CHECK_EQ(extent[i], indent[i]);
+            continue;
+        }
+        // The nearest rows with text, each way.
+        u32 up = UINT32_MAX, down = UINT32_MAX;
+        for (u32 k = i; k-- > 0 && up == UINT32_MAX;)
+            if (!blank[k]) up = indent[k];
+        for (u32 k = i + 1; k < n && down == UINT32_MAX; k++)
+            if (!blank[k]) down = indent[k];
+        u32 want = MIN(up, down) == UINT32_MAX ? 0 : MIN(up, down);
+        PROP_CHECK_EQ(extent[i], want);
+    }
+}
+
+// The minimap's window holds the rows it says, and a point in it is a row of the text.
+PROP(minimap_prop_window_and_rows_stay_in_the_text, 300) {
+    u32 rows = prop_u32(p, 5000), fit = prop_u32(p, 600);
+    f64 scrolled = (f64)prop_u32(p, 1000) / 1000.0;
+    u32 first = minimap_first_row(rows, fit, scrolled);
+    PROP_CHECK(first <= (rows > fit ? rows - fit : 0));
+    u32 row = minimap_row_at(first, rows, (f32)prop_u32(p, 3000), 2);
+    if (rows) PROP_CHECK(row >= MIN(first, rows - 1) && row < rows);
+    u32 visible = prop_u32(p, 80);
+    u32 top = minimap_top_for(row, visible, rows);
+    PROP_CHECK(top <= row);
+    PROP_CHECK(top <= (rows > visible ? rows - visible : 0));
+    // Further down the text never means an earlier window.
+    PROP_CHECK(minimap_first_row(rows, fit, MIN(scrolled + 0.1, 1.0)) >= first);
+}
+
+// A formula of valid text comes out as valid text on one line, whatever its commands.
+PROP(math_prop_text_of_a_formula_is_valid_and_on_one_line, 300) {
+    ArenaMark scratch = scratch_begin(NULL);
+    static const char *const k_pieces[] = {"\\frac", "\\sqrt", "{",       "}",  "^",        "_",
+                                           "x",      "12",     "\\alpha", "\\", "\\left(",  " ",
+                                           "\n",     "é",      "[",       "]",  "\\mathbb", "R",
+                                           "\\text", "+",      "&",       "~",  "\\\\"};
+    ByteBuf latex = {0};
+    u32 count = 0;
+    while (prop_more(p, &count, 8, 40)) {
+        Str piece = prop_one_of(p, k_pieces, ARRAY_LEN(k_pieces));
+        array_append(&latex, (const u8 *)piece.ptr, piece.len);
+    }
+    Str in = {(const char *)latex.items, latex.len};
+    prop_note(p, "formula: %.*s", STR_ARG(in));
+    Str out = md_math_text(scratch.arena, in);
+    PROP_CHECK(utf8_valid(out));
+    PROP_CHECK(str_find_char(out, '\n') == STR_NPOS);
+    PROP_CHECK(!out.len || (out.ptr[0] != ' ' && out.ptr[out.len - 1] != ' '));
+    array_free(&latex);
+    scratch_end(scratch);
+}
+
+// A chain of nodes written as a flowchart is read as those nodes and links, and laid out
+// with every node inside the picture, apart from the others of its layer, and a layer after
+// the node before it.
+PROP(mermaid_prop_a_chain_is_read_and_laid_out_in_layers, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    u32 nodes = prop_range_u32(p, 1, 12), extra = prop_u32(p, 6);
+    bool across = prop_bool(p);
+    Str text = str_fmt(arena, "flowchart %s\n", across ? "LR" : "TD");
+    static const char *const k_links[] = {"-->", "---", "-.->", "==>", "-->|go|", "-- go -->"};
+    static const char *const k_shapes[][2] = {{"[", "]"}, {"(", ")"}, {"{", "}"}, {"((", "))"}};
+    for (u32 i = 0; i + 1 < nodes; i++) {
+        u32 shape = prop_pick(p, 4);
+        text =
+            str_fmt(arena, "%.*s  n%u%sbox %u%s %s n%u\n", STR_ARG(text), i, k_shapes[shape][0], i,
+                    k_shapes[shape][1], prop_one_of(p, k_links, ARRAY_LEN(k_links)).ptr, i + 1);
+    }
+    if (nodes == 1) text = str_fmt(arena, "%.*s  n0\n", STR_ARG(text));
+    // Links between any two of them besides: back, over layers, onto itself.
+    for (u32 i = 0; i < extra; i++)
+        text = str_fmt(arena, "%.*s  n%u --> n%u\n", STR_ARG(text), prop_u32(p, nodes - 1),
+                       prop_u32(p, nodes - 1));
+    prop_note(p, "flowchart:\n%.*s", STR_ARG(text));
+    MermaidGraph g;
+    bool read = mermaid_parse(arena, text, &g);
+    PROP_CHECK(read);
+    if (read) {
+        PROP_CHECK_EQ(g.node_count, nodes);
+        PROP_CHECK_EQ(g.edge_count, nodes - 1 + extra);
+        PROP_CHECK_EQ(g.across, across);
+        mermaid_layout(&g, 8, 16, 24);
+        for (u32 i = 0; i < g.node_count; i++) {
+            const MermaidNode *n = &g.nodes[i];
+            PROP_CHECK(n->x >= 0 && n->y >= 0 && n->w > 0 && n->h > 0);
+            PROP_CHECK(n->x + n->w <= g.width && n->y + n->h <= g.height);
+            for (u32 k = 0; k < i; k++) {
+                const MermaidNode *o = &g.nodes[k];
+                bool apart = n->x >= o->x + o->w || o->x >= n->x + n->w || n->y >= o->y + o->h ||
+                             o->y >= n->y + n->h;
+                PROP_CHECK(apart);
+            }
+        }
+        for (u32 e = 0; e < g.edge_count; e++) {
+            const MermaidEdge *edge = &g.edges[e];
+            PROP_CHECK(edge->from < nodes && edge->to < nodes);
+            // Pieces level or upright, inside the picture, and none through a node: a
+            // piece may only touch a node at its own ends.
+            for (int k = 0; k + 1 < MERMAID_POINTS; k++) {
+                f32 x0 = MIN(edge->px[k], edge->px[k + 1]), x1 = MAX(edge->px[k], edge->px[k + 1]);
+                f32 y0 = MIN(edge->py[k], edge->py[k + 1]), y1 = MAX(edge->py[k], edge->py[k + 1]);
+                PROP_CHECK(x0 == x1 || y0 == y1);
+                for (u32 i = 0; i < g.node_count; i++) {
+                    const MermaidNode *nd = &g.nodes[i];
+                    bool inside = x1 > nd->x + 0.5f && x0 < nd->x + nd->w - 0.5f &&
+                                  y1 > nd->y + 0.5f && y0 < nd->y + nd->h - 0.5f;
+                    if (inside) prop_note(p, "link %u, piece %d, through node %u", e, k, i);
+                    PROP_CHECK(!inside);
+                }
+            }
+            for (int k = 0; k < MERMAID_POINTS; k++)
+                PROP_CHECK(edge->px[k] >= 0 && edge->px[k] <= g.width && edge->py[k] >= 0 &&
+                           edge->py[k] <= g.height);
+        }
+    }
+    scratch_end(scratch);
+}
+
+// A glob of plain characters: no '*', '?', '[', '{' or backslash.
+static Str ec_plain(Prop *p, u32 max_len) {
+    return prop_from(p, S("abcAB.-_1/"), max_len);
+}
+
+PROP(editorconfig_prop_a_literal_pattern_matches_exactly_itself, 500) {
+    Str name = ec_plain(p, 12);
+    Str other = prop_chance(p, 50) ? name : ec_plain(p, 12);
+    prop_note(p, "pattern \"%.*s\", path \"%.*s\"", STR_ARG(name), STR_ARG(other));
+    if (!prop_assume(p, name.len && name.ptr[0] != '/' && name.ptr[name.len - 1] != '/' &&
+                            str_find(name, S("//")) == STR_NPOS))
+        return;
+    PROP_CHECK(editorconfig_glob(name, name));
+    if (str_find_char(name, '/') == STR_NPOS) {
+        // Without a slash, the same name in any folder, and nothing else.
+        Str in = str_concat(prop_arena(p), S("x/y/"), name);
+        PROP_CHECK(editorconfig_glob(name, in));
+        Str slash_name = str_concat(prop_arena(p), S("/"), name);
+        PROP_CHECK_EQ(editorconfig_glob(name, other),
+                      str_eq(other, name) || str_ends_with(other, slash_name));
+    } else {
+        Str rooted = str_concat(prop_arena(p), S("/"), name);
+        PROP_CHECK_EQ(editorconfig_glob(name, other), str_eq(name, other) || str_eq(rooted, other));
+    }
+}
+
+PROP(editorconfig_prop_a_star_matches_any_name_without_a_slash, 500) {
+    Str prefix = prop_from(p, S("ab"), 3);
+    Str name = prop_bytes(p, 16);
+    prop_note(p, "prefix \"%.*s\", name of %zu bytes", STR_ARG(prefix), name.len);
+    Arena *a = prop_arena(p);
+    Str pattern = str_concat(a, S("dir/"), str_concat(a, prefix, S("*")));
+    Str path = str_concat(a, S("dir/"), str_concat(a, prefix, name));
+    bool slash = str_find_char(name, '/') != STR_NPOS;
+    PROP_CHECK_EQ(editorconfig_glob(pattern, path), !slash);
+    // `**` crosses folders.
+    Str any = str_concat(a, S("dir/"), str_concat(a, prefix, S("**")));
+    PROP_CHECK(editorconfig_glob(any, path));
+}
+
+PROP(editorconfig_prop_braces_are_either_alternative, 500) {
+    static const char *const k_parts[] = {"a",    "b", "ab", "*",     "?",
+                                          "[ab]", "",  "c*", "{a,b}", "{1..3}"};
+    Arena *a = prop_arena(p);
+    Str x = prop_one_of(p, k_parts, ARRAY_LEN(k_parts));
+    Str y = prop_one_of(p, k_parts, ARRAY_LEN(k_parts));
+    Str tail = prop_one_of(p, k_parts, ARRAY_LEN(k_parts));
+    Str path = prop_from(p, S("abc12"), 4);
+    Str both = str_fmt(a, "{%.*s,%.*s}%.*s", STR_ARG(x), STR_ARG(y), STR_ARG(tail));
+    Str only_x = str_fmt(a, "%.*s%.*s", STR_ARG(x), STR_ARG(tail));
+    Str only_y = str_fmt(a, "%.*s%.*s", STR_ARG(y), STR_ARG(tail));
+    prop_note(p, "\"%.*s\" against \"%.*s\"", STR_ARG(both), STR_ARG(path));
+    // An empty alternative leaves the other glob as it is, unless both are empty.
+    if (!prop_assume(p, only_x.len && only_y.len)) return;
+    PROP_CHECK_EQ(editorconfig_glob(both, path),
+                  editorconfig_glob(only_x, path) || editorconfig_glob(only_y, path));
+}
+
+PROP(editorconfig_prop_a_range_is_the_numbers_in_it, 500) {
+    i64 lo = prop_i64(p, -50, 50), hi = prop_i64(p, -50, 50), n = prop_i64(p, -80, 80);
+    Arena *a = prop_arena(p);
+    Str pattern = str_fmt(a, "f{%lld..%lld}", (long long)lo, (long long)hi);
+    Str path = str_fmt(a, "f%lld", (long long)n);
+    prop_note(p, "%.*s against %.*s", STR_ARG(pattern), STR_ARG(path));
+    PROP_CHECK_EQ(editorconfig_glob(pattern, path), n >= MIN(lo, hi) && n <= MAX(lo, hi));
+}
+
+static bool ec_same(const EditorConfig *x, const EditorConfig *y) {
+    return x->indent_style == y->indent_style && x->indent_size == y->indent_size &&
+           x->indent_size_is_tab == y->indent_size_is_tab && x->tab_width == y->tab_width &&
+           x->end_of_line == y->end_of_line && x->charset == y->charset &&
+           x->trim_trailing_whitespace == y->trim_trailing_whitespace &&
+           x->insert_final_newline == y->insert_final_newline &&
+           x->max_line_length == y->max_line_length;
+}
+
+// A file of sections and keys from a small vocabulary.
+static Str ec_file(Prop *p) {
+    static const char *const k_lines[] = {
+        "[*]",
+        "[*.c]",
+        "[src/**]",
+        "[{a,b}.c]",
+        "[x]",
+        "root = true",
+        "# comment",
+        "indent_style = tab",
+        "indent_style = space",
+        "indent_size = 4",
+        "indent_size = tab",
+        "indent_size = unset",
+        "tab_width = 8",
+        "end_of_line = crlf",
+        "charset = utf-8",
+        "trim_trailing_whitespace = true",
+        "insert_final_newline = false",
+        "max_line_length = 120",
+        "max_line_length = off",
+        "garbage",
+        "Indent_Size = 2",
+    };
+    Str text = S("");
+    u32 n = 0;
+    while (prop_more(p, &n, 8, 30))
+        text = str_fmt(prop_arena(p), "%.*s%.*s\n", STR_ARG(text),
+                       STR_ARG(prop_one_of(p, k_lines, ARRAY_LEN(k_lines))));
+    return text;
+}
+
+PROP(editorconfig_prop_apply_is_idempotent, 300) {
+    Str text = ec_file(p);
+    static const char *const k_paths[] = {"a.c", "src/a.c", "src/d/b.h", "x", "b.c"};
+    Str path = prop_one_of(p, k_paths, ARRAY_LEN(k_paths));
+    prop_note(p, "%.*s on %.*s", STR_ARG(text), STR_ARG(path));
+    EditorConfig once;
+    editorconfig_init(&once);
+    bool root = editorconfig_apply(&once, text, path);
+    EditorConfig twice = once;
+    PROP_CHECK_EQ(editorconfig_apply(&twice, text, path), root);
+    PROP_CHECK(ec_same(&once, &twice));
+    // Defaults too.
+    EditorConfig d = once;
+    editorconfig_defaults(&d);
+    EditorConfig dd = d;
+    editorconfig_defaults(&dd);
+    PROP_CHECK(ec_same(&d, &dd));
+    // Two files one after the other are the same as their text joined.
+    Str more = ec_file(p);
+    if (!prop_assume(p, str_find(more, S("root")) == STR_NPOS)) return;
+    EditorConfig seq = once;
+    editorconfig_apply(&seq, more, path);
+    EditorConfig joined;
+    editorconfig_init(&joined);
+    editorconfig_apply(&joined,
+                       str_fmt(prop_arena(p), "%.*s[__none__]\n%.*s", STR_ARG(text), STR_ARG(more)),
+                       path);
+    PROP_CHECK(ec_same(&seq, &joined));
+}
+
+// --- Emmet and tags -------------------------------------------------------------------------
+
+static const char *const k_prop_tags[] = {"div", "p", "span", "ul", "li", "section", "em", "my-el"};
+
+// An abbreviation from a small grammar: tags (or none, for an implicit one), a class, some
+// multiplied, joined by '>', '+' and '^'.
+static Str emmet_gen(Prop *p) {
+    Arena *a = prop_arena(p);
+    Str s = S("");
+    u32 n = 0;
+    do {
+        if (n) s = str_concat(a, s, prop_one_of(p, (const char *const[]){">", "+", "^"}, 3));
+        bool named = prop_chance(p, 80);
+        if (named) s = str_concat(a, s, prop_one_of(p, k_prop_tags, ARRAY_LEN(k_prop_tags)));
+        if (!named || prop_bool(p)) s = str_fmt(a, "%.*s.c%u", STR_ARG(s), prop_u32(p, 9));
+        if (prop_chance(p, 30)) s = str_fmt(a, "%.*s*%u", STR_ARG(s), prop_range_u32(p, 1, 3));
+    } while (prop_more(p, &n, 3, 5));
+    return s;
+}
+
+static usize count_of(Str s, Str needle) {
+    usize n = 0;
+    for (usize i = 0; i + needle.len <= s.len; i++)
+        n += memcmp(s.ptr + i, needle.ptr, needle.len) == 0;
+    return n;
+}
+
+// Elements written open and closed with nothing between: "<p class=\"c\"></p>".
+static usize count_empty(Str s) {
+    usize n = 0;
+    for (usize i = 0; i + 2 < s.len; i++) {
+        if (s.ptr[i] != '>' || s.ptr[i + 1] != '<' || s.ptr[i + 2] != '/') continue;
+        usize lt = i;
+        while (lt > 0 && s.ptr[lt] != '<') lt--;
+        n += s.ptr[lt] == '<' && s.ptr[lt + 1] != '/';
+    }
+    return n;
+}
+
+// Whether every tag of `s` is closed by the tag of its name, in order.
+static bool tags_balanced(Str s) {
+    Str stack[256];
+    u32 depth = 0;
+    for (usize i = 0; i < s.len; i++) {
+        if (s.ptr[i] != '<') continue;
+        bool closing = i + 1 < s.len && s.ptr[i + 1] == '/';
+        usize from = i + 1 + closing, to = from;
+        while (to < s.len && s.ptr[to] != '>' && s.ptr[to] != ' ') to++;
+        Str name = str_sub(s, from, to);
+        if (!closing) {
+            if (depth == ARRAY_LEN(stack)) return false;
+            stack[depth++] = name;
+        } else if (!depth || !str_eq(stack[--depth], name)) {
+            return false;
+        }
+    }
+    return depth == 0;
+}
+
+PROP(emmet_prop_expansions_are_balanced_snippets, 300) {
+    Arena *a = prop_arena(p);
+    Str abbrev = emmet_gen(p);
+    prop_note(p, "%.*s", STR_ARG(abbrev));
+    Str out = {0};
+    PROP_CHECK(emmet_expand(a, abbrev, EMMET_HTML, &out));
+    Snippet sn = snippet_parse(a, out, S(""), S("  "));
+    prop_note(p, "%.*s", STR_ARG(sn.text));
+    PROP_CHECK(tags_balanced(sn.text));
+    // Stops 1, 2, ... in the order of the text, then 0 at the end; one per empty element.
+    PROP_CHECK(sn.count >= 2);
+    for (u32 i = 0; i + 1 < sn.count; i++) PROP_CHECK_EQ(sn.stops[i].number, i + 1);
+    PROP_CHECK_EQ(sn.stops[sn.count - 1].number, 0);
+    PROP_CHECK_EQ(sn.stops[sn.count - 1].start, sn.text.len);
+    for (u32 i = 1; i < sn.count; i++) PROP_CHECK(sn.stops[i - 1].start <= sn.stops[i].start);
+    PROP_CHECK_EQ(count_empty(sn.text), sn.count - 1);
+    // JSX differs only in class and className.
+    Str jsx = {0};
+    PROP_CHECK(emmet_expand(a, abbrev, EMMET_JSX, &jsx));
+    PROP_CHECK_EQ(jsx.len, out.len + 4 * count_of(out, S(" class=")));
+}
+
+PROP(emmet_prop_multiplication_makes_numbered_copies, 200) {
+    Arena *a = prop_arena(p);
+    Str tag = prop_one_of(p, k_prop_tags, ARRAY_LEN(k_prop_tags));
+    u32 n = prop_range_u32(p, 1, 40);
+    bool reverse = prop_bool(p);
+    Str abbrev = str_fmt(a, "%.*s.c%s*%u", STR_ARG(tag), reverse ? "$@-" : "$", n);
+    prop_note(p, "%.*s", STR_ARG(abbrev));
+    Str out = {0};
+    PROP_CHECK(emmet_expand(a, abbrev, EMMET_HTML, &out));
+    PROP_CHECK_EQ(count_of(out, str_fmt(a, "<%.*s ", STR_ARG(tag))), n);
+    PROP_CHECK_EQ(count_of(out, str_fmt(a, "</%.*s>", STR_ARG(tag))), n);
+    for (u32 k = 1; k <= n; k++) {
+        Str one = str_fmt(a, "<%.*s class=\"c%u\">", STR_ARG(tag), k);
+        PROP_CHECK_EQ(count_of(out, one), 1);
+        // Copy k is the k-th, or the (n - k + 1)-th counting down.
+        usize at = str_find(out, one);
+        u32 before = (u32)count_of(str_sub(out, 0, at), str_fmt(a, "<%.*s ", STR_ARG(tag)));
+        PROP_CHECK_EQ(before + 1, reverse ? n - k + 1 : k);
+    }
+}
+
+// A well-formed document of nested elements, with text, comments and self-closing tags that
+// must be skipped; `pairs` gets the name ranges of each element's two tags.
+static void tags_gen(Prop *p, Arena *a, Str *doc, U32Array *pairs, u32 depth) {
+    u32 n = 0;
+    while (prop_more(p, &n, 2, depth ? 3 : 4)) {
+        u32 kind = depth >= 4 ? 0 : prop_pick(p, 4);
+        if (kind == 0) {
+            *doc = str_concat(a, *doc, prop_from(p, S("ab =&>"), 6));
+            if (prop_chance(p, 20)) *doc = str_concat(a, *doc, S(" < b "));
+        } else if (kind == 1) {
+            *doc = str_concat(a, *doc, S("<!-- </div> <p> -->"));
+        } else if (kind == 2) {
+            *doc = str_concat(a, *doc, S("<img src=\"x\"/>"));
+        } else {
+            Str name = prop_one_of(p, k_prop_tags, ARRAY_LEN(k_prop_tags));
+            u32 open = (u32)doc->len + 1;
+            Str attrs = prop_bool(p) ? S(" title=\"a>b </p>\"") : S("");
+            *doc = str_fmt(a, "%.*s<%.*s%.*s>", STR_ARG(*doc), STR_ARG(name), STR_ARG(attrs));
+            usize slot = pairs->len;
+            for (int k = 0; k < 4; k++) array_push(pairs, 0);
+            tags_gen(p, a, doc, pairs, depth + 1);
+            u32 close = (u32)doc->len + 2;
+            *doc = str_fmt(a, "%.*s</%.*s>", STR_ARG(*doc), STR_ARG(name));
+            pairs->items[slot] = open;
+            pairs->items[slot + 1] = open + (u32)name.len;
+            pairs->items[slot + 2] = close;
+            pairs->items[slot + 3] = close + (u32)name.len;
+        }
+    }
+}
+
+PROP(html_tag_prop_pairs_are_found_from_either_name, 300) {
+    Arena *a = prop_arena(p);
+    Str doc = S("");
+    U32Array pairs = {0};
+    tags_gen(p, a, &doc, &pairs, 0);
+    prop_note(p, "%.*s", STR_ARG(doc));
+    for (int mode = 0; mode < 3; mode++) {
+        bool jsx = mode == 1, xml = mode == 2;
+        for (usize i = 0; i < pairs.len; i += 4) {
+            u32 os = pairs.items[i], oe = pairs.items[i + 1], cs = pairs.items[i + 2],
+                ce = pairs.items[i + 3];
+            u32 at = os + prop_u32(p, oe - os), s = 0, e = 0, ps = 0, pe = 0;
+            PROP_CHECK(html_tag_pair(doc, at, jsx, xml, &s, &e, &ps, &pe));
+            PROP_CHECK(s == os && e == oe && ps == cs && pe == ce);
+            at = cs + prop_u32(p, ce - cs);
+            PROP_CHECK(html_tag_pair(doc, at, jsx, xml, &s, &e, &ps, &pe));
+            PROP_CHECK(s == cs && e == ce && ps == os && pe == oe);
+        }
+    }
+    array_free(&pairs);
+}
+
+PROP(html_tag_prop_close_after_an_opening_tag, 300) {
+    Arena *a = prop_arena(p);
+    char first = "abcxyzABC"[prop_pick(p, 9)];
+    Str name = str_concat(a, (Str){&first, 1}, prop_from(p, S("abcxyz019-:._"), 8));
+    Str before = prop_from(p, S("ab \n</>p=\""), 20);
+    for (int mode = 0; mode < 3; mode++) {
+        bool jsx = mode == 1, xml = mode == 2;
+        Str attrs = prop_one_of(p, (const char *const[]){"", " id=\"v>w\"", " a='<b>'", " x"}, 4);
+        if (jsx && prop_bool(p)) attrs = S(" on={() => a > b}");
+        Str text = str_fmt(a, "%.*s <%.*s%.*s>", STR_ARG(before), STR_ARG(name), STR_ARG(attrs));
+        prop_note(p, "%d: %.*s", mode, STR_ARG(text));
+        PROP_CHECK_STR(html_close_tag(a, text, jsx, xml), str_fmt(a, "</%.*s>", STR_ARG(name)));
+        // Written self-closing, or closed, it gets nothing.
+        Str self = str_fmt(a, "%.*s <%.*s%.*s/>", STR_ARG(before), STR_ARG(name), STR_ARG(attrs));
+        PROP_CHECK_EQ(html_close_tag(a, self, jsx, xml).len, 0);
+        Str closed = str_fmt(a, "%.*s</%.*s>", STR_ARG(text), STR_ARG(name));
+        PROP_CHECK_EQ(html_close_tag(a, closed, jsx, xml).len, 0);
+    }
+}
+
+// --- the inline assistant ---------------------------------------------------------------------
+
+// Text in a fence comes back as it was, with the ending the part had.
+PROP(inline_assist_prop_fenced_text_comes_back, 300) {
+    Str text = prop_from(p, S("abc xyz\n\t{}();=+-"), 120);
+    Str part = prop_bool(p) ? S("old\n") : S("old");
+    prop_note(p, "text \"%.*s\"", STR_ARG(text));
+    Arena *a = prop_arena(p);
+    Str answer = str_fmt(a, "```\n%.*s\n```", STR_ARG(text));
+    Str out;
+    PROP_CHECK(inline_assist_answer(a, answer, part, &out));
+    Str want = text;
+    if (part.len == 3)
+        while (want.len && want.ptr[want.len - 1] == '\n') want.len--;
+    else
+        want = str_fmt(a, "%.*s\n", STR_ARG(text));
+    PROP_CHECK_STR(out, want);
+}
+
+// Whatever a model answers, a command typed in a terminal is one line with no control character.
+PROP(inline_assist_prop_command_is_one_printable_line, 500) {
+    Str answer = prop_bool(p) ? prop_utf8(p, 200) : prop_bytes(p, 200);
+    Arena *a = prop_arena(p);
+    Str out;
+    bool more;
+    if (inline_assist_command(a, answer, &out, &more)) {
+        PROP_CHECK(out.len > 0 && utf8_valid(out));
+        for (usize i = 0; i < out.len; i++)
+            PROP_CHECK((u8)out.ptr[i] >= 0x20 && out.ptr[i] != 0x7f);
+        PROP_CHECK(str_find(out, S("\xc2\x85")) == STR_NPOS);
+    }
+}
+
+// Checkpoints against a simple model: a list of (note, path -> what the file was) maps, over
+// any sequence of changes to a few files, restores and forgotten messages.
+typedef struct CheckpointModel {
+    u32 note;
+    u32 count;
+    u32 paths[4]; // in the order first changed
+    u32 versions[4];
+} CheckpointModel;
+
+PROP(checkpoint_prop_agrees_with_a_model, 300) {
+    Arena *a = prop_arena(p);
+    Checkpoints *c = checkpoints_new();
+    CheckpointModel model[64];
+    u32 count = 0, note = 0, version[4] = {0}, steps = 0;
+    static const char *const paths[] = {"/p/a", "/p/b", "/p/c", "/p/d"};
+    while (prop_more(p, &steps, 20, 60) && !prop_failed(p)) {
+        u32 op = prop_pick(p, 4);
+        if (op <= 1) {
+            // The agent changes a file, at this message or a later one, or an older one.
+            u32 at = prop_chance(p, 15) ? prop_u32(p, note) : note + prop_u32(p, 2);
+            u32 f = prop_u32(p, 3);
+            prop_note(p, "touch note %u file %u", at, f);
+            if (count && at < model[count - 1].note) at = model[count - 1].note;
+            if (!count || model[count - 1].note != at)
+                model[count++] = (CheckpointModel){.note = at};
+            for (u32 k = 0; k < count; k++) {
+                bool has = false;
+                for (u32 i = 0; i < model[k].count; i++) has |= model[k].paths[i] == f;
+                if (has) continue;
+                model[k].paths[model[k].count] = f;
+                model[k].versions[model[k].count++] = version[f];
+            }
+            CheckpointFile file = {.path = str_from_cstr(paths[f]),
+                                   .existed = version[f] > 0,
+                                   .text = str_fmt(a, "v%u", version[f])};
+            PROP_CHECK(checkpoints_touch(c, at, &file));
+            version[f]++;
+            note = MAX(note, at);
+        } else if (op == 2) {
+            // Restore a message: the files go back, and that checkpoint and later ones go.
+            u32 at = prop_u32(p, note + 1);
+            prop_note(p, "restore note %u", at);
+            u32 want = 0;
+            while (want < count && model[want].note < at) want++;
+            u32 index;
+            bool found = checkpoints_find(c, at, &index);
+            PROP_CHECK_EQ(found, want < count);
+            if (!found || want >= count) continue;
+            PROP_CHECK_EQ(index, want);
+            for (u32 i = 0; i < model[want].count; i++)
+                version[model[want].paths[i]] = model[want].versions[i];
+            checkpoints_drop_from(c, index);
+            count = want;
+        } else {
+            u32 at = prop_u32(p, note + 1);
+            prop_note(p, "forget from note %u", at);
+            checkpoints_forget_notes(c, at);
+            while (count && model[count - 1].note >= at) count--;
+        }
+        PROP_CHECK_EQ(checkpoints_count(c), count);
+        u32 *notes;
+        PROP_CHECK_EQ(checkpoints_notes(c, a, &notes), count);
+        for (u32 k = 0; k < count && k < checkpoints_count(c); k++) {
+            PROP_CHECK_EQ(notes[k], model[k].note);
+            CheckpointFile *files;
+            u32 n = checkpoints_files(c, k, a, &files);
+            PROP_CHECK_EQ(n, model[k].count);
+            PROP_CHECK(checkpoints_complete(c, k));
+            for (u32 i = 0; i < n && i < model[k].count; i++) {
+                PROP_CHECK_STR(files[i].path, str_from_cstr(paths[model[k].paths[i]]));
+                PROP_CHECK_STR(files[i].text, str_fmt(a, "v%u", model[k].versions[i]));
+                PROP_CHECK_EQ(files[i].existed, model[k].versions[i] > 0);
+            }
+        }
+    }
+    checkpoints_free(c);
+}
+
+// Contents a rule file may have: a header of known and other keys, or not, then text.
+static Str rule_contents(Prop *p) {
+    Arena *a = prop_arena(p);
+    Str out = S("");
+    if (prop_bool(p)) {
+        static const char *const lines[] = {
+            "title: T",   "default: true", "default: false", "Default: TRUE", "",
+            "author: me", "not a key",     "title:",         "x: ---"};
+        out = S("---\n");
+        u32 n = 0;
+        while (prop_more(p, &n, 3, 6))
+            out = str_fmt(a, "%.*s%.*s\n", STR_ARG(out),
+                          STR_ARG(prop_one_of(p, lines, ARRAY_LEN(lines))));
+        if (prop_chance(p, 80)) out = str_concat(a, out, S("---\n"));
+    }
+    Str body = prop_bool(p) ? prop_lines(p, 5, 20) : prop_from(p, S("-\n: abtd"), 40);
+    return str_concat(a, out, body);
+}
+
+// Setting `default:` gives it back as set, and the same text and title.
+PROP(rule_prop_set_default_round_trip, 500) {
+    Arena *a = prop_arena(p);
+    Str contents = rule_contents(p);
+    bool on = prop_bool(p);
+    prop_note(p, "contents \"%.*s\", on %d", STR_ARG(contents), on);
+    Rule before = rule_parse(S("r"), contents);
+    Str set = rule_set_default(a, contents, on);
+    Rule after = rule_parse(S("r"), set);
+    PROP_CHECK_EQ(after.is_default, on);
+    PROP_CHECK_STR(after.text, before.text);
+    PROP_CHECK_STR(after.title, before.title);
+    PROP_CHECK_STR(rule_set_default(a, set, on), set);
+}
+
+// A profile of the settings offers exactly the tools it sets to true, and the servers' tools
+// as it says.
+PROP(ai_profile_prop_offers_what_it_sets, 300) {
+    Arena *a = prop_arena(p);
+    u32 count;
+    const AiTool *tools = tools_builtin(&count);
+    bool on[64] = {0};
+    Str json = S("{\"default_profile\": \"mine\", \"profiles\": {\"mine\": {\"tools\": {");
+    u32 n = 0;
+    for (u32 i = 0; i < count; i++) {
+        u32 how = prop_pick(p, 3); // left out, false, true
+        if (!how) continue;
+        on[i] = how == 2;
+        json = str_fmt(a, "%.*s%s\"%.*s\": %s", STR_ARG(json), n++ ? ", " : "",
+                       STR_ARG(tools[i].name), on[i] ? "true" : "false");
+    }
+    if (prop_bool(p))
+        json = str_fmt(a, "%.*s%s\"unknown_tool\": true", STR_ARG(json), n ? ", " : "");
+    bool mcp = prop_bool(p);
+    json = str_fmt(a, "%.*s}, \"enable_all_context_servers\": %s}}}", STR_ARG(json),
+                   mcp ? "true" : "false");
+    prop_note(p, "%.*s", STR_ARG(json));
+    AiProfiles profiles;
+    ai_profiles_load(&profiles, json_parse(a, json, NULL));
+    PROP_CHECK_EQ(profiles.count, 4);
+    PROP_CHECK_EQ(profiles.chosen, 3);
+    const AiProfile *mine = &profiles.items[profiles.chosen];
+    for (u32 i = 0; i < count; i++) PROP_CHECK_EQ(ai_profile_offers(mine, tools[i].name), on[i]);
+    PROP_CHECK_EQ(ai_profile_offers(mine, S("server__tool")), mcp);
+    PROP_CHECK(!ai_profile_offers(mine, S("unknown_tool")));
+    // The built-in ones are as they were.
+    PROP_CHECK_EQ(profiles.items[0].tools_off, 0);
+}
+
+// Whatever the bytes, the text is valid UTF-8 and at most HTML_TEXT_MAX bytes.
+PROP(html_text_prop_valid_and_bounded, 500) {
+    Arena *a = prop_arena(p);
+    Str html = prop_pick(p, 3) == 0 ? prop_bytes(p, 300)
+               : prop_bool(p)       ? prop_from(p, S("<>/=\"' &#;xp aliprehdvbr!-\n\xc3\xa9"), 300)
+                                    : prop_utf8(p, 300);
+    prop_note(p, "html \"%.*s\"", STR_ARG(html));
+    Str title;
+    Str out = html_to_text(a, html, &title);
+    PROP_CHECK(utf8_valid(out) && utf8_valid(title));
+    PROP_CHECK(out.len <= HTML_TEXT_MAX);
+}
+
+// Text without '<' or '&' comes out with its words as they were, runs of white space made one
+// space, none at either end.
+PROP(html_text_prop_plain_text_keeps_its_words, 500) {
+    Arena *a = prop_arena(p);
+    Str text = prop_from(p, S("abc XYZ 019.,;:!?\n\t\r-_/()[]\"'>"), 200);
+    prop_note(p, "text \"%.*s\"", STR_ARG(text));
+    ByteBuf want = {0};
+    bool space = false;
+    for (usize i = 0; i < text.len; i++) {
+        char ch = text.ptr[i];
+        if (ch == ' ' || ch == '\n' || ch == '\t' || ch == '\r') {
+            space = want.len > 0;
+            continue;
+        }
+        if (space) array_push(&want, ' ');
+        space = false;
+        array_push(&want, (u8)ch);
+    }
+    PROP_CHECK_STR(html_to_text(a, text, NULL),
+                   str_dup(a, (Str){(const char *)want.items, want.len}));
+    array_free(&want);
 }

@@ -1,0 +1,18 @@
+# "editorconfig": false leaves .editorconfig files aside: the settings indent.
+project basic
+settings {"editorconfig": false, "use_tabs": false, "indent_width": 4}
+---
+disk-write .editorconfig <<
+[*]
+indent_style = tab
+>>
+disk-write plain.txt x
+key cmd-p
+text plain.txt
+key enter
+key cmd-right
+key enter
+key tab
+text y
+expect line 2     y
+quit

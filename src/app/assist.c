@@ -280,15 +280,91 @@ Str assist_cursor_message(App *app, Arena *arena) {
     return str_sub(best->message, 0, MIN(eol, best->message.len));
 }
 
+// The diagnostics the Problems view lists, as places; *hash says what they are, leaving out
+// where they are, which every edit above them moves.
+static u32 problem_places(App *app, Arena *arena, MultiPlace **out, u64 *hash) {
+    LspProblem *p;
+    u32 n = MIN(lsp_problems(app->lsp, arena, &p), MAX_PLACES), shown = 0;
+    LspSeverity worst = app->settings.problems_include_warnings ? LSP_WARNING : LSP_ERROR;
+    MultiPlace *places = arena_alloc_n(arena, MultiPlace, n + 1);
+    u64 h = 1469598103934665603ull;
+    for (u32 i = 0; i < n; i++) {
+        if (p[i].severity > worst) continue;
+        const char *kind = p[i].severity == LSP_ERROR ? "error" : "warning";
+        Str note = str_fmt(arena, "%s: %.*s", kind, STR_ARG(p[i].message));
+        places[shown++] = (MultiPlace){p[i].path, p[i].pos, p[i].pos, note};
+        h = (h ^ str_hash(p[i].path)) * 1099511628211ull;
+        h = (h ^ str_hash(note)) * 1099511628211ull;
+    }
+    *out = places;
+    *hash = h ^ shown;
+    app->assist.problems_warnings = app->settings.problems_include_warnings;
+    return shown;
+}
+
+static Tab *g_problems_tab;
+static void find_problems_tab(App *app, Tab *t) {
+    if (!g_problems_tab && t->od == app->assist.problems_od && t->kind == TAB_TEXT)
+        g_problems_tab = t;
+}
+
+// The tab of the Problems view, if it is still open.
+static Tab *problems_tab(App *app) {
+    OpenDoc *od = app->assist.problems_od;
+    bool alive = false;
+    for (usize i = 0; od && i < app->docs.len; i++) alive |= app->docs.items[i] == od;
+    if (!alive) {
+        app->assist.problems_od = NULL;
+        return NULL;
+    }
+    g_problems_tab = NULL;
+    app_each_tab(app, app->root_pane, find_problems_tab);
+    if (!g_problems_tab) app->assist.problems_od = NULL;
+    return g_problems_tab;
+}
+
 static void show_problems(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
-    LspProblem *p;
-    u32 n = MIN(lsp_problems(app->lsp, scratch.arena, &p), MAX_PLACES), shown = 0;
-    MultiPlace *places = arena_alloc_n(scratch.arena, MultiPlace, n + 1);
-    for (u32 i = 0; i < n; i++)
-        if (p[i].severity <= LSP_WARNING)
-            places[shown++] = (MultiPlace){p[i].path, p[i].pos, p[i].pos, p[i].message};
-    if (!multi_show_places(app, "Problems", places, shown)) app_set_status(app, "no problems");
+    MultiPlace *places;
+    u64 hash;
+    u32 shown = problem_places(app, scratch.arena, &places, &hash);
+    Tab *t = problems_tab(app);
+    if (t) {
+        // Already open: brought to the front, with what the servers say now.
+        multi_fill_places(app, &t, "Problems", places, shown);
+        app_show_doc(app, t->od);
+    } else if (multi_fill_places(app, &t, "Problems", places, shown)) {
+        app->assist.problems_od = t->od;
+    }
+    app->assist.problems_hash = hash;
+    if (!shown) app_set_status(app, "no problems");
+    scratch_end(scratch);
+}
+
+// The open Problems view follows the diagnostics: what the servers report as it is fixed or
+// broken is added or taken away, and the cursor stays on the line it was on.
+static void problems_follow(App *app) {
+    if (!app->assist.problems_od) return;
+    Tab *t = problems_tab(app);
+    if (!t) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    MultiPlace *places;
+    u64 hash;
+    u32 shown = problem_places(app, scratch.arena, &places, &hash);
+    if (hash != app->assist.problems_hash) {
+        app->assist.problems_hash = hash;
+        u32 at = 0;
+        OpenDoc *was = multi_source_at(app, t, sel_head(editor_primary(t->ed)), &at);
+        Buffer *was_buf = was ? was->doc->buf : NULL;
+        f64 scroll = t->view.target_y;
+        multi_fill_places(app, &t, "Problems", places, shown);
+        u32 back;
+        if (was_buf && multi_from_source(t->od->multi, was_buf, at, &back)) {
+            editor_set_cursor(t->ed, back);
+            t->view.target_y = scroll;
+        }
+        app->dirty = true;
+    }
     scratch_end(scratch);
 }
 
@@ -1664,7 +1740,11 @@ void assist_tick(App *app) {
     if (!app->lsp) return;
     Assist *as = &app->assist;
     follow_folders(app);
-    if (lsp_poll(app->lsp)) app->dirty = true;
+    bool heard = lsp_poll(app->lsp);
+    if (heard) app->dirty = true;
+    // Only when a server said something, or what the view lists was changed in the settings.
+    if (heard || as->problems_warnings != app->settings.problems_include_warnings)
+        problems_follow(app);
     if (!as->trust_asked && !app->picker.open && lsp_wants_trust(app->lsp)) {
         as->trust_asked = true;
         ask_trust(app);

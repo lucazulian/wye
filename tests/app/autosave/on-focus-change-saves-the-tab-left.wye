@@ -1,0 +1,18 @@
+# With "autosave": "on_focus_change" the file of the tab left is written when another tab is
+# chosen, and not while it is being typed in.
+project basic
+open a.txt
+settings {"autosave": "on_focus_change"}
+---
+text X
+advance 5000
+expect dirty true
+key cmd-p
+text b.txt
+key enter
+expect file a.txt Xline one\nline two\nline three\n
+text Y
+expect file b.txt beta file\nwith two lines\n
+click tab "a.txt"
+expect file b.txt Ybeta file\nwith two lines\n
+quit

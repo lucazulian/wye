@@ -22,7 +22,7 @@ busy (indexing, for example) the status bar says what it is doing.
 | Completion | Appears as you type a word, or after a character the server names (such as `.`). Ctrl+Space asks for it. Enter or Tab accepts; Tab then moves between the placeholders of a snippet. Your own [snippets](snippets.md) are in the same list, also where no server runs. |
 | Hover | Rest the mouse on a word for 0.4 s, or press Cmd+I. Shows the problems at that place and the documentation. You can move the pointer onto the box and scroll it. |
 | Signature help | Appears when you type a character the server names (usually `(`), or with Cmd+Shift+Space. The current parameter is marked. |
-| Problems | Errors and warnings are underlined. The message of the problem at the cursor shows in the status bar. F8 and Shift+F8 go to the next and previous problem in the file. Cmd+Shift+M lists every error and warning the servers have reported, in all files. |
+| Problems | Errors and warnings are underlined. The message of the problem at the cursor shows in the status bar. F8 and Shift+F8 go to the next and previous problem in the file. Cmd+Shift+M opens the Problems view: every error and warning the servers have reported, in all files, in one tab you can edit (see below). |
 | Go to definition | F12, or Cmd+click on a name. With several results, a list opens. |
 | Type definition, implementation | From the Go menu or the palette; Cmd+F12 for implementation. |
 | References | Shift+F12. They open together in a "References" tab, as excerpts of each file. |
@@ -50,6 +50,17 @@ in a "Changes" tab, unsaved, so you can review them before saving. Undo in any o
 undoes the change in all of them. If one of them was edited since, only the file in front is
 undone and the status bar says so. A rename is refused when the text changed while the server
 was working on it.
+
+**The Problems view.** View > Problems (Cmd+Shift+M) opens one tab with the lines around
+every error and warning the servers have reported, file by file, each message written after
+its line (`error: ...`, `warning: ...`). It is the project's diagnostics in one place, and it is
+text like any other: fix a problem where it is shown, and the edit goes to the file (Cmd+S in
+the view saves the files changed through it). The view follows the servers while it is open:
+when they report a problem fixed or a new one, its excerpts are made again, the cursor kept on
+the line it was on, without asking again. Cmd+Shift+M with the view open brings it to the
+front, made again. Alt+Enter opens the file at the cursor's line. `"diagnostics":
+{"include_warnings": false}` lists errors only. A server reports what it checked: most check
+the files that are open, some (rust-analyzer, gopls) the whole project.
 
 In excerpts (references, problems, search results), go to definition, type definition,
 implementation, references and rename work on the file the excerpt comes from. For other
@@ -242,6 +253,9 @@ where it is and how it is read.
     // Types and parameter names shown in the text. Default: false.
     "inlay_hints": false,
 
+    // The Problems view lists warnings as well as errors; false: errors only. Default: true.
+    "diagnostics": { "include_warnings": true },
+
     // Colors from the language server on top of the grammar's. Default: true.
     "semantic_highlighting": true,
 
@@ -359,6 +373,11 @@ Notes:
   host's servers (see [collaboration.md](collaboration.md)).
 
 ## Limits
+
+- The Problems view is made again whole when what it lists changes (a file, a severity or a
+  message), not excerpt by excerpt: where it was scrolled is kept, folds and expanded excerpts
+  are not. It lists at most 2000 places. Information and hints are never listed. Checked with
+  the scripted server of `make smoke-lsp`, not with a real one.
 
 - Code actions, completion and the like come from one server per request, not merged from
   several: only problems are.

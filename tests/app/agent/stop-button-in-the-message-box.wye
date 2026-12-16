@@ -1,0 +1,39 @@
+# A round button stands in the message box: Send while the agent is idle, which sends what is
+# typed, and Stop while it works, which stops the turn. Neither ends following the agent.
+project lines
+model
+open a.txt
+---
+action agent-panel
+expect-visible agent send
+expect-hidden agent stop
+click agent follow
+expect agent.following true
+# Nothing typed: there is nothing to send.
+click agent send
+expect agent.state idle
+expect agent.transcript
+text say hello
+click agent send
+expect-match agent.last ^Hello
+expect agent.draft
+# The scripted model never finishes this one: nothing settles until the turn is stopped.
+text hang
+nosettle
+click agent send
+nosettle
+advance 100
+nosettle
+expect agent.state working
+nosettle
+expect-visible agent stop
+nosettle
+expect-hidden agent send
+click agent stop
+expect agent.state idle
+expect-hidden agent stop
+expect-visible agent send
+expect agent.following true
+click agent follow
+expect agent.following false
+quit

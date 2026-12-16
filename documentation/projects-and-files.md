@@ -35,9 +35,16 @@ these:
   saved and the new one's restored. If files have unsaved changes, Wye first asks: save all and
   open the folder, open it without saving, or cancel.
 - The recent folders are kept in `recent.json` in the configuration folder.
+- **One click in the file tree** opens a file as a preview tab, which the next file opened
+  that way replaces; clicking it again, or Enter, opens a tab to keep
+  ([display.md](display.md#panes-and-tabs)).
 - **The file finder** (Cmd+P) matches what you type against every file path of the project,
   letters in order but not necessarily together, and lists the best 500. Up and Down (or
-  Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes.
+  Ctrl+P and Ctrl+N) choose, Enter opens, Escape closes. Text pasted into its field loses the
+  blanks before and after it, so a path copied from a terminal with spaces around it is
+  found; blanks inside it stay. The same holds for the field of every list (the command
+  palette, the questions that ask for a name), not for the find bar or project search, where
+  a blank may be what you look for.
 - Paths in Save As and similar questions are relative to the project folder, or absolute.
 
 ### The file tree

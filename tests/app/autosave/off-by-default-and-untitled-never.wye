@@ -1,0 +1,10 @@
+# Without "autosave" nothing is written by itself.
+project basic
+open a.txt
+---
+text X
+advance 5000
+window-focus off
+expect dirty true
+expect file a.txt line one\nline two\nline three\n
+quit

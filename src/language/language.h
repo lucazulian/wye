@@ -184,6 +184,20 @@ typedef enum BracketResult {
 // The partner of the bracket character at offset, according to the syntax
 // tree: brackets inside strings and comments are not brackets.
 BracketResult syntax_bracket_pair(const Syntax *syn, u32 offset, u32 *open, u32 *close);
+
+// A bracket of the language and how deep it is nested: 0 for a pair that is inside no other.
+typedef struct SyntaxBracket {
+    u32 offset, depth;
+} SyntaxBracket;
+
+// The brackets ( ) [ ] { } of the language in [start, end), in the order of the text, with
+// their depth: how many brackets are open before them and not yet closed, counting only
+// those that are tokens of the nodes around them (a bracket pairs with one of its own node).
+// The two of a pair have the same depth. Brackets inside strings and comments are not
+// brackets, nor are those of a language injected into another. Returns how many were written,
+// at most cap; 0 without a tree. The tree may lag behind the text by an edit: check that the
+// byte at an offset is still a bracket before trusting it.
+u32 syntax_bracket_depths(const Syntax *syn, u32 start, u32 end, SyntaxBracket *out, u32 cap);
 // The smallest syntax node strictly larger than [start, end).
 bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u32 *node_end);
 void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);

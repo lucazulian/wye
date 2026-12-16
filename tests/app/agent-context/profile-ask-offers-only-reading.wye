@@ -1,0 +1,18 @@
+# The Ask profile offers Wye Agent only the tools that read; Minimal none; Write all of them.
+project lines
+model
+---
+expect agent.profile write
+action agent-profile
+text ask
+key enter
+expect agent.profile ask
+action agent-panel
+text which tools\n
+expect agent.last tools: list_files,read_file,search
+action agent-profile
+text minimal
+key enter
+text which tools\n
+expect agent.last tools: 
+quit

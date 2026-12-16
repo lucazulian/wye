@@ -1,4 +1,6 @@
 #include "test.h"
+#include "display/indent_guides.h"
+#include "display/minimap.h"
 
 #include "base/rng.h"
 #include "display/display_map.h"
@@ -279,4 +281,128 @@ TEST(display_follows_random_edits) {
     dmap_free(dm);
     buf_free(b);
     buf_free(peer);
+}
+
+// --- indent guides ---------------------------------------------------------------------------
+
+TEST(indent_guides_of_rows_with_text_reach_their_own_indentation) {
+    u32 indent[] = {0, 4, 8, 4, 0};
+    bool blank[] = {false, false, false, false, false};
+    u32 extent[5];
+    indent_guide_extents(indent, blank, 5, extent);
+    for (u32 i = 0; i < 5; i++) CHECK_EQ(extent[i], indent[i]);
+}
+
+TEST(indent_guides_go_through_blank_rows_as_far_as_the_less_indented_neighbour) {
+    //           text  blank  text  blank blank text  blank
+    u32 indent[] = {8, 0, 8, 2, 0, 4, 0};
+    bool blank[] = {false, true, false, true, true, false, true};
+    u32 extent[7];
+    indent_guide_extents(indent, blank, 7, extent);
+    CHECK_EQ(extent[0], 8);
+    CHECK_EQ(extent[1], 8); // between two rows at 8
+    CHECK_EQ(extent[2], 8);
+    CHECK_EQ(extent[3], 4); // between 8 above and 4 below: its own blanks do not count
+    CHECK_EQ(extent[4], 4);
+    CHECK_EQ(extent[5], 4);
+    CHECK_EQ(extent[6], 4); // nothing below: what is above
+}
+
+TEST(indent_guides_of_blank_rows_at_the_top_take_what_is_below) {
+    u32 indent[] = {0, 0, 6};
+    bool blank[] = {true, true, false};
+    u32 extent[3];
+    indent_guide_extents(indent, blank, 3, extent);
+    CHECK_EQ(extent[0], 6);
+    CHECK_EQ(extent[1], 6);
+    CHECK_EQ(extent[2], 6);
+    // Nothing but blank rows, and no rows at all.
+    u32 none[] = {3, 9};
+    bool all[] = {true, true};
+    indent_guide_extents(none, all, 2, extent);
+    CHECK_EQ(extent[0], 0);
+    CHECK_EQ(extent[1], 0);
+    extent[0] = 77;
+    indent_guide_extents(none, all, 0, extent);
+    CHECK_EQ(extent[0], 77);
+}
+
+TEST(indent_guides_are_counted_from_column_zero_every_step) {
+    CHECK_EQ(indent_guide_count(0, 4), 0);
+    CHECK_EQ(indent_guide_count(1, 4), 1);
+    CHECK_EQ(indent_guide_count(4, 4), 1);
+    CHECK_EQ(indent_guide_count(5, 4), 2);
+    CHECK_EQ(indent_guide_count(8, 4), 2);
+    CHECK_EQ(indent_guide_count(9, 4), 3);
+    CHECK_EQ(indent_guide_count(6, 2), 3);
+    CHECK_EQ(indent_guide_count(3, 1), 3);
+    CHECK_EQ(indent_guide_count(8, 0), 0);
+}
+
+// --- minimap ---------------------------------------------------------------------------------
+
+TEST(minimap_shows_every_row_of_a_text_that_fits) {
+    CHECK_EQ(minimap_first_row(0, 100, 0.5), 0);
+    CHECK_EQ(minimap_first_row(40, 100, 0), 0);
+    CHECK_EQ(minimap_first_row(40, 100, 1), 0);
+    CHECK_EQ(minimap_first_row(100, 100, 1), 0);
+}
+
+TEST(minimap_window_moves_with_the_scrolling) {
+    // 1000 rows, 200 lines in the strip: from row 0 at the top to row 800 at the bottom.
+    CHECK_EQ(minimap_first_row(1000, 200, 0), 0);
+    CHECK_EQ(minimap_first_row(1000, 200, 1), 800);
+    CHECK_EQ(minimap_first_row(1000, 200, 0.5), 400);
+    CHECK_EQ(minimap_first_row(1000, 200, 0.25), 200);
+    CHECK_EQ(minimap_first_row(101, 100, 0.49), 0);
+    CHECK_EQ(minimap_first_row(101, 100, 0.5), 1);
+    // Out of range, or no number at all: the nearer end.
+    CHECK_EQ(minimap_first_row(1000, 200, -3), 0);
+    CHECK_EQ(minimap_first_row(1000, 200, 7), 800);
+    CHECK_EQ(minimap_first_row(1000, 200, 0.0 / 0.0), 0);
+    CHECK_EQ(minimap_first_row(1000, 0, 1), 1000);
+}
+
+TEST(minimap_row_under_a_point) {
+    CHECK_EQ(minimap_row_at(0, 50, 0, 2), 0);
+    CHECK_EQ(minimap_row_at(0, 50, 1.9f, 2), 0);
+    CHECK_EQ(minimap_row_at(0, 50, 2, 2), 1);
+    CHECK_EQ(minimap_row_at(0, 50, 21, 2), 10);
+    CHECK_EQ(minimap_row_at(400, 1000, 21, 2), 410);
+    // Below the last line, above the first, and what makes no sense.
+    CHECK_EQ(minimap_row_at(0, 50, 5000, 2), 49);
+    CHECK_EQ(minimap_row_at(0, 50, 100, 2), 49);
+    CHECK_EQ(minimap_row_at(0, 50, 98, 2), 49);
+    CHECK_EQ(minimap_row_at(0, 50, 97.9f, 2), 48);
+    CHECK_EQ(minimap_row_at(7, 50, -4, 2), 7);
+    CHECK_EQ(minimap_row_at(7, 50, 10, 0), 7);
+    CHECK_EQ(minimap_row_at(7, 50, 10, -1), 7);
+    CHECK_EQ(minimap_row_at(90, 50, 10, 2), 49);
+    CHECK_EQ(minimap_row_at(0, 0, 10, 2), 0);
+    // A first row at or past the end of the text is the last row, wherever the point is.
+    CHECK_EQ(minimap_row_at(50, 50, 0, 2), 49);
+    CHECK_EQ(minimap_row_at(90, 50, -1, 2), 49);
+    CHECK_EQ(minimap_row_at(50, 50, 10, 2), 49);
+    // Lines thinner than a pixel, and a point less than a pixel down.
+    CHECK_EQ(minimap_row_at(0, 50, 1, 0.5f), 2);
+    CHECK_EQ(minimap_row_at(0, 50, 0.5f, 0.25f), 2);
+    CHECK_EQ(minimap_row_at(0, 50, 0.0f / 0.0f, 2), 0);
+}
+
+TEST(minimap_click_puts_the_row_in_the_middle) {
+    // 30 rows on screen of 1000: row 500 in the middle means 485 at the top.
+    CHECK_EQ(minimap_top_for(500, 30, 1000), 485);
+    CHECK_EQ(minimap_top_for(15, 30, 1000), 0);
+    CHECK_EQ(minimap_top_for(16, 30, 1000), 1);
+    CHECK_EQ(minimap_top_for(3, 30, 1000), 0);
+    CHECK_EQ(minimap_top_for(12, 30, 1000), 0);
+    CHECK_EQ(minimap_top_for(14, 30, 1000), 0);
+    CHECK_EQ(minimap_top_for(999, 30, 1000), 970);
+    CHECK_EQ(minimap_top_for(985, 30, 1000), 970);
+    CHECK_EQ(minimap_top_for(984, 30, 1000), 969);
+    // A text shorter than the screen does not scroll.
+    CHECK_EQ(minimap_top_for(10, 30, 20), 0);
+    CHECK_EQ(minimap_top_for(10, 30, 30), 0);
+    CHECK_EQ(minimap_top_for(0, 0, 10), 0);
+    CHECK_EQ(minimap_top_for(4, 1, 10), 4);
 }

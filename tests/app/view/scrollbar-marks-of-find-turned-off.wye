@@ -1,0 +1,17 @@
+# "scrollbar": { "search_results": false }: the matches of the find bar are not marked.
+project lines
+window 900 420
+settings {"show_sidebar": false, "scrollbar": {"search_results": false}}
+open a.txt
+---
+key cmd-a
+key cmd-c
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-f
+text line 01
+expect find.count 4
+expect scrollbar.marks
+quit

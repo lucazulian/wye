@@ -179,6 +179,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Format Selection | `format-selection` |  |
 | Code Actions… | `code-actions` | `cmd-.` |
 | Code Lens… | `code-lens` |  |
+| Inline Assist… | `inline-assist` | `ctrl-enter` |
+| Expand Emmet Abbreviation | `emmet-expand` |  |
 | Spelling > Spelling Suggestions… | `spell-suggest` | `cmd-shift-;` |
 | Spelling > Add to Dictionary | `spell-add-word` |  |
 | Spelling > Add to Project Dictionary | `spell-add-word-to-project` |  |
@@ -298,6 +300,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Go to Matching Bracket | `jump-to-bracket` | `cmd-m` |
 | Next Tab | `next-tab` | `cmd-shift-]` |
 | Previous Tab | `previous-tab` | `cmd-shift-[` |
+| Switch Tab… | `tab-switcher` | `ctrl-tab` |
 
 ### Git
 
@@ -432,9 +435,17 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Take Thread's Work… | `agent-take-work` |  |
 | Permission Mode… | `agent-permission-mode` |  |
 | Plan Mode On/Off | `agent-toggle-plan-mode` | `shift-tab` (in the message box) |
+| Follow Agent On/Off | `agent-follow` |  |
 | Undo Agent Change | `agent-undo-change` |  |
+| Restore Checkpoint | `agent-restore-checkpoint` |  |
+| Profile… | `agent-profile` |  |
 | Let Agents Run Commands Here… | `agent-trust-folder` |  |
 | Sign In to Agent… | `agent-sign-in` |  |
+| Mention… | `agent-mention` | `@` (in the message box) |
+| Slash Command… | `agent-slash-command` | `/` (first in the message box) |
+| Rules Library… | `agent-rules-library` |  |
+| New Rule… | `agent-new-rule` |  |
+| Default Rule On/Off | `agent-toggle-default-rule` |  |
 | Talk About Review | `review-agent` |  |
 | Ask for a Review | `review-agent-review` |  |
 | Explain the Change | `review-agent-explain` |  |
@@ -533,7 +544,7 @@ commands are about what was clicked.
 
 | Where you click | The menu holds |
 | --- | --- |
-| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
+| A text file | Open File at This Line, Go to Definition, Go to Type Definition, Go to Implementation, Find All References, Show Callers, Show Supertypes; Rename Symbol…, Format Document, Format Selection, Code Actions…, Code Lens…, Inline Assist…; Show Change, Stage Change, Stage Selected Lines, Revert Change; Toggle Breakpoint, Run to Cursor, Run This Line's Test or Program, Debug This Line's Test or Program; Add to Agent Thread; Toggle Comment, Select All Occurrences, UPPERCASE, lowercase; Cut, Copy, Paste; Preview, Copy Path, Reveal in Finder (Reveal in File Manager outside macOS), Open in Terminal, Reveal in File Tree |
 | A misspelled word in a text file | Spelling Suggestions…, Add to Dictionary, Add to Project Dictionary, then the menu of a text file |
 | A merge conflict in a text file | Use Ours, Use Theirs, Use Both, Use Base, Resolve Conflict with Agent, then the menu of a text file |
 | The Git Log | Show Commit, Cherry-Pick Commit, Copy Commit Hash, Compare Selected Commits, Search Log…, Rebase Interactively from Here, then the menu of a text file |
@@ -548,7 +559,7 @@ commands are about what was clicked.
 | A Compose project's box | Up, Restart, Pull, Down…; Open Compose File, Fit Project, Reset Layout |
 | The Containers canvas | Fit, Zoom In, Zoom Out, Lock Layout, Reset Layout; Choose Projects…, Refresh |
 | The Statistics tab | Refresh, Include Ignored Files, Up One Folder |
-| A terminal, or a terminal's tab | Copy, Paste, Find, Clear; New Terminal, Rename…, Close |
+| A terminal, or a terminal's tab | Copy, Paste, Find, Clear, Inline Assist…; New Terminal, Rename…, Close |
 | A Markdown preview | Edit Markdown; Copy, Select All; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
@@ -585,21 +596,29 @@ is where the action is in the menu bar, when it is there.
 | `agent-choose-model` |  |  | Chooses the agent's model |
 | `agent-close-thread` |  | Agent > Close Thread | Closes the current agent thread; it is kept and can be opened again |
 | `agent-copy` | `cmd-c` |  | Copies the selected text of the agent's conversation, or of its message box |
+| `agent-copy-code` |  |  | Copies the code of a block of the agent's conversation: the one the context menu was opened on, else the last of the agent's last answer |
 | `agent-copy-message` |  |  | Copies one message of the agent's conversation, or its last answer |
 | `agent-copy-thread` |  |  | Copies the whole agent thread as Markdown |
 | `agent-delete-thread` |  | Agent > Delete Thread… | Deletes the current agent thread, after asking |
 | `agent-edit-cancel` | `escape` |  | Stops editing a message sent to the agent; otherwise does what `cancel` does |
 | `agent-edit-message` |  |  | Puts a message sent to the agent back into its field, to send it again in its place |
+| `agent-follow` |  | Agent > Follow Agent On/Off | Turns following the agent on or off: the editors go to the files the thread shown reads and writes, until you do something in them |
+| `agent-mention` | `@` (in the message box) | Agent > Mention… | Lists files, symbols, threads and rules to add to the next message; an address typed there is fetched |
+| `agent-mention-rule` |  |  | The mentions list, at its Rules tab |
+| `agent-mention-symbol` |  |  | The mentions list, at its Symbols tab |
+| `agent-mention-thread` |  |  | The mentions list, at its Threads tab |
+| `agent-new-rule` |  | Agent > New Rule… | Makes a rule of your rules library (asks its name) and opens it |
 | `agent-new-thread` |  | Agent > New Thread | Starts a new agent thread |
 | `agent-new-worktree-thread` |  | Agent > New Thread in Worktree… | Starts an agent thread in a git worktree of its own (asks its name) |
 | `agent-next-attention` | `alt-cmd-a` | Agent > Next Thread Needing You | Shows the next agent thread that asks, failed or finished |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
+| `agent-open-attachment` |  |  | Goes to the file the last attachment of the agent's next message is of, its lines selected |
 | `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
-| `agent-open-attachment` |  |  | Goes to the file the last attachment of the agent's next message is of, its lines selected |
 | `agent-paste-as-text` |  |  | Pastes the clipboard in the agent's message field as text, also when it is lines copied from a file |
 | `agent-permission-mode` |  | Agent > Permission Mode… | Chooses whether the thread's commands are asked, run confined, or not run (plan mode) |
+| `agent-profile` |  | Agent > Profile… | Chooses the profile of Wye Agent, the tools it is offered, for this run |
 | `agent-queue-clear` |  |  | Throws away every queued message of the agent thread |
 | `agent-queue-edit` |  |  | Puts the last queued message back into the agent's field |
 | `agent-queue-remove` |  |  | Takes the last queued message out of the agent's queue |
@@ -608,13 +627,17 @@ is where the action is in the menu bar, when it is there.
 | `agent-reject-change` | `alt-cmd-n` |  | Rejects the agent's proposed change at the cursor |
 | `agent-remove-attachment` |  |  | Removes the last attachment from the next message to the agent |
 | `agent-rename-thread` |  |  | Renames the current agent thread |
+| `agent-restore-checkpoint` |  | Agent > Restore Checkpoint | Puts the files the agent changed back as they were before a message of yours (the one the panel's menu was opened on, else the last) |
 | `agent-review-changes` |  |  | Opens the agent's proposed changes for review |
 | `agent-review-worktree` |  | Agent > Review Thread's Branch | Commits what the thread left in its worktree and reviews its branch since its base, in this window |
+| `agent-rules-library` |  | Agent > Rules Library… | Lists your rules to edit one, or makes one of the name typed |
 | `agent-send` | `enter` |  | Sends the message to the agent, or queues it while the agent works |
 | `agent-sign-in` |  | Agent > Sign In to Agent… | Asks how to sign in to the external agent in use, with the ways it offers |
+| `agent-slash-command` | `/` (first in the message box) | Agent > Slash Command… | Lists the slash commands that add something to the next message |
 | `agent-stop` | `ctrl-c` |  | Stops the agent |
 | `agent-take-work` |  | Agent > Take Thread's Work… | Commits what the thread left in its worktree, then merges or squashes its branch into the project's, or pushes it and opens a pull request |
 | `agent-threads` |  | Agent > Threads… | Lists the open and closed agent threads; opens the one chosen |
+| `agent-toggle-default-rule` |  | Agent > Default Rule On/Off | Makes the rule in front a default rule, sent with every message, or not |
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
 | `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
@@ -638,26 +661,26 @@ is where the action is in the menu bar, when it is there.
 | `collab-share-project` |  | File > Share Project… | Shares the project through the relay |
 | `collab-toggle-read-only` |  |  | Lets guests edit, or not |
 | `command-palette` | `cmd-shift-p` | Go > Command Palette… | Opens the command palette |
+| `compare-copy-patch` |  | File > Compare > Copy as Patch | Puts the changes on the clipboard as a unified diff |
+| `compare-files` |  | File > Compare > Compare Files… | Asks for two files and compares them (see [Compare](compare.md)) |
+| `compare-next-change` | `f7` (in a comparison) | File > Compare > Next Change | Goes to the next change of a comparison |
+| `compare-open-file` | `alt-enter` (in a comparison) | File > Compare > Open File | Opens the new side's file in an editor tab |
+| `compare-previous-change` | `shift-f7` (in a comparison) | File > Compare > Previous Change | Goes to the previous change |
+| `compare-select` |  | File > Compare > Select for Compare | Remembers the active file, or the file selected in the tree, for Compare with Selected |
+| `compare-selected-files` |  |  | Compares the two files selected in the file tree (its menu) |
+| `compare-show-all` |  | File > Compare > Show All Lines | Shows every line, or folds the unchanged ones again |
+| `compare-swap` |  | File > Compare > Swap Sides | Swaps the old and the new side |
+| `compare-toggle-layout` |  | File > Compare > Split or Unified | Switches a comparison between unified and split |
+| `compare-toggle-whitespace` |  | File > Compare > Ignore Whitespace | Compares with blanks ignored, or not |
+| `compare-with-clipboard` |  | File > Compare > Compare with Clipboard | Compares the text on the clipboard with the active file |
+| `compare-with-file` |  | File > Compare > Compare Active File with… | Asks for a file and compares it with the active file |
+| `compare-with-saved` |  | File > Compare > Compare with Saved | Compares the active file with its version on disk |
+| `compare-with-selected` |  | File > Compare > Compare with Selected | Compares the remembered file with the active file, or the file selected in the tree |
 | `complete` | `ctrl-space` |  | Asks for completions at the cursor |
 | `completion-accept` | `tab` |  | Accepts the selected completion |
 | `completion-confirm` | `enter` |  | Accepts the selected completion; a new line when the word is already complete |
 | `completion-next` | `down`, `ctrl-n` |  | Selects the next completion |
 | `completion-previous` | `up`, `ctrl-p` |  | Selects the previous completion |
-| `compare-files` |  | File > Compare > Compare Files… | Asks for two files and compares them (see [Compare](compare.md)) |
-| `compare-with-file` |  | File > Compare > Compare Active File with… | Asks for a file and compares it with the active file |
-| `compare-with-saved` |  | File > Compare > Compare with Saved | Compares the active file with its version on disk |
-| `compare-with-clipboard` |  | File > Compare > Compare with Clipboard | Compares the text on the clipboard with the active file |
-| `compare-select` |  | File > Compare > Select for Compare | Remembers the active file, or the file selected in the tree, for Compare with Selected |
-| `compare-with-selected` |  | File > Compare > Compare with Selected | Compares the remembered file with the active file, or the file selected in the tree |
-| `compare-selected-files` |  |  | Compares the two files selected in the file tree (its menu) |
-| `compare-next-change` | `f7` (in a comparison) | File > Compare > Next Change | Goes to the next change of a comparison |
-| `compare-previous-change` | `shift-f7` (in a comparison) | File > Compare > Previous Change | Goes to the previous change |
-| `compare-toggle-layout` |  | File > Compare > Split or Unified | Switches a comparison between unified and split |
-| `compare-toggle-whitespace` |  | File > Compare > Ignore Whitespace | Compares with blanks ignored, or not |
-| `compare-swap` |  | File > Compare > Swap Sides | Swaps the old and the new side |
-| `compare-show-all` |  | File > Compare > Show All Lines | Shows every line, or folds the unchanged ones again |
-| `compare-copy-patch` |  | File > Compare > Copy as Patch | Puts the changes on the clipboard as a unified diff |
-| `compare-open-file` | `alt-enter` (in a comparison) | File > Compare > Open File | Opens the new side's file in an editor tab |
 | `compose-down` |  | Containers > Compose Down… | Takes the chosen Compose project down, after asking (never its volumes or images) |
 | `compose-pull` |  | Containers > Compose Pull | Pulls the images of the chosen Compose project |
 | `compose-restart` |  | Containers > Compose Restart | Restarts the chosen Compose project |
@@ -778,6 +801,8 @@ is where the action is in the menu bar, when it is there.
 | `duplicate-line-down` | `alt-shift-down` | Edit > Lines > Duplicate Line Down | Duplicates the line below |
 | `duplicate-line-up` | `alt-shift-up` | Edit > Lines > Duplicate Line Up | Duplicates the line above |
 | `edit-tasks` |  | Run > Edit Project Tasks | Opens the project's `.wye/tasks.json` |
+| `emmet-expand` |  | Edit > Expand Emmet Abbreviation | Expands the Emmet abbreviation before the cursor (HTML, JSX, stylesheets) |
+| `emmet-expand-or-tab` | `tab` (context `emmet`) |  | The same, when Tab is to expand an abbreviation that is plainly one |
 | `expand-excerpt` | `shift-enter` |  | Shows more lines around the excerpt |
 | `extension-next` | `down` |  | Selects the next extension |
 | `extension-previous` | `up` |  | Selects the previous extension |
@@ -909,6 +934,8 @@ is where the action is in the menu bar, when it is there.
 | `image-zoom-in` | `cmd-=`, `cmd-shift-=` |  | Zooms in on the image, PDF or circuit board |
 | `image-zoom-out` | `cmd--` |  | Zooms out of the image, PDF or circuit board |
 | `indent` | `tab` |  | Indents (Tab) |
+| `inline-assist` | `ctrl-enter` | Edit > Inline Assist… | Rewrites the selection as you describe it, or writes a command in a terminal |
+| `inline-assist-cancel` |  |  | Stops the inline assistant's request under way |
 | `insert-line-above` | `cmd-shift-enter` | Edit > Lines > Insert Line Above | Inserts a line above |
 | `insert-line-below` | `cmd-enter` | Edit > Lines > Insert Line Below | Inserts a line below |
 | `install-extension` |  | Wye > Extensions > Install Extension from Folder… | Installs an extension from a folder (asks which) |
@@ -947,7 +974,7 @@ is where the action is in the menu bar, when it is there.
 | `new-window` | `cmd-shift-n` | File > New Window | Opens a new Wye window (a new process) |
 | `newline` | `shift-enter`, `enter` |  | Inserts a line break |
 | `next-problem` | `f8` | Go > Next Problem | Goes to the next diagnostic |
-| `next-tab` | `cmd-shift-]`, `ctrl-tab` | Go > Next Tab | Switches to the next tab |
+| `next-tab` | `cmd-shift-]` | Go > Next Tab | Switches to the next tab |
 | `open-default-keymap` |  | Wye > Settings > Open Default Keymap | Shows the built-in key bindings, read-only |
 | `open-default-settings` |  | Wye > Settings > Open Default Settings | Shows every setting with its default value, read-only |
 | `open-excerpt` | `alt-enter` |  | Opens the file of the excerpt at this line |
@@ -1001,7 +1028,7 @@ is where the action is in the menu bar, when it is there.
 | `preview-top` | `cmd-up`, `home` |  | Goes to the top of the preview or PDF |
 | `preview-up` | `up` |  | Scrolls the preview or PDF up |
 | `previous-problem` | `shift-f8` | Go > Previous Problem | Goes to the previous diagnostic |
-| `previous-tab` | `cmd-shift-[`, `ctrl-shift-tab` | Go > Previous Tab | Switches to the previous tab |
+| `previous-tab` | `cmd-shift-[` | Go > Previous Tab | Switches to the previous tab |
 | `problems` | `cmd-shift-m` | View > Problems | Lists the diagnostics of the project |
 | `project-find-next-field` | `tab`, `down` |  | Moves to the next field of Find in Project |
 | `project-find-previous-field` | `shift-tab`, `up` |  | Moves to the previous field of Find in Project |
@@ -1033,14 +1060,14 @@ is where the action is in the menu bar, when it is there.
 | `reveal-in-file-manager` |  |  | Shows the file in Finder or the file manager |
 | `reveal-in-file-tree` |  |  | Selects the file in the file tree |
 | `reverse-lines` |  | Edit > Lines > Reverse Lines | Reverses the order of the selected lines |
-| `review-choose-base` |  | Git > Compare with Another Branch… | Changes what the review compares with, keeping the branch |
-| `review-choose-branch` |  | Git > Review Another Branch… | Changes the branch reviewed, keeping what it is compared with |
 | `review-accept-proposal` |  | review context menu: Accept Proposal | Makes the agent's proposal the cursor is on a comment |
 | `review-agent` |  | Git > Talk with Agent About Review, Agent > Talk About Review | Opens the agent's thread about the review open, made when there is none |
 | `review-agent-explain` |  | Git > Ask Agent to Explain the Change, Agent > Explain the Change | Asks the agent to explain the change, file by file |
 | `review-agent-review` |  | Git > Ask Agent for a Review, Agent > Ask for a Review | Asks the agent for a review: comments proposed on their lines and a summary |
 | `review-agent-review-selection` |  | review context menu: Review with Agent | Asks the agent to review the lines selected in the review, a file, or the whole change |
 | `review-ask` | `alt-cmd-q` | review context menu: Ask Agent About This | Attaches the lines selected in the review to the agent's next message |
+| `review-choose-base` |  | Git > Compare with Another Branch… | Changes what the review compares with, keeping the branch |
+| `review-choose-branch` |  | Git > Review Another Branch… | Changes the branch reviewed, keeping what it is compared with |
 | `review-collapse-all` |  |  | Folds every file of the review |
 | `review-comment` | `alt-cmd-m` |  | Comments on the selected lines |
 | `review-comment-cancel` | `escape` |  | Drops the comment being written |
@@ -1050,14 +1077,13 @@ is where the action is in the menu bar, when it is there.
 | `review-comment-save` | `cmd-enter` |  | Saves the comment being written |
 | `review-compare` |  | Git > Compare Branches | Reviews one branch against another (asks for both) |
 | `review-copy-path` |  |  | Copies the path of the file under the cursor |
+| `review-diff` |  |  | Shows the review as a diff |
 | `review-discuss-proposal` |  | review context menu: Discuss Proposal | Attaches the agent's proposal the cursor is on to the next message |
 | `review-dismiss-proposal` |  | review context menu: Dismiss Proposal | Takes away the agent's proposal the cursor is on |
-| `review-diff` |  |  | Shows the review as a diff |
 | `review-expand-all` |  |  | Unfolds every file of the review |
 | `review-explain` | `alt-cmd-e` | review context menu: Explain with Agent | Asks the agent to explain the lines selected in the review, a file, or the whole change |
 | `review-export-comments` |  | Git > Export Review Comments | Exports the review's comments |
 | `review-file-history` |  |  | Shows the history of the file under the cursor |
-| `review-preview-file` |  |  | Shows the file under the cursor rendered (Markdown, a picture, an SVG, a PDF), on the side the cursor is on |
 | `review-filter-all` |  | Git > Review: All Changes | Shows every change of the review |
 | `review-filter-reviewed` |  | Git > Review: Reviewed Changes | Shows the changes marked as reviewed |
 | `review-filter-unreviewed` |  | Git > Review: Unreviewed Changes | Shows the changes not reviewed yet |
@@ -1076,25 +1102,26 @@ is where the action is in the menu bar, when it is there.
 | `review-next-unreviewed` |  | Git > Next Unreviewed File | Goes to the next file not yet marked reviewed |
 | `review-open` |  | Git > Review Against… | Reviews the changes against a base (asks which) |
 | `review-open-file` | `alt-enter` |  | Opens the file under the cursor |
+| `review-preview-file` |  |  | Shows the file under the cursor rendered (Markdown, a picture, an SVG, a PDF), on the side the cursor is on |
 | `review-previous-change` | `shift-f7` |  | Goes to the previous change of the review |
 | `review-previous-file` | `alt-up` |  | Goes to the previous file of the review |
 | `review-previous-step` |  |  | Goes to the previous step of the guide |
 | `review-refresh` |  |  | Reloads the review |
 | `review-regenerate-guide` |  |  | Writes the guide again |
 | `review-revert-file` |  |  | Discards the changes of the file under the cursor (asks first) |
-| `review-send-comments` |  | Git > Send Review Comments to Agent | Sends the review's comments to the agent |
-| `review-show-hidden` |  |  | Shows the unchanged lines or the resolved comments folded where the cursor is |
-| `review-stage-file` |  |  | Stages the file under the cursor |
-| `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
-| `review-toggle-files` |  |  | Shows or hides the list of files |
 | `review-section-changes` |  | Git > Review: Changes | Shows the changes of the review |
 | `review-section-commits` |  | Git > Review: Commits | Lists the commits of the review; Enter shows one alone |
 | `review-section-discussion` |  | Git > Review: Discussion | Lists the comments of the review, open or resolved |
+| `review-send-comments` |  | Git > Send Review Comments to Agent | Sends the review's comments to the agent |
+| `review-show-hidden` |  |  | Shows the unchanged lines or the resolved comments folded where the cursor is |
+| `review-stage-file` |  |  | Stages the file under the cursor |
 | `review-toggle-change-reviewed` |  |  | Marks the change the cursor is in reviewed, or not |
+| `review-toggle-file` |  |  | Folds or unfolds the file under the cursor |
+| `review-toggle-files` |  |  | Shows or hides the list of files |
 | `review-toggle-layout` |  | Git > Review Side by Side | Switches between the unified and the split layout |
-| `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `review-toggle-reviewed` | `space` |  | Marks the file reviewed, or not |
 | `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
+| `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |
 | `run-last-task` | `alt-cmd-r` | Run > Run Last Task Again | Runs the last task again |
 | `save` | `cmd-s` | File > Save | Saves the file |
@@ -1147,6 +1174,8 @@ is where the action is in the menu bar, when it is there.
 | `statistics-toggle-ignored` |  |  | Counts what `.gitignore` hides too in the Statistics tab, or leaves it out again |
 | `statistics-top` | `home` |  | Scrolls the Statistics tab to its top |
 | `statistics-up` | `backspace`, `cmd-up` |  | Counts the folder above the Statistics tab's folder |
+| `tab-switcher` | `ctrl-tab` | Go > Switch Tab… | Lists the tabs by when they were last used, the one before chosen; letting Ctrl go opens it |
+| `tab-switcher-previous` | `ctrl-shift-tab` |  | The same, starting from the tab used longest ago |
 | `telemetry-clear` |  | The telemetry panel's Clear button | Forgets every series and event of this session |
 | `telemetry-export` |  | The telemetry panel's Export button | Writes everything measured to a JSON file and opens it |
 | `telemetry-reports` |  |  | Opens the telemetry panel on its Reports page |
@@ -1163,16 +1192,16 @@ is where the action is in the menu bar, when it is there.
 | `toggle-block-comment` | `alt-cmd-/` | Edit > Toggle Block Comment | Comments or uncomments the selection as a block |
 | `toggle-comment` | `cmd-/` | Edit > Toggle Comment | Comments or uncomments the lines |
 | `toggle-extension` |  | Wye > Extensions > Turn Extension Off or On | Turns the selected extension off, or on again |
+| `toggle-file-sizes` |  | View > File Sizes in the Tree; the tree's context menu > Show or Hide File Sizes | Shows or hides, beside each entry of the file tree, its size on disk |
 | `toggle-file-tree` |  |  | Shows or hides the file tree (status bar button) |
 | `toggle-fold` | `alt-cmd-[` | View > Toggle Fold | Folds or unfolds the block at the cursor |
 | `toggle-git-panel` |  |  | Shows or hides the Git panel (status bar button) |
 | `toggle-inlay-hints` |  | View > Toggle Inlay Hints | Shows or hides inlay hints |
 | `toggle-inline-completions` |  |  | Turns inline completions on or off |
 | `toggle-keystrokes` | `ctrl-alt-cmd-k` | View > Toggle Keystrokes | Shows or hides the keys being pressed |
-| `toggle-shortcut-hints` | `ctrl-cmd-/` | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-performance` |  | View > Performance | Shows or hides the performance panel |
+| `toggle-shortcut-hints` | `ctrl-cmd-/` | View > Shortcut Hints | Shows or hides the key of each button beside it |
 | `toggle-sidebar` | `cmd-b` | View > Toggle Sidebar | Shows or hides the file tree panel |
-| `toggle-file-sizes` |  | View > File Sizes in the Tree; the tree's context menu > Show or Hide File Sizes | Shows or hides, beside each entry of the file tree, its size on disk |
 | `toggle-spell-check` |  | Edit > Spelling > Check Spelling | Turns spell checking on or off for this run |
 | `toggle-telemetry` |  | View > Telemetry | Shows or hides the telemetry panel |
 | `toggle-terminal` | `` ctrl-` `` | View > Terminal Panel | Shows or hides the terminal panel |

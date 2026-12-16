@@ -1,0 +1,20 @@
+# Go > Switch Tab lists the tabs by when they were used; with no Ctrl held, Enter opens one and
+# typing filters the list.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+menu Go > Switch Tab…
+expect focus picker
+release
+expect focus picker
+expect picker.items 2
+expect picker.item 1 b.txt
+expect picker.item 2 a.txt
+expect picker.selected 2
+text a.t
+key enter
+expect tab a.txt
+quit

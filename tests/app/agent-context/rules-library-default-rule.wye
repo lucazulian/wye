@@ -1,0 +1,21 @@
+# A rule made in the rules library and marked default goes with every message to Wye Agent; the
+# panel counts it.
+project lines
+model
+---
+action agent-new-rule
+text style
+key enter
+expect tab style.md
+expect agent.own-rules 0
+action agent-toggle-default-rule
+key cmd-s
+expect agent.own-rules 1
+action agent-panel
+text show my rules\n
+expect agent.last my rules: style
+action agent-rules-library
+expect picker.items 1
+expect picker.item 1 style
+key escape
+quit

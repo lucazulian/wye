@@ -106,6 +106,7 @@ u32 tools_offered(const ToolEnv *env, AiTool *out, u32 cap) {
         if (str_eq(name, S("run_command")) && !env->commands) continue;
         if (str_eq(name, S("delete_file")) && !env->propose_delete) continue;
         if (str_eq(name, S("rename_file")) && !env->propose_rename) continue;
+        if (env->tools_off >> i & 1) continue;
         out[n++] = k_tools[i];
     }
     return n;
@@ -358,6 +359,8 @@ static void read_file(ToolRun *run, const JsonValue *input, const char *abs) {
     }
     i64 first = json_int(json_get(input, "first_line"), 1);
     i64 count = json_int(json_get(input, "line_count"), 0);
+    if (run->env->visit)
+        run->env->visit(run->env->user, abs, (u32)CLAMP(first, 1, (i64)UINT32_MAX));
     bool ranged = json_get(input, "first_line") || json_get(input, "line_count");
     if (ranged) {
         usize start = 0, lines = 1;

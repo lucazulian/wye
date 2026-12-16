@@ -102,7 +102,7 @@ the lines it keeps (Use Both is neutral) and lights up under the pointer:
 | Use env/prod (the label after `>>>>>>>`, else Theirs) | `conflict-use-theirs` | Keeps their lines |
 | Use Both | `conflict-use-both` | Keeps our lines, then theirs |
 | Use Base | `conflict-use-base` | Keeps the common ancestor's lines; only for a region that has them |
-| Resolve with Agent | `conflict-resolve-with-agent` | Opens a new thread of the agent, asked to resolve this region by editing the file |
+| Resolve with Agent | `conflict-resolve-with-agent` | Opens a new thread of the agent, asked to resolve this region by editing the file. What it writes is marked in the file, and it can be followed ([ai-agent.md](ai-agent.md#following-the-agent)) |
 
 Each choice replaces the whole region, markers included, in one edit: Cmd+Z brings the region
 back. The same actions act on the region the cursor is in, from the Git menu and from the

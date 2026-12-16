@@ -33,6 +33,12 @@
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 //   hints.c        shortcut hints: the key of each button, over it
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
+//   autosave.c     saving files by themselves ("autosave"), and the rules of .editorconfig files
+//   tab_switcher.c Ctrl+Tab: the tabs in the order they were last used
+//   assistant.c    the inline assistant: a selection rewritten, a terminal command written
+//   tags.c         HTML, XML and JSX tags closed and renamed in pairs as they are typed; Emmet
+//   agent_context.c  @-mentions and slash commands in the agent's message box, the rules
+//                  library, agent profiles, checkpoints
 //   database.c     data sources: the Database panel, connections, passwords, the catalog
 //   grid.c         tables and query results as a grid, in panes and in the dock
 //   plan_view.c    a query plan as a tree, with its baseline, in a grid's tab
@@ -74,6 +80,7 @@
 #include "workspace/config.h"
 #include "workspace/conflict.h"
 #include "workspace/disk_usage.h"
+#include "workspace/editorconfig.h"
 #include "workspace/git.h"
 #include "workspace/rebase.h"
 #include "workspace/review.h"
@@ -113,6 +120,13 @@ typedef struct Look {
     bool git_gutter;
     bool blame_gutter;            // who last changed each line, in a column after the line numbers
     bool scrollbar_git_diff;      // marks of the changed lines on the scroll bar
+    u8 scrollbar_diagnostics;     // ScrollbarDiagnostics: marks of the diagnostics there
+    bool scrollbar_search_results; // marks of the find bar's matches there
+    bool indent_guides;            // a line at each level of indentation
+    bool colorize_brackets;        // brackets colored by depth
+    bool inline_diagnostics;       // a line's first diagnostic written after its text
+    bool color_swatches;           // a square of its color before a color in a stylesheet
+    bool minimap;                  // the whole file in small beside the scroll bar
     u32 vertical_scroll_margin;   // lines
     u32 horizontal_scroll_margin; // columns
     u8 scroll_beyond_last_line;   // ScrollBeyond
@@ -216,6 +230,11 @@ typedef struct EditorView {
     const Editor *wide_ed;
     u32 wide_tab, wide_cols;
     u64 seen_revision;
+    // The squares of color of a stylesheet (color swatches): whether this view has them,
+    // and the text edits they account for.
+    bool swatches;
+    u32 swatch_count;
+    usize swatch_edits;
     u64 blink_epoch_ns;
     bool plain;     // no line numbers: the commit message
     char note[200]; // shown after the line note_row: who wrote it
@@ -238,11 +257,12 @@ typedef struct EditorView {
     // Where the pointer is, set before each frame: the button under it is drawn lit.
     f32 pointer_x, pointer_y;
     u32 tab_width;
+    u32 ec_guide;  // a wrap guide at this column, from an .editorconfig's max_line_length; 0: none
     u32 path_skip; // length of the project's path, left out of excerpt headers
     bool wrap;
     bool focused;
     f32 scrollbar_alpha;   // 1 drawn, 0 hidden, between while fading (app_scrollbar_alpha)
-    int drag;              // 0 none, 1 by character, 2 by word, 3 by line, 4 by column
+    int drag; // 0 none, 1 by character, 2 by word, 3 by line, 4 by column, 5 in the minimap
     DisplayPoint col_tail; // where an Alt-drag column selection started
     f32 drag_x, drag_y;
     char composing[256]; // text being composed by an input method
@@ -250,6 +270,11 @@ typedef struct EditorView {
     RectF area;
     f32 gutter_w, text_x, cell_w, line_h;
     f32 blame_w; // the part of gutter_w that is the blame column; 0 without one
+    // The minimap ("minimap": { "show": "always" }): where it is (no width: there is none),
+    // the first row it showed in the last frame and the height of one of its lines.
+    RectF minimap;
+    u32 minimap_first;
+    f32 minimap_line;
     f32 cursor_x, cursor_y;
 } EditorView;
 
@@ -429,10 +454,23 @@ struct OpenDoc {
     struct Review *review; // this is the tab of a review (review.c)
     // This is the tab of a comparison, or its split's left column (compare.c).
     struct Compare *compare;
+    // What an agent last wrote in this text (agent.c): the lines from agent_from to agent_to,
+    // tinted for agent_fade_ns from agent_ns on, and marked in the gutter until the change
+    // is accepted or rejected.
+    bool agent_mark;
+    Anchor agent_from, agent_to;
+    u64 agent_ns, agent_fade_ns;
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
     Outline outline;
     Arena *outline_arena;
     u64 outline_gen;
+    // autosave.c: the text edits seen, and when the file is due to be saved after them.
+    usize autosave_edits;
+    u64 autosave_due_ns;
+    // The rules of the .editorconfig files above the file (editorconfig_rules), and what they
+    // were read for: 0 when not yet.
+    EditorConfig ec;
+    u64 ec_key;
 };
 
 typedef enum TabKind {
@@ -482,7 +520,11 @@ typedef struct Tab {
     u32 load_line, load_offset;
     f64 load_scroll;
     bool pinned;             // kept at the left, not closed by Close Others and Close All
+    // A preview ("preview_tabs"): opened by one click in the file tree, its name in italics,
+    // and replaced by the next file opened that way until it is edited, clicked twice or pinned.
+    bool preview;
     struct MergeView *merge; // the two sides of a file in conflict, beside it; NULL for none
+    u64 used;                // App.tab_use_count when it was last the active tab
 } Tab;
 
 typedef Array(Tab *) Tabs;
@@ -566,6 +608,7 @@ typedef struct SideDock {
     RectF tabs[SIDE_COUNT];
     SidePanel tab_panel[SIDE_COUNT]; // where each tab of the header leads
     u32 tab_count;
+    int tab_hovered; // the icon of its header under the pointer; -1 (or 0) for none
 } SideDock;
 
 typedef struct FindBar {
@@ -607,6 +650,13 @@ typedef struct GitScrollMark {
     bool staged;
     f32 top, height;
 } GitScrollMark;
+
+// A diagnostic or a match of the find bar on an editor's scroll bar: where it is, as a
+// fraction of the track. kind: an LspSeverity, or 0 for a match.
+typedef struct ScrollMark {
+    u8 kind;
+    f32 top;
+} ScrollMark;
 
 typedef struct ModelCall ModelCall; // ai/provider.h
 
@@ -891,6 +941,11 @@ typedef struct Assist {
     Array(EditGroup) groups;
     bool trust_asked;      // once per project and run
     UserSnippets snippets; // the person's and the project's, read again when they change
+    // The Problems tab, made again when the diagnostics it lists change: its document, and a
+    // hash of the files, severities and messages it was made of.
+    OpenDoc *problems_od;
+    u64 problems_hash;
+    bool problems_warnings; // "diagnostics.include_warnings" when it was made
 } Assist;
 
 typedef struct Options {
@@ -928,6 +983,24 @@ struct App {
         bool eat_text;
     } chord;
     i64 settings_mtime, keymap_mtime, theme_mtime;
+    u32 key_down_mods; // the modifiers of the key press being dispatched, 0 outside one
+    // autosave.c: the document of the tab that was active, and whether the window had the
+    // focus, at the last look; a test or a script sets the window's focus (1: has it, 2: lost
+    // it, 0: as the window says).
+    struct {
+        OpenDoc *last;
+        bool had_focus, looked;
+    } autosave;
+    u8 test_window_focus;
+    u32 ec_generation; // goes up when a .editorconfig file may have changed
+    // tab_switcher.c: the tabs listed, in the order last used; `held` while it was opened with
+    // Ctrl down and Ctrl was not let go yet.
+    struct {
+        bool open, held;
+        Array(Tab *) tabs;
+    } switcher;
+    u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
+    Tab *tab_use_last;
     // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
     // extension's or there is none. The generation changes with every load, for the drawings
     // kept in the atlas.
@@ -1115,6 +1188,11 @@ u32 app_scrollbar_wait_ms(App *app, u32 ms);
 // The editor that receives typing: a field of the picker or find bar, or the active tab's.
 Editor *app_focused_editor(App *app);
 Tab *app_open_path(App *app, const char *path);
+// The same as a preview tab, which takes the place of the pane's other preview, if it has
+// one. A file already open in the pane only comes to the front, and one that is the preview
+// in front already is kept: asked for twice, it stays. As app_open_path without
+// "preview_tabs".
+Tab *app_open_as_preview(App *app, const char *path);
 // A path as typed, relative to the project unless it starts with '/'; malloc'd.
 char *app_absolute_path(App *app, const char *path);
 void app_activate(App *app, Pane *pane, u32 tab_index);
@@ -1145,7 +1223,9 @@ bool tree_update(App *app, f64 dt);
 // remembered under their path's hash mixed with this.
 #define TREE_CLOSED 0x9e3779b97f4a7c15ull
 bool tree_is_open(App *app, const ProjectEntry *e);
-void tree_activate(App *app, u32 row);
+// Opens the file of a row, or opens and closes its folder. With `preview`, as one click
+// does: the file's tab is a preview (Tab.preview) when the settings have them.
+void tree_activate(App *app, u32 row, bool preview);
 bool tree_row_is_file(App *app, u32 row);
 // The name a row shows: the entry's, or "a / b / c" for a chain of folders sharing it.
 Str tree_row_name(App *app, u32 row, Arena *arena);
@@ -1323,6 +1403,8 @@ void app_show_side(App *app, SidePanel panel);
 void app_hide_side(App *app, SidePanel panel);
 // The visible dock under a point, or NULL.
 SideDock *app_dock_at(App *app, f32 x, f32 y);
+// The pointer moved over a dock: whether an icon of its header now lights up or goes out.
+bool app_dock_header_hover(App *app, SideDock *d, f32 x, f32 y);
 // Sets up the docks from the settings, all hidden but the one of the files.
 void app_docks_init(App *app);
 bool app_side_shown(const App *app, SidePanel panel);
@@ -1357,6 +1439,9 @@ typedef enum UiIcon {
     UI_FIT_VIEW,
     UI_STASH,
     UI_ZEN,
+    // The on/off controls under the agent's message box.
+    UI_FOLLOW,
+    UI_AGENTS,
 } UiIcon;
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
@@ -1391,6 +1476,13 @@ bool git_blame_click(App *app, Tab *t, f32 x, f32 y);
 const GitHunk *git_hunks_of(const OpenDoc *od, usize *count);
 // The marks an editor's scroll bar shows (editor_view.c); none when it cannot scroll.
 usize eview_scrollbar_git(EditorView *view, GitScrollMark *out, usize max);
+// The matches of the find bar and the diagnostics marked on the scroll bar, as the settings
+// "scrollbar.search_results" and "scrollbar.diagnostics" ask: matches first, then diagnostics,
+// each in the order of the text.
+usize eview_scrollbar_marks(EditorView *view, ScrollMark *out, usize max);
+// What the minimap shows, for tests: false without one; else the rows of the text, the
+// first and last row in the strip and the first and last row on screen, all from 1.
+bool eview_minimap(EditorView *view, u32 *rows, u32 *first, u32 *last, u32 *top, u32 *bottom);
 bool git_hunk_here(App *app);
 typedef struct GitPeek {
     GitHunk hunk;
@@ -1893,6 +1985,9 @@ typedef struct MultiPlace {
 } MultiPlace;
 // Opens a tab with the lines around each place. Returns the number of files.
 u32 multi_show_places(App *app, const char *title, MultiPlace *places, u32 count);
+// The same in *tab, whose excerpts are replaced, or in a new tab when *tab is NULL and there is
+// something to show; *tab is then that tab.
+u32 multi_fill_places(App *app, Tab **tab, const char *title, MultiPlace *places, u32 count);
 // The document and the offset an offset of a tab stands for.
 OpenDoc *multi_source_at(App *app, Tab *t, u32 offset, u32 *source_offset);
 void multi_tick(App *app);
@@ -2007,6 +2102,10 @@ void markdown_mouse_up(App *app, Tab *t, f32 x, f32 y);
 bool markdown_has_selection(const Tab *t);
 void markdown_select_all(Tab *t);
 Str markdown_selected_text(const Tab *t, Arena *arena);
+// For tests: all the text of the page as a copy of it would be, and how many flowcharts
+// it draws.
+Str markdown_page_text(const Tab *t, Arena *arena);
+u32 markdown_diagrams(const Tab *t);
 bool markdown_copy(Tab *t);
 void markdown_view_free(Tab *t);
 // Switches a tab between the text and how it reads, staying at the same place.
@@ -2034,6 +2133,85 @@ void keycast_toggle(App *app);
 // file found for the setting, or "system". One per line, for the scripts' keycast-state.
 Str keycast_state_text(App *app, Arena *arena);
 void keycast_shutdown(void); // frees its font, before the fonts it shares an atlas with
+
+// autosave.c: "autosave" and the rules of .editorconfig files.
+void autosave_tick(App *app);
+u32 autosave_wait_ms(App *app, u32 ms);
+// Whether the window has the keyboard: a test's or a script's word, else the window's own; a
+// hidden window counts as having it.
+bool app_window_focused(App *app);
+// The rules of the .editorconfig files above a document's file, read again when its name, the
+// "editorconfig" setting or app->ec_generation changed since they were last read; all unset
+// for a document that is not a local file or when the setting is off.
+const EditorConfig *editorconfig_rules(App *app, OpenDoc *od);
+// What the rules change of the settings, written only where they say something: indentation,
+// and what saving does to whitespace.
+void editorconfig_indent(App *app, OpenDoc *od, u32 *indent, u32 *tab, bool *use_tabs);
+void editorconfig_on_save(App *app, OpenDoc *od, bool *trim, bool *newline);
+// A .editorconfig file may have changed: every document reads its rules again when next asked.
+void editorconfig_forget(App *app);
+
+// assistant.c: the inline assistant.
+void act_inline_assist(App *app, int a, int b);
+void act_inline_assist_cancel(App *app, int a, int b);
+void inline_assist_tick(App *app);
+bool inline_assist_busy(App *app);
+void inline_assist_shutdown(void);
+// agent.c: new text for a file, proposed as the agent's own changes are (Agent Changes, the
+// lines tinted); NULL, or why it cannot be.
+const char *agent_propose_file(App *app, const char *abs, Str text);
+// The id of the thread shown; "" when there is none.
+const char *agent_shown_thread(App *app);
+// The person's message the panel's context menu was opened on, else their last one.
+bool agent_menu_user_note(App *app, u32 *note);
+// Puts a file back as a checkpoint has it: its text, and the deletion or new name proposed then.
+// False when it could not be opened.
+struct CheckpointFile;
+bool agent_restore_file(App *app, const struct CheckpointFile *f);
+
+// agent_context.c: @-mentions, slash commands, the rules library, profiles and checkpoints.
+void agent_context_configure(App *app, const JsonValue *settings);
+void agent_context_tick(App *app);
+bool agent_context_busy(App *app); // a page being fetched for a message
+void agent_context_shutdown(App *app);
+// A character was typed in the message box: '@' and '/' open their lists. True when one did.
+bool agent_context_typed(App *app, Str s);
+void act_agent_mention(App *app, int tab, int b);
+void act_agent_slash(App *app, int a, int b);
+void act_agent_rules_library(App *app, int a, int b);
+void act_agent_new_rule(App *app, int a, int b);
+void act_agent_toggle_default_rule(App *app, int a, int b);
+void act_agent_profile(App *app, int a, int b);
+void act_agent_restore_checkpoint(App *app, int a, int b);
+// The profile chosen and the person's default rules, into a thread's tools (agent.c env_apply).
+struct ToolEnv;
+void agent_profile_apply(App *app, struct ToolEnv *env);
+const char *agent_profile_name(App *app);
+// "Profile: Ask" for the panel; "" for a profile that offers every tool.
+const char *agent_profile_label(App *app);
+u32 agent_default_rule_count(App *app);
+// A file of the rules library was saved: the rules are read again.
+void agent_context_rules_changed(App *app);
+// The agent of `thread` is about to change a file: what it is now, for the checkpoints.
+void agent_checkpoint_touch(App *app, const char *thread, const char *abs, bool existed, Str text,
+                            bool deleting, const char *to);
+// The messages from `note` on were taken out of a thread (an edited message sent again).
+void agent_checkpoints_forget(App *app, const char *thread, u32 note);
+bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out);
+
+// tags.c: closing and renaming HTML, XML and JSX tags, and Emmet.
+void tags_typed(App *app, Str s); // after text was typed in the editor
+void tags_tick(App *app);
+// Whether Tab would expand an Emmet abbreviation before the cursor ("emmet" key context).
+bool emmet_tab_applies(App *app);
+void act_emmet_expand(App *app, int from_tab, int b);
+
+// tab_switcher.c: Ctrl+Tab, the tabs in the order they were last used.
+void act_tab_switcher(App *app, int backward, int b);
+// Ctrl let go while the switcher was opened with it held: goes to the tab chosen.
+void tab_switcher_mods(App *app, u32 mods);
+// Notes which tab is active now, for the order of the switcher (each frame).
+void tab_switcher_note_active(App *app);
 
 // zen.c
 void act_zen(App *app, int a, int b);
@@ -2414,6 +2592,11 @@ bool collab_save(App *app, OpenDoc *od);
 // True when it took the snapshot: a guest's tree shows the host's files.
 bool collab_keep_scan(App *app, ProjectSnapshot *snap);
 void collab_input(App *app, const Event *ev);
+// The same for following the agent (agent.c). agent_input, before an event is handled, says
+// whether it may be the person doing something in the editors; agent_acted, after it, ends
+// the following when it was.
+bool agent_input(App *app, const Event *ev);
+void agent_acted(App *app);
 // kind is a SessionLspKind. 0 when the document is not the host's.
 u64 collab_lsp_request(App *app, Tab *t, int kind, u32 offset, char trigger);
 void collab_definition(App *app, Tab *t, u32 offset);
@@ -2471,6 +2654,8 @@ void agent_panel_scroll(App *app, f64 dy);
 void agent_panel_context(App *app, const Event *ev);
 Editor *agent_editor(App *app);
 bool agent_enabled(App *app, const char *action);
+// A control of the panel as drawn in the last frame, by name ("stop", "send", "follow"), for tests.
+bool agent_target(App *app, Str name, RectF *out);
 // The queries "agent.*" of app_query (documentation/testing.md lists them).
 bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error);
 // Threads by their id, for the control socket (control.c). The state is a ThreadState
@@ -2524,6 +2709,7 @@ enum {
     AGENT_QUEUE_CLEAR,
     AGENT_COPY,
     AGENT_COPY_MESSAGE,
+    AGENT_COPY_CODE,
     AGENT_COPY_THREAD,
     AGENT_EDIT_MESSAGE,
     AGENT_EDIT_CANCEL,
@@ -2543,6 +2729,7 @@ enum {
     AGENT_SIGN_IN,
     AGENT_OPTIONS,
     AGENT_UNDO_CHANGE,
+    AGENT_FOLLOW,
 };
 void act_agent(App *app, int what, int b);
 
@@ -2636,6 +2823,9 @@ bool agent_ghost_shown(App *app);
 // Whether the external agent of the thread shown is still opening its session: it ends by
 // itself, ready or failed, and a test waits for it.
 bool agent_starting(App *app);
+// Whether the external agent of the thread shown was asked for another model or option and
+// has not answered: it answers by itself, and a test waits for it.
+bool agent_changing(App *app);
 // Something else set the inlays of a view; the ghost text is put back.
 void agent_inlays_replaced(App *app, Tab *t);
 

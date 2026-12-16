@@ -3,6 +3,7 @@
 // <svg>, and as the data of a <path>; svg_check and svg_render never crash,
 // and drawing is deterministic. The same bytes as an icon theme load or fail
 // cleanly, and whatever loads answers for any name.
+#include "base/css_color.h"
 #include "base/arena.h"
 #include "base/svg.h"
 #include "workspace/icon_theme.h"
@@ -35,6 +36,19 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size);
 int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     Str in = {(const char *)data, size};
     ArenaMark scratch = scratch_begin(NULL);
+
+    // The colors of a stylesheet: each found lies inside the text, in order, and is what
+    // parsing the text at that place gives.
+    CssColor colors[16];
+    u32 found = css_colors_find(in, colors, ARRAY_LEN(colors));
+    ASSERT(found <= ARRAY_LEN(colors));
+    for (u32 i = 0; i < found; i++) {
+        ASSERT(colors[i].len > 0 && (usize)colors[i].start + colors[i].len <= in.len);
+        ASSERT(i == 0 || colors[i].start >= colors[i - 1].start + colors[i - 1].len);
+        CssColor again;
+        ASSERT(css_color_parse(str_sub(in, colors[i].start, in.len), &again) == colors[i].len);
+        ASSERT(again.r == colors[i].r && again.a == colors[i].a);
+    }
 
     try_svg(in);
     Str inside =

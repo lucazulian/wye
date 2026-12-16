@@ -1,0 +1,6 @@
+# A window hides what is behind it unless the settings say otherwise.
+project basic
+open a.txt
+---
+expect window.opacity 100
+quit

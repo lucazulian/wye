@@ -1,0 +1,17 @@
+# max_line_length of an .editorconfig adds a wrap guide at that column for the files it names.
+project basic
+---
+disk-write .editorconfig <<
+[*.txt]
+max_line_length = 72
+>>
+disk-write note.txt words
+key cmd-p
+text note.txt
+key enter
+expect wrap-guide 72
+key cmd-p
+text notes.md
+key enter
+expect wrap-guide none
+quit

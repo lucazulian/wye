@@ -301,6 +301,12 @@ void editor_set_indent(Editor *ed, u32 width, bool use_tabs) {
     ed->indent_width = CLAMP(width, 1, 16);
     ed->use_tabs = use_tabs;
 }
+u32 editor_indent_width(const Editor *ed) {
+    return ed->indent_width;
+}
+bool editor_indent_tabs(const Editor *ed) {
+    return ed->use_tabs;
+}
 void editor_set_syntax(Editor *ed, Syntax *syntax) {
     ed->syntax = syntax;
     array_clear(&ed->grow_stack);
@@ -723,6 +729,10 @@ Str editor_text(const Editor *ed, Arena *arena, u32 start, u32 end) {
 u32 editor_word_start(const Editor *ed, u32 offset) {
     while (offset > 0 && class_of((u8)byte_at(ed, offset - 1)) == CLASS_WORD) offset--;
     return offset;
+}
+
+bool editor_snippet_active(const Editor *ed) {
+    return ed->stops.len > 0;
 }
 
 Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source) {

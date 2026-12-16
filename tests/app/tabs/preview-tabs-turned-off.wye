@@ -1,0 +1,10 @@
+# "preview_tabs": { "enabled": false }: every file opened from the tree gets a tab of its own.
+project basic
+settings {"preview_tabs": {"enabled": false}}
+---
+click tree "a.txt"
+expect tab.preview false
+click tree "b.txt"
+expect tabs a.txt,*b.txt
+expect tab.preview false
+quit

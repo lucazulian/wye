@@ -6,6 +6,7 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
+#include "ai/follow.h"
 #include "net/http.h"
 #include "ai/mcp.h"
 #include "ai/provider.h"
@@ -842,7 +843,24 @@ typedef struct World {
     Array(Proposed) moved; // a rename: path, and its new name in text; "" for a deletion
     AiConfig config;
     Fake fake;
+    // Where the agent said it was, without changing anything: the last places, in order.
+    char visited[8][300];
+    u32 visit_lines[8], visits;
 } World;
+
+static void world_visit(void *user, const char *abs, u32 line) {
+    World *w = user;
+    if (w->visits >= ARRAY_LEN(w->visited)) return;
+    snprintf(w->visited[w->visits], sizeof w->visited[0], "%s", abs);
+    w->visit_lines[w->visits++] = line;
+}
+
+// The n-th place visited, relative to the project; "" when there were fewer.
+static Str world_visited(World *w, u32 n) {
+    if (n >= w->visits) return S("");
+    Str path = str_from_cstr(w->visited[n]), root = str_from_cstr(w->root);
+    return str_starts_with(path, root) ? str_sub(path, root.len + 1, path.len) : path;
+}
 
 static bool world_open_text(void *user, const char *abs, Arena *arena, Str *out) {
     World *w = user;
@@ -950,7 +968,8 @@ static World *world_new(bool with_model) {
                        .open_text = world_open_text,
                        .propose = world_propose,
                        .propose_delete = world_delete,
-                       .propose_rename = world_rename};
+                       .propose_rename = world_rename,
+                       .visit = world_visit};
     ai_config_default(&w->config);
     if (with_model) {
         w->fake = fake_start();
@@ -2148,14 +2167,19 @@ TEST(ai_external_agent) {
     CHECK_STR(str_from_cstr(m->items[0].description), S("The usual one"));
     CHECK_STR(str_from_cstr(m->items[1].value), S("fast"));
     CHECK_EQ(m->current, 0);
+    CHECK(!acp_changing(a));
     CHECK(!acp_set_model(a, "nonexistent"));
+    CHECK(!acp_changing(a));
     CHECK(acp_set_model(a, "fast"));
+    // Asked, not answered yet: the old model still shows, and a change is under way.
+    CHECK(acp_changing(a));
     u64 start_set = os_now_ns();
     while (acp_models(a)->current != 1 && os_now_ns() - start_set < 10000000000ull) {
         acp_poll(a);
         os_sleep_ms(5);
     }
     CHECK_EQ(acp_models(a)->current, 1);
+    CHECK(!acp_changing(a));
 
     // The other choices: a mode.
     u32 noptions;
@@ -2166,6 +2190,7 @@ TEST(ai_external_agent) {
     CHECK_EQ(opts[0].choices.current, 0);
     CHECK(!acp_set_option(a, "mode", "loud"));
     CHECK(acp_set_option(a, "mode", "auto"));
+    CHECK(acp_changing(a));
     start_set = os_now_ns();
     while (acp_options(a, &noptions)[0].choices.current != 1 &&
            os_now_ns() - start_set < 10000000000ull) {
@@ -2173,6 +2198,7 @@ TEST(ai_external_agent) {
         os_sleep_ms(5);
     }
     CHECK_EQ(acp_options(a, &noptions)[0].choices.current, 1);
+    CHECK(!acp_changing(a));
 
     // It reads a file, asks, and writes: the write is a proposal, the write
     // outside the project and the read of an ignored file are refused.
@@ -2672,6 +2698,84 @@ TEST(ai_agent_tools_by_mode_and_trust) {
     CHECK(tool_mode_parse(S("auto"), &m) && m == TOOL_MODE_AUTO);
     CHECK(!tool_mode_parse(S("full"), &m));
     CHECK_STR(str_from_cstr(tool_mode_name(TOOL_MODE_PLAN)), S("plan"));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+#include "ai/profile.h"
+
+// A profile offers only its tools, and a call of another one is refused, whatever the model
+// asks; the mode and the folder's trust still count.
+TEST(ai_agent_profile_offers_its_tools) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    AiProfiles profiles;
+    ai_profiles_default(&profiles);
+    w->env.commands = true;
+    w->env.tools_off = profiles.items[ai_profile_find(&profiles, S("ask"))].tools_off;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("tools: list_files,read_file,search"));
+    run_agent(w, a, "delete one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("failed: the person's profile does not offer this tool"));
+    CHECK_EQ(w->moved.len, 0);
+    w->env.tools_off = profiles.items[ai_profile_find(&profiles, S("minimal"))].tools_off;
+    run_agent(w, a, "which tools");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("tools: "));
+    // Back to write: everything the folder allows.
+    w->env.tools_off = 0;
+    run_agent(w, a, "delete one");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("done: Proposed. The person reviews it before the file goes to the Trash."));
+    ai_agent_free(a);
+    world_free(w);
+}
+
+// A profile without the servers' tools offers none of them, and refuses a call of one.
+TEST(ai_agent_profile_without_mcp) {
+    World *w = world_new(true);
+    char *argv[] = {WYE_FAKE_MCP, NULL};
+    McpServer *s = mcp_start("fake", argv, NULL, NULL, NULL, NULL, NULL);
+    mcp_wait(s);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    ai_agent_set_mcp(a, &s, 1);
+    run_agent(w, a, "which tools");
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("fake__echo")) != STR_NPOS);
+    w->env.mcp_off = true;
+    run_agent(w, a, "which tools");
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("fake__")) == STR_NPOS);
+    CHECK(str_find(last_note(a, NOTE_ASSISTANT), S("read_file")) != STR_NPOS);
+    run_agent(w, a, "use mcp");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT),
+              S("mcp said: the person's profile does not offer this tool"));
+    w->env.mcp_off = false;
+    run_agent(w, a, "use mcp");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("mcp said: echo: ping"));
+    ai_agent_free(a);
+    mcp_stop(s);
+    world_free(w);
+}
+
+// The person's default rules go in the system prompt after the project's rules, plan mode too.
+// The scripted model reports the first project_rules element it finds, so the person's rules
+// are written as one here to show where they land.
+TEST(ai_agent_user_rules_after_project_rules) {
+    World *w = world_new(true);
+    AiAgent *a = ai_agent_new(&w->config, &w->env, NULL, NULL);
+    w->env.user_rules = S("\n\n<project_rules file=\"mine\">\nMine.\n</project_rules>");
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: mine | Mine."));
+    w->env.rules = true;
+    rules_write(w->root, "AGENTS.md", S("Use tabs.\n"));
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: AGENTS.md | Use tabs."));
+    rules_remove(w->root, "AGENTS.md");
+    w->env.mode = TOOL_MODE_PLAN;
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: mine | Mine. | plan"));
+    w->env.user_rules = S("");
+    run_agent(w, a, "show rules");
+    CHECK_STR(last_note(a, NOTE_ASSISTANT), S("rules: none"));
     ai_agent_free(a);
     world_free(w);
 }
@@ -3189,4 +3293,304 @@ TEST(ai_external_agent_login_line_refuses_what_is_not_a_plain_command) {
                  len == 4095 ? 4 + 4097 : 0);
     }
     arena_free(arena);
+}
+
+// --- following an agent ----------------------------------------------------------------------
+
+// Reading a file tells whoever follows where the agent is: the file, and the first line asked.
+TEST(ai_tool_read_file_says_where_the_agent_is) {
+    World *w = world_new(false);
+    bool err;
+    run_tool(w, "read_file", "{\"path\":\"a.txt\",\"first_line\":7,\"line_count\":2}", &err);
+    CHECK(!err);
+    run_tool(w, "read_file", "{\"path\":\"sub/b.txt\"}", &err);
+    run_tool(w, "read_file", "{\"path\":\"a.txt\",\"first_line\":-3}", &err);
+    CHECK_EQ(w->visits, 3);
+    CHECK_STR(world_visited(w, 0), S("a.txt"));
+    CHECK_EQ(w->visit_lines[0], 7);
+    CHECK_STR(world_visited(w, 1), S("sub/b.txt"));
+    CHECK_EQ(w->visit_lines[1], 1);
+    CHECK_EQ(w->visit_lines[2], 1);
+    // A file that cannot be read is no place to go to, and nothing asks when nobody follows.
+    run_tool(w, "read_file", "{\"path\":\"missing.txt\"}", &err);
+    CHECK(err);
+    CHECK_EQ(w->visits, 3);
+    w->env.visit = NULL;
+    run_tool(w, "read_file", "{\"path\":\"a.txt\"}", &err);
+    CHECK(!err);
+    CHECK_EQ(w->visits, 3);
+    world_free(w);
+}
+
+static bool location_of(const char *json, Str *path, u32 *line) {
+    ArenaMark scratch = scratch_begin(NULL);
+    const JsonValue *v = json_parse(scratch.arena, str_from_cstr(json), NULL);
+    static char kept[128];
+    Str p = S("");
+    *line = 77;
+    bool found = acp_tool_location(v, &p, line);
+    snprintf(kept, sizeof kept, "%.*s", (int)MIN(p.len, sizeof kept - 1), p.ptr ? p.ptr : "");
+    *path = str_from_cstr(kept);
+    scratch_end(scratch);
+    return found;
+}
+
+TEST(acp_tool_location_is_the_last_one_that_names_a_file) {
+    Str path;
+    u32 line;
+    CHECK(location_of("[{\"path\":\"/p/a.c\",\"line\":3},{\"path\":\"/p/b.c\",\"line\":12}]", &path,
+                      &line));
+    CHECK_STR(path, S("/p/b.c"));
+    CHECK_EQ(line, 12);
+    // One without a path, or with one that is no text, is passed over.
+    CHECK(
+        location_of("[{\"path\":\"/p/a.c\",\"line\":3},{\"line\":9},{\"path\":7},{\"path\":\"\"}]",
+                    &path, &line));
+    CHECK_STR(path, S("/p/a.c"));
+    CHECK_EQ(line, 3);
+    CHECK(location_of("[{\"path\":\"/p/a.c\"}]", &path, &line));
+    CHECK_EQ(line, 0);
+}
+
+TEST(acp_tool_location_takes_only_a_line_number_for_a_line) {
+    Str path;
+    u32 line;
+    CHECK(location_of("[{\"path\":\"a\",\"line\":1}]", &path, &line));
+    CHECK_EQ(line, 1);
+    CHECK(location_of("[{\"path\":\"a\",\"line\":4294967295}]", &path, &line));
+    CHECK_EQ(line, UINT32_MAX);
+    static const char *const none[] = {
+        "[{\"path\":\"a\",\"line\":0}]",          "[{\"path\":\"a\",\"line\":-4}]",
+        "[{\"path\":\"a\",\"line\":4294967296}]", "[{\"path\":\"a\",\"line\":\"12\"}]",
+        "[{\"path\":\"a\",\"line\":null}]",
+    };
+    for (usize i = 0; i < ARRAY_LEN(none); i++) {
+        CHECK(location_of(none[i], &path, &line));
+        CHECK_EQ(line, 0);
+    }
+}
+
+TEST(acp_tool_location_of_what_is_no_list_of_places_is_none) {
+    Str path;
+    u32 line;
+    static const char *const none[] = {
+        "[]", "{}", "null", "\"/p/a.c\"", "{\"path\":\"/p/a.c\"}", "[\"/p/a.c\"]", "[[]]", "[7]",
+    };
+    for (usize i = 0; i < ARRAY_LEN(none); i++) CHECK(!location_of(none[i], &path, &line));
+    CHECK(!acp_tool_location(NULL, &path, &line));
+}
+
+// An external agent says where it is with each tool call: the file and line are passed on,
+// but not for a file outside the project, nor for a call that failed.
+TEST(ai_external_agent_says_where_it_is) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("locate"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("located"));
+    CHECK_EQ(w->visits, 1);
+    CHECK_STR(world_visited(w, 0), S("sub/b.txt"));
+    CHECK_EQ(w->visit_lines[0], 2);
+    acp_stop(a);
+    world_free(w);
+}
+
+// The file it asks Wye to read is a place too, at the line it asks from.
+TEST(ai_external_agent_reading_a_file_says_where_it_is) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("edit"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, true);
+    CHECK(w->visits >= 1);
+    CHECK_STR(world_visited(w, 0), S("a.txt"));
+    CHECK_EQ(w->visit_lines[0], 1);
+    acp_stop(a);
+    world_free(w);
+}
+
+// A session loaded from an earlier run tells its old tool calls again: nobody is led there.
+TEST(ai_external_agent_does_not_say_where_it_was_in_a_loaded_session) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, "--replay-call", NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    Transcript h = history_of("hello", "kept copy");
+    MessageQueue q = {0};
+    acp_restore(a, "sess_1", &h, &q);
+    acp_run(a, ACP_READY, false);
+    CHECK(acp_state(a) == ACP_READY);
+    CHECK_STR(acp_last(a, NOTE_TOOL), S("Read before"));
+    CHECK_EQ(w->visits, 0);
+    // Once it answers a message, it is followed again.
+    CHECK(acp_prompt(a, S("locate"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, false);
+    CHECK_EQ(w->visits, 1);
+    acp_stop(a);
+    world_free(w);
+}
+
+TEST(follow_span_is_the_part_that_differs) {
+    FollowSpan s = follow_span(S("one\ntwo\nthree\n"), S("one\nTWO\nthree\n"));
+    CHECK_EQ(s.start, 4);
+    CHECK_EQ(s.old_end, 7);
+    CHECK_EQ(s.new_end, 7);
+    s = follow_span(S("abc"), S("abc"));
+    CHECK_EQ(s.start, 3);
+    CHECK_EQ(s.old_end, 3);
+    CHECK_EQ(s.new_end, 3);
+    s = follow_span(S(""), S("new file\n"));
+    CHECK_EQ(s.start, 0);
+    CHECK_EQ(s.old_end, 0);
+    CHECK_EQ(s.new_end, 9);
+    s = follow_span(S("a\nb\nc\n"), S("a\nc\n"));
+    CHECK_EQ(s.start, 2);
+    CHECK_EQ(s.old_end, 4);
+    CHECK_EQ(s.new_end, 2);
+    // What repeats is shared once: the end does not reach back over the start.
+    s = follow_span(S("aa"), S("aaa"));
+    CHECK_EQ(s.start, 2);
+    CHECK_EQ(s.old_end, 2);
+    CHECK_EQ(s.new_end, 3);
+}
+
+TEST(follow_span_never_cuts_a_character) {
+    // "é" is C3 A9 and "è" is C3 A8: they share their first byte, which is no place to cut.
+    FollowSpan s = follow_span(S("caf\xC3\xA9 ok"), S("caf\xC3\xA8 ok"));
+    CHECK_EQ(s.start, 3);
+    CHECK_EQ(s.old_end, 5);
+    CHECK_EQ(s.new_end, 5);
+    // Three bytes each, the first two shared.
+    s = follow_span(S("x\xE2\x82\xACy"), S("x\xE2\x82\xADy"));
+    CHECK_EQ(s.start, 1);
+    CHECK_EQ(s.old_end, 4);
+    CHECK_EQ(s.new_end, 4);
+    // C4 80 and C5 80 share their last byte: a shared last byte is not a shared end.
+    s = follow_span(S("\xC4\x80"), S("\xC5\x80"));
+    CHECK_EQ(s.start, 0);
+    CHECK_EQ(s.old_end, 2);
+    CHECK_EQ(s.new_end, 2);
+}
+
+// The span of two texts held in memory of exactly their size, so that a byte read past the
+// end of either is caught by the sanitizer.
+static FollowSpan span_exact(const char *before, const char *after) {
+    usize nb = strlen(before), na = strlen(after);
+    char *b = malloc(nb ? nb : 1), *a = malloc(na ? na : 1);
+    memcpy(b, before, nb);
+    memcpy(a, after, na);
+    FollowSpan s = follow_span((Str){b, nb}, (Str){a, na});
+    free(b);
+    free(a);
+    return s;
+}
+
+TEST(follow_span_reads_nothing_past_the_end_of_either_text) {
+    // One text is the start of the other, each way round.
+    FollowSpan s = span_exact("ab", "abc");
+    CHECK_EQ(s.start, 2);
+    CHECK_EQ(s.old_end, 2);
+    CHECK_EQ(s.new_end, 3);
+    s = span_exact("abc", "ab");
+    CHECK_EQ(s.start, 2);
+    CHECK_EQ(s.old_end, 3);
+    CHECK_EQ(s.new_end, 2);
+    // Nothing shared at the end, and nothing at all.
+    s = span_exact("ab", "ac");
+    CHECK_EQ(s.start, 1);
+    CHECK_EQ(s.old_end, 2);
+    CHECK_EQ(s.new_end, 2);
+    s = span_exact("", "");
+    CHECK_EQ(s.start, 0);
+    CHECK_EQ(s.old_end, 0);
+    CHECK_EQ(s.new_end, 0);
+    s = span_exact("same", "same");
+    CHECK_EQ(s.start, 4);
+    CHECK_EQ(s.old_end, 4);
+}
+
+TEST(follow_span_of_a_character_that_changes_at_the_very_start) {
+    // C3 A9 and C3 A8 with nothing before them: the whole character, from byte 0.
+    FollowSpan s = span_exact("\xC3\xA9", "\xC3\xA8");
+    CHECK_EQ(s.start, 0);
+    CHECK_EQ(s.old_end, 2);
+    CHECK_EQ(s.new_end, 2);
+    // Bytes that are no text at all: a stray continuation byte first is not walked back from.
+    s = span_exact("\x80", "\x81");
+    CHECK_EQ(s.start, 0);
+    CHECK_EQ(s.old_end, 1);
+    CHECK_EQ(s.new_end, 1);
+    // One side broken after a shared first byte: the character of the other is still whole.
+    s = span_exact("\xC3\xA9", "\xC3x");
+    CHECK_EQ(s.start, 0);
+    s = span_exact("\xC3x", "\xC3\xA9");
+    CHECK_EQ(s.start, 0);
+}
+
+static void lines_of(const char *text, u32 start, u32 end, u32 *first, u32 *last) {
+    Rope r = rope_from_str(str_from_cstr(text));
+    follow_lines(&r, start, end, first, last);
+    rope_free(&r);
+}
+
+TEST(follow_lines_are_those_the_change_is_on) {
+    u32 first, last;
+    const char *text = "one\ntwo\nthree\nfour\n"; // lines start at 0, 4, 8, 14
+    lines_of(text, 5, 6, &first, &last);
+    CHECK_EQ(first, 1);
+    CHECK_EQ(last, 1);
+    lines_of(text, 4, 13, &first, &last);
+    CHECK_EQ(first, 1);
+    CHECK_EQ(last, 2);
+    // Whole lines, break included: the line after them is not one of them.
+    lines_of(text, 4, 14, &first, &last);
+    CHECK_EQ(first, 1);
+    CHECK_EQ(last, 2);
+    lines_of(text, 4, 15, &first, &last);
+    CHECK_EQ(last, 3);
+    // Something was only taken out: the line where it was.
+    lines_of(text, 8, 8, &first, &last);
+    CHECK_EQ(first, 2);
+    CHECK_EQ(last, 2);
+    lines_of(text, 0, 0, &first, &last);
+    CHECK_EQ(first, 0);
+    CHECK_EQ(last, 0);
+    // Past the end, or the wrong way round: what there is.
+    lines_of(text, 16, 900, &first, &last);
+    CHECK_EQ(first, 3);
+    CHECK_EQ(last, 3);
+    lines_of(text, 9, 2, &first, &last);
+    CHECK_EQ(first, 2);
+    CHECK_EQ(last, 2);
+    lines_of("", 0, 0, &first, &last);
+    CHECK_EQ(first, 0);
+    CHECK_EQ(last, 0);
+}
+
+TEST(follow_line_offset_counts_lines_from_one) {
+    Rope r = rope_from_str(S("one\ntwo\nthree"));
+    CHECK_EQ(follow_line_offset(&r, 0), 0);
+    CHECK_EQ(follow_line_offset(&r, 1), 0);
+    CHECK_EQ(follow_line_offset(&r, 2), 4);
+    CHECK_EQ(follow_line_offset(&r, 3), 8);
+    CHECK_EQ(follow_line_offset(&r, 4), 8);
+    CHECK_EQ(follow_line_offset(&r, UINT32_MAX), 8);
+    rope_free(&r);
+    Rope empty = rope_from_str(S(""));
+    CHECK_EQ(follow_line_offset(&empty, 5), 0);
+    rope_free(&empty);
+}
+
+TEST(follow_fade_goes_from_one_to_nothing) {
+    CHECK(follow_fade(100, 100, 2000) == 1.0f);
+    CHECK(follow_fade(100, 1100, 2000) == 0.5f);
+    CHECK(follow_fade(100, 2099, 2000) > 0.0f);
+    CHECK(follow_fade(100, 2100, 2000) == 0.0f);
+    CHECK(follow_fade(100, 9000, 2000) == 0.0f);
+    // A clock that reads earlier than the mark: as if just marked. No time at all: no tint.
+    CHECK(follow_fade(100, 40, 2000) == 1.0f);
+    CHECK(follow_fade(100, 100, 0) == 0.0f);
 }

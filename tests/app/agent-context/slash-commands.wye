@@ -1,0 +1,22 @@
+# '/' as the first character lists the slash commands; /now adds the date, /symbols the outline
+# of the file in front, and the '/' is taken out of the message.
+project code
+model
+open main.c
+---
+action agent-panel
+text /
+expect focus picker
+text now
+key enter
+expect agent.attached now
+expect agent.draft 
+text /
+text symbols
+key enter
+expect agent.attached now,symbols of main.c
+expect-match agent.attached-text helper \(line 3\)
+text a/b
+expect focus agent
+expect agent.draft a/b
+quit

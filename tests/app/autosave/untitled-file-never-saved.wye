@@ -1,0 +1,12 @@
+# Autosave never writes a file that has no name yet: it stays unsaved and nothing is asked.
+project basic
+settings {"autosave": {"after_delay": {"milliseconds": 100}}}
+---
+key cmd-n
+text draft
+advance 1000
+expect dirty true
+expect focus editor
+window-focus off
+expect dirty true
+quit

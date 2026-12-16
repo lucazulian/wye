@@ -131,6 +131,7 @@ A context says where a binding applies. Wye works out the context from what has 
 | `picker` | The command palette, the file finder and every other list that opens over the window |
 | `completion` | The completion menu of the editor is open |
 | `ghost` | An inline completion is shown as grey text |
+| `emmet` | Tab would expand an Emmet abbreviation before the cursor (see [HTML tags and Emmet](html-tags-and-emmet.md)) |
 | `prediction` | An edit prediction is shown |
 | `voice` | Voice input is recording |
 | `menu` | A context menu is open |
@@ -166,7 +167,8 @@ Wye tries these steps in order and stops at the first that handles the key:
 
 1. A context menu is open: only `menu` bindings count. Any other key closes the menu.
 2. The completion menu is open in the editor: `completion` bindings.
-3. An inline completion is shown in the editor: `ghost` bindings.
+3. An inline completion is shown in the editor: `ghost` bindings. Then, when an Emmet
+   abbreviation that is plainly one is before the cursor, `emmet` bindings.
 4. Voice input is recording: `voice` bindings (Enter stops, Escape drops the recording).
 5. An edit prediction is shown in the editor: the `prediction` binding of the key, if it makes
    sense where the cursor is: Tab without Alt still indents while the cursor is in the blanks
@@ -314,8 +316,9 @@ context, an earlier row wins over a later one with the same key.
 | `cmd-w` | `close-tab` |  |
 | `cmd-shift-]` | `next-tab` |  |
 | `cmd-shift-[` | `previous-tab` |  |
-| `ctrl-tab` | `next-tab` |  |
-| `ctrl-shift-tab` | `previous-tab` |  |
+| `ctrl-tab` | `tab-switcher` | Held Ctrl: Tab again goes down the list, letting Ctrl go opens the tab |
+| `ctrl-shift-tab` | `tab-switcher-previous` |  |
+| `ctrl-enter` | `inline-assist` | In a file; the terminal has its own (below) |
 | `cmd-\` | `split-right` |  |
 | `cmd-shift-\` | `split-down` |  |
 | `cmd-k` | `focus-next-pane` |  |
@@ -497,6 +500,12 @@ context, an earlier row wins over a later one with the same key.
 | `tab` | `accept-inline-completion` |  |
 | `escape` | `dismiss-inline-completion` |  |
 
+### emmet
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `tab` | `emmet-expand-or-tab` | Only where an abbreviation is plainly one; elsewhere Tab indents |
+
 ### prediction
 
 | Key | Action | Note |
@@ -572,6 +581,7 @@ context, an earlier row wins over a later one with the same key.
 
 | Key | Action | Note |
 | --- | --- | --- |
+| `ctrl-enter` | `inline-assist` | A command written from a description, typed and not run |
 | `` ctrl-` `` | `toggle-terminal` |  |
 | `shift-pageup` | `terminal-page-up` |  |
 | `shift-pagedown` | `terminal-page-down` |  |

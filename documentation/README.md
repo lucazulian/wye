@@ -26,8 +26,8 @@ each key with its default and the values it takes. All the keys together are als
 
 | Page | What it covers |
 | --- | --- |
-| [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving |
-| [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, docks, the status bar |
+| [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving, autosave |
+| [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), docks, the status bar |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |
 | [Keystrokes overlay](keystrokes.md) | The keys you press shown in bubbles over the window, for screencasts: modes, grouping, settings |
 | [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, sessions, trusting a folder |
@@ -35,6 +35,8 @@ each key with its default and the values it takes. All the keys together are als
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
 | [Circuit boards](circuit-boards.md) | Gerber, drill and KiCad files drawn as the board: one layer or the whole board, both sides |
+| [EditorConfig](editorconfig.md) | The `.editorconfig` files of a project: indentation, line endings, white space on save, a wrap guide |
+| [HTML tags and Emmet](html-tags-and-emmet.md) | Closing tags as they are typed, renaming both tags of an element, Emmet abbreviations |
 | [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |
 | [Language servers](language-servers.md) | Completion, diagnostics, navigation, formatting; servers and their settings |
 | [Snippets](snippets.md) | Your own snippets in the `.code-snippets` format: files, prefixes, tab stops, several cursors |
@@ -64,7 +66,8 @@ each key with its default and the values it takes. All the keys together are als
 | --- | --- |
 | [Collaboration](collaboration.md) | Sharing a file or a project, the relay, guests |
 | [Remote development](remote-development.md) | A folder over ssh or in a container, edited from this window |
-| [AI agent](ai-agent.md) | Model settings, the agent panel, MCP servers, external agents |
+| [AI agent](ai-agent.md) | Model settings, the agent panel, @-mentions and slash commands, the rules library, profiles, checkpoints, MCP servers, external agents |
+| [Inline assistant](inline-assistant.md) | A selection rewritten as you describe it, a terminal command written from a description |
 | [Agent threads](agent-threads.md) | Threads kept and watched, worktrees, commands and permission modes, `wye ctl` |
 | [Edit predictions](edit-predictions.md) | Next-edit suggestions from a local model |
 | [Voice input](voice-input.md) | Dictation and spoken commands, through Whisper on your machine |

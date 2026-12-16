@@ -1,0 +1,19 @@
+# Restoring the checkpoint of the only message takes every change of the agent back, a file it
+# made included.
+project lines
+model
+open a.txt
+---
+action agent-panel
+text edit three\n
+expect agent.last Done: three files changed.
+action agent-restore-checkpoint
+expect-match status ^restored 3 files
+click tab "a.txt"
+expect line 2 line 02
+click tab "c.txt"
+expect text 
+expect agent.checkpoints 
+action agent-restore-checkpoint
+expect status no file was changed since that message
+quit

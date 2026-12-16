@@ -1,0 +1,10 @@
+# A profile of the settings offers the tools it turns on; "default_profile" chooses it.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "default_profile": "reader", "profiles": {"reader": {"name": "Reader", "tools": {"read_file": true}}}}}
+---
+expect agent.profile reader
+action agent-panel
+text which tools\n
+expect agent.last tools: read_file
+quit

@@ -1,0 +1,17 @@
+# With "autosave": "on_window_change" every changed file is written when the window loses the
+# keyboard to another program, and none before.
+project basic
+open a.txt
+settings {"autosave": "on_window_change"}
+---
+text X
+key cmd-p
+text b.txt
+key enter
+text Y
+expect file a.txt line one\nline two\nline three\n
+window-focus off
+expect file a.txt Xline one\nline two\nline three\n
+expect file b.txt Ybeta file\nwith two lines\n
+window-focus on
+quit

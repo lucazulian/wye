@@ -94,9 +94,21 @@ static int place_cmp(const void *a, const void *b) {
 }
 
 u32 multi_show_places(App *app, const char *title, MultiPlace *places, u32 count) {
+    Tab *t = NULL;
+    return multi_fill_places(app, &t, title, places, count);
+}
+
+u32 multi_fill_places(App *app, Tab **tab, const char *title, MultiPlace *places, u32 count) {
     if (count) qsort(places, count, sizeof *places, place_cmp);
     ArenaMark scratch = scratch_begin(NULL);
-    Tab *t = NULL;
+    Tab *t = *tab;
+    if (t) {
+        // Edits not saved yet survive in documents of their own, shown or not.
+        app_keep_dirty(app, t->od);
+        multi_clear(t->od->multi);
+        multi_drop_sources(app, t->od);
+        dmap_set_inlays(editor_display(t->ed), NULL, 0);
+    }
     u32 files = 0;
     Array(InlaySpec) notes = {0};
     for (u32 i = 0; i < count && files < MAX_FILES;) {
@@ -130,8 +142,10 @@ u32 multi_show_places(App *app, const char *title, MultiPlace *places, u32 count
     }
     if (t) {
         if (notes.len) dmap_set_inlays(editor_display(t->ed), notes.items, (u32)notes.len);
-        editor_set_cursor(t->ed, multi_excerpt(t->od->multi, 0).start);
+        editor_set_cursor(t->ed,
+                          multi_count(t->od->multi) ? multi_excerpt(t->od->multi, 0).start : 0);
     }
+    *tab = t;
     array_free(&notes);
     scratch_end(scratch);
     return files;

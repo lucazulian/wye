@@ -1,0 +1,21 @@
+# The picture of an agent being followed in the README: `make screenshots`. The agent reads a
+# file and changes three lines of it; the editor went there by itself, the lines it wrote are
+# tinted and marked in the gutter, and Follow is lit under the message box.
+project code
+model
+tags screenshot
+window 1440 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 440}
+open main.c
+---
+action agent-panel
+action agent-follow
+text cap what helper returns at 100
+key enter
+expect-match agent.last ^Done: `helper` now returns at most 100
+expect agent.following true
+expect tab main.c
+expect agent.mark 5-7
+expect agent.tint 100
+shot build/screenshots/agent-follow.bmp
+quit

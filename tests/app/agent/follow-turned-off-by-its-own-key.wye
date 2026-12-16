@@ -1,0 +1,25 @@
+# A key given to agent-follow turns following on and off from the editors too. A key that
+# opens a list to choose from is not the person doing something in the editors; typing in
+# the file is.
+project lines
+model
+keymap [{"bindings": {"f6": "agent-follow"}}]
+open a.txt
+---
+key f6
+expect agent.following true
+key f6
+expect agent.following false
+expect status no longer following the agent
+key f6
+expect agent.following true
+key cmd-shift-p
+expect-not picker closed
+text plan mode
+key escape
+expect picker closed
+expect agent.following true
+text x
+expect agent.following false
+expect status no longer following the agent
+quit

@@ -1,0 +1,23 @@
+# Each color written as a value in a stylesheet has a square of that color before it. The
+# squares follow the text as it is edited, are in stylesheets only, and "color_swatches":
+# false takes them away.
+project code
+open main.c
+---
+expect swatches 0
+disk-write style.css .card {\n  color: #e066b0;\n  background: rgb(30, 120, 200);\n}\n#fab { fill: #fab }\n
+action find-file
+text style.css
+key enter
+expect tab style.css
+expect swatches 3
+# The square takes two cells before the color: the text itself is unchanged.
+expect-match text color: #e066b0;
+click text 2:1
+key cmd-right
+text \n  border-color: hsl(0 100% 50%);
+expect swatches 4
+key cmd-a
+text a { b: c }
+expect swatches 0
+quit

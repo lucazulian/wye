@@ -1,0 +1,13 @@
+# In a file with no name the new text goes in as an edit that undo takes back.
+model
+---
+key cmd-n
+text hello\nworld
+key cmd-a
+menu Edit > Inline Assist…
+text capitals
+key enter
+expect text HELLO\nWORLD
+key cmd-z
+expect text hello\nworld
+quit

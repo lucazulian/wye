@@ -248,7 +248,9 @@ static const char *const k_ui_icons[] = {
     // The branch picker's.
     "archive",
     // Zen mode's, in the status bar.
-    "ui_zen"};
+    "ui_zen",
+    // The on/off controls under the agent's message box.
+    "ui_follow", "ui_agents"};
 
 void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color) {
     if ((u32)icon >= ARRAY_LEN(k_ui_icons)) return;

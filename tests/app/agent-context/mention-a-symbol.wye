@@ -1,0 +1,14 @@
+# The Symbols tab of the '@' list has the symbols of the open files; one chosen adds its lines.
+project code
+model
+open main.c
+---
+action agent-panel
+text @
+key tab
+expect picker.tab Symbols
+text helper
+key enter
+expect agent.attached main.c:3-8
+expect-match agent.attached-text static int helper\(int a\)
+quit

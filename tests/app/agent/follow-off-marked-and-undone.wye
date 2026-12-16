@@ -1,0 +1,20 @@
+# Following that was on from the settings: ending it by typing in a file is marked, and Undo
+# starts it again.
+project lines
+model
+settings {"ai": {"base_url": "@MODEL@", "follow": true}}
+open a.txt
+---
+action agent-panel
+text say hello
+key enter
+expect-match agent.last ^Hello
+expect agent.following true
+expect agent.undo
+click text 2:1
+expect agent.following false
+expect agent.undo Follow off
+action agent-undo-change
+expect agent.following true
+expect agent.undo
+quit

@@ -10,6 +10,8 @@ In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Opti
 
 ### Markdown preview
 
+![A Markdown file and its preview to the side: a footnote, formulas and a flowchart](screenshots/markdown-preview.png)
+
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
 | `markdown-preview` | Cmd+Shift+V | View > Preview; editor context menu > Preview | Switch the tab between the Markdown text and the preview, at the same place |
@@ -18,6 +20,33 @@ In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Opti
 The eye button at the right end of the tab bar does the same as Cmd+Shift+V; with Alt held it
 opens the preview to the side. In the preview, the button is a pencil that goes back to the
 text, and the context menu has Edit Markdown.
+
+**Footnotes.** `[^id]` in the text is the mark of a footnote and `[^id]: text` is the note.
+The marks are numbered in the order they appear and shown as `[1]`, a link to the note; the
+notes are shown at the end of the page, after a rule, each under its number. Lines indented
+under a note are more of its text. A mark whose note does not exist stays as written, and a
+note that nothing marks is not shown.
+
+**Formulas.** `$...$` in a line and `$$...$$` or a fenced block of `math` on lines of their
+own are formulas written in LaTeX. The preview writes them with the characters Unicode has:
+Greek letters and the common symbols (`\alpha` α, `\leq` ≤, `\sum` ∑, `\to` →, `\mathbb{R}`
+ℝ...), `\frac{a}{b}` as `a/b`, `\sqrt{x}` as `√x`, powers and indices as superscripts and
+subscripts where those characters exist (`x^2` x², `a_{n}` aₙ) and as `^(...)` or `_(...)`
+where they do not. A formula is set in italics, and one on lines of its own is centred; a
+line that starts with `$$` ends the paragraph before it, as a fence does. A
+dollar is the start of a formula only when what follows it is not a blank, the closing
+dollar is not preceded by one, and no digit follows it: `$5 and $10` stays text.
+
+**Flowcharts.** A fenced block of `mermaid` that holds a flowchart (`graph TD`,
+`flowchart LR`) is drawn: boxes `A[text]`, rounded `A(text)`, diamonds `A{text}` and circles
+`A((text))`, joined by links `-->`, `---`, `-.->` (dotted) and `==>` (thick), with a label as
+`-->|text|` or `-- text -->`, in chains (`A --> B --> C`). Nodes are placed in layers, each
+one layer after the nodes that lead to it, down the page for `TD` and `TB` and across it for
+`LR`. A link to the very next layer is three straight pieces; one that goes back, stays in
+its layer or skips a layer leaves its node into the room between two layers, goes round
+beyond the nodes of the layers it passes and comes into the other node from the room between
+two layers, so that no line goes through a node. The labels can be selected and copied like
+the rest of the page.
 
 The preview follows the text as you type, including unsaved changes. Opened to the side, it
 also keeps the block the editor's cursor is in on screen.
@@ -154,8 +183,28 @@ A tab showing a preview is restored as a preview with the session.
 
 ## Limits
 
-- Not supported in Markdown: footnotes, math, Mermaid diagrams, most HTML. Documents over 4 MB
-  are not laid out.
+- Not supported in Markdown: most HTML. Documents over 4 MB are not laid out.
+- Formulas are text, not typesetting: fractions are not stacked, roots have no bar, sums and
+  integrals have their limits beside them, and there are no matrices, cases or aligned
+  equations. A command that is not known shows as its name. A formula is read up to 8 KB,
+  and braces nested deeper than 24 lose what is inside the deepest.
+- Of Mermaid only flowcharts are drawn. Sequence, class, state and Gantt diagrams, pie
+  charts and the rest show as the code they are, and so does a flowchart with something
+  that is not understood: several nodes joined with `&`, a link that starts with an arrow
+  (`<-->`), more than 128 nodes or 256 links, a source over 32 KB. Subgraphs are read as
+  their nodes and links, without their frame or title; styles, classes and click actions
+  are passed over; `BT` and `RL` are drawn as `TD` and `LR`. Labels are one line (`<br>` is
+  a blank) of at most 120 bytes. A diagram wider than the column is not scaled down: its
+  right part is cut. Links may cross one another and share a stretch where several leave or
+  reach one node, and a label may sit on another link's line; no link goes through a node.
+  A dotted link is dashed in the picture.
+- A footnote's text is one paragraph: it holds no lists or code blocks. The page does not
+  link back from a note to its mark.
+- The reading of footnotes, formulas and flowcharts and the layout of flowcharts
+  (`src/text/markdown.c`, `md_math.c`, `mermaid.c`) have unit, property and fuzz tests and
+  were mutation tested; the drawing of a flowchart in the preview is covered by an
+  application test through the text of the page and was looked at in a screenshot with the
+  Metal renderer.
 - Text in a Markdown preview cannot be searched. Its selection has no keyboard movement and is
   dropped when the page is laid out again (the text changed, the pane was resized, an image
   arrived). Checkboxes and images are left out of a copy.

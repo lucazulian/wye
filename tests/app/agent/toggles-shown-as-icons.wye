@@ -1,0 +1,16 @@
+# The on/off controls under the message box are icons where Wye has one that says what they
+# do: Follow, and an agent's option named after speed. One it has no icon for keeps its name.
+project lines
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp", "--toggles"]}}}
+open a.txt
+---
+action agent-panel
+expect agent.toggles Follow=off:icon
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+expect agent.toggles Fast mode=off:icon,Verbose=off:text,Follow=off:icon
+action agent-follow
+expect agent.toggles Fast mode=off:icon,Verbose=off:text,Follow=on:icon
+quit

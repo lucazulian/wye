@@ -31,8 +31,21 @@ merge what, what its checks say, and its changes, each marked as reviewed on its
 | ![Three agent threads, each in a worktree of its own; one asks before it runs make test](documentation/screenshots/agent-threads.png) | ![The list of threads: state, permission mode, branch, changes and activity of each](documentation/screenshots/agent-threads-overview.png) |
 | [Agent threads](documentation/agent-threads.md), each in a git worktree of its own: one waits for a yes before a command, with the choice to always allow it in this project | Every thread at a glance: what it is doing, what it may run, its branch, what it proposed and when it last did something |
 
+![An agent followed: the editor went to the lines it wrote, tinted and marked in the gutter](documentation/screenshots/agent-follow.png)
+
+[Following the agent](documentation/ai-agent.md#following-the-agent): with Follow on, the
+editors go to each file the agent reads or writes, and the lines it last wrote are tinted and
+marked in the gutter until the change is accepted or rejected.
+
+![A Markdown file and its preview to the side: a footnote, formulas and a flowchart](documentation/screenshots/markdown-preview.png)
+
+[The Markdown preview](documentation/previews.md#markdown-preview), to the side of the text it
+follows as you type: footnotes numbered and gathered at the end, formulas in LaTeX written
+with the characters Unicode has for them, and flowcharts written in Mermaid, drawn.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
-threads of the scripted model (`make screenshots` takes them again on macOS).
+threads and of the agent followed of the scripted model (`make screenshots` takes them again
+on macOS).
 
 ### Agents in worktrees, under control
 
@@ -58,7 +71,13 @@ containers are built and tested by machine, some not yet with a real counterpart
 [State](#state)). Today Wye is a code editor with a project workspace:
 
 - **Editing**: multiple cursors, find and replace, soft wrap, folds, inlay hints, panes and tabs
-  that can be split, dragged and pinned, settings, keymap, themes and icon themes in files.
+  that can be split, dragged and pinned, preview tabs for files opened by one click, settings,
+  keymap, themes and icon themes in files. In the text: indent guides, brackets colored by
+  depth (`colorize_brackets`), diagnostics written in the line (`diagnostics.inline`), squares
+  of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
+  find and the diagnostics marked on the scroll bar. Autosave (`autosave`), the tabs by when
+  they were last used (Ctrl+Tab), the rules of `.editorconfig` files, HTML, XML and JSX tags
+  closed and renamed in pairs as they are typed, and Emmet abbreviations.
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
@@ -68,13 +87,15 @@ containers are built and tested by machine, some not yet with a real counterpart
   files, CSV and TSV, Protocol Buffers, GraphQL, HCL and Terraform, OpenSCAD, STL (text), Raspberry
   Pi Pico PIO assembly, Markdown (and Livebook's `.livemd`), LaTeX, SQL, diffs and patches, git
   commit messages, assembly and tree-sitter queries.
-  Completion, diagnostics, navigation, call and type hierarchies, rename, formatting, code
+  Completion, diagnostics (and all of the project's in one editable Problems view that
+  follows the servers), navigation, call and type hierarchies, rename, formatting, code
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder, project
-  search and replace in one editable tab, image, Markdown, SVG and PDF previews, and printed
+  search and replace in one editable tab, image, Markdown (with footnotes, formulas written
+  as Unicode text and Mermaid flowcharts), SVG and PDF previews, and printed
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
@@ -92,7 +113,13 @@ containers are built and tested by machine, some not yet with a real counterpart
   that cannot read the traffic, a remote folder edited over ssh or inside a container
   (`wye-host` on the far side), an AI agent that follows the project's rules file
   (`AGENTS.md`, `CLAUDE.md`...; setting `ai.project_rules`) and proposes multi-file changes,
-  deletions and renames reviewed hunk by hunk (with MCP servers and external agents), edit predictions from a local model, voice
+  deletions and renames reviewed hunk by hunk (with MCP servers and external agents), which
+  the editors can follow from file to file as it works (`agent-follow`, setting `ai.follow`);
+  @-mentions of files, symbols, threads, rules and web pages, slash commands, a library of your
+  own rules, profiles of the tools it is offered, and checkpoints that put the files back as
+  they were before a message; an inline assistant that rewrites a selection or writes a
+  terminal command from a description,
+  edit predictions from a local model, voice
   input (dictation and spoken commands through Whisper on the machine), and extensions in
   WebAssembly that bring languages, themes, icon themes and commands.
 
@@ -113,7 +140,10 @@ other side of the protocol, so the outcome is the same on every run.
 | Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
 | Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
-| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one |
+| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model |
+| Inline assistant | [Inline assistant](documentation/inline-assistant.md) | built; checked with application tests and the agent smoke target against the scripted model, not yet with a real one |
+| EditorConfig | [EditorConfig](documentation/editorconfig.md) | built; checked with unit, property and application tests and a fuzz target |
+| HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
 | Voice input | [Voice input](documentation/voice-input.md) | built; checked with a scripted whisper-server, with real ones and synthetic speech; not yet with a real microphone |
@@ -149,7 +179,8 @@ each with its keys, menus and settings. Start from:
 The other pages (editing, display, projects and files, search, previews, languages, language
 servers, local history, terminal and tasks, git, review, pull requests, debugger, boards and
 microcontrollers, data sources, containers, project statistics, telemetry,
-collaboration, AI agent, edit predictions, extensions) are listed in
+collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
+predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
 
 ## Building
@@ -174,7 +205,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: the pictures of the review and of agent threads at the top, taken again
+make screenshots     # macOS: the pictures of the review, of agent threads, of an agent followed and of the Markdown preview at the top, taken again
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -258,9 +289,11 @@ parse is reported in the status bar.
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |
 | `extensions/` | Installed extensions | | [Extensions](documentation/extensions.md) |
 | `containers/layout.json` | Where you dragged cards of the Containers tab (positions only) | | [Containers](documentation/containers.md) |
+| `rules/NAME.md` | Your rules for agents, for every project; the default ones go with every message to Wye Agent | Agent > Rules Library… (`agent-rules-library`) | [AI agent](documentation/ai-agent.md) |
 
-A project can add its own `.wye/tasks.json`, `.wye/debug.json` and `.wye/data_sources.json`;
-there are no per-project settings. Nothing a project defines (its servers, tasks, extensions
+A project can add its own `.wye/tasks.json`, `.wye/debug.json` and `.wye/data_sources.json`,
+and `.editorconfig` files for indentation and white space (see
+[EditorConfig](documentation/editorconfig.md)); there are no per-project settings. Nothing a project defines (its servers, tasks, extensions
 with native code) runs before you trust the folder. Downloaded language servers and models go
 to a separate data folder (`$WYE_DATA_DIR`, else `~/.local/share/wye`).
 
@@ -330,7 +363,8 @@ src/text       metric tree, rope, CRDT buffer, operation codec, documents on dis
                patch, three-way merge, multibuffer, search, Markdown parsing
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
                snippets, language server downloads
-src/display    display map: folds, inlays, tabs, soft wrap
+src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
+               and of the minimap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
@@ -343,7 +377,8 @@ src/device     boards on USB: UF2 firmware files and bootloader drives, the flas
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
                the hosting service's API (pull requests, threads, checks)
-src/ai         model providers, tools, MCP, agent loop, ACP, project rules files
+src/ai         model providers, tools, MCP, agent loop, ACP, project rules files, following
+               an agent through the files (follow.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server
 src/voice      voice input: WAV, speech detection, Whisper requests, spoken commands, whisper-server
 src/ext        WebAssembly interpreter, extension loader

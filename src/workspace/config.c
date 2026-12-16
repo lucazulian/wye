@@ -118,6 +118,18 @@ void settings_default(Settings *s) {
     s->gutter_runnables = true;
     s->git_gutter = true;
     s->scrollbar_git_diff = true;
+    s->scrollbar_diagnostics = SCROLLBAR_DIAG_ALL;
+    s->scrollbar_search_results = true;
+    s->indent_guides = true;
+    s->color_swatches = true;
+    s->preview_tabs = true;
+    s->autosave_delay_ms = 1000;
+    s->editorconfig = true;
+    s->auto_close_tags = true;
+    s->linked_edits = true;
+    s->emmet_tab = true;
+    s->problems_include_warnings = true;
+    s->window_opacity = 1;
     s->vertical_scroll_margin = 3;
     s->horizontal_scroll_margin = 4;
     s->terminal_scrollback = 10000;
@@ -405,6 +417,25 @@ static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallba
     return fallback;
 }
 
+// "autosave": "off", "on_focus_change", "on_window_change", "after_delay", or
+// { "after_delay": { "milliseconds": 1000 } } as Zed writes it.
+static void read_autosave(const JsonValue *v, Settings *s) {
+    static const char *const modes[] = {"off", "on_focus_change", "on_window_change",
+                                        "after_delay"};
+    if (!v) return;
+    if (v->type == JSON_STRING) {
+        s->autosave = pick(v, modes, 4, s->autosave);
+        return;
+    }
+    const JsonValue *delay = json_get(v, "after_delay");
+    if (v->type != JSON_OBJECT || !delay) return;
+    s->autosave = AUTOSAVE_AFTER_DELAY;
+    const JsonValue *ms = json_get(delay, "milliseconds");
+    if (ms && ms->type == JSON_NUMBER)
+        s->autosave_delay_ms = (u32)CLAMP(json_int(ms, s->autosave_delay_ms), AUTOSAVE_DELAY_MIN_MS,
+                                          AUTOSAVE_DELAY_MAX_MS);
+}
+
 // The parts of the window that have settings of their own.
 static void read_areas(const JsonValue *root, Settings *s) {
     // "tabs": { "font", "font_size", "file_icons", "git_status", "close_button", "indicator" }
@@ -449,7 +480,27 @@ static void read_areas(const JsonValue *root, Settings *s) {
         u8 v = pick(json_get(scrollbar, "show"), show, 4, s->scrollbar_show);
         s->scrollbar_show = v == 3 ? SCROLLBAR_AUTO : v;
         s->scrollbar_git_diff = json_bool(json_get(scrollbar, "git_diff"), s->scrollbar_git_diff);
+        static const char *const diagnostics[] = {"none", "error", "warning", "information", "all"};
+        s->scrollbar_diagnostics =
+            pick(json_get(scrollbar, "diagnostics"), diagnostics, 5, s->scrollbar_diagnostics);
+        s->scrollbar_search_results =
+            json_bool(json_get(scrollbar, "search_results"), s->scrollbar_search_results);
     }
+    // "indent_guides": { "enabled": true }
+    s->indent_guides = json_bool(json_path(root, "indent_guides.enabled"), s->indent_guides);
+    s->colorize_brackets = json_bool(json_get(root, "colorize_brackets"), s->colorize_brackets);
+    // "diagnostics": { "inline": { "enabled": false } }
+    s->inline_diagnostics =
+        json_bool(json_path(root, "diagnostics.inline.enabled"), s->inline_diagnostics);
+    s->color_swatches = json_bool(json_get(root, "color_swatches"), s->color_swatches);
+    // "minimap": { "show": "never" or "always" }
+    static const char *const minimap[] = {"never", "always"};
+    s->minimap_show = pick(json_path(root, "minimap.show"), minimap, 2, s->minimap_show);
+    // "preview_tabs": { "enabled": true }
+    s->preview_tabs = json_bool(json_path(root, "preview_tabs.enabled"), s->preview_tabs);
+    // "window": { "opacity": 1 }
+    s->window_opacity =
+        (f32)CLAMP(json_num(json_path(root, "window.opacity"), s->window_opacity), 0.3, 1.0);
     s->relative_line_numbers =
         json_bool(json_get(root, "relative_line_numbers"), s->relative_line_numbers);
     s->vertical_scroll_margin = (u32)CLAMP(
@@ -577,6 +628,13 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
                   s->remove_trailing_whitespace_on_save);
     s->ensure_final_newline_on_save =
         json_bool(json_get(root, "ensure_final_newline_on_save"), s->ensure_final_newline_on_save);
+    read_autosave(json_get(root, "autosave"), s);
+    s->editorconfig = json_bool(json_get(root, "editorconfig"), s->editorconfig);
+    s->auto_close_tags = json_bool(json_get(root, "auto_close_tags"), s->auto_close_tags);
+    s->linked_edits = json_bool(json_get(root, "linked_edits"), s->linked_edits);
+    s->emmet_tab = json_bool(json_path(root, "emmet.expand_with_tab"), s->emmet_tab);
+    s->problems_include_warnings =
+        json_bool(json_path(root, "diagnostics.include_warnings"), s->problems_include_warnings);
     s->inlay_hints = json_bool(json_get(root, "inlay_hints"), s->inlay_hints);
     s->semantic_highlighting =
         json_bool(json_get(root, "semantic_highlighting"), s->semantic_highlighting);
@@ -831,6 +889,36 @@ void settings_write(JsonWriter *w, const Settings *s) {
     json_begin_object(w);
     key_name(w, "show", scrollbar, 3, s->scrollbar_show);
     key_bool(w, "git_diff", s->scrollbar_git_diff);
+    static const char *const marked[] = {"none", "error", "warning", "information", "all"};
+    key_name(w, "diagnostics", marked, 5, s->scrollbar_diagnostics);
+    key_bool(w, "search_results", s->scrollbar_search_results);
+    json_end_object(w);
+    json_key(w, "indent_guides");
+    json_begin_object(w);
+    key_bool(w, "enabled", s->indent_guides);
+    json_end_object(w);
+    key_bool(w, "colorize_brackets", s->colorize_brackets);
+    json_key(w, "diagnostics");
+    json_begin_object(w);
+    json_key(w, "inline");
+    json_begin_object(w);
+    key_bool(w, "enabled", s->inline_diagnostics);
+    json_end_object(w);
+    key_bool(w, "include_warnings", s->problems_include_warnings);
+    json_end_object(w);
+    key_bool(w, "color_swatches", s->color_swatches);
+    static const char *const minimaps[] = {"never", "always"};
+    json_key(w, "minimap");
+    json_begin_object(w);
+    key_name(w, "show", minimaps, 2, s->minimap_show);
+    json_end_object(w);
+    json_key(w, "preview_tabs");
+    json_begin_object(w);
+    key_bool(w, "enabled", s->preview_tabs);
+    json_end_object(w);
+    json_key(w, "window");
+    json_begin_object(w);
+    key_f32(w, "opacity", s->window_opacity);
     json_end_object(w);
     static const char *const highlight[] = {"none", "gutter", "line", "all"};
     key_name(w, "current_line_highlight", highlight, 4, s->current_line_highlight);
@@ -845,6 +933,25 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "format_on_save", s->format_on_save);
     key_bool(w, "remove_trailing_whitespace_on_save", s->remove_trailing_whitespace_on_save);
     key_bool(w, "ensure_final_newline_on_save", s->ensure_final_newline_on_save);
+    if (s->autosave == AUTOSAVE_AFTER_DELAY) {
+        json_key(w, "autosave");
+        json_begin_object(w);
+        json_key(w, "after_delay");
+        json_begin_object(w);
+        key_u32(w, "milliseconds", s->autosave_delay_ms);
+        json_end_object(w);
+        json_end_object(w);
+    } else {
+        static const char *const autosave[] = {"off", "on_focus_change", "on_window_change"};
+        key_name(w, "autosave", autosave, 3, s->autosave);
+    }
+    key_bool(w, "editorconfig", s->editorconfig);
+    key_bool(w, "auto_close_tags", s->auto_close_tags);
+    key_bool(w, "linked_edits", s->linked_edits);
+    json_key(w, "emmet");
+    json_begin_object(w);
+    key_bool(w, "expand_with_tab", s->emmet_tab);
+    json_end_object(w);
     key_bool(w, "inlay_hints", s->inlay_hints);
     key_bool(w, "semantic_highlighting", s->semantic_highlighting);
     key_bool(w, "document_highlights", s->document_highlights);

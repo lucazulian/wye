@@ -1,0 +1,14 @@
+# "linked_edits": false: only the tag being typed in changes.
+project basic
+settings {"linked_edits": false}
+---
+disk-write page.html <<
+<div></div>
+>>
+key cmd-p
+text page.html
+key enter
+click text 1:5
+text x
+expect line 1 <divx></div>
+quit

@@ -129,6 +129,9 @@ const AcpModels *acp_models(const AcpAgent *a);
 // Asks the agent to use another of its models, by value. False when it
 // offers no choice or that is not one of them.
 bool acp_set_model(AcpAgent *a, const char *value);
+// Whether a change of the model or of an option was asked of the agent and it has not
+// answered yet: what acp_models and acp_options say is still the old value.
+bool acp_changing(const AcpAgent *a);
 // The agent's other choices, in its order; *count is 0 while it offers none.
 const AcpOption *acp_options(const AcpAgent *a, u32 *count);
 // Asks the agent to change one, by ids. False when it is not one it offers.
@@ -147,5 +150,9 @@ Str acp_block_markdown(Arena *arena, const JsonValue *block, const char *image_d
 // What shows under a tool call's line, from its "content": what it produced,
 // cut after a few lines, and each change of a file as a ```diff block.
 Str acp_tool_markdown(Arena *arena, const JsonValue *content, const char *image_dir);
+// Where a tool call's "locations" say the agent is working: the path of the last one that
+// names a file, as the agent wrote it, and its line counted from 1 (0 when it gives none, or
+// one that is no line number). False when no location names a file.
+bool acp_tool_location(const JsonValue *locations, Str *path, u32 *line);
 
 #endif

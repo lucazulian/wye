@@ -14,7 +14,9 @@
 
 #include "ai/acp.h"
 #include "ai/agent.h"
+#include "ai/checkpoint.h"
 #include "ai/command_rules.h"
+#include "ai/follow.h"
 #include "ai/rules.h"
 #include "ai/thread_file.h"
 #include "base/base64.h"
@@ -23,6 +25,7 @@
 #include "platform/command.h"
 #include "platform/os.h"
 #include "platform/process.h"
+#include "text/markdown.h"
 #include "text/markdown_cells.h"
 #include "workspace/worktree.h"
 
@@ -43,8 +46,12 @@
 #define MAX_IMAGES 8
 #define QUEUE_SHOWN 4  // messages waiting that the panel lists; the rest are counted
 #define BOXES_SHOWN 32 // the person's messages on screen, remembered for the pointer
+#define CODE_BLOCKS_SHOWN 32    // code blocks on screen, remembered for the pointer
+#define COPIED_NS 1500000000ull // a Copy button says Copied this long after a click
 #define REVIEW_TITLE "Agent Changes"
 #define THREAD_SAVE_NS 2000000000ull // a thread at work is written at most this often
+#define TINT_MS 2000                 // ai.change_highlight_ms: lines an agent wrote stay tinted
+#define TINT_MAX_MS 60000
 
 // A file an agent changed, and its text from before. A deletion or a new name is proposed
 // too: nothing moves on disk until it is accepted.
@@ -83,6 +90,7 @@ typedef struct Row {
     u32 run_count;
     const u8 *styles; // a row of code: the SyntaxStyle of each byte after `pad`
     i8 diff;          // a row of a ```diff block: 1 a line added, -1 one removed
+    Str code;         // a row of a code block: the block's whole text, shared by its rows
     // A row of a picture: which of its rows, and the picture's size on screen.
     const char *image;
     u32 image_row;
@@ -266,6 +274,20 @@ struct Agent {
     RectF model_button;                    // the model, at the right of them
     RectF mode_button;                     // the thread's permission mode, beside it
     RectF stop_button, attach_button;
+    RectF send_button; // in the message box while the agent is idle, where Stop stands
+    // The code blocks on screen in the last frame, and the Copy button of the one under the
+    // pointer; the block's text is the rows', valid until they are laid out again.
+    struct {
+        RectF rect;
+        Str code;
+    } code_blocks[CODE_BLOCKS_SHOWN];
+    u32 code_blocks_shown;
+    RectF code_copy;
+    i32 code_copy_block;     // the block the button is on; -1 for none
+    u32 menu_code;           // the block the context menu was opened on, from 1; 0 for none
+    u64 code_copied_ns;      // when a block was copied with its button: it says Copied a moment
+    const char *code_copied; // the text of that block
+    RectF follow_button;     // Follow, lit while the editors follow the agent
     RectF ask_review, ask_explain; // a thread about a review: Review and Explain
     // The messages waiting, over the field: a row each, with a button that
     // sends it now and a cross that takes it out.
@@ -327,6 +349,13 @@ struct Agent {
     bool jump; // after the next build, to the first change at or after:
     u32 jump_index, jump_row;
     ViewHooks review_hooks; // the review's headers of deletions and new names
+    // Following: the editors go where the agent of the thread shown reads and writes, until
+    // the person does something in them.
+    bool following;
+    bool follow_always; // ai.follow: following starts again with each message sent
+    bool asked_now;     // the event being handled sent the agent a message
+    u64 tint_ns;        // ai.change_highlight_ms: how long the lines last written stay tinted
+    u64 tint_until_ns;  // when the last tint is gone: frames are drawn until then
     Ghost ghost;
 };
 
@@ -411,25 +440,22 @@ static u32 open_texts(void *user, Arena *arena, OpenText **out) {
     return n;
 }
 
-// Replaces the whole text of a document as one undo step that touches only
-// what differs.
-static void set_text(App *app, OpenDoc *od, Str text) {
+// Replaces the whole text of a document as one undo step that touches only what differs:
+// bytes [*at, *end) of the new text. False when nothing does.
+static bool set_text(App *app, OpenDoc *od, Str text, u32 *at, u32 *end) {
     ArenaMark scratch = scratch_begin(NULL);
     Str now = rope_to_str(buf_text(od->doc->buf), scratch.arena);
-    usize a = 0, z = 0;
-    while (a < now.len && a < text.len && now.ptr[a] == text.ptr[a]) a++;
-    while (a > 0 && ((a < now.len && !utf8_is_boundary((u8)now.ptr[a])) ||
-                     (a < text.len && !utf8_is_boundary((u8)text.ptr[a]))))
-        a--;
-    while (z < now.len - a && z < text.len - a &&
-           now.ptr[now.len - 1 - z] == text.ptr[text.len - 1 - z])
-        z++;
-    while (z > 0 && !utf8_is_boundary((u8)now.ptr[now.len - z])) z--;
-    if (a != now.len || a != text.len) {
-        Replacement r = {(u32)a, (u32)(now.len - z), str_sub(text, a, text.len - z)};
+    FollowSpan span = follow_span(now, text);
+    bool differs = span.start != now.len || span.start != text.len;
+    if (differs) {
+        Replacement r = {(u32)span.start, (u32)span.old_end,
+                         str_sub(text, span.start, span.new_end)};
         app_edit_doc(app, od, &r, 1);
     }
+    *at = (u32)span.start;
+    *end = (u32)span.new_end;
     scratch_end(scratch);
+    return differs;
 }
 
 // The file gets a tab, so that it can be seen, saved and closed like any
@@ -439,6 +465,72 @@ static void show_in_background(App *app, OpenDoc *od) {
     if (keep == app->dock && app->last_pane) app->active_pane = app->last_pane;
     if (app->active_pane != app->dock) app_view_of(app, od);
     app->active_pane = keep;
+}
+
+// Whether the editors follow this thread: following is on and it is the thread shown.
+static bool followed(const Agent *a, const ThreadCtx *ctx) {
+    return a->following && !strcmp(ctx->id, a->meta.id);
+}
+
+// Brings the tab of a document to the front of the editors, with the cursor at `offset` when
+// `place` says so. The keyboard stays where it is: in the message, or in a terminal.
+static void follow_to(App *app, OpenDoc *od, bool place, u32 offset) {
+    Pane *keep = app->active_pane;
+    Focus focus = app->focus;
+    if (keep == app->dock && app->last_pane) app->active_pane = app->last_pane;
+    if (app->active_pane != app->dock) {
+        Tab *t = app_view_of(app, od);
+        app_reveal_tab(app, t);
+        if (place && t->kind == TAB_TEXT)
+            editor_set_cursor(t->ed, MIN(offset, buf_len(od->doc->buf)));
+        app->focus = focus;
+    }
+    if (keep == app->dock) app->active_pane = keep;
+    app->dirty = true;
+}
+
+// Bytes [at, end) of a document are what an agent last wrote in it: tinted for a while, and
+// marked in the gutter until the change is accepted or rejected. Anchors, so that the place
+// stays the same text whatever is typed around it.
+static void mark_written(App *app, OpenDoc *od, u32 at, u32 end) {
+    Agent *a = app->agent;
+    Buffer *buf = od->doc->buf;
+    od->agent_mark = true;
+    od->agent_from = buf_anchor_at(buf, at, BIAS_RIGHT);
+    od->agent_to = buf_anchor_at(buf, end, BIAS_LEFT);
+    od->agent_ns = app->now_ns;
+    od->agent_fade_ns = a->tint_ns;
+    a->tint_until_ns = MAX(a->tint_until_ns, app->now_ns + a->tint_ns);
+}
+
+// The marks of files with no change left to review are taken away.
+static void marks_settle(App *app) {
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (od->agent_mark && !(od->path && change_for(app->agent, od->path)))
+            od->agent_mark = false;
+    }
+}
+
+// The agent is at a file without changing it (ToolEnv.visit): when it is followed, the file
+// comes to the front at that line. A file that is not text is left alone.
+static void visit(void *user, const char *abs, u32 line) {
+    ThreadCtx *ctx = user;
+    App *app = ctx->app;
+    if (!followed(app->agent, ctx)) return;
+    abs = own_name(app, abs);
+    OpenDoc *od = app_find_doc(app, abs);
+    if (!od) {
+        FileInfo info = os_file_info(abs);
+        if (!info.exists || info.is_dir) return;
+        od = app_load_doc(app, abs);
+        if (od && od->doc->lossy) {
+            app_drop_doc(app, od);
+            return;
+        }
+    }
+    if (!od || od->doc->lossy || od->multi || od->title) return;
+    follow_to(app, od, true, follow_line_offset(buf_text(od->doc->buf), line));
 }
 
 // The document of a file an agent changes, opened or made, and its record, which keeps the
@@ -482,6 +574,13 @@ static Change *change_open(ThreadCtx *ctx, const char *abs, bool may_create, Ope
         array_push(&a->changes, n);
         c = &array_last(&a->changes);
     }
+    // What the file is before this change, for the thread's checkpoints.
+    if (ctx->id[0]) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str now = rope_to_str(buf_text(od->doc->buf), scratch.arena);
+        agent_checkpoint_touch(app, ctx->id, abs, !created, now, c->deleting, c->to);
+        scratch_end(scratch);
+    }
     show_in_background(app, od);
     *out = od;
     a->review_stale = true;
@@ -500,9 +599,18 @@ static const char *propose(void *user, const char *abs, Str text) {
     if (!c) return why;
     c->deleting = false; // written again: it stays
     ArenaMark scratch = scratch_begin(NULL);
-    set_text(app, od, text_normalize_newlines(scratch.arena, text));
+    u32 at, end;
+    if (set_text(app, od, text_normalize_newlines(scratch.arena, text), &at, &end)) {
+        mark_written(app, od, at, end);
+        if (followed(app->agent, ctx)) follow_to(app, od, true, at);
+    }
     scratch_end(scratch);
     return NULL;
+}
+
+const char *agent_propose_file(App *app, const char *abs, Str text) {
+    if (!app->agent) return "the agent is not running";
+    return propose(&app->agent->ctx, abs, text);
 }
 
 static const char *propose_delete(void *user, const char *abs) {
@@ -515,6 +623,7 @@ static const char *propose_delete(void *user, const char *abs) {
     c->deleting = true;
     free(c->to); // the new name of a file that goes is no more
     c->to = NULL;
+    if (followed(ctx->app->agent, ctx)) follow_to(ctx->app, od, false, 0);
     return NULL;
 }
 
@@ -531,6 +640,7 @@ static const char *propose_rename(void *user, const char *from, const char *to) 
     // A second rename replaces the first: the file moves once, from where it is on disk.
     free(c->to);
     c->to = strdup(to);
+    if (followed(app->agent, ctx)) follow_to(app, od, false, 0);
     return NULL;
 }
 
@@ -702,6 +812,13 @@ void agent_configure(App *app, const JsonValue *settings) {
     if (a->model[0]) snprintf(a->config.model, sizeof a->config.model, "%s", a->model);
     a->keep_threads = json_bool(json_path(settings, "ai.keep_threads"), true);
     a->project_rules = json_bool(json_path(settings, "ai.project_rules"), true);
+    // Turning ai.follow on starts following; turning it off leaves what the person chose.
+    bool follow = json_bool(json_path(settings, "ai.follow"), false);
+    if (follow && !a->follow_always) a->following = true;
+    a->follow_always = follow;
+    a->tint_ns = (u64)CLAMP(json_int(json_path(settings, "ai.change_highlight_ms"), TINT_MS), 0,
+                            TINT_MAX_MS) *
+                 1000000;
     a->rules_ns = 0; // named again
     ToolMode mode = TOOL_MODE_ASK;
     if (!tool_mode_parse(json_str(json_path(settings, "ai.permission_mode"), S("ask")), &mode))
@@ -854,7 +971,9 @@ void agent_init(App *app) {
                        .propose = propose,
                        .propose_delete = propose_delete,
                        .propose_rename = propose_rename,
-                       .open_texts = open_texts};
+                       .open_texts = open_texts,
+                       .visit = visit};
+    a->tint_ns = (u64)TINT_MS * 1000000;
     input_open(a);
 }
 
@@ -1139,6 +1258,7 @@ static void env_apply(App *app, ThreadMeta *m) {
     m->env->timeout_ms = a->command_timeout * 1000;
     m->env->rules = a->project_rules;
     m->env->command_rules = &a->command_rules;
+    agent_profile_apply(app, m->env);
     // In a worktree its commands may commit on its branch.
     if (strcmp(m->git_for, m->worktree) != 0) {
         if (m->git_arena) arena_free(m->git_arena);
@@ -1572,6 +1692,19 @@ static void mark_change(App *app, const char *what, const char *before, const ch
     Transcript *t = transcript(app->agent);
     if (t)
         transcript_change(t, what, str_from_cstr(before), str_from_cstr(now), str_from_cstr(text));
+}
+
+// Following the agent on or off, marked in the conversation like its other settings, with
+// Undo beside the mark while nothing was said after it.
+static void follow_set(App *app, bool on) {
+    Agent *a = app->agent;
+    if (a->following == on) return;
+    a->following = on;
+    mark_change(app, "follow", on ? "off" : "on", on ? "on" : "off",
+                on ? "Follow on" : "Follow off");
+    app_set_status(app, on ? "following the agent until you do something in the editors"
+                           : "no longer following the agent");
+    app->dirty = true;
 }
 
 static void mode_set(App *app, ToolMode mode) {
@@ -2201,6 +2334,12 @@ f32 agent_pulse(App *app) {
 }
 
 u32 agent_wait_ms(App *app, u32 ms) {
+    // A frame at a time while lines an agent wrote are losing their tint.
+    if (app->now_ns < app->agent->tint_until_ns) ms = MIN(ms, 16);
+    // A Copy button goes back from Copied.
+    u64 copied_end = app->agent->code_copied_ns + COPIED_NS;
+    if (app->agent->code_copied && app->now_ns < copied_end)
+        ms = MIN(ms, (u32)((copied_end - app->now_ns) / 1000000) + 1);
     if (agent_activity(app) != AGENT_WORKING) return ms;
     u64 now = os_now_ns(), next = (now / SPIN_STEP_NS + 1) * SPIN_STEP_NS;
     return (u32)MIN((u64)ms, (next - now) / 1000000 + 1);
@@ -2670,11 +2809,16 @@ static void send(App *app) {
             }
             sent = editing ? ai_agent_resend(a->thread, edited, text, shown, ai_images, images)
                            : ai_agent_send_with(a->thread, text, shown, ai_images, images);
-            if (sent && editing) a->selected = false; // what it selected may be gone
+            if (sent && editing) {
+                a->selected = false; // what it selected may be gone
+                agent_checkpoints_forget(app, a->meta.id, edited);
+            }
         }
         if (sent) {
             clear_input(a);
             a->follow = true;
+            a->asked_now = true;
+            if (a->follow_always) follow_set(app, true);
             u32 n = waiting_count(a);
             if (n) app_set_status(app, "queued: %u waiting for the agent's turn to end", n);
         }
@@ -2972,6 +3116,8 @@ static void undo_change(App *app) {
     ToolMode mode;
     if (!strcmp(what, "mode")) {
         if (tool_mode_parse(str_from_cstr(before), &mode)) mode_set(app, mode);
+    } else if (!strcmp(what, "follow")) {
+        follow_set(app, !strcmp(before, "on"));
     } else if (!strcmp(what, "model")) {
         const AcpModels *m = a->acp ? acp_models(a->acp) : NULL;
         for (u32 k = 0; m && k < m->count; k++)
@@ -3617,7 +3763,8 @@ static void resolve_all(App *app, bool accept) {
         Change *c = &a->changes.items[i];
         OpenDoc *od = app_find_doc(app, c->path);
         if (!accept) {
-            if (od) set_text(app, od, str_from_cstr(c->base));
+            u32 at, end;
+            if (od) set_text(app, od, str_from_cstr(c->base), &at, &end);
             change_remove(a, i);
             continue;
         }
@@ -3884,6 +4031,30 @@ static void ghost_accept(App *app) {
 
 // --- once per loop ---------------------------------------------------------------------------
 
+// Whether an event may be the person doing something in the editors while the agent is
+// followed: a key or text that goes to them, a click or the wheel anywhere but in the
+// agent's panel, a list or a menu. agent_acted, once the event is handled, says whether it was.
+bool agent_input(App *app, const Event *ev) {
+    Agent *a = app->agent;
+    if (!a) return false;
+    a->asked_now = false;
+    if (!a->following) return false;
+    if (ev->kind == EV_KEY_DOWN || ev->kind == EV_TEXT) return app->focus == FOCUS_EDITOR;
+    if (ev->kind != EV_MOUSE_DOWN && ev->kind != EV_SCROLL) return false;
+    SideDock *under = app_dock_at(app, ev->x, ev->y);
+    return !(under && under->side == SIDE_AGENT) && !app->picker.open && !app->ctx.open;
+}
+
+// The event agent_input spoke of has been handled. Following the agent ends, as following
+// somebody in a shared project does, unless the event went elsewhere after all: it opened a
+// list to choose from, took the keyboard to a panel, or asked the agent something (Resolve
+// with Agent above a conflict, a selection sent to it).
+void agent_acted(App *app) {
+    Agent *a = app->agent;
+    if (!a->following || a->asked_now || app->focus != FOCUS_EDITOR || app->picker.open) return;
+    follow_set(app, false);
+}
+
 void agent_tick(App *app) {
     Agent *a = app->agent;
     a->env.root = app->root;
@@ -3950,6 +4121,7 @@ void agent_tick(App *app) {
         settle(app);
         if (review) review_build(app, review);
         a->review_stale = false;
+        marks_settle(app);
         app->dirty = true;
     }
     ghost_tick(app);
@@ -4132,6 +4304,7 @@ static void rich_rows(App *app, Str text, u32 cols, Row *template, u32 *offset_i
         row.runs = r->runs;
         row.run_count = r->run_count;
         row.styles = r->kind == MDC_CODE ? styles[r->code] + r->code_at : NULL;
+        row.code = r->kind == MDC_CODE ? c.codes.items[r->code].text : (Str){0};
         row.diff = r->kind == MDC_CODE && str_eq(c.codes.items[r->code].language, S("diff"))
                        ? diff_mark(c.codes.items[r->code].text, r->code_at)
                        : 0;
@@ -4304,6 +4477,13 @@ static u32 offset_in_row(App *app, Str text, f32 dx) {
     }
     scratch_end(scratch);
     return (u32)at;
+}
+
+// The code block on screen under (x, y), by its place in the last frame; -1 for none.
+static int code_block_at(const Agent *a, f32 x, f32 y) {
+    for (u32 i = 0; i < a->code_blocks_shown; i++)
+        if (rect_contains(a->code_blocks[i].rect, x, y)) return (int)i;
+    return -1;
 }
 
 static f32 flat_width(App *app, const char *label, bool dropdown);
@@ -4568,6 +4748,44 @@ static void copy_message(App *app) {
     scratch_end(scratch);
 }
 
+// The code of a block, without its fences: block `which` on screen (from 1) as its button
+// asks; else the one the context menu was opened on; else the last block of the agent's last
+// answer.
+static void copy_code(App *app, int which) {
+    Agent *a = app->agent;
+    u32 on_screen = which > 0 ? (u32)which : a->menu_code;
+    bool from_button = which > 0;
+    a->menu_code = 0;
+    if (on_screen && on_screen <= a->code_blocks_shown) {
+        Str code = a->code_blocks[on_screen - 1].code;
+        copy_text(app, code, "the code block");
+        if (from_button) {
+            a->code_copied_ns = app->now_ns;
+            a->code_copied = code.ptr;
+        }
+        app->dirty = true;
+        return;
+    }
+    const Transcript *t = transcript(a);
+    ArenaMark scratch = scratch_begin(NULL);
+    Str found = {0};
+    for (usize i = t ? t->notes.len : 0; i-- > 0;) {
+        if (t->notes.items[i].kind != NOTE_ASSISTANT) continue;
+        MdBlocks blocks = {0};
+        const ByteBuf *said = &t->notes.items[i].text;
+        markdown_parse(scratch.arena, (Str){(const char *)said->items, said->len}, &blocks);
+        for (usize k = blocks.len; !found.ptr && k-- > 0;)
+            if (blocks.items[k].kind == MD_CODE_BLOCK) found = blocks.items[k].code;
+        array_free(&blocks);
+        break; // the last answer only
+    }
+    if (found.ptr)
+        copy_text(app, found, "the code block");
+    else
+        app_set_status(app, "the agent's last answer has no code block");
+    scratch_end(scratch);
+}
+
 static void copy_thread(App *app) {
     const Transcript *t = transcript(app->agent);
     ArenaMark scratch = scratch_begin(NULL);
@@ -4669,6 +4887,46 @@ static int toggle_on(const AcpOption *o) {
 // comes from a fallback font and sits below the text.
 static f32 chevron_room(App *app) {
     return px(app, 5) + 2 * px(app, 3);
+}
+
+// The on/off controls that show as an icon instead of their name: Wye's own Follow, and the
+// options of agents whose id or name holds one of these words. The others keep their name.
+static const struct {
+    const char *word;
+    UiIcon icon;
+} k_toggle_icons[] = {
+    {"follow", UI_FOLLOW},    // a sight: the editors keep the agent in view
+    {"fast", UI_BOLT},        // a bolt: quicker answers
+    {"ultracode", UI_AGENTS}, // one agent over several: work handed out to many
+};
+
+static bool holds_word(const char *text, const char *word) {
+    usize n = strlen(word);
+    for (; *text; text++)
+        if (!strncasecmp(text, word, n)) return true;
+    return false;
+}
+
+// The icon of an on/off control, by its id and name; -1 when it has none.
+static int toggle_icon(const char *id, const char *name) {
+    for (usize i = 0; i < ARRAY_LEN(k_toggle_icons); i++)
+        if (holds_word(id, k_toggle_icons[i].word) || holds_word(name, k_toggle_icons[i].word))
+            return (int)k_toggle_icons[i].icon;
+    return -1;
+}
+
+static f32 icon_button_width(App *app) {
+    return file_icon_width(app) + px(app, 8);
+}
+
+// An on/off control drawn as its icon: in the accent color on a light fill while it is on.
+static void icon_button(App *app, RectF box, UiIcon icon, bool on) {
+    Renderer *r = app->renderer;
+    if (on)
+        gfx_rect_styled(r, box, color_alpha(g_theme.accent, 0.16f), px(app, 4), 0, g_theme.accent);
+    else if (rect_contains(box, app->assist.mouse_x, app->assist.mouse_y))
+        gfx_rect_styled(r, box, g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+    ui_icon_draw(app, icon, box, on ? g_theme.accent : g_theme.dim);
 }
 
 static f32 flat_width(App *app, const char *label, bool dropdown) {
@@ -4823,21 +5081,6 @@ void agent_panel_draw(App *app, RectF area) {
         gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
     }
     f32 right_edge = a->top_button.x;
-    a->stop_button = (RectF){0};
-    if (is_busy) {
-        // A square button with a red square in it, the sign for stop.
-        f32 w = small_h;
-        a->stop_button =
-            (RectF){right_edge - w, area.y + roundf((head_h - small_h) * 0.5f), w, small_h};
-        if (rect_contains(a->stop_button, app->assist.mouse_x, app->assist.mouse_y))
-            gfx_rect_styled(r, a->stop_button, g_theme.line_highlight, px(app, 4), 0,
-                            g_theme.line_highlight);
-        f32 side = roundf(MIN(px(app, 10), small_h * 0.5f));
-        RectF square = {roundf(a->stop_button.x + (w - side) * 0.5f),
-                        roundf(a->stop_button.y + (small_h - side) * 0.5f), side, side};
-        gfx_rect_styled(r, square, g_theme.bad, MAX(1, px(app, 2)), 0, g_theme.bad);
-        right_edge -= w + px(app, 2);
-    }
     RectF room = {area.x, area.y, right_edge - area.x, head_h};
     gfx_clip(r, &room);
     f32 tx = area.x, close_w = px(app, 18), tpad = px(app, 10);
@@ -4905,15 +5148,17 @@ void agent_panel_draw(App *app, RectF area) {
     option_count = MIN(option_count, ACP_MAX_OPTIONS);
     a->option_shown = 0;
     a->model_button = (RectF){0};
-    char labels[ACP_MAX_OPTIONS + 6][200];
-    f32 widths[ACP_MAX_OPTIONS + 6], xs[ACP_MAX_OPTIONS + 6];
-    u32 rowof[ACP_MAX_OPTIONS + 6];
-    bool right[ACP_MAX_OPTIONS + 6];
+    char labels[ACP_MAX_OPTIONS + 7][200];
+    f32 widths[ACP_MAX_OPTIONS + 7], xs[ACP_MAX_OPTIONS + 7];
+    u32 rowof[ACP_MAX_OPTIONS + 7];
+    bool right[ACP_MAX_OPTIONS + 7];
+    int icons[ACP_MAX_OPTIONS + 7]; // a UiIcon for an on/off control that has one, else -1
     u32 count = 0;
     for (; count < option_count; count++) {
         const AcpOption *o = &opts[count];
         const char *now = o->choices.current >= 0 ? o->choices.items[o->choices.current].name : "?";
         right[count] = !strcmp(o->category, "mode");
+        icons[count] = toggle_on(o) >= 0 ? toggle_icon(o->id, o->name) : -1;
         // A toggle shows its name alone, lit when it is on.
         if (right[count])
             snprintf(labels[count], sizeof labels[count], "%s", now);
@@ -4943,6 +5188,12 @@ void agent_panel_draw(App *app, RectF area) {
     snprintf(labels[count], sizeof labels[count], "@");
     right[count++] = false;
     a->attach_button = (RectF){0};
+    // Follow: the editors go where the agent works. Lit while they do.
+    u32 follow_index = count;
+    snprintf(labels[count], sizeof labels[count], "Follow");
+    icons[count] = toggle_icon("follow", "Follow");
+    right[count++] = false;
+    a->follow_button = (RectF){0};
     // What is talked to: Claude Agent, another agent, or Wye's own models.
     u32 chooser_index = count;
     snprintf(labels[count], sizeof labels[count], "%s%s%s",
@@ -4965,7 +5216,7 @@ void agent_panel_draw(App *app, RectF area) {
     f32 avail = MAX(area.w - 2 * pad - px(app, 8), px(app, 20)), sep = px(app, 2);
     // The left ones first, then the right ones; each row as full as it can be, and
     // the right ones pushed to the end of their row.
-    u32 order[ACP_MAX_OPTIONS + 6], n = 0, rows = 1;
+    u32 order[ACP_MAX_OPTIONS + 7], n = 0, rows = 1;
     order[n++] = attach_index;
     order[n++] = chooser_index;
     if (review_index != UINT32_MAX) order[n++] = review_index;
@@ -4980,7 +5231,8 @@ void agent_panel_draw(App *app, RectF area) {
     for (u32 k = 0; k < count; k++) {
         u32 i = order[k];
         bool menu = right[i] || i == chooser_index;
-        widths[i] = MIN(flat_width(app, labels[i], menu), avail);
+        bool icon = i < option_count || i == follow_index ? icons[i] >= 0 : false;
+        widths[i] = icon ? icon_button_width(app) : MIN(flat_width(app, labels[i], menu), avail);
         if (lx > 0 && lx + widths[i] > avail) {
             rows++;
             lx = 0;
@@ -5058,6 +5310,8 @@ void agent_panel_draw(App *app, RectF area) {
     gfx_clip(r, NULL);
     f32 bar_y = a->box.y + chips_h + text_h + px(app, 2);
     gfx_clip(r, &a->box);
+    char tip[160] = "";
+    RectF tip_at = {0};
     for (u32 i = 0; i < count; i++) {
         RectF b = {inner_l + xs[i], bar_y + rowof[i] * small_h, widths[i], small_h};
         if (model && i == model_index) {
@@ -5071,6 +5325,13 @@ void agent_panel_draw(App *app, RectF area) {
         } else if (i == attach_index) {
             a->attach_button = b;
             flat_button(app, b, labels[i], g_theme.dim, false);
+        } else if (i == follow_index) {
+            a->follow_button = b;
+            icon_button(app, b, (UiIcon)icons[i], a->following);
+            if (rect_contains(b, app->assist.mouse_x, app->assist.mouse_y)) {
+                tip_at = b;
+                snprintf(tip, sizeof tip, "Follow the agent: %s", a->following ? "on" : "off");
+            }
         } else if (i == chooser_index) {
             a->chooser = b;
             flat_button(app, b, labels[i], g_theme.text, true);
@@ -5080,17 +5341,39 @@ void agent_panel_draw(App *app, RectF area) {
         } else {
             a->option_buttons[i] = b;
             bool lit = toggle_on(&opts[i]) >= 0 && opts[i].choices.current == toggle_on(&opts[i]);
-            flat_button(app, b, labels[i], lit ? g_theme.accent : g_theme.dim, right[i]);
+            if (icons[i] >= 0) {
+                icon_button(app, b, (UiIcon)icons[i], lit);
+                if (rect_contains(b, app->assist.mouse_x, app->assist.mouse_y)) {
+                    tip_at = b;
+                    snprintf(tip, sizeof tip, "%s: %s", opts[i].name, lit ? "on" : "off");
+                }
+            } else {
+                flat_button(app, b, labels[i], lit ? g_theme.accent : g_theme.dim, right[i]);
+            }
         }
     }
     gfx_clip(r, NULL);
+    // An icon says its name and its state under the pointer, in a small box above it.
+    if (tip[0]) {
+        Str text = str_from_cstr(tip);
+        f32 w = ceilf(text_width(app->ui_fonts, text)) + px(app, 12),
+            h = um.line_height + px(app, 6);
+        f32 x = CLAMP(tip_at.x, area.x + px(app, 4), MAX(area.x + area.w - w - px(app, 4), area.x));
+        RectF box = {roundf(x), roundf(tip_at.y - h - px(app, 4)), w, h};
+        gfx_rect_styled(r, box, g_theme.panel, px(app, 4), MAX(1, px(app, 1)),
+                        g_theme.panel_border);
+        draw_text(r, app->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
+                  g_theme.text, box.x, box.x + box.w);
+    }
     a->option_shown = option_count;
     app_hint(app, a->model_button, "agent-choose-model");
     app_hint(app, a->mode_button, "agent-permission-mode");
     app_hint(app, a->attach_button, "agent-add-file");
+    app_hint(app, a->follow_button, "agent-follow");
     app_hint(app, a->ask_review, "review-agent-review");
     app_hint(app, a->ask_explain, "review-agent-explain");
     app_hint(app, a->stop_button, "agent-stop");
+    app_hint(app, a->send_button, "agent-send");
 
     // Over the frame: the tokens, what goes with the message, the changes to review.
     f32 y = a->box.y - gap;
@@ -5103,13 +5386,19 @@ void agent_panel_draw(App *app, RectF area) {
                   y + m.baseline, g_theme.dim, area.x, area.x + area.w - pad);
         y -= gap;
     }
-    // Over it, the project's rules file that Wye Agent follows.
+    // Over it, the project's rules file that Wye Agent follows, the person's own default rules,
+    // and the profile when it is not the one that offers every tool.
     const char *rules =
         a->chosen < 0 ? rules_shown(app, a->meta.root[0] ? a->meta.root : app->root) : "";
-    if (rules[0]) {
+    u32 own = a->chosen < 0 ? agent_default_rule_count(app) : 0;
+    const char *profile = a->chosen < 0 ? agent_profile_label(app) : "";
+    if (rules[0] || own || profile[0]) {
         y -= lh;
-        char label[64];
-        snprintf(label, sizeof label, "Rules: %s", rules);
+        char label[200], mine[48] = "", part[96] = "";
+        if (own) snprintf(mine, sizeof mine, "%s%u of yours", rules[0] ? " + " : "", own);
+        if (rules[0] || own) snprintf(part, sizeof part, "Rules: %s%s", rules, mine);
+        snprintf(label, sizeof label, "%s%s%s", part, part[0] && profile[0] ? " \xc2\xb7 " : "",
+                 profile);
         draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.dim,
                   area.x, area.x + area.w - pad);
         y -= gap;
@@ -5243,6 +5532,7 @@ void agent_panel_draw(App *app, RectF area) {
     // agent's answers stay on the panel. A frame lights up under the pointer
     // when its message can be edited, and stays lit while it is.
     a->boxes_shown = 0;
+    a->code_blocks_shown = 0;
     a->edit_button = (RectF){0};
     a->undo_button = (RectF){0};
     f32 mx = app->assist.mouse_x, my = app->assist.mouse_y;
@@ -5375,6 +5665,18 @@ void agent_panel_draw(App *app, RectF area) {
             continue;
         }
         if (row->rich) rich_back(app, row, (Str){line, shown.len}, x, ry, row_right);
+        // The code blocks on screen: rows of one block share its text.
+        if (row->rich && row->md_kind == MDC_CODE && row->code.ptr) {
+            u32 *shown_blocks = &a->code_blocks_shown, k = *shown_blocks;
+            if (k && a->code_blocks[k - 1].code.ptr == row->code.ptr) {
+                a->code_blocks[k - 1].rect.h = ry + lh - a->code_blocks[k - 1].rect.y;
+            } else if (k < CODE_BLOCKS_SHOWN) {
+                f32 bx = x - px(app, 4);
+                a->code_blocks[k].rect = (RectF){bx, ry, row_right - bx, lh};
+                a->code_blocks[k].code = row->code;
+                (*shown_blocks)++;
+            }
+        }
         if (a->selected && row->note != NO_NOTE && row->note >= lo.note && row->note <= hi.note) {
             u32 start = row->offset, end = row->offset + (u32)row->text.len;
             u32 s0 = row->note == lo.note ? MAX(lo.offset, start) : start;
@@ -5395,6 +5697,23 @@ void agent_panel_draw(App *app, RectF area) {
                              row_right, style);
         gfx_clip(r, &a->list);
     }
+    // The Copy button of the code block under the pointer, at its top right, over its text.
+    a->code_copy = (RectF){0};
+    a->code_copy_block = -1;
+    int under = code_block_at(a, mx, my);
+    if (under >= 0 && rect_contains(a->list, mx, my)) {
+        RectF block = a->code_blocks[under].rect;
+        bool copied = a->code_copied == a->code_blocks[under].code.ptr &&
+                      app->now_ns < a->code_copied_ns + COPIED_NS;
+        const char *label = copied ? "Copied" : "Copy";
+        f32 bw = flat_width(app, label, false), top = MAX(block.y, a->list.y);
+        a->code_copy = (RectF){block.x + block.w - bw - px(app, 4), top + px(app, 1), bw, lh};
+        a->code_copy_block = under;
+        gfx_rect_styled(r, a->code_copy, g_theme.panel, px(app, 4), MAX(1, px(app, 1)),
+                        g_theme.panel_border);
+        flat_button(app, a->code_copy, label, copied ? g_theme.good : g_theme.text, false);
+        app_hint(app, a->code_copy, "agent-copy-code");
+    }
     scrollbar_draw(app, a, a->list, a->scroll, max, 0, 0);
     scratch_end(scratch);
     gfx_clip(r, NULL);
@@ -5402,9 +5721,51 @@ void agent_panel_draw(App *app, RectF area) {
     bool typing = app->focus == FOCUS_AGENT;
     RectF inner = {a->box.x + px(app, 2), a->box.y + chips_h + px(app, 4), a->box.w - px(app, 4),
                    field_height(app, area) - px(app, 4)};
+    // A round button stands in the message box, at the end of its first line: Send, with an
+    // arrow, while the agent is idle, and Stop, with a square, while it works. The text makes
+    // room for it.
+    f32 round_side = roundf(MIN(lh + px(app, 4), inner.h));
+    RectF round_button = {inner.x + inner.w - round_side - px(app, 6),
+                          inner.y + roundf((lh - round_side) * 0.5f) + px(app, 1), round_side,
+                          round_side};
+    inner.w -= round_side + px(app, 10);
+    a->stop_button = is_busy ? round_button : (RectF){0};
+    a->send_button = is_busy ? (RectF){0} : round_button;
     eview_update(&a->input_view, 1, m, inner, app->scale, app->now_ns);
     a->input_view.focused = typing;
     eview_draw(&a->input_view, r, app->fonts, app->scale, app->now_ns);
+    if (is_busy) {
+        RectF b = a->stop_button;
+        bool hot = rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
+        gfx_rect_styled(r, b, color_alpha(g_theme.bad, hot ? 0.38f : 0.2f), b.w * 0.5f,
+                        MAX(1, px(app, 1)), color_alpha(g_theme.bad, hot ? 1.0f : 0.7f));
+        f32 sq = roundf(b.w * 0.36f);
+        RectF square = {roundf(b.x + (b.w - sq) * 0.5f), roundf(b.y + (b.h - sq) * 0.5f), sq, sq};
+        gfx_rect_styled(r, square, g_theme.bad, MAX(1, px(app, 2)), 0, g_theme.bad);
+    } else {
+        // Send: in the accent color once there is something to send, dim until then.
+        RectF b = a->send_button;
+        bool ready = agent_enabled(app, "agent-send");
+        bool hot = ready && rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
+        Color c = ready ? g_theme.accent : g_theme.dim;
+        gfx_rect_styled(r, b,
+                        color_alpha(c, hot     ? 0.38f
+                                       : ready ? 0.2f
+                                               : 0.08f),
+                        b.w * 0.5f, MAX(1, px(app, 1)),
+                        color_alpha(c, hot     ? 1.0f
+                                       : ready ? 0.7f
+                                               : 0.35f));
+        // An arrow pointing up: a stem under a head two strokes wide.
+        f32 thick = MAX(1, roundf(px(app, 1.5f))), d = roundf(b.w * 0.2f);
+        f32 cx = roundf(b.x + b.w * 0.5f), top = roundf(b.y + b.h * 0.5f - d - thick * 0.5f);
+        gfx_rect(r, (RectF){cx - thick * 0.5f, top, thick, 2 * d + thick}, c);
+        for (int i = -4; i <= 4; i++) {
+            f32 o = d * (f32)i / 4.0f;
+            gfx_rect(
+                r, (RectF){roundf(cx + o - thick * 0.5f), roundf(top + fabsf(o)), thick, thick}, c);
+        }
+    }
     if (!buf_len(a->input_buf)) {
         gfx_clip(r, &inner);
         draw_text(r, app->fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
@@ -5496,16 +5857,21 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
     int box = -1;
     for (u32 i = 0; i < a->boxes_shown && rect_contains(a->list, x, y); i++)
         if (rect_contains(a->boxes[i], x, y)) box = (int)i;
-    int now = rect_contains(a->chooser, x, y)        ? 100
-              : rect_contains(a->top_button, x, y)   ? 101
-              : rect_contains(a->model_button, x, y) ? 102
-              : rect_contains(a->mode_button, x, y)  ? 103
-              : rect_contains(a->edit_button, x, y)  ? 103
-              : rect_contains(a->undo_button, x, y)  ? 104
-              : part                                 ? 300 + (int)queued * 4 + part
-              : chip_close_at(a, x, y) >= 0          ? 200 + chip_close_at(a, x, y)
-              : box >= 0                             ? 1000 + box
-                                                     : option_at(a, x, y);
+    int now = rect_contains(a->chooser, x, y)         ? 100
+              : rect_contains(a->top_button, x, y)    ? 101
+              : rect_contains(a->model_button, x, y)  ? 102
+              : rect_contains(a->mode_button, x, y)   ? 103
+              : rect_contains(a->edit_button, x, y)   ? 103
+              : rect_contains(a->undo_button, x, y)   ? 104
+              : rect_contains(a->follow_button, x, y) ? 105
+              : rect_contains(a->stop_button, x, y)   ? 106
+              : rect_contains(a->send_button, x, y)   ? 107
+              : part                                  ? 300 + (int)queued * 4 + part
+              : chip_close_at(a, x, y) >= 0           ? 200 + chip_close_at(a, x, y)
+              : rect_contains(a->code_copy, x, y)     ? 108
+              : code_block_at(a, x, y) >= 0           ? 2000 + code_block_at(a, x, y)
+              : box >= 0                              ? 1000 + box
+                                                      : option_at(a, x, y);
     bool changed = now != a->hovered;
     a->hovered = now;
     return changed;
@@ -5536,14 +5902,20 @@ void agent_panel_click(App *app, const Event *ev) {
         }
     } else if (rect_contains(a->top_button, x, y)) {
         act_agent(app, AGENT_NEW_THREAD, 0);
+    } else if (ev->button == 1 && rect_contains(a->code_copy, x, y) && a->code_copy_block >= 0) {
+        act_agent(app, AGENT_COPY_CODE, a->code_copy_block + 1);
     } else if (rect_contains(a->stop_button, x, y)) {
         act_agent(app, AGENT_STOP, 0);
+    } else if (rect_contains(a->send_button, x, y)) {
+        if (agent_enabled(app, "agent-send")) act_agent(app, AGENT_SEND, 0);
     } else if (chip_close_at(a, x, y) >= 0) {
         act_agent(app, AGENT_REMOVE_ATTACHMENT, chip_close_at(a, x, y) + 1);
     } else if (chip_at(a, x, y) >= 0) {
         act_agent(app, AGENT_OPEN_ATTACHMENT, chip_at(a, x, y) + 1);
     } else if (rect_contains(a->attach_button, x, y)) {
         app_run_action(app, "agent-add-file");
+    } else if (rect_contains(a->follow_button, x, y)) {
+        act_agent(app, AGENT_FOLLOW, 0);
     } else if (rect_contains(a->ask_review, x, y)) {
         app_run_action(app, "review-agent-review");
     } else if (rect_contains(a->ask_explain, x, y)) {
@@ -5587,12 +5959,15 @@ void agent_panel_context(App *app, const Event *ev) {
     Agent *a = app->agent;
     TranscriptPoint p;
     a->menu_note = point_at(app, ev->x, ev->y, false, &p) ? p.note + 1 : 0;
+    a->menu_code = (u32)(code_block_at(a, ev->x, ev->y) + 1);
     static const MenuRowDef rows[] = {
         {"Copy", "agent-copy"},
         {"Copy Message", "agent-copy-message"},
+        {"Copy Code Block", "agent-copy-code"},
         {"Copy Thread", "agent-copy-thread"},
         {"Edit Message", "agent-edit-message"},
         {"Cancel Editing", "agent-edit-cancel"},
+        {"Restore Checkpoint", "agent-restore-checkpoint"},
         {"-", ""},
         {"New Thread", "agent-new-thread"},
         {"New Thread in Worktree...", "agent-new-worktree-thread"},
@@ -5612,7 +5987,12 @@ void agent_panel_context(App *app, const Event *ev) {
         {"Paste as Text", "agent-paste-as-text"},
         {"Go to Last Attachment", "agent-open-attachment"},
         {"Permission Mode...", "agent-permission-mode"},
+        {"Profile...", "agent-profile"},
+        {"Mention...", "agent-mention"},
+        {"Slash Command...", "agent-slash-command"},
+        {"Rules Library...", "agent-rules-library"},
         {"Plan Mode On/Off", "agent-toggle-plan-mode"},
+        {"Follow Agent On/Off", "agent-follow"},
         {"Undo Agent Change", "agent-undo-change"},
         {"-", ""},
         {"Send Next Queued Message Now", "agent-queue-send-now"},
@@ -5629,6 +6009,26 @@ void agent_panel_context(App *app, const Event *ev) {
     menus_open_rows(app, ev->x, ev->y, rows, ARRAY_LEN(rows));
 }
 
+// A control of the panel by name, for tests (query.c): "stop", "send", "follow", "copy",
+// "code-N".
+bool agent_target(App *app, Str name, RectF *out) {
+    Agent *a = app->agent;
+    // "code-N": the N-th code block on screen; "copy": the Copy button over the one pointed at.
+    if (str_starts_with(name, S("code-"))) {
+        u32 n = 0;
+        for (usize i = 5; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = n >= 1 && n <= a->code_blocks_shown ? a->code_blocks[n - 1].rect : (RectF){0};
+        return out->w > 0;
+    }
+    *out = str_eq(name, S("stop"))     ? a->stop_button
+           : str_eq(name, S("copy"))   ? a->code_copy
+           : str_eq(name, S("send"))   ? a->send_button
+           : str_eq(name, S("follow")) ? a->follow_button
+                                       : (RectF){0};
+    return out->w > 0;
+}
+
 Editor *agent_editor(App *app) {
     return app->agent->input;
 }
@@ -5642,6 +6042,18 @@ bool agent_enabled(App *app, const char *action) {
     if (!strcmp(action, "agent-copy")) {
         SelRange sel = editor_primary(a->input);
         return (a->selected && a->sel_of == transcript(a)) || sel.start != sel.end;
+    }
+    if (!strcmp(action, "agent-copy-code")) {
+        const Transcript *t = transcript(a);
+        bool any = a->menu_code != 0;
+        for (usize i = t ? t->notes.len : 0; !any && i-- > 0;) {
+            if (t->notes.items[i].kind != NOTE_ASSISTANT) continue;
+            const ByteBuf *said = &t->notes.items[i].text;
+            Str text = {(const char *)said->items, said->len};
+            any = str_find(text, S("```")) != STR_NPOS || str_find(text, S("~~~")) != STR_NPOS;
+            break;
+        }
+        return any;
     }
     if (!strcmp(action, "agent-copy-message") || !strcmp(action, "agent-copy-thread"))
         return transcript(a) && transcript(a)->notes.len > 0;
@@ -5789,6 +6201,9 @@ void act_agent(App *app, int what, int b) {
     case AGENT_COPY_MESSAGE:
         copy_message(app);
         break;
+    case AGENT_COPY_CODE:
+        copy_code(app, b);
+        break;
     case AGENT_COPY_THREAD:
         copy_thread(app);
         break;
@@ -5800,6 +6215,9 @@ void act_agent(App *app, int what, int b) {
         break;
     case AGENT_ADD_SELECTION:
         add_selection(app);
+        break;
+    case AGENT_FOLLOW:
+        follow_set(app, !a->following);
         break;
     case AGENT_REVIEW:
         agent_review_open(app);
@@ -6024,6 +6442,11 @@ bool agent_starting(App *app) {
     return acp_state(a->acp) == ACP_STARTING && !acp_needs_auth(a->acp);
 }
 
+bool agent_changing(App *app) {
+    Agent *a = app->agent;
+    return a && a->acp && acp_changing(a->acp);
+}
+
 bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error) {
     Agent *a = app->agent;
 #define IS(literal) str_eq(name, S(literal))
@@ -6122,10 +6545,48 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
             list = str_fmt(arena, "%.*s%s%.*s", STR_ARG(list), list.len ? "," : "", STR_ARG(path));
         }
         *out = list;
+    } else if (IS("agent.attached-text")) {
+        // What the attachments add in front of the next message, as it goes to the agent.
+        Str all = S("");
+        for (usize i = 0; i < a->attached.len; i++)
+            all = str_fmt(arena, "%.*s%s", STR_ARG(all), a->attached.items[i].block);
+        *out = all;
     } else if (IS("agent.rules")) {
         // The rules file Wye Agent quotes in the thread's folder; "" for none.
         *out = str_dup(arena,
                        str_from_cstr(rules_shown(app, s.meta.root[0] ? s.meta.root : app->root)));
+    } else if (IS("agent.toggles")) {
+        // The on/off controls under the message box, in their order: "Name=on:icon" for one
+        // shown as an icon, ":text" for one shown by its name.
+        Str list = S("");
+        u32 n = 0;
+        const AcpOption *opts = a->chosen >= 0 && a->acp ? acp_options(a->acp, &n) : NULL;
+        for (u32 i = 0; i < MIN(n, ACP_MAX_OPTIONS); i++) {
+            int on = toggle_on(&opts[i]);
+            if (on < 0) continue;
+            list = str_fmt(arena, "%.*s%s=%s:%s,", STR_ARG(list), opts[i].name,
+                           opts[i].choices.current == on ? "on" : "off",
+                           toggle_icon(opts[i].id, opts[i].name) >= 0 ? "icon" : "text");
+        }
+        *out = str_fmt(arena, "%.*sFollow=%s:%s", STR_ARG(list), a->following ? "on" : "off",
+                       toggle_icon("follow", "Follow") >= 0 ? "icon" : "text");
+    } else if (IS("agent.following")) {
+        *out = a->following ? S("true") : S("false");
+    } else if (IS("agent.mark") || IS("agent.tint")) {
+        // Of the file in front: the lines an agent last wrote in it, from 1, as "3-5"; and
+        // how much of their tint is left, in hundredths.
+        Tab *t = app_text_tab(app);
+        const OpenDoc *od = t ? t->od : NULL;
+        *out = IS("agent.tint") ? S("0") : S("");
+        if (od && od->agent_mark && !od->multi) {
+            const Buffer *buf = od->doc->buf;
+            u32 first, last;
+            follow_lines(buf_text(buf), buf_anchor_offset(buf, od->agent_from),
+                         buf_anchor_offset(buf, od->agent_to), &first, &last);
+            f32 tint = follow_fade(od->agent_ns, app->now_ns, od->agent_fade_ns);
+            *out = IS("agent.tint") ? str_fmt(arena, "%d", (int)roundf(tint * 100))
+                                    : str_fmt(arena, "%u-%u", first + 1, last + 1);
+        }
     } else if (IS("agent.mode")) {
         *out = str_dup(arena, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
     } else if (IS("agent.undo")) {
@@ -6326,6 +6787,8 @@ bool agent_thread_send_shown(App *app, Str id, Str text, Str shown, Arena *arena
     }
     if (!sent) *error = S("the agent cannot be asked now (its queue may be full)");
     if (sent && current) a->follow = true;
+    if (sent) a->asked_now = true;
+    if (sent && current && a->follow_always) follow_set(app, true);
     app->dirty = true;
     return sent;
 }
@@ -6578,4 +7041,52 @@ void agent_focus_field(App *app) {
     app_show_side(app, SIDE_AGENT);
     app->focus = FOCUS_AGENT;
     app->dirty = true;
+}
+
+// --- checkpoints (agent_context.c keeps them) ------------------------------------------------
+
+const char *agent_shown_thread(App *app) {
+    return app->agent ? app->agent->meta.id : "";
+}
+
+bool agent_menu_user_note(App *app, u32 *note) {
+    Agent *a = app->agent;
+    const Transcript *t = a ? transcript(a) : NULL;
+    if (!t) return false;
+    u32 n = a->menu_note;
+    a->menu_note = 0;
+    if (n && n - 1 < t->notes.len && t->notes.items[n - 1].kind == NOTE_USER) {
+        *note = n - 1;
+        return true;
+    }
+    for (usize i = t->notes.len; i-- > 0;)
+        if (t->notes.items[i].kind == NOTE_USER) {
+            *note = (u32)i;
+            return true;
+        }
+    return false;
+}
+
+bool agent_restore_file(App *app, const CheckpointFile *f) {
+    Agent *a = app->agent;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *path = str_cstr(scratch.arena, f->path);
+    OpenDoc *od = app_find_doc(app, path);
+    if (!od && os_file_info(path).exists) od = app_load_doc(app, path);
+    Change *c = change_for(a, path);
+    if (!od || od->multi || od->title) {
+        scratch_end(scratch);
+        return !f->existed; // a file made since and already gone: nothing to put back
+    }
+    u32 at, end;
+    if (set_text(app, od, f->existed ? f->text : S(""), &at, &end)) mark_written(app, od, at, end);
+    if (c) {
+        c->deleting = f->deleting;
+        free(c->to);
+        c->to = f->to.len ? strndup(f->to.ptr, f->to.len) : NULL;
+        a->review_stale = true;
+    }
+    app->dirty = true;
+    scratch_end(scratch);
+    return true;
 }

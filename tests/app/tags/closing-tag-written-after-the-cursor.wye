@@ -1,0 +1,21 @@
+# Typing the '>' of an opening tag in HTML writes its closing tag after the cursor; a void
+# element, a self-closing tag and a closing tag get none.
+project basic
+---
+disk-write page.html x
+key cmd-p
+text page.html
+key enter
+key cmd-a
+text <div>
+expect line 1 <div></div>
+expect cursor 1:6
+text hi
+expect line 1 <div>hi</div>
+key cmd-a
+text <br>
+expect line 1 <br>
+key cmd-a
+text <img/>
+expect line 1 <img/>
+quit

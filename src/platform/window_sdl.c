@@ -423,6 +423,15 @@ void window_set_title(Window *w, const char *title) {
     SDL_SetWindowTitle(w->sdl, title);
 }
 
+void window_set_opacity(Window *w, f32 opacity) {
+    SDL_SetWindowOpacity(w->sdl, opacity);
+}
+
+f32 window_opacity(Window *w) {
+    f32 now = SDL_GetWindowOpacity(w->sdl);
+    return now < 0 ? 1 : now; // the system could not say: opaque
+}
+
 void window_show(Window *w) {
     SDL_ShowWindow(w->sdl);
     SDL_RaiseWindow(w->sdl);

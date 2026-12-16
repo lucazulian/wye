@@ -76,6 +76,38 @@ holds the git change bars, breakpoints and run marks, described in [Git](git.md)
 (`current_line_highlight`: `"all"`, `"gutter"`, `"line"` or `"none"`). The matching bracket
 pair at the cursor is marked.
 
+**Indent guides.** A thin vertical line marks each level of indentation a line is inside,
+from column 0 and every indent width (every tab width in a line indented with tabs) up to
+where the line's own text starts. A blank line continues the guides of the lines around it,
+as far as the less indented of the nearest lines with text above and below. A line that
+wraps keeps its guides on every row it takes. `"indent_guides": {"enabled": false}` hides
+them.
+
+**Brackets by depth.** With `"colorize_brackets": true` the brackets `( ) [ ] { }` are drawn
+in one of six colors by how many pairs they are inside, the two of a pair in the same color:
+the six colors a theme gives the other people of a shared project (`remote0` to `remote5`),
+in turn. Which characters are brackets comes from the language's grammar, so those inside
+strings and comments keep their color.
+
+**Diagnostics in the line.** With `"diagnostics": {"inline": {"enabled": true}}` the worst
+thing a language server says about a line is written after the line's text, in the color of
+its severity: the first line of the message, 240 bytes at most. Where the line already ends
+with something else (who last changed it, a code lens, the name of a conflict's side, a
+folded part) that is shown instead.
+
+**Squares of color.** In CSS, SCSS and Less, a color written as a value has a small square of
+that color before it: `#rgb`, `#rgba`, `#rrggbb`, `#rrggbbaa`, `rgb()`, `rgba()`, `hsl()` and
+`hsla()`, with commas or blanks between their parts, percentages, and an opacity after a
+comma or a slash. The square takes two cells of the line and is not part of the text: the
+cursor steps over it and nothing of it is saved. `"color_swatches": false` takes them away.
+
+**The minimap.** With `"minimap": {"show": "always"}` a strip left of the scroll bar shows the
+file in small: one thin line for each row, each word a bar in the color of its syntax, the
+first 90 columns. A lighter band covers the rows on screen. A click or a drag in the strip
+brings the row under the pointer to the middle of the view. When the file has more rows than
+the strip has lines, the strip shows a window of them that moves with the scrolling, from the
+first rows at the top of the file to the last at its bottom.
+
 **Wrap guides.** `wrap_guides` draws a thin vertical line at each column it lists, for example
 `[80, 100]`, behind the text of every editor. `show_wrap_guides: false` hides them.
 
@@ -93,8 +125,6 @@ project, terminals.
 **Sticky lines.** When the text is scrolled, the first line of each scope around the top line
 stays pinned at the top of the view, five at most. A click on one goes to it. Setting
 `sticky_scroll`. Both breadcrumbs and sticky lines come from the language's outline query.
-
-There is no minimap.
 
 ### Scrolling
 
@@ -121,6 +151,12 @@ There is no minimap.
   down.
 - `scrollbar.git_diff: false` removes the marks of lines changed since the last commit from an
   editor's scroll bar (see [Git](git.md)).
+- An editor's scroll bar also marks the matches of the find bar, at the left of its track in
+  the color of the current match, and what a language server reports, at the right in the
+  color of each severity. Matches that fall on the same place of the track are one mark.
+  `scrollbar.search_results: false` leaves the matches out; `scrollbar.diagnostics` says
+  which diagnostics are marked: `"all"`, `"information"` (and what is worse), `"warning"`,
+  `"error"` or `"none"`.
 - Inverting the direction, and the width of scroll bars, are in [Settings](settings.md)
   (`scroll`, `ui.scrollbar_width`).
 
@@ -147,7 +183,8 @@ in the top left corner, with the theme's background around it, instead of being 
 | --- | --- | --- | --- |
 | `split-right`, `split-down` | Cmd+\, Cmd+Shift+\ | View > Editor Layout; tab context menu | Split the pane; the new half shows a second view of the same file |
 | `focus-next-pane` | Cmd+K | View > Editor Layout > Focus Next Pane | Move to the next pane (the terminal dock included when visible) |
-| `next-tab`, `previous-tab` | Cmd+Shift+], Cmd+Shift+[, Ctrl+Tab, Ctrl+Shift+Tab | Go > Next Tab, Previous Tab | Cycle the tabs of the pane |
+| `next-tab`, `previous-tab` | Cmd+Shift+], Cmd+Shift+[ | Go > Next Tab, Previous Tab | Cycle the tabs of the pane |
+| `tab-switcher`, `tab-switcher-previous` | Ctrl+Tab, Ctrl+Shift+Tab | Go > Switch Tab… | The tabs of the editors by when they were last used (see below) |
 | `move-tab-left`, `move-tab-right` | Ctrl+Shift+Page Up, Ctrl+Shift+Page Down | View > Editor Layout; tab context menu | Move the tab within its pane |
 | `move-tab-to-next-pane` | | View > Editor Layout; tab context menu | Move the tab to the next pane |
 | `pin-tab` | | View > Editor Layout > Pin or Unpin Tab; tab context menu | Keep the tab at the left of the bar |
@@ -157,6 +194,22 @@ in the top left corner, with the theme's background around it, instead of being 
 | `close-all-tabs` | | File > Close All Tabs; tab context menu | Close every tab of the pane |
 | `new-window` | Cmd+Shift+N | File > New Window | Start another Wye window, with no folder |
 
+- **Preview tabs.** A file opened by one click in the file tree is a preview: the name on
+  its tab is in italics, and the next file opened by one click takes that tab instead of
+  adding one. A preview becomes a tab to keep when the file is edited, when it is clicked
+  again in the tree, when its tab is clicked twice, and when it is pinned. A file opened any
+  other way (Enter in the tree, the file finder, a link, a search result) gets a tab to keep,
+  and a file that is open already only comes to the front. Each pane has at most one
+  preview. `"preview_tabs": {"enabled": false}` gives every file a tab of its own. A preview
+  is not kept as one by the session: restored, it is a tab like the others.
+- **Recent tabs (Ctrl+Tab).** Ctrl+Tab lists the tabs of every editor pane, the one used last
+  first, with the one used before the current tab chosen: a quick Ctrl+Tab goes back and forth
+  between two files. Keep Ctrl down and press Tab again to go further down the list
+  (Shift+Tab goes up); letting Ctrl go opens the tab chosen, in its pane. Ctrl+Shift+Tab starts
+  from the tab used longest ago. Escape closes the list and stays where you were. Opened from
+  Go > Switch Tab… or the palette, it is a list like the others: typing filters it by name,
+  Enter opens. A row says when the tab is pinned or unsaved. Terminals of the dock are not
+  listed.
 - **Splits.** Each pane holds tabs or is split in two, side by side or stacked. Drag the divider
   to resize (10% to 90%). Closing the last tab of a pane removes the pane.
 - **One file, one buffer.** Two tabs on the same file are two views of one document: each has
@@ -198,7 +251,10 @@ in the top left corner, with the theme's background around it, instead of being 
 
 The window has four docks around the editors: left, right, top and bottom. Each panel lives in
 one of them, set by `panel_positions`. When a dock holds several panels, tabs at its top switch
-between them. Drag a dock's edge to resize it: a side dock from 120 points to 60% of the window
+between them. The first tab says the name of the project, or of the panel the dock shows when
+that is another; the files and git follow as icons, the tree and a branch, with the number of
+changed files beside the branch. The icon of the panel shown is lit, and one lights up under
+the pointer. Drag a dock's edge to resize it: a side dock from 120 points to 60% of the window
 width, a top or bottom dock from 80 points to 60% of its height. Which docks are visible, and
 their sizes, are saved with the session of each project.
 
@@ -352,6 +408,28 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
                                        // focused), "always" or "never";
                                        // "system" is "auto". Default: "auto"
         "git_diff": true,              // the changes since the last commit; default: true
+        "diagnostics": "all",          // "all", "information", "warning", "error" or
+                                       // "none"; default: "all"
+        "search_results": true,        // the matches of the find bar; default: true
+    },
+    "indent_guides": {
+        "enabled": true,               // default: true
+    },
+    "colorize_brackets": false,        // brackets in a color by their depth; default: false
+    "diagnostics": {
+        "inline": {
+            "enabled": false,          // a line's worst diagnostic after its text;
+        },                             // default: false
+    },
+    "color_swatches": true,            // squares of color in CSS, SCSS, Less; default: true
+    "minimap": {
+        "show": "never",               // "never" or "always"; default: "never"
+    },
+    "preview_tabs": {
+        "enabled": true,               // default: true
+    },
+    "window": {
+        "opacity": 1,                  // of the whole window, 0.3..1; default: 1
     },
     // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
     // The older "highlight_current_line": true is "all", false is "gutter".
@@ -447,6 +525,10 @@ stays. Numbers out of range are clamped.
 
 ## Limits
 
+- The order of recent tabs is kept for the run, not in the session: after a restart it is the
+  order of the panes until tabs are used again. Letting Ctrl go is a key released event; a
+  window that loses the keyboard while Ctrl is held leaves the list open, as a list to choose
+  from.
 - Only the first 16,384 bytes of a line are laid out; the rest of a longer line is not shown.
 - Scripts that join letters (Arabic) and ligatures across clusters outside plain ASCII may not
   render correctly. There is no bidirectional text.
@@ -454,7 +536,41 @@ stays. Numbers out of range are clamped.
 - Folds are not saved with the session, and undoing a line move opens a fold it carried.
 - Tabs do not move between the terminal dock and the editors, nor between windows.
 - Font zoom is not saved, and Reset Zoom ignores `font_size`.
-- There is no minimap.
+- The minimap has no marks of its own (changes, diagnostics, matches: those are on the scroll
+  bar), shows no more than the first 90 columns, and is not drawn in a view narrower than six
+  times its width, in a tab of excerpts (search results, a review), or in a field. It is
+  either always there or never: it does not come and go with the scrolling.
+- Indent guides do not mark the level the cursor is in, and are not drawn in tabs of
+  excerpts. Their step is the indent width of the tab, not what a file's own lines suggest.
+- Brackets are colored by depth only where the language has a tree-sitter grammar and only
+  for `( ) [ ] { }`: not for the angle brackets of generics or HTML tags. A bracket's depth is
+  how many brackets are open before it and not yet closed, counting only those of the nodes
+  around it in the syntax tree: a bracket pairs with one of its own node, and one that
+  nothing opened, which the grammar keeps after an error, takes nothing away. Brackets of a
+  language injected into another (JavaScript inside HTML) keep their color. Below 512 levels
+  of the tree the open brackets stop being counted, and 2048 brackets at most are colored on
+  one screen.
+- A diagnostic written in the line is cut where the view ends; the whole message is in the
+  hover. Only one is written per line.
+- Squares of color: only the forms listed above. Color names, variables, `hwb()`, `lab()`,
+  `oklch()`, `color-mix()` and computed values get none. A color written with `#` counts only
+  after a colon on its line, so one in a selector is not mistaken for a value, and one in a
+  comment after a colon gets a square. Only in files whose language is CSS, SCSS or Less (not
+  in a `<style>` of HTML, nor in the style of a JavaScript component), in files up to 2 MB,
+  and for the first 4096 colors of a file.
+- `window.opacity` makes the whole window let what is behind it show through, its text as
+  much as its background. Wye does not blur what is behind the window, and cannot make the
+  background alone translucent: that needs the renderers to write colors multiplied by their
+  opacity, which they do not. Whether a system honours the setting is the system's: on a
+  Linux desktop without a compositor nothing changes.
+- The drawing of indent guides, brackets by depth, diagnostics in the line, squares of color
+  and the minimap is covered by application tests through what they count (`minimap`,
+  `swatches`, `scrollbar.marks`) and was looked at in screenshots with the Metal renderer.
+  Diagnostics in the line and their marks on the scroll bar need a language server, which
+  the application tests run without: the settings, the filtering by severity and the layout
+  are tested, the drawing with a real server is not. The arithmetic behind them
+  (`src/display/indent_guides.c`, `src/display/minimap.c`, `src/base/css_color.c`,
+  `syntax_bracket_depths`) has unit tests.
 - File icons keep the size of the text font, whatever font size tabs or the file tree have.
 - Wrap guides are the same for every language.
 - Drawing during a drag of the window's edge depends on the system telling SDL: macOS does;

@@ -1,0 +1,32 @@
+# Without following, the file an agent writes opens behind the one in front. The lines it last
+# wrote there are marked: tinted for two seconds, then only in the gutter, until the change is
+# accepted or rejected.
+project lines
+model
+open sub/b.txt
+---
+action agent-panel
+text edit three
+key enter
+expect agent.last Done: three files changed.
+expect agent.following false
+expect tabs *b.txt,a.txt,c.txt
+expect agent.mark 2-2
+expect agent.tint 100
+advance 1000
+expect agent.tint 50
+advance 1000
+expect agent.tint 0
+expect agent.mark 2-2
+# The mark is the text, not its line numbers: a line typed above moves it down.
+click text 1:1
+text first\n
+expect agent.mark 3-3
+click tab "a.txt"
+expect agent.mark 18-19
+action agent-reject-all
+expect agent.changes
+expect agent.mark
+click tab "b.txt"
+expect agent.mark
+quit

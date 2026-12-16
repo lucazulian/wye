@@ -1,0 +1,28 @@
+# The pointer over a code block of the conversation shows a Copy button at its top right; a
+# click copies the block's code, without its fences, and the button says Copied a moment.
+# The action copies the last block of the last answer; the context menu has it too.
+project lines
+model
+window 1200 900
+settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 700}
+open a.txt
+---
+action agent-panel
+text markdown
+key enter
+expect-match agent.last ^## Two commits
+expect-hidden agent copy
+hover agent code-1
+expect-visible agent copy
+click agent copy
+expect clipboard static int depth = 0; // how deep
+expect status copied the code block (1 line)
+advance 2000
+hover agent code-2
+click agent copy
+expect clipboard  context\n-old line\n+new line
+# Nothing is pointed at: the action takes the last block of the last answer.
+key cmd-a
+action agent-copy-code
+expect clipboard  context\n-old line\n+new line
+quit

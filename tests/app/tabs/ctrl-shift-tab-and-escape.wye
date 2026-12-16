@@ -1,0 +1,19 @@
+# Ctrl+Shift+Tab starts from the tab used longest ago, and Escape keeps the tab where it was.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key cmd-p
+text notes.md
+key enter
+key ctrl-shift-tab
+key escape
+release
+expect focus editor
+expect tab notes.md
+key ctrl-shift-tab
+release
+expect tab a.txt
+quit

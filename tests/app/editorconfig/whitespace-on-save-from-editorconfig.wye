@@ -1,0 +1,25 @@
+# trim_trailing_whitespace, insert_final_newline and end_of_line of an .editorconfig apply when
+# the file is saved, for the files its sections name only.
+project basic
+---
+disk-write .editorconfig <<
+[*.txt]
+trim_trailing_whitespace = true
+insert_final_newline = true
+end_of_line = crlf
+>>
+disk-write note.txt first\t
+disk-write other.md last\t
+key cmd-p
+text note.txt
+key enter
+text x
+key cmd-s
+expect file note.txt xfirst\r\n
+key cmd-p
+text other.md
+key enter
+text x
+key cmd-s
+expect file other.md xlast\t
+quit

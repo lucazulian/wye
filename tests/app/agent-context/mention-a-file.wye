@@ -1,0 +1,14 @@
+# '@' typed in the message box lists the project's files; the one chosen is attached, and its
+# name takes the '@''s place in the message.
+project lines
+model
+---
+action agent-panel
+text look at @
+expect focus picker
+text b.txt
+key enter
+expect focus agent
+expect agent.attached sub/b.txt
+expect agent.draft look at @sub/b.txt 
+quit

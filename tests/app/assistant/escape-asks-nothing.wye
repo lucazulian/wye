@@ -1,0 +1,10 @@
+# Escape in the field of the inline assistant leaves the file as it was.
+project lines
+model
+open a.txt
+---
+key ctrl-enter
+key escape
+expect focus editor
+expect line 1 line 01
+quit

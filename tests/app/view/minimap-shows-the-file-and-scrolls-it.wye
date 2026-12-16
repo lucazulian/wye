@@ -1,0 +1,25 @@
+# The minimap is off unless the settings ask for it. With it, the whole file shows in small
+# beside the scroll bar, and a click in it brings that part of the file to the middle.
+project lines
+window 900 420
+settings {"minimap": {"show": "always"}, "show_sidebar": false}
+open a.txt
+---
+key cmd-a
+key cmd-c
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+expect lines 141
+key cmd-up
+expect scroll 1
+expect-match minimap ^rows 1-141 of 141, view 1-
+click minimap 100%
+expect-match minimap ^rows 1-141 of 141, view 1[0-9][0-9]-141$
+click minimap 1%
+expect scroll 1
+quit

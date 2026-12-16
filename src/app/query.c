@@ -301,9 +301,21 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("layout")) {
         *out = S("");
         layout_text(app->root_pane, arena, out);
+    } else if (IS("tab.preview")) {
+        // Whether the active tab is a preview, which the next file opened by a click replaces.
+        NEEDS(tab, "no tab is open");
+        *out = boolean(tab->preview && !app_is_dirty(tab->od));
     } else if (IS("dirty")) {
         NEEDS(tab, "no tab is open");
         *out = boolean(app_is_dirty(tab->od));
+    } else if (IS("wrap-guide")) {
+        NEEDS(tab, "no tab is open");
+        *out = tab->view.ec_guide ? number(arena, tab->view.ec_guide) : S("none");
+    } else if (IS("indent")) {
+        NEEDS(tab && tab->ed, "no text tab is open");
+        u32 width = editor_indent_width(tab->ed);
+        *out = editor_indent_tabs(tab->ed) ? str_fmt(arena, "tabs %u", tab->view.tab_width)
+                                           : str_fmt(arena, "spaces %u", width);
     } else if (IS("loading")) {
         NEEDS(tab, "no tab is open");
         *out = large_query(tab->od, true, arena);
@@ -322,6 +334,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                           : str_dup(arena, project);
     } else if (IS("status")) {
         *out = str_dup(arena, str_from_cstr(app->status));
+    } else if (IS("markdown.text") || IS("markdown.diagrams")) {
+        // The Markdown preview of the active tab: its text as a copy of the whole page gives
+        // it, and how many flowcharts it draws.
+        NEEDS(tab && tab->kind == TAB_MARKDOWN, "the active tab is not a Markdown preview");
+        *out = IS("markdown.text") ? markdown_page_text(tab, arena)
+                                   : number(arena, markdown_diagrams(tab));
     } else if (IS("preview")) {
         // What the status bar says about an image, a PDF or a circuit board: size, zoom, the page.
         NEEDS(tab && tab->kind == TAB_IMAGE, "the active tab shows no picture");
@@ -365,6 +383,11 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("picker.header")) {
         NEEDS(app->picker.open, "the picker is closed");
         *out = str_dup(arena, str_from_cstr(app->picker.header));
+    } else if (IS("picker.text")) {
+        // What is typed in the picker's field.
+        NEEDS(app->picker.open, "the picker is closed");
+        const Buffer *typed = editor_buffer(app->picker.query);
+        *out = rope_to_str(buf_text(typed), arena);
     } else if (IS("picker.cursor")) {
         // Where the field's cursor is drawn: at the end of the text, or how far before it.
         NEEDS(app->picker.open, "the picker is closed");
@@ -504,6 +527,32 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             s = str_fmt(arena, "%.*s%s%s%s %d%%", STR_ARG(s), i ? ", " : "", kinds[marks[i].kind],
                         marks[i].staged ? " staged" : "", (int)(marks[i].top * 100 + 0.5f));
         *out = s;
+    } else if (IS("swatches")) {
+        // How many colors of the active stylesheet have a square beside them.
+        NEEDS(text_tab, "the active tab holds no text");
+        *out = number(arena, text_tab->view.swatch_count);
+    } else if (IS("minimap")) {
+        // "off", or what the minimap shows: "rows 1-200 of 950, view 1-28".
+        NEEDS(text_tab, "the active tab holds no text");
+        u32 rows, first, last, top, bottom;
+        if (eview_minimap(&text_tab->view, &rows, &first, &last, &top, &bottom))
+            *out = str_fmt(arena, "rows %u-%u of %u, view %u-%u", first, last, rows, top, bottom);
+        else
+            *out = S("off");
+    } else if (IS("scrollbar.marks")) {
+        // The matches of the find bar and the diagnostics marked on the active editor's
+        // scroll bar, in percent of the track: "match 12%, error 40%".
+        NEEDS(text_tab, "the active tab holds no text");
+        ScrollMark marks[64];
+        usize n = g_look.scrollbar_show != SCROLLBAR_NEVER
+                      ? eview_scrollbar_marks(&text_tab->view, marks, ARRAY_LEN(marks))
+                      : 0;
+        static const char *const kinds[] = {"match", "error", "warning", "information", "hint"};
+        Str s = S("");
+        for (usize i = 0; i < n; i++)
+            s = str_fmt(arena, "%.*s%s%s %d%%", STR_ARG(s), i ? ", " : "",
+                        kinds[MIN(marks[i].kind, 4)], (int)(marks[i].top * 100 + 0.5f));
+        *out = s;
     } else if (IS("rows")) {
         NEEDS(ed, "the active tab holds no text");
         *out = number(arena, dmap_row_count(editor_display(ed)));
@@ -559,6 +608,29 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("hints.shown")) {
         // A badge per line, as of the last frame: the action, then its keys.
         *out = str_dup(arena, str_from_cstr(app->hints.shown));
+    } else if (IS("dock.header")) {
+        // The tabs at the top of the dock that holds the files: the first one's title, then
+        // the others as their icons, "files" or "git" with the count beside it, the one shown
+        // marked with *: "*Agent, files, git 3". Empty when the files are in no visible dock.
+        SideDock *d = app_side_dock(app, SIDE_FILES);
+        Str s = S("");
+        for (u32 i = 0; d && d->visible && i < d->tab_count; i++) {
+            u8 panel = d->tab_panel[i];
+            Str part = i == 0              ? (panel == SIDE_FILES ? S("project")
+                                              : panel == SIDE_GIT ? S("Git")
+                                                                  : S("panel"))
+                       : panel == SIDE_GIT ? (app->git.status.count
+                                                  ? str_fmt(arena, "git %u", app->git.status.count)
+                                                  : S("git"))
+                                           : S("files");
+            if (i == 0 && panel == SIDE_AGENT) part = S("Agent");
+            s = str_fmt(arena, "%.*s%s%s%.*s", STR_ARG(s), i ? ", " : "",
+                        d->side == panel ? "*" : "", STR_ARG(part));
+        }
+        *out = s;
+    } else if (IS("window.opacity")) {
+        // How opaque the window is, in hundredths: 100 for a window that hides what is behind.
+        *out = number(arena, (u32)(window_opacity(app->window) * 100 + 0.5f));
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
     } else if (IS("theme.color")) {
@@ -571,6 +643,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(arg.len, "give an action");
         const char *keys = app_binding_for(app, str_cstr(arena, arg));
         *out = keys ? str_dup(arena, str_from_cstr(keys)) : S("");
+    } else if (str_starts_with(name, S("agent.")) &&
+               agent_context_query(app, name, arg, arena, out)) {
     } else if (str_starts_with(name, S("agent."))) {
         return agent_query(app, name, arg, arena, out, error);
     } else if (str_starts_with(name, S("merge")) && merge_query(app, name, arena, out)) {
@@ -697,15 +771,19 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 }
 
 Str app_query_dump(App *app, Arena *arena) {
-    static const char *const k_plain[] = {
-        "tab",          "tabs",       "panes",        "pane",      "layout",
-        "scrollbars",   "focus",      "dirty",        "cursor",    "cursors",
-        "selection",    "selections", "lines",        "rows",      "scroll",
-        "status",       "picker",     "picker.items", "find",      "find.count",
-        "find.current", "find.error", "find.options", "tree.rows", "tree.selected",
-        "tree.marked",  "tree.sizes", "theme",        "clipboard", "remote.cursors",
-        "conflicts",    "about",      "performance",  "telemetry", "device",
-        "statistics"};
+    static const char *const k_plain[] = {"tab",           "tabs",         "panes",
+                                          "pane",          "layout",       "scrollbars",
+                                          "minimap",       "swatches",     "scrollbar.marks",
+                                          "focus",         "dirty",        "cursor",
+                                          "cursors",       "selection",    "selections",
+                                          "lines",         "rows",         "scroll",
+                                          "status",        "picker",       "picker.items",
+                                          "find",          "find.count",   "find.current",
+                                          "find.error",    "find.options", "tree.rows",
+                                          "tree.selected", "tree.marked",  "tree.sizes",
+                                          "theme",         "clipboard",    "remote.cursors",
+                                          "conflicts",     "about",        "performance",
+                                          "telemetry",     "device",       "statistics"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -961,6 +1039,30 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         // A part of the review's bar: "review branch", "review base".
         if (!review_target(app, arg, &r))
             return fail(arena, error, spec, "no review shows that part");
+    } else if (str_eq(kind, S("dock-icon"))) {
+        // An icon at the top of the dock that holds the files: "dock-icon files", "dock-icon git".
+        SideDock *d = app_side_dock(app, SIDE_FILES);
+        u8 want = str_eq(arg, S("git")) ? SIDE_GIT : str_eq(arg, S("files")) ? SIDE_FILES : 255;
+        u32 i = 1;
+        while (d && i < d->tab_count && d->tab_panel[i] != want) i++;
+        if (!d || !d->visible || i >= d->tab_count)
+            return fail(arena, error, spec, "the dock shows no such icon");
+        r = d->tabs[i];
+    } else if (str_eq(kind, S("minimap"))) {
+        // A point of the minimap: "minimap 50%" is halfway down its strip.
+        Tab *t = app_text_tab(app);
+        u32 percent = 50;
+        Str digits = str_ends_with(arg, S("%")) ? str_sub(arg, 0, arg.len - 1) : arg;
+        if (!t || t->view.minimap.w <= 0)
+            return fail(arena, error, spec, "the active tab has no minimap");
+        if (arg.len && (!parse_index(digits, &percent) || percent > 100))
+            return fail(arena, error, spec, "give how far down the minimap, as 1% to 100%");
+        RectF m = t->view.minimap;
+        r = (RectF){m.x + m.w * 0.5f, m.y + (m.h - 1) * (f32)percent / 100.0f, 1, 1};
+    } else if (str_eq(kind, S("agent"))) {
+        // A control of the agent's panel: "agent stop", "agent send", "agent follow".
+        if (!agent_target(app, arg, &r))
+            return fail(arena, error, spec, "the agent's panel shows no such control");
     } else if (str_eq(kind, S("conflict"))) {
         // "conflict ours", or "conflict 2:theirs" for the second band on screen.
         static const char *const acts[] = {"ours", "theirs", "both", "base", "agent"};

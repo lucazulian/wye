@@ -1,0 +1,21 @@
+# The matches of the find bar are marked on the scroll bar, at the place of the track where
+# each one is; "scrollbar.search_results": false leaves them out.
+project lines
+window 900 420
+settings {"show_sidebar": false}
+open a.txt
+---
+key cmd-a
+key cmd-c
+key cmd-v
+key cmd-v
+key cmd-v
+key cmd-v
+expect scrollbar.marks
+key cmd-f
+text line 01
+expect find.count 4
+expect-match scrollbar.marks ^match 0%, match [0-9]+%, match [0-9]+%, match [0-9]+%$
+key escape
+expect scrollbar.marks
+quit

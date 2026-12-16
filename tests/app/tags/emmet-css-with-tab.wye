@@ -1,0 +1,12 @@
+# In a stylesheet Tab expands a property abbreviation at the start of a declaration.
+project basic
+---
+disk-write style.css x
+key cmd-p
+text style.css
+key enter
+key cmd-a
+text   df
+key tab
+expect line 1   display: flex;
+quit

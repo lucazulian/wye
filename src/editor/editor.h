@@ -55,6 +55,10 @@ u64 editor_revision(const Editor *ed);
 // Time of the current input event; used to group typing into undo steps.
 void editor_set_time(Editor *ed, u64 now_ms);
 void editor_set_indent(Editor *ed, u32 width, bool use_tabs);
+// The columns of one level of indentation, as last set.
+u32 editor_indent_width(const Editor *ed);
+// Whether a level of indentation is a tab, as last set.
+bool editor_indent_tabs(const Editor *ed);
 void editor_set_page_rows(Editor *ed, u32 rows);
 // When set, every selection change is published through the buffer.
 void editor_set_publish_selections(Editor *ed, bool publish);
@@ -169,6 +173,8 @@ void editor_complete(Editor *ed, u32 before, u32 after, const Snippet *snippet);
 Snippet editor_expand_snippet(Editor *ed, Arena *arena, Str source);
 // Moves to the next (or previous) tab stop. False when no snippet is active.
 bool editor_snippet_next(Editor *ed, bool backward);
+// Whether a snippet's tab stops are being filled in.
+bool editor_snippet_active(const Editor *ed);
 void editor_snippet_end(Editor *ed);
 // Text of a range.
 Str editor_text(const Editor *ed, Arena *arena, u32 start, u32 end);

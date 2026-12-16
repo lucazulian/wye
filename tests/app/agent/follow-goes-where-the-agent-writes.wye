@@ -1,0 +1,31 @@
+# Following the agent: the editors go to each file it reads or writes, with the cursor on what
+# it wrote, while the keyboard stays in the message. Doing something in the editors ends it.
+project lines
+model
+open sub/b.txt
+---
+action agent-panel
+expect agent.following false
+action agent-follow
+expect agent.following true
+expect status following the agent until you do something in the editors
+# Writing to the agent does not end it.
+text edit three
+key enter
+expect agent.last Done: three files changed.
+expect agent.following true
+# The last thing it wrote is a new file: that one is in front, its two lines marked.
+expect tabs b.txt,a.txt,*c.txt
+expect cursor 1:1
+expect agent.mark 1-2
+expect focus agent
+# A click in the editors, and the person is on their own again.
+click tab "a.txt"
+expect agent.following false
+expect status no longer following the agent
+expect tab a.txt
+# Where it last wrote in this file: line 18 and the line it added. The cursor was left where
+# the new text starts.
+expect agent.mark 18-19
+expect cursor 18:8
+quit

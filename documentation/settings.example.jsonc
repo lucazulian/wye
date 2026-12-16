@@ -97,6 +97,48 @@
         "git_diff": true,               // the lines changed since the last commit marked on
                                         // an editor's scroll bar: true (default)
                                         // or false (no marks; the gutter keeps its bars)
+        "diagnostics": "all",           // what a language server reports, marked there at
+                                        // the right of the track: "all" (default),
+                                        // "information" (and what is worse), "warning",
+                                        // "error" or "none"
+        "search_results": true,         // the matches of the find bar marked there, at the
+                                        // left of the track: true (default) or false
+    },
+    // A thin line at each level of indentation a line is inside. Default: true.
+    "indent_guides": {
+        "enabled": true,
+    },
+    // Brackets in a color by how deep they are nested, six colors in turn (those of the
+    // theme's "remote0" to "remote5"), where the language has a grammar: true or false.
+    // Default: false.
+    "colorize_brackets": false,
+    // The worst thing a language server says about a line, written after its text.
+    "diagnostics": {
+        "inline": {
+            "enabled": false,           // default: false
+        },
+        // The Problems view (View > Problems) lists warnings as well as errors; false: only
+        // errors. Default: true.
+        "include_warnings": true,
+    },
+    // A square of its color before each color written as a value in CSS, SCSS and Less:
+    // true or false. Default: true.
+    "color_swatches": true,
+    // The whole file in small beside an editor's scroll bar; a click or a drag in it
+    // scrolls there.
+    "minimap": {
+        "show": "never",                // "never" (default) or "always"
+    },
+    // A file opened by one click in the file tree is a preview: its tab's name is in
+    // italics and the next file opened that way takes the tab, until the file is edited,
+    // clicked again, or its tab is clicked twice or pinned.
+    "preview_tabs": {
+        "enabled": true,                // default: true
+    },
+    // How opaque the whole window is, text included, 0.3..1: below 1 what is behind the
+    // window shows through. Default: 1.
+    "window": {
+        "opacity": 1,
     },
     // What marks the cursor's line: "none", "gutter" (its number), "line" (a band behind
     // it) or "all" (default).
@@ -112,6 +154,25 @@
     // On save, before formatting. Markdown keeps two spaces at a line's end (a line break).
     "remove_trailing_whitespace_on_save": true, // default: false
     "ensure_final_newline_on_save": true,       // default: false
+    // Files saved by themselves: "off" (default); "on_focus_change": a file when its tab
+    // stops being the one in front; "on_window_change": every file when the window loses the
+    // keyboard to another program; "after_delay" (1000 ms), or as here, once nothing was typed
+    // in it for that many milliseconds, 50..600000. Without formatting or the whitespace
+    // rules above, which are for a save you ask for.
+    "autosave": { "after_delay": { "milliseconds": 1000 } },
+    // The .editorconfig files above a file (indent_style, indent_size, tab_width,
+    // end_of_line, charset utf-8 or utf-8-bom, trim_trailing_whitespace,
+    // insert_final_newline, max_line_length) win over these settings for it. Default: true.
+    "editorconfig": true,
+    // Typing the '>' of an HTML, XML or JSX tag writes its closing tag. Default: true.
+    "auto_close_tags": true,
+    // Renaming a tag renames the tag it pairs with as the name is typed. Default: true.
+    "linked_edits": true,
+    "emmet": {
+        // Tab expands an Emmet abbreviation before the cursor in HTML, JSX and stylesheets
+        // (emmet-expand does it whatever this says). Default: true.
+        "expand_with_tab": true,
+    },
     "inlay_hints": true,                // default: false
     "semantic_highlighting": true,      // default: true
     "document_highlights": true,        // other uses of the name at the cursor; default: true
@@ -634,6 +695,13 @@
         // .windsurfrules, .clinerules, .github/copilot-instructions.md, AGENT.md, AGENTS.md,
         // CLAUDE.md, GEMINI.md at the top of the thread's folder; default: true
         "project_rules": true,
+        // The editors follow the agent of the thread shown, to the files it reads and writes,
+        // from the start and again with each message sent, until you do something in them
+        // (agent-follow turns it on and off at any time); default: false
+        "follow": false,
+        // Milliseconds the lines an agent last wrote in a file stay tinted, 0..60000; with 0
+        // only the bar in the gutter marks them; default: 2000
+        "change_highlight_ms": 2000,
         // What the agents may run, the default of each thread: "ask" (each command after your
         // yes), "auto" (without asking, confined to the thread's folder by the sandbox) or
         // "plan" (nothing runs or changes: a plan comes back); default: "ask"
@@ -646,6 +714,21 @@
         // Commands refused in every mode, when these words appear one after the other in any
         // of the commands they hold. A list of words; default: []
         "denied_commands": ["git push"],
+        // Profiles: the tools Wye Agent is offered. Built in: "write" (every tool), "ask"
+        // (list_files, read_file, search) and "minimal" (none). The panel's Profile… picks one
+        // for the run; this is the one a run starts with. Default: "write"
+        "default_profile": "write",
+        // Profiles of your own, or a built-in one replaced: the tools set to true are offered
+        // (list_files, read_file, search, edit_file, write_file, delete_file, rename_file,
+        // run_command), and the MCP servers' tools when enable_all_context_servers is true
+        // (default: false). Default: {}
+        "profiles": {
+            "review": {
+                "name": "Review",
+                "tools": { "list_files": true, "read_file": true, "search": true },
+                "enable_all_context_servers": false,
+            },
+        },
     },
     "inline_completions": true,                 // ghost-text completions; default: true
 

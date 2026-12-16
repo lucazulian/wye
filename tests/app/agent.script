@@ -188,4 +188,12 @@ text look at these\n
 wait 800
 shot @DIR@/attached.bmp
 expect agent.images pic.png,icon.svg
+# the inline assistant in a terminal: the command is typed at the prompt, not run
+action new-terminal
+wait 500
+key ctrl-enter
+text list the files
+key enter
+wait-for ls -la | head
+expect-match status Enter runs it
 quit

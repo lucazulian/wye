@@ -1,0 +1,30 @@
+# Ctrl+Tab goes back to the tab used before, not to the next one in the bar: each Tab with Ctrl
+# held goes one further down the list of tabs by when they were used, letting Ctrl go opens it.
+project basic
+open a.txt
+---
+key cmd-p
+text b.txt
+key enter
+key cmd-p
+text notes.md
+key enter
+expect tabs a.txt,b.txt,*notes.md
+key ctrl-tab
+expect focus picker
+expect picker.selected 2
+expect picker.item 2 b.txt
+expect tab notes.md
+release
+expect focus editor
+expect tab b.txt
+# Back again: the tab used before is now notes.md.
+key ctrl-tab
+release
+expect tab notes.md
+# Twice with Ctrl held: the one used before that.
+key ctrl-tab
+key ctrl-tab
+release
+expect tab a.txt
+quit

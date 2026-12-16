@@ -1,0 +1,11 @@
+# Without a model that can be asked, the inline assistant says what it needs.
+project lines
+settings {"ai": {"api_key_env": "WYE_TEST_NO_SUCH_KEY"}}
+open a.txt
+---
+key ctrl-enter
+text anything
+key enter
+expect-match status needs a model
+expect line 1 line 01
+quit

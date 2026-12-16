@@ -1,0 +1,15 @@
+# An address typed after '@' is fetched; the page's text, without its scripts, goes with the
+# message.
+project lines
+model
+---
+action agent-panel
+text @
+text @MODEL@/page
+key enter
+expect-match agent.attached /page$
+expect-match agent.attached-text \(Fetched page\)
+expect-match agent.attached-text # Wye
+expect-match agent.attached-text A page & its text\.
+expect-not agent.attached-text hidden()
+quit

@@ -1,0 +1,36 @@
+# A path copied from a terminal comes with blanks before and after it. Pasted into the file
+# finder they are left out, so the file is found; the blanks inside what is pasted stay.
+project lines
+open a.txt
+---
+action new-file
+text \t  sub/b.txt  \t
+key cmd-a
+key cmd-c
+expect-match clipboard ^\s+sub/b.txt\s+$
+key cmd-p
+key cmd-v
+expect picker.text sub/b.txt
+expect picker.item 1 sub/b.txt
+key enter
+expect tab b.txt
+# In a file the same text is pasted as it is.
+key cmd-v
+expect-match text ^\s+sub/b.txt\s+alpha
+# Blanks in the middle are kept, and a clipboard of blanks alone pastes nothing.
+action new-file
+text  two  words 
+key cmd-a
+key cmd-c
+key cmd-p
+key cmd-v
+expect picker.text two  words
+key escape
+key cmd-a
+text \t 
+key cmd-a
+key cmd-c
+key cmd-p
+key cmd-v
+expect picker.text
+quit

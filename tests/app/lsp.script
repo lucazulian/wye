@@ -90,18 +90,27 @@ text 2
 key tab
 text ;
 key escape
-# a problem, found and fixed with a code action
+# a problem, found and fixed with a code action; the Problems view follows it
 key enter
 text BAD
 wait 300
 key escape
+action problems
+expect-match text BAD
+expect tab Problems
+key ctrl-tab
+release
 key cmd-up
 key f8
 key cmd-.
 wait 300
 text fix
 key enter
-wait 200
+wait 300
+key ctrl-tab
+release
+expect tab Problems
+expect lines 1
 action problems
 key cmd-w
 action go-back

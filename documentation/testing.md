@@ -16,6 +16,8 @@ make app-test TAGS=slow             # only the tests tagged slow (they are skipp
 make app-test ALL=1 JOBS=4          # slow ones too, four at a time
 make screenshots                    # macOS: the tests tagged screenshot, which take the README's
                                     # pictures of the review (documentation/screenshots/review-*.png)
+                                    # of the agent (agent-threads*.png, agent-follow.png) and
+                                    # of the Markdown preview (markdown-preview.png)
 ```
 
 `make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
@@ -92,7 +94,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `tags WORD...` | For the runner: `slow`, `macos`, `needs-emoji-font`, `quarantine`, and `screenshot` for a test that takes a picture of the documentation with `shot` (run only by `make screenshots`) |
 | `watcher` | The real file watchers run. Without it a test has none: the `disk-` commands tell the editor themselves |
 | `exits N` | The exit status that passes: for the tests of the harness itself, which must fail |
-| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings`. `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
+| `model` | The agent talks to the scripted model (`tests/fake_model.c`), which the runner starts once for the run; its address replaces `@MODEL@` in `settings` and in the commands (an address typed for the agent to fetch, `@MODEL@/page`). `@BIN@` in `settings` is the folder of the editor and of the stand-ins built beside it (`@BIN@/fake_acp` as an external agent's command). A test with it waits while a turn of the agent is under way, as it waits for anything pending |
 | `git` | The copy of the fixture is made a git repository, everything committed on `main` |
 | `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
 | `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
@@ -131,7 +133,7 @@ wait for real time.
 
 After every command the test settles: it draws frames until nothing is pending, that is no frame
 to draw, no animation, no work on the thread pool or completion waiting for the main thread, no
-file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository). The editor has 3000 frames and 20
+file still loading in the background (unless `hold-loads` holds it), no scan of the project, no change on disk not yet looked at, and the first git status of the project done (so a test knows from its first command whether the project is a repository), no turn of the agent under way, and no external agent still starting or still to answer a change of its model or of one of its options. The editor has 3000 frames and 20
 seconds of real time to become idle; one that never does fails the test. `nosettle` before a
 command skips this once, to check a state in between. `settle` settles explicitly.
 
@@ -166,11 +168,13 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `clipboard-image PATH` | Puts the bytes of a picture of the project on the test's clipboard, as if it had been copied |
 | `hold-loads on`, `hold-loads off` | Files large enough to be read in the background wait to start while on, so the test sees their tab loading; settling does not wait for them. Off starts them, and settling waits until they are in. Kept across `restart` |
 | `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
+| `release` | Every modifier key let go: a `key` press leaves its modifiers held until this (Ctrl+Tab's list opens the tab chosen when Ctrl is let go) |
+| `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does (autosave's `"on_window_change"`) |
 
 `MODS` are words after the target: `shift`, `alt`, `cmd`, `ctrl`. `double-click` sends two
 clicks, the second counted as a double click, as the system does.
 
-A `VALUE` is the rest of the line, with `\n`, `\t` and `\\` understood. `<<` instead takes the
+A `VALUE` is the rest of the line, with `\n`, `\r`, `\t` and `\\` understood. `<<` instead takes the
 lines that follow, up to a line `>>`; each of those lines ends with a line break:
 
 ```
@@ -206,6 +210,8 @@ values.
 | `scrollbars` | For each pane, in the order of `pane N`, whether its tab shows its scroll bars now (`scrollbar.show`; with `"auto"` they fade 1.3 s after the last scroll): `shown`, `hidden` or `empty`, comma separated: `hidden, shown` |
 | `scrollbars.side` | The scroll bars the side panel's list shows now: `down`, `sideways`, `down, sideways`, or `hidden` |
 | `dirty` | `true` or `false` for the active tab's document |
+| `indent` | How the active tab indents: `spaces N` or `tabs N` (N: the width of a tab), from the settings, the language and `.editorconfig` |
+| `wrap-guide` | The column of the wrap guide an `.editorconfig`'s `max_line_length` adds to the active tab, or `none` |
 | `loading` | `true` while the active tab's file is still being read in the background, else `false` |
 | `large-file` | What the `large_files` settings turn off for the active tab's file: `no`, `plain`, `read-only` or `plain, read-only` |
 | `syntax` | The language the active tab's syntax tree parses, or `none` (plain text, or a large file) |
@@ -224,6 +230,10 @@ values.
 | `agent.attention` | Number of threads that ask, failed or finished unseen |
 | `agent.draft` | What is typed in the thread's message box |
 | `agent.attached` | The names of what is attached to the next message, comma separated |
+| `agent.attached-text` | What the attachments add in front of the next message, as the agent gets it |
+| `agent.profile` | The id of the profile of Wye Agent in use: `write`, `ask`, `minimal` or one of the settings |
+| `agent.own-rules` | Number of the default rules of the rules library |
+| `agent.checkpoints` | The person's messages of the thread shown that have a checkpoint, by their note counted from 1, comma separated |
 | `agent.last` | The agent's last answer |
 | `agent.shown` | The last answer as the panel lays it out: in a thread about a review, its proposals as cards (Markdown with `wye-proposal:` links) |
 | `agent.transcript` | The whole conversation, as Copy Thread writes it |
@@ -235,6 +245,10 @@ values.
 | `agent.commands` | `none` (the folder is not trusted), `confined` or `not confined` |
 | `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
 | `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
+| `agent.toggles` | The on/off controls under the message box, in their order: `Fast mode=off:icon,Verbose=off:text,Follow=on:icon`, where `icon` or `text` says how each is shown |
+| `agent.following` | `true` while the editors follow the agent, else `false` |
+| `agent.mark` | The lines an agent last wrote in the file in front, from 1, as `5-7`; empty for none |
+| `agent.tint` | How much of their tint is left, in hundredths: `100` when just written, `0` once it is gone or without a mark |
 
 An `agent.` query is about the thread shown; `agent.last:2` asks the same of the second thread
 (from 1), for every `agent.` query but `agent.threads`, `agent.states`, `agent.attention`,
@@ -247,6 +261,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `picker.tab` | Name of the picker's tab shown, empty when it has none |
 | `picker.header` | The header above the list, empty when there is none |
 | `picker.selected` | Number of the selected item |
+| `picker.text` | What is typed in the picker's field |
 | `picker.cursor` | `end` when the field's cursor is drawn where its text ends, else `N px before the end` |
 | `picker.none` | The row that says nothing matches: `inside` the box, `outside` it, or `none` when there is no such row |
 | `find` | `open` or `closed` |
@@ -268,6 +283,14 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `scroll` | First display row on screen, from 1 |
 | `scroll-x` | How far the active editor is scrolled sideways, in points |
 | `rows` | Display rows of the active view, soft wrap and folds included |
+| `markdown.text` | The text of the Markdown preview in the active tab, as copying the whole page gives it |
+| `markdown.diagrams` | How many flowcharts that preview draws |
+| `dock.header` | The tabs at the top of the dock that holds the files: the first one's title (`project` for the project's name, or the panel's, `Agent`...), then the others, drawn as icons: `files`, and `git` with the number of changed files beside it; the one shown is marked with `*`: `*Agent, files, git 3` |
+| `window.opacity` | How opaque the window is, in hundredths: `100` hides what is behind it |
+| `tab.preview` | `true` when the active tab is a preview, which the next file opened by one click in the tree replaces |
+| `swatches` | How many colors of the active stylesheet have a square of their color beside them |
+| `minimap` | `off`, or what the active editor's minimap shows: `rows 1-200 of 950, view 1-28` (the rows in the strip, of how many, and the rows on screen) |
+| `scrollbar.marks` | The matches of the find bar and the diagnostics marked on the active editor's scroll bar, each as its kind (`match`, `error`, `warning`, `information`, `hint`) and where it is on the track in percent: `match 12%, error 40%`. Matches come first; several that fall on the same place of the track are one mark |
 | `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
@@ -376,6 +399,9 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
 | `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
+| `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
+| `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
+| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it) |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

@@ -1,0 +1,14 @@
+# In JSX a fragment closes too and an arrow does not; "auto_close_tags": false writes nothing.
+project basic
+---
+disk-write app.jsx x
+key cmd-p
+text app.jsx
+key enter
+key cmd-a
+text const a = () => <>
+expect line 1 const a = () => <></>
+key cmd-a
+text <Card>
+expect line 1 <Card></Card>
+quit

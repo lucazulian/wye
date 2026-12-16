@@ -1,0 +1,21 @@
+# Restore Checkpoint puts the files back as they were before the message: the last one first,
+# then, once it is restored, nothing is left to restore for it.
+project lines
+model
+open a.txt
+---
+action agent-panel
+text edit three\n
+expect agent.last Done: three files changed.
+text edit again\n
+expect agent.last Second round done.
+expect-match agent.checkpoints ^1,[0-9]+$
+action agent-restore-checkpoint
+expect-match status ^restored 2 files
+click tab "a.txt"
+expect line 2 line 02 changed by the agent
+expect line 5 line 05
+click tab "b.txt"
+expect line 2 beta, improved
+expect agent.checkpoints 1
+quit

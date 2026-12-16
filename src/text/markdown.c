@@ -1,5 +1,7 @@
 #include "text/markdown.h"
 
+#include "text/md_math.h"
+
 #include "base/utf8.h"
 
 #include <stdlib.h>
@@ -17,10 +19,18 @@ typedef struct Ref {
     Str id, url;
 } Ref;
 
+// A footnote: its id, its text, and its number once a mark uses it (0 until then).
+typedef struct Footnote {
+    Str id, text;
+    u32 number;
+} Footnote;
+
 typedef struct Parser {
     Arena *arena;
     MdBlocks *out;
     Array(Ref) refs;
+    Array(Footnote) notes;
+    u32 notes_used;
 } Parser;
 
 typedef Array(MdSpan) SpanList;
@@ -239,6 +249,13 @@ static bool has_closer(Str s, usize i, usize n) {
     return false;
 }
 
+// Whether the dollar at `end` closes a formula opened with n dollars: it is not escaped, and
+// there are as many.
+static bool closes_formula(Str s, usize end, usize n) {
+    if (s.ptr[end] != '$' || s.ptr[end - 1] == '\\') return false;
+    return n == 1 || at(s, end + 1) == '$';
+}
+
 static void parse_inline(Inline *in) {
     Str s = in->s;
     u8 flags = 0;
@@ -309,6 +326,44 @@ static void parse_inline(Inline *in) {
             }
             i += n;
             continue;
+        }
+        // "[^id]": the mark of a footnote that exists.
+        if (c == '[' && at(s, i + 1) == '^') { // mutate: ignore: || finds no note either
+            usize close = closing_bracket(s, i);
+            Str id = close ? lower(in->p->arena, str_sub(s, i + 2, close)) : S("");
+            Footnote *note = NULL;
+            // mutate: ignore below: one past is the array's spare room, never an id.
+            for (usize k = 0; k < in->p->notes.len && !note && id.len; k++) // mutate: ignore
+                if (str_eq(in->p->notes.items[k].id, id)) note = &in->p->notes.items[k];
+            if (note) {
+                if (!note->number) note->number = ++in->p->notes_used;
+                flush(in, flags);
+                MdSpan span = {.text = str_fmt(in->p->arena, "[%u]", note->number),
+                               .flags = flags | MD_FOOTNOTE,
+                               .href = str_fmt(in->p->arena, "#fn-%u", note->number)};
+                array_push(in->out, span);
+                i = close + 1;
+                continue;
+            }
+        }
+        // "$...$": a formula, when the dollars hug what is between them and the closing one
+        // is not followed by a digit (so that prices stay prices). "$$...$$" likewise.
+        if (c == '$' && !(flags & MD_CODE)) {
+            usize n = at(s, i + 1) == '$' ? 2 : 1, end = i + n;
+            // s goes on in memory past its end: reading one byte more shows nothing.
+            while (end < s.len && !closes_formula(s, end, n)) // mutate: ignore
+                end++;
+            bool closed = end < s.len && end > i + n;
+            if (closed && !is_space(s.ptr[i + n]) && !is_space(s.ptr[end - 1]) &&
+                !is_digit(at(s, end + n))) {
+                flush(in, flags);
+                MdSpan span = {.text = md_math_text(in->p->arena, str_sub(s, i + n, end)),
+                               .flags = flags | MD_MATH,
+                               .href = in->href};
+                if (span.text.len) array_push(in->out, span);
+                i = end + n;
+                continue;
+            }
         }
         bool image = c == '!' && at(s, i + 1) == '[';
         if ((c == '[' || image) && in->depth < 8) {
@@ -442,9 +497,9 @@ static usize list_marker(Str s, bool *ordered) {
 static bool starts_block(Str s) {
     bool ordered;
     return indent_of(s) < 4 &&
-           (s = str_sub(s, indent_of(s), s.len), heading_level(s) || fence(s) || at(s, 0) == '>' ||
-                                                     str_starts_with(s, S("<!--")) || is_rule(s) ||
-                                                     list_marker(s, &ordered));
+           (s = str_sub(s, indent_of(s), s.len),
+            heading_level(s) || fence(s) || at(s, 0) == '>' || str_starts_with(s, S("<!--")) ||
+                is_rule(s) || str_starts_with(s, S("$$")) || list_marker(s, &ordered));
 }
 
 static void parse_lines(Parser *p, Line *l, usize n, Context c, u32 depth);
@@ -596,6 +651,32 @@ static void parse_lines(Parser *p, Line *l, usize n, Context c, u32 depth) {
         }
         s = str_sub(s, lead, s.len);
         bool ordered;
+        // "$$" opens a formula on lines of its own, up to the "$$" that closes it (which may
+        // be on the same line).
+        if (str_starts_with(s, S("$$"))) {
+            ByteBuf formula = {0};
+            Str rest = str_trim(str_sub(s, 2, s.len));
+            u32 row = l[i].row;
+            bool closed = str_ends_with(rest, S("$$"));
+            if (closed) rest = str_sub(rest, 0, rest.len - 2);
+            array_append(&formula, (const u8 *)rest.ptr, rest.len);
+            for (i++; !closed && i < n; i++) {
+                Str t = str_trim(l[i].s);
+                closed = str_ends_with(t, S("$$"));
+                if (closed) t = str_sub(t, 0, t.len - 2);
+                array_push(&formula, ' ');
+                array_append(&formula, (const u8 *)t.ptr, t.len);
+            }
+            MdBlock *b = add(p, MD_MATH_BLOCK, row, c);
+            MdSpan *span = arena_alloc_n(p->arena, MdSpan, 1);
+            *span = (MdSpan){
+                .text = md_math_text(p->arena, (Str){(const char *)formula.items, formula.len}),
+                .flags = MD_MATH};
+            b->text = (MdSpans){span, 1};
+            array_free(&formula); // mutate: ignore: a leak, which ASan reports
+            in_list = false;
+            continue;
+        }
         usize f = fence(s);
         if (f) {
             MdBlock *b = add(p, MD_CODE_BLOCK, l[i].row, c);
@@ -616,6 +697,13 @@ static void parse_lines(Parser *p, Line *l, usize n, Context c, u32 depth) {
             }
             b->code = str_dup(p->arena, (Str){(char *)code.items, code.len ? code.len - 1 : 0});
             array_free(&code);
+            // A block of "math" is a formula, not code.
+            if (str_eq(b->language, S("math"))) {
+                MdSpan *span = arena_alloc_n(p->arena, MdSpan, 1);
+                *span = (MdSpan){.text = md_math_text(p->arena, b->code), .flags = MD_MATH};
+                b->kind = MD_MATH_BLOCK;
+                b->text = (MdSpans){span, 1};
+            }
             in_list = false;
             continue;
         }
@@ -707,6 +795,7 @@ void markdown_parse(Arena *arena, Str text, MdBlocks *out) {
     Parser p = {.arena = arena, .out = out};
     Array(Line) lines = {0};
     bool fenced = false;
+    bool in_note = false; // the lines that follow, while indented, go on with a footnote
     u32 row = 0;
     for (usize pos = 0; pos <= text.len; row++) {
         usize eol = MIN(str_find_char(str_sub(text, pos, text.len), '\n'), text.len - pos);
@@ -742,6 +831,23 @@ void markdown_parse(Arena *arena, Str text, MdBlocks *out) {
                 s = S("");
             }
         }
+        // "[^id]: text" is a footnote, which shows at the end; lines indented under it are
+        // more of its text.
+        bool note_starts =
+            close > 2 && at(t, close + 1) == ':' && t.ptr[1] == '^' && p.notes.len < 1000;
+        if (note_starts) {
+            Footnote note = {lower(arena, str_sub(t, 2, close)),
+                             str_dup(arena, str_trim(str_sub(t, close + 2, t.len))), 0};
+            array_push(&p.notes, note);
+            in_note = true;
+            s = S("");
+        } else if (in_note && !fenced && t.len && indent_of(s) >= 2) {
+            Footnote *note = &array_last(&p.notes);
+            note->text = str_fmt(arena, "%.*s %.*s", STR_ARG(note->text), STR_ARG(t));
+            s = S("");
+        } else {
+            in_note = false;
+        }
         Line line = {s, row};
         array_push(&lines, line);
     }
@@ -753,8 +859,24 @@ void markdown_parse(Arena *arena, Str text, MdBlocks *out) {
         if (first && str_find_char(lines.items[1].s, ':') == STR_NPOS) first = 0;
     }
     parse_lines(&p, lines.items + first, lines.len - first, (Context){0}, 0);
+    // The footnotes that were marked, in the order of their numbers, after a rule. A note
+    // may mark another, which then follows.
+    u32 last_row = row - 1; // the loop above runs once at least
+    if (p.notes_used) add(&p, MD_RULE, last_row, (Context){0});
+    for (u32 number = 1; number <= p.notes_used; number++) {
+        Str note = S("");
+        // One past is the array's spare room, never numbered: mutate: ignore.
+        for (usize k = 0; k < p.notes.len; k++) // mutate: ignore
+            if (p.notes.items[k].number == number) note = p.notes.items[k].text;
+        MdSpans spans = inline_spans(&p, note);
+        MdBlock *b = add(&p, MD_PARAGRAPH, last_row, (Context){.indent = 1, .tight = number > 1});
+        b->marker = str_fmt(arena, "%u.", number);
+        b->anchor = str_fmt(arena, "fn-%u", number);
+        b->text = spans;
+    }
     array_free(&lines);
     array_free(&p.refs);
+    array_free(&p.notes); // mutate: ignore: a leak, which ASan reports
 }
 
 Str markdown_slug(Arena *arena, MdSpans spans) {

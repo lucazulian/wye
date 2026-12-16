@@ -1,0 +1,18 @@
+# In a stylesheet Tab expands a property abbreviation at the start of a declaration; with
+# "emmet": {"expand_with_tab": false} Tab only indents, and the action still expands.
+project basic
+settings {"emmet": {"expand_with_tab": false}}
+---
+disk-write style.css x
+key cmd-p
+text style.css
+key enter
+key cmd-a
+text m10
+key tab
+expect-not line 1 margin: 10px;
+key cmd-a
+text m10
+action emmet-expand
+expect line 1 margin: 10px;
+quit

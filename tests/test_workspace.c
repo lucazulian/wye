@@ -614,6 +614,9 @@ TEST(config_settings_example_parses) {
     CHECK_EQ(s.keystrokes.text, k.text);
     CHECK_STR(str_from_cstr(s.keystrokes.font), str_from_cstr(k.font));
     CHECK(s.remove_trailing_whitespace_on_save && s.ensure_final_newline_on_save);
+    CHECK(s.autosave == AUTOSAVE_AFTER_DELAY && s.autosave_delay_ms == 1000);
+    CHECK(s.editorconfig && s.auto_close_tags && s.linked_edits && s.emmet_tab);
+    CHECK(s.problems_include_warnings);
     CHECK(s.control_socket);
     // The example shows the default list whole.
     CHECK_STR(str_from_cstr(s.file_scan_exclusions), S(PROJECT_DEFAULT_EXCLUSIONS));
@@ -1762,6 +1765,146 @@ TEST(config_settings_write_names_read_back) {
         settings_default(&second);
         CHECK(settings_load(&second, text, a, &err));
         CHECK(memcmp(&first, &second, sizeof first) == 0);
+    }
+    arena_free(a);
+}
+
+// --- the display settings added with the minimap, the guides and the previews ----------------
+
+TEST(settings_of_guides_brackets_minimap_and_previews_have_their_defaults) {
+    Settings s;
+    settings_default(&s);
+    CHECK(s.indent_guides && !s.colorize_brackets && !s.inline_diagnostics && s.color_swatches);
+    CHECK(s.minimap_show == MINIMAP_NEVER && s.preview_tabs);
+    CHECK(s.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL && s.scrollbar_search_results);
+    CHECK(s.window_opacity == 1.0f);
+}
+
+TEST(settings_of_guides_brackets_minimap_and_previews_are_read) {
+    Arena *a = arena_new(0);
+    Settings s;
+    Str err = {0};
+    settings_default(&s);
+    CHECK(settings_load(&s,
+                        S("{\"indent_guides\": {\"enabled\": false}, \"colorize_brackets\": true,"
+                          " \"diagnostics\": {\"inline\": {\"enabled\": true}},"
+                          " \"color_swatches\": false, \"minimap\": {\"show\": \"always\"},"
+                          " \"preview_tabs\": {\"enabled\": false},"
+                          " \"scrollbar\": {\"diagnostics\": \"warning\","
+                          " \"search_results\": false},"
+                          " \"window\": {\"opacity\": 0.75}}"),
+                        a, &err));
+    CHECK(!s.indent_guides && s.colorize_brackets && s.inline_diagnostics && !s.color_swatches);
+    CHECK(s.minimap_show == MINIMAP_ALWAYS && !s.preview_tabs);
+    CHECK(s.scrollbar_diagnostics == SCROLLBAR_DIAG_WARNING && !s.scrollbar_search_results);
+    CHECK(s.window_opacity == 0.75f);
+    // Each name of the diagnostics marked on the scroll bar.
+    static const struct {
+        const char *json;
+        u8 want;
+    } k_marked[] = {
+        {"{\"scrollbar\": {\"diagnostics\": \"none\"}}", SCROLLBAR_DIAG_NONE},
+        {"{\"scrollbar\": {\"diagnostics\": \"error\"}}", SCROLLBAR_DIAG_ERROR},
+        {"{\"scrollbar\": {\"diagnostics\": \"information\"}}", SCROLLBAR_DIAG_INFORMATION},
+        {"{\"scrollbar\": {\"diagnostics\": \"all\"}}", SCROLLBAR_DIAG_ALL},
+    };
+    for (usize i = 0; i < ARRAY_LEN(k_marked); i++) {
+        CHECK(settings_load(&s, str_from_cstr(k_marked[i].json), a, &err));
+        CHECK_EQ(s.scrollbar_diagnostics, k_marked[i].want);
+    }
+    // What is not one of the values keeps the one there was; an opacity out of range is
+    // brought to the nearest allowed.
+    CHECK(settings_load(
+        &s,
+        S("{\"minimap\": {\"show\": \"sometimes\"},"
+          " \"scrollbar\": {\"diagnostics\": \"loud\"}, \"window\": {\"opacity\": 0}}"),
+        a, &err));
+    CHECK(s.minimap_show == MINIMAP_ALWAYS && s.scrollbar_diagnostics == SCROLLBAR_DIAG_ALL);
+    CHECK(s.window_opacity == 0.3f);
+    CHECK(settings_load(&s, S("{\"window\": {\"opacity\": 7}, \"minimap\": {\"show\": \"never\"}}"),
+                        a, &err));
+    CHECK(s.window_opacity == 1.0f && s.minimap_show == MINIMAP_NEVER);
+    // Keys that are not objects where one is expected change nothing.
+    CHECK(settings_load(&s,
+                        S("{\"indent_guides\": true, \"minimap\": \"always\","
+                          " \"preview_tabs\": true, \"window\": 0.5, \"diagnostics\": true}"),
+                        a, &err));
+    CHECK(!s.indent_guides && s.minimap_show == MINIMAP_NEVER && !s.preview_tabs);
+    CHECK(s.window_opacity == 1.0f && s.inline_diagnostics);
+    arena_free(a);
+}
+
+// --- autosave, EditorConfig, tags, Emmet and the Problems view ---------------------------------
+
+TEST(settings_of_autosave_and_tags_have_their_defaults) {
+    Settings s;
+    settings_default(&s);
+    CHECK(s.autosave == AUTOSAVE_OFF);
+    CHECK_EQ(s.autosave_delay_ms, 1000);
+    CHECK(s.editorconfig && s.auto_close_tags && s.linked_edits && s.emmet_tab);
+    CHECK(s.problems_include_warnings);
+}
+
+TEST(settings_of_autosave_are_read_as_zed_writes_them) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    static const struct {
+        const char *json;
+        u8 mode;
+        u32 delay;
+    } cases[] = {
+        {"{\"autosave\": \"on_focus_change\"}", AUTOSAVE_ON_FOCUS_CHANGE, 1000},
+        {"{\"autosave\": \"on_window_change\"}", AUTOSAVE_ON_WINDOW_CHANGE, 1000},
+        {"{\"autosave\": \"after_delay\"}", AUTOSAVE_AFTER_DELAY, 1000},
+        {"{\"autosave\": {\"after_delay\": {\"milliseconds\": 250}}}", AUTOSAVE_AFTER_DELAY, 250},
+        {"{\"autosave\": {\"after_delay\": {}}}", AUTOSAVE_AFTER_DELAY, 1000},
+        {"{\"autosave\": {\"after_delay\": {\"milliseconds\": 1}}}", AUTOSAVE_AFTER_DELAY,
+         AUTOSAVE_DELAY_MIN_MS},
+        {"{\"autosave\": {\"after_delay\": {\"milliseconds\": 99999999}}}", AUTOSAVE_AFTER_DELAY,
+         AUTOSAVE_DELAY_MAX_MS},
+        {"{\"autosave\": \"sometimes\"}", AUTOSAVE_OFF, 1000},
+        {"{\"autosave\": {\"other\": 1}}", AUTOSAVE_OFF, 1000},
+        {"{\"autosave\": 3}", AUTOSAVE_OFF, 1000},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        Settings s;
+        settings_default(&s);
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.autosave, cases[i].mode);
+        CHECK_EQ(s.autosave_delay_ms, cases[i].delay);
+    }
+    Settings s;
+    settings_default(&s);
+    CHECK(settings_load(&s,
+                        S("{\"editorconfig\": false, \"auto_close_tags\": false,"
+                          " \"linked_edits\": false, \"emmet\": {\"expand_with_tab\": false},"
+                          " \"diagnostics\": {\"include_warnings\": false}}"),
+                        a, &err));
+    CHECK(!s.editorconfig && !s.auto_close_tags && !s.linked_edits && !s.emmet_tab);
+    CHECK(!s.problems_include_warnings);
+    arena_free(a);
+}
+
+TEST(settings_of_autosave_are_written_back) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    for (u8 mode = AUTOSAVE_OFF; mode <= AUTOSAVE_AFTER_DELAY; mode++) {
+        Settings s, back;
+        settings_default(&s);
+        s.autosave = mode;
+        if (mode == AUTOSAVE_AFTER_DELAY) s.autosave_delay_ms = 300;
+        s.emmet_tab = false;
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.autosave, mode);
+        CHECK_EQ(back.autosave_delay_ms, s.autosave_delay_ms);
+        CHECK(!back.emmet_tab);
+        array_free(&out);
     }
     arena_free(a);
 }
