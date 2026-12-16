@@ -1,0 +1,22 @@
+# The options of the find bar are buttons: a click turns one on and off, and the keyboard stays
+# in the field.
+project basic
+open a.txt
+---
+key cmd-f
+text LINE
+expect find.count 3
+expect find.options 
+click find-option case
+expect find.options case
+expect find.count 0
+expect focus find
+click find-option word
+expect find.options case word
+click find-option case
+click find-option word
+expect find.options 
+expect find.count 3
+click find-option regex
+expect find.options regex
+quit

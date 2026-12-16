@@ -2413,7 +2413,7 @@ TEST(language_all_queries_compile) {
                                      {"log.ndjson", "jsonl"},
                                      {"a/package.json", "json"},
                                      {"a/.wye/tasks.json", "jsonc"},
-                                     {".zed/settings.json", "jsonc"},
+                                     {".vscode/settings.json", "jsonc"},
                                      {"tsconfig.json", "jsonc"},
                                      {"tsconfig.app.json", "jsonc"},
                                      {"a.jsonc", "jsonc"},

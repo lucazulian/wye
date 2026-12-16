@@ -32,8 +32,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and
-`markdown-preview.png` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and `markdown-preview.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -528,6 +527,13 @@ the same file if it deserves one, and an entry to `k_bar` or a context menu in
 `src/app/menus.c` if a user should find it. Actions with an argument (`open-project:PATH`) are
 handled at the top of `app_run_action`. Document the key in the feature's file in
 `documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).
+
+**A control.** Buttons, checkboxes, badges, cards and text fields are drawn by
+`src/app/widgets.c` (`ui_button`, `ui_checkbox`, `ui_badge`, `ui_card`) and `field_draw`; lay a
+button out with `ui_button_width`. Spacings and corner radii are the `UI_*` constants of
+`src/app/app.h`, turned into pixels with `px`. Do not draw a button with `gfx_rect_styled` and
+numbers of your own, and do not define another `px`. What the kinds are for is in
+[documentation/interface.md](documentation/interface.md).
 
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
 parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an

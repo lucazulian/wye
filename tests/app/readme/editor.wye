@@ -1,0 +1,21 @@
+# The first picture of the README: `make screenshots`. Two panes on Wye's own sources, with
+# the file tree open on the file at the right. The project is a copy of the sources that the
+# Makefile makes, not a fixture: the runner of `make app-test` does not run this file.
+project basic
+tags screenshot
+window 1440 900
+open src/text/rope.c
+---
+action go-to-line
+text 95
+key enter
+action split-right
+key cmd-p
+text text/buffer.h
+key enter
+action go-to-line
+text 20
+key enter
+action reveal-in-file-tree
+shot build/screenshots/editor.bmp
+quit

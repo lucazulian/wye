@@ -1,0 +1,10 @@
+# The status bar ends with the terminal button: CPU, memory and frame times are not there
+# unless the settings ask for them. The performance panel still opens from its action.
+project basic
+open a.txt
+---
+expect-match status.right toggle-terminal$
+expect-hidden status-item toggle-performance
+action toggle-performance
+expect performance open
+quit

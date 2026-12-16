@@ -173,6 +173,23 @@ Your messages are in frames of the editor's background color, with a thin border
 answers, tool lines and notes are on the panel's own background, without a frame. Each of your
 messages has a blank line more above it, so a turn starts where a frame is.
 
+### When things were said
+
+The conversation says when each part of it happened, from the clock of the computer Wye runs
+on:
+
+| Where | What it says | Under the pointer |
+| --- | --- | --- |
+| Above the first message of each day, centred between two rules | `Today`, `Yesterday`, or the day, `Monday 14 December`, with the year when it is not this one | The whole date and time |
+| Where nothing was said for 30 minutes or more, the same way | How long it was quiet: `2 h 19 min later` | The whole date and time of what follows |
+| Above each of your messages, at the left of its frame | The time it was sent: `19:03` | The whole date and time |
+| Under the last note of each answer, at the right | When the agent was done and how long the turn took from your message: `19:04 · 36 s` | The whole date and time, and the length |
+| A note of the agent's (an answer, a thought, a tool call) | Nothing | When it began, at the right of its first row: `19:03:29`; a call that ended also how long it ran, `19:03:29 · 27 s` |
+
+Lengths are said as `0.4 s` under ten seconds, then `41 s`, `3 min`, `2 h 5 min`, `3 days`. The
+times are kept with the thread and come back with it. While the agent is at work, the turn has
+no end yet: its mark is drawn once the turn is over.
+
 ### Changes of the agent's settings
 
 When you change a setting of the agent in the middle of a conversation, the conversation says
@@ -496,7 +513,7 @@ at most 60 requests.
 
 ### Profiles
 
-A profile is the set of tools Wye Agent is offered, as in Zed. Three are built in:
+A profile is the set of tools Wye Agent is offered. Three are built in:
 
 | Profile | Tools |
 | --- | --- |
@@ -797,6 +814,14 @@ The model chosen in the panel lasts for the run; Wye does not rewrite `settings.
   agent, not with a real one. The tint and the bar are drawing code: they are covered by the
   `agent.mark` and `agent.tint` queries of the application tests and were looked at in a
   screenshot with the Metal renderer, not by unit tests or mutation testing.
+- Times are those of the computer's clock, in its time zone, and are not changed when the
+  clock or the zone is. Threads kept before Wye recorded times show none for what was said
+  then. An external agent that loads a session tells the conversation again without times:
+  each note it tells that is the same, at the same place, as the one kept takes its times, and
+  the others have none. The marks are drawing code: they are covered by the `agent.times`
+  query of the application tests and were looked at in a screenshot with the Metal renderer;
+  the hover of a note under the pointer is not checked by a unit test. Copy Thread does not
+  write the times.
 - A long thread is not summarised: the whole conversation is sent with every request, and a
   thread ends when the model's context is full.
 - Over the conversation the pointer stays an arrow, not a text cursor.

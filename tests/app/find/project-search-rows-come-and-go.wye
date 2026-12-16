@@ -1,0 +1,19 @@
+# The project search starts as one row. The replacement and the files have a row each, shown
+# by its button, by Tab, or by the command that needs it.
+project basic
+open a.txt
+---
+action find-in-project
+expect search.rows find
+click search-row replace
+expect search.rows find replace
+click search-row filters
+expect search.rows find replace files
+click search-row replace
+expect search.rows find files
+click search-row filters
+expect search.rows find
+# Tab reaches the next field, and shows it.
+key tab
+expect search.rows find replace
+quit

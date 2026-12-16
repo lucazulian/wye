@@ -657,12 +657,31 @@ static Str math_exact(Arena *a, const char *latex) {
 TEST(md_math_reads_nothing_past_the_end) {
     Arena *a = arena_new(0);
     static const char *const ends[] = {
-        "\\",        "x^",           "x_\\",           "\\sqrt",   "\\sqrt[", "\\sqrt[3",
-        "\\frac{a}", "\\mathbb",     "x^\\alpha",      "\\text{a", "{",       "x^{\xC3\xA9",
-        "\\pi",      "\\sum_{i=1}^", "\\left(\\right", "a~"};
+        "\\",        "x^",           "x_\\",           "\\sqrt",   "\\sqrt[",     "\\sqrt[3",
+        "\\frac{a}", "\\mathbb",     "x^\\alpha",      "\\text{a", "{",           "x^{\xC3\xA9",
+        "\\pi",      "\\sum_{i=1}^", "\\left(\\right", "a~",       "x^\\\xC3\xA9"};
     for (usize i = 0; i < ARRAY_LEN(ends); i++) CHECK(utf8_valid(math_exact(a, ends[i])));
     CHECK_STR(math_exact(a, "x^\\alpha"), S("x^α"));
     CHECK_STR(math_exact(a, "\\pi"), S("π"));
+    arena_free(a);
+}
+
+TEST(md_math_backslash_before_a_character_of_several_bytes) {
+    Arena *a = arena_new(0);
+    // The argument is the whole character, never its first byte with the rest left behind.
+    CHECK_STR(math(a, "\\frac\\\xC3\xA9"), S("\xC3\xA9/"));
+    CHECK_STR(math(a, "\\frac\\\xC3\xA9{b}"), S("\xC3\xA9/b"));
+    CHECK_STR(math(a, "\\sqrt\\\xE2\x82\xAC+1"), S("√\xE2\x82\xAC+1"));
+    CHECK_STR(math(a, "x^\\\xC3\xA9y"), S("x^\xC3\xA9y"));
+    CHECK_STR(math(a, "\\mathbb\\\xC3\xA9R"), S("\xC3\xA9R"));
+    // The input a fuzzer found, with its bytes that are no text replaced as the preview does.
+    static const u8 found[] = {0x5c, 0x66, 0x72, 0x61, 0x63, 0x5c, 0xff, 0x5c, 0xff, 0x01, 0x5c,
+                               0x00, 0xff, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x5c, 0x5c, 0x5c,
+                               0x66, 0x72, 0x61, 0x63, 0x5c, 0x5c, 0x5c, 0x61, 0x63, 0x5c, 0x5c,
+                               0x5c, 0xab, 0x5c, 0x5c, 0x5c, 0xa3, 0xbd, 0xa3, 0xa3, 0x5c, 0x24,
+                               0x5c, 0x5c, 0xab, 0xa3, 0xa3, 0xa3, 0x5c, 0x24, 0x24, 0x24};
+    Str text = utf8_sanitize(a, (Str){(const char *)found, sizeof(found)});
+    CHECK(utf8_valid(md_math_text(a, text)));
     arena_free(a);
 }
 
@@ -677,6 +696,7 @@ TEST(md_math_where_a_command_ends) {
     CHECK_STR(math(a, "x^\\{"), S("x^{"));
     CHECK_STR(math(a, "x^\\%y"), S("x^%y"));
     CHECK_STR(math(a, "\\sqrt\\pi"), S("√π"));
+    CHECK_STR(math(a, "\\sqrt\\pi x"), S("√π x"));
     // Every name of a fraction, and of the commands that keep their argument.
     CHECK_STR(math(a, "\\dfrac{a}{b} + \\tfrac 12"), S("a/b + 1/2"));
     CHECK_STR(math(a, "\\mathrm{d}x + \\operatorname{tr}A"), S("dx + trA"));

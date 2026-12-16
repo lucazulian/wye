@@ -85,10 +85,6 @@ struct Compare {
 
 static char g_selected[4096]; // the file "Select for Compare" chose
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static Compare *cmp_of(const Tab *t) {
     Compare *c = t && t->kind == TAB_TEXT && t->od ? t->od->compare : NULL;
     return c && c->od == t->od ? c : NULL;
@@ -396,11 +392,6 @@ static bool offset_under(EditorView *view, f32 y, u32 *offset, f32 *row_y) {
 
 // --- drawing --------------------------------------------------------------------------------
 
-static f32 ui_base(App *app, f32 y, f32 h) {
-    FontMetrics um = fontset_metrics(app->ui_fonts);
-    return y + roundf((h - um.line_height) * 0.5f) + um.baseline;
-}
-
 // An arrow up or down for the rows that unfold.
 static void arrow(App *app, f32 cx, f32 cy, bool up, Color c) {
     Renderer *r = app->renderer;
@@ -424,7 +415,7 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
     if (!row) return false;
     f32 lh = view->line_h;
     RectF full = {view->area.x, y, view->area.w, lh};
-    f32 base = ui_base(app, y, lh);
+    f32 base = ui_text_base(app->ui_fonts, y, lh);
     switch ((CRowKind)row->kind) {
     case CROW_GAP:
         break;
@@ -516,19 +507,12 @@ static u32 hook_words(void *user, EditorView *view, u32 row_start, u32 row_end, 
     return n;
 }
 
-static f32 pill(App *app, f32 x, RectF row, const char *label, RectF *out, bool on) {
+static f32 pill(App *app, f32 x, RectF bar, const char *label, RectF *out, bool on) {
     Str t = str_from_cstr(label);
-    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 18);
-    *out = (RectF){x, row.y + px(app, 4), w, row.h - px(app, 8)};
-    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(app->renderer, *out,
-                    on      ? g_theme.line_highlight
-                    : hover ? color_alpha(g_theme.line_highlight, 0.6f)
-                            : color_alpha(g_theme.panel, 0),
-                    px(app, 6), on ? MAX(1, px(app, 1)) : 0, g_theme.panel_border);
-    draw_text(app->renderer, app->ui_fonts, t, x + px(app, 9), ui_base(app, out->y, out->h),
-              on ? g_theme.text : g_theme.dim, x, x + w);
-    return x + w + px(app, 4);
+    f32 inset = px(app, UI_INSET);
+    *out = (RectF){x, bar.y + inset, ui_button_width(app, t, 0), bar.h - 2 * inset};
+    ui_button(app, *out, t, UI_BUTTON_FLAT, on ? UI_ON : 0);
+    return x + out->w + px(app, UI_INSET);
 }
 
 // A side's name: its icon, the name in bold, its folder dim.
@@ -538,7 +522,7 @@ static f32 draw_label(Compare *c, const OpenDoc *od, f32 x, RectF row, f32 limit
     ArenaMark scratch = scratch_begin(NULL);
     Str label = label_of(c, od, scratch.arena);
     Str name = base_name(label), folder = str_sub(label, 0, label.len - name.len);
-    f32 base = ui_base(app, row.y, row.h);
+    f32 base = ui_text_base(app->ui_fonts, row.y, row.h);
     x += file_icon_draw(app, od->path ? str_from_cstr(od->path) : name, false, false, x, row.y,
                         row.h, g_theme.dim) +
          px(app, 4);
@@ -556,7 +540,7 @@ static void draw_bar(Compare *c) {
     gfx_rect(r, bar, g_theme.background);
     f32 row_h = bar.h * 0.5f;
     RectF top = {bar.x, bar.y, bar.w, row_h}, low = {bar.x, bar.y + row_h, bar.w, row_h};
-    f32 base = ui_base(app, top.y, top.h);
+    f32 base = ui_text_base(app->ui_fonts, top.y, top.h);
     char counts[48];
     snprintf(counts, sizeof counts, "+%u  -%u", c->added, c->removed);
     f32 cw = ceilf(text_width(app->ui_fonts, str_from_cstr(counts)));
@@ -589,8 +573,8 @@ static void draw_bar(Compare *c) {
     char changes[48];
     u32 n = (u32)c->hunks.len;
     snprintf(changes, sizeof changes, "%u change%s", n, n == 1 ? "" : "s");
-    draw_text(r, app->ui_fonts, str_from_cstr(changes), x + px(app, 12), ui_base(app, low.y, low.h),
-              g_theme.dim, bar.x, bar.x + bar.w);
+    draw_text(r, app->ui_fonts, str_from_cstr(changes), x + px(app, 12),
+              ui_text_base(app->ui_fonts, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w);
     f32 nw = ceilf(text_width(app->ui_fonts, S("Next"))) + px(app, 18);
     f32 pw = ceilf(text_width(app->ui_fonts, S("Previous"))) + px(app, 18);
     f32 px0 = bar.x + bar.w - px(app, 14) - nw - pw - px(app, 4);
@@ -600,7 +584,7 @@ static void draw_bar(Compare *c) {
     } else {
         c->b_prev = c->b_next = (RectF){0};
     }
-    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - MAX(1, px(app, 1)), bar.w, MAX(1, px(app, 1))},
+    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - ui_hair(app), bar.w, ui_hair(app)},
              g_theme.gutter_line);
 }
 
@@ -658,7 +642,7 @@ RectF compare_layout(App *app, Tab *t, RectF content) {
     if (c->layout != COMPARE_SPLIT || !c->left_od) return c->view_area;
     // Rows face each other only if neither side wraps.
     t->view.wrap = false;
-    f32 line = MAX(1, px(app, 1));
+    f32 line = ui_hair(app);
     f32 half = floorf((c->view_area.w - line) * 0.5f);
     c->left_area = (RectF){c->view_area.x, c->view_area.y, half, c->view_area.h};
     return (RectF){c->view_area.x + half + line, c->view_area.y, c->view_area.w - half - line,
@@ -690,7 +674,7 @@ static void draw_left(Compare *c, Tab *t, bool focused) {
     gfx_clip(r, &c->left_area);
     eview_draw(lv, r, app->fonts, app->scale, app->now_ns);
     gfx_clip(r, NULL);
-    f32 line = MAX(1, px(app, 1));
+    f32 line = ui_hair(app);
     gfx_rect(r, (RectF){c->left_area.x + c->left_area.w, c->left_area.y, line, c->left_area.h},
              g_theme.gutter_line);
 }

@@ -1,0 +1,12 @@
+# An editor pane's tab bar has back and forward before its tabs, and new file and split after
+# them.
+project basic
+open a.txt
+---
+expect-visible tab-button go-back
+expect-visible tab-button go-forward
+click tab-button new-file
+expect-match tab ^untitled
+click tab-button split-right
+expect panes 2
+quit

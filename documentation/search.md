@@ -17,13 +17,19 @@ In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Opti
 | `replace-in-project` | Cmd+Shift+H | Edit > Replace in Project | The same, on the replace field when there is already a query |
 | `find-in-folder` | | File tree context menu > Find in Folder… | Open it with the files field set to that folder |
 
-The Project Search tab has three fields at its top:
+The Project Search tab has one field at its top, and two more that come and go:
 
 | Field | Content |
 | --- | --- |
 | Find in project | The text or regular expression to look for. Selected text of one line fills it in |
-| Replace with | The replacement. With a regular expression, `$0` to `$9` are the match and its groups, `$$` a dollar sign |
-| Files | Which files to search: patterns written as in `.gitignore`, separated by commas or spaces. `!` in front leaves files out. Empty: every file |
+| Replace with | The replacement. With a regular expression, `$0` to `$9` are the match and its groups, `$$` a dollar sign. Shown by **Replace**, right of the search field |
+| Files | Which files to search: patterns written as in `.gitignore`, separated by commas or spaces. `!` in front leaves files out. Empty: every file. Shown by **Filters** |
+
+**Replace** and **Filters** are lit while their row is shown. Replace in Project
+(`replace-in-project`) and Find in Folder open the tab with their row shown, and Tab shows the
+row it moves to. Hiding the files row empties it and searches again, so a filter that cannot be
+seen never narrows the results. The replace row ends with **Replace All**, which does what
+Cmd+Enter does and is dim while there is nothing to replace.
 
 Keys while a field has the keyboard:
 
@@ -34,13 +40,16 @@ Keys while a field has the keyboard:
 | `project-find-toggle-case` | Alt+Cmd+C | Match case, and search again |
 | `project-find-toggle-word` | Alt+Cmd+W | Whole word, and search again |
 | `project-find-toggle-regex` | Alt+Cmd+R | Regular expression, and search again |
+| `project-find-toggle-replace` | | Show or hide the replace row |
+| `project-find-toggle-filters` | | Show or hide the files row |
 | `replace-in-results` | Cmd+Enter | Replace every match shown in the results |
 | `cancel` | Escape | Leave the fields for the results |
 
-Next to the fields Wye shows the number of matches and files (`...` while searching, `(more)`
-when results were cut off), the options that are on (`Aa` match case, `[w]` whole word, `.*`
-regular expression) and a reminder of Cmd+Enter. A regular expression that does not compile
-shows its error there. The options and the regular expression syntax are the same as in the
+Inside the search field, at its right end, are the three options as buttons (`Aa` match case,
+`W` whole word, `.*` regular expression; one that is on is lit, and a click turns it on or
+off). Right of the field Wye shows the number of matches and files (`...` while searching,
+`(more)` when results were cut off). With the replace row hidden, Cmd+Enter shows it and
+replaces nothing: a replacement is never made from a field that is not on screen. A regular expression that does not compile shows its error there. The options and the regular expression syntax are the same as in the
 find bar; see [Editing](editing.md#find-and-replace-in-a-file).
 
 Examples for the files field:
@@ -75,6 +84,11 @@ sharing one excerpt, under a header naming the file. It works like a text tab:
   discard the changes, or cancel.
 - Line commands (move, duplicate, delete, join lines, comments, sorting) are refused, because
   neighbouring lines come from different files.
+
+Each file's excerpts are under a header: a triangle, the file's icon, its folders dimmed and its
+name, with `*` when it has unsaved changes. A click on the header folds the file's excerpts
+away, and another shows them again. Under the pointer the header has an **Open** button, which
+opens the file at its first excerpt.
 
 | Action | Default key | Menu | What it does |
 | --- | --- | --- | --- |
@@ -134,6 +148,9 @@ warnings, and the problem at the cursor; a click on it goes to the next one.
 - Only valid UTF-8 files up to 8 MB are searched.
 - The search runs when you press Enter or change an option, not while you type.
 - Excerpts are not restored with the session.
+- A file's excerpts are folded with the mouse only, and a new search shows them all again.
+- The header with its triangle and Open is drawn in the tabs of search results, references and
+  problems; a review and an agent's changes keep headers of their own.
 - An edit across two excerpts is refused rather than split.
 - The outline, breadcrumbs and sticky lines come from the outline query only, not from a
   language server.

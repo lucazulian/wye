@@ -57,7 +57,7 @@ static const struct {
     {"zen_mode.max_width", SET_U32, offsetof(Settings, zen.max_width)},
 };
 
-static f32 px(const App *app, f32 points) {
+static f32 pts(const App *app, f32 points) {
     return points * app->scale;
 }
 
@@ -440,8 +440,41 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_fmt(arena, "%s%s%s", f & FIND_CASE ? "case " : "", f & FIND_WORD ? "word " : "",
                        f & FIND_REGEX ? "regex " : "");
         out->len -= out->len ? 1 : 0;
+    } else if (IS("search.options")) {
+        // The options of the project search that are on.
+        u32 f = app->pfind.flags;
+        *out = str_fmt(arena, "%s%s%s", f & FIND_CASE ? "case " : "", f & FIND_WORD ? "word " : "",
+                       f & FIND_REGEX ? "regex " : "");
+        out->len -= out->len ? 1 : 0;
+    } else if (IS("search.count")) {
+        // What the project search found: "3 matches, 1 files".
+        *out = str_fmt(arena, "%u matches, %u files", app->pfind.hits, app->pfind.files);
+    } else if (IS("excerpts.folded")) {
+        // How many files of the active tab of excerpts have their excerpts folded away.
+        *out = number(arena, multi_folded_count(app));
+    } else if (IS("search.rows")) {
+        // The rows of the project search in view: "find", "find replace", "find replace files".
+        const ProjectFind *f = &app->pfind;
+        *out = str_fmt(arena, "find%s%s", f->show[1] ? " replace" : "", f->show[2] ? " files" : "");
     } else if (IS("find.error")) {
         *out = app->find.error ? str_from_cstr(app->find.error) : S("");
+    } else if (IS("status.right")) {
+        // The actions of the items in the right half of the status bar, from the left.
+        const StatusItem *sorted[STATUS_ITEMS];
+        u32 n = 0;
+        f32 middle = app->status_rect.x + app->status_rect.w * 0.5f;
+        for (u32 i = 0; i < app->status_count; i++) {
+            const StatusItem *it = &app->status_items[i];
+            if (!it->action || it->rect.x < middle) continue;
+            u32 at = n++;
+            for (; at > 0 && sorted[at - 1]->rect.x > it->rect.x; at--) sorted[at] = sorted[at - 1];
+            sorted[at] = it;
+        }
+        *out = S("");
+        for (u32 i = 0; i < n; i++)
+            *out = str_fmt(arena, "%.*s%s%s", STR_ARG(*out), i ? " " : "", sorted[i]->action);
+    } else if (IS("tree.problems")) {
+        *out = tree_problems_text(app, arena);
     } else if (IS("tree.rows")) {
         tree_rows(app);
         *out = number(arena, app->tree.rows.len);
@@ -771,19 +804,21 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 }
 
 Str app_query_dump(App *app, Arena *arena) {
-    static const char *const k_plain[] = {"tab",           "tabs",         "panes",
-                                          "pane",          "layout",       "scrollbars",
-                                          "minimap",       "swatches",     "scrollbar.marks",
-                                          "focus",         "dirty",        "cursor",
-                                          "cursors",       "selection",    "selections",
-                                          "lines",         "rows",         "scroll",
-                                          "status",        "picker",       "picker.items",
-                                          "find",          "find.count",   "find.current",
-                                          "find.error",    "find.options", "tree.rows",
-                                          "tree.selected", "tree.marked",  "tree.sizes",
-                                          "theme",         "clipboard",    "remote.cursors",
-                                          "conflicts",     "about",        "performance",
-                                          "telemetry",     "device",       "statistics"};
+    static const char *const k_plain[] = {"tab",           "tabs",          "panes",
+                                          "pane",          "layout",        "scrollbars",
+                                          "minimap",       "swatches",      "scrollbar.marks",
+                                          "focus",         "dirty",         "cursor",
+                                          "cursors",       "selection",     "selections",
+                                          "lines",         "rows",          "scroll",
+                                          "status",        "picker",        "picker.items",
+                                          "find",          "find.count",    "find.current",
+                                          "find.error",    "find.options",  "search.options",
+                                          "search.rows",   "search.count",  "excerpts.folded",
+                                          "tree.rows",     "tree.problems", "status.right",
+                                          "tree.selected", "tree.marked",   "tree.sizes",
+                                          "theme",         "clipboard",     "remote.cursors",
+                                          "conflicts",     "about",         "performance",
+                                          "telemetry",     "device",        "statistics"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
@@ -912,7 +947,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (str_eq(kind, S("tab-close"))) {
             // Where panels_mouse_down sees the cross: the last (or first) 22 points.
             bool left = app->settings.tab_close_position == TAB_CLOSE_LEFT;
-            r = (RectF){left ? r.x : r.x + r.w - px(app, 22), r.y, px(app, 22), r.h};
+            r = (RectF){left ? r.x : r.x + r.w - pts(app, 22), r.y, pts(app, 22), r.h};
         }
         RectF room = found->tabbar;
         if (r.x + r.w * 0.5f > room.x + room.w) return fail(arena, error, spec, "not on screen");
@@ -975,7 +1010,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("scrollbar"))) {
         // The edge of pane N its scroll bar is drawn on, where the pointer shows it.
         u32 n;
-        f32 w = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
+        f32 w = pts(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
         const ScrollArea *side = NULL;
         for (u32 i = 0; i < app->bars.seen_count; i++)
             if (app_dock_at(app, app->bars.seen[i].area.x + 1, app->bars.seen[i].area.y + 1))
@@ -984,20 +1019,20 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             // The right edge, or the bottom one, of the side panel's list.
             if (!side) return fail(arena, error, spec, "the side panel shows no list");
             RectF a = side->area;
-            r = str_eq(arg, S("side")) ? (RectF){a.x + a.w - w - px(app, 3), a.y, w, a.h}
-                                       : (RectF){a.x, a.y + a.h - w - px(app, 3), a.w, w};
+            r = str_eq(arg, S("side")) ? (RectF){a.x + a.w - w - pts(app, 3), a.y, w, a.h}
+                                       : (RectF){a.x, a.y + a.h - w - pts(app, 3), a.w, w};
         } else {
             if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
             RectF c = panes[n - 1]->content;
-            r = (RectF){c.x + c.w - w - px(app, 3), c.y, w, c.h};
+            r = (RectF){c.x + c.w - w - pts(app, 3), c.y, w, c.h};
         }
     } else if (str_eq(kind, S("scrollbar-bottom"))) {
         // The bottom edge of pane N, where an editor's sideways scroll bar is drawn.
         u32 n;
         if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
         RectF c = panes[n - 1]->content;
-        f32 w = px(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
-        r = (RectF){c.x, c.y + c.h - w - px(app, 3), c.w, w};
+        f32 w = pts(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
+        r = (RectF){c.x, c.y + c.h - w - pts(app, 3), c.w, w};
     } else if (str_eq(kind, S("divider"))) {
         Pane *all[64];
         u32 n = 0, which;
@@ -1035,10 +1070,45 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (i == app->status_count)
             return fail(arena, error, spec, "no item of the status bar runs that action");
         r = app->status_items[i].rect;
+    } else if (str_eq(kind, S("tab-button"))) {
+        // A button of the active pane's tab bar, by its action: "tab-button go-back".
+        r = (RectF){0};
+        for (int i = 0; i < TAB_BAR_BUTTONS; i++)
+            if (str_eq(arg, str_from_cstr(k_tab_bar_actions[i])))
+                r = app->active_pane->bar_button[i];
+        if (r.w <= 0) return fail(arena, error, spec, "the tab bar shows no such button");
     } else if (str_eq(kind, S("review"))) {
         // A part of the review's bar: "review branch", "review base".
         if (!review_target(app, arg, &r))
             return fail(arena, error, spec, "no review shows that part");
+    } else if (str_eq(kind, S("find-option")) || str_eq(kind, S("search-option"))) {
+        // A button of the find bar, or of the project search: "find-option case".
+        bool bar = str_eq(kind, S("find-option"));
+        int i = str_eq(arg, S("case"))    ? 0
+                : str_eq(arg, S("word"))  ? 1
+                : str_eq(arg, S("regex")) ? 2
+                                          : -1;
+        if (i < 0) return fail(arena, error, spec, "the options are case, word and regex");
+        r = bar ? app->find.option[i] : app->pfind.option[i];
+        if (bar ? !app->find.open : r.w <= 0)
+            return fail(arena, error, spec, "that search is not shown");
+    } else if (str_eq(kind, S("excerpt-header")) || str_eq(kind, S("excerpt-open"))) {
+        // The header of the nth file drawn in a tab of excerpts, or its Open button, which
+        // shows while the pointer is on the header: "excerpt-header 2".
+        u32 n = 0;
+        for (usize i = 0; i < arg.len && arg.ptr[i] >= '0' && arg.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(arg.ptr[i] - '0');
+        if (!n || !multi_header_target(app, n, str_eq(kind, S("excerpt-open")), &r))
+            return fail(arena, error, spec, "the active tab shows no such header");
+    } else if (str_eq(kind, S("search-row"))) {
+        // A button at the right of the project search: "search-row replace", "search-row
+        // filters" show and put away those rows, "search-row replace-all" replaces.
+        const ProjectFind *f = &app->pfind;
+        r = str_eq(arg, S("replace"))       ? f->toggle[0]
+            : str_eq(arg, S("filters"))     ? f->toggle[1]
+            : str_eq(arg, S("replace-all")) ? f->replace_all
+                                            : (RectF){0};
+        if (r.w <= 0) return fail(arena, error, spec, "the project search shows no such button");
     } else if (str_eq(kind, S("dock-icon"))) {
         // An icon at the top of the dock that holds the files: "dock-icon files", "dock-icon git".
         SideDock *d = app_side_dock(app, SIDE_FILES);

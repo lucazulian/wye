@@ -36,10 +36,6 @@ struct MergeView {
     bool mapped;
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 // --- opening ------------------------------------------------------------------------------
 
 typedef struct MergeJob {
@@ -225,7 +221,7 @@ RectF merge_layout(App *app, Tab *t, RectF content) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     mv->shown = content.w >= px(app, MERGE_MIN_PT);
     if (!mv->shown) return content;
-    f32 head = m.line_height + px(app, 8), line = MAX(1, px(app, 1));
+    f32 head = m.line_height + px(app, 8), line = ui_hair(app);
     f32 w = floorf((content.w - 2 * line) / 3);
     mv->head_area = (RectF){content.x, content.y, content.w, head};
     f32 y = content.y + head, h = content.h - head;
@@ -288,7 +284,7 @@ void merge_draw(App *app, Tab *t) {
         draw_marks(mv, s, r);
     }
     gfx_clip(r, NULL);
-    f32 line = MAX(1, px(app, 1));
+    f32 line = ui_hair(app);
     gfx_rect(r, (RectF){mv->main_area.x - line, mv->main_area.y, line, mv->main_area.h},
              g_theme.gutter_line);
     gfx_rect(r, (RectF){mv->main_area.x + mv->main_area.w, mv->main_area.y, line, mv->main_area.h},

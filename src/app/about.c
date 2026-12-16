@@ -40,10 +40,6 @@ static u32 g_generation; // of the atlas the images are in
 static f32 g_scale;
 static RectF g_buttons[2];
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 void about_version(char *out, usize cap) {
     snprintf(out, cap, "%s+%s.%s.%.12s%s", WYE_VERSION, WYE_CHANNEL, WYE_COMMIT_NUMBER, WYE_COMMIT,
              WYE_MODIFIED ? ".modified" : "");
@@ -125,7 +121,7 @@ void about_draw(App *app) {
     gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.35f});
     Color fill = g_theme.panel;
     fill.a = 1;
-    gfx_rect_styled(r, box, fill, px(app, 12), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.panel_border);
     f32 center = box.x + w * 0.5f, y = box.y + px(app, 24);
     static const struct {
         int image;
@@ -144,7 +140,7 @@ void about_draw(App *app) {
         RectF b = {box.x + pad + (f32)i * (bw + gap), box.y + h - pad - bh, bw, bh};
         bool focused = app->about_button == i;
         g_buttons[i] = b;
-        gfx_rect_styled(r, b, g_theme.bracket, px(app, 4), MAX(1, px(app, 1)),
+        gfx_rect_styled(r, b, g_theme.bracket, px(app, UI_RADIUS), ui_hair(app),
                         focused ? g_theme.accent : g_theme.panel_border);
         int image = i ? IMG_COPY : IMG_OK;
         draw_image(app, image, b.x + bw * 0.5f, b.y + (bh - g_images[image].h) * 0.5f,

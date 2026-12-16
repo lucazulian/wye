@@ -95,6 +95,8 @@ typedef struct Row {
     const char *image;
     u32 image_row;
     f32 image_w, image_h;
+    // A mark of time (ROW_DAY, ROW_TURN): what it tells of, in milliseconds since 1970.
+    i64 when, since;
 } Row;
 
 // What was laid out of a note, to lay out again only the notes that changed.
@@ -110,7 +112,12 @@ typedef struct Laid {
 
 #define NO_NOTE UINT32_MAX
 
-enum { ROW_HINT = 100, ROW_BUSY };
+// ROW_DAY: the day, or a pause, before the notes that follow, between two rules.
+// ROW_TURN: when the agent ended a turn, and how long it took, at the right.
+enum { ROW_HINT = 100, ROW_BUSY, ROW_DAY, ROW_TURN };
+
+#define PAUSE_MS (30 * 60 * 1000) // a silence this long is a break in the conversation
+#define STAMPS_SHOWN 64           // marks of time on screen, remembered for the pointer
 
 typedef struct Ghost {
     // Typing in the active tab, watched for a pause.
@@ -266,6 +273,7 @@ struct Agent {
     usize note_rows;    // the rows up to the end of the last note
     u32 rows_images;    // app->image_revision they were laid out at
     u64 rows_proposals; // review_agent_revision they were laid out at
+    i64 rows_day;       // the local day they were laid out on: Today is Yesterday after midnight
     char link[512];     // the link that was pressed on, followed if the pointer does not move
     f64 scroll;
     bool follow;
@@ -306,6 +314,11 @@ struct Agent {
     u32 box_notes[BOXES_SHOWN], boxes_shown;
     RectF edit_button;
     u32 edit_note;
+    // The marks of time on screen in the last frame and what each said, for the pointer and
+    // for tests. The one under the pointer says all of the date.
+    RectF stamps[STAMPS_SHOWN];
+    char stamp_text[STAMPS_SHOWN][96];
+    u32 stamps_shown;
     RectF undo_button; // beside the last change of the agent's settings, while it can go back
     u32 option_shown;
     int hovered; // the control under the pointer, to light it up
@@ -369,10 +382,6 @@ static Array(Listed) g_listed;
 
 static void meta_new(ThreadMeta *m);
 static void save_slot(App *app, u32 k, bool archived);
-
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
 
 static void wake(void *user) {
     window_wake(((App *)user)->window);
@@ -909,9 +918,9 @@ void agent_configure(App *app, const JsonValue *settings) {
                      name.ptr);
             // The adapter published under that name is frozen with the models of its day.
             for (char **w = e.argv; *w; w++)
-                if (strstr(*w, "@zed-industries/claude-code-acp"))
+                if (strstr(*w, "/claude-code-acp"))
                     app_set_status(app,
-                                   "agents.%s runs the old @zed-industries/claude-code-acp, "
+                                   "agents.%s runs the old claude-code-acp adapter, "
                                    "whose models are out of date: remove it and choose "
                                    "Claude Agent",
                                    e.name);
@@ -4342,6 +4351,65 @@ static void attached_image_rows(App *app, Str text, u32 cols, Row *template, u32
     }
 }
 
+// --- when -----------------------------------------------------------------------------------
+
+static void local_time(i64 ms, struct tm *out) {
+    time_t s = (time_t)(ms / 1000);
+    if (!localtime_r(&s, out)) *out = (struct tm){.tm_mday = 1, .tm_year = 70};
+}
+
+// A local day, as a number that grows by one each day.
+static i64 local_day(i64 ms) {
+    struct tm tm;
+    local_time(ms, &tm);
+    return (i64)(tm.tm_year + 1900) * 400 + tm.tm_yday;
+}
+
+// "14:32", or "14:32:05".
+static void clock_text(i64 ms, bool seconds, char *out, usize cap) {
+    struct tm tm;
+    local_time(ms, &tm);
+    if (seconds)
+        snprintf(out, cap, "%02d:%02d:%02d", tm.tm_hour, tm.tm_min, tm.tm_sec);
+    else
+        snprintf(out, cap, "%02d:%02d", tm.tm_hour, tm.tm_min);
+}
+
+// "Wednesday 16 December 2026, 14:32:05": what a mark says under the pointer.
+static void full_time(i64 ms, char *out, usize cap) {
+    struct tm tm, epoch = {.tm_year = -1900};
+    local_time(ms, &tm);
+    char day[64], clock[16];
+    // Against a today that is no day, when_day names the day in full, with its year.
+    when_day(&tm, &epoch, day, sizeof day);
+    clock_text(ms, true, clock, sizeof clock);
+    snprintf(out, cap, "%s, %s", day, clock);
+}
+
+// What the end of the turn begun by the person's message at `user` says: "14:33 · 41 s".
+static bool turn_text(const Transcript *t, usize user, char *out, usize cap, i64 *start, i64 *end) {
+    if (!transcript_turn(t, user, start, end)) return false;
+    char clock[16], length[32];
+    clock_text(*end, false, clock, sizeof clock);
+    when_length(*end - *start, length, sizeof length);
+    snprintf(out, cap, "%s \xc2\xb7 %s", clock, length);
+    return true;
+}
+
+// The mark at the end of the turn begun at note `user`, if it has a time.
+static void turn_row(Agent *a, const Transcript *t, usize user) {
+    char text[64];
+    i64 start, end;
+    if (!turn_text(t, user, text, sizeof text, &start, &end)) return;
+    Row row = {.text = str_dup(a->rows_arena, str_from_cstr(text)),
+               .kind = ROW_TURN,
+               .first = true,
+               .note = NO_NOTE,
+               .when = end,
+               .since = start};
+    array_push(&a->rows, row);
+}
+
 static u64 note_hash(const Note *n) {
     Str text = {(const char *)n->text.items, n->text.len};
     Str detail = {(const char *)n->detail.items, n->detail.len};
@@ -4362,8 +4430,10 @@ static void layout_rows(App *app, u32 cols) {
     }
     scratch_end(scratch);
     u64 proposals = a->meta.review[0] ? review_agent_revision(app) : 0;
+    i64 today = local_day(os_wall_ms());
     bool same = a->rows_arena && t == a->rows_of && cols == a->rows_cols && hint == a->rows_hint &&
-                app->image_revision == a->rows_images && proposals == a->rows_proposals;
+                app->image_revision == a->rows_images && proposals == a->rows_proposals &&
+                today == a->rows_day;
     if (same && (!t || t->revision == a->rows_revision) && is_busy == a->rows_busy && a->rows.len)
         return;
     a->rows_of = t;
@@ -4373,6 +4443,7 @@ static void layout_rows(App *app, u32 cols) {
     a->rows_busy = is_busy;
     a->rows_images = app->image_revision;
     a->rows_proposals = proposals;
+    a->rows_day = today;
     if (!a->rows_arena) a->rows_arena = arena_new(0);
     if (!same) {
         array_clear(&a->rows);
@@ -4398,6 +4469,15 @@ static void layout_rows(App *app, u32 cols) {
         a->rows.len = MIN(a->rows.len, a->note_rows);
     }
     if (empty && !a->rows.len) wrap(a, str_from_cstr(hint_buf), cols, ROW_HINT, 0, NO_NOTE);
+    // The latest moment of the notes before, and the person's last message: the marks of time
+    // are between notes.
+    i64 last_time = 0;
+    usize last_user = NO_NOTE;
+    for (usize i = 0; t && i < keep; i++) {
+        const Note *n = &t->notes.items[i];
+        last_time = MAX(last_time, MAX(n->at, n->until));
+        if (n->kind == NOTE_USER) last_user = i;
+    }
     for (usize i = keep; t && i < t->notes.len; i++) {
         const Note *n = &t->notes.items[i];
         bool tool = n->kind == NOTE_TOOL, user = n->kind == NOTE_USER;
@@ -4409,7 +4489,34 @@ static void layout_rows(App *app, u32 cols) {
         // the person's messages more: each one starts a turn, and its frame
         // needs a blank row above to stand in.
         Row blank = {.blank = true, .note = NO_NOTE};
+        // The turn before a message of the person's ends under its last note.
+        if (user && last_user != NO_NOTE) turn_row(a, t, last_user);
         if (i && !(tool && t->notes.items[i - 1].kind == NOTE_TOOL)) array_push(&a->rows, blank);
+        // The day above the first note of each, and a long silence as a break of its own.
+        if (n->at > 0) {
+            char when[96] = "";
+            if (!last_time || local_day(last_time) != local_day(n->at)) {
+                struct tm day, now;
+                local_time(n->at, &day);
+                local_time(os_wall_ms(), &now);
+                when_day(&day, &now, when, sizeof when);
+            } else if (n->at - last_time >= PAUSE_MS) {
+                when_length(n->at - last_time, when, sizeof when);
+                snprintf(when + strlen(when), sizeof when - strlen(when), " later");
+            }
+            if (when[0]) {
+                Row mark = {.text = str_dup(a->rows_arena, str_from_cstr(when)),
+                            .kind = ROW_DAY,
+                            .first = true,
+                            .note = NO_NOTE,
+                            .when = n->at,
+                            .since = last_time};
+                array_push(&a->rows, mark);
+                array_push(&a->rows, blank);
+            }
+        }
+        last_time = MAX(last_time, MAX(n->at, n->until));
+        if (user) last_user = i;
         if (user) array_push(&a->rows, blank);
         if (note_is_change(n)) {
             usize from = a->rows.len;
@@ -4437,11 +4544,29 @@ static void layout_rows(App *app, u32 cols) {
                       &offset);
     }
     a->note_rows = a->rows.len;
+    if (!is_busy && t && last_user != NO_NOTE) turn_row(a, t, last_user);
     if (is_busy) {
         Row blank = {.blank = true, .note = NO_NOTE};
         array_push(&a->rows, blank);
         wrap(a, S("Working..."), cols, ROW_BUSY, 0, NO_NOTE);
     }
+}
+
+// The row of the agent's note under (x, y) that says when the note began: its first. -1 when
+// the pointer is on none, on a message of the person's (its time is above its frame) or on a
+// note without a time.
+static i32 timed_row_at(Agent *a, f32 x, f32 y) {
+    if (!rect_contains(a->list, x, y) || a->row_h <= 0) return -1;
+    f64 at = floor(((f64)y - a->list.y + floor(a->scroll)) / a->row_h);
+    if (at < 0 || at >= (f64)a->rows.len) return -1;
+    usize i = (usize)at;
+    const Transcript *t = transcript(a);
+    u32 note = a->rows.items[i].note;
+    if (!t || note == NO_NOTE || note >= t->notes.len || a->rows.items[i].blank) return -1;
+    const Note *n = &t->notes.items[note];
+    if (n->kind == NOTE_USER || note_is_change(n) || n->at <= 0) return -1;
+    while (i > 0 && a->rows.items[i - 1].note == note && !a->rows.items[i - 1].blank) i--;
+    return (i32)i;
 }
 
 // --- selecting and copying the conversation ----------------------------------------------------
@@ -4863,14 +4988,7 @@ static void usage_text(const Agent *a, char *out, usize cap) {
 }
 
 static void button(App *app, RectF box, const char *label, bool strong) {
-    FontMetrics m = fontset_metrics(app->fonts);
-    gfx_rect_styled(app->renderer, box, strong ? g_theme.selection : g_theme.bracket, px(app, 4), 0,
-                    g_theme.bracket);
-    f32 w = text_width(app->fonts, str_from_cstr(label));
-    draw_text(app->renderer, app->fonts, str_from_cstr(label),
-              MAX(roundf(box.x + (box.w - w) * 0.5f), box.x + px(app, 2)),
-              box.y + roundf((box.h - m.line_height) * 0.5f) + m.baseline,
-              strong ? g_theme.text : g_theme.dim, box.x, box.x + box.w);
+    ui_button(app, box, str_from_cstr(label), strong ? UI_BUTTON_PRIMARY : UI_BUTTON_OUTLINE, 0);
 }
 
 // An option of two choices, On and Off: which one is "on", or -1 when it is another kind.
@@ -4880,13 +4998,6 @@ static int toggle_on(const AcpOption *o) {
     if (!strcasecmp(a0, "on") && !strcasecmp(a1, "off")) return 0;
     if (!strcasecmp(a0, "off") && !strcasecmp(a1, "on")) return 1;
     return -1;
-}
-
-// A control without a frame: its text, a light fill under the mouse.
-// One that opens a menu ends with a small drawn chevron; a glyph such as U+2304
-// comes from a fallback font and sits below the text.
-static f32 chevron_room(App *app) {
-    return px(app, 5) + 2 * px(app, 3);
 }
 
 // The on/off controls that show as an icon instead of their name: Wye's own Follow, and the
@@ -4923,36 +5034,22 @@ static f32 icon_button_width(App *app) {
 static void icon_button(App *app, RectF box, UiIcon icon, bool on) {
     Renderer *r = app->renderer;
     if (on)
-        gfx_rect_styled(r, box, color_alpha(g_theme.accent, 0.16f), px(app, 4), 0, g_theme.accent);
+        gfx_rect_styled(r, box, color_alpha(g_theme.accent, 0.16f), px(app, UI_RADIUS), 0,
+                        g_theme.accent);
     else if (rect_contains(box, app->assist.mouse_x, app->assist.mouse_y))
-        gfx_rect_styled(r, box, g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+        gfx_rect_styled(r, box, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                        g_theme.line_highlight);
     ui_icon_draw(app, icon, box, on ? g_theme.accent : g_theme.dim);
 }
 
 static f32 flat_width(App *app, const char *label, bool dropdown) {
-    return text_width(app->fonts, str_from_cstr(label)) + 2 * px(app, 6) +
-           (dropdown ? chevron_room(app) : 0);
+    return ui_button_width(app, str_from_cstr(label), dropdown ? UI_DROPDOWN : 0);
 }
 
+// A control without a frame: its text in a color, a light fill under the mouse.
+// One that opens a menu ends with a V.
 static void flat_button(App *app, RectF box, const char *label, Color color, bool dropdown) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
-    if (rect_contains(box, app->assist.mouse_x, app->assist.mouse_y))
-        gfx_rect_styled(r, box, g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
-    f32 text_r = box.x + box.w - (dropdown ? px(app, 6) + chevron_room(app) : px(app, 2));
-    draw_text(r, app->fonts, str_from_cstr(label), box.x + px(app, 6),
-              box.y + roundf((box.h - m.line_height) * 0.5f) + m.baseline, color, box.x,
-              MAX(text_r, box.x));
-    if (!dropdown) return;
-    // A V two strokes wide, its point at the middle of the row.
-    f32 hair = MAX(1, px(app, 1)), d = px(app, 3);
-    f32 cx = roundf(box.x + box.w - px(app, 6) - d), cy = roundf(box.y + box.h * 0.5f);
-    for (int i = -4; i <= 4; i++) {
-        f32 o = d * (f32)i / 4.0f;
-        RectF dot = {roundf(cx + o), roundf(cy + d * 0.5f - fabsf(o)), hair, hair};
-        gfx_rect(r, dot, g_theme.dim);
-        gfx_rect(r, (RectF){dot.x, dot.y - hair, hair, hair}, g_theme.dim);
-    }
+    ui_button_ink(app, box, str_from_cstr(label), color, dropdown ? UI_DROPDOWN : 0);
 }
 
 // The height of the text in the field, above its row of controls.
@@ -4978,7 +5075,7 @@ static void rich_back(App *app, const Row *row, Str line, f32 x, f32 ry, f32 rig
         f32 x1 = x + text_width(app->fonts, str_sub(line, 0, run->to));
         gfx_rect_styled(
             r, (RectF){x0 - px(app, 2), ry + px(app, 1), x1 - x0 + px(app, 4), lh - px(app, 2)},
-            code_back, px(app, 3), 0, code_back);
+            code_back, px(app, UI_RADIUS_MARK), 0, code_back);
     }
 }
 
@@ -4988,7 +5085,7 @@ static void rich_text(App *app, const Row *row, Str line, f32 x, f32 ry, f32 cli
                       Color color, u32 style) {
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 base = ry + m.baseline, hair = MAX(1, px(app, 1));
+    f32 base = ry + m.baseline, hair = ui_hair(app);
     if (row->md_kind == MDC_CODE) {
         usize pad = MIN(row->pad, line.len);
         for (usize at = pad; at < line.len;) {
@@ -5056,14 +5153,14 @@ void agent_panel_draw(App *app, RectF area) {
     Agent *a = app->agent;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 10), lh = m.line_height, bh = lh + px(app, 8), gap = px(app, 6);
+    f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height, bh = lh + px(app, 8), gap = px(app, 6);
     bool is_busy = busy(a);
 
     // The threads as tabs, as the dock's terminals: the one shown lit, a ring
     // that turns on those at work, a still ? on those waiting for an answer.
     // + at the right for another, Stop beside it while this one works.
     FontMetrics um = fontset_metrics(app->ui_fonts);
-    f32 head_h = bh + px(app, 4), small_h = lh + px(app, 6), hair = MAX(1, px(app, 1));
+    f32 head_h = bh + px(app, 4), small_h = lh + px(app, 6), hair = ui_hair(app);
     gfx_rect(r, (RectF){area.x, area.y, area.w, head_h}, g_theme.tab_inactive);
     f32 plus = px(app, 30);
     a->top_button = (RectF){area.x + area.w - plus, area.y, plus, head_h};
@@ -5073,7 +5170,7 @@ void agent_panel_draw(App *app, RectF area) {
             gfx_rect_styled(r,
                             (RectF){a->top_button.x + px(app, 3), area.y + px(app, 4),
                                     plus - px(app, 6), head_h - px(app, 8)},
-                            g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+                            g_theme.line_highlight, px(app, UI_RADIUS), 0, g_theme.line_highlight);
         f32 len = px(app, 10), thick = MAX(1, roundf(px(app, 1.5f)));
         f32 cx = roundf(a->top_button.x + plus * 0.5f), cy = roundf(area.y + head_h * 0.5f);
         Color c = hover ? g_theme.text : g_theme.dim;
@@ -5130,7 +5227,14 @@ void agent_panel_draw(App *app, RectF area) {
         // The cross that closes it.
         f32 cx = roundf(b.x + b.w - close_w * 0.5f - px(app, 4)),
             cy = roundf(area.y + head_h * 0.5f);
-        draw_cross(r, cx, cy, px(app, 3.5f), hair, g_theme.dim);
+        // A square behind it under the pointer, as on an editor's tab.
+        f32 side = MIN(close_w, head_h - px(app, 8));
+        RectF shut = {roundf(cx - side * 0.5f), roundf(cy - side * 0.5f), side, side};
+        bool over_shut = ui_hot(app, shut);
+        if (over_shut)
+            gfx_rect_styled(r, shut, color_alpha(g_theme.dim, 0.2f), px(app, UI_RADIUS), 0,
+                            g_theme.dim);
+        draw_cross(r, cx, cy, px(app, 3.5f), hair, over_shut ? g_theme.text : g_theme.dim);
         gfx_rect(r, (RectF){b.x + b.w - hair, b.y, hair, b.h}, g_theme.gutter_line);
         tx += w;
         if (tx > room.x + room.w) break;
@@ -5275,7 +5379,7 @@ void agent_panel_draw(App *app, RectF area) {
     if (chip_rows) chips_h = chip_rows * (chip_h + chip_gap) + px(app, 2);
     f32 box_h = chips_h + text_h + bar_h + px(app, 6);
     a->box = (RectF){area.x + pad, area.y + area.h - pad - box_h, area.w - 2 * pad, box_h};
-    gfx_rect_styled(r, a->box, g_theme.background, px(app, 6), MAX(1, px(app, 1)),
+    gfx_rect_styled(r, a->box, g_theme.background, px(app, UI_RADIUS_CARD), ui_hair(app),
                     app->focus == FOCUS_AGENT || a->drop_lit ? g_theme.accent
                                                              : g_theme.panel_border);
     gfx_clip(r, &a->box);
@@ -5285,7 +5389,7 @@ void agent_panel_draw(App *app, RectF area) {
         at->chip.y += a->box.y + px(app, 6);
         RectF c = at->chip;
         at->close = (RectF){c.x + c.w - cross, c.y, cross, c.h};
-        gfx_rect_styled(r, c, color_alpha(g_theme.accent, 0.14f), px(app, 4), MAX(1, px(app, 1)),
+        gfx_rect_styled(r, c, color_alpha(g_theme.accent, 0.14f), px(app, UI_RADIUS), ui_hair(app),
                         color_alpha(g_theme.accent, 0.5f));
         const char *slash = strrchr(at->name, '/');
         // The file's icon, as in the tree: an image looks like one.
@@ -5360,7 +5464,7 @@ void agent_panel_draw(App *app, RectF area) {
             h = um.line_height + px(app, 6);
         f32 x = CLAMP(tip_at.x, area.x + px(app, 4), MAX(area.x + area.w - w - px(app, 4), area.x));
         RectF box = {roundf(x), roundf(tip_at.y - h - px(app, 4)), w, h};
-        gfx_rect_styled(r, box, g_theme.panel, px(app, 4), MAX(1, px(app, 1)),
+        gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS), ui_hair(app),
                         g_theme.panel_border);
         draw_text(r, app->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
                   g_theme.text, box.x, box.x + box.w);
@@ -5381,9 +5485,10 @@ void agent_panel_draw(App *app, RectF area) {
     usage_text(a, usage, sizeof usage);
     if (usage[0]) {
         y -= lh;
-        f32 w = text_width(app->fonts, str_from_cstr(usage));
-        draw_text(r, app->fonts, str_from_cstr(usage), MAX(area.x + area.w - pad - w, area.x + pad),
-                  y + m.baseline, g_theme.dim, area.x, area.x + area.w - pad);
+        f32 w = text_width(app->ui_fonts, str_from_cstr(usage));
+        draw_text(r, app->ui_fonts, str_from_cstr(usage),
+                  MAX(area.x + area.w - pad - w, area.x + pad), ui_text_base(app->ui_fonts, y, lh),
+                  g_theme.dim, area.x, area.x + area.w - pad);
         y -= gap;
     }
     // Over it, the project's rules file that Wye Agent follows, the person's own default rules,
@@ -5399,8 +5504,8 @@ void agent_panel_draw(App *app, RectF area) {
         if (rules[0] || own) snprintf(part, sizeof part, "Rules: %s%s", rules, mine);
         snprintf(label, sizeof label, "%s%s%s", part, part[0] && profile[0] ? " \xc2\xb7 " : "",
                  profile);
-        draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.dim,
-                  area.x, area.x + area.w - pad);
+        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->ui_fonts, y, lh), g_theme.dim, area.x, area.x + area.w - pad);
         y -= gap;
     }
     // A message being edited says so over the field, as the queue does.
@@ -5408,8 +5513,9 @@ void agent_panel_draw(App *app, RectF area) {
         u32 note;
         if (editing_note(a, &note)) {
             y -= lh;
-            draw_text(r, app->fonts, S("Editing \xc2\xb7 Enter resends \xc2\xb7 Esc cancels"),
-                      area.x + pad, y + m.baseline, g_theme.accent, area.x, area.x + area.w - pad);
+            draw_text(r, app->ui_fonts, S("Editing \xc2\xb7 Enter resends \xc2\xb7 Esc cancels"),
+                      area.x + pad, ui_text_base(app->ui_fonts, y, lh), g_theme.accent, area.x,
+                      area.x + area.w - pad);
             y -= gap;
         }
     }
@@ -5427,8 +5533,8 @@ void agent_panel_draw(App *app, RectF area) {
             a->queue_close[i] = (RectF){row.x + row.w - side, row.y, side, side};
             a->queue_now[i] = (RectF){row.x + row.w - 2 * side, row.y, side, side};
             bool over = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y);
-            gfx_rect_styled(r, row, over ? g_theme.line_highlight : g_theme.background, px(app, 4),
-                            0, g_theme.background);
+            gfx_rect_styled(r, row, over ? g_theme.line_highlight : g_theme.background,
+                            px(app, UI_RADIUS), 0, g_theme.background);
             // Its first line; what does not fit is cut by the buttons.
             Str text = q->shown.len ? q->shown : S("(images)");
             usize len = 0;
@@ -5466,8 +5572,9 @@ void agent_panel_draw(App *app, RectF area) {
         if (total > shown) snprintf(more, sizeof more, " (%u shown)", shown);
         snprintf(label, sizeof label, "Queued: %u%s%s", total, more,
                  queue->held ? " \xc2\xb7 held, Enter sends" : "");
-        draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline,
-                  queue->held ? g_theme.warn : g_theme.dim, area.x, area.x + area.w - pad);
+        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->ui_fonts, y, lh), queue->held ? g_theme.warn : g_theme.dim,
+                  area.x, area.x + area.w - pad);
         y -= gap;
     }
     a->review = a->accept_all = a->reject_all = (RectF){0};
@@ -5479,8 +5586,8 @@ void agent_panel_draw(App *app, RectF area) {
         y -= bh + gap;
         a->review = (RectF){area.x + pad, y, area.w - 2 * pad, bh};
         button(app, a->review, "Review Changes", true);
-        button(app, a->accept_all, "Accept All", true);
-        button(app, a->reject_all, "Reject All", true);
+        button(app, a->accept_all, "Accept All", false);
+        button(app, a->reject_all, "Reject All", false);
         y -= lh + px(app, 2);
         u32 deleted = 0, renamed = 0;
         for (usize i = 0; i < a->changes.len; i++) {
@@ -5497,8 +5604,8 @@ void agent_panel_draw(App *app, RectF area) {
         else
             snprintf(label, sizeof label, "Proposed changes in %u file%s", (u32)a->changes.len,
                      a->changes.len == 1 ? "" : "s");
-        draw_text(r, app->fonts, str_from_cstr(label), area.x + pad, y + m.baseline, g_theme.warn,
-                  area.x, area.x + area.w - pad);
+        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->ui_fonts, y, lh), g_theme.warn, area.x, area.x + area.w - pad);
         y -= gap;
     }
     f32 list_top = area.y + head_h + gap;
@@ -5532,6 +5639,7 @@ void agent_panel_draw(App *app, RectF area) {
     // agent's answers stay on the panel. A frame lights up under the pointer
     // when its message can be edited, and stays lit while it is.
     a->boxes_shown = 0;
+    a->stamps_shown = 0;
     a->code_blocks_shown = 0;
     a->edit_button = (RectF){0};
     a->undo_button = (RectF){0};
@@ -5553,8 +5661,26 @@ void agent_panel_draw(App *app, RectF area) {
         Color border = this_edited                    ? g_theme.accent
                        : over && editable && !editing ? color_alpha(g_theme.accent, 0.6f)
                                                       : g_theme.panel_border;
-        gfx_rect_styled(r, frame, g_theme.background, px(app, 6),
+        gfx_rect_styled(r, frame, g_theme.background, px(app, UI_RADIUS_CARD),
                         this_edited ? MAX(2, px(app, 2)) : hair, border);
+        // When it was sent, on the blank row above the frame, at its left.
+        const Transcript *tr = transcript(a);
+        i64 sent = tr && row->note < tr->notes.len ? tr->notes.items[row->note].at : 0;
+        if (sent > 0 && a->stamps_shown < STAMPS_SHOWN) {
+            u32 k = a->stamps_shown;
+            char *label = a->stamp_text[k];
+            clock_text(sent, false, label, sizeof a->stamp_text[k]);
+            f32 w = text_width(app->ui_fonts, str_from_cstr(label));
+            RectF at = {frame.x + px(app, 6), frame.y - lh, w, lh};
+            if (rect_contains(a->list, mx, my) && rect_contains(at, mx, my)) {
+                full_time(sent, label, sizeof a->stamp_text[k]);
+                at.w = text_width(app->ui_fonts, str_from_cstr(label));
+            }
+            draw_text(r, app->ui_fonts, str_from_cstr(label), at.x,
+                      at.y + roundf((lh - um.line_height) * 0.5f) + um.baseline, g_theme.dim,
+                      area.x, area.x + area.w);
+            a->stamps[a->stamps_shown++] = at;
+        }
         if (a->boxes_shown < BOXES_SHOWN) {
             a->boxes[a->boxes_shown] = frame;
             a->box_notes[a->boxes_shown++] = row->note;
@@ -5565,7 +5691,8 @@ void agent_panel_draw(App *app, RectF area) {
             f32 bw = flat_width(app, label, false), bh2 = lh;
             RectF b = {frame.x + frame.w - bw - px(app, 8), MAX(frame.y - bh2 * 0.5f, a->list.y),
                        bw, bh2};
-            gfx_rect_styled(r, b, g_theme.background, px(app, 4), hair, g_theme.panel_border);
+            gfx_rect_styled(r, b, g_theme.background, px(app, UI_RADIUS), hair,
+                            g_theme.panel_border);
             flat_button(app, b, label, g_theme.text, false);
             a->edit_button = b;
             a->edit_note = row->note;
@@ -5584,6 +5711,7 @@ void agent_panel_draw(App *app, RectF area) {
         f32 x = area.x + pad;
         Color color = g_theme.text;
         u32 style = 0;
+        i32 stamp = -1; // a mark of time: what it says, in a->stamp_text
         switch (row->kind) {
         case NOTE_USER:
             x += a->user_indent;
@@ -5629,6 +5757,46 @@ void agent_panel_draw(App *app, RectF area) {
                 }
             }
             break;
+        case ROW_DAY:
+        case ROW_TURN: {
+            // A day or a pause between two rules, in the middle; the end of a turn at the
+            // right. Under the pointer, either says all of the date.
+            u32 k = a->stamps_shown;
+            if (k >= STAMPS_SHOWN) break;
+            char *label = a->stamp_text[k];
+            snprintf(label, sizeof a->stamp_text[k], "%.*s", STR_ARG(row->text));
+            f32 w = text_width(app->fonts, str_from_cstr(label));
+            f32 to = area.x + area.w - pad;
+            RectF at = row->kind == ROW_DAY ? (RectF){roundf(x + (to - x - w) * 0.5f), ry, w, lh}
+                                            : (RectF){to - w, ry, w, lh};
+            if (rect_contains(a->list, mx, my) && rect_contains(at, mx, my)) {
+                char full[80];
+                full_time(row->when, full, sizeof full);
+                if (row->kind == ROW_TURN) {
+                    char length[32];
+                    when_length(row->when - row->since, length, sizeof length);
+                    snprintf(label, sizeof a->stamp_text[k], "%s \xc2\xb7 %s", full, length);
+                } else {
+                    snprintf(label, sizeof a->stamp_text[k], "%s", full);
+                }
+                f32 wide = text_width(app->fonts, str_from_cstr(label));
+                at.x = row->kind == ROW_DAY ? roundf(x + (to - x - wide) * 0.5f) : to - wide;
+                at.w = wide;
+            }
+            if (row->kind == ROW_DAY) {
+                f32 air = px(app, 10), cy = roundf(ry + lh * 0.5f);
+                if (at.x - air > x)
+                    gfx_rect(r, (RectF){x, cy, at.x - air - x, hair}, g_theme.panel_border);
+                if (to > at.x + at.w + air)
+                    gfx_rect(r, (RectF){at.x + at.w + air, cy, to - at.x - at.w - air, hair},
+                             g_theme.panel_border);
+            }
+            stamp = (i32)k;
+            a->stamps[a->stamps_shown++] = at;
+            x = at.x;
+            color = g_theme.dim;
+            break;
+        }
         case ROW_BUSY: {
             // The same marks as the thread's tab, and what is awaited.
             Slot now = live(a);
@@ -5650,6 +5818,7 @@ void agent_panel_draw(App *app, RectF area) {
         if (editing && row->note != NO_NOTE && row->note > edited) color = g_theme.dim;
         // Tabs have no width of their own here.
         Str shown = row->text;
+        if (stamp >= 0) shown = str_from_cstr(a->stamp_text[stamp]);
         if (row->kind == ROW_BUSY) {
             Slot now = live(a);
             shown =
@@ -5697,6 +5866,28 @@ void agent_panel_draw(App *app, RectF area) {
                              row_right, style);
         gfx_clip(r, &a->list);
     }
+    // A note of the agent's under the pointer says when it began, at the right of its first
+    // row; a call that ended also how long it took.
+    i32 timed = timed_row_at(a, mx, my);
+    if (timed >= 0 && a->stamps_shown < STAMPS_SHOWN) {
+        const Note *said = &transcript(a)->notes.items[a->rows.items[timed].note];
+        u32 sk = a->stamps_shown;
+        char *label = a->stamp_text[sk];
+        clock_text(said->at, true, label, sizeof a->stamp_text[sk]);
+        if (said->kind == NOTE_TOOL && said->status != NOTE_RUNNING && said->until > said->at) {
+            char length[32];
+            when_length(said->until - said->at, length, sizeof length);
+            usize len = strlen(label);
+            snprintf(label + len, sizeof a->stamp_text[sk] - len, " \xc2\xb7 %s", length);
+        }
+        f32 w = text_width(app->fonts, str_from_cstr(label)), air = px(app, 8);
+        f32 ry = a->list.y + (f32)timed * lh - (f32)floor(a->scroll);
+        RectF at = {area.x + area.w - pad - w, ry, w, lh};
+        gfx_rect(r, (RectF){at.x - air, ry, w + air + pad, lh}, g_theme.sidebar);
+        draw_text(r, app->fonts, str_from_cstr(label), at.x, ry + m.baseline, g_theme.dim, area.x,
+                  area.x + area.w);
+        a->stamps[a->stamps_shown++] = at;
+    }
     // The Copy button of the code block under the pointer, at its top right, over its text.
     a->code_copy = (RectF){0};
     a->code_copy_block = -1;
@@ -5709,7 +5900,7 @@ void agent_panel_draw(App *app, RectF area) {
         f32 bw = flat_width(app, label, false), top = MAX(block.y, a->list.y);
         a->code_copy = (RectF){block.x + block.w - bw - px(app, 4), top + px(app, 1), bw, lh};
         a->code_copy_block = under;
-        gfx_rect_styled(r, a->code_copy, g_theme.panel, px(app, 4), MAX(1, px(app, 1)),
+        gfx_rect_styled(r, a->code_copy, g_theme.panel, px(app, UI_RADIUS), ui_hair(app),
                         g_theme.panel_border);
         flat_button(app, a->code_copy, label, copied ? g_theme.good : g_theme.text, false);
         app_hint(app, a->code_copy, "agent-copy-code");
@@ -5738,10 +5929,10 @@ void agent_panel_draw(App *app, RectF area) {
         RectF b = a->stop_button;
         bool hot = rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
         gfx_rect_styled(r, b, color_alpha(g_theme.bad, hot ? 0.38f : 0.2f), b.w * 0.5f,
-                        MAX(1, px(app, 1)), color_alpha(g_theme.bad, hot ? 1.0f : 0.7f));
+                        ui_hair(app), color_alpha(g_theme.bad, hot ? 1.0f : 0.7f));
         f32 sq = roundf(b.w * 0.36f);
         RectF square = {roundf(b.x + (b.w - sq) * 0.5f), roundf(b.y + (b.h - sq) * 0.5f), sq, sq};
-        gfx_rect_styled(r, square, g_theme.bad, MAX(1, px(app, 2)), 0, g_theme.bad);
+        gfx_rect_styled(r, square, g_theme.bad, px(app, UI_RADIUS_MARK), 0, g_theme.bad);
     } else {
         // Send: in the accent color once there is something to send, dim until then.
         RectF b = a->send_button;
@@ -5752,7 +5943,7 @@ void agent_panel_draw(App *app, RectF area) {
                         color_alpha(c, hot     ? 0.38f
                                        : ready ? 0.2f
                                                : 0.08f),
-                        b.w * 0.5f, MAX(1, px(app, 1)),
+                        b.w * 0.5f, ui_hair(app),
                         color_alpha(c, hot     ? 1.0f
                                        : ready ? 0.7f
                                                : 0.35f));
@@ -5768,17 +5959,17 @@ void agent_panel_draw(App *app, RectF area) {
     }
     if (!buf_len(a->input_buf)) {
         gfx_clip(r, &inner);
-        draw_text(r, app->fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
-                  inner.x + px(app, 10), inner.y + m.baseline, g_theme.dim, inner.x,
-                  inner.x + inner.w);
+        draw_text(r, app->ui_fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
+                  inner.x + px(app, 10), ui_text_base(app->ui_fonts, inner.y, m.line_height),
+                  g_theme.dim, inner.x, inner.x + inner.w);
         gfx_clip(r, NULL);
     }
     // A file on its way here, from the tree or from another application.
     if (a->drop_lit) {
         RectF lit = {area.x + px(app, 3), area.y + head_h + px(app, 3), area.w - px(app, 6),
                      area.h - head_h - px(app, 6)};
-        gfx_rect_styled(r, lit, color_alpha(g_theme.accent, 0.10f), px(app, 6), MAX(2, px(app, 2)),
-                        g_theme.accent);
+        gfx_rect_styled(r, lit, color_alpha(g_theme.accent, 0.10f), px(app, UI_RADIUS_CARD),
+                        MAX(2, px(app, 2)), g_theme.accent);
         Str hint = S("Drop to add to the message");
         f32 w = text_width(app->ui_fonts, hint);
         draw_text(r, app->ui_fonts, hint, MAX(lit.x + (lit.w - w) * 0.5f, lit.x + pad),
@@ -5854,9 +6045,12 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
     if (!a) return false;
     u32 queued = 0;
     int part = queue_at(a, x, y, &queued);
-    int box = -1;
+    int box = -1, stamp = -1;
     for (u32 i = 0; i < a->boxes_shown && rect_contains(a->list, x, y); i++)
         if (rect_contains(a->boxes[i], x, y)) box = (int)i;
+    for (u32 i = 0; i < a->stamps_shown && rect_contains(a->list, x, y); i++)
+        if (rect_contains(a->stamps[i], x, y)) stamp = (int)i;
+    i32 timed = timed_row_at(a, x, y);
     int now = rect_contains(a->chooser, x, y)         ? 100
               : rect_contains(a->top_button, x, y)    ? 101
               : rect_contains(a->model_button, x, y)  ? 102
@@ -5870,7 +6064,9 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : chip_close_at(a, x, y) >= 0           ? 200 + chip_close_at(a, x, y)
               : rect_contains(a->code_copy, x, y)     ? 108
               : code_block_at(a, x, y) >= 0           ? 2000 + code_block_at(a, x, y)
+              : stamp >= 0                            ? 4000 + stamp
               : box >= 0                              ? 1000 + box
+              : timed >= 0                            ? 10000 + timed
                                                       : option_at(a, x, y);
     bool changed = now != a->hovered;
     a->hovered = now;
@@ -6011,6 +6207,21 @@ void agent_panel_context(App *app, const Event *ev) {
 
 // A control of the panel by name, for tests (query.c): "stop", "send", "follow", "copy",
 // "code-N".
+// The marks of time on screen from the top down, and from the left on one row: their
+// indexes in a->stamps.
+static void stamps_in_order(const Agent *a, u32 order[STAMPS_SHOWN]) {
+    for (u32 i = 0; i < a->stamps_shown; i++) {
+        u32 k = i;
+        RectF r = a->stamps[i];
+        for (; k > 0; k--) {
+            RectF q = a->stamps[order[k - 1]];
+            if (q.y < r.y || (q.y == r.y && q.x <= r.x)) break;
+            order[k] = order[k - 1];
+        }
+        order[k] = i;
+    }
+}
+
 bool agent_target(App *app, Str name, RectF *out) {
     Agent *a = app->agent;
     // "code-N": the N-th code block on screen; "copy": the Copy button over the one pointed at.
@@ -6019,6 +6230,30 @@ bool agent_target(App *app, Str name, RectF *out) {
         for (usize i = 5; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
             n = n * 10 + (u32)(name.ptr[i] - '0');
         *out = n >= 1 && n <= a->code_blocks_shown ? a->code_blocks[n - 1].rect : (RectF){0};
+        return out->w > 0;
+    }
+    // "note-N": the first row of the N-th note of the conversation, when it is on screen.
+    if (str_starts_with(name, S("note-"))) {
+        u32 n = 0;
+        for (usize i = 5; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = (RectF){0};
+        for (usize i = 0; n && i < a->rows.len; i++) {
+            if (a->rows.items[i].blank || a->rows.items[i].note != n - 1) continue;
+            f32 y = a->list.y + (f32)i * a->row_h - (f32)floor(a->scroll);
+            if (y >= a->list.y && y + a->row_h <= a->list.y + a->list.h)
+                *out = (RectF){a->rows_x, y, a->list.x + a->list.w - a->rows_x, a->row_h};
+            break;
+        }
+        return out->w > 0;
+    }
+    // "time-N": the N-th mark of time on screen, from the top.
+    if (str_starts_with(name, S("time-"))) {
+        u32 n = 0, order[STAMPS_SHOWN];
+        for (usize i = 5; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        stamps_in_order(a, order);
+        *out = n >= 1 && n <= a->stamps_shown ? a->stamps[order[n - 1]] : (RectF){0};
         return out->w > 0;
     }
     *out = str_eq(name, S("stop"))     ? a->stop_button
@@ -6570,6 +6805,15 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         }
         *out = str_fmt(arena, "%.*sFollow=%s:%s", STR_ARG(list), a->following ? "on" : "off",
                        toggle_icon("follow", "Follow") >= 0 ? "icon" : "text");
+    } else if (IS("agent.times")) {
+        // The marks of time on screen as of the last frame, from the top.
+        Str list = S("");
+        u32 order[STAMPS_SHOWN];
+        stamps_in_order(a, order);
+        for (u32 i = 0; i < a->stamps_shown; i++)
+            list =
+                str_fmt(arena, "%.*s%s%s", STR_ARG(list), i ? " | " : "", a->stamp_text[order[i]]);
+        *out = list;
     } else if (IS("agent.following")) {
         *out = a->following ? S("true") : S("false");
     } else if (IS("agent.mark") || IS("agent.tint")) {

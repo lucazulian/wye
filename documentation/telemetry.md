@@ -16,7 +16,7 @@ machine. Nothing is sent anywhere, and both parts are off until the settings tur
                               // default: false
         "hang_ms": 2000,      // the main thread busy this long is a hang: 100..600000 ms,
                               // 0 for no hang reports; default: 2000
-        "status_bar": true    // the Telemetry button left of the CPU meter, while metrics or
+        "status_bar": true    // the Telemetry button at the right of the status bar, while metrics or
                               // diagnostics are on; default: true
     }
 }

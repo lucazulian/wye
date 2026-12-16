@@ -1253,10 +1253,6 @@ void menus_click(App *app, const char *path) {
 
 // --- context menus --------------------------------------------------------------
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 // "alt-cmd-left" as the platform writes shortcuts.
 static void press_label(const char *keys, char *out, usize cap) {
 #ifdef __APPLE__
@@ -1682,8 +1678,8 @@ void menus_draw(App *app) {
     FontMetrics fm = fontset_metrics(app->ui_fonts);
     Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(r, m->rect, fill, px(app, 6), MAX(1, px(app, 1)), g_theme.popup_border);
-    f32 pad = px(app, 12), y = m->rect.y + px(app, 4);
+    gfx_rect_styled(r, m->rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.popup_border);
+    f32 pad = px(app, UI_CARD_PAD), y = m->rect.y + px(app, 4);
     f32 left = m->rect.x, right = m->rect.x + m->rect.w;
     for (usize i = 0; i < m->rows.len; i++) {
         const MenuRow *row = &m->rows.items[i];
@@ -1691,12 +1687,12 @@ void menus_draw(App *app) {
         if (row->separator) {
             gfx_rect(r,
                      (RectF){left + px(app, 8), roundf(y + h * 0.5f), m->rect.w - px(app, 16),
-                             MAX(1, px(app, 1))},
+                             ui_hair(app)},
                      g_theme.panel_border);
         } else {
             if ((i32)i == m->selected)
                 gfx_rect_styled(r, (RectF){left + px(app, 4), y, m->rect.w - px(app, 8), h},
-                                g_theme.selection, px(app, 4), 0, g_theme.selection);
+                                g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
             f32 baseline = y + roundf((h - fm.line_height) * 0.5f) + fm.baseline;
             draw_text(r, app->ui_fonts, str_from_cstr(row->label), left + pad, baseline,
                       row->enabled ? g_theme.text : g_theme.dim, left, right - pad);

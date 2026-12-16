@@ -928,7 +928,7 @@ if(WYE_BUILD_APP)
   configure_file(${CMAKE_BINARY_DIR}/generated/file_icons.h.tmp
                  ${CMAKE_BINARY_DIR}/generated/file_icons.h COPYONLY)
 
-  add_executable(wye src/app/main.c src/app/ui.c src/app/editor_view.c src/app/workspace.c
+  add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/multi.c

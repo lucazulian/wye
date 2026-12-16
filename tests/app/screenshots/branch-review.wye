@@ -18,6 +18,6 @@ action review-comment
 text Should the old name stay for a release?
 key cmd-enter
 expect review.comments 1
-click review hunk:1
+action review-toggle-change-reviewed
 shot build/screenshots/branch-review.bmp
 quit

@@ -17,10 +17,6 @@ typedef enum TelHit { HIT_PAGE, HIT_EXPORT, HIT_CLEAR, HIT_SERIES, HIT_REPORT } 
 #define REFRESH_NS 500000000ull // the panel and the button follow the numbers twice a second
 #define SLOW_FRAME_MS 250.0
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static char *diagnostics_dir(Arena *arena) {
     return str_cstr(arena, str_fmt(arena, "%.*s/diagnostics", STR_ARG(config_data_dir(arena))));
 }
@@ -215,13 +211,13 @@ f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h) {
     f32 w = ceilf(label_w) + 2 * pad;
     if (t->unseen) w += icon + ceilf(text_width(fonts, str_from_cstr(count))) + pad / 2;
     RectF box = {right - w, top, w, h};
-    gfx_rect_styled(app->renderer, box, g_theme.panel, px(app, 5), MAX(1, px(app, 1)),
+    gfx_rect_styled(app->renderer, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.panel_border);
     bool hot = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y) && !app->picker.open &&
                !app->ctx.open;
     if (hot || t->open)
-        gfx_rect_styled(app->renderer, box, color_alpha(g_theme.panel, 0), px(app, 5),
-                        MAX(1, px(app, 1)), g_theme.accent);
+        gfx_rect_styled(app->renderer, box, color_alpha(g_theme.panel, 0), px(app, UI_RADIUS_CARD),
+                        ui_hair(app), g_theme.accent);
     f32 baseline = top + (h - m.line_height) / 2 + m.baseline;
     f32 x = draw_text(app->renderer, fonts, str_from_cstr(label), box.x + pad, baseline, color,
                       box.x, box.x + w);
@@ -268,12 +264,9 @@ static f32 header_button(App *app, const char *label, f32 right, f32 y, TelHit k
     TelemetryView *t = &app->tel;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     Str s = str_from_cstr(label);
-    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, s)) + 2 * pad;
+    f32 w = ui_button_width(app, s, 0);
     RectF box = {right - w, y - px(app, 3), w, m.line_height + px(app, 6)};
-    bool hot = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(app->renderer, box, hot ? g_theme.bracket : color_alpha(g_theme.panel, 0),
-                    px(app, 4), MAX(1, px(app, 1)), g_theme.panel_border);
-    text_at(app, s, box.x + pad, y, g_theme.text, box.x + w);
+    ui_button(app, box, s, UI_BUTTON_OUTLINE, 0);
     add_hit(t, box, kind, 0, NULL);
     return box.x;
 }
@@ -328,8 +321,8 @@ static void draw_chart(App *app, const TelSeries *s, RectF box) {
     bool histogram = s->kind == TEL_LATENCY;
     f32 gap = px(app, 10), plot_w = histogram ? floorf((box.w - gap) * 0.62f) : box.w;
     RectF plot = {box.x, top, plot_w, h};
-    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, 4), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, UI_RADIUS),
+                    ui_hair(app), g_theme.panel_border);
     f32 peak = 0;
     for (u32 i = 0; i < s->recent_count; i++) peak = MAX(peak, s->recent[i]);
     f32 full = peak > 0 ? peak * 1.1f : 1;
@@ -352,8 +345,8 @@ static void draw_chart(App *app, const TelSeries *s, RectF box) {
     if (!histogram) return;
 
     RectF hist = {plot.x + plot.w + gap, top, box.w - plot_w - gap, h};
-    gfx_rect_styled(r, hist, color_alpha(g_theme.background, 0.6f), px(app, 4), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+    gfx_rect_styled(r, hist, color_alpha(g_theme.background, 0.6f), px(app, UI_RADIUS),
+                    ui_hair(app), g_theme.panel_border);
     u32 lo = TEL_BUCKETS, hi = 0, most = 0;
     for (u32 i = 0; i < TEL_BUCKETS; i++) {
         if (!s->buckets[i]) continue;
@@ -424,7 +417,7 @@ static void draw_metrics(App *app, const TelSnapshot *snap, RectF body) {
     for (u32 i = 0; i < ARRAY_LEN(heads); i++)
         text_right(app, heads[i], body.x + cols[i + 1], y, g_theme.dim);
     y += row_h;
-    gfx_rect(r, (RectF){body.x, y - px(app, 2), body.w, MAX(1, px(app, 1))}, g_theme.panel_border);
+    gfx_rect(r, (RectF){body.x, y - px(app, 2), body.w, ui_hair(app)}, g_theme.panel_border);
     RectF list = {body.x, y, body.w, body.y + body.h - y};
     t->list = list;
     t->row_h = row_h;
@@ -454,8 +447,8 @@ static void draw_metrics(App *app, const TelSnapshot *snap, RectF body) {
         bool on = s == chosen;
         bool hot = rect_contains(hit, app->assist.mouse_x, app->assist.mouse_y);
         if (on || hot)
-            gfx_rect_styled(r, hit, on ? g_theme.selection : g_theme.line_highlight, px(app, 3), 0,
-                            g_theme.selection);
+            gfx_rect_styled(r, hit, on ? g_theme.selection : g_theme.line_highlight,
+                            px(app, UI_RADIUS), 0, g_theme.selection);
         add_hit(t, hit, HIT_SERIES, i, s);
         f32 ty = ry + px(app, 2);
         text_at(app, str_from_cstr(s->name), list.x + px(app, 12), ty, g_theme.text,
@@ -584,7 +577,8 @@ static void draw_reports(App *app, const TelSnapshot *snap, RectF body) {
         const TelReport *rep = &reports[k];
         RectF hit = {list.x, list.y + (f32)(k - first) * row_h, list.w, row_h};
         if (rect_contains(hit, app->assist.mouse_x, app->assist.mouse_y))
-            gfx_rect_styled(r, hit, g_theme.line_highlight, px(app, 3), 0, g_theme.line_highlight);
+            gfx_rect_styled(r, hit, g_theme.line_highlight, px(app, UI_RADIUS), 0,
+                            g_theme.line_highlight);
         add_hit(t, hit, HIT_REPORT, k, NULL);
         char when[32];
         format_clock(when, sizeof when, rep->time, true);
@@ -613,7 +607,7 @@ void telemetry_draw(App *app) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     ArenaMark scratch = scratch_begin(NULL);
     TelSnapshot *snap = tel_snapshot(scratch.arena);
-    f32 pad = px(app, 12);
+    f32 pad = px(app, UI_CARD_PAD);
     f32 w = MIN(px(app, 820), (f32)app->fb_w - px(app, 16));
     f32 h = MIN(px(app, 600), app->status_rect.y - px(app, 16));
     f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
@@ -622,9 +616,9 @@ void telemetry_draw(App *app) {
     Color fill = g_theme.panel;
     fill.a = 1;
     Color shadow = color_alpha(color_rgb(0), 0.25f);
-    gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow, px(app, 8), 0,
-                    shadow);
-    gfx_rect_styled(r, t->rect, fill, px(app, 8), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow,
+                    px(app, UI_RADIUS_CARD), 0, shadow);
+    gfx_rect_styled(r, t->rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.panel_border);
 
     // Title, what is on, and the two buttons.
     f32 cy = y + pad, right = x + w - pad;
@@ -662,7 +656,7 @@ void telemetry_draw(App *app) {
         tx += tw + px(app, 4);
     }
     cy += m.line_height + px(app, 6);
-    gfx_rect(r, (RectF){x + pad, cy, w - 2 * pad, MAX(1, px(app, 1))}, g_theme.panel_border);
+    gfx_rect(r, (RectF){x + pad, cy, w - 2 * pad, ui_hair(app)}, g_theme.panel_border);
     cy += px(app, 10);
 
     RectF body = {x + pad, cy, w - 2 * pad, y + h - pad - cy};

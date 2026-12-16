@@ -175,6 +175,8 @@ In the find bar:
 | `find-toggle-regex` | Alt+Cmd+R | Regular expression |
 | `cancel` | Escape | Close the find bar |
 
+- The three options are also buttons inside the search field, at its right end: `Aa` (match
+  case), `W` (whole word) and `.*` (regular expression). One that is on is lit; a click turns it on or off.
 - Selected text of one line (under 200 bytes) fills the find field when the bar opens.
 - Matches update while you type, and when the text changes. Up to 200,000 matches are found.
 - Without "match case", letters match in either case (ASCII letters only).
@@ -229,7 +231,7 @@ These changes are edits like any other, so undo takes them back. The `.editorcon
 above a file can turn the first two on or off for it, and set its line endings (see
 [EditorConfig](editorconfig.md)).
 
-**Autosave.** `"autosave"` saves files without being asked, as Zed does:
+**Autosave.** `"autosave"` saves files without being asked:
 
 | Value | When a file is saved |
 | --- | --- |

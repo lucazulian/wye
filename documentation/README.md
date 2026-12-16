@@ -19,6 +19,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Settings](settings.md) | Where the files are, how they are read, the general settings |
 | [Keymap](keymap.md) | `keymap.json`, key syntax, contexts, every default key |
 | [Themes](themes.md) | Built-in themes, theme files, overrides, every color name |
+| [Interface controls](interface.md) | Buttons, checkboxes, fields, badges and cards: one look and one set of spacings in every panel |
 | [Icon themes](icon-themes.md) | File icons, icon theme files, the rules and the SVG they accept |
 | [Commands and menus](commands-and-menus.md) | The command palette, the menu bar, context menus, every action |
 

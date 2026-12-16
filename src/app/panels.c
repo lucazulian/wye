@@ -9,10 +9,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static f32 row_height(const App *app) {
     return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
 }
@@ -67,6 +63,47 @@ static f64 tree_max_scroll_x(App *app, f32 indent, f32 pad) {
 }
 
 // The lines between panes and around the docks; "ui": { "border_width": 0 } hides them.
+// The worst problem the language servers report in a file of the tree, or in the files of a
+// folder: LSP_ERROR, LSP_WARNING, or 0 for none that "file_tree": { "diagnostics" } marks.
+static u32 tree_problem(const App *app, const ProjectEntry *e, const LspProblem *problems, u32 n) {
+    u32 worst = 0, level = app->settings.tree_diagnostics;
+    Str root = str_from_cstr(app->root);
+    for (u32 i = 0; i < n && worst != LSP_ERROR; i++) {
+        Str path = problems[i].path;
+        u32 severity = problems[i].severity;
+        if (severity > LSP_WARNING || (severity == LSP_WARNING && level != TREE_DIAG_ALL)) continue;
+        if (path.len <= root.len + 1 || !str_starts_with(path, root) || path.ptr[root.len] != '/')
+            continue;
+        path = str_sub(path, root.len + 1, path.len);
+        bool in = e->is_dir ? path.len > e->path.len && str_starts_with(path, e->path) &&
+                                  path.ptr[e->path.len] == '/'
+                            : str_eq(path, e->path);
+        if (in && (!worst || severity < worst)) worst = severity;
+    }
+    return worst;
+}
+
+static u32 tree_problems_of(App *app, Arena *arena, LspProblem **out) {
+    *out = NULL;
+    if (!app->lsp || app->settings.tree_diagnostics == TREE_DIAG_OFF) return 0;
+    return lsp_problems(app->lsp, arena, out);
+}
+
+Str tree_problems_text(App *app, Arena *arena) {
+    const FileTree *t = &app->tree;
+    LspProblem *problems;
+    u32 n = tree_problems_of(app, arena, &problems);
+    Str text = S("");
+    for (u32 row = 0; n && app->project && row < t->rows.len; row++) {
+        const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
+        u32 worst = tree_problem(app, e, problems, n);
+        if (worst)
+            text = str_fmt(arena, "%.*s%s%.*s:%s", STR_ARG(text), text.len ? " " : "",
+                           STR_ARG(e->path), worst == LSP_ERROR ? "error" : "warning");
+    }
+    return text;
+}
+
 static f32 border(const App *app) {
     f32 w = app->settings.border_width;
     return w > 0 ? MAX(1, px(app, w)) : 0;
@@ -279,6 +316,46 @@ static Str project_relative(const App *app, const OpenDoc *od) {
     return S("");
 }
 
+const char *const k_tab_bar_actions[TAB_BAR_BUTTONS] = {"go-back", "go-forward", "new-file",
+                                                        "split-right"};
+
+// A button of the tab bar, drawn with bars so that it is the same whatever the font: an arrow
+// back or forward, a plus, two panes side by side.
+static void draw_bar_button(App *app, RectF box, int which) {
+    Renderer *r = app->renderer;
+    bool hover = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y) && !app->ctx.open &&
+                 !app->picker.open;
+    if (hover)
+        gfx_rect_styled(
+            r,
+            (RectF){box.x + px(app, 2), box.y + px(app, 4), box.w - px(app, 4), box.h - px(app, 8)},
+            g_theme.line_highlight, px(app, UI_RADIUS), 0, g_theme.line_highlight);
+    Color c = hover ? g_theme.text : g_theme.dim;
+    f32 thick = MAX(1, roundf(px(app, 1.5f)));
+    f32 cx = roundf(box.x + box.w * 0.5f), cy = roundf(box.y + box.h * 0.5f);
+    if (which < 2) {
+        // The head of an arrow and its shaft.
+        i32 n = (i32)MAX(roundf(px(app, 4)), 2);
+        f32 len = roundf(px(app, 11)), tip = which == 0 ? cx - len * 0.5f : cx + len * 0.5f;
+        f32 dir = which == 0 ? 1.0f : -1.0f;
+        gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
+        for (i32 i = 0; i <= n; i++) {
+            f32 hx = which == 0 ? tip + (f32)i * dir : tip + (f32)i * dir - thick + 1;
+            gfx_rect(r, (RectF){hx, cy - thick * 0.5f - (f32)i, thick, thick}, c);
+            gfx_rect(r, (RectF){hx, cy - thick * 0.5f + (f32)i, thick, thick}, c);
+        }
+    } else if (which == 2) {
+        f32 len = roundf(px(app, 10));
+        gfx_rect(r, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
+        gfx_rect(r, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
+    } else {
+        f32 w = roundf(px(app, 13)), h = roundf(px(app, 11));
+        gfx_rect_styled(r, (RectF){cx - w * 0.5f, cy - h * 0.5f, w, h}, (Color){0},
+                        px(app, UI_RADIUS_MARK), thick, c);
+        gfx_rect(r, (RectF){cx - thick * 0.5f, cy - h * 0.5f, thick, h}, c);
+    }
+}
+
 static void draw_tabbar(App *app, Pane *p) {
     Renderer *r = app->renderer;
     FontSet *fonts = app->tab_fonts;
@@ -286,7 +363,7 @@ static void draw_tabbar(App *app, Pane *p) {
     const Settings *set = &app->settings;
     gfx_rect(r, p->tabbar, g_theme.tab_bar);
     array_clear(&p->tab_rects);
-    f32 pad = px(app, 10), close_w = px(app, 18);
+    f32 pad = px(app, UI_PANEL_PAD), close_w = px(app, 18);
     f32 x = p->tabbar.x;
     f32 baseline = p->tabbar.y + roundf((p->tabbar.h - m.line_height) * 0.5f) + m.baseline;
     // A Markdown file can be switched between its text and how it reads.
@@ -304,7 +381,7 @@ static void draw_tabbar(App *app, Pane *p) {
             gfx_rect_styled(r,
                             (RectF){p->new_button.x + px(app, 3), p->tabbar.y + px(app, 4),
                                     plus - px(app, 6), p->tabbar.h - px(app, 8)},
-                            g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+                            g_theme.line_highlight, px(app, UI_RADIUS), 0, g_theme.line_highlight);
         // Drawn with bars: the same at every size, whatever the font.
         f32 len = roundf(px(app, 10)), thick = MAX(1, roundf(px(app, 1.5f)));
         f32 cx = roundf(p->new_button.x + plus * 0.5f),
@@ -315,7 +392,29 @@ static void draw_tabbar(App *app, Pane *p) {
     }
     app_hint(app, p->preview_button, "markdown-preview");
     app_hint(app, p->new_button, "new-terminal");
-    RectF room = {p->tabbar.x, p->tabbar.y, p->tabbar.w - button - plus, p->tabbar.h};
+    // An editor pane with tabs: back and forward before them, new file and split after.
+    bool editors = p != app->dock && p->tabs.len > 0 && p->tabbar.h > 0;
+    f32 bw = px(app, 28), nav = editors && set->tab_nav_buttons ? 2 * bw + px(app, 4) : 0;
+    f32 more = editors && set->tab_bar_buttons ? 2 * bw + px(app, 4) : 0;
+    // A pane too narrow for them keeps its tabs.
+    if (p->tabbar.w < nav + more + button + px(app, 160)) nav = more = 0;
+    for (int i = 0; i < TAB_BAR_BUTTONS; i++) {
+        bool left = i < 2;
+        f32 bx = left ? p->tabbar.x + px(app, 2) + (f32)i * bw
+                      : p->tabbar.x + p->tabbar.w - button - more + (f32)(i - 2) * bw;
+        p->bar_button[i] =
+            (left ? nav : more) > 0 ? (RectF){bx, p->tabbar.y, bw, p->tabbar.h} : (RectF){0};
+        if (p->bar_button[i].w <= 0) continue;
+        draw_bar_button(app, p->bar_button[i], i);
+        app_hint(app, p->bar_button[i], k_tab_bar_actions[i]);
+    }
+    if (nav > 0)
+        gfx_rect(r,
+                 (RectF){p->tabbar.x + nav - ui_hair(app), p->tabbar.y, ui_hair(app), p->tabbar.h},
+                 g_theme.tab_border);
+    x += nav;
+    RectF room = {p->tabbar.x + nav, p->tabbar.y, p->tabbar.w - nav - button - plus - more,
+                  p->tabbar.h};
     if (button > 0) {
         bool hover = rect_contains(p->preview_button, app->assist.mouse_x, app->assist.mouse_y);
         preview_icon_draw(app, shown->kind == TAB_TEXT, p->preview_button,
@@ -395,18 +494,17 @@ static void draw_tabbar(App *app, Pane *p) {
                          roundf(p->tabbar.y + (p->tabbar.h - side) * 0.5f), side, side};
             bool on = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y);
             Color shade = color_alpha(g_theme.dim, 0.2f);
-            if (on) gfx_rect_styled(r, box, shade, px(app, 4), 0, shade);
+            if (on) gfx_rect_styled(r, box, shade, px(app, UI_RADIUS), 0, shade);
             draw_cross(r, box.x + side * 0.5f, box.y + side * 0.5f, px(app, 3.5f), px(app, 1),
                        on || active ? g_theme.tab_active_text : g_theme.tab_inactive_text);
         }
-        gfx_rect(r, (RectF){x + w - 1, p->tabbar.y, MAX(1, px(app, 1)), p->tabbar.h},
-                 g_theme.tab_border);
+        gfx_rect(r, (RectF){x + w - 1, p->tabbar.y, ui_hair(app), p->tabbar.h}, g_theme.tab_border);
         x += w;
     }
     scratch_end(scratch);
     gfx_clip(r, NULL);
     // The line under the bar stops at the active tab, which opens onto its text.
-    f32 line_y = p->tabbar.y + p->tabbar.h - 1, line_h = MAX(1, px(app, 1));
+    f32 line_y = p->tabbar.y + p->tabbar.h - 1, line_h = ui_hair(app);
     RectF open = p->active < p->tab_rects.len ? p->tab_rects.items[p->active] : (RectF){0};
     f32 open_l = CLAMP(open.x, room.x, room.x + room.w),
         open_r = CLAMP(open.x + open.w - 1, room.x, room.x + room.w);
@@ -502,7 +600,7 @@ static void draw_empty_pane(App *app, Pane *p) {
     ArenaMark scratch = scratch_begin(NULL);
     char keys[ARRAY_LEN(k_hints)][32];
     f32 label_w = 0, keys_w = 0, gap = px(app, 32), row_h = m.line_height + px(app, 10);
-    f32 pad = px(app, 10);
+    f32 pad = px(app, UI_PANEL_PAD);
     for (usize i = 0; i < ARRAY_LEN(k_hints); i++) {
         menus_keys(app, k_hints[i].action, keys[i], sizeof keys[i]);
         label_w = MAX(label_w, ceilf(text_width(fonts, str_from_cstr(k_hints[i].label))));
@@ -543,7 +641,7 @@ static void draw_empty_pane(App *app, Pane *p) {
         p->hint_project[p->hint_count] = false;
         p->hint_actions[p->hint_count++] = k_hints[i].action;
         bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y);
-        if (hover) gfx_rect_styled(r, row, shade, px(app, 4), 0, shade);
+        if (hover) gfx_rect_styled(r, row, shade, px(app, UI_RADIUS), 0, shade);
         f32 baseline = row.y + roundf((row_h - m.line_height) * 0.5f) + m.baseline;
         draw_text(r, fonts, str_from_cstr(k_hints[i].label), x, baseline,
                   hover ? g_theme.text : g_theme.dim, area.x, area.x + area.w);
@@ -561,7 +659,7 @@ static void draw_empty_pane(App *app, Pane *p) {
             p->hint_project[p->hint_count] = true;
             p->hint_actions[p->hint_count++] = recent[i];
             bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y);
-            if (hover) gfx_rect_styled(r, row, shade, px(app, 4), 0, shade);
+            if (hover) gfx_rect_styled(r, row, shade, px(app, UI_RADIUS), 0, shade);
             f32 baseline = row.y + roundf((row_h - m.line_height) * 0.5f) + m.baseline;
             // The folder's name, and where it is.
             Str path = str_from_cstr(recent[i]);
@@ -638,6 +736,7 @@ static void draw_pane_content(App *app, Pane *p) {
     if (large_draw(app, t, p->content)) return; // still loading
     if (p->header.h > 0) project_find_draw(app, p->header);
     crumbs_draw(app, p);
+    if (t->od->multi && !t->view.hooks) t->view.hooks = multi_view_hooks(app);
     t->view.lsp = t->od->lsp;
     t->view.tokens = t->od->tokens;
     t->view.token_count = t->od->token_count;
@@ -708,7 +807,7 @@ static void draw_side_dock(App *app, SideDock *d) {
     gfx_rect(r, d->rect, g_theme.sidebar_border);
     gfx_rect(r, rect, g_theme.sidebar);
     f32 rh = row_height(app);
-    f32 pad = px(app, 10);
+    f32 pad = px(app, UI_PANEL_PAD);
     // Header: the files of the project and what git has to say about them,
     // when they are in this dock. Another panel puts its name first, and the
     // files go next to git.
@@ -765,7 +864,7 @@ static void draw_side_dock(App *app, SideDock *d) {
             bool hot = rect_contains(d->tabs[i], app->assist.mouse_x, app->assist.mouse_y);
             if (hot || on)
                 gfx_rect_styled(r, (RectF){hx, rect.y + px(app, 3), w, head_h - px(app, 6)},
-                                color_alpha(g_theme.dim, on ? 0.18f : 0.12f), px(app, 4), 0,
+                                color_alpha(g_theme.dim, on ? 0.18f : 0.12f), px(app, UI_RADIUS), 0,
                                 g_theme.sidebar);
             UiIcon icon = d->tab_panel[i] == SIDE_GIT ? UI_BRANCH : UI_TREE;
             ui_icon_draw(app, icon, (RectF){hx + px(app, 4), rect.y, tab_icon, head_h},
@@ -853,17 +952,21 @@ static void draw_side_dock(App *app, SideDock *d) {
         tree_drop_row(app, app->assist.mouse_x, app->assist.mouse_y, &drop_row) &&
         (u32)(((f64)(app->assist.mouse_y - t->rect.y) + t->scroll) / rh) != app->tree_press - 1;
     if (dropping && drop_row == UINT32_MAX)
-        gfx_rect_styled(r, t->rect, (Color){0}, 0, MAX(1, px(app, 1)), g_theme.accent);
+        gfx_rect_styled(r, t->rect, (Color){0}, 0, ui_hair(app), g_theme.accent);
     // Sizes stay at the right edge whatever the names are scrolled to; names stop before them.
     f32 sizes_w = tree_sizes_width(app, pad);
     f32 names_end = rect.x + rect.w - 2 - sizes_w;
+    // A dot at the right of a file with problems, and of the folders it is in.
+    LspProblem *problems;
+    u32 problem_count = tree_problems_of(app, scratch.arena, &problems);
+    f32 dot = px(app, 6), dot_room = problem_count ? dot + pad : 0;
     for (u32 row = first; row < t->rows.len; row++) {
         f32 y = t->rect.y + (f32)row * rh - (f32)floor(t->scroll);
         if (y > t->rect.y + t->rect.h) break;
         const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
         if (dropping && row == drop_row)
             gfx_rect_styled(r, (RectF){rect.x, y, rect.w, rh}, g_theme.line_highlight, 0,
-                            MAX(1, px(app, 1)), g_theme.accent);
+                            ui_hair(app), g_theme.accent);
         bool open_file = !e->is_dir && str_eq(e->path, active_path);
         if (app->focus == FOCUS_TREE &&
             ((row == t->selected && !t->at_root) || tree_row_marked(app, row)))
@@ -874,13 +977,13 @@ static void draw_side_dock(App *app, SideDock *d) {
         f32 x = rect.x + pad + (f32)depth * indent - sx;
         // A folder added to the project starts a group of its own.
         if (e->mount && e->depth == 0 && row > 0)
-            gfx_rect(r, (RectF){rect.x + pad, y, rect.w - 2 * pad, MAX(1, px(app, 1))},
+            gfx_rect(r, (RectF){rect.x + pad, y, rect.w - 2 * pad, ui_hair(app)},
                      g_theme.panel_border);
         // Indent guides: a line under each open folder, through
         // everything inside it, at the middle of the folder's icon.
         if (app->settings.tree_indent_guides) {
             f32 icon_w = app->settings.file_icons ? file_icon_width(app) : indent;
-            f32 line_w = MAX(1, px(app, 1));
+            f32 line_w = ui_hair(app);
             for (u32 level = 0; level < depth; level++)
                 gfx_rect(r,
                          (RectF){roundf(rect.x + pad + (f32)level * indent + icon_w * 0.5f) - sx, y,
@@ -898,9 +1001,17 @@ static void draw_side_dock(App *app, SideDock *d) {
                       rect.x + rect.w);
         }
         Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
+        u32 worst = problem_count ? tree_problem(app, e, problems, problem_count) : 0;
         draw_text(r, fonts, tree_row_name(app, row, scratch.arena), x + icon, baseline,
                   e->mount ? plain : git_tree_color(app, e->path, e->is_dir, plain), rect.x,
-                  names_end);
+                  names_end - (worst ? dot_room : 0));
+        if (worst) {
+            Color c = worst == LSP_ERROR ? g_theme.diagnostic_error : g_theme.diagnostic_warning;
+            gfx_rect_styled(r,
+                            (RectF){names_end - dot - px(app, UI_INSET),
+                                    y + roundf((rh - dot) * 0.5f), dot, dot},
+                            c, dot * 0.5f, 0, c);
+        }
         if (sizes_w > 0) {
             // The size, at the right; behind it a bar as long as the entry's part of the
             // folder that holds it, so that what makes a folder heavy is seen at a glance.
@@ -914,7 +1025,8 @@ static void draw_side_dock(App *app, SideDock *d) {
             if (bar >= 1) {
                 f32 inset = roundf(rh * 0.18f);
                 gfx_rect_styled(r, (RectF){col_x + col_w - bar, y + inset, bar, rh - 2 * inset},
-                                color_alpha(g_theme.accent, 0.22f), px(app, 2), 0, (Color){0});
+                                color_alpha(g_theme.accent, 0.22f), px(app, UI_RADIUS_MARK), 0,
+                                (Color){0});
             }
             Str label = str_from_cstr(size);
             draw_text(r, fonts, label, col_x + col_w - text_width(fonts, label) - px(app, 3),
@@ -1051,15 +1163,16 @@ static f32 draw_picker_tabs(App *app, f32 x, f32 y) {
     f32 w = 2 * inner;
     for (u32 i = 0; i < p->tab_count; i++)
         w += ceilf(text_width(app->ui_fonts, str_from_cstr(p->tabs[i]))) + 2 * gap;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.background, px(app, 6), MAX(1, px(app, 1)),
-                    g_theme.popup_border);
+    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.background, px(app, UI_RADIUS_CARD),
+                    ui_hair(app), g_theme.popup_border);
     f32 tx = x + inner;
     for (u32 i = 0; i < p->tab_count; i++) {
         Str name = str_from_cstr(p->tabs[i]);
         f32 tw = ceilf(text_width(app->ui_fonts, name)) + 2 * gap;
         RectF t = {tx, y + inner, tw, h - 2 * inner};
         p->tab_rects[i] = t;
-        if (i == p->tab) gfx_rect_styled(r, t, g_theme.selection, px(app, 4), 0, g_theme.selection);
+        if (i == p->tab)
+            gfx_rect_styled(r, t, g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
         draw_text(r, app->ui_fonts, name, tx + gap,
                   t.y + roundf((t.h - m.line_height) * 0.5f) + m.baseline,
                   i == p->tab ? g_theme.accent : g_theme.text, tx, tx + tw);
@@ -1073,7 +1186,7 @@ static void draw_picker(App *app) {
     if (!p->open) return;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10);
+    f32 pad = px(app, UI_PANEL_PAD);
     f32 rh = p->two_lines ? roundf(2 * m.line_height + px(app, 12)) : row_height(app) + px(app, 2);
     f32 field_h = m.line_height + px(app, 10);
     u32 rows = picker_rows(p);
@@ -1106,7 +1219,7 @@ static void draw_picker(App *app) {
     // title bar shows where it came from instead.
     if (!anchored)
         gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.25f});
-    gfx_rect_styled(r, p->rect, g_theme.popup, px(app, 8), MAX(1, px(app, 1)),
+    gfx_rect_styled(r, p->rect, g_theme.popup, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
     f32 cy = y + pad;
     if (title_line) {
@@ -1118,7 +1231,8 @@ static void draw_picker(App *app) {
     if (has_field && p->kind == PICK_SECRET) {
         // One dot per character typed; the characters themselves are never drawn.
         RectF box = {x + pad, cy, w - 2 * pad, field_h};
-        gfx_rect_styled(r, box, g_theme.background, 4, 1, g_theme.cursor);
+        gfx_rect_styled(r, box, g_theme.background, px(app, UI_RADIUS), ui_hair(app),
+                        g_theme.cursor);
         u32 chars = 0;
         for (u32 i = 0; i < p->secret_len; i++) chars += ((u8)p->secret[i] & 0xC0) != 0x80;
         char dots[3 * 64 + 1];
@@ -1127,7 +1241,7 @@ static void draw_picker(App *app) {
             memcpy(dots + n, "\xe2\x80\xa2", 3); // U+2022
             n += 3;
         }
-        f32 tx = box.x + roundf(m.space_width * 0.7f);
+        f32 tx = box.x + px(app, UI_PAD);
         f32 ty = roundf(box.y + (box.h - m.line_height) * 0.5f);
         f32 end = draw_text(r, app->ui_fonts, (Str){dots, n}, tx, ty + m.baseline, g_theme.text,
                             box.x, box.x + box.w - 2);
@@ -1135,13 +1249,14 @@ static void draw_picker(App *app) {
             gfx_rect(r, (RectF){MIN(end, box.x + box.w - 4), ty, 2, m.line_height}, g_theme.cursor);
         cy += field_h + px(app, 8);
     } else if (has_field) {
-        p->field = field_draw(
-            r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
-            app->focus == FOCUS_PICKER, title_line ? S("") : str_from_cstr(p->title), app->now_ns);
+        p->field =
+            field_draw(r, app->ui_fonts, p->query, (RectF){x + pad, cy, w - 2 * pad, field_h},
+                       app->focus == FOCUS_PICKER, title_line ? S("") : str_from_cstr(p->title),
+                       app->scale, app->now_ns);
         cy += field_h + px(app, 8);
     }
     if (p->header[0]) {
-        gfx_rect(r, (RectF){x, cy - px(app, 2), w, MAX(1, px(app, 1))}, g_theme.popup_border);
+        gfx_rect(r, (RectF){x, cy - px(app, 2), w, ui_hair(app)}, g_theme.popup_border);
         draw_text(r, app->ui_fonts, str_from_cstr(p->header), x + pad + px(app, 4),
                   cy + px(app, 4) + m.baseline, g_theme.dim, x, x + w - pad);
         cy += header_h;
@@ -1158,7 +1273,7 @@ static void draw_picker(App *app) {
         f32 ry = cy + (f32)i * rh;
         if (idx == p->selected)
             gfx_rect_styled(r, (RectF){x + px(app, 4), ry, w - px(app, 8), rh}, g_theme.selection,
-                            px(app, 4), 0, g_theme.selection);
+                            px(app, UI_RADIUS), 0, g_theme.selection);
         f32 baseline = p->two_lines ? ry + px(app, 6) + m.baseline
                                     : ry + roundf((rh - m.line_height) * 0.5f) + m.baseline;
         Str detail = str_from_cstr(item->detail);
@@ -1205,11 +1320,12 @@ static void draw_picker(App *app) {
 static void draw_find_bar(App *app) {
     FindBar *f = &app->find;
     Tab *tab = app_active_tab(app);
+    f->rect = (RectF){0};
     if (!f->open || !tab) return;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     RectF area = app->active_pane->content;
-    f32 pad = px(app, 8);
+    f32 pad = px(app, UI_PAD);
     f32 field_h = m.line_height + px(app, 8);
     f32 w = MIN(px(app, 520), area.w - 4 * pad);
     if (w < px(app, 160)) return;
@@ -1217,7 +1333,8 @@ static void draw_find_bar(App *app) {
     bool term = tab->kind == TAB_TERMINAL;
     f32 h = term ? field_h + 2 * pad : 2 * field_h + 3 * pad;
     f32 x = area.x + area.w - w - px(app, 22), y = area.y + pad;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.popup, px(app, 6), MAX(1, px(app, 1)),
+    f->rect = (RectF){x, y, w, h};
+    gfx_rect_styled(r, f->rect, g_theme.popup, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
     char info[96];
     u32 count = term ? terminal_find_count(tab) : editor_find_count(tab->ed);
@@ -1228,27 +1345,24 @@ static void draw_find_bar(App *app) {
         snprintf(info, sizeof info, "%d/%u", current + 1, count);
     else
         snprintf(info, sizeof info, "%u found", count);
-    char flags[32];
-    snprintf(flags, sizeof flags, "%s %s %s", (f->flags & FIND_CASE) ? "Aa" : "aa",
-             (f->flags & FIND_WORD) ? "[w]" : " w ", (f->flags & FIND_REGEX) ? ".*" : "  ");
-    // Room for the longer of the two, so the fields keep their width while the count changes.
-    f32 info_w = ceilf(MAX(text_width(app->ui_fonts, S("0000/0000 found")),
-                           text_width(app->ui_fonts, str_from_cstr(flags)))) +
-                 px(app, 4);
-    f32 flags_w = term ? ceilf(text_width(app->ui_fonts, str_from_cstr(flags))) + pad : 0;
-    RectF q = {x + pad, y + pad, w - 3 * pad - info_w - flags_w, field_h};
+    // Room for the widest count, so the fields keep their width while it changes.
+    f32 options_w = ui_find_options_width(app), inset = px(app, UI_INSET);
+    f32 info_w = ceilf(text_width(app->ui_fonts, S("0000/0000 found"))) + px(app, 4);
+    RectF q = {x + pad, y + pad, w - 3 * pad - info_w, field_h};
     RectF rp = {x + pad, y + 2 * pad + field_h, q.w, field_h};
-    field_draw(r, app->ui_fonts, f->query, q, app->focus == FOCUS_FIND,
-               term ? S("Find in terminal") : S("Find"), app->now_ns);
+    f->field[0] = q;
+    f->field[1] = term ? (RectF){0} : rp;
+    // The options are inside the field they change the meaning of, at its right end.
+    field_draw_inset(r, app->ui_fonts, f->query, q, options_w + inset, app->focus == FOCUS_FIND,
+                     term ? S("Find in terminal") : S("Find"), app->scale, app->now_ns);
+    ui_find_options(app, q.x + q.w - options_w - inset, q.y + inset, field_h - 2 * inset, f->flags,
+                    f->option);
     if (!term)
         field_draw(r, app->ui_fonts, f->replace, rp, app->focus == FOCUS_REPLACE, S("Replace"),
-                   app->now_ns);
+                   app->scale, app->now_ns);
     f32 tx = q.x + q.w + pad;
-    draw_text(r, app->ui_fonts, str_from_cstr(info), tx, q.y + px(app, 4) + m.baseline,
+    draw_text(r, app->ui_fonts, str_from_cstr(info), tx, ui_text_base(app->ui_fonts, q.y, field_h),
               f->error ? g_theme.bad : g_theme.dim, tx, x + w - pad);
-    f32 fx = term ? tx + info_w : tx;
-    draw_text(r, app->ui_fonts, str_from_cstr(flags), fx,
-              (term ? q.y : rp.y) + px(app, 4) + m.baseline, g_theme.dim, fx, x + w - pad);
 }
 
 // --- title bar ----------------------------------------------------------------
@@ -1265,7 +1379,7 @@ static void draw_title_bar(App *app) {
     if (b.h <= 0) return;
     Renderer *r = app->renderer;
     gfx_rect(r, b, g_theme.status_bar);
-    gfx_rect(r, (RectF){b.x, b.y + b.h - MAX(1, px(app, 1)), b.w, MAX(1, px(app, 1))},
+    gfx_rect(r, (RectF){b.x, b.y + b.h - ui_hair(app), b.w, ui_hair(app)},
              g_theme.status_bar_border);
     Str project, branch;
     app_title(app, &project, &branch);
@@ -1295,6 +1409,7 @@ void panels_draw(App *app) {
     memcpy(app->bars.last, app->bars.seen, app->bars.seen_count * sizeof app->bars.seen[0]);
     app->bars.last_count = app->bars.seen_count;
     app->bars.seen_count = 0;
+    app->multi_head_count = 0;
     draw_title_bar(app);
     draw_pane(app, app->root_pane);
     if (app->dock_visible) {
@@ -1420,18 +1535,18 @@ void tab_drag_draw(App *app) {
         } else {
             Color fill = g_theme.accent;
             fill.a *= 0.18f;
-            gfx_rect_styled(r, drop.hint, fill, px(app, 4), MAX(1, px(app, 1)), g_theme.accent);
+            gfx_rect_styled(r, drop.hint, fill, px(app, UI_RADIUS), ui_hair(app), g_theme.accent);
         }
     }
     // The title follows the pointer.
     ArenaMark scratch = scratch_begin(NULL);
     Str name = base_name(app_display_path(app, app->tab_drag.tab->od, scratch.arena));
     FontMetrics m = fontset_metrics(app->tab_fonts);
-    f32 pad = px(app, 8), w = ceilf(text_width(app->tab_fonts, name)) + 2 * pad;
+    f32 pad = px(app, UI_PAD), w = ceilf(text_width(app->tab_fonts, name)) + 2 * pad;
     RectF box = {x + px(app, 10), y + px(app, 10), w, m.line_height + px(app, 8)};
     Color bg = g_theme.tab_active;
     bg.a = 1;
-    gfx_rect_styled(r, box, bg, px(app, 4), MAX(1, px(app, 1)), g_theme.popup_border);
+    gfx_rect_styled(r, box, bg, px(app, UI_RADIUS), ui_hair(app), g_theme.popup_border);
     draw_text(r, app->tab_fonts, name, box.x + pad, box.y + px(app, 4) + m.baseline,
               g_theme.tab_active_text, box.x, box.x + box.w);
     scratch_end(scratch);
@@ -1472,6 +1587,20 @@ MouseCursor panels_cursor_at(App *app, f32 x, f32 y) {
     return MOUSE_ARROW;
 }
 
+// A press on the find bar: its options are buttons, and the rest of it is not the text under it.
+static bool find_bar_click(App *app, f32 x, f32 y) {
+    static const char *const k_actions[3] = {"find-toggle-case", "find-toggle-word",
+                                             "find-toggle-regex"};
+    FindBar *f = &app->find;
+    if (!f->open || !rect_contains(f->rect, x, y)) return false;
+    for (int i = 0; i < 3; i++)
+        if (rect_contains(f->option[i], x, y)) app_run_action(app, k_actions[i]);
+    if (rect_contains(f->field[0], x, y)) app->focus = FOCUS_FIND;
+    if (rect_contains(f->field[1], x, y)) app->focus = FOCUS_REPLACE;
+    app->dirty = true;
+    return true;
+}
+
 bool panels_mouse_down(App *app, const Event *ev) {
     f32 x = ev->x, y = ev->y;
     Picker *p = &app->picker;
@@ -1495,6 +1624,7 @@ bool panels_mouse_down(App *app, const Event *ev) {
         }
         return true;
     }
+    if (find_bar_click(app, x, y)) return true;
     if (ev->button == 1 && rect_contains(app->title_branch, x, y)) {
         app_run_action(app, "git-switch-branch");
         return true;
@@ -1635,6 +1765,12 @@ bool panels_mouse_down(App *app, const Event *ev) {
     if (pane->header.h > 0 && rect_contains(pane->header, x, y)) {
         app_activate(app, pane, pane->active);
         project_find_click(app, x, y);
+        return true;
+    }
+    for (int i = 0; i < TAB_BAR_BUTTONS; i++) {
+        if (pane->bar_button[i].w <= 0 || !rect_contains(pane->bar_button[i], x, y)) continue;
+        if (pane->tabs.len) app_activate(app, pane, pane->active);
+        app_run_action(app, k_tab_bar_actions[i]);
         return true;
     }
     if (pane->new_button.w > 0 && rect_contains(pane->new_button, x, y)) {

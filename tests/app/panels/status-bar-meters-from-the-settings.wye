@@ -1,0 +1,11 @@
+# "status_bar": { "meters": true } puts the meters back at the right end, and a click on one
+# opens the performance panel.
+project basic
+settings { "status_bar": { "meters": true } }
+open a.txt
+---
+expect-match status.right toggle-performance$
+expect-visible status-item toggle-performance
+click status-item toggle-performance
+expect performance open
+quit

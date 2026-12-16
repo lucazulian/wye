@@ -76,10 +76,6 @@ typedef struct DrawJob {
     u8 *pixels;
 } DrawJob;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static void shared_release(Shared *s) {
     if (s && --s->refs == 0) {
         pcb_board_free(s->board);

@@ -7,10 +7,6 @@
 #include <math.h>
 #include <stdio.h>
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static StatusItem *add_item(App *app, f32 x, f32 w, const char *action, const char *tip) {
     static StatusItem spare;
     StatusItem *it =
@@ -20,7 +16,7 @@ static StatusItem *add_item(App *app, f32 x, f32 w, const char *action, const ch
         !app->ctx.open)
         gfx_rect_styled(app->renderer,
                         (RectF){x, it->rect.y + px(app, 3), w, it->rect.h - px(app, 5)},
-                        g_theme.bracket, px(app, 4), 0, g_theme.bracket);
+                        g_theme.bracket, px(app, UI_RADIUS), 0, g_theme.bracket);
     return it;
 }
 
@@ -102,6 +98,31 @@ static Color agent_icon_color(App *app, Color base) {
     }
 }
 
+// The buttons of the side panels, the file tree first: the sidebar's own button goes where
+// the tree is.
+static const struct {
+    UiIcon icon;
+    SidePanel panel;
+    u32 placed; // PANEL_*
+    const char *action, *tip;
+} k_panel_buttons[] = {
+    {UI_TREE, SIDE_FILES, PANEL_FILES, "toggle-file-tree", "File Tree"},
+    {UI_BRANCH, SIDE_GIT, PANEL_GIT, "toggle-git-panel", "Git Panel"},
+    {UI_BUG, SIDE_DEBUG, PANEL_DEBUG, "debugger-panel", "Debugger Panel"},
+    {UI_PEOPLE, SIDE_COLLAB, PANEL_COLLAB, "collab-panel", "Collab Panel"},
+    {UI_SPARK, SIDE_AGENT, PANEL_AGENT, "agent-panel", "Agent Panel"},
+    {UI_DATABASE, SIDE_DATABASE, PANEL_DATABASE, "database-panel", "Database Panel"},
+};
+
+static f32 panel_item(App *app, f32 x, usize i, Color plain, Color on) {
+    SidePanel panel = k_panel_buttons[i].panel;
+    Color color = app_side_shown(app, panel) ? on : plain;
+    if (panel == SIDE_DEBUG) color = debug_icon_color(app, color);
+    if (panel == SIDE_AGENT) color = agent_icon_color(app, color);
+    return icon_item(app, x, k_panel_buttons[i].icon, color, k_panel_buttons[i].action,
+                     k_panel_buttons[i].tip);
+}
+
 void status_bar_draw(App *app) {
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->status_fonts);
@@ -110,33 +131,39 @@ void status_bar_draw(App *app) {
     // Hidden by the settings or by zen mode: no icons hanging at the window's bottom edge.
     if (s.h <= 0) return;
     gfx_rect(r, s, g_theme.status_bar);
-    gfx_rect(r, (RectF){s.x, s.y, s.w, MAX(1, px(app, 1))}, g_theme.status_bar_border);
+    gfx_rect(r, (RectF){s.x, s.y, s.w, ui_hair(app)}, g_theme.status_bar_border);
     ArenaMark scratch = scratch_begin(NULL);
     Tab *tab = app_active_tab(app);
     Color plain = g_theme.status_bar_text, on = g_theme.accent;
 
-    // Left: panels and search.
-    f32 x = s.x + px(app, 6);
-    x = icon_item(app, x, UI_SIDEBAR, plain, "toggle-sidebar", "Toggle Sidebar");
+    // The panels: each button on the side of the bar its panel opens on, so that a panel at
+    // the right or below has its button at the right. The Containers tab and the project
+    // search open among the editors, and stay at the left.
+    bool right_side[ARRAY_LEN(k_panel_buttons)];
+    f32 x = s.x + px(app, 6), edge = s.x + s.w - px(app, 6);
+    for (usize i = 0; i < ARRAY_LEN(k_panel_buttons); i++) {
+        DockSide side = app_panel_dock(app, k_panel_buttons[i].placed);
+        right_side[i] = side == DOCK_RIGHT || side == DOCK_BOTTOM;
+    }
+    if (!right_side[0])
+        x = icon_item(app, x, UI_SIDEBAR, plain, "toggle-sidebar", "Toggle Sidebar");
+    for (usize i = 0; i < ARRAY_LEN(k_panel_buttons) && !app->no_project; i++)
+        if (!right_side[i]) x = panel_item(app, x, i, plain, on);
     if (!app->no_project) {
-        x = icon_item(app, x, UI_TREE, app_side_shown(app, SIDE_FILES) ? on : plain,
-                      "toggle-file-tree", "File Tree");
-        x = icon_item(app, x, UI_BRANCH, app_side_shown(app, SIDE_GIT) ? on : plain,
-                      "toggle-git-panel", "Git Panel");
-        x = icon_item(app, x, UI_BUG,
-                      debug_icon_color(app, app_side_shown(app, SIDE_DEBUG) ? on : plain),
-                      "debugger-panel", "Debugger Panel");
-        x = icon_item(app, x, UI_PEOPLE, app_side_shown(app, SIDE_COLLAB) ? on : plain,
-                      "collab-panel", "Collab Panel");
-        x = icon_item(app, x, UI_SPARK,
-                      agent_icon_color(app, app_side_shown(app, SIDE_AGENT) ? on : plain),
-                      "agent-panel", "Agent Panel");
-        x = icon_item(app, x, UI_DATABASE, app_side_shown(app, SIDE_DATABASE) ? on : plain,
-                      "database-panel", "Database Panel");
         bool graph = tab && (tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER);
         x = icon_item(app, x, UI_CONTAINER, graph ? on : plain, "containers-show", "Containers");
         x = icon_item(app, x, UI_SEARCH, tab && tab->od->search_results ? on : plain,
                       "find-in-project", "Find in Project");
+    }
+    // From the right edge inwards, so that they read in the same order as at the left.
+    for (usize i = ARRAY_LEN(k_panel_buttons); i-- > 0 && !app->no_project;) {
+        if (!right_side[i]) continue;
+        edge -= px(app, 28);
+        panel_item(app, edge, i, plain, on);
+    }
+    if (right_side[0]) {
+        edge -= px(app, 28);
+        icon_item(app, edge, UI_SIDEBAR, plain, "toggle-sidebar", "Toggle Sidebar");
     }
 
     // The language servers, and what they found in the whole project.
@@ -169,30 +196,33 @@ void status_bar_draw(App *app) {
         x += px(app, 4);
     }
 
-    // Right, from the edge inwards.
-    f32 meter_right = s.x + s.w - px(app, 8), top = s.y + px(app, 2);
-    f32 meter_left = meter_draw(&app->meter, r, app->status_fonts, meter_right, top, app->scale,
-                                FRAME_BUDGET_MS);
-    f32 usage_right = meter_left - px(app, 6);
-    f32 usage_left = usage_draw(&app->usage, r, app->status_fonts, usage_right, top, app->scale);
-    f32 right = usage_left - px(app, 6);
-    f32 tel_left = telemetry_status_item(
-        app, right, top, fontset_metrics(app->status_fonts).line_height + px(app, 6));
-    if (tel_left < right) right = tel_left - px(app, 6);
-    // Both open the performance panel; outlined under the pointer and while it is open.
+    // Right, from the edge inwards: the meters when the settings ask for them.
+    f32 right = edge, top = s.y + px(app, 2);
     f32 pill_h = fontset_metrics(app->status_fonts).line_height + px(app, 6);
-    RectF pills[2] = {{meter_left, top, meter_right - meter_left, pill_h},
-                      {usage_left, top, usage_right - usage_left, pill_h}};
-    for (int i = 0; i < 2; i++) {
-        if (pills[i].w <= 0 || app->status_count >= STATUS_ITEMS) continue;
-        app->status_items[app->status_count++] =
-            (StatusItem){pills[i], "toggle-performance", "CPU, memory and frame times"};
-        bool hot = rect_contains(pills[i], app->assist.mouse_x, app->assist.mouse_y) &&
-                   !app->picker.open && !app->ctx.open;
-        if (hot || app->perf_open)
-            gfx_rect_styled(r, pills[i], color_alpha(g_theme.panel, 0), px(app, 5),
-                            MAX(1, px(app, 1)), g_theme.accent);
+    if (app->settings.status_meters) {
+        f32 meter_right = edge - px(app, 2);
+        f32 meter_left = meter_draw(&app->meter, r, app->status_fonts, meter_right, top, app->scale,
+                                    FRAME_BUDGET_MS);
+        f32 usage_right = meter_left - px(app, 6);
+        f32 usage_left =
+            usage_draw(&app->usage, r, app->status_fonts, usage_right, top, app->scale);
+        right = usage_left - px(app, 6);
+        // Both open the performance panel; outlined under the pointer and while it is open.
+        RectF pills[2] = {{meter_left, top, meter_right - meter_left, pill_h},
+                          {usage_left, top, usage_right - usage_left, pill_h}};
+        for (int i = 0; i < 2; i++) {
+            if (pills[i].w <= 0 || app->status_count >= STATUS_ITEMS) continue;
+            app->status_items[app->status_count++] =
+                (StatusItem){pills[i], "toggle-performance", "CPU, memory and frame times"};
+            bool hot = rect_contains(pills[i], app->assist.mouse_x, app->assist.mouse_y) &&
+                       !app->picker.open && !app->ctx.open;
+            if (hot || app->perf_open)
+                gfx_rect_styled(r, pills[i], color_alpha(g_theme.panel, 0), px(app, UI_RADIUS),
+                                ui_hair(app), g_theme.accent);
+        }
     }
+    f32 tel_left = telemetry_status_item(app, right, top, pill_h);
+    if (tel_left < right) right = tel_left - px(app, 6);
     f32 min_x = x + px(app, 40);
     if (right - px(app, 28) > min_x) {
         right -= px(app, 28);
@@ -286,13 +316,14 @@ void status_bar_draw_tip(App *app) {
     menus_keys(app, of, keys, sizeof keys);
     snprintf(text, sizeof text, "%s%s%s", it->tip, keys[0] ? "  " : "", keys);
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
+    f32 pad = px(app, UI_PAD), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 8);
     f32 x = CLAMP(it->rect.x, px(app, 4), MAX((f32)app->fb_w - w - px(app, 4), px(app, 4)));
     RectF box = {roundf(x), app->status_rect.y - h - px(app, 4), w, h};
     Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(app->renderer, box, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.popup_border);
+    gfx_rect_styled(app->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+                    g_theme.popup_border);
     draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), box.x + pad,
               box.y + px(app, 4) + m.baseline, g_theme.text, box.x, box.x + w);
 }
@@ -414,8 +445,8 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
     // The plot: bars over a faint ground, scaled so the peak fits.
     RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
                   box.h - m.line_height - px(app, 4)};
-    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, 4), MAX(1, px(app, 1)),
-                    g_theme.panel_border);
+    gfx_rect_styled(r, plot, color_alpha(g_theme.background, 0.6f), px(app, UI_RADIUS),
+                    ui_hair(app), g_theme.panel_border);
     f32 full = MAX(c->floor_full, peak * 1.1f);
     if (c->budget > 0) full = MAX(full, c->budget * 1.25f);
     f32 inner_h = plot.h - px(app, 8), base = plot.y + plot.h - px(app, 4);
@@ -443,7 +474,7 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
         f32 y = roundf(base - inner_h * marks[i] / full);
         Color lc =
             i == 2 ? color_alpha(g_theme.warn, 0.8f) : color_alpha(g_theme.panel_border, 0.9f);
-        gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), MAX(1, px(app, 1))}, lc);
+        gfx_rect(r, (RectF){plot.x + px(app, 4), y, plot.w - px(app, 8), ui_hair(app)}, lc);
         char label[48];
         format_value(label, sizeof label, marks[i], c);
         if (i == 2) snprintf(label + strlen(label), sizeof label - strlen(label), " budget");
@@ -505,9 +536,11 @@ static void draw_part_rows(App *app, RectF box, const char *title, const char *n
             draw_text(r, fonts, S("  program"), after, b, g_theme.dim, box.x, box.x + name_w);
         f32 bh = roundf(row_h * 0.45f), by = y + roundf((row_h - bh) * 0.5f);
         Color ground = color_alpha(g_theme.background, 0.6f);
-        gfx_rect_styled(r, (RectF){bar_x, by, bar_w, bh}, ground, px(app, 2), 0, ground);
+        gfx_rect_styled(r, (RectF){bar_x, by, bar_w, bh}, ground, px(app, UI_RADIUS_MARK), 0,
+                        ground);
         f32 fill = MAX(1, roundf(bar_w * CLAMP(row->fill, 0, 1)));
-        gfx_rect_styled(r, (RectF){bar_x, by, fill, bh}, row->color, px(app, 2), 0, row->color);
+        gfx_rect_styled(r, (RectF){bar_x, by, fill, bh}, row->color, px(app, UI_RADIUS_MARK), 0,
+                        row->color);
         f32 vw = text_width(fonts, str_from_cstr(row->value));
         draw_text(r, fonts, str_from_cstr(row->value), box.x + box.w - vw, b, g_theme.dim, box.x,
                   box.x + box.w);
@@ -639,7 +672,7 @@ void perf_draw(App *app) {
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     UsageMeter *u = &app->usage;
-    f32 pad = px(app, 12), chart_h = px(app, 92), gap = px(app, 14);
+    f32 pad = px(app, UI_CARD_PAD), chart_h = px(app, 92), gap = px(app, 14);
     const Chart charts[] = {
         {"Frame time", "ms", u->frame_ms, u->frame_max_ms, FRAME_BUDGET_MS * 0.5f, FRAME_BUDGET_MS,
          g_theme.good, 2},
@@ -659,9 +692,10 @@ void perf_draw(App *app) {
     Color fill = g_theme.panel;
     fill.a = 1;
     Color shadow = color_alpha(color_rgb(0), 0.25f);
-    gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow, px(app, 8), 0,
-                    shadow);
-    gfx_rect_styled(r, app->perf_rect, fill, px(app, 8), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow,
+                    px(app, UI_RADIUS_CARD), 0, shadow);
+    gfx_rect_styled(r, app->perf_rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+                    g_theme.panel_border);
     f32 cy = y + pad;
     draw_text(r, app->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x, x + w);
     char note[96];

@@ -34,10 +34,6 @@ struct ContainerDetail {
     f64 max_scroll;
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static Containers *cs(App *app) {
     return app->containers;
 }
@@ -350,24 +346,18 @@ static void build_rows(App *app, Arena *a, Rows *rows, const DockerEntry *e, Con
 
 static f32 button(App *app, RectF *out, f32 right, f32 y, f32 h, const char *label, bool enabled,
                   bool danger) {
-    FontSet *fs = app->ui_fonts;
     Str s = str_from_cstr(label);
-    f32 w = ceilf(text_width(fs, s)) + px(app, 16);
+    f32 w = ui_button_width(app, s, 0);
     *out = (RectF){right - w, y, w, h};
-    bool hot = enabled && rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(app->renderer, *out, hot ? g_theme.line_highlight : g_theme.panel, px(app, 5),
-                    MAX(1, px(app, 1)), danger && enabled ? g_theme.bad : g_theme.panel_border);
-    FontMetrics m = fontset_metrics(fs);
-    draw_text(app->renderer, fs, s, out->x + px(app, 8),
-              y + roundf((h - m.line_height) * 0.5f) + m.baseline,
-              enabled ? g_theme.text : g_theme.dim, out->x, out->x + out->w);
-    return out->x - px(app, 6);
+    ui_button(app, *out, s, danger ? UI_BUTTON_DANGER : UI_BUTTON_OUTLINE,
+              enabled ? 0 : UI_DISABLED);
+    return out->x - px(app, UI_GAP);
 }
 
 static void sparkline(App *app, RectF box, const f32 *ring, const DockerEntry *e, f32 max,
                       Color color) {
     Renderer *r = app->renderer;
-    gfx_rect_styled(r, box, color_alpha(color, 0.06f), px(app, 4), MAX(1, px(app, 1)),
+    gfx_rect_styled(r, box, color_alpha(color, 0.06f), px(app, UI_RADIUS), ui_hair(app),
                     color_alpha(color, 0.3f));
     u32 n = e->ring_count;
     if (!n || max <= 0) return;
@@ -439,7 +429,7 @@ void detail_draw(App *app, Tab *t, RectF area, bool focused) {
     gfx_rect(r, area, g_theme.background);
     if (!d) return;
     DockerEntry *e = entry_of(app, d);
-    f32 pad = px(app, 12), lh = m.line_height;
+    f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height;
     if (!e) {
         char text[256];
         snprintf(text, sizeof text,
@@ -541,7 +531,7 @@ void detail_draw(App *app, Tab *t, RectF area, bool focused) {
         d->buttons[BTN_COPY] = (RectF){0};
     }
     y += h;
-    gfx_rect(r, (RectF){area.x, y, area.w, MAX(1, px(app, 1))}, g_theme.gutter_line);
+    gfx_rect(r, (RectF){area.x, y, area.w, ui_hair(app)}, g_theme.gutter_line);
     y += px(app, 6);
     d->body = (RectF){area.x, y, area.w, area.y + area.h - y};
     gfx_clip(r, &d->body);

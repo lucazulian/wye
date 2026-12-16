@@ -1,0 +1,15 @@
+# Cmd+Enter with the replacement out of sight shows its row and replaces nothing; with the
+# row in view it replaces, and so does the Replace All button.
+project basic
+open a.txt
+---
+action find-in-project
+text line
+key enter
+key cmd-enter
+expect search.rows find replace
+expect-match status ^type the replacement
+text row
+click search-row replace-all
+expect-match status ^replaced 4 matches in 2 files
+quit

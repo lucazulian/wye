@@ -1953,10 +1953,6 @@ void act_lsp(App *app, int what, int b) {
 
 // --- drawing ----------------------------------------------------------------------
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 // Where a buffer offset is on screen: its left edge and the top of its row.
 static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
     DisplayPoint p = dmap_offset_to_point(editor_display(t->ed), offset, BIAS_RIGHT);
@@ -1968,7 +1964,8 @@ static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
 static void draw_box(App *app, RectF r) {
     Color fill = g_theme.popup;
     fill.a = 1; // the panel color lets a little of what is behind show through
-    gfx_rect_styled(app->renderer, r, fill, px(app, 5), MAX(1, px(app, 1)), g_theme.popup_border);
+    gfx_rect_styled(app->renderer, r, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+                    g_theme.popup_border);
 }
 
 typedef struct TextLine {
@@ -2206,7 +2203,7 @@ static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
 // documentation laid out.
 static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
     Rich r = {.arena = arena_new(0),
               .cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10),
               .max_lines = RICH_LINES};
@@ -2236,7 +2233,7 @@ static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
         f32 at = (f32)(p->scroll / p->max_scroll) * (track - bar);
         gfx_rect_styled(app->renderer,
                         (RectF){box.x + w - px(app, 6), box.y + px(app, 4) + at, px(app, 3), bar},
-                        g_theme.scrollbar, px(app, 1.5f), 0, g_theme.scrollbar);
+                        g_theme.scrollbar, px(app, UI_RADIUS_MARK), 0, g_theme.scrollbar);
     }
     rich_free(&r);
 }
@@ -2250,7 +2247,7 @@ static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
         return;
     }
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 8), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
     TextLine lines[POPUP_ROWS];
     u32 cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10);
     u32 n = wrap_lines(str_from_cstr(p->text), cols, lines, POPUP_ROWS);
@@ -2288,7 +2285,7 @@ static void draw_menu(App *app) {
     u32 shown = MIN((u32)c->shown.len, MENU_ROWS);
     if (c->selected < c->first_visible) c->first_visible = c->selected;
     if (c->selected >= c->first_visible + MENU_ROWS) c->first_visible = c->selected + 1 - MENU_ROWS;
-    f32 pad = px(app, 8), rh = m.line_height + px(app, 2);
+    f32 pad = px(app, UI_PAD), rh = m.line_height + px(app, 2);
     f32 w = px(app, 440), h = (f32)shown * rh + px(app, 6);
     f32 right = app->panes_rect.x + app->panes_rect.w;
     x = MAX(MIN(x - pad, right - w), app->panes_rect.x);
@@ -2306,7 +2303,7 @@ static void draw_menu(App *app) {
         f32 ry = c->list.y + (f32)i * rh, base = ry + px(app, 1) + m.baseline;
         if (idx == c->selected)
             gfx_rect_styled(app->renderer, (RectF){x + px(app, 3), ry, w - px(app, 6), rh},
-                            g_theme.selection, px(app, 3), 0, g_theme.selection);
+                            g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
         draw_text(app->renderer, app->fonts, str_from_cstr(kind_name(it->kind)), x + pad, base,
                   g_theme.inlay, x, x + w);
         // The type goes to the right, cut to leave room for the name.

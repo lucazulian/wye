@@ -120,6 +120,55 @@ TEST(threads_round_trip) {
     arena_free(arena);
 }
 
+// When each note was said outlives the run; a file from before says nothing of it, and a
+// time that cannot be one is taken as unknown.
+TEST(threads_keep_when_notes_were_said) {
+    Arena *arena = arena_new(0);
+    ThreadRecord r, back;
+    sample(&r);
+    static const i64 at[] = {1765900000000, 1765900001000, 1765900004000, 0};
+    static const i64 until[] = {1765900000000, 1765900003500, 1765900009000, 0};
+    for (usize i = 0; i < 4; i++) {
+        r.transcript.notes.items[i].at = at[i];
+        r.transcript.notes.items[i].until = until[i];
+    }
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    Str why;
+    CHECK(thread_decode((Str){(const char *)json.items, json.len}, &back, arena, &why));
+    CHECK_EQ(back.transcript.notes.len, 4);
+    for (usize i = 0; i < back.transcript.notes.len && i < 4; i++) {
+        CHECK_EQ(back.transcript.notes.items[i].at, at[i]);
+        CHECK_EQ(back.transcript.notes.items[i].until, until[i]);
+    }
+    thread_record_free(&back);
+    static const char *const files[] = {
+        "{\"version\":1,\"id\":\"a\",\"notes\":[{\"kind\":\"user\",\"text\":\"hi\"}]}",
+        "{\"version\":1,\"id\":\"a\",\"notes\":[{\"kind\":\"user\",\"text\":\"hi\","
+        "\"at\":-5,\"until\":-9}]}",
+        "{\"version\":1,\"id\":\"a\",\"notes\":[{\"kind\":\"user\",\"text\":\"hi\","
+        "\"at\":\"noon\"}]}",
+    };
+    for (usize i = 0; i < ARRAY_LEN(files); i++) {
+        CHECK(thread_decode(str_from_cstr(files[i]), &back, arena, &why));
+        CHECK_EQ(back.transcript.notes.len, 1);
+        if (back.transcript.notes.len == 1) {
+            CHECK_EQ(back.transcript.notes.items[0].at, 0);
+            CHECK_EQ(back.transcript.notes.items[0].until, 0);
+        }
+        thread_record_free(&back);
+    }
+    // A last change before the note began is taken as the beginning.
+    CHECK(thread_decode(S("{\"version\":1,\"id\":\"a\",\"notes\":[{\"kind\":\"user\","
+                          "\"text\":\"hi\",\"at\":5000,\"until\":10}]}"),
+                        &back, arena, &why));
+    if (back.transcript.notes.len == 1) CHECK_EQ(back.transcript.notes.items[0].until, 5000);
+    thread_record_free(&back);
+    array_free(&json);
+    thread_record_free(&r);
+    arena_free(arena);
+}
+
 TEST(threads_interrupted_calls_are_answered) {
     Arena *arena = arena_new(0);
     ThreadRecord r;

@@ -7,10 +7,6 @@
 
 #include <math.h>
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 bool zen_tab_bar_shown(const App *app) {
     return app->settings.show_tab_bar && !(app->zen.on && app->settings.zen.hide_tab_bar);
 }

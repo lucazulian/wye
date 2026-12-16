@@ -64,10 +64,6 @@ struct Predict {
 
 enum { ASK_NOTHING, ASK_TURN_ON, ASK_DELETE, ASK_SWEEP };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static void wake_window(void *user) {
     window_wake(((App *)user)->window);
 }
@@ -551,14 +547,14 @@ static void draw_edge_hint(App *app, Tab *t, int side) {
     menus_keys(app, "prediction-accept", keys, sizeof keys);
     snprintf(text, sizeof text, "%s  %s", side < 0 ? "Edit above" : "Edit below",
              keys[0] ? keys : "Tab");
-    f32 pad = px(app, 8), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
+    f32 pad = px(app, UI_PAD), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 6);
     f32 x = v->area.x + v->area.w - w - px(app, 16);
     f32 y =
         side < 0 ? v->area.y + v->sticky_h + px(app, 6) : v->area.y + v->area.h - h - px(app, 6);
     Color fill = g_theme.panel;
     fill.a = 1;
-    gfx_rect_styled(app->renderer, (RectF){x, y, w, h}, fill, px(app, 5), MAX(1, px(app, 1)),
+    gfx_rect_styled(app->renderer, (RectF){x, y, w, h}, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.accent);
     draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), x + pad,
               y + px(app, 3) + m.baseline, g_theme.text, x, x + w);
@@ -647,7 +643,7 @@ void predict_draw(App *app, Tab *t) {
         width = MAX(width, w);
         at = end + 1;
     }
-    f32 pad = px(app, 8), w = ceilf(width) + 2 * pad, h = (f32)count * v->line_h + px(app, 6);
+    f32 pad = px(app, UI_PAD), w = ceilf(width) + 2 * pad, h = (f32)count * v->line_h + px(app, 6);
     f32 right = v->area.x + v->area.w - px(app, 14);
     f32 x = v->text_x + (f32)(widest + 3) * v->cell_w - sx, y = top - px(app, 3);
     if (x + w > right) {
@@ -658,7 +654,7 @@ void predict_draw(App *app, Tab *t) {
     }
     Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, fill, px(app, 5), MAX(1, px(app, 1)),
+    gfx_rect_styled(r, (RectF){x, y, w, h}, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
     for (u32 i = 0; i < count; i++) {
         f32 ly = y + px(app, 3) + (f32)i * v->line_h, lx = x + pad;

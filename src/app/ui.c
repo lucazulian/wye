@@ -291,8 +291,6 @@ f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 
     f32 w = cw + mw + 2 * graph_w + 6 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, roundf(5 * scale), MAX(1, roundf(scale)),
-                    g_theme.panel_border);
     f32 baseline = y + pad * 0.5f + fm.baseline, base = y + h - pad, gh = h - 2 * pad;
     // CPU on a scale of one core, or of the highest sample when more were busy.
     f32 cpu_full = 100, mem_full = 1;
@@ -327,8 +325,6 @@ f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 
     f32 w = graph_w + label_w + 3 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, roundf(5 * scale), MAX(1, roundf(scale)),
-                    g_theme.panel_border);
     Color label_color = m->shown_work_ms <= budget_ms ? g_theme.good : g_theme.bad;
     draw_text(r, fonts, (Str){label, (usize)n}, x + pad, y + pad * 0.5f + fm.baseline, label_color,
               x, x + w);

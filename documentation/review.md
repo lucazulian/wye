@@ -154,8 +154,9 @@ Each change of a file has a header row above its lines:
 - **Revert**, when the review is of the working tree: the first click asks ("Click again to
   revert", for four seconds), the second puts the lines back as they were on the old side. It
   is an edit of the file, not saved, which undo takes back;
-- **Mark as reviewed**, a checkbox. `review-toggle-change-reviewed` does the same for the change
-  the cursor is in.
+- **Mark as reviewed**, a checkbox, when the file has two changes or more.
+  `review-toggle-change-reviewed` does the same for the change the cursor is in. A file with
+  one change has the box of its card alone, which marks the file and so the change.
 
 A change is known by its lines: when they are edited it is not reviewed any more, and the same
 change is read wherever it shows, among all the changes or in one commit.

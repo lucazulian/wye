@@ -124,6 +124,14 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
             json_write_str(&w, buf_str(&n->detail));
         }
         if (n->id[0]) put_field(&w, "id", n->id);
+        if (n->at) {
+            json_key(&w, "at");
+            json_write_int(&w, n->at);
+        }
+        if (n->until && n->until != n->at) {
+            json_key(&w, "until");
+            json_write_int(&w, n->until);
+        }
         json_end_object(&w);
     }
     json_end_array(&w);
@@ -259,6 +267,9 @@ static void read_notes(Reader *rd, const JsonValue *notes, Transcript *t) {
         n->status = status == NOTE_RUNNING ? NOTE_FAILED : (NoteStatus)status;
         array_append(&n->detail, (const u8 *)detail.ptr, detail.len);
         memcpy(n->id, id, sizeof id);
+        // When it was said, if the file says: a time that cannot be one is taken as unknown.
+        n->at = MAX(number(o, "at"), 0);
+        n->until = MAX(number(o, "until"), n->at);
     }
 }
 

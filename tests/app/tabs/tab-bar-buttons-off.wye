@@ -1,0 +1,8 @@
+# Both groups of buttons can be taken away, each by its own setting.
+project basic
+settings { "tab_bar": { "show_nav_history_buttons": false, "show_tab_bar_buttons": false } }
+open a.txt
+---
+expect-hidden tab-button go-back
+expect-hidden tab-button new-file
+quit

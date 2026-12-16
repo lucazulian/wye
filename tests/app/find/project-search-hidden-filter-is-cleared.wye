@@ -1,0 +1,14 @@
+# Putting the files row away takes its filter with it: nothing narrows the search unseen.
+project basic
+open a.txt
+---
+action find-in-project
+text line
+click search-row filters
+text sub
+key enter
+expect search.count 0 matches, 0 files
+click search-row filters
+expect search.rows find
+expect search.count 4 matches, 2 files
+quit

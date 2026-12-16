@@ -44,8 +44,8 @@ follows as you type: footnotes numbered and gathered at the end, formulas in LaT
 with the characters Unicode has for them, and flowcharts written in Mermaid, drawn.
 
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
-threads and of the agent followed of the scripted model (`make screenshots` takes them again
-on macOS).
+threads and of the agent followed of the scripted model; the first three are of a copy of
+Wye's own sources (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
 
@@ -205,7 +205,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: the pictures of the review, of agent threads, of an agent followed and of the Markdown preview at the top, taken again
+make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review and the agent
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project

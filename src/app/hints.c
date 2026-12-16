@@ -7,10 +7,6 @@
 #include <stdio.h>
 #include <string.h>
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 void app_hint(App *app, RectF rect, const char *action) {
     if (!app->hints.on || !action || rect.w <= 0 || app->hints.count >= HINT_SPOTS) return;
     HintSpot *s = &app->hints.spots[app->hints.count++];
@@ -63,7 +59,7 @@ static RectF badge(App *app, RectF r, const char *keys, const RectF *drawn, u32 
     f32 pad = px(app, 4);
     f32 w = ceilf(text_width(fonts, str_from_cstr(keys))) + 2 * pad, h = m.line_height + px(app, 2);
     RectF box = place(app, r, w, h, drawn, count);
-    gfx_rect_styled(app->renderer, box, g_theme.warn, px(app, 4), 0, g_theme.warn);
+    gfx_rect_styled(app->renderer, box, g_theme.warn, px(app, UI_RADIUS), 0, g_theme.warn);
     draw_text_styled(app->renderer, fonts, str_from_cstr(keys), box.x + pad,
                      box.y + px(app, 1) + m.baseline, g_theme.background, box.x, box.x + w,
                      FONT_BOLD);

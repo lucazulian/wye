@@ -8,6 +8,7 @@
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 #define MAX_RETRIES 3
 
@@ -65,6 +66,7 @@ struct AiAgent {
 
 Note *transcript_add(Transcript *t, NoteKind kind, Str text) {
     Note n = {.kind = kind};
+    n.at = n.until = os_wall_ms();
     array_append(&n.text, (const u8 *)text.ptr, text.len);
     array_push(&t->notes, n);
     t->revision++;
@@ -117,7 +119,81 @@ void transcript_append(Transcript *t, NoteKind kind, Str text) {
         return;
     }
     array_append(&array_last(&t->notes).text, (const u8 *)text.ptr, text.len);
+    note_touch(&array_last(&t->notes));
     t->revision++;
+}
+
+void note_touch(Note *n) {
+    n->until = MAX(os_wall_ms(), n->at);
+}
+
+bool transcript_turn(const Transcript *t, usize user, i64 *start, i64 *end) {
+    if (user >= t->notes.len || t->notes.items[user].kind != NOTE_USER) return false;
+    *start = t->notes.items[user].at;
+    *end = 0;
+    for (usize i = user + 1; i < t->notes.len && t->notes.items[i].kind != NOTE_USER; i++) {
+        const Note *n = &t->notes.items[i];
+        if (!note_is_change(n)) *end = MAX(*end, MAX(n->at, n->until));
+    }
+    return *start > 0 && *end > 0;
+}
+
+void transcript_take_times(Transcript *to, const Transcript *kept) {
+    for (usize i = 0; i < to->notes.len; i++) {
+        Note *n = &to->notes.items[i];
+        const Note *k = i < kept->notes.len ? &kept->notes.items[i] : NULL;
+        bool same = k && k->kind == n->kind && k->text.len == n->text.len &&
+                    !memcmp(k->text.items, n->text.items, n->text.len);
+        n->at = same ? k->at : 0;
+        n->until = same ? k->until : 0;
+    }
+    to->revision++;
+}
+
+// Days since 1 March of year 0 of a date of the Gregorian calendar.
+static i64 day_number(i32 year, i32 month, i32 day) {
+    if (month < 3) {
+        year--;
+        month += 12;
+    }
+    return 365 * (i64)year + year / 4 - year / 100 + year / 400 + (153 * (month - 3) + 2) / 5 + day;
+}
+
+void when_day(const struct tm *day, const struct tm *today, char *out, usize cap) {
+    static const char *const weekdays[] = {"Sunday",   "Monday", "Tuesday", "Wednesday",
+                                           "Thursday", "Friday", "Saturday"};
+    static const char *const months[] = {"January",   "February", "March",    "April",
+                                         "May",       "June",     "July",     "August",
+                                         "September", "October",  "November", "December"};
+    i64 d = day_number(day->tm_year + 1900, day->tm_mon + 1, day->tm_mday);
+    i64 now = day_number(today->tm_year + 1900, today->tm_mon + 1, today->tm_mday);
+    const char *weekday = weekdays[CLAMP(day->tm_wday, 0, 6)];
+    const char *month = months[CLAMP(day->tm_mon, 0, 11)];
+    if (d == now)
+        snprintf(out, cap, "Today");
+    else if (d + 1 == now)
+        snprintf(out, cap, "Yesterday");
+    else if (day->tm_year == today->tm_year)
+        snprintf(out, cap, "%s %d %s", weekday, day->tm_mday, month);
+    else
+        snprintf(out, cap, "%s %d %s %d", weekday, day->tm_mday, month, day->tm_year + 1900);
+}
+
+void when_length(i64 ms, char *out, usize cap) {
+    ms = MAX(ms, 0);
+    i64 s = ms / 1000, min = s / 60, h = min / 60;
+    if (ms < 10000)
+        snprintf(out, cap, "%lld.%lld s", (long long)s, (long long)(ms % 1000 / 100));
+    else if (s < 60)
+        snprintf(out, cap, "%lld s", (long long)s);
+    else if (min < 60)
+        snprintf(out, cap, "%lld min", (long long)min);
+    else if (h < 24 && min % 60)
+        snprintf(out, cap, "%lld h %lld min", (long long)h, (long long)(min % 60));
+    else if (h < 24)
+        snprintf(out, cap, "%lld h", (long long)h);
+    else
+        snprintf(out, cap, "%lld day%s", (long long)(h / 24), h / 24 == 1 ? "" : "s");
 }
 
 usize transcript_memory(const Transcript *t) {
@@ -828,6 +904,7 @@ static void command_detail(AiAgent *a, Pending *p) {
                 shown.len && shown.ptr[shown.len - 1] == '\n' ? "" : "\n", fence);
     array_clear(&note->detail);
     array_append(&note->detail, (const u8 *)detail.ptr, detail.len);
+    note_touch(note);
     a->transcript.revision++;
     scratch_end(scratch);
 }
@@ -904,6 +981,7 @@ static void tools_step(AiAgent *a) {
             NoteStatus status = p->is_error ? NOTE_FAILED : NOTE_DONE;
             if (note && note->status != status) {
                 note->status = status;
+                note_touch(note);
                 a->transcript.revision++;
             }
         }
@@ -947,8 +1025,10 @@ void ai_agent_stop(AiAgent *a) {
     if (a->phase == TOOLS) {
         // The calls were asked for: they get an answer, if only this one.
         for (usize i = 0; i < a->transcript.notes.len; i++)
-            if (a->transcript.notes.items[i].status == NOTE_RUNNING)
+            if (a->transcript.notes.items[i].status == NOTE_RUNNING) {
                 a->transcript.notes.items[i].status = NOTE_FAILED;
+                note_touch(&a->transcript.notes.items[i]);
+            }
         answer_all(a, &array_last(&a->conversation.messages), "Stopped by the person.");
         pending_clear(a);
     }

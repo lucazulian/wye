@@ -11,10 +11,6 @@
 
 #define CRUMB_SYMBOLS 8
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static f32 row_height(const App *app) {
     return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
 }
@@ -79,7 +75,7 @@ void outline_panel_draw(App *app, RectF area) {
     struct OutlinePanel *p = &app->outline_panel;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10), rh = row_height(app);
+    f32 pad = px(app, UI_PANEL_PAD), rh = row_height(app);
     bool focused = app->focus == FOCUS_OUTLINE;
     Tab *tab = panel_tab(app);
     const Outline *o = panel_rows(app, tab);
@@ -92,8 +88,7 @@ void outline_panel_draw(App *app, RectF area) {
     else
         draw_text(r, app->ui_fonts, focused ? S("Type to filter") : S("Symbols"), area.x + pad,
                   baseline, g_theme.dim, area.x, area.x + area.w);
-    gfx_rect(r, (RectF){area.x, field.y + rh - 1, area.w, MAX(1, px(app, 1))},
-             g_theme.panel_border);
+    gfx_rect(r, (RectF){area.x, field.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     RectF list = {area.x, area.y + rh, area.w, MAX(area.h - rh, 0)};
     p->list = list;
     p->row_h = rh;
@@ -245,8 +240,7 @@ void crumbs_draw(App *app, Pane *p) {
     // In the text's font: a path and the names of symbols read as code.
     FontMetrics m = fontset_metrics(app->fonts);
     gfx_rect(r, p->crumbs, g_theme.background);
-    gfx_rect(r,
-             (RectF){p->crumbs.x, p->crumbs.y + p->crumbs.h - 1, p->crumbs.w, MAX(1, px(app, 1))},
+    gfx_rect(r, (RectF){p->crumbs.x, p->crumbs.y + p->crumbs.h - 1, p->crumbs.w, ui_hair(app)},
              g_theme.gutter_line);
     f32 baseline = p->crumbs.y + roundf((p->crumbs.h - m.line_height) * 0.5f) + m.baseline;
     f32 x = p->crumbs.x + px(app, 10), gap = px(app, 6);

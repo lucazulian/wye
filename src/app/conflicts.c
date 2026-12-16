@@ -161,8 +161,8 @@ void conflict_draw_band(EditorView *view, Renderer *r, FontSet *fonts, u32 index
         RectF pill = {x - pad, by, w + 2 * pad, bh};
         bool hot = rect_contains(pill, view->pointer_x, view->pointer_y);
         Color tint = act_color(acts[i]);
-        gfx_rect_styled(r, pill, color_alpha(tint, hot ? 0.38f : 0.16f), roundf(4 * scale), one,
-                        color_alpha(tint, hot ? 0.9f : 0.5f));
+        gfx_rect_styled(r, pill, color_alpha(tint, hot ? 0.38f : 0.16f), roundf(UI_RADIUS * scale),
+                        one, color_alpha(tint, hot ? 0.9f : 0.5f));
         draw_text(r, fonts, labels[i], x, y + m.baseline, g_theme.text, area.x, right);
         add_button(view, (RectF){pill.x, y, pill.w, lh}, index, acts[i]);
         x += w + pad + gap + pad;

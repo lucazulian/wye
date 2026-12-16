@@ -552,6 +552,7 @@ static void dispatch_event(App *app, const Event *ev) {
         if (review_mouse_down(app, t, ev)) break;
         if (merge_mouse_down(app, t, ev)) break;
         if (compare_mouse_down(app, t, ev)) break;
+        if (ev->button == 1 && multi_header_click(app, t, ev->x, ev->y)) break;
         if (git_peek_click(app, t, ev->x, ev->y)) break;
         if (git_blame_click(app, t, ev->x, ev->y)) break;
 #ifdef __APPLE__
@@ -917,6 +918,7 @@ static const char *app_pending(App *app, bool animating) {
     if (animating) return "an animation";
     if (!pool_idle(app->pool)) return "work on the thread pool";
     if (large_loading(app)) return "a file loading";
+    if (app->pfind.running) return "a search of the project";
     if (app->scanning || app->rescan_wanted) return "a scan of the project";
     if (atomic_load(&app->fs_changed) || atomic_load(&app->git_changed)) return "a change on disk";
     if (app->pending_project) return "a project to open";

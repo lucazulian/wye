@@ -49,10 +49,6 @@ typedef struct Stats {
     i32 hover, pressed; // into targets; -1 for none
 } Stats;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static char *own(Str s);
 static char *own_c(const char *s) {
     return own(str_from_cstr(s));
@@ -436,16 +432,10 @@ static void heading(Draw *d, const char *title, Str note) {
 // A pill-shaped button at the right of the title row; returns its left edge.
 static f32 button(Draw *d, Str label, bool on, f32 right, f32 top, StatsHit kind) {
     App *app = d->app;
-    f32 pad = px(app, 10), h = d->m.line_height + px(app, 8);
-    f32 w = text_width(d->ui, label) + 2 * pad;
-    RectF r = {right - w, top, w, h};
+    f32 w = ui_button_width(app, label, 0);
+    RectF r = {right - w, top, w, d->m.line_height + px(app, 8)};
     i32 t = add_target(d, r, kind, 0);
-    Color fill = on              ? color_alpha(g_theme.accent, 0.18f)
-                 : hovered(d, t) ? color_alpha(g_theme.text, 0.08f)
-                                 : (Color){0};
-    gfx_rect_styled(d->r, r, fill, h * 0.5f, px(app, 1),
-                    on ? color_alpha(g_theme.accent, 0.7f) : g_theme.panel_border);
-    text_at(d, label, r.x + pad, top + px(app, 4), on ? g_theme.text : g_theme.dim);
+    ui_button(app, r, label, UI_BUTTON_OUTLINE, (on ? UI_ON : 0) | (hovered(d, t) ? UI_HOT : 0));
     return r.x;
 }
 
@@ -533,7 +523,7 @@ static void draw_tiles(Draw *d, const Tile *tiles, u32 count) {
     App *app = d->app;
     FontSet *big = big_font(app, FONT_NUMBER);
     FontMetrics bm = fontset_metrics(big);
-    f32 gap = px(app, 12), pad = px(app, 14);
+    f32 gap = px(app, 12), pad = px(app, UI_CARD_PAD);
     u32 across = d->w >= px(app, 560) ? count : 2;
     f32 w = (d->w - gap * (f32)(across - 1)) / (f32)across;
     f32 h = pad * 2 + d->m.line_height * 2 + bm.line_height + px(app, 2);
@@ -541,7 +531,8 @@ static void draw_tiles(Draw *d, const Tile *tiles, u32 count) {
         f32 x = d->x + (f32)(i % across) * (w + gap);
         f32 y = d->y + (f32)(i / across) * (h + gap);
         RectF r = {x, y, w, h};
-        gfx_rect_styled(d->r, r, g_theme.panel, px(app, 8), px(app, 1), g_theme.panel_border);
+        gfx_rect_styled(d->r, r, g_theme.panel, px(app, UI_RADIUS_CARD), px(app, 1),
+                        g_theme.panel_border);
         f32 room = w - 2 * pad;
         text_at(d, text_fit(d->arena, d->ui, str_from_cstr(tiles[i].caption), room), x + pad,
                 y + pad, g_theme.dim);
@@ -611,12 +602,12 @@ static void draw_languages(Draw *d) {
         f32 bx = d->x + name_w, bw = d->w - name_w - numbers_w - px(app, 16);
         if (bw > px(app, 40)) {
             RectF track = {bx, mid - px(app, 3), bw, px(app, 6)};
-            gfx_rect_styled(d->r, track, color_alpha(g_theme.text, 0.05f), px(app, 3), 0,
-                            (Color){0});
+            gfx_rect_styled(d->r, track, color_alpha(g_theme.text, 0.05f), px(app, UI_RADIUS_MARK),
+                            0, (Color){0});
             RectF fill = track;
             fill.w = MAX(bw * (f32)((f64)l->lines.code / (f64)top), l->lines.code ? px(app, 3) : 0);
-            gfx_rect_styled(d->r, fill, color_alpha(language_color(i), 0.85f), px(app, 3), 0,
-                            (Color){0});
+            gfx_rect_styled(d->r, fill, color_alpha(language_color(i), 0.85f),
+                            px(app, UI_RADIUS_MARK), 0, (Color){0});
         }
         f32 right = d->x + d->w;
         Str files = str_fmt(d->arena, "%u file%s", l->files, l->files == 1 ? "" : "s");
@@ -662,8 +653,8 @@ static void draw_composition(Draw *d) {
     for (u32 i = 0; i < 3; i++) {
         f32 dot = px(app, 9);
         f32 mid = d->y + d->m.line_height * 0.5f;
-        gfx_rect_styled(d->r, (RectF){x, mid - dot * 0.5f, dot, dot}, colors[i], px(app, 2), 0,
-                        (Color){0});
+        gfx_rect_styled(d->r, (RectF){x, mid - dot * 0.5f, dot, dot}, colors[i],
+                        px(app, UI_RADIUS_MARK), 0, (Color){0});
         x += dot + px(app, 8);
         x = bold_at(d, str_from_cstr(names[i]), x, d->y, g_theme.text) + px(app, 8);
         x = text_at(d,
@@ -683,7 +674,7 @@ static void list_row(Draw *d, f32 x, f32 w, f32 y, Str name, Str dim, Str number
     f32 row = d->m.line_height + px(app, 14);
     if (hovered(d, target))
         gfx_rect_styled(d->r, (RectF){x - px(app, 8), y, w + px(app, 16), row},
-                        color_alpha(g_theme.text, 0.06f), px(app, 5), 0, (Color){0});
+                        color_alpha(g_theme.text, 0.06f), px(app, UI_RADIUS), 0, (Color){0});
     f32 top = y + px(app, 4);
     f32 nw = text_width(d->ui, number);
     f32 room = w - nw - px(app, 16);
@@ -694,9 +685,10 @@ static void list_row(Draw *d, f32 x, f32 w, f32 y, Str name, Str dim, Str number
                 after + px(app, 8), top, g_theme.dim);
     text_at(d, number, x + w - nw, top, g_theme.dim);
     RectF track = {x, top + d->m.line_height + px(app, 2), w, px(app, 3)};
-    gfx_rect_styled(d->r, track, color_alpha(g_theme.text, 0.05f), px(app, 1.5f), 0, (Color){0});
+    gfx_rect_styled(d->r, track, color_alpha(g_theme.text, 0.05f), px(app, UI_RADIUS_MARK), 0,
+                    (Color){0});
     track.w = MAX(w * CLAMP(share, 0, 1), share > 0 ? px(app, 3) : 0);
-    gfx_rect_styled(d->r, track, bar, px(app, 1.5f), 0, (Color){0});
+    gfx_rect_styled(d->r, track, bar, px(app, UI_RADIUS_MARK), 0, (Color){0});
 }
 
 static f32 draw_folders(Draw *d, f32 x, f32 w, f32 y0) {

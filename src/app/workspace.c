@@ -4193,6 +4193,8 @@ static const Action k_actions[] = {
     {"project-find-toggle-word", act_project_find, PFIND_TOGGLE, FIND_WORD},
     {"project-find-toggle-regex", act_project_find, PFIND_TOGGLE, FIND_REGEX},
     {"replace-in-results", act_project_find, PFIND_REPLACE, 0},
+    {"project-find-toggle-replace", act_project_find, PFIND_SHOW, 1},
+    {"project-find-toggle-filters", act_project_find, PFIND_SHOW, 2},
     {"open-excerpt", act_multi, MULTI_OPEN, 0},
     {"expand-excerpt", act_multi, MULTI_EXPAND, 0},
     {"go-to-project-symbol", act_lsp, LSP_PROJECT_SYMBOLS, 0},

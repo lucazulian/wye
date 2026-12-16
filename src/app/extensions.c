@@ -52,10 +52,6 @@ struct Extensions {
 #define MAX_INDEX_BYTES MB(4)
 #define MAX_ARCHIVE_BYTES MB(64)
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static char *extensions_dir(Arena *arena) {
     return str_cstr(arena, str_fmt(arena, "%.*s/extensions", STR_ARG(config_dir(arena))));
 }
@@ -922,7 +918,7 @@ static u32 draw_wrapped(App *app, Str text, f32 x, f32 y, f32 w, u32 max_lines, 
 static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
     FontMetrics m = fontset_metrics(app->ui_fonts);
     Renderer *r = app->renderer;
-    f32 pad = px(app, 10), x = at.x + pad, w = at.w - 2 * pad, y = at.y + px(app, 5);
+    f32 pad = px(app, UI_PANEL_PAD), x = at.x + pad, w = at.w - 2 * pad, y = at.y + px(app, 5);
     ArenaMark scratch = scratch_begin(NULL);
     const Extension *ext = it->ext;
     if (draw) {
@@ -995,7 +991,7 @@ void ext_panel_draw(App *app, RectF area) {
     struct Extensions *x = app->ext;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10);
+    f32 pad = px(app, UI_PANEL_PAD);
     x->list = area;
     if (!x->items.len) {
         f32 y = area.y + px(app, 4);
@@ -1030,7 +1026,7 @@ void ext_panel_draw(App *app, RectF area) {
                 gfx_rect(r, it->rect, g_theme.selection);
             item_block(app, it, it->rect, true);
             if (i + 1 < x->items.len)
-                gfx_rect(r, (RectF){area.x + pad, y + h - 1, area.w - 2 * pad, MAX(1, px(app, 1))},
+                gfx_rect(r, (RectF){area.x + pad, y + h - 1, area.w - 2 * pad, ui_hair(app)},
                          g_theme.panel_border);
         }
         y += h;

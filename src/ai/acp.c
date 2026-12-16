@@ -1130,6 +1130,7 @@ static void terminal_show(AcpAgent *a, AcpTerminal *t) {
     Str detail = fenced(scratch.arena, str_sub(text, start, text.len), S(""));
     array_clear(&n->detail);
     array_append(&n->detail, (const u8 *)detail.ptr, detail.len);
+    note_touch(n);
     a->transcript.revision++;
     scratch_end(scratch);
 }
@@ -1171,6 +1172,7 @@ static void show_plan(AcpAgent *a, const JsonValue *entries) {
     if (n && n->kind == NOTE_INFO) {
         array_clear(&n->text);
         array_append(&n->text, (const u8 *)text.ptr, text.len);
+        note_touch(n);
         a->transcript.revision++;
     } else {
         transcript_add(&a->transcript, NOTE_INFO, text);
@@ -1554,6 +1556,7 @@ static void on_update(AcpAgent *a, const JsonValue *params) {
         }
         if (str_eq(status, S("completed"))) n->status = NOTE_DONE;
         if (str_eq(status, S("failed"))) n->status = NOTE_FAILED;
+        note_touch(n);
         if (n->status != NOTE_FAILED) visit_locations(a, json_get(u, "locations"));
         // A terminal of Wye's in it: its output is shown under the call as it comes.
         for (u32 i = 0; content && content->type == JSON_ARRAY && i < content->item_count; i++) {
@@ -1658,7 +1661,9 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
             open_session(a, false);
             return;
         }
-        // It told the whole conversation again: the copy kept is not needed.
+        // It told the whole conversation again: the copy kept is not needed, but for when
+        // each thing was said, which the telling does not carry.
+        transcript_take_times(&a->transcript, &a->history);
         transcript_clear(&a->history);
         copy(a->session, sizeof a->session, str_from_cstr(a->load));
         a->state = ACP_READY;
@@ -1724,8 +1729,10 @@ static void on_response(AcpAgent *a, const JsonValue *msg) {
         acp_answer(a, NULL);
         Str reason = json_str(json_get(result, "stopReason"), S(""));
         for (usize i = 0; i < a->transcript.notes.len; i++)
-            if (a->transcript.notes.items[i].status == NOTE_RUNNING)
+            if (a->transcript.notes.items[i].status == NOTE_RUNNING) {
                 a->transcript.notes.items[i].status = NOTE_DONE;
+                note_touch(&a->transcript.notes.items[i]);
+            }
         usize notes = a->transcript.notes.len;
         if (unsigned_in)
             auth_needed(a, said); // the sign-in expired, or somebody signed out

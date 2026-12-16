@@ -1366,8 +1366,7 @@ const Language *registry_find(const LanguageRegistry *reg, Str name) {
 
 // Settings files of editors and of TypeScript, which may have comments.
 static bool allows_comments(Str path, Str file) {
-    static const char *const folders[] = {".wye/", ".vscode/", ".zed/", ".config/wye/",
-                                          ".config/zed/"};
+    static const char *const folders[] = {".wye/", ".vscode/", ".config/wye/"};
     for (usize i = 0; i < ARRAY_LEN(folders); i++) {
         Str f = str_from_cstr(folders[i]);
         usize at = str_find(path, f);
