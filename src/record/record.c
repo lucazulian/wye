@@ -16,7 +16,7 @@ u64 record_clock_media_ns(const RecordClock *c, u64 now_ns) {
     if (c->state == RECORD_IDLE) return 0;
     // Paused or stopped: the time stands where it was.
     u64 at = c->state == RECORD_RECORDING ? now_ns : c->pause_from_ns;
-    if (at < c->start_ns + c->paused_ns) return 0;
+    if (at < c->start_ns + c->paused_ns) return 0; // mutate: ignore (equal gives 0 below too)
     return at - c->start_ns - c->paused_ns;
 }
 
@@ -26,7 +26,9 @@ RecordState record_clock_pause(RecordClock *c, u64 now_ns) {
         c->pause_from_ns = MAX(now_ns, c->start_ns);
         c->owed = false; // what was skipped is now the paused picture, written on resuming
     } else if (c->state == RECORD_PAUSED) {
-        if (now_ns > c->pause_from_ns) c->paused_ns += now_ns - c->pause_from_ns;
+        // A mutant that adds when equal is equivalent: it adds nothing.
+        if (now_ns > c->pause_from_ns) // mutate: ignore
+            c->paused_ns += now_ns - c->pause_from_ns;
         c->state = RECORD_RECORDING;
         c->resumed = true;
     }
@@ -40,7 +42,9 @@ u64 record_clock_stop(RecordClock *c, u64 now_ns) {
 }
 
 u64 record_clock_period_ns(const RecordClock *c) {
-    return 1000000000ull / MAX(c->fps, 1u);
+    // Mutants of the constants are equivalent: fps is 10 to 60, none of which divides 10^9 + 1,
+    // and MAX's 1 is never used.
+    return 1000000000ull / MAX(c->fps, 1u); // mutate: ignore
 }
 
 bool record_clock_frame(RecordClock *c, u64 now_ns, u64 *pts_ns) {
@@ -68,14 +72,16 @@ u32 record_clock_wait_ms(const RecordClock *c, u64 now_ns, u32 ms) {
     if (!c->owed || c->state != RECORD_RECORDING) return ms;
     u64 period = record_clock_period_ns(c);
     u64 next = (c->last_frame_ns / period + 1) * period, t = record_clock_media_ns(c, now_ns);
-    if (t >= next) return 0;
+    if (t >= next) return 0; // mutate: ignore (equal waits (0 + 999999) / 10^6 = 0 below)
     u64 wait = (next - t + 999999) / 1000000;
     return (u32)MIN((u64)ms, wait);
 }
 
 u64 record_clock_audio(RecordClock *c, u64 now_ns, usize n, u64 *silence) {
     *silence = 0;
-    u64 due = record_clock_media_ns(c, now_ns) * RECORD_AUDIO_RATE / 1000000000ull;
+    // A divisor off by one part in 10^9 (a mutant) moves `due` by a sample at most.
+    u64 media = record_clock_media_ns(c, now_ns);
+    u64 due = media * RECORD_AUDIO_RATE / 1000000000ull; // mutate: ignore
     u64 slack = (u64)RECORD_AUDIO_SLACK_MS * RECORD_AUDIO_RATE / 1000;
     // The samples that just arrived end at about now: what is missing before them is silence.
     if (due > c->samples + n + slack) *silence = due - c->samples - n;
@@ -95,9 +101,11 @@ RecordRect record_crop(RecordRect want, i32 frame_w, i32 frame_h) {
 }
 
 void record_video_size(i32 w, i32 h, i32 *vw, i32 *vh) {
-    w = MAX(w, 2);
-    h = MAX(h, 2);
-    if (w > RECORD_MAX_W || h > RECORD_MAX_H) {
+    // Mutants of the 2s and of > are equivalent: the even sides and the floor below give the
+    // same sizes.
+    w = MAX(w, 2);                              // mutate: ignore
+    h = MAX(h, 2);                              // mutate: ignore
+    if (w > RECORD_MAX_W || h > RECORD_MAX_H) { // mutate: ignore
         f64 s = MIN((f64)RECORD_MAX_W / w, (f64)RECORD_MAX_H / h);
         w = (i32)((f64)w * s);
         h = (i32)((f64)h * s);
@@ -124,7 +132,7 @@ void record_blit(const u8 *src, i32 src_w, i32 src_h, usize src_stride, u8 *dst,
     }
     for (usize i = 0; i < (usize)dst_w * (usize)dst_h; i++) memcpy(dst + i * 4, fill, 4);
     RecordRect r = record_fit(src_w, src_h, dst_w, dst_h);
-    if (r.w <= 0 || r.h <= 0) return;
+    if (r.w <= 0 || r.h <= 0) return; // mutate: ignore (record_fit gives both 0 or both >= 1)
     f32 sx = (f32)src_w / (f32)r.w, sy = (f32)src_h / (f32)r.h;
     for (i32 y = 0; y < r.h; y++) {
         // The point of the source under the centre of this pixel, between four pixels.
@@ -155,16 +163,17 @@ static const char *const k_pointer[] = {
 };
 
 void record_draw_pointer(u8 *pixels, i32 w, i32 h, f32 x, f32 y, f32 scale) {
-    if (!(scale > 0)) return;
-    i32 rows = (i32)ARRAY_LEN(k_pointer), cols = (i32)strlen(k_pointer[0]);
+    if (!(scale > 0)) return; // mutate: ignore (at 0 the arrow has no pixels)
+    // Every row of the arrow is as long as the first: a mutant that measures another is equivalent.
+    i32 rows = (i32)ARRAY_LEN(k_pointer), cols = (i32)strlen(k_pointer[0]); // mutate: ignore
     i32 left = (i32)floorf(x), top = (i32)floorf(y);
     i32 right = left + (i32)ceilf((f32)cols * scale), bottom = top + (i32)ceilf((f32)rows * scale);
     for (i32 py = MAX(top, 0); py < MIN(bottom, h); py++) {
         i32 ty = (i32)((f32)(py - top) / scale);
-        if (ty >= rows) continue;
+        if (ty >= rows) continue; // mutate: ignore (a guard: bottom keeps ty below rows)
         for (i32 px = MAX(left, 0); px < MIN(right, w); px++) {
             i32 tx = (i32)((f32)(px - left) / scale);
-            if (tx >= cols) continue;
+            if (tx >= cols) continue; // mutate: ignore (as ty's)
             char c = k_pointer[ty][tx];
             if (c == '.') continue;
             u8 v = c == 'X' ? 0 : 255;

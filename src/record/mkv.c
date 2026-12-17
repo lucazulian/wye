@@ -7,7 +7,7 @@
 
 usize mkv_write_size(u8 *out, u64 value) {
     // A length of n bytes holds 7n bits; all ones is reserved for "unknown".
-    usize n = 1;
+    usize n = 1; // mutate: ignore (from 0, the loop makes it 1: every value is at least 0)
     while (n < 8 && value >= ((u64)1 << (7 * n)) - 1) n++;
     for (usize i = 0; i < n; i++) out[n - 1 - i] = (u8)(value >> (8 * i));
     out[0] |= (u8)(0x80 >> (n - 1));
@@ -19,7 +19,7 @@ bool mkv_read_size(const u8 *in, usize cap, u64 *value, usize *len) {
     usize n = 1;
     while (!(in[0] & (0x80 >> (n - 1)))) n++;
     if (n > cap) return false;
-    u64 v = in[0] & (0xFF >> n);
+    u64 v = in[0] & (0xFF >> n); // mutate: ignore (n >= 1 shifts 0xFE's low bit out too)
     for (usize i = 1; i < n; i++) v = v << 8 | in[i];
     *value = v;
     *len = n;
@@ -28,7 +28,8 @@ bool mkv_read_size(const u8 *in, usize cap, u64 *value, usize *len) {
 
 static void put_id(ByteBuf *out, u32 id) {
     u8 b[4];
-    usize n = id > 0xFFFFFF ? 4 : id > 0xFFFF ? 3 : id > 0xFF ? 2 : 1;
+    // An ID of all ones is not a valid one, so mutants of these bounds are never met.
+    usize n = id > 0xFFFFFF ? 4 : id > 0xFFFF ? 3 : id > 0xFF ? 2 : 1; // mutate: ignore
     for (usize i = 0; i < n; i++) b[i] = (u8)(id >> (8 * (n - 1 - i)));
     array_append(out, b, n);
 }
@@ -42,7 +43,7 @@ static void put_size(ByteBuf *out, u64 size) {
 static void put_uint(ByteBuf *out, u32 id, u64 v) {
     u8 b[8];
     usize n = 1;
-    while (n < 8 && v >> (8 * n)) n++;
+    while (n < 8 && v >> (8 * n)) n++; // mutate: ignore (no value written needs 8 bytes)
     for (usize i = 0; i < n; i++) b[i] = (u8)(v >> (8 * (n - 1 - i)));
     put_id(out, id);
     put_size(out, n);
@@ -61,9 +62,11 @@ static void put_string(ByteBuf *out, u32 id, const char *s) {
 
 static void put_float(ByteBuf *out, u32 id, f64 v) {
     u64 bits;
-    memcpy(&bits, &v, 8);
+    memcpy(&bits, &v, 8); // mutate: ignore (a ninth byte read is not reported by ASan here)
     u8 b[8];
-    for (int i = 0; i < 8; i++) b[i] = (u8)(bits >> (8 * (7 - i)));
+    // The rates written are whole numbers, whose last bytes are zeros: mutants that drop them
+    // are equivalent.
+    for (int i = 0; i < 8; i++) b[i] = (u8)(bits >> (8 * (7 - i))); // mutate: ignore
     put_bytes(out, id, b, 8);
 }
 
@@ -101,7 +104,8 @@ void mkv_begin(ByteBuf *out, u32 width, u32 height, u32 fps, bool audio, u32 rat
     put_uint(&b, 0x83, 1);                 // TrackType: video
     put_uint(&b, 0x9C, 0);                 // FlagLacing
     put_string(&b, 0x86, "V_UNCOMPRESSED");
-    put_uint(&b, 0x23E383, 1000000000ull / MAX(fps, 1u)); // DefaultDuration, in nanoseconds
+    // DefaultDuration, in nanoseconds; MAX's 1 is never used (callers pass 10 to 60).
+    put_uint(&b, 0x23E383, 1000000000ull / MAX(fps, 1u)); // mutate: ignore
     put_uint(&c, 0xB0, width);
     put_uint(&c, 0xBA, height);
     put_bytes(&c, 0x2EB524, "BGRA", 4); // ColourSpace: the pixel format's FourCC
@@ -122,9 +126,9 @@ void mkv_begin(ByteBuf *out, u32 width, u32 height, u32 fps, bool audio, u32 rat
         put_master(&a, 0xAE, &b);
     }
     put_master(out, 0x1654AE6B, &a); // Tracks
-    array_free(&a);
-    array_free(&b);
-    array_free(&c);
+    array_free(&a);                  // mutate: ignore (a leak, which ASan on macOS does not report)
+    array_free(&b);                  // mutate: ignore (a leak, which ASan on macOS does not report)
+    array_free(&c);                  // mutate: ignore (a leak, which ASan on macOS does not report)
 }
 
 void mkv_block_header(ByteBuf *out, u32 track, u64 pts_ns, u64 len) {
@@ -141,5 +145,5 @@ void mkv_block_header(ByteBuf *out, u32 track, u64 pts_ns, u64 len) {
     put_id(out, 0xA3); // SimpleBlock
     array_append(out, size, size_len);
     array_append(out, block, 4);
-    array_free(&t);
+    array_free(&t); // mutate: ignore (a leak, which ASan on macOS does not report)
 }

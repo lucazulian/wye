@@ -260,6 +260,206 @@ TEST(record_elapsed_texts) {
     CHECK_STR(str_from_cstr(t), S("12:34"));
     record_elapsed_text(3723 * 1000 * MS, t, sizeof t);
     CHECK_STR(str_from_cstr(t), S("1:02:03"));
+    // The hour shows from 60 minutes on, not a second before or after.
+    record_elapsed_text(3599 * 1000 * MS, t, sizeof t);
+    CHECK_STR(str_from_cstr(t), S("59:59"));
+    record_elapsed_text(3600 * 1000 * MS, t, sizeof t);
+    CHECK_STR(str_from_cstr(t), S("1:00:00"));
+}
+
+TEST(record_file_name_with_slashes_at_the_end) {
+    char name[256];
+    record_file_name(name, sizeof name, "/tmp//", 2026, 1, 2, 3, 4, 5, 0);
+    CHECK_STR(str_from_cstr(name), S("/tmp/Wye Recording 2026-01-02 at 03.04.05.mp4"));
+}
+
+// --- the edges of the clock and the geometry ---------------------------------------------
+
+TEST(record_clock_edges) {
+    RecordClock c;
+    // A clock that went back before the start: no time, not a wrapped one.
+    record_clock_start(&c, 100 * MS, 30);
+    CHECK_EQ(record_clock_media_ns(&c, 50 * MS), 0);
+    // A period is a whole second over the rate.
+    record_clock_start(&c, 0, 10);
+    CHECK_EQ(record_clock_period_ns(&c), 100 * MS);
+    record_clock_start(&c, 0, 50);
+    CHECK_EQ(record_clock_period_ns(&c), 20 * MS);
+}
+
+TEST(record_clock_wait_counts_from_the_last_slot) {
+    RecordClock c;
+    record_clock_start(&c, 0, 10); // 100 ms slots
+    u64 pts;
+    CHECK(record_clock_frame(&c, 0, &pts));
+    CHECK(record_clock_frame(&c, 140 * MS, &pts)); // in the second slot
+    CHECK(!record_clock_frame(&c, 150 * MS, &pts));
+    CHECK_EQ(record_clock_wait_ms(&c, 150 * MS, 1000), 50); // the third slot starts at 200 ms
+    // Rounded up to the next millisecond: 1 ms and 1 ns is 2 ms.
+    CHECK_EQ(record_clock_wait_ms(&c, 200 * MS - 1000001, 1000), 2);
+}
+
+TEST(record_clock_pause_forgets_a_frame_owed) {
+    RecordClock c;
+    record_clock_start(&c, 0, 10);
+    u64 pts;
+    CHECK(record_clock_frame(&c, 0, &pts));
+    CHECK(!record_clock_frame(&c, 30 * MS, &pts));
+    CHECK(c.owed);
+    record_clock_pause(&c, 40 * MS);
+    record_clock_pause(&c, 500 * MS);
+    // Resuming writes a frame anyway; nothing is waited for before it.
+    CHECK(!c.owed);
+    CHECK_EQ(record_clock_wait_ms(&c, 510 * MS, 1000), 1000);
+}
+
+TEST(record_clock_audio_slack_is_a_quarter_second) {
+    RecordClock c;
+    u64 silence;
+    // At 1 s, 16000 samples are due; 4000 of them (250 ms) may be missing without silence.
+    record_clock_start(&c, 0, 30);
+    CHECK_EQ(record_clock_audio(&c, 1000 * MS, 12000, &silence), 0);
+    CHECK_EQ(silence, 0);
+    record_clock_start(&c, 0, 30);
+    CHECK_EQ(record_clock_audio(&c, 1000 * MS, 11999, &silence), 4001);
+    CHECK_EQ(silence, 4001);
+}
+
+TEST(record_geometry_edges) {
+    // The smallest crop that can be encoded is 2 x 2, and nothing is all zeros.
+    RecordRect r = record_crop((RecordRect){4, 6, 2, 2}, 100, 100);
+    CHECK(r.x == 4 && r.y == 6 && r.w == 2 && r.h == 2);
+    r = record_crop((RecordRect){4, 6, 1, 1}, 100, 100);
+    CHECK(r.x == 0 && r.y == 0 && r.w == 0 && r.h == 0);
+    // A size that makes no sense still gives the smallest video, with a sane height.
+    i32 w, h;
+    record_video_size(-4, 5000, &w, &h);
+    CHECK_EQ(w, 2);
+    CHECK_EQ(h, 2160);
+    record_video_size(5000, -4, &w, &h);
+    CHECK_EQ(w, 3840);
+    CHECK_EQ(h, 2);
+    // Nothing to fit: all zeros, whichever side is missing.
+    i32 bad[4][4] = {{0, 10, 10, 10}, {10, 0, 10, 10}, {10, 10, 0, 10}, {10, 10, 10, 0}};
+    for (int i = 0; i < 4; i++) {
+        r = record_fit(bad[i][0], bad[i][1], bad[i][2], bad[i][3]);
+        CHECK(r.x == 0 && r.y == 0 && r.w == 0 && r.h == 0);
+    }
+}
+
+TEST(record_blit_bilinear_values) {
+    const u8 fill[4] = {7, 8, 9, 10};
+    // Twice as wide: a source pixel's centre falls at a quarter and three quarters between
+    // two output pixels. Each channel its own values, so that none is taken for another.
+    u8 src[2 * 1 * 4] = {0, 255, 40, 200, 255, 0, 80, 100};
+    u8 dst[4 * 2 * 4];
+    record_blit(src, 2, 1, 8, dst, 4, 2, fill);
+    static const u8 want_row[16] = {0,   255, 40, 200, 64,  191, 50, 175,
+                                    191, 64,  70, 125, 255, 0,   80, 100};
+    for (int y = 0; y < 2; y++)
+        for (int i = 0; i < 16; i++) CHECK_EQ(dst[y * 16 + i], want_row[i]);
+    // Twice as tall: the same between rows.
+    u8 col[1 * 2 * 4] = {0, 255, 40, 200, 255, 0, 80, 100};
+    u8 tall[2 * 4 * 4];
+    record_blit(col, 1, 2, 4, tall, 2, 4, fill);
+    for (int y = 0; y < 4; y++)
+        for (int x = 0; x < 2; x++)
+            for (int ch = 0; ch < 4; ch++)
+                CHECK_EQ(tall[(y * 2 + x) * 4 + ch], want_row[y * 4 + ch]);
+    // Half as wide: two pixels averaged, rounded to the nearest.
+    u8 row4[4 * 1 * 4] = {0, 0, 0, 0, 101, 101, 101, 101, 200, 200, 200, 200, 251, 251, 251, 251};
+    u8 half[2 * 1 * 4];
+    record_blit(row4, 4, 1, 16, half, 2, 1, fill);
+    CHECK_EQ(half[0], 51);
+    CHECK_EQ(half[4], 226);
+    // One pixel wide in the video: the picture, not the fill.
+    u8 one[1 * 8 * 4];
+    memset(one, 33, sizeof one);
+    u8 out[4 * 4 * 4];
+    record_blit(one, 1, 8, 4, out, 4, 4, fill);
+    CHECK_EQ(out[(0 * 4 + 1) * 4], 33);
+    CHECK_EQ(out[(0 * 4 + 0) * 4], 7);
+    CHECK_EQ(out[(0 * 4 + 2) * 4], 7);
+    // A picture of nothing: only the fill.
+    memset(out, 0, sizeof out);
+    record_blit(one, 0, 8, 4, out, 4, 4, fill);
+    for (int i = 0; i < 16; i++) CHECK_EQ(out[i * 4 + 3], 10);
+}
+
+// Bilinear in both directions, from a reference in doubles: every pixel within one of it.
+TEST(record_blit_matches_a_reference) {
+    enum { SW = 3, SH = 3, DW = 7, DH = 7 };
+    u8 src[SW * SH * 4], dst[DW * DH * 4];
+    for (int y = 0; y < SH; y++)
+        for (int x = 0; x < SW; x++)
+            for (int ch = 0; ch < 4; ch++)
+                src[(y * SW + x) * 4 + ch] = (u8)((x * 97 + y * 41 + ch * 53) % 256);
+    const u8 fill[4] = {0, 0, 0, 0};
+    record_blit(src, SW, SH, SW * 4, dst, DW, DH, fill);
+    int wrong = 0;
+    for (int y = 0; y < DH; y++)
+        for (int x = 0; x < DW; x++) {
+            f64 fx = CLAMP((x + 0.5) * SW / DW - 0.5, 0.0, SW - 1.0);
+            f64 fy = CLAMP((y + 0.5) * SH / DH - 0.5, 0.0, SH - 1.0);
+            int x0 = (int)fx, y0 = (int)fy, x1 = MIN(x0 + 1, SW - 1), y1 = MIN(y0 + 1, SH - 1);
+            f64 tx = fx - x0, ty = fy - y0;
+            for (int ch = 0; ch < 4; ch++) {
+#define AT(X, Y) ((f64)src[((Y) * SW + (X)) * 4 + ch])
+                f64 top = AT(x0, y0) + (AT(x1, y0) - AT(x0, y0)) * tx;
+                f64 bottom = AT(x0, y1) + (AT(x1, y1) - AT(x0, y1)) * tx;
+#undef AT
+                f64 want = top + (bottom - top) * ty;
+                f64 got = dst[(y * DW + x) * 4 + ch];
+                if (got < want - 1 || got > want + 1) wrong++;
+            }
+        }
+    CHECK_EQ(wrong, 0);
+}
+
+// The arrow as record.c draws it, kept here to check every pixel of it.
+static const char *const k_arrow[] = {
+    "X...........", "XX..........", "XoX.........", "XooX........", "XoooX.......",
+    "XooooX......", "XoooooX.....", "XooooooX....", "XoooooooX...", "XooooooooX..",
+    "XoooooooooX.", "XooooooXXXXX", "XoooXooX....", "XooX.XooX...", "XoX..XooX...",
+    "XX....XooX..", "X.....XooX..", ".......XooX.", ".......XXX..",
+};
+
+// What a pixel of a 40 x 40 picture holds once the arrow is drawn at (x0, y0), `scale` times
+// its size, over a picture of 77s: -1 for untouched, else the grey it was given.
+static int arrow_at(int px, int py, int x0, int y0, int scale) {
+    if (px < x0 || py < y0) return -1;
+    int tx = (px - x0) / scale, ty = (py - y0) / scale;
+    if (ty >= 19 || tx >= 12) return -1;
+    char c = k_arrow[ty][tx];
+    return c == '.' ? -1 : c == 'X' ? 0 : 255;
+}
+
+TEST(record_pointer_every_pixel) {
+    static const int cases[][3] = {{10, 10, 1}, {30, 25, 2}, {-5, -7, 1}, {-3, 2, 2}, {0, 0, 1}};
+    u8 px[40 * 40 * 4];
+    for (usize k = 0; k < ARRAY_LEN(cases); k++) {
+        memset(px, 77, sizeof px);
+        int x0 = cases[k][0], y0 = cases[k][1], s = cases[k][2];
+        record_draw_pointer(px, 40, 40, (f32)x0, (f32)y0, (f32)s);
+        int wrong = 0;
+        for (int y = 0; y < 40; y++)
+            for (int x = 0; x < 40; x++) {
+                int want = arrow_at(x, y, x0, y0, s);
+                const u8 *p = px + (y * 40 + x) * 4;
+                if (want < 0 ? (p[0] != 77 || p[1] != 77 || p[2] != 77 || p[3] != 77)
+                             : (p[0] != want || p[1] != want || p[2] != want || p[3] != 255))
+                    wrong++;
+            }
+        CHECK_EQ(wrong, 0);
+    }
+    memset(px, 77, sizeof px);
+    record_draw_pointer(px, 40, 40, 5, 5, 0); // no size: nothing
+    record_draw_pointer(px, 40, 40, 5, 5, -1);
+    for (usize i = 0; i < sizeof px; i++)
+        if (px[i] != 77) {
+            CHECK(false);
+            break;
+        }
 }
 
 // --- Matroska ----------------------------------------------------------------------------
@@ -351,6 +551,88 @@ static int mkv_blocks(const u8 *s, usize len, Block *out, int cap, bool *has_cod
         at += size;
     }
     return count;
+}
+
+// The bytes the real ffmpeg was shown to read (make smoke-record, record_check --synthetic):
+// any change to an element, its ID, its size or its value must be made on purpose, and
+// checked against ffmpeg again.
+static const u8 k_head_audio[] = {
+    0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81,
+    0x04, 0x42, 0xf3, 0x81, 0x08, 0x42, 0x82, 0x88, 0x6d, 0x61, 0x74, 0x72, 0x6f, 0x73, 0x6b, 0x61,
+    0x42, 0x87, 0x81, 0x04, 0x42, 0x85, 0x81, 0x02, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0x15, 0x49, 0xa9, 0x66, 0x92, 0x2a, 0xd7, 0xb1, 0x82, 0x03, 0xe8, 0x4d,
+    0x80, 0x83, 0x57, 0x79, 0x65, 0x57, 0x41, 0x83, 0x57, 0x79, 0x65, 0x16, 0x54, 0xae, 0x6b, 0xe8,
+    0xae, 0xb5, 0xd7, 0x81, 0x01, 0x73, 0xc5, 0x81, 0x01, 0x83, 0x81, 0x01, 0x9c, 0x81, 0x00, 0x86,
+    0x8e, 0x56, 0x5f, 0x55, 0x4e, 0x43, 0x4f, 0x4d, 0x50, 0x52, 0x45, 0x53, 0x53, 0x45, 0x44, 0x23,
+    0xe3, 0x83, 0x84, 0x01, 0xfc, 0xa0, 0x55, 0xe0, 0x8e, 0xb0, 0x81, 0x04, 0xba, 0x81, 0x02, 0x2e,
+    0xb5, 0x24, 0x84, 0x42, 0x47, 0x52, 0x41, 0xae, 0xaf, 0xd7, 0x81, 0x02, 0x73, 0xc5, 0x81, 0x02,
+    0x83, 0x81, 0x02, 0x9c, 0x81, 0x00, 0x86, 0x8d, 0x41, 0x5f, 0x50, 0x43, 0x4d, 0x2f, 0x49, 0x4e,
+    0x54, 0x2f, 0x4c, 0x49, 0x54, 0xe1, 0x91, 0xb5, 0x88, 0x40, 0xcf, 0x40, 0x00, 0x00, 0x00, 0x00,
+    0x00, 0x9f, 0x81, 0x01, 0x62, 0x64, 0x81, 0x10,
+};
+static const u8 k_head_video[] = {
+    0x1a, 0x45, 0xdf, 0xa3, 0xa3, 0x42, 0x86, 0x81, 0x01, 0x42, 0xf7, 0x81, 0x01, 0x42, 0xf2, 0x81,
+    0x04, 0x42, 0xf3, 0x81, 0x08, 0x42, 0x82, 0x88, 0x6d, 0x61, 0x74, 0x72, 0x6f, 0x73, 0x6b, 0x61,
+    0x42, 0x87, 0x81, 0x04, 0x42, 0x85, 0x81, 0x02, 0x18, 0x53, 0x80, 0x67, 0x01, 0xff, 0xff, 0xff,
+    0xff, 0xff, 0xff, 0xff, 0x15, 0x49, 0xa9, 0x66, 0x92, 0x2a, 0xd7, 0xb1, 0x82, 0x03, 0xe8, 0x4d,
+    0x80, 0x83, 0x57, 0x79, 0x65, 0x57, 0x41, 0x83, 0x57, 0x79, 0x65, 0x16, 0x54, 0xae, 0x6b, 0xb8,
+    0xae, 0xb6, 0xd7, 0x81, 0x01, 0x73, 0xc5, 0x81, 0x01, 0x83, 0x81, 0x01, 0x9c, 0x81, 0x00, 0x86,
+    0x8e, 0x56, 0x5f, 0x55, 0x4e, 0x43, 0x4f, 0x4d, 0x50, 0x52, 0x45, 0x53, 0x53, 0x45, 0x44, 0x23,
+    0xe3, 0x83, 0x83, 0xfe, 0x50, 0x2a, 0xe0, 0x90, 0xb0, 0x82, 0x05, 0x00, 0xba, 0x82, 0x02, 0xd0,
+    0x2e, 0xb5, 0x24, 0x84, 0x42, 0x47, 0x52, 0x41,
+};
+static const u8 k_block_video[] = {
+    0x1f, 0x43, 0xb6, 0x75, 0xab, 0xe7, 0x83, 0x12, 0xd6, 0x87, 0xa3, 0xa4, 0x81, 0x00, 0x00, 0x80,
+};
+static const u8 k_block_audio[] = {
+    0x1f, 0x43, 0xb6, 0x75, 0x41, 0x4a, 0xe7, 0x81, 0x00, 0xa3, 0x41, 0x44, 0x82, 0x00, 0x00, 0x80,
+};
+
+static bool bytes_are(ByteBuf *b, const u8 *want, usize n) {
+    bool same = b->len == n && !memcmp(b->items, want, n);
+    array_clear(b);
+    return same;
+}
+
+// The value of the first DefaultDuration in a stream's header.
+static u64 default_duration(const ByteBuf *b) {
+    for (usize i = 0; i + 4 < b->len; i++)
+        if (b->items[i] == 0x23 && b->items[i + 1] == 0xE3 && b->items[i + 2] == 0x83) {
+            usize n = b->items[i + 3] & 0x7F;
+            u64 v = 0;
+            for (usize k = 0; k < n && i + 4 + k < b->len; k++) v = v << 8 | b->items[i + 4 + k];
+            return v;
+        }
+    return 0;
+}
+
+TEST(mkv_frame_lasts_one_period) {
+    ByteBuf b = {0};
+    static const u32 rates[] = {10, 11, 13, 24, 30, 60};
+    for (usize i = 0; i < ARRAY_LEN(rates); i++) {
+        array_clear(&b);
+        mkv_begin(&b, 4, 2, rates[i], false, 16000);
+        CHECK_EQ(default_duration(&b), 1000000000ull / rates[i]);
+    }
+    array_free(&b);
+}
+
+TEST(mkv_bytes_as_ffmpeg_reads_them) {
+    ByteBuf b = {0};
+    mkv_begin(&b, 4, 2, 30, true, 16000);
+    CHECK(bytes_are(&b, k_head_audio, sizeof k_head_audio));
+    mkv_begin(&b, 1280, 720, 60, false, 16000);
+    CHECK(bytes_are(&b, k_head_video, sizeof k_head_video));
+    mkv_block_header(&b, MKV_TRACK_VIDEO, 1234567890ull, 32);
+    CHECK(bytes_are(&b, k_block_video, sizeof k_block_video));
+    mkv_block_header(&b, MKV_TRACK_AUDIO, 0, 320);
+    CHECK(bytes_are(&b, k_block_audio, sizeof k_block_audio));
+    array_free(&b);
+    // A size too large for eight bytes still takes eight, never a ninth.
+    u8 size[9] = {0};
+    CHECK_EQ(mkv_write_size(size, ((u64)1 << 56) - 1), 8);
+    CHECK_EQ(size[0], 0x01);
+    CHECK_EQ(size[8], 0);
 }
 
 TEST(mkv_stream_reads_back) {
