@@ -1,0 +1,17 @@
+# Upgrade acts on the package of the list's cursor, as a task; when the task ends the list is
+# read again.
+project python
+open test_sums.py
+---
+key down
+key enter
+action python-show-packages
+action toggle-terminal
+expect tab Python Packages
+expect tab.kind grid
+key down
+action python-upgrade-package
+expect tab.kind terminal
+expect-match tab upgrade requests
+wait-for venv-python -m pip install --upgrade requests
+quit

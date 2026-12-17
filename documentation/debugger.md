@@ -71,6 +71,7 @@ In the debug console, Enter evaluates the line the cursor is on.
 | `debug-panel-activate` | Enter, in the panel | | Acts on the row |
 | `debug-panel-remove` | Backspace, Delete, in the panel | Panel menu: Remove | Removes a watch or breakpoint |
 | `debug-evaluate` | Enter, in the console | | Evaluates the line |
+| `debug-view-as-table` | | Run > View Variable as Table; panel menu: View as Table | Shows the selected variable of a stopped Python program as a table. See [below](#a-variable-as-a-table) |
 
 Menu entries that do not apply right now are greyed out: Continue and the steps need a stopped
 program, Pause a running one.
@@ -115,10 +116,20 @@ and Stop. Below them is a line saying what the run is doing, then these sections
 - **Breakpoints**: each breakpoint, by file and line.
 
 Right-click in the panel for Remove (on a watch or a breakpoint), Add Watch…, Clear All
-Breakpoints, Debug Console and Edit Debug Configurations.
+Breakpoints, Debug Console and Edit Debug Configurations. A right click on a variable opens a
+shorter menu: View as Table, Add Watch… and Debug Console.
 
 The bug icon in the status bar is green while a program runs and yellow while it is stopped. At
 each stop the status bar says why the program stopped.
+
+### A variable as a table
+
+While a Python program is stopped, a variable that holds a DataFrame, an array or a list
+opens as a table in the dock: select it in the panel, then **View as Table** in its context
+menu, or Run > View Variable as Table (`debug-view-as-table`). A member is asked for by its
+path (`point.x`). The value is read with one `evaluate` request, in the `clipboard` context
+when the adapter offers it, else `repl`. See [Notebooks](notebooks.md#view-as-table) for what
+can be shown and how the table behaves.
 
 ### The debug console
 
@@ -152,7 +163,8 @@ allowed. Up to 256 configurations are read; a file over 4 MB is ignored.
         //   "lldb-dap" or "lldb"     lldb-dap, for C, C++, Rust, Zig...
         //   "gdb"                    gdb --interpreter=dap
         //   "gdb-mi"                 gdb through a gdb server, for boards: see embedded.md
-        //   "debugpy" or "python"    python3 -m debugpy.adapter
+        //   "debugpy" or "python"    the project's Python, -m debugpy.adapter (python.md);
+        //                            "python": "/path/to/python" names another
         //   any other name           needs "command"
         "adapter": "lldb-dap",
 
@@ -207,7 +219,7 @@ Details:
 | --- | --- |
 | `lldb-dap` | `lldb-dap` in `PATH`. On macOS also Xcode (`/Applications/Xcode.app`), the Command Line Tools, and `xcrun lldb-dap`. Then `lldb-vscode`, its name before LLVM 18 |
 | `gdb` | `gdb` in `PATH`, run as `gdb --interpreter=dap` |
-| `debugpy` | `python3` in `PATH`, run as `python3 -m debugpy.adapter`; debugpy must be installed for that Python |
+| `debugpy` | The project's interpreter (see [Python](python.md)), run as `PYTHON -m debugpy.adapter`, and passed to debugpy as the `"python"` the program runs with. A configuration's own `"python"` (a path) is used instead, and an error says so when nothing is there. Without either, `python3` in `PATH`. When the project's environment does not have debugpy, the session does not start and Wye offers to install it |
 | `gdb-mi` | `wye-gdb` beside Wye's own executable, else Wye itself as `wye gdb-adapter`. The gdb it drives is named by the configuration's `gdb` |
 
 `PATH` here includes `/opt/homebrew/bin`, `/usr/local/bin` and the usual folders below your home
@@ -243,13 +255,17 @@ The debugger has no keys in `settings.json`. Its panel can be moved with `panel_
 ## Limits
 
 - Tried with `lldb-dap` only. `gdb` and `debugpy` are started the documented way but have not
-  been tried. `gdb-mi` has its own state in [Boards and microcontrollers](embedded.md).
+  been tried. That `debugpy` runs in the project's interpreter is tested against the scripted
+  adapter only. `gdb-mi` has its own state in [Boards and microcontrollers](embedded.md).
 - No conditional breakpoints, hit counts, logpoints, function or data breakpoints. Exceptions
   stop where the adapter's defaults say.
 - Variables cannot be changed from the panel. With `lldb-dap` the console can (`expr x = 5`);
   the panel shows the new value at the next stop. There is no hover over the text for a value.
 - Frames without a source file are listed but cannot be shown: no disassembly, and no sources
   the adapter would have to send.
+- View as Table asks in Python, so it shows a table only for a Python program; the command is
+  not greyed out for another debugger, which answers with an error. It is machine-tested
+  against the scripted adapter only, and was run once by hand with a real debugpy.
 - One run at a time. Child sessions (`startDebugging`) are refused.
 - Breakpoints do not follow a file that is renamed.
 - The console has no history keys and no completion. It is a plain document: it can be edited,

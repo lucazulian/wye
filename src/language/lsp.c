@@ -180,6 +180,7 @@ typedef struct LspServer {
     char *command; // the whole command line: what tells servers apart
     Strings argv;
     char *init_options, *settings;
+    bool asked_python; // it asked for the "python" section of its configuration
     const char *recipe;
     bool runs_code;
     Installer *installer;
@@ -242,6 +243,7 @@ typedef struct FileDiagnostics {
 struct LspManager {
     LspHost host;
     char *root, *log_dir, *data_dir;
+    char *python;    // the project's interpreter; NULL for none
     Strings folders; // added to the project, absolute
     u64 next_id;     // of requests, for every server
     bool allow_downloads, trusted;
@@ -1323,8 +1325,28 @@ static void on_request(LspServer *s, const JsonValue *id, Str method, const Json
         json_begin_array(&m.w);
         for (u32 i = 0; items && i < items->item_count; i++) {
             Str section = json_str(json_get(items->items[i], "section"), S(""));
-            json_write_value(&m.w, section.len ? json_path(settings, str_cstr(arena, section))
-                                               : settings);
+            const JsonValue *own =
+                section.len ? json_path(settings, str_cstr(arena, section)) : settings;
+            const char *python = s->mgr->python;
+            if (str_eq(section, S("python"))) s->asked_python = true;
+            if (python && str_eq(section, S("python")) && (!own || own->type == JSON_OBJECT)) {
+                // The project's interpreter, under what the person's own settings say.
+                json_begin_object(&m.w);
+                if (!json_get(own, "pythonPath")) {
+                    json_key(&m.w, "pythonPath");
+                    json_write_str(&m.w, str_from_cstr(python));
+                }
+                for (u32 k = 0; own && k < own->member_count; k++) {
+                    json_key(&m.w, str_cstr(arena, own->members[k].key));
+                    json_write_value(&m.w, own->members[k].value);
+                }
+                json_end_object(&m.w);
+            } else if (python && str_eq(section, S("python.pythonPath")) && !own) {
+                s->asked_python = true;
+                json_write_str(&m.w, str_from_cstr(python));
+            } else {
+                json_write_value(&m.w, own);
+            }
         }
         json_end_array(&m.w);
     } else if (str_eq(method, S("workspace/workspaceFolders"))) {
@@ -1488,6 +1510,26 @@ void lsp_set_trusted(LspManager *mgr, bool trusted) {
     mgr->changed = true;
 }
 
+void lsp_set_python(LspManager *mgr, const char *python) {
+    if (python && !*python) python = NULL;
+    if ((!python && !mgr->python) || (python && mgr->python && !strcmp(python, mgr->python)))
+        return;
+    free(mgr->python);
+    mgr->python = python ? dup_cstr(python) : NULL;
+    // A server asks for its configuration again when told that it changed.
+    for (usize i = 0; i < mgr->servers.len; i++) {
+        LspServer *s = mgr->servers.items[i];
+        if (!s->asked_python || s->state != SERVER_READY) continue;
+        Message m;
+        message_begin(&m, "workspace/didChangeConfiguration", 0);
+        json_begin_object(&m.w);
+        json_key(&m.w, "settings");
+        json_write_raw(&m.w, str_from_cstr(s->settings ? s->settings : "{}"));
+        json_end_object(&m.w);
+        message_send(s, &m);
+    }
+}
+
 const char *lsp_wants_trust(const LspManager *mgr) {
     for (usize i = 0; !mgr->trusted && i < mgr->docs.len; i++)
         if (mgr->docs.items[i]->server->runs_code) return mgr->docs.items[i]->server->name;
@@ -1583,6 +1625,7 @@ void lsp_free(LspManager *mgr) {
     free(mgr->root);
     free_strings(&mgr->folders);
     free(mgr->log_dir);
+    free(mgr->python);
     free(mgr->data_dir);
     free(mgr);
 }

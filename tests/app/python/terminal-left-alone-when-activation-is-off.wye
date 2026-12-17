@@ -1,0 +1,14 @@
+# "activate_in_terminal": false leaves terminals and tasks as the login shell makes them.
+project python
+settings {"python": {"activate_in_terminal": false}}
+open test_sums.py
+---
+key down
+key enter
+expect python.interpreter .venv 3.12.4
+action spawn-task
+text echo "env:[${VIRTUAL_ENV##*/}]"
+key enter
+expect tab.kind terminal
+wait-for env:[]
+quit

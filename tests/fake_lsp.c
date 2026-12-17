@@ -9,7 +9,8 @@
 // watch *.c files, keeps the watched-file and renamed-file notifications it gets for
 // "fake/log", and answers the requests of highlights, lenses, links, folding and selection
 // ranges, prepared renames, call and type hierarchies, range and on-type formatting and file
-// renames, with simple rules written beside each.
+// renames, with simple rules written beside each. "fake/configuration" makes it ask the client
+// for a section of its configuration, as pyright does, and "fake/configured" gives the answer.
 #include "base/json.h"
 #include "language/lsp.h"
 #include "language/rpc.h"
@@ -32,6 +33,7 @@ static bool g_folders;         // --folders: takes workspace folders
 static const char *g_tag = ""; // --tag NAME: in hovers and problems, to tell servers apart
 static char *g_root;           // what initialize said
 static ByteBuf g_log;          // notifications about files, one per line
+static char *g_configured;     // the client's last answer to workspace/configuration
 
 static Doc *doc_of(const JsonValue *params) {
     Str uri = json_str(json_path(params, "textDocument.uri"), S(""));
@@ -208,6 +210,18 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
             "\"didRename\":{\"filters\":[{\"pattern\":{\"glob\":\"**/*.c\"}}]}}}}}",
             g_pull ? "\"diagnosticProvider\":{\"identifier\":\"x\"}," : "",
             g_utf8 ? "utf-8" : "utf-16", g_full ? 1 : 2);
+    if (str_eq(method, S("fake/configuration"))) {
+        free(g_configured);
+        g_configured = NULL;
+        send_json(
+            str_fmt(a,
+                    "{\"jsonrpc\":\"2.0\",\"id\":\"cfg-1\",\"method\":"
+                    "\"workspace/configuration\",\"params\":{\"items\":[{\"section\":%.*s}]}}",
+                    STR_ARG(quoted(a, json_str(json_get(params, "section"), S(""))))));
+        return S("null");
+    }
+    if (str_eq(method, S("fake/configured")))
+        return str_fmt(a, "{\"answer\":%s}", g_configured ? g_configured : "null");
     if (str_eq(method, S("fake/log")))
         return str_fmt(a, "{\"log\":%.*s}",
                        STR_ARG(quoted(a, (Str){(const char *)g_log.items, g_log.len})));
@@ -463,7 +477,19 @@ static Str answer(Arena *a, Str method, const JsonValue *params, Doc *d) {
 static void handle(Arena *a, const JsonValue *v) {
     Str method = json_str(json_get(v, "method"), S(""));
     const JsonValue *params = json_get(v, "params"), *id = json_get(v, "id");
-    if (!method.len) return;
+    if (!method.len) {
+        // The answer to a request of this server's own.
+        if (str_eq(json_str(id, S("")), S("cfg-1")) && json_get(v, "result")) {
+            ByteBuf b = {0};
+            JsonWriter w = json_writer(&b);
+            json_write_value(&w, json_get(v, "result"));
+            array_push(&b, 0);
+            free(g_configured);
+            g_configured = strdup((const char *)b.items);
+            array_free(&b);
+        }
+        return;
+    }
     if (str_eq(method, S("exit"))) exit(0);
     // Asks to be told about C files, as rust-analyzer and pyright ask about theirs.
     if (str_eq(method, S("initialized"))) {
@@ -476,6 +502,7 @@ static void handle(Arena *a, const JsonValue *v) {
     }
     if (str_eq(method, S("workspace/didChangeWatchedFiles")) ||
         str_eq(method, S("workspace/didRenameFiles")) ||
+        str_eq(method, S("workspace/didChangeConfiguration")) ||
         str_eq(method, S("workspace/didChangeWorkspaceFolders"))) {
         ByteBuf b = {0};
         JsonWriter w = json_writer(&b);

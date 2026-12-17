@@ -878,3 +878,99 @@ TEST(lsp_language_id_names_in_the_protocol) {
     CHECK(!strcmp(lsp_language_id("terraform", "/p/prod.tfvars"), "terraform-vars"));
     CHECK(!strcmp(lsp_language_id("terraform", "/p/tfvars"), "terraform"));
 }
+
+// What the server gets when it asks for a section of its configuration.
+static Str configured(Fixture *f, const char *section) {
+    Str extra = str_fmt(f->arena, "\"%s\"", section);
+    ASK(f, lsp_request_doc(f->doc, "fake/configuration", (LspExtra){"section", extra}, on_reply, f,
+                           0));
+    for (int i = 0; i < 2000; i++) {
+        ASK(f, lsp_request_doc(f->doc, "fake/configured", NO_EXTRA, on_reply, f, 0));
+        const JsonValue *answer = json_get(f->reply.result, "answer");
+        if (answer && answer->type == JSON_ARRAY) {
+            ByteBuf b = {0};
+            JsonWriter w = json_writer(&b);
+            json_write_value(&w, answer);
+            Str text = str_dup(f->arena, (Str){(const char *)b.items, b.len});
+            array_free(&b);
+            return text;
+        }
+        os_sleep_ms(1);
+    }
+    return S("no answer");
+}
+
+// A server that asks for its "python" configuration gets the project's interpreter, under
+// what the person's settings say, and hears when the interpreter changes.
+TEST(lsp_python_interpreter_is_part_of_the_configuration) {
+    Arena *a = arena_new(0);
+    Fixture *f = setup_config(str_fmt(a, "{\"c\":{\"command\":[\"%s\",\"--utf8\"]}}", WYE_FAKE_LSP),
+                              "/tmp/main.c", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    // No interpreter, no settings: nothing to say.
+    CHECK_STR(configured(f, "python"), S("[null]"));
+    CHECK_STR(server_log(f), S(""));
+    lsp_set_python(f->mgr, "/p/.venv/bin/python");
+    CHECK_STR(server_log(f), S("didChangeConfiguration {\"settings\":{}}\n"));
+    CHECK_STR(configured(f, "python"), S("[{\"pythonPath\":\"/p/.venv/bin/python\"}]"));
+    CHECK_STR(configured(f, "python.pythonPath"), S("[\"/p/.venv/bin/python\"]"));
+    CHECK_STR(configured(f, "python.analysis"), S("[null]"));
+    CHECK_STR(configured(f, "pyright"), S("[null]"));
+    // The same again changes nothing; another one, or none, is told.
+    lsp_set_python(f->mgr, "/p/.venv/bin/python");
+    CHECK_STR(server_log(f), S("didChangeConfiguration {\"settings\":{}}\n"));
+    lsp_set_python(f->mgr, "/usr/bin/python3");
+    CHECK_STR(configured(f, "python"), S("[{\"pythonPath\":\"/usr/bin/python3\"}]"));
+    lsp_set_python(f->mgr, "");
+    CHECK_STR(configured(f, "python"), S("[null]"));
+    lsp_set_python(f->mgr, NULL);
+    CHECK_STR(server_log(f), S("didChangeConfiguration {\"settings\":{}}\n"
+                               "didChangeConfiguration {\"settings\":{}}\n"
+                               "didChangeConfiguration {\"settings\":{}}\n"));
+    teardown(f);
+
+    // The person's settings win, and keep their other members.
+    f = setup_config(
+        str_fmt(a,
+                "{\"c\":{\"command\":[\"%s\",\"--utf8\"],\"settings\":{\"python\":{\"analysis\":"
+                "{\"typeCheckingMode\":\"strict\"}},\"other\":1}}}",
+                WYE_FAKE_LSP),
+        "/tmp/main.c", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    lsp_set_python(f->mgr, "/p/.venv/bin/python"); // it has not asked yet: not told
+    CHECK_STR(configured(f, "python"),
+              S("[{\"pythonPath\":\"/p/.venv/bin/python\",\"analysis\":{\"typeCheckingMode\":"
+                "\"strict\"}}]"));
+    CHECK_STR(configured(f, "python.analysis"), S("[{\"typeCheckingMode\":\"strict\"}]"));
+    CHECK_STR(configured(f, "other"), S("[1]"));
+    CHECK(str_find(server_log(f), S("/usr/bin/python3")) == STR_NPOS);
+    CHECK_EQ(str_find(server_log(f), S("didChangeConfiguration {\"settings\":{\"python\"")), 0);
+    lsp_set_python(f->mgr, "/usr/bin/python3");
+    Str log = server_log(f);
+    usize second = str_find(str_sub(log, 1, log.len), S("didChangeConfiguration"));
+    CHECK(second != STR_NPOS);
+    teardown(f);
+
+    f = setup_config(
+        str_fmt(a,
+                "{\"c\":{\"command\":[\"%s\",\"--utf8\"],\"settings\":{\"python\":{\"pythonPath\":"
+                "\"/mine/python\"}}}}",
+                WYE_FAKE_LSP),
+        "/tmp/main.c", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    lsp_set_python(f->mgr, "/p/.venv/bin/python");
+    CHECK_STR(configured(f, "python"), S("[{\"pythonPath\":\"/mine/python\"}]"));
+    CHECK_STR(configured(f, "python.pythonPath"), S("[\"/mine/python\"]"));
+    teardown(f);
+
+    // A "python" that is not an object is the person's to give as it is.
+    f = setup_config(
+        str_fmt(a, "{\"c\":{\"command\":[\"%s\",\"--utf8\"],\"settings\":{\"python\":7}}}",
+                WYE_FAKE_LSP),
+        "/tmp/main.c", S("int a;\n"));
+    WAIT_FOR(f, lsp_doc_ready(f->doc));
+    lsp_set_python(f->mgr, "/p/.venv/bin/python");
+    CHECK_STR(configured(f, "python"), S("[7]"));
+    teardown(f);
+    arena_free(a);
+}

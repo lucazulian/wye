@@ -1,10 +1,11 @@
 ; Tests pytest finds: test functions at the top of a module, Test classes and their test
-; methods. Each runs by its pytest id and reports in JUnit XML; debugpy debugs it.
+; methods. Each runs by its pytest id and reports in JUnit XML; debugpy debugs it. {python}
+; is the project's interpreter (documentation/python.md).
 ((module
    (function_definition
      name: (identifier) @name) @item)
  (#match? @name "^test")
- (#set! run.command "python3 -m pytest {file}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"], \"cwd\": \"{dir}\"}"))
 
@@ -13,7 +14,7 @@
      definition: (function_definition
        name: (identifier) @name)) @item)
  (#match? @name "^test")
- (#set! run.command "python3 -m pytest {file}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"], \"cwd\": \"{dir}\"}"))
 
@@ -21,7 +22,7 @@
    (class_definition
      name: (identifier) @name) @item)
  (#match? @name "^Test")
- (#set! run.command "python3 -m pytest {file}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"], \"cwd\": \"{dir}\"}"))
 
@@ -32,7 +33,7 @@
        name: (identifier) @name) @item))
  (#match? @parent "^Test")
  (#match? @name "^test")
- (#set! run.command "python3 -m pytest {file}::{parent}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{parent}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{parent}.{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{parent}::{name}\"], \"cwd\": \"{dir}\"}"))
 
@@ -44,7 +45,7 @@
          name: (identifier) @name)) @item))
  (#match? @parent "^Test")
  (#match? @name "^test")
- (#set! run.command "python3 -m pytest {file}::{parent}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{parent}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{parent}.{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{parent}::{name}\"], \"cwd\": \"{dir}\"}"))
 
@@ -55,5 +56,5 @@
        (identifier) @name
        (string))) @item)
  (#eq? @name "__name__")
- (#set! run.command "python3 {file}")
+ (#set! run.command "{python} {file}")
  (#set! debug.config "{\"label\": \"{file}\", \"adapter\": \"debugpy\", \"program\": \"{path}\", \"cwd\": \"{dir}\"}"))

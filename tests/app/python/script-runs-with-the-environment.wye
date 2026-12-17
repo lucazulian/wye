@@ -1,0 +1,14 @@
+# The ▶ of a script's entry point runs it with the project's interpreter, in a terminal that
+# has the environment first in its PATH.
+project python
+open test_sums.py
+---
+key down
+key enter
+expect runnables 5 test_add; 9 __name__
+click text 9:1
+action run-at-cursor
+expect tab.kind terminal
+expect-match text ^\$ '.*/project/\.venv/bin/python' test_sums\.py
+wait-for venv-python test_sums.py
+quit

@@ -1,0 +1,23 @@
+# Run All Cells runs the code cells from the top, one after the other, and stops at the first
+# that fails: its error is its output, and the cells after it are not run.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+action notebook-run-all-cells
+wait-notebook code[3]: raise ValueError("bad")
+wait-notebook kernel: idle
+expect-match notebook.cells code\[1\]: x = 41.*code\[2\]: print\("a"\).*code\[3\]: raise
+expect-match notebook.cells code\[ \]: print\("after"\)
+expect-no-match notebook.cells \[\*\]
+key down
+expect notebook.outputs stream: a|b|; stderr: warn|
+key down
+expect notebook.outputs error: ValueError: bad
+key down
+expect notebook.outputs 
+quit

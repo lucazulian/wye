@@ -157,6 +157,7 @@ static bool query_compile(const Language *lang, Query *query, Str source, const 
     query->cap_item = capture_id(q, "item");
     query->cap_name = capture_id(q, "name");
     query->cap_parent = capture_id(q, "parent");
+    query->cap_cell = capture_id(q, "cell");
     query->cap_content = capture_id(q, "injection.content");
     query->cap_language = capture_id(q, "injection.language");
 
@@ -289,6 +290,7 @@ static void language_free(Language *lang) {
     query_free(&lang->indents);
     query_free(&lang->outline);
     query_free(&lang->runnables);
+    query_free(&lang->cells);
     query_free(&lang->locals);
     for (usize i = 0; i < lang->extensions.len; i++) free(lang->extensions.items[i]);
     for (usize i = 0; i < lang->filenames.len; i++) free(lang->filenames.items[i]);
@@ -539,6 +541,11 @@ extern const char k_query_latex_runnables[];
 extern const char k_query_python_runnables[];
 extern const char k_query_rust_runnables[];
 extern const char k_query_go_runnables[];
+extern const char k_query_python_cells[];
+static const char *builtin_cells(const char *name) {
+    return !strcmp(name, "python") ? k_query_python_cells : "";
+}
+
 static const char *builtin_runnables(const char *name) {
     if (!strcmp(name, "makefile")) return k_query_makefile_runnables;
     if (!strcmp(name, "latex")) return k_query_latex_runnables;
@@ -641,8 +648,8 @@ static const Builtin k_builtin[] = {
      "",
      STD(yaml),
      {.indent_width = 2, .use_tabs = 0}},
-    {"toml", tree_sitter_toml, "toml", "Cargo.lock", "", k_query_toml_highlights, "", STD(toml),
-     UNSET},
+    {"toml", tree_sitter_toml, "toml", "Cargo.lock uv.lock poetry.lock pdm.lock", "",
+     k_query_toml_highlights, "", STD(toml), UNSET},
     {"elixir",
      tree_sitter_elixir,
      "ex exs",
@@ -1199,6 +1206,7 @@ static void language_prepare(const LanguageRegistry *reg_, const Language *lang_
         ok &= query_compile(lang, &lang->outline, str_from_cstr(b->outline), "outline");
         ok &= query_compile(lang, &lang->runnables, str_from_cstr(builtin_runnables(b->name)),
                             "runnables");
+        ok &= query_compile(lang, &lang->cells, str_from_cstr(builtin_cells(b->name)), "cells");
         ok &= query_compile(lang, &lang->locals, str_from_cstr(builtin_locals(b->name)), "locals");
         reg->query_errors += !ok;
         lang->ready = true;
@@ -1532,6 +1540,7 @@ const Language *registry_add(LanguageRegistry *reg, const LanguageSpec *spec, Ar
     query_compile(lang, &lang->indents, read_query(arena, q, "indents"), "indents");
     query_compile(lang, &lang->outline, read_query(arena, q, "outline"), "outline");
     query_compile(lang, &lang->runnables, read_query(arena, q, "runnables"), "runnables");
+    query_compile(lang, &lang->cells, read_query(arena, q, "cells"), "cells");
     query_compile(lang, &lang->locals, read_query(arena, q, "locals"), "locals");
     pthread_mutex_lock(&reg->mutex);
     array_push(&reg->langs, lang);

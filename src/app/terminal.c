@@ -147,6 +147,28 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
     return t;
 }
 
+// The shells whose command lines the project's Python environment can be written into.
+static bool posix_shell(const char *shell) {
+    static const char *const k_names[] = {"sh", "bash", "zsh", "dash", "ksh"};
+    const char *name = strrchr(shell, '/');
+    name = name ? name + 1 : shell;
+    for (usize i = 0; i < ARRAY_LEN(k_names); i++)
+        if (!strcmp(name, k_names[i])) return true;
+    return false;
+}
+
+// `env` (may be NULL) followed by `vars`, both ending with NULL, in arena.
+static char **env_with(Arena *arena, char *const env[], char *const vars[]) {
+    u32 n = 0, m = 0;
+    while (env && env[n]) n++;
+    while (vars[m]) m++;
+    char **all = arena_alloc_n(arena, char *, n + m + 1);
+    for (u32 i = 0; i < n; i++) all[i] = env[i];
+    for (u32 i = 0; i < m; i++) all[n + i] = vars[i];
+    all[n + m] = NULL;
+    return all;
+}
+
 static Tab *new_shell(App *app, const char *cwd) {
     // In a remote project the shell is the far side's, in its folder.
     ArenaMark scratch = scratch_begin(NULL);
@@ -156,9 +178,25 @@ static Tab *new_shell(App *app, const char *cwd) {
         scratch_end(scratch);
         return t;
     }
+    const char *shell = shell_path();
+    bool posix = posix_shell(shell);
+    Str prefix;
+    char *vars[3];
+    Tab *t;
+    if (python_activation(app, scratch.arena, posix, &prefix, vars) && posix) {
+        // A login shell builds its PATH again from the system's files, which would put the
+        // environment's folder behind the system's Python: the login shell sets the
+        // environment up and then becomes the interactive one.
+        Str line = str_fmt(scratch.arena, "%.*sexec %.*s -i", STR_ARG(prefix),
+                           STR_ARG(tasks_quote(scratch.arena, str_from_cstr(shell))));
+        char *argv[] = {(char *)shell, "-lc", str_cstr(scratch.arena, line), NULL};
+        t = start(app, NULL, argv, cwd, NULL);
+    } else {
+        char *argv[] = {(char *)shell, "-l", NULL};
+        t = start(app, NULL, argv, cwd, vars[0] ? vars : NULL);
+    }
     scratch_end(scratch);
-    char *argv[] = {(char *)shell_path(), "-l", NULL};
-    return start(app, NULL, argv, cwd, NULL);
+    return t;
 }
 
 // --- serial monitors --------------------------------------------------------------------
@@ -354,15 +392,39 @@ Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, cha
         break;
     }
     ArenaMark scratch = scratch_begin(NULL);
-    char *argv[] = {(char *)shell_path(), "-lc", str_cstr(scratch.arena, command), NULL};
+    // In the project's Python environment: written before the command for a POSIX shell (the
+    // far side's is taken for one), in the environment for another.
+    char **probe;
+    bool is_remote = collab_remote_shell(app, scratch.arena, S(""), &probe);
+    bool posix = is_remote || posix_shell(shell_path());
+    Str prefix;
+    char *vars[3];
+    python_activation(app, scratch.arena, posix, &prefix, vars);
+    Str line = str_concat(scratch.arena, prefix, command);
+    if (vars[0]) env = env_with(scratch.arena, env, vars);
+    char *argv[] = {(char *)shell_path(), "-lc", str_cstr(scratch.arena, line), NULL};
     char **remote;
-    Tab *t = collab_remote_shell(app, scratch.arena, command, &remote)
+    Tab *t = collab_remote_shell(app, scratch.arena, line, &remote)
                  ? start(app, label, remote, NULL, env)
                  : start(app, label, argv, cwd, env);
     Str echo = str_fmt(scratch.arena, "\x1b[2m$ %.*s\x1b[0m\r\n", STR_ARG(command));
     term_feed(t->term->term, (const u8 *)echo.ptr, echo.len);
     scratch_end(scratch);
     return t;
+}
+
+Tab *terminal_labelled(App *app, const char *label) {
+    Pane *d = app->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (v && v->label && !v->ended && !strcmp(v->label, label)) return d->tabs.items[i];
+    }
+    return NULL;
+}
+
+bool terminal_bracketed(const Tab *t, u32 *asks) {
+    *asks = term_paste_asks(t->term->term);
+    return term_bracketed_paste(t->term->term);
 }
 
 void terminal_mark(Tab *t, u32 mark) {
@@ -507,6 +569,7 @@ void terminal_tick(App *app) {
         v->ended = true;
         app->dirty = true;
         int code = pty_exit_code(v->pty);
+        if (v->label) python_task_ended(app, v->label, code);
         // What the task does next is for a command that worked.
         DeviceJob *after = code == 0 ? v->after : NULL;
         if (v->after && !after) free(v->after);

@@ -1,0 +1,16 @@
+# Install Dependencies goes by the project's files: a pyproject.toml alone is installed with
+# pip, in the environment. Untrusted, it asks first and runs nothing.
+project python
+open test_sums.py
+---
+key enter
+action python-install-dependencies
+expect picker Installing runs code this project chooses. Do you trust its authors?
+key down
+key enter
+expect status trusted: run the command again
+expect python.interpreter .venv 3.12.4
+action python-install-dependencies
+expect tab.kind terminal
+wait-for venv-python -m pip install -e .
+quit

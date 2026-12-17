@@ -17,6 +17,7 @@
 #include "base/base.h"
 #include "base/pool.h"
 #include "base/str.h"
+#include "language/cells.h"
 #include "text/buffer.h"
 
 // What a highlight capture means, independent of any theme. Capture names in
@@ -200,13 +201,16 @@ typedef struct SyntaxBracket {
 u32 syntax_bracket_depths(const Syntax *syn, u32 start, u32 end, SyntaxBracket *out, u32 cap);
 // The smallest syntax node strictly larger than [start, end).
 bool syntax_enclosing(const Syntax *syn, u32 start, u32 end, u32 *node_start, u32 *node_end);
+// The items of the language's outline.scm, and its code cells by their titles ("%% load"; a
+// cell without one is "%% 3", its place among the cells).
 void syntax_outline(const Syntax *syn, Arena *arena, Outline *out);
 
 // A row that can be run, from the language's runnables.scm: @item is where,
 // @name what, @parent what contains it (a class; optional), and (#set! run.command "...")
-// how, with {name}, {parent}, {file} and {junit} in it. (#set! run.results "junit") says
-// what the run reports (workspace/test_results.h), and (#set! debug.config "{...}") how to
-// debug it instead, as a debug configuration in JSON with the same placeholders.
+// how, with {name}, {parent}, {file}, {python} (the project's interpreter) and {junit} in it.
+// (#set! run.results "junit") says what the run reports (workspace/test_results.h), and (#set!
+// debug.config "{...}") how to debug it instead, as a debug configuration in JSON with the same
+// placeholders.
 typedef struct Runnable {
     Str name, parent, command; // arena-owned; the command is the template, not yet filled
     Str results, debug;        // "" when the pattern says nothing
@@ -216,6 +220,10 @@ typedef Array(Runnable) Runnables;
 
 // One per row at most (the first), in order of rows.
 void syntax_runnables(const Syntax *syn, Arena *arena, Runnables *out);
+// The code cells of the text, from the language's cells.scm: @cell is a line that starts one
+// (`# %%` in Python). Only a marker at the start of its line counts. In order; none for a
+// language without the query or a text without markers.
+void syntax_cells(const Syntax *syn, Arena *arena, CodeCells *out);
 // Number of injected-language layers (for tests).
 u32 syntax_layer_count(const Syntax *syn);
 // How many injected layers have been parsed so far, as opposed to reused

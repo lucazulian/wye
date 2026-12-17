@@ -1,0 +1,7 @@
+#!/bin/sh
+# Stands for the environment's interpreter in application tests: asked to be a kernel, it is
+# the scripted one (tests/fake_kernel.c), which the test runner names in WYE_TEST_BIN.
+case "$*" in
+"-m ipykernel_launcher"*) exec "$WYE_TEST_BIN/fake_kernel" "$@" ;;
+*) echo "venv-python $*" ;;
+esac

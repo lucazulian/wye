@@ -1,0 +1,19 @@
+# A click in a cell's text types there; a click beside it selects the cell and types nothing.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+click cell 3
+expect notebook.selected 3
+expect notebook.mode edit
+text  + 2
+expect notebook.text 1 / 0 + 2
+click cell-prompt 2
+expect notebook.selected 2
+expect notebook.mode command
+text zzz
+expect notebook.text print("hello")\n1 + 2
+rclick cell 5
+expect notebook.selected 5
+key escape
+quit

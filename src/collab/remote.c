@@ -251,6 +251,37 @@ char **remote_host_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig 
     return finish(&a, arena);
 }
 
+char **remote_python_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig *c, bool trusted,
+                          const char *interpreter) {
+    Argv a = {0};
+    Str host = str_from_cstr(c->host_command && *c->host_command ? c->host_command : "wye-host");
+    Str chosen = str_from_cstr(interpreter ? interpreter : "");
+    if (t->kind == REMOTE_SSH) {
+        ssh_head(&a, arena, t, c, false);
+        Str line = str_fmt(arena, "exec %.*s --python-env%s",
+                           STR_ARG(remote_shell_quote(arena, host)), trusted ? " --trusted" : "");
+        if (chosen.len)
+            line = str_fmt(arena, "%.*s --interpreter %.*s", STR_ARG(line),
+                           STR_ARG(remote_shell_quote(arena, chosen)));
+        arg(&a, arena,
+            str_fmt(arena, "%.*s %.*s", STR_ARG(line),
+                    STR_ARG(remote_shell_quote(arena, folder_arg(arena, t)))));
+    } else {
+        arg(&a, arena, str_from_cstr(c->docker && *c->docker ? c->docker : "docker"));
+        arg(&a, arena, S("exec"));
+        arg(&a, arena, str_from_cstr(t->host));
+        arg(&a, arena, host);
+        arg(&a, arena, S("--python-env"));
+        if (trusted) arg(&a, arena, S("--trusted"));
+        if (chosen.len) {
+            arg(&a, arena, S("--interpreter"));
+            arg(&a, arena, chosen);
+        }
+        arg(&a, arena, folder_arg(arena, t));
+    }
+    return finish(&a, arena);
+}
+
 char **remote_shell_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig *c, Str command) {
     Argv a = {0};
     Str cd = strcmp(t->path, ".")

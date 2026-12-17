@@ -98,6 +98,7 @@ struct DapSession {
     i64 seq;
     u64 epoch;
     bool attach, ready, can_configure;
+    bool can_clipboard; // "clipboard" is a context of evaluate: the whole value, not cut
     char *arguments, *adapter, *log_path;
     Array(char *) filters; // exceptions the adapter stops at unless told otherwise
     char status[256], reason[64], text[512];
@@ -873,6 +874,7 @@ static void configure(DapSession *s) {
 
 static void on_initialized(DapSession *s, const JsonValue *body) {
     s->can_configure = json_bool(json_get(body, "supportsConfigurationDoneRequest"), false);
+    s->can_clipboard = json_bool(json_get(body, "supportsClipboardContext"), false);
     const JsonValue *filters = json_get(body, "exceptionBreakpointFilters");
     for (u32 i = 0; filters && filters->type == JSON_ARRAY && i < filters->item_count && i < 32;
          i++) {
@@ -1406,7 +1408,7 @@ DapWatch dap_watch(const DapSession *s, u32 index) {
     return (DapWatch){w->expr, w->value, w->failed};
 }
 
-void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user) {
+static void evaluate(DapSession *s, Str expr, const char *context, DapEvalFn fn, void *user) {
     if (s->state != DAP_RUNNING && s->state != DAP_STOPPED) {
         if (fn) fn(user, false, S("nothing is being debugged"));
         return;
@@ -1421,9 +1423,19 @@ void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user) {
         json_write_int(&m.w, s->frames.items[s->frame].id);
     }
     json_key(&m.w, "context");
-    json_write_str(&m.w, S("repl"));
+    json_write_str(&m.w, str_from_cstr(context));
     json_end_object(&m.w);
     request_send(s, &m, REQ_EVALUATE, 0, fn, user);
+}
+
+void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user) {
+    evaluate(s, expr, "repl", fn, user);
+}
+
+void dap_evaluate_whole(DapSession *s, Str expr, DapEvalFn fn, void *user) {
+    // Adapters cut a long value short where a person reads it (debugpy at 65536 characters);
+    // what is copied to the clipboard they give whole.
+    evaluate(s, expr, s->can_clipboard ? "clipboard" : "repl", fn, user);
 }
 
 // --- kept between runs of the editor -----------------------------------------------

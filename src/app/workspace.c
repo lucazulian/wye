@@ -92,6 +92,9 @@ Editor *app_focused_editor(App *app) {
     if (app->focus == FOCUS_COMPARE) return compare_editor(app);
     Tab *grid = app_active_tab(app);
     if (grid && grid->kind == TAB_GRID) return grid_field(grid);
+    bool is_notebook;
+    Editor *cell = notebook_editor(app, &is_notebook);
+    if (is_notebook) return cell;
     Tab *t = app_text_tab(app);
     return t ? t->ed : NULL;
 }
@@ -175,6 +178,31 @@ static const DefaultBinding k_default_keymap[] = {
     {"ctrl-enter", "console", "db-run"},
     {"cmd-shift-enter", "console", "db-explain"},
     {"cmd-alt-enter", "console", "db-explain-analyze"},
+    // A notebook: with a cell selected, and while typing in one.
+    {"up", "notebook", "notebook-select-previous-cell"},
+    {"k", "notebook", "notebook-select-previous-cell"},
+    {"down", "notebook", "notebook-select-next-cell"},
+    {"j", "notebook", "notebook-select-next-cell"},
+    {"enter", "notebook", "notebook-edit-cell"},
+    {"a", "notebook", "notebook-add-cell-above"},
+    {"b", "notebook", "notebook-add-cell-below"},
+    {"delete", "notebook", "notebook-delete-cell"},
+    {"alt-up", "notebook", "notebook-move-cell-up"},
+    {"alt-down", "notebook", "notebook-move-cell-down"},
+    {"m", "notebook", "notebook-cell-to-markdown"},
+    {"y", "notebook", "notebook-cell-to-code"},
+    {"cmd-enter", "notebook", "notebook-run-cell"},
+    {"ctrl-enter", "notebook", "notebook-run-cell"},
+    {"shift-enter", "notebook", "notebook-run-cell-and-advance"},
+    {"escape", "notebook-cell", "notebook-leave-cell"},
+    {"cmd-enter", "notebook-cell", "notebook-run-cell"},
+    {"ctrl-enter", "notebook-cell", "notebook-run-cell"},
+    {"shift-enter", "notebook-cell", "notebook-run-cell-and-advance"},
+    {"enter", "notebook-input", "notebook-submit-input"},
+    {"escape", "notebook-input", "notebook-interrupt-kernel"},
+    {"cmd-enter", "python-cells", "python-run-cell"},
+    {"ctrl-enter", "python-cells", "python-run-cell"},
+    {"shift-enter", "python-cells", "python-run-cell-and-advance"},
     {"cmd-enter", "http", "http-send-request"},
     {"ctrl-enter", "http", "http-send-request"},
     {"cmd-.", "http", "http-cancel-request"},
@@ -864,6 +892,7 @@ static void load_settings(App *app) {
         database_configure(app, NULL);
     }
     spell_configure(app);
+    python_refresh(app);
     scratch_end(scratch);
     if (app->opt.size_pt > 0) app->settings.font_size = app->opt.size_pt;
     if (app->opt.wrap) app->settings.soft_wrap = true;
@@ -1440,6 +1469,7 @@ static void tab_free(App *app, Tab *t) {
     grid_free(app, t);
     containers_tab_free(app, t);
     stats_tab_free(app, t);
+    notebook_tab_free(app, t);
     merge_tab_free(app, t);
     free(t->view.runs);
     free(t->view.bands);
@@ -1455,6 +1485,7 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     od->views++;
     if (od->light) app_wake_doc(app, od);
     if (od->path && preview_is_image(od->path)) t->kind = TAB_IMAGE;
+    if (od->path && notebook_is_path(od->path) && !od->multi) t->kind = TAB_NOTEBOOK;
     t->ed = editor_new(od->doc->buf);
     eview_init(&t->view, t->ed);
     t->view.wrap = app->settings.soft_wrap;
@@ -2768,10 +2799,25 @@ static void act_newline(App *app, int a, int b) {
         if (comment && !strcmp(review_context(app), "review-comment")) editor_newline(comment);
         return;
     }
+    bool is_notebook;
+    Editor *cell = notebook_editor(app, &is_notebook);
+    if (is_notebook) {
+        if (cell) editor_newline(cell);
+        return;
+    }
     NEED_TAB();
     editor_newline(tab->ed);
 }
 static void act_tab(App *app, int outdent, int b) {
+    bool is_notebook;
+    Editor *cell = notebook_editor(app, &is_notebook);
+    if (is_notebook) {
+        if (cell && outdent)
+            editor_indent_lines(cell, true);
+        else if (cell)
+            editor_tab(cell);
+        return;
+    }
     NEED_TAB();
     if (editor_snippet_next(tab->ed, outdent != 0)) return;
     if (outdent)
@@ -2828,6 +2874,7 @@ static void act_comment(App *app, int block, int b) {
         editor_toggle_line_comment(tab->ed, line);
 }
 static void act_undo(App *app, int redo, int b) {
+    if (app->focus == FOCUS_EDITOR && notebook_undo(app, redo != 0)) return;
     NEED_EDITOR();
     if (app->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
         multi_undo_tab(app, app_active_tab(app), redo != 0);
@@ -4175,6 +4222,42 @@ static const Action k_actions[] = {
     {"run-last-task", act_terminal, TASK_AGAIN, 0},
     {"run-at-cursor", act_tests, TESTS_RUN_HERE, 0},
     {"debug-at-cursor", act_tests, TESTS_DEBUG_HERE, 0},
+    {"python-choose-interpreter", act_python, PYTHON_CHOOSE, 0},
+    {"python-refresh-interpreter", act_python, PYTHON_REFRESH, 0},
+    {"python-create-environment", act_python, PYTHON_CREATE_ENV, 0},
+    {"python-install-dependencies", act_python, PYTHON_INSTALL_DEPS, 0},
+    {"python-install-package", act_python, PYTHON_INSTALL_PACKAGE, 0},
+    {"python-show-packages", act_python, PYTHON_SHOW_PACKAGES, 0},
+    {"python-upgrade-package", act_python, PYTHON_UPGRADE_PACKAGE, 0},
+    {"python-uninstall-package", act_python, PYTHON_UNINSTALL_PACKAGE, 0},
+    {"notebook-run-cell", act_notebook, NOTEBOOK_RUN, 0},
+    {"notebook-run-cell-and-advance", act_notebook, NOTEBOOK_RUN_ADVANCE, 0},
+    {"notebook-add-cell-above", act_notebook, NOTEBOOK_ADD_ABOVE, 0},
+    {"notebook-add-cell-below", act_notebook, NOTEBOOK_ADD_BELOW, 0},
+    {"notebook-delete-cell", act_notebook, NOTEBOOK_DELETE, 0},
+    {"notebook-move-cell-up", act_notebook, NOTEBOOK_MOVE_UP, 0},
+    {"notebook-move-cell-down", act_notebook, NOTEBOOK_MOVE_DOWN, 0},
+    {"notebook-cell-to-code", act_notebook, NOTEBOOK_TO_CODE, 0},
+    {"notebook-cell-to-markdown", act_notebook, NOTEBOOK_TO_MARKDOWN, 0},
+    {"notebook-clear-outputs", act_notebook, NOTEBOOK_CLEAR_OUTPUTS, 0},
+    {"notebook-clear-all-outputs", act_notebook, NOTEBOOK_CLEAR_ALL, 0},
+    {"notebook-toggle-raw", act_notebook, NOTEBOOK_TOGGLE_RAW, 0},
+    {"notebook-select-previous-cell", act_notebook, NOTEBOOK_SELECT_PREVIOUS, 0},
+    {"notebook-select-next-cell", act_notebook, NOTEBOOK_SELECT_NEXT, 0},
+    {"notebook-edit-cell", act_notebook, NOTEBOOK_EDIT_CELL, 0},
+    {"notebook-leave-cell", act_notebook, NOTEBOOK_LEAVE_CELL, 0},
+    {"notebook-run-all-cells", act_notebook_kernel, NOTEBOOK_KERNEL_RUN_ALL, 0},
+    {"notebook-interrupt-kernel", act_notebook_kernel, NOTEBOOK_KERNEL_INTERRUPT, 0},
+    {"notebook-restart-kernel", act_notebook_kernel, NOTEBOOK_KERNEL_RESTART, 0},
+    {"notebook-restart-kernel-and-run-all", act_notebook_kernel, NOTEBOOK_KERNEL_RESTART_RUN_ALL,
+     0},
+    {"notebook-shut-down-kernel", act_notebook_kernel, NOTEBOOK_KERNEL_SHUT_DOWN, 0},
+    {"notebook-submit-input", act_notebook_kernel, NOTEBOOK_KERNEL_SUBMIT_INPUT, 0},
+    {"notebook-view-as-table", act_notebook_kernel, NOTEBOOK_KERNEL_VIEW_AS_TABLE, 0},
+    {"python-run-cell", act_python, PYTHON_RUN_CELL, 0},
+    {"python-run-cell-and-advance", act_python, PYTHON_RUN_CELL_ADVANCE, 0},
+    {"python-run-all-cells", act_python, PYTHON_RUN_ALL_CELLS, 0},
+    {"python-restart-console", act_python, PYTHON_RESTART_CONSOLE, 0},
     {"test-run-again", act_tests, TESTS_AGAIN, 0},
     {"test-run-failed", act_tests, TESTS_FAILED_AGAIN, 0},
     {"test-results", act_tests, TESTS_RESULTS, 0},
@@ -4270,6 +4353,7 @@ static const Action k_actions[] = {
     {"debug-clear-breakpoints", act_debug, DEBUG_CLEAR_BREAKPOINTS, 0},
     {"debug-run-to-cursor", act_debug, DEBUG_RUN_TO_CURSOR, 0},
     {"debug-add-watch", act_debug, DEBUG_ADD_WATCH, 0},
+    {"debug-view-as-table", act_debug, DEBUG_VIEW_AS_TABLE, 0},
     {"debug-console", act_debug, DEBUG_CONSOLE, 0},
     {"debug-edit-configurations", act_debug, DEBUG_EDIT_CONFIGURATIONS, 0},
     {"debug-panel-up", act_debug, DEBUG_PANEL_UP, 0},
@@ -4731,6 +4815,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_CONTAINERS) return "containers";
         if (t && t->kind == TAB_CONTAINER) return "container";
         if (t && t->kind == TAB_STATS) return "statistics";
+        if (notebook_is(t)) return notebook_context((App *)app, t);
         if (review_is(t)) return "review";
         if (compare_is(t)) return "compare";
         if (t && t->kind == TAB_TEXT && git_is_log((App *)app, t->od)) return "git-log";
@@ -4741,6 +4826,7 @@ static const char *focus_context(const App *app) {
         if (t && t->kind == TAB_TEXT && !t->od->multi && console_is_sql((App *)app, t->od))
             return "console";
         if (t && t->kind == TAB_TEXT && http_client_is_request_file(t->od)) return "http";
+        if (python_has_cells((App *)app, t)) return "python-cells";
         return !t || t->kind == TAB_TEXT ? "editor" : t->kind == TAB_IMAGE ? "image" : "preview";
     }
     }
@@ -4874,7 +4960,9 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
     }
     // So is the debug console, a SQL file, a request file and the git log.
     if (!strcmp(context, "debug-console") || !strcmp(context, "console") ||
-        !strcmp(context, "http") || !strcmp(context, "git-log") || !strcmp(context, "git-rebase") ||
+        !strcmp(context, "http") || !strcmp(context, "python-cells") ||
+        !strcmp(context, "notebook-cell") || !strcmp(context, "notebook-input") ||
+        !strcmp(context, "git-log") || !strcmp(context, "git-rebase") ||
         !strcmp(context, "hosting-log")) {
         if (dispatch_in(app, context, true, mods, key)) return true;
         context = "editor";
@@ -5181,6 +5269,7 @@ void app_tick(App *app) {
         last_check_ns = app->now_ns;
         check_disk(app);
         check_config_files(app);
+        python_disk_changed(app);
         if (fs) start_scan(app);
         if (git) git_refresh(app);
     }
@@ -5221,6 +5310,8 @@ void app_tick(App *app) {
     control_tick(app);
     predict_tick(app);
     voice_tick(app);
+    python_tick(app);
+    notebook_kernel_tick(app);
     autosave_tick(app);
     inline_assist_tick(app);
     agent_context_tick(app);
@@ -5270,6 +5361,7 @@ void app_init_workspace(App *app, const char *path) {
     debug_init(app);
     device_init(app);
     tests_init(app);
+    python_init(app);
     collab_init(app);
     agent_init(app);
     predict_init(app);
@@ -5392,10 +5484,13 @@ void app_shutdown_workspace(App *app) {
     debug_shutdown(app);
     device_shutdown(app);
     http_client_shutdown(app);
+    notebook_kernel_shutdown(app); // before its tabs, which look for it as they close
+    data_view_shutdown(app);       // its grids then find no view to tell
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
-    tests_shutdown(app);      // after the terminals, which may be waited for
+    tests_shutdown(app); // after the terminals, which may be waited for
+    python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine
     stats_shutdown(app);      // after its tab, which stopped its count

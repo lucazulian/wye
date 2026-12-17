@@ -635,6 +635,11 @@ bool collab_remote_shell(App *app, Arena *arena, Str command, char ***argv) {
     return true;
 }
 
+const struct RemoteTarget *collab_remote_target(App *app) {
+    Collab *c = app->collab;
+    return c && c->remote_link && c->session ? &c->remote_target : NULL;
+}
+
 const char *collab_remote_label(App *app) {
     Collab *c = app->collab;
     return c && c->remote_link && c->remote_label[0] ? c->remote_label : NULL;

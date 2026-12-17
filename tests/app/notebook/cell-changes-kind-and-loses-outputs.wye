@@ -1,0 +1,23 @@
+# M makes the selected cell prose and Y makes it code. Clear Outputs empties one cell,
+# Clear All Outputs every cell.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+key down
+key m
+expect-match notebook.cells ; markdown: print\("hello"\)\|1 \+ 2; code\[2\]
+key y
+expect-match notebook.cells ; code\[ \]: print\("hello"\)\|1 \+ 2; code\[2\]
+expect notebook.outputs 
+key down
+expect-match notebook.outputs ^error: ZeroDivisionError
+menu Run > Notebook > Clear Outputs
+expect notebook.outputs 
+expect-match notebook.cells code\[ \]: 1 / 0
+action undo
+expect-match notebook.outputs ^error: ZeroDivisionError
+menu Run > Notebook > Clear All Outputs
+expect notebook.outputs 
+expect-no-match notebook.cells code\[[0-9]
+quit

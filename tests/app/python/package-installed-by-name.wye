@@ -1,0 +1,18 @@
+# Install Package asks for a requirement and runs pip in the environment; what is not a
+# requirement (an option, a path) is refused.
+project python
+open test_sums.py
+---
+key down
+key enter
+action python-install-package
+expect picker Package to install: a name, or name==version
+text -r /etc/passwd
+key enter
+expect status not a package: a name, with extras and a version if you like (requests[socks]>=2)
+action python-install-package
+text requests[socks]>=2
+key enter
+expect tab.kind terminal
+wait-for venv-python -m pip install requests[socks]>=2
+quit

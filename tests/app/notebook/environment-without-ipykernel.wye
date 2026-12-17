@@ -1,0 +1,19 @@
+# An environment without ipykernel cannot run a notebook: the kernel says so, and installing
+# the package is offered.
+project kernel
+open run.ipynb
+settings {"python": {"interpreter": "bare"}}
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+key cmd-enter
+wait-notebook kernel: ended: ipykernel is not installed in bare
+expect-match picker ipykernel is not installed in bare. Install it to run notebooks
+expect-match picker.item 2 Install ipykernel
+key escape
+expect-no-match notebook.cells \[\*\]
+expect dirty false
+quit

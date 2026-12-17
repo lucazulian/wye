@@ -1,0 +1,15 @@
+# An .ipynb file that is not a notebook of format 4 says why, and can still be read as text.
+project notebook
+open old.ipynb
+window 1100 800
+---
+expect tab.kind notebook
+expect notebook.mode error
+expect notebook.error not a notebook of format 4
+key b
+key enter
+expect notebook.mode error
+action notebook-toggle-raw
+expect tab.kind text
+expect text {"nbformat": 3, "worksheets": []}\n
+quit

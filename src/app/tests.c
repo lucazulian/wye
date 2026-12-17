@@ -124,7 +124,9 @@ static void start(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     Str all = S("");
     for (usize i = 0; i < t->commands.len; i++) {
-        Str cmd = str_from_cstr(t->commands.items[i]);
+        // The interpreter is the one of now, also for a run asked again.
+        Str cmd =
+            python_fill(app, scratch.arena, str_from_cstr(t->commands.items[i]), PYTHON_FILL_SHELL);
         usize at = str_find(cmd, S("{junit}"));
         if (at != STR_NPOS) {
             char path[1024];
@@ -173,17 +175,27 @@ void tests_run(App *app, const char *path, const ViewRun *run) {
     struct Tests *t = app->tests;
     char dir[1024];
     dir_of(path, dir, sizeof dir);
+    // What a person reads says "python"; what runs is the project's interpreter.
+    ArenaMark scratch = scratch_begin(NULL);
+    char shown[sizeof run->command];
+    Str readable = python_fill(app, scratch.arena, str_from_cstr(run->command), PYTHON_FILL_LABEL);
+    snprintf(shown, sizeof shown, "%.*s", (int)MIN(readable.len, sizeof shown - 1), readable.ptr);
     char mark[160];
-    snprintf(mark, sizeof mark, "Test run: %.140s", run->name[0] ? run->name : run->command);
+    snprintf(mark, sizeof mark, "Test run: %.140s", run->name[0] ? run->name : shown);
     localhist_label(app, mark);
     // What reports nothing runs as it always did, in a tab named by its command.
     if (!t || run->results == TEST_FORMAT_NONE) {
         char label[160];
-        snprintf(label, sizeof label, "%.150s", run->command);
-        terminal_run(app, label, str_from_cstr(run->command), dir, NULL);
+        snprintf(label, sizeof label, "%.150s", shown);
+        terminal_run(
+            app, label,
+            python_fill(app, scratch.arena, str_from_cstr(run->command), PYTHON_FILL_SHELL), dir,
+            NULL);
+        scratch_end(scratch);
         return;
     }
-    set_run(t, run->command, dir, (TestFormat)run->results);
+    scratch_end(scratch);
+    set_run(t, shown, dir, (TestFormat)run->results);
     strings_add(&t->commands, run->command);
     strings_add(&t->files, path);
     start(app);
@@ -196,7 +208,10 @@ void tests_debug(App *app, const char *path, const ViewRun *run) {
                        run->name);
         return;
     }
-    debug_start_json(app, str_from_cstr(run->debug));
+    ArenaMark scratch = scratch_begin(NULL);
+    debug_start_json(app,
+                     python_fill(app, scratch.arena, str_from_cstr(run->debug), PYTHON_FILL_JSON));
+    scratch_end(scratch);
 }
 
 // --- results ------------------------------------------------------------------------------

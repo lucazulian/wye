@@ -1,0 +1,66 @@
+# View as Table shows a DataFrame of the notebook's kernel in a grid in the dock, a page of
+# rows at a time; a click on a header has the kernel order the whole table. Viewing changes
+# nothing in the notebook.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expect notebook.selected 12
+# Without a kernel there is nothing to ask.
+action notebook-view-as-table
+expect picker closed
+expect status Run a cell first: the notebook has no kernel to ask
+key cmd-enter
+wait-notebook code[1]: df = frame(450)
+wait-notebook kernel: idle
+action save
+expect dirty false
+action notebook-view-as-table
+expect-match picker Name of a DataFrame
+text df
+key enter
+wait-data row 199
+expect-match data ^grid result rows=200 tag=DataFrame · 450 rows$
+expect-match data ^index\tname\tvalue$
+expect-match data ^0\trow 0\t0$
+# An empty cell, as a NaN is.
+expect-match data ^6\trow 6\tNULL$
+expect tab run.ipynb
+# The rest comes as the end is reached.
+action toggle-terminal
+expect pane dock
+key cmd-down
+wait-data rows=400
+key cmd-down
+wait-data rows=450 complete
+expect-match data last row: 449\trow 449\t3$
+# Ordered by the kernel: the largest values of the whole table first, not of the rows read.
+click grid-column "value"
+wait-data order: column 3 ascending, read
+expect-match data ^view row=0\nindex\tname\tvalue\n0\trow 0\t0\n10\trow 10\t0$
+click grid-column "value"
+wait-data order: column 3 descending, read
+expect-match data ^view row=0\nindex\tname\tvalue\n7\trow 7\t9\n17\trow 17\t9$
+click grid-column "value"
+wait-data order: as it is, read
+expect-match data ^view row=0\nindex\tname\tvalue\n0\trow 0\t0\n1\trow 1\t7$
+# The notebook is as it was: no count, no output, nothing to save.
+click tab "run.ipynb"
+expect dirty false
+expect-match notebook.cells code\[1\]: df = frame\(450\)
+expect notebook.outputs 
+quit

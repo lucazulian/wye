@@ -262,6 +262,61 @@ static Str runnables_of(const char *path, Str source, Arena *a) {
     return out;
 }
 
+TEST(syntax_python_cells) {
+    Arena *a = arena_new(0);
+    Str source = S("import os\n"
+                   "# %% Load\n"
+                   "def f():\n"
+                   "    # %% not at the margin\n"
+                   "    return \"\"\"\n"
+                   "# %% in a string\n"
+                   "\"\"\"\n"
+                   "#%% [markdown]\n"
+                   "# prose\n"
+                   "# %%\n"
+                   "x = 1  # %% not a comment of its own line\n");
+    Buffer *b = buf_new(1, source);
+    Syntax *syn = syntax_new(b, reg(), registry_for_path(reg(), S("a.py")), NULL);
+    syntax_parse_now(syn);
+    CodeCells cells = {0};
+    syntax_cells(syn, a, &cells);
+    Str got = S("");
+    for (usize i = 0; i < cells.len; i++)
+        got = str_fmt(a, "%.*s%u:%.*s%s ", STR_ARG(got), cells.items[i].row,
+                      STR_ARG(cells.items[i].title), cells.items[i].markdown ? "(md)" : "");
+    CHECK_STR(got, S("0: 1:Load 7:(md) 9: "));
+    array_free(&cells);
+    // The outline lists the cells by their titles, with what they define inside them.
+    Outline outline = {0};
+    syntax_outline(syn, a, &outline);
+    got = S("");
+    for (usize i = 0; i < outline.len; i++)
+        got = str_fmt(a, "%.*s%u/%u:%.*s ", STR_ARG(got), outline.items[i].row,
+                      outline.items[i].depth, STR_ARG(outline.items[i].name));
+    CHECK_STR(got, S("1/0:%% Load 2/1:f 7/0:%% 3 9/0:%% 4 "));
+    array_free(&outline);
+    syntax_free(syn);
+    buf_free(b);
+
+    // A language without cells.scm has none, and a Python file without markers neither.
+    b = buf_new(1, S("# %% a\nx\n"));
+    syn = syntax_new(b, reg(), registry_for_path(reg(), S("a.rs")), NULL);
+    syntax_parse_now(syn);
+    syntax_cells(syn, a, &cells);
+    CHECK_EQ(cells.len, 0);
+    syntax_free(syn);
+    buf_free(b);
+    b = buf_new(1, S("# a\nx = 1\n"));
+    syn = syntax_new(b, reg(), registry_for_path(reg(), S("a.py")), NULL);
+    syntax_parse_now(syn);
+    syntax_cells(syn, a, &cells);
+    CHECK_EQ(cells.len, 0);
+    array_free(&cells);
+    syntax_free(syn);
+    buf_free(b);
+    arena_free(a);
+}
+
 TEST(syntax_test_runnables) {
     Arena *a = arena_new(0);
     CHECK_STR(runnables_of("t/test_math.py",
@@ -2325,6 +2380,9 @@ TEST(language_all_queries_compile) {
                                      {"init.psql", "sql"},
                                      {"functions.pgsql", "sql"},
                                      {"Cargo.lock", "toml"},
+                                     {"uv.lock", "toml"},
+                                     {"poetry.lock", "toml"},
+                                     {"pdm.lock", "toml"},
                                      {"lib/app.ex", "elixir"},
                                      {"mix.exs", "elixir"},
                                      {"mix.lock", "elixir"},

@@ -204,6 +204,14 @@ A project's tasks are command lines written by somebody else. Wye never runs one
 task runs only when you choose it in the list, where its command is shown. Run Last Task Again
 only repeats what you chose in the current session.
 
+## The project's Python environment
+
+In a project that has a Python environment, new terminals, tasks and the ▶ of the gutter run
+in it: `VIRTUAL_ENV` is set (`CONDA_PREFIX` for conda) and the environment's `bin` is first in
+`PATH`, so `python` is the project's. The prompt is not changed. `"python":
+{ "activate_in_terminal": false }` in the settings turns this off. A folder that is not
+trusted does not have its own environment used. See [Python](python.md#terminals-and-tasks).
+
 ## Run buttons in the gutter
 
 Some files show a ▶ in the gutter, beside a line that can be run: a test, a group of tests, a
@@ -214,14 +222,17 @@ at Cursor) starts the debugger on it instead, where that is possible.
 
 | File | Where the ▶ is | What runs | Results | Debug |
 | --- | --- | --- | --- | --- |
-| Python | Functions named `test…` at the top of a module, `Test…` classes and their `test…` methods (decorated or not); `if __name__ == "__main__":` | `python3 -m pytest FILE::NAME` (`FILE::CLASS::NAME` for a method), with a JUnit report; `python3 FILE` for the entry point | Yes, JUnit XML | With debugpy: pytest on that test, or the script |
+| Python | Functions named `test…` at the top of a module, `Test…` classes and their `test…` methods (decorated or not); `if __name__ == "__main__":` | `PYTHON -m pytest FILE::NAME` (`FILE::CLASS::NAME` for a method), with a JUnit report; `PYTHON FILE` for the entry point | Yes, JUnit XML | With debugpy: pytest on that test, or the script |
 | Rust | Functions with `#[test]` or an attribute ending in `test` (`#[tokio::test]`); a module after `#[cfg(test)]`; `fn main` at the top of a file | `cargo test NAME`, `cargo test MODULE::`, `cargo run` | Yes, from cargo test's output | No |
 | Go | `func TestX`, `func BenchmarkX`, `func main` | `go test -v -run '^TestX$' .`, `go test -run '^$' -bench '^BenchmarkX$' .`, `go run .` | Yes, from `go test -v`'s output | No |
 | Makefile | Each target, except special targets (starting with `.`), pattern rules (with `%`) and targets made of variables | `make TARGET`, or `make -f FILE TARGET` when the file is not named `Makefile`, `makefile` or `GNUmakefile` | No | No |
 | LaTeX | The `\documentclass` line | `latexmk -pdf -interaction=nonstopmode -halt-on-error FILE` | No | No |
 
-The test runners themselves (pytest, cargo, go) are not part of Wye: they must be installed and
-on the `PATH` of the shell. `cargo test NAME` runs every test whose path contains NAME, as cargo
+`PYTHON` is the project's interpreter, not `python3`: the one of its `.venv`, or whichever
+[Python](python.md) says the project uses. The tab's name says `python`.
+
+The test runners themselves (pytest, cargo, go) are not part of Wye: they must be installed
+(pytest in the project's environment) and on the `PATH` of the shell. `cargo test NAME` runs every test whose path contains NAME, as cargo
 does.
 
 ### Test results
@@ -256,7 +267,8 @@ the file's folder. Rust and Go have none built in: use a configuration of your o
 ### Your own
 
 A language added by an extension, or a grammar of your own, can bring its own `runnables.scm`
-query, with run commands, a results format and a debug configuration (see
+query, with run commands, a results format and a debug configuration (`{python}` in them is
+the project's interpreter; see
 [extensions.md](extensions.md) and [languages.md](languages.md)). The `WYE_` variables are not
 set for these commands.
 

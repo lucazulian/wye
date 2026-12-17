@@ -483,6 +483,48 @@ TEST(config_containers_settings) {
     arena_free(a);
 }
 
+TEST(config_python_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.python.interpreter[0], 0);
+    CHECK(s.python.activate_in_terminal);
+    CHECK(settings_load(&s,
+                        S("{\"python\": {\"interpreter\": \" .venv/bin/python \", "
+                          "\"activate_in_terminal\": false}}"),
+                        a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(!s.python.activate_in_terminal);
+    // Of the wrong type, an option, or with a control character: the previous value stays.
+    CHECK(settings_load(&s, S("{\"python\": {\"interpreter\": 3}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(settings_load(&s, S("{\"python\": {\"interpreter\": \"-c\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(settings_load(&s, S("{\"python\": {\"interpreter\": \"a\\u0001b\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(settings_load(&s, S("{\"python\": {\"interpreter\": \"a\\u007fb\"}}"), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(settings_load(&s, S("{\"python\": \"x\"}"), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    CHECK(!s.python.activate_in_terminal);
+    // One that does not fit stays out; one that just fits is kept.
+    char *big = arena_alloc_n(a, char, 1100);
+    memset(big, 'p', 1099);
+    big[1024] = 0;
+    CHECK(settings_load(&s, str_fmt(a, "{\"python\": {\"interpreter\": \"%s\"}}", big), a, &err));
+    CHECK_STR(str_from_cstr(s.python.interpreter), S(".venv/bin/python"));
+    big[1023] = 0;
+    CHECK(settings_load(&s, str_fmt(a, "{\"python\": {\"interpreter\": \"%s\"}}", big), a, &err));
+    CHECK_EQ(strlen(s.python.interpreter), 1023);
+    // Empty goes back to detecting.
+    CHECK(settings_load(
+        &s, S("{\"python\": {\"interpreter\": \"\", \"activate_in_terminal\": true}}"), a, &err));
+    CHECK_EQ(s.python.interpreter[0], 0);
+    CHECK(s.python.activate_in_terminal);
+    arena_free(a);
+}
+
 TEST(config_http_client_and_remote_settings) {
     Arena *a = arena_new(0);
     Settings s;

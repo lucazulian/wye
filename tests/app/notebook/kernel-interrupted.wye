@@ -1,0 +1,29 @@
+# A cell that takes long is shown as running, and Interrupt Kernel stops it as Ctrl-C would:
+# the cell ends with KeyboardInterrupt and the kernel is ready again.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+click cell 7
+key cmd-enter
+wait-notebook kernel: busy
+expect-match notebook.cells code\[\*\]: time\.sleep\(30\)
+# Cells run while it is busy wait their turn.
+click cell 5
+key cmd-enter
+expect-match notebook.cells code\[\*\]: print\("after"\)
+menu Run > Notebook > Interrupt Kernel
+wait-notebook kernel: idle
+expect-no-match notebook.cells \[\*\]
+# What waited is not run after an interrupt.
+expect-match notebook.cells code\[ \]: print\("after"\)
+click cell 7
+expect notebook.outputs error: KeyboardInterrupt: 
+click cell 5
+key cmd-enter
+wait-notebook outputs: stream: after|
+quit

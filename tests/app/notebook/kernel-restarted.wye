@@ -1,0 +1,28 @@
+# What a cell defined is there for the next one until the kernel is restarted; Restart Kernel
+# and Run All Cells then runs the notebook from the top in a new kernel.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+key cmd-enter
+wait-notebook outputs: stream: hi|; result: 42
+click cell 11
+key cmd-enter
+wait-notebook outputs: result: 42
+action notebook-restart-kernel
+wait-notebook kernel: idle
+key cmd-enter
+wait-notebook outputs: error: NameError: name 'x' is not defined
+# The counts start again in a new kernel.
+expect-match notebook.cells code\[1\]: x \+ 1;
+action notebook-shut-down-kernel
+expect notebook.kernel ended: shut down
+action notebook-restart-kernel-and-run-all
+wait-notebook code[3]: raise ValueError("bad")
+wait-notebook kernel: idle
+expect-match notebook.cells code\[1\]: x = 41
+quit

@@ -1,0 +1,32 @@
+# The picture of View as Table in documentation/notebooks.md: `make screenshots`. A DataFrame
+# of a notebook's kernel as a table in the dock. The kernel is the scripted one of the tests.
+project kernel
+git
+tags screenshot
+window 1440 900
+open run.ipynb
+---
+key down
+key cmd-enter
+key down
+key enter
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expect notebook.selected 12
+key cmd-enter
+wait-notebook code[1]: df = frame(450)
+wait-notebook kernel: idle
+action notebook-view-as-table
+text df
+key enter
+wait-data row 199
+shot build/screenshots/data-table.bmp
+quit

@@ -98,6 +98,7 @@ void settings_default(Settings *s) {
     copy_str(s->remote.docker, sizeof s->remote.docker, S("docker"));
     copy_str(s->remote.host_command, sizeof s->remote.host_command, S("wye-host"));
     s->remote.servers = true;
+    s->python.activate_in_terminal = true;
     s->containers.stats = true;
     s->containers.stats_interval_ms = 2000;
     s->containers.show_stopped = true;
@@ -314,6 +315,20 @@ static void read_http_client(const JsonValue *v, HttpClientSettings *h) {
     const JsonValue *env = json_get(v, "environment");
     if (env && env->type == JSON_STRING && env->string.len < sizeof h->environment)
         copy_str(h->environment, sizeof h->environment, str_trim(env->string));
+}
+
+// "python": { "interpreter": "", "activate_in_terminal": true }
+static void read_python(const JsonValue *v, PythonSettings *p) {
+    if (!v || v->type != JSON_OBJECT) return;
+    const JsonValue *path = json_get(v, "interpreter");
+    Str t = path && path->type == JSON_STRING ? str_trim(path->string) : S("-");
+    // One that could be read as an option, that has a control character in it or that does
+    // not fit keeps the previous value; "" goes back to detecting.
+    bool ok = t.len < sizeof p->interpreter && (!t.len || t.ptr[0] != '-');
+    for (usize i = 0; i < t.len; i++) ok = ok && (u8)t.ptr[i] >= 0x20 && t.ptr[i] != 0x7f;
+    if (ok) copy_str(p->interpreter, sizeof p->interpreter, t);
+    p->activate_in_terminal =
+        json_bool(json_get(v, "activate_in_terminal"), p->activate_in_terminal);
 }
 
 // "remote": { "ssh": "ssh", "docker": "docker", "host_command": "wye-host", "servers": true }
@@ -678,6 +693,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     read_containers(json_get(root, "containers"), &s->containers);
     read_http_client(json_get(root, "http_client"), &s->http_client);
     read_remote(json_get(root, "remote"), &s->remote);
+    read_python(json_get(root, "python"), &s->python);
     read_exclusions(json_get(root, "file_scan_exclusions"), s->file_scan_exclusions,
                     sizeof s->file_scan_exclusions);
     read_exclusions(json_get(root, "file_scan_inclusions"), s->file_scan_inclusions,
@@ -1204,6 +1220,13 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_str(w, "docker", s->remote.docker);
     key_str(w, "host_command", s->remote.host_command);
     key_bool(w, "servers", s->remote.servers);
+    json_end_object(w);
+
+    // Python
+    json_key(w, "python");
+    json_begin_object(w);
+    key_str(w, "interpreter", s->python.interpreter);
+    key_bool(w, "activate_in_terminal", s->python.activate_in_terminal);
     json_end_object(w);
 }
 

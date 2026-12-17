@@ -1,0 +1,14 @@
+# The picture of a notebook in the README and in documentation/notebooks.md: `make
+# screenshots`. A notebook as its cells, with the outputs saved in it: what was printed, a
+# value and a picture.
+project analysis
+git
+tags screenshot
+window 1440 900
+open visits.ipynb
+---
+key down
+expect notebook.selected 2
+expect notebook.kernel not started
+shot build/screenshots/notebook.bmp
+quit

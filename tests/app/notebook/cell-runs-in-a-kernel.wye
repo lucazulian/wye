@@ -1,0 +1,32 @@
+# Cmd+Enter runs the selected cell in a kernel started with the project's interpreter, once
+# the folder is trusted: what the cell prints and its value become its outputs, in the file.
+project kernel
+open run.ipynb
+window 1100 800
+---
+expect notebook.kernel not started
+key down
+key cmd-enter
+# The folder brings its own interpreter: nothing runs before it is trusted.
+expect-match picker Do you trust
+expect notebook.kernel not started
+key down
+key enter
+expect picker closed
+expect notebook.kernel not started
+key cmd-enter
+wait-notebook kernel: idle\ncells: markdown: # Runs; code[1]
+expect notebook.outputs stream: hi|; result: 42
+expect notebook.selected 2
+expect dirty true
+# The outputs are in the file, as Jupyter writes them.
+action notebook-toggle-raw
+expect-match text "execution_count": 1,
+expect-match text \{"name":"stdout","output_type":"stream","text":\["hi\\\\n"\]\}
+expect-match text \{"data":\{"text/plain":"42"\},"execution_count":1,"metadata":\{\},"output_type":"execute_result"\}
+action notebook-toggle-raw
+# Run again: the outputs are replaced, and the count goes on.
+key cmd-enter
+wait-notebook code[2]: x = 41
+expect notebook.outputs stream: hi|; result: 42
+quit

@@ -209,6 +209,14 @@ typedef struct RemoteSettings {
     bool servers;           // language servers run on the far side
 } RemoteSettings;
 
+// "python": which Python the project uses (workspace/python_env.h).
+typedef struct PythonSettings {
+    // A python executable or an environment's folder; from the project's folder when
+    // relative. Empty: detect.
+    char interpreter[1024];
+    bool activate_in_terminal; // terminals and tasks run in the environment
+} PythonSettings;
+
 #define SPELL_DICTIONARIES_MAX 8
 // "spell_check": true, or { "enabled": true, "names": false, "dictionaries": ["words.txt"] }.
 typedef struct SpellSettings {
@@ -399,6 +407,7 @@ typedef struct Settings {
     ContainersSettings containers;
     HttpClientSettings http_client;
     RemoteSettings remote;
+    PythonSettings python;
     // Left out of the project scan, in .gitignore syntax, one pattern per line; see
     // PROJECT_DEFAULT_EXCLUSIONS.
     char file_scan_exclusions[4096];

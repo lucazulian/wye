@@ -1,0 +1,21 @@
+# In a folder that is not trusted, running a cell asks, and "Not now" starts nothing: the
+# notebook is as it was.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+expect-match picker Do you trust
+expect-match picker.items 2
+key enter
+expect picker closed
+expect notebook.kernel not started
+expect dirty false
+action notebook-run-all-cells
+expect-match picker Do you trust
+key escape
+expect notebook.kernel not started
+expect-no-match notebook.cells code\[[0-9*]
+expect dirty false
+quit

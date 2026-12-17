@@ -87,7 +87,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `stl` | `stl` | | | none |
 | `swift` | `swift` | | 4 spaces | `//`, `/* */` |
 | `terraform` | `tf tfvars` | | 2 spaces | `#`, `/* */` |
-| `toml` | `toml` | `Cargo.lock` | | `#` |
+| `toml` | `toml` | `Cargo.lock uv.lock poetry.lock pdm.lock` | | `#` |
 | `tsv` | `tsv` | | | none |
 | `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |
@@ -277,6 +277,7 @@ reads and the captures it uses:
 | `indents.scm` | `@indent` | A new line typed inside such a node (after its first character, before its last) is indented one level deeper than the line where the node starts. The innermost node wins |
 | `outline.scm` | `@item` (the whole symbol), `@name` (its name) | Go to Symbol, the outline panel, breadcrumbs and sticky lines. Nesting comes from items inside items |
 | `runnables.scm` | `@item`, `@name`, optional `@parent`; `(#set! run.command "...")`, optional `(#set! run.results "...")` and `(#set! debug.config "...")` | A ▶ in the gutter that runs the command in the terminal dock, and what its run reports |
+| `cells.scm` | `@cell` | The lines that start a code cell, such as `# %%` in Python: a line across the view and a ▶ at each, and the cells in the outline by their titles. Only a capture at the start of its line counts, and its line must read `# %%` or `#%%`. See [Python](python.md#code-cells) |
 | `locals.scm` | `@definition.KIND` | The names the file defines, as a `KIND` of your choosing, for `#defined?` in the highlights. Recomputed with every parse |
 
 The predicates `#eq?`, `#match?` and `#any-of?` work, with their `#not-` forms. `#match?` uses
@@ -346,10 +347,13 @@ at Cursor starts it.
 ```scheme
 ((function_definition name: (identifier) @name) @item
  (#match? @name "^test")
- (#set! run.command "python3 -m pytest {file}::{name} --junitxml={junit}")
+ (#set! run.command "{python} -m pytest {file}::{name} --junitxml={junit}")
  (#set! run.results "junit")
  (#set! debug.config "{\"label\": \"{name}\", \"adapter\": \"debugpy\", \"module\": \"pytest\", \"args\": [\"{file}::{name}\"]}"))
 ```
+
+`{python}` is the project's Python interpreter (see [Python](python.md)), quoted for the
+shell in a command and written inside the JSON string in a debug configuration.
 
 The built-in ones are tests and entry points of Python, Rust and Go, Makefile targets
 (`make TARGET`) and LaTeX documents (a ▶ beside `\documentclass` runs `latexmk -pdf`); see
@@ -373,6 +377,7 @@ grammars/
       indents.scm
       outline.scm
       runnables.scm
+      cells.scm
       locals.scm
 ```
 

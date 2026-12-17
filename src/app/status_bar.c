@@ -239,8 +239,9 @@ void status_bar_draw(App *app) {
     // Once the Containers tab has been opened: running over all, and a way back to it.
     if (containers_status_text(app, text, sizeof text))
         right = text_item(app, right, min_x, str_from_cstr(text), "containers-show", "Containers");
-    if (tab && (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS ||
-                tab->kind == TAB_CONTAINER || tab->kind == TAB_STATS)) {
+    if (tab &&
+        (tab->kind == TAB_GRID || tab->kind == TAB_CONTAINERS || tab->kind == TAB_CONTAINER ||
+         tab->kind == TAB_STATS || tab->kind == TAB_NOTEBOOK)) {
         // The grid and the graph say what they hold in their own bars.
     } else if (tab && tab->kind != TAB_TEXT) {
         preview_status(app, tab, text, sizeof text);
@@ -250,6 +251,9 @@ void status_bar_draw(App *app) {
         if (!tab->od->multi)
             right = text_item(app, right, min_x, lang ? language_name(lang) : S("plain text"),
                               "choose-language", "Change Language");
+        if (!tab->od->multi && python_status_text(app, tab->od, text, sizeof text))
+            right = text_item(app, right, min_x, str_from_cstr(text), "python-choose-interpreter",
+                              "Python Interpreter");
         if (!tab->od->multi && console_status_text(app, text, sizeof text))
             right = text_item(app, right, min_x, str_from_cstr(text), "db-choose-source",
                               "Choose Data Source");

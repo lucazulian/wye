@@ -28,10 +28,26 @@ const Outline *outline_of(OpenDoc *od) {
     return &od->outline;
 }
 
+const CodeCells *cells_of(OpenDoc *od) {
+    if (!od || !od->syntax || od->multi) return NULL;
+    u64 gen = syntax_generation(od->syntax);
+    if (!od->cells_arena || od->cells_gen != gen) {
+        array_clear(&od->cells);
+        if (od->cells_arena) arena_free(od->cells_arena);
+        od->cells_arena = arena_new(0);
+        syntax_cells(od->syntax, od->cells_arena, &od->cells);
+        od->cells_gen = gen;
+    }
+    return &od->cells;
+}
+
 void outline_doc_free(OpenDoc *od) {
     array_free(&od->outline);
     if (od->outline_arena) arena_free(od->outline_arena);
     od->outline_arena = NULL;
+    array_free(&od->cells);
+    if (od->cells_arena) arena_free(od->cells_arena);
+    od->cells_arena = NULL;
 }
 
 // The innermost item around an offset, or -1.

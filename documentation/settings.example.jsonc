@@ -925,6 +925,18 @@
         "environment": "",          // default: ""
     },
 
+    // Python: which interpreter the project uses, and whether terminals run in its
+    // environment. See python.md.
+    "python": {
+        // A Python program or an environment's folder, absolute or from the project's
+        // folder; "" detects it (VIRTUAL_ENV, .venv, Poetry, conda, .python-version,
+        // python3). An interpreter chosen in Run > Python Interpreter… comes before this.
+        "interpreter": "",              // default: ""
+        // Terminals, tasks and the ▶ of the gutter run in the environment: VIRTUAL_ENV
+        // set and its bin first in PATH. true or false.
+        "activate_in_terminal": true,   // default: true
+    },
+
     // Open Remote Project (File menu): a folder over ssh or in a container. The far side
     // runs wye-host --stdio, which must be installed there.
     "remote": {
@@ -955,8 +967,9 @@
 //   "terminal", "preview", "image", "picker", "find", "project-find", "tree", "outline",
 //   "git", "commit", "debug", "collab", "agent", "extensions", "database", "grid",
 //   "grid-field", "containers", "container", "completion", "ghost", "prediction",
-//   "voice" (while recording), "menu". "review" falls back to "excerpts"; "excerpts",
-//   "console", "http", "git-log" and "debug-console" fall back to "editor".
+//   "voice" (while recording), "menu", "python-cells" (a Python file that has "# %%"
+//   cells). "review" falls back to "excerpts"; "excerpts", "console", "http",
+//   "python-cells", "git-log" and "debug-console" fall back to "editor".
 //   [
 //     { "bindings": { "f5": "debug-start", "cmd-shift-a": "agent-panel" } },
 //     { "context": "editor", "bindings": { "alt-cmd-y": "agent-accept-change", "cmd-d": null } },
@@ -980,7 +993,11 @@
 //   { "name", "library" (default: <name>.dylib or <name>.so, a compiled tree-sitter
 //   grammar), "extensions": ["x"], "filenames": ["Xfile"], "tab_width", "indent_width",
 //   "use_tabs", "line_comment": "//", "block_comment": ["/*", "*/"] }, and queries/ with
-//   highlights.scm, injections.scm, folds.scm, indents.scm, outline.scm, runnables.scm.
+//   highlights.scm, injections.scm, folds.scm, indents.scm, outline.scm, runnables.scm,
+//   cells.scm, locals.scm.
+//
+// python.json: written by Wye. Per project, the interpreter chosen in Run > Python
+//   Interpreter… and whether the question about a missing environment is asked again.
 //
 // data_sources.json: per project only, in <project>/.wye/, the shape of "data_sources".
 //

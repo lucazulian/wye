@@ -1,0 +1,6 @@
+# The outline lists the cells by their titles, and what a cell defines inside it.
+project python
+open cells.py
+---
+expect outline %% Load; %% Notes; %% 4; .area
+quit

@@ -1,0 +1,14 @@
+# A task runs with the environment's folder first in its PATH and VIRTUAL_ENV set, so that
+# `python` is the project's. With "activate_in_terminal" off it does not.
+project python
+open test_sums.py
+---
+key down
+key enter
+action spawn-task
+text python -c 1; echo "env:${VIRTUAL_ENV##*/}"
+key enter
+expect tab.kind terminal
+wait-for venv-python -c 1
+wait-for env:.venv
+quit

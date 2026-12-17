@@ -17,7 +17,9 @@ make app-test ALL=1 JOBS=4          # slow ones too, four at a time
 make screenshots                    # macOS: the tests tagged screenshot, which take the README's
                                     # pictures of the review (documentation/screenshots/review-*.png)
                                     # of the agent (agent-threads*.png, agent-follow.png) and
-                                    # of the Markdown preview (markdown-preview.png); then
+                                    # of the Markdown preview (markdown-preview.png) and
+                                    # of a notebook (notebook.png), of Python (python.png)
+                                    # and of a value as a table (data-table.png); then
                                     # tests/app/readme/*.wye on a copy of Wye's sources, for
                                     # editor.png, search.png and preview.png
 ```
@@ -150,6 +152,7 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `expect QUERY VALUE` | Fails the test unless the query's value is `VALUE` |
 | `expect-not QUERY VALUE` | Fails the test when the query's value is `VALUE` |
 | `expect-match QUERY REGEX` | Fails the test unless the regular expression matches somewhere in the value |
+| `expect-no-match QUERY REGEX` | Fails the test when the regular expression matches somewhere in the value |
 | `expect-visible TARGET` | Fails the test unless the target is on screen |
 | `expect-hidden TARGET` | Fails the test when the target is on screen |
 | `dump [PATH]` | Prints every query and its value, or writes them to a file. Run it to write a new test |
@@ -206,7 +209,7 @@ values.
 | `focus` | `editor`, `find`, `replace`, `picker`, `tree`, `project-find`, `git`, `commit`, `debug`, `collab`, `agent`, `extensions`, `outline`, `database`, `review` or `compare-old` (the left column of a split comparison) |
 | `tabs` | Names of the active pane's tabs, comma separated, the active one marked with `*`: `a.txt,*b.txt` |
 | `tab` | Name of the active tab |
-| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers` or `container` |
+| `tab.kind` | What the active tab shows: `text`, `markdown` (a rendered Markdown file), `image` (a picture, an SVG drawn or a PDF), `terminal`, `grid`, `containers`, `container`, `statistics` or `notebook` (a notebook shown as its cells) |
 | `panes` | Number of panes that hold tabs |
 | `pane` | Number of the focused pane, or `dock` |
 | `layout` | The pane tree: `row(tabs:2, column(tabs:1, tabs:1))` |
@@ -273,6 +276,23 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `find.count` | Matches in the active file, or in the output of the terminal in front |
 | `find.current` | Number of the selected match, 0 for none |
 | `runnables` | The lines of the active file that have a ▶, from 1, with their names: `5 TestAdd; 11 TestSub` |
+| `outline` | The symbols of the active file in order, each after a dot per level it is nested: `%% Load; .area` |
+| `python.interpreter` | What the status bar says of the project's Python, whatever file is in front: `.venv 3.12.4`, `python3 (.venv not trusted)` |
+| `python.path` | The interpreter that runs: its path, or `python3` when there is none |
+| `status.python` | The status bar's Python item for the file in front; empty unless it is a Python file |
+| `python.packages` | The list of packages as last read: `loading`, the error, or `numpy 2.1.0; requests 2.31.0 -> 2.32.3` |
+| `python.cells` | The code cells of the active Python file, each with the line of its marker from 1 (0 for what is above the first) and its title: `0; 3 Load; 7 [markdown] Notes; 9` |
+| `python.console` | What the Python Console's terminal holds; empty when there is none |
+| `notebook.mode` | The notebook in front: `command`, `edit`, `input` (a cell asks for a line) or `error` (the file is not a notebook); `json` when it is shown as text, `none` when the tab is not a notebook |
+| `notebook.kernel` | The kernel's badge: `not started`, `starting`, `idle`, `busy`, `waiting for input`, `ended: shut down` |
+| `notebook.selected` | The selected cell, from 1; 0 in a notebook without cells |
+| `notebook.cells` | Every cell with its kind, its run count and its text, lines joined by `\|`: `markdown: # Sums; code[1]: x = 41\|x + 1; code[ ]: ; code[*]: wait()` |
+| `notebook.outputs` | The outputs of the selected cell: `stream: hi\|; stderr: warn\|; result: 42; result: picture 1x1; error: ValueError: bad`; an output that is not shown ends with its line, `[text/html is not shown]` |
+| `notebook.input` | The question a cell asks and what is typed so far: `Who? \|Ada`; empty when none asks |
+| `notebook.text` | The text of the selected cell |
+| `notebook.error` | Why the file is not shown as a notebook; empty when it is |
+| `data` | The table of a Python value in the dock ([View as Table](notebooks.md#view-as-table)): a line `order: column 3 descending, read` (`as it is` with no order, `waiting` until its rows came), a line `grid result rows=200 tag=DataFrame · 450 rows`, the view's first row, then the column names and the rows, cells separated by tabs. `complete` is there once every row is read |
+| `debug` | The debugger's state as text, as `wait-debug` reads it: state, frames, variables, watches |
 | `tests` | The last test run: `none`, `running`, or `N passed, N failed, N skipped` |
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
 | `search.options` | The options of the project search that are on: `case`, `word`, `regex`, space separated |
@@ -412,6 +432,10 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
+| `run N` | The ▶ at the left of the gutter beside line `N`: a runnable's or a code cell's |
+| `cell N` | Cell `N` of the notebook in front, from 1: its text. Only a cell on screen |
+| `cell-prompt N` | The prompt (`[1]:`) at the left of cell `N`; a click there selects the cell without editing it |
+| `grid-column NAME` | The header of the column `NAME` of the grid in front, or of the dock's |
 | `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
 | `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |

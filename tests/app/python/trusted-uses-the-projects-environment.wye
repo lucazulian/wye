@@ -1,0 +1,12 @@
+# Once the folder is trusted the project's .venv is the interpreter, with the version its
+# pyvenv.cfg gives.
+project python
+open test_sums.py
+---
+expect python.interpreter python3 (.venv not trusted)
+key down
+key enter
+expect picker closed
+expect python.interpreter .venv 3.12.4
+expect-match python.path /project/\.venv/bin/python$
+quit

@@ -1,0 +1,18 @@
+# With no cell being typed in, undo and redo are the notebook's: a cell that was deleted
+# comes back with its outputs.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+key down
+key delete
+expect-no-match notebook.cells print
+action undo
+expect-match notebook.cells code\[1\]: print\("hello"\)
+key up
+expect notebook.outputs stream: hello|red plain|; result: 3
+action redo
+expect-no-match notebook.cells print
+action undo
+expect-match notebook.cells code\[1\]: print
+quit

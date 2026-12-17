@@ -1,0 +1,11 @@
+# Python Packages lists what pip says is installed, sorted by name, with the newer version of
+# the ones that have one.
+project python
+open test_sums.py
+---
+key down
+key enter
+action python-show-packages
+expect python.packages numpy 2.1.0; requests 2.31.0 -> 2.32.3; sums 0.1.0
+expect tab test_sums.py
+quit

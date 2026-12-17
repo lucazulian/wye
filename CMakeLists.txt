@@ -89,7 +89,7 @@ add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
   src/text/document.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c src/text/md_math.c src/text/mermaid.c
-  src/text/search.c src/text/multibuffer.c)
+  src/text/search.c src/text/multibuffer.c src/text/notebook.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
 
 # Third-party code (see third_party/README.md) is built without Wye's warning
@@ -233,6 +233,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_python_indents ${Q}/python/indents.scm
   k_query_python_outline ${Q}/python/outline.scm
   k_query_python_runnables ${Q}/python/runnables.scm
+  k_query_python_cells ${Q}/python/cells.scm
   k_query_cpp_highlights ${TP}/tree-sitter-cpp/queries/highlights.scm
   k_query_cpp_injections ${TP}/tree-sitter-cpp/queries/injections.scm
   k_query_cpp_folds ${Q}/cpp/folds.scm
@@ -510,7 +511,7 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_markdown_inline_highlights
     ${TP}/tree-sitter-markdown/tree-sitter-markdown-inline/queries/highlights.scm)
 
-add_library(wye_language STATIC src/language/language.c src/language/syntax.c
+add_library(wye_language STATIC src/language/language.c src/language/syntax.c src/language/cells.c
   src/language/rpc.c src/language/snippet.c src/language/lsp.c src/language/lsp_parse.c
   src/language/install.c
   ${CMAKE_BINARY_DIR}/embedded_queries.c)
@@ -579,6 +580,7 @@ add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/worktree.c
   src/workspace/local_history.c
   src/workspace/editorconfig.c
+  src/workspace/python_env.c src/workspace/python_packages.c src/workspace/python_data.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
 
@@ -614,7 +616,7 @@ target_link_libraries(wye-gdb PRIVATE wye_debug)
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
 add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c
-  src/net/hosting_github.c)
+  src/net/hosting_github.c src/net/zmtp.c src/net/jupyter.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
 # Model providers, tools, MCP, the agent loop and ACP.
@@ -682,7 +684,9 @@ add_executable(fake_board tests/fake_board.c)
 
 # A scripted debug adapter, likewise.
 add_executable(fake_dap tests/fake_dap.c)
-target_link_libraries(fake_dap PRIVATE wye_language)
+target_link_libraries(fake_dap PRIVATE wye_language wye_workspace)
+add_executable(fake_kernel tests/fake_kernel.c)
+target_link_libraries(fake_kernel PRIVATE wye_net wye_workspace)
 
 # A scripted gdb, speaking its machine interface, with a made-up target behind it.
 add_executable(fake_gdb tests/fake_gdb.c)
@@ -734,6 +738,8 @@ target_link_libraries(predict_check PRIVATE wye_predict)
 # `make pg`: data sources against a real PostgreSQL started for the run.
 add_executable(pg_check tests/pg_check.c)
 target_link_libraries(pg_check PRIVATE wye_db)
+add_executable(jupyter_check tests/jupyter_check.c)
+target_link_libraries(jupyter_check PRIVATE wye_net wye_workspace)
 
 add_executable(lsp_check tests/lsp_check.c)
 target_link_libraries(lsp_check PRIVATE wye_editor)
@@ -748,13 +754,13 @@ add_executable(wye_tests
   tests/test_local_history.c
   tests/test_display.c tests/test_editor.c tests/test_emmet.c tests/test_html_tags.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
-  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c
+  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
   tests/test_editorconfig.c tests/test_inline_assist.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
-  tests/test_device.c tests/test_gdb.c tests/test_svd.c tests/test_disk_usage.c tests/test_code_stats.c
+  tests/test_device.c tests/test_gdb.c tests/test_svd.c tests/test_disk_usage.c tests/test_code_stats.c tests/test_python.c tests/test_python_packages.c tests/test_python_data.c
   tests/test_net.c
   tests/test_ai.c tests/test_threads.c tests/test_proposal.c
   tests/test_checkpoint.c tests/test_rule_library.c tests/test_profile.c tests/test_html_text.c
@@ -778,6 +784,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_INJECT_DIR="${CMAKE_BINARY_DIR}/test-grammars-inject"
   WYE_FAKE_LSP="$<TARGET_FILE:fake_lsp>"
   WYE_FAKE_DAP="$<TARGET_FILE:fake_dap>"
+  WYE_FAKE_KERNEL="$<TARGET_FILE:fake_kernel>"
   WYE_FAKE_BOARD="$<TARGET_FILE:fake_board>"
   WYE_FAKE_GDB="$<TARGET_FILE:fake_gdb>"
   WYE_GDB_BIN="$<TARGET_FILE:wye-gdb>"
@@ -793,7 +800,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_TEST_EXTENSION_DIR="${CMAKE_BINARY_DIR}/test-extension/quill"
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
-add_dependencies(wye_tests fake_dap fake_board fake_gdb wye-gdb)
+add_dependencies(wye_tests fake_dap fake_kernel fake_board fake_gdb wye-gdb)
 add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
 add_dependencies(wye_tests fake_remote fake_github wye-host)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
@@ -812,7 +819,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
         dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -932,7 +939,7 @@ if(WYE_BUILD_APP)
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
                  src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/multi.c
-                 src/app/terminal.c src/app/tests.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
+                 src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c
                  src/app/agent.c

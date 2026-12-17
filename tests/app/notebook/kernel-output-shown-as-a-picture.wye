@@ -1,0 +1,17 @@
+# A picture a cell displays is shown as a picture; a value that is only HTML says that it is
+# not shown.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+click cell 8
+key cmd-enter
+wait-notebook outputs: result: picture 1x1
+click cell 9
+key cmd-enter
+wait-notebook [text/html is not shown]
+quit

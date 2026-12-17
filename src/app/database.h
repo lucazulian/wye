@@ -188,6 +188,36 @@ u64 grid_console(const Grid *g);
 // Once per loop: grids that wait for their connection ask again once it is there.
 void grid_tick(App *app);
 
+// Rows that are not a database's, shown in a grid of kind GRID_RESULT: a list of packages, a
+// table of data. The grid copies what it is given.
+typedef enum GridOwner {
+    GRID_OWNER_DATABASE, // a console's result
+    GRID_OWNER_PACKAGES, // python.c: the packages of the environment
+    GRID_OWNER_DATA,     // data_view.c: a DataFrame or an array, a page at a time
+} GridOwner;
+// The dock's tab of this owner with this title, made when there is none. The keyboard stays
+// where it is.
+Tab *grid_data_tab(App *app, const char *title, GridOwner owner);
+GridOwner grid_owner(const Grid *g);
+// Starts the rows again with these columns; numeric[i] says a column holds numbers.
+void grid_data_begin(Grid *g, const Str *names, const bool *numeric, u32 cols);
+// Appends rows: rows * cols cells, row by row; nulls may be NULL.
+void grid_data_rows(App *app, Grid *g, const Str *cells, const bool *nulls, u32 rows);
+// No more rows are on their way; `more` says that others can be asked for.
+void grid_data_end(Grid *g, const char *tag, bool more);
+void grid_data_error(Grid *g, const char *message);
+// The row of the cursor and a cell of it (in arena); false when there are no rows.
+bool grid_cursor_cell(const Grid *g, u32 col, Arena *arena, Str *out);
+u64 grid_row_count(const Grid *g);
+// Where the header of a column of the grid in front is, for a script's `grid-column NAME`.
+bool grid_header_target(App *app, Str name, RectF *out);
+// Whether every row was asked for (Fetch all), rather than a page as the person scrolls.
+bool grid_wants_all(const Grid *g);
+// Shows a header as the one the rows are ordered by: column + 1, or 0 for none.
+void grid_set_sort(Grid *g, int column, bool desc);
+// The header clicked last: column + 1 (0 for none) and its direction.
+int grid_sort(const Grid *g, bool *desc);
+
 // console.c
 // The console of a source: its file under the configuration folder, opened (made when there is
 // none), bound to the source and, when given, to a schema.

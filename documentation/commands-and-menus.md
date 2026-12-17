@@ -395,6 +395,33 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Run Failed Tests Again | `test-run-failed` |  |
 | Test Results… | `test-results` |  |
 | Show Test Failures | `test-show-failures` |  |
+| Python Interpreter… | `python-choose-interpreter` |  |
+| Create Python Environment | `python-create-environment` |  |
+| Install Python Dependencies | `python-install-dependencies` |  |
+| Install Python Package… | `python-install-package` |  |
+| Python Packages | `python-show-packages` |  |
+| Notebook > Run Cell | `notebook-run-cell` | `cmd-enter` (in a notebook) |
+| Notebook > Run Cell and Advance | `notebook-run-cell-and-advance` | `shift-enter` (in a notebook) |
+| Notebook > Run All Cells | `notebook-run-all-cells` |  |
+| Notebook > Interrupt Kernel | `notebook-interrupt-kernel` |  |
+| Notebook > Restart Kernel | `notebook-restart-kernel` |  |
+| Notebook > Restart Kernel and Run All Cells | `notebook-restart-kernel-and-run-all` |  |
+| Notebook > Shut Down Kernel | `notebook-shut-down-kernel` |  |
+| Notebook > View as Table… | `notebook-view-as-table` |  |
+| Notebook > Add Cell Above | `notebook-add-cell-above` | `a` (in a notebook) |
+| Notebook > Add Cell Below | `notebook-add-cell-below` | `b` (in a notebook) |
+| Notebook > Delete Cell | `notebook-delete-cell` | `delete` (in a notebook) |
+| Notebook > Move Cell Up | `notebook-move-cell-up` | `alt-up` (in a notebook) |
+| Notebook > Move Cell Down | `notebook-move-cell-down` | `alt-down` (in a notebook) |
+| Notebook > Change Cell to Code | `notebook-cell-to-code` | `y` (in a notebook) |
+| Notebook > Change Cell to Markdown | `notebook-cell-to-markdown` | `m` (in a notebook) |
+| Notebook > Clear Outputs | `notebook-clear-outputs` |  |
+| Notebook > Clear All Outputs | `notebook-clear-all-outputs` |  |
+| Notebook > Show Notebook as JSON | `notebook-toggle-raw` |  |
+| Run Python Cell | `python-run-cell` | `cmd-enter` (in a Python file with cells) |
+| Run Python Cell and Advance | `python-run-cell-and-advance` | `shift-enter` (in a Python file with cells) |
+| Run All Python Cells | `python-run-all-cells` |  |
+| Restart Python Console | `python-restart-console` |  |
 | Start Debugging | `debug-start` | `f5` |
 | Continue | `debug-continue` |  |
 | Pause | `debug-pause` |  |
@@ -407,6 +434,7 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Toggle Breakpoint | `debug-toggle-breakpoint` | `f9` |
 | Clear All Breakpoints | `debug-clear-breakpoints` |  |
 | Add Watch… | `debug-add-watch` |  |
+| View Variable as Table | `debug-view-as-table` |  |
 | Edit Debug Configurations | `debug-edit-configurations` |  |
 | Send HTTP Request | `http-send-request` | `cmd-enter` (in a request file) |
 | Stop HTTP Request | `http-cancel-request` | `cmd-.` (in a request file) |
@@ -552,6 +580,10 @@ commands are about what was clicked.
 | The log of a check | Open File of Log Line, Run Check Again…, Checks…, then the menu of a text file |
 | A SQL file or console | Run Statement, Stop, Choose Data Source…, Choose Schema…, History…, then the menu of a text file |
 | A request file (`.http`, `.rest`) | Send Request, Stop Request, Environment…, then the menu of a text file |
+| A Python file | Run Cell, Run Cell and Advance, Run All Cells, Restart Python Console, then the menu of a text file |
+| The list of Python packages | Upgrade, Uninstall…, Install Package…; Copy, Copy as CSV, Select All; Refresh |
+| A notebook | Run Cell, Run Cell and Advance, Run All Cells, Interrupt Kernel, Restart Kernel, View as Table…; Add Cell Above, Add Cell Below, Delete Cell, Move Cell Up, Move Cell Down; Change Cell to Code, Change Cell to Markdown; Clear Outputs, Clear All Outputs; Copy, Paste; Show Notebook as JSON |
+| A variable in the debugger's panel | View as Table; Add Watch…, Debug Console |
 | A review | Comment on These Lines, Explain with Agent, Ask Agent About This, Review with Agent, Next Comment, Reply to Comment, Resolve or Reopen Comment, Delete Comment, Accept Proposal, Discuss Proposal, Dismiss Proposal, Show What Is Folded Here, Mark Step Reviewed, Mark Change Reviewed, Mark File Reviewed, Fold File; Open File, Copy Path, File History, Preview File, Stage File, Revert File…; Review Another Branch…, Compare with Another Branch…, Unreviewed Changes, Reviewed Changes, All Changes, Show or Hide Unchanged Lines, Commits, Discussion, Unified Layout, Split Layout, Collapse All Files, Expand All Files, Next Unreviewed File; Copy, Export Comments, Send Comments to Agent, Refresh |
 | A comparison | Next Change, Previous Change; Split or Unified, Ignore Whitespace, Swap Sides, Show All Lines; Copy, Copy as Patch, Open File |
 | A table or query result | Copy, Copy as CSV, Copy as JSON, Copy as INSERT, Select All, Export Data…; View Value, Edit Cell, Set NULL, Revert Changes, Submit Changes…; Refresh, Count Rows, Fetch All Rows, Filter (WHERE), Order By, Stop; Pin Result |
@@ -788,6 +820,7 @@ is where the action is in the menu bar, when it is there.
 | `debug-step-over` | `f10` | Run > Step Over | Steps over the line |
 | `debug-stop` | `shift-f5` | Run > Stop Debugging | Stops debugging |
 | `debug-toggle-breakpoint` | `f9` | Run > Toggle Breakpoint | Sets or removes a breakpoint on the cursor's line |
+| `debug-view-as-table` |  | Run > View Variable as Table | Shows the variable selected in the debugger's panel as a table in the dock, when a Python program is stopped. See [Notebooks](notebooks.md#view-as-table) |
 | `debugger-panel` |  | View > Debugger Panel | Shows or focuses the Debugger panel |
 | `delete-left` | `backspace`, `shift-backspace` |  | Deletes the character before the cursor |
 | `delete-line` | `cmd-shift-k` | Edit > Lines > Delete Line | Deletes the line |
@@ -976,6 +1009,29 @@ is where the action is in the menu bar, when it is there.
 | `newline` | `shift-enter`, `enter` |  | Inserts a line break |
 | `next-problem` | `f8` | Go > Next Problem | Goes to the next diagnostic |
 | `next-tab` | `cmd-shift-]` | Go > Next Tab | Switches to the next tab |
+| `notebook-add-cell-above` | `a` | Run > Notebook > Add Cell Above | Adds a code cell above the selected cell of the notebook and starts editing it. See [Notebooks](notebooks.md) |
+| `notebook-add-cell-below` | `b` | Run > Notebook > Add Cell Below | Adds a code cell below the selected cell and starts editing it |
+| `notebook-cell-to-code` | `y` | Run > Notebook > Change Cell to Code | Makes the selected cell a code cell |
+| `notebook-cell-to-markdown` | `m` | Run > Notebook > Change Cell to Markdown | Makes the selected cell a Markdown cell; its outputs are dropped |
+| `notebook-clear-all-outputs` |  | Run > Notebook > Clear All Outputs | Removes the outputs and the run counts of every cell |
+| `notebook-clear-outputs` |  | Run > Notebook > Clear Outputs | Removes the outputs and the run count of the selected cell |
+| `notebook-delete-cell` | `delete` | Run > Notebook > Delete Cell | Deletes the selected cell |
+| `notebook-edit-cell` | `enter` |  | Puts the cursor in the selected cell's text (edit mode) |
+| `notebook-interrupt-kernel` | `escape` (while a cell asks for a line) | Run > Notebook > Interrupt Kernel | Interrupts what the kernel is running and drops the cells that wait |
+| `notebook-leave-cell` | `escape` |  | Leaves the cell's text (command mode) |
+| `notebook-move-cell-down` | `alt-down` | Run > Notebook > Move Cell Down | Moves the selected cell one place down |
+| `notebook-move-cell-up` | `alt-up` | Run > Notebook > Move Cell Up | Moves the selected cell one place up |
+| `notebook-restart-kernel` |  | Run > Notebook > Restart Kernel | Ends the notebook's kernel and starts a new one |
+| `notebook-restart-kernel-and-run-all` |  | Run > Notebook > Restart Kernel and Run All Cells | Starts a new kernel and runs every code cell from the top |
+| `notebook-run-all-cells` |  | Run > Notebook > Run All Cells | Runs every code cell from the top, until one fails |
+| `notebook-run-cell` | `cmd-enter`, `ctrl-enter` | Run > Notebook > Run Cell | Runs the selected cell in the notebook's kernel |
+| `notebook-run-cell-and-advance` | `shift-enter` | Run > Notebook > Run Cell and Advance | Runs the selected cell and selects the next one, adding a cell after the last |
+| `notebook-select-next-cell` | `down`, `j` |  | Selects the next cell |
+| `notebook-select-previous-cell` | `up`, `k` |  | Selects the previous cell |
+| `notebook-shut-down-kernel` |  | Run > Notebook > Shut Down Kernel | Ends the notebook's kernel |
+| `notebook-submit-input` | `enter` (while a cell asks for a line) |  | Sends the typed line to the cell that asked for it |
+| `notebook-toggle-raw` |  | Run > Notebook > Show Notebook as JSON | Switches a notebook between its cells and its JSON text |
+| `notebook-view-as-table` |  | Run > Notebook > View as Table… | Shows a DataFrame, an array or a list of the notebook's kernel as a table in the dock |
 | `open-default-keymap` |  | Wye > Settings > Open Default Keymap | Shows the built-in key bindings, read-only |
 | `open-default-settings` |  | Wye > Settings > Open Default Settings | Shows every setting with its default value, read-only |
 | `open-excerpt` | `alt-enter` |  | Opens the file of the excerpt at this line |
@@ -1040,6 +1096,18 @@ is where the action is in the menu bar, when it is there.
 | `project-find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word project search |
 | `project-search` | `enter` |  | Runs the project search |
 | `project-statistics` |  | View > Project Statistics | Opens the Statistics tab on the whole project |
+| `python-choose-interpreter` |  | Run > Python Interpreter… | Lists the Python interpreters to choose the project's from; also a click on the status bar's item. See [Python](python.md) |
+| `python-create-environment` |  | Run > Create Python Environment | Makes `.venv` in the project, with `uv venv` or `python3 -m venv` |
+| `python-install-dependencies` |  | Run > Install Python Dependencies | Installs what the project depends on: `uv sync`, `poetry install`, `pip install -r requirements.txt`... |
+| `python-install-package` |  | Run > Install Python Package… | Installs a package in the project's environment (asks for its name) |
+| `python-refresh-interpreter` |  |  | Looks for the project's Python interpreter again and says which it is |
+| `python-restart-console` |  | Run > Restart Python Console | Ends the Python Console's interpreter and starts a new one |
+| `python-run-all-cells` |  | Run > Run All Python Cells | Runs every cell of the Python file in the Python Console, from the top |
+| `python-run-cell` | `cmd-enter`, `ctrl-enter` | Run > Run Python Cell | Runs the selection, else the cell of the cursor (`# %%`), in the Python Console |
+| `python-run-cell-and-advance` | `shift-enter` | Run > Run Python Cell and Advance | Runs the cell and moves the cursor to the next one |
+| `python-show-packages` |  | Run > Python Packages | Opens the list of the environment's packages in the dock |
+| `python-uninstall-package` |  |  | Uninstalls the package selected in the list of packages (asks first) |
+| `python-upgrade-package` |  |  | Upgrades the package selected in the list of packages |
 | `quit` | `cmd-q` | Wye > Quit Wye | Quits Wye (asks about unsaved files) |
 | `rebase-drop` | `d` (in the rebase list) |  | Leaves the commit out |
 | `rebase-edit` | `e` (in the rebase list) |  | Stops at the commit to change it |

@@ -1,0 +1,12 @@
+# The ▶ beside a cell's marker runs that cell, wherever the cursor is.
+project python
+open cells.py
+---
+key down
+key enter
+click text 1:1
+click run 9
+wait-python ran: print(area(x))
+expect-no-match python.console ran: x = 1
+expect cursor 1:1
+quit

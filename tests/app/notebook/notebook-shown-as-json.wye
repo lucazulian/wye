@@ -1,0 +1,20 @@
+# Show Notebook as JSON turns the tab into the file's text and back; an edit of the text is
+# an edit of the notebook.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+menu Run > Notebook > Show Notebook as JSON
+expect tab.kind text
+expect cursor 1:1
+expect-match text ^\{\n "cells": \[
+key cmd-f
+text # Sums
+key enter
+key escape
+text # Totals
+expect-match text "# Totals\\\\n"
+menu Run > Notebook > Show Notebook as JSON
+expect tab.kind notebook
+expect-match notebook.cells ^markdown: # Totals\|
+quit

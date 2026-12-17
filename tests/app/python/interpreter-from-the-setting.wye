@@ -1,0 +1,11 @@
+# "python.interpreter" names an environment's folder, from the project's folder; one that is
+# not there is said, and detection goes on.
+project python
+settings {"python": {"interpreter": ".venv"}}
+open test_sums.py
+---
+expect python.interpreter python3 (.venv not trusted)
+key down
+key enter
+expect python.interpreter .venv 3.12.4
+quit

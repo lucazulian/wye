@@ -19,6 +19,7 @@ typedef struct Fixture {
     u32 answers;
     bool answer_ok;
     char answer[256];
+    usize answer_len; // of the whole answer, which `answer` holds the start of
 } Fixture;
 
 static void on_output(void *user, const char *category, Str text) {
@@ -40,7 +41,9 @@ static void on_answer(void *user, bool ok, Str result) {
     Fixture *f = user;
     f->answers++;
     f->answer_ok = ok;
-    snprintf(f->answer, sizeof f->answer, "%.*s", STR_ARG(result));
+    f->answer_len = result.len;
+    snprintf(f->answer, sizeof f->answer, "%.*s", (int)MIN(result.len, sizeof f->answer - 1),
+             result.ptr);
 }
 
 static bool said(Fixture *f, const char *text) {
@@ -153,6 +156,15 @@ TEST(dap_session_life) {
     WAIT_FOR(f, f->answers == 2);
     CHECK(!f->answer_ok);
     CHECK_STR(str_from_cstr(f->answer), S("no such thing"));
+    // What a person reads is shortened by the adapter; what the editor reads is asked whole.
+    dap_evaluate(s, S("long"), on_answer, f);
+    WAIT_FOR(f, f->answers == 3);
+    CHECK(f->answer_ok);
+    CHECK_EQ(f->answer_len, 103);
+    dap_evaluate_whole(s, S("long"), on_answer, f);
+    WAIT_FOR(f, f->answers == 4);
+    CHECK(f->answer_ok);
+    CHECK_EQ(f->answer_len, 100000);
 
     // Steps: over, into the call on line 5, out of it.
     dap_step_over(s);
@@ -198,7 +210,10 @@ TEST(dap_session_life) {
     WAIT_FOR(f, dap_state(s) == DAP_OFF);
     CHECK_STR(str_from_cstr(dap_status(s)), S("ended"));
     dap_evaluate(s, S("counter"), on_answer, f);
-    CHECK_EQ(f->answers, 3);
+    CHECK_EQ(f->answers, 5);
+    CHECK(!f->answer_ok);
+    dap_evaluate_whole(s, S("counter"), on_answer, f);
+    CHECK_EQ(f->answers, 6);
     CHECK(!f->answer_ok);
     teardown(f);
 }
@@ -646,6 +661,58 @@ TEST(dap_configurations) {
         argv = dap_adapter_command(&configs.items[4], a, NULL);
         if (argv) CHECK(argv[2] && !strcmp(argv[2], "debugpy.adapter"));
     }
+    dap_configs_free(&configs);
+
+    // debugpy starts from the interpreter the configuration names, or the one it is given,
+    // and the program runs with the same.
+    CHECK(dap_configs_load(&configs,
+                           S("[{\"program\": \"p.py\", \"adapter\": \"debugpy\", \"python\": "
+                             "\"/bin/sh\"},"
+                             " {\"program\": \"p.py\", \"adapter\": \"python\"},"
+                             " {\"program\": \"p.py\", \"adapter\": \"debugpy\", \"python\": "
+                             "[\"/bin/sh\"]},"
+                             " {\"program\": \"p\", \"python\": \"/bin/sh\"}]"),
+                           false, a, &error));
+    CHECK_EQ(configs.len, 4);
+    if (configs.len == 4) {
+        CHECK(dap_config_is_python(&configs.items[0]) && dap_config_is_python(&configs.items[1]));
+        CHECK(!dap_config_is_python(&configs.items[3]));
+        CHECK_STR(configs.items[0].python, S("/bin/sh"));
+        argv = dap_adapter_command(&configs.items[0], a, &error);
+        CHECK(argv && !strcmp(argv[0], "/bin/sh") && !strcmp(argv[1], "-m") &&
+              !strcmp(argv[2], "debugpy.adapter") && !argv[3]);
+        // Its own "python" goes to the adapter once, as it was written.
+        CHECK_STR(dap_launch_arguments(&configs.items[0], "/r", a),
+                  S("{\"program\":\"/r/p.py\",\"python\":\"/bin/sh\",\"cwd\":\"/r\"}"));
+        // None of its own: the caller's, for the adapter and for the program.
+        CHECK_EQ(configs.items[1].python.len, 0);
+        CHECK_STR(dap_launch_arguments(&configs.items[1], "/r", a),
+                  S("{\"program\":\"/r/p.py\",\"cwd\":\"/r\"}"));
+        configs.items[1].python = S("/bin/sh");
+        argv = dap_adapter_command(&configs.items[1], a, &error);
+        CHECK(argv && !strcmp(argv[0], "/bin/sh") && !strcmp(argv[2], "debugpy.adapter"));
+        CHECK_STR(dap_launch_arguments(&configs.items[1], "/r", a),
+                  S("{\"program\":\"/r/p.py\",\"cwd\":\"/r\",\"python\":\"/bin/sh\"}"));
+        // One that is not there is said, not replaced by another.
+        configs.items[1].python = S("/nowhere/bin/python");
+        CHECK(!dap_adapter_command(&configs.items[1], a, &error));
+        CHECK_STR(error, S("the Python interpreter /nowhere/bin/python is not there"));
+        // A list is debugpy's to read: the adapter starts as it would without, and the
+        // caller's interpreter does not replace the list.
+        CHECK_EQ(configs.items[2].python.len, 0);
+        configs.items[2].python = S("/bin/sh");
+        CHECK_STR(dap_launch_arguments(&configs.items[2], "/r", a),
+                  S("{\"program\":\"/r/p.py\",\"python\":[\"/bin/sh\"],\"cwd\":\"/r\"}"));
+        // Another adapter's "python" is only a member to pass on.
+        CHECK_STR(dap_launch_arguments(&configs.items[3], "/r", a),
+                  S("{\"program\":\"/r/p\",\"python\":\"/bin/sh\",\"cwd\":\"/r\"}"));
+    }
+    dap_configs_free(&configs);
+    CHECK(dap_configs_load(&configs,
+                           S("[{\"program\": \"p.py\", \"adapter\": \"debugpy\", \"python\": "
+                             "\"/bin/sh\\u0000x\"}]"),
+                           false, a, &error));
+    CHECK_EQ(configs.items[0].python.len, 0);
     dap_configs_free(&configs);
 
     // The other shape, and files that are no list of configurations.

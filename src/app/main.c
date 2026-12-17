@@ -257,7 +257,8 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
-    if (p->tabs.items[p->active]->kind == TAB_STATS) return false; // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_STATS) return false;    // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_NOTEBOOK) return false; // the same
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
     Tab *t = p->tabs.items[p->active];
@@ -453,6 +454,10 @@ static void dispatch_event(App *app, const Event *ev) {
             stats_scroll(app, pane->tabs.items[pane->active], ev);
             break;
         }
+        if (pane->tabs.items[pane->active]->kind == TAB_NOTEBOOK) {
+            notebook_scroll(app, pane->tabs.items[pane->active], ev);
+            break;
+        }
         if (pane->tabs.items[pane->active]->kind != TAB_TEXT) {
             preview_scroll(app, pane->tabs.items[pane->active], ev);
             break;
@@ -541,6 +546,11 @@ static void dispatch_event(App *app, const Event *ev) {
         if (t->kind == TAB_STATS) {
             app->drag_tab = t; // a click may close it, and then clears this
             stats_mouse_down(app, t, ev);
+            break;
+        }
+        if (t->kind == TAB_NOTEBOOK) {
+            app->drag_tab = t;
+            notebook_mouse_down(app, t, ev);
             break;
         }
         if (t->kind != TAB_TEXT) {
@@ -643,6 +653,8 @@ static void dispatch_event(App *app, const Event *ev) {
             app->dirty = true;
         } else if (app->drag_tab && app->drag_tab->kind == TAB_CONTAINERS) {
             containers_mouse_drag(app, app->drag_tab, ev->x, ev->y);
+        } else if (app->drag_tab && app->drag_tab->kind == TAB_NOTEBOOK) {
+            notebook_mouse_drag(app, app->drag_tab, ev->x, ev->y);
         } else if (app->drag_tab &&
                    (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
             preview_mouse_drag(app->drag_tab, ev->x, ev->y);
@@ -672,6 +684,8 @@ static void dispatch_event(App *app, const Event *ev) {
                 containers_mouse_up(app, released, ev->x, ev->y);
             else if (released->kind == TAB_STATS)
                 stats_mouse_up(app, released, ev->x, ev->y);
+            else if (released->kind == TAB_NOTEBOOK)
+                notebook_mouse_up(app, released);
             else
                 preview_mouse_up(app, released, ev->x, ev->y);
         }
@@ -762,7 +776,8 @@ static void handle_event(App *app, const Event *ev) {
 //   settle                 draw frames until nothing is pending (after every command of a test)
 //   nosettle               the next command of a test does not settle
 //   expect QUERY VALUE     stop with status 1 unless the query has that value (app_query);
-//                          expect-not, expect-match (a regular expression); a VALUE of <<
+//                          expect-not, expect-match and expect-no-match (a regular
+//                          expression, found or not in the value); a VALUE of <<
 //                          takes the lines up to >>
 //   expect-visible TARGET, expect-hidden TARGET
 //   dump [PATH]            every query and its value, on stdout or to a file
@@ -812,15 +827,18 @@ typedef struct Script {
     u32 line;  // of the command being run
     bool test; // --test: controlled clock, settles after each command
     u64 wait_until_ns;
-    u64 expect_until_ns; // real time, for wait-for
-    char expect[128];    // text waited for, until expect_until_ns
-    char wait_file[512]; // a file waited for, until expect_until_ns
-    bool expect_debug;   // in the debugger's state rather than in the active file
-    bool expect_db;      // in the data sources' state
-    bool expect_docker;  // in the Containers tab's state
-    bool expect_voice;   // in voice input's state
-    bool expect_tests;   // in the summary of the last test run
-    char shot[512];      // screenshot to take after the next frame
+    u64 expect_until_ns;  // real time, for wait-for
+    char expect[128];     // text waited for, until expect_until_ns
+    char wait_file[512];  // a file waited for, until expect_until_ns
+    bool expect_debug;    // in the debugger's state rather than in the active file
+    bool expect_db;       // in the data sources' state
+    bool expect_docker;   // in the Containers tab's state
+    bool expect_voice;    // in voice input's state
+    bool expect_tests;    // in the summary of the last test run
+    bool expect_python;   // in the Python console
+    bool expect_notebook; // in the notebook's state: kernel, cells, outputs, input
+    bool expect_data;     // in the table of a Python value, in the dock
+    char shot[512];       // screenshot to take after the next frame
     bool active;
     bool settling, no_settle;
     u32 settle_frames;
@@ -971,6 +989,9 @@ static bool script_waits(App *app, Script *s, bool animating) {
         if (s->expect_docker) text = containers_state_text(app, scratch.arena);
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
         if (s->expect_tests) text = tests_summary(app, scratch.arena);
+        if (s->expect_python) text = python_console_text(app, scratch.arena);
+        if (s->expect_notebook) text = notebook_state(app, S("all"), scratch.arena);
+        if (s->expect_data) text = data_view_text(app, scratch.arena);
         bool found = str_find(text, str_from_cstr(s->expect)) != STR_NPOS;
         scratch_end(scratch);
         if (!found && os_now_ns() < s->expect_until_ns) return true;
@@ -1128,15 +1149,16 @@ static void script_expect(App *app, Script *s, const char *cmd, Str rest) {
             script_error(app, s, "%.*s", STR_ARG(error));
         else
             script_failed(app, s, "%s %.*s: %.*s", cmd, STR_ARG(query), STR_ARG(error));
-    } else if (!strcmp(cmd, "expect-match")) {
+    } else if (!strcmp(cmd, "expect-match") || !strcmp(cmd, "expect-no-match")) {
         const char *why = NULL;
         Regex *re = regex_compile(want, 0, &why);
         if (!re) {
-            script_error(app, s, "expect-match: bad regular expression: %s", why ? why : "?");
+            script_error(app, s, "%s: bad regular expression: %s", cmd, why ? why : "?");
         } else {
             RegexMatch m[1];
-            if (!regex_search(re, got, 0, m, 1))
-                script_failed(app, s, "expect-match %.*s\n  pattern:  %.*s\n  actual:   %.*s",
+            bool wanted = !strcmp(cmd, "expect-match");
+            if (regex_search(re, got, 0, m, 1) != wanted)
+                script_failed(app, s, "%s %.*s\n  pattern:  %.*s\n  actual:   %.*s", cmd,
                               STR_ARG(query), STR_ARG(want), STR_ARG(shown(got, a)));
             regex_free(re);
         }
@@ -1467,7 +1489,7 @@ static bool script_step(App *app, Script *s) {
             s->no_settle = true;
             settles = false;
         } else if (!strcmp(cmd, "expect") || !strcmp(cmd, "expect-not") ||
-                   !strcmp(cmd, "expect-match")) {
+                   !strcmp(cmd, "expect-match") || !strcmp(cmd, "expect-no-match")) {
             script_expect(app, s, cmd, rest);
         } else if (!strcmp(cmd, "expect-visible") || !strcmp(cmd, "expect-hidden")) {
             ArenaMark scratch = scratch_begin(NULL);
@@ -1525,13 +1547,18 @@ static bool script_step(App *app, Script *s) {
             }
         } else if (!strcmp(cmd, "wait-for") || !strcmp(cmd, "wait-debug") ||
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
-                   !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests")) {
+                   !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests") ||
+                   !strcmp(cmd, "wait-python") || !strcmp(cmd, "wait-notebook") ||
+                   !strcmp(cmd, "wait-data")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
             s->expect_docker = !strcmp(cmd, "wait-docker");
             s->expect_voice = !strcmp(cmd, "wait-voice");
             s->expect_tests = !strcmp(cmd, "wait-tests");
+            s->expect_python = !strcmp(cmd, "wait-python");
+            s->expect_notebook = !strcmp(cmd, "wait-notebook");
+            s->expect_data = !strcmp(cmd, "wait-data");
             // "\n" is a line break here too, as in `text`.
             for (char *p = s->expect; (p = strstr(p, "\\n")) != NULL; p++) {
                 *p = '\n';

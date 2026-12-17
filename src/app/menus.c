@@ -370,6 +370,38 @@ static const MenuDef k_bar[] = {
     {1, "Test Results…", "test-results"},
     {1, "Show Test Failures", "test-show-failures"},
     {1, "-", NULL},
+    {1, "Python Interpreter…", "python-choose-interpreter"},
+    {1, "Create Python Environment", "python-create-environment"},
+    {1, "Install Python Dependencies", "python-install-dependencies"},
+    {1, "Install Python Package…", "python-install-package"},
+    {1, "Python Packages", "python-show-packages"},
+    {1, "Notebook", NULL},
+    {2, "Run Cell", "notebook-run-cell"},
+    {2, "Run Cell and Advance", "notebook-run-cell-and-advance"},
+    {2, "Run All Cells", "notebook-run-all-cells"},
+    {2, "Interrupt Kernel", "notebook-interrupt-kernel"},
+    {2, "Restart Kernel", "notebook-restart-kernel"},
+    {2, "Restart Kernel and Run All Cells", "notebook-restart-kernel-and-run-all"},
+    {2, "Shut Down Kernel", "notebook-shut-down-kernel"},
+    {2, "View as Table…", "notebook-view-as-table"},
+    {2, "-", NULL},
+    {2, "Add Cell Above", "notebook-add-cell-above"},
+    {2, "Add Cell Below", "notebook-add-cell-below"},
+    {2, "Delete Cell", "notebook-delete-cell"},
+    {2, "Move Cell Up", "notebook-move-cell-up"},
+    {2, "Move Cell Down", "notebook-move-cell-down"},
+    {2, "Change Cell to Code", "notebook-cell-to-code"},
+    {2, "Change Cell to Markdown", "notebook-cell-to-markdown"},
+    {2, "-", NULL},
+    {2, "Clear Outputs", "notebook-clear-outputs"},
+    {2, "Clear All Outputs", "notebook-clear-all-outputs"},
+    {2, "-", NULL},
+    {2, "Show Notebook as JSON", "notebook-toggle-raw"},
+    {1, "Run Python Cell", "python-run-cell"},
+    {1, "Run Python Cell and Advance", "python-run-cell-and-advance"},
+    {1, "Run All Python Cells", "python-run-all-cells"},
+    {1, "Restart Python Console", "python-restart-console"},
+    {1, "-", NULL},
     {1, "Start Debugging", "debug-start"},
     {1, "Continue", "debug-continue"},
     {1, "Pause", "debug-pause"},
@@ -384,6 +416,7 @@ static const MenuDef k_bar[] = {
     {1, "Toggle Breakpoint", "debug-toggle-breakpoint"},
     {1, "Clear All Breakpoints", "debug-clear-breakpoints"},
     {1, "Add Watch…", "debug-add-watch"},
+    {1, "View Variable as Table", "debug-view-as-table"},
     {1, "Edit Debug Configurations", "debug-edit-configurations"},
     {1, "-", NULL},
     {1, "Send HTTP Request", "http-send-request"},
@@ -688,6 +721,15 @@ static const RowDef k_sql_menu[] = {
     {"-", NULL},
 };
 
+// First in the menu of a Python file.
+static const RowDef k_python_menu[] = {
+    {"Run Cell", "python-run-cell"},
+    {"Run Cell and Advance", "python-run-cell-and-advance"},
+    {"Run All Cells", "python-run-all-cells"},
+    {"Restart Python Console", "python-restart-console"},
+    {"-", NULL},
+};
+
 // First in the menu of a request file (.http, .rest).
 static const RowDef k_http_menu[] = {
     {"Send Request", "http-send-request"},
@@ -719,6 +761,19 @@ static const RowDef k_grid_menu[] = {
     {"Stop", "db-stop"},
     {"-", NULL},
     {"Pin Result", "pin-tab"},
+};
+
+// The menu of the list of a Python environment's packages.
+static const RowDef k_packages_menu[] = {
+    {"Upgrade", "python-upgrade-package"},
+    {"Uninstall…", "python-uninstall-package"},
+    {"Install Package…", "python-install-package"},
+    {"-", NULL},
+    {"Copy", "grid-copy"},
+    {"Copy as CSV", "grid-copy-csv"},
+    {"Select All", "grid-select-all"},
+    {"-", NULL},
+    {"Refresh", "grid-refresh"},
 };
 
 // The menu of a query plan, which is a grid without cells.
@@ -839,6 +894,33 @@ static const RowDef k_tab_menu[] = {
     {"-", NULL},
     {"Split Right", "split-right"},
     {"Split Down", "split-down"},
+};
+
+// The menu of a notebook's cell.
+static const RowDef k_notebook_menu[] = {
+    {"Run Cell", "notebook-run-cell"},
+    {"Run Cell and Advance", "notebook-run-cell-and-advance"},
+    {"Run All Cells", "notebook-run-all-cells"},
+    {"Interrupt Kernel", "notebook-interrupt-kernel"},
+    {"Restart Kernel", "notebook-restart-kernel"},
+    {"View as Table…", "notebook-view-as-table"},
+    {"-", NULL},
+    {"Add Cell Above", "notebook-add-cell-above"},
+    {"Add Cell Below", "notebook-add-cell-below"},
+    {"Delete Cell", "notebook-delete-cell"},
+    {"Move Cell Up", "notebook-move-cell-up"},
+    {"Move Cell Down", "notebook-move-cell-down"},
+    {"-", NULL},
+    {"Change Cell to Code", "notebook-cell-to-code"},
+    {"Change Cell to Markdown", "notebook-cell-to-markdown"},
+    {"-", NULL},
+    {"Clear Outputs", "notebook-clear-outputs"},
+    {"Clear All Outputs", "notebook-clear-all-outputs"},
+    {"-", NULL},
+    {"Copy", "copy"},
+    {"Paste", "paste"},
+    {"-", NULL},
+    {"Show Notebook as JSON", "notebook-toggle-raw"},
 };
 
 static const RowDef k_stats_menu[] = {
@@ -990,6 +1072,7 @@ bool menus_enabled(App *app, const char *action) {
         return review_agent_enabled(app, action);
     if (!strncmp(action, "review-", 7)) return review_enabled(app, action);
     if (!strncmp(action, "compare-", 8)) return compare_enabled(app, action);
+    if (!strncmp(action, "python-", 7)) return python_enabled(app, action);
     if (!strncmp(action, "test-", 5) || !strcmp(action, "run-at-cursor") ||
         !strcmp(action, "debug-at-cursor"))
         return tests_enabled(app, action);
@@ -1051,6 +1134,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strncmp(action, "git-", 4))
         return !strcmp(action, "git-panel") ? !app->no_project : git_enabled(app, action);
     if (!strncmp(action, "conflict-", 9)) return conflict_enabled(app, action);
+    if (!strncmp(action, "notebook-", 9)) return notebook_enabled(app, action);
     if (!strncmp(action, "statistics-", 11) || !strcmp(action, "project-statistics") ||
         !strcmp(action, "folder-statistics"))
         return stats_enabled(app, action);
@@ -1576,6 +1660,10 @@ void menus_context(App *app, const Event *ev) {
         ctx_open(app, x, y, k_plan_menu, ARRAY_LEN(k_plan_menu));
         return;
     }
+    if (python_packages_tab(t)) {
+        ctx_open(app, x, y, k_packages_menu, ARRAY_LEN(k_packages_menu));
+        return;
+    }
     if (t->kind == TAB_GRID) {
         ctx_open(app, x, y, k_grid_menu, ARRAY_LEN(k_grid_menu));
         return;
@@ -1586,6 +1674,16 @@ void menus_context(App *app, const Event *ev) {
     }
     if (t->kind == TAB_STATS) {
         ctx_open(app, x, y, k_stats_menu, ARRAY_LEN(k_stats_menu));
+        return;
+    }
+    if (t->kind == TAB_NOTEBOOK) {
+        // On the cell under the pointer, which the click selects.
+        Event down = *ev;
+        down.button = 1;
+        down.clicks = 1;
+        notebook_mouse_down(app, t, &down);
+        notebook_mouse_up(app, t);
+        ctx_open(app, x, y, k_notebook_menu, ARRAY_LEN(k_notebook_menu));
         return;
     }
     if (compare_is(t)) {
@@ -1665,6 +1763,13 @@ void menus_context(App *app, const Event *ev) {
         RowDef rows[ARRAY_LEN(k_http_menu) + ARRAY_LEN(k_editor_menu)];
         memcpy(rows, k_http_menu, sizeof k_http_menu);
         memcpy(rows + ARRAY_LEN(k_http_menu), k_editor_menu, sizeof k_editor_menu);
+        ctx_open(app, x, y, rows, ARRAY_LEN(rows));
+        return;
+    }
+    if (python_enabled(app, "python-run-cell")) {
+        RowDef rows[ARRAY_LEN(k_python_menu) + ARRAY_LEN(k_editor_menu)];
+        memcpy(rows, k_python_menu, sizeof k_python_menu);
+        memcpy(rows + ARRAY_LEN(k_python_menu), k_editor_menu, sizeof k_editor_menu);
         ctx_open(app, x, y, rows, ARRAY_LEN(rows));
         return;
     }

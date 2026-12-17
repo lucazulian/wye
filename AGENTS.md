@@ -32,7 +32,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and `markdown-preview.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python and of a value viewed as a table again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png` and `data-table.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -64,6 +64,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-debug` | Breakpoints, stepping, variables, against `tests/fake_dap.c` |
 | `make smoke-gdb` | A board debugged through gdb: the gdb server started, the program written, a breakpoint, registers, peripherals, a pause, against `tests/fake_gdb.c` behind the real `wye-gdb` |
 | `make smoke-device` | A board on USB: the serial monitor and a task that flashes a UF2 file and reopens the monitor, against `tests/fake_board.c` |
+| `make smoke-notebook` | A notebook run in a kernel: cells, an error, a line asked for, an interrupt, a picture, a restart, the file saved, against `tests/fake_kernel.c` |
 | `make smoke-collab` | Relay + host + guest, with the relay hanging up four times |
 | `make smoke-remote` | Open Remote Project over a scripted ssh and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-agent` | A scripted model proposes a multi-file change, against `tests/fake_model.c` |
@@ -84,6 +85,7 @@ Checks that need something outside the repository:
 | `make servers` | Network; downloads every language server into `build/servers` (about 600 MB) |
 | `make collab-soak DURATION=600` | Nothing; five processes typing at each other |
 | `make pg` | `initdb`, `pg_ctl` and `postgres` on the PATH; a throwaway cluster in `build/pg/cluster`, about 70 s |
+| `make jupyter` | An interpreter that has `ipykernel`, named by `JUPYTER_PYTHON`; without it, `python3` and the network, to make one in `build/jupyter/venv`. Runs `jupyter_check`: the kernel client against the real kernel, and tables of NumPy, pandas and polars values where they are installed |
 | `make docker` | Docker running and the `docker` program; brings up the throwaway Compose project `wye-docker-check` (`tests/docker/compose.yml`), checks it with `docker_check`, takes it down |
 | `make ci-linux` | Docker running; the Linux jobs of CI in a container of Ubuntu 24.04 (`packaging/ci/Dockerfile`): `make test` with clang and `-Werror`, then with gcc, each in `build/ci-linux/<compiler>`. `CI_CC=gcc` runs one; `make ci-linux-shell` opens a shell there |
 
@@ -132,6 +134,13 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/device`, `src/platform/serial.c` or `src/app/device.c`: `make smoke-device` and
    `fuzz_uf2`. For the gdb adapter, `src/debug/gdbmi.c` or `svd.c`: `make smoke-gdb`,
    `fuzz_gdbmi` and `fuzz_svd`.
+   For `src/workspace/python_env.c`, `python_packages.c`, `src/language/cells.c` or
+   `src/app/python.c`: `fuzz_python_env`, `fuzz_pip_list` and `make app-test TESTS=python/`.
+   For `src/text/notebook.c`, `src/net/zmtp.c`, `src/net/jupyter.c`, `src/app/notebook*.c`,
+   `src/app/data_view.c` or `src/workspace/python_data.c`: `fuzz_notebook`, `fuzz_zmtp`,
+   `fuzz_jupyter_msg`, `fuzz_python_data`, `make smoke-notebook`,
+   `make app-test TESTS="notebook/ debugger/"`, and `make jupyter` where ipykernel is
+   installed.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
    A change to what the interface looks like also takes the pictures again: `make screenshots`
    (see Documentation).
@@ -158,9 +167,10 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                cocoa.m: Objective-C (macOS menu bar, Trash)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
                three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
-               text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c)
+               text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c), Jupyter
+               notebooks read and edited as JSON text (notebook.c)
 src/language   tree-sitter registry and syntax, JSON-RPC, LSP client, snippets,
-               language server download (install.c)
+               language server download (install.c), code cells such as `# %%` (cells.c)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
 src/editor     selections, movement, editing commands, find and replace
@@ -169,7 +179,10 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
                tasks, git, a git worktree per agent thread (worktree.c), the list of an
                interactive rebase (rebase.c), what a review keeps (review.c), what the
                folders of a project weigh on disk (disk_usage.c), what their files are
-               made of: languages, lines of code, comments (code_stats.c)
+               made of: languages, lines of code, comments (code_stats.c), which Python a
+               project uses (python_env.c), the packages of its environment and the
+               commands that change it (python_packages.c), the code that reads a Python
+               value as a table and its answer (python_data.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)
@@ -181,7 +194,8 @@ src/collab     share.c (one buffer over a socket), net, crypto, relay, session, 
 src/net        HTTP client (http.c), child processes with pipes (spawn.c),
                the control socket's protocol and client (control.c),
                request files .http/.rest (http_file.c),
-               the hosting service's API: pull requests, threads, checks (hosting_github.c)
+               the hosting service's API: pull requests, threads, checks (hosting_github.c),
+               ZMTP 3.0 framing (zmtp.c) and the Jupyter kernel protocol (jupyter.c)
 src/ai         model providers, tools, MCP, agent loop, ACP,
                threads kept on disk (thread_file.c), what following an agent through the
                files needs (follow.c)
@@ -355,7 +369,8 @@ TEST(rope_insert_at_end) {
 - Tests are hermetic: temporary files through `os_temp_file`, no network, no dependence on the
   person's configuration. Protocols are tested against the scripted stand-ins in `tests/`
   (`fake_lsp`, `fake_dap`, `fake_gdb`, `fake_board`, `fake_model`, `fake_mcp`, `fake_acp`,
-  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`), which run as real
+  `fake_pg`, `fake_docker`, `fake_whisper`, `fake_remote`, `fake_github`, `fake_kernel`), which
+  run as real
   child processes; their paths reach the tests as compile
   definitions (`WYE_FAKE_LSP`...).
 - Everything runs under ASan + UBSan and again under TSan. A sanitizer report is a failure.
@@ -387,6 +402,7 @@ with `quit`. `make app-test` runs them (`build/debug/wye_app_test`), each as
 `WYE_CONFIG_DIR` under `build/app-test/`. In a test the clock moves only with `advance MS`, the
 application settles (no frame, animation, pool job, scan or disk change pending) after every
 command, and `wait` is refused. Checks are `expect QUERY VALUE`, `expect-not`, `expect-match`,
+`expect-no-match`,
 `expect-visible TARGET`, `expect-hidden`; `dump` prints every query. Queries are answered by
 `app_query` and targets by `app_target`, both in `src/app/query.c`: extend them there, and the
 tables of `documentation/testing.md`. Exit status: 0 passed, 1 an expectation failed, 2 the test
@@ -414,13 +430,16 @@ too, plus those of the previous section):
 | `wait-docker TEXT` | The same on the Containers tab's state text (boxes, cards, links, detail) |
 | `wait-voice TEXT` | The same on voice input's state text |
 | `wait-tests TEXT` | The same on the last test run's summary (`running`, `N passed, N failed, N skipped`) |
+| `wait-python TEXT` | The same on what the Python Console's terminal holds |
+| `wait-notebook TEXT` | The same on the notebook's state text (kernel, cells, outputs, input) |
+| `wait-data TEXT` | The same on the table of a Python value in the dock (the query `data`) |
 | `wait-file PATH` | Waits (up to 120 s) until a file exists, while a shell drives Wye through `wye ctl` (refused in a test) |
 | `clipboard-image PATH` | A picture of the project on the hidden window's private clipboard, as if copied |
 | `voice-audio PATH` | A WAV file voice input hears instead of the microphone (a hidden window never opens the microphone) |
 | `debug-state PATH`, `db-state PATH`, `docker-state PATH`, `voice-state PATH`, `keycast-state PATH`, `dump-syntax PATH` | Write state to a file for the Makefile to check |
 | `shot PATH` | Screenshot (BMP) |
-| `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
-| `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N` |
+| `expect QUERY VALUE`, `expect-not`, `expect-match`, `expect-no-match`, `expect-visible TARGET`, `expect-hidden`, `dump [PATH]` | Checks and the state (see above); a failure exits with 1 |
+| `click TARGET [mods]`, `double-click`, `triple-click`, `middle-click`, `rclick`, `hover`, `drag T to T`, `drag T by DX DY`, `scroll T by DX DY` | Mouse on named targets: `tab "a.c"`, `tab-close`, `tree "src"`, `picker N`, `pane N`, `divider N`, `sidebar-edge`, `status`, `text ROW:COL [in pane N]`, `gutter N`, `run N` (the ▶ beside line N), `cell N` and `cell-prompt N` (a notebook's), `grid-column NAME` |
 | `disk-write PATH TEXT`, `disk-append`, `disk-delete`, `disk-mkdir`, `disk-rename FROM TO`, `disk-touch` | Change the project on disk and tell the editor |
 | `hold-loads on`, `hold-loads off` | Files read in the background wait to start, so a test sees them loading |
 | `release` | Every modifier key let go (a `key` press leaves them held until this) |

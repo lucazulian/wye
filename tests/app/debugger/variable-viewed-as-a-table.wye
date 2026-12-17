@@ -1,0 +1,44 @@
+# View as Table on a variable of the stopped program shows it in a grid in the dock, asked of
+# the debugger a page at a time; a variable that is not a table says so. The debugger shows
+# a string in quotes: the table is read out of it.
+project debug-table
+open prog.c
+window 1100 800
+---
+key cmd-up
+key down
+key down
+key f9
+key f5
+key enter
+wait-debug mark: prog.c:3
+action debugger-panel
+key down
+key down
+key down
+key down
+key down
+key down
+action debug-view-as-table
+wait-data error: name: TypeError: a value of type int is not a table
+expect focus debug
+# A member is asked for by its path.
+key down
+key right
+wait-debug var:     x = 30
+key down
+action debug-view-as-table
+wait-data error: point.x: TypeError
+# `big` is the table.
+key down
+key down
+menu Run > View Variable as Table
+wait-data row 199
+expect-match data ^grid result rows=200 tag=DataFrame · 450 rows$
+expect-match data ^view row=0\nindex\tname\tvalue\n0\trow 0\t0\n1\trow 1\t7$
+click grid-column "value"
+wait-data order: column 3 ascending, read
+expect-match data ^view row=0\nindex\tname\tvalue\n0\trow 0\t0\n10\trow 10\t0$
+# The program went on: the table is asked again where it stops next.
+expect-match debug ^state: stopped
+quit

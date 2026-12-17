@@ -1,0 +1,20 @@
+# Uninstall asks first, and "Keep" is what Enter answers.
+project python
+open test_sums.py
+---
+key down
+key enter
+action python-show-packages
+action toggle-terminal
+action python-uninstall-package
+expect picker Uninstall numpy from .venv?
+expect picker.item 1 Keep
+expect picker.item 2 Uninstall numpy
+key enter
+expect tab Python Packages
+action python-uninstall-package
+key down
+key enter
+expect tab.kind terminal
+wait-for venv-python -m pip uninstall -y numpy
+quit

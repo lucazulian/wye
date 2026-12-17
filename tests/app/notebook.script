@@ -1,0 +1,58 @@
+# A notebook run in a kernel: cells run one at a time and all together, a line asked by the
+# code, an interrupt, a restart, the outputs saved in the file. Against tests/fake_kernel.c,
+# started by the project's interpreter. Run with `make smoke-notebook`.
+wait 400
+key cmd-p
+text run.ipynb
+key enter
+wait 300
+expect tab.kind notebook
+expect notebook.kernel not started
+# Nothing runs before the folder is trusted.
+key down
+key cmd-enter
+expect notebook.kernel not started
+key down
+key enter
+key cmd-enter
+wait-notebook kernel: idle\ncells: markdown: # Runs; code[1]
+expect notebook.outputs stream: hi|; result: 42
+# All the cells, until the one that fails.
+menu Run > Notebook > Run All Cells
+wait-notebook code[4]: raise ValueError("bad")
+wait-notebook kernel: idle
+expect-match notebook.cells code\[ \]: print\("after"\)
+# A line the code asks for.
+click cell-prompt 6
+key cmd-enter
+wait-notebook input: Who? |
+text Ada
+key enter
+wait-notebook outputs: stream: Who? Ada|Ada|
+wait-notebook kernel: idle
+# A cell that takes long, interrupted.
+click cell-prompt 7
+key cmd-enter
+wait-notebook kernel: busy
+menu Run > Notebook > Interrupt Kernel
+wait-notebook outputs: error: KeyboardInterrupt
+wait-notebook kernel: idle
+# A picture.
+click cell-prompt 8
+key cmd-enter
+wait-notebook outputs: result: picture 1x1
+shot @DIR@/notebook.bmp
+# A new kernel has forgotten what the old one knew.
+menu Run > Notebook > Restart Kernel
+wait-notebook kernel: idle
+key down
+key down
+key down
+expect notebook.selected 11
+key cmd-enter
+wait-notebook outputs: error: NameError: name 'x' is not defined
+dump @DIR@/state.txt
+key cmd-s
+wait 300
+expect dirty false
+quit

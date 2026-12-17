@@ -54,6 +54,8 @@ each key with its default and the values it takes. All the keys together are als
 | [Pull requests](hosting.md) | GitHub pull requests in the review, through `gh`: discussion, changes and commits, viewed files, threads, submitting a review, checks and their logs |
 | [Compare](compare.md) | Two files, or a file and its saved version, the clipboard or a revision, as a diff: unified or split |
 | [Debugger](debugger.md) | Debug adapters, `debug.json`, breakpoints, stepping, variables |
+| [Python](python.md) | The project's interpreter, environments and packages, code cells (`# %%`) run in a console |
+| [Notebooks](notebooks.md) | Jupyter notebooks shown as cells, run in a Python kernel, and values viewed as tables |
 | [Boards and microcontrollers](embedded.md) | The serial monitor, flashing a UF2 file over USB, debugging through gdb and a probe, registers and peripherals; an example for the Raspberry Pi Pico |
 | [Data sources](data-sources.md) | PostgreSQL connections, tables and changing their cells, the SQL console, query plans |
 | [HTTP client](http-client.md) | Request files (`.http`, `.rest`): sending requests, variables, environments, the answer |

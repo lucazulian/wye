@@ -1,0 +1,10 @@
+# A Python file is cut into cells at its "# %%" lines: what is above the first is one, a
+# title follows the marker, and "[markdown]" says a cell is prose.
+project python
+open cells.py
+---
+expect python.cells 0; 3 Load; 7 [markdown] Notes; 9
+key escape
+click tree "plain.py"
+expect python.cells 
+quit

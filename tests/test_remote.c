@@ -4,8 +4,10 @@
 #include "test.h"
 
 #include "collab/remote.h"
+#include "workspace/python_env.h"
 #include "collab/session.h"
 #include "platform/os.h"
+#include "platform/process.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -165,14 +167,93 @@ TEST(remote_command_lines) {
     CHECK(remote_parse(S("docker://web"), &t, &why));
     CHECK_STR(joined(a, remote_shell_argv(a, &t, &c, S(""))),
               S("[docker] [exec] [-it] [web] [sh] [-c] [exec \"${SHELL:-sh}\" -l]"));
+    // The question about the folder's Python: no terminal, nothing to type into.
+    c.host_command = "~/bin/wye-host";
+    CHECK(remote_parse(S("ssh://h/srv/my app"), &t, &why));
+    CHECK_STR(joined(a, remote_python_argv(a, &t, &c, false, NULL)),
+              S("[ssh] [-T] [-o] [BatchMode=yes] [-o] [ServerAliveInterval=15] [--] [h] "
+                "[exec ~/'bin/wye-host' --python-env '/srv/my app']"));
+    CHECK_STR(joined(a, remote_python_argv(a, &t, &c, true, "")),
+              S("[ssh] [-T] [-o] [BatchMode=yes] [-o] [ServerAliveInterval=15] [--] [h] "
+                "[exec ~/'bin/wye-host' --python-env --trusted '/srv/my app']"));
+    CHECK_STR(joined(a, remote_python_argv(a, &t, &c, true, "it's/python")),
+              S("[ssh] [-T] [-o] [BatchMode=yes] [-o] [ServerAliveInterval=15] [--] [h] "
+                "[exec ~/'bin/wye-host' --python-env --trusted --interpreter 'it'\\''s/python' "
+                "'/srv/my app']"));
+    CHECK(remote_parse(S("docker://web/app"), &t, &why));
+    CHECK_STR(joined(a, remote_python_argv(a, &t, &c, false, NULL)),
+              S("[docker] [exec] [web] [~/bin/wye-host] [--python-env] [/app]"));
+    c.host_command = "";
+    CHECK_STR(joined(a, remote_python_argv(a, &t, &c, true, ".venv")),
+              S("[docker] [exec] [web] [wye-host] [--python-env] [--trusted] [--interpreter] "
+                "[.venv] [/app]"));
     // Empty programs are the usual ones.
     c.docker = "";
     c.ssh = "";
+    CHECK_STR(str_from_cstr(remote_python_argv(a, &t, &c, true, NULL)[0]), S("docker"));
     CHECK_STR(str_from_cstr(remote_shell_argv(a, &t, &c, S(""))[0]), S("docker"));
     CHECK_STR(str_from_cstr(remote_host_argv(a, &t, &c)[0]), S("docker"));
     CHECK(remote_parse(S("ssh://h/x"), &t, &why));
     CHECK_STR(str_from_cstr(remote_shell_argv(a, &t, &c, S(""))[0]), S("ssh"));
     CHECK_STR(str_from_cstr(remote_host_argv(a, &t, &c)[0]), S("ssh"));
+    CHECK_STR(str_from_cstr(remote_python_argv(a, &t, &c, true, NULL)[0]), S("ssh"));
+    arena_free(a);
+}
+
+// The far side says which Python its folder uses: the real wye-host, behind the scripted ssh
+// and docker.
+TEST(remote_python_env_is_asked_of_the_far_side) {
+    Arena *a = arena_new(0);
+    char dir[] = "/tmp/wye-remote-python-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    char real[1024];
+    CHECK(realpath(dir, real) != NULL);
+    mkdir(str_cstr(a, str_fmt(a, "%s/.venv", real)), 0755);
+    mkdir(str_cstr(a, str_fmt(a, "%s/.venv/bin", real)), 0755);
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/.venv/bin/python", real)), S("#!/bin/sh\n")));
+    CHECK(os_write_file(str_cstr(a, str_fmt(a, "%s/.venv/pyvenv.cfg", real)),
+                        S("home = /usr/bin\nversion = 3.12.4\n")));
+    // The far side is this machine: an environment activated here is not the folder's.
+    const char *was = getenv("VIRTUAL_ENV");
+    char *saved = was ? strdup(was) : NULL;
+    unsetenv("VIRTUAL_ENV");
+    RemoteConfig c = {
+        .ssh = WYE_FAKE_REMOTE, .docker = WYE_FAKE_REMOTE, .host_command = WYE_HOST_BIN};
+    const char *forms[] = {"ssh://far%s", "docker://box%s"};
+    for (int i = 0; i < 2; i++) {
+        RemoteTarget t;
+        const char *why;
+        CHECK(remote_parse(str_fmt(a, forms[i], real), &t, &why));
+        Str out;
+        PythonEnv e;
+        CHECK(python_run_process(NULL, remote_python_argv(a, &t, &c, true, NULL), a, &out));
+        CHECK(python_env_read(str_trim(out), &e));
+        CHECK_EQ(e.source, PYTHON_FROM_FOLDER);
+        CHECK_STR(str_from_cstr(e.python), str_fmt(a, "%s/.venv/bin/python", real));
+        CHECK_STR(str_from_cstr(e.version), S("3.12.4"));
+        CHECK_STR(str_from_cstr(e.name), S(".venv"));
+        // Untrusted, the folder's own is held.
+        CHECK(python_run_process(NULL, remote_python_argv(a, &t, &c, false, NULL), a, &out));
+        CHECK(python_env_read(str_trim(out), &e));
+        CHECK_EQ(e.source, PYTHON_FROM_PATH);
+        CHECK_STR(str_from_cstr(e.held), S(".venv"));
+        // The person's choice goes along.
+        CHECK(python_run_process(NULL, remote_python_argv(a, &t, &c, true, "nowhere"), a, &out));
+        CHECK(python_env_read(str_trim(out), &e));
+        CHECK(e.bad_setting);
+    }
+    // A folder that is not there is an error, not an answer.
+    RemoteTarget t;
+    const char *why;
+    Str out;
+    CHECK(remote_parse(S("ssh://far/nowhere/at/all"), &t, &why));
+    CHECK(!python_run_process(NULL, remote_python_argv(a, &t, &c, true, NULL), a, &out));
+    if (saved) setenv("VIRTUAL_ENV", saved, 1);
+    free(saved);
+    char *rm[] = {"rm", "-rf", dir, NULL};
+    char o[16], err[64];
+    usize len;
+    process_capture(rm, o, sizeof o, &len, err, sizeof err, 5000);
     arena_free(a);
 }
 

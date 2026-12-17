@@ -1,0 +1,16 @@
+# Restart Python Console ends the interpreter and starts a new one: what ran is gone.
+project python
+open cells.py
+---
+key down
+key enter
+click text 4:1
+key cmd-enter
+wait-python ran: y = 2
+action python-restart-console
+wait-python >>>
+expect-no-match python.console ran:
+click text 13:1
+key cmd-enter
+wait-python ran: print(area(x))
+quit

@@ -721,6 +721,10 @@ static void draw_pane_content(App *app, Pane *p) {
         stats_draw(app, t, p->content);
         return;
     }
+    if (t->kind == TAB_NOTEBOOK) {
+        notebook_draw(app, t, p->content, p == app->active_pane && app->focus == FOCUS_EDITOR);
+        return;
+    }
     if (t->kind != TAB_TEXT) {
         preview_draw(app, t, p->content);
         return;
@@ -1671,6 +1675,12 @@ bool panels_mouse_down(App *app, const Event *ev) {
     if (run && text->od->path) {
         ViewRun copy = *run; // running may refresh the view's list
         tests_run(app, text->od->path, &copy);
+        return true;
+    }
+    u32 cell_row;
+    if (ev->button == 1 && text && text->kind == TAB_TEXT &&
+        eview_cell_at(&text->view, x, y, app->scale, &cell_row)) {
+        python_run_cell_at(app, text, cell_row);
         return true;
     }
     // The rest of the gutter sets breakpoints.

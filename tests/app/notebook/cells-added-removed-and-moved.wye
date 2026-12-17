@@ -1,0 +1,31 @@
+# In command mode: B adds a cell below and types in it, Alt+Up and Alt+Down move the
+# selected cell, Delete removes it.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+key down
+key b
+expect notebook.mode edit
+expect notebook.selected 3
+text new = 1
+key escape
+expect notebook.cells markdown: # Sums||A notebook for the tests.; code[1]: print("hello")|1 + 2; code[ ]: new = 1; code[2]: 1 / 0; raw: ; code[ ]: s = "tè 😀 \\\\ \"q\""|
+key alt-up
+expect notebook.selected 2
+expect notebook.cells markdown: # Sums||A notebook for the tests.; code[ ]: new = 1; code[1]: print("hello")|1 + 2; code[2]: 1 / 0; raw: ; code[ ]: s = "tè 😀 \\\\ \"q\""|
+key alt-down
+key alt-down
+expect notebook.selected 4
+key delete
+expect notebook.selected 4
+expect notebook.cells markdown: # Sums||A notebook for the tests.; code[1]: print("hello")|1 + 2; code[2]: 1 / 0; raw: ; code[ ]: s = "tè 😀 \\\\ \"q\""|
+key up
+key up
+key up
+key a
+text first
+key escape
+expect notebook.selected 1
+expect-match notebook.cells ^code\[ \]: first; markdown: # Sums
+quit

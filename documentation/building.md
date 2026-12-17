@@ -168,6 +168,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-debug` | Breakpoints, stepping and variables, against a scripted debug adapter |
 | `make smoke-gdb` | A board debugged through gdb, against a scripted gdb behind the real adapter |
 | `make smoke-device` | A board on USB: the serial monitor and a flash, against a scripted board |
+| `make smoke-notebook` | A notebook run in a kernel, against the scripted kernel `tests/fake_kernel.c`: cells run, an error, a line asked for, an interrupt, a picture, a restart; the outputs are then looked for in the saved file |
 | `make smoke-remote` | Open Remote Project over a scripted `ssh` and in a scripted container, against `tests/fake_remote.c` and the real `wye-host --stdio` |
 | `make smoke-collab` | A relay, a host and a guest, with the relay hanging up four times |
 | `make smoke-agent` | A scripted model proposes a change to several files, accepted in parts |
@@ -184,6 +185,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | --- | --- | --- |
 | `make lsp` | Checks the language server client on Wye's own sources | `clangd` on the `PATH` |
 | `make dap` | Checks the debugger on a program made to crash, then in the editor | `lldb-dap` (Xcode, or LLVM 18 and later) and a window server |
+| `make jupyter` | Checks the notebook's kernel client against a real ipykernel: the handshake, cells run, an interrupt and tables of NumPy, pandas and polars values where those are installed. `JUPYTER_PYTHON=/path/to/python` names an interpreter that has ipykernel; without it a virtual environment is made in `build/jupyter/venv` and ipykernel installed there | `python3`; the network when the environment has to be made |
 | `make pg` | Checks data sources against a real PostgreSQL started for the run, in `build/pg/cluster`; takes a little over a minute | `initdb`, `pg_ctl` and `postgres` on the `PATH` |
 | `make docker` | Brings up a throwaway Compose project (Postgres, Redis, RabbitMQ, Nginx and two services, `tests/docker/compose.yml`) as `wye-docker-check`, checks the links and the stats the Containers tab's engine finds, then takes it down; pulls the images the first time | Docker running, the `docker` program, network the first time |
 | `make servers` | Downloads every language server Wye knows into `build/servers` (about 600 MB) and checks that each starts | Network |

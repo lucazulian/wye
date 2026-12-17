@@ -53,7 +53,7 @@ typedef struct Query {
     u32 pattern_count;
     u8 *capture_style; // SyntaxStyle per capture id, or STYLE_IGNORED
     // Ids of the captures with a fixed meaning, or UINT32_MAX.
-    u32 cap_fold, cap_indent, cap_item, cap_name, cap_parent, cap_content, cap_language;
+    u32 cap_fold, cap_indent, cap_item, cap_name, cap_parent, cap_content, cap_language, cap_cell;
 } Query;
 
 typedef Array(char *) Words;
@@ -62,6 +62,7 @@ struct Language {
     char name[32];
     const TSLanguage *ts; // NULL: settings only
     Query highlights, injections, folds, indents, outline, runnables;
+    Query cells;  // @cell: the lines that start a code cell
     Query locals; // @definition.KIND: names the file defines, for (#defined? @x "KIND")
     LanguageSettings settings;
     Words extensions;

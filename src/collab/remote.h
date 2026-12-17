@@ -53,6 +53,11 @@ typedef struct RemoteConfig {
 Str remote_shell_quote(Arena *arena, Str s);
 // The transport that runs wye-host --stdio on the far side. NULL-terminated, in arena.
 char **remote_host_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig *c);
+// Asks the far side which Python the folder uses: runs wye-host --python-env there, which
+// prints one answer as JSON (workspace/python_env.h) and ends. `interpreter` is the person's
+// own choice, "" for none.
+char **remote_python_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig *c, bool trusted,
+                          const char *interpreter);
 // A shell in the folder for a terminal tab: a login shell, or one that runs `command`.
 char **remote_shell_argv(Arena *arena, const RemoteTarget *t, const RemoteConfig *c, Str command);
 
