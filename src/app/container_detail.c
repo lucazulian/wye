@@ -58,8 +58,9 @@ DockerEntry *detail_target(App *app) {
 
 bool detail_showing(App *app, const DockerEntry *e) {
     Containers *c = cs(app);
-    if (!c || !e || !app->dock_visible || !app->dock || !app->dock->tabs.len) return false;
-    Tab *t = app->dock->tabs.items[app->dock->active];
+    if (!c || !e || !app->win->dock_visible || !app->win->dock || !app->win->dock->tabs.len)
+        return false;
+    Tab *t = app->win->dock->tabs.items[app->win->dock->active];
     return t->kind == TAB_CONTAINER && t->cdetail && str_eq(e->c.id, str_from_cstr(t->cdetail->id));
 }
 
@@ -100,9 +101,9 @@ void detail_open(App *app, const DockerEntry *e, bool logs) {
         t->cdetail->revealed = -1;
         array_push(&c->details, t);
     } else {
-        app->dock_visible = true;
-        for (usize i = 0; i < app->dock->tabs.len; i++)
-            if (app->dock->tabs.items[i] == t) app_activate(app, app->dock, (u32)i);
+        app->win->dock_visible = true;
+        for (usize i = 0; i < app->win->dock->tabs.len; i++)
+            if (app->win->dock->tabs.items[i] == t) app_activate(app, app->win->dock, (u32)i);
     }
     ContainerDetail *d = t->cdetail;
     if (strncmp(d->id, e->c.id.ptr, e->c.id.len) != 0 || d->id[e->c.id.len]) {
@@ -356,7 +357,7 @@ static f32 button(App *app, RectF *out, f32 right, f32 y, f32 h, const char *lab
 
 static void sparkline(App *app, RectF box, const f32 *ring, const DockerEntry *e, f32 max,
                       Color color) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     gfx_rect_styled(r, box, color_alpha(color, 0.06f), px(app, UI_RADIUS), ui_hair(app),
                     color_alpha(color, 0.3f));
     u32 n = e->ring_count;
@@ -373,8 +374,8 @@ static void sparkline(App *app, RectF box, const f32 *ring, const DockerEntry *e
 }
 
 static f32 stats_view(App *app, const DockerEntry *e, RectF body, f32 y) {
-    Renderer *r = app->renderer;
-    FontSet *fs = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     ArenaMark scratch = scratch_begin(NULL);
     f32 x = body.x + px(app, 12), w = MIN(body.w - px(app, 24), px(app, 640));
@@ -423,8 +424,8 @@ static f32 stats_view(App *app, const DockerEntry *e, RectF body, f32 y) {
 void detail_draw(App *app, Tab *t, RectF area, bool focused) {
     UNUSED(focused);
     ContainerDetail *d = t->cdetail;
-    Renderer *r = app->renderer;
-    FontSet *fs = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     gfx_rect(r, area, g_theme.background);
     if (!d) return;

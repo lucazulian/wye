@@ -1,0 +1,24 @@
+# New Window opens a second window in the same run, with no folder; closing it leaves the first.
+project basic
+open a.txt
+---
+expect windows <<
+1
+1*: project, a.txt
+>>
+action new-window
+expect-match windows ^2\n1: project, a.txt\n2\*: no folder, 
+window 1
+expect-match windows 1\*: project, a.txt
+expect tab a.txt
+window 2 action close-window
+expect windows <<
+1
+1*: project, a.txt
+>>
+expect text <<
+line one
+line two
+line three
+>>
+quit

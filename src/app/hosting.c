@@ -141,7 +141,6 @@ typedef struct HostJob {
 } HostJob;
 
 // Moves when the project closes: an answer to a question of the project before is dropped.
-static u64 g_generation;
 
 static bool configured(App *app) {
     return app->settings.git.hosting != GIT_HOSTING_NONE;
@@ -449,7 +448,7 @@ static HostJob *job_new(App *app, JobKind kind) {
     j->app = app;
     j->arena = arena_new(0);
     j->kind = kind;
-    j->generation = g_generation;
+    j->generation = app->hosting_generation;
     j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : app->root));
     j->api = str_dup(j->arena, str_from_cstr(app->settings.git.hosting_api));
     // The tests have a token in the environment and no program to ask.
@@ -677,7 +676,7 @@ static void ago(i64 t, char *out, usize cap) {
 }
 
 static void list_ready(App *app) {
-    app->picker.seen_edits = (usize)-1; // filters the new list with what is typed
+    app->win->picker.seen_edits = (usize)-1; // filters the new list with what is typed
     app->dirty = true;
 }
 
@@ -700,7 +699,7 @@ static void pulls_ready(App *app, HostJob *j) {
     h->pulls = j->pulls;
     h->pull_count = j->pull_count;
     copy_str(h->login, sizeof h->login, j->login);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Open a pull request in the review\xe2\x80\xa6", pull_answer);
     p->two_lines = true;
     array_clear(&p->all);
@@ -799,7 +798,7 @@ static void checks_ready(App *app, HostJob *j) {
         app_set_status(app, "no checks for %.*s", (int)MIN(j->sha.len, 10), j->sha.ptr);
         return;
     }
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     char title[160];
     snprintf(title, sizeof title, "Checks of %.*s: %.*s", (int)MIN(j->sha.len, 10), j->sha.ptr,
              (int)MIN(summary.len, 100), summary.ptr);
@@ -883,7 +882,7 @@ static void log_ready(App *app, HostJob *j) {
     if (t && t->od == od) {
         // A failure is said at the end: the first file the log names is where to start.
         editor_set_cursor(t->ed, n ? (u32)refs[0].start : 0);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
     }
     app_set_status(app, "%s%s: %u place%s named; Enter on a line opens its file",
                    j->truncated ? "the end of the log of " : "the log of ", h->log_name, n,
@@ -954,7 +953,7 @@ static void open_log_line(App *app) {
             editor_set_cursor(
                 opened_tab->ed,
                 rope_point_to_offset(text, (TextPoint){row, ref->col ? ref->col - 1 : 0}));
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         }
     }
     scratch_end(scratch);
@@ -988,7 +987,7 @@ static void menu_answer(App *app, const PickItem *item, Str text) {
         break;
     case 3:
         if (h->url[0])
-            window_open_url(app->window, h->url);
+            window_open_url(app->win->window, h->url);
         else
             app_set_status(app, "the service gave no link to #%u", h->number);
         break;
@@ -1109,8 +1108,8 @@ static void event_answer(App *app, const PickItem *item, Str text) {
                                   HOST_REVIEW_REQUEST_CHANGES};
     h->event = k_events[item->ref];
     picker_open(app, PICK_INPUT, "A summary of the review, or Enter for none", summary_answer);
-    if (h->summary && app->picker.query)
-        editor_insert(app->picker.query, str_from_cstr(h->summary));
+    if (h->summary && app->win->picker.query)
+        editor_insert(app->win->picker.query, str_from_cstr(h->summary));
 }
 
 static void submit(App *app) {
@@ -1196,7 +1195,7 @@ static void job_done(void *arg) {
     HostJob *j = arg;
     App *app = j->app;
     struct Hosting *h = app->hosting;
-    if (h && j->generation == g_generation) {
+    if (h && j->generation == app->hosting_generation) {
         if (h->pending) h->pending--;
         if (j->kind == JOB_SET_VIEWED) {
             // Kept as asked even when it failed: it is not asked again and again.
@@ -1322,7 +1321,7 @@ bool hosting_busy(const App *app) {
 
 void hosting_shutdown(App *app) {
     struct Hosting *h = app->hosting;
-    g_generation++;
+    app->hosting_generation++;
     if (!h) return;
     if (h->pulls_arena) arena_free(h->pulls_arena);
     if (h->checks_arena) arena_free(h->checks_arena);

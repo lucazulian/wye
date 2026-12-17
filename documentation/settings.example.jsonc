@@ -271,6 +271,25 @@
     "tab_icons": true,                  // icons in the tabs as well; default: true
     "tree_indent_guides": true,         // a line under each open folder; default: true
     "restore_session": true,            // reopen the project's tabs; default: true
+    // The windows of the one Wye that runs. See documentation/display.md and
+    // documentation/projects-and-files.md. "restore" and "single_instance" are read from the
+    // settings of the configuration folder when Wye starts; a project's settings do not
+    // change them.
+    "windows": {
+        // "existing" (default): Open Folder and Open Recent replace the project of the
+        // window. "new": they open the folder in a new window and the project stays where
+        // it is; a file outside the open projects handed over by another `wye` gets a
+        // window too. What is open already is brought to the front either way.
+        "open_in": "existing",
+        // What comes back when Wye starts with no path: "all" (default: every window that
+        // was open), "last" (the one that was in front) or "none" (one empty window).
+        "restore": "all",
+        // Whether Wye ends with its last window: "auto" (default: stays in the Dock on
+        // macOS, ends elsewhere), true or false.
+        "quit_when_last_window_closes": "auto",
+        // false: every `wye` is a process of its own, as with --new-process. Default: true.
+        "single_instance": true,
+    },
     // Revisions of the project's files kept apart from git, and undo kept across restarts.
     // See documentation/local-history.md. `"local_history": false` turns both off.
     "local_history": {

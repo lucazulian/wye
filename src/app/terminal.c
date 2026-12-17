@@ -27,6 +27,7 @@ typedef struct TermPlace {
 } TermPlace;
 
 struct TermView {
+    f32 scroll_rest; // the part of a line the wheel has turned and not yet scrolled
     Term *term;
     Pty *pty;
     ByteBuf pending;
@@ -84,13 +85,13 @@ static void on_title(void *user, Str title) {
 }
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 void terminal_free(Tab *t) {
     TermView *v = t->term;
     if (!v) return;
-    if (v->watch) tests_finished(NULL, v->watch, -1, S("")); // closed before it ended
+    if (v->watch) tests_finished(t->od->app, true, v->watch, -1, S("")); // closed before it ended
     pty_free(v->pty);
     serial_close(v->serial);
     free(v->after);
@@ -143,7 +144,7 @@ static Tab *start(App *app, const char *label, char *const argv[], const char *c
         term_feed(v->term, (u8 *)text, (usize)n);
         v->ended = true;
     }
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     return t;
 }
 
@@ -280,7 +281,7 @@ static void monitor_tick(App *app, TermView *v) {
 }
 
 Tab *terminal_monitor(App *app, const char *port, u32 baud) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     if (!baud) baud = app->settings.serial_baud;
     for (usize i = 0; i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
@@ -291,9 +292,9 @@ Tab *terminal_monitor(App *app, const char *port, u32 baud) {
             monitor_release(v);
             v->retry_ns = 0;
         }
-        app->dock_visible = true;
+        app->win->dock_visible = true;
         app_activate(app, d, (u32)i);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         app->dirty = true;
         return d->tabs.items[i];
     }
@@ -304,13 +305,13 @@ Tab *terminal_monitor(App *app, const char *port, u32 baud) {
     v->baud = baud;
     snprintf(v->port, sizeof v->port, "%s", port);
     snprintf(v->title, sizeof v->title, "Serial (waiting)");
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     app->dirty = true;
     return t;
 }
 
 void terminal_monitors_hold(App *app, bool hold) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (!v || !v->monitor || v->on_hold == hold) continue;
@@ -326,7 +327,7 @@ void terminal_monitors_hold(App *app, bool hold) {
 }
 
 bool terminal_monitor_waiting(App *app) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (v && v->monitor && !v->serial && !v->on_hold) return true;
@@ -336,7 +337,7 @@ bool terminal_monitor_waiting(App *app) {
 
 Str terminal_monitor_state(App *app, Arena *arena) {
     Str out = S("");
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (!v || !v->monitor) continue;
@@ -353,7 +354,7 @@ Str terminal_monitor_state(App *app, Arena *arena) {
 }
 
 void terminal_note(App *app, const char *label, const char *text) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     TermView *v = NULL;
     for (usize i = 0; d && i < d->tabs.len && !v; i++) {
         TermView *at = d->tabs.items[i]->term;
@@ -364,7 +365,7 @@ void terminal_note(App *app, const char *label, const char *text) {
         // No task ran under this name: a tab that holds only these lines.
         v = new_view(app, label, label, NULL)->term;
         v->ended = true;
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
     }
     ArenaMark scratch = scratch_begin(NULL);
     Str line = str_fmt(scratch.arena, "%s\x1b[2m[%s]\x1b[0m", fresh ? "" : "\r\n", text);
@@ -375,8 +376,8 @@ void terminal_note(App *app, const char *label, const char *text) {
 
 usize terminal_memory(App *app) {
     usize n = 0;
-    for (usize i = 0; app->dock && i < app->dock->tabs.len; i++) {
-        TermView *v = app->dock->tabs.items[i]->term;
+    for (usize i = 0; app->win->dock && i < app->win->dock->tabs.len; i++) {
+        TermView *v = app->win->dock->tabs.items[i]->term;
         if (v && v->term) n += sizeof *v + term_memory(v->term);
     }
     return n;
@@ -384,7 +385,7 @@ usize terminal_memory(App *app) {
 
 Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]) {
     // Running a task again takes the place of its last run.
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (!v || !v->label || strcmp(v->label, label) != 0 || !v->ended) continue;
@@ -414,12 +415,21 @@ Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, cha
 }
 
 Tab *terminal_labelled(App *app, const char *label) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (v && v->label && !v->ended && !strcmp(v->label, label)) return d->tabs.items[i];
     }
     return NULL;
+}
+
+bool terminal_task_running(App *app) {
+    Pane *d = app->win->dock;
+    for (usize i = 0; d && i < d->tabs.len; i++) {
+        TermView *v = d->tabs.items[i]->term;
+        if (v && v->label && !v->ended) return true;
+    }
+    return false;
 }
 
 bool terminal_bracketed(const Tab *t, u32 *asks) {
@@ -432,7 +442,7 @@ void terminal_mark(Tab *t, u32 mark) {
 }
 
 bool terminal_ended(App *app, u32 mark, int *code) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         TermView *v = d->tabs.items[i]->term;
         if (!v || v->mark != mark) continue;
@@ -532,7 +542,7 @@ Str terminal_selected_text(const Tab *t, Arena *arena) {
 }
 
 void terminal_tick(App *app) {
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; d && i < d->tabs.len; i++) {
         Tab *t = d->tabs.items[i];
         TermView *v = t->term;
@@ -589,7 +599,7 @@ void terminal_tick(App *app) {
             u32 serial = v->watch;
             v->watch = 0;
             ArenaMark scratch = scratch_begin(NULL);
-            tests_finished(app, serial, code, terminal_screen_text(t, scratch.arena));
+            tests_finished(app, false, serial, code, terminal_screen_text(t, scratch.arena));
             scratch_end(scratch);
         }
         if (after) {
@@ -604,7 +614,7 @@ void terminal_tick(App *app) {
 // --- geometry ---------------------------------------------------------------------------
 
 static void cell_size(App *app, f32 *w, f32 *h) {
-    FontMetrics m = fontset_metrics(app->term_fonts);
+    FontMetrics m = fontset_metrics(app->win->term_fonts);
     *w = m.space_width;
     *h = m.line_height;
 }
@@ -778,8 +788,8 @@ static void cell_colors(const TermCell *c, Color *fg, Color *bg, bool *filled) {
 
 void terminal_draw(App *app, Tab *t, bool focused) {
     TermView *v = t->term;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->term_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->term_fonts);
     f32 cw, ch, left = left_of(app, t), top = top_of(app, t);
     cell_size(app, &cw, &ch);
     RectF area = t->view.area;
@@ -871,7 +881,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             u32 style = (cell->attrs & TERM_BOLD ? FONT_BOLD : 0) |
                         (cell->attrs & TERM_ITALIC ? FONT_ITALIC : 0);
             if (len)
-                draw_text_styled(r, app->term_fonts, (Str){text, len}, x, y + m.baseline, fg,
+                draw_text_styled(r, app->win->term_fonts, (Str){text, len}, x, y + m.baseline, fg,
                                  area.x, area.x + area.w, style);
             f32 run_w = roundf((f32)(n - c) * cw), thin = ui_hair(app);
             if (cell->attrs & TERM_UNDERLINE)
@@ -983,7 +993,7 @@ static bool follow(App *app, Tab *t, Str word) {
     bool done = true;
     while (word.len && strchr(".:", word.ptr[word.len - 1])) word.len--;
     if (str_starts_with(word, S("http://")) || str_starts_with(word, S("https://"))) {
-        window_open_url(app->window, str_cstr(scratch.arena, word));
+        window_open_url(app->win->window, str_cstr(scratch.arena, word));
     } else {
         u32 at[2] = {0, 0};
         usize colon = str_find_char(word, ':');
@@ -1024,10 +1034,9 @@ void terminal_mouse(App *app, Tab *t, const Event *ev) {
     if (ev->kind == EV_SCROLL) {
         f32 cw, ch;
         cell_size(app, &cw, &ch);
-        static f32 rest;
-        rest += ev->scroll_y / ch;
-        i32 lines = (i32)rest;
-        rest -= (f32)lines;
+        v->scroll_rest += ev->scroll_y / ch;
+        i32 lines = (i32)v->scroll_rest;
+        v->scroll_rest -= (f32)lines;
         for (i32 i = 0; i < abs(lines) && i < 20; i++) {
             if (report_mouse(app, t, ev, lines < 0 ? 64 : 65, true)) continue;
             // Full-screen programs without mouse support get arrow keys.
@@ -1094,8 +1103,8 @@ static char **task_env(App *app, Arena *arena, const Task *task) {
     char **env = arena_alloc_n(arena, char *, (task ? task->env.len : 0) + 8);
     u32 n = 0;
     env[n++] = str_cstr(arena, str_fmt(arena, "WYE_ROOT=%s", app->root));
-    Tab *t = app->last_pane && app->last_pane->tabs.len
-                 ? app->last_pane->tabs.items[app->last_pane->active]
+    Tab *t = app->win->last_pane && app->win->last_pane->tabs.len
+                 ? app->win->last_pane->tabs.items[app->win->last_pane->active]
                  : NULL;
     if (app_text_tab(app)) t = app_text_tab(app);
     if (t && t->kind == TAB_TEXT) {
@@ -1178,7 +1187,7 @@ static void pick_task(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     Tasks tasks = {0};
     load_tasks(app, scratch.arena, &tasks);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (usize i = 0; i < tasks.len; i++) {
         PickItem item = {.ref = (u32)i};
         snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(tasks.items[i].label.len, 250),
@@ -1196,18 +1205,18 @@ static void pick_task(App *app) {
                  c.len > 50 ? "..." : "");
         while (*item.detail && !utf8_valid(str_from_cstr(item.detail)))
             item.detail[strlen(item.detail) - 1] = 0;
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     tasks_free(&tasks);
     scratch_end(scratch);
     picker_open_list(app, "Run a task, or type a command", task_answer);
-    app->picker.free_text = true;
+    app->win->picker.free_text = true;
 }
 
 // A name for the terminal shown; empty gives back the one its program sets.
 static void renamed(App *app, const PickItem *item, Str text) {
     UNUSED(item);
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     Tab *t = d && d->tabs.len ? d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)] : NULL;
     if (!t || t->kind != TAB_TERMINAL) return;
     TermView *v = t->term;
@@ -1225,18 +1234,18 @@ void act_terminal(App *app, int what, int b) {
     UNUSED(b);
     Tab *t = app_active_tab(app);
     TermView *v = t && t->kind == TAB_TERMINAL ? t->term : NULL;
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     ArenaMark scratch = scratch_begin(NULL);
     switch (what) {
     case TERMINAL_TOGGLE:
         // Shows it, then moves there, then puts it away.
-        if (app->dock_visible && app->active_pane == d) {
+        if (app->win->dock_visible && app->win->active_pane == d) {
             app_leave_dock(app);
-            app->dock_visible = false;
+            app->win->dock_visible = false;
         } else if (d->tabs.len) {
-            app->dock_visible = true;
+            app->win->dock_visible = true;
             app_activate(app, d, d->active);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         } else {
             new_shell(app, app->root);
         }
@@ -1275,7 +1284,7 @@ void act_terminal(App *app, int what, int b) {
             Tab *shown = d->tabs.items[MIN(d->active, (u32)d->tabs.len - 1)];
             picker_open(app, PICK_INPUT, "Rename terminal (empty: the name its program sets)",
                         renamed);
-            editor_insert(app->picker.query, str_from_cstr(shown->od->title));
+            editor_insert(app->win->picker.query, str_from_cstr(shown->od->title));
         }
         break;
     case TERMINAL_PAGE_UP:

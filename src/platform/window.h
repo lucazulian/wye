@@ -1,6 +1,10 @@
-// platform/window: the graphical half of the platform layer: one window with
+// platform/window: the graphical half of the platform layer: windows, each with
 // what the renderer draws to (a Metal layer or an OpenGL context, as Wye was
-// built), its event loop, timers and the clipboard.
+// built) and its timers, and what the process has once for all of them: the
+// event loop and the clipboard.
+//
+// A process opens any number of windows. The events of all of them come from
+// platform_poll and platform_wait, each with the window it is for.
 //
 // Nothing outside src/platform includes SDL; swapping the windowing library
 // means rewriting window_sdl.c only.
@@ -14,7 +18,9 @@
 
 typedef enum EventKind {
     EV_NONE,
-    EV_QUIT,
+    EV_QUIT,   // the application is asked to end (the Dock's Quit, the session ending)
+    EV_CLOSE,  // the window's close button
+    EV_FOCUS,  // the window became the one the keys go to
     EV_RESIZE, // size or pixel density changed
     EV_REDRAW, // the window was exposed, or gained or lost the focus
     EV_KEY_DOWN,
@@ -26,7 +32,7 @@ typedef enum EventKind {
     EV_MOUSE_UP,
     EV_SCROLL,
     EV_TIMER,
-    EV_WAKE,          // window_wake was called from another thread
+    EV_WAKE,          // platform_wake was called from another thread
     EV_FILE_DROP,     // a path dropped on the window, or chosen in an open dialog
     EV_FILE_DRAG,     // something being dragged over the window, at x, y; no path yet
     EV_FILE_DRAG_END, // the drag was dropped or left the window
@@ -34,8 +40,13 @@ typedef enum EventKind {
     EV_APPEARANCE,    // the system switched between light and dark
 } EventKind;
 
+typedef struct Window Window;
+
 typedef struct Event {
     EventKind kind;
+    // The window the event is for; NULL for those of the process: EV_QUIT, EV_WAKE, EV_ACTION
+    // and EV_APPEARANCE.
+    Window *window;
     u32 mods;
     // EV_KEY_*
     u32 key;
@@ -58,26 +69,49 @@ typedef struct Event {
     u32 timer_id;
 } Event;
 
-typedef struct Window Window;
-
 typedef struct WindowOptions {
     const char *title;
     int width, height; // in points
+    int x, y; // where its corner goes, in the system's coordinates; 0, 0: where the system puts it
     bool hidden;       // for screenshots and benchmarks driven from scripts
     bool vsync;
 } WindowOptions;
 
 // Returns NULL (after logging why) when no window, or nothing to draw to, can
-// be made.
+// be made. The first window starts the windowing system, which then stays until
+// platform_shutdown: closing the last window does not end it.
 Window *window_open(WindowOptions options);
 void window_close(Window *window);
+// Ends the windowing system, once every window is closed.
+void platform_shutdown(void);
 
 // Non-blocking; false when no event is pending.
-bool window_poll(Window *window, Event *event);
+bool platform_poll(Event *event);
 // Blocks up to timeout_ms (-1: forever) for an event.
-bool window_wait(Window *window, Event *event, int timeout_ms);
-// Thread-safe: makes the event loop return an EV_WAKE.
-void window_wake(Window *window);
+bool platform_wait(Event *event, int timeout_ms);
+// Thread-safe: makes the event loop return an EV_WAKE. Does nothing before the first window.
+void platform_wake(void);
+
+// Whether the system's applications stay running with no window open, as on macOS, where one
+// stays in the Dock with its menu bar.
+bool platform_stays_without_windows(void);
+
+// OpenGL: what is drawn next, and the textures made next, are this window's. Metal: nothing.
+void window_make_current(Window *window);
+// Brings the window in front of the others and gives it the keys; a minimized one is
+// restored first. Does nothing for a hidden window.
+void window_raise(Window *window);
+void window_minimize(Window *window);
+// Whether a frame drawn now would be seen: false for a window that is minimized or fully
+// covered. Always true for a hidden window, which scripts read the pixels of.
+bool window_is_drawn(Window *window);
+// Where the window is and how large, in points, and the place of its display among those
+// connected (for the session). window_frame_on_screen says whether a frame kept from an
+// earlier run can still be reached on the displays there are now.
+void window_frame(Window *window, int *x, int *y, int *width, int *height, u32 *display);
+bool window_frame_on_screen(int x, int y, int width, int height);
+// Moves and sizes the window, in points: the frame a session kept.
+void window_place(Window *window, int x, int y, int width, int height);
 
 // While the person drags an edge of the window, the system keeps the event loop
 // waiting until the button is released, and the last frame would be stretched to the

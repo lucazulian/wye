@@ -12,7 +12,7 @@
 #define CRUMB_SYMBOLS 8
 
 static f32 row_height(const App *app) {
-    return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
+    return fontset_metrics(app->win->ui_fonts).line_height + px(app, g_look.row_padding);
 }
 
 const Outline *outline_of(OpenDoc *od) {
@@ -73,7 +73,7 @@ static Tab *panel_tab(App *app) {
 
 // The rows of the panel: every item, or those that match the filter.
 static const Outline *panel_rows(App *app, Tab *tab) {
-    struct OutlinePanel *p = &app->outline_panel;
+    struct OutlinePanel *p = &app->win->outline_panel;
     array_clear(&p->rows);
     const Outline *o = tab ? outline_of(tab->od) : NULL;
     if (!o) return NULL;
@@ -88,21 +88,21 @@ static const Outline *panel_rows(App *app, Tab *tab) {
 }
 
 void outline_panel_draw(App *app, RectF area) {
-    struct OutlinePanel *p = &app->outline_panel;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    struct OutlinePanel *p = &app->win->outline_panel;
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 pad = px(app, UI_PANEL_PAD), rh = row_height(app);
-    bool focused = app->focus == FOCUS_OUTLINE;
+    bool focused = app->win->focus == FOCUS_OUTLINE;
     Tab *tab = panel_tab(app);
     const Outline *o = panel_rows(app, tab);
     // The filter, typed while the panel has the keyboard.
     RectF field = {area.x, area.y, area.w, rh};
     f32 baseline = field.y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
     if (p->filter[0])
-        draw_text(r, app->ui_fonts, str_from_cstr(p->filter), area.x + pad, baseline, g_theme.text,
-                  area.x, area.x + area.w);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(p->filter), area.x + pad, baseline,
+                  g_theme.text, area.x, area.x + area.w);
     else
-        draw_text(r, app->ui_fonts, focused ? S("Type to filter") : S("Symbols"), area.x + pad,
+        draw_text(r, app->win->ui_fonts, focused ? S("Type to filter") : S("Symbols"), area.x + pad,
                   baseline, g_theme.dim, area.x, area.x + area.w);
     gfx_rect(r, (RectF){area.x, field.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     RectF list = {area.x, area.y + rh, area.w, MAX(area.h - rh, 0)};
@@ -112,7 +112,7 @@ void outline_panel_draw(App *app, RectF area) {
         const char *why = !tab            ? "No file."
                           : !o || !o->len ? "No symbols in this file."
                                           : "No symbol matches.";
-        draw_text(r, app->ui_fonts, str_from_cstr(why), list.x + pad,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(why), list.x + pad,
                   list.y + px(app, 4) + m.baseline, g_theme.dim, list.x, list.x + list.w);
         return;
     }
@@ -149,12 +149,13 @@ void outline_panel_draw(App *app, RectF area) {
             gfx_rect(r, (RectF){list.x, y, MAX(2, px(app, 2)), rh}, g_theme.accent);
         f32 x = list.x + pad + (indent ? (f32)MIN(it->depth, 12) * px(app, 12) : 0);
         f32 base = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
-        x = draw_text(r, app->ui_fonts, it->name, x, base, g_theme.text, list.x, list.x + list.w);
+        x = draw_text(r, app->win->ui_fonts, it->name, x, base, g_theme.text, list.x,
+                      list.x + list.w);
         char line[16];
         int n = snprintf(line, sizeof line, "%u", it->row + 1);
-        f32 w = text_width(app->ui_fonts, (Str){line, (usize)n});
+        f32 w = text_width(app->win->ui_fonts, (Str){line, (usize)n});
         if (x + px(app, 8) + w < list.x + list.w - pad)
-            draw_text(r, app->ui_fonts, (Str){line, (usize)n}, list.x + list.w - pad - w, base,
+            draw_text(r, app->win->ui_fonts, (Str){line, (usize)n}, list.x + list.w - pad - w, base,
                       g_theme.dim, list.x, list.x + list.w);
     }
     scrollbar_draw(app, p, list, p->scroll, MAX((f64)p->rows.len * rh - list.h, 0), 0, 0);
@@ -162,8 +163,8 @@ void outline_panel_draw(App *app, RectF area) {
 }
 
 void outline_panel_click(App *app, const Event *ev) {
-    struct OutlinePanel *p = &app->outline_panel;
-    app->focus = FOCUS_OUTLINE;
+    struct OutlinePanel *p = &app->win->outline_panel;
+    app->win->focus = FOCUS_OUTLINE;
     app->dirty = true;
     if (!rect_contains(p->list, ev->x, ev->y) || p->row_h <= 0) return;
     Tab *tab = panel_tab(app);
@@ -173,17 +174,17 @@ void outline_panel_click(App *app, const Event *ev) {
     p->selected = i;
     jump(app, tab, &o->items[p->rows.items[i]]);
     // A double click goes on to the text.
-    if (ev->clicks >= 2) app->focus = FOCUS_EDITOR;
+    if (ev->clicks >= 2) app->win->focus = FOCUS_EDITOR;
 }
 
 void outline_panel_scroll(App *app, f64 dy) {
-    struct OutlinePanel *p = &app->outline_panel;
+    struct OutlinePanel *p = &app->win->outline_panel;
     p->scroll = MAX(p->scroll + dy, 0); // clamped when drawn
     app->dirty = true;
 }
 
 void outline_type(App *app, Str text) {
-    struct OutlinePanel *p = &app->outline_panel;
+    struct OutlinePanel *p = &app->win->outline_panel;
     usize len = strlen(p->filter);
     for (usize i = 0; i < text.len && len + 1 < sizeof p->filter; i++)
         if ((u8)text.ptr[i] >= ' ') p->filter[len++] = text.ptr[i];
@@ -195,7 +196,7 @@ void outline_type(App *app, Str text) {
 
 void act_outline(App *app, int what, int b) {
     UNUSED(b);
-    struct OutlinePanel *p = &app->outline_panel;
+    struct OutlinePanel *p = &app->win->outline_panel;
     Tab *tab = panel_tab(app);
     const Outline *o = panel_rows(app, tab);
     app->dirty = true;
@@ -213,7 +214,7 @@ void act_outline(App *app, int what, int b) {
         break;
     case OUTLINE_OPEN:
         if (o && p->rows.len) jump(app, tab, &o->items[p->rows.items[p->selected]]);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         break;
     case OUTLINE_ERASE: {
         usize len = strlen(p->filter);
@@ -227,7 +228,7 @@ void act_outline(App *app, int what, int b) {
         if (p->filter[0])
             p->filter[0] = 0;
         else
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         break;
     default:
         break;
@@ -241,10 +242,10 @@ f32 crumbs_height(const App *app) {
 }
 
 static f32 crumb(App *app, Pane *p, Str text, f32 x, f32 baseline, Color color, i64 offset) {
-    f32 w = text_width(app->fonts, text);
+    f32 w = text_width(app->win->fonts, text);
     RectF r = {x, p->crumbs.y, w, p->crumbs.h};
     array_push(&p->crumb_items, ((Crumb){r, offset}));
-    return draw_text(app->renderer, app->fonts, text, x, baseline, color, p->crumbs.x,
+    return draw_text(app->win->renderer, app->win->fonts, text, x, baseline, color, p->crumbs.x,
                      p->crumbs.x + p->crumbs.w);
 }
 
@@ -252,9 +253,9 @@ void crumbs_draw(App *app, Pane *p) {
     array_clear(&p->crumb_items);
     if (p->crumbs.h <= 0 || !p->tabs.len) return;
     Tab *tab = p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)];
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     // In the text's font: a path and the names of symbols read as code.
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     gfx_rect(r, p->crumbs, g_theme.background);
     gfx_rect(r, (RectF){p->crumbs.x, p->crumbs.y + p->crumbs.h - 1, p->crumbs.w, ui_hair(app)},
              g_theme.gutter_line);
@@ -270,7 +271,7 @@ void crumbs_draw(App *app, Pane *p) {
                                   CRUMB_SYMBOLS)
               : 0;
     for (u32 i = 0; i < n; i++) {
-        x = draw_text(r, app->fonts, sep, x + gap, baseline, g_theme.dim, p->crumbs.x,
+        x = draw_text(r, app->win->fonts, sep, x + gap, baseline, g_theme.dim, p->crumbs.x,
                       p->crumbs.x + p->crumbs.w);
         const OutlineItem *it = &o->items[path[i]];
         x = crumb(app, p, it->name, x + gap, baseline, i + 1 == n ? g_theme.text : g_theme.dim,
@@ -292,7 +293,7 @@ bool crumbs_click(App *app, Pane *p, f32 x, f32 y) {
         Tab *tab = p->tabs.items[p->active];
         editor_set_cursor(tab->ed, (u32)c->offset);
         tab->view.seen_revision = 0;
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         app->dirty = true;
         return true;
     }

@@ -228,7 +228,14 @@ typedef struct Slot {
 } Slot;
 
 typedef struct Agent Agent;
+// What the list of threads offered, by the items' ref.
+typedef struct Listed {
+    char id[40];
+    i32 open; // the slot, or -1
+} Listed;
+
 struct Agent {
+    Array(Listed) listed; // what the list of threads offered, by the items' ref
     AiConfig config;
     char model[128]; // chosen in the panel for this run; empty: the settings'
     bool completions;
@@ -386,19 +393,11 @@ struct Agent {
     Ghost ghost;
 };
 
-// What the list of threads offered, by the items' ref.
-typedef struct Listed {
-    char id[40];
-    i32 open; // the slot, or -1
-} Listed;
-
-static Array(Listed) g_listed;
-
 static void meta_new(ThreadMeta *m);
 static void save_slot(App *app, u32 k, bool archived);
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 // --- the project, as the tools see it ------------------------------------------------------
@@ -484,10 +483,10 @@ static bool set_text(App *app, OpenDoc *od, Str text, u32 *at, u32 *end) {
 // The file gets a tab, so that it can be seen, saved and closed like any
 // other; in the background, and never among the terminals.
 static void show_in_background(App *app, OpenDoc *od) {
-    Pane *keep = app->active_pane;
-    if (keep == app->dock && app->last_pane) app->active_pane = app->last_pane;
-    if (app->active_pane != app->dock) app_view_of(app, od);
-    app->active_pane = keep;
+    Pane *keep = app->win->active_pane;
+    if (keep == app->win->dock && app->win->last_pane) app->win->active_pane = app->win->last_pane;
+    if (app->win->active_pane != app->win->dock) app_view_of(app, od);
+    app->win->active_pane = keep;
 }
 
 // Whether the editors follow this thread: following is on and it is the thread shown.
@@ -498,17 +497,17 @@ static bool followed(const Agent *a, const ThreadCtx *ctx) {
 // Brings the tab of a document to the front of the editors, with the cursor at `offset` when
 // `place` says so. The keyboard stays where it is: in the message, or in a terminal.
 static void follow_to(App *app, OpenDoc *od, bool place, u32 offset) {
-    Pane *keep = app->active_pane;
-    Focus focus = app->focus;
-    if (keep == app->dock && app->last_pane) app->active_pane = app->last_pane;
-    if (app->active_pane != app->dock) {
+    Pane *keep = app->win->active_pane;
+    Focus focus = app->win->focus;
+    if (keep == app->win->dock && app->win->last_pane) app->win->active_pane = app->win->last_pane;
+    if (app->win->active_pane != app->win->dock) {
         Tab *t = app_view_of(app, od);
         app_reveal_tab(app, t);
         if (place && t->kind == TAB_TEXT)
             editor_set_cursor(t->ed, MIN(offset, buf_len(od->doc->buf)));
-        app->focus = focus;
+        app->win->focus = focus;
     }
-    if (keep == app->dock) app->active_pane = keep;
+    if (keep == app->win->dock) app->win->active_pane = keep;
     app->dirty = true;
 }
 
@@ -573,17 +572,18 @@ bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out) {
 
 void agent_label_draw(App *app, const EditorView *view, RectF clip) {
     if (!view->agent_label_shown || !view->agent.label[0]) return;
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     Str label = str_from_cstr(view->agent.label);
-    f32 h = MIN(m.line_height, ceilf(fontset_metrics(app->ui_fonts).line_height + px(app, 4)));
+    f32 h = MIN(m.line_height, ceilf(fontset_metrics(app->win->ui_fonts).line_height + px(app, 4)));
     f32 w = ui_badge_width(app, label);
     // After the end of the line, or against the right edge when the line reaches it.
     f32 x = MIN(view->agent_label_x + 2 * px(app, UI_PAD),
                 view->agent_label_right - w - px(app, UI_PAD));
     RectF box = {roundf(x), roundf(view->agent_label_y + (m.line_height - h) * 0.5f), w, h};
-    gfx_clip(app->renderer, &clip);
+    gfx_clip(app->win->renderer, &clip);
     // Opaque under the badge's light fill, so that the text of a long line does not show.
-    gfx_rect_styled(app->renderer, box, g_theme.background, box.h * 0.5f, 0, g_theme.background);
+    gfx_rect_styled(app->win->renderer, box, g_theme.background, box.h * 0.5f, 0,
+                    g_theme.background);
     ui_badge(app, box, label, g_theme.accent, true);
 }
 
@@ -831,7 +831,7 @@ static void end_thread(App *app) {
     a->acp = NULL;
     a->asked = 0;
     a->asked_ai = 0;
-    if (a->asking && app->picker.open) picker_close(app);
+    if (a->asking && app->win->picker.open) picker_close(app);
     a->asking = false;
     a->scroll = 0;
     a->follow = true;
@@ -1048,10 +1048,10 @@ void agent_configure(App *app, const JsonValue *settings) {
 }
 
 // An empty field, for a thread that has none yet.
-static void input_open(Agent *a) {
+static void input_open(App *app, Agent *a) {
     a->input_buf = buf_new(1, S(""));
     a->input = editor_new(a->input_buf);
-    eview_init(&a->input_view, a->input);
+    eview_init(app, &a->input_view, a->input);
     a->input_view.plain = a->input_view.wrap = true;
 }
 
@@ -1089,7 +1089,7 @@ void agent_init(App *app) {
                        .open_texts = open_texts,
                        .visit = visit};
     a->tint_ns = (u64)TINT_MS * 1000000;
-    input_open(a);
+    input_open(app, a);
 }
 
 static void attached_remove(Agent *a, usize index) {
@@ -1138,7 +1138,7 @@ void agent_attach_text(App *app, Str name, Str block) {
     if (!a) return;
     attached_add(a, name, block);
     app_show_side(app, SIDE_AGENT);
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     app->dirty = true;
 }
 
@@ -1150,7 +1150,7 @@ void agent_shutdown(App *app) {
     for (u32 k = 0; k < a->slots.len; k++) save_slot(app, k, false);
     end_thread(app);
     meta_free(&a->meta);
-    array_free(&g_listed);
+    array_free(&a->listed);
     free(a->threads_dir);
     free_words(a->notify_command);
     cmdrules_free(&a->command_rules);
@@ -1514,10 +1514,10 @@ static AiAgent *new_ai_thread(App *app, AiConfig **config, const char *model, To
     return t;
 }
 
-static void input_open_with(Slot *s, Str text) {
+static void input_open_with(App *app, Slot *s, Str text) {
     s->input_buf = buf_new(1, text);
     s->input = editor_new(s->input_buf);
-    eview_init(&s->input_view, s->input);
+    eview_init(app, &s->input_view, s->input);
     s->input_view.plain = s->input_view.wrap = true;
 }
 
@@ -1550,7 +1550,7 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     m->unseen = r->unseen;
     snprintf(s.name, sizeof s.name, "%s", r->name);
     snprintf(s.model, sizeof s.model, "%s", a->model);
-    input_open_with(&s, r->draft);
+    input_open_with(app, &s, r->draft);
     for (u32 i = 0; r->agent[0] && i < a->externals.len; i++)
         if (!strcmp(a->externals.items[i].name, r->agent)) s.chosen = (int)i;
     if (s.chosen >= 0) {
@@ -1678,24 +1678,24 @@ static void thread_overview(App *app, u32 k, char *out, usize cap) {
 
 static void threads_list_open(App *app) {
     Agent *a = app->agent;
-    array_clear(&app->picker.all);
-    array_clear(&g_listed);
+    array_clear(&app->win->picker.all);
+    array_clear(&a->listed);
     for (int rank = 0; rank <= 4; rank++) {
         for (u32 k = 0; k < a->slots.len; k++) {
             Slot s = slot_at(a, k);
             ThreadState st = slot_state(&s);
             if (state_rank(st) != rank) continue;
-            PickItem item = {.ref = (u32)g_listed.len};
+            PickItem item = {.ref = (u32)a->listed.len};
             char title[96];
             slot_title(&s, title, sizeof title);
             snprintf(item.label, sizeof item.label, "%s%s", title,
                      k == a->current ? "  \xe2\x9c\x93" : "");
             snprintf(item.detail, sizeof item.detail, "%s", thread_state_name(st));
             thread_overview(app, k, item.sub, sizeof item.sub);
-            array_push(&app->picker.all, item);
+            array_push(&app->win->picker.all, item);
             Listed l = {.open = (i32)k};
             memcpy(l.id, s.meta.id, sizeof l.id);
-            array_push(&g_listed, l);
+            array_push(&a->listed, l);
         }
     }
     ArenaMark scratch = scratch_begin(NULL);
@@ -1706,7 +1706,7 @@ static void threads_list_open(App *app) {
         for (u32 k = 0; k < a->slots.len && !open; k++)
             open = !strcmp(meta_at(a, k)->id, list[i].id);
         if (open || list[i].broken) continue;
-        PickItem item = {.ref = (u32)g_listed.len};
+        PickItem item = {.ref = (u32)a->listed.len};
         char when[32];
         ago(list[i].updated, when, sizeof when);
         snprintf(item.label, sizeof item.label, "%s", list[i].title);
@@ -1714,14 +1714,14 @@ static void threads_list_open(App *app) {
         snprintf(item.sub, sizeof item.sub, "closed \xc2\xb7 %s \xc2\xb7 active %s%s%s",
                  list[i].branch[0] ? list[i].branch : "project folder", when,
                  list[i].agent[0] ? " \xc2\xb7 " : "", list[i].agent);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
         Listed l = {.open = -1};
         memcpy(l.id, list[i].id, sizeof l.id);
-        array_push(&g_listed, l);
+        array_push(&a->listed, l);
     }
     scratch_end(scratch);
     picker_open_list(app, "Open a thread...", thread_opened);
-    app->picker.two_lines = true;
+    app->win->picker.two_lines = true;
 }
 
 // Opens a thread by its id: shows it when it is open, reads it from its file otherwise.
@@ -1753,12 +1753,12 @@ static bool thread_open_id(App *app, const char *id) {
 
 static void thread_opened(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (item->ref >= g_listed.len) return;
+    if (item->ref >= app->agent->listed.len) return;
     char id[40];
-    memcpy(id, g_listed.items[item->ref].id, sizeof id);
+    memcpy(id, app->agent->listed.items[item->ref].id, sizeof id);
     if (thread_open_id(app, id)) {
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
     }
 }
 
@@ -1774,20 +1774,19 @@ static bool next_attention(App *app) {
             if (state_rank(slot_state(&s)) != rank) continue;
             slot_switch(app, k);
             app_show_side(app, SIDE_AGENT);
-            app->focus = FOCUS_AGENT;
+            app->win->focus = FOCUS_AGENT;
             return true;
         }
     return false;
 }
 
-static char g_delete_id[40]; // the thread "Delete" was asked about
 
 static void delete_answered(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Agent *a = app->agent;
     if (item->ref != 0) return;
     // Another thread came to the front while the question was open: that one was not asked about.
-    if (strcmp(a->meta.id, g_delete_id) != 0) {
+    if (strcmp(a->meta.id, app->win->asked.thread) != 0) {
         app_set_status(app, "the thread in front changed: nothing was deleted");
         return;
     }
@@ -1853,7 +1852,7 @@ static void mode_choose(App *app) {
         "Ask before each command", "Run commands without asking (confined)",
         "Plan: read, change nothing, answer with a plan"};
     ToolMode now = thread_mode(app, &a->meta);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < TOOL_MODE_COUNT; i++) {
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "%s%s", labels[i],
@@ -1863,10 +1862,10 @@ static void mode_choose(App *app) {
                  : !a->trusted                        ? "the folder is not trusted: no commands"
                  : i == TOOL_MODE_AUTO && !a->sandbox ? "no sandbox here: still asked"
                                                       : "");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Permission mode of this thread...", mode_chosen);
-    app->picker.preselect = (u32)now;
+    app->win->picker.preselect = (u32)now;
 }
 
 static void trust_answered(App *app, const PickItem *item, Str text) {
@@ -2113,7 +2112,7 @@ static void worktree_named(App *app, const PickItem *item, Str text) {
     slot_load(app, k);
     pool_submit_named(app->pool, "Agent", worktree_work, j);
     app_show_side(app, SIDE_AGENT);
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     app_set_status(app, "making a worktree for the thread...");
 }
 
@@ -2187,17 +2186,11 @@ static void open_worktree_window(App *app) {
         app_set_status(app, "this thread works in the project's folder, not a worktree");
         return;
     }
-    if (app->opt.hidden) {
-        // A hidden run (a script, a test) never opens windows of its own.
-        app_set_status(app, "would open %s in a new window", a->meta.root);
-        return;
-    }
-    ArenaMark scratch = scratch_begin(NULL);
-    char *self = process_self(scratch.arena);
-    char *argv[] = {self, a->meta.root, NULL};
-    if (!self || !process_spawn_detached(argv, a->meta.root))
-        app_set_status(app, "cannot start Wye on %s: %s", a->meta.root, strerror(errno));
-    scratch_end(scratch);
+    // A window of this process on the worktree: the one it has when it is open already.
+    char root[sizeof a->meta.root];
+    snprintf(root, sizeof root, "%s", a->meta.root);
+    if (!wye_open_path(app->wye, root, false, 0))
+        app_set_status(app, "cannot open %s in a new window", root);
 }
 
 // --- a thread's work, taken to the project -------------------------------------------------------
@@ -2298,7 +2291,7 @@ static void work_done(void *arg) {
         Str cmd = str_fmt(scratch.arena, "git -c core.hooksPath=/dev/null push -u origin %.*s",
                           STR_ARG(command_quote(scratch.arena, str_from_cstr(j->branch))));
         if (!app->opt.hidden) terminal_run(app, "push", cmd, j->top, NULL);
-        window_open_url(app->window, j->url);
+        window_open_url(app->win->window, j->url);
         app_set_status(app, "pushing %s; the pull request opens at %s%s", j->branch, j->url,
                        committed);
     }
@@ -2348,7 +2341,7 @@ static void work_choose(App *app) {
         work_start(app, WORK_MERGE); // says why not
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     static const struct {
         WorkKind kind;
         const char *label, *sub;
@@ -2364,12 +2357,12 @@ static void work_choose(App *app) {
         PickItem item = {.ref = k_choices[i].kind};
         snprintf(item.label, sizeof item.label, "%s", k_choices[i].label);
         snprintf(item.sub, sizeof item.sub, "%s", k_choices[i].sub);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     char title[200];
     snprintf(title, sizeof title, "Take the work of %s...", a->meta.branch);
     picker_open_list(app, title, work_chosen);
-    app->picker.two_lines = true;
+    app->win->picker.two_lines = true;
 }
 
 // The working marks turn one step at a time; the loop is woken for each.
@@ -2390,7 +2383,7 @@ static void draw_spinner(App *app, f32 cx, f32 cy, f32 radius, Color c) {
         RectF d = {roundf(cx + cosf(angle) * radius - dot * 0.5f),
                    roundf(cy + sinf(angle) * radius - dot * 0.5f), dot, dot};
         Color shade = color_alpha(c, 1.0f - 0.11f * (f32)behind);
-        gfx_rect_styled(app->renderer, d, shade, dot * 0.5f, 0, shade);
+        gfx_rect_styled(app->win->renderer, d, shade, dot * 0.5f, 0, shade);
     }
 }
 
@@ -2398,10 +2391,10 @@ static void draw_spinner(App *app, f32 cx, f32 cy, f32 radius, Color c) {
 // stays still, so that it reads apart from the one that turns.
 static void draw_asking(App *app, f32 cx, f32 cy, f32 size, Color under) {
     RectF b = {roundf(cx - size * 0.5f), roundf(cy - size * 0.5f), size, size};
-    gfx_rect_styled(app->renderer, b, g_theme.warn, size * 0.5f, 0, g_theme.warn);
-    FontMetrics um = fontset_metrics(app->ui_fonts);
-    f32 w = text_width(app->ui_fonts, S("?"));
-    draw_text(app->renderer, app->ui_fonts, S("?"), roundf(cx - w * 0.5f),
+    gfx_rect_styled(app->win->renderer, b, g_theme.warn, size * 0.5f, 0, g_theme.warn);
+    FontMetrics um = fontset_metrics(app->win->ui_fonts);
+    f32 w = text_width(app->win->ui_fonts, S("?"));
+    draw_text(app->win->renderer, app->win->ui_fonts, S("?"), roundf(cx - w * 0.5f),
               roundf(cy - um.line_height * 0.5f) + um.baseline, under, b.x, b.x + b.w);
 }
 
@@ -2420,15 +2413,15 @@ static f32 tab_mark_width(App *app, const Agent *a, u32 k) {
 // A still dot: the thread finished (accent) or failed (bad) since the person last looked.
 static void draw_unseen(App *app, f32 cx, f32 cy, f32 size, Color c) {
     RectF b = {roundf(cx - size * 0.5f), roundf(cy - size * 0.5f), size, size};
-    gfx_rect_styled(app->renderer, b, c, size * 0.5f, 0, c);
+    gfx_rect_styled(app->win->renderer, b, c, size * 0.5f, 0, c);
 }
 
 static f32 tab_width(App *app, u32 k, f32 fair, f32 pad, f32 close_w) {
     char label[120];
     tab_label(app->agent, k, label, sizeof label);
     return MIN(pad + tab_mark_width(app, app->agent, k) +
-                   ceilf(text_width(app->ui_fonts, str_from_cstr(label))) + px(app, 8) + close_w +
-                   px(app, 4),
+                   ceilf(text_width(app->win->ui_fonts, str_from_cstr(label))) + px(app, 8) +
+                   close_w + px(app, 4),
                fair);
 }
 
@@ -2503,7 +2496,7 @@ static void slot_load(App *app, u32 k) {
         a->input = s.input;
         a->input_view = s.input_view;
     } else {
-        input_open(a);
+        input_open(app, a);
     }
     a->attached = s.attached;
     a->attached_bytes = s.attached_bytes;
@@ -2521,7 +2514,7 @@ static void slot_load(App *app, u32 k) {
 static void slot_switch(App *app, u32 k) {
     Agent *a = app->agent;
     if (k >= a->slots.len || k == a->current) return;
-    if (a->asking && app->picker.open) picker_close(app);
+    if (a->asking && app->win->picker.open) picker_close(app);
     a->slots.items[a->current] = live(a);
     input_stash(a, &a->slots.items[a->current]);
     slot_load(app, k);
@@ -2598,7 +2591,7 @@ static void slot_rename(App *app) {
     char title[96];
     slot_title(&s, title, sizeof title);
     picker_open(app, PICK_INPUT, "Rename thread (empty: from its first message)", renamed);
-    if (a->thread_name[0]) editor_insert(app->picker.query, str_from_cstr(title));
+    if (a->thread_name[0]) editor_insert(app->win->picker.query, str_from_cstr(title));
 }
 
 // Whether an external agent is still one of the threads': one whose thread was closed is gone.
@@ -2665,7 +2658,8 @@ static void slots_tick(App *app) {
 // The person sees the thread shown: the panel is out and the window is in front (a hidden
 // window, which scripts drive, counts as in front).
 static bool looked_at(App *app) {
-    return app_side_shown(app, SIDE_AGENT) && (app->opt.hidden || window_has_focus(app->window));
+    return app_side_shown(app, SIDE_AGENT) &&
+           (app->opt.hidden || window_has_focus(app->win->window));
 }
 
 // The person's ai.notify_command, its words with {event}, {title}, {thread} and {project}
@@ -2731,10 +2725,10 @@ static void notify_tick(App *app) {
                                : failed                   ? "failed"
                                                           : "done");
         }
-        bool away = !window_has_focus(app->window);
+        bool away = !window_has_focus(app->win->window);
         if (a->config.notify_sound == AI_SOUND_ALWAYS ||
             (a->config.notify_sound == AI_SOUND_WHEN_HIDDEN && away))
-            window_beep(app->window);
+            window_beep(app->win->window);
         if (!a->config.notify || !away) continue;
         char title[96], body[260];
         slot_title(&s, title, sizeof title);
@@ -2754,7 +2748,7 @@ static void notify_tick(App *app) {
         } else {
             snprintf(body, sizeof body, "The agent has finished.");
         }
-        window_notify(app->window, title, body);
+        window_notify(app->win->window, title, body);
     }
     // The count on the application's icon: the threads that want the person.
     u32 count = 0;
@@ -2764,7 +2758,7 @@ static void notify_tick(App *app) {
     }
     if (count != a->badge) {
         a->badge = count;
-        window_set_badge(app->window, count);
+        window_set_badge(app->win->window, count);
         app->dirty = true;
     }
 }
@@ -2987,7 +2981,7 @@ static void edit_message(App *app, int which) {
         editor_insert(a->input, text);
         a->editing = note + 1;
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
         app_set_status(app, "editing: Enter sends it again, and what came after it goes; "
                             "Escape cancels");
     }
@@ -3097,7 +3091,7 @@ static void queue_edit(App *app, int which) {
         editor_insert(a->input, m->text);
         queue_remove(waiting(a), index);
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
     }
 }
 
@@ -3165,7 +3159,7 @@ static void add_selection(App *app) {
         attached_add(a, name, block);
         attached_place(a, file, first, last);
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
     }
     scratch_end(scratch);
 }
@@ -3334,14 +3328,14 @@ static void choose_option(App *app, u32 which) {
     const AcpOption *opts = a->acp ? acp_options(a->acp, &count) : NULL;
     if (!opts || which >= count) return;
     const AcpOption *o = &opts[which];
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 k = 0; k < o->choices.count; k++) {
         PickItem item = {.ref = 3000 + which * 100 + k};
         snprintf(item.label, sizeof item.label, "%s", o->choices.items[k].name);
         snprintf(item.detail, sizeof item.detail, "%s%s",
                  (i32)k == o->choices.current ? "\xe2\x9c\x93 " : "",
                  o->choices.items[k].description);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     char title[96];
     snprintf(title, sizeof title, "%s of %s", o->name, agent_name(a));
@@ -3379,7 +3373,7 @@ static void pick_option(App *app) {
         app_set_status(app, "%s has no options of its own", agent_name(a));
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < count; i++) {
         const AcpOption *o = &opts[i];
         PickItem item = {.ref = i};
@@ -3387,7 +3381,7 @@ static void pick_option(App *app) {
         if (o->choices.current >= 0 && (u32)o->choices.current < o->choices.count)
             snprintf(item.detail, sizeof item.detail, "%s",
                      o->choices.items[o->choices.current].name);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     char title[96];
     snprintf(title, sizeof title, "Options of %s", agent_name(a));
@@ -3401,7 +3395,7 @@ enum { CHOOSE_ALL, CHOOSE_MODEL, CHOOSE_AGENT };
 
 static void choose_what(App *app, int what) {
     Agent *a = app->agent;
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     u32 current = 0;
     // The models of the agent in use first, a mark on the one in use.
     // Changing one keeps the thread.
@@ -3414,8 +3408,8 @@ static void choose_what(App *app, int what) {
         snprintf(item.label, sizeof item.label, "%s%s", m->items[k].name,
                  now ? "  \xe2\x9c\x93" : "");
         snprintf(item.detail, sizeof item.detail, "%s", m->items[k].description);
-        if (now) current = (u32)app->picker.all.len;
-        array_push(&app->picker.all, item);
+        if (now) current = (u32)app->win->picker.all.len;
+        array_push(&app->win->picker.all, item);
     }
     // Then Wye's own models, and the other agents: either starts a new thread.
     const char *models[] = {a->config.model, a->config.completion_model};
@@ -3426,8 +3420,8 @@ static void choose_what(App *app, int what) {
         snprintf(item.label, sizeof item.label, "%s%s", models[i], now ? "  \xe2\x9c\x93" : "");
         snprintf(item.detail, sizeof item.detail, "%s, new thread",
                  a->config.provider == AI_ANTHROPIC ? "Anthropic API" : "local model");
-        if (now) current = (u32)app->picker.all.len;
-        array_push(&app->picker.all, item);
+        if (now) current = (u32)app->win->picker.all.len;
+        array_push(&app->win->picker.all, item);
     }
     for (u32 i = 0; i < a->externals.len && what != CHOOSE_MODEL; i++) {
         if ((int)i == a->chosen && m && m->count) continue; // its models are above
@@ -3438,15 +3432,15 @@ static void choose_what(App *app, int what) {
         snprintf(item.detail, sizeof item.detail, "%s",
                  a->externals.items[i].builtin ? "Claude Code, with your subscription"
                                                : "external agent");
-        if (now) current = (u32)app->picker.all.len;
-        array_push(&app->picker.all, item);
+        if (now) current = (u32)app->win->picker.all.len;
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app,
                      what == CHOOSE_MODEL || (m && m->count) ? "Select a model..."
                                                              : "Select a model or an agent...",
                      chosen);
-    app->picker.free_text = true;
-    app->picker.preselect = current;
+    app->win->picker.free_text = true;
+    app->win->picker.preselect = current;
 }
 
 static void choose(App *app) {
@@ -3493,11 +3487,11 @@ static void ai_permission_tick(App *app) {
         if (a->asked_ai) a->asking = false;
         return;
     }
-    if (a->asking && !app->picker.open && q->request == a->asked_ai) {
+    if (a->asking && !app->win->picker.open && q->request == a->asked_ai) {
         // Closed without an answer: a no.
         a->asking = false;
         ai_agent_answer(a->thread, q->request, false);
-    } else if (q->request != a->asked_ai && !app->picker.open) {
+    } else if (q->request != a->asked_ai && !app->win->picker.open) {
         // "Refuse" first: an Enter meant for something else must not say yes.
         ArenaMark scratch = scratch_begin(NULL);
         Str rule = cmdrules_suggest(scratch.arena, str_from_cstr(q->command));
@@ -3526,11 +3520,11 @@ static void permission_tick(App *app) {
         a->asking = false;
         return;
     }
-    if (a->asking && !app->picker.open && q->request == a->asked) {
+    if (a->asking && !app->win->picker.open && q->request == a->asked) {
         // The question was closed without an answer.
         a->asking = false;
         acp_answer(a->acp, NULL);
-    } else if (q->request != a->asked && !app->picker.open && q->count) {
+    } else if (q->request != a->asked && !app->win->picker.open && q->count) {
         const char *choices[ACP_MAX_OPTIONS];
         char title[240];
         for (u32 i = 0; i < q->count; i++) choices[i] = q->options[i].name;
@@ -3618,7 +3612,8 @@ static bool delete_now(App *app, const char *path, bool created) {
     bool ok = created || !os_file_info(path).exists || platform_trash(path);
     if (ok) {
         OpenDoc *od = app_find_doc(app, path);
-        while (od && (close_a_tab(app, app->root_pane, od) || close_a_tab(app, app->dock, od))) {
+        while (od && (close_a_tab(app, app->win->root_pane, od) ||
+                      close_a_tab(app, app->win->dock, od))) {
         }
         app_rescan(app);
         app_set_status(app, "moved %.*s to the Trash", STR_ARG(name));
@@ -3684,16 +3679,13 @@ static bool decide_file(App *app, usize index, bool accept) {
     return true;
 }
 
-static Tab *g_review;
-static void match_review(App *app, Tab *t) {
-    UNUSED(app);
-    if (t->kind == TAB_TEXT && t->od->multi && t->od->title && !strcmp(t->od->title, REVIEW_TITLE))
-        g_review = t;
+static bool match_review(App *app, Tab *t, void *user) {
+    UNUSED(app), UNUSED(user);
+    return t->kind == TAB_TEXT && t->od->multi && t->od->title &&
+           !strcmp(t->od->title, REVIEW_TITLE);
 }
 static Tab *review_tab(App *app) {
-    g_review = NULL;
-    app_each_tab(app, app->root_pane, match_review);
-    return g_review;
+    return app_find_tab(app, false, match_review, NULL);
 }
 
 // The header of a file proposed for deletion or a new name says so: "src/a.c  deleted",
@@ -3830,7 +3822,7 @@ static void agent_review_open(App *app) {
         multi_tab_new(app, REVIEW_TITLE);
     a->review_stale = a->jump = true;
     a->jump_index = a->jump_row = 0;
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 // The proposed change the cursor is in: in the review, or in the file itself. In a file
@@ -3947,17 +3939,8 @@ static void resolve_all(App *app, bool accept) {
 
 // --- inline completions --------------------------------------------------------------------
 
-static Tab *g_seek;
-static bool g_alive;
-static void match_tab(App *app, Tab *t) {
-    UNUSED(app);
-    if (t == g_seek) g_alive = true;
-}
 static bool tab_alive(App *app, Tab *t) {
-    g_seek = t;
-    g_alive = false;
-    app_each_tab(app, app->root_pane, match_tab);
-    return g_alive;
+    return app_tab_open(app, t, false);
 }
 
 bool agent_ghost_shown(App *app) {
@@ -4116,8 +4099,9 @@ static bool completions_usable(const Agent *a) {
 static void ghost_tick(App *app) {
     Agent *a = app->agent;
     Ghost *g = &a->ghost;
-    Tab *t = app->focus == FOCUS_EDITOR && !app->picker.open && !app->ctx.open ? app_text_tab(app)
-                                                                               : NULL;
+    Tab *t = app->win->focus == FOCUS_EDITOR && !app->win->picker.open && !app->win->ctx.open
+                 ? app_text_tab(app)
+                 : NULL;
     if (t && (t->od->multi || t->od->title || editor_sel_count(t->ed) != 1 ||
               editor_primary(t->ed).start != editor_primary(t->ed).end || app->assist.menu.open ||
               !completions_usable(a) || predict_enabled(app)))
@@ -4192,10 +4176,10 @@ bool agent_input(App *app, const Event *ev) {
     if (!a) return false;
     a->asked_now = false;
     if (!a->following) return false;
-    if (ev->kind == EV_KEY_DOWN || ev->kind == EV_TEXT) return app->focus == FOCUS_EDITOR;
+    if (ev->kind == EV_KEY_DOWN || ev->kind == EV_TEXT) return app->win->focus == FOCUS_EDITOR;
     if (ev->kind != EV_MOUSE_DOWN && ev->kind != EV_SCROLL) return false;
     SideDock *under = app_dock_at(app, ev->x, ev->y);
-    return !(under && under->side == SIDE_AGENT) && !app->picker.open && !app->ctx.open;
+    return !(under && under->side == SIDE_AGENT) && !app->win->picker.open && !app->win->ctx.open;
 }
 
 // The event agent_input spoke of has been handled. Following the agent ends, as following
@@ -4204,7 +4188,8 @@ bool agent_input(App *app, const Event *ev) {
 // with Agent above a conflict, a selection sent to it).
 void agent_acted(App *app) {
     Agent *a = app->agent;
-    if (!a->following || a->asked_now || app->focus != FOCUS_EDITOR || app->picker.open) return;
+    if (!a->following || a->asked_now || app->win->focus != FOCUS_EDITOR || app->win->picker.open)
+        return;
     follow_set(app, false);
 }
 
@@ -4391,9 +4376,9 @@ static bool image_rows(App *app, Str src, Row row, u32 cols, u32 *offset) {
     const char *path = image_path(app, a->rows_arena, src);
     const Image *im = path ? image_get(app, path) : NULL;
     if (!im || im->state != IMAGE_READY || im->w <= 0 || im->h <= 0) return false;
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 w =
-        MIN(roundf((f32)im->w / (f32)MAX(im->density, 1) * app->scale), (f32)cols * m.space_width);
+    FontMetrics m = fontset_metrics(app->win->fonts);
+    f32 w = MIN(roundf((f32)im->w / (f32)MAX(im->density, 1) * app->win->scale),
+                (f32)cols * m.space_width);
     f32 h = w * (f32)im->h / (f32)im->w, most = IMAGE_ROWS * m.line_height;
     if (h > most) {
         w *= most / h;
@@ -4741,7 +4726,7 @@ static u32 offset_in_row(App *app, Str text, f32 dx) {
         u32 cp;
         bool valid;
         u32 n = MAX(utf8_decode((const u8 *)line + at, text.len - at, &cp, &valid), 1);
-        f32 after = text_width(app->fonts, (Str){line, at + n});
+        f32 after = text_width(app->win->fonts, (Str){line, at + n});
         if (dx < (before + after) * 0.5f) break;
         at += n;
         before = after;
@@ -4769,7 +4754,7 @@ static bool change_undoable(Agent *a, const Row *row) {
 // width, with Undo after it while it can be taken back.
 static f32 change_left(App *app, const Row *row, f32 *width) {
     Agent *a = app->agent;
-    f32 w = text_width(app->fonts, row_text(a, row));
+    f32 w = text_width(app->win->fonts, row_text(a, row));
     if (change_undoable(a, row)) w += px(app, 6) + flat_width(app, "Undo", false);
     f32 room = a->list.x + a->list.w - (a->rows_x - a->list.x) - a->rows_x;
     if (width) *width = w;
@@ -4843,7 +4828,7 @@ static void follow_link(App *app, const char *href) {
     if (str_starts_with(h, S("file://"))) {
         h = str_sub(h, 7, h.len);
     } else if (str_find(h, S("://")) != STR_NPOS || str_starts_with(h, S("mailto:"))) {
-        window_open_url(app->window, href);
+        window_open_url(app->win->window, href);
         return;
     }
     h = str_sub(h, 0, MIN(str_find_char(h, '#'), h.len));
@@ -5178,7 +5163,7 @@ static f32 icon_button_width(App *app) {
 
 // An on/off control drawn as its icon: in the accent color on a light fill while it is on.
 static void icon_button(App *app, RectF box, UiIcon icon, bool on) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     if (on)
         gfx_rect_styled(r, box, color_alpha(g_theme.accent, 0.16f), px(app, UI_RADIUS), 0,
                         g_theme.accent);
@@ -5202,12 +5187,12 @@ static void flat_button(App *app, RectF box, const char *label, Color color, boo
 // What goes behind a row laid out from Markdown: the band of a code block,
 // the box of code in a line. Drawn before the selection, which lies over it.
 static void rich_back(App *app, const Row *row, Str line, f32 x, f32 ry, f32 right) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 lh = app->agent->row_h;
     // The current line's color is too close to the panel's in some themes.
     Color code_back = color_alpha(g_theme.text, 0.07f);
     if (row->md_kind == MDC_CODE) {
-        f32 bx = x + text_width(app->fonts, str_sub(line, 0, MIN(row->pad, line.len)));
+        f32 bx = x + text_width(app->win->fonts, str_sub(line, 0, MIN(row->pad, line.len)));
         Color band = row->diff > 0   ? color_alpha(g_theme.good, 0.12f)
                      : row->diff < 0 ? color_alpha(g_theme.bad, 0.12f)
                                      : code_back;
@@ -5217,8 +5202,8 @@ static void rich_back(App *app, const Row *row, Str line, f32 x, f32 ry, f32 rig
     for (u32 k = 0; k < row->run_count; k++) {
         const MdCellRun *run = &row->runs[k];
         if (!(run->flags & MD_CODE) || run->to > line.len || run->from >= run->to) continue;
-        f32 x0 = x + text_width(app->fonts, str_sub(line, 0, run->from));
-        f32 x1 = x + text_width(app->fonts, str_sub(line, 0, run->to));
+        f32 x0 = x + text_width(app->win->fonts, str_sub(line, 0, run->from));
+        f32 x1 = x + text_width(app->win->fonts, str_sub(line, 0, run->to));
         gfx_rect_styled(
             r, (RectF){x0 - px(app, 2), ry + px(app, 1), x1 - x0 + px(app, 4), lh - px(app, 2)},
             code_back, px(app, UI_RADIUS_MARK), 0, code_back);
@@ -5229,8 +5214,8 @@ static void rich_back(App *app, const Row *row, Str line, f32 x, f32 ry, f32 rig
 // of its language, a diff's lines in those of what they do, links underlined.
 static void rich_text(App *app, const Row *row, Str line, f32 x, f32 ry, f32 clip_left, f32 right,
                       Color color, u32 style) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->fonts);
     f32 base = ry + m.baseline, hair = ui_hair(app);
     if (row->md_kind == MDC_CODE) {
         usize pad = MIN(row->pad, line.len);
@@ -5242,9 +5227,9 @@ static void rich_text(App *app, const Row *row, Str line, f32 x, f32 ry, f32 cli
                       : row->diff < 0 ? g_theme.bad
                       : st            ? theme_syntax(st)
                                       : g_theme.text;
-            f32 xs = x + text_width(app->fonts, str_sub(line, 0, at));
-            draw_text_styled(r, app->fonts, str_sub(line, at, end), xs, base, c, clip_left, right,
-                             st && !row->diff ? theme_font_style(st) : 0);
+            f32 xs = x + text_width(app->win->fonts, str_sub(line, 0, at));
+            draw_text_styled(r, app->win->fonts, str_sub(line, at, end), xs, base, c, clip_left,
+                             right, st && !row->diff ? theme_font_style(st) : 0);
             at = end;
         }
         return;
@@ -5263,10 +5248,10 @@ static void rich_text(App *app, const Row *row, Str line, f32 x, f32 ry, f32 cli
             end = MIN((usize)run->from, line.len);
         }
         Str part = str_sub(line, at, end);
-        f32 xs = x + text_width(app->fonts, str_sub(line, 0, at));
+        f32 xs = x + text_width(app->win->fonts, str_sub(line, 0, at));
         Color c = flags & MDC_LINK ? g_theme.accent : flags & MDC_DIM ? g_theme.dim : color;
         u32 fs = style | (flags & MD_BOLD ? FONT_BOLD : 0) | (flags & MD_ITALIC ? FONT_ITALIC : 0);
-        f32 after = draw_text_styled(r, app->fonts, part, xs, base, c, clip_left, right, fs);
+        f32 after = draw_text_styled(r, app->win->fonts, part, xs, base, c, clip_left, right, fs);
         if (flags & MDC_LINK) gfx_rect(r, (RectF){xs, base + px(app, 2), after - xs, hair}, c);
         if (flags & MD_STRIKE)
             gfx_rect(r, (RectF){xs, base - roundf(m.baseline * 0.3f), after - xs, hair}, c);
@@ -5282,9 +5267,9 @@ static void rich_image(App *app, const Row *row, f32 x, f32 ry) {
     RectF band = {a->list.x, MAX(ry, a->list.y), a->list.w, 0};
     band.h = MIN(ry + a->row_h, a->list.y + a->list.h) - band.y;
     if (band.h <= 0) return;
-    gfx_clip(app->renderer, &band);
+    gfx_clip(app->win->renderer, &band);
     RectF whole = {x, ry - (f32)row->image_row * a->row_h, row->image_w, row->image_h};
-    gfx_image(app->renderer, im->texture, whole);
+    gfx_image(app->win->renderer, im->texture, whole);
     // Each of its rows draws a part of it: one entry for the picture.
     u32 k = a->pictures_shown;
     if (k && a->pictures[k - 1].path == row->image && a->pictures[k - 1].rect.y == whole.y) return;
@@ -5334,15 +5319,15 @@ static f32 a_box_left(RectF area, f32 pad, App *app) {
 
 void agent_panel_draw(App *app, RectF area) {
     Agent *a = app->agent;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->fonts);
     f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height, bh = lh + px(app, 8), gap = px(app, 6);
     bool is_busy = busy(a);
 
     // The threads as tabs, as the dock's terminals: the one shown lit, a ring
     // that turns on those at work, a still ? on those waiting for an answer.
     // + at the right for another, Stop beside it while this one works.
-    FontMetrics um = fontset_metrics(app->ui_fonts);
+    FontMetrics um = fontset_metrics(app->win->ui_fonts);
     f32 head_h = bh + px(app, 4), small_h = lh + px(app, 6), hair = ui_hair(app);
     gfx_rect(r, (RectF){area.x, area.y, area.w, head_h}, g_theme.tab_inactive);
     f32 plus = px(app, 30);
@@ -5387,7 +5372,7 @@ void agent_panel_draw(App *app, RectF area) {
         bool now = k == a->current;
         if (now) {
             gfx_rect(r, b, g_theme.tab_active);
-            if (app->focus == FOCUS_AGENT)
+            if (app->win->focus == FOCUS_AGENT)
                 gfx_rect(r, (RectF){b.x, b.y, b.w, MAX(2, px(app, 2))}, g_theme.accent);
         }
         AgentActivity doing = slot_activity(&s);
@@ -5404,7 +5389,7 @@ void agent_panel_draw(App *app, RectF area) {
         else if (slot_state(&s) == THREAD_DONE || slot_state(&s) == THREAD_FAILED)
             draw_unseen(app, mark_cx, mark_cy, px(app, 7),
                         slot_state(&s) == THREAD_FAILED ? g_theme.bad : g_theme.accent);
-        draw_text(r, app->ui_fonts, str_from_cstr(label), b.x + tpad + mark_w, base, c, b.x,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), b.x + tpad + mark_w, base, c, b.x,
                   text_r);
         gfx_clip(r, &room);
         // The cross that closes it.
@@ -5547,11 +5532,11 @@ void agent_panel_draw(App *app, RectF area) {
         Attachment *at = &a->attached.items[i];
         const char *slash = strrchr(at->name, '/');
         f32 icon_w = app->settings.file_icons ? file_icon_width(app) : 0;
-        f32 w =
-            MIN(px(app, 8) + icon_w +
-                    ceilf(text_width(app->ui_fonts, str_from_cstr(slash ? slash + 1 : at->name))) +
-                    px(app, 4) + cross,
-                avail);
+        f32 w = MIN(
+            px(app, 8) + icon_w +
+                ceilf(text_width(app->win->ui_fonts, str_from_cstr(slash ? slash + 1 : at->name))) +
+                px(app, 4) + cross,
+            avail);
         if (!chip_rows || (cx0 > 0 && cx0 + w > avail)) {
             chip_rows++;
             cx0 = 0;
@@ -5563,8 +5548,8 @@ void agent_panel_draw(App *app, RectF area) {
     f32 box_h = chips_h + text_h + bar_h + px(app, 6);
     a->box = (RectF){area.x + pad, area.y + area.h - pad - box_h, area.w - 2 * pad, box_h};
     gfx_rect_styled(r, a->box, g_theme.background, px(app, UI_RADIUS_CARD), ui_hair(app),
-                    app->focus == FOCUS_AGENT || a->drop_lit ? g_theme.accent
-                                                             : g_theme.panel_border);
+                    app->win->focus == FOCUS_AGENT || a->drop_lit ? g_theme.accent
+                                                                  : g_theme.panel_border);
     gfx_clip(r, &a->box);
     for (usize i = 0; i < a->attached.len; i++) {
         Attachment *at = &a->attached.items[i];
@@ -5580,7 +5565,7 @@ void agent_panel_draw(App *app, RectF area) {
                          ? file_icon_draw(app, str_from_cstr(at->name), false, false,
                                           c.x + px(app, 6), c.y, c.h, g_theme.text)
                          : 0;
-        draw_text(r, app->ui_fonts, str_from_cstr(slash ? slash + 1 : at->name),
+        draw_text(r, app->win->ui_fonts, str_from_cstr(slash ? slash + 1 : at->name),
                   c.x + px(app, 8) + icon_w,
                   c.y + roundf((c.h - um.line_height) * 0.5f) + um.baseline, g_theme.text, c.x,
                   at->close.x);
@@ -5643,13 +5628,13 @@ void agent_panel_draw(App *app, RectF area) {
     // An icon says its name and its state under the pointer, in a small box above it.
     if (tip[0]) {
         Str text = str_from_cstr(tip);
-        f32 w = ceilf(text_width(app->ui_fonts, text)) + px(app, 12),
+        f32 w = ceilf(text_width(app->win->ui_fonts, text)) + px(app, 12),
             h = um.line_height + px(app, 6);
         f32 x = CLAMP(tip_at.x, area.x + px(app, 4), MAX(area.x + area.w - w - px(app, 4), area.x));
         RectF box = {roundf(x), roundf(tip_at.y - h - px(app, 4)), w, h};
         gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS), ui_hair(app),
                         g_theme.panel_border);
-        draw_text(r, app->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
+        draw_text(r, app->win->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
                   g_theme.text, box.x, box.x + box.w);
     }
     a->option_shown = option_count;
@@ -5668,10 +5653,11 @@ void agent_panel_draw(App *app, RectF area) {
     usage_text(a, usage, sizeof usage);
     if (usage[0]) {
         y -= lh;
-        f32 w = text_width(app->ui_fonts, str_from_cstr(usage));
-        draw_text(r, app->ui_fonts, str_from_cstr(usage),
-                  MAX(area.x + area.w - pad - w, area.x + pad), ui_text_base(app->ui_fonts, y, lh),
-                  g_theme.dim, area.x, area.x + area.w - pad);
+        f32 w = text_width(app->win->ui_fonts, str_from_cstr(usage));
+        draw_text(r, app->win->ui_fonts, str_from_cstr(usage),
+                  MAX(area.x + area.w - pad - w, area.x + pad),
+                  ui_text_base(app->win->ui_fonts, y, lh), g_theme.dim, area.x,
+                  area.x + area.w - pad);
         y -= gap;
     }
     // Over it, the project's rules file that Wye Agent follows, the person's own default rules,
@@ -5687,8 +5673,9 @@ void agent_panel_draw(App *app, RectF area) {
         if (rules[0] || own) snprintf(part, sizeof part, "Rules: %s%s", rules, mine);
         snprintf(label, sizeof label, "%s%s%s", part, part[0] && profile[0] ? " \xc2\xb7 " : "",
                  profile);
-        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
-                  ui_text_base(app->ui_fonts, y, lh), g_theme.dim, area.x, area.x + area.w - pad);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->win->ui_fonts, y, lh), g_theme.dim, area.x,
+                  area.x + area.w - pad);
         y -= gap;
     }
     // A message being edited says so over the field, as the queue does.
@@ -5696,8 +5683,9 @@ void agent_panel_draw(App *app, RectF area) {
         u32 note;
         if (editing_note(a, &note)) {
             y -= lh;
-            draw_text(r, app->ui_fonts, S("Editing \xc2\xb7 Enter resends \xc2\xb7 Esc cancels"),
-                      area.x + pad, ui_text_base(app->ui_fonts, y, lh), g_theme.accent, area.x,
+            draw_text(r, app->win->ui_fonts,
+                      S("Editing \xc2\xb7 Enter resends \xc2\xb7 Esc cancels"), area.x + pad,
+                      ui_text_base(app->win->ui_fonts, y, lh), g_theme.accent, area.x,
                       area.x + area.w - pad);
             y -= gap;
         }
@@ -5725,9 +5713,9 @@ void agent_panel_draw(App *app, RectF area) {
             char label[16];
             snprintf(label, sizeof label, "%u", i + 1);
             f32 ty = row.y + roundf((small_h - um.line_height) * 0.5f) + um.baseline;
-            draw_text(r, app->ui_fonts, str_from_cstr(label), row.x + px(app, 6), ty, g_theme.dim,
-                      row.x, row.x + px(app, 24));
-            draw_text(r, app->ui_fonts, str_sub(text, 0, len), row.x + px(app, 24), ty,
+            draw_text(r, app->win->ui_fonts, str_from_cstr(label), row.x + px(app, 6), ty,
+                      g_theme.dim, row.x, row.x + px(app, 24));
+            draw_text(r, app->win->ui_fonts, str_sub(text, 0, len), row.x + px(app, 24), ty,
                       g_theme.text, row.x, a->queue_now[i].x - px(app, 4));
             // An arrow pointing up sends it now, a cross takes it out.
             bool hot_now = rect_contains(a->queue_now[i], app->assist.mouse_x, app->assist.mouse_y);
@@ -5755,8 +5743,8 @@ void agent_panel_draw(App *app, RectF area) {
         if (total > shown) snprintf(more, sizeof more, " (%u shown)", shown);
         snprintf(label, sizeof label, "Queued: %u%s%s", total, more,
                  queue->held ? " \xc2\xb7 held, Enter sends" : "");
-        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
-                  ui_text_base(app->ui_fonts, y, lh), queue->held ? g_theme.warn : g_theme.dim,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->win->ui_fonts, y, lh), queue->held ? g_theme.warn : g_theme.dim,
                   area.x, area.x + area.w - pad);
         y -= gap;
     }
@@ -5787,8 +5775,9 @@ void agent_panel_draw(App *app, RectF area) {
         else
             snprintf(label, sizeof label, "Proposed changes in %u file%s", (u32)a->changes.len,
                      a->changes.len == 1 ? "" : "s");
-        draw_text(r, app->ui_fonts, str_from_cstr(label), area.x + pad,
-                  ui_text_base(app->ui_fonts, y, lh), g_theme.warn, area.x, area.x + area.w - pad);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), area.x + pad,
+                  ui_text_base(app->win->ui_fonts, y, lh), g_theme.warn, area.x,
+                  area.x + area.w - pad);
         y -= gap;
     }
     f32 list_top = area.y + head_h + gap;
@@ -5854,13 +5843,13 @@ void agent_panel_draw(App *app, RectF area) {
             u32 k = a->stamps_shown;
             char *label = a->stamp_text[k];
             clock_text(sent, false, label, sizeof a->stamp_text[k]);
-            f32 w = text_width(app->ui_fonts, str_from_cstr(label));
+            f32 w = text_width(app->win->ui_fonts, str_from_cstr(label));
             RectF at = {frame.x + px(app, 6), frame.y - lh, w, lh};
             if (rect_contains(a->list, mx, my) && rect_contains(at, mx, my)) {
                 full_time(sent, label, sizeof a->stamp_text[k]);
-                at.w = text_width(app->ui_fonts, str_from_cstr(label));
+                at.w = text_width(app->win->ui_fonts, str_from_cstr(label));
             }
-            draw_text(r, app->ui_fonts, str_from_cstr(label), at.x,
+            draw_text(r, app->win->ui_fonts, str_from_cstr(label), at.x,
                       at.y + roundf((lh - um.line_height) * 0.5f) + um.baseline, g_theme.dim,
                       area.x, area.x + area.w);
             a->stamps[a->stamps_shown++] = at;
@@ -5949,7 +5938,7 @@ void agent_panel_draw(App *app, RectF area) {
             if (k >= STAMPS_SHOWN) break;
             char *label = a->stamp_text[k];
             snprintf(label, sizeof a->stamp_text[k], "%.*s", STR_ARG(row->text));
-            f32 w = text_width(app->fonts, str_from_cstr(label));
+            f32 w = text_width(app->win->fonts, str_from_cstr(label));
             f32 to = area.x + area.w - pad;
             RectF at = row->kind == ROW_DAY ? (RectF){roundf(x + (to - x - w) * 0.5f), ry, w, lh}
                                             : (RectF){to - w, ry, w, lh};
@@ -5963,7 +5952,7 @@ void agent_panel_draw(App *app, RectF area) {
                 } else {
                     snprintf(label, sizeof a->stamp_text[k], "%s", full);
                 }
-                f32 wide = text_width(app->fonts, str_from_cstr(label));
+                f32 wide = text_width(app->win->fonts, str_from_cstr(label));
                 at.x = row->kind == ROW_DAY ? roundf(x + (to - x - wide) * 0.5f) : to - wide;
                 at.w = wide;
             }
@@ -6037,8 +6026,8 @@ void agent_panel_draw(App *app, RectF area) {
             // A selection that goes on past the row takes its line break too: a little more.
             bool more = hi.note > row->note || hi.offset > end;
             if (s0 <= end && s1 >= s0 && (s1 > s0 || more)) {
-                f32 xa = x + text_width(app->fonts, (Str){line, s0 - start});
-                f32 xb = x + text_width(app->fonts, (Str){line, s1 - start}) +
+                f32 xa = x + text_width(app->win->fonts, (Str){line, s0 - start});
+                f32 xb = x + text_width(app->win->fonts, (Str){line, s1 - start}) +
                          (more ? m.space_width : 0);
                 gfx_rect(r, (RectF){xa, ry, xb - xa, lh}, g_theme.selection);
             }
@@ -6046,8 +6035,8 @@ void agent_panel_draw(App *app, RectF area) {
         if (row->rich)
             rich_text(app, row, (Str){line, shown.len}, x, ry, area.x, row_right, color, style);
         else
-            draw_text_styled(r, app->fonts, str_from_cstr(line), x, ry + m.baseline, color, area.x,
-                             row_right, style);
+            draw_text_styled(r, app->win->fonts, str_from_cstr(line), x, ry + m.baseline, color,
+                             area.x, row_right, style);
         gfx_clip(r, &a->list);
     }
     // A note of the agent's under the pointer says when it began, at the right of its first
@@ -6064,12 +6053,12 @@ void agent_panel_draw(App *app, RectF area) {
             usize len = strlen(label);
             snprintf(label + len, sizeof a->stamp_text[sk] - len, " \xc2\xb7 %s", length);
         }
-        f32 w = text_width(app->fonts, str_from_cstr(label)), air = px(app, 8);
+        f32 w = text_width(app->win->fonts, str_from_cstr(label)), air = px(app, 8);
         f32 ry = a->list.y + (f32)timed * lh - (f32)floor(a->scroll);
         RectF at = {area.x + area.w - pad - w, ry, w, lh};
         gfx_rect(r, (RectF){at.x - air, ry, w + air + pad, lh}, g_theme.sidebar);
-        draw_text(r, app->fonts, str_from_cstr(label), at.x, ry + m.baseline, g_theme.dim, area.x,
-                  area.x + area.w);
+        draw_text(r, app->win->fonts, str_from_cstr(label), at.x, ry + m.baseline, g_theme.dim,
+                  area.x, area.x + area.w);
         a->stamps[a->stamps_shown++] = at;
     }
     // The Copy button of the code block under the pointer, at its top right, over its text.
@@ -6093,7 +6082,7 @@ void agent_panel_draw(App *app, RectF area) {
     scratch_end(scratch);
     gfx_clip(r, NULL);
 
-    bool typing = app->focus == FOCUS_AGENT;
+    bool typing = app->win->focus == FOCUS_AGENT;
     RectF inner = {a->box.x + px(app, 2), a->box.y + chips_h + px(app, 4), a->box.w - px(app, 4),
                    field_height(app, area) - px(app, 4)};
     // A round button stands in the message box, at the end of its first line: Send, with an
@@ -6106,9 +6095,9 @@ void agent_panel_draw(App *app, RectF area) {
     inner.w -= round_side + px(app, 10);
     a->stop_button = is_busy ? round_button : (RectF){0};
     a->send_button = is_busy ? (RectF){0} : round_button;
-    eview_update(&a->input_view, 1, m, inner, app->scale, app->now_ns);
+    eview_update(&a->input_view, 1, m, inner, app->win->scale, app->now_ns);
     a->input_view.focused = typing;
-    eview_draw(&a->input_view, r, app->fonts, app->scale, app->now_ns);
+    eview_draw(&a->input_view, r, app->win->fonts, app->win->scale, app->now_ns);
     if (is_busy) {
         RectF b = a->stop_button;
         bool hot = rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
@@ -6143,8 +6132,8 @@ void agent_panel_draw(App *app, RectF area) {
     }
     if (!buf_len(a->input_buf)) {
         gfx_clip(r, &inner);
-        draw_text(r, app->ui_fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
-                  inner.x + px(app, 10), ui_text_base(app->ui_fonts, inner.y, m.line_height),
+        draw_text(r, app->win->ui_fonts, S("Message the agent \xe2\x80\x94 Enter sends"),
+                  inner.x + px(app, 10), ui_text_base(app->win->ui_fonts, inner.y, m.line_height),
                   g_theme.dim, inner.x, inner.x + inner.w);
         gfx_clip(r, NULL);
     }
@@ -6155,8 +6144,8 @@ void agent_panel_draw(App *app, RectF area) {
         gfx_rect_styled(r, lit, color_alpha(g_theme.accent, 0.10f), px(app, UI_RADIUS_CARD),
                         MAX(2, px(app, 2)), g_theme.accent);
         Str hint = S("Drop to add to the message");
-        f32 w = text_width(app->ui_fonts, hint);
-        draw_text(r, app->ui_fonts, hint, MAX(lit.x + (lit.w - w) * 0.5f, lit.x + pad),
+        f32 w = text_width(app->win->ui_fonts, hint);
+        draw_text(r, app->win->ui_fonts, hint, MAX(lit.x + (lit.w - w) * 0.5f, lit.x + pad),
                   roundf(lit.y + lit.h * 0.4f) + um.baseline, g_theme.accent, lit.x,
                   lit.x + lit.w - pad);
     }
@@ -6188,7 +6177,7 @@ static void open_attachment(App *app, const Attachment *at) {
         app_set_status(app, "%s is not there any more", at->path);
         return;
     }
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     if (!at->first || t->kind != TAB_TEXT) return;
     // The lines as they are numbered now: the file may have changed since.
     const Rope *text = buf_text(editor_buffer(t->ed));
@@ -6261,7 +6250,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
 void agent_panel_click(App *app, const Event *ev) {
     Agent *a = app->agent;
     f32 x = ev->x, y = ev->y;
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     int tab = -1;
     for (u32 k = 0; k < a->slot_tabs.len; k++)
         if (rect_contains(a->slot_tabs.items[k], x, y)) tab = (int)(a->first_tab + k);
@@ -6567,7 +6556,7 @@ void act_agent(App *app, int what, int b) {
         // Another tab, as for the terminals; the thread shown goes on in the background.
         slot_new(app);
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
         app_set_status(app, a->changes.len ? "a new thread; the proposed changes stay to review"
                                            : "a new thread");
         break;
@@ -6628,7 +6617,7 @@ void act_agent(App *app, int what, int b) {
         Slot s = live(a);
         slot_title(&s, name, sizeof name);
         snprintf(title, sizeof title, "Delete the thread \"%s\"? Its conversation is lost.", name);
-        snprintf(g_delete_id, sizeof g_delete_id, "%s", a->meta.id);
+        snprintf(app->win->asked.thread, sizeof app->win->asked.thread, "%s", a->meta.id);
         app_ask(app, title, choices, 2, delete_answered);
         break;
     }
@@ -6731,7 +6720,7 @@ void act_agent(App *app, int what, int b) {
     case AGENT_PASTE_TEXT:
         a->paste_plain = true;
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
         app_run_action(app, "paste");
         a->paste_plain = false;
         break;
@@ -6824,7 +6813,7 @@ bool agent_paste_image(App *app, Str bytes) {
     if (added && !kept) app_set_status(app, "the picture could not be kept: it goes, unseen");
     if (added) {
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
     }
     scratch_end(scratch);
     app->dirty = true;
@@ -6884,7 +6873,7 @@ bool agent_add_file(App *app, const char *path) {
     }
     if (added) {
         app_show_side(app, SIDE_AGENT);
-        app->focus = FOCUS_AGENT;
+        app->win->focus = FOCUS_AGENT;
     }
     scratch_end(scratch);
     app->dirty = true;
@@ -7404,7 +7393,7 @@ bool agent_thread_answer(App *app, Str id, bool allow, Arena *arena, Str *error)
         *error = S("the thread asks nothing");
         return false;
     }
-    if ((u32)k == a->current && a->asking && app->picker.open) picker_close(app);
+    if ((u32)k == a->current && a->asking && app->win->picker.open) picker_close(app);
     if ((u32)k == a->current) a->asking = false;
     if (s.chosen < 0) {
         ai_agent_answer(s.thread, ai_agent_question(s.thread)->request, allow);
@@ -7504,7 +7493,7 @@ char *agent_thread_proposals(App *app, Str id, usize *cap) {
 
 void agent_focus_field(App *app) {
     app_show_side(app, SIDE_AGENT);
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     app->dirty = true;
 }
 

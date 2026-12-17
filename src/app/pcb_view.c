@@ -102,7 +102,7 @@ static Pcb *pcb_of(App *app, Tab *t) {
 }
 
 static void pcb_free(App *app, Pcb *p) {
-    gfx_texture_free(app->renderer, p->texture);
+    gfx_texture_free(app->win->renderer, p->texture);
     shared_release(p->shared);
     free(p);
 }
@@ -260,11 +260,11 @@ static void draw_done(void *arg) {
     Pcb *p = find_pcb(job->app, job->id);
     if (p) {
         p->drawing = false;
-        u32 texture = job->pixels ? gfx_texture_new(job->app->renderer, job->pixels,
+        u32 texture = job->pixels ? gfx_texture_new(job->app->win->renderer, job->pixels,
                                                     job->view.width, job->view.height)
                                   : 0;
         if (texture) {
-            gfx_texture_free(job->app->renderer, p->texture);
+            gfx_texture_free(job->app->win->renderer, p->texture);
             p->texture = texture;
             p->drawn = job->view;
             p->drawn_serial = job->serial;
@@ -314,13 +314,13 @@ static f64 fit_scale(const App *app, const Pcb *p, RectF area) {
     f64 room = px(app, 32);
     f64 w = MAX(box.x1 - box.x0, 1e-3), h = MAX(box.y1 - box.y0, 1e-3);
     f64 fit = MIN((area.w - room) / w, (area.h - room) / h);
-    return CLAMP(fit, (f64)MIN_ZOOM * MM_POINTS * app->scale,
-                 (f64)MAX_ZOOM * MM_POINTS * app->scale);
+    return CLAMP(fit, (f64)MIN_ZOOM * MM_POINTS * app->win->scale,
+                 (f64)MAX_ZOOM * MM_POINTS * app->win->scale);
 }
 
 // Pixels a millimetre of the board takes.
 static f64 scale_of(const App *app, const Tab *t, const Pcb *p, RectF area) {
-    return t->zoom > 0 ? (f64)t->zoom * MM_POINTS * app->scale : fit_scale(app, p, area);
+    return t->zoom > 0 ? (f64)t->zoom * MM_POINTS * app->win->scale : fit_scale(app, p, area);
 }
 
 static bool same_view(const PcbView *a, const PcbView *b) {
@@ -362,7 +362,7 @@ void pcb_draw(App *app, Tab *t, RectF area) {
     if (p->has_picture && p->drawn.bottom == p->bottom) {
         const PcbView *v = &p->drawn;
         f64 k = scale / v->scale;
-        gfx_image(app->renderer, p->texture,
+        gfx_image(app->win->renderer, p->texture,
                   (RectF){(f32)(ox + (v->x - cx) * scale), (f32)(oy + (v->y - cy) * scale),
                           (f32)(v->width * k), (f32)(v->height * k)});
     }
@@ -401,7 +401,7 @@ void pcb_zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y) {
     Pcb *p = pcb_of(app, t);
     if (p->state != IMAGE_READY || !p->has_bounds) return;
     RectF area = t->view.area;
-    f32 unit = MM_POINTS * app->scale;
+    f32 unit = MM_POINTS * app->win->scale;
     f32 old = (f32)scale_of(app, t, p, area) / unit;
     t->zoom = CLAMP(old * factor, MIN(MIN_ZOOM, old), MAX_ZOOM);
     // The point under (x, y) stays where it is.
@@ -438,7 +438,7 @@ void pcb_status(App *app, Tab *t, char *out, usize cap) {
         snprintf(out, cap, "nothing to draw");
         return;
     }
-    f64 zoom = scale_of(app, t, p, t->view.area) / ((f64)MM_POINTS * app->scale) * 100;
+    f64 zoom = scale_of(app, t, p, t->view.area) / ((f64)MM_POINTS * app->win->scale) * 100;
     int n = snprintf(out, cap, "%.1f x %.1f mm   %u layer%s   %s   %.0f%%",
                      p->bounds.x1 - p->bounds.x0, p->bounds.y1 - p->bounds.y0, p->layers,
                      p->layers == 1 ? "" : "s", p->bottom ? "bottom" : "top", zoom);

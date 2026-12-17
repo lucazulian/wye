@@ -60,7 +60,7 @@ typedef struct Voice {
 } Voice;
 
 static void wake_window(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static u64 now_ms(App *app) {
@@ -170,7 +170,7 @@ static bool open_mic(App *app) {
     char error[200];
     bool fell_back;
     const char *name = microphone(v);
-    if (!window_audio_open(app->window, VOICE_RATE, name, &fell_back, error, sizeof error)) {
+    if (!window_audio_open(app->win->window, VOICE_RATE, name, &fell_back, error, sizeof error)) {
         app_set_status(app, "voice: %s", error);
         return false;
     }
@@ -276,7 +276,7 @@ static bool ask_setup(App *app, Mode mode) {
 
 static void close_source(App *app) {
     Voice *v = app->voice;
-    if (v->mic) window_audio_close(app->window);
+    if (v->mic) window_audio_close(app->win->window);
     v->mic = false;
 }
 
@@ -419,7 +419,7 @@ static void listen_tick(App *app) {
     for (;;) {
         usize n = 0;
         if (v->mic) {
-            n = window_audio_read(app->window, buf, ARRAY_LEN(buf));
+            n = window_audio_read(app->win->window, buf, ARRAY_LEN(buf));
         } else {
             // The script's audio as a microphone would give it: as time passes, then silence.
             u64 due = (now_ms(app) - v->listen_start_ms) * VOICE_RATE / 1000;
@@ -461,7 +461,7 @@ static u32 before_cursor(App *app) {
 
 static void to_agent(App *app, const char *text) {
     app_show_side(app, SIDE_AGENT);
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     app_type_text(app, str_from_cstr(text));
     app_run_action(app, "agent-send");
 }
@@ -775,7 +775,7 @@ static void microphone_chosen(App *app, const PickItem *item, Str text) {
     // A recording goes on from the new device.
     v->mic_note[0] = 0;
     if (v->mic) {
-        window_audio_close(app->window);
+        window_audio_close(app->win->window);
         v->mic = open_mic(app);
         if (!v->mic) {
             cancel(app); // the status bar says why
@@ -790,20 +790,20 @@ static void microphone_chosen(App *app, const PickItem *item, Str text) {
 // The list of recording devices, the one in use marked, as a picker.
 static void choose_microphone(App *app) {
     Voice *v = app->voice;
-    u32 n = window_audio_devices(app->window, v->devices, ARRAY_LEN(v->devices));
+    u32 n = window_audio_devices(app->win->window, v->devices, ARRAY_LEN(v->devices));
     const char *current = microphone(v);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     PickItem def = {.ref = 0};
     snprintf(def.label, sizeof def.label, "System Default%s", current[0] ? "" : " (in use)");
     snprintf(def.detail, sizeof def.detail, "follows the input chosen in the system's settings");
-    array_push(&app->picker.all, def);
+    array_push(&app->win->picker.all, def);
     bool listed = !current[0];
     for (u32 i = 0; i < n; i++) {
         PickItem item = {.ref = i + 1};
         bool here = !strcmp(v->devices[i], current);
         listed |= here;
         snprintf(item.label, sizeof item.label, "%s%s", v->devices[i], here ? " (in use)" : "");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     if (!listed)
         app_set_status(app, "voice: \"%s\" is not connected; the default microphone records",
@@ -860,7 +860,7 @@ static void language_chosen(App *app, const PickItem *item, Str text) {
 static void choose_language(App *app) {
     Voice *v = app->voice;
     const char *current = language(v);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     bool listed = false;
     for (u32 i = 0; i < ARRAY_LEN(k_languages); i++) {
         bool here = !strcmp(k_languages[i].code, current);
@@ -871,13 +871,13 @@ static void choose_language(App *app) {
         snprintf(item.detail, sizeof item.detail, "%s",
                  i == 0 ? "Whisper guesses it from the first seconds of each recording"
                         : k_languages[i].code);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     if (!listed) {
         PickItem item = {.ref = ARRAY_LEN(k_languages)};
         snprintf(item.label, sizeof item.label, "%s (in use)", current);
         snprintf(item.detail, sizeof item.detail, "from the settings");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Language for voice input", language_chosen);
 }
@@ -947,10 +947,11 @@ void act_voice(App *app, int what, int b) {
         choose_language(app);
         break;
     case VOICE_MENU: {
-        f32 x = app->status_rect.x + app->status_rect.w - 300 * app->scale;
-        for (u32 i = 0; i < app->status_count; i++)
-            if (!strcmp(app->status_items[i].action, "voice-menu")) x = app->status_items[i].rect.x;
-        menus_open_voice(app, x, app->status_rect.y, v->mode != MODE_NONE, microphone(v),
+        f32 x = app->win->status_rect.x + app->win->status_rect.w - 300 * app->win->scale;
+        for (u32 i = 0; i < app->win->status_count; i++)
+            if (!strcmp(app->win->status_items[i].action, "voice-menu"))
+                x = app->win->status_items[i].rect.x;
+        menus_open_voice(app, x, app->win->status_rect.y, v->mode != MODE_NONE, microphone(v),
                          spoken_name(language(v)));
         break;
     }

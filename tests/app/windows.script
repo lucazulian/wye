@@ -1,0 +1,52 @@
+# Several windows in one process, with a language server (tests/fake_lsp.c) and a second
+# `wye` command reaching this one. Run with `make smoke-windows`; tests/app/windows.sh starts
+# it, and hands a path over while this script waits. @DIR@ is the run's folder.
+wait 300
+key cmd-p
+text one.c
+key enter
+wait 800
+expect lsp.instances 1
+# A second window on the project shares its documents and its language server.
+action new-window-on-project
+expect-match windows ^2\n1: project, one.c\n2\*: project, no tab\n$
+key cmd-p
+text one.c
+key enter
+wait 800
+expect lsp.instances 1
+# Typed in one, seen in the other at once; a problem the server finds shows in both.
+key cmd-down
+text // BAD
+wait 600
+expect-match window 1 text // BAD$
+expect dirty true
+expect window 1 dirty true
+expect-match tree.problems one.c:(error|warning)
+expect-match window 1 tree.problems one.c:(error|warning)
+action save
+expect window 1 dirty false
+# A tab moved to a window of its own keeps its document.
+key cmd-p
+text two.c
+key enter
+wait 300
+action move-tab-to-new-window
+expect-match windows ^3\n1: project, one.c\n2: project, one.c\n3\*: project, two.c\n$
+expect lsp.instances 1
+action close-window
+expect-match windows ^2\n
+# A second command hands its path to this process: a folder no window shows gets a window,
+# and a file of this project goes to a window of this project, at the line asked for.
+dump @DIR@/ready
+wait-file @DIR@/handed
+expect-match windows ^3\n1: project, one.c\n2\*: project, two.c\n3: other, 
+expect-match windows \*: project, two.c\n
+expect cursor 2:1
+# Leaving and starting again brings every window back.
+restart-all
+expect-match windows ^3\n
+expect-match windows : other, 
+expect-match windows \*: project, two.c\n
+expect-match windows : project, one.c\n
+quit

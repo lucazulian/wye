@@ -65,7 +65,7 @@ struct Predict {
 enum { ASK_NOTHING, ASK_TURN_ON, ASK_DELETE, ASK_SWEEP };
 
 static void wake_window(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static char *data_dir(Arena *arena) {
@@ -337,7 +337,8 @@ static void follow_edits(App *app, u64 now_ms) {
 // The tab that may be predicted in, with the engine's view of it.
 static Tab *predict_tab(App *app, Arena *arena, PredictDoc *doc) {
     Predict *p = app->predict;
-    if (!p->configured || app->focus != FOCUS_EDITOR || app->picker.open || app->ctx.open)
+    if (!p->configured || app->win->focus != FOCUS_EDITOR || app->win->picker.open ||
+        app->win->ctx.open)
         return NULL;
     Tab *t = app_text_tab(app);
     if (!t || t->kind != TAB_TEXT || t->view.composing[0] || editor_sel_count(t->ed) != 1)
@@ -353,20 +354,8 @@ static Tab *predict_tab(App *app, Arena *arena, PredictDoc *doc) {
 
 // --- what is shown -------------------------------------------------------------------------
 
-static Tab *g_seek;
-static bool g_alive;
-
-static void match_tab(App *app, Tab *t) {
-    UNUSED(app);
-    if (t == g_seek) g_alive = true;
-}
-
 static bool tab_alive(App *app, Tab *t) {
-    if (!t) return false;
-    g_seek = t;
-    g_alive = false;
-    app_each_tab(app, app->root_pane, match_tab);
-    return g_alive;
+    return app_tab_open(app, t, false);
 }
 
 static void drop_inlay(App *app) {
@@ -542,21 +531,22 @@ static Str without_tabs(Arena *arena, Str s, u32 tab_width) {
 
 static void draw_edge_hint(App *app, Tab *t, int side) {
     const EditorView *v = &t->view;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     char keys[32], text[96];
     menus_keys(app, "prediction-accept", keys, sizeof keys);
     snprintf(text, sizeof text, "%s  %s", side < 0 ? "Edit above" : "Edit below",
              keys[0] ? keys : "Tab");
-    f32 pad = px(app, UI_PAD), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
+    f32 pad = px(app, UI_PAD),
+        w = ceilf(text_width(app->win->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 6);
     f32 x = v->area.x + v->area.w - w - px(app, 16);
     f32 y =
         side < 0 ? v->area.y + v->sticky_h + px(app, 6) : v->area.y + v->area.h - h - px(app, 6);
     Color fill = g_theme.panel;
     fill.a = 1;
-    gfx_rect_styled(app->renderer, (RectF){x, y, w, h}, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
-                    g_theme.accent);
-    draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), x + pad,
+    gfx_rect_styled(app->win->renderer, (RectF){x, y, w, h}, fill, px(app, UI_RADIUS_CARD),
+                    ui_hair(app), g_theme.accent);
+    draw_text(app->win->renderer, app->win->ui_fonts, str_from_cstr(text), x + pad,
               y + px(app, 3) + m.baseline, g_theme.text, x, x + w);
 }
 
@@ -573,9 +563,9 @@ void predict_draw(App *app, Tab *t) {
         return;
     }
     if (p->ghost) return; // drawn by the display map, with the text
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     DisplayMap *dm = editor_display(t->ed);
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     f32 sx = (f32)floor(v->scroll_x), sy = (f32)floor(v->scroll_y);
     TextPoint from = rope_offset_to_point(rope, p->start), to = rope_offset_to_point(rope, p->end);
     u32 last_row = MIN(to.row, from.row + 40);
@@ -639,7 +629,7 @@ void predict_draw(App *app, Tab *t) {
         line->part[2] = without_tabs(scratch.arena, str_sub(shown, b, end), v->tab_width);
         if (count == BOX_LINES && end < shown.len) line->part[2] = S(" ...");
         f32 w = 0;
-        for (int k = 0; k < 3; k++) w += line->w[k] = text_width(app->fonts, line->part[k]);
+        for (int k = 0; k < 3; k++) w += line->w[k] = text_width(app->win->fonts, line->part[k]);
         width = MAX(width, w);
         at = end + 1;
     }
@@ -662,8 +652,8 @@ void predict_draw(App *app, Tab *t) {
             gfx_rect(r, (RectF){lx + lines[i].w[0], ly, lines[i].w[1], v->line_h},
                      g_theme.prediction_added);
         for (int k = 0; k < 3; k++)
-            lx = draw_text(r, app->fonts, lines[i].part[k], lx, ly + m.baseline, g_theme.text, x,
-                           x + w);
+            lx = draw_text(r, app->win->fonts, lines[i].part[k], lx, ly + m.baseline, g_theme.text,
+                           x, x + w);
     }
     scratch_end(scratch);
 }
@@ -787,7 +777,7 @@ static void ask(App *app, u32 about, const char *title, const char *yes, const c
 // Once, when the default model is more than this machine can run well.
 static void offer_sweep(App *app) {
     Predict *p = app->predict;
-    if (p->choice.offered || !p->configured || app->picker.open ||
+    if (p->choice.offered || !p->configured || app->win->picker.open ||
         strcmp(p->active.model, "zeta-2.1") != 0)
         return;
     PredictStats st;
@@ -825,7 +815,7 @@ static void model_chosen(App *app, const PickItem *item, Str text) {
 static void choose_model(App *app) {
     Predict *p = app->predict;
     ArenaMark scratch = scratch_begin(NULL);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < predict_model_count(); i++) {
         const PredictModel *m = predict_model_at(i);
         PickItem item = {.ref = i};
@@ -834,7 +824,7 @@ static void choose_model(App *app) {
                  !strcmp(m->name, p->active.model) ? " (in use)" : "", m->note);
         snprintf(item.detail, sizeof item.detail, "%s, %s%s", m->size, m->speed,
                  here ? ", downloaded" : "");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     scratch_end(scratch);
     picker_open_list(app, "Model for edit predictions", model_chosen);
@@ -937,11 +927,11 @@ void act_predict(App *app, int what, int b) {
             "Delete", "Cancel");
         break;
     case PREDICT_MENU: {
-        f32 x = app->status_rect.x + app->status_rect.w - px(app, 260);
-        for (u32 i = 0; i < app->status_count; i++)
-            if (!strcmp(app->status_items[i].action, "prediction-menu"))
-                x = app->status_items[i].rect.x;
-        menus_open_predict(app, x, app->status_rect.y, p->active.enabled);
+        f32 x = app->win->status_rect.x + app->win->status_rect.w - px(app, 260);
+        for (u32 i = 0; i < app->win->status_count; i++)
+            if (!strcmp(app->win->status_items[i].action, "prediction-menu"))
+                x = app->win->status_items[i].rect.x;
+        menus_open_predict(app, x, app->win->status_rect.y, p->active.enabled);
         break;
     }
     }

@@ -14,6 +14,7 @@
 //     --bench SECONDS    auto-scroll for SECONDS, print frame statistics, exit
 //     --bench-type       with --bench: type in the middle of the file instead of scrolling
 //     --bench-lsp        with --bench: keep language servers running
+//     --bench-windows N  with --bench: open N more windows first, print what each cost
 //     --bench-containers with --bench: the Containers tab on a generated scene of 200
 //                        containers, between the overview and zoom 1
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
@@ -23,6 +24,9 @@
 //                        exit status 0 passed, 1 failed, 2 malformed (see "application tests")
 #include "app/app.h"
 
+#include "net/control.h"
+#include "net/instance.h"
+
 #include "app/icon.h"
 #include "base/arena.h"
 #include "base/regex.h"
@@ -30,6 +34,9 @@
 #include "debug/gdb_adapter.h"
 #include "platform/os.h"
 
+#include <limits.h>
+#include <unistd.h>
+#include <sys/stat.h>
 #include <ctype.h>
 #include <errno.h>
 #include <math.h>
@@ -73,14 +80,37 @@ static const char *const k_ui_font_candidates[] = {
 #endif
 };
 
-// What the settings' font names were found as: the text's font and its fallbacks.
-static char g_text_paths[5][1024];
-static u32 g_text_count;
+// The font sets of windows that draw their text alike: the same fonts at the same sizes in
+// pixels, so windows on displays of one density share them, with their shaping caches and
+// their one glyph atlas. A window on a display of another density has another group.
+struct FontGroup {
+    char made_from[4096]; // the names of the fonts, and which parts have a set of their own
+    char sizes[768];      // their sizes in pixels, line heights and features, as set now
+    u32 users;            // windows drawing with it
+    FontSet *fonts, *ui_fonts, *area[4];
+    // What the settings' font names were found as: the text's font and its fallbacks.
+    char text_paths[5][1024];
+    u32 text_count;
+    // What other parts keep beside the sets (app_font_part), and how each is freed.
+    void *parts[FONT_PART_COUNT];
+    void (*free_part[FONT_PART_COUNT])(void *block);
+};
+
+void *app_font_part(App *app, FontPart part, usize size, void (*free_part)(void *block)) {
+    FontGroup *g = app->win->font_group;
+    ASSERT(g && part < FONT_PART_COUNT);
+    if (!g->parts[part]) {
+        g->parts[part] = calloc(1, size);
+        ASSERT(g->parts[part]);
+        g->free_part[part] = free_part;
+    }
+    return g->parts[part];
+}
 
 u32 app_font_paths(App *app, const char **out, u32 max) {
-    UNUSED(app);
+    const FontGroup *g = app->win->font_group;
     u32 n = 0;
-    for (u32 i = 0; i < g_text_count && n < max; i++) out[n++] = g_text_paths[i];
+    for (u32 i = 0; g && i < g->text_count && n < max; i++) out[n++] = g->text_paths[i];
     for (usize i = 0; i < ARRAY_LEN(k_font_candidates) && n < max; i++)
         out[n++] = k_font_candidates[i];
     return n;
@@ -118,25 +148,46 @@ bool app_ui_font_path(App *app, char *out, usize cap) {
     return found;
 }
 
-// The sets of the parts of the window that may have a font of their own.
-static FontSet **area_sets(App *app, u32 i) {
-    FontSet **sets[] = {&app->tab_fonts, &app->tree_fonts, &app->status_fonts, &app->term_fonts};
-    return i < ARRAY_LEN(sets) ? sets[i] : NULL;
+static void font_group_free(Wye *wye, FontGroup *g) {
+    for (usize i = 0; i < wye->font_groups.len; i++)
+        if (wye->font_groups.items[i] == g) {
+            array_remove(&wye->font_groups, i);
+            break;
+        }
+    // The sets other parts made from these draw into the same atlas, and go first.
+    for (u32 i = 0; i < FONT_PART_COUNT; i++) {
+        if (!g->parts[i]) continue;
+        if (g->free_part[i]) g->free_part[i](g->parts[i]);
+        free(g->parts[i]);
+    }
+    int w, h, y0, y1;
+    gfx_atlas_forget(fontset_atlas(g->fonts, &w, &h, &y0, &y1));
+    for (u32 i = 0; i < ARRAY_LEN(g->area); i++)
+        if (g->area[i] != g->ui_fonts && g->area[i] != g->fonts) fontset_free(g->area[i]);
+    if (g->ui_fonts != g->fonts) fontset_free(g->ui_fonts);
+    fontset_free(g->fonts);
+    free(g);
 }
 
-static void free_fonts(App *app) {
-    markdown_shutdown(); // its sets draw into the atlas of these
-    keycast_shutdown();
-    containers_fonts_shutdown();
-    stats_fonts_shutdown();
-    for (u32 i = 0; area_sets(app, i); i++) {
-        FontSet **fs = area_sets(app, i);
-        if (*fs != app->ui_fonts && *fs != app->fonts) fontset_free(*fs);
-        *fs = NULL;
-    }
-    if (app->ui_fonts != app->fonts) fontset_free(app->ui_fonts);
-    fontset_free(app->fonts);
-    app->fonts = app->ui_fonts = NULL;
+// The window draws with the sets of `g` from now on (NULL: with none); a group no window
+// draws with is freed.
+static void window_take_fonts(App *app, FontGroup *g) {
+    AppWindow *w = app->win;
+    FontGroup *old = w->font_group;
+    if (old == g) return;
+    if (g) g->users++;
+    w->font_group = g;
+    w->fonts = g ? g->fonts : NULL;
+    w->ui_fonts = g ? g->ui_fonts : NULL;
+    w->tab_fonts = g ? g->area[0] : NULL;
+    w->tree_fonts = g ? g->area[1] : NULL;
+    w->status_fonts = g ? g->area[2] : NULL;
+    w->term_fonts = g ? g->area[3] : NULL;
+    if (old && --old->users == 0) font_group_free(app->wye, old);
+}
+
+void app_release_fonts(App *app) {
+    window_take_fonts(app, NULL);
 }
 
 // Whether a part of the window needs a set of its own.
@@ -144,8 +195,82 @@ static bool area_own(const AreaFont *a) {
     return a->font[0] || a->size > 0;
 }
 
+// What the sizes of a group are for these settings on a display of this density.
+typedef struct FontSizes {
+    f32 size, ui_size, area[4], area_line[4];
+    const char *area_features[4];
+} FontSizes;
+
+static void font_group_resize(FontGroup *g, const Settings *s, const FontSizes *z) {
+    if (fontset_metrics(g->fonts).size != z->size) fontset_set_size(g->fonts, z->size);
+    fontset_set_line_height(g->fonts, s->line_height);
+    fontset_set_features(g->fonts, s->font_features);
+    if (g->ui_fonts != g->fonts) {
+        if (fontset_metrics(g->ui_fonts).size != z->ui_size)
+            fontset_set_size(g->ui_fonts, z->ui_size);
+        fontset_set_features(g->ui_fonts, s->ui_font_features);
+    }
+    for (u32 i = 0; i < ARRAY_LEN(g->area); i++) {
+        FontSet *fs = g->area[i];
+        if (fs == g->fonts || fs == g->ui_fonts) continue;
+        if (fontset_metrics(fs).size != z->area[i]) fontset_set_size(fs, z->area[i]);
+        fontset_set_line_height(fs, z->area_line[i]);
+        fontset_set_features(fs, z->area_features[i]);
+    }
+}
+
+static FontGroup *font_group_new(App *app, const char *made_from, bool own_ui, bool ui_found,
+                                 const char *ui_path, const FontSizes *z) {
+    const Settings *s = &app->settings;
+    const AreaFont *areas[] = {&s->tab_font, &s->tree_font, &s->status_font, &s->terminal_font};
+    bool term_own = area_own(&s->terminal_font) || s->terminal_line_height > 0;
+    FontGroup *g = calloc(1, sizeof *g);
+    ASSERT(g);
+    snprintf(g->made_from, sizeof g->made_from, "%s", made_from);
+    if (app_resolve_font(app, s->font, g->text_paths[0], sizeof g->text_paths[0])) g->text_count++;
+    for (u32 i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
+        if (app_resolve_font(app, s->font_fallbacks[i], g->text_paths[g->text_count],
+                             sizeof g->text_paths[0]))
+            g->text_count++;
+    const char *paths[ARRAY_LEN(g->text_paths) + ARRAY_LEN(k_font_candidates)];
+    u32 count = 0;
+    for (u32 i = 0; i < g->text_count; i++) paths[count++] = g->text_paths[i];
+    for (usize i = 0; i < ARRAY_LEN(k_font_candidates); i++) paths[count++] = k_font_candidates[i];
+    g->fonts = fontset_new(paths, count, z->size);
+    if (!g->fonts) {
+        free(g);
+        return NULL;
+    }
+    g->ui_fonts = g->fonts;
+    const char *ui_paths[1 + ARRAY_LEN(paths)];
+    u32 ui_count = 0;
+    if (ui_found) ui_paths[ui_count++] = ui_path;
+    for (u32 i = 0; i < count; i++) ui_paths[ui_count++] = paths[i];
+    if (own_ui) {
+        FontSet *ui = fontset_new_shared(g->fonts, ui_paths, ui_count, z->ui_size);
+        if (ui) g->ui_fonts = ui;
+    }
+    // Tabs, the file tree and the status bar follow the interface's font; terminals
+    // the text's. Each named font goes first, before the fonts of what it follows.
+    for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
+        bool text = areas[i] == &s->terminal_font;
+        g->area[i] = text ? g->fonts : g->ui_fonts;
+        if (!(text ? term_own : area_own(areas[i]))) continue;
+        char own[1024];
+        const char *list[1 + ARRAY_LEN(ui_paths)];
+        u32 n = 0;
+        if (app_resolve_font(app, areas[i]->font, own, sizeof own)) list[n++] = own;
+        for (u32 k = 0; k < (text ? count : ui_count); k++)
+            list[n++] = text ? paths[k] : ui_paths[k];
+        FontSet *fs = fontset_new_shared(g->fonts, list, n, text ? z->size : z->ui_size);
+        if (fs) g->area[i] = fs;
+    }
+    array_push(&app->wye->font_groups, g);
+    return g;
+}
+
 bool app_update_fonts(App *app) {
-    static char key[8192];
+    AppWindow *w = app->win;
     const Settings *s = &app->settings;
     const AreaFont *areas[] = {&s->tab_font, &s->tree_font, &s->status_font, &s->terminal_font};
     bool term_own = area_own(&s->terminal_font) || s->terminal_line_height > 0;
@@ -153,88 +278,64 @@ bool app_update_fonts(App *app) {
     char ui_path[1024];
     bool ui_found = app_ui_font_path(app, ui_path, sizeof ui_path);
     bool own_ui = ui_found || s->ui_font_size > 0 || s->ui_font_features[0];
-    char now[8192];
-    snprintf(now, sizeof now, "%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%s|%d%d%d%d", s->font,
+    char made_from[sizeof((FontGroup *)0)->made_from];
+    snprintf(made_from, sizeof made_from, "%s|%s|%s|%s|%s|%s|%d|%s|%s|%s|%s|%d%d%d%d", s->font,
              s->font_fallbacks[0], s->font_fallbacks[1], s->font_fallbacks[2], s->font_fallbacks[3],
              s->ui_font, own_ui, areas[0]->font, areas[1]->font, areas[2]->font, areas[3]->font,
              area_own(areas[0]), area_own(areas[1]), area_own(areas[2]), term_own);
-    f32 size = s->font_size * app->scale;
+    FontSizes z = {.size = s->font_size * w->scale};
     f32 ui_pt = s->ui_font_size > 0 ? s->ui_font_size : s->font_size;
-    f32 ui_size = ui_pt * app->scale;
-    if (!app->fonts || strcmp(now, key) != 0) {
-        snprintf(key, sizeof key, "%s", now);
-        g_text_count = 0;
-        if (app_resolve_font(app, s->font, g_text_paths[0], sizeof g_text_paths[0])) g_text_count++;
-        for (u32 i = 0; i < ARRAY_LEN(s->font_fallbacks); i++)
-            if (app_resolve_font(app, s->font_fallbacks[i], g_text_paths[g_text_count],
-                                 sizeof g_text_paths[0]))
-                g_text_count++;
-        const char *paths[ARRAY_LEN(g_text_paths) + ARRAY_LEN(k_font_candidates)];
-        u32 count = app_font_paths(app, paths, ARRAY_LEN(paths));
-        FontSet *fonts = fontset_new(paths, count, size);
-        if (!fonts) return app->fonts != NULL;
-        free_fonts(app);
-        app->fonts = app->ui_fonts = fonts;
-        const char *ui_paths[1 + ARRAY_LEN(paths)];
-        u32 ui_count = 0;
-        if (ui_found) ui_paths[ui_count++] = ui_path;
-        for (u32 i = 0; i < count; i++) ui_paths[ui_count++] = paths[i];
-        if (own_ui) {
-            FontSet *ui = fontset_new_shared(fonts, ui_paths, ui_count, ui_size);
-            if (ui) app->ui_fonts = ui;
-        }
-        // Tabs, the file tree and the status bar follow the interface's font; terminals
-        // the text's. Each named font goes first, before the fonts of what it follows.
-        for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
-            bool text = areas[i] == &s->terminal_font;
-            FontSet **out = area_sets(app, i);
-            *out = text ? app->fonts : app->ui_fonts;
-            if (!(text ? term_own : area_own(areas[i]))) continue;
-            char own[1024];
-            const char *list[1 + ARRAY_LEN(ui_paths)];
-            u32 n = 0;
-            if (app_resolve_font(app, areas[i]->font, own, sizeof own)) list[n++] = own;
-            for (u32 k = 0; k < (text ? count : ui_count); k++)
-                list[n++] = text ? paths[k] : ui_paths[k];
-            FontSet *fs = fontset_new_shared(fonts, list, n, text ? size : ui_size);
-            if (fs) *out = fs;
-        }
-    }
-    if (fontset_metrics(app->fonts).size != size) fontset_set_size(app->fonts, size);
-    fontset_set_line_height(app->fonts, s->line_height);
-    fontset_set_features(app->fonts, s->font_features);
-    if (app->ui_fonts != app->fonts) {
-        if (fontset_metrics(app->ui_fonts).size != ui_size)
-            fontset_set_size(app->ui_fonts, ui_size);
-        fontset_set_features(app->ui_fonts, s->ui_font_features);
-    }
+    z.ui_size = ui_pt * w->scale;
     for (u32 i = 0; i < ARRAY_LEN(areas); i++) {
-        FontSet *fs = *area_sets(app, i);
-        if (fs == app->fonts || fs == app->ui_fonts) continue;
         bool text = areas[i] == &s->terminal_font;
-        f32 want = (areas[i]->size > 0 ? areas[i]->size : text ? s->font_size : ui_pt) * app->scale;
-        if (fontset_metrics(fs).size != want) fontset_set_size(fs, want);
-        fontset_set_line_height(fs, text && s->terminal_line_height > 0 ? s->terminal_line_height
-                                    : text                              ? s->line_height
-                                                                        : 0);
-        fontset_set_features(fs, text ? s->font_features : s->ui_font_features);
+        z.area[i] = (areas[i]->size > 0 ? areas[i]->size : text ? s->font_size : ui_pt) * w->scale;
+        z.area_line[i] = text && s->terminal_line_height > 0 ? s->terminal_line_height
+                         : text                              ? s->line_height
+                                                             : 0;
+        z.area_features[i] = text ? s->font_features : s->ui_font_features;
     }
+    char sizes[sizeof((FontGroup *)0)->sizes];
+    snprintf(sizes, sizeof sizes, "%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%.3f|%s|%s", (double)z.size,
+             (double)z.ui_size, (double)z.area[0], (double)z.area[1], (double)z.area[2],
+             (double)z.area[3], (double)s->line_height, (double)z.area_line[3], s->font_features,
+             s->ui_font_features);
+    FontGroup *g = w->font_group;
     app->dirty = true;
+    if (g && !strcmp(g->made_from, made_from) && !strcmp(g->sizes, sizes)) return true;
+    // Another window already draws its text this way: with its sets.
+    Wye *wye = app->wye;
+    for (usize i = 0; i < wye->font_groups.len; i++) {
+        FontGroup *other = wye->font_groups.items[i];
+        if (!strcmp(other->made_from, made_from) && !strcmp(other->sizes, sizes)) {
+            window_take_fonts(app, other);
+            return true;
+        }
+    }
+    // The only window of its group changes the sets themselves, which keeps their fonts
+    // loaded. One of several leaves the others theirs.
+    if (!g || g->users > 1 || strcmp(g->made_from, made_from) != 0) {
+        FontGroup *made = font_group_new(app, made_from, own_ui, ui_found, ui_path, &z);
+        if (!made) return w->fonts != NULL;
+        window_take_fonts(app, made);
+        g = made;
+    }
+    font_group_resize(g, s, &z);
+    snprintf(g->sizes, sizeof g->sizes, "%s", sizes);
     return true;
 }
 
 static void wake_main(void *user) {
-    window_wake(user);
+    platform_wake();
 }
 
 static void sync_size(App *app) {
     f32 scale;
-    window_size(app->window, &app->fb_w, &app->fb_h, &scale);
-    if (scale != app->scale) {
-        for (u32 i = 0; i < SIDE_DOCKS && app->scale > 0; i++)
-            app->docks[i].size *= scale / app->scale;
-        app->scale = scale;
-        if (app->fonts) app_update_fonts(app);
+    window_size(app->win->window, &app->win->fb_w, &app->win->fb_h, &scale);
+    if (scale != app->win->scale) {
+        for (u32 i = 0; i < SIDE_DOCKS && app->win->scale > 0; i++)
+            app->win->docks[i].size *= scale / app->win->scale;
+        app->win->scale = scale;
+        if (app->win->fonts) app_update_fonts(app);
     }
     app->dirty = true;
 }
@@ -265,37 +366,37 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     f64 x = t->view.scroll_x, y = t->view.scroll_y;
     bool moving =
         eview_update(&t->view, dt, m, merge_layout(app, t, compare_layout(app, t, p->content)),
-                     app->scale, app->now_ns);
+                     app->win->scale, app->now_ns);
     // Scrolled by the keyboard, a search or a jump: the scroll bar shows, as for the wheel.
     if (t->view.scroll_x != x || t->view.scroll_y != y) app_scrollbar_touch(app, t);
     return moving;
 }
 
 static void draw_frame(App *app) {
-    fontset_begin_frame(app->fonts);
-    if (app->ui_fonts != app->fonts) fontset_begin_frame(app->ui_fonts);
-    for (u32 i = 0; area_sets(app, i); i++) {
-        FontSet *fs = *area_sets(app, i);
-        if (fs != app->fonts && fs != app->ui_fonts) fontset_begin_frame(fs);
-    }
-    u32 generation = fontset_atlas_generation(app->fonts);
-    gfx_begin(app->renderer, app->fb_w, app->fb_h, g_theme.background);
+    const FontGroup *g = app->win->font_group;
+    fontset_begin_frame(g->fonts);
+    if (g->ui_fonts != g->fonts) fontset_begin_frame(g->ui_fonts);
+    for (u32 i = 0; i < ARRAY_LEN(g->area); i++)
+        if (g->area[i] != g->fonts && g->area[i] != g->ui_fonts) fontset_begin_frame(g->area[i]);
+    u32 generation = fontset_atlas_generation(app->win->fonts);
+    gfx_begin(app->win->renderer, app->win->fb_w, app->win->fb_h, g_theme.background);
     hints_begin(app);
     panels_draw(app);
     hints_draw(app);
     keycast_draw(app);
     Tab *tab = app_active_tab(app);
-    if (tab && app->focus == FOCUS_EDITOR)
-        window_set_ime_rect(app->window, tab->view.cursor_x, tab->view.cursor_y, 2,
-                            fontset_metrics(app->fonts).line_height);
+    if (tab && app->win->focus == FOCUS_EDITOR)
+        window_set_ime_rect(app->win->window, tab->view.cursor_x, tab->view.cursor_y, 2,
+                            fontset_metrics(app->win->fonts).line_height);
     int aw, ah, y0, y1;
-    const u8 *atlas = fontset_atlas(app->fonts, &aw, &ah, &y0, &y1);
-    gfx_atlas_update(app->renderer, atlas, aw, ah, y0, y1);
-    fontset_atlas_clean(app->fonts);
-    gfx_end(app->renderer);
+    const u8 *atlas = fontset_atlas(app->win->fonts, &aw, &ah, &y0, &y1);
+    gfx_atlas_update(app->win->renderer, atlas, aw, ah, y0, y1);
+    fontset_atlas_clean(app->win->fonts);
+    gfx_end(app->win->renderer);
     // The atlas filled up and was reset mid-frame: glyphs queued earlier
-    // point at stale texels, so draw again.
-    if (fontset_atlas_generation(app->fonts) != generation) app->dirty = true;
+    // point at stale texels, so draw again, in every window that draws from it.
+    if (fontset_atlas_generation(app->win->fonts) != generation)
+        for (usize i = 0; i < app->wye->apps.len; i++) app->wye->apps.items[i]->dirty = true;
 }
 
 // True while the main loop waits for or reads events: the only moments a frame may be drawn
@@ -306,23 +407,26 @@ static bool g_between_frames;
 // system's resize loop (window_set_live_redraw). Animations stand still (no time passes in
 // it); the main loop draws again with them once the drag ends.
 static void live_redraw(void *user) {
-    App *app = user;
-    if (!g_between_frames || !app->fonts) return;
+    AppWindow *w = user;
+    App *app = w->app;
+    if (!g_between_frames || !w->fonts) return;
+    app_set_window(app, w);
+    window_make_current(w->window);
     int width, height;
-    window_size(app->window, &width, &height, NULL);
+    window_size(app->win->window, &width, &height, NULL);
     // SDL also asks on a timer while the pointer rests: nothing to do if nothing changed.
-    if (width == app->fb_w && height == app->fb_h && !app->dirty) return;
+    if (width == app->win->fb_w && height == app->win->fb_h && !app->dirty) return;
     sync_size(app);
     app->now_ns = os_now_ns();
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     app->dirty = false;
     panels_layout(app);
-    update_views(app, app->root_pane, 0, m);
-    if (app->dock_visible) update_views(app, app->dock, 0, m);
+    update_views(app, app->win->root_pane, 0, m);
+    if (app->win->dock_visible) update_views(app, app->win->dock, 0, m);
     tree_update(app, 0);
     draw_frame(app);
-    gfx_present_resizing(app->renderer);
-    window_swap(app->window);
+    gfx_present_resizing(app->win->renderer);
+    window_swap(app->win->window);
 }
 
 // --- input ----------------------------------------------------------------------
@@ -334,26 +438,27 @@ static void scroll_keep_axis(App *app, f32 *dx, f32 *dy) {
     f32 x = fabsf(*dx), y = fabsf(*dy);
     if (x == 0 && y == 0) return; // the system's "about to scroll"
     u64 now = app->now_ns;
-    if (now - app->scroll_ns > 28000000ull) {
-        app->scroll_axis = 0;
-        app->scroll_begun = false;
-        app->scroll_sum_x = app->scroll_sum_y = 0;
+    if (now - app->win->scroll_ns > 28000000ull) {
+        app->win->scroll_axis = 0;
+        app->win->scroll_begun = false;
+        app->win->scroll_sum_x = app->win->scroll_sum_y = 0;
     }
-    if (!app->scroll_begun) {
+    if (!app->win->scroll_begun) {
         // The first events of a gesture are a pixel or less and say little:
         // the axis is the one most of the distance so far went along, and is
         // settled once the fingers have moved enough to tell.
-        app->scroll_sum_x += x;
-        app->scroll_sum_y += y;
-        app->scroll_axis = app->scroll_sum_x > app->scroll_sum_y ? 2 : 1;
-        app->scroll_begun = app->scroll_sum_x + app->scroll_sum_y >= 8 * app->scale;
-    } else if (MAX(x, y) >= 6 * app->scale) {
-        if (app->scroll_axis == 1 && x >= y * 1.9f) app->scroll_axis = 0;
-        if (app->scroll_axis == 2 && y >= x * 1.9f) app->scroll_axis = 0;
+        app->win->scroll_sum_x += x;
+        app->win->scroll_sum_y += y;
+        app->win->scroll_axis = app->win->scroll_sum_x > app->win->scroll_sum_y ? 2 : 1;
+        app->win->scroll_begun =
+            app->win->scroll_sum_x + app->win->scroll_sum_y >= 8 * app->win->scale;
+    } else if (MAX(x, y) >= 6 * app->win->scale) {
+        if (app->win->scroll_axis == 1 && x >= y * 1.9f) app->win->scroll_axis = 0;
+        if (app->win->scroll_axis == 2 && y >= x * 1.9f) app->win->scroll_axis = 0;
     }
-    app->scroll_ns = now;
-    if (app->scroll_axis == 1) *dx = 0;
-    if (app->scroll_axis == 2) *dy = 0;
+    app->win->scroll_ns = now;
+    if (app->win->scroll_axis == 1) *dx = 0;
+    if (app->win->scroll_axis == 2) *dy = 0;
 }
 
 static void dispatch_event(App *app, const Event *ev) {
@@ -376,6 +481,10 @@ static void dispatch_event(App *app, const Event *ev) {
     case EV_RESIZE:
         sync_size(app);
         break;
+    case EV_CLOSE:
+        app_run_action(app, "close-window");
+        break;
+    case EV_FOCUS:
     case EV_REDRAW:
         app->dirty = true;
         break;
@@ -389,7 +498,7 @@ static void dispatch_event(App *app, const Event *ev) {
         if (assist_scroll(app, ev)) break;
         assist_close(app);
         menus_close(app);
-        Picker *p = &app->picker;
+        Picker *p = &app->win->picker;
         if (p->open) {
             if (ev->scroll_y != 0) picker_move(app, ev->scroll_y > 0 ? 1 : -1);
             break;
@@ -488,9 +597,11 @@ static void dispatch_event(App *app, const Event *ev) {
         // The action may have closed or replaced the tab: look it up again. A shortcut written
         // with a character that this layout types with Shift (Cmd+/ on an Italian keyboard is
         // Cmd+Shift+7) is found through that character, if the key itself is not bound.
-        app->key_down_mods = ev->mods;
+        // The window is named: the key may bring another one to the front.
+        AppWindow *pressed_in = app->win;
+        pressed_in->key_down_mods = ev->mods;
         bool pressed = app_key_press(app, ev->mods, ev->key, ev->key_char);
-        app->key_down_mods = 0;
+        pressed_in->key_down_mods = 0;
         if (pressed && (tab = app_active_tab(app)) != NULL) tab->view.composing[0] = 0;
         voice_key_dispatched(app);
         break;
@@ -499,15 +610,15 @@ static void dispatch_event(App *app, const Event *ev) {
         // Shortcuts arrive as key events; text only when no command key is held, and not the
         // text of a key a sequence of keys took (the w of "ctrl-x w").
         if (ev->mods & (MOD_SUPER | MOD_CTRL)) break;
-        if (app->chord.eat_text) {
-            app->chord.eat_text = false;
+        if (app->win->chord.eat_text) {
+            app->win->chord.eat_text = false;
             break;
         }
         if (tab) tab->view.composing[0] = 0;
         app_type_text(app, str_from_cstr(ev->text));
         break;
     case EV_TEXT_EDITING:
-        if (tab && app->focus == FOCUS_EDITOR)
+        if (tab && app->win->focus == FOCUS_EDITOR)
             snprintf(tab->view.composing, sizeof tab->view.composing, "%s", ev->text);
         app->dirty = true;
         break;
@@ -526,35 +637,35 @@ static void dispatch_event(App *app, const Event *ev) {
         Pane *pane = app_pane_at(app, ev->x, ev->y);
         if (!pane || !pane->tabs.len || ev->button != 1) break;
         app_activate(app, pane, pane->active);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         Tab *t = pane->tabs.items[pane->active];
         if (t->kind == TAB_TERMINAL) {
-            app->drag_tab = t; // following a link leaves the dock, not the tab
+            app->win->drag_tab = t; // following a link leaves the dock, not the tab
             terminal_mouse(app, t, ev);
             break;
         }
         if (t->kind == TAB_GRID) {
-            app->drag_tab = t;
+            app->win->drag_tab = t;
             grid_mouse_down(app, t, ev);
             break;
         }
         if (t->kind == TAB_CONTAINERS || t->kind == TAB_CONTAINER) {
-            app->drag_tab = t; // an action may close it, and then clears this
+            app->win->drag_tab = t; // an action may close it, and then clears this
             containers_mouse_down(app, t, ev);
             break;
         }
         if (t->kind == TAB_STATS) {
-            app->drag_tab = t; // a click may close it, and then clears this
+            app->win->drag_tab = t; // a click may close it, and then clears this
             stats_mouse_down(app, t, ev);
             break;
         }
         if (t->kind == TAB_NOTEBOOK) {
-            app->drag_tab = t;
+            app->win->drag_tab = t;
             notebook_mouse_down(app, t, ev);
             break;
         }
         if (t->kind != TAB_TEXT) {
-            app->drag_tab = t; // a click may close it, and then clears this
+            app->win->drag_tab = t; // a click may close it, and then clears this
             preview_mouse_down(app, t, ev);
             break;
         }
@@ -577,7 +688,7 @@ static void dispatch_event(App *app, const Event *ev) {
         }
         eview_mouse_down(&t->view, ev->x, ev->y, ev->clicks, (ev->mods & MOD_SHIFT) != 0,
                          (ev->mods & MOD_ALT) != 0);
-        app->drag_tab = t;
+        app->win->drag_tab = t;
         break;
     }
     case EV_MOUSE_MOVE: {
@@ -598,34 +709,34 @@ static void dispatch_event(App *app, const Event *ev) {
         if (conflict_hover(app, ev->x, ev->y)) app->dirty = true;
         if (agent_panel_drag(app, ev->x, ev->y)) app->dirty = true;
         tab_drag_move(app, ev->x, ev->y);
-        if (app->tree_press) {
+        if (app->win->tree_press) {
             // A file of the tree on its way to the agent panel.
             SideDock *under = app_dock_at(app, ev->x, ev->y);
             agent_drop_hover(app, under && under->side == SIDE_AGENT);
         }
-        if (app->drag_dock) {
-            RectF all = app->panes_rect;
+        if (app->win->drag_dock) {
+            RectF all = app->win->panes_rect;
             switch (app_panel_dock(app, PANEL_TERMINAL)) {
             case DOCK_TOP:
-                app->dock_h = ev->y - all.y;
+                app->win->dock_h = ev->y - all.y;
                 break;
             case DOCK_LEFT:
-                app->dock_h = ev->x - all.x;
+                app->win->dock_h = ev->x - all.x;
                 break;
             case DOCK_RIGHT:
-                app->dock_h = all.x + all.w - ev->x;
+                app->win->dock_h = all.x + all.w - ev->x;
                 break;
             default:
-                app->dock_h = all.y + all.h - ev->y;
+                app->win->dock_h = all.y + all.h - ev->y;
             }
             app->dirty = true;
-        } else if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL) {
-            terminal_mouse(app, app->drag_tab, ev);
+        } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_TERMINAL) {
+            terminal_mouse(app, app->win->drag_tab, ev);
             app->dirty = true;
-        } else if (app->drag_side) {
-            SideDock *d = &app->docks[app->drag_side - 1];
+        } else if (app->win->drag_side) {
+            SideDock *d = &app->win->docks[app->win->drag_side - 1];
             RectF r = d->rect;
-            switch (app->drag_side) {
+            switch (app->win->drag_side) {
             case DOCK_LEFT:
                 d->size = ev->x - r.x;
                 break;
@@ -638,46 +749,47 @@ static void dispatch_event(App *app, const Event *ev) {
             default:
                 d->size = r.y + r.h - ev->y;
             }
-            bool across = app->drag_side == DOCK_TOP || app->drag_side == DOCK_BOTTOM;
-            d->size = across ? CLAMP(d->size, 80 * app->scale, (f32)app->fb_h * 0.6f)
-                             : CLAMP(d->size, 120 * app->scale, (f32)app->fb_w * 0.6f);
+            bool across = app->win->drag_side == DOCK_TOP || app->win->drag_side == DOCK_BOTTOM;
+            d->size = across ? CLAMP(d->size, 80 * app->win->scale, (f32)app->win->fb_h * 0.6f)
+                             : CLAMP(d->size, 120 * app->win->scale, (f32)app->win->fb_w * 0.6f);
             app->dirty = true;
-        } else if (app->drag_divider) {
-            Pane *p = app->drag_divider;
+        } else if (app->win->drag_divider) {
+            Pane *p = app->win->drag_divider;
             f32 r = p->dir == UI_ROW ? (ev->x - p->rect.x) / MAX(p->rect.w, 1)
                                      : (ev->y - p->rect.y) / MAX(p->rect.h, 1);
             p->ratio = CLAMP(r, 0.1f, 0.9f);
             app->dirty = true;
-        } else if (app->drag_tab && app->drag_tab->kind == TAB_GRID) {
-            grid_mouse_drag(app, app->drag_tab, ev->x, ev->y);
+        } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_GRID) {
+            grid_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
             app->dirty = true;
-        } else if (app->drag_tab && app->drag_tab->kind == TAB_CONTAINERS) {
-            containers_mouse_drag(app, app->drag_tab, ev->x, ev->y);
-        } else if (app->drag_tab && app->drag_tab->kind == TAB_NOTEBOOK) {
-            notebook_mouse_drag(app, app->drag_tab, ev->x, ev->y);
-        } else if (app->drag_tab &&
-                   (app->drag_tab->panning || app->drag_tab->kind == TAB_MARKDOWN)) {
-            preview_mouse_drag(app->drag_tab, ev->x, ev->y);
+        } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_CONTAINERS) {
+            containers_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
+        } else if (app->win->drag_tab && app->win->drag_tab->kind == TAB_NOTEBOOK) {
+            notebook_mouse_drag(app, app->win->drag_tab, ev->x, ev->y);
+        } else if (app->win->drag_tab &&
+                   (app->win->drag_tab->panning || app->win->drag_tab->kind == TAB_MARKDOWN)) {
+            preview_mouse_drag(app->win->drag_tab, ev->x, ev->y);
             app->dirty = true;
-        } else if (app->drag_tab && compare_mouse_drag(app, app->drag_tab, ev->x, ev->y)) {
-        } else if (app->drag_tab && app->drag_tab->view.drag) {
-            eview_mouse_drag(&app->drag_tab->view, ev->x, ev->y);
+        } else if (app->win->drag_tab &&
+                   compare_mouse_drag(app, app->win->drag_tab, ev->x, ev->y)) {
+        } else if (app->win->drag_tab && app->win->drag_tab->view.drag) {
+            eview_mouse_drag(&app->win->drag_tab->view, ev->x, ev->y);
             app->dirty = true;
         }
-        window_set_cursor(app->window, panels_cursor_at(app, ev->x, ev->y));
+        window_set_cursor(app->win->window, panels_cursor_at(app, ev->x, ev->y));
         break;
     }
     case EV_MOUSE_UP:
-        if (app->drag_tab && app->drag_tab->kind == TAB_TERMINAL)
-            terminal_mouse(app, app->drag_tab, ev);
-        app->drag_dock = false;
-        if (app->drag_tab) {
-            Tab *released = app->drag_tab;
+        if (app->win->drag_tab && app->win->drag_tab->kind == TAB_TERMINAL)
+            terminal_mouse(app, app->win->drag_tab, ev);
+        app->win->drag_dock = false;
+        if (app->win->drag_tab) {
+            Tab *released = app->win->drag_tab;
             eview_mouse_up(&released->view);
             if (released->kind == TAB_TEXT) review_mouse_up(app, released);
             compare_mouse_up(app, released);
             // Last: following a link of a preview may close the tab.
-            app->drag_tab = NULL;
+            app->win->drag_tab = NULL;
             if (released->kind == TAB_GRID)
                 grid_mouse_up(app, released);
             else if (released->kind == TAB_CONTAINERS || released->kind == TAB_CONTAINER)
@@ -689,19 +801,19 @@ static void dispatch_event(App *app, const Event *ev) {
             else
                 preview_mouse_up(app, released, ev->x, ev->y);
         }
-        app->drag_tab = NULL;
-        app->drag_divider = NULL;
-        app->drag_side = 0;
+        app->win->drag_tab = NULL;
+        app->win->drag_divider = NULL;
+        app->win->drag_side = 0;
         tab_drag_drop(app, ev->x, ev->y);
         agent_drop_hover(app, false);
         agent_panel_release(app);
-        if (app->tree_press) {
-            u32 row = app->tree_press - 1;
-            app->tree_press = 0;
+        if (app->win->tree_press) {
+            u32 row = app->win->tree_press - 1;
+            app->win->tree_press = 0;
             tree_release(app, row, ev->x, ev->y, (ev->mods & MOD_ALT) != 0);
         }
         app->dirty = true;
-        window_set_cursor(app->window, panels_cursor_at(app, ev->x, ev->y));
+        window_set_cursor(app->win->window, panels_cursor_at(app, ev->x, ev->y));
         break;
     case EV_FILE_DRAG: {
         SideDock *under = app_dock_at(app, ev->x, ev->y);
@@ -719,6 +831,12 @@ static void dispatch_event(App *app, const Event *ev) {
             app_add_folder(app, ev->text);
             break;
         }
+        if (app->folder_in_new_window && ev->x < 0) { // of "Open Folder in New Window…"
+            app->folder_in_new_window = false;
+            if (!wye_open_path(app->wye, ev->text, true, 0))
+                app_set_status(app, "cannot open %s in a new window", ev->text);
+            break;
+        }
         SideDock *onto = app_dock_at(app, ev->x, ev->y);
         ArenaMark drop = scratch_begin(NULL);
         Str into;
@@ -734,7 +852,7 @@ static void dispatch_event(App *app, const Event *ev) {
             app_request_project(app, ev->text);
         } else {
             app_open_path(app, ev->text);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         }
         break;
     case EV_ACTION:
@@ -925,7 +1043,7 @@ static void script_mouse_px(App *app, EventKind kind, f32 x, f32 y, u32 button, 
 }
 
 static void script_mouse(App *app, EventKind kind, f32 x, f32 y, u32 clicks, u32 mods) {
-    script_mouse_px(app, kind, x * app->scale, y * app->scale, 1, clicks, mods);
+    script_mouse_px(app, kind, x * app->win->scale, y * app->win->scale, 1, clicks, mods);
 }
 
 // The application has nothing left to do: no frame to draw, no animation, no work on the
@@ -956,6 +1074,18 @@ static const char *app_pending(App *app, bool animating) {
     return NULL;
 }
 
+// The same of every project that is open: the first thing any of them is still doing.
+static const char *wye_pending(Wye *wye, bool *animating) {
+    const char *pending = NULL;
+    *animating = false;
+    for (usize i = 0; i < wye->apps.len; i++) {
+        App *app = wye->apps.items[i];
+        *animating |= app->animating;
+        if (!pending) pending = app_pending(app, app->animating);
+    }
+    return pending;
+}
+
 // Whether the script has to wait before its next command.
 static bool script_waits(App *app, Script *s, bool animating) {
     if (s->shot[0]) return true;
@@ -966,7 +1096,8 @@ static bool script_waits(App *app, Script *s, bool animating) {
         s->wait_file[0] = 0;
     }
     if (s->settling) {
-        const char *pending = s->settle_frames ? app_pending(app, animating) : "a first frame";
+        const char *pending =
+            s->settle_frames ? wye_pending(app->wye, &animating) : "a first frame";
         if (pending) {
             if (++s->settle_frames > SETTLE_FRAMES || os_now_ns() > s->settle_until_ns) {
                 script_failed(app, s, "the application never became idle: %s", pending);
@@ -1127,6 +1258,13 @@ static void script_expect(App *app, Script *s, const char *cmd, Str rest) {
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     Str name = first_word(&rest);
+    // "window N QUERY": the query as another window answers it.
+    Str window = S("");
+    if (str_eq(name, S("window"))) {
+        Str n = first_word(&rest);
+        window = str_fmt(a, "window %.*s ", STR_ARG(n));
+        name = first_word(&rest);
+    }
     Str query = name;
     if (query_takes_arg(name)) {
         Str arg = first_word(&rest);
@@ -1139,6 +1277,7 @@ static void script_expect(App *app, Script *s, const char *cmd, Str rest) {
             rest = str_trim(str_sub(rest, close + 2, rest.len));
         }
     }
+    query = str_concat(a, window, query);
     Str want, got, error = {0};
     if (!name.len) {
         script_error(app, s, "%s: which query?", cmd);
@@ -1262,7 +1401,7 @@ static void script_drag_target(App *app, Script *s, Str spec) {
             return;
         }
         if (!script_target(app, s, from, &x1, &y1)) return;
-        x2 = x1 + dx * app->scale, y2 = y1 + dy * app->scale;
+        x2 = x1 + dx * app->win->scale, y2 = y1 + dy * app->win->scale;
     } else {
         script_error(app, s, "drag: write \"drag TARGET to TARGET\" or \"drag TARGET by DX DY\"");
         return;
@@ -1292,8 +1431,8 @@ static void script_scroll_target(App *app, Script *s, Str spec) {
     Event ev = {.kind = EV_SCROLL,
                 .x = x,
                 .y = y,
-                .scroll_x = dx * app->scale,
-                .scroll_y = dy * app->scale,
+                .scroll_x = dx * app->win->scale,
+                .scroll_y = dy * app->win->scale,
                 .scroll_precise = true};
     handle_event(app, &ev);
 }
@@ -1348,6 +1487,12 @@ static bool script_step(App *app, Script *s) {
             snprintf(rest, sizeof rest, "%s", at + 7);
             snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", model_url, rest);
         }
+        // The folder of the test's project, which is a copy only the run knows the place of.
+        for (char *at; s->test && app->wye->opt.path && (at = strstr(buf, "@PROJECT@")) != NULL;) {
+            char rest[sizeof buf];
+            snprintf(rest, sizeof rest, "%s", at + 9);
+            snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", app->wye->opt.path, rest);
+        }
         char *cmd = buf;
         while (*cmd == ' ') cmd++;
         if (!*cmd || *cmd == '#') continue;
@@ -1356,6 +1501,31 @@ static bool script_step(App *app, Script *s) {
             *arg++ = 0;
         else
             arg = cmd + strlen(cmd);
+        // "window N": the commands that follow are for window N, as if the person had brought
+        // it to the front; "window N COMMAND" is that and the command.
+        if (!strcmp(cmd, "window")) {
+            char *end;
+            unsigned long n = strtoul(arg, &end, 10);
+            App *to;
+            AppWindow *w = end != arg ? wye_window_at(app->wye, (u32)n, &to) : NULL;
+            if (!w) {
+                script_error(app, s, "there is no window \"%s\"", arg);
+                return true;
+            }
+            wye_focus_window(app->wye, to, w);
+            app = to;
+            while (*end == ' ') end++;
+            if (!*end) {
+                if (s->test) settle(s);
+                return true;
+            }
+            cmd = end;
+            arg = strchr(cmd, ' ');
+            if (arg)
+                *arg++ = 0;
+            else
+                arg = cmd + strlen(cmd);
+        }
         Str rest = str_from_cstr(arg);
         bool settles = s->test && !s->no_settle;
         s->no_settle = false;
@@ -1435,8 +1605,10 @@ static bool script_step(App *app, Script *s) {
         } else if (!strcmp(cmd, "rclick") && starts_with_number(rest)) {
             f32 x = 0, y = 0;
             sscanf(arg, "%f %f", &x, &y);
-            Event ev = {
-                .kind = EV_MOUSE_DOWN, .x = x * app->scale, .y = y * app->scale, .button = 3};
+            Event ev = {.kind = EV_MOUSE_DOWN,
+                        .x = x * app->win->scale,
+                        .y = y * app->win->scale,
+                        .button = 3};
             handle_event(app, &ev);
             ev.kind = EV_MOUSE_UP;
             handle_event(app, &ev);
@@ -1448,10 +1620,10 @@ static bool script_step(App *app, Script *s) {
             f32 x = 0, y = 0, dy = 0, dx = 0; // sideways when a fourth number is given
             sscanf(arg, "%f %f %f %f", &x, &y, &dy, &dx);
             Event ev = {.kind = EV_SCROLL,
-                        .x = x * app->scale,
-                        .y = y * app->scale,
-                        .scroll_x = dx * app->scale,
-                        .scroll_y = dy * app->scale,
+                        .x = x * app->win->scale,
+                        .y = y * app->win->scale,
+                        .scroll_x = dx * app->win->scale,
+                        .scroll_y = dy * app->win->scale,
                         .scroll_precise = true};
             handle_event(app, &ev);
         } else if (!strcmp(cmd, "click") || !strcmp(cmd, "double-click") ||
@@ -1535,9 +1707,16 @@ static bool script_step(App *app, Script *s) {
             if (strcmp(arg, "on") != 0 && strcmp(arg, "off") != 0)
                 script_error(app, s, "window-focus: give on or off");
             else
-                app->test_window_focus = !strcmp(arg, "on") ? 1 : 2;
+                app->win->test_window_focus = !strcmp(arg, "on") ? 1 : 2;
         } else if (!strcmp(cmd, "restart")) {
             app_restart_workspace(app);
+        } else if (!strcmp(cmd, "restart-all")) {
+            // Every project ends and the windows come back from the session, as after
+            // leaving Wye: the projects there were are gone, this one included.
+            Wye *wye = app->wye;
+            wye_restart(wye);
+            app = wye->front;
+            if (!app) return false;
         } else if (!strcmp(cmd, "wait-file")) {
             if (s->test) {
                 script_error(app, s, "a test does not wait for real time: use advance or settle");
@@ -1728,10 +1907,10 @@ static bool test_header(Script *s, Options *opt, TestSetup *setup) {
 }
 
 static void save_screenshot(App *app, const char *path) {
-    u8 *pixels = malloc((usize)app->fb_w * (usize)app->fb_h * 4);
+    u8 *pixels = malloc((usize)app->win->fb_w * (usize)app->win->fb_h * 4);
     ASSERT(pixels);
-    gfx_read_pixels(app->renderer, pixels);
-    if (!window_save_bmp(path, pixels, app->fb_w, app->fb_h))
+    gfx_read_pixels(app->win->renderer, pixels);
+    if (!window_save_bmp(path, pixels, app->win->fb_w, app->win->fb_h))
         fprintf(stderr, "wye: cannot write %s\n", path);
     free(pixels);
 }
@@ -1745,7 +1924,8 @@ static int cmp_f32(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
-static void report_bench(const App *app, Samples *work, Samples *interval, f32 refresh_hz) {
+static void report_bench(const Options *opt, FontStats fs, GfxStats gs, int fb_w, int fb_h,
+                         Samples *work, Samples *interval, f32 refresh_hz) {
     if (work->len == 0) {
         printf("bench: no frames\n");
         return;
@@ -1760,15 +1940,13 @@ static void report_bench(const App *app, Samples *work, Samples *interval, f32 r
     }
     qsort(work->items, n, sizeof(f32), cmp_f32);
     qsort(interval->items, n, sizeof(f32), cmp_f32);
-    FontStats fs = fontset_stats(app->fonts);
-    GfxStats gs = gfx_stats(app->renderer);
-    printf("bench: %zu frames, display %.0f Hz, framebuffer %dx%d\n", n, (double)refresh_hz,
-           app->fb_w, app->fb_h);
+    printf("bench: %zu frames, display %.0f Hz, framebuffer %dx%d\n", n, (double)refresh_hz, fb_w,
+           fb_h);
     printf("  frame time  mean %.3f ms  p50 %.3f  p99 %.3f  max %.3f\n", sum / (f64)n,
            (double)work->items[n / 2], (double)work->items[n * 99 / 100],
            (double)work->items[n - 1]);
     printf("  frames over %.0f ms budget: %u\n", (double)FRAME_BUDGET_MS, over_budget);
-    if (!app->opt.no_vsync) {
+    if (!opt->no_vsync) {
         // Swap timing jitters by a few ms, so single intervals say little.
         // Compare frames presented with the refreshes that went by instead.
         f64 refreshes = isum / 1000.0 * (f64)refresh_hz;
@@ -1829,10 +2007,18 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->bench_type = true;
         else if (!strcmp(a, "--bench-containers"))
             opt->bench_containers = true;
+        else if (!strcmp(a, "--bench-windows") && has_value) {
+            int count = atoi(argv[++i]);
+            opt->bench_windows = (u32)CLAMP(count, 0, 32);
+        } else if (!strcmp(a, "--new-window"))
+            opt->new_window = true;
+        else if (!strcmp(a, "--new-process"))
+            opt->new_process = true;
         else if (a[0] == '-' && a[1] == '-') {
             fprintf(stderr,
                     "usage: wye [--size PT] [--wrap] [--line N] [--no-session] [--demo-peer]\n"
-                    "           [--continuous] [--no-vsync] [--bench SECONDS] [--screenshot PATH]\n"
+                    "           [--continuous] [--no-vsync] [--bench SECONDS] [--bench-windows N]\n"
+                    "           [--screenshot PATH] [--new-window] [--new-process]\n"
                     "           [--script FILE] [--test FILE] [--host SOCKET] [--join SOCKET] "
                     "[--no-lsp]\n"
                     "           [--diff OLD NEW] [file or folder]\n");
@@ -1844,6 +2030,643 @@ static bool parse_args(int argc, char **argv, Options *opt) {
     // The project of a comparison is that of its new file, unless a folder is given.
     if (opt->diff_new && !opt->path) opt->path = opt->diff_new;
     return true;
+}
+
+// --- windows and projects ----------------------------------------------------------
+
+// The only one: main() fills it, and everything else reaches it through App.wye.
+static Wye g_wye;
+
+static AppWindow *window_of(Wye *wye, Window *native, App **app_out) {
+    for (usize i = 0; i < wye->apps.len; i++) {
+        App *app = wye->apps.items[i];
+        for (usize k = 0; k < app->windows.len; k++)
+            if (app->windows.items[k]->window == native) {
+                *app_out = app;
+                return app->windows.items[k];
+            }
+    }
+    return NULL;
+}
+
+// Lays the window out and queues its frame, without showing it.
+static bool layout_and_draw(App *app, f64 dt) {
+    AppWindow *w = app->win;
+    window_make_current(w->window);
+    FontMetrics m = fontset_metrics(w->fonts);
+    panels_layout(app);
+    bool animating = update_views(app, w->root_pane, dt, m);
+    // The dock's views glide too, and need the frames that takes.
+    if (w->dock_visible) animating |= update_views(app, w->dock, dt, m);
+    animating |= tree_update(app, dt);
+    u64 draw_from = os_thread_cpu_ns();
+    draw_frame(app);
+    app->usage.draw_cpu_ns += os_thread_cpu_ns() - draw_from;
+    app->laid_out = w;
+    return animating;
+}
+
+// One frame of App.win, drawn and shown, with the GPU's share waited for.
+static void bench_frame(App *app) {
+    layout_and_draw(app, 0);
+    gfx_finish(app->win->renderer);
+    gfx_present(app->win->renderer);
+    window_swap(app->win->window);
+}
+
+// What a window costs beside what the process cost: the first window stands for a second
+// Wye, which would pay for all of it again, and each further one is a window on the same
+// project. Times end at a first frame shown.
+static void bench_windows(App *app, u32 count, u64 process_start_ns) {
+    AppWindow *first = app->win;
+    bench_frame(app);
+    OsUsage base = {0};
+    os_process_usage(&base);
+    printf("windows: first window %.1f ms after the start, %.1f MB\n",
+           (f64)(os_now_ns() - process_start_ns) / 1e6, (f64)base.memory / (f64)MB(1));
+    f64 total_ms = 0;
+    u32 opened = 0;
+    for (u32 i = 0; i < count; i++) {
+        u64 from = os_now_ns();
+        if (!wye_open_beside(app)) break;
+        bench_frame(app);
+        total_ms += (f64)(os_now_ns() - from) / 1e6;
+        opened++;
+    }
+    OsUsage after = base;
+    os_process_usage(&after);
+    if (opened)
+        printf("  %u more on the same project: %.1f ms and %.1f MB each\n", opened,
+               total_ms / opened,
+               ((f64)after.memory - (f64)base.memory) / (f64)MB(1) / (f64)opened);
+    wye_focus_window(app->wye, app, first);
+}
+
+void app_set_window(App *app, AppWindow *w) {
+    if (app->win == w && (app->laid_out == w || !app->laid_out)) return;
+    app->win = w;
+    // The project's panels keep the geometry of the window drawn last; this one's is needed
+    // before anything is done in it.
+    if (w->fonts && w->root_pane && app->laid_out && app->laid_out != w) layout_and_draw(app, 0);
+    app->dirty = true;
+}
+
+AppWindow *app_open_window(App *app, int width, int height, int x, int y) {
+    Window *native = window_open((WindowOptions){.title = "Wye",
+                                                 .width = width,
+                                                 .height = height,
+                                                 .x = x,
+                                                 .y = y,
+                                                 .hidden = app->opt.hidden,
+                                                 .vsync = !app->opt.no_vsync});
+    if (!native) return NULL;
+    if (!app->opt.hidden) {
+        enum { ICON = 256 };
+        u8 *icon = malloc(ICON * ICON * 4);
+        icon_render(icon, ICON);
+        window_set_icon(native, icon, ICON, ICON);
+        free(icon);
+    }
+    Renderer *renderer = gfx_new(window_surface(native));
+    if (!renderer) {
+        window_close(native);
+        return NULL;
+    }
+    AppWindow *w = calloc(1, sizeof *w);
+    ASSERT(w);
+    w->app = app;
+    w->window = native;
+    w->renderer = renderer;
+    // Beside the project's other windows; the first is given its folder once that is known
+    // (wye_app_rooted).
+    WindowSet *set = app->wye->set;
+    w->id = app->windows.len ? winset_open_beside(set, app->windows.items[0]->id)
+                             : winset_open(set, S(""));
+    array_push(&app->windows, w);
+    bool first = app->windows.len == 1;
+    app->win = w;
+    sync_size(app);
+    window_set_live_redraw(native, live_redraw, w);
+    // The first window of a project is filled by app_init_workspace, which also knows the
+    // settings the fonts come from.
+    if (!first) {
+        app_window_init(app);
+        app_update_fonts(app);
+    }
+    return w;
+}
+
+static void window_destroy(App *app, AppWindow *w) {
+    app->win = w;
+    app->wye->menus_stale = true;
+    winset_close(app->wye->set, w->id);
+    app_release_fonts(app);
+    window_set_live_redraw(w->window, NULL, NULL);
+    window_make_current(w->window);
+    gfx_free(w->renderer);
+    window_close(w->window);
+    free(w);
+}
+
+void app_close_window(App *app, AppWindow *w) {
+    ASSERT(app->windows.len > 1);
+    AppWindow *was = app->win;
+    app->win = w;
+    zen_leave(app);
+    menus_close(app);
+    assist_close(app);
+    app_window_free_tabs(app);
+    app_window_free(app);
+    for (usize i = 0; i < app->windows.len; i++)
+        if (app->windows.items[i] == w) {
+            array_remove(&app->windows, i);
+            break;
+        }
+    window_destroy(app, w);
+    app->laid_out = NULL;
+    app->win = was != w ? was : app->windows.items[app->windows.len - 1];
+    app->dirty = true;
+}
+
+static AppWindow *window_by_id(Wye *wye, u32 id, App **app_out) {
+    for (usize i = 0; id && i < wye->apps.len; i++) {
+        App *app = wye->apps.items[i];
+        for (usize k = 0; k < app->windows.len; k++)
+            if (app->windows.items[k]->id == id) {
+                *app_out = app;
+                return app->windows.items[k];
+            }
+    }
+    return NULL;
+}
+
+AppWindow *wye_window_at(Wye *wye, u32 n, App **app) {
+    return n ? window_by_id(wye, winset_at(wye->set, n - 1), app) : NULL;
+}
+
+AppWindow *wye_window_after(Wye *wye, AppWindow *w, App **app) {
+    return window_by_id(wye, winset_cycle(wye->set, w->id, 1), app);
+}
+
+void wye_app_rooted(App *app) {
+    WindowSet *set = app->wye->set;
+    u32 first = app->windows.items[0]->id;
+    winset_move(set, first, app->no_project ? S("") : str_from_cstr(app->root));
+    for (usize i = 1; i < app->windows.len; i++) winset_join(set, app->windows.items[i]->id, first);
+    winset_set_project_user(set, winset_project(set, first), app);
+}
+
+void wye_focus_window(Wye *wye, App *app, AppWindow *w) {
+    app_set_window(app, w);
+    winset_use(wye->set, w->id);
+    wye->front = app;
+    wye->menus_stale = true;
+    window_raise(w->window);
+    app->dirty = true;
+}
+
+App *wye_open_app(Wye *wye, const char *path, bool empty, int width, int height) {
+    App *app = calloc(1, sizeof *app);
+    ASSERT(app);
+    app->wye = wye;
+    app->start_empty = empty;
+    app->opt = wye->opt;
+    if (wye->apps.len) {
+        // What the command line asked for belonged to the first project.
+        Options *o = &app->opt;
+        o->path = o->screenshot = o->script = o->host = o->join = NULL;
+        o->diff_old = o->diff_new = NULL;
+        o->bench_seconds = 0;
+        o->start_line = 0;
+        o->demo_peer = o->continuous = o->bench_type = o->bench_lsp = o->bench_containers = false;
+    }
+    app->pool = wye->pool;
+    app->now_ns = wye->front ? wye->front->now_ns : os_now_ns();
+    if (!app_open_window(app, width, height, 0, 0)) {
+        array_free(&app->windows);
+        free(app);
+        return NULL;
+    }
+    array_push(&wye->apps, app);
+    app_init_workspace(app, path);
+    wye_app_rooted(app);
+    if (!app_update_fonts(app)) {
+        fprintf(stderr, "wye: no usable font found; set \"font\" in settings.json\n");
+        wye_close_app(wye, app);
+        return NULL;
+    }
+    wye->front = app;
+    return app;
+}
+
+static void new_window_size(Wye *wye, int *width, int *height);
+
+void app_drop_other_windows(App *app) {
+    AppWindow *keep = app->win;
+    for (usize i = app->windows.len; i-- > 0;) {
+        AppWindow *w = app->windows.items[i];
+        if (w == keep) continue;
+        array_remove(&app->windows, i);
+        window_destroy(app, w);
+    }
+    app->win = keep;
+    app->laid_out = NULL;
+}
+
+static Str windows_file(Arena *arena) {
+    return str_fmt(arena, "%.*s/sessions/windows.json", STR_ARG(config_dir(arena)));
+}
+
+void wye_save_windows(Wye *wye) {
+    if (wye->opt.no_session || wye->closing_all) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    SessionWindow list[WINDOWS_SESSION_MAX];
+    u32 count = 0;
+    u32 front = winset_front(wye->set);
+    App *app;
+    AppWindow *w;
+    for (u32 n = 1; count < WINDOWS_SESSION_MAX && (w = wye_window_at(wye, n, &app)) != NULL; n++) {
+        SessionWindow *s = &list[count++];
+        *s = (SessionWindow){.front = w->id == front, .has_place = true};
+        s->root = app->no_project ? S("") : str_dup(scratch.arena, str_from_cstr(app->root));
+        window_frame(w->window, &s->x, &s->y, &s->w, &s->h, &s->display);
+    }
+    Str text = windows_session_encode(scratch.arena, list, count);
+    Str dir = config_dir(scratch.arena);
+    mkdir(str_cstr(scratch.arena, dir), 0755);
+    mkdir(str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/sessions", STR_ARG(dir))), 0755);
+    os_write_file(str_cstr(scratch.arena, windows_file(scratch.arena)), text);
+    scratch_end(scratch);
+}
+
+bool wye_restore_windows(Wye *wye) {
+    if (wye->opt.no_session) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    // The settings say which windows come back, and no project is open yet to ask.
+    Settings *settings = arena_alloc(scratch.arena, Settings);
+    settings_default(settings);
+    Str json, error = {0};
+    char *file = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/settings.json",
+                                                 STR_ARG(config_dir(scratch.arena))));
+    if (os_read_file(scratch.arena, file, &json))
+        settings_load(settings, json, scratch.arena, &error);
+    SessionWindow *list = NULL;
+    u32 count = 0;
+    if (settings->restore_session &&
+        os_read_file(scratch.arena, str_cstr(scratch.arena, windows_file(scratch.arena)), &json))
+        windows_session_decode(scratch.arena, json, &list, &count);
+    count = windows_session_restore(list, count, settings->windows.restore);
+    App *front = NULL;
+    for (u32 i = 0; i < count; i++) {
+        const SessionWindow *s = &list[i];
+        char *root = s->root.len ? str_cstr(scratch.arena, s->root) : NULL;
+        if (root && !os_file_info(root).is_dir) continue; // the folder is gone
+        // A project brings back its own windows (its session lists them): the first of them
+        // named here opens it, the others are there already.
+        App *app =
+            root ? winset_project_user(wye->set, winset_find_project(wye->set, s->root)) : NULL;
+        if (!app) {
+            bool placed = !wye->opt.hidden && s->has_place && s->w > 0 &&
+                          window_frame_on_screen(s->x, s->y, s->w, s->h);
+            int width = !s->w ? 1200 : s->w, height = !s->h ? 800 : s->h;
+            app = wye_open_app(wye, root, !root, width, height);
+            if (app && placed) window_place(app->win->window, s->x, s->y, s->w, s->h);
+        }
+        if (app && (s->front || !front)) front = app;
+    }
+    if (front) wye_focus_window(wye, front, front->win);
+    scratch_end(scratch);
+    return wye->apps.len > 0;
+}
+
+void wye_restart(Wye *wye) {
+    int width, height;
+    new_window_size(wye, &width, &height);
+    u64 now = wye->front ? wye->front->now_ns : 0; // a test's clock goes on from where it was
+    for (usize i = 0; i < wye->apps.len; i++) app_save_session(wye->apps.items[i]);
+    wye->closing_all = true;
+    while (wye->apps.len) wye_close_app(wye, array_last(&wye->apps));
+    wye->closing_all = false;
+    if (!wye_restore_windows(wye)) wye_open_app(wye, wye->opt.path, false, width, height);
+    for (usize i = 0; now && i < wye->apps.len; i++) wye->apps.items[i]->now_ns = now;
+}
+
+AppWindow *wye_open_beside(App *app) {
+    int x, y, width, height;
+    window_frame(app->win->window, &x, &y, &width, &height, NULL);
+    AppWindow *w = app_open_window(app, width, height, 0, 0);
+    if (!w) return NULL;
+    wye_focus_window(app->wye, app, w);
+    return w;
+}
+
+// The size a new window takes: that of the one in front.
+static void new_window_size(Wye *wye, int *width, int *height) {
+    *width = 1200, *height = 800;
+    int x, y;
+    if (wye->front) window_frame(wye->front->win->window, &x, &y, width, height, NULL);
+}
+
+static void open_file_at(App *app, const char *file, u32 line) {
+    Tab *t = app_open_path(app, file);
+    if (!t) return;
+    if (line > 1 && t->od->load) t->load_line = line;
+    if (line > 1) editor_set_cursor(t->ed, rope_line_start(buf_text(t->od->doc->buf), line - 1));
+    app->win->focus = FOCUS_EDITOR;
+}
+
+App *wye_open_path(Wye *wye, const char *path, bool new_window, u32 line) {
+    char resolved[PATH_MAX];
+    // A file that is not there yet is one to make: its name is kept as written.
+    if (!realpath(path, resolved)) snprintf(resolved, sizeof resolved, "%s", path);
+    bool is_dir = os_file_info(resolved).is_dir;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str where = str_from_cstr(resolved);
+    Route r = winset_route(wye->set, scratch.arena, where, is_dir, new_window);
+    // "open_in": "new" keeps what is open where it is and gives the rest a window each.
+    bool always_new = wye->front && wye->front->settings.windows.open_in == WINDOWS_OPEN_NEW;
+    if (always_new && !new_window && r.kind != ROUTE_RAISE &&
+        !(r.kind == ROUTE_FILE && r.root.len && windows_path_inside(r.root, r.file)))
+        r = winset_route(wye->set, scratch.arena, where, is_dir, true);
+    const char *file = r.file.len ? str_cstr(scratch.arena, r.file) : NULL;
+    App *app = NULL;
+    AppWindow *w = r.window ? window_by_id(wye, r.window, &app) : NULL;
+    int width, height;
+    new_window_size(wye, &width, &height);
+    if (w && r.kind == ROUTE_FOLDER && app->windows.len == 1) {
+        wye_focus_window(wye, app, w);
+        app_request_project(app, str_cstr(scratch.arena, r.root));
+    } else if (w && r.kind != ROUTE_FOLDER) {
+        wye_focus_window(wye, app, w);
+        if (file) open_file_at(app, file, line);
+    } else {
+        // A new window: on the project that holds the file when one is open, else a project
+        // of its own, found from the path as at the start.
+        u32 project = r.root.len ? winset_find_project(wye->set, r.root) : 0;
+        app = project ? winset_project_user(wye->set, project) : NULL;
+        if (app) {
+            if (!wye_open_beside(app)) app = NULL;
+        } else {
+            app = wye_open_app(wye, resolved, false, width, height);
+            file = NULL; // opened with its project
+            if (app && line > 1 && !is_dir) open_file_at(app, resolved, line);
+        }
+        if (app && file) open_file_at(app, file, line);
+    }
+    if (app) app->dirty = true;
+    scratch_end(scratch);
+    return app;
+}
+
+void wye_close_app(Wye *wye, App *app) {
+    app_shutdown_workspace(app);
+    telemetry_shutdown(app);
+    files_shutdown(app);
+    // A job started for this project may still be running, or its answer waiting for this
+    // thread: both name the project, so they are let through before it is freed. What they
+    // find is a project shut down, as after a switch to another folder.
+    for (int i = 0; i < 8 && !pool_idle(wye->pool); i++) {
+        pool_wait_idle(wye->pool);
+        pool_run_main(wye->pool);
+    }
+    for (usize i = 0; i < app->windows.len; i++) window_destroy(app, app->windows.items[i]);
+    array_free(&app->windows);
+    for (usize i = 0; i < wye->apps.len; i++)
+        if (wye->apps.items[i] == app) {
+            array_remove(&wye->apps, i);
+            break;
+        }
+    if (wye->front == app) wye->front = wye->apps.len ? array_last(&wye->apps) : NULL;
+    if (wye->menus_for == app) wye->menus_for = NULL;
+    free(app);
+}
+
+// The windows and projects asked to close during this turn of the loop are closed here,
+// once nothing of them is on the stack.
+static void close_wanted(Wye *wye) {
+    for (usize i = 0; i < wye->apps.len;) {
+        App *app = wye->apps.items[i];
+        for (usize k = 0; k < app->windows.len && !app->closing;) {
+            AppWindow *w = app->windows.items[k];
+            if (!w->closing) {
+                k++;
+            } else if (app->windows.len == 1) {
+                app->closing = true;
+            } else {
+                app_close_window(app, w);
+            }
+        }
+        if (!app->closing) {
+            i++;
+            continue;
+        }
+        // Whether the process goes with its last window is the last project's to say.
+        u8 quits = app->settings.windows.quit_when_last_window_closes;
+        bool hidden = app->opt.hidden;
+        bool ends = wye->apps.len == 1 &&
+                    (hidden || quits == WINDOWS_QUIT_YES ||
+                     (quits == WINDOWS_QUIT_AUTO && !platform_stays_without_windows()));
+        // The process ends with its last window: that window is what the next start brings
+        // back. One closed while others stay, or while Wye stays without any, is gone.
+        if (ends) wye_save_windows(wye), wye->closing_all = true;
+        wye_close_app(wye, app);
+        if (ends) wye->quit = true;
+        if (!ends) wye_save_windows(wye);
+    }
+}
+
+// What the menu bar can still do when no window is open (macOS, where the application
+// stays in the Dock): a window, a folder, or the end.
+static void windowless_action(Wye *wye, const char *action) {
+    if (!strcmp(action, "quit")) {
+        wye->quit = true;
+        return;
+    }
+    const char *project = !strncmp(action, "open-project:", 13) ? action + 13 : NULL;
+    bool known = project || !strcmp(action, "new-window") || !strcmp(action, "open-folder") ||
+                 !strcmp(action, "open-file") || !strcmp(action, "open-recent");
+    if (!known) return;
+    App *app = wye_open_app(wye, project, !project, 1200, 800);
+    // The dialogs and the list of recent folders are a window's: the new one's.
+    if (app && !project && strcmp(action, "new-window") != 0) app_run_action(app, action);
+}
+
+// An event goes to the window it is for; one for no window to the project in front.
+static AppWindow *ev_window_of(App *app, Window *native) {
+    for (usize i = 0; i < app->windows.len; i++)
+        if (app->windows.items[i]->window == native) return app->windows.items[i];
+    return NULL;
+}
+
+static void route_event(Wye *wye, const Event *ev, bool test) {
+    if (!wye->apps.len) {
+        if (ev->kind == EV_QUIT) wye->quit = true;
+        if (ev->kind == EV_ACTION) windowless_action(wye, ev->text);
+        if (ev->kind == EV_FILE_DROP && !ev->window) wye_open_path(wye, ev->text, false, 0);
+        return;
+    }
+    if (ev->kind == EV_APPEARANCE) {
+        for (usize i = 0; i < wye->apps.len; i++) handle_event(wye->apps.items[i], ev);
+        return;
+    }
+    App *app = wye->front;
+    // The window the project was handling, which it goes back to after an event that is
+    // another window's own business (resized, uncovered, the pointer over it).
+    AppWindow *back = NULL;
+    if (ev->window) {
+        AppWindow *w = window_of(wye, ev->window, &app);
+        if (!w) return; // closed since the event was queued
+        // A hidden window is a script's: which one has the keys is what the script says, not
+        // what the system reports of windows nobody sees.
+        if (ev->kind == EV_FOCUS && wye->opt.hidden) return;
+        bool takes = ev->kind == EV_FOCUS || ev->kind == EV_KEY_DOWN || ev->kind == EV_MOUSE_DOWN;
+        if (!takes && app->win != w) back = app->win;
+        app_set_window(app, w);
+        // The keys, and what the menu bar does, follow the window that has the keyboard.
+        if (takes) {
+            if (winset_front(wye->set) != w->id) wye->menus_stale = true;
+            wye->front = app;
+            winset_use(wye->set, w->id);
+        }
+    }
+    if (!app) return;
+    if (!test) app->now_ns = os_now_ns();
+    // Something opened from outside (the Finder, `open -a Wye`) belongs to no window yet: it
+    // goes where the windows there are say.
+    if (ev->kind == EV_FILE_DROP && !ev->window) {
+        wye_open_path(wye, ev->text, false, 0);
+        return;
+    }
+    // A click with a modifier held is told to what it chooses (Cmd+click in a list), as a key
+    // press is.
+    AppWindow *clicked = ev->kind == EV_MOUSE_DOWN || ev->kind == EV_MOUSE_UP ? app->win : NULL;
+    if (clicked) clicked->key_down_mods = ev->mods;
+    handle_event(app, ev);
+    if (clicked) clicked->key_down_mods = 0;
+    // Windows are closed at the end of the turn, so `back` is still one of the project's.
+    if (back && app->win == ev_window_of(app, ev->window)) app_set_window(app, back);
+}
+
+// How long the loop may sleep when nothing is asked of it: until the first thing any
+// project is waiting for.
+static int idle_wait_ms(Wye *wye) {
+    u32 ms = 265;
+    for (usize i = 0; i < wye->apps.len; i++) {
+        App *app = wye->apps.items[i];
+        u32 idle_ms = app_scrollbar_wait_ms(app, app->peer.buf ? 100 : 265);
+        idle_ms = autosave_wait_ms(app, idle_ms);
+        idle_ms = predict_wait_ms(app, idle_ms);
+        idle_ms = voice_wait_ms(app, idle_ms);
+        idle_ms = agent_wait_ms(app, idle_ms);
+        idle_ms = control_wait_ms(app, idle_ms);
+        idle_ms = containers_wait_ms(app, idle_ms);
+        idle_ms = device_wait_ms(app, idle_ms);
+        ms = MIN(ms, idle_ms);
+    }
+    return (int)ms;
+}
+
+// --- one instance ---------------------------------------------------------------------------
+
+// The settings before any project is open: what "windows" says of the process.
+static WindowsSettings windows_settings(Arena *arena) {
+    Settings *settings = arena_alloc(arena, Settings);
+    settings_default(settings);
+    Str json, error = {0};
+    char *file = str_cstr(arena, str_fmt(arena, "%.*s/settings.json", STR_ARG(config_dir(arena))));
+    if (os_read_file(arena, file, &json)) settings_load(settings, json, arena, &error);
+    return settings->windows;
+}
+
+// A run that is somebody's own: scripted, measured, or one side of a shared buffer. It is not
+// handed to the Wye that is running.
+static bool run_is_its_own(const Options *opt) {
+    return opt->new_process || opt->script || opt->screenshot || opt->bench_seconds > 0 ||
+           opt->host || opt->join || opt->diff_old || opt->demo_peer;
+}
+
+// Hands what the command line asked for to the Wye that is running with this configuration.
+// True when it took it: this process has nothing left to do.
+static bool instance_hand_over(const Options *opt) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    bool taken = false;
+    Str path = instance_socket_path(a, config_dir(a), false);
+    char cwd[PATH_MAX];
+    if (path.len && os_file_info(str_cstr(a, path)).exists && getcwd(cwd, sizeof cwd)) {
+        InstanceRequest request = {
+            .cwd = str_from_cstr(cwd), .new_window = opt->new_window, .line = opt->start_line};
+        // `wye` alone in a folder opens that folder; from the Dock or a launcher, where the
+        // working folder is "/", it asks for nothing but the window in front.
+        Str one = opt->path ? str_from_cstr(opt->path) : S(".");
+        if (opt->path || strcmp(cwd, "/") != 0) request.paths = &one, request.path_count = 1;
+        Str result, error = S("");
+        int code = 0;
+        taken = control_call(str_cstr(a, path), S("open"), instance_encode(a, &request), 5000, a,
+                             &result, &error, &code);
+        // An answer that is an error is still an answer: the path was not one to open.
+        if (!taken && code != -1) {
+            fprintf(stderr, "wye: %.*s\n", STR_ARG(error));
+            taken = true;
+        }
+    }
+    scratch_end(scratch);
+    return taken;
+}
+
+static void instance_listen(Wye *wye) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    Str path = instance_socket_path(a, config_dir(a), true);
+    Str error = S("");
+    // A socket nobody answers at is one a Wye that crashed left: control_listen takes it over.
+    if (path.len) wye->instance = control_listen(str_cstr(a, path), wake_main, NULL, &error, a);
+    scratch_end(scratch);
+}
+
+// What other `wye` commands asked for since the last turn.
+static void instance_tick(Wye *wye) {
+    if (!wye->instance) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    ControlRequest *requests = NULL;
+    u32 count = control_poll(wye->instance, a, &requests);
+    for (u32 i = 0; i < count; i++) {
+        const ControlRequest *r = &requests[i];
+        InstanceRequest request;
+        Str error = S("");
+        if (!str_eq(r->method, S("open"))) {
+            control_fail(wye->instance, r->client, r->id, CONTROL_NO_METHOD, S("no such method"));
+            continue;
+        }
+        if (!instance_from_json(a, r->params, &request, &error)) {
+            control_fail(wye->instance, r->client, r->id, CONTROL_INVALID_PARAMS, error);
+            continue;
+        }
+        App *shown = NULL;
+        for (u32 k = 0; k < request.path_count; k++) {
+            // The line is the first file's; each further path gets no window of its own
+            // unless asked: a folder and a file in it end in one window.
+            App *app = wye_open_path(wye, str_cstr(a, request.paths[k]), request.new_window,
+                                     k == 0 ? request.line : 0);
+            if (app) shown = app;
+        }
+        if (!request.path_count && (request.new_window || !wye->apps.len)) {
+            int width, height;
+            new_window_size(wye, &width, &height);
+            shown = wye_open_app(wye, NULL, true, width, height);
+        } else if (!request.path_count && wye->front) {
+            shown = wye->front;
+            wye_focus_window(wye, shown, shown->win);
+        }
+        if (shown)
+            control_reply(wye->instance, r->client, r->id, S("{}"));
+        else
+            control_fail(wye->instance, r->client, r->id, CONTROL_FAILED, S("cannot open that"));
+    }
+    // Written now: the client waits for its answer and leaves.
+    if (count) control_poll(wye->instance, a, &requests);
+    scratch_end(scratch);
 }
 
 int main(int argc, char **argv) {
@@ -1867,75 +2690,75 @@ int main(int argc, char **argv) {
         printf("wye %s\n", version);
         return 0;
     }
+    u64 process_start_ns = os_now_ns();
     // Before anything is parsed, so the panel's "Memory by part" counts every syntax tree.
     syntax_count_memory();
-    static App app; // large, and zero-initialised
-    if (!parse_args(argc, argv, &app.opt)) return 2;
+    Wye *wye = &g_wye;
+    Options *opt = &wye->opt;
+    if (!parse_args(argc, argv, opt)) return 2;
     // Benchmarks and screenshots must not depend on, or disturb, a real session.
-    if (app.opt.bench_seconds > 0 || app.opt.screenshot) app.opt.no_session = true;
-    if (app.opt.bench_seconds > 0 && !app.opt.bench_lsp) app.opt.no_lsp = true;
+    if (opt->bench_seconds > 0 || opt->screenshot) opt->no_session = true;
+    if (opt->bench_seconds > 0 && !opt->bench_lsp) opt->no_lsp = true;
 
-    Script script = {.file = app.opt.script, .test = app.opt.test != NULL};
-    if (app.opt.script) {
+    // One Wye holds every window: a second one hands its path over and leaves.
+    {
+        ArenaMark scratch = scratch_begin(NULL);
+        bool single = windows_settings(scratch.arena).single_instance;
+        scratch_end(scratch);
+        if (single && !run_is_its_own(opt) && instance_hand_over(opt)) return 0;
+        wye->single_instance = single && !opt->new_process && !opt->test;
+    }
+
+    Script script = {.file = opt->script, .test = opt->test != NULL};
+    if (opt->script) {
         ArenaMark scratch = scratch_begin(NULL);
         Str text;
-        if (os_read_file(scratch.arena, app.opt.script, &text)) {
+        if (os_read_file(scratch.arena, opt->script, &text)) {
             script.text = malloc(text.len + 1);
             memcpy(script.text, text.ptr, text.len);
             script.text[text.len] = 0;
             script.active = true;
         } else {
-            fprintf(stderr, "wye: cannot read script %s\n", app.opt.script);
+            fprintf(stderr, "wye: cannot read script %s\n", opt->script);
         }
         scratch_end(scratch);
         if (script.test && !script.active) return 2;
     }
     TestSetup setup = {.width = 1200, .height = 800};
-    if (script.test && !test_header(&script, &app.opt, &setup)) return 2;
+    if (script.test && !test_header(&script, opt, &setup)) return 2;
 
-    app.window = window_open((WindowOptions){.title = "Wye",
-                                             .width = setup.width,
-                                             .height = setup.height,
-                                             .hidden = app.opt.hidden,
-                                             .vsync = !app.opt.no_vsync});
-    if (!app.window) return 1;
-    if (!app.opt.hidden) {
-        enum { ICON = 256 };
-        u8 *icon = malloc(ICON * ICON * 4);
-        icon_render(icon, ICON);
-        window_set_icon(app.window, icon, ICON, ICON);
-        free(icon);
-    }
-    app.renderer = gfx_new(window_surface(app.window));
-    if (!app.renderer) return 1;
-    app.now_ns = os_now_ns();
-    sync_size(&app);
-    app.pool = pool_new(0);
-    pool_set_wake(app.pool, wake_main, app.window);
-    app_init_workspace(&app, app.opt.path);
-
-    if (!app_update_fonts(&app)) {
-        fprintf(stderr, "wye: no usable font found; set \"font\" in settings.json\n");
-        return 1;
-    }
+    wye->pool = pool_new(0);
+    wye->set = winset_new();
+    pool_set_wake(wye->pool, wake_main, NULL);
+    if (wye->single_instance) instance_listen(wye);
+    // Started with nothing to open from the Dock, the Finder or a launcher (the working
+    // folder is "/"), Wye brings back the windows of the last run. `wye` typed in a folder
+    // opens that folder.
+    App *first = NULL;
+    char started_in[PATH_MAX];
+    if (!opt->path && !run_is_its_own(opt) && getcwd(started_in, sizeof started_in) &&
+        !strcmp(started_in, "/") && wye_restore_windows(wye))
+        first = wye->front;
+    if (!first) first = wye_open_app(wye, opt->path, false, setup.width, setup.height);
+    if (!first) return 1;
 
     for (u32 i = 0; i < setup.open_count; i++) {
-        char *abs = app_absolute_path(&app, setup.open[i]);
-        Tab *opened = app_open_path(&app, abs);
+        char *abs = app_absolute_path(first, setup.open[i]);
+        Tab *opened = app_open_path(first, abs);
         free(abs);
         if (!opened) {
             fprintf(stderr, "%s: cannot open %s\n", script.file, setup.open[i]);
             return 2;
         }
-        app.focus = FOCUS_EDITOR;
+        first->win->focus = FOCUS_EDITOR;
     }
     // A test starts once the project is scanned and the first frame drawn.
     if (script.test) settle(&script);
-    window_set_live_redraw(app.window, live_redraw, &app);
 
-    f32 refresh_hz = window_refresh_rate(app.window);
-    bool bench = app.opt.bench_seconds > 0;
-    if (bench && app.opt.bench_containers) containers_bench_start(&app);
+    f32 refresh_hz = window_refresh_rate(first->win->window);
+    bool bench = opt->bench_seconds > 0;
+    if (bench && opt->bench_containers) containers_bench_start(first);
+    if (bench && opt->bench_windows) bench_windows(first, opt->bench_windows, process_start_ns);
     Samples bench_work = {0}, bench_interval = {0};
     f64 bench_dir = 1;
     // Typing benchmark: one character per frame, and how far highlighting lags.
@@ -1944,171 +2767,213 @@ int main(int argc, char **argv) {
     u64 bench_start = 0;
     u32 frames = 0;
     u64 last_frame_start = os_now_ns();
-    u64 last_frame_clock = app.now_ns; // the controlled clock of a test, at the last frame
-    bool animating = false;
+    first->frame_clock_ns = first->now_ns;
+    // What a benchmark or a screenshot reports of, kept for after the loop.
+    FontStats bench_fonts = {0};
+    GfxStats bench_gfx = {0};
+    int bench_fb_w = 0, bench_fb_h = 0;
 
-    while (!app.quit) {
+    while (!wye->quit) {
         // Sleep until something happens, or until the cursor has to blink.
         Event ev;
-        bool busy = app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
-                    script.active;
+        bool wanted = opt->continuous || bench || opt->screenshot || script.active;
+        bool busy = wanted;
+        for (usize i = 0; i < wye->apps.len; i++)
+            busy |= wye->apps.items[i]->dirty || wye->apps.items[i]->animating;
         tel_main_busy();
         if (!busy) {
             tel_set_activity("waiting for input");
             tel_main_idle();
             g_between_frames = true;
-            u32 idle_ms = app_scrollbar_wait_ms(&app, app.peer.buf ? 100 : 265);
-            if (window_wait(
-                    app.window, &ev,
-                    device_wait_ms(
-                        &app,
-                        containers_wait_ms(
-                            &app,
-                            control_wait_ms(
-                                &app,
-                                agent_wait_ms(
-                                    &app, voice_wait_ms(&app, predict_wait_ms(
-                                                                  &app, autosave_wait_ms(
-                                                                            &app, idle_ms))))))))) {
+            if (platform_wait(&ev, wye->apps.len ? idle_wait_ms(wye) : -1)) {
                 g_between_frames = false;
-                if (!script.test) app.now_ns = os_now_ns();
-                handle_event(&app, &ev);
+                route_event(wye, &ev, script.test);
             } else {
                 g_between_frames = false;
-                app.dirty = true; // blink
+                // The cursor blinks in the window that has the keys.
+                if (wye->front) wye->front->dirty = true;
             }
             tel_main_busy();
         }
         tel_set_activity("input");
         // A test's clock moves only when it says so (advance) or an animation runs.
-        if (!script.test) app.now_ns = os_now_ns();
+        for (usize i = 0; i < wye->apps.len && !script.test; i++)
+            wye->apps.items[i]->now_ns = os_now_ns();
         g_between_frames = true;
-        while (window_poll(app.window, &ev)) {
+        while (platform_poll(&ev)) {
             g_between_frames = false;
-            handle_event(&app, &ev);
+            route_event(wye, &ev, script.test);
             g_between_frames = true;
         }
         g_between_frames = false;
-        pool_run_main(app.pool);
-        if (script.active && !script_waits(&app, &script, animating) &&
-            !script_step(&app, &script)) {
+        pool_run_main(wye->pool);
+        App *front = wye->front;
+        if (script.active && front && !script_waits(front, &script, front->animating) &&
+            !script_step(front, &script)) {
             script.active = false;
             if (script.test) {
                 script.line++;
-                script_error(&app, &script, "the test ended without \"quit\"");
+                script_error(front, &script, "the test ended without \"quit\"");
             }
         }
+        // A script may have opened or closed a window, or a project.
+        front = wye->front;
+        // The projects of a test share its clock.
+        for (usize i = 0; i < wye->apps.len && script.test && front; i++)
+            wye->apps.items[i]->now_ns = front->now_ns;
         // In the typing benchmark the tick runs after the keystroke, inside the
         // timed frame, as it does after a real key event.
         tel_set_activity("tick");
-        if (!(bench && app.opt.bench_type)) app_tick(&app);
-        if (!(app.dirty || animating || app.opt.continuous || bench || app.opt.screenshot ||
-              script.active)) {
-            app.tel.input_ns = 0; // nothing to show for it
-            continue;
+        for (usize i = 0; i < wye->apps.len; i++) {
+            App *app = wye->apps.items[i];
+            if (!(bench && opt->bench_type)) app_tick(app);
+            if (app->quit) wye->quit = true;
         }
-        tel_set_activity("frame");
-
+        instance_tick(wye);
+        close_wanted(wye);
+        // The menu bar follows the window in front: its recent folders, its keys, the list
+        // of windows.
+        if (wye->front && (wye->menus_for != wye->front || wye->menus_stale)) {
+            files_recent_reload(wye->front);
+            menus_build(wye->front);
+        }
+        front = wye->front;
         u64 frame_start = os_now_ns();
-        f64 dt = (f64)(frame_start - last_frame_start) / 1e9;
-        if (script.test) {
-            dt = (f64)(app.now_ns - last_frame_clock) / 1e9;
-            last_frame_clock = app.now_ns;
-        } else {
-            app.now_ns = frame_start;
-        }
-        if (dt > 0.1) dt = 0.1; // after sleeping, do not jump
-        FontMetrics m = fontset_metrics(app.fonts);
-
-        app.dirty = false;
-        panels_layout(&app);
-        Tab *tab = app_active_tab(&app);
-        if (bench && tab && app.opt.bench_type && !bench_start &&
-            syntax_is_stale(tab->od->syntax)) {
-            app_tick(&app); // the file has just been opened: wait for its first tree
-        } else if (bench && tab && app.opt.bench_type) {
-            if (bench_start == 0) {
-                bench_start = frame_start;
-                const Rope *rope = buf_text(tab->od->doc->buf);
-                editor_set_cursor(tab->ed, rope_line_start(rope, rope_line_count(rope) / 2));
+        f64 real_dt = (f64)(frame_start - last_frame_start) / 1e9;
+        bool drew = false;
+        for (usize i = 0; i < wye->apps.len; i++) {
+            App *app = wye->apps.items[i];
+            bool leads = app == front; // the one a benchmark, a screenshot or a script is on
+            if (!(app->dirty || app->animating || (leads && wanted))) {
+                if (leads) app->tel.input_ns = 0; // nothing to show for it
+                continue;
             }
-            char c = bench_text[bench_typed++ % (sizeof bench_text - 1)];
-            editor_set_time(tab->ed, app.now_ns / 1000000);
-            editor_insert(tab->ed, (Str){&c, 1});
-            app_tick(&app);
-            // Has the place just typed in been parsed as it is now? If not,
-            // this frame draws the character with colors one keystroke old.
-            bool stale = !syntax_colors_are_current(tab->od->syntax);
-            stale_frames += stale;
-            stale_run = stale ? stale_run + 1 : 0;
-            stale_longest = MAX(stale_longest, stale_run);
-        } else if (bench && app.opt.bench_containers) {
-            if (bench_start == 0) bench_start = frame_start;
-            containers_bench_step(&app, frames);
-        } else if (bench && tab) {
-            // Sweep through the file at a constant, fast pace, bouncing at the ends.
-            if (bench_start == 0) bench_start = frame_start;
-            f64 max_scroll = eview_max_scroll(&tab->view);
-            f64 y = tab->view.scroll_y + bench_dir * dt * 4000.0 * app.scale;
-            if (y >= max_scroll) y = max_scroll, bench_dir = -1;
-            if (y <= 0) y = 0, bench_dir = 1;
-            tab->view.scroll_y = tab->view.target_y = y;
-            tab->view.seen_revision = editor_revision(tab->ed);
-        }
-        animating = update_views(&app, app.root_pane, dt, m);
-        // The dock's views glide too, and need the frames that takes.
-        if (app.dock_visible) animating |= update_views(&app, app.dock, dt, m);
-        animating |= tree_update(&app, dt);
-        u64 draw_from = os_thread_cpu_ns();
-        draw_frame(&app);
-        app.usage.draw_cpu_ns += os_thread_cpu_ns() - draw_from;
-        if (bench) gfx_finish(app.renderer); // include the GPU's share in the measurement
-        u64 frame_end = os_now_ns();
-        frames++;
-
-        if (script.shot[0] && !animating) {
-            save_screenshot(&app, script.shot);
-            script.shot[0] = 0;
-        }
-        if (app.opt.screenshot && !script.active && !animating && frames >= 6) {
-            save_screenshot(&app, app.opt.screenshot);
-            app.quit = true;
-        }
-        gfx_present(app.renderer);
-        window_swap(app.window);
-
-        f32 work_ms = (f32)((f64)(frame_end - frame_start) / 1e6);
-        f32 interval_ms = (f32)((f64)(frame_start - last_frame_start) / 1e6);
-        meter_push(&app.meter, work_ms, interval_ms);
-        telemetry_frame(&app, work_ms);
-        last_frame_start = frame_start;
-
-        if (bench && bench_start) {
-            f64 elapsed = (f64)(frame_start - bench_start) / 1e9;
-            // The first frames fill the glyph and shaping caches; skip them.
-            if (elapsed > 0.5) {
-                array_push(&bench_work, work_ms);
-                array_push(&bench_interval, interval_ms);
+            tel_set_activity("frame");
+            f64 dt = real_dt;
+            if (script.test) {
+                dt = (f64)(app->now_ns - app->frame_clock_ns) / 1e9;
+                app->frame_clock_ns = app->now_ns;
+            } else {
+                app->now_ns = frame_start;
             }
-            if (elapsed > app.opt.bench_seconds + 0.5) app.quit = true;
+            if (dt > 0.1) dt = 0.1; // after sleeping, do not jump
+            app->dirty = false;
+
+            Tab *tab = app_active_tab(app);
+            bool benched = bench && leads;
+            if (benched && tab && opt->bench_type && !bench_start &&
+                syntax_is_stale(tab->od->syntax)) {
+                app_tick(app); // the file has just been opened: wait for its first tree
+            } else if (benched && tab && opt->bench_type) {
+                if (bench_start == 0) {
+                    bench_start = frame_start;
+                    const Rope *rope = buf_text(tab->od->doc->buf);
+                    editor_set_cursor(tab->ed, rope_line_start(rope, rope_line_count(rope) / 2));
+                }
+                char c = bench_text[bench_typed++ % (sizeof bench_text - 1)];
+                editor_set_time(tab->ed, app->now_ns / 1000000);
+                editor_insert(tab->ed, (Str){&c, 1});
+                app_tick(app);
+                // Has the place just typed in been parsed as it is now? If not,
+                // this frame draws the character with colors one keystroke old.
+                bool stale = !syntax_colors_are_current(tab->od->syntax);
+                stale_frames += stale;
+                stale_run = stale ? stale_run + 1 : 0;
+                stale_longest = MAX(stale_longest, stale_run);
+            } else if (benched && opt->bench_containers) {
+                if (bench_start == 0) bench_start = frame_start;
+                panels_layout(app);
+                containers_bench_step(app, frames);
+            } else if (benched && tab) {
+                // Sweep through the file at a constant, fast pace, bouncing at the ends.
+                if (bench_start == 0) bench_start = frame_start;
+                panels_layout(app);
+                f64 max_scroll = eview_max_scroll(&tab->view);
+                f64 y = tab->view.scroll_y + bench_dir * dt * 4000.0 * app->win->scale;
+                if (y >= max_scroll) y = max_scroll, bench_dir = -1;
+                if (y <= 0) y = 0, bench_dir = 1;
+                tab->view.scroll_y = tab->view.target_y = y;
+                tab->view.seen_revision = editor_revision(tab->ed);
+            }
+            // Every window of the project, the one in use last: what the project keeps of where
+            // its panels were drawn is then that window's, the one the next event is likely for.
+            AppWindow *current = app->win;
+            app->animating = false;
+            // Showing a frame waits for the display: that wait is not the frame's work.
+            u64 shown_ns = 0;
+            for (usize k = 0; k <= app->windows.len; k++) {
+                AppWindow *w = k < app->windows.len ? app->windows.items[k] : current;
+                if ((w == current) != (k == app->windows.len)) continue;
+                if (!w->fonts) continue;
+                // A window nobody sees is not drawn, but the one in use is still laid out.
+                bool seen = window_is_drawn(w->window);
+                if (!seen && w != current) continue;
+                app->win = w;
+                app->animating |= layout_and_draw(app, dt) && seen;
+                if (!seen) continue;
+                if (benched && w == current) gfx_finish(w->renderer); // the GPU's share too
+                if (leads && w == current) {
+                    if (script.shot[0] && !app->animating) {
+                        save_screenshot(app, script.shot);
+                        script.shot[0] = 0;
+                    }
+                    if (opt->screenshot && !script.active && !app->animating && frames >= 5) {
+                        save_screenshot(app, opt->screenshot);
+                        wye->quit = true;
+                    }
+                }
+                u64 shown_from = os_now_ns();
+                gfx_present(w->renderer);
+                window_swap(w->window);
+                shown_ns += os_now_ns() - shown_from;
+            }
+            app->win = current;
+            drew = true;
+            if (!leads) continue;
+            u64 frame_end = os_now_ns() - shown_ns;
+            frames++;
+            f32 work_ms = (f32)((f64)(frame_end - frame_start) / 1e6);
+            f32 interval_ms = (f32)((f64)(frame_start - last_frame_start) / 1e6);
+            meter_push(&app->meter, work_ms, interval_ms);
+            telemetry_frame(app, work_ms);
+            if (bench && bench_start) {
+                f64 elapsed = (f64)(frame_start - bench_start) / 1e9;
+                // The first frames fill the glyph and shaping caches; skip them.
+                if (elapsed > 0.5) {
+                    array_push(&bench_work, work_ms);
+                    array_push(&bench_interval, interval_ms);
+                }
+                if (elapsed > opt->bench_seconds + 0.5) wye->quit = true;
+            }
+            if (bench && !tab) wye->quit = true;
+            if (bench) {
+                bench_fonts = fontset_stats(app->win->fonts);
+                bench_gfx = gfx_stats(app->win->renderer);
+                bench_fb_w = app->win->fb_w, bench_fb_h = app->win->fb_h;
+            }
         }
-        if (bench && !tab) app.quit = true;
+        if (drew) last_frame_start = frame_start;
     }
 
-    if (bench) report_bench(&app, &bench_work, &bench_interval, refresh_hz);
-    if (bench && app.opt.bench_type)
+    if (bench)
+        report_bench(opt, bench_fonts, bench_gfx, bench_fb_w, bench_fb_h, &bench_work,
+                     &bench_interval, refresh_hz);
+    if (bench && opt->bench_type)
         printf("  typed %u characters; frames drawn with highlighting one keystroke behind: %u, "
                "longest run %u\n",
                bench_typed, stale_frames, stale_longest);
     array_free(&bench_work);
     array_free(&bench_interval);
     free(script.text);
-    app_shutdown_workspace(&app);
-    telemetry_shutdown(&app);
-    files_shutdown(&app);
-    pool_free(app.pool);
-    free_fonts(&app);
-    gfx_free(app.renderer);
-    window_close(app.window);
+    // The list of windows is kept as it was before they are closed one by one.
+    wye_save_windows(wye);
+    wye->closing_all = true;
+    while (wye->apps.len) wye_close_app(wye, array_last(&wye->apps));
+    array_free(&wye->apps);
+    pool_free(wye->pool);
+    array_free(&wye->font_groups);
+    if (wye->instance) control_close(wye->instance);
+    winset_free(wye->set);
+    platform_shutdown();
     return g_exit_status;
 }

@@ -20,8 +20,10 @@
 
 enum { F_BODY, F_H1, F_H2, F_H3, F_CODE, F_COUNT };
 static const f32 k_sizes[F_COUNT] = {1.12f, 2.0f, 1.55f, 1.28f, 0.98f}; // of the editor's font
-static FontSet *g_fonts[F_COUNT];
-static f32 g_font_px;
+typedef struct MdFonts {
+    FontSet *fonts[F_COUNT];
+    f32 px; // the size of the text they were made for
+} MdFonts;
 
 static const char *const k_text_fonts[] = {
 #ifdef __APPLE__
@@ -34,25 +36,31 @@ static const char *const k_text_fonts[] = {
 #endif
 };
 
-void markdown_shutdown(void) {
+static void md_fonts_drop(void *block) {
+    MdFonts *mf = block;
     for (int i = 0; i < F_COUNT; i++) {
-        fontset_free(g_fonts[i]);
-        g_fonts[i] = NULL;
+        fontset_free(mf->fonts[i]);
+        mf->fonts[i] = NULL;
     }
 }
 
+static MdFonts *md_fonts(App *app) {
+    return app_font_part(app, FONT_PART_MARKDOWN, sizeof(MdFonts), md_fonts_drop);
+}
+
 static void need_fonts(App *app) {
-    f32 size = app->settings.font_size * app->scale;
-    if (g_fonts[0] && size == g_font_px) return;
-    markdown_shutdown();
-    g_font_px = size;
+    MdFonts *mf = md_fonts(app);
+    f32 size = app->settings.font_size * app->win->scale;
+    if (mf->fonts[0] && size == mf->px) return;
+    md_fonts_drop(mf);
+    mf->px = size;
     const char *mono[16], *text[20];
     u32 nm = app_font_paths(app, mono, ARRAY_LEN(mono)), nt = 0;
     for (usize i = 0; i < ARRAY_LEN(k_text_fonts); i++) text[nt++] = k_text_fonts[i];
     for (u32 i = 0; i < nm; i++) text[nt++] = mono[i]; // emoji, CJK and symbols
     for (int i = 0; i < F_COUNT; i++)
-        g_fonts[i] = fontset_new_shared(app->fonts, i == F_CODE ? mono : text,
-                                        i == F_CODE ? nm : nt, roundf(size * k_sizes[i]));
+        mf->fonts[i] = fontset_new_shared(app->win->fonts, i == F_CODE ? mono : text,
+                                          i == F_CODE ? nm : nt, roundf(size * k_sizes[i]));
 }
 
 // --- layout -------------------------------------------------------------------------
@@ -135,7 +143,7 @@ static Op *add_op(MarkdownView *v, OpKindMd kind, f32 x, f32 y, f32 w, f32 h) {
 
 // Ends a line: its pieces sit on a common baseline.
 static void end_line(Flow *f, u8 font) {
-    FontMetrics m = fontset_metrics(g_fonts[font]);
+    FontMetrics m = fontset_metrics(md_fonts(f->app)->fonts[font]);
     f32 h = MAX(f->line_h, m.line_height), ascent = MAX(f->ascent, m.baseline);
     f32 shift = f->align == MD_CENTER  ? (f->w - f->pen) * 0.5f
                 : f->align == MD_RIGHT ? f->w - f->pen
@@ -156,7 +164,7 @@ static void end_line(Flow *f, u8 font) {
 }
 
 static void put_word(Flow *f, Str word, const MdSpan *s, u8 font, u8 style, u8 tone) {
-    FontSet *fs = g_fonts[font];
+    FontSet *fs = md_fonts(f->app)->fonts[font];
     FontMetrics m = fontset_metrics(fs);
     f32 w = fontset_shape_styled(fs, word, style)->width;
     // Spaces are not drawn where a line ends or starts, but a copy has one there.
@@ -221,7 +229,7 @@ static void put_image(Flow *f, const MdSpan *s, u8 font) {
         return;
     }
     f32 w = s->width ? (f32)s->width : (f32)im->w / (f32)MAX(im->density, 1);
-    w = MIN(roundf(w * app->scale), f->w);
+    w = MIN(roundf(w * app->win->scale), f->w);
     f32 h = roundf(w * (f32)im->h / (f32)im->w);
     if (f->pen > 0 && f->pen + w > f->w) end_line(f, font);
     Op *op = add_op(f->v, O_IMAGE, f->x + f->pen, 0, w, h);
@@ -296,7 +304,7 @@ void markdown_code_styles(App *app, Str language, Str code, u8 *styles) {
 
 static void layout_code(Flow *f, const MdBlock *b) {
     App *app = f->app;
-    FontMetrics m = fontset_metrics(g_fonts[F_CODE]);
+    FontMetrics m = fontset_metrics(md_fonts(f->app)->fonts[F_CODE]);
     f32 pad = px(app, 12), y = f->y + pad;
     u8 *styles = arena_push_zero(f->v->arena, b->code.len + 1, 1);
     markdown_code_styles(app, b->language, b->code, styles);
@@ -316,14 +324,15 @@ static void layout_code(Flow *f, const MdBlock *b) {
             while (end < eol && !utf8_is_boundary((u8)b->code.ptr[end])) end++;
             Str run = str_sub(b->code, at, end);
             u32 style = theme_font_style(styles[at]);
-            w = fontset_shape_styled(g_fonts[F_CODE], run, style)->width;
+            w = fontset_shape_styled(md_fonts(f->app)->fonts[F_CODE], run, style)->width;
             if (pen + w > room) {
                 usize cut = 0;
                 f32 fits = 0;
                 for (usize next; cut < run.len; cut = next) {
                     next = grapheme_next(run, cut);
-                    f32 wider =
-                        fontset_shape_styled(g_fonts[F_CODE], str_sub(run, 0, next), style)->width;
+                    f32 wider = fontset_shape_styled(md_fonts(f->app)->fonts[F_CODE],
+                                                     str_sub(run, 0, next), style)
+                                    ->width;
                     if (pen + wider > room) break;
                     fits = wider;
                 }
@@ -377,7 +386,7 @@ static bool layout_diagram(Flow *f, const MdBlock *b) {
     MarkdownView *v = f->v;
     MermaidGraph g;
     if (!mermaid_parse(v->arena, b->code, &g)) return false;
-    FontMetrics m = fontset_metrics(g_fonts[F_CODE]);
+    FontMetrics m = fontset_metrics(md_fonts(f->app)->fonts[F_CODE]);
     mermaid_layout(&g, m.space_width, m.line_height, px(app, 30));
     f32 pad = px(app, 14), thin = MAX(1, roundf(px(app, 1.25f)));
     // Centred in the column when it is narrower.
@@ -413,7 +422,7 @@ static bool layout_diagram(Flow *f, const MdBlock *b) {
         const MermaidNode *n = &g.nodes[i];
         add_op(v, O_SHAPE, roundf(x0 + n->x), roundf(y0 + n->y), roundf(n->w), roundf(n->h))
             ->shape = n->shape;
-        f32 w = text_width(g_fonts[F_CODE], n->label);
+        f32 w = text_width(md_fonts(f->app)->fonts[F_CODE], n->label);
         v->pend_newlines = 1;
         Op *op = add_op(v, O_TEXT, roundf(x0 + n->x + (n->w - w) * 0.5f),
                         roundf(y0 + n->y + (n->h - m.line_height) * 0.5f + m.baseline), w,
@@ -425,7 +434,7 @@ static bool layout_diagram(Flow *f, const MdBlock *b) {
     for (u32 i = 0; i < g.edge_count; i++) {
         const MermaidEdge *e = &g.edges[i];
         if (!e->label.len) continue;
-        f32 w = text_width(g_fonts[F_CODE], e->label);
+        f32 w = text_width(md_fonts(f->app)->fonts[F_CODE], e->label);
         f32 lx = roundf(x0 + e->label_x - w * 0.5f), ly = roundf(y0 + e->label_y);
         add_op(v, O_RECT, lx - px(app, 3), ly - roundf(m.line_height * 0.5f), w + px(app, 6),
                m.line_height)
@@ -442,12 +451,13 @@ static bool layout_diagram(Flow *f, const MdBlock *b) {
     return true;
 }
 
-static f32 natural_width(MdSpans s, u8 style) {
+static f32 natural_width(App *app, MdSpans s, u8 style) {
     f32 w = 0;
     for (u32 i = 0; i < s.count; i++)
-        w += fontset_shape_styled(g_fonts[s.items[i].flags & MD_CODE ? F_CODE : F_BODY],
-                                  s.items[i].text, s.items[i].flags & MD_BOLD ? FONT_BOLD : style)
-                 ->width;
+        w +=
+            fontset_shape_styled(md_fonts(app)->fonts[s.items[i].flags & MD_CODE ? F_CODE : F_BODY],
+                                 s.items[i].text, s.items[i].flags & MD_BOLD ? FONT_BOLD : style)
+                ->width;
     return ceilf(w) + 1;
 }
 
@@ -458,8 +468,8 @@ static void layout_table(Flow *f, const MdBlock *b) {
     f32 total = 0, room = f->w - (f32)b->columns * 2 * pad;
     for (u32 c = 0; c < b->columns; c++) {
         for (u32 r = 0; r < b->rows; r++)
-            widths[c] =
-                MAX(widths[c], natural_width(b->cells[r * b->columns + c], r ? 0 : FONT_BOLD));
+            widths[c] = MAX(widths[c],
+                            natural_width(f->app, b->cells[r * b->columns + c], r ? 0 : FONT_BOLD));
         total += widths[c];
     }
     if (total > room) {
@@ -527,7 +537,7 @@ static void layout(App *app, Tab *t, f32 width) {
     array_clear(&v->ops);
     array_clear(&v->marks);
     v->width = width;
-    v->font_px = g_font_px;
+    v->font_px = md_fonts(app)->px;
     v->images = app->image_revision;
     v->edits = buf_text_edit_count(t->od->doc->buf);
     v->laid_out_ns = app->now_ns;
@@ -541,7 +551,7 @@ static void layout(App *app, Tab *t, f32 width) {
     f32 margin = px(app, 28), step = px(app, 26);
     Flow f = {.app = app, .v = v, .y = margin, .dir = folder_of(t->od, app)};
     f32 column = MIN(width - 2 * margin, px(app, 860));
-    FontMetrics body = fontset_metrics(g_fonts[F_BODY]);
+    FontMetrics body = fontset_metrics(md_fonts(app)->fonts[F_BODY]);
     f32 gap = roundf(body.size * 0.8f);
     u8 quote = 0;
     f32 quote_top = 0;
@@ -568,7 +578,7 @@ static void layout(App *app, Tab *t, f32 width) {
                      b->kind == MD_HEADING ? markdown_slug(v->arena, b->text) : b->anchor};
         array_push(&v->marks, mark);
         if (b->marker.len) {
-            f32 mw = text_width(g_fonts[F_BODY], b->marker);
+            f32 mw = text_width(md_fonts(app)->fonts[F_BODY], b->marker);
             if (b->task >= 0) {
                 f32 side = roundf(body.size * 0.9f);
                 Op *op = add_op(v, O_CHECK, f.x - side - px(app, 7),
@@ -613,13 +623,6 @@ static void layout(App *app, Tab *t, f32 width) {
 
 // --- the view -------------------------------------------------------------------------
 
-static Tab *g_editor;
-static const OpenDoc *g_editor_od;
-static void find_editor(App *app, Tab *t) {
-    if (t->kind == TAB_TEXT && t->od == g_editor_od && (!g_editor || t == app_active_tab(app)))
-        g_editor = t;
-}
-
 static f64 max_scroll(const Tab *t) {
     return MAX((f64)t->md->height - t->view.area.h, 0);
 }
@@ -635,7 +638,7 @@ bool markdown_update(App *app, Tab *t, f64 dt, RectF area) {
     MarkdownView *v = t->md;
     need_fonts(app);
     bool edited = v->edits != buf_text_edit_count(t->od->doc->buf);
-    if (!v->valid || v->width != area.w || v->font_px != g_font_px ||
+    if (!v->valid || v->width != area.w || v->font_px != md_fonts(app)->px ||
         ((edited || v->images != app->image_revision) &&
          app->now_ns - v->laid_out_ns >= LAYOUT_EVERY_NS))
         layout(app, t, area.w);
@@ -651,11 +654,9 @@ bool markdown_update(App *app, Tab *t, f64 dt, RectF area) {
         v->target = v->scroll = v->start = CLAMP(y, 0, max_scroll(t));
     }
     // The block the editor's cursor is in stays in view.
-    g_editor = NULL;
-    g_editor_od = t->od;
-    app_each_tab(app, app->root_pane, find_editor);
-    u32 head = g_editor ? sel_head(editor_primary(g_editor->ed)) : UINT32_MAX;
-    if (g_editor && head != v->follow_head) {
+    Tab *editor = app_doc_tab(app, t->od, true, false);
+    u32 head = editor ? sel_head(editor_primary(editor->ed)) : UINT32_MAX;
+    if (editor && head != v->follow_head) {
         u32 row = rope_offset_to_point(buf_text(t->od->doc->buf), head).row;
         f32 y = 0, next = v->height;
         for (usize i = 0; i < v->marks.len; i++) {
@@ -738,20 +739,21 @@ static bool spot_before(Spot a, Spot b) {
 }
 
 // How far into a text op a byte is, in pixels.
-static f32 op_prefix_width(const Op *op, u32 at) {
+static f32 op_prefix_width(App *app, const Op *op, u32 at) {
     if (at == 0) return 0;
     if (at >= op->text.len) return op->w;
-    return fontset_shape_styled(g_fonts[op->font], str_sub(op->text, 0, at), op->style)->width;
+    return fontset_shape_styled(md_fonts(app)->fonts[op->font], str_sub(op->text, 0, at), op->style)
+        ->width;
 }
 
 // The place in the text nearest to a point of the page. False when the page has no text.
-static bool spot_at(const MarkdownView *v, f32 x, f32 y, Spot *out) {
+static bool spot_at(App *app, const MarkdownView *v, f32 x, f32 y, Spot *out) {
     f32 best = 0;
     bool found = false;
     for (usize i = 0; i < v->ops.len; i++) {
         const Op *op = &v->ops.items[i];
         if (op->kind != O_TEXT) continue;
-        FontMetrics m = fontset_metrics(g_fonts[op->font]);
+        FontMetrics m = fontset_metrics(md_fonts(app)->fonts[op->font]);
         f32 top = op->y - m.baseline, bottom = top + m.line_height;
         f32 dy = y < top ? top - y : y >= bottom ? y - bottom + 1 : 0;
         f32 dx = x < op->x ? op->x - x : x > op->x + op->w ? x - op->x - op->w : 0;
@@ -768,7 +770,7 @@ static bool spot_at(const MarkdownView *v, f32 x, f32 y, Spot *out) {
     f32 before = 0;
     for (usize at = 0; at < op->text.len;) {
         usize next = grapheme_next(op->text, at);
-        f32 after = op_prefix_width(op, (u32)next);
+        f32 after = op_prefix_width(app, op, (u32)next);
         if (x < op->x + (before + after) * 0.5f) break;
         out->at = (u32)next;
         before = after;
@@ -860,9 +862,9 @@ bool markdown_copy(Tab *t) {
 
 void markdown_draw(App *app, Tab *t, RectF area) {
     MarkdownView *v = t->md;
-    if (!v || !g_fonts[0]) return;
-    Renderer *r = app->renderer;
-    for (int i = 0; i < F_COUNT; i++) fontset_begin_frame(g_fonts[i]);
+    if (!v || !md_fonts(app)->fonts[0]) return;
+    Renderer *r = app->win->renderer;
+    for (int i = 0; i < F_COUNT; i++) fontset_begin_frame(md_fonts(app)->fonts[i]);
     f32 dy = area.y - (f32)floor(v->scroll), line = ui_hair(app);
     Spot sel_from = {0}, sel_to = {0};
     bool selected = selection(v, &sel_from, &sel_to);
@@ -874,15 +876,15 @@ void markdown_draw(App *app, Tab *t, RectF area) {
         Color color = tone_color(op);
         if (op->kind == O_TEXT) {
             if (selected && i >= sel_from.op && i <= sel_to.op) {
-                FontMetrics m = fontset_metrics(g_fonts[op->font]);
-                f32 x0 = op_prefix_width(op, i == sel_from.op ? sel_from.at : 0);
-                f32 x1 = i == sel_to.op ? op_prefix_width(op, sel_to.at) : op->w;
+                FontMetrics m = fontset_metrics(md_fonts(app)->fonts[op->font]);
+                f32 x0 = op_prefix_width(app, op, i == sel_from.op ? sel_from.at : 0);
+                f32 x1 = i == sel_to.op ? op_prefix_width(app, op, sel_to.at) : op->w;
                 if (x1 > x0)
                     gfx_rect(r, (RectF){x + x0, y - m.baseline, x1 - x0, m.line_height},
                              g_theme.selection);
             }
-            draw_text_styled(r, g_fonts[op->font], op->text, x, y, color, area.x, area.x + area.w,
-                             op->style);
+            draw_text_styled(r, md_fonts(app)->fonts[op->font], op->text, x, y, color, area.x,
+                             area.x + area.w, op->style);
             if (op->href.len) gfx_rect(r, (RectF){x, y + px(app, 2), op->w, line}, color);
             if (op->strike) gfx_rect(r, (RectF){x, y - roundf(op->h * 0.2f), op->w, line}, color);
         } else if (op->kind == O_IMAGE) {
@@ -947,7 +949,7 @@ static void follow_link(App *app, Tab *t, Str href) {
     }
     ArenaMark scratch = scratch_begin(NULL);
     if (str_find(href, S("://")) != STR_NPOS || str_starts_with(href, S("mailto:"))) {
-        window_open_url(app->window, str_cstr(scratch.arena, href));
+        window_open_url(app->win->window, str_cstr(scratch.arena, href));
     } else {
         href = str_sub(href, 0, MIN(str_find_char(href, '#'), href.len));
         Str path = href.ptr[0] == '/' ? str_fmt(scratch.arena, "%s%.*s", app->root, STR_ARG(href))
@@ -1011,7 +1013,7 @@ void markdown_mouse_down(App *app, Tab *t, f32 x, f32 y, u32 clicks, bool extend
         return;
     }
     Spot spot;
-    if (!spot_at(v, x - t->view.area.x, y - t->view.area.y + (f32)v->scroll, &spot)) return;
+    if (!spot_at(app, v, x - t->view.area.x, y - t->view.area.y + (f32)v->scroll, &spot)) return;
     v->selecting = true;
     if (extend && v->has_sel) {
         v->head = spot;
@@ -1049,7 +1051,7 @@ void markdown_mouse_drag(Tab *t, f32 x, f32 y) {
     if (y < area.y) markdown_scroll(t, y - area.y, false);
     if (y > area.y + area.h) markdown_scroll(t, y - area.y - area.h, false);
     Spot spot;
-    if (spot_at(v, x - area.x, y - area.y + (f32)v->scroll, &spot)) v->head = spot;
+    if (spot_at(t->od->app, v, x - area.x, y - area.y + (f32)v->scroll, &spot)) v->head = spot;
 }
 
 void markdown_mouse_up(App *app, Tab *t, f32 x, f32 y) {

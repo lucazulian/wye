@@ -20,6 +20,12 @@ wye [options] [file or folder]
 When more than one path is given, the last one counts. A path that does not exist yet opens
 as a new file.
 
+One Wye holds every window. When a Wye is running with the same configuration folder, `wye`
+hands its path to it and ends at once, with status 0: a folder that is open comes to the
+front, a file opens in the window of its project, anything else opens as
+[Projects and files](projects-and-files.md#windows-and-processes) says. `--line` goes with
+the path. `wye` with no path, from a folder, hands over that folder.
+
 ### Flags
 
 | Flag | Effect |
@@ -29,6 +35,8 @@ as a new file.
 | `--line N` | With a file: put the cursor on line `N` |
 | `--no-session` | Neither restore nor save the session of the project |
 | `--no-lsp` | Start no language servers |
+| `--new-window` | Open the path in a window of its own, also when its folder is open already (a second window on that project) |
+| `--new-process` | Start a Wye of its own: the path is not handed to the one that runs, and this one takes no paths from later commands |
 | `--hidden` | Do not show the window. For scripts and screenshots |
 | `--script FILE` | Feed input from a script file (see below) |
 | `--test FILE` | Run an application test: a script with a header, a controlled clock and checks. Implies `--hidden`; needs `WYE_CONFIG_DIR`. See [Application tests](testing.md) |
@@ -40,6 +48,7 @@ as a new file.
 | `--bench SECONDS` | Scroll through the file for `SECONDS`, print frame statistics, exit. Implies `--no-session` and `--no-lsp` |
 | `--bench-type` | With `--bench`: type in the middle of the file instead of scrolling, and report how often highlighting lagged behind |
 | `--bench-lsp` | With `--bench`: keep the language servers running |
+| `--bench-windows N` | With `--bench`: first open `N` more windows on the project (at most 32) and print when the first window had its first frame and what memory the process held then, and the time and memory each further window took |
 | `--bench-containers` | With `--bench`: open the Containers tab on a generated scene of 200 containers in 20 projects (no Docker needed) and alternate between the overview and zoom 1 |
 | `--continuous` | Redraw on every display refresh, even when nothing changes |
 | `--no-vsync` | Do not wait for the display between frames (for measurements). With Metal a hidden window is still held to the display's rate |
@@ -52,6 +61,9 @@ Two more forms must be the only arguments:
 | `wye --write-icon PATH SIZE` | Writes Wye's icon as a PNG of `SIZE` pixels (16 to 2048) and exits. `make app` uses it |
 | `wye gdb-adapter` | Runs the debug adapter that drives gdb, on standard input and output, and no window. Wye starts it itself for the `gdb-mi` adapter when `wye-gdb` is not beside it. See [Boards and microcontrollers](embedded.md) |
 | `wye ctl [options] COMMAND...` | Drives a running Wye through its control socket: agent threads, actions, queries, files. Exits 0 when done, 1 when Wye refused or a wait timed out, 2 for a wrong command line, 3 when no Wye has the project open. See [Agent threads](agent-threads.md#driving-wye-from-scripts-wye-ctl) |
+
+A run with `--script`, `--test`, `--screenshot`, `--bench`, `--host`, `--join`, `--diff` or
+`--demo-peer` is always a Wye of its own, as with `--new-process`.
 
 `--host` and `--join` share one file between two processes on one machine. To share a whole
 project over the network, see [Collaboration](collaboration.md).
@@ -163,8 +175,8 @@ nobody saved, and says how many.
 | `PGPASSFILE` | `wye` | The PostgreSQL password file. Default `~/.pgpass`. See [Data sources](data-sources.md) |
 | `DOCKER_HOST` | `wye` | Where the Containers tab finds Docker, when it is `unix://` and the setting `containers.host` is empty. See [Containers](containers.md) |
 | `DOCKER_CONFIG`, `DOCKER_CONTEXT` | `wye` | Where Docker's `config.json` and contexts are, and which context is current, for the Containers tab |
-| `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for, and where the control socket goes (`wye-<uid>/`) |
-| `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long; where the control socket goes when `XDG_RUNTIME_DIR` is not set; where an agent's command gets its own temporary folder |
+| `XDG_RUNTIME_DIR` | `wye` | Where rootless Docker's socket is looked for, and where the control sockets and the socket a second `wye` reaches the first through go (`wye-<uid>/`) |
+| `TMPDIR` | `wye` | Where the local model server's socket goes when the data folder's path is too long; where the control sockets and the single instance's socket go when `XDG_RUNTIME_DIR` is not set; where an agent's command gets its own temporary folder |
 | `WYE_SOCKET` | `wye ctl` | The control socket to talk to, instead of the one of the project holding the current folder |
 
 Some settings name an environment variable of your choosing: `ai.api_key_env` for the model
@@ -234,6 +246,8 @@ after each command are a test's only.
 | `keycast-state PATH` | Writes the keystrokes overlay's state to a file: on or off, each bubble with its text and opacity, and the font in use (see [Keystrokes overlay](keystrokes.md)) |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
 | `shot PATH` | Saves a screenshot (BMP) of the next frame once nothing is moving |
+| `window N`, `window N COMMAND` | Window `N` comes to the front and takes the commands that follow; with a command, that command runs there. Counted from 1, in the order of the `windows` query |
+| `restart-all` | Shuts every project down and opens the set of windows of the session again, as after quitting |
 | `quit` | Exits without asking about unsaved files |
 
 Keys in `key` use the same modifiers as the keymap: `cmd` is Command on macOS and Control
@@ -253,6 +267,8 @@ replaces what you copied.
 
 ## Limits
 
+- A `wye` that hands its path over does not wait for the file to be closed and says nothing
+  of what became of it: there is no `--wait`. Only the last path of several is handed over.
 - `--host` and `--join` share a single file over a local socket; there is no way to share a
   whole project from the command line of `wye` itself. Use `wye-host`, or File > Share
   Project….

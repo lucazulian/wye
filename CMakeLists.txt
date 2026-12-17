@@ -578,6 +578,7 @@ add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/config.c src/workspace/theme_palettes.c src/workspace/icon_theme.c src/workspace/keycast.c src/workspace/project_search.c src/workspace/tasks.c src/workspace/disk_usage.c src/workspace/code_stats.c src/workspace/git.c src/workspace/conflict.c src/workspace/rebase.c src/workspace/spell.c src/workspace/user_snippets.c src/workspace/review.c
   src/workspace/test_results.c
   src/workspace/worktree.c
+  src/workspace/windows.c
   src/workspace/local_history.c
   src/workspace/editorconfig.c
   src/workspace/python_env.c src/workspace/python_packages.c src/workspace/python_data.c
@@ -615,7 +616,7 @@ target_link_libraries(wye-gdb PRIVATE wye_debug)
 
 # The HTTP client and child processes with pipes (once part of wye_ai, moved out so
 # that wye_docker can use them). Over base and platform only.
-add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c
+add_library(wye_net STATIC src/net/http.c src/net/http_file.c src/net/spawn.c src/net/control.c src/net/instance.c
   src/net/hosting_github.c src/net/zmtp.c src/net/jupyter.c)
 target_link_libraries(wye_net PUBLIC wye_os)
 
@@ -754,7 +755,7 @@ add_executable(wye_tests
   tests/test_local_history.c
   tests/test_display.c tests/test_editor.c tests/test_emmet.c tests/test_html_tags.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_diff.c
-  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
+  tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
   tests/test_editorconfig.c tests/test_inline_assist.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
@@ -811,6 +812,8 @@ add_test(NAME unit COMMAND wye_tests)
 find_package(Python3 COMPONENTS Interpreter QUIET)
 if(Python3_Interpreter_FOUND)
   add_test(NAME mutate_selftest COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/mutate.py --self-test)
+  # One process holds every window: src/app keeps no state outside App, AppWindow and Wye.
+  add_test(NAME app_globals COMMAND Python3::Interpreter ${CMAKE_SOURCE_DIR}/tools/check_app_globals.py)
 endif()
 
 # --- Fuzz targets -------------------------------------------------------------
@@ -819,7 +822,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
         dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)

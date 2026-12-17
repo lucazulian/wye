@@ -59,16 +59,9 @@ static u32 word_end(const Rope *rope, u32 offset) {
 }
 
 // Callbacks get their tab as a number: it may have been closed meanwhile.
-static Tab *g_wanted, *g_present;
-static void find_tab(App *app, Tab *t) {
-    UNUSED(app);
-    if (t == g_wanted) g_present = t;
-}
 static Tab *tab_from(App *app, u64 tag) {
-    g_wanted = (Tab *)(uintptr_t)tag;
-    g_present = NULL;
-    app_each_tab(app, app->root_pane, find_tab);
-    return g_present;
+    Tab *t = (Tab *)(uintptr_t)tag;
+    return app_tab_open(app, t, false) ? t : NULL;
 }
 static u64 tag_of(const Tab *t) {
     return (u64)(uintptr_t)t;
@@ -117,7 +110,7 @@ static void go_to(App *app, const char *path, LspPos pos) {
     if (!t) return;
     editor_set_cursor(t->ed, lsp_pos_offset(buf_text(t->od->doc->buf), pos));
     t->view.seen_revision = 0; // bring it into view even when the cursor was there already
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 static void go_history(App *app, bool forward) {
@@ -162,7 +155,7 @@ static void add_place(App *app, Str path, LspPos pos, Str note, const char *deta
     // A cut in the middle of a character would not be valid text.
     while (*item.label && !utf8_valid(str_from_cstr(item.label)))
         item.label[strlen(item.label) - 1] = 0;
-    array_push(&app->picker.all, item);
+    array_push(&app->win->picker.all, item);
 }
 
 static void show_locations(App *app, const LspReply *reply, const char *title) {
@@ -176,7 +169,7 @@ static void show_locations(App *app, const LspReply *reply, const char *title) {
         go_to(app, str_cstr(scratch.arena, loc[0].path), loc[0].start);
     } else {
         clear_places(app);
-        array_clear(&app->picker.all);
+        array_clear(&app->win->picker.all);
         // The line each location is on, from the open buffer or from disk.
         Str last = {0};
         Rope text = rope_new();
@@ -241,7 +234,7 @@ static void on_symbols(void *user, u64 tag, LspReply *reply) {
     LspSymbol *sym;
     u32 n = lsp_parse_symbols(reply->doc, reply->result, scratch.arena, &sym);
     clear_places(app);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < MIN(n, MAX_PLACES); i++) {
         PickItem item = {.ref = i};
         Place place = {strdup(t->od->path), sym[i].pos};
@@ -249,7 +242,7 @@ static void on_symbols(void *user, u64 tag, LspReply *reply) {
         snprintf(item.label, sizeof item.label, "%*s%.*s", (int)MIN(sym[i].depth, 20) * 2, "",
                  (int)MIN(sym[i].name.len, 200), sym[i].name.ptr);
         snprintf(item.detail, sizeof item.detail, "%u", sym[i].pos.row + 1);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     scratch_end(scratch);
     if (n) picker_open_list(app, "Symbols", place_answer);
@@ -302,10 +295,9 @@ static u32 problem_places(App *app, Arena *arena, MultiPlace **out, u64 *hash) {
     return shown;
 }
 
-static Tab *g_problems_tab;
-static void find_problems_tab(App *app, Tab *t) {
-    if (!g_problems_tab && t->od == app->assist.problems_od && t->kind == TAB_TEXT)
-        g_problems_tab = t;
+static bool is_problems_tab(App *app, Tab *t, void *user) {
+    UNUSED(user);
+    return t->od == app->assist.problems_od && t->kind == TAB_TEXT;
 }
 
 // The tab of the Problems view, if it is still open.
@@ -317,10 +309,9 @@ static Tab *problems_tab(App *app) {
         app->assist.problems_od = NULL;
         return NULL;
     }
-    g_problems_tab = NULL;
-    app_each_tab(app, app->root_pane, find_problems_tab);
-    if (!g_problems_tab) app->assist.problems_od = NULL;
-    return g_problems_tab;
+    Tab *found = app_find_tab(app, false, is_problems_tab, NULL);
+    if (!found) app->assist.problems_od = NULL;
+    return found;
 }
 
 static void show_problems(App *app) {
@@ -372,11 +363,11 @@ static void problems_follow(App *app) {
 static void on_project_symbols(void *user, u64 tag, LspReply *reply) {
     UNUSED(tag);
     App *app = user;
-    if (!app->picker.open || app->picker.kind != PICK_PROJECT_SYMBOLS) return;
+    if (!app->win->picker.open || app->win->picker.kind != PICK_PROJECT_SYMBOLS) return;
     const JsonValue *v = reply->result;
     clear_places(app);
-    array_clear(&app->picker.all);
-    array_clear(&app->picker.items);
+    array_clear(&app->win->picker.all);
+    array_clear(&app->win->picker.items);
     ArenaMark scratch = scratch_begin(NULL);
     for (u32 i = 0; v && v->type == JSON_ARRAY && i < MIN(v->item_count, 200); i++) {
         LspLocation *loc;
@@ -388,14 +379,14 @@ static void on_project_symbols(void *user, u64 tag, LspReply *reply) {
         Str note = in.len ? str_fmt(scratch.arena, "%.*s::%.*s", STR_ARG(in), STR_ARG(name)) : name;
         add_place(app, loc[0].path, loc[0].start, note, "");
         // The name matters more than the file here.
-        PickItem *item = &array_last(&app->picker.all);
+        PickItem *item = &array_last(&app->win->picker.all);
         Str file = relative(app, loc[0].path);
         snprintf(item->label, sizeof item->label, "%.*s  %.*s:%u", (int)MIN(note.len, 120),
                  note.ptr, (int)MIN(file.len, 160), file.ptr, loc[0].start.row + 1);
-        array_push(&app->picker.items, *item);
+        array_push(&app->win->picker.items, *item);
     }
     scratch_end(scratch);
-    app->picker.selected = app->picker.first_visible = 0;
+    app->win->picker.selected = app->win->picker.first_visible = 0;
     app->dirty = true;
 }
 
@@ -409,12 +400,10 @@ static LspDoc *any_ready_doc(App *app) {
 }
 
 void assist_project_symbols(App *app, Str query) {
-    static u64 last;
-    static LspDoc *asked;
     LspDoc *doc = any_ready_doc(app);
     if (!doc) return;
-    if (doc == asked) lsp_cancel(doc, last);
-    asked = doc;
+    if (doc == app->assist.symbols_doc) lsp_cancel(doc, app->assist.symbols_request);
+    app->assist.symbols_doc = doc;
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);
     json_begin_object(&w);
@@ -423,7 +412,8 @@ void assist_project_symbols(App *app, Str query) {
     json_end_object(&w);
     ArenaMark scratch = scratch_begin(NULL);
     const JsonValue *params = json_parse(scratch.arena, (Str){(char *)b.items, b.len}, NULL);
-    last = lsp_request_value(doc, "workspace/symbol", params, on_project_symbols, app, 0);
+    app->assist.symbols_request =
+        lsp_request_value(doc, "workspace/symbol", params, on_project_symbols, app, 0);
     scratch_end(scratch);
     array_free(&b);
 }
@@ -451,7 +441,7 @@ static void next_problem(App *app, bool backward) {
         editor_set_cursor(t->ed, target == UINT32_MAX ? wrap : target);
     else
         app_set_status(app, "no problems in this file");
-    if (n) app->status[0] = 0; // the status bar shows the problem's message
+    if (n) app->win->status[0] = 0; // the status bar shows the problem's message
     scratch_end(scratch);
 }
 
@@ -601,9 +591,9 @@ static void rename_answer(App *app, const PickItem *item, Str text) {
 
 void assist_ask_rename(App *app, Str name) {
     picker_open(app, PICK_INPUT, "Rename to", rename_answer);
-    array_clear(&app->picker.items);
-    editor_insert(app->picker.query, name);
-    editor_select_all(app->picker.query);
+    array_clear(&app->win->picker.items);
+    editor_insert(app->win->picker.query, name);
+    editor_select_all(app->win->picker.query);
 }
 
 // --- code actions -----------------------------------------------------------------
@@ -671,7 +661,7 @@ static void on_code_actions(void *user, u64 tag, LspReply *reply) {
     as->actions = reply->result;
     as->actions_od = t->od;
     as->actions_edits = reply->doc_unchanged ? buf_text_edit_count(t->od->doc->buf) : (usize)-1;
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < reply->result->item_count; i++) {
         const JsonValue *a = reply->result->items[i];
         Str title = json_str(json_get(a, "title"), S(""));
@@ -680,7 +670,7 @@ static void on_code_actions(void *user, u64 tag, LspReply *reply) {
         snprintf(item.label, sizeof item.label, "%.*s", (int)MIN(title.len, 300), title.ptr);
         Str kind = json_str(json_get(a, "kind"), S(""));
         snprintf(item.detail, sizeof item.detail, "%.*s", (int)MIN(kind.len, 40), kind.ptr);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     if (as->actions_arena) arena_free(as->actions_arena);
     as->actions_arena = lsp_reply_keep(reply);
@@ -962,7 +952,7 @@ void act_configure_snippets(App *app, int a, int b) {
         language.len ? "" : ",\n    //     \"scope\": \"c,cpp\"");
     if (!os_file_info(path).exists) os_write_file(path, template);
     app_open_path(app, path);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     scratch_end(scratch);
 }
 
@@ -1305,8 +1295,8 @@ static void request_hover(App *app, Tab *t, u32 offset, bool by_mouse) {
 static bool word_under_mouse(App *app, Tab **tab, u32 *offset) {
     f32 x = app->assist.mouse_x, y = app->assist.mouse_y;
     Tab *t = app_text_tab(app);
-    if (!t || app->picker.open || app->drag_tab ||
-        !rect_contains(app->active_pane->content, x, y) || x < t->view.text_x ||
+    if (!t || app->win->picker.open || app->win->drag_tab ||
+        !rect_contains(app->win->active_pane->content, x, y) || x < t->view.text_x ||
         t->view.cell_w <= 0)
         return false;
     u32 at = eview_hit(&t->view, x - t->view.cell_w * 0.5f, y);
@@ -1333,7 +1323,7 @@ static void hover_tick(App *app) {
     bool over = word_under_mouse(app, &t, &at);
     // The pointer may leave the word for the box, to read on or to scroll it:
     // the box, a margin around it, and the way there along the word's row.
-    f32 mx = as->mouse_x, my = as->mouse_y, slack = roundf(8 * app->scale);
+    f32 mx = as->mouse_x, my = as->mouse_y, slack = roundf(8 * app->win->scale);
     RectF grown = {p->box.x - slack, p->box.y - slack, p->box.w + 2 * slack, p->box.h + 2 * slack};
     bool on_box = p->open && p->box.w > 0 &&
                   (rect_contains(grown, mx, my) ||
@@ -1646,7 +1636,7 @@ static void ask_trust(App *app) {
 // --- life -------------------------------------------------------------------------
 
 static void host_wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static void host_message(void *user, Str text) {
@@ -1668,14 +1658,12 @@ void assist_init(App *app) {
 
 // The folders added to the project, told to the servers whenever they change.
 static void follow_folders(App *app) {
-    static const LspManager *told;
-    static u64 told_hash;
     u64 h = 14695981039346656037ull ^ app->folder_count;
     for (u32 i = 0; i < app->folder_count; i++)
         for (const char *c = app->folders[i]; *c; c++) h = (h ^ (u8)*c) * 1099511628211ull;
-    if (told == app->lsp && told_hash == h) return;
-    told = app->lsp;
-    told_hash = h;
+    if (app->assist.folders_told == app->lsp && app->assist.folders_hash == h) return;
+    app->assist.folders_told = app->lsp;
+    app->assist.folders_hash = h;
     lsp_set_folders(app->lsp, (const char *const *)app->folders, app->folder_count);
 }
 
@@ -1739,7 +1727,7 @@ void assist_configure(App *app, const JsonValue *settings) {
     }
     // Whatever the settings now say about hints and colors takes effect.
     for (usize i = 0; i < app->docs.len; i++) app->docs.items[i]->token_due_ns = 1;
-    if (app->root_pane && !app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);
+    if (app->win->root_pane && !app->settings.inlay_hints) app_each_editor_tab(app, hint_clear);
 }
 
 void assist_tick(App *app) {
@@ -1751,7 +1739,7 @@ void assist_tick(App *app) {
     // Only when a server said something, or what the view lists was changed in the settings.
     if (heard || as->problems_warnings != app->settings.problems_include_warnings)
         problems_follow(app);
-    if (!as->trust_asked && !app->picker.open && lsp_wants_trust(app->lsp)) {
+    if (!as->trust_asked && !app->win->picker.open && lsp_wants_trust(app->lsp)) {
         as->trust_asked = true;
         ask_trust(app);
     }
@@ -1763,9 +1751,9 @@ void assist_tick(App *app) {
             if (app_save_now(app, od) && *note) app_set_status(app, "saved; %s", note);
         }
     }
-    hint_panes(app, app->root_pane);
+    hint_panes(app, app->win->root_pane);
     lspx_tick(app);
-    if (app->focus != FOCUS_EDITOR) assist_close(app);
+    if (app->win->focus != FOCUS_EDITOR) assist_close(app);
     if (as->menu.open && editor_revision(as->menu.tab->ed) != as->menu.seen_revision)
         menu_filter(app);
     resolve_selected(app);
@@ -1823,7 +1811,7 @@ void act_lsp(App *app, int what, int b) {
     }
     case LSP_TOGGLE_HINTS:
         app->settings.inlay_hints = !app->settings.inlay_hints;
-        if (!app->settings.inlay_hints) app_each_tab(app, app->root_pane, hint_clear);
+        if (!app->settings.inlay_hints) app_each_editor_tab(app, hint_clear);
         app_set_status(app, "inlay hints %s", app->settings.inlay_hints ? "on" : "off");
         return;
     default:
@@ -1970,7 +1958,7 @@ static bool place_on_screen(Tab *t, u32 offset, f32 *x, f32 *y) {
 static void draw_box(App *app, RectF r) {
     Color fill = g_theme.popup;
     fill.a = 1; // the panel color lets a little of what is behind show through
-    gfx_rect_styled(app->renderer, r, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+    gfx_rect_styled(app->win->renderer, r, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
 }
 
@@ -2003,17 +1991,17 @@ static u32 wrap_lines(Str text, u32 cols, TextLine *out, u32 max) {
 
 static void draw_lines(App *app, const TextLine *lines, u32 n, f32 x, f32 y, f32 right, Color color,
                        u32 strong_start, u32 strong_end, Color strong) {
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     for (u32 i = 0; i < n; i++, y += m.line_height) {
         Str s = lines[i].text;
         u32 a = CLAMP(strong_start, lines[i].start, lines[i].start + (u32)s.len) - lines[i].start;
         u32 b = CLAMP(strong_end, lines[i].start, lines[i].start + (u32)s.len) - lines[i].start;
-        f32 at = draw_text(app->renderer, app->fonts, str_sub(s, 0, a), x, y + m.baseline, color, x,
-                           right);
-        at = draw_text(app->renderer, app->fonts, str_sub(s, a, b), at, y + m.baseline, strong, x,
-                       right);
-        draw_text(app->renderer, app->fonts, str_sub(s, b, s.len), at, y + m.baseline, color, x,
-                  right);
+        f32 at = draw_text(app->win->renderer, app->win->fonts, str_sub(s, 0, a), x, y + m.baseline,
+                           color, x, right);
+        at = draw_text(app->win->renderer, app->win->fonts, str_sub(s, a, b), at, y + m.baseline,
+                       strong, x, right);
+        draw_text(app->win->renderer, app->win->fonts, str_sub(s, b, s.len), at, y + m.baseline,
+                  color, x, right);
     }
 }
 
@@ -2176,7 +2164,7 @@ static f32 rich_width(App *app, const Rich *r) {
         f32 lw = 0;
         const RichLine *line = &r->lines.items[i];
         for (u32 k = 0; k < line->count; k++)
-            lw += text_width(app->fonts, r->runs.items[line->first + k].text);
+            lw += text_width(app->win->fonts, r->runs.items[line->first + k].text);
         w = MAX(w, lw);
     }
     return w;
@@ -2184,32 +2172,32 @@ static f32 rich_width(App *app, const Rich *r) {
 
 // Draws the lines from `scroll` pixels down; `inner` is what shows of them.
 static void rich_draw(App *app, const Rich *r, RectF inner, f64 scroll) {
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     f32 y = inner.y - (f32)floor(scroll), right = inner.x + inner.w;
     RectF clip = {inner.x - px(app, 4), inner.y, inner.w + px(app, 8), inner.h};
-    gfx_clip(app->renderer, &clip);
+    gfx_clip(app->win->renderer, &clip);
     for (usize i = 0; i < r->lines.len; i++, y += m.line_height) {
         const RichLine *line = &r->lines.items[i];
         if (y + m.line_height < inner.y || y > inner.y + inner.h) continue;
         if (line->code)
-            gfx_rect(app->renderer,
+            gfx_rect(app->win->renderer,
                      (RectF){inner.x - px(app, 3), y, inner.w + px(app, 6), m.line_height},
                      g_theme.line_highlight);
         f32 x = inner.x;
         for (u32 k = 0; k < line->count; k++) {
             const RichRun *run = &r->runs.items[line->first + k];
-            x = draw_text_styled(app->renderer, app->fonts, run->text, x, y + m.baseline,
+            x = draw_text_styled(app->win->renderer, app->win->fonts, run->text, x, y + m.baseline,
                                  run->color, inner.x, right, run->style);
         }
     }
-    gfx_clip(app->renderer, NULL);
+    gfx_clip(app->win->renderer, NULL);
 }
 
 // A hover whose text is Markdown: the problems first, as they are, then the
 // documentation laid out.
 static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    FontMetrics m = fontset_metrics(app->win->fonts);
+    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->win->panes_rect.w - 2 * pad);
     Rich r = {.arena = arena_new(0),
               .cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10),
               .max_lines = RICH_LINES};
@@ -2223,7 +2211,8 @@ static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
     f32 w = ceilf(MIN(rich_width(app, &r), max_w - 2 * pad)) + 2 * pad;
     f32 full = (f32)r.lines.len * m.line_height;
     f32 shown = MIN(full, (f32)RICH_ROWS * m.line_height), h = shown + pad;
-    x = MAX(MIN(x, app->panes_rect.x + app->panes_rect.w - w - pad), app->panes_rect.x);
+    x = MAX(MIN(x, app->win->panes_rect.x + app->win->panes_rect.w - w - pad),
+            app->win->panes_rect.x);
     f32 above = y - h - px(app, 3);
     RectF box = {x, above >= 0 ? above : y + m.line_height + px(app, 3), w, h};
     p->box = box;
@@ -2237,7 +2226,7 @@ static void draw_rich_popup(App *app, Popup *p, f32 x, f32 y, Color strong) {
         // How far down, on the right edge.
         f32 track = h - px(app, 8), bar = MAX(track * shown / full, px(app, 16));
         f32 at = (f32)(p->scroll / p->max_scroll) * (track - bar);
-        gfx_rect_styled(app->renderer,
+        gfx_rect_styled(app->win->renderer,
                         (RectF){box.x + w - px(app, 6), box.y + px(app, 4) + at, px(app, 3), bar},
                         g_theme.scrollbar, px(app, UI_RADIUS_MARK), 0, g_theme.scrollbar);
     }
@@ -2252,16 +2241,17 @@ static void draw_popup(App *app, Popup *p, u32 offset, Color strong) {
         draw_rich_popup(app, p, x, y, strong);
         return;
     }
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->panes_rect.w - 2 * pad);
+    FontMetrics m = fontset_metrics(app->win->fonts);
+    f32 pad = px(app, UI_PAD), max_w = MIN(px(app, 620), app->win->panes_rect.w - 2 * pad);
     TextLine lines[POPUP_ROWS];
     u32 cols = (u32)MAX((max_w - 2 * pad) / m.space_width, 10);
     u32 n = wrap_lines(str_from_cstr(p->text), cols, lines, POPUP_ROWS);
     f32 w = 0;
-    for (u32 i = 0; i < n; i++) w = MAX(w, text_width(app->fonts, lines[i].text));
+    for (u32 i = 0; i < n; i++) w = MAX(w, text_width(app->win->fonts, lines[i].text));
     w = ceilf(MIN(w, max_w - 2 * pad)) + 2 * pad;
     f32 h = (f32)n * m.line_height + pad;
-    x = MAX(MIN(x, app->panes_rect.x + app->panes_rect.w - w - pad), app->panes_rect.x);
+    x = MAX(MIN(x, app->win->panes_rect.x + app->win->panes_rect.w - w - pad),
+            app->win->panes_rect.x);
     f32 above = y - h - px(app, 3);
     RectF box = {x, above >= 0 ? above : y + m.line_height + px(app, 3), w, h};
     p->box = box;
@@ -2287,16 +2277,16 @@ static void draw_menu(App *app) {
     if (!c->open || c->tab != app_text_tab(app) || !c->shown.len) return;
     u32 head = head_of(c->tab);
     if (!place_on_screen(c->tab, editor_word_start(c->tab->ed, head), &x, &y)) return;
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     u32 shown = MIN((u32)c->shown.len, MENU_ROWS);
     if (c->selected < c->first_visible) c->first_visible = c->selected;
     if (c->selected >= c->first_visible + MENU_ROWS) c->first_visible = c->selected + 1 - MENU_ROWS;
     f32 pad = px(app, UI_PAD), rh = m.line_height + px(app, 2);
     f32 w = px(app, 440), h = (f32)shown * rh + px(app, 6);
-    f32 right = app->panes_rect.x + app->panes_rect.w;
-    x = MAX(MIN(x - pad, right - w), app->panes_rect.x);
+    f32 right = app->win->panes_rect.x + app->win->panes_rect.w;
+    x = MAX(MIN(x - pad, right - w), app->win->panes_rect.x);
     f32 below = y + m.line_height + px(app, 2);
-    bool up = below + h > (f32)app->fb_h && y - h > 0;
+    bool up = below + h > (f32)app->win->fb_h && y - h > 0;
     RectF box = {x, up ? y - h - px(app, 2) : below, w, h};
     draw_box(app, box);
     c->list = (RectF){box.x, box.y + px(app, 3), w, (f32)shown * rh};
@@ -2308,24 +2298,24 @@ static void draw_menu(App *app) {
         const LspCompletionItem *it = &c->items[c->shown.items[idx]];
         f32 ry = c->list.y + (f32)i * rh, base = ry + px(app, 1) + m.baseline;
         if (idx == c->selected)
-            gfx_rect_styled(app->renderer, (RectF){x + px(app, 3), ry, w - px(app, 6), rh},
+            gfx_rect_styled(app->win->renderer, (RectF){x + px(app, 3), ry, w - px(app, 6), rh},
                             g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
-        draw_text(app->renderer, app->fonts, str_from_cstr(kind_name(it->kind)), x + pad, base,
-                  g_theme.inlay, x, x + w);
+        draw_text(app->win->renderer, app->win->fonts, str_from_cstr(kind_name(it->kind)), x + pad,
+                  base, g_theme.inlay, x, x + w);
         // The type goes to the right, cut to leave room for the name.
         Str detail = str_sub(it->detail, 0, MIN(str_find_char(it->detail, '\n'), it->detail.len));
-        f32 dw = MIN(ceilf(text_width(app->fonts, detail)), w * 0.35f);
-        draw_text(app->renderer, app->fonts, str_trim(it->label), x + pad + kind_w, base,
+        f32 dw = MIN(ceilf(text_width(app->win->fonts, detail)), w * 0.35f);
+        draw_text(app->win->renderer, app->win->fonts, str_trim(it->label), x + pad + kind_w, base,
                   it->deprecated ? g_theme.dim : g_theme.text, x, x + w - dw - 2 * pad);
-        draw_text(app->renderer, app->fonts, detail, x + w - pad - dw, base, g_theme.inlay, x,
-                  x + w - pad);
+        draw_text(app->win->renderer, app->win->fonts, detail, x + w - pad - dw, base,
+                  g_theme.inlay, x, x + w - pad);
     }
     // Documentation of the selected item, beside the list where it fits.
     const LspCompletionItem *it = selected_item(c);
     if (!it || !it->documentation.len) return;
     f32 dw = px(app, 360), dx = x + w + px(app, 4);
     if (dx + dw > right) dx = x - dw - px(app, 4);
-    if (dx < app->panes_rect.x) return;
+    if (dx < app->win->panes_rect.x) return;
     if (it->doc_markdown) {
         Rich rich = {.arena = arena_new(0),
                      .cols = (u32)MAX((dw - 2 * pad) / m.space_width, 10),

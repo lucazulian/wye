@@ -51,7 +51,7 @@ typedef struct Choice {
     u32 start, end;
 } Choice;
 
-static struct {
+struct AgentContext {
     AiProfiles profiles;
     i32 chosen; // the profile chosen in the panel for this run; -1: the settings' default
     Fetch fetches[FETCHES_MAX];
@@ -64,10 +64,19 @@ static struct {
     // when something is chosen; and what its rows stand for.
     char trigger;
     Array(Choice) choices;
-} g_ctx = {.chosen = -1};
+};
+
+static struct AgentContext *agent_context_of(App *app) {
+    if (!app->agent_context) {
+        app->agent_context = calloc(1, sizeof *app->agent_context);
+        ASSERT(app->agent_context);
+        app->agent_context->chosen = -1;
+    }
+    return app->agent_context;
+}
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static Str rules_dir(Arena *arena) {
@@ -77,31 +86,33 @@ static Str rules_dir(Arena *arena) {
 // --- profiles --------------------------------------------------------------------------------
 
 void agent_context_configure(App *app, const JsonValue *settings) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
     char kept[32] = "";
-    if (g_ctx.chosen >= 0 && (u32)g_ctx.chosen < g_ctx.profiles.count)
-        snprintf(kept, sizeof kept, "%s", g_ctx.profiles.items[g_ctx.chosen].id);
-    ai_profiles_load(&g_ctx.profiles, json_get(settings, "ai"));
+    if (cx->chosen >= 0 && (u32)cx->chosen < cx->profiles.count)
+        snprintf(kept, sizeof kept, "%s", cx->profiles.items[cx->chosen].id);
+    ai_profiles_load(&cx->profiles, json_get(settings, "ai"));
     // The profile chosen in the panel stays chosen while it exists.
-    g_ctx.chosen = kept[0] ? ai_profile_find(&g_ctx.profiles, str_from_cstr(kept)) : -1;
-    g_ctx.rules_ns = 0;
+    cx->chosen = kept[0] ? ai_profile_find(&cx->profiles, str_from_cstr(kept)) : -1;
+    cx->rules_ns = 0;
 }
 
-static const AiProfile *profile(void) {
-    if (!g_ctx.profiles.count) ai_profiles_default(&g_ctx.profiles);
-    u32 i = g_ctx.chosen >= 0 ? (u32)g_ctx.chosen : g_ctx.profiles.chosen;
-    return &g_ctx.profiles.items[MIN(i, g_ctx.profiles.count - 1)];
+static const AiProfile *profile(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
+    if (!cx->profiles.count) ai_profiles_default(&cx->profiles);
+    u32 i = cx->chosen >= 0 ? (u32)cx->chosen : cx->profiles.chosen;
+    return &cx->profiles.items[MIN(i, cx->profiles.count - 1)];
 }
 
 const char *agent_profile_name(App *app) {
     UNUSED(app);
-    return profile()->name;
+    return profile(app)->name;
 }
 
 const char *agent_profile_label(App *app) {
     UNUSED(app);
     static char label[96];
-    const AiProfile *p = profile();
+    const AiProfile *p = profile(app);
     // The profile that offers everything is what an agent is without one: not shown.
     if (!p->tools_off && !p->mcp_off) return "";
     snprintf(label, sizeof label, "Profile: %s", p->name);
@@ -111,28 +122,31 @@ const char *agent_profile_label(App *app) {
 static void the_person_rules(App *app);
 
 void agent_profile_apply(App *app, ToolEnv *env) {
-    const AiProfile *p = profile();
+    struct AgentContext *cx = agent_context_of(app);
+    const AiProfile *p = profile(app);
     env->tools_off = p->tools_off;
     env->mcp_off = p->mcp_off;
     the_person_rules(app);
-    env->user_rules = g_ctx.rules_prompt;
+    env->user_rules = cx->rules_prompt;
 }
 
 static void profile_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(text);
-    if (item->ref >= g_ctx.profiles.count || !item->label[0]) return;
-    g_ctx.chosen = (i32)item->ref;
-    app_set_status(app, "profile: %s", g_ctx.profiles.items[item->ref].name);
+    if (item->ref >= cx->profiles.count || !item->label[0]) return;
+    cx->chosen = (i32)item->ref;
+    app_set_status(app, "profile: %s", cx->profiles.items[item->ref].name);
 }
 
 void act_agent_profile(App *app, int a, int b) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(a);
     UNUSED(b);
-    profile();
-    array_clear(&app->picker.all);
+    profile(app);
+    array_clear(&app->win->picker.all);
     u32 current = 0;
-    for (u32 i = 0; i < g_ctx.profiles.count; i++) {
-        const AiProfile *p = &g_ctx.profiles.items[i];
+    for (u32 i = 0; i < cx->profiles.count; i++) {
+        const AiProfile *p = &cx->profiles.items[i];
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "%s", p->name);
         u32 tools = 0, total;
@@ -140,24 +154,24 @@ void act_agent_profile(App *app, int a, int b) {
         for (u32 k = 0; k < total; k++) tools += !(p->tools_off & (1ull << k));
         snprintf(item.detail, sizeof item.detail, "%u of %u tools%s", tools, total,
                  p->mcp_off ? "" : " + MCP");
-        if (p == profile()) current = i;
-        array_push(&app->picker.all, item);
+        if (p == profile(app)) current = i;
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Profile of Wye Agent", profile_answer);
-    app->picker.preselect = current;
+    app->win->picker.preselect = current;
 }
 
 // --- the person's rules ----------------------------------------------------------------------
 
 // Reads the rules folder again when it was last read more than a second ago.
 static void the_person_rules(App *app) {
-    if (g_ctx.rules_ns && app->now_ns - g_ctx.rules_ns < RULES_LOOK_NS &&
-        app->now_ns >= g_ctx.rules_ns)
+    struct AgentContext *cx = agent_context_of(app);
+    if (cx->rules_ns && app->now_ns - cx->rules_ns < RULES_LOOK_NS && app->now_ns >= cx->rules_ns)
         return;
-    g_ctx.rules_ns = app->now_ns ? app->now_ns : 1;
-    if (!g_ctx.rules_arena) g_ctx.rules_arena = arena_new(0);
-    arena_clear(g_ctx.rules_arena);
-    ArenaMark scratch = scratch_begin(g_ctx.rules_arena);
+    cx->rules_ns = app->now_ns ? app->now_ns : 1;
+    if (!cx->rules_arena) cx->rules_arena = arena_new(0);
+    arena_clear(cx->rules_arena);
+    ArenaMark scratch = scratch_begin(cx->rules_arena);
     Rule *rules;
     u32 n =
         rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena, &rules);
@@ -165,19 +179,21 @@ static void the_person_rules(App *app) {
     u32 count = 0;
     for (u32 i = 0; i < n; i++)
         if (rules[i].is_default) on[count++] = rules[i];
-    g_ctx.rules_prompt = rule_library_prompt(g_ctx.rules_arena, on, count);
-    g_ctx.rules_count = count;
+    cx->rules_prompt = rule_library_prompt(cx->rules_arena, on, count);
+    cx->rules_count = count;
     scratch_end(scratch);
 }
 
 void agent_context_rules_changed(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
-    g_ctx.rules_ns = 0;
+    cx->rules_ns = 0;
 }
 
 u32 agent_default_rule_count(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
     the_person_rules(app);
-    return g_ctx.rules_count;
+    return cx->rules_count;
 }
 
 static void open_rule(App *app, Str name) {
@@ -189,6 +205,7 @@ static void open_rule(App *app, Str name) {
 }
 
 static void new_rule_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(item);
     text = str_trim(text);
     if (str_ends_with(text, S(".md"))) text = str_sub(text, 0, text.len - 3);
@@ -212,7 +229,7 @@ static void new_rule_answer(App *app, const PickItem *item, Str text) {
             return;
         }
     }
-    g_ctx.rules_ns = 0;
+    cx->rules_ns = 0;
     app_open_path(app, path);
     scratch_end(scratch);
 }
@@ -224,24 +241,27 @@ void act_agent_new_rule(App *app, int a, int b) {
 }
 
 static void library_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     if (!item->label[0]) {
         // Nothing matched what was typed: a rule of that name is made.
         if (str_trim(text).len) new_rule_answer(app, item, text);
         return;
     }
-    if (item->ref < g_ctx.choices.len)
-        open_rule(app, str_from_cstr(g_ctx.choices.items[item->ref].text));
+    if (item->ref < cx->choices.len)
+        open_rule(app, str_from_cstr(cx->choices.items[item->ref].text));
 }
 
-static void choices_clear(void) {
-    for (usize i = 0; i < g_ctx.choices.len; i++) free(g_ctx.choices.items[i].text);
-    array_clear(&g_ctx.choices);
+static void choices_clear(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
+    for (usize i = 0; i < cx->choices.len; i++) free(cx->choices.items[i].text);
+    array_clear(&cx->choices);
 }
 
-static u32 choice_add(Str text, u32 start, u32 end) {
+static u32 choice_add(App *app, Str text, u32 start, u32 end) {
+    struct AgentContext *cx = agent_context_of(app);
     Choice c = {strndup(text.ptr, text.len), start, end};
-    array_push(&g_ctx.choices, c);
-    return (u32)g_ctx.choices.len - 1;
+    array_push(&cx->choices, c);
+    return (u32)cx->choices.len - 1;
 }
 
 // The rules of the library as rows of the list.
@@ -251,11 +271,11 @@ static void list_rules(App *app) {
     u32 n =
         rule_library_list(str_cstr(scratch.arena, rules_dir(scratch.arena)), scratch.arena, &rules);
     for (u32 i = 0; i < n; i++) {
-        PickItem item = {.ref = choice_add(rules[i].name, 0, 0)};
+        PickItem item = {.ref = choice_add(app, rules[i].name, 0, 0)};
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(rules[i].title));
         snprintf(item.detail, sizeof item.detail, "%s%.*s.md",
                  rules[i].is_default ? "default  " : "", STR_ARG(rules[i].name));
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     scratch_end(scratch);
 }
@@ -263,13 +283,13 @@ static void list_rules(App *app) {
 void act_agent_rules_library(App *app, int a, int b) {
     UNUSED(a);
     UNUSED(b);
-    choices_clear();
-    array_clear(&app->picker.all);
+    choices_clear(app);
+    array_clear(&app->win->picker.all);
     list_rules(app);
     picker_open_list(app, "Rules library: a rule to edit, or the name of a new one",
                      library_answer);
-    app->picker.free_text = true;
-    snprintf(app->picker.create_hint, sizeof app->picker.create_hint, "New rule");
+    app->win->picker.free_text = true;
+    snprintf(app->win->picker.create_hint, sizeof app->win->picker.create_hint, "New rule");
 }
 
 // Whether a document is a rule of the library.
@@ -286,6 +306,7 @@ static bool is_rule(App *app, const OpenDoc *od) {
 }
 
 void act_agent_toggle_default_rule(App *app, int a, int b) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(a);
     UNUSED(b);
     Tab *t = app_text_tab(app);
@@ -306,7 +327,7 @@ void act_agent_toggle_default_rule(App *app, int a, int b) {
                    r.is_default ? "%.*s: no longer a default rule (save to apply)"
                                 : "%.*s: a default rule (save to apply)",
                    STR_ARG(r.title));
-    g_ctx.rules_ns = 0;
+    cx->rules_ns = 0;
     scratch_end(scratch);
 }
 
@@ -315,17 +336,18 @@ void act_agent_toggle_default_rule(App *app, int a, int b) {
 // Takes the character that opened the list out of the message box, and puts `text` in its
 // place.
 static void replace_trigger(App *app, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     Editor *ed = agent_editor(app);
-    if (!ed || !g_ctx.trigger) return;
+    if (!ed || !cx->trigger) return;
     u32 head = sel_head(editor_primary(ed));
     ArenaMark scratch = scratch_begin(NULL);
     Str before = editor_text(ed, scratch.arena, head ? head - 1 : 0, head);
-    if (before.len == 1 && before.ptr[0] == g_ctx.trigger) {
+    if (before.len == 1 && before.ptr[0] == cx->trigger) {
         editor_select(ed, head - 1, head);
         editor_insert(ed, text);
     }
     scratch_end(scratch);
-    g_ctx.trigger = 0;
+    cx->trigger = 0;
 }
 
 static Str relative(App *app, Str path) {
@@ -400,13 +422,14 @@ static void attach_rule(App *app, const Choice *c) {
 
 // The page at an address is fetched in the background; its text is added once it is in.
 static bool fetch_start(App *app, Str url) {
+    struct AgentContext *cx = agent_context_of(app);
     url = str_trim(url);
     if (!str_starts_with(url, S("http://")) && !str_starts_with(url, S("https://"))) {
         app_set_status(app, "an address starts with http:// or https://");
         return false;
     }
     for (u32 i = 0; i < FETCHES_MAX; i++) {
-        Fetch *f = &g_ctx.fetches[i];
+        Fetch *f = &cx->fetches[i];
         if (f->call) continue;
         HttpRequest req = {
             .method = "GET", .url = url, .body_limit = FETCH_MAX, .idle_timeout_ms = 30000};
@@ -465,8 +488,9 @@ static void fetch_done(App *app, Fetch *f) {
 }
 
 void agent_context_tick(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
     for (u32 i = 0; i < FETCHES_MAX; i++) {
-        Fetch *f = &g_ctx.fetches[i];
+        Fetch *f = &cx->fetches[i];
         if (f->call && !http_poll(f->call, on_body, f)) {
             fetch_done(app, f);
             app->dirty = true;
@@ -475,9 +499,10 @@ void agent_context_tick(App *app) {
 }
 
 bool agent_context_busy(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
     for (u32 i = 0; i < FETCHES_MAX; i++)
-        if (g_ctx.fetches[i].call) return true;
+        if (cx->fetches[i].call) return true;
     return false;
 }
 
@@ -486,15 +511,15 @@ static const char *const k_mention_tabs[] = {"Files", "Symbols", "Threads", "Rul
 
 static void list_files(App *app) {
     const ProjectSnapshot *snap = app->project;
-    for (u32 i = 0; snap && i < snap->count && app->picker.all.len < 20000; i++) {
+    for (u32 i = 0; snap && i < snap->count && app->win->picker.all.len < 20000; i++) {
         const ProjectEntry *e = &snap->entries[i];
         if (e->is_dir) continue;
         ArenaMark scratch = scratch_begin(NULL);
         Str rel = e->path;
         Str abs = project_abs_path(snap, app->root, scratch.arena, rel);
-        PickItem item = {.ref = choice_add(abs, 0, 0)};
+        PickItem item = {.ref = choice_add(app, abs, 0, 0)};
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(rel));
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
         scratch_end(scratch);
     }
 }
@@ -507,7 +532,7 @@ static void list_symbols(App *app) {
         const Outline *o = outline_of(od);
         for (usize i = 0; o && i < o->len; i++) {
             const OutlineItem *it = &o->items[i];
-            PickItem item = {.ref = choice_add(str_from_cstr(od->path), it->offset, it->end)};
+            PickItem item = {.ref = choice_add(app, str_from_cstr(od->path), it->offset, it->end)};
             snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(it->name));
             ArenaMark scratch = scratch_begin(NULL);
             snprintf(item.detail, sizeof item.detail, "%.*s:%u",
@@ -515,7 +540,7 @@ static void list_symbols(App *app) {
             scratch_end(scratch);
             while (item.label[0] && !utf8_valid(str_from_cstr(item.label)))
                 item.label[strlen(item.label) - 1] = 0;
-            array_push(&app->picker.all, item);
+            array_push(&app->win->picker.all, item);
         }
     }
 }
@@ -528,39 +553,40 @@ static void list_threads(App *app) {
         if (json_bool(json_get(t, "shown"), false)) continue;
         Str id = json_str(json_get(t, "id"), S("")), title = json_str(json_get(t, "title"), S(""));
         if (!id.len) continue;
-        PickItem item = {.ref = choice_add(id, 0, 0)};
+        PickItem item = {.ref = choice_add(app, id, 0, 0)};
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(title.len ? title : id));
         snprintf(item.detail, sizeof item.detail, "%.*s",
                  STR_ARG(json_str(json_get(t, "agent"), S(""))));
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     scratch_end(scratch);
 }
 
 static void mention_tab(App *app, u32 tab) {
-    choices_clear();
-    array_clear(&app->picker.all);
+    choices_clear(app);
+    array_clear(&app->win->picker.all);
     if (tab == MENTION_FILES) list_files(app);
     if (tab == MENTION_SYMBOLS) list_symbols(app);
     if (tab == MENTION_THREADS) list_threads(app);
     if (tab == MENTION_RULES) list_rules(app);
-    app->picker.seen_edits = (usize)-1;
+    app->win->picker.seen_edits = (usize)-1;
     app->dirty = true;
 }
 
 static void mention_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     text = str_trim(text);
     // An address is fetched, whatever row it happens to match.
     if (str_starts_with(text, S("http://")) || str_starts_with(text, S("https://"))) {
         fetch_start(app, text);
         return;
     }
-    if (!item->label[0] || item->ref >= g_ctx.choices.len) {
-        g_ctx.trigger = 0;
+    if (!item->label[0] || item->ref >= cx->choices.len) {
+        cx->trigger = 0;
         return;
     }
-    const Choice *c = &g_ctx.choices.items[item->ref];
-    switch (app->picker.tab) {
+    const Choice *c = &cx->choices.items[item->ref];
+    switch (app->win->picker.tab) {
     case MENTION_FILES:
         attach_file(app, c->text);
         break;
@@ -574,12 +600,12 @@ static void mention_answer(App *app, const PickItem *item, Str text) {
         attach_rule(app, c);
         break;
     }
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
 }
 
 static void open_mentions(App *app, u32 tab) {
     picker_open_list(app, "Mention: a file, symbol, thread or rule, or an address", mention_answer);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     p->free_text = true;
     for (u32 i = 0; i < ARRAY_LEN(k_mention_tabs); i++) p->tabs[i] = k_mention_tabs[i];
     p->tab_count = ARRAY_LEN(k_mention_tabs);
@@ -590,8 +616,9 @@ static void open_mentions(App *app, u32 tab) {
 }
 
 void act_agent_mention(App *app, int tab, int b) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(b);
-    g_ctx.trigger = 0;
+    cx->trigger = 0;
     open_mentions(app, (u32)MIN(tab, MENTION_RULES));
 }
 
@@ -613,10 +640,11 @@ static const SlashCommand k_slash[] = {
 };
 
 static Tab *front_text_tab(App *app) {
-    Pane *keep = app->active_pane;
-    if ((keep == app->dock || !keep) && app->last_pane) app->active_pane = app->last_pane;
+    Pane *keep = app->win->active_pane;
+    if ((keep == app->win->dock || !keep) && app->win->last_pane)
+        app->win->active_pane = app->win->last_pane;
     Tab *t = app_active_tab(app);
-    app->active_pane = keep;
+    app->win->active_pane = keep;
     return t && t->kind == TAB_TEXT && t->od && !t->od->multi ? t : NULL;
 }
 
@@ -662,7 +690,7 @@ static void slash_diagnostics(App *app) {
 }
 
 static void slash_terminal(App *app) {
-    Pane *dock = app->dock;
+    Pane *dock = app->win->dock;
     Tab *t =
         dock && dock->tabs.len ? dock->tabs.items[MIN(dock->active, dock->tabs.len - 1)] : NULL;
     if (!t || t->kind != TAB_TERMINAL) {
@@ -691,32 +719,35 @@ static void slash_now(App *app) {
 }
 
 static void fetch_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(item);
-    g_ctx.trigger = 0;
+    cx->trigger = 0;
     if (str_trim(text).len) fetch_start(app, text);
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
 }
 
 static void slash_answer(App *app, const PickItem *item, Str text) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(text);
     if (!item->label[0] || item->ref >= ARRAY_LEN(k_slash)) {
-        g_ctx.trigger = 0;
+        cx->trigger = 0;
         return;
     }
     replace_trigger(app, S(""));
-    app->focus = FOCUS_AGENT;
+    app->win->focus = FOCUS_AGENT;
     const char *name = k_slash[item->ref].name;
     if (!strcmp(name, "file")) {
-        g_ctx.trigger = 0;
+        cx->trigger = 0;
         open_mentions(app, MENTION_FILES);
     } else if (!strcmp(name, "selection")) {
-        Pane *keep = app->active_pane;
-        Focus focus = app->focus;
-        if ((keep == app->dock || !keep) && app->last_pane) app->active_pane = app->last_pane;
-        app->focus = FOCUS_EDITOR;
+        Pane *keep = app->win->active_pane;
+        Focus focus = app->win->focus;
+        if ((keep == app->win->dock || !keep) && app->win->last_pane)
+            app->win->active_pane = app->win->last_pane;
+        app->win->focus = FOCUS_EDITOR;
         app_run_action(app, "agent-add-selection");
-        app->active_pane = keep;
-        app->focus = focus;
+        app->win->active_pane = keep;
+        app->win->focus = focus;
     } else if (!strcmp(name, "tab")) {
         Tab *t = front_text_tab(app);
         if (!t || !t->od->path)
@@ -733,7 +764,7 @@ static void slash_answer(App *app, const PickItem *item, Str text) {
         slash_now(app);
     } else if (!strcmp(name, "fetch")) {
         picker_open(app, PICK_INPUT, "Address of the page to add (https://...)", fetch_answer);
-        app->picker.return_focus = FOCUS_AGENT;
+        app->win->picker.return_focus = FOCUS_AGENT;
     } else if (!strcmp(name, "rule")) {
         open_mentions(app, MENTION_RULES);
     } else if (!strcmp(name, "thread")) {
@@ -744,18 +775,19 @@ static void slash_answer(App *app, const PickItem *item, Str text) {
 void act_agent_slash(App *app, int a, int b) {
     UNUSED(a);
     UNUSED(b);
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < ARRAY_LEN(k_slash); i++) {
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "/%s", k_slash[i].name);
         snprintf(item.detail, sizeof item.detail, "%s", k_slash[i].about);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Add to the message", slash_answer);
-    app->picker.return_focus = FOCUS_AGENT;
+    app->win->picker.return_focus = FOCUS_AGENT;
 }
 
 bool agent_context_typed(App *app, Str s) {
+    struct AgentContext *cx = agent_context_of(app);
     Editor *ed = agent_editor(app);
     if (!ed || s.len != 1 || (s.ptr[0] != '@' && s.ptr[0] != '/')) return false;
     u32 head = sel_head(editor_primary(ed));
@@ -763,7 +795,7 @@ bool agent_context_typed(App *app, Str s) {
     if (s.ptr[0] == '/') {
         // Only as the first thing in the field: elsewhere it is a path or a fraction.
         if (head != 1 || buf_len(editor_buffer(ed)) != 1) return false;
-        g_ctx.trigger = '/';
+        cx->trigger = '/';
         act_agent_slash(app, 0, 0);
         return true;
     }
@@ -776,20 +808,21 @@ bool agent_context_typed(App *app, Str s) {
         scratch_end(scratch);
     }
     if (prev != ' ' && prev != '\n' && prev != '\t' && prev != '(') return false;
-    g_ctx.trigger = '@';
+    cx->trigger = '@';
     open_mentions(app, MENTION_FILES);
     return true;
 }
 
 // --- checkpoints ------------------------------------------------------------------------------
 
-static Checkpoints *points_of(const char *thread, bool make) {
-    for (usize i = 0; i < g_ctx.threads.len; i++)
-        if (!strcmp(g_ctx.threads.items[i].id, thread)) return g_ctx.threads.items[i].points;
+static Checkpoints *points_of(App *app, const char *thread, bool make) {
+    struct AgentContext *cx = agent_context_of(app);
+    for (usize i = 0; i < cx->threads.len; i++)
+        if (!strcmp(cx->threads.items[i].id, thread)) return cx->threads.items[i].points;
     if (!make) return NULL;
     ThreadPoints tp = {.points = checkpoints_new()};
     snprintf(tp.id, sizeof tp.id, "%s", thread);
-    array_push(&g_ctx.threads, tp);
+    array_push(&cx->threads, tp);
     return tp.points;
 }
 
@@ -811,14 +844,14 @@ void agent_checkpoint_touch(App *app, const char *thread, const char *abs, bool 
     if (!thread[0] || !last_user_note(app, thread, &note)) return;
     CheckpointFile f = {str_from_cstr(abs), existed, existed ? text : S(""), deleting,
                         str_from_cstr(to ? to : "")};
-    if (!checkpoints_touch(points_of(thread, true), note, &f))
+    if (!checkpoints_touch(points_of(app, thread, true), note, &f))
         app_set_status(app, "checkpoints: too much text kept; earlier ones cannot bring back %s",
                        abs);
 }
 
 void agent_checkpoints_forget(App *app, const char *thread, u32 note) {
     UNUSED(app);
-    Checkpoints *c = points_of(thread, false);
+    Checkpoints *c = points_of(app, thread, false);
     if (c) checkpoints_forget_notes(c, note);
 }
 
@@ -827,7 +860,7 @@ void act_agent_restore_checkpoint(App *app, int a, int b) {
     UNUSED(b);
     const char *thread = agent_shown_thread(app);
     u32 note, index;
-    Checkpoints *c = points_of(thread, false);
+    Checkpoints *c = points_of(app, thread, false);
     if (!agent_menu_user_note(app, &note)) {
         app_set_status(app, "no message of yours to go back to");
         return;
@@ -859,11 +892,11 @@ void act_agent_restore_checkpoint(App *app, int a, int b) {
 bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
     UNUSED(arg);
     if (str_eq(name, S("agent.profile"))) {
-        *out = str_dup(arena, str_from_cstr(profile()->id));
+        *out = str_dup(arena, str_from_cstr(profile(app)->id));
     } else if (str_eq(name, S("agent.own-rules"))) {
         *out = str_fmt(arena, "%u", agent_default_rule_count(app));
     } else if (str_eq(name, S("agent.checkpoints"))) {
-        Checkpoints *c = points_of(agent_shown_thread(app), false);
+        Checkpoints *c = points_of(app, agent_shown_thread(app), false);
         u32 *notes, n = c ? checkpoints_notes(c, arena, &notes) : 0;
         Str list = S("");
         for (u32 i = 0; i < n; i++)
@@ -876,20 +909,21 @@ bool agent_context_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
 }
 
 void agent_context_shutdown(App *app) {
+    struct AgentContext *cx = agent_context_of(app);
     UNUSED(app);
     for (u32 i = 0; i < FETCHES_MAX; i++) {
-        Fetch *f = &g_ctx.fetches[i];
+        Fetch *f = &cx->fetches[i];
         if (f->call) http_free(f->call);
         free(f->url);
         array_free(&f->body);
         memset(f, 0, sizeof *f);
     }
-    for (usize i = 0; i < g_ctx.threads.len; i++) checkpoints_free(g_ctx.threads.items[i].points);
-    array_free(&g_ctx.threads);
-    choices_clear();
-    array_free(&g_ctx.choices);
-    if (g_ctx.rules_arena) arena_free(g_ctx.rules_arena);
-    g_ctx.rules_arena = NULL;
-    g_ctx.rules_prompt = S("");
-    g_ctx.rules_ns = 0;
+    for (usize i = 0; i < cx->threads.len; i++) checkpoints_free(cx->threads.items[i].points);
+    array_free(&cx->threads);
+    choices_clear(app);
+    array_free(&cx->choices);
+    if (cx->rules_arena) arena_free(cx->rules_arena);
+    cx->rules_arena = NULL;
+    cx->rules_prompt = S("");
+    cx->rules_ns = 0;
 }

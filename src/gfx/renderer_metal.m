@@ -113,6 +113,21 @@ static const MTLPixelFormat k_target_format = MTLPixelFormatBGRA8Unorm;
 // What every Mac's GPU takes for a 2D texture.
 enum { MAX_TEXTURE_SIZE = 16384 };
 
+// What every renderer of the process shares: a picture or a glyph atlas is uploaded once
+// and drawn in any window. The atlases are told apart by where their pixels are, which
+// stays the same for as long as the font sets that fill one live (gfx_atlas_forget ends it).
+enum { MAX_ATLASES = 16 };
+static struct {
+    u32 renderers;
+    id<MTLDevice> device;
+    id<MTLCommandQueue> queue;
+    id<MTLRenderPipelineState> pipes[BATCH_KINDS];
+    id<MTLSamplerState> atlas_sampler, image_sampler;
+    NSMutableArray *textures;
+    const u8 *atlas_pixels[MAX_ATLASES];
+    id<MTLTexture> atlas[MAX_ATLASES];
+} g_shared;
+
 struct Renderer {
     DrawList list;
     CAMetalLayer *layer;
@@ -120,7 +135,7 @@ struct Renderer {
     id<MTLCommandQueue> queue;
     id<MTLRenderPipelineState> pipes[BATCH_KINDS];
     id<MTLSamplerState> atlas_sampler, image_sampler;
-    id<MTLTexture> atlas;
+    id<MTLTexture> atlas; // the one this frame's glyphs are in
     int atlas_w, atlas_h;
     id<MTLTexture> target; // the frame, the size of the framebuffer
     // Textures of gfx_texture_new: handle - 1 is the index, NSNull marks a free one.
@@ -172,7 +187,7 @@ static bool renderer_init(Renderer *r, void *surface) {
         return false;
     }
     r->layer = (__bridge CAMetalLayer *)surface;
-    r->device = MTLCreateSystemDefaultDevice();
+    r->device = g_shared.device ? g_shared.device : MTLCreateSystemDefaultDevice();
     if (!r->device) {
         fprintf(stderr, "wye: this machine has no GPU that Metal can use\n");
         return false;
@@ -194,6 +209,17 @@ static bool renderer_init(Renderer *r, void *surface) {
     r->layer.contentsGravity = kCAGravityTopLeft;
     r->shown_background.a = -1; // no color set yet
 
+    r->in_flight = dispatch_semaphore_create(FRAMES_IN_FLIGHT);
+    if (g_shared.renderers) {
+        // A later window: everything but its layer and its frame is the first one's.
+        r->queue = g_shared.queue;
+        for (int i = 0; i < BATCH_KINDS; i++) r->pipes[i] = g_shared.pipes[i];
+        r->atlas_sampler = g_shared.atlas_sampler;
+        r->image_sampler = g_shared.image_sampler;
+        r->textures = g_shared.textures;
+        g_shared.renderers++;
+        return true;
+    }
     r->queue = [r->device newCommandQueue];
     NSError *error = nil;
     id<MTLLibrary> library = [r->device newLibraryWithSource:k_shaders options:nil error:&error];
@@ -207,12 +233,35 @@ static bool renderer_init(Renderer *r, void *surface) {
     r->atlas_sampler = sampler_new(r, false);
     r->image_sampler = sampler_new(r, true);
     r->textures = [NSMutableArray new];
-    r->in_flight = dispatch_semaphore_create(FRAMES_IN_FLIGHT);
-    return r->queue && r->atlas_sampler && r->image_sampler;
+    if (!r->queue || !r->atlas_sampler || !r->image_sampler) return false;
+    g_shared.device = r->device;
+    g_shared.queue = r->queue;
+    for (int i = 0; i < BATCH_KINDS; i++) g_shared.pipes[i] = r->pipes[i];
+    g_shared.atlas_sampler = r->atlas_sampler;
+    g_shared.image_sampler = r->image_sampler;
+    g_shared.textures = r->textures;
+    g_shared.renderers = 1;
+    return true;
+}
+
+// The last renderer lets go of what they shared.
+static void shared_release(void) {
+    if (!g_shared.renderers || --g_shared.renderers) return;
+    g_shared.device = nil;
+    g_shared.queue = nil;
+    for (int i = 0; i < BATCH_KINDS; i++) g_shared.pipes[i] = nil;
+    g_shared.atlas_sampler = g_shared.image_sampler = nil;
+    g_shared.textures = nil;
+    for (int i = 0; i < MAX_ATLASES; i++) {
+        g_shared.atlas[i] = nil;
+        g_shared.atlas_pixels[i] = NULL;
+    }
 }
 
 // Releases every object the renderer holds, then the renderer.
 static void renderer_release(Renderer *r) {
+    // One that was counted among those sharing has its queue from them.
+    if (r->queue && r->queue == g_shared.queue) shared_release();
     draw_list_free(&r->list);
     *r = (Renderer){0};
     free(r);
@@ -489,25 +538,43 @@ void gfx_texture_free(Renderer *r, u32 texture) {
 void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1) {
     if (width <= 0 || height <= 0 || width > MAX_TEXTURE_SIZE || height > MAX_TEXTURE_SIZE) return;
     @autoreleasepool {
-        if (!r->atlas || width != r->atlas_w || height != r->atlas_h) {
+        int slot = -1;
+        for (int i = 0; i < MAX_ATLASES && slot < 0; i++)
+            if (g_shared.atlas_pixels[i] == rgba) slot = i;
+        for (int i = 0; i < MAX_ATLASES && slot < 0; i++)
+            if (!g_shared.atlas_pixels[i]) slot = i;
+        if (slot < 0) return; // more atlases than there are sizes of text on screens
+        id<MTLTexture> atlas = g_shared.atlas_pixels[slot] ? g_shared.atlas[slot] : nil;
+        if (!atlas || width != (int)atlas.width || height != (int)atlas.height) {
             MTLTextureDescriptor *desc =
                 [MTLTextureDescriptor texture2DDescriptorWithPixelFormat:MTLPixelFormatRGBA8Unorm
                                                                    width:(NSUInteger)width
                                                                   height:(NSUInteger)height
                                                                mipmapped:NO];
-            r->atlas = [r->device newTextureWithDescriptor:desc];
-            r->atlas_w = width;
-            r->atlas_h = height;
+            atlas = [r->device newTextureWithDescriptor:desc];
+            g_shared.atlas[slot] = atlas;
+            g_shared.atlas_pixels[slot] = atlas ? rgba : NULL;
             y0 = 0;
             y1 = height;
         }
-        if (y1 <= y0) return;
+        r->atlas = atlas;
+        r->atlas_w = width;
+        r->atlas_h = height;
+        if (y1 <= y0 || !atlas) return;
         [r->atlas replaceRegion:MTLRegionMake2D(0, (NSUInteger)y0, (NSUInteger)width,
                                                 (NSUInteger)(y1 - y0))
                     mipmapLevel:0
                       withBytes:rgba + (usize)y0 * (usize)width * 4
                     bytesPerRow:(NSUInteger)width * 4];
     }
+}
+
+void gfx_atlas_forget(const u8 *rgba) {
+    for (int i = 0; i < MAX_ATLASES; i++)
+        if (g_shared.atlas_pixels[i] == rgba) {
+            g_shared.atlas_pixels[i] = NULL;
+            g_shared.atlas[i] = nil;
+        }
 }
 
 void gfx_read_pixels(Renderer *r, u8 *out) {

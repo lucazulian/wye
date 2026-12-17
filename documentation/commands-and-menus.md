@@ -40,6 +40,8 @@ from `keymap.json`, from a script, or by their menu item.
 | Action | What it does |
 | --- | --- |
 | `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
+| `open-project-in-new-window:PATH` | Opens the folder `PATH` in a window of its own |
+| `focus-window:N` | Brings window `N` to the front, counted from 1. The windows listed in the Window menu are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
 | `open-remote-project:TARGET` | Opens a remote folder: `ssh://user@host/path`, `host:path` or `docker://container/path`. See [Remote development](remote-development.md) |
 | `review-proposal-VERB:N` | What to do with proposal `N` of the agent's thread about the review open: `accept`, `summary`, `discuss`, `dismiss`, `restore`, `copy`. See [Review with the agent](review-agent.md) |
@@ -105,11 +107,14 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | --- | --- | --- |
 | New File | `new-file` | `cmd-n` |
 | New Window | `new-window` | `cmd-shift-n` |
+| New Window on This Project | `new-window-on-project` |  |
 | Open File… | `open-file` | `cmd-o` |
 | Open Folder… | `open-folder` | `alt-cmd-o` |
+| Open Folder in New Window… | `open-folder-in-new-window` |  |
 | Open Remote Project… | `open-remote-project` |  |
 | Add Folder to Project… | `add-folder-to-project` |  |
 | Open Recent > (a recent folder) | `open-project:PATH` | |
+| Open Recent in New Window… | `open-recent-in-new-window` |  |
 | Save | `save` | `cmd-s` |
 | Save As… | `save-as` | `cmd-shift-s` |
 | Save All | `save-all` | `alt-cmd-s` |
@@ -550,9 +555,17 @@ card's project.
 
 | Item | Action | Key on macOS |
 | --- | --- | --- |
-| Minimize | (system) | |
+| Minimize | `minimize-window` | |
 | Zoom | (system) | |
-| Bring All to Front | (system) | |
+| Cycle Windows | `cycle-windows` | `` cmd-` `` |
+| Move Tab to New Window | `move-tab-to-new-window` |  |
+| Close Window | `close-window` | `cmd-shift-w` |
+| Bring All to Front | `bring-all-to-front` | |
+| (a window: its project and active file) | `focus-window:N` | |
+
+The menu bar is the process's, not a window's: it acts on the window in front, and the list
+at the end of this menu names every window, with a check mark on that one. With no window
+open (macOS), New Window, Open File…, Open Folder…, Open Recent and Quit still work.
 
 ### Help
 
@@ -596,7 +609,7 @@ commands are about what was clicked.
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane; Split Right, Split Down |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down |
 | The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
@@ -674,6 +687,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-toggle-plan-mode` | `shift-tab` |  | Turns plan mode on or off for the thread shown |
 | `agent-trust-folder` |  | Agent > Let Agents Run Commands Here… | Trusts the project's folder, after asking: agents may run commands |
 | `agent-undo-change` |  | Agent > Undo Agent Change | Takes back the last change of the agent's model, option or permission mode, while nothing was said after it |
+| `bring-all-to-front` |  | Window > Bring All to Front | Puts every window of Wye above the other programs' |
 | `browse-extensions` |  | Wye > Extensions > Browse Registry… | Installs an extension from the registry (asks which) |
 | `cancel` | `escape` |  | Closes what is open (menu, picker, find bar, panel focus) or drops extra cursors |
 | `check-extension-updates` |  | Wye > Extensions > Check for Updates | Says which installed extensions the registry has newer |
@@ -682,6 +696,7 @@ is where the action is in the menu bar, when it is there.
 | `close-other-tabs` |  | File > Close Other Tabs | Closes every other tab of the pane |
 | `close-tab` | `cmd-w`, `ctrl-shift-w` (not macOS) | File > Close Tab | Closes the current tab |
 | `close-tabs-to-the-right` |  |  | Closes the tabs right of the current one |
+| `close-window` | `cmd-shift-w` | Window > Close Window | Closes this window alone, after asking about what only it holds |
 | `code-actions` | `cmd-.` | Edit > Code Actions… | Shows the language server's code actions here |
 | `code-lens` |  | Edit > Code Lens… | Runs one of the language server's code lenses of the line (asks which) |
 | `collab-copy-invitation` |  | File > Copy Invitation | Copies the invitation of the shared project |
@@ -770,6 +785,7 @@ is where the action is in the menu bar, when it is there.
 | `copy-path` | `alt-cmd-c` |  | Copies the full path of the file |
 | `copy-relative-path` |  |  | Copies the path of the file within the project |
 | `cut` | `cmd-x` | Edit > Cut | Cuts the selection |
+| `cycle-windows` | `` cmd-` `` | Window > Cycle Windows | Brings the next window to the front |
 | `database-panel` | `cmd-shift-j` | View > Database Panel | Shows or focuses the Database panel |
 | `db-add-source` |  | Database > New Data Source… | Adds a data source |
 | `db-choose-schema` |  | Database > Choose Schema… | Chooses the schema of the SQL console |
@@ -986,6 +1002,7 @@ is where the action is in the menu bar, when it is there.
 | `menu-next` | `down`, `ctrl-n` |  | Selects the next item of the context menu |
 | `menu-previous` | `up`, `ctrl-p` |  | Selects the previous item of the context menu |
 | `merge-reset-result` |  | Git > Reset Result to Conflicts | Puts the conflict markers back in the file of the merge editor |
+| `minimize-window` |  | Window > Minimize | Puts the window away in the Dock or the task bar |
 | `move-document-end` | `cmd-down` |  | Moves to the end of the file |
 | `move-document-start` | `cmd-up` |  | Moves to the start of the file |
 | `move-down` | `down` |  | Moves down a line |
@@ -999,13 +1016,15 @@ is where the action is in the menu bar, when it is there.
 | `move-right` | `right` |  | Moves right a character |
 | `move-tab-left` | `ctrl-shift-pageup` | View > Editor Layout > Move Tab Left | Moves the tab one place left |
 | `move-tab-right` | `ctrl-shift-pagedown` | View > Editor Layout > Move Tab Right | Moves the tab one place right |
+| `move-tab-to-new-window` |  | Window > Move Tab to New Window | Opens a window on the same project and moves the tab there |
 | `move-tab-to-next-pane` |  | View > Editor Layout > Move Tab to Next Pane | Moves the tab to the next pane |
 | `move-up` | `up` |  | Moves up a line |
 | `move-word-left` | `alt-left` |  | Moves to the previous word |
 | `move-word-right` | `alt-right` |  | Moves to the next word |
 | `new-file` | `cmd-n` | File > New File | Opens a new untitled file |
 | `new-terminal` | `cmd-t` (macOS), `cmd-n` (macOS), `ctrl-shift-t` (not macOS) | Run > New Terminal | Opens a new terminal |
-| `new-window` | `cmd-shift-n` | File > New Window | Opens a new Wye window (a new process) |
+| `new-window` | `cmd-shift-n` | File > New Window | Opens another window of this Wye, with no folder |
+| `new-window-on-project` |  | File > New Window on This Project | Opens another window on the project of this one |
 | `newline` | `shift-enter`, `enter` |  | Inserts a line break |
 | `next-problem` | `f8` | Go > Next Problem | Goes to the next diagnostic |
 | `next-tab` | `cmd-shift-]` | Go > Next Tab | Switches to the next tab |
@@ -1037,10 +1056,12 @@ is where the action is in the menu bar, when it is there.
 | `open-excerpt` | `alt-enter` |  | Opens the file of the excerpt at this line |
 | `open-file` | `cmd-o` | File > Open File… | Opens a file (system dialog) |
 | `open-folder` | `alt-cmd-o` | File > Open Folder… | Opens a folder as the project (system dialog) |
+| `open-folder-in-new-window` |  | File > Open Folder in New Window… | Opens a folder in a window of its own (system dialog) |
 | `open-in-terminal` |  | Run > Open in Terminal | Opens a terminal in the file's folder |
 | `open-keymap` |  | Wye > Settings > Open Keymap | Opens `keymap.json` |
 | `open-link` |  | Go > Open Link | Opens the language server's link at the cursor |
 | `open-recent` | `ctrl-r` |  | Opens a recent folder |
+| `open-recent-in-new-window` |  | File > Open Recent in New Window… | Opens a recent folder in a window of its own |
 | `open-remote-project` |  | File > Open Remote Project… | Opens a folder over ssh or in a container (asks for it) |
 | `open-settings` | `cmd-,` | Wye > Settings > Open Settings | Opens `settings.json` |
 | `outdent` | `shift-tab` |  | Removes one level of indentation |

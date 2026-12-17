@@ -509,7 +509,7 @@ bool ext_enabled(App *app, const char *action) {
     if (!strcmp(action, "remove-extension"))
         return app_side_shown(app, SIDE_EXTENSIONS) && selected(app) != NULL;
     if (!strcmp(action, "extension-next") || !strcmp(action, "extension-previous"))
-        return app->focus == FOCUS_EXTENSIONS;
+        return app->win->focus == FOCUS_EXTENSIONS;
     if (!strcmp(action, "toggle-extension"))
         return app_side_shown(app, SIDE_EXTENSIONS) && selected(app) != NULL;
     if (!strcmp(action, "update-extension")) {
@@ -534,7 +534,7 @@ void act_ext(App *app, int what, int b) {
         }
         const char *home = getenv("HOME");
         x->asked_ns = MAX(app->now_ns, 1);
-        window_open_dialog(app->window, true, home && *home ? home : app->root);
+        window_open_dialog(app->win->window, true, home && *home ? home : app->root);
         break;
     }
     case EXT_RELOAD:
@@ -671,8 +671,8 @@ static void browse_answer(App *app, const PickItem *item, Str text) {
 static void browse(App *app) {
     struct Extensions *x = app->ext;
     picker_open_list(app, "Install an extension from the registry\xe2\x80\xa6", browse_answer);
-    array_clear(&app->picker.all); // what an earlier list left
-    app->picker.two_lines = true;
+    array_clear(&app->win->picker.all); // what an earlier list left
+    app->win->picker.two_lines = true;
     for (u32 i = 0; i < x->registry_count; i++) {
         const RegistryEntry *e = &x->registry[i];
         PickItem item = {.ref = i};
@@ -693,9 +693,9 @@ static void browse(App *app) {
         snprintf(item.sub, sizeof item.sub, "%s%s%.*s", state,
                  e->native ? "native code \xe2\x80\xa2 " : "", (int)MIN(e->description.len, 150),
                  e->description.ptr);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
-    app->picker.seen_edits = (usize)-1;
+    app->win->picker.seen_edits = (usize)-1;
     if (!x->registry_count) {
         picker_close(app);
         app_set_status(app, "the registry lists no extensions");
@@ -890,12 +890,12 @@ Editor *ext_editor(App *app) {
 // spaces when it can. Returns the number of lines.
 static u32 draw_wrapped(App *app, Str text, f32 x, f32 y, f32 w, u32 max_lines, Color color,
                         bool draw) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     u32 lines = 0;
     while (text.len && lines < max_lines) {
         // The longest prefix that fits, cut between characters.
         usize fit = text.len;
-        while (fit > 1 && text_width(app->ui_fonts, str_sub(text, 0, fit)) > w) {
+        while (fit > 1 && text_width(app->win->ui_fonts, str_sub(text, 0, fit)) > w) {
             fit--;
             while (fit > 1 && ((u8)text.ptr[fit] & 0xC0) == 0x80) fit--;
         }
@@ -906,7 +906,7 @@ static u32 draw_wrapped(App *app, Str text, f32 x, f32 y, f32 w, u32 max_lines, 
             if (space > fit / 2) cut = space;
         }
         if (draw)
-            draw_text(app->renderer, app->ui_fonts, str_sub(text, 0, cut), x,
+            draw_text(app->win->renderer, app->win->ui_fonts, str_sub(text, 0, cut), x,
                       y + (f32)lines * m.line_height + m.baseline, color, x, x + w);
         text = str_trim(str_sub(text, cut, text.len));
         lines++;
@@ -916,26 +916,26 @@ static u32 draw_wrapped(App *app, Str text, f32 x, f32 y, f32 w, u32 max_lines, 
 
 // One extension's block. With draw == false it only measures. Returns its height.
 static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    Renderer *r = app->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    Renderer *r = app->win->renderer;
     f32 pad = px(app, UI_PANEL_PAD), x = at.x + pad, w = at.w - 2 * pad, y = at.y + px(app, 5);
     ArenaMark scratch = scratch_begin(NULL);
     const Extension *ext = it->ext;
     if (draw) {
         Str name = ext ? ext->name : str_from_cstr(it->id);
-        f32 after = draw_text_styled(r, app->ui_fonts, name, x, y + m.baseline,
+        f32 after = draw_text_styled(r, app->win->ui_fonts, name, x, y + m.baseline,
                                      ext ? g_theme.text : g_theme.bad, x, x + w, FONT_BOLD);
         if (ext && ext->version.len)
-            after = draw_text(r, app->ui_fonts, ext->version, after + m.space_width, y + m.baseline,
-                              g_theme.dim, x, x + w);
+            after = draw_text(r, app->win->ui_fonts, ext->version, after + m.space_width,
+                              y + m.baseline, g_theme.dim, x, x + w);
         if (it->disabled)
-            after = draw_text(r, app->ui_fonts, S("off"), after + m.space_width, y + m.baseline,
-                              g_theme.warn, x, x + w);
+            after = draw_text(r, app->win->ui_fonts, S("off"), after + m.space_width,
+                              y + m.baseline, g_theme.warn, x, x + w);
         if (it->update[0]) {
             char note[96];
             snprintf(note, sizeof note, "update: %s", it->update);
-            draw_text(r, app->ui_fonts, str_from_cstr(note), after + m.space_width, y + m.baseline,
-                      g_theme.accent, x, x + w);
+            draw_text(r, app->win->ui_fonts, str_from_cstr(note), after + m.space_width,
+                      y + m.baseline, g_theme.accent, x, x + w);
         }
     }
     y += m.line_height;
@@ -970,9 +970,9 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
                 Str shown = str_fmt(scratch.arena, " (%s)", keys);
                 array_append(&line, (const u8 *)shown.ptr, shown.len);
             }
-            f32 label_w = text_width(app->ui_fonts, str_from_cstr(labels[kind]));
+            f32 label_w = text_width(app->win->ui_fonts, str_from_cstr(labels[kind]));
             if (draw)
-                draw_text(r, app->ui_fonts, str_from_cstr(labels[kind]), x, y + m.baseline,
+                draw_text(r, app->win->ui_fonts, str_from_cstr(labels[kind]), x, y + m.baseline,
                           g_theme.dim, x, x + w);
             y += (f32)draw_wrapped(app, (Str){(const char *)line.items, line.len}, x + label_w, y,
                                    w - label_w, 4, g_theme.text, draw) *
@@ -989,8 +989,8 @@ static f32 item_block(App *app, const Installed *it, RectF at, bool draw) {
 
 void ext_panel_draw(App *app, RectF area) {
     struct Extensions *x = app->ext;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 pad = px(app, UI_PANEL_PAD);
     x->list = area;
     if (!x->items.len) {
@@ -1010,7 +1010,7 @@ void ext_panel_draw(App *app, RectF area) {
         total += h;
     }
     x->content_h = total;
-    if (app->focus == FOCUS_EXTENSIONS) {
+    if (app->win->focus == FOCUS_EXTENSIONS) {
         if (sel_top < x->scroll) x->scroll = sel_top;
         if (sel_top + sel_h > x->scroll + area.h) x->scroll = sel_top + sel_h - area.h;
     }
@@ -1022,7 +1022,7 @@ void ext_panel_draw(App *app, RectF area) {
         f32 h = item_block(app, it, (RectF){area.x, y, area.w, 0}, false);
         it->rect = (RectF){area.x, y, area.w, h};
         if (y + h >= area.y && y <= area.y + area.h) {
-            if (i == x->selected && app->focus == FOCUS_EXTENSIONS)
+            if (i == x->selected && app->win->focus == FOCUS_EXTENSIONS)
                 gfx_rect(r, it->rect, g_theme.selection);
             item_block(app, it, it->rect, true);
             if (i + 1 < x->items.len)
@@ -1043,7 +1043,7 @@ static void select_at(App *app, f32 px_x, f32 px_y) {
 
 void ext_panel_click(App *app, const Event *ev) {
     select_at(app, ev->x, ev->y);
-    app->focus = FOCUS_EXTENSIONS;
+    app->win->focus = FOCUS_EXTENSIONS;
     app->dirty = true;
 }
 
@@ -1065,6 +1065,6 @@ void ext_panel_context(App *app, const Event *ev) {
         {"Install Extension from Folder…", "install-extension"},
     };
     select_at(app, ev->x, ev->y);
-    app->focus = FOCUS_EXTENSIONS;
+    app->win->focus = FOCUS_EXTENSIONS;
     menus_open_rows(app, ev->x, ev->y, rows, ARRAY_LEN(rows));
 }

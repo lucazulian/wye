@@ -59,7 +59,7 @@ static const struct {
 };
 
 static f32 pts(const App *app, f32 points) {
-    return points * app->scale;
+    return points * app->win->scale;
 }
 
 static Str tab_name(App *app, Tab *t, Arena *arena) {
@@ -153,7 +153,7 @@ static Str project_path(App *app, Str rel, Arena *arena) {
 }
 
 static Str tree_row_path(App *app, u32 row) {
-    const ProjectEntry *e = &app->project->entries[app->tree.rows.items[row]];
+    const ProjectEntry *e = &app->project->entries[app->win->tree.rows.items[row]];
     return e->path.len ? e->path : S(".");
 }
 
@@ -192,6 +192,8 @@ static Str line_colors(const OpenDoc *od, u32 start, u32 end, Arena *arena) {
     return out;
 }
 
+static Str next_word(Str *s);
+
 bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     query = str_trim(query);
     usize space = str_find_char(query, ' ');
@@ -210,6 +212,64 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } while (0)
 #define IS(literal) str_eq(name, S(literal))
 
+    if (IS("window")) {
+        // "window N QUERY": the query as window N answers it, the windows of the process
+        // counted from 1 in the order of `windows`.
+        Str rest = arg;
+        Str which = next_word(&rest);
+        u32 n;
+        NEEDS(parse_index(which, &n) && rest.len, "write \"window N QUERY\"");
+        App *other;
+        AppWindow *w = wye_window_at(app->wye, n, &other);
+        NEEDS(w, "there is no such window");
+        AppWindow *mine = app->win, *theirs = other->win;
+        app_set_window(other, w);
+        bool ok = app_query(other, rest, arena, out, error);
+        app_set_window(other, other == app ? mine : theirs);
+        return ok;
+    }
+    if (IS("lsp.instances")) {
+        // How many language servers the process runs, over every project: two windows on one
+        // project share its servers, so they count once.
+        u32 n = 0;
+        for (usize i = 0; i < app->wye->apps.len; i++) {
+            App *each = app->wye->apps.items[i];
+            LspServerInfo *servers;
+            if (each->lsp) n += lsp_servers(each->lsp, arena, &servers);
+        }
+        *out = str_fmt(arena, "%u", n);
+        return true;
+    }
+    if (IS("window.frame")) {
+        // Where the window is on the desktop and its size, in points: "X,Y WxH".
+        int x, y, width, height;
+        window_frame(app->win->window, &x, &y, &width, &height, NULL);
+        *out = str_fmt(arena, "%d,%d %dx%d", x, y, width, height);
+        return true;
+    }
+    if (IS("windows")) {
+        // How many there are, then one line each: its number (with * for the one that has the
+        // keys), its project's folder and its active tab.
+        Wye *wye = app->wye;
+        Str lines = S("");
+        u32 n = 0;
+        App *other;
+        for (AppWindow *w; (w = wye_window_at(wye, n + 1, &other)) != NULL; n++) {
+            AppWindow *theirs = other->win;
+            other->win = w; // only read: nothing is laid out
+            Tab *active = app_active_tab(other);
+            const char *slash = strrchr(other->root, '/');
+            lines = str_fmt(arena, "%.*s%u%s: %s, %.*s\n", STR_ARG(lines), n + 1,
+                            other == wye->front && w == theirs ? "*" : "",
+                            other->no_project ? "no folder"
+                            : slash           ? slash + 1
+                                              : other->root,
+                            STR_ARG(active ? tab_name(other, active, arena) : S("no tab")));
+            other->win = theirs;
+        }
+        *out = str_fmt(arena, "%u\n%.*s", n, STR_ARG(lines));
+        return true;
+    }
     if (IS("text")) {
         NEEDS(tab, "no tab is open");
         if (tab->kind == TAB_TERMINAL)
@@ -258,11 +318,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                            STR_ARG(point_text(rope, sel_head(s), arena)));
         }
     } else if (IS("focus")) {
-        *out = str_from_cstr(app->focus < ARRAY_LEN(k_focus_names) && k_focus_names[app->focus]
-                                 ? k_focus_names[app->focus]
+        *out = str_from_cstr(app->win->focus < ARRAY_LEN(k_focus_names) &&
+                                     k_focus_names[app->win->focus]
+                                 ? k_focus_names[app->win->focus]
                                  : "other");
     } else if (IS("tabs")) {
-        Pane *p = app->active_pane;
+        Pane *p = app->win->active_pane;
         *out = S("");
         for (usize i = 0; p && i < p->tabs.len; i++)
             *out =
@@ -282,20 +343,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("panes")) {
         Pane *all[64];
         u32 n = 0;
-        leaves(app->root_pane, all, &n, ARRAY_LEN(all));
+        leaves(app->win->root_pane, all, &n, ARRAY_LEN(all));
         *out = number(arena, n);
     } else if (IS("pane")) {
         Pane *all[64];
         u32 n = 0, at = 0;
-        leaves(app->root_pane, all, &n, ARRAY_LEN(all));
+        leaves(app->win->root_pane, all, &n, ARRAY_LEN(all));
         for (u32 i = 0; i < n; i++)
-            if (all[i] == app->active_pane) at = i + 1;
+            if (all[i] == app->win->active_pane) at = i + 1;
         *out = at ? number(arena, at) : S("dock");
     } else if (IS("scrollbars")) {
         // Whether each pane's tab shows its scroll bars now, in the order of `pane N`.
         Pane *all[64];
         u32 n = 0;
-        leaves(app->root_pane, all, &n, ARRAY_LEN(all));
+        leaves(app->win->root_pane, all, &n, ARRAY_LEN(all));
         *out = S("");
         for (u32 i = 0; i < n; i++) {
             const Pane *p = all[i];
@@ -308,7 +369,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         }
     } else if (IS("layout")) {
         *out = S("");
-        layout_text(app->root_pane, arena, out);
+        layout_text(app->win->root_pane, arena, out);
     } else if (IS("tab.preview")) {
         // Whether the active tab is a preview, which the next file opened by a click replaces.
         NEEDS(tab, "no tab is open");
@@ -341,7 +402,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = branch.len ? str_fmt(arena, "%.*s %.*s", STR_ARG(project), STR_ARG(branch))
                           : str_dup(arena, project);
     } else if (IS("status")) {
-        *out = str_dup(arena, str_from_cstr(app->status));
+        *out = str_dup(arena, str_from_cstr(app->win->status));
     } else if (IS("markdown.text") || IS("markdown.diagrams")) {
         // The Markdown preview of the active tab: its text as a copy of the whole page gives
         // it, and how many flowcharts it draws.
@@ -365,54 +426,55 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
                            it->kind == 15 ? " (snippet)" : "");
         }
     } else if (IS("picker")) {
-        *out = app->picker.open ? str_dup(arena, str_from_cstr(app->picker.title)) : S("closed");
+        *out = app->win->picker.open ? str_dup(arena, str_from_cstr(app->win->picker.title))
+                                     : S("closed");
     } else if (IS("picker.items")) {
-        *out = number(arena, app->picker.open ? app->picker.items.len : 0);
+        *out = number(arena, app->win->picker.open ? app->win->picker.items.len : 0);
     } else if (IS("picker.item")) {
         u32 n;
-        NEEDS(app->picker.open, "the picker is closed");
-        NEEDS(parse_index(arg, &n) && n <= app->picker.items.len, "there is no such item");
-        *out = str_dup(arena, str_from_cstr(app->picker.items.items[n - 1].label));
+        NEEDS(app->win->picker.open, "the picker is closed");
+        NEEDS(parse_index(arg, &n) && n <= app->win->picker.items.len, "there is no such item");
+        *out = str_dup(arena, str_from_cstr(app->win->picker.items.items[n - 1].label));
     } else if (IS("picker.sub")) {
         u32 n;
-        NEEDS(app->picker.open, "the picker is closed");
-        NEEDS(parse_index(arg, &n) && n <= app->picker.items.len, "there is no such item");
-        *out = str_dup(arena, str_from_cstr(app->picker.items.items[n - 1].sub));
+        NEEDS(app->win->picker.open, "the picker is closed");
+        NEEDS(parse_index(arg, &n) && n <= app->win->picker.items.len, "there is no such item");
+        *out = str_dup(arena, str_from_cstr(app->win->picker.items.items[n - 1].sub));
     } else if (IS("picker.detail")) {
         u32 n;
-        NEEDS(app->picker.open, "the picker is closed");
-        NEEDS(parse_index(arg, &n) && n <= app->picker.items.len, "there is no such item");
-        *out = str_dup(arena, str_from_cstr(app->picker.items.items[n - 1].detail));
+        NEEDS(app->win->picker.open, "the picker is closed");
+        NEEDS(parse_index(arg, &n) && n <= app->win->picker.items.len, "there is no such item");
+        *out = str_dup(arena, str_from_cstr(app->win->picker.items.items[n - 1].detail));
     } else if (IS("picker.tab")) {
-        NEEDS(app->picker.open, "the picker is closed");
-        *out = app->picker.tab_count
-                   ? str_dup(arena, str_from_cstr(app->picker.tabs[app->picker.tab]))
+        NEEDS(app->win->picker.open, "the picker is closed");
+        *out = app->win->picker.tab_count
+                   ? str_dup(arena, str_from_cstr(app->win->picker.tabs[app->win->picker.tab]))
                    : S("");
     } else if (IS("picker.header")) {
-        NEEDS(app->picker.open, "the picker is closed");
-        *out = str_dup(arena, str_from_cstr(app->picker.header));
+        NEEDS(app->win->picker.open, "the picker is closed");
+        *out = str_dup(arena, str_from_cstr(app->win->picker.header));
     } else if (IS("picker.text")) {
         // What is typed in the picker's field.
-        NEEDS(app->picker.open, "the picker is closed");
-        const Buffer *typed = editor_buffer(app->picker.query);
+        NEEDS(app->win->picker.open, "the picker is closed");
+        const Buffer *typed = editor_buffer(app->win->picker.query);
         *out = rope_to_str(buf_text(typed), arena);
     } else if (IS("picker.cursor")) {
         // Where the field's cursor is drawn: at the end of the text, or how far before it.
-        NEEDS(app->picker.open, "the picker is closed");
-        f32 before = app->picker.field.text_end_x - app->picker.field.cursor_x;
+        NEEDS(app->win->picker.open, "the picker is closed");
+        f32 before = app->win->picker.field.text_end_x - app->win->picker.field.cursor_x;
         *out = fabsf(before) <= 1 ? S("end")
                                   : str_fmt(arena, "%.0f px before the end", (double)before);
     } else if (IS("picker.none")) {
         // The row that says nothing matches: whether it is inside the box, above its padding.
-        NEEDS(app->picker.open, "the picker is closed");
-        RectF row = app->picker.none_row, box = app->picker.rect;
+        NEEDS(app->win->picker.open, "the picker is closed");
+        RectF row = app->win->picker.none_row, box = app->win->picker.rect;
         *out = row.h <= 0 ? S("none")
-               : row.y >= box.y && row.y + row.h <= box.y + box.h - app->picker.row_h * 0.25f
+               : row.y >= box.y && row.y + row.h <= box.y + box.h - app->win->picker.row_h * 0.25f
                    ? S("inside")
                    : S("outside");
     } else if (IS("picker.selected")) {
-        NEEDS(app->picker.open, "the picker is closed");
-        *out = number(arena, app->picker.items.len ? app->picker.selected + 1 : 0);
+        NEEDS(app->win->picker.open, "the picker is closed");
+        *out = number(arena, app->win->picker.items.len ? app->win->picker.selected + 1 : 0);
     } else if (IS("tests")) {
         *out = tests_summary(app, arena);
     } else if (IS("outline")) {
@@ -451,21 +513,21 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("device")) {
         *out = device_state(app, arena);
     } else if (IS("find")) {
-        *out = app->find.open ? S("open") : S("closed");
+        *out = app->win->find.open ? S("open") : S("closed");
     } else if (IS("find.count") && tab && tab->kind == TAB_TERMINAL) {
-        *out = number(arena, app->find.open ? terminal_find_count(tab) : 0);
+        *out = number(arena, app->win->find.open ? terminal_find_count(tab) : 0);
     } else if (IS("find.current") && tab && tab->kind == TAB_TERMINAL) {
-        i32 cur = app->find.open ? terminal_find_current(tab) : -1;
+        i32 cur = app->win->find.open ? terminal_find_current(tab) : -1;
         *out = number(arena, cur < 0 ? 0 : (u64)cur + 1);
     } else if (IS("find.count")) {
         NEEDS(ed, "the active tab holds no text");
-        *out = number(arena, app->find.open ? editor_find_count(ed) : 0);
+        *out = number(arena, app->win->find.open ? editor_find_count(ed) : 0);
     } else if (IS("find.current")) {
         NEEDS(ed, "the active tab holds no text");
-        i32 cur = app->find.open ? editor_find_current(ed) : -1;
+        i32 cur = app->win->find.open ? editor_find_current(ed) : -1;
         *out = number(arena, cur < 0 ? 0 : (u64)cur + 1);
     } else if (IS("find.options")) {
-        u32 f = app->find.flags;
+        u32 f = app->win->find.flags;
         *out = str_fmt(arena, "%s%s%s", f & FIND_CASE ? "case " : "", f & FIND_WORD ? "word " : "",
                        f & FIND_REGEX ? "regex " : "");
         out->len -= out->len ? 1 : 0;
@@ -486,7 +548,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         const ProjectFind *f = &app->pfind;
         *out = str_fmt(arena, "find%s%s", f->show[1] ? " replace" : "", f->show[2] ? " files" : "");
     } else if (IS("find.error")) {
-        *out = app->find.error ? str_from_cstr(app->find.error) : S("");
+        *out = app->win->find.error ? str_from_cstr(app->win->find.error) : S("");
     } else if (IS("python.interpreter")) {
         // What the status bar says of the project's Python, whatever file is in front.
         char label[200];
@@ -505,9 +567,9 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         // The actions of the items in the right half of the status bar, from the left.
         const StatusItem *sorted[STATUS_ITEMS];
         u32 n = 0;
-        f32 middle = app->status_rect.x + app->status_rect.w * 0.5f;
-        for (u32 i = 0; i < app->status_count; i++) {
-            const StatusItem *it = &app->status_items[i];
+        f32 middle = app->win->status_rect.x + app->win->status_rect.w * 0.5f;
+        for (u32 i = 0; i < app->win->status_count; i++) {
+            const StatusItem *it = &app->win->status_items[i];
             if (!it->action || it->rect.x < middle) continue;
             u32 at = n++;
             for (; at > 0 && sorted[at - 1]->rect.x > it->rect.x; at--) sorted[at] = sorted[at - 1];
@@ -520,18 +582,18 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = tree_problems_text(app, arena);
     } else if (IS("tree.rows")) {
         tree_rows(app);
-        *out = number(arena, app->tree.rows.len);
+        *out = number(arena, app->win->tree.rows.len);
     } else if (IS("tree.row")) {
         tree_rows(app);
         u32 n;
-        NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
+        NEEDS(parse_index(arg, &n) && n <= app->win->tree.rows.len, "there is no such row");
         *out = str_dup(arena, tree_row_path(app, n - 1));
     } else if (IS("tree.name")) {
         // What the row shows: "lib / core" for folders sharing it, where tree.row gives the
         // path of the last.
         tree_rows(app);
         u32 n;
-        NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
+        NEEDS(parse_index(arg, &n) && n <= app->win->tree.rows.len, "there is no such row");
         *out = str_dup(arena, tree_row_name(app, n - 1, arena));
     } else if (IS("tree.sizes")) {
         // Whether the tree shows sizes, and whether the folders have been weighed.
@@ -544,7 +606,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         // hundredths: "1.5 KB 37%". "…" while it is not known, "" when sizes are not shown.
         tree_rows(app);
         u32 n;
-        NEEDS(parse_index(arg, &n) && n <= app->tree.rows.len, "there is no such row");
+        NEEDS(parse_index(arg, &n) && n <= app->win->tree.rows.len, "there is no such row");
         u64 bytes = 0;
         f32 share = -1;
         char size[16];
@@ -562,23 +624,24 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = number(arena, tree_marked_count(app));
     } else if (IS("tree.selected")) {
         tree_rows(app);
-        *out = app->tree.rows.len ? str_dup(arena, tree_row_path(app, app->tree.selected)) : S("");
+        *out = app->win->tree.rows.len ? str_dup(arena, tree_row_path(app, app->win->tree.selected))
+                                       : S("");
     } else if (IS("tree.scroll")) {
         // The first row of the file tree on screen, from 1, as "scroll" is for the editor.
-        const FileTree *t = &app->tree;
+        const FileTree *t = &app->win->tree;
         *out = number(arena, t->row_h > 0 ? (u64)(t->scroll / t->row_h) + 1 : 1);
     } else if (IS("scroll-x")) {
         // How far the active editor is scrolled sideways, in points.
         NEEDS(text_tab, "the active tab holds no text");
-        *out = number(arena, (u64)(text_tab->view.scroll_x / app->scale + 0.5));
+        *out = number(arena, (u64)(text_tab->view.scroll_x / app->win->scale + 0.5));
     } else if (IS("tree.scroll-x")) {
         // How far the file tree is scrolled sideways, in points.
-        *out = number(arena, (u64)(app->tree.scroll_x / app->scale + 0.5));
+        *out = number(arena, (u64)(app->win->tree.scroll_x / app->win->scale + 0.5));
     } else if (IS("scrollbars.side")) {
         // The scroll bars the side panel shows now: "down", "sideways", both, or "hidden".
         *out = S("hidden");
-        for (u32 i = 0; i < app->bars.seen_count; i++) {
-            const ScrollArea *s = &app->bars.seen[i];
+        for (u32 i = 0; i < app->win->bars.seen_count; i++) {
+            const ScrollArea *s = &app->win->bars.seen[i];
             if (!app_dock_at(app, s->area.x + 1, s->area.y + 1) ||
                 app_scrollbar_alpha(app, s->what) <= 0 || (!s->down && !s->sideways))
                 continue;
@@ -680,10 +743,10 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         }
         NEEDS(false, "no such setting is known to the tests");
     } else if (IS("hints")) {
-        *out = app->hints.on ? S("on") : S("off");
+        *out = app->win->hints.on ? S("on") : S("off");
     } else if (IS("hints.shown")) {
         // A badge per line, as of the last frame: the action, then its keys.
-        *out = str_dup(arena, str_from_cstr(app->hints.shown));
+        *out = str_dup(arena, str_from_cstr(app->win->hints.shown));
     } else if (IS("dock.header")) {
         // The tabs at the top of the dock that holds the files: the first one's title, then
         // the others as their icons, "files" or "git" with the count beside it, the one shown
@@ -706,7 +769,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = s;
     } else if (IS("window.opacity")) {
         // How opaque the window is, in hundredths: 100 for a window that hides what is behind.
-        *out = number(arena, (u32)(window_opacity(app->window) * 100 + 0.5f));
+        *out = number(arena, (u32)(window_opacity(app->win->window) * 100 + 0.5f));
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
     } else if (IS("theme.color")) {
@@ -740,14 +803,14 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("http.response")) {
         *out = http_client_response(app, arena);
     } else if (IS("about")) {
-        *out = app->about_open ? S("open") : S("closed");
+        *out = app->win->about_open ? S("open") : S("closed");
     } else if (IS("zen")) {
-        *out = app->zen.on ? S("on") : S("off");
+        *out = app->win->zen.on ? S("on") : S("off");
     } else if (IS("zen.margin")) {
         // Points between the active pane's left edge and its text: the column zen mode centres.
         NEEDS(text_tab, "the active tab holds no text");
-        Pane *p = app->active_pane;
-        *out = number(arena, (u64)roundf((p->content.x - p->rect.x) / app->scale));
+        Pane *p = app->win->active_pane;
+        *out = number(arena, (u64)roundf((p->content.x - p->rect.x) / app->win->scale));
     } else if (IS("line-numbers")) {
         *out = boolean(g_look.line_numbers);
     } else if (IS("performance")) {
@@ -847,34 +910,30 @@ static void dump_one(App *app, Arena *arena, Str *out, const char *query) {
 }
 
 Str app_query_dump(App *app, Arena *arena) {
-    static const char *const k_plain[] = {"tab",           "tabs",          "panes",
-                                          "pane",          "layout",        "scrollbars",
-                                          "minimap",       "swatches",      "scrollbar.marks",
-                                          "focus",         "dirty",         "cursor",
-                                          "cursors",       "selection",     "selections",
-                                          "lines",         "rows",          "scroll",
-                                          "status",        "picker",        "picker.items",
-                                          "find",          "find.count",    "find.current",
-                                          "find.error",    "find.options",  "search.options",
-                                          "search.rows",   "search.count",  "excerpts.folded",
-                                          "tree.rows",     "tree.problems", "status.right",
-                                          "tree.selected", "tree.marked",   "tree.sizes",
-                                          "theme",         "clipboard",     "remote.cursors",
-                                          "conflicts",     "about",         "performance",
-                                          "telemetry",     "device",        "statistics"};
+    static const char *const k_plain[] = {
+        "windows",         "tab",          "tabs",           "panes",        "pane",
+        "layout",          "scrollbars",   "minimap",        "swatches",     "scrollbar.marks",
+        "focus",           "dirty",        "cursor",         "cursors",      "selection",
+        "selections",      "lines",        "rows",           "scroll",       "status",
+        "picker",          "picker.items", "find",           "find.count",   "find.current",
+        "find.error",      "find.options", "search.options", "search.rows",  "search.count",
+        "excerpts.folded", "tree.rows",    "tree.problems",  "status.right", "tree.selected",
+        "tree.marked",     "tree.sizes",   "theme",          "clipboard",    "remote.cursors",
+        "conflicts",       "about",        "performance",    "telemetry",    "device",
+        "statistics"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
-    for (usize i = 0; app->picker.open && i < MIN(app->picker.items.len, 20); i++) {
+    for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {
         dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "picker.item %zu", i + 1)));
-        if (app->picker.two_lines)
+        if (app->win->picker.two_lines)
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "picker.sub %zu", i + 1)));
     }
     tree_rows(app);
-    for (usize i = 0; i < MIN(app->tree.rows.len, 30); i++) {
+    for (usize i = 0; i < MIN(app->win->tree.rows.len, 30); i++) {
         dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.row %zu", i + 1)));
         // Only where it says more than the path does: a row that folders share.
         if (!str_eq(tree_row_name(app, (u32)i, arena),
-                    app->project->entries[app->tree.rows.items[i]].name))
+                    app->project->entries[app->win->tree.rows.items[i]].name))
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.name %zu", i + 1)));
         if (tree_sizes_shown(app))
             dump_one(app, arena, &out, str_cstr(arena, str_fmt(arena, "tree.size %zu", i + 1)));
@@ -973,7 +1032,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     }
     Pane *panes[64];
     u32 count = 0;
-    leaves(app->root_pane, panes, &count, ARRAY_LEN(panes));
+    leaves(app->win->root_pane, panes, &count, ARRAY_LEN(panes));
     if (pane_no > count) return fail(arena, error, spec, "there is no such pane");
     RectF r = {0};
     bool centre = true;
@@ -1002,7 +1061,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (r.x + r.w * 0.5f > room.x + room.w) return fail(arena, error, spec, "not on screen");
     } else if (str_eq(kind, S("tree"))) {
         tree_rows(app);
-        FileTree *t = &app->tree;
+        FileTree *t = &app->win->tree;
         if (!visible(t->rect)) return fail(arena, error, spec, "the file tree is hidden");
         u32 row = UINT32_MAX;
         for (u32 i = 0; i < t->rows.len; i++)
@@ -1013,7 +1072,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (top < t->rect.y || top + t->row_h > t->rect.y + t->rect.h)
             return fail(arena, error, spec, "the row is not on screen; scroll first");
     } else if (str_eq(kind, S("picker"))) {
-        Picker *p = &app->picker;
+        Picker *p = &app->win->picker;
         u32 n;
         if (!p->open) return fail(arena, error, spec, "the picker is closed");
         // An empty list of two lines has one row: what Enter would create from the text.
@@ -1026,7 +1085,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (top + p->row_h > p->list.y + p->list.h)
             return fail(arena, error, spec, "the item is not on screen");
     } else if (str_eq(kind, S("picker-tab"))) {
-        Picker *p = &app->picker;
+        Picker *p = &app->win->picker;
         u32 n;
         if (!p->open) return fail(arena, error, spec, "the picker is closed");
         if (!parse_index(arg, &n) || n > p->tab_count)
@@ -1035,7 +1094,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("hint"))) {
         // A row of a pane with no tab, by the action it runs ("hint find-file [in pane N]"), or
         // a recent project's by its folder's name ("hint recent:wye").
-        Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
+        Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;
         u32 i = 0;
         for (; p && i < p->hint_count; i++) {
             Str what = str_from_cstr(p->hint_actions[i]);
@@ -1050,8 +1109,9 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             return fail(arena, error, spec, "no row of an empty pane runs that action");
         r = p->hints[i];
     } else if (str_eq(kind, S("title-branch"))) {
-        if (!visible(app->title_branch)) return fail(arena, error, spec, "no branch in the title");
-        r = app->title_branch;
+        if (!visible(app->win->title_branch))
+            return fail(arena, error, spec, "no branch in the title");
+        r = app->win->title_branch;
     } else if (str_eq(kind, S("pane"))) {
         u32 n;
         if (!parse_index(arg, &n) || n > count) return fail(arena, error, spec, "no such pane");
@@ -1061,9 +1121,10 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         u32 n;
         f32 w = pts(app, g_look.scrollbar_width > 0 ? g_look.scrollbar_width : 8);
         const ScrollArea *side = NULL;
-        for (u32 i = 0; i < app->bars.seen_count; i++)
-            if (app_dock_at(app, app->bars.seen[i].area.x + 1, app->bars.seen[i].area.y + 1))
-                side = &app->bars.seen[i];
+        for (u32 i = 0; i < app->win->bars.seen_count; i++)
+            if (app_dock_at(app, app->win->bars.seen[i].area.x + 1,
+                            app->win->bars.seen[i].area.y + 1))
+                side = &app->win->bars.seen[i];
         if (str_eq(arg, S("side")) || str_eq(arg, S("side-bottom"))) {
             // The right edge, or the bottom one, of the side panel's list.
             if (!side) return fail(arena, error, spec, "the side panel shows no list");
@@ -1085,7 +1146,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
     } else if (str_eq(kind, S("divider"))) {
         Pane *all[64];
         u32 n = 0, which;
-        splits(app->root_pane, all, &n, ARRAY_LEN(all));
+        splits(app->win->root_pane, all, &n, ARRAY_LEN(all));
         if (!parse_index(arg, &which) || which > n)
             return fail(arena, error, spec, "there is no such divider");
         r = all[which - 1]->divider;
@@ -1095,7 +1156,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             return fail(arena, error, spec, "the sidebar is hidden");
         // The edge that drags: where the dock meets the editors (dock_grab in panels.c).
         RectF dr = d->rect;
-        switch ((u32)(d - app->docks) + 1) {
+        switch ((u32)(d - app->win->docks) + 1) {
         case DOCK_LEFT:
             r = (RectF){dr.x + dr.w - 1, dr.y, 2, dr.h};
             break;
@@ -1109,22 +1170,23 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             r = (RectF){dr.x, dr.y - 1, dr.w, 2};
         }
     } else if (str_eq(kind, S("status"))) {
-        r = app->status_rect;
+        r = app->win->status_rect;
     } else if (str_eq(kind, S("status-item"))) {
         // Items are found by the action they run, as drawn in the last frame.
         u32 i = 0;
-        while (i < app->status_count && !(app->status_items[i].action &&
-                                          str_eq(str_from_cstr(app->status_items[i].action), arg)))
+        while (i < app->win->status_count &&
+               !(app->win->status_items[i].action &&
+                 str_eq(str_from_cstr(app->win->status_items[i].action), arg)))
             i++;
-        if (i == app->status_count)
+        if (i == app->win->status_count)
             return fail(arena, error, spec, "no item of the status bar runs that action");
-        r = app->status_items[i].rect;
+        r = app->win->status_items[i].rect;
     } else if (str_eq(kind, S("tab-button"))) {
         // A button of the active pane's tab bar, by its action: "tab-button go-back".
         r = (RectF){0};
         for (int i = 0; i < TAB_BAR_BUTTONS; i++)
             if (str_eq(arg, str_from_cstr(k_tab_bar_actions[i])))
-                r = app->active_pane->bar_button[i];
+                r = app->win->active_pane->bar_button[i];
         if (r.w <= 0) return fail(arena, error, spec, "the tab bar shows no such button");
     } else if (str_eq(kind, S("review"))) {
         // A part of the review's bar: "review branch", "review base".
@@ -1138,8 +1200,8 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
                 : str_eq(arg, S("regex")) ? 2
                                           : -1;
         if (i < 0) return fail(arena, error, spec, "the options are case, word and regex");
-        r = bar ? app->find.option[i] : app->pfind.option[i];
-        if (bar ? !app->find.open : r.w <= 0)
+        r = bar ? app->win->find.option[i] : app->pfind.option[i];
+        if (bar ? !app->win->find.open : r.w <= 0)
             return fail(arena, error, spec, "that search is not shown");
     } else if (str_eq(kind, S("excerpt-header")) || str_eq(kind, S("excerpt-open"))) {
         // The header of the nth file drawn in a tab of excerpts, or its Open button, which
@@ -1197,7 +1259,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             if (str_eq(arg, str_from_cstr(acts[i]))) act = i;
         if (act == ARRAY_LEN(acts))
             return fail(arena, error, spec, "the buttons are ours, theirs, both, base and agent");
-        Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
+        Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
         if (!t || t->kind != TAB_TEXT) return fail(arena, error, spec, "the pane shows no text");
         u32 seen = 0, band = UINT32_MAX;
@@ -1233,12 +1295,12 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
             return fail(arena, error, spec, "no such place in the old column on screen");
         centre = false;
     } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter")) || str_eq(kind, S("run"))) {
-        Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
+        Pane *p = pane_no ? panes[pane_no - 1] : app->win->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
         if (!text_point(app, t, arg, !str_eq(kind, S("text")), x, y, spec, arena, error))
             return false;
         // The ▶ is at the left of the gutter, before the line number.
-        if (str_eq(kind, S("run"))) *x = t->view.area.x + roundf(12 * app->scale);
+        if (str_eq(kind, S("run"))) *x = t->view.area.x + roundf(12 * app->win->scale);
         centre = false;
     } else {
         return fail(arena, error, spec, "unknown target");
@@ -1248,7 +1310,7 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         *x = r.x + r.w * 0.5f;
         *y = r.y + r.h * 0.5f;
     }
-    if (*x < 0 || *y < 0 || *x > (f32)app->fb_w || *y > (f32)app->fb_h)
+    if (*x < 0 || *y < 0 || *x > (f32)app->win->fb_w || *y > (f32)app->win->fb_h)
         return fail(arena, error, spec, "outside the window");
     return true;
 }

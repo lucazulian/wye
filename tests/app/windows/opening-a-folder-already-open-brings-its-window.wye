@@ -1,0 +1,16 @@
+# A folder that a window shows is not opened twice: its window comes to the front. Asked for
+# in a new window, it gets one more window on the same project.
+project basic
+open a.txt
+---
+action new-window
+expect-match windows ^2\n1: project, a.txt\n2\*: no folder
+action open-project:@PROJECT@
+expect-match windows ^2\n1\*: project, a.txt\n2: no folder
+action open-project-in-new-window:@PROJECT@
+expect-match windows ^3\n1: project, a.txt\n2: no folder, [^\n]*\n3\*: project, no tab
+# A folder no window shows goes to the window that has none.
+window 2
+action open-project:@PROJECT@/sub
+expect-match windows ^3\n1: project, a.txt\n2\*: sub, 
+quit

@@ -102,7 +102,7 @@ static void opened(void *arg) {
                 }
             }
             for (u32 i = 0; i < pdf->count; i++)
-                gfx_texture_free(job->app->renderer, pdf->pages[i].texture);
+                gfx_texture_free(job->app->win->renderer, pdf->pages[i].texture);
             free(pdf->pages);
             data_release(pdf->data);
             pdf->data = calloc(1, sizeof *pdf->data);
@@ -180,11 +180,11 @@ static void drawn(void *arg) {
     if (pdf && pdf->generation == job->generation && job->page < pdf->count) {
         PdfPage *p = &pdf->pages[job->page];
         u32 tex =
-            job->pixels ? gfx_texture_new(job->app->renderer, job->pixels, job->w, job->h) : 0;
+            job->pixels ? gfx_texture_new(job->app->win->renderer, job->pixels, job->w, job->h) : 0;
         p->busy = false;
         if (pdf->jobs) pdf->jobs--;
         if (tex) {
-            gfx_texture_free(job->app->renderer, p->texture);
+            gfx_texture_free(job->app->win->renderer, p->texture);
             p->texture = tex;
             p->tw = job->w;
             p->th = job->h;
@@ -227,7 +227,8 @@ static void request(App *app, Pdf *pdf, u32 index, int w, int h) {
 }
 
 static void pdf_free(App *app, Pdf *pdf) {
-    for (u32 i = 0; i < pdf->count; i++) gfx_texture_free(app->renderer, pdf->pages[i].texture);
+    for (u32 i = 0; i < pdf->count; i++)
+        gfx_texture_free(app->win->renderer, pdf->pages[i].texture);
     free(pdf->pages);
     data_release(pdf->data);
     free(pdf->path);
@@ -265,7 +266,7 @@ typedef struct Layout {
 static f32 fit_zoom(const App *app, const Pdf *pdf, RectF area) {
     if (pdf->widest <= 0) return 1;
     f32 room = area.w - 2 * px(app, 16);
-    return CLAMP(room / (pdf->widest * app->scale), MIN_ZOOM, MAX_ZOOM);
+    return CLAMP(room / (pdf->widest * app->win->scale), MIN_ZOOM, MAX_ZOOM);
 }
 
 static f32 zoom_of(const App *app, const Tab *t, const Pdf *pdf, RectF area) {
@@ -280,7 +281,7 @@ static f32 page_y(const Layout *l, const Pdf *pdf, u32 i) {
 // when they fit.
 static Layout layout(const App *app, Tab *t, const Pdf *pdf, RectF area) {
     Layout l = {0};
-    l.k = zoom_of(app, t, pdf, area) * app->scale;
+    l.k = zoom_of(app, t, pdf, area) * app->win->scale;
     l.gap = px(app, 12);
     l.margin = px(app, 16);
     l.width = pdf->widest * l.k;
@@ -346,7 +347,7 @@ void pdf_draw(App *app, Tab *t, RectF area) {
                                                          : S("this PDF cannot be shown"));
         return;
     }
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     Layout l = layout(app, t, pdf, area);
     f32 line = ui_hair(app);
     // Pages this far from the view keep their pictures, so scrolling back finds them.

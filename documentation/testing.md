@@ -145,6 +145,9 @@ The first command runs once the project has been scanned and the first frame dra
 
 ### Commands
 
+In a test's commands, `@PROJECT@` stands for the folder of the test's own copy of its fixture,
+for the commands that take a path (`action open-project:@PROJECT@/sub`).
+
 A test has every command of a [script](command-line.md#scripts---script), and these:
 
 | Command | Effect |
@@ -175,6 +178,8 @@ A test has every command of a [script](command-line.md#scripts---script), and th
 | `restart` | Shuts the workspace down and starts it again on the same project and configuration, as quitting and starting would |
 | `release` | Every modifier key let go: a `key` press leaves its modifiers held until this (Ctrl+Tab's list opens the tab chosen when Ctrl is let go) |
 | `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does (autosave's `"on_window_change"`) |
+| `window N`, `window N COMMAND` | Window `N` comes to the front, as if the person had clicked it, and the commands that follow are for it; with a command, that command runs there. Windows are counted from 1, in the order of the `windows` query |
+| `restart-all` | Every project is shut down and Wye starts again with no path, as after quitting and opening it from the Dock: the windows come back from the session, as `windows.restore` says |
 
 `MODS` are words after the target: `shift`, `alt`, `cmd`, `ctrl`. `double-click` sends two
 clicks, the second counted as a double click, as the system does.
@@ -196,6 +201,10 @@ values.
 
 | Query | Value |
 | --- | --- |
+| `windows` | How many windows the process has, then a line for each: its number, `*` on the one that has the keys, its project's folder (`no folder` without one) and its active tab (`no tab` without one): `2`, `1: project, a.txt`, `2*: project, no tab` |
+| `window N QUERY` | Any query, as window `N` answers it: `expect window 1 dirty true` |
+| `window.frame` | Where the window is on the desktop and its size, in points: `X,Y WxH` |
+| `lsp.instances` | How many language servers the process runs, over every project. Two windows on one project share its servers, which count once |
 | `text` | Text of the active tab: its buffer, or a terminal's screen |
 | `line N` | Text of line `N` of the active tab, from 1, without its line break |
 | `colors N` | Line `N` as it is colored: each run of a style written `{style:text}` (`{number:e4236de}`), plain text as it is |
@@ -460,6 +469,10 @@ A sanitizer report keeps its own status.
 
 ## Limits
 
+- A test's windows are hidden, and the system does not place hidden windows: what
+  `window.frame` answers there is what was asked for, and a drag "out of the window" is a
+  drag past the size the test gave it. Which window the system has in front is not checked;
+  `windows` says which one Wye gives the keys to.
 - The window's scale cannot be chosen: it is the display's, so a test on a Retina display runs
   at 2 and elsewhere at 1. Targets and positions follow it, so tests do not depend on it.
 - Fonts are the machine's. The suite does not ship a font of its own yet.

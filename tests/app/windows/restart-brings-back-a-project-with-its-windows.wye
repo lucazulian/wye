@@ -1,0 +1,13 @@
+# A project's session lists its windows: opened again, it has them back, each with its tabs,
+# and the one that had the keys has them.
+project basic
+open a.txt
+---
+action new-window-on-project
+click tree "b.txt"
+expect-match windows ^2\n1: project, a.txt\n2\*: project, b.txt\n$
+restart
+expect-match windows ^2\n
+expect-match windows \*: project, b.txt\n
+expect-match windows : project, a.txt\n
+quit

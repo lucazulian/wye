@@ -64,7 +64,7 @@ struct NotebookKernels {
 #define START_PATIENCE_NS (60ull * 1000000000ull)
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 // The tab that shows a notebook as cells, in any pane.
@@ -359,7 +359,7 @@ static void run_next(App *app, Kernel *k, Tab *t) {
 static void kernel_tick(App *app, Kernel *k) {
     if (k->state == KERNEL_ENDED || !k->client) return;
     // Shown as JSON, nothing is written into it: what the kernel sends waits.
-    Tab *t = tab_of(app->root_pane, k->od, NULL);
+    Tab *t = tab_of(app->win->root_pane, k->od, NULL);
     if (!t) return;
     ByteBuf said = {0};
     bool alive = channel_receive(process_channel(k->process), &said);
@@ -425,7 +425,7 @@ void notebook_kernel_shutdown(App *app) {
 void notebook_kernel_tab_closed(App *app, Tab *t) {
     Kernel *k = kernel_of(app, t);
     // The kernel lives as long as a tab shows its notebook.
-    if (k && !tab_of(app->root_pane, t->od, t)) kernel_free(app, k);
+    if (k && !tab_of(app->win->root_pane, t->od, t)) kernel_free(app, k);
 }
 
 static void queue_cell(App *app, Kernel *k, Tab *t, u32 cell) {

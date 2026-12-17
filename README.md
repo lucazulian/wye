@@ -108,6 +108,10 @@ containers are built and tested by machine, some not yet with a real counterpart
   lenses and the uses of a name from language servers, which Wye downloads by itself; several
   servers for one language, and folders added to the project, are supported. Spell
   checking of comments, strings and text, with the system's word lists.
+- **Windows**: one Wye holds any number of windows. Several windows on one project share
+  its documents, language servers and git state; a tab moves to a window of its own or to
+  another window, `wye PATH` reaches the Wye that runs, and the whole set of windows comes
+  back at the next start ([Display](documentation/display.md#windows)).
 - **Project**: file tree (move, copy, duplicate, drag and drop; sizes on disk beside each
   entry, on request), fuzzy file finder, project
   search and replace in one editable tab, image, Markdown (with footnotes, formulas written
@@ -152,6 +156,7 @@ other side of the protocol, so the outcome is the same on every run.
 | --- | --- | --- |
 | Text buffer (CRDT), rendering | | done |
 | Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use |
+| Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
 | Syntax | [Languages](documentation/languages.md) | done |
 | Language servers | [Language servers](documentation/language-servers.md) | done |
 | Project search and multibuffer | [Search](documentation/search.md) | done |
@@ -232,6 +237,7 @@ make smoke           # drive the app with scripted input under ASan + UBSan (nee
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
 make smoke-preview   # the image viewer, the Markdown preview and the SVG preview
+make smoke-windows   # two windows on one project, a tab moved, `wye PATH` handed to the running Wye
 make smoke-keycast   # the keystrokes overlay: keys shown, toggled, faded, its settings
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi, find in the output and a task
@@ -400,7 +406,8 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git, interactive rebase lists, review state,
                what the files of a folder are made of (code_stats.c), which Python a
                project uses and its packages (python_env.c, python_packages.c), Python
-               values read as tables (python_data.c)
+               values read as tables (python_data.c), the windows of the process, where a
+               path opens and the session's list of windows (windows.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
                its records (gdbmi.c), chip descriptions (svd.c)
@@ -408,7 +415,8 @@ src/device     boards on USB: UF2 firmware files and bootloader drives, the flas
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
                the hosting service's API (pull requests, threads, checks), ZMTP and the
-               Jupyter kernel protocol (zmtp.c, jupyter.c)
+               Jupyter kernel protocol (zmtp.c, jupyter.c), what a second `wye` hands to the
+               one that runs (instance.c)
 src/ai         model providers, tools, MCP, agent loop, ACP, project rules files, following
                an agent through the files (follow.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server

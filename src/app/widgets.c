@@ -21,7 +21,7 @@ static f32 dropdown_room(const App *app) {
 }
 
 f32 ui_button_width(const App *app, Str label, u32 state) {
-    f32 w = ceilf(text_width(app->ui_fonts, label));
+    f32 w = ceilf(text_width(app->win->ui_fonts, label));
     if (state & UI_BOLD) w = ceilf(w * 1.06f);
     return w + 2 * px(app, UI_PAD) + (state & UI_DROPDOWN ? dropdown_room(app) : 0);
 }
@@ -29,7 +29,7 @@ f32 ui_button_width(const App *app, Str label, u32 state) {
 // A V two strokes wide, its point at the middle of the box's height. A glyph such as U+2304
 // comes from a fallback font and sits below the text.
 static void dropdown_mark(App *app, RectF box, Color color) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 hair = ui_hair(app), d = px(app, 3);
     f32 cx = roundf(box.x + box.w - px(app, UI_PAD) - d), cy = roundf(box.y + box.h * 0.5f);
     for (int i = -4; i <= 4; i++) {
@@ -42,7 +42,7 @@ static void dropdown_mark(App *app, RectF box, Color color) {
 
 static void button_draw(App *app, RectF box, Str label, UiIcon icon, bool has_icon,
                         UiButtonKind kind, u32 state, const Color *ink) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     bool off = state & UI_DISABLED, on = state & UI_ON;
     bool hot = !off && (state & UI_HOT || ui_hot(app, box));
     Color none = color_alpha(g_theme.panel, 0);
@@ -81,15 +81,15 @@ static void button_draw(App *app, RectF box, Str label, UiIcon icon, bool has_ic
         return;
     }
     f32 room = box.w - (state & UI_DROPDOWN ? dropdown_room(app) : 0);
-    f32 w = text_width(app->ui_fonts, label);
+    f32 w = text_width(app->win->ui_fonts, label);
     if (state & UI_BOLD) w *= 1.06f;
     f32 x = MAX(roundf(box.x + (room - w) * 0.5f), box.x + px(app, 2));
-    f32 base = ui_text_base(app->ui_fonts, box.y, box.h);
+    f32 base = ui_text_base(app->win->ui_fonts, box.y, box.h);
     f32 clip_r = MAX(box.x + room - px(app, 2), box.x);
     if (state & UI_BOLD)
-        draw_text_styled(r, app->ui_fonts, label, x, base, text, box.x, clip_r, FONT_BOLD);
+        draw_text_styled(r, app->win->ui_fonts, label, x, base, text, box.x, clip_r, FONT_BOLD);
     else
-        draw_text(r, app->ui_fonts, label, x, base, text, box.x, clip_r);
+        draw_text(r, app->win->ui_fonts, label, x, base, text, box.x, clip_r);
     if (state & UI_DROPDOWN) dropdown_mark(app, box, g_theme.dim);
 }
 
@@ -106,7 +106,7 @@ void ui_icon_button(App *app, RectF box, UiIcon icon, UiButtonKind kind, u32 sta
 }
 
 void ui_checkbox(App *app, RectF box, bool on, bool partly) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     gfx_rect_styled(r, box, on ? g_theme.accent : color_alpha(g_theme.background, 0),
                     px(app, UI_RADIUS_MARK), ui_hair(app), on ? g_theme.accent : g_theme.dim);
     if (on)
@@ -119,23 +119,23 @@ void ui_checkbox(App *app, RectF box, bool on, bool partly) {
 }
 
 f32 ui_badge_width(const App *app, Str label) {
-    return ceilf(text_width(app->ui_fonts, label)) + 2 * px(app, UI_PAD);
+    return ceilf(text_width(app->win->ui_fonts, label)) + 2 * px(app, UI_PAD);
 }
 
 void ui_badge(App *app, RectF box, Str label, Color color, bool lit) {
-    f32 w = text_width(app->ui_fonts, label);
-    gfx_rect_styled(app->renderer, box, color_alpha(color, lit ? 0.14f : 0), box.h * 0.5f,
+    f32 w = text_width(app->win->ui_fonts, label);
+    gfx_rect_styled(app->win->renderer, box, color_alpha(color, lit ? 0.14f : 0), box.h * 0.5f,
                     ui_hair(app), color_alpha(color, lit ? 0.6f : 0.45f));
-    draw_text(app->renderer, app->ui_fonts, label, roundf(box.x + (box.w - w) * 0.5f),
-              ui_text_base(app->ui_fonts, box.y, box.h), color, box.x, box.x + box.w);
+    draw_text(app->win->renderer, app->win->ui_fonts, label, roundf(box.x + (box.w - w) * 0.5f),
+              ui_text_base(app->win->ui_fonts, box.y, box.h), color, box.x, box.x + box.w);
 }
 
 void ui_card(App *app, RectF box, Color fill, Color border) {
-    gfx_rect_styled(app->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app), border);
+    gfx_rect_styled(app->win->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app), border);
 }
 
 void ui_disclosure(App *app, f32 x, f32 cy, f32 size, bool open, Color color) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     i32 n = (i32)MAX(size, 3);
     for (i32 i = 0; i < n; i++) {
         if (open) {
@@ -149,7 +149,7 @@ void ui_disclosure(App *app, f32 x, f32 cy, f32 size, bool open, Color color) {
 }
 
 f32 ui_file_title(App *app, FontSet *fonts, Str path, f32 x, RectF row, Color color, f32 limit) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     FontMetrics m = fontset_metrics(fonts);
     f32 base = row.y + roundf((row.h - m.line_height) * 0.5f) + m.baseline;
     if (app->settings.file_icons)

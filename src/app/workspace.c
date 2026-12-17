@@ -9,6 +9,7 @@
 #include "platform/os.h"
 #include "platform/process.h"
 
+#include <ctype.h>
 #include <errno.h>
 #include <limits.h>
 #include <math.h>
@@ -29,14 +30,14 @@ static char *dup_cstr(const char *s) {
 void app_set_status(App *app, const char *fmt, ...) {
     va_list ap;
     va_start(ap, fmt);
-    vsnprintf(app->status, sizeof app->status, fmt, ap);
+    vsnprintf(app->win->status, sizeof app->win->status, fmt, ap);
     va_end(ap);
-    app->status_until_ns = app->now_ns + 6000000000ull;
+    app->win->status_until_ns = app->now_ns + 6000000000ull;
     app->dirty = true;
 }
 
 Tab *app_active_tab(App *app) {
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     return p && p->tabs.len ? p->tabs.items[MIN(p->active, (u32)p->tabs.len - 1)] : NULL;
 }
 
@@ -46,25 +47,26 @@ Tab *app_active_tab(App *app) {
 
 f32 app_scrollbar_alpha(App *app, const void *what) {
     if (g_look.scrollbar_show != SCROLLBAR_AUTO) return g_look.scrollbar_show == SCROLLBAR_ALWAYS;
-    if (!what || what != app->bars.what) return 0;
+    if (!what || what != app->win->bars.what) return 0;
     // A hidden window never has the focus; a test or script counts as looking at it.
-    if (!app->opt.hidden && !window_has_focus(app->window)) return 0;
-    if (app->bars.hover || app->now_ns <= app->bars.at_ns) return 1;
-    u64 since = app->now_ns - app->bars.at_ns;
+    if (!app->opt.hidden && !window_has_focus(app->win->window)) return 0;
+    if (app->win->bars.hover || app->now_ns <= app->win->bars.at_ns) return 1;
+    u64 since = app->now_ns - app->win->bars.at_ns;
     if (since < SCROLLBAR_LINGER_NS) return 1;
     if (since >= SCROLLBAR_LINGER_NS + SCROLLBAR_FADE_NS) return 0;
     return 1 - (f32)(since - SCROLLBAR_LINGER_NS) / (f32)SCROLLBAR_FADE_NS;
 }
 
 void app_scrollbar_touch(App *app, const void *what) {
-    app->bars.what = what;
-    app->bars.at_ns = app->now_ns;
+    app->win->bars.what = what;
+    app->win->bars.at_ns = app->now_ns;
     app->dirty = true;
 }
 
 u32 app_scrollbar_wait_ms(App *app, u32 ms) {
-    if (g_look.scrollbar_show != SCROLLBAR_AUTO || !app->bars.what || app->bars.hover) return ms;
-    u64 since = app->now_ns > app->bars.at_ns ? app->now_ns - app->bars.at_ns : 0;
+    if (g_look.scrollbar_show != SCROLLBAR_AUTO || !app->win->bars.what || app->win->bars.hover)
+        return ms;
+    u64 since = app->now_ns > app->win->bars.at_ns ? app->now_ns - app->win->bars.at_ns : 0;
     if (since < SCROLLBAR_LINGER_NS)
         return MIN(ms, (u32)((SCROLLBAR_LINGER_NS - since) / 1000000) + 1);
     // A frame at a time while fading.
@@ -77,19 +79,19 @@ Tab *app_text_tab(App *app) {
 }
 
 Editor *app_focused_editor(App *app) {
-    if (app->focus == FOCUS_PICKER) return app->picker.query;
-    if (app->focus == FOCUS_FIND) return app->find.query;
-    if (app->focus == FOCUS_REPLACE) return app->find.replace;
-    if (app->focus == FOCUS_COMMIT) return app->git.message;
-    if (app->focus == FOCUS_GIT) return NULL;
-    if (app->focus == FOCUS_DEBUG) return debug_editor(app);
-    if (app->focus == FOCUS_COLLAB) return collab_editor(app);
-    if (app->focus == FOCUS_AGENT) return agent_editor(app);
-    if (app->focus == FOCUS_EXTENSIONS) return ext_editor(app);
-    if (app->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
-    if (app->focus == FOCUS_DATABASE) return NULL;
-    if (app->focus == FOCUS_REVIEW) return review_editor(app);
-    if (app->focus == FOCUS_COMPARE) return compare_editor(app);
+    if (app->win->focus == FOCUS_PICKER) return app->win->picker.query;
+    if (app->win->focus == FOCUS_FIND) return app->win->find.query;
+    if (app->win->focus == FOCUS_REPLACE) return app->win->find.replace;
+    if (app->win->focus == FOCUS_COMMIT) return app->git.message;
+    if (app->win->focus == FOCUS_GIT) return NULL;
+    if (app->win->focus == FOCUS_DEBUG) return debug_editor(app);
+    if (app->win->focus == FOCUS_COLLAB) return collab_editor(app);
+    if (app->win->focus == FOCUS_AGENT) return agent_editor(app);
+    if (app->win->focus == FOCUS_EXTENSIONS) return ext_editor(app);
+    if (app->win->focus == FOCUS_PROJECT_FIND) return app->pfind.field[app->pfind.active];
+    if (app->win->focus == FOCUS_DATABASE) return NULL;
+    if (app->win->focus == FOCUS_REVIEW) return review_editor(app);
+    if (app->win->focus == FOCUS_COMPARE) return compare_editor(app);
     Tab *grid = app_active_tab(app);
     if (grid && grid->kind == TAB_GRID) return grid_field(grid);
     bool is_notebook;
@@ -541,6 +543,8 @@ static const DefaultBinding k_default_keymap[] = {
     {"alt-cmd-s", NULL, "save-all"},
     {"cmd-n", NULL, "new-file"},
     {"cmd-shift-n", NULL, "new-window"},
+    {"cmd-`", NULL, "cycle-windows"},
+    {"cmd-shift-w", NULL, "close-window"},
     {"cmd-/", "editor", "toggle-comment"},
     {"alt-cmd-/", "editor", "toggle-block-comment"},
     {"ctrl-cmd-up", "editor", "move-line-up"},
@@ -755,12 +759,12 @@ static void load_theme(App *app) {
         memcpy(g_look.wrap_guides, s->wrap_guides, sizeof g_look.wrap_guides);
         g_look.wrap_guide_count = s->wrap_guide_count;
     }
-    if (app->renderer) gfx_set_radius_scale(app->renderer, s->ui_radius / 4.0f);
-    if (app->window) window_set_opacity(app->window, s->window_opacity);
+    if (app->win->renderer) gfx_set_radius_scale(app->win->renderer, s->ui_radius / 4.0f);
+    if (app->win->window) window_set_opacity(app->win->window, s->window_opacity);
     ThemeSpec spec;
     // With a mode, the light or the dark theme; it then stands in "theme" for the rest.
-    const char *chosen =
-        settings_theme_name(&app->settings, !app->window || window_dark_appearance(app->window));
+    const char *chosen = settings_theme_name(
+        &app->settings, !app->win->window || window_dark_appearance(app->win->window));
     if (chosen != app->settings.theme)
         snprintf(app->settings.theme, sizeof app->settings.theme, "%s", chosen);
     Str name = str_from_cstr(app->settings.theme);
@@ -964,6 +968,93 @@ void app_wake_doc(App *app, OpenDoc *od) {
     }
 }
 
+void app_each_editor_tab(App *app, void (*fn)(App *, Tab *)) {
+    AppWindow *was = app->win;
+    for (usize i = 0; i < app->windows.len; i++) {
+        app->win = app->windows.items[i];
+        app_each_tab(app, app->win->root_pane, fn);
+    }
+    app->win = was;
+}
+
+void app_each_dock_tab(App *app, void (*fn)(App *, Tab *)) {
+    AppWindow *was = app->win;
+    for (usize i = 0; i < app->windows.len; i++) {
+        app->win = app->windows.items[i];
+        app_each_tab(app, app->win->dock, fn);
+    }
+    app->win = was;
+}
+
+static Tab *pane_find_tab(App *app, Pane *p, TabWanted wanted, void *user) {
+    if (!p) return NULL;
+    if (p->split) {
+        Tab *t = pane_find_tab(app, p->a, wanted, user);
+        return t ? t : pane_find_tab(app, p->b, wanted, user);
+    }
+    for (usize i = 0; i < p->tabs.len; i++)
+        if (wanted(app, p->tabs.items[i], user)) return p->tabs.items[i];
+    return NULL;
+}
+
+Tab *app_find_tab(App *app, bool docks, TabWanted wanted, void *user) {
+    AppWindow *was = app->win;
+    Tab *found = NULL;
+    // The window in use first: of two tabs that would do, its own is the one meant.
+    for (usize i = 0; i <= app->windows.len && !found; i++) {
+        AppWindow *w = i ? app->windows.items[i - 1] : was;
+        if (i && w == was) continue;
+        app->win = w;
+        found = pane_find_tab(app, w->root_pane, wanted, user);
+        if (!found && docks) found = pane_find_tab(app, w->dock, wanted, user);
+    }
+    app->win = was;
+    return found;
+}
+
+typedef struct DocTabWanted {
+    const OpenDoc *od;
+    bool text_only;
+} DocTabWanted;
+
+static bool tab_shows_doc(App *app, Tab *t, void *user) {
+    UNUSED(app);
+    const DocTabWanted *want = user;
+    return t->od == want->od && (!want->text_only || t->kind == TAB_TEXT);
+}
+
+Tab *app_doc_tab(App *app, const OpenDoc *od, bool text_only, bool docks) {
+    DocTabWanted want = {od, text_only};
+    Tab *active = app_active_tab(app);
+    if (active && tab_shows_doc(app, active, &want)) return active;
+    return app_find_tab(app, docks, tab_shows_doc, &want);
+}
+
+static bool tab_is(App *app, Tab *t, void *user) {
+    UNUSED(app);
+    return t == user;
+}
+
+bool app_tab_open(App *app, const Tab *t, bool docks) {
+    return t && app_find_tab(app, docks, tab_is, (void *)(uintptr_t)t) != NULL;
+}
+
+static bool pane_holds(const Pane *p, const Tab *t) {
+    if (!p) return false;
+    if (p->split) return pane_holds(p->a, t) || pane_holds(p->b, t);
+    for (usize i = 0; i < p->tabs.len; i++)
+        if (p->tabs.items[i] == t) return true;
+    return false;
+}
+
+AppWindow *app_tab_window(App *app, const Tab *t) {
+    for (usize i = 0; i < app->windows.len; i++) {
+        AppWindow *w = app->windows.items[i];
+        if (pane_holds(w->root_pane, t) || pane_holds(w->dock, t)) return w;
+    }
+    return NULL;
+}
+
 void app_each_tab(App *app, Pane *p, void (*fn)(App *, Tab *)) {
     if (!p) return;
     if (p->split) {
@@ -984,15 +1075,15 @@ static void tree_sizes_drop(App *app);
 void app_apply_settings(App *app) {
     load_theme(app);
     load_icon_theme(app);
-    if (app->fonts) app_update_fonts(app);
+    if (app->win->fonts) app_update_fonts(app);
     // "file_tree": { "sizes" } may have been turned on or off.
-    app->tree.content_key = 0;
+    app->win->tree.content_key = 0;
     if (!app->settings.tree_sizes)
         tree_sizes_drop(app);
     else if (app->pool && app->project && !app->tree_sizes.usage)
         tree_sizes_refresh(app);
-    app_each_tab(app, app->root_pane, tab_apply_settings);
-    app_each_tab(app, app->root_pane, tab_reveal);
+    app_each_editor_tab(app, tab_apply_settings);
+    app_each_editor_tab(app, tab_reveal);
     app->dirty = true;
 }
 
@@ -1026,7 +1117,7 @@ static void editorconfig_refresh(App *app) {
         EditorConfig before = od->ec;
         changed |= memcmp(&before, editorconfig_rules(app, od), sizeof before) != 0;
     }
-    if (changed) app_each_tab(app, app->root_pane, editorconfig_refresh_tab);
+    if (changed) app_each_editor_tab(app, editorconfig_refresh_tab);
 }
 
 static void scan_done(void *arg) {
@@ -1038,8 +1129,8 @@ static void scan_done(void *arg) {
     if (job->snap && (!app->project || app->project->fingerprint != job->snap->fingerprint)) {
         project_snapshot_free(app->project);
         app->project = job->snap;
-        app->tree.rows_stamp = 0;
-        app->picker.seen_edits = (usize)-1; // an open file finder lists the new files
+        app->win->tree.rows_stamp = 0;
+        app->win->picker.seen_edits = (usize)-1; // an open file finder lists the new files
         app->dirty = true;
         // A .editorconfig may have been written, changed or removed by another program.
         editorconfig_refresh(app);
@@ -1211,7 +1302,7 @@ bool tree_entry_size(App *app, const ProjectEntry *e, u64 *bytes, f32 *share) {
 }
 
 bool tree_row_size(App *app, u32 row, u64 *bytes, f32 *share) {
-    const FileTree *t = &app->tree;
+    const FileTree *t = &app->win->tree;
     u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
     return tree_entry_size(app, &app->project->entries[first], bytes, share);
 }
@@ -1220,7 +1311,7 @@ static void act_toggle_file_sizes(App *app, int a, int b) {
     UNUSED(a);
     UNUSED(b);
     app->settings.tree_sizes = !app->settings.tree_sizes;
-    app->tree.content_key = 0;
+    app->win->tree.content_key = 0;
     app->dirty = true;
     if (!app->settings.tree_sizes) {
         tree_sizes_drop(app);
@@ -1246,7 +1337,7 @@ static void on_fs_change(void *user, const char *const *paths, u32 count) {
                 !ignore_match_within(app->watch_exclude, str_from_cstr(paths[i]));
     pthread_mutex_unlock(&app->watch_lock);
     atomic_store(shown ? &app->fs_changed : &app->git_changed, true);
-    window_wake(app->window);
+    platform_wake();
 }
 
 // The project's own folder: its changes also go to the language servers.
@@ -1321,7 +1412,7 @@ void app_add_folder(App *app, const char *path) {
 // The added folder the file tree's selection is in; the only one when there
 // is a single one.
 static i32 folder_selected(App *app) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     if (app->project) {
         tree_rows(app);
         if (!t->at_root && t->selected < t->rows.len) {
@@ -1348,7 +1439,7 @@ static void remove_folder(App *app, u32 i) {
         app->folder_watchers[j - 1] = app->folder_watchers[j];
     }
     app->folder_count--;
-    app->tree.selected = 0;
+    app->win->tree.selected = 0;
     start_scan(app);
     app_save_session(app);
     app_set_status(app, "removed %s from the project (nothing was deleted)", path);
@@ -1365,7 +1456,7 @@ static void act_folders(App *app, int what, int b) {
         }
         app->adding_folder = true;
         const char *home = getenv("HOME");
-        window_open_dialog(app->window, true, home && *home ? home : app->root);
+        window_open_dialog(app->win->window, true, home && *home ? home : app->root);
         return;
     }
     i32 i = folder_selected(app);
@@ -1454,14 +1545,13 @@ static void doc_release(App *app, OpenDoc *od) {
 
 // The tab a question about closing is open on. Tabs move and close while it waits, so it is
 // looked for again when the answer comes.
-static Tab *g_close_tab;
 
 static void tab_free(App *app, Tab *t) {
-    if (app->drag_tab == t) app->drag_tab = NULL;
+    if (app->win->drag_tab == t) app->win->drag_tab = NULL;
     // A tab closed while it is dragged (its shell ended) is not drawn under the pointer after.
-    if (app->tab_drag.tab == t) memset(&app->tab_drag, 0, sizeof app->tab_drag);
-    if (g_close_tab == t) g_close_tab = NULL;
-    if (app->bars.what == t) app->bars.what = NULL;
+    if (app->win->tab_drag.tab == t) memset(&app->win->tab_drag, 0, sizeof app->win->tab_drag);
+    if (app->win->asked.close_tab == t) app->win->asked.close_tab = NULL;
+    if (app->win->bars.what == t) app->win->bars.what = NULL;
     assist_tab_closed(app, t);
     markdown_view_free(t);
     pcb_tab_free(app, t);
@@ -1487,15 +1577,16 @@ static Tab *tab_new(App *app, OpenDoc *od) {
     if (od->path && preview_is_image(od->path)) t->kind = TAB_IMAGE;
     if (od->path && notebook_is_path(od->path) && !od->multi) t->kind = TAB_NOTEBOOK;
     t->ed = editor_new(od->doc->buf);
-    eview_init(&t->view, t->ed);
+    eview_init(app, &t->view, t->ed);
     t->view.wrap = app->settings.soft_wrap;
     tab_apply_settings(app, t);
     return t;
 }
 
 static void find_reset(App *app) {
-    app->find.open = false;
-    if (app->focus == FOCUS_FIND || app->focus == FOCUS_REPLACE) app->focus = FOCUS_EDITOR;
+    app->win->find.open = false;
+    if (app->win->focus == FOCUS_FIND || app->win->focus == FOCUS_REPLACE)
+        app->win->focus = FOCUS_EDITOR;
 }
 
 static bool in_tree(const Pane *root, const Pane *p) {
@@ -1503,16 +1594,17 @@ static bool in_tree(const Pane *root, const Pane *p) {
 }
 
 void app_leave_dock(App *app) {
-    if (app->active_pane != app->dock) return;
-    Pane *p = in_tree(app->root_pane, app->last_pane) ? app->last_pane : app->root_pane;
+    if (app->win->active_pane != app->win->dock) return;
+    Pane *p = in_tree(app->win->root_pane, app->win->last_pane) ? app->win->last_pane
+                                                                : app->win->root_pane;
     while (p->split) p = p->a;
     app_activate(app, p, p->active);
 }
 
 void app_activate(App *app, Pane *pane, u32 tab_index) {
-    if (pane != app->dock) app->last_pane = pane;
+    if (pane != app->win->dock) app->win->last_pane = pane;
     Tab *before = app_active_tab(app);
-    app->active_pane = pane;
+    app->win->active_pane = pane;
     if (pane->tabs.len) pane->active = MIN(tab_index, (u32)pane->tabs.len - 1);
     Tab *now = app_active_tab(app);
     if (before != now) {
@@ -1523,9 +1615,9 @@ void app_activate(App *app, Pane *pane, u32 tab_index) {
             editor_find_set(before->ed, S(""), 0, NULL);
         find_reset(app);
     }
-    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_PICKER && app->focus != FOCUS_FIND &&
-        app->focus != FOCUS_REPLACE)
-        app->focus = FOCUS_EDITOR;
+    if (app->win->focus != FOCUS_EDITOR && app->win->focus != FOCUS_PICKER &&
+        app->win->focus != FOCUS_FIND && app->win->focus != FOCUS_REPLACE)
+        app->win->focus = FOCUS_EDITOR;
     app->dirty = true;
 }
 
@@ -1559,6 +1651,7 @@ char *app_absolute_path(App *app, const char *path) {
 static OpenDoc *doc_add_file(App *app, Document *doc, char *path, u64 bytes, DocLoad *load) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
+    od->app = app;
     od->doc = doc;
     od->path = path;
     od->load = load;
@@ -1584,6 +1677,7 @@ OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *lik
     doc->buf = buf_new(1, text);
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
+    od->app = app;
     od->doc = doc;
     od->title = dup_cstr(title);
     od->light = true; // colors, never a language server
@@ -1597,6 +1691,7 @@ OpenDoc *app_add_revision(App *app, Str text, const char *title, const char *lik
 OpenDoc *app_adopt_doc(App *app, Document *doc) {
     OpenDoc *od = calloc(1, sizeof *od);
     ASSERT(od);
+    od->app = app;
     od->doc = doc;
     od->path = dup_cstr(doc->path);
     od->light = true;
@@ -1615,18 +1710,18 @@ OpenDoc *app_load_light(App *app, const char *path) {
 
 Tab *app_dock_tab(App *app, OpenDoc *od) {
     Tab *t = tab_new(app, od);
-    array_push(&app->dock->tabs, t);
-    app->dock_visible = true;
-    app_activate(app, app->dock, (u32)app->dock->tabs.len - 1);
+    array_push(&app->win->dock->tabs, t);
+    app->win->dock_visible = true;
+    app_activate(app, app->win->dock, (u32)app->win->dock->tabs.len - 1);
     return t;
 }
 
 Tab *app_show_doc(App *app, OpenDoc *od) {
     app_leave_dock(app);
     Tab *t = tab_new(app, od);
-    array_push(&app->active_pane->tabs, t);
-    app_activate(app, app->active_pane, (u32)app->active_pane->tabs.len - 1);
-    app->focus = FOCUS_EDITOR;
+    array_push(&app->win->active_pane->tabs, t);
+    app_activate(app, app->win->active_pane, (u32)app->win->active_pane->tabs.len - 1);
+    app->win->focus = FOCUS_EDITOR;
     return t;
 }
 
@@ -1640,29 +1735,17 @@ OpenDoc *app_load_doc(App *app, const char *path) {
     return od;
 }
 
-static Tab *g_found_view;
-static OpenDoc *g_find_od;
-static void match_view(App *app, Tab *t) {
-    if (t->kind == TAB_TEXT && t->od == g_find_od && (!g_found_view || t == app_active_tab(app)))
-        g_found_view = t;
-}
-
 Tab *app_view_of(App *app, OpenDoc *od) {
-    g_found_view = NULL;
-    g_find_od = od;
-    app_each_tab(app, app->root_pane, match_view);
-    if (!g_found_view) {
-        g_found_view = tab_new(app, od);
-        array_push(&app->active_pane->tabs, g_found_view);
+    Tab *view = app_doc_tab(app, od, true, false);
+    if (!view) {
+        view = tab_new(app, od);
+        array_push(&app->win->active_pane->tabs, view);
     }
-    return g_found_view;
+    return view;
 }
 
 static Tab *view_if_any(App *app, OpenDoc *od) {
-    g_found_view = NULL;
-    g_find_od = od;
-    app_each_tab(app, app->root_pane, match_view);
-    return g_found_view;
+    return app_doc_tab(app, od, true, false);
 }
 
 void app_edit_doc(App *app, OpenDoc *od, const Replacement *edits, u32 count) {
@@ -1705,7 +1788,7 @@ static Pane *pane_of(Pane *p, const Tab *t, u32 *index) {
 
 void app_reveal_tab(App *app, Tab *t) {
     u32 i;
-    Pane *p = pane_of(app->root_pane, t, &i);
+    Pane *p = pane_of(app->win->root_pane, t, &i);
     if (p) app_activate(app, p, i);
 }
 
@@ -1719,7 +1802,7 @@ void app_keep_dirty(App *app, OpenDoc *od) {
 Tab *app_open_as_preview(App *app, const char *path) {
     if (!app->settings.preview_tabs) return app_open_path(app, path);
     app_leave_dock(app);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     // Whether the pane shows the file already, and in front: an empty tab that the file
     // takes over does not count.
     char *abs = absolute_path(app, path);
@@ -1732,7 +1815,7 @@ Tab *app_open_as_preview(App *app, const char *path) {
     }
     free(abs);
     Tab *t = app_open_path(app, path);
-    if (!t || app->active_pane != pane) return t;
+    if (!t || app->win->active_pane != pane) return t;
     if (was_open) {
         // In front as a preview, and asked for again: it stays.
         if (was_front) t->preview = false;
@@ -1757,7 +1840,7 @@ Tab *app_open_path(App *app, const char *path) {
     Tab *shared;
     if (collab_open_path(app, path, &shared)) return shared; // a file of the host
     char *abs = absolute_path(app, path);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     // Already shown in this pane: switch to it.
     for (usize i = 0; i < pane->tabs.len; i++) {
         if (pane->tabs.items[i]->od->path && !strcmp(pane->tabs.items[i]->od->path, abs)) {
@@ -1828,8 +1911,8 @@ static Tab *new_untitled(App *app) {
     OpenDoc *od = doc_add(app, doc_new(1), NULL);
     app->untitled_count++;
     Tab *t = tab_new(app, od);
-    array_push(&app->active_pane->tabs, t);
-    app_activate(app, app->active_pane, (u32)app->active_pane->tabs.len - 1);
+    array_push(&app->win->active_pane->tabs, t);
+    app_activate(app, app->win->active_pane, (u32)app->win->active_pane->tabs.len - 1);
     return t;
 }
 
@@ -1841,7 +1924,7 @@ static void pane_collapse(App *app, Pane *p) {
     Pane *grand = parent->parent;
     sibling->parent = grand;
     if (!grand)
-        app->root_pane = sibling;
+        app->win->root_pane = sibling;
     else if (grand->a == parent)
         grand->a = sibling;
     else
@@ -1855,19 +1938,19 @@ static void pane_collapse(App *app, Pane *p) {
     free(parent);
     Pane *leaf = sibling;
     while (leaf->split) leaf = leaf->a;
-    if (app->active_pane != app->dock) app->active_pane = leaf;
-    app->last_pane = leaf;
-    if (app->drag_divider) app->drag_divider = NULL;
-    memset(&app->tab_drag, 0, sizeof app->tab_drag);
+    if (app->win->active_pane != app->win->dock) app->win->active_pane = leaf;
+    app->win->last_pane = leaf;
+    if (app->win->drag_divider) app->win->drag_divider = NULL;
+    memset(&app->win->tab_drag, 0, sizeof app->win->tab_drag);
 }
 
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
                           PickAccept accept);
 
 static Pane *close_place(App *app, u32 *index) {
-    if (!g_close_tab) return NULL;
-    Pane *pane = pane_of(app->root_pane, g_close_tab, index);
-    if (!pane && app->dock) pane = pane_of(app->dock, g_close_tab, index);
+    if (!app->win->asked.close_tab) return NULL;
+    Pane *pane = pane_of(app->win->root_pane, app->win->asked.close_tab, index);
+    if (!pane && app->win->dock) pane = pane_of(app->win->dock, app->win->asked.close_tab, index);
     return pane;
 }
 
@@ -1917,7 +2000,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     u32 lost = !force && t->od->views == 1 ? orphans(t->od) : 0;
     if (lost) {
         static const char *const answers[] = {"Save all and close", "Discard changes", "Cancel"};
-        g_close_tab = t;
+        app->win->asked.close_tab = t;
         char what[96];
         snprintf(what, sizeof what, "%u file%s unsaved changes", lost,
                  lost == 1 ? " has" : "s have");
@@ -1926,7 +2009,7 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
     }
     if (!force && t->od->views == 1 && t->od->refs == 0 && needs_saving(t->od)) {
         static const char *const choices[] = {"Save and close", "Discard changes", "Cancel"};
-        g_close_tab = t;
+        app->win->asked.close_tab = t;
         ArenaMark scratch = scratch_begin(NULL);
         Str name = base_name(app_display_path(app, t->od, scratch.arena));
         char title[160];
@@ -1935,15 +2018,15 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
         picker_choice(app, title, choices, 3, close_answer);
         return;
     }
-    bool was_active_pane = pane == app->active_pane;
+    bool was_active_pane = pane == app->win->active_pane;
     if (was_active_pane) find_reset(app);
     array_remove(&pane->tabs, index);
     tab_free(app, t);
     // The tab in front stays in front when one before it goes.
     if (index < pane->active || (pane->active >= pane->tabs.len && pane->active > 0))
         pane->active--;
-    if (pane->tabs.len == 0 && pane == app->dock) {
-        app->dock_visible = false;
+    if (pane->tabs.len == 0 && pane == app->win->dock) {
+        app->win->dock_visible = false;
         app_leave_dock(app);
     } else if (pane->tabs.len == 0) {
         pane_collapse(app, pane);
@@ -1953,8 +2036,8 @@ void app_close_tab(App *app, Pane *pane, u32 index, bool force) {
 
 bool app_close_view(App *app, Tab *t) {
     u32 index;
-    Pane *p = pane_of(app->root_pane, t, &index);
-    if (!p && app->dock) p = pane_of(app->dock, t, &index);
+    Pane *p = pane_of(app->win->root_pane, t, &index);
+    if (!p && app->win->dock) p = pane_of(app->win->dock, t, &index);
     if (!p) return false;
     app_close_tab(app, p, index, true);
     return true;
@@ -1993,7 +2076,7 @@ static u32 peer_random(DemoPeer *p, u32 n) {
 }
 
 static void peer_step(App *app) {
-    static const char *words[] = {"peer ", "edit ", "// hello\n", "x", "collab "};
+    static const char *const words[] = {"peer ", "edit ", "// hello\n", "x", "collab "};
     DemoPeer *p = &app->peer;
     Buffer *b = p->buf;
     p->pos = MIN(p->pos, buf_len(b));
@@ -2019,14 +2102,14 @@ static void peer_step(App *app) {
 
 // Typed or pasted into the password field.
 static void secret_type(App *app, Str s) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     for (usize i = 0; i < s.len && p->secret_len < sizeof p->secret - 1; i++)
         if ((u8)s.ptr[i] >= 0x20 && s.ptr[i] != 0x7f) p->secret[p->secret_len++] = s.ptr[i];
     app->dirty = true;
 }
 
 static void picker_init(App *app) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (p->query) return;
     p->buf = buf_new(1, S(""));
     p->query = editor_new(p->buf);
@@ -2034,8 +2117,9 @@ static void picker_init(App *app) {
 
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept) {
     picker_init(app);
-    Picker *p = &app->picker;
-    if (!p->open) p->return_focus = app->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->focus;
+    Picker *p = &app->win->picker;
+    if (!p->open)
+        p->return_focus = app->win->focus == FOCUS_PICKER ? FOCUS_EDITOR : app->win->focus;
     crypto_wipe(p->secret, sizeof p->secret);
     p->secret_len = 0;
     p->open = true;
@@ -2054,18 +2138,18 @@ void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept
     editor_select_all(p->query);
     editor_insert(p->query, S(""));
     p->seen_edits = (usize)-1; // forces the list to be built
-    app->focus = FOCUS_PICKER;
+    app->win->focus = FOCUS_PICKER;
     app->dirty = true;
 }
 
 void picker_close(App *app) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (!p->open) return;
     p->open = false;
     crypto_wipe(p->secret, sizeof p->secret);
     p->secret_len = 0;
-    app->focus = p->return_focus;
-    if (app->focus == FOCUS_PICKER) app->focus = FOCUS_EDITOR;
+    app->win->focus = p->return_focus;
+    if (app->win->focus == FOCUS_PICKER) app->win->focus = FOCUS_EDITOR;
     app->dirty = true;
 }
 
@@ -2079,7 +2163,7 @@ static void action_title(const char *name, char *out, usize cap);
 
 // Rebuilds the list for the current query.
 static void picker_refresh(App *app) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     p->seen_edits = buf_text_edit_count(p->buf);
     if (p->kind == PICK_CHOICE || p->kind == PICK_INPUT || p->kind == PICK_SECRET) return;
     ArenaMark scratch = scratch_begin(NULL);
@@ -2158,7 +2242,7 @@ static void picker_refresh(App *app) {
 }
 
 void picker_move(App *app, int delta) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (p->items.len == 0) return;
     i64 next = (i64)p->selected + delta;
     if (next < 0) next = (i64)p->items.len - 1;
@@ -2168,7 +2252,7 @@ void picker_move(App *app, int delta) {
 }
 
 void picker_accept(App *app) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (!p->open) return;
     ArenaMark scratch = scratch_begin(NULL);
     Str text = rope_to_str(buf_text(p->buf), scratch.arena);
@@ -2199,7 +2283,7 @@ void picker_open_list(App *app, const char *title, PickAccept accept) {
 }
 
 void picker_set_tab(App *app, u32 tab) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (!p->open || tab >= p->tab_count || tab == p->tab) return;
     p->tab = tab;
     app->dirty = true;
@@ -2214,13 +2298,13 @@ void app_ask(App *app, const char *title, const char *const *choices, u32 count,
 static void picker_choice(App *app, const char *title, const char *const *choices, u32 count,
                           PickAccept accept) {
     picker_open(app, PICK_CHOICE, title, accept);
-    array_clear(&app->picker.items);
+    array_clear(&app->win->picker.items);
     for (u32 i = 0; i < count; i++) {
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "%s", choices[i]);
-        array_push(&app->picker.items, item);
+        array_push(&app->win->picker.items, item);
     }
-    app->picker.seen_edits = buf_text_edit_count(app->picker.buf);
+    app->win->picker.seen_edits = buf_text_edit_count(app->win->picker.buf);
 }
 
 // --- file tree ----------------------------------------------------------------
@@ -2240,7 +2324,7 @@ static bool tree_folds_into_child(const ProjectSnapshot *ps, u32 i) {
 }
 
 void tree_rows(App *app) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     if (!app->project) {
         array_clear(&t->rows);
         array_clear(&t->row_first);
@@ -2286,7 +2370,7 @@ void tree_rows(App *app) {
 
 Str tree_row_name(App *app, u32 row, Arena *arena) {
     tree_rows(app);
-    const FileTree *t = &app->tree;
+    const FileTree *t = &app->win->tree;
     if (row >= t->rows.len) return S("");
     const ProjectEntry *e = &app->project->entries[t->rows.items[row]];
     u32 first = row < t->row_first.len ? t->row_first.items[row] : t->rows.items[row];
@@ -2309,8 +2393,8 @@ Str tree_row_name(App *app, u32 row, Arena *arena) {
 
 static const ProjectEntry *tree_entry(App *app, u32 row) {
     tree_rows(app);
-    if (row >= app->tree.rows.len) return NULL;
-    return &app->project->entries[app->tree.rows.items[row]];
+    if (row >= app->win->tree.rows.len) return NULL;
+    return &app->project->entries[app->win->tree.rows.items[row]];
 }
 
 static bool tree_top(const ProjectEntry *e) {
@@ -2319,25 +2403,26 @@ static bool tree_top(const ProjectEntry *e) {
 
 bool tree_is_open(App *app, const ProjectEntry *e) {
     if (!e->is_dir) return false;
-    if (tree_top(e)) return !map_get(&app->tree.expanded, str_hash(e->path) ^ TREE_CLOSED, NULL);
-    return map_get(&app->tree.expanded, str_hash(e->path), NULL);
+    if (tree_top(e))
+        return !map_get(&app->win->tree.expanded, str_hash(e->path) ^ TREE_CLOSED, NULL);
+    return map_get(&app->win->tree.expanded, str_hash(e->path), NULL);
 }
 
 static void tree_set_expanded(App *app, const ProjectEntry *e, bool expanded) {
     u64 key = str_hash(e->path) ^ (tree_top(e) ? TREE_CLOSED : 0);
     if (expanded == !tree_top(e))
-        map_put(&app->tree.expanded, key, 1);
+        map_put(&app->win->tree.expanded, key, 1);
     else
-        map_remove(&app->tree.expanded, key);
-    app->tree.revision++;
+        map_remove(&app->win->tree.expanded, key);
+    app->win->tree.revision++;
     app->dirty = true;
 }
 
 void tree_activate(App *app, u32 row, bool preview) {
     const ProjectEntry *e = tree_entry(app, row);
     if (!e) return;
-    app->tree.selected = row;
-    app->tree.at_root = false;
+    app->win->tree.selected = row;
+    app->win->tree.at_root = false;
     if (e->is_dir) {
         tree_set_expanded(app, e, !tree_is_open(app, e));
         return;
@@ -2348,7 +2433,7 @@ void tree_activate(App *app, u32 row, bool preview) {
     else
         app_open_path(app, str_cstr(scratch.arena, e->path));
     scratch_end(scratch);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 bool tree_row_is_file(App *app, u32 row) {
@@ -2357,7 +2442,7 @@ bool tree_row_is_file(App *app, u32 row) {
 }
 
 bool tree_drop_row(App *app, f32 x, f32 y, u32 *row) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     if (!app->project || app->no_project || !rect_contains(t->rect, x, y) || t->row_h <= 0)
         return false;
     tree_rows(app);
@@ -2385,14 +2470,14 @@ bool tree_drop_folder(App *app, f32 x, f32 y, Arena *arena, Str *abs) {
     *abs = row == UINT32_MAX
                ? str_dup(arena, str_from_cstr(app->root))
                : project_abs_path(app->project, app->root, arena,
-                                  app->project->entries[app->tree.rows.items[row]].path);
+                                  app->project->entries[app->win->tree.rows.items[row]].path);
     return true;
 }
 
 void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
     const ProjectEntry *e = tree_entry(app, row);
     if (!e) return;
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     SideDock *onto = app_dock_at(app, x, y);
     ArenaMark scratch = scratch_begin(NULL);
     Str into;
@@ -2428,7 +2513,7 @@ void tree_release(App *app, u32 row, f32 x, f32 y, bool copy) {
 // --- a selection of several entries -------------------------------------------------
 
 void tree_unmark(App *app) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     for (usize i = 0; i < t->marked.len; i++) free(t->marked.items[i]);
     array_clear(&t->marked);
     app->dirty = true;
@@ -2442,23 +2527,23 @@ static i64 tree_mark_index(const FileTree *t, Str path) {
 }
 
 bool tree_row_marked(App *app, u32 row) {
-    const ProjectEntry *e = app->tree.marked.len ? tree_entry(app, row) : NULL;
-    return e && tree_mark_index(&app->tree, e->path) >= 0;
+    const ProjectEntry *e = app->win->tree.marked.len ? tree_entry(app, row) : NULL;
+    return e && tree_mark_index(&app->win->tree, e->path) >= 0;
 }
 
 u32 tree_marked_count(App *app) {
-    return (u32)app->tree.marked.len;
+    return (u32)app->win->tree.marked.len;
 }
 
 static void tree_mark(App *app, u32 row) {
     const ProjectEntry *e = tree_entry(app, row);
-    if (e && tree_mark_index(&app->tree, e->path) < 0)
-        array_push(&app->tree.marked, strndup(e->path.ptr, e->path.len));
+    if (e && tree_mark_index(&app->win->tree, e->path) < 0)
+        array_push(&app->win->tree.marked, strndup(e->path.ptr, e->path.len));
 }
 
 // Selects the rows from the anchor to `row`, and nothing else.
 static void tree_mark_range(App *app, u32 row) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     tree_unmark(app);
     u32 from = MIN(t->anchor, row), to = MAX(t->anchor, row);
     for (u32 r = from; r <= to && r < t->rows.len; r++) tree_mark(app, r);
@@ -2472,7 +2557,7 @@ bool tree_click_mods(App *app, u32 row, u32 mods) {
 #else
     const u32 cmd = MOD_CTRL;
 #endif
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     tree_rows(app);
     if (row >= t->rows.len || !(mods & (cmd | MOD_SHIFT))) return false;
     if (t->anchor >= t->rows.len || t->at_root) t->anchor = t->selected;
@@ -2494,13 +2579,13 @@ bool tree_click_mods(App *app, u32 row, u32 mods) {
     }
     t->selected = row;
     t->at_root = false;
-    app->focus = FOCUS_TREE;
+    app->win->focus = FOCUS_TREE;
     app->dirty = true;
     return true;
 }
 
 u32 tree_targets(App *app, Arena *arena, Str **paths) {
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     *paths = NULL;
     if (!t->marked.len || !app->project) return 0;
     const ProjectSnapshot *ps = app->project;
@@ -2522,7 +2607,7 @@ u32 tree_targets(App *app, Arena *arena, Str **paths) {
 // Shift and an arrow: the selection grows or shrinks by a row, from the anchor.
 static void act_tree_extend(App *app, int delta, int b) {
     UNUSED(b);
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     tree_rows(app);
     if (!t->rows.len) return;
     if (!t->marked.len || t->anchor >= t->rows.len) t->anchor = t->selected;
@@ -2533,7 +2618,7 @@ static void act_tree_extend(App *app, int delta, int b) {
 static void act_tree_select_all(App *app, int a, int b) {
     UNUSED(a);
     UNUSED(b);
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     tree_rows(app);
     tree_unmark(app);
     for (u32 r = 0; r < t->rows.len; r++)
@@ -2558,7 +2643,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
         json_key(w, "active");
         json_write_int(w, p->active);
         json_key(w, "focused");
-        json_write_bool(w, p == app->active_pane);
+        json_write_bool(w, p == app->win->active_pane);
         json_key(w, "tabs");
         json_begin_array(w);
         for (usize i = 0; i < p->tabs.len; i++) {
@@ -2574,7 +2659,7 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
             json_key(w, "cursor");
             json_write_int(w, sel_head(editor_primary(t->ed)));
             json_key(w, "scroll");
-            json_write_num(w, t->view.target_y / (f64)MAX(app->scale, 1));
+            json_write_num(w, t->view.target_y / (f64)MAX(app->win->scale, 1));
             json_key(w, "wrap");
             json_write_bool(w, t->view.wrap);
             if (t->pinned) {
@@ -2588,46 +2673,86 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
     json_end_object(w);
 }
 
+// What a session keeps of the window in use, as members of the object `w` is in: where it is,
+// its docks, the folders open in its tree, its panes and their tabs.
+static void session_write_window(App *app, JsonWriter *w) {
+    int x, y, width, height;
+    u32 display;
+    window_frame(app->win->window, &x, &y, &width, &height, &display);
+    json_key(w, "frame");
+    json_begin_object(w);
+    json_key(w, "x");
+    json_write_int(w, x);
+    json_key(w, "y");
+    json_write_int(w, y);
+    json_key(w, "width");
+    json_write_int(w, width);
+    json_key(w, "height");
+    json_write_int(w, height);
+    json_key(w, "display");
+    json_write_int(w, display);
+    json_end_object(w);
+    // Each dock by its side; "sidebar" too, for an older Wye.
+    json_key(w, "sidebar");
+    json_write_bool(w, app_side_dock(app, SIDE_FILES)->visible);
+    json_key(w, "docks");
+    json_begin_object(w);
+    for (u32 i = 0; i < SIDE_DOCKS; i++) {
+        static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
+        json_key(w, names[i]);
+        json_begin_object(w);
+        json_key(w, "visible");
+        json_write_bool(w, app->win->docks[i].visible);
+        json_key(w, "size");
+        json_write_num(w, app->win->docks[i].size / MAX(app->win->scale, 1));
+        json_end_object(w);
+    }
+    json_end_object(w);
+    json_key(w, "expanded");
+    json_begin_array(w);
+    if (app->project) {
+        for (u32 i = 0; i < app->project->count; i++) {
+            const ProjectEntry *e = &app->project->entries[i];
+            if (e->is_dir && map_get(&app->win->tree.expanded, str_hash(e->path), NULL))
+                json_write_str(w, e->path);
+        }
+    }
+    json_end_array(w);
+    json_key(w, "panes");
+    session_write_pane(app, w, app->win->root_pane);
+}
+
 void app_save_session(App *app) {
-    if (app->opt.no_session || !app->root_pane) return;
+    if (app->opt.no_session || !app->win->root_pane) return;
     ArenaMark scratch = scratch_begin(NULL);
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);
     json_begin_object(&w);
     json_key(&w, "root");
     json_write_str(&w, str_from_cstr(app->root));
-    // Each dock by its side; "sidebar" too, for an older Wye.
-    json_key(&w, "sidebar");
-    json_write_bool(&w, app_side_dock(app, SIDE_FILES)->visible);
-    json_key(&w, "docks");
-    json_begin_object(&w);
-    for (u32 i = 0; i < SIDE_DOCKS; i++) {
-        static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
-        json_key(&w, names[i]);
-        json_begin_object(&w);
-        json_key(&w, "visible");
-        json_write_bool(&w, app->docks[i].visible);
-        json_key(&w, "size");
-        json_write_num(&w, app->docks[i].size / MAX(app->scale, 1));
-        json_end_object(&w);
-    }
-    json_end_object(&w);
     json_key(&w, "folders");
     json_begin_array(&w);
     for (u32 i = 0; i < app->folder_count; i++) json_write_str(&w, str_from_cstr(app->folders[i]));
     json_end_array(&w);
-    json_key(&w, "expanded");
+    // The window in use as the members of the file itself, which is all an older Wye reads;
+    // then every window of the project, that one marked.
+    AppWindow *mine = app->win;
+    session_write_window(app, &w);
+    json_key(&w, "windows");
     json_begin_array(&w);
-    if (app->project) {
-        for (u32 i = 0; i < app->project->count; i++) {
-            const ProjectEntry *e = &app->project->entries[i];
-            if (e->is_dir && map_get(&app->tree.expanded, str_hash(e->path), NULL))
-                json_write_str(&w, e->path);
+    for (usize i = 0; i < app->windows.len; i++) {
+        app->win = app->windows.items[i];
+        if (!app->win->root_pane) continue;
+        json_begin_object(&w);
+        session_write_window(app, &w);
+        if (app->win == mine) {
+            json_key(&w, "front");
+            json_write_bool(&w, true);
         }
+        json_end_object(&w);
     }
+    app->win = mine;
     json_end_array(&w);
-    json_key(&w, "panes");
-    session_write_pane(app, &w, app->root_pane);
     json_end_object(&w);
 
     Str dir = config_dir(scratch.arena);
@@ -2637,11 +2762,10 @@ void app_save_session(App *app) {
     os_write_file(str_cstr(scratch.arena, path), (Str){(const char *)out.items, out.len});
     array_free(&out);
     scratch_end(scratch);
+    wye_save_windows(app->wye);
 }
 
-static Pane *g_restore_focus;
-
-static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) {
+static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth, Pane **focused) {
     Str split = json_str(json_get(v, "split"), S(""));
     if (split.len && depth < 8 && json_get(v, "a") && json_get(v, "b")) {
         p->split = true;
@@ -2649,8 +2773,8 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
         p->ratio = (f32)CLAMP(json_num(json_get(v, "ratio"), 0.5), 0.1, 0.9);
         p->a = pane_new(p);
         p->b = pane_new(p);
-        session_read_pane(app, p->a, json_get(v, "a"), depth + 1);
-        session_read_pane(app, p->b, json_get(v, "b"), depth + 1);
+        session_read_pane(app, p->a, json_get(v, "a"), depth + 1, focused);
+        session_read_pane(app, p->b, json_get(v, "b"), depth + 1, focused);
         return;
     }
     const JsonValue *tabs = json_get(v, "tabs");
@@ -2659,7 +2783,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
         ArenaMark scratch = scratch_begin(NULL);
         char *path = str_cstr(scratch.arena, json_str(json_get(tv, "path"), S("")));
         if (*path && os_file_info(path).exists) {
-            app->active_pane = p;
+            app->win->active_pane = p;
             usize tabs_before = p->tabs.len;
             Tab *t = app_open_path(app, path);
             if (t) {
@@ -2668,7 +2792,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
                 editor_set_cursor(t->ed, (u32)json_int(json_get(tv, "cursor"), 0));
                 t->view.wrap = json_bool(json_get(tv, "wrap"), t->view.wrap);
                 t->pinned = json_bool(json_get(tv, "pinned"), false);
-                f64 y = json_num(json_get(tv, "scroll"), 0) * (f64)app->scale;
+                f64 y = json_num(json_get(tv, "scroll"), 0) * (f64)app->win->scale;
                 if (t->od->load) { // a large file still loading: the place waits for its text
                     t->load_offset = (u32)json_int(json_get(tv, "cursor"), 0);
                     t->load_scroll = y;
@@ -2682,7 +2806,7 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth) 
     }
     if (p->tabs.len)
         p->active = (u32)CLAMP(json_int(json_get(v, "active"), 0), 0, (i64)p->tabs.len - 1);
-    if (json_bool(json_get(v, "focused"), false)) g_restore_focus = p;
+    if (json_bool(json_get(v, "focused"), false)) *focused = p;
 }
 
 // Empty leaves left by files that no longer exist are folded away.
@@ -2694,6 +2818,56 @@ static void prune_empty(App *app, Pane *p) {
         return;
     }
     if (p->tabs.len == 0 && p->parent) pane_collapse(app, p);
+}
+
+// One window of a session, as session_write_window wrote it, into the window in use. False
+// when it brought back no tab.
+static bool session_read_window(App *app, const JsonValue *v) {
+    const JsonValue *panes = json_get(v, "panes");
+    if (!panes) return false;
+    {
+        const JsonValue *docks = json_get(v, "docks");
+        if (docks && docks->type == JSON_OBJECT) {
+            static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
+            for (u32 i = 0; i < SIDE_DOCKS; i++) {
+                const JsonValue *d = json_get(docks, names[i]);
+                if (!d) continue;
+                SideDock *sd = &app->win->docks[i];
+                sd->visible = json_bool(json_get(d, "visible"), sd->visible);
+                sd->size = (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->win->scale), 80,
+                                      2000) *
+                           app->win->scale;
+            }
+        } else { // from before the docks: the sidebar was the dock of the files
+            SideDock *d = app_side_dock(app, SIDE_FILES);
+            d->visible = json_bool(json_get(v, "sidebar"), d->visible);
+            d->size =
+                (f32)CLAMP(json_num(json_get(v, "sidebar_width"), app->settings.sidebar_width), 120,
+                           800) *
+                app->win->scale;
+        }
+        const JsonValue *expanded = json_get(v, "expanded");
+        for (u32 i = 0; expanded && i < expanded->item_count; i++)
+            map_put(&app->win->tree.expanded, str_hash(json_str(expanded->items[i], S(""))), 1);
+        Pane *focused = NULL;
+        session_read_pane(app, app->win->root_pane, panes, 0, &focused);
+        prune_empty(app, app->win->root_pane);
+        Pane *leaf = app->win->root_pane;
+        while (leaf->split) leaf = leaf->a;
+        app->win->active_pane = leaf;
+        // The focused pane may have been pruned; only use it if it survived.
+        if (focused) {
+            Pane *stack[64];
+            int n = 0;
+            stack[n++] = app->win->root_pane;
+            while (n > 0) {
+                Pane *q = stack[--n];
+                if (q == focused && !q->split) app->win->active_pane = q;
+                if (q->split && n < 62) stack[n++] = q->a, stack[n++] = q->b;
+            }
+        }
+    }
+    return app_active_tab(app) != NULL;
 }
 
 static bool restore_session(App *app) {
@@ -2712,50 +2886,43 @@ static bool restore_session(App *app) {
             if (f.len && f.ptr[0] == '/' && os_file_info(str_cstr(scratch.arena, f)).is_dir)
                 folder_push(app, str_cstr(scratch.arena, f), false);
         }
-        const JsonValue *panes = json_get(root, "panes");
-        if (panes) {
-            const JsonValue *docks = json_get(root, "docks");
-            if (docks && docks->type == JSON_OBJECT) {
-                static const char *const names[SIDE_DOCKS] = {"left", "right", "top", "bottom"};
-                for (u32 i = 0; i < SIDE_DOCKS; i++) {
-                    const JsonValue *d = json_get(docks, names[i]);
-                    if (!d) continue;
-                    SideDock *sd = &app->docks[i];
-                    sd->visible = json_bool(json_get(d, "visible"), sd->visible);
-                    sd->size =
-                        (f32)CLAMP(json_num(json_get(d, "size"), sd->size / app->scale), 80, 2000) *
-                        app->scale;
-                }
-            } else { // from before the docks: the sidebar was the dock of the files
-                SideDock *d = app_side_dock(app, SIDE_FILES);
-                d->visible = json_bool(json_get(root, "sidebar"), d->visible);
-                d->size = (f32)CLAMP(json_num(json_get(root, "sidebar_width"),
-                                              app->settings.sidebar_width),
-                                     120, 800) *
-                          app->scale;
+        // The windows the project had: this one takes the one that had the keys, and with
+        // "windows.restore": "all" the others come back beside it. A file of an older Wye
+        // is a list of one.
+        const JsonValue *list = json_get(root, "windows");
+        u32 count = list && list->type == JSON_ARRAY ? list->item_count : 0;
+        u32 front = 0;
+        for (u32 i = 0; i < count; i++)
+            if (json_bool(json_get(list->items[i], "front"), false)) front = i;
+        ok = session_read_window(app, count ? list->items[front] : root);
+        bool all = app->settings.windows.restore == WINDOWS_RESTORE_ALL;
+        AppWindow *first = app->win;
+        for (u32 i = 0; all && i < count && app->windows.len < WINDOWS_SESSION_MAX; i++) {
+            const JsonValue *v = list->items[i];
+            if (i == front || !v || v->type != JSON_OBJECT) continue;
+            int x = 0, y = 0, width, height;
+            window_frame(first->window, NULL, NULL, &width, &height, NULL);
+            const JsonValue *frame = json_get(v, "frame");
+            int fx = (int)json_int(json_get(frame, "x"), 0),
+                fy = (int)json_int(json_get(frame, "y"), 0);
+            int fw = (int)json_int(json_get(frame, "width"), 0);
+            int fh = (int)json_int(json_get(frame, "height"), 0);
+            // A hidden window is a test's, of the size the test gave it.
+            if (!app->opt.hidden && fw > 0 && fh > 0 && fw < 100000 && fh < 100000 &&
+                window_frame_on_screen(fx, fy, fw, fh))
+                x = fx, y = fy, width = fw, height = fh;
+            AppWindow *w = app_open_window(app, width, height, x, y);
+            if (!w) break;
+            // A window none of whose files is there any more does not come back.
+            if (!session_read_window(app, v)) {
+                app->win = first;
+                app_close_window(app, w);
             }
-            const JsonValue *expanded = json_get(root, "expanded");
-            for (u32 i = 0; expanded && i < expanded->item_count; i++)
-                map_put(&app->tree.expanded, str_hash(json_str(expanded->items[i], S(""))), 1);
-            g_restore_focus = NULL;
-            session_read_pane(app, app->root_pane, panes, 0);
-            prune_empty(app, app->root_pane);
-            Pane *leaf = app->root_pane;
-            while (leaf->split) leaf = leaf->a;
-            app->active_pane = leaf;
-            // The focused pane may have been pruned; only use it if it survived.
-            if (g_restore_focus) {
-                Pane *stack[64];
-                int n = 0;
-                stack[n++] = app->root_pane;
-                while (n > 0) {
-                    Pane *q = stack[--n];
-                    if (q == g_restore_focus && !q->split) app->active_pane = q;
-                    if (q->split && n < 62) stack[n++] = q->a, stack[n++] = q->b;
-                }
-            }
-            ok = app_active_tab(app) != NULL;
         }
+        app->win = first;
+        app->laid_out = NULL;
+        // The others were opened after it, and it is the one that had the keys.
+        if (app->windows.len > 1) wye_focus_window(app->wye, app, first);
     }
     scratch_end(scratch);
     return ok;
@@ -2790,11 +2957,11 @@ static void act_delete(App *app, int motion, int b) {
     editor_delete(ed, (Motion)motion);
 }
 static void act_newline(App *app, int a, int b) {
-    if (app->focus == FOCUS_COMMIT) {
+    if (app->win->focus == FOCUS_COMMIT) {
         editor_newline(app->git.message);
         return;
     }
-    if (app->focus == FOCUS_REVIEW) {
+    if (app->win->focus == FOCUS_REVIEW) {
         Editor *comment = review_editor(app);
         if (comment && !strcmp(review_context(app), "review-comment")) editor_newline(comment);
         return;
@@ -2874,17 +3041,18 @@ static void act_comment(App *app, int block, int b) {
         editor_toggle_line_comment(tab->ed, line);
 }
 static void act_undo(App *app, int redo, int b) {
-    if (app->focus == FOCUS_EDITOR && notebook_undo(app, redo != 0)) return;
+    if (app->win->focus == FOCUS_EDITOR && notebook_undo(app, redo != 0)) return;
     NEED_EDITOR();
-    if (app->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
+    if (app->win->focus == FOCUS_EDITOR && app_active_tab(app)->od->multi) {
         multi_undo_tab(app, app_active_tab(app), redo != 0);
         return;
     }
-    if (app->focus == FOCUS_EDITOR && collab_read_only(app, app_active_tab(app)->od)) {
+    if (app->win->focus == FOCUS_EDITOR && collab_read_only(app, app_active_tab(app)->od)) {
         app_set_status(app, "the host lets you read this project, not edit it");
         return;
     }
-    if (app->focus == FOCUS_EDITOR && assist_undo_group(app, app_active_tab(app)->od, redo != 0))
+    if (app->win->focus == FOCUS_EDITOR &&
+        assist_undo_group(app, app_active_tab(app)->od, redo != 0))
         return;
     if (redo)
         editor_redo(ed);
@@ -2893,7 +3061,7 @@ static void act_undo(App *app, int redo, int b) {
 }
 // The Markdown preview with the keyboard, if any: its text is selected and copied too.
 static Tab *focused_preview(App *app) {
-    Tab *t = app->focus == FOCUS_EDITOR ? app_active_tab(app) : NULL;
+    Tab *t = app->win->focus == FOCUS_EDITOR ? app_active_tab(app) : NULL;
     return t && t->kind == TAB_MARKDOWN ? t : NULL;
 }
 
@@ -2906,7 +3074,7 @@ static void act_copy(App *app, int cut, int b) {
     NEED_EDITOR();
     ArenaMark scratch = scratch_begin(NULL);
     // Where it is copied from, taken before a cut removes it; what is cut has no lines to name.
-    Tab *from = app->focus == FOCUS_EDITOR && !cut ? app_active_tab(app) : NULL;
+    Tab *from = app->win->focus == FOCUS_EDITOR && !cut ? app_active_tab(app) : NULL;
     Str picked =
         from && editor_sel_count(ed) == 1
             ? editor_text(ed, scratch.arena, editor_primary(ed).start, editor_primary(ed).end)
@@ -2917,7 +3085,8 @@ static void act_copy(App *app, int cut, int b) {
     scratch_end(scratch);
 }
 static void act_paste(App *app, int a, int b) {
-    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
+    if (app->win->focus == FOCUS_PICKER && app->win->picker.open &&
+        app->win->picker.kind == PICK_SECRET) {
         ArenaMark scratch = scratch_begin(NULL);
         Str s = clipboard_get(scratch.arena);
         while (s.len && (s.ptr[s.len - 1] == '\n' || s.ptr[s.len - 1] == '\r')) s.len--;
@@ -2930,7 +3099,7 @@ static void act_paste(App *app, int a, int b) {
     ArenaMark scratch = scratch_begin(NULL);
     Str s = clipboard_get(scratch.arena);
     // A picture copied, with no text beside it, goes with the agent's next message.
-    if (app->focus == FOCUS_AGENT && !s.len) {
+    if (app->win->focus == FOCUS_AGENT && !s.len) {
         Str image = clipboard_get_image(scratch.arena);
         if (image.len) agent_paste_image(app, image);
         scratch_end(scratch);
@@ -2939,12 +3108,13 @@ static void act_paste(App *app, int a, int b) {
     s = text_normalize_newlines(scratch.arena, s);
     if (!utf8_valid(s)) s = utf8_sanitize(scratch.arena, s);
     // Lines copied from a file go with the agent's message as that file and its lines.
-    if (app->focus == FOCUS_AGENT && agent_paste_reference(app, s)) {
+    if (app->win->focus == FOCUS_AGENT && agent_paste_reference(app, s)) {
         scratch_end(scratch);
         return;
     }
-    bool comment = app->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
-    if (app->focus != FOCUS_EDITOR && app->focus != FOCUS_COMMIT && !comment) {
+    bool comment =
+        app->win->focus == FOCUS_REVIEW && !strcmp(review_context(app), "review-comment");
+    if (app->win->focus != FOCUS_EDITOR && app->win->focus != FOCUS_COMMIT && !comment) {
         // One-line fields: newlines become spaces.
         char *flat = arena_push(scratch.arena, s.len + 1, 1);
         for (usize i = 0; i < s.len; i++) flat[i] = s.ptr[i] == '\n' ? ' ' : s.ptr[i];
@@ -2952,7 +3122,7 @@ static void act_paste(App *app, int a, int b) {
     }
     // A name or a path copied from a terminal comes with blanks around it, which would keep
     // a list from finding it: the field of a list takes the text without them.
-    if (app->focus == FOCUS_PICKER) s = str_trim(s);
+    if (app->win->focus == FOCUS_PICKER) s = str_trim(s);
     if (s.len) editor_paste(ed, s);
     scratch_end(scratch);
 }
@@ -3022,7 +3192,7 @@ static Str field_text(Editor *ed, Arena *arena) {
 }
 
 static void find_refresh(App *app, bool jump) {
-    FindBar *f = &app->find;
+    FindBar *f = &app->win->find;
     Tab *tab = app_active_tab(app);
     if (!tab) return;
     ArenaMark scratch = scratch_begin(NULL);
@@ -3044,7 +3214,7 @@ static void find_open(App *app, Focus focus) {
     if (term && term->kind != TAB_TERMINAL) term = NULL;
     Tab *tab = term ? term : app_text_tab(app);
     if (!tab) return;
-    FindBar *f = &app->find;
+    FindBar *f = &app->win->find;
     if (!f->query) {
         f->query_buf = buf_new(1, S(""));
         f->replace_buf = buf_new(1, S(""));
@@ -3063,7 +3233,7 @@ static void find_open(App *app, Focus focus) {
         scratch_end(scratch);
         editor_select_all(f->query);
         f->open = true;
-        app->focus = FOCUS_FIND;
+        app->win->focus = FOCUS_FIND;
         find_refresh(app, true);
         return;
     }
@@ -3082,29 +3252,30 @@ static void find_open(App *app, Focus focus) {
     }
     editor_select_all(f->query);
     f->open = true;
-    app->focus = focus;
+    app->win->focus = focus;
     find_refresh(app, true);
 }
 
 static void act_escape(App *app, int a, int b) {
-    if (app->ctx.open) {
+    if (app->win->ctx.open) {
         menus_close(app);
     } else if (app->perf_open) {
         perf_toggle(app);
     } else if (app->tel.open) {
         act_telemetry(app, TELEMETRY_TOGGLE, 0);
-    } else if (app->picker.open) {
+    } else if (app->win->picker.open) {
         picker_close(app);
-    } else if (app->find.open) {
+    } else if (app->win->find.open) {
         Tab *tab = app_active_tab(app);
         if (tab && tab->kind == TAB_TERMINAL)
             terminal_find(tab, S(""), 0, false, NULL);
         else if (tab)
             editor_find_set(tab->ed, S(""), 0, NULL);
         find_reset(app);
-    } else if (app->focus == FOCUS_TREE || app->focus == FOCUS_PROJECT_FIND ||
-               app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT || app->focus >= FOCUS_DEBUG) {
-        app->focus = FOCUS_EDITOR;
+    } else if (app->win->focus == FOCUS_TREE || app->win->focus == FOCUS_PROJECT_FIND ||
+               app->win->focus == FOCUS_GIT || app->win->focus == FOCUS_COMMIT ||
+               app->win->focus >= FOCUS_DEBUG) {
+        app->win->focus = FOCUS_EDITOR;
     } else {
         Tab *tab = app_active_tab(app);
         Assist *as = &app->assist;
@@ -3124,7 +3295,7 @@ static void act_find(App *app, int replace, int b) {
 static void act_find_next(App *app, int backward, int b) {
     Tab *term = app_active_tab(app);
     if (term && term->kind == TAB_TERMINAL) {
-        if (!app->find.open)
+        if (!app->win->find.open)
             find_open(app, FOCUS_FIND);
         else if (!terminal_find_step(term, backward != 0))
             app_set_status(app, "no matches");
@@ -3132,12 +3303,12 @@ static void act_find_next(App *app, int backward, int b) {
         return;
     }
     NEED_TAB();
-    if (!app->find.open) {
+    if (!app->win->find.open) {
         find_open(app, FOCUS_FIND);
         return;
     }
     if (!editor_find_next(tab->ed, backward != 0)) app_set_status(app, "no matches");
-    app->find.origin = editor_primary(tab->ed).start;
+    app->win->find.origin = editor_primary(tab->ed).start;
 }
 static void act_find_enter(App *app, int all, int b) {
     Tab *term = app_active_tab(app);
@@ -3149,9 +3320,9 @@ static void act_find_enter(App *app, int all, int b) {
         return;
     }
     NEED_TAB();
-    FindBar *f = &app->find;
+    FindBar *f = &app->win->find;
     if (!f->open) return;
-    if (app->focus == FOCUS_REPLACE || all) {
+    if (app->win->focus == FOCUS_REPLACE || all) {
         ArenaMark scratch = scratch_begin(NULL);
         u32 n = editor_replace(tab->ed, field_text(f->replace, scratch.arena), all != 0);
         scratch_end(scratch);
@@ -3165,7 +3336,7 @@ static void act_find_enter(App *app, int all, int b) {
 // the keyboard back.
 static void act_find_select_all(App *app, int a, int b) {
     NEED_TAB();
-    if (!app->find.open) return;
+    if (!app->win->find.open) return;
     u32 n = editor_find_select_all(tab->ed);
     if (n == 0) {
         app_set_status(app, "no matches");
@@ -3176,13 +3347,13 @@ static void act_find_select_all(App *app, int a, int b) {
 }
 static void act_find_switch(App *app, int a, int b) {
     Tab *tab = app_active_tab(app);
-    if (!app->find.open || (tab && tab->kind == TAB_TERMINAL)) return;
-    app->focus = app->focus == FOCUS_FIND ? FOCUS_REPLACE : FOCUS_FIND;
+    if (!app->win->find.open || (tab && tab->kind == TAB_TERMINAL)) return;
+    app->win->focus = app->win->focus == FOCUS_FIND ? FOCUS_REPLACE : FOCUS_FIND;
     editor_select_all(app_focused_editor(app));
 }
 static void act_find_toggle(App *app, int flag, int b) {
-    app->find.flags ^= (u32)flag;
-    if (app->find.open) find_refresh(app, true);
+    app->win->find.flags ^= (u32)flag;
+    if (app->win->find.open) find_refresh(app, true);
 }
 static void act_fold(App *app, int a, int b) {
     NEED_TAB();
@@ -3253,21 +3424,12 @@ bool app_save_now(App *app, OpenDoc *od) {
     return true;
 }
 
-static const OpenDoc *g_seek_doc;
-static Editor *g_doc_editor;
-static void match_doc(App *app, Tab *t) {
-    UNUSED(app);
-    if (!g_doc_editor && t->od == g_seek_doc && t->kind == TAB_TEXT) g_doc_editor = t->ed;
-}
-
 // An editor showing the document: the active tab's when it does, so its undo has the change.
 static Editor *doc_editor(App *app, const OpenDoc *od) {
     Tab *active = app_active_tab(app);
     if (active && active->od == od && active->kind == TAB_TEXT) return active->ed;
-    g_seek_doc = od;
-    g_doc_editor = NULL;
-    app_each_tab(app, app->root_pane, match_doc);
-    return g_doc_editor;
+    Tab *other = app_doc_tab(app, od, true, false);
+    return other ? other->ed : NULL;
 }
 
 // remove_trailing_whitespace_on_save and ensure_final_newline_on_save, as an edit that undo
@@ -3313,7 +3475,7 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
     tab->od->conflict = tab->od->missing = false;
     // The new name may mean another language.
     doc_attach_syntax(app, tab->od);
-    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_editor_tab(app, tab_apply_settings);
     app_set_status(app, "saved %s", abs);
     localhist_record(app, tab->od, "Saved");
     start_scan(app);
@@ -3330,7 +3492,7 @@ static void act_save_as(App *app, int a, int b) {
     picker_open(app, PICK_INPUT, "Save as (path, relative to the project)", save_as_answer);
     if (tab->od->path) {
         ArenaMark scratch = scratch_begin(NULL);
-        editor_insert(app->picker.query, app_display_path(app, tab->od, scratch.arena));
+        editor_insert(app->win->picker.query, app_display_path(app, tab->od, scratch.arena));
         scratch_end(scratch);
     }
 }
@@ -3403,20 +3565,119 @@ static void act_save_all(App *app, int now, int b) {
 // Tabs and panes.
 static void act_new_file(App *app, int a, int b) {
     new_untitled(app);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
-// A window of its own, with no folder. Each window of Wye
-// is a process: the new one is this executable started again, detached, from
-// "/", which is how a start with no project is recognised.
+// A window of its own, with no folder, in this process and the size of this one.
 static void act_new_window(App *app, int a, int b) {
-    ArenaMark scratch = scratch_begin(NULL);
-    char *self = process_self(scratch.arena);
-    // A scripted, hidden run makes hidden windows: never one on the person's screen.
-    char *argv[] = {self, app->opt.hidden ? "--hidden" : NULL, NULL};
-    if (!self || !process_spawn_detached(argv, "/"))
-        app_set_status(app, "cannot open a new window: %s",
-                       self ? strerror(errno) : "the program's path is unknown");
-    scratch_end(scratch);
+    int x, y, width, height;
+    window_frame(app->win->window, &x, &y, &width, &height, NULL);
+    if (!wye_open_app(app->wye, NULL, true, width, height))
+        app_set_status(app, "cannot open a new window");
+}
+
+// Tabs below `p` that show `od`.
+static u32 pane_views(const Pane *p, const OpenDoc *od) {
+    if (!p) return 0;
+    if (p->split) return pane_views(p->a, od) + pane_views(p->b, od);
+    u32 n = 0;
+    for (usize i = 0; i < p->tabs.len; i++) n += p->tabs.items[i]->od == od;
+    return n;
+}
+
+// Whether closing App.win lets go of `od`: no other window shows it and no tab of excerpts
+// holds it.
+static bool goes_with_window(App *app, const OpenDoc *od) {
+    if (app->windows.len == 1) return true;
+    const AppWindow *w = app->win;
+    return od->refs == 0 && pane_views(w->root_pane, od) + pane_views(w->dock, od) == od->views;
+}
+
+// What closing App.win would lose or stop: the files with unsaved changes that only it shows,
+// and whether a task still runs in its terminals; with the last window of a project also the
+// program being debugged and an agent at work.
+static u32 window_unsaved(App *app) {
+    u32 unsaved = 0;
+    for (usize i = 0; i < app->docs.len; i++) {
+        OpenDoc *od = app->docs.items[i];
+        if (!goes_with_window(app, od)) continue;
+        if (od->format_deadline_ns) app_save_now(app, od);
+        unsaved += needs_saving(od);
+    }
+    return unsaved;
+}
+
+static const char *window_running(App *app) {
+    if (terminal_task_running(app)) return "a task is still running";
+    if (app->windows.len > 1) return NULL;
+    if (debug_running(app)) return "a program is being debugged";
+    if (agent_activity(app) == AGENT_WORKING) return "an agent is still at work";
+    return NULL;
+}
+
+static void close_window_answer(App *app, const PickItem *item, Str text) {
+    UNUSED(text);
+    // 0 saves first where there is something to save; the last choice is always Cancel.
+    bool saving = app->win->picker.items.len == 3;
+    if (item->ref + 1 >= app->win->picker.items.len) return;
+    if (saving && item->ref == 0) {
+        for (usize i = 0; i < app->docs.len; i++) {
+            OpenDoc *od = app->docs.items[i];
+            if (!goes_with_window(app, od) || !needs_saving(od)) continue;
+            if (!od->path || !app_save_now(app, od)) {
+                app_set_status(app, "not saved: use Save As first");
+                return;
+            }
+        }
+    }
+    app->win->closing = true;
+    app->dirty = true;
+}
+
+// Closes this window. The project stays open while another window shows it; with its last
+// window it is closed, and its language servers and whatever runs in it are stopped.
+static void act_close_window(App *app, int a, int b) {
+    u32 unsaved = window_unsaved(app);
+    const char *running = app->peer.buf ? NULL : window_running(app);
+    if ((!unsaved || app->peer.buf) && !running) {
+        app->win->closing = true;
+        app->dirty = true;
+        return;
+    }
+    char title[160];
+    if (unsaved && running)
+        snprintf(title, sizeof title, "%u file%s unsaved changes, and %s", unsaved,
+                 unsaved == 1 ? " has" : "s have", running);
+    else if (unsaved)
+        snprintf(title, sizeof title, "%u file%s unsaved changes", unsaved,
+                 unsaved == 1 ? " has" : "s have");
+    else
+        snprintf(title, sizeof title, "%c%s", toupper((unsigned char)running[0]), running + 1);
+    static const char *const saving[] = {"Save all and close the window",
+                                         "Close the window without saving", "Cancel"};
+    static const char *const stopping[] = {"Stop it and close the window", "Cancel"};
+    picker_choice(app, title, unsaved ? saving : stopping, unsaved ? 3 : 2, close_window_answer);
+}
+
+// The window after this one, in the order they were opened.
+static void act_cycle_windows(App *app, int a, int b) {
+    App *to = app;
+    AppWindow *w = wye_window_after(app->wye, app->win, &to);
+    if (!w || w == app->win) return;
+    wye_focus_window(app->wye, to, w);
+}
+
+static void act_minimize_window(App *app, int a, int b) {
+    window_minimize(app->win->window);
+}
+
+static void act_bring_all_to_front(App *app, int a, int b) {
+    Wye *wye = app->wye;
+    AppWindow *mine = app->win;
+    for (usize i = 0; i < wye->apps.len; i++)
+        for (usize k = 0; k < wye->apps.items[i]->windows.len; k++)
+            if (wye->apps.items[i]->windows.items[k] != mine)
+                window_raise(wye->apps.items[i]->windows.items[k]->window);
+    window_raise(mine->window); // last: it keeps the keys
 }
 static void act_toggle_performance(App *app, int a, int b) {
     perf_toggle(app);
@@ -3428,11 +3689,11 @@ static void act_toggle_shortcut_hints(App *app, int a, int b) {
     hints_toggle(app);
 }
 static void act_close_tab(App *app, int a, int b) {
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     if (p->tabs.len) app_close_tab(app, p, p->active, false);
 }
 static void act_cycle_tab(App *app, int delta, int b) {
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     if (p->tabs.len < 2) return;
     u32 n = (u32)p->tabs.len;
     app_activate(app, p, (p->active + n + (u32)delta) % n);
@@ -3440,7 +3701,7 @@ static void act_cycle_tab(App *app, int delta, int b) {
 static void act_split(App *app, int dir, int b) {
     app_leave_dock(app);
     NEED_ANY_TAB();
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     // The pane becomes a split; its tabs move to the first half and the
     // second half opens another view of the same file.
     Pane *first = pane_new(p), *second = pane_new(p);
@@ -3477,7 +3738,7 @@ static Tab *tab_take(App *app, Pane *from, u32 index) {
     Tab *t = from->tabs.items[index];
     array_remove(&from->tabs, index);
     if (from->active >= from->tabs.len && from->active > 0) from->active--;
-    if (from->tabs.len == 0 && from != app->dock) pane_collapse(app, from);
+    if (from->tabs.len == 0 && from != app->win->dock) pane_collapse(app, from);
     return t;
 }
 
@@ -3493,7 +3754,7 @@ static void tab_put(App *app, Pane *to, Tab *t, u32 at) {
 }
 
 bool app_move_tab(App *app, Pane *from, u32 index, Pane *to, u32 at) {
-    if (index >= from->tabs.len || (from == app->dock) != (to == app->dock)) return false;
+    if (index >= from->tabs.len || (from == app->win->dock) != (to == app->win->dock)) return false;
     Tab *t = from->tabs.items[index];
     if (from == to) {
         // Taken out first, the places after it move down by one.
@@ -3507,7 +3768,7 @@ bool app_move_tab(App *app, Pane *from, u32 index, Pane *to, u32 at) {
 }
 
 bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide edge) {
-    if (index >= from->tabs.len || from == app->dock || target == app->dock) return false;
+    if (index >= from->tabs.len || from == app->win->dock || target == app->win->dock) return false;
     if (from == target && from->tabs.len == 1) return false; // it would leave nothing behind
     Tab *t = tab_take(app, from, index);
     // As a split does, the pane becomes two; its tabs go to one half, this tab to the other.
@@ -3525,13 +3786,66 @@ bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide 
     p->b = fresh_first ? old : fresh;
     array_push(&fresh->tabs, t);
     app_activate(app, fresh, 0);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     return true;
+}
+
+bool app_move_tab_to_window(App *app, Pane *from, u32 index, AppWindow *to, Pane *pane, u32 at) {
+    AppWindow *src = app->win;
+    if (index >= from->tabs.len || to == src) return false;
+    if (from == src->dock) {
+        app_set_status(app, "a tab of the dock stays in its window");
+        return false;
+    }
+    if (!to && from == src->root_pane && from->tabs.len == 1) {
+        app_set_status(app, "it is the only tab of this window");
+        return false;
+    }
+    Tab *t = from->tabs.items[index];
+    if (!to) {
+        int x, y, width, height;
+        window_frame(src->window, &x, &y, &width, &height, NULL);
+        to = app_open_window(app, width, height, x + 28, y + 28);
+        app->win = src;
+        if (!to) {
+            app_set_status(app, "cannot open a new window");
+            return false;
+        }
+        pane = NULL;
+    }
+    // What this window holds on the tab is let go of, as when it closes.
+    if (src->drag_tab == t) src->drag_tab = NULL;
+    if (src->tab_drag.tab == t) memset(&src->tab_drag, 0, sizeof src->tab_drag);
+    if (src->asked.close_tab == t) src->asked.close_tab = NULL;
+    if (src->bars.what == t) src->bars.what = NULL;
+    assist_close(app);
+    menus_close(app);
+    tab_take(app, from, index);
+    app->win = to;
+    if (!pane || pane == to->dock)
+        pane = to->active_pane != to->dock ? to->active_pane : to->last_pane;
+    tab_put(app, pane, t, MIN(at, (u32)pane->tabs.len));
+    to->focus = FOCUS_EDITOR;
+    app->win = src;
+    wye_focus_window(app->wye, app, to);
+    app->wye->menus_stale = true;
+    return true;
+}
+
+static void act_move_tab_to_new_window(App *app, int a, int b) {
+    NEED_ANY_TAB();
+    app_move_tab_to_window(app, app->win->active_pane, app->win->active_pane->active, NULL, NULL,
+                           0);
+}
+
+// A second window on this project, with nothing open in it yet.
+static void act_new_window_on_project(App *app, int a, int b) {
+    if (!wye_open_beside(app)) app_set_status(app, "cannot open a new window");
 }
 
 static void act_tab_move(App *app, int what, int b) {
     NEED_ANY_TAB();
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     u32 i = p->active;
     if (what == 0 && i > 0) {
         app_move_tab(app, p, i, p, i - 1);
@@ -3540,8 +3854,8 @@ static void act_tab_move(App *app, int what, int b) {
     } else if (what == 2) {
         Pane *leaves[64];
         u32 n = 0;
-        collect_leaves(app->root_pane, leaves, &n);
-        for (u32 k = 0; k < n && p != app->dock; k++) {
+        collect_leaves(app->win->root_pane, leaves, &n);
+        for (u32 k = 0; k < n && p != app->win->dock; k++) {
             if (leaves[k] != p) continue;
             Pane *next = leaves[(k + 1) % n];
             if (next == p)
@@ -3555,7 +3869,7 @@ static void act_tab_move(App *app, int what, int b) {
 
 static void act_pin(App *app, int a, int b) {
     NEED_ANY_TAB();
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     tab->pinned = !tab->pinned;
     tab->preview = false; // a tab worth pinning is one to keep
     // A pinned tab joins the pinned ones at the left; unpinned, it goes just after them.
@@ -3571,13 +3885,13 @@ void app_open_preview(App *app, Tab *source) {
     OpenDoc *od = source->od;
     TabKind kind = preview_kind(od);
     // The pane to the right, made by a split when there is none.
-    if (!is_first_half(app->active_pane)) {
+    if (!is_first_half(app->win->active_pane)) {
         act_split(app, UI_ROW, 0);
-        app->active_pane = app->active_pane->parent->a;
+        app->win->active_pane = app->win->active_pane->parent->a;
         // The second view of the text a split starts with becomes the preview.
-        app->active_pane->parent->b->tabs.items[0]->kind = kind;
+        app->win->active_pane->parent->b->tabs.items[0]->kind = kind;
     }
-    Pane *home = app->active_pane, *pane = home->parent->b;
+    Pane *home = app->win->active_pane, *pane = home->parent->b;
     usize i = 0;
     while (i < pane->tabs.len &&
            (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != kind))
@@ -3589,7 +3903,7 @@ void app_open_preview(App *app, Tab *source) {
     }
     app_activate(app, pane, (u32)i);
     app_activate(app, home, home->active); // typing goes on in the text
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 static void collect_leaves(Pane *p, Pane **out, u32 *n) {
@@ -3603,20 +3917,20 @@ static void collect_leaves(Pane *p, Pane **out, u32 *n) {
 static void act_next_pane(App *app, int a, int b) {
     Pane *leaves[64];
     u32 n = 0;
-    collect_leaves(app->root_pane, leaves, &n);
-    if (app->dock_visible && n < 64) leaves[n++] = app->dock;
+    collect_leaves(app->win->root_pane, leaves, &n);
+    if (app->win->dock_visible && n < 64) leaves[n++] = app->win->dock;
     for (u32 i = 0; i < n; i++) {
-        if (leaves[i] == app->active_pane) {
+        if (leaves[i] == app->win->active_pane) {
             Pane *next = leaves[(i + 1) % n];
             app_activate(app, next, next->active);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
             return;
         }
     }
 }
 // The side panel that has the keyboard, or SIDE_COUNT.
 static SidePanel focused_side(const App *app) {
-    switch (app->focus) {
+    switch (app->win->focus) {
     case FOCUS_TREE:
         return SIDE_FILES;
     case FOCUS_GIT:
@@ -3645,17 +3959,18 @@ DockSide app_panel_dock(const App *app, u32 panel) {
     return app->settings.sidebar_right ? DOCK_RIGHT : DOCK_LEFT;
 }
 SideDock *app_side_dock(App *app, SidePanel panel) {
-    return &app->docks[app_panel_dock(app, panel) - 1];
+    return &app->win->docks[app_panel_dock(app, panel) - 1];
 }
 SideDock *app_dock_at(App *app, f32 x, f32 y) {
     for (u32 i = 0; i < SIDE_DOCKS; i++)
-        if (app->docks[i].visible && rect_contains(app->docks[i].rect, x, y)) return &app->docks[i];
+        if (app->win->docks[i].visible && rect_contains(app->win->docks[i].rect, x, y))
+            return &app->win->docks[i];
     return NULL;
 }
 // Takes the keyboard back from a panel in a dock that is no longer visible.
 static void focus_out_of_hidden(App *app) {
     SidePanel f = focused_side(app);
-    if (f != SIDE_COUNT && !app_side_shown(app, f)) app->focus = FOCUS_EDITOR;
+    if (f != SIDE_COUNT && !app_side_shown(app, f)) app->win->focus = FOCUS_EDITOR;
 }
 void app_show_side(App *app, SidePanel panel) {
     SideDock *d = app_side_dock(app, panel);
@@ -3671,10 +3986,10 @@ void app_hide_side(App *app, SidePanel panel) {
 }
 void app_docks_init(App *app) {
     for (u32 i = 0; i < SIDE_DOCKS; i++) {
-        SideDock *d = &app->docks[i];
+        SideDock *d = &app->win->docks[i];
         *d = (SideDock){0};
         bool across = i + 1 == DOCK_TOP || i + 1 == DOCK_BOTTOM;
-        d->size = (across ? 240 : app->settings.sidebar_width) * app->scale;
+        d->size = (across ? 240 : app->settings.sidebar_width) * app->win->scale;
         d->side = SIDE_COUNT;
         for (u32 p = 0; p < SIDE_COUNT && d->side == SIDE_COUNT; p++)
             if (app_panel_dock(app, p) == i + 1) d->side = (SidePanel)p;
@@ -3695,16 +4010,16 @@ static void act_sidebar(App *app, int a, int b) {
 }
 static void act_focus_tree(App *app, int a, int b) {
     app_show_side(app, SIDE_FILES);
-    app->focus = app->focus == FOCUS_TREE ? FOCUS_EDITOR : FOCUS_TREE;
+    app->win->focus = app->win->focus == FOCUS_TREE ? FOCUS_EDITOR : FOCUS_TREE;
 }
 bool app_side_shown(const App *app, SidePanel panel) {
-    const SideDock *d = &app->docks[app_panel_dock(app, panel) - 1];
+    const SideDock *d = &app->win->docks[app_panel_dock(app, panel) - 1];
     return d->visible && d->side == panel;
 }
 void app_toggle_side(App *app, SidePanel panel, Focus focus) {
-    bool here = app_side_shown(app, panel) && app->focus == focus;
+    bool here = app_side_shown(app, panel) && app->win->focus == focus;
     app_show_side(app, panel);
-    app->focus = here ? FOCUS_EDITOR : focus;
+    app->win->focus = here ? FOCUS_EDITOR : focus;
     app->dirty = true;
 }
 
@@ -3717,7 +4032,7 @@ static void language_answer(App *app, const PickItem *item, Str text) {
     // Asking the registry prepares the language's queries.
     od->language = item->ref > 1 ? registry_find(app->languages, str_from_cstr(item->label)) : NULL;
     doc_attach_syntax(app, od);
-    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_editor_tab(app, tab_apply_settings);
 }
 
 // A language for a document whose name says nothing, such as the DDL of a table.
@@ -3725,24 +4040,24 @@ void app_set_language(App *app, OpenDoc *od, const char *name) {
     od->language_chosen = true;
     od->language = registry_find(app->languages, str_from_cstr(name));
     doc_attach_syntax(app, od);
-    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_editor_tab(app, tab_apply_settings);
 }
 
 static void act_choose_language(App *app, int a, int b) {
     NEED_TAB();
     if (tab->od->multi) return;
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     PickItem automatic = {.label = "automatic", .detail = "by the name of the file"};
     PickItem plain = {.label = "plain text", .ref = 1};
-    array_push(&app->picker.all, automatic);
-    array_push(&app->picker.all, plain);
+    array_push(&app->win->picker.all, automatic);
+    array_push(&app->win->picker.all, plain);
     for (u32 i = 0; i < registry_count(app->languages); i++) {
         const Language *lang = registry_at(app->languages, i);
         Str name = language_name(lang);
         if (!language_has_grammar(lang) || str_eq(name, S("markdown_inline"))) continue;
         PickItem item = {.ref = i + 2};
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(name));
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Language of this file", language_answer);
 }
@@ -3765,7 +4080,7 @@ static void file_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     assist_push_place(app);
     app_open_path(app, item->label);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 // The agent is given a file: the one selected in the tree, or one chosen
 // from the list of the project's files.
@@ -3778,7 +4093,8 @@ static void act_agent_add_file(App *app, int from_tree, int b) {
         picker_open(app, PICK_FILES, "Add a file to the agent thread", agent_file_answer);
         return;
     }
-    const ProjectEntry *e = app->tree.at_root ? NULL : tree_entry(app, app->tree.selected);
+    const ProjectEntry *e =
+        app->win->tree.at_root ? NULL : tree_entry(app, app->win->tree.selected);
     if (!e) {
         app_set_status(app, "select a file in the tree first");
         return;
@@ -3817,7 +4133,7 @@ static void symbol_answer(App *app, const PickItem *item, Str text) {
     NEED_TAB();
     assist_push_place(app);
     editor_set_cursor(tab->ed, item->ref);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 static void act_go_to_symbol(App *app, int a, int b) {
     NEED_TAB();
@@ -3842,7 +4158,7 @@ static void act_picker_move(App *app, int delta, int b) {
 }
 static void act_picker_tab(App *app, int delta, int b) {
     UNUSED(b);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     u32 n = p->tab_count;
     if (n < 2) return;
     picker_set_tab(app, (p->tab + (delta > 0 ? 1 : n - 1)) % n);
@@ -3855,7 +4171,7 @@ static void act_picker_confirm(App *app, int a, int b) {
 // File tree.
 static void act_tree_move(App *app, int delta, int b) {
     tree_rows(app);
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     if (!t->rows.len) return;
     tree_unmark(app);
     t->at_root = false;
@@ -3863,7 +4179,7 @@ static void act_tree_move(App *app, int delta, int b) {
     t->selected = (u32)next;
 }
 static void act_tree_expand(App *app, int expand, int b) {
-    const ProjectEntry *e = tree_entry(app, app->tree.selected);
+    const ProjectEntry *e = tree_entry(app, app->win->tree.selected);
     if (!e) return;
     bool open = tree_is_open(app, e);
     if (e->is_dir && open != (expand != 0)) {
@@ -3871,18 +4187,18 @@ static void act_tree_expand(App *app, int expand, int b) {
     } else if (!expand) {
         // Left on a file or a closed folder goes to its parent: the row above, one level up
         // as drawn, since a chain of folders sharing a row counts as one level.
-        const U32Array *depth = &app->tree.row_depth;
-        u32 at = app->tree.selected;
+        const U32Array *depth = &app->win->tree.row_depth;
+        u32 at = app->win->tree.selected;
         for (u32 row = at; at < depth->len && row-- > 0;) {
             if (tree_entry(app, row)->is_dir && depth->items[row] + 1 == depth->items[at]) {
-                app->tree.selected = row;
+                app->win->tree.selected = row;
                 break;
             }
         }
     }
 }
 static void act_tree_open(App *app, int a, int b) {
-    tree_activate(app, app->tree.selected, false);
+    tree_activate(app, app->win->tree.selected, false);
 }
 
 // Configuration files.
@@ -3912,7 +4228,7 @@ static void act_open_config(App *app, int which, int b) {
         str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s/%s", STR_ARG(dir), names[which]));
     if (!os_file_info(path).exists) os_write_file(path, str_from_cstr(templates[which]));
     app_open_path(app, path);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     scratch_end(scratch);
 }
 
@@ -3920,36 +4236,60 @@ static void act_font(App *app, int delta, int b) {
     app->settings.font_size =
         CLAMP(delta == 0 ? 13 : app->settings.font_size + (f32)delta, 6.0f, 72.0f);
     app_update_fonts(app);
-    app_each_tab(app, app->root_pane, tab_reveal);
+    app_each_editor_tab(app, tab_reveal);
 }
 
+// Quitting ends every window: the question is asked once, in the window that has the keys,
+// about the unsaved files of all of them.
 static void quit_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
+    Wye *wye = app->wye;
     if (item->ref == 0) {
-        act_save_all(app, 1, 0);
         bool clean = true;
-        for (usize i = 0; i < app->docs.len; i++) clean &= !needs_saving(app->docs.items[i]);
-        if (clean) app->quit = true;
+        for (usize k = 0; k < wye->apps.len; k++) {
+            App *each = wye->apps.items[k];
+            act_save_all(each, 1, 0);
+            for (usize i = 0; i < each->docs.len; i++) clean &= !needs_saving(each->docs.items[i]);
+        }
+        if (clean) wye->quit = true;
     } else if (item->ref == 1) {
-        app->quit = true;
+        wye->quit = true;
     }
 }
 
 static void act_quit(App *app, int a, int b) {
+    Wye *wye = app->wye;
     u32 unsaved = 0;
-    for (usize i = 0; i < app->docs.len; i++) {
-        OpenDoc *od = app->docs.items[i];
-        if (od->format_deadline_ns) app_save_now(app, od);
-        unsaved += needs_saving(od);
+    char names[96] = "";
+    ArenaMark scratch = scratch_begin(NULL);
+    for (usize k = 0; k < wye->apps.len; k++) {
+        App *each = wye->apps.items[k];
+        if (each->peer.buf) continue;
+        for (usize i = 0; i < each->docs.len; i++) {
+            OpenDoc *od = each->docs.items[i];
+            if (od->format_deadline_ns) app_save_now(each, od);
+            if (!needs_saving(od)) continue;
+            // The first few by name, which is what tells the windows apart.
+            Str name = base_name(app_display_path(each, od, scratch.arena));
+            usize have = strlen(names);
+            if (++unsaved <= 3 && have + name.len + 3 < sizeof names)
+                snprintf(names + have, sizeof names - have, "%s%.*s", have ? ", " : "",
+                         STR_ARG(name));
+        }
     }
-    if (unsaved == 0 || app->peer.buf) {
-        app->quit = true;
+    scratch_end(scratch);
+    if (unsaved == 0) {
+        wye->quit = true;
         return;
     }
     static const char *const choices[] = {"Save all and quit", "Quit without saving", "Cancel"};
-    char title[96];
-    snprintf(title, sizeof title, "%u file%s unsaved changes", unsaved,
-             unsaved == 1 ? " has" : "s have");
+    char title[160];
+    if (unsaved > 3)
+        snprintf(title, sizeof title, "%u files have unsaved changes: %s and %u more", unsaved,
+                 names, unsaved - 3);
+    else
+        snprintf(title, sizeof title, "%u file%s unsaved changes: %s", unsaved,
+                 unsaved == 1 ? " has" : "s have", names);
     picker_choice(app, title, choices, 3, quit_answer);
 }
 
@@ -4051,6 +4391,14 @@ static const Action k_actions[] = {
     {"local-history-put-label", act_local_history, LOCALHIST_LABEL, 0},
     {"new-file", act_new_file, 0, 0},
     {"new-window", act_new_window, 0, 0},
+    {"close-window", act_close_window, 0, 0},
+    {"cycle-windows", act_cycle_windows, 0, 0},
+    {"minimize-window", act_minimize_window, 0, 0},
+    {"bring-all-to-front", act_bring_all_to_front, 0, 0},
+    {"move-tab-to-new-window", act_move_tab_to_new_window, 0, 0},
+    {"new-window-on-project", act_new_window_on_project, 0, 0},
+    {"open-folder-in-new-window", act_file, FILE_OPEN_FOLDER_DIALOG, 1},
+    {"open-recent-in-new-window", act_file, FILE_OPEN_RECENT, 1},
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
@@ -4664,10 +5012,12 @@ bool app_action_exists(const char *name) {
         if (!strcmp(k_actions[i].name, name)) return true;
     // "ext:" is a command of an extension; which ones exist is only known at run time.
     return !strncmp(name, "open-project:", 13) || !strncmp(name, "server-log:", 11) ||
-           !strncmp(name, "add-folder-to-project:", 22) || !strncmp(name, "ext:", 4) ||
-           !strncmp(name, "install-extension:", 18) || !strncmp(name, "grid-export:", 12) ||
-           !strncmp(name, "review-open:", 12) || !strncmp(name, "container-select:", 17) ||
-           !strncmp(name, "open-remote-project:", 20) || !strncmp(name, "compare-files:", 14);
+           !strncmp(name, "open-project-in-new-window:", 27) ||
+           !strncmp(name, "focus-window:", 13) || !strncmp(name, "add-folder-to-project:", 22) ||
+           !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
+           !strncmp(name, "grid-export:", 12) || !strncmp(name, "review-open:", 12) ||
+           !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
+           !strncmp(name, "compare-files:", 14);
 }
 
 u32 app_action_count(void) {
@@ -4709,6 +5059,20 @@ bool app_run_action(App *app, const char *name) {
     }
     if (!strncmp(name, "open-project:", 13)) {
         app_request_project(app, name + 13);
+        return true;
+    }
+    if (!strncmp(name, "open-project-in-new-window:", 27)) {
+        if (!wye_open_path(app->wye, name + 27, true, 0))
+            app_set_status(app, "cannot open %s in a new window", name + 27);
+        return true;
+    }
+    if (!strncmp(name, "focus-window:", 13)) {
+        App *to;
+        AppWindow *w = wye_window_at(app->wye, (u32)atoi(name + 13), &to);
+        if (w)
+            wye_focus_window(app->wye, to, w);
+        else
+            app_set_status(app, "there is no window %s", name + 13);
         return true;
     }
     if (!strncmp(name, "open-remote-project:", 20)) {
@@ -4778,7 +5142,7 @@ bool app_run_action(App *app, const char *name) {
 }
 
 static const char *focus_context(const App *app) {
-    switch (app->focus) {
+    switch (app->win->focus) {
     case FOCUS_PICKER:
         return "picker";
     case FOCUS_FIND:
@@ -4835,9 +5199,9 @@ static const char *focus_context(const App *app) {
 // Whether a press finds the binding: with no sequence started, a single press or the first of a
 // sequence; with one started, only the sequences that start with it and go on with this press.
 static bool binding_matches(const App *app, const Binding *b, u32 mods, u32 key) {
-    if (app->chord.key)
-        return b->key1 == app->chord.key && b->mods1 == app->chord.mods && b->key == key &&
-               b->mods == mods;
+    if (app->win->chord.key)
+        return b->key1 == app->win->chord.key && b->mods1 == app->win->chord.mods &&
+               b->key == key && b->mods == mods;
     return binding_starts_with(b, mods, key);
 }
 
@@ -4845,12 +5209,12 @@ static bool binding_matches(const App *app, const Binding *b, u32 mods, u32 key)
 // second.
 static bool binding_run(App *app, const Binding *b) {
     if (!b->action[0]) return false; // unbound by the user
-    if (b->key1 && !app->chord.key) {
-        app->chord.mods = b->mods1;
-        app->chord.key = b->key1;
-        snprintf(app->chord.keys, sizeof app->chord.keys, "%.*s",
+    if (b->key1 && !app->win->chord.key) {
+        app->win->chord.mods = b->mods1;
+        app->win->chord.key = b->key1;
+        snprintf(app->win->chord.keys, sizeof app->win->chord.keys, "%.*s",
                  (int)(strchr(b->keys, ' ') - b->keys), b->keys);
-        app_set_status(app, "%s ...", app->chord.keys);
+        app_set_status(app, "%s ...", app->win->chord.keys);
         return true;
     }
     return app_run_action(app, b->action);
@@ -4878,26 +5242,27 @@ static bool bound_in(App *app, const char *context, u32 mods, u32 key) {
 
 static bool dispatch_key(App *app, u32 mods, u32 key) {
     // An open context menu takes the keyboard; any other key dismisses it.
-    if (app->ctx.open) {
+    if (app->win->ctx.open) {
         if (!dispatch_in(app, "menu", true, mods, key)) menus_close(app);
         return true;
     }
     // The completion menu takes a few keys and leaves the rest to the editor.
-    if (app->assist.menu.open && app->focus == FOCUS_EDITOR &&
+    if (app->assist.menu.open && app->win->focus == FOCUS_EDITOR &&
         dispatch_in(app, "completion", true, mods, key))
         return true;
     // So does a completion shown as ghost text: Tab takes it, Escape drops it.
-    if (agent_ghost_shown(app) && app->focus == FOCUS_EDITOR &&
+    if (agent_ghost_shown(app) && app->win->focus == FOCUS_EDITOR &&
         dispatch_in(app, "ghost", true, mods, key))
         return true;
     // Tab expands an Emmet abbreviation that is plainly one.
-    if (app->focus == FOCUS_EDITOR && !app->chord.key && bound_in(app, "emmet", mods, key) &&
-        emmet_tab_applies(app) && dispatch_in(app, "emmet", true, mods, key))
+    if (app->win->focus == FOCUS_EDITOR && !app->win->chord.key &&
+        bound_in(app, "emmet", mods, key) && emmet_tab_applies(app) &&
+        dispatch_in(app, "emmet", true, mods, key))
         return true;
     // A recording takes Enter and Escape.
     if (voice_listening(app) && dispatch_in(app, "voice", true, mods, key)) return true;
     // And a predicted edit, unless its key has something better to do where the cursor is.
-    if (predict_visible(app) && app->focus == FOCUS_EDITOR) {
+    if (predict_visible(app) && app->win->focus == FOCUS_EDITOR) {
         for (usize i = 0; i < app->keymap.len; i++) {
             const Binding *b = &app->keymap.items[i];
             if (!binding_matches(app, b, mods, key) || strcmp(b->context, "prediction") != 0)
@@ -4908,9 +5273,9 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
         }
     }
     // A password being typed: only these keys touch it, and nothing reaches a Buffer.
-    if (app->picker.open && app->focus == FOCUS_PICKER && app->picker.kind == PICK_SECRET &&
-        !app->chord.key) {
-        Picker *p = &app->picker;
+    if (app->win->picker.open && app->win->focus == FOCUS_PICKER &&
+        app->win->picker.kind == PICK_SECRET && !app->win->chord.key) {
+        Picker *p = &app->win->picker;
         if (key == KEY_BACKSPACE) {
             if (mods & (MOD_SUPER | MOD_ALT | MOD_CTRL)) p->secret_len = 0;
             while (p->secret_len && ((u8)p->secret[p->secret_len - 1] & 0xC0) == 0x80)
@@ -4934,7 +5299,7 @@ static bool dispatch_key(App *app, u32 mods, u32 key) {
         // What the terminal does not keep for itself goes to the program.
         if (dispatch_in(app, context, true, mods, key)) return true;
         // The second press of a sequence is the keymap's, whatever the modifiers.
-        if ((mods & MOD_SUPER) || app->chord.key)
+        if ((mods & MOD_SUPER) || app->win->chord.key)
             return dispatch_in(app, context, false, mods, key);
         return terminal_key(app_active_tab(app), mods, key);
     }
@@ -4974,11 +5339,11 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
     // Text comes as an event of its own after a printable key: one a sequence took does not
     // type it. Escape, arrows and the like bring none, so nothing is waited for after them.
     bool types = !(mods & (MOD_SUPER | MOD_CTRL)) && key >= 32 && key < 127;
-    app->chord.eat_text = false;
-    if (!app->chord.key) {
+    app->win->chord.eat_text = false;
+    if (!app->win->chord.key) {
         bool found = dispatch_key(app, mods, key) ||
                      (key_char && dispatch_key(app, mods & ~MOD_SHIFT, key_char));
-        if (app->chord.key) app->chord.eat_text = types; // the first press of a sequence
+        if (app->win->chord.key) app->win->chord.eat_text = types; // the first press of a sequence
         return found;
     }
     // A modifier pressed on its way to the second key.
@@ -4995,50 +5360,52 @@ bool app_key_press(App *app, u32 mods, u32 key, u32 key_char) {
         const char *cmd = mods & MOD_CTRL ? "cmd-" : "", *ctrl = "";
 #endif
         // The keys as keymap.json writes them.
-        app_set_status(app, "%s %s%s%s%s%s is not bound", app->chord.keys, ctrl,
+        app_set_status(app, "%s %s%s%s%s%s is not bound", app->win->chord.keys, ctrl,
                        mods & MOD_ALT ? "alt-" : "", mods & MOD_SHIFT ? "shift-" : "", cmd, name);
     }
     // The sequence ends with this press, found or not; Escape only ends it.
-    app->chord.key = 0;
-    app->chord.eat_text = types;
+    app->win->chord.key = 0;
+    app->win->chord.eat_text = types;
     return true;
 }
 
 void app_type_text(App *app, Str s) {
-    if (app->focus == FOCUS_OUTLINE && !app->ctx.open && !app->picker.open) {
+    if (app->win->focus == FOCUS_OUTLINE && !app->win->ctx.open && !app->win->picker.open) {
         outline_type(app, s);
         return;
     }
-    if (app->focus == FOCUS_DATABASE && !app->ctx.open && !app->picker.open) {
+    if (app->win->focus == FOCUS_DATABASE && !app->win->ctx.open && !app->win->picker.open) {
         database_type(app, s);
         return;
     }
-    if (app->focus == FOCUS_PICKER && app->picker.open && app->picker.kind == PICK_SECRET) {
-        if (!app->ctx.open && utf8_valid(s)) secret_type(app, s);
+    if (app->win->focus == FOCUS_PICKER && app->win->picker.open &&
+        app->win->picker.kind == PICK_SECRET) {
+        if (!app->win->ctx.open && utf8_valid(s)) secret_type(app, s);
         return;
     }
-    if (!app->ctx.open && !app->picker.open && containers_type(app, s)) return;
+    if (!app->win->ctx.open && !app->win->picker.open && containers_type(app, s)) return;
     Tab *term = app_active_tab(app);
-    if (app->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL && !app->ctx.open) {
+    if (app->win->focus == FOCUS_EDITOR && term && term->kind == TAB_TERMINAL &&
+        !app->win->ctx.open) {
         terminal_text(term, s);
         return;
     }
     Editor *ed = app_focused_editor(app);
-    if (!ed || s.len == 0 || !utf8_valid(s) || app->focus == FOCUS_TREE) return;
-    if (app->focus == FOCUS_PICKER && app->picker.kind == PICK_CHOICE) return;
-    if (app->ctx.open) {
+    if (!ed || s.len == 0 || !utf8_valid(s) || app->win->focus == FOCUS_TREE) return;
+    if (app->win->focus == FOCUS_PICKER && app->win->picker.kind == PICK_CHOICE) return;
+    if (app->win->ctx.open) {
         menus_close(app);
         return;
     }
     if (review_type(app, s)) return;
     editor_set_time(ed, app->now_ns / 1000000);
-    if (app->focus == FOCUS_EDITOR && app_text_tab(app)) {
+    if (app->win->focus == FOCUS_EDITOR && app_text_tab(app)) {
         editor_type(ed, s);
         assist_typed(app, s);
         tags_typed(app, s);
     } else {
         editor_insert(ed, s);
-        if (app->focus == FOCUS_AGENT) agent_context_typed(app, s);
+        if (app->win->focus == FOCUS_AGENT) agent_context_typed(app, s);
     }
     app->dirty = true;
 }
@@ -5136,8 +5503,8 @@ static void share_tick(App *app) {
         doc_attach_syntax(app, od);
         app->share_od = od;
         Tab *t = tab_new(app, od);
-        array_push(&app->active_pane->tabs, t);
-        app_activate(app, app->active_pane, (u32)app->active_pane->tabs.len - 1);
+        array_push(&app->win->active_pane->tabs, t);
+        app_activate(app, app->win->active_pane, (u32)app->win->active_pane->tabs.len - 1);
     }
     if (state == SHARE_CONNECTED)
         editor_set_publish_selections(app_view_of(app, app->share_od)->ed, true);
@@ -5150,18 +5517,24 @@ static void share_tick(App *app) {
 static void switch_project(App *app, const char *path) {
     zen_leave(app); // the window leaves full screen; the docks are made again anyway
     app_shutdown_workspace(app);
+    app_drop_other_windows(app); // the session brings them back when it lists them
     usize from = offsetof(App, settings), to = offsetof(App, meter);
     memset((char *)app + from, 0, to - from);
-    app->drag_divider = NULL;
-    app->drag_tab = NULL;
-    app->drag_side = 0;
+    // And of its window, what it showed of that project: from its layout to zen mode.
+    from = offsetof(AppWindow, layout), to = offsetof(AppWindow, hints);
+    memset((char *)app->win + from, 0, to - from);
+    app->laid_out = NULL;
+    app->win->drag_divider = NULL;
+    app->win->drag_tab = NULL;
+    app->win->drag_side = 0;
     app->untitled_count = 0;
     // What the command line asked for belonged to the first project.
     app->opt.host = app->opt.join = NULL;
     app->opt.demo_peer = false;
     app->opt.start_line = 0;
     app_init_workspace(app, path);
-    if (app->fonts) app_update_fonts(app);
+    wye_app_rooted(app);
+    if (app->win->fonts) app_update_fonts(app);
     app_set_status(app, "opened %s", app->root);
 }
 
@@ -5178,17 +5551,16 @@ void app_request_project(App *app, const char *path) {
     app->dirty = true;
 }
 
-static char *g_switch_to;
 
 static void switch_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (!g_switch_to || item->ref == 2) return;
+    if (!app->win->asked.switch_to[0] || item->ref == 2) return;
     if (item->ref == 0) {
         act_save_all(app, 1, 0);
         for (usize i = 0; i < app->docs.len; i++)
             if (needs_saving(app->docs.items[i])) return; // save-all said what is in the way
     }
-    app_request_project(app, g_switch_to);
+    app_request_project(app, app->win->asked.switch_to);
     app->switch_confirmed = true;
 }
 
@@ -5207,6 +5579,18 @@ static void project_tick(App *app) {
         app_set_status(app, "%s is already open", resolved);
         return;
     }
+    // A folder another window shows is brought to the front; and a window that shares its
+    // project keeps it, the folder taking a window of its own. So does any window that has a
+    // project when "windows.open_in" is "new".
+    ArenaMark scratch = scratch_begin(NULL);
+    Str root = project_find_root(scratch.arena, resolved);
+    bool elsewhere = winset_find_project(app->wye->set, root) != 0 || app->windows.len > 1;
+    scratch_end(scratch);
+    elsewhere |= !app->no_project && app->settings.windows.open_in == WINDOWS_OPEN_NEW;
+    if (elsewhere) {
+        wye_open_path(app->wye, resolved, app->windows.len > 1, 0);
+        return;
+    }
     u32 unsaved = 0;
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
@@ -5216,8 +5600,7 @@ static void project_tick(App *app) {
     if (unsaved && !confirmed) {
         static const char *const choices[] = {"Save all and open the folder",
                                               "Open the folder without saving", "Cancel"};
-        free(g_switch_to);
-        g_switch_to = dup_cstr(resolved);
+        snprintf(app->win->asked.switch_to, sizeof app->win->asked.switch_to, "%s", resolved);
         char title[96];
         snprintf(title, sizeof title, "%u file%s unsaved changes", unsaved,
                  unsaved == 1 ? " has" : "s have");
@@ -5245,7 +5628,7 @@ void app_path_renamed(App *app, const char *from, const char *to) {
         }
         doc_attach_syntax(app, od); // the new name may mean another language
     }
-    app_each_tab(app, app->root_pane, tab_apply_settings);
+    app_each_editor_tab(app, tab_apply_settings);
     app->dirty = true;
 }
 
@@ -5262,11 +5645,10 @@ void app_tick(App *app) {
         app->dirty = true;
     }
     telemetry_tick(app);
-    static u64 last_check_ns, last_session_ns;
     bool fs = atomic_exchange(&app->fs_changed, false);
     bool git = atomic_exchange(&app->git_changed, false) || fs;
-    if (git || app->now_ns - last_check_ns > 1000000000ull) {
-        last_check_ns = app->now_ns;
+    if (git || app->now_ns - app->disk_checked_ns > 1000000000ull) {
+        app->disk_checked_ns = app->now_ns;
         check_disk(app);
         check_config_files(app);
         python_disk_changed(app);
@@ -5274,8 +5656,8 @@ void app_tick(App *app) {
         if (git) git_refresh(app);
     }
     if (app->rescan_wanted && !app->scanning) start_scan(app);
-    if (app->now_ns - last_session_ns > 30000000000ull) {
-        last_session_ns = app->now_ns;
+    if (app->now_ns - app->session_saved_ns > 30000000000ull) {
+        app->session_saved_ns = app->now_ns;
         app_save_session(app);
     }
     if (app->peer.buf && app->now_ns / 1000000 >= app->peer.next_ms) {
@@ -5323,18 +5705,47 @@ void app_tick(App *app) {
     http_client_tick(app);
     images_tick(app);
     // Typing in a field updates what it drives.
-    if (app->find.open && buf_text_edit_count(app->find.query_buf) != app->find.seen_query_edits)
+    if (app->win->find.open &&
+        buf_text_edit_count(app->win->find.query_buf) != app->win->find.seen_query_edits)
         find_refresh(app, true);
-    if (app->picker.open && buf_text_edit_count(app->picker.buf) != app->picker.seen_edits)
+    if (app->win->picker.open &&
+        buf_text_edit_count(app->win->picker.buf) != app->win->picker.seen_edits)
         picker_refresh(app);
-    if (app->status[0] && app->now_ns > app->status_until_ns) {
-        app->status[0] = 0;
+    if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
+        app->win->status[0] = 0;
         app->dirty = true;
     }
 }
 
 static void wake_window(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
+}
+
+void app_window_init(App *app) {
+    AppWindow *w = app->win;
+    app_docks_init(app);
+    w->root_pane = pane_new(NULL);
+    w->active_pane = w->last_pane = w->root_pane;
+    w->dock = pane_new(NULL);
+    w->dock_h = roundf(280 * w->scale);
+    w->focus = FOCUS_EDITOR;
+    app_window_title(app);
+}
+
+Str app_window_name(App *app, AppWindow *w, Arena *arena) {
+    UNUSED(w); // the windows of a project have its name
+    const char *name = strrchr(app->root, '/');
+    return str_from_cstr(
+        app->no_project ? "No Folder"
+                        : str_cstr(arena, str_from_cstr(name && name[1] ? name + 1 : app->root)));
+}
+
+void app_window_title(App *app) {
+    app->wye->menus_stale = true; // the Window menu lists it
+    const char *name = strrchr(app->root, '/');
+    char title[512];
+    snprintf(title, sizeof title, "%s - Wye", name && name[1] ? name + 1 : app->root);
+    window_set_title(app->win->window, app->no_project ? "Wye" : title);
 }
 
 void app_init_workspace(App *app, const char *path) {
@@ -5349,7 +5760,7 @@ void app_init_workspace(App *app, const char *path) {
     app->root = dup_cstr(str_cstr(scratch.arena, project_find_root(scratch.arena, start)));
     // Launched from the Dock or the Finder the working folder is "/": that is
     // not a project. Start with no folder, and relative paths go to the home.
-    if (!path && !strcmp(app->root, "/")) {
+    if (!path && (app->start_empty || !strcmp(app->root, "/"))) {
         const char *home = getenv("HOME");
         free(app->root);
         app->root = dup_cstr(home && *home ? home : "/");
@@ -5372,12 +5783,8 @@ void app_init_workspace(App *app, const char *path) {
     load_keymap(app);
     load_theme(app);
     load_icon_theme(app);
-    app_docks_init(app);
     localhist_init(app); // before the session's files are opened: they get their undo back
-    app->root_pane = pane_new(NULL);
-    app->active_pane = app->last_pane = app->root_pane;
-    app->dock = pane_new(NULL);
-    app->dock_h = roundf(280 * app->scale);
+    app_window_init(app);
 
     bool is_file = path && !os_file_info(path).is_dir;
     // --diff opens its comparison whether the path given is a file or the project's folder.
@@ -5423,7 +5830,7 @@ void app_init_workspace(App *app, const char *path) {
         fprintf(stderr, "wye: sharing: %s\n", strerror(errno));
         app_set_status(app, "sharing: %s", strerror(errno));
     }
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 
     start_scan(app);
     // An application test changes files with its disk-* commands, which say so themselves;
@@ -5433,10 +5840,6 @@ void app_init_workspace(App *app, const char *path) {
     for (u32 i = 0; i < app->folder_count && watch; i++)
         if (!app->folder_watchers[i])
             app->folder_watchers[i] = watch_start(app->folders[i], on_fs_change, app);
-    const char *name = strrchr(app->root, '/');
-    char title[512];
-    snprintf(title, sizeof title, "%s - Wye", name && name[1] ? name + 1 : app->root);
-    window_set_title(app->window, app->no_project ? "Wye" : title);
     files_recent_add(app);
     scratch_end(scratch);
 }
@@ -5452,6 +5855,38 @@ static void pane_free(App *app, Pane *p) {
     array_free(&p->tab_rects);
     array_free(&p->crumb_items);
     free(p);
+}
+
+void app_window_free_tabs(App *app) {
+    AppWindow *w = app->win;
+    pane_free(app, w->dock);
+    w->dock = NULL;
+    pane_free(app, w->root_pane);
+    w->root_pane = w->active_pane = w->last_pane = NULL;
+}
+
+void app_window_free(App *app) {
+    AppWindow *w = app->win;
+    FindBar *f = &w->find;
+    editor_free(f->query);
+    editor_free(f->replace);
+    buf_free(f->query_buf);
+    buf_free(f->replace_buf);
+    memset(f, 0, sizeof *f);
+    editor_free(w->picker.query);
+    buf_free(w->picker.buf);
+    array_free(&w->picker.items);
+    array_free(&w->picker.all);
+    memset(&w->picker, 0, sizeof w->picker);
+    map_free(&w->tree.expanded);
+    tree_unmark(app);
+    array_free(&w->tree.marked);
+    array_free(&w->tree.rows);
+    array_free(&w->tree.row_first);
+    array_free(&w->tree.row_depth);
+    array_free(&w->outline_panel.rows);
+    array_free(&w->switcher.tabs);
+    ui_layout_free(&w->layout);
 }
 
 void app_shutdown_workspace(App *app) {
@@ -5479,16 +5914,17 @@ void app_shutdown_workspace(App *app) {
     control_shutdown(app); // its waits name threads
     agent_shutdown(app);
     agent_context_shutdown(app);
-    inline_assist_shutdown();
+    inline_assist_shutdown(app);
     collab_shutdown(app);
     debug_shutdown(app);
     device_shutdown(app);
     http_client_shutdown(app);
     notebook_kernel_shutdown(app); // before its tabs, which look for it as they close
     data_view_shutdown(app);       // its grids then find no view to tell
-    pane_free(app, app->dock);
-    app->dock = NULL;
-    pane_free(app, app->root_pane);
+    for (usize i = 0; i < app->windows.len; i++) {
+        app->win = app->windows.items[i];
+        app_window_free_tabs(app);
+    }
     tests_shutdown(app); // after the terminals, which may be waited for
     python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
@@ -5499,34 +5935,30 @@ void app_shutdown_workspace(App *app) {
     menus_shutdown(app);
     git_shutdown(app);
     hosting_shutdown(app);
-    review_agent_shutdown();
+    review_agent_shutdown(app);
     images_shutdown(app);
     pcbs_shutdown(app);
     localhist_shutdown(app); // the documents are let go: their undo is kept
     array_free(&app->docs);
     project_snapshot_free(app->project);
     icon_theme_free(app->icon_theme);
-    FindBar *f = &app->find;
-    editor_free(f->query);
-    editor_free(f->replace);
-    buf_free(f->query_buf);
-    buf_free(f->replace_buf);
-    editor_free(app->picker.query);
-    buf_free(app->picker.buf);
-    array_free(&app->picker.items);
-    array_free(&app->picker.all);
-    map_free(&app->tree.expanded);
-    tree_unmark(app);
-    array_free(&app->tree.marked);
-    array_free(&app->tree.rows);
-    array_free(&app->tree.row_first);
-    array_free(&app->tree.row_depth);
-    array_free(&app->outline_panel.rows);
+    for (usize i = 0; i < app->windows.len; i++) {
+        app->win = app->windows.items[i];
+        app_window_free(app);
+    }
     for (usize i = 0; i < app->file_clip.len; i++) free(app->file_clip.items[i]);
     array_free(&app->file_clip);
     array_free(&app->keymap);
-    ui_layout_free(&app->layout);
     ext_shutdown(app); // after everything that may use a language it brought
+    // What the files kept for the project; each was emptied by its own shutdown above.
+    free(app->agent_context), app->agent_context = NULL;
+    free(app->control), app->control = NULL;
+    free(app->console_confirm), app->console_confirm = NULL;
+    free(app->http_client), app->http_client = NULL;
+    free(app->grid_export), app->grid_export = NULL;
+    free(app->grid_edit), app->grid_edit = NULL;
+    free(app->review_agent), app->review_agent = NULL;
+    free(app->tag_link), app->tag_link = NULL;
     registry_free(app->languages);
     free(app->root);
     ignore_free(app->watch_exclude); // the watchers are stopped

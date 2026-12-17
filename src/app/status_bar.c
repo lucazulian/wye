@@ -9,12 +9,13 @@
 
 static StatusItem *add_item(App *app, f32 x, f32 w, const char *action, const char *tip) {
     static StatusItem spare;
-    StatusItem *it =
-        app->status_count < STATUS_ITEMS ? &app->status_items[app->status_count++] : &spare;
-    *it = (StatusItem){{x, app->status_rect.y, w, app->status_rect.h}, action, tip};
-    if (rect_contains(it->rect, app->assist.mouse_x, app->assist.mouse_y) && !app->picker.open &&
-        !app->ctx.open)
-        gfx_rect_styled(app->renderer,
+    StatusItem *it = app->win->status_count < STATUS_ITEMS
+                         ? &app->win->status_items[app->win->status_count++]
+                         : &spare;
+    *it = (StatusItem){{x, app->win->status_rect.y, w, app->win->status_rect.h}, action, tip};
+    if (rect_contains(it->rect, app->assist.mouse_x, app->assist.mouse_y) &&
+        !app->win->picker.open && !app->win->ctx.open)
+        gfx_rect_styled(app->win->renderer,
                         (RectF){x, it->rect.y + px(app, 3), w, it->rect.h - px(app, 5)},
                         g_theme.bracket, px(app, UI_RADIUS), 0, g_theme.bracket);
     return it;
@@ -24,19 +25,20 @@ static f32 icon_item(App *app, f32 x, UiIcon icon, Color color, const char *acti
                      const char *tip) {
     f32 w = px(app, 26);
     add_item(app, x, w, action, tip);
-    ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, w, app->status_rect.h}, color);
+    ui_icon_draw(app, icon, (RectF){x, app->win->status_rect.y, w, app->win->status_rect.h}, color);
     return x + w + px(app, 2);
 }
 
 // Text that ends at `right`; returns where it starts.
 static f32 colored_item(App *app, f32 right, f32 min_x, Str text, Color color, const char *action,
                         const char *tip) {
-    FontMetrics m = fontset_metrics(app->status_fonts);
-    f32 pad = px(app, 6), w = ceilf(text_width(app->status_fonts, text)) + 2 * pad, x = right - w;
+    FontMetrics m = fontset_metrics(app->win->status_fonts);
+    f32 pad = px(app, 6), w = ceilf(text_width(app->win->status_fonts, text)) + 2 * pad,
+        x = right - w;
     if (x < min_x) return right; // no room in a narrow window
     if (action) add_item(app, x, w, action, tip);
-    draw_text(app->renderer, app->status_fonts, text, x + pad,
-              app->status_rect.y + px(app, 4) + m.baseline, color, x, right);
+    draw_text(app->win->renderer, app->win->status_fonts, text, x + pad,
+              app->win->status_rect.y + px(app, 4) + m.baseline, color, x, right);
     return x;
 }
 
@@ -70,13 +72,14 @@ static f32 voice_item(App *app, f32 right, f32 min_x) {
 
 // How many problems of a kind, after its icon.
 static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
-    FontMetrics m = fontset_metrics(app->status_fonts);
+    FontMetrics m = fontset_metrics(app->win->status_fonts);
     char text[16];
     snprintf(text, sizeof text, "%u", count);
-    ui_icon_draw(app, icon, (RectF){x, app->status_rect.y, px(app, 20), app->status_rect.h}, color);
-    return draw_text(app->renderer, app->status_fonts, str_from_cstr(text), x + px(app, 21),
-                     app->status_rect.y + px(app, 4) + m.baseline, g_theme.text, 0,
-                     (f32)app->fb_w) +
+    ui_icon_draw(app, icon,
+                 (RectF){x, app->win->status_rect.y, px(app, 20), app->win->status_rect.h}, color);
+    return draw_text(app->win->renderer, app->win->status_fonts, str_from_cstr(text),
+                     x + px(app, 21), app->win->status_rect.y + px(app, 4) + m.baseline,
+                     g_theme.text, 0, (f32)app->win->fb_w) +
            px(app, 6);
 }
 
@@ -124,10 +127,10 @@ static f32 panel_item(App *app, f32 x, usize i, Color plain, Color on) {
 }
 
 void status_bar_draw(App *app) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->status_fonts);
-    RectF s = app->status_rect;
-    app->status_count = 0;
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->status_fonts);
+    RectF s = app->win->status_rect;
+    app->win->status_count = 0;
     // Hidden by the settings or by zen mode: no icons hanging at the window's bottom edge.
     if (s.h <= 0) return;
     gfx_rect(r, s, g_theme.status_bar);
@@ -198,24 +201,24 @@ void status_bar_draw(App *app) {
 
     // Right, from the edge inwards: the meters when the settings ask for them.
     f32 right = edge, top = s.y + px(app, 2);
-    f32 pill_h = fontset_metrics(app->status_fonts).line_height + px(app, 6);
+    f32 pill_h = fontset_metrics(app->win->status_fonts).line_height + px(app, 6);
     if (app->settings.status_meters) {
         f32 meter_right = edge - px(app, 2);
-        f32 meter_left = meter_draw(&app->meter, r, app->status_fonts, meter_right, top, app->scale,
-                                    FRAME_BUDGET_MS);
+        f32 meter_left = meter_draw(&app->meter, r, app->win->status_fonts, meter_right, top,
+                                    app->win->scale, FRAME_BUDGET_MS);
         f32 usage_right = meter_left - px(app, 6);
         f32 usage_left =
-            usage_draw(&app->usage, r, app->status_fonts, usage_right, top, app->scale);
+            usage_draw(&app->usage, r, app->win->status_fonts, usage_right, top, app->win->scale);
         right = usage_left - px(app, 6);
         // Both open the performance panel; outlined under the pointer and while it is open.
         RectF pills[2] = {{meter_left, top, meter_right - meter_left, pill_h},
                           {usage_left, top, usage_right - usage_left, pill_h}};
         for (int i = 0; i < 2; i++) {
-            if (pills[i].w <= 0 || app->status_count >= STATUS_ITEMS) continue;
-            app->status_items[app->status_count++] =
+            if (pills[i].w <= 0 || app->win->status_count >= STATUS_ITEMS) continue;
+            app->win->status_items[app->win->status_count++] =
                 (StatusItem){pills[i], "toggle-performance", "CPU, memory and frame times"};
             bool hot = rect_contains(pills[i], app->assist.mouse_x, app->assist.mouse_y) &&
-                       !app->picker.open && !app->ctx.open;
+                       !app->win->picker.open && !app->win->ctx.open;
             if (hot || app->perf_open)
                 gfx_rect_styled(r, pills[i], color_alpha(g_theme.panel, 0), px(app, UI_RADIUS),
                                 ui_hair(app), g_theme.accent);
@@ -226,12 +229,12 @@ void status_bar_draw(App *app) {
     f32 min_x = x + px(app, 40);
     if (right - px(app, 28) > min_x) {
         right -= px(app, 28);
-        icon_item(app, right, UI_TERMINAL, app->dock_visible ? on : plain, "toggle-terminal",
+        icon_item(app, right, UI_TERMINAL, app->win->dock_visible ? on : plain, "toggle-terminal",
                   "Terminal Panel");
     }
     if (right - px(app, 28) > min_x) {
         right -= px(app, 28);
-        icon_item(app, right, UI_ZEN, app->zen.on ? on : plain, "toggle-zen-mode", "Zen Mode");
+        icon_item(app, right, UI_ZEN, app->win->zen.on ? on : plain, "toggle-zen-mode", "Zen Mode");
     }
     right = predict_item(app, right, min_x + px(app, 120));
     right = voice_item(app, right, min_x + px(app, 120));
@@ -279,7 +282,7 @@ void status_bar_draw(App *app) {
 
     // In between: the last message, the problem at the cursor, what the
     // server is doing, or just which file this is.
-    Str note = str_from_cstr(app->status), problem = S("");
+    Str note = str_from_cstr(app->win->status), problem = S("");
     if (!note.len) note = problem = assist_cursor_message(app, scratch.arena);
     Color color = note.len ? g_theme.text : g_theme.dim;
     if (!note.len) note = busy;
@@ -292,43 +295,44 @@ void status_bar_draw(App *app) {
     f32 pad = px(app, 6), room = right - px(app, 10) - x;
     if (note.len && room > px(app, 20)) {
         if (problem.len) {
-            f32 w = MIN(ceilf(text_width(app->status_fonts, note)) + 2 * pad, room);
+            f32 w = MIN(ceilf(text_width(app->win->status_fonts, note)) + 2 * pad, room);
             add_item(app, x, w, "next-problem", "Next Problem");
         }
         // A message longer than the room ends in an ellipsis rather than under the next item.
-        note = text_fit(scratch.arena, app->status_fonts, note, room - 2 * pad);
-        draw_text(r, app->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
+        note = text_fit(scratch.arena, app->win->status_fonts, note, room - 2 * pad);
+        draw_text(r, app->win->status_fonts, note, x + pad, s.y + px(app, 4) + m.baseline, color, x,
                   x + room);
     }
     scratch_end(scratch);
 }
 
 static const StatusItem *item_at(const App *app, f32 x, f32 y) {
-    for (u32 i = 0; i < app->status_count; i++)
-        if (rect_contains(app->status_items[i].rect, x, y)) return &app->status_items[i];
+    for (u32 i = 0; i < app->win->status_count; i++)
+        if (rect_contains(app->win->status_items[i].rect, x, y)) return &app->win->status_items[i];
     return NULL;
 }
 
 // What the item under the pointer does, and its keys.
 void status_bar_draw_tip(App *app) {
     const StatusItem *it = item_at(app, app->assist.mouse_x, app->assist.mouse_y);
-    if (!it || app->ctx.open || app->picker.open) return;
+    if (!it || app->win->ctx.open || app->win->picker.open) return;
     char keys[32], text[96];
     const char *of = !strcmp(it->action, "toggle-file-tree")   ? "focus-file-tree"
                      : !strcmp(it->action, "toggle-git-panel") ? "git-panel"
                                                                : it->action;
     menus_keys(app, of, keys, sizeof keys);
     snprintf(text, sizeof text, "%s%s%s", it->tip, keys[0] ? "  " : "", keys);
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, UI_PAD), w = ceilf(text_width(app->ui_fonts, str_from_cstr(text))) + 2 * pad;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    f32 pad = px(app, UI_PAD),
+        w = ceilf(text_width(app->win->ui_fonts, str_from_cstr(text))) + 2 * pad;
     f32 h = m.line_height + px(app, 8);
-    f32 x = CLAMP(it->rect.x, px(app, 4), MAX((f32)app->fb_w - w - px(app, 4), px(app, 4)));
-    RectF box = {roundf(x), app->status_rect.y - h - px(app, 4), w, h};
+    f32 x = CLAMP(it->rect.x, px(app, 4), MAX((f32)app->win->fb_w - w - px(app, 4), px(app, 4)));
+    RectF box = {roundf(x), app->win->status_rect.y - h - px(app, 4), w, h};
     Color fill = g_theme.popup;
     fill.a = 1;
-    gfx_rect_styled(app->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+    gfx_rect_styled(app->win->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.popup_border);
-    draw_text(app->renderer, app->ui_fonts, str_from_cstr(text), box.x + pad,
+    draw_text(app->win->renderer, app->win->ui_fonts, str_from_cstr(text), box.x + pad,
               box.y + px(app, 4) + m.baseline, g_theme.text, box.x, box.x + w);
 }
 
@@ -354,9 +358,9 @@ void status_bar_click(App *app, f32 x, f32 y) {
 // Redraws when the pointer enters, leaves or moves along the bar.
 void status_bar_mouse_move(App *app, f32 x, f32 y) {
     zen_mouse_move(app, x, y);
-    bool over = rect_contains(app->status_rect, x, y);
-    if (over || app->status_hover) app->dirty = true;
-    app->status_hover = over;
+    bool over = rect_contains(app->win->status_rect, x, y);
+    if (over || app->win->status_hover) app->dirty = true;
+    app->win->status_hover = over;
 }
 
 void act_status(App *app, int what, int b) {
@@ -364,10 +368,10 @@ void act_status(App *app, int what, int b) {
     if (what == STATUS_SERVERS) {
         // Above its icon, wherever it was asked for.
         f32 x = px(app, 8);
-        for (u32 i = 0; i < app->status_count; i++)
-            if (!strcmp(app->status_items[i].action, "language-servers"))
-                x = app->status_items[i].rect.x;
-        menus_open_servers(app, x, app->status_rect.y);
+        for (u32 i = 0; i < app->win->status_count; i++)
+            if (!strcmp(app->win->status_items[i].action, "language-servers"))
+                x = app->win->status_items[i].rect.x;
+        menus_open_servers(app, x, app->win->status_rect.y);
         return;
     }
     // A panel's button hides the panel it shows.
@@ -376,7 +380,7 @@ void act_status(App *app, int what, int b) {
     if (shown) {
         app_hide_side(app, git ? SIDE_GIT : SIDE_FILES);
     } else {
-        app->focus = FOCUS_EDITOR; // so that these open rather than close
+        app->win->focus = FOCUS_EDITOR; // so that these open rather than close
         app_run_action(app, git ? "git-panel" : "focus-file-tree");
     }
 }
@@ -395,7 +399,7 @@ void perf_toggle(App *app) {
 
 bool perf_mouse_down(App *app, f32 x, f32 y) {
     if (!app->perf_open) return false;
-    if (rect_contains(app->perf_rect, x, y)) return true;
+    if (rect_contains(app->win->perf_rect, x, y)) return true;
     // A click on a meter toggles it; anywhere else closes the panel and goes on.
     const StatusItem *it = item_at(app, x, y);
     if (it && !strcmp(it->action, "toggle-performance")) return false;
@@ -422,8 +426,8 @@ static void format_value(char *out, usize cap, f32 v, const Chart *c) {
 }
 
 static void draw_chart(App *app, const Chart *c, RectF box) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     const UsageMeter *u = &app->usage;
     u32 n = u->count;
     f32 now = n ? usage_at(u, c->series, n, n - 1) : 0, sum = 0, peak = 0;
@@ -438,14 +442,14 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
     format_value(avg, sizeof avg, n ? sum / (f32)n : 0, c);
     format_value(top, sizeof top, peak, c);
     f32 baseline = box.y + m.baseline;
-    f32 x = draw_text(r, app->ui_fonts, str_from_cstr(c->title), box.x, baseline, g_theme.text,
+    f32 x = draw_text(r, app->win->ui_fonts, str_from_cstr(c->title), box.x, baseline, g_theme.text,
                       box.x, box.x + box.w);
-    x = draw_text(r, app->ui_fonts, str_from_cstr(value), x + px(app, 10), baseline, c->color,
+    x = draw_text(r, app->win->ui_fonts, str_from_cstr(value), x + px(app, 10), baseline, c->color,
                   box.x, box.x + box.w);
     snprintf(line, sizeof line, "average %s   peak %s", avg, top);
-    f32 lw = text_width(app->ui_fonts, str_from_cstr(line));
-    draw_text(r, app->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim, x,
-              box.x + box.w);
+    f32 lw = text_width(app->win->ui_fonts, str_from_cstr(line));
+    draw_text(r, app->win->ui_fonts, str_from_cstr(line), box.x + box.w - lw, baseline, g_theme.dim,
+              x, box.x + box.w);
     // The plot: bars over a faint ground, scaled so the peak fits.
     RectF plot = {box.x, box.y + m.line_height + px(app, 4), box.w,
                   box.h - m.line_height - px(app, 4)};
@@ -483,7 +487,7 @@ static void draw_chart(App *app, const Chart *c, RectF box) {
         format_value(label, sizeof label, marks[i], c);
         if (i == 2) snprintf(label + strlen(label), sizeof label - strlen(label), " budget");
         // Under its line, inside the plot.
-        draw_text(r, app->ui_fonts, str_from_cstr(label), plot.x + px(app, 8),
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), plot.x + px(app, 8),
                   y + m.baseline + px(app, 1), i == 2 ? g_theme.warn : g_theme.dim, plot.x,
                   plot.x + plot.w);
     }
@@ -505,8 +509,8 @@ typedef struct PartRow {
 // when there are none.
 static void draw_part_rows(App *app, RectF box, const char *title, const char *note,
                            const PartRow *rows, u32 n, const char *empty) {
-    Renderer *r = app->renderer;
-    FontSet *fonts = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fonts = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     f32 row_h = m.line_height + px(app, 6);
     f32 baseline = box.y + m.baseline;
@@ -629,8 +633,8 @@ void perf_sample_memory(App *app) {
     }
     // The glyph atlases, once each however many sets draw into them: an image in memory and its
     // copy on the graphics card.
-    FontSet *sets[] = {app->fonts,      app->ui_fonts,     app->tab_fonts,
-                       app->tree_fonts, app->status_fonts, app->term_fonts};
+    FontSet *sets[] = {app->win->fonts,      app->win->ui_fonts,     app->win->tab_fonts,
+                       app->win->tree_fonts, app->win->status_fonts, app->win->term_fonts};
     const u8 *seen[ARRAY_LEN(sets)];
     u32 seen_count = 0;
     for (u32 i = 0; i < ARRAY_LEN(sets); i++) {
@@ -670,11 +674,11 @@ void perf_sample_memory(App *app) {
 
 void perf_draw(App *app) {
     if (!app->perf_open) {
-        app->perf_rect = (RectF){0};
+        app->win->perf_rect = (RectF){0};
         return;
     }
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     UsageMeter *u = &app->usage;
     f32 pad = px(app, UI_CARD_PAD), chart_h = px(app, 92), gap = px(app, 14);
     const Chart charts[] = {
@@ -685,29 +689,30 @@ void perf_draw(App *app) {
         {"Memory", "MB", u->memory, NULL, 64, 0, g_theme.syn_type, 0},
     };
     u32 count = ARRAY_LEN(charts);
-    f32 w = MIN(px(app, 720), (f32)app->fb_w - px(app, 16));
+    f32 w = MIN(px(app, 720), (f32)app->win->fb_w - px(app, 16));
     f32 parts_h = gap + m.line_height + px(app, 8) + PERF_PARTS * (m.line_height + px(app, 6));
     f32 h = 2 * pad + (f32)count * chart_h + (f32)(count - 1) * gap + m.line_height * 2 +
             px(app, 8) + parts_h;
-    f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
-    f32 y = app->status_rect.y - px(app, 6) - h;
+    f32 x = app->win->status_rect.x + app->win->status_rect.w - px(app, 8) - w;
+    f32 y = app->win->status_rect.y - px(app, 6) - h;
     if (y < px(app, 8)) y = px(app, 8);
-    app->perf_rect = (RectF){x, y, w, h};
+    app->win->perf_rect = (RectF){x, y, w, h};
     Color fill = g_theme.panel;
     fill.a = 1;
     Color shadow = color_alpha(color_rgb(0), 0.25f);
     gfx_rect_styled(r, (RectF){x + px(app, 2), y + px(app, 4), w, h}, shadow,
                     px(app, UI_RADIUS_CARD), 0, shadow);
-    gfx_rect_styled(r, app->perf_rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
+    gfx_rect_styled(r, app->win->perf_rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.panel_border);
     f32 cy = y + pad;
-    draw_text(r, app->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x, x + w);
+    draw_text(r, app->win->ui_fonts, S("Performance"), x + pad, cy + m.baseline, g_theme.text, x,
+              x + w);
     char note[96];
     snprintf(note, sizeof note, "the last %.0f s, every %.1f s", USAGE_HISTORY * USAGE_PERIOD_S,
              USAGE_PERIOD_S);
-    f32 nw = text_width(app->ui_fonts, str_from_cstr(note));
-    draw_text(r, app->ui_fonts, str_from_cstr(note), x + w - pad - nw, cy + m.baseline, g_theme.dim,
-              x, x + w);
+    f32 nw = text_width(app->win->ui_fonts, str_from_cstr(note));
+    draw_text(r, app->win->ui_fonts, str_from_cstr(note), x + w - pad - nw, cy + m.baseline,
+              g_theme.dim, x, x + w);
     cy += m.line_height + px(app, 8);
     for (u32 i = 0; i < count; i++) {
         draw_chart(app, &charts[i], (RectF){x + pad, cy, w - 2 * pad, chart_h});
@@ -717,10 +722,10 @@ void perf_draw(App *app) {
     cy -= gap - px(app, 4);
     char ago[32];
     snprintf(ago, sizeof ago, "%.0f s ago", USAGE_HISTORY * USAGE_PERIOD_S);
-    draw_text(r, app->ui_fonts, str_from_cstr(ago), x + pad, cy + m.baseline, g_theme.dim, x,
+    draw_text(r, app->win->ui_fonts, str_from_cstr(ago), x + pad, cy + m.baseline, g_theme.dim, x,
               x + w);
-    f32 now_w = text_width(app->ui_fonts, S("now"));
-    draw_text(r, app->ui_fonts, S("now"), x + w - pad - now_w, cy + m.baseline, g_theme.dim, x,
+    f32 now_w = text_width(app->win->ui_fonts, S("now"));
+    draw_text(r, app->win->ui_fonts, S("now"), x + w - pad - now_w, cy + m.baseline, g_theme.dim, x,
               x + w);
     cy += m.line_height + gap;
     // The two breakdowns side by side.

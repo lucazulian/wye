@@ -1,9 +1,9 @@
 # Display
 
 How Wye lays out the window and the text: soft wrap, folds, inlay hints, tabs and invisible
-characters, line numbers, breadcrumbs and sticky lines, scrolling, zoom, panes and tabs, the
-side panels and docks, the status bar, zen mode, the keystrokes overlay and the performance
-panel.
+characters, line numbers, breadcrumbs and sticky lines, scrolling, zoom, panes and tabs, windows and
+what they share, the side panels and docks, the status bar, zen mode, the keystrokes overlay and the
+performance panel.
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 "Ctrl" is always Control.
@@ -192,7 +192,7 @@ in the top left corner, with the theme's background around it, instead of being 
 | `close-other-tabs` | | File > Close Other Tabs; tab context menu | Close the other tabs of the pane |
 | `close-tabs-to-the-right` | | Tab context menu | Close the tabs to the right |
 | `close-all-tabs` | | File > Close All Tabs; tab context menu | Close every tab of the pane |
-| `new-window` | Cmd+Shift+N | File > New Window | Start another Wye window, with no folder |
+| `move-tab-to-new-window` | | Window > Move Tab to New Window; tab context menu | Give the tab a window of its own (see [Windows](#windows)) |
 
 - **Preview tabs.** A file opened by one click in the file tree is a preview: the name on
   its tab is in italics, and the next file opened by one click takes that tab instead of
@@ -245,12 +245,63 @@ in the top left corner, with the theme's background around it, instead of being 
   panes are `ui.border_width` wide, in `pane_divider`.
 - **Dragging tabs.** Drag a tab along the bar to reorder it, onto another pane's tab bar or
   middle to move it there, or onto the outer quarter of a pane to split that pane on that side.
+  Dropped outside the window, it goes to the window under the pointer or to a new one (see
+  [Windows](#windows)).
 - **Pinned tabs** stay at the left, show a pin where the cross was (a click on it unpins), and
   are left open by Close Others, Close to the Right and Close All. Pins are saved with the
   session.
 - An untitled tab that was never touched is replaced by the next file opened.
-- Each window is its own process. New Window starts Wye again with no folder; windows share
-  nothing.
+
+### Windows
+
+One Wye holds any number of windows. Each has its own panes, tabs, docks, side panels, focus,
+zoom and place on the screen. A window is on one project, or on none; several windows can be
+on the same project.
+
+| Action | Default key | Menu | What it does |
+| --- | --- | --- | --- |
+| `new-window` | Cmd+Shift+N | File > New Window | Another window, with no folder |
+| `new-window-on-project` | | File > New Window on This Project | Another window on the project of this one |
+| `open-folder-in-new-window` | | File > Open Folder in New Window… | Choose a folder; it opens in a window of its own |
+| `open-recent-in-new-window` | | File > Open Recent in New Window… | Pick a recent folder; it opens in a window of its own |
+| `move-tab-to-new-window` | | Window > Move Tab to New Window; tab context menu | A new window on the same project, holding this tab |
+| `cycle-windows` | Cmd+\` | Window > Cycle Windows | Bring the next window to the front, in the order they were opened |
+| `minimize-window` | | Window > Minimize | Put the window away in the Dock or the task bar |
+| `bring-all-to-front` | | Window > Bring All to Front | Put every window of Wye above the other programs' |
+| `close-window` | Cmd+Shift+W | Window > Close Window | Close this window alone |
+| `focus-window:N` | | Window > the list of windows | Bring window N to the front, counted from 1 in the list's order |
+
+- **What the windows of one project share.** The project is open once: its files are scanned
+  once, it has one language server of each kind, one git state, one set of agent threads,
+  data sources and settings. A file open in two windows is one document: typing in one shows
+  in the other, the dot of unsaved changes, the diagnostics and the git marks are the same in
+  both, a save clears the dot in both, and undo is the document's, whichever window it is
+  asked from. Cursors, scroll position, folds and wrap are each view's.
+- **What they do not share.** Windows on different projects share only the process: the fonts,
+  the glyphs already drawn, the menu bar, the settings of the configuration folder.
+  Terminals, tasks and the other tabs of a dock belong to the window they were started in.
+- **Moving a tab.** Move Tab to New Window opens a window on the same project, a little down
+  and to the right of this one, and puts the tab there. A tab dragged out of its window and
+  dropped on another window of the same project joins the pane under the pointer; dropped
+  where no window of Wye is, it gets a new window. The document is not closed and opened
+  again: unsaved changes, cursors and undo history go with it. The only tab of a window with
+  one pane stays where it is.
+- **The Window menu** lists every window by its project and active file, with a check mark on
+  the one in front; choosing a row brings that window forward. On macOS the Dock menu has
+  New Window, above the windows the system lists there itself, and a click on the Dock icon
+  when no window is open opens one.
+- **Closing.** Closing a window closes that window alone. Wye asks first when the window
+  would take something with it: unsaved files that no other window shows, a task still
+  running in its terminals, and, for the last window on its project, a program being
+  debugged or an agent at work. A file that another window also shows stays open there, so
+  it is not asked about. When the last window closes, Wye stays in the Dock on macOS and
+  ends elsewhere (`windows.quit_when_last_window_closes`). Quit asks once about the unsaved
+  files of every window.
+- **The session** keeps the whole set: see
+  [Projects and files](projects-and-files.md#sessions).
+
+A second window costs less than a second Wye: see the numbers in
+[Projects and files](projects-and-files.md#windows-and-processes).
 
 ### Side panels and docks
 
@@ -442,6 +493,16 @@ icons are in [Projects and files](projects-and-files.md); the terminal's font in
     "window": {
         "opacity": 1,                  // of the whole window, 0.3..1; default: 1
     },
+    "windows": {
+        "open_in": "existing",         // "existing": Open Folder replaces the window's
+                                       // project; "new": it opens a new window and the
+                                       // project stays; default: "existing"
+        "restore": "all",              // at a start with no path: "all", "last" or "none";
+                                       // default: "all"
+        "quit_when_last_window_closes": "auto", // "auto" (stays on macOS, ends elsewhere),
+                                       // true or false; default: "auto"
+        "single_instance": true,       // a second `wye` hands its path over; default: true
+    },
     // "none", "gutter" (the number), "line" (the band) or "all"; default: "all".
     // The older "highlight_current_line": true is "all", false is "gutter".
     "current_line_highlight": "all",
@@ -553,7 +614,19 @@ stays. Numbers out of range are clamped.
   render correctly. There is no bidirectional text.
 - Changing the wrap width lays out the whole file again.
 - Folds are not saved with the session, and undoing a line move opens a fold it carried.
-- Tabs do not move between the terminal dock and the editors, nor between windows.
+- Tabs do not move between the terminal dock and the editors. A tab of a dock (a terminal, a
+  task) does not move to another window, and no tab moves to a window on another project:
+  the drop is refused with a line in the status bar.
+- A project is drawn as a whole: a change in one of its windows draws its other windows
+  again too, not only the one that changed.
+- Windows are not tabs of one system window (macOS's window tabs), and a window has no
+  setting of its own: zoom and layout are per window, settings per project.
+- Every check of windows ran on hidden windows. The Dock menu, a click on the Dock icon with
+  no window open, Minimize, Bring All to Front, a window on a second display and a tab
+  dragged between two windows on a real desktop have no test and were not yet tried by a
+  person. Nothing about windows was run on Linux beyond the headless tests.
+- `windows.quit_when_last_window_closes` has a test of how it is read, not of what it does:
+  a hidden run always ends with its last window.
 - Font zoom is not saved, and Reset Zoom ignores `font_size`.
 - The minimap has no marks of its own (changes, diagnostics, matches: those are on the scroll
   bar), shows no more than the first 90 columns, and is not drawn in a view narrower than six

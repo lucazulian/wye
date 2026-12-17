@@ -8,21 +8,22 @@
 #include <string.h>
 
 void app_hint(App *app, RectF rect, const char *action) {
-    if (!app->hints.on || !action || rect.w <= 0 || app->hints.count >= HINT_SPOTS) return;
-    HintSpot *s = &app->hints.spots[app->hints.count++];
+    if (!app->win->hints.on || !action || rect.w <= 0 || app->win->hints.count >= HINT_SPOTS)
+        return;
+    HintSpot *s = &app->win->hints.spots[app->win->hints.count++];
     s->rect = rect;
     snprintf(s->action, sizeof s->action, "%s", action);
 }
 
 void hints_begin(App *app) {
-    app->hints.count = 0;
+    app->win->hints.count = 0;
 }
 
 void hints_toggle(App *app) {
-    app->hints.on = !app->hints.on;
-    app->hints.count = 0;
-    app->hints.shown[0] = 0;
-    app_set_status(app, "shortcut hints %s", app->hints.on ? "shown" : "hidden");
+    app->win->hints.on = !app->win->hints.on;
+    app->win->hints.count = 0;
+    app->win->hints.shown[0] = 0;
+    app_set_status(app, "shortcut hints %s", app->win->hints.on ? "shown" : "hidden");
     app->dirty = true;
 }
 
@@ -30,11 +31,11 @@ void hints_toggle(App *app) {
 // button of the status bar, along the bottom of the window. A badge that would cover one
 // drawn before is moved up, out of its way.
 static RectF place(App *app, RectF r, f32 w, f32 h, const RectF *drawn, u32 count) {
-    bool bottom = r.y >= app->status_rect.y && app->status_rect.h > 0;
+    bool bottom = r.y >= app->win->status_rect.y && app->win->status_rect.h > 0;
     f32 gap = px(app, 2);
     f32 x = bottom ? r.x + (r.w - w) * 0.5f : r.x + r.w + gap;
-    if (x + w > (f32)app->fb_w - gap) x = r.x - w - gap;
-    x = CLAMP(x, gap, MAX((f32)app->fb_w - w - gap, gap));
+    if (x + w > (f32)app->win->fb_w - gap) x = r.x - w - gap;
+    x = CLAMP(x, gap, MAX((f32)app->win->fb_w - w - gap, gap));
     f32 y = bottom ? r.y - h - gap : r.y + (r.h - h) * 0.5f;
     RectF box = {roundf(x), roundf(MAX(y, gap)), w, h};
     for (u32 tries = 0; tries < 8; tries++) {
@@ -54,13 +55,13 @@ static RectF place(App *app, RectF r, f32 w, f32 h, const RectF *drawn, u32 coun
 }
 
 static RectF badge(App *app, RectF r, const char *keys, const RectF *drawn, u32 count) {
-    FontSet *fonts = app->ui_fonts;
+    FontSet *fonts = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     f32 pad = px(app, 4);
     f32 w = ceilf(text_width(fonts, str_from_cstr(keys))) + 2 * pad, h = m.line_height + px(app, 2);
     RectF box = place(app, r, w, h, drawn, count);
-    gfx_rect_styled(app->renderer, box, g_theme.warn, px(app, UI_RADIUS), 0, g_theme.warn);
-    draw_text_styled(app->renderer, fonts, str_from_cstr(keys), box.x + pad,
+    gfx_rect_styled(app->win->renderer, box, g_theme.warn, px(app, UI_RADIUS), 0, g_theme.warn);
+    draw_text_styled(app->win->renderer, fonts, str_from_cstr(keys), box.x + pad,
                      box.y + px(app, 1) + m.baseline, g_theme.background, box.x, box.x + w,
                      FONT_BOLD);
     return box;
@@ -74,29 +75,30 @@ static const char *status_action(const char *action) {
 }
 
 void hints_draw(App *app) {
-    if (!app->hints.on) return;
-    for (u32 i = 0; i < app->status_count; i++)
-        app_hint(app, app->status_items[i].rect, status_action(app->status_items[i].action));
+    if (!app->win->hints.on) return;
+    for (u32 i = 0; i < app->win->status_count; i++)
+        app_hint(app, app->win->status_items[i].rect,
+                 status_action(app->win->status_items[i].action));
     usize o = 0;
-    app->hints.shown[0] = 0;
+    app->win->hints.shown[0] = 0;
     RectF drawn[HINT_SPOTS];
     u32 count = 0;
-    for (u32 i = 0; i < app->hints.count; i++) {
-        const HintSpot *spot = &app->hints.spots[i];
+    for (u32 i = 0; i < app->win->hints.count; i++) {
+        const HintSpot *spot = &app->win->hints.spots[i];
         char keys[48];
         menus_keys(app, spot->action, keys, sizeof keys);
         if (!keys[0]) continue;
         // A button told twice in one frame has one badge.
         bool seen = false;
         for (u32 k = 0; k < i && !seen; k++)
-            seen = !strcmp(app->hints.spots[k].action, spot->action) &&
-                   app->hints.spots[k].rect.x == spot->rect.x &&
-                   app->hints.spots[k].rect.y == spot->rect.y;
+            seen = !strcmp(app->win->hints.spots[k].action, spot->action) &&
+                   app->win->hints.spots[k].rect.x == spot->rect.x &&
+                   app->win->hints.spots[k].rect.y == spot->rect.y;
         if (seen) continue;
         drawn[count] = badge(app, spot->rect, keys, drawn, count);
         count++;
-        if (o < sizeof app->hints.shown)
-            o += (usize)snprintf(app->hints.shown + o, sizeof app->hints.shown - o, "%s%s %s",
-                                 o ? "\n" : "", spot->action, keys);
+        if (o < sizeof app->win->hints.shown)
+            o += (usize)snprintf(app->win->hints.shown + o, sizeof app->win->hints.shown - o,
+                                 "%s%s %s", o ? "\n" : "", spot->action, keys);
     }
 }

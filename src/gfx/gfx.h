@@ -42,6 +42,8 @@ typedef struct Renderer Renderer;
 // to. The OpenGL backend ignores it and needs a current OpenGL 3.3 context.
 // Returns NULL (after logging why) if there is no GPU to draw with or the
 // shaders fail to build.
+// A process has one renderer per window. What they draw with is shared: the textures of
+// gfx_texture_new, whose handles any of them draws, and the glyph atlases.
 Renderer *gfx_new(void *surface);
 void gfx_free(Renderer *r);
 
@@ -64,8 +66,12 @@ void gfx_texture_free(Renderer *r, u32 texture);
 void gfx_image(Renderer *r, u32 texture, RectF rect);
 // Restricts drawing to a rectangle; NULL removes the restriction.
 void gfx_clip(Renderer *r, const RectF *rect);
-// Uploads rows [y0, y1) of the RGBA atlas image (premultiplied alpha).
+// Uploads rows [y0, y1) of the RGBA atlas image (premultiplied alpha), and makes it the atlas
+// the renderer's glyphs are drawn from. An atlas is known by where its pixels are: the
+// renderers of every window share its texture, so the rows are uploaded once, by whichever
+// window draws first, and gfx_atlas_forget is called before the pixels are freed.
 void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1);
+void gfx_atlas_forget(const u8 *rgba);
 // Submits everything queued since gfx_begin.
 void gfx_end(Renderer *r);
 // Shows the frame gfx_end submitted. Metal owns its swap chain: the frame goes

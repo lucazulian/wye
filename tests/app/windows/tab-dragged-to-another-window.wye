@@ -1,0 +1,22 @@
+# A tab dragged out of its window and let go over nothing gets a window of its own; let go
+# over the tab bar of another window of the project, it joins that window's tabs.
+settings { "show_sidebar": false }
+project basic
+window 800 600
+open a.txt
+open b.txt
+open notes.md
+---
+expect tabs a.txt,b.txt,*notes.md
+drag tab "notes.md" by 0 900
+expect-match windows ^2\n1: project, b.txt\n2\*: project, notes.md\n$
+expect tabs *notes.md
+window 1
+expect tabs a.txt,*b.txt
+# The new window is 28 points down and to the right of this one: this point is past this
+# window's right edge, in the other's tab bar.
+drag tab "a.txt" by 700 28
+expect-match windows ^2\n1: project, b.txt\n2\*: project, a.txt\n$
+expect tabs notes.md,*a.txt
+expect window 1 tabs *b.txt
+quit

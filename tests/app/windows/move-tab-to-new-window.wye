@@ -1,0 +1,22 @@
+# Move Tab to New Window takes the tab out of its window into a new one on the same project;
+# the document, its unsaved text and its cursor go with it. The only tab of a window stays.
+project basic
+open a.txt
+open b.txt
+---
+expect tabs a.txt,*b.txt
+text Q
+action move-tab-to-new-window
+expect-match windows ^2\n1: project, a.txt\n2\*: project, b.txt
+expect tabs *b.txt
+expect dirty true
+expect-match text ^Q
+expect cursor 1:2
+expect window 1 tabs *a.txt
+menu Window > Move Tab to New Window
+expect-match windows ^2\n
+expect-match status only tab
+window 1
+action undo
+expect-match windows ^2\n1\*: project, a.txt\n2: project, b.txt
+quit

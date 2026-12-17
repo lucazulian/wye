@@ -83,7 +83,6 @@ struct Compare {
     RectF b_unified, b_split, b_space, b_swap, b_prev, b_next;
 };
 
-static char g_selected[4096]; // the file "Select for Compare" chose
 
 static Compare *cmp_of(const Tab *t) {
     Compare *c = t && t->kind == TAB_TEXT && t->od ? t->od->compare : NULL;
@@ -98,19 +97,13 @@ static Compare *active(App *app) {
     return cmp_of(app_active_tab(app));
 }
 
-static Tab *g_found;
-static const OpenDoc *g_want;
-static void match_tab(App *app, Tab *t) {
+static bool match_tab(App *app, Tab *t, void *user) {
     UNUSED(app);
-    if (!g_found && t->od == g_want) g_found = t;
+    return t->od == user;
 }
 
 static Tab *tab_of(Compare *c) {
-    g_found = NULL;
-    g_want = c->od;
-    app_each_tab(c->app, c->app->root_pane, match_tab);
-    if (!g_found) app_each_tab(c->app, c->app->dock, match_tab);
-    return g_found;
+    return app_find_tab(c->app, true, match_tab, c->od);
 }
 
 static Str base_name(Str path) {
@@ -394,7 +387,7 @@ static bool offset_under(EditorView *view, f32 y, u32 *offset, f32 *row_y) {
 
 // An arrow up or down for the rows that unfold.
 static void arrow(App *app, f32 cx, f32 cy, bool up, Color c) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 s = px(app, 7);
     u32 steps = (u32)MAX(s / 1.5f, 3);
     for (u32 i = 0; i < steps; i++) {
@@ -415,12 +408,12 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
     if (!row) return false;
     f32 lh = view->line_h;
     RectF full = {view->area.x, y, view->area.w, lh};
-    f32 base = ui_text_base(app->ui_fonts, y, lh);
+    f32 base = ui_text_base(app->win->ui_fonts, y, lh);
     switch ((CRowKind)row->kind) {
     case CROW_GAP:
         break;
     case CROW_NOTE:
-        draw_text(r, app->ui_fonts, str_from_cstr(row->text), view->text_x, base, g_theme.dim,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(row->text), view->text_x, base, g_theme.dim,
                   full.x, full.x + full.w);
         break;
     case CROW_PAD:
@@ -453,8 +446,8 @@ static bool hook_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
         char label[64];
         snprintf(label, sizeof label, "%u unchanged line%s", row->count,
                  row->count == 1 ? "" : "s");
-        draw_text(r, app->ui_fonts, str_from_cstr(label), full.x + full.w * 0.5f, base, g_theme.dim,
-                  full.x, full.x + full.w);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(label), full.x + full.w * 0.5f, base,
+                  g_theme.dim, full.x, full.x + full.w);
         break;
     }
     }
@@ -518,32 +511,33 @@ static f32 pill(App *app, f32 x, RectF bar, const char *label, RectF *out, bool 
 // A side's name: its icon, the name in bold, its folder dim.
 static f32 draw_label(Compare *c, const OpenDoc *od, f32 x, RectF row, f32 limit, Color color) {
     App *app = c->app;
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     ArenaMark scratch = scratch_begin(NULL);
     Str label = label_of(c, od, scratch.arena);
     Str name = base_name(label), folder = str_sub(label, 0, label.len - name.len);
-    f32 base = ui_text_base(app->ui_fonts, row.y, row.h);
+    f32 base = ui_text_base(app->win->ui_fonts, row.y, row.h);
     x += file_icon_draw(app, od->path ? str_from_cstr(od->path) : name, false, false, x, row.y,
                         row.h, g_theme.dim) +
          px(app, 4);
-    x = draw_text_styled(r, app->ui_fonts, name, x, base, color, row.x, limit, FONT_BOLD);
+    x = draw_text_styled(r, app->win->ui_fonts, name, x, base, color, row.x, limit, FONT_BOLD);
     if (folder.len)
-        x = draw_text(r, app->ui_fonts, folder, x + px(app, 8), base, g_theme.dim, row.x, limit);
+        x = draw_text(r, app->win->ui_fonts, folder, x + px(app, 8), base, g_theme.dim, row.x,
+                      limit);
     scratch_end(scratch);
     return x;
 }
 
 static void draw_bar(Compare *c) {
     App *app = c->app;
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     RectF bar = c->bar;
     gfx_rect(r, bar, g_theme.background);
     f32 row_h = bar.h * 0.5f;
     RectF top = {bar.x, bar.y, bar.w, row_h}, low = {bar.x, bar.y + row_h, bar.w, row_h};
-    f32 base = ui_text_base(app->ui_fonts, top.y, top.h);
+    f32 base = ui_text_base(app->win->ui_fonts, top.y, top.h);
     char counts[48];
     snprintf(counts, sizeof counts, "+%u  -%u", c->added, c->removed);
-    f32 cw = ceilf(text_width(app->ui_fonts, str_from_cstr(counts)));
+    f32 cw = ceilf(text_width(app->win->ui_fonts, str_from_cstr(counts)));
     f32 right = bar.x + bar.w - px(app, 14) - cw;
     if (c->layout == COMPARE_SPLIT && c->left_area.w > 0) {
         // Each name above its column.
@@ -553,15 +547,15 @@ static void draw_bar(Compare *c) {
     } else {
         f32 x =
             draw_label(c, c->old_doc, bar.x + px(app, 14), top, bar.x + bar.w * 0.45f, g_theme.bad);
-        x = draw_text(r, app->ui_fonts, S("  →  "), x, base, g_theme.dim, bar.x, right);
+        x = draw_text(r, app->win->ui_fonts, S("  →  "), x, base, g_theme.dim, bar.x, right);
         draw_label(c, c->new_doc, x, top, right - px(app, 10), g_theme.good);
     }
     char add[16], del[16];
     snprintf(add, sizeof add, "+%u", c->added);
     snprintf(del, sizeof del, "-%u", c->removed);
-    f32 x = draw_text(r, app->ui_fonts, str_from_cstr(add), right, base, g_theme.good, bar.x,
+    f32 x = draw_text(r, app->win->ui_fonts, str_from_cstr(add), right, base, g_theme.good, bar.x,
                       bar.x + bar.w);
-    draw_text(r, app->ui_fonts, str_from_cstr(del), x + px(app, 6), base, g_theme.bad, bar.x,
+    draw_text(r, app->win->ui_fonts, str_from_cstr(del), x + px(app, 6), base, g_theme.bad, bar.x,
               bar.x + bar.w);
     // The second row: the two layouts, blanks, the sides, and moving between changes.
     x = bar.x + px(app, 10);
@@ -573,10 +567,10 @@ static void draw_bar(Compare *c) {
     char changes[48];
     u32 n = (u32)c->hunks.len;
     snprintf(changes, sizeof changes, "%u change%s", n, n == 1 ? "" : "s");
-    draw_text(r, app->ui_fonts, str_from_cstr(changes), x + px(app, 12),
-              ui_text_base(app->ui_fonts, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w);
-    f32 nw = ceilf(text_width(app->ui_fonts, S("Next"))) + px(app, 18);
-    f32 pw = ceilf(text_width(app->ui_fonts, S("Previous"))) + px(app, 18);
+    draw_text(r, app->win->ui_fonts, str_from_cstr(changes), x + px(app, 12),
+              ui_text_base(app->win->ui_fonts, low.y, low.h), g_theme.dim, bar.x, bar.x + bar.w);
+    f32 nw = ceilf(text_width(app->win->ui_fonts, S("Next"))) + px(app, 18);
+    f32 pw = ceilf(text_width(app->win->ui_fonts, S("Previous"))) + px(app, 18);
     f32 px0 = bar.x + bar.w - px(app, 14) - nw - pw - px(app, 4);
     if (px0 > x + px(app, 100)) {
         f32 nx = pill(app, px0, low, "Previous", &c->b_prev, false);
@@ -606,7 +600,7 @@ static void left_make(Compare *c) {
     if (c->new_doc != c->old_doc) array_push(&c->left_od->sources, c->new_doc);
     c->left.od = c->left_od;
     c->left_ed = editor_new(doc->buf);
-    eview_init(&c->left_view, c->left_ed);
+    eview_init(app, &c->left_view, c->left_ed);
     c->left_view.od = c->left_od;
     c->left_view.hooks = &c->left.hooks;
 }
@@ -614,7 +608,7 @@ static void left_make(Compare *c) {
 static void left_free(Compare *c) {
     if (!c->left_od) return;
     App *app = c->app;
-    if (app->focus == FOCUS_COMPARE) app->focus = FOCUS_EDITOR;
+    if (app->win->focus == FOCUS_COMPARE) app->win->focus = FOCUS_EDITOR;
     free(c->left_view.runs);
     free(c->left_view.bands);
     editor_free(c->left_ed);
@@ -634,7 +628,7 @@ static void left_free(Compare *c) {
 RectF compare_layout(App *app, Tab *t, RectF content) {
     Compare *c = cmp_of(t);
     if (!c) return review_layout(app, t, content);
-    FontMetrics um = fontset_metrics(app->ui_fonts);
+    FontMetrics um = fontset_metrics(app->win->ui_fonts);
     f32 bar_h = 2 * (um.line_height + px(app, 14));
     c->bar = (RectF){content.x, content.y, content.w, bar_h};
     c->view_area = (RectF){content.x, content.y + bar_h, content.w, content.h - bar_h};
@@ -651,12 +645,12 @@ RectF compare_layout(App *app, Tab *t, RectF content) {
 
 static void draw_left(Compare *c, Tab *t, bool focused) {
     App *app = c->app;
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     EditorView *lv = &c->left_view;
     lv->wrap = false;
     lv->tab_width = t->view.tab_width;
     lv->path_skip = t->view.path_skip;
-    lv->focused = focused && app->focus == FOCUS_COMPARE;
+    lv->focused = focused && app->win->focus == FOCUS_COMPARE;
     lv->scrollbar_alpha = 0; // the right column's bar scrolls both
     lv->hooks = &c->left.hooks;
     // The two columns scroll together; the left one leads while it has the keyboard.
@@ -664,15 +658,16 @@ static void draw_left(Compare *c, Tab *t, bool focused) {
     lv->scroll_y = t->view.scroll_y;
     lv->target_x = t->view.target_x;
     lv->target_y = t->view.target_y;
-    eview_update(lv, 0, fontset_metrics(app->fonts), c->left_area, app->scale, app->now_ns);
-    if (app->focus == FOCUS_COMPARE &&
+    eview_update(lv, 0, fontset_metrics(app->win->fonts), c->left_area, app->win->scale,
+                 app->now_ns);
+    if (app->win->focus == FOCUS_COMPARE &&
         (lv->target_y != t->view.target_y || lv->target_x != t->view.target_x)) {
         t->view.target_y = lv->target_y;
         t->view.target_x = lv->target_x;
         app->dirty = true;
     }
     gfx_clip(r, &c->left_area);
-    eview_draw(lv, r, app->fonts, app->scale, app->now_ns);
+    eview_draw(lv, r, app->win->fonts, app->win->scale, app->now_ns);
     gfx_clip(r, NULL);
     f32 line = ui_hair(app);
     gfx_rect(r, (RectF){c->left_area.x + c->left_area.w, c->left_area.y, line, c->left_area.h},
@@ -682,23 +677,23 @@ static void draw_left(Compare *c, Tab *t, bool focused) {
 void compare_draw(App *app, Tab *t, bool focused) {
     Compare *c = cmp_of(t);
     if (!c) return;
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     if (c->build_due) {
         rebuild(c);
-        eview_update(&t->view, 0, fontset_metrics(app->fonts), t->view.area, app->scale,
+        eview_update(&t->view, 0, fontset_metrics(app->win->fonts), t->view.area, app->win->scale,
                      app->now_ns);
     }
     draw_bar(c);
     t->view.lsp = NULL;
     t->view.tokens = NULL;
     t->view.token_count = 0;
-    t->view.focused = focused && app->focus == FOCUS_EDITOR;
+    t->view.focused = focused && app->win->focus == FOCUS_EDITOR;
     t->view.scrollbar_alpha = app_scrollbar_alpha(app, t);
     t->view.hooks = &c->right.hooks;
     if (c->layout == COMPARE_SPLIT && c->left_area.w > 0) draw_left(c, t, focused);
     RectF area = t->view.area;
     gfx_clip(r, &area);
-    eview_draw(&t->view, r, app->fonts, app->scale, app->now_ns);
+    eview_draw(&t->view, r, app->win->fonts, app->win->scale, app->now_ns);
     gfx_clip(r, NULL);
 }
 
@@ -754,15 +749,15 @@ bool compare_mouse_down(App *app, Tab *t, const Event *ev) {
     if (c->left_area.w > 0 && rect_contains(c->left_area, x, y)) {
         if (ev->button != 1) return false;
         if (click_side(c, &c->left, &c->left_view, x, y)) return true;
-        app->focus = FOCUS_COMPARE;
+        app->win->focus = FOCUS_COMPARE;
         editor_set_time(c->left_ed, app->now_ns / 1000000);
         eview_mouse_down(&c->left_view, x, y, ev->clicks, (ev->mods & MOD_SHIFT) != 0,
                          (ev->mods & MOD_ALT) != 0);
-        app->drag_tab = t;
+        app->win->drag_tab = t;
         return true;
     }
     if (!rect_contains(t->view.area, x, y)) return false;
-    if (app->focus == FOCUS_COMPARE) app->focus = FOCUS_EDITOR;
+    if (app->win->focus == FOCUS_COMPARE) app->win->focus = FOCUS_EDITOR;
     return click_side(c, &c->right, &t->view, x, y);
 }
 
@@ -842,7 +837,7 @@ void compare_doc_free(App *app, OpenDoc *od) {
     array_free(&c->left.parts);
     if (od->multi) multi_clear(od->multi); // its excerpts point into the blank buffer
     buf_free(c->blank);
-    if (app->focus == FOCUS_COMPARE) app->focus = FOCUS_EDITOR;
+    if (app->win->focus == FOCUS_COMPARE) app->win->focus = FOCUS_EDITOR;
     free(c);
     od->compare = NULL;
 }
@@ -902,7 +897,7 @@ static Compare *open_docs(App *app, OpenDoc *old_doc, bool old_fixed, OpenDoc *n
     set_title(c);
     compute(c);
     rebuild(c);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     status_of(c);
     return c;
 }
@@ -972,8 +967,8 @@ static void set_layout(Compare *c, u8 layout) {
     c->layout = layout;
     if (layout == COMPARE_SPLIT) {
         left_make(c);
-    } else if (c->app->focus == FOCUS_COMPARE) {
-        c->app->focus = FOCUS_EDITOR;
+    } else if (c->app->win->focus == FOCUS_COMPARE) {
+        c->app->win->focus = FOCUS_EDITOR;
     }
     if (layout == COMPARE_UNIFIED && c->left_od) side_clear(&c->left);
     // Unified, the view wraps again as the settings say.
@@ -1011,7 +1006,7 @@ static void go_change(Compare *c, int step) {
     App *app = c->app;
     Tab *t = tab_of(c);
     if (!t) return;
-    bool left = app->focus == FOCUS_COMPARE && c->left_od && c->layout == COMPARE_SPLIT;
+    bool left = app->win->focus == FOCUS_COMPARE && c->left_od && c->layout == COMPARE_SPLIT;
     CSide *s = left ? &c->left : &c->right;
     Editor *ed = left ? c->left_ed : t->ed;
     MultiBuffer *m = s->od->multi;
@@ -1043,7 +1038,7 @@ static void go_change(Compare *c, int step) {
 static bool target_path(App *app, Arena *arena, Str *abs) {
     bool is_dir, is_root;
     Tab *t = app_active_tab(app);
-    if (app->focus != FOCUS_TREE && compare_is(t)) {
+    if (app->win->focus != FOCUS_TREE && compare_is(t)) {
         Compare *c = cmp_of(t);
         if (!c->new_doc->path) return false;
         *abs = str_dup(arena, str_from_cstr(c->new_doc->path));
@@ -1059,7 +1054,6 @@ static OpenDoc *active_doc(App *app) {
     return t->od;
 }
 
-static char g_first[4096]; // compare-files: the old side, while the new one is asked for
 
 // What a file picker answered: a typed path that starts at the root or at home wins over the
 // file the typing happens to match.
@@ -1073,18 +1067,18 @@ static void answer_path(const PickItem *item, Str text, char *out, usize cap) {
 }
 
 static void pick_free(App *app) {
-    app->picker.free_text = true; // a path outside the project can be typed
+    app->win->picker.free_text = true; // a path outside the project can be typed
 }
 
 static void second_answer(App *app, const PickItem *item, Str text) {
     char path[4096];
     answer_path(item, text, path, sizeof path);
-    if (path[0]) compare_files(app, g_first, path);
+    if (path[0]) compare_files(app, app->win->asked.compare_first, path);
 }
 
 static void first_answer(App *app, const PickItem *item, Str text) {
-    answer_path(item, text, g_first, sizeof g_first);
-    if (!g_first[0]) return;
+    answer_path(item, text, app->win->asked.compare_first, sizeof app->win->asked.compare_first);
+    if (!app->win->asked.compare_first[0]) return;
     picker_open(app, PICK_FILES, "Compare with: the new side", second_answer);
     pick_free(app);
 }
@@ -1119,15 +1113,15 @@ bool compare_enabled(App *app, const char *action) {
         return ok;
     }
     if (!strcmp(action, "compare-with-selected")) {
-        if (!g_selected[0]) return false;
+        if (!app->compare_selected[0]) return false;
         ArenaMark scratch = scratch_begin(NULL);
         Str abs;
-        bool ok = (app->focus == FOCUS_TREE && target_path(app, scratch.arena, &abs)) || od;
+        bool ok = (app->win->focus == FOCUS_TREE && target_path(app, scratch.arena, &abs)) || od;
         scratch_end(scratch);
         return ok;
     }
     if (!strcmp(action, "compare-selected-files")) {
-        if (app->focus != FOCUS_TREE) return false;
+        if (app->win->focus != FOCUS_TREE) return false;
         ArenaMark scratch = scratch_begin(NULL);
         Str *paths;
         u32 n = tree_targets(app, scratch.arena, &paths);
@@ -1229,31 +1223,31 @@ void act_compare(App *app, int what, int b) {
             app_set_status(app, "compare: no file is chosen");
             break;
         }
-        snprintf(g_selected, sizeof g_selected, "%.*s", STR_ARG(abs));
+        snprintf(app->compare_selected, sizeof app->compare_selected, "%.*s", STR_ARG(abs));
         app_set_status(app, "compare: %.*s selected; now choose Compare with Selected",
                        STR_ARG(base_name(abs)));
         break;
     }
     case COMPARE_WITH_SELECTED: {
-        if (!g_selected[0]) {
+        if (!app->compare_selected[0]) {
             app_set_status(app, "compare: choose Select for Compare on a file first");
             break;
         }
         Str abs;
-        OpenDoc *nd = app->focus == FOCUS_TREE ? NULL : active_doc(app);
+        OpenDoc *nd = app->win->focus == FOCUS_TREE ? NULL : active_doc(app);
         if (nd) {
-            OpenDoc *od = file_doc(app, g_selected);
+            OpenDoc *od = file_doc(app, app->compare_selected);
             if (od) open_docs(app, od, false, nd, false);
         } else if (target_path(app, a, &abs)) {
-            compare_files(app, g_selected, str_cstr(a, abs));
+            compare_files(app, app->compare_selected, str_cstr(a, abs));
         } else {
-            app_set_status(app, "compare: no file to compare with %s", g_selected);
+            app_set_status(app, "compare: no file to compare with %s", app->compare_selected);
         }
         break;
     }
     case COMPARE_SELECTED_FILES: {
         Str *paths;
-        u32 n = app->focus == FOCUS_TREE ? tree_targets(app, a, &paths) : 0;
+        u32 n = app->win->focus == FOCUS_TREE ? tree_targets(app, a, &paths) : 0;
         if (n != 2) {
             app_set_status(app, "compare: select two files in the tree");
             break;

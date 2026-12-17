@@ -106,7 +106,7 @@ static bool has_word(const char *words, Str word) {
 }
 
 f32 file_icon_width(const App *app) {
-    return app->settings.file_icons ? roundf(app->settings.font_size * app->scale * 1.6f) : 0;
+    return app->settings.file_icons ? roundf(app->settings.font_size * app->win->scale * 1.6f) : 0;
 }
 
 // Drawings already in the atlas, a few sizes each: a zoom in progress asks for
@@ -115,51 +115,55 @@ f32 file_icon_width(const App *app) {
 #define CACHE_SLOTS 512
 #define SIZES_PER_DRAWING 4
 
-static struct {
-    const char *svg;
-    int size;
-    u32 used;
-    AtlasGlyph glyph;
-} g_cache[CACHE_SLOTS];
-static u32 g_cache_len, g_cache_tick, g_cache_atlas, g_cache_theme;
+// The drawings made so far, in the atlas of the window's fonts.
+typedef struct IconCache {
+    struct {
+        const char *svg;
+        int size;
+        u32 used;
+        AtlasGlyph glyph;
+    } slots[CACHE_SLOTS];
+    u32 len, tick, atlas, theme;
+} IconCache;
 
 static AtlasGlyph drawing(App *app, Str svg, int size) {
-    u32 atlas = fontset_atlas_generation(app->fonts);
-    if (atlas != g_cache_atlas || app->icon_theme_generation != g_cache_theme) {
-        g_cache_len = 0;
-        g_cache_atlas = atlas;
-        g_cache_theme = app->icon_theme_generation;
+    IconCache *ic = app_font_part(app, FONT_PART_ICONS, sizeof(IconCache), NULL);
+    u32 atlas = fontset_atlas_generation(app->win->fonts);
+    if (atlas != ic->atlas || app->icon_theme_generation != ic->theme) {
+        ic->len = 0;
+        ic->atlas = atlas;
+        ic->theme = app->icon_theme_generation;
     }
-    g_cache_tick++;
+    ic->tick++;
     u32 sizes = 0, oldest = CACHE_SLOTS;
-    for (u32 i = 0; i < g_cache_len; i++) {
-        if (g_cache[i].svg != svg.ptr) continue;
-        if (g_cache[i].size == size) {
-            g_cache[i].used = g_cache_tick;
-            return g_cache[i].glyph;
+    for (u32 i = 0; i < ic->len; i++) {
+        if (ic->slots[i].svg != svg.ptr) continue;
+        if (ic->slots[i].size == size) {
+            ic->slots[i].used = ic->tick;
+            return ic->slots[i].glyph;
         }
         sizes++;
-        if (oldest == CACHE_SLOTS || g_cache[i].used < g_cache[oldest].used) oldest = i;
+        if (oldest == CACHE_SLOTS || ic->slots[i].used < ic->slots[oldest].used) oldest = i;
     }
-    u32 at = sizes >= SIZES_PER_DRAWING ? oldest : g_cache_len;
-    if (at == CACHE_SLOTS) at = g_cache_len = 0; // full: start again
-    if (at == g_cache_len) g_cache_len++;
+    u32 at = sizes >= SIZES_PER_DRAWING ? oldest : ic->len;
+    if (at == CACHE_SLOTS) at = ic->len = 0; // full: start again
+    if (at == ic->len) ic->len++;
     usize n = (usize)size * (usize)size;
     u8 *alpha = malloc(n), *rgba = malloc(n * 4);
     ASSERT(alpha && rgba);
     svg_render(svg, size, alpha);
     for (usize i = 0; i < n; i++) memset(rgba + i * 4, alpha[i], 4);
-    g_cache[at].svg = svg.ptr;
-    g_cache[at].size = size;
-    g_cache[at].used = g_cache_tick;
-    g_cache[at].glyph = fontset_add_image(app->fonts, rgba, size, size);
+    ic->slots[at].svg = svg.ptr;
+    ic->slots[at].size = size;
+    ic->slots[at].used = ic->tick;
+    ic->slots[at].glyph = fontset_add_image(app->win->fonts, rgba, size, size);
     free(alpha);
     free(rgba);
-    return g_cache[at].glyph;
+    return ic->slots[at].glyph;
 }
 
 static int icon_size(const App *app) {
-    return (int)roundf(app->settings.font_size * app->scale * 1.12f);
+    return (int)roundf(app->settings.font_size * app->win->scale * 1.12f);
 }
 
 // Centred vertically in a row of height h, starting at x.
@@ -167,8 +171,8 @@ static void draw_svg(App *app, Str svg, f32 x, f32 y, f32 h, Color color) {
     int size = icon_size(app);
     AtlasGlyph g = drawing(app, svg, size);
     if (g.w)
-        gfx_glyph(app->renderer, roundf(x), roundf(y + (h - (f32)size) * 0.5f), g.w, g.h, g.x, g.y,
-                  color, false);
+        gfx_glyph(app->win->renderer, roundf(x), roundf(y + (h - (f32)size) * 0.5f), g.w, g.h, g.x,
+                  g.y, color, false);
 }
 
 void preview_icon_draw(App *app, bool editing, RectF box, Color color) {
@@ -263,5 +267,5 @@ void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color)
     if ((u32)icon >= ARRAY_LEN(k_ui_icons)) return;
     int want = (int)CLAMP(roundf(size), 4, 256);
     AtlasGlyph g = drawing(app, kind_svg(app, str_from_cstr(k_ui_icons[icon])), want);
-    if (g.w) gfx_glyph(app->renderer, roundf(x), roundf(y), g.w, g.h, g.x, g.y, color, false);
+    if (g.w) gfx_glyph(app->win->renderer, roundf(x), roundf(y), g.w, g.h, g.x, g.y, color, false);
 }

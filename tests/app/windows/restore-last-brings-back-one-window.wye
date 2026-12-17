@@ -1,0 +1,12 @@
+# With "windows.restore": "last" a project comes back with the window that had the keys, and
+# not the others.
+settings { "windows": { "restore": "last" } }
+project basic
+open a.txt
+---
+action new-window-on-project
+click tree "b.txt"
+expect-match windows ^2\n1: project, a.txt\n2\*: project, b.txt\n$
+restart
+expect-match windows ^1\n1\*: project, b.txt\n$
+quit

@@ -1,0 +1,14 @@
+# A change against the last commit is marked in every window that shows the file.
+project lines
+git
+open a.txt
+window 800 300
+---
+action new-window-on-project
+click tree "a.txt"
+expect scrollbar.git 
+text X
+advance 1000
+expect-not scrollbar.git 
+expect-not window 1 scrollbar.git 
+quit

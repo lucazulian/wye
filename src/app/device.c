@@ -27,7 +27,7 @@ struct Device {
 };
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static const char *devices_dir(const char *sub, char *out, usize cap) {
@@ -152,13 +152,13 @@ static void pick_monitor(App *app) {
         terminal_monitor(app, "", 0);
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < count; i++) {
         if (!utf8_valid(str_from_cstr(ports[i].name))) continue;
         PickItem item = {.ref = i};
         snprintf(item.label, sizeof item.label, "%s", ports[i].name);
         snprintf(item.detail, sizeof item.detail, "%s", ports[i].usb ? "USB" : "");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     free(ports);
     picker_open_list(app, "Monitor which serial port", monitor_answer);
@@ -188,7 +188,7 @@ void act_device(App *app, int what, int b) {
         break;
     case DEVICE_FLASH:
         picker_open(app, PICK_INPUT, "Flash which UF2 file (a path in the project)", flash_answer);
-        if (d->file[0]) editor_insert(app->picker.query, str_from_cstr(d->file));
+        if (d->file[0]) editor_insert(app->win->picker.query, str_from_cstr(d->file));
         break;
     case DEVICE_STOP:
         if (!d->flash) {

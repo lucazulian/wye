@@ -2,8 +2,8 @@
 
 A project in Wye is a folder: its files fill the file tree, the file finder and project search,
 and Wye remembers its tabs between runs. This page covers opening folders and files, the file
-tree and what it hides, adding more folders to a project, switching projects, sessions, folder
-trust and how Wye notices changes on disk.
+tree and what it hides, adding more folders to a project, switching projects, windows and the
+one Wye that holds them, sessions, folder trust and how Wye notices changes on disk.
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 "Ctrl" is always Control.
@@ -29,11 +29,18 @@ these:
 | `open-recent` | Ctrl+R | File > Open Recent | Pick one of the last twelve folders |
 | `find-file` | Cmd+P | Go > Go to File… | Find a file of the project by a fuzzy name |
 | `new-window` | Cmd+Shift+N | File > New Window | Another window, with no folder |
+| `open-folder-in-new-window` | | File > Open Folder in New Window… | Choose a folder; it opens in a window of its own |
+| `open-recent-in-new-window` | | File > Open Recent in New Window… | Pick a recent folder; it opens in a window of its own |
 
 - A folder dropped on the window becomes the project. A file dropped on the editors opens.
 - **Opening a folder replaces the project in the same window.** The old project's session is
   saved and the new one's restored. If files have unsaved changes, Wye first asks: save all and
-  open the folder, open it without saving, or cancel.
+  open the folder, open it without saving, or cancel. Two cases differ: a folder that
+  another window already has open is not opened twice, its window comes to the front; and a
+  window that shares its project with another window keeps it, and the folder opens in a new
+  window.
+- In the list of Open Recent, Cmd+Enter or a click with Cmd held opens the folder in a new
+  window instead.
 - The recent folders are kept in `recent.json` in the configuration folder.
 - **One click in the file tree** opens a file as a preview tab, which the next file opened
   that way replaces; clicking it again, or Enter, opens a tab to keep
@@ -211,14 +218,71 @@ project's own first, and file finding and project search cover them too. Their o
 | `open-recent` | Ctrl+R | File > Open Recent | Replace it with a recent folder |
 | `open-project:PATH` | | | Replace it with the folder at PATH (for scripts and the keymap) |
 
+| `open-project-in-new-window:PATH` | | | Open the folder at PATH in a window of its own |
+
 There is no "close project": opening another folder replaces it. To work on two projects at
-once, open a New Window.
+once, open a New Window, or open the second folder with Open Folder in New Window.
+
+### Windows and processes
+
+One Wye is one process, whatever the number of its windows
+([display.md](display.md#windows) says what windows are and what they share). A second `wye`
+started while one runs does not open by itself: it hands its path to the Wye that is running
+and ends. That holds for `wye PATH` in a terminal, for a file opened from the Finder and for
+`open -a Wye`.
+
+Where a path goes:
+
+| What is opened | Where it opens |
+| --- | --- |
+| A folder that a window has open | That window comes to the front; with several, the one used last |
+| A folder that is not open | The window in front when it has no folder; otherwise a new window |
+| A file inside an open project | The window of that project used last; with projects one inside the other, the innermost |
+| A file outside every open project | The window in front |
+| Anything, with `--new-window` or an "in New Window" command | A new window: a second one on the project when the folder is open already |
+
+`wye` with no path, from a folder, means that folder. With `"windows": {"open_in": "new"}`
+a folder never takes the place of a project: Open Folder and Open Recent, in a window that
+has a project, open the folder in a new window, and a folder or a file outside the open
+projects that comes from another `wye` gets a window of its own. What is open already is
+still brought to the front.
+
+The two Wyes meet on a socket that only you can use (mode 0600), in `$XDG_RUNTIME_DIR`, else
+`$TMPDIR`, under `wye-<uid>/`. Its name comes from the configuration folder, so a Wye with
+another `WYE_CONFIG_DIR` is a Wye apart. A socket left by a Wye that ended badly is removed by
+the next one. What arrives on the socket is read as hostile: paths are bounded in number (256)
+and length (4096 bytes), and a request that does not parse is refused.
+
+`wye --new-process PATH` starts a Wye of its own, which neither hands over nor listens.
+`"windows": {"single_instance": false}` makes that the rule. A run with `--script`, `--test`,
+`--screenshot`, `--bench`, `--host`, `--join`, `--diff` or `--demo-peer` never hands over.
+
+What a second window costs, measured with
+`wye --hidden --no-vsync --bench 1 --bench-windows 8 src/app/main.c` on a copy of Wye's
+sources (release build, macOS on Apple silicon, Metal, a 1200 by 800 window at scale 2):
+
+| | Time to its first frame | Memory |
+| --- | --- | --- |
+| The first window, which is what a second process pays again | about 125 ms from the start of `main` (500 ms the first time after a build) | about 194 MB |
+| Each further window on the same project, mean of 8 | 7 to 9 ms | about 41 MB |
+
+Three runs gave 7.4, 8.9 and 9.4 ms and 40.6 to 41.3 MB for a window. The memory is the
+process's footprint; most of a window's share is its own drawing surfaces. A window on
+another project also pays for that project's scan and servers, which this does not measure.
 
 ### Sessions
 
 For each project folder, Wye saves its session in `sessions/<hash>.json` in the configuration
 folder: about every 30 seconds, when a folder is added or removed, when you switch project, and
-when Wye quits.
+when Wye quits. The file holds every window the project had, each with its panes, tabs, docks
+and frame; a file written by an older Wye, which knew one window, is read as a list of one.
+
+The set of windows open when Wye quit is in `sessions/windows.json`: each window's folder,
+its frame and display, and which was in front. Started from the Dock, the Finder or a
+launcher, with no path, Wye opens that set again: every window (`"windows": {"restore":
+"all"}`, the default), only the one that was in front (`"last"`), or one empty window
+(`"none"`). Started with a path, or from a folder in a terminal, it opens what was asked for.
+A window closed while others stayed open is not in the set.
 
 What is restored when the folder is opened again:
 
@@ -304,6 +368,16 @@ server have a limit of their own, 400 KB, past which the grammar's colors stay.
 ```jsonc
 {
     "restore_session": true,     // reopen the project's tabs; default: true
+    "windows": {
+        "open_in": "existing",   // "existing": Open Folder replaces the window's project;
+                                 // "new": it opens a new window and the project stays;
+                                 // default: "existing"
+        "restore": "all",        // started with no path: "all" the windows there were,
+                                 // "last" the one in front, "none"; default: "all"
+        "quit_when_last_window_closes": "auto", // "auto" (macOS stays, others end), true,
+                                 // false; default: "auto"
+        "single_instance": true, // a second `wye` hands its path over; default: true
+    },
     // Sizes in KB, each 1..4194304 (4 GB, past any file that opens).
     "large_files": {
         "background_kb": 2048,   // read in the background, the tab showing progress; default: 2048
@@ -405,6 +479,19 @@ Environment variables:
 - With soft wrap on, the rows of a large file are still laid out on the main thread when it
   comes in, and after each edit of a long run of lines. Past 16 MB, how far the text scrolls
   sideways is the widest line seen on screen so far, not the widest of the file.
-- One window per process; windows share no state.
+- A window comes back where it was only if that place is still on a display; otherwise the
+  system places it. Frames are not applied to hidden windows, so no test checks where a
+  window comes back, and no person has looked at it yet.
+- A folder whose name is not valid UTF-8 is not kept in `sessions/windows.json`: its window
+  is not restored.
+- The single instance was checked by `make smoke-windows` with `wye PATH` from a second
+  command. A file opened from the Finder and `open -a Wye` take the same road inside Wye but
+  have no test and were not yet tried by a person; on Linux nothing registers Wye for a
+  desktop's "open with".
+- A second `wye` ends as soon as it has handed its path over: it does not wait for the file
+  to be closed, so it cannot serve as `$EDITOR` for a program that waits (use
+  `--new-process`).
+- A file outside every open project opens in the window in front, and belongs to no project
+  there; it does not get a window of its own unless `--new-window` asks.
 - Trust cannot be withdrawn from inside Wye. With `--no-lsp`, or with no folder open, the trust
   question is not offered; add the folder to `trusted.json` by hand if you need it.

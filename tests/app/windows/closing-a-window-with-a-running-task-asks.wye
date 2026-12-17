@@ -1,0 +1,27 @@
+# Closing a window whose dock runs a task asks first, the last window of its project or not:
+# Cancel keeps the window and the task, the other answer stops the task and closes it.
+project basic
+open a.txt
+---
+action new-window-on-project
+disk-mkdir .wye
+disk-write .wye/tasks.json [{"label": "wait", "command": "sleep 60"}]
+action spawn-task
+expect picker Run a task, or type a command
+key enter
+expect tab.kind terminal
+action close-window
+expect picker A task is still running
+expect picker.item 1 Stop it and close the window
+expect picker.item 2 Cancel
+key down
+key enter
+expect picker closed
+expect-match windows ^2\n
+# The other window has no task: it closes without a word, and this one is then the last.
+window 1
+action close-window
+expect-match windows ^1\n1\*: project, wait\n$
+action close-window
+expect picker A task is still running
+quit

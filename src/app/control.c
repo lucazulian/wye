@@ -31,16 +31,25 @@ typedef struct Wait {
     u64 deadline_ns; // 0: none
 } Wait;
 
-static struct {
+struct ControlState {
     ControlServer *server;
     Array(Wait) waits;
-} g_control;
+};
+
+static struct ControlState *control_of(App *app) {
+    if (!app->control) {
+        app->control = calloc(1, sizeof *app->control);
+        ASSERT(app->control);
+    }
+    return app->control;
+}
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 void control_init(App *app) {
+    struct ControlState *cs = control_of(app);
     if (app->no_project || !app->settings.control_socket) return;
     ArenaMark scratch = scratch_begin(NULL);
     char real[PATH_MAX];
@@ -48,16 +57,17 @@ void control_init(App *app) {
     char *path =
         str_cstr(scratch.arena, control_socket_path(scratch.arena, str_from_cstr(root), true));
     Str why = S("its folder is not a private folder of yours");
-    if (path[0]) g_control.server = control_listen(path, wake, app, &why, scratch.arena);
-    if (!g_control.server) app_set_status(app, "no control socket: %.*s", STR_ARG(why));
+    if (path[0]) cs->server = control_listen(path, wake, app, &why, scratch.arena);
+    if (!cs->server) app_set_status(app, "no control socket: %.*s", STR_ARG(why));
     scratch_end(scratch);
 }
 
 void control_shutdown(App *app) {
+    struct ControlState *cs = control_of(app);
     UNUSED(app);
-    control_close(g_control.server);
-    g_control.server = NULL;
-    array_free(&g_control.waits);
+    control_close(cs->server);
+    cs->server = NULL;
+    array_free(&cs->waits);
 }
 
 // --- answers ---------------------------------------------------------------------------------
@@ -79,26 +89,28 @@ static void out_str(Out *o, const char *key, Str value) {
     json_write_str(&o->w, value);
 }
 
-static void out_reply(Out *o, const ControlRequest *r) {
+static void out_reply(App *app, Out *o, const ControlRequest *r) {
+    struct ControlState *cs = control_of(app);
     json_end_object(&o->w);
-    control_reply(g_control.server, r->client, r->id,
-                  (Str){(const char *)o->buf.items, o->buf.len});
+    control_reply(cs->server, r->client, r->id, (Str){(const char *)o->buf.items, o->buf.len});
     array_free(&o->buf);
 }
 
-static void ok(const ControlRequest *r) {
-    control_reply(g_control.server, r->client, r->id, S("{}"));
+static void ok(App *app, const ControlRequest *r) {
+    struct ControlState *cs = control_of(app);
+    control_reply(cs->server, r->client, r->id, S("{}"));
 }
 
-static void fail(const ControlRequest *r, int code, Str why) {
-    control_fail(g_control.server, r->client, r->id, code, why);
+static void fail(App *app, const ControlRequest *r, int code, Str why) {
+    struct ControlState *cs = control_of(app);
+    control_fail(cs->server, r->client, r->id, code, why);
 }
 
 static Str param(const ControlRequest *r, const char *key) {
     return json_str(json_get(r->params, key), S(""));
 }
 
-static void reply_state(const ControlRequest *r, int state, bool timed_out) {
+static void reply_state(App *app, const ControlRequest *r, int state, bool timed_out) {
     Out o;
     out_begin(&o);
     out_str(&o, "state", str_from_cstr(thread_state_name((ThreadState)state)));
@@ -106,7 +118,7 @@ static void reply_state(const ControlRequest *r, int state, bool timed_out) {
         json_key(&o.w, "timed_out");
         json_write_bool(&o.w, true);
     }
-    out_reply(&o, r);
+    out_reply(app, &o, r);
 }
 
 // --- requests --------------------------------------------------------------------------------
@@ -114,14 +126,14 @@ static void reply_state(const ControlRequest *r, int state, bool timed_out) {
 static void open_file(App *app, const ControlRequest *r, Arena *arena) {
     Str path = param(r, "path");
     if (!path.len || memchr(path.ptr, 0, path.len)) {
-        fail(r, CONTROL_INVALID_PARAMS, S("path has to be a file's path"));
+        fail(app, r, CONTROL_INVALID_PARAMS, S("path has to be a file's path"));
         return;
     }
     char *abs = path.ptr[0] == '/'
                     ? str_cstr(arena, path)
                     : str_cstr(arena, str_fmt(arena, "%s/%.*s", app->root, STR_ARG(path)));
     if (!os_file_info(abs).exists) {
-        fail(r, CONTROL_FAILED, str_fmt(arena, "%s is not there", abs));
+        fail(app, r, CONTROL_FAILED, str_fmt(arena, "%s is not there", abs));
         return;
     }
     Tab *t = app_open_path(app, abs);
@@ -133,12 +145,13 @@ static void open_file(App *app, const ControlRequest *r, Arena *arena) {
     }
     app->dirty = true;
     if (t)
-        ok(r);
+        ok(app, r);
     else
-        fail(r, CONTROL_FAILED, S("the file cannot be opened"));
+        fail(app, r, CONTROL_FAILED, S("the file cannot be opened"));
 }
 
 static void handle(App *app, const ControlRequest *r, Arena *arena) {
+    struct ControlState *cs = control_of(app);
     Str m = r->method, id = param(r, "id"), why = S("");
 #define IS(name) str_eq(m, S(name))
     if (IS("ping")) {
@@ -147,7 +160,7 @@ static void handle(App *app, const ControlRequest *r, Arena *arena) {
         out_str(&o, "root", str_from_cstr(app->root));
         json_key(&o.w, "pid");
         json_write_int(&o.w, (i64)getpid());
-        out_reply(&o, r);
+        out_reply(app, &o, r);
     } else if (IS("actions")) {
         ByteBuf b = {0};
         JsonWriter w = json_writer(&b);
@@ -155,63 +168,64 @@ static void handle(App *app, const ControlRequest *r, Arena *arena) {
         for (u32 i = 0; i < app_action_count(); i++)
             json_write_str(&w, str_from_cstr(app_action_name(i)));
         json_end_array(&w);
-        control_reply(g_control.server, r->client, r->id, (Str){(const char *)b.items, b.len});
+        control_reply(cs->server, r->client, r->id, (Str){(const char *)b.items, b.len});
         array_free(&b);
     } else if (IS("action.run")) {
         Str name = param(r, "name");
         if (!name.len || name.len > 1000 || memchr(name.ptr, 0, name.len))
-            fail(r, CONTROL_INVALID_PARAMS, S("name has to be an action's name"));
+            fail(app, r, CONTROL_INVALID_PARAMS, S("name has to be an action's name"));
         else if (!app_run_action(app, str_cstr(arena, name)))
-            fail(r, CONTROL_FAILED, str_fmt(arena, "no action is called %.*s", STR_ARG(name)));
+            fail(app, r, CONTROL_FAILED, str_fmt(arena, "no action is called %.*s", STR_ARG(name)));
         else
-            ok(r);
+            ok(app, r);
         app->dirty = true;
     } else if (IS("query")) {
         Str value, error = S("");
         if (!app_query(app, param(r, "query"), arena, &value, &error)) {
-            fail(r, CONTROL_FAILED, error);
+            fail(app, r, CONTROL_FAILED, error);
         } else {
             Out o;
             out_begin(&o);
             out_str(&o, "value", value);
-            out_reply(&o, r);
+            out_reply(app, &o, r);
         }
     } else if (IS("file.open")) {
         open_file(app, r, arena);
     } else if (IS("thread.list")) {
-        control_reply(g_control.server, r->client, r->id, agent_threads_json(app, arena));
+        control_reply(cs->server, r->client, r->id, agent_threads_json(app, arena));
     } else if (IS("thread.new")) {
         char made[40];
         if (!agent_thread_new(app, param(r, "agent"), param(r, "worktree"), param(r, "prompt"),
                               made, arena, &why)) {
-            fail(r, CONTROL_FAILED, why);
+            fail(app, r, CONTROL_FAILED, why);
         } else {
             Out o;
             out_begin(&o);
             out_str(&o, "id", str_from_cstr(made));
-            out_reply(&o, r);
+            out_reply(app, &o, r);
         }
     } else if (IS("thread.send")) {
         if (agent_thread_send(app, id, param(r, "text"), arena, &why))
-            ok(r);
+            ok(app, r);
         else
-            fail(r, CONTROL_FAILED, why);
+            fail(app, r, CONTROL_FAILED, why);
     } else if (IS("thread.state")) {
         int state = agent_thread_state(app, id);
         if (state < 0)
-            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
         else
-            reply_state(r, state, false);
+            reply_state(app, r, state, false);
     } else if (IS("thread.wait")) {
         int until = -1;
         Str name = param(r, "until");
         ThreadState st;
         if (name.len && !thread_state_parse(name, &st)) {
-            fail(r, CONTROL_INVALID_PARAMS, S("until is idle, working, done, failed or asking"));
+            fail(app, r, CONTROL_INVALID_PARAMS,
+                 S("until is idle, working, done, failed or asking"));
         } else if (agent_thread_state(app, id) < 0) {
-            fail(r, CONTROL_FAILED, S("no open thread has that id"));
-        } else if (g_control.waits.len >= WAITS_MAX || r->id.len >= sizeof((Wait *)0)->request) {
-            fail(r, CONTROL_FAILED, S("too many waits at once"));
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
+        } else if (cs->waits.len >= WAITS_MAX || r->id.len >= sizeof((Wait *)0)->request) {
+            fail(app, r, CONTROL_FAILED, S("too many waits at once"));
         } else {
             if (name.len) until = (int)st;
             i64 ms = json_int(json_get(r->params, "timeout_ms"), 0);
@@ -221,88 +235,90 @@ static void handle(App *app, const ControlRequest *r, Arena *arena) {
                           ms > 0 ? os_now_ns() + (u64)MIN(ms, 86400000) * 1000000ull : 0};
             memcpy(w.request, r->id.ptr, r->id.len);
             snprintf(w.thread, sizeof w.thread, "%.*s", (int)MIN(id.len, 39), id.ptr);
-            array_push(&g_control.waits, w);
+            array_push(&cs->waits, w);
         }
     } else if (IS("thread.read")) {
         Str text;
         if (!agent_thread_text(app, id, json_bool(json_get(r->params, "transcript"), false), arena,
                                &text)) {
-            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
         } else {
             Out o;
             out_begin(&o);
             out_str(&o, "text", text);
-            out_reply(&o, r);
+            out_reply(app, &o, r);
         }
     } else if (IS("thread.diff")) {
         Str diff;
         if (!agent_thread_diff(app, id, arena, &diff)) {
-            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
         } else {
             Out o;
             out_begin(&o);
             out_str(&o, "diff", diff);
-            out_reply(&o, r);
+            out_reply(app, &o, r);
         }
     } else if (IS("thread.stop")) {
         if (agent_thread_stop(app, id))
-            ok(r);
+            ok(app, r);
         else
-            fail(r, CONTROL_FAILED, S("no open thread has that id"));
+            fail(app, r, CONTROL_FAILED, S("no open thread has that id"));
     } else if (IS("thread.answer")) {
         const JsonValue *allow = json_get(r->params, "allow");
         if (!allow || allow->type != JSON_BOOL)
-            fail(r, CONTROL_INVALID_PARAMS, S("allow has to be true or false"));
+            fail(app, r, CONTROL_INVALID_PARAMS, S("allow has to be true or false"));
         else if (agent_thread_answer(app, id, allow->boolean, arena, &why))
-            ok(r);
+            ok(app, r);
         else
-            fail(r, CONTROL_FAILED, why);
+            fail(app, r, CONTROL_FAILED, why);
     } else if (IS("thread.mode")) {
         if (agent_thread_set_mode(app, id, param(r, "mode"), arena, &why))
-            ok(r);
+            ok(app, r);
         else
-            fail(r, CONTROL_FAILED, why);
+            fail(app, r, CONTROL_FAILED, why);
     } else {
-        fail(r, CONTROL_NO_METHOD, str_fmt(arena, "no method is called %.*s", STR_ARG(m)));
+        fail(app, r, CONTROL_NO_METHOD, str_fmt(arena, "no method is called %.*s", STR_ARG(m)));
     }
 #undef IS
 }
 
 void control_tick(App *app) {
-    if (!g_control.server) return;
+    struct ControlState *cs = control_of(app);
+    if (!cs->server) return;
     ArenaMark scratch = scratch_begin(NULL);
     ControlRequest *reqs;
-    u32 n = control_poll(g_control.server, scratch.arena, &reqs);
+    u32 n = control_poll(cs->server, scratch.arena, &reqs);
     for (u32 i = 0; i < n; i++) handle(app, &reqs[i], scratch.arena);
     // Waits whose thread got there, or whose time ran out.
     u64 now = os_now_ns();
-    for (usize i = g_control.waits.len; i-- > 0;) {
-        Wait *w = &g_control.waits.items[i];
+    for (usize i = cs->waits.len; i-- > 0;) {
+        Wait *w = &cs->waits.items[i];
         ControlRequest r = {.client = w->client, .id = str_from_cstr(w->request)};
         int state = agent_thread_state(app, str_from_cstr(w->thread));
         bool done = true;
-        if (!control_client_alive(g_control.server, w->client))
+        if (!control_client_alive(cs->server, w->client))
             ; // gone: nobody to tell
         else if (state < 0)
-            fail(&r, CONTROL_FAILED, S("the thread was closed"));
+            fail(app, &r, CONTROL_FAILED, S("the thread was closed"));
         else if (w->until < 0 ? state != THREAD_WORKING : state == w->until)
-            reply_state(&r, state, false);
+            reply_state(app, &r, state, false);
         else if (w->deadline_ns && now >= w->deadline_ns)
-            reply_state(&r, state, true);
+            reply_state(app, &r, state, true);
         else
             done = false;
-        if (done) array_remove(&g_control.waits, i);
+        if (done) array_remove(&cs->waits, i);
     }
     // What was answered goes out now rather than at the next request.
-    if (n || g_control.waits.len) control_poll(g_control.server, scratch.arena, &reqs);
+    if (n || cs->waits.len) control_poll(cs->server, scratch.arena, &reqs);
     scratch_end(scratch);
 }
 
 u32 control_wait_ms(App *app, u32 ms) {
+    struct ControlState *cs = control_of(app);
     UNUSED(app);
     u64 now = os_now_ns();
-    for (usize i = 0; i < g_control.waits.len; i++) {
-        u64 d = g_control.waits.items[i].deadline_ns;
+    for (usize i = 0; i < cs->waits.len; i++) {
+        u64 d = cs->waits.items[i].deadline_ns;
         if (d) ms = (u32)MIN((u64)ms, d > now ? (d - now) / 1000000 + 1 : 0);
     }
     return ms;

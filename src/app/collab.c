@@ -79,7 +79,6 @@ typedef struct Collab {
 } Collab;
 
 // One window, one App: the hooks that are given only a document find it here.
-static App *g_app;
 
 static bool is_guest(const Collab *c) {
     return c && c->session && !c->host;
@@ -98,13 +97,13 @@ static bool in_list(OpenDoc *const *items, usize len, const OpenDoc *od) {
 }
 
 bool collab_is_remote(const OpenDoc *od) {
-    Collab *c = g_app ? g_app->collab : NULL;
+    Collab *c = od->app ? od->app->collab : NULL;
     return is_guest(c) && in_list(c->remote.items, c->remote.len, od) &&
            session_buffer_attached(c->session, od->doc->buf);
 }
 
 bool collab_remote_dirty(const OpenDoc *od, bool *dirty) {
-    Collab *c = g_app ? g_app->collab : NULL;
+    Collab *c = od->app ? od->app->collab : NULL;
     if (!is_guest(c) || !in_list(c->remote.items, c->remote.len, od)) return false;
     *dirty = session_buffer_dirty(c->session, od->doc->buf);
     return true;
@@ -125,11 +124,11 @@ static OpenDoc *remote_doc(Collab *c, Str path) {
 }
 
 static Tab *show_doc(App *app, OpenDoc *od) {
-    Pane *pane = app->active_pane;
-    for (usize i = 0; pane != app->dock && i < pane->tabs.len; i++) {
+    Pane *pane = app->win->active_pane;
+    for (usize i = 0; pane != app->win->dock && i < pane->tabs.len; i++) {
         if (pane->tabs.items[i]->od != od || pane->tabs.items[i]->kind != TAB_TEXT) continue;
         app_activate(app, pane, (u32)i);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         return pane->tabs.items[i];
     }
     return app_show_doc(app, od);
@@ -389,8 +388,8 @@ static void show_remote_files(App *app) {
         c->swapped = true;
     }
     app->project = snap;
-    app->tree.rows_stamp = 0;
-    app->picker.seen_edits = (usize)-1;
+    app->win->tree.rows_stamp = 0;
+    app->win->picker.seen_edits = (usize)-1;
     app->dirty = true;
 }
 
@@ -401,15 +400,15 @@ static void restore_local_files(App *app) {
     app->project = c->local;
     c->local = NULL;
     c->swapped = false;
-    app->tree.rows_stamp = 0;
-    app->picker.seen_edits = (usize)-1;
+    app->win->tree.rows_stamp = 0;
+    app->win->picker.seen_edits = (usize)-1;
     app->dirty = true;
 }
 
 // --- starting and stopping ----------------------------------------------------------------
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static void remote_drop(Collab *c) {
@@ -504,7 +503,7 @@ static void share(App *app) {
     publish_files(app);
     copy_invitation(app);
     if (!app_side_shown(app, SIDE_COLLAB)) app_toggle_side(app, SIDE_COLLAB, FOCUS_COLLAB);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 static void join_with(App *app, Invitation *inv);
@@ -537,7 +536,7 @@ static void join_with(App *app, Invitation *inv_in) {
     c->files_seen = 0;
     c->selected = 0;
     if (!app_side_shown(app, SIDE_COLLAB)) app_toggle_side(app, SIDE_COLLAB, FOCUS_COLLAB);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     app_set_status(app, "joining");
 }
 
@@ -586,7 +585,7 @@ void collab_open_remote(App *app, const char *text) {
     c->note[0] = 0;
     app_set_status(app, "connecting to %s", c->remote_label);
     if (!app_side_shown(app, SIDE_COLLAB)) app_toggle_side(app, SIDE_COLLAB, FOCUS_COLLAB);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 static void remote_answer(App *app, const PickItem *item, Str text) {
@@ -742,7 +741,7 @@ static void toggle_follow(App *app) {
     } else {
         c->following = p->replica;
         c->follow_asked[0] = 0;
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         app_set_status(app, "following %s until you do something", p->name);
     }
 }
@@ -783,7 +782,7 @@ u32 collab_diagnostics(const OpenDoc *od, Arena *arena, LspDiagnostic **out) {
     if (!collab_is_remote(od)) return 0;
     const SessionDiagnostic *d;
     const Buffer *buf = od->doc->buf;
-    u32 n = session_diagnostics(g_app->collab->session, buf, &d);
+    u32 n = session_diagnostics(od->app->collab->session, buf, &d);
     *out = arena_alloc_n(arena, LspDiagnostic, MAX(n, 1));
     for (u32 i = 0; i < n; i++) {
         u32 start = buf_anchor_offset(buf, d[i].start), end = buf_anchor_offset(buf, d[i].end);
@@ -820,7 +819,6 @@ void collab_init(App *app) {
     Collab *c = calloc(1, sizeof *c);
     ASSERT(c);
     app->collab = c;
-    g_app = app;
 }
 
 void collab_shutdown(App *app) {
@@ -931,7 +929,7 @@ void collab_tick(App *app) {
         c->files_seen = session_files_revision(c->session);
         show_remote_files(app);
     }
-    app_each_tab(app, app->root_pane, publish_one);
+    app_each_editor_tab(app, publish_one);
     follow_tick(app);
     ArenaMark scratch = scratch_begin(NULL);
     Tab *t;
@@ -948,39 +946,39 @@ static RectF button(App *app, RectF r, const char *label, bool strong) {
 
 void collab_panel_draw(App *app, RectF area) {
     Collab *c = app->collab;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height, left = area.x + pad,
         right = area.x + area.w - pad;
     f32 y = area.y + px(app, 4), button_h = lh + px(app, 10);
     c->share_button = c->join_button = c->copy_button = c->leave_button = c->list = (RectF){0};
     gfx_clip(r, &area);
     if (!c->session && c->remote_link) {
-        draw_text_styled(r, app->ui_fonts, S("Remote project"), left, y + m.baseline, g_theme.text,
-                         left, right, FONT_BOLD);
+        draw_text_styled(r, app->win->ui_fonts, S("Remote project"), left, y + m.baseline,
+                         g_theme.text, left, right, FONT_BOLD);
         y += lh;
         char line[400];
         snprintf(line, sizeof line, "connecting to %s", c->remote_label);
-        draw_text(r, app->ui_fonts, str_from_cstr(line), left, y + m.baseline, g_theme.dim, left,
-                  right);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(line), left, y + m.baseline, g_theme.dim,
+                  left, right);
         gfx_clip(r, NULL);
         return;
     }
     if (!c->session) {
-        draw_text_styled(r, app->ui_fonts, S("Not sharing"), left, y + m.baseline, g_theme.text,
-                         left, right, FONT_BOLD);
+        draw_text_styled(r, app->win->ui_fonts, S("Not sharing"), left, y + m.baseline,
+                         g_theme.text, left, right, FONT_BOLD);
         y += lh + px(app, 4);
         if (c->note[0]) {
-            draw_text(r, app->ui_fonts, str_from_cstr(c->note), left, y + m.baseline, g_theme.warn,
-                      left, right);
+            draw_text(r, app->win->ui_fonts, str_from_cstr(c->note), left, y + m.baseline,
+                      g_theme.warn, left, right);
             y += lh + px(app, 4);
         }
         static const char *const lines[] = {"Share this folder with other",
                                             "people, or join a folder",
                                             "somebody shares with you."};
         for (usize i = 0; i < ARRAY_LEN(lines); i++, y += lh)
-            draw_text(r, app->ui_fonts, str_from_cstr(lines[i]), left, y + m.baseline, g_theme.dim,
-                      left, right);
+            draw_text(r, app->win->ui_fonts, str_from_cstr(lines[i]), left, y + m.baseline,
+                      g_theme.dim, left, right);
         y += px(app, 8);
         c->share_button =
             button(app, (RectF){left, y, right - left, button_h}, "Share Project", true);
@@ -990,14 +988,14 @@ void collab_panel_draw(App *app, RectF area) {
         return;
     }
     SessionState state = session_state(c->session);
-    draw_text_styled(r, app->ui_fonts,
+    draw_text_styled(r, app->win->ui_fonts,
                      c->host          ? S("Sharing this project")
                      : c->remote_link ? S("Remote project")
                                       : S("In a shared project"),
                      left, y + m.baseline, g_theme.text, left, right, FONT_BOLD);
     y += lh;
     if (c->remote_link) {
-        draw_text(r, app->ui_fonts, str_from_cstr(c->remote_label), left, y + m.baseline,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(c->remote_label), left, y + m.baseline,
                   g_theme.dim, left, right);
         y += lh;
     }
@@ -1010,32 +1008,32 @@ void collab_panel_draw(App *app, RectF area) {
                  session_error(c->session));
     else
         snprintf(line, sizeof line, "offline, trying again: %s", session_error(c->session));
-    draw_text(r, app->ui_fonts, str_from_cstr(line), left, y + m.baseline,
+    draw_text(r, app->win->ui_fonts, str_from_cstr(line), left, y + m.baseline,
               state == SESSION_ONLINE ? g_theme.good : g_theme.warn, left, right);
     y += lh + px(app, 6);
     if (!c->host && session_read_only(c->session)) {
-        draw_text(r, app->ui_fonts, S("The host lets you read, not edit."), left, y + m.baseline,
-                  g_theme.dim, left, right);
+        draw_text(r, app->win->ui_fonts, S("The host lets you read, not edit."), left,
+                  y + m.baseline, g_theme.dim, left, right);
         y += lh + px(app, 6);
     }
     if (c->host) {
         // The invitation, broken where the panel ends.
-        draw_text(r, app->ui_fonts, S("Invitation"), left, y + m.baseline, g_theme.dim, left,
+        draw_text(r, app->win->ui_fonts, S("Invitation"), left, y + m.baseline, g_theme.dim, left,
                   right);
         y += lh;
         // In the text's font, which is monospaced: as many characters fit on every line.
         Str inv = str_from_cstr(c->hosting.shown);
-        f32 cell = MAX(fontset_metrics(app->fonts).space_width, 1);
+        f32 cell = MAX(fontset_metrics(app->win->fonts).space_width, 1);
         usize per_line = (usize)MAX((right - left) / cell, 8);
         for (usize at = 0; at < inv.len; at += per_line, y += lh)
-            draw_text(r, app->fonts, str_sub(inv, at, at + per_line), left, y + m.baseline,
+            draw_text(r, app->win->fonts, str_sub(inv, at, at + per_line), left, y + m.baseline,
                       g_theme.text, left, right);
         y += px(app, 4);
         c->copy_button =
             button(app, (RectF){left, y, right - left, button_h}, "Copy Invitation", false);
         y += button_h + px(app, 8);
     }
-    draw_text(r, app->ui_fonts, S("People"), left, y + m.baseline, g_theme.dim, left, right);
+    draw_text(r, app->win->ui_fonts, S("People"), left, y + m.baseline, g_theme.dim, left, right);
     y += lh + px(app, 2);
 
     const Participant *people;
@@ -1053,27 +1051,29 @@ void collab_panel_draw(App *app, RectF area) {
         if (top + rh < c->list.y || top > c->list.y + c->list.h) continue;
         if (p->replica == c->selected)
             gfx_rect(r, (RectF){area.x, top, area.w, rh},
-                     app->focus == FOCUS_COLLAB ? g_theme.selection : g_theme.line_highlight);
+                     app->win->focus == FOCUS_COLLAB ? g_theme.selection : g_theme.line_highlight);
         // The color their cursor has in the text.
         f32 side = px(app, 10);
         Color color = p->online ? theme_remote(p->replica) : g_theme.inlay;
         gfx_rect_styled(r, (RectF){left, top + roundf((lh - side) * 0.5f) + px(app, 2), side, side},
                         p->self ? g_theme.cursor : color, side * 0.5f, 0, color);
         f32 x = left + side + px(app, 8), base = top + px(app, 2) + m.baseline;
-        x = draw_text(r, app->ui_fonts, str_from_cstr(p->name), x, base,
+        x = draw_text(r, app->win->ui_fonts, str_from_cstr(p->name), x, base,
                       p->online ? g_theme.text : g_theme.dim, left, right);
         char tags[96];
         snprintf(tags, sizeof tags, "%s%s%s%s", p->self ? " (you)" : "", p->host ? "  host" : "",
                  p->read_only ? "  read-only" : "", p->online ? "" : "  away");
-        x = draw_text(r, app->ui_fonts, str_from_cstr(tags), x, base, g_theme.dim, left, right);
+        x = draw_text(r, app->win->ui_fonts, str_from_cstr(tags), x, base, g_theme.dim, left,
+                      right);
         if (c->following == p->replica)
-            draw_text(r, app->ui_fonts, S("  following"), x, base, g_theme.accent, left, right);
+            draw_text(r, app->win->ui_fonts, S("  following"), x, base, g_theme.accent, left,
+                      right);
         const Participant *leader = p->following ? participant(c, p->following) : NULL;
         if (leader)
             snprintf(line, sizeof line, "follows %s", leader->name);
         else
             snprintf(line, sizeof line, "%s", p->path[0] ? p->path : "no shared file");
-        draw_text(r, app->ui_fonts, str_from_cstr(line), left + side + px(app, 8), base + lh,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(line), left + side + px(app, 8), base + lh,
                   g_theme.dim, left, right);
     }
     scrollbar_draw(app, c, c->list, c->scroll, max, 0, 0);
@@ -1124,7 +1124,7 @@ void collab_panel_context(App *app, const Event *ev) {
     usize n = 0;
     if (row_at(app, ev->x, ev->y, &replica)) {
         c->selected = replica;
-        app->focus = FOCUS_COLLAB;
+        app->win->focus = FOCUS_COLLAB;
         const Participant *p = participant(c, replica);
         if (p && !p->self) {
             rows[n++] = (MenuRowDef){c->following == replica ? "Stop Following" : "Follow",

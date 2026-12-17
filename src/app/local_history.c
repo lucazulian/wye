@@ -382,7 +382,7 @@ static void show_history(App *app) {
         app_set_status(app, "no local history of %s yet", h->rel);
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < h->count; i++) {
         const LhistEntry *e = &h->entries[i];
         PickItem item = {.ref = i};
@@ -397,7 +397,7 @@ static void show_history(App *app) {
             snprintf(item.label, sizeof item.label, "Label: %.*s", STR_ARG(e->label));
             snprintf(item.detail, sizeof item.detail, "%s", stamp);
         }
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     char title[160];
     snprintf(title, sizeof title, "Local history of %.120s", h->rel);
@@ -446,14 +446,14 @@ static void show_deleted(App *app) {
         app_set_status(app, "the local history has no file that is not in the project");
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (u32 i = 0; i < h->deleted_count; i++) {
         PickItem item = {.ref = i};
         char stamp[32];
         when(h->deleted[i].time_ms, stamp, sizeof stamp);
         snprintf(item.label, sizeof item.label, "%.*s", STR_ARG(h->deleted[i].rel));
         snprintf(item.detail, sizeof item.detail, "last kept %s", stamp);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     picker_open_list(app, "Restore a deleted file...", deleted_chosen);
 }

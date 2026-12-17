@@ -36,44 +36,45 @@ static bool same_str(Str a, const char *b) {
 // Three sizes for the cards: the title, the body and the small text, resized with the zoom to
 // whole pixels. They share the atlas of the text's set, as the keystrokes overlay's does.
 enum { FONT_CARD_TITLE, FONT_CARD_BODY, FONT_CARD_SMALL, CARD_FONTS };
-static FontSet *g_fonts[CARD_FONTS];
-static f32 g_font_px[CARD_FONTS];
-static FontSet *g_fonts_parent;
+typedef struct CardFonts {
+    FontSet *fonts[CARD_FONTS];
+    f32 px[CARD_FONTS];
+} CardFonts;
 static const f32 k_font_pt[CARD_FONTS] = {13, 11, 10};
 
-void containers_fonts_shutdown(void) {
-    for (u32 i = 0; i < CARD_FONTS; i++) {
-        fontset_free(g_fonts[i]);
-        g_fonts[i] = NULL;
-        g_font_px[i] = 0;
-    }
-    g_fonts_parent = NULL;
+static void card_fonts_free(void *block) {
+    CardFonts *c = block;
+    for (u32 i = 0; i < CARD_FONTS; i++) fontset_free(c->fonts[i]);
+}
+
+static CardFonts *card_fonts(App *app) {
+    return app_font_part(app, FONT_PART_CONTAINERS, sizeof(CardFonts), card_fonts_free);
 }
 
 static FontSet *card_font(App *app, u32 which, f32 zoom) {
-    if (g_fonts_parent != app->fonts) containers_fonts_shutdown();
-    f32 size = MAX(4, roundf(k_font_pt[which] * zoom * app->scale));
-    if (!g_fonts[which]) {
+    CardFonts *c = card_fonts(app);
+    f32 size = MAX(4, roundf(k_font_pt[which] * zoom * app->win->scale));
+    if (!c->fonts[which]) {
         char own[1024];
         const char *paths[40];
         u32 n = 0;
         if (app_ui_font_path(app, own, sizeof own)) paths[n++] = own;
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
-        g_fonts[which] = fontset_new_shared(app->fonts, paths, n, size);
-        g_font_px[which] = size;
-        g_fonts_parent = app->fonts;
-        if (!g_fonts[which]) return app->ui_fonts;
-        fontset_begin_frame(g_fonts[which]);
-    } else if (g_font_px[which] != size) {
-        fontset_set_size(g_fonts[which], size);
-        g_font_px[which] = size;
+        c->fonts[which] = fontset_new_shared(app->win->fonts, paths, n, size);
+        c->px[which] = size;
+        if (!c->fonts[which]) return app->win->ui_fonts;
+        fontset_begin_frame(c->fonts[which]);
+    } else if (c->px[which] != size) {
+        fontset_set_size(c->fonts[which], size);
+        c->px[which] = size;
     }
-    return g_fonts[which];
+    return c->fonts[which];
 }
 
-static void begin_fonts(void) {
+static void begin_fonts(App *app) {
+    CardFonts *c = card_fonts(app);
     for (u32 i = 0; i < CARD_FONTS; i++)
-        if (g_fonts[i]) fontset_begin_frame(g_fonts[i]);
+        if (c->fonts[i]) fontset_begin_frame(c->fonts[i]);
 }
 
 // --- state --------------------------------------------------------------------------------------
@@ -135,7 +136,7 @@ static DockerMachine *machine_of(Containers *c) {
 }
 
 static void wake_window(void *user) {
-    window_wake(user);
+    platform_wake();
 }
 
 static void start_engine(App *app, Containers *c) {
@@ -152,7 +153,7 @@ static void start_engine(App *app, Containers *c) {
     if (!c->endpoint_found) return;
     DockerEngineOptions o = {
         .socket = c->endpoint.path, .stats = s->stats, .stats_interval_ms = s->stats_interval_ms};
-    c->engine = docker_engine_new(&o, wake_window, app->window);
+    c->engine = docker_engine_new(&o, wake_window, app->win->window);
 }
 
 // --- the graph ----------------------------------------------------------------------------------
@@ -465,7 +466,7 @@ static void rebuild(App *app, Containers *c) {
 // --- the view -----------------------------------------------------------------------------------
 
 static f32 zoom_px(App *app, Tab *t) {
-    return t->zoom * app->scale;
+    return t->zoom * app->win->scale;
 }
 
 static f32 to_sx(App *app, Containers *c, Tab *t, f32 wx) {
@@ -489,7 +490,7 @@ static RectF to_screen(App *app, Containers *c, Tab *t, LayoutRect r) {
 static void fit_rect(App *app, Containers *c, Tab *t, LayoutRect r) {
     if (c->area.w <= 0 || c->area.h <= 0 || r.w <= 0 || r.h <= 0) return;
     f32 margin = 48;
-    f32 z = MIN(c->area.w / (r.w + 2 * margin), c->area.h / (r.h + 2 * margin)) / app->scale;
+    f32 z = MIN(c->area.w / (r.w + 2 * margin), c->area.h / (r.h + 2 * margin)) / app->win->scale;
     t->zoom = CLAMP(z, MIN_ZOOM, 1.25f);
     f32 zp = zoom_px(app, t);
     t->pan_x = c->area.w * 0.5f - (r.x + r.w * 0.5f) * zp;
@@ -545,7 +546,7 @@ static void show_tab(App *app) {
         u32 index = 0;
         Pane *stack[64];
         u32 top = 0;
-        stack[top++] = app->root_pane;
+        stack[top++] = app->win->root_pane;
         while (top && !found) {
             Pane *p = stack[--top];
             if (p->split) {
@@ -563,7 +564,7 @@ static void show_tab(App *app) {
         }
         if (found) {
             app_activate(app, found, index);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
             return;
         }
     }
@@ -621,9 +622,8 @@ void containers_tick(App *app) {
         }
     }
     DockerMachine *m = machine_of(c);
-    static bool shown_stopped = true;
-    if (shown_stopped != app->settings.containers.show_stopped) {
-        shown_stopped = app->settings.containers.show_stopped;
+    if (c->hides_stopped == app->settings.containers.show_stopped) {
+        c->hides_stopped = !app->settings.containers.show_stopped;
         c->rebuild = true;
     }
     if (m && (c->rebuild || m->generation != c->built_generation) && c->tab) {
@@ -683,7 +683,7 @@ static bool visible(const Containers *c, RectF r) {
 static void text_centered(App *app, FontSet *fs, Str text, RectF box, Color color) {
     FontMetrics m = fontset_metrics(fs);
     f32 w = text_width(fs, text);
-    draw_text(app->renderer, fs, text, roundf(box.x + (box.w - w) * 0.5f),
+    draw_text(app->win->renderer, fs, text, roundf(box.x + (box.w - w) * 0.5f),
               roundf(box.y + (box.h - m.line_height) * 0.5f) + m.baseline, color, box.x,
               box.x + box.w);
 }
@@ -699,7 +699,7 @@ static void format_bytes(char *out, usize cap, u64 bytes) {
 static void draw_dots(App *app, Containers *c, Tab *t) {
     if (t->zoom < 0.5f) return;
     f32 step = DOT_SPACING * zoom_px(app, t);
-    f32 dot = MAX(1, roundf(2 * app->scale * MIN(t->zoom, 1.0f)));
+    f32 dot = MAX(1, roundf(2 * app->win->scale * MIN(t->zoom, 1.0f)));
     f32 x0 = c->area.x + fmodf(t->pan_x, step), y0 = c->area.y + fmodf(t->pan_y, step);
     if (x0 > c->area.x) x0 -= step;
     if (y0 > c->area.y) y0 -= step;
@@ -707,13 +707,13 @@ static void draw_dots(App *app, Containers *c, Tab *t) {
     if ((u64)cols * rows > 12000) return; // too dense to see anyway
     for (u32 j = 0; j < rows; j++)
         for (u32 i = 0; i < cols; i++)
-            gfx_rect(app->renderer,
+            gfx_rect(app->win->renderer,
                      (RectF){roundf(x0 + (f32)i * step), roundf(y0 + (f32)j * step), dot, dot},
                      g_theme.graph_dot);
 }
 
 static void draw_links(App *app, Containers *c, Tab *t) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 z = zoom_px(app, t);
     f32 thick = MAX(1, roundf(1.5f * z));
     bool labels = t->zoom >= TITLE_ZOOM;
@@ -747,7 +747,7 @@ static void draw_links(App *app, Containers *c, Tab *t) {
             if (!visible(c, seg)) continue;
             gfx_rect(r, seg, color);
         }
-        if (!labels || !l->label[0] || best < 24 * app->scale || !small) continue;
+        if (!labels || !l->label[0] || best < 24 * app->win->scale || !small) continue;
         Str text = str_from_cstr(l->label);
         FontMetrics m = fontset_metrics(small);
         f32 w = ceilf(text_width(small, text)) + roundf(10 * z), h = m.line_height + roundf(4 * z);
@@ -762,7 +762,7 @@ static void draw_links(App *app, Containers *c, Tab *t) {
 }
 
 static void draw_meter(App *app, RectF bar, f32 fraction, Color color) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     gfx_rect_styled(r, bar, color_alpha(color, 0.15f), bar.h * 0.5f, 0, color);
     if (fraction > 0) {
         RectF fill = bar;
@@ -772,7 +772,7 @@ static void draw_meter(App *app, RectF bar, f32 fraction, Color color) {
 }
 
 static void draw_card(App *app, Containers *c, Tab *t, const CCard *k, RectF s) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     const DockerEntry *e = k->entry;
     f32 z = zoom_px(app, t);
     Color sc = state_color(e);
@@ -904,7 +904,7 @@ static void draw_card(App *app, Containers *c, Tab *t, const CCard *k, RectF s) 
 }
 
 static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 z = zoom_px(app, t);
     const DockerProject *p = &c->topo.projects[b->project];
     bool chosen = c->ctx_box && same_str(p->name, c->ctx_project);
@@ -912,7 +912,8 @@ static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
                     MAX(1, roundf((chosen ? 2.5f : 1) * z)),
                     color_alpha(b->tint, chosen ? 0.9f : 0.4f));
     // The title stays readable at every zoom: below the card fonts' sizes it uses the interface's.
-    FontSet *fs = t->zoom >= TITLE_ZOOM ? card_font(app, FONT_CARD_BODY, t->zoom) : app->ui_fonts;
+    FontSet *fs =
+        t->zoom >= TITLE_ZOOM ? card_font(app, FONT_CARD_BODY, t->zoom) : app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     f32 pad = MAX(4, 14 * z);
     f32 base = s.y + MAX(4, roundf((LAYOUT_TITLE * z - m.line_height) * 0.5f + 4 * z)) + m.baseline;
@@ -926,14 +927,14 @@ static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
     f32 right = s.x + s.w - pad;
     f32 isz = roundf(m.line_height * 0.8f);
     draw_text(r, fs, cs, right - cw, base, color_alpha(b->tint, 0.9f), s.x, s.x + s.w);
-    ui_icon_draw_px(app, UI_CONTAINER, right - cw - isz - roundf(4 * app->scale),
+    ui_icon_draw_px(app, UI_CONTAINER, right - cw - isz - roundf(4 * app->win->scale),
                     base - m.baseline + (m.line_height - isz) * 0.5f, isz,
                     color_alpha(b->tint, 0.9f));
-    right -= cw + isz + roundf(10 * app->scale);
+    right -= cw + isz + roundf(10 * app->win->scale);
     Str title = p->title;
     f32 x = draw_text_styled(r, fs, title, s.x + pad, base, b->tint, s.x, right, FONT_BOLD);
     if (p->file.len && t->zoom >= TITLE_ZOOM)
-        draw_text(r, fs, p->file, x + roundf(10 * app->scale), base, g_theme.dim, s.x, right);
+        draw_text(r, fs, p->file, x + roundf(10 * app->win->scale), base, g_theme.dim, s.x, right);
     scratch_end(scratch);
 }
 
@@ -956,8 +957,8 @@ static void draw_controls(App *app, Containers *c) {
 }
 
 static void draw_legend(App *app, Containers *c) {
-    Renderer *r = app->renderer;
-    FontSet *fs = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     static const struct {
         DockerKind kind;
@@ -997,7 +998,7 @@ static void draw_legend(App *app, Containers *c) {
 }
 
 static void draw_minimap(App *app, Containers *c, Tab *t) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 w = px(app, MINIMAP_W), h = px(app, MINIMAP_H), m = px(app, 12);
     c->minimap = (RectF){c->area.x + c->area.w - w - m, c->area.y + c->area.h - h - m, w, h};
     if (c->area.w < 3 * w || c->area.h < 2 * h) {
@@ -1036,8 +1037,8 @@ static void draw_minimap(App *app, Containers *c, Tab *t) {
 }
 
 static void draw_top(App *app, Containers *c) {
-    Renderer *r = app->renderer;
-    FontSet *fs = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     f32 h = m.line_height + px(app, 10), pad = px(app, UI_PANEL_PAD);
     f32 right = c->area.x + c->area.w - px(app, 12), top = c->area.y + px(app, 12);
@@ -1082,7 +1083,7 @@ static void draw_top(App *app, Containers *c) {
 }
 
 static void draw_message(App *app, Containers *c, const char *const *lines, u32 count) {
-    FontSet *fs = app->ui_fonts;
+    FontSet *fs = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
     f32 y = c->area.y + c->area.h * 0.38f;
     for (u32 i = 0; i < count; i++) {
@@ -1134,8 +1135,8 @@ static bool draw_empty(App *app, Containers *c) {
 
 static void graph_draw(App *app, Tab *t, RectF area) {
     Containers *c = containers_of(app);
-    Renderer *r = app->renderer;
-    begin_fonts();
+    Renderer *r = app->win->renderer;
+    begin_fonts(app);
     bool resized = area.w != c->area.w || area.h != c->area.h;
     c->area = area;
     gfx_rect(r, area, g_theme.graph_background);
@@ -1242,11 +1243,11 @@ void containers_mouse_down(App *app, Tab *t, const Event *ev) {
         } else if (ev->clicks == 1) {
             // A click shows the detail of what it selected, and the graph
             // keeps the keyboard.
-            Pane *pane = app->active_pane;
+            Pane *pane = app->win->active_pane;
             u32 index = pane->active;
             detail_open(app, card->entry, false);
             app_activate(app, pane, index);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         }
         return;
     }
@@ -1275,7 +1276,8 @@ void containers_mouse_drag(App *app, Tab *t, f32 x, f32 y) {
         return;
     }
     if (c->drag_card >= 0 && c->drag_card < (i32)c->cards.len) {
-        if (!c->dragging_card && fabsf(x - c->press_x) + fabsf(y - c->press_y) < 4 * app->scale)
+        if (!c->dragging_card &&
+            fabsf(x - c->press_x) + fabsf(y - c->press_y) < 4 * app->win->scale)
             return;
         c->dragging_card = true;
         CCard *card = &c->cards.items[c->drag_card];
@@ -1328,7 +1330,7 @@ void containers_scroll(App *app, Tab *t, const Event *ev) {
     }
     Containers *c = containers_of(app);
     if (ev->mods & (MOD_SUPER | MOD_CTRL)) {
-        zoom_at(app, c, t, powf(1.01f, -ev->scroll_y / app->scale), ev->x, ev->y);
+        zoom_at(app, c, t, powf(1.01f, -ev->scroll_y / app->win->scale), ev->x, ev->y);
         return;
     }
     // A wheel without Shift moves up and down; with Shift, sideways.
@@ -1344,7 +1346,7 @@ void containers_scroll(App *app, Tab *t, const Event *ev) {
 bool containers_type(App *app, Str text) {
     Tab *t = app_active_tab(app);
     Containers *c = app->containers;
-    if (!c || !t || t->kind != TAB_CONTAINERS || app->focus != FOCUS_EDITOR) return false;
+    if (!c || !t || t->kind != TAB_CONTAINERS || app->win->focus != FOCUS_EDITOR) return false;
     if (!c->filter[0] && text.len == 1) {
         // While nothing is typed, these are the zoom keys.
         if (text.ptr[0] == '+' || text.ptr[0] == '=')
@@ -1501,27 +1503,24 @@ static Str compose_command(App *app, Arena *arena, const DockerProject *p, const
     return cmd;
 }
 
-typedef struct PendingCompose {
-    char project[128];
-    char verb[96];
-    char service[128];
-    char dir[1024];
-} PendingCompose;
-static PendingCompose g_pending;
 
 static void run_compose_now(App *app) {
     Containers *c = app->containers;
     const DockerProject *p = NULL;
     for (u32 i = 0; c && i < c->topo.project_count; i++)
-        if (same_str(c->topo.projects[i].name, g_pending.project)) p = &c->topo.projects[i];
+        if (same_str(c->topo.projects[i].name, app->win->asked.compose.project))
+            p = &c->topo.projects[i];
     if (!p) return;
     ArenaMark scratch = scratch_begin(NULL);
-    Str cmd =
-        compose_command(app, scratch.arena, p, g_pending.verb, str_from_cstr(g_pending.service));
+    Str cmd = compose_command(app, scratch.arena, p, app->win->asked.compose.verb,
+                              str_from_cstr(app->win->asked.compose.service));
     if (cmd.len) {
-        const char *cwd = os_file_info(g_pending.dir).is_dir ? g_pending.dir : app->root;
+        const char *cwd = os_file_info(app->win->asked.compose.dir).is_dir
+                              ? app->win->asked.compose.dir
+                              : app->root;
         char label[256];
-        snprintf(label, sizeof label, "compose %s %s", g_pending.project, g_pending.verb);
+        snprintf(label, sizeof label, "compose %s %s", app->win->asked.compose.project,
+                 app->win->asked.compose.verb);
         terminal_run(app, label, cmd, cwd, containers_docker_env(app, scratch.arena));
     }
     scratch_end(scratch);
@@ -1530,7 +1529,7 @@ static void run_compose_now(App *app) {
 static void trust_then_compose(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
-    config_trust(str_from_cstr(g_pending.dir));
+    config_trust(str_from_cstr(app->win->asked.compose.dir));
     run_compose_now(app);
 }
 
@@ -1560,10 +1559,13 @@ static void compose(App *app, const DockerProject *p, const char *verb, Str serv
         return;
     }
     scratch_end(scratch);
-    snprintf(g_pending.project, sizeof g_pending.project, "%.*s", STR_ARG(p->name));
-    snprintf(g_pending.verb, sizeof g_pending.verb, "%s", verb);
-    snprintf(g_pending.service, sizeof g_pending.service, "%.*s", STR_ARG(service));
-    snprintf(g_pending.dir, sizeof g_pending.dir, "%.*s", STR_ARG(p->working_dir));
+    snprintf(app->win->asked.compose.project, sizeof app->win->asked.compose.project, "%.*s",
+             STR_ARG(p->name));
+    snprintf(app->win->asked.compose.verb, sizeof app->win->asked.compose.verb, "%s", verb);
+    snprintf(app->win->asked.compose.service, sizeof app->win->asked.compose.service, "%.*s",
+             STR_ARG(service));
+    snprintf(app->win->asked.compose.dir, sizeof app->win->asked.compose.dir, "%.*s",
+             STR_ARG(p->working_dir));
     if (ask) {
         // Down: what goes is named, and volumes and images stay.
         static char title[160];
@@ -1574,10 +1576,10 @@ static void compose(App *app, const DockerProject *p, const char *verb, Str serv
         return;
     }
     // A Compose file builds and runs what it says: its folder must be trusted.
-    if (!config_is_trusted(str_from_cstr(g_pending.dir))) {
+    if (!config_is_trusted(str_from_cstr(app->win->asked.compose.dir))) {
         static char title[160];
         snprintf(title, sizeof title, "Run Compose in %.120s? Trust the folder first.",
-                 g_pending.dir);
+                 app->win->asked.compose.dir);
         static const char *const choices[] = {"Trust and Run", "Cancel"};
         app_ask(app, title, choices, 2, trust_then_compose);
         return;
@@ -1588,10 +1590,10 @@ static void compose(App *app, const DockerProject *p, const char *verb, Str serv
 static void down_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
-    if (!config_is_trusted(str_from_cstr(g_pending.dir))) {
+    if (!config_is_trusted(str_from_cstr(app->win->asked.compose.dir))) {
         static char title[160];
         snprintf(title, sizeof title, "Run Compose in %.120s? Trust the folder first.",
-                 g_pending.dir);
+                 app->win->asked.compose.dir);
         static const char *const choices[] = {"Trust and Run", "Cancel"};
         app_ask(app, title, choices, 2, trust_then_compose);
         return;
@@ -1601,13 +1603,12 @@ static void down_answer(App *app, const PickItem *item, Str text) {
 
 // --- actions -------------------------------------------------------------------------------------
 
-static char g_remove_id[80];
 
 static void remove_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     Containers *c = app->containers;
     if (item->ref != 0 || !c || !c->engine) return;
-    docker_engine_action(c->engine, DOCKER_ACT_REMOVE, str_from_cstr(g_remove_id));
+    docker_engine_action(c->engine, DOCKER_ACT_REMOVE, str_from_cstr(app->win->asked.container));
 }
 
 static void choose_projects(App *app);
@@ -1645,10 +1646,10 @@ static void projects_answer(App *app, const PickItem *item, Str text) {
 static void choose_projects(App *app) {
     Containers *c = app->containers;
     if (!c || !c->tab) return;
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     PickItem all = {.ref = UINT32_MAX};
     snprintf(all.label, sizeof all.label, "Show All Projects");
-    array_push(&app->picker.all, all);
+    array_push(&app->win->picker.all, all);
     for (u32 p = 0; p < c->topo.project_count; p++) {
         PickItem it = {.ref = p};
         const DockerProject *proj = &c->topo.projects[p];
@@ -1656,7 +1657,7 @@ static void choose_projects(App *app) {
         snprintf(it.label, sizeof it.label, "%s %.*s", hidden ? "○" : "●", STR_ARG(proj->title));
         snprintf(it.detail, sizeof it.detail, "%u, %s", proj->member_count,
                  hidden ? "hidden" : "shown");
-        array_push(&app->picker.all, it);
+        array_push(&app->win->picker.all, it);
     }
     picker_open_list(app, "Projects shown (choose one to show or hide it)", projects_answer);
 }
@@ -1774,7 +1775,8 @@ static void container_action(App *app, DockerAction a) {
         static char title[160];
         snprintf(title, sizeof title, "Remove the container %.*s? Its volumes stay.",
                  STR_ARG(e->c.name));
-        snprintf(g_remove_id, sizeof g_remove_id, "%.*s", STR_ARG(e->c.id));
+        snprintf(app->win->asked.container, sizeof app->win->asked.container, "%.*s",
+                 STR_ARG(e->c.id));
         static const char *const choices[] = {"Remove", "Cancel"};
         app_ask(app, title, choices, 2, remove_answer);
         return;
@@ -1931,7 +1933,7 @@ void act_containers(App *app, int what, int b) {
             if (!e->c.ports[i].public_port) continue;
             char url[64];
             snprintf(url, sizeof url, "http://localhost:%u", e->c.ports[i].public_port);
-            window_open_url(app->window, url);
+            window_open_url(app->win->window, url);
             return;
         }
         app_set_status(app, "no published port");

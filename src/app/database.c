@@ -28,7 +28,7 @@ typedef struct DbRow {
 } DbRow;
 
 static f32 row_height(const App *app) {
-    return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
+    return fontset_metrics(app->win->ui_fonts).line_height + px(app, g_look.row_padding);
 }
 
 Database *database_of(App *app) {
@@ -96,7 +96,7 @@ static void *secret_thread(void *arg) {
     pthread_mutex_lock(&j->lock);
     j->done = true;
     bool abandoned = j->abandoned;
-    if (!abandoned) window_wake(j->window); // under the lock: the window outlives an abandon
+    if (!abandoned) platform_wake(); // under the lock: the window outlives an abandon
     pthread_mutex_unlock(&j->lock);
     if (abandoned) job_free(j);
     return NULL;
@@ -159,7 +159,7 @@ static bool tunnel_start(App *app, DbSource *s, char *error, usize cap) {
 // --- links -------------------------------------------------------------------------------
 
 static void wake_window(void *user) {
-    window_wake(user);
+    platform_wake();
 }
 
 static bool source_usable(App *app, DbSource *s, char *why, usize cap) {
@@ -190,7 +190,7 @@ static void link_open(App *app, DbSource *s, DbLink *link, char *secret) {
         o.port = s->tunnel_port;
         o.tls_host = s->cfg.host;
     }
-    link->conn = db_open(&o, secret, wake_window, app->window);
+    link->conn = db_open(&o, secret, wake_window, app->win->window);
     link->state = LINK_CONNECTING;
     link->error[0] = 0;
 }
@@ -214,7 +214,7 @@ bool database_link_start(App *app, DbSource *s, DbLink *link) {
     pthread_mutex_init(&j->lock, NULL);
     j->cfg = s->cfg;
     j->tunnel_port = s->tunnel_port;
-    j->window = app->window;
+    j->window = app->win->window;
     // A password the person typed is used as it is; references are read on a thread.
     if (s->typed && !s->tunnel) {
         j->status = SECRET_FOUND;
@@ -280,11 +280,10 @@ bool database_node_pending(DbSource *s, u64 serial) {
 }
 
 // The password picker: every link of the source that waits for it gets it.
-static char g_asking[64];
 
 static void password_answer(App *app, const PickItem *item, Str text) {
     UNUSED(item);
-    DbSource *s = database_source(app, str_from_cstr(g_asking));
+    DbSource *s = database_source(app, str_from_cstr(app->win->asked.source));
     if (!s) return;
     if (s->typed) {
         crypto_wipe(s->typed, s->typed_len);
@@ -314,8 +313,8 @@ static void password_answer(App *app, const PickItem *item, Str text) {
 
 static void ask_password(App *app, DbSource *s, DbLink *link) {
     link->state = LINK_ASKING;
-    if (app->picker.open && app->picker.kind == PICK_SECRET) return; // already asking
-    snprintf(g_asking, sizeof g_asking, "%s", s->cfg.name);
+    if (app->win->picker.open && app->win->picker.kind == PICK_SECRET) return; // already asking
+    snprintf(app->win->asked.source, sizeof app->win->asked.source, "%s", s->cfg.name);
     char title[160];
     snprintf(title, sizeof title,
              "Password of %s@%s for \"%s\" (kept in memory until it is "
@@ -508,7 +507,8 @@ static void session_notice(App *app, DbSource *s, const PgEvent *e) {
 
 void database_link_poll(App *app, DbSource *s, DbLink *link, Console *console) {
     if (link->state == LINK_RESOLVING && link->job) link_resolved(app, s, link);
-    if (link->state == LINK_ASKING && !(app->picker.open && app->picker.kind == PICK_SECRET))
+    if (link->state == LINK_ASKING &&
+        !(app->win->picker.open && app->win->picker.kind == PICK_SECRET))
         link_fail(link, "no password was given");
     if (!link->conn) return;
     PgEvent e;
@@ -677,15 +677,13 @@ static void apply_sources(App *app, const DataSources *list) {
     app->dirty = true;
 }
 
-static const JsonValue *g_user_sources_json; // not kept: re-read from the file each time
-static Str g_user_sources_text;
 
 static void reload(App *app) {
     Database *d = app->db;
     ArenaMark scratch = scratch_begin(NULL);
     DataSources list = {0};
-    if (g_user_sources_text.len) {
-        const JsonValue *v = json_parse(scratch.arena, g_user_sources_text, NULL);
+    if (app->user_sources_text.len) {
+        const JsonValue *v = json_parse(scratch.arena, app->user_sources_text, NULL);
         sources_load(&list, v, false);
     }
     char path[4200];
@@ -710,16 +708,16 @@ static void reload(App *app) {
 
 void database_configure(App *app, const JsonValue *settings) {
     if (!app->db) return;
-    free((void *)g_user_sources_text.ptr);
-    g_user_sources_text = (Str){0};
-    g_user_sources_json = json_get(settings, "data_sources");
-    if (g_user_sources_json) {
+    free((void *)app->user_sources_text.ptr);
+    app->user_sources_text = (Str){0};
+    // Not kept as it is: the settings' arena goes; written again as text.
+    const JsonValue *sources = json_get(settings, "data_sources");
+    if (sources) {
         ByteBuf out = {0};
         JsonWriter w = json_writer(&out);
-        json_write_value(&w, g_user_sources_json);
-        g_user_sources_text = (Str){(const char *)out.items, out.len};
+        json_write_value(&w, sources);
+        app->user_sources_text = (Str){(const char *)out.items, out.len};
     }
-    g_user_sources_json = NULL;
     reload(app);
 }
 
@@ -739,8 +737,8 @@ void database_shutdown(App *app) {
     for (u32 i = 0; i < d->history_len; i++) free(d->history[i].sql);
     free(d->history);
     free(d->rows);
-    free((void *)g_user_sources_text.ptr);
-    g_user_sources_text = (Str){0};
+    free((void *)app->user_sources_text.ptr);
+    app->user_sources_text = (Str){0};
     free(d);
     app->db = NULL;
     // Connection threads end on their own; at exit they are given a moment.
@@ -759,9 +757,8 @@ void database_tick(App *app) {
     Database *d = app->db;
     if (!d) return;
     // The project's file is read again when it changes (and once the folder is trusted).
-    static u64 last_ns;
-    if (app->now_ns - last_ns > 1000000000ull) {
-        last_ns = app->now_ns;
+    if (app->now_ns - d->file_checked_ns > 1000000000ull) {
+        d->file_checked_ns = app->now_ns;
         char path[4200];
         project_file(app, path, sizeof path);
         if (os_file_info(path).mtime_ns != d->project_mtime) reload(app);
@@ -875,7 +872,7 @@ static const char *kind_label(const CatNode *n) {
 }
 
 static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 pad) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     bool prod;
     Color stripe = database_source_color(s, &prod);
     if (stripe.a > 0) gfx_rect(r, (RectF){row.x, row.y, MAX(3, px(app, 3)), row.h}, stripe);
@@ -896,7 +893,7 @@ static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 
                         dc);
     x += dot + px(app, 6);
     f32 right = row.x + row.w - pad;
-    x = draw_text(r, app->ui_fonts, str_from_cstr(s->cfg.name), x, baseline,
+    x = draw_text(r, app->win->ui_fonts, str_from_cstr(s->cfg.name), x, baseline,
                   s->cfg.error[0] ? g_theme.bad : g_theme.text, row.x, right);
     char detail[128] = "";
     const char *state = s->link.state == LINK_RESOLVING    ? "password…"
@@ -912,19 +909,19 @@ static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 
                  s->link.version);
     if (prod) {
         Str tag = S("PROD");
-        f32 w = text_width(app->ui_fonts, tag);
-        draw_text(r, app->ui_fonts, tag, right - w, baseline, g_theme.bad, row.x, right);
+        f32 w = text_width(app->win->ui_fonts, tag);
+        draw_text(r, app->win->ui_fonts, tag, right - w, baseline, g_theme.bad, row.x, right);
         right -= w + px(app, 8);
     }
     if (detail[0]) {
         bool bad = s->cfg.error[0] || s->link.state == LINK_FAILED;
-        draw_text(r, app->ui_fonts, str_from_cstr(detail), x + px(app, 8), baseline,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(detail), x + px(app, 8), baseline,
                   bad ? g_theme.bad : g_theme.dim, row.x, right);
     }
 }
 
 static void draw_node_row(App *app, const CatNode *n, RectF row, f32 baseline, f32 x) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 right = row.x + row.w - px(app, 10);
     if (expandable(n))
         ui_disclosure(app, x, row.y + row.h * 0.5f, px(app, 4), n->expanded, g_theme.dim);
@@ -933,7 +930,8 @@ static void draw_node_row(App *app, const CatNode *n, RectF row, f32 baseline, f
                        : n->kind == CAT_COLUMN                  ? g_theme.text
                        : n->kind == CAT_DATABASE && !n->current ? g_theme.dim
                                                                 : g_theme.text;
-    x = draw_text(r, app->ui_fonts, str_from_cstr(n->name), x, baseline, name_color, row.x, right);
+    x = draw_text(r, app->win->ui_fonts, str_from_cstr(n->name), x, baseline, name_color, row.x,
+                  right);
     char detail[200] = "";
     if (n->error)
         snprintf(detail, sizeof detail, "%s", n->error);
@@ -949,13 +947,13 @@ static void draw_node_row(App *app, const CatNode *n, RectF row, f32 baseline, f
     else if (kind_label(n))
         snprintf(detail, sizeof detail, "%s", kind_label(n));
     if (detail[0])
-        draw_text(r, app->ui_fonts, str_from_cstr(detail), x + px(app, 8), baseline,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(detail), x + px(app, 8), baseline,
                   n->error ? g_theme.bad : g_theme.dim, row.x, right);
 }
 
 // A ring with a notch, for "refresh".
 static void refresh_icon(App *app, RectF box, Color c) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 d = px(app, 11), cx = box.x + (box.w - d) * 0.5f, cy = box.y + (box.h - d) * 0.5f;
     gfx_rect_styled(r, (RectF){cx, cy, d, d}, color_alpha(c, 0), d * 0.5f, MAX(1, px(app, 1.5f)),
                     c);
@@ -966,16 +964,16 @@ static void refresh_icon(App *app, RectF box, Color c) {
 static void plus_icon(App *app, RectF box, Color c) {
     f32 len = roundf(px(app, 10)), thick = MAX(1, roundf(px(app, 1.5f)));
     f32 cx = roundf(box.x + box.w * 0.5f), cy = roundf(box.y + box.h * 0.5f);
-    gfx_rect(app->renderer, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
-    gfx_rect(app->renderer, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
+    gfx_rect(app->win->renderer, (RectF){cx - len * 0.5f, cy - thick * 0.5f, len, thick}, c);
+    gfx_rect(app->win->renderer, (RectF){cx - thick * 0.5f, cy - len * 0.5f, thick, len}, c);
 }
 
 void database_panel_draw(App *app, RectF area) {
     Database *d = app->db;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 pad = px(app, UI_PANEL_PAD), rh = row_height(app);
-    bool focused = app->focus == FOCUS_DATABASE;
+    bool focused = app->win->focus == FOCUS_DATABASE;
     // The filter, and the buttons + and refresh.
     f32 bw = px(app, 26);
     d->toolbar = (RectF){area.x, area.y, area.w, rh};
@@ -995,11 +993,11 @@ void database_panel_draw(App *app, RectF area) {
     }
     f32 baseline = area.y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
     if (d->filter[0])
-        draw_text(r, app->ui_fonts, str_from_cstr(d->filter), area.x + pad, baseline, g_theme.text,
-                  area.x, d->add_button.x);
+        draw_text(r, app->win->ui_fonts, str_from_cstr(d->filter), area.x + pad, baseline,
+                  g_theme.text, area.x, d->add_button.x);
     else
-        draw_text(r, app->ui_fonts, focused ? S("Type to filter") : S("Data sources"), area.x + pad,
-                  baseline, g_theme.dim, area.x, d->add_button.x);
+        draw_text(r, app->win->ui_fonts, focused ? S("Type to filter") : S("Data sources"),
+                  area.x + pad, baseline, g_theme.dim, area.x, d->add_button.x);
     gfx_rect(r, (RectF){area.x, area.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     RectF list = {area.x, area.y + rh, area.w, MAX(area.h - rh, 0)};
     d->list = list;
@@ -1008,7 +1006,7 @@ void database_panel_draw(App *app, RectF area) {
     if (!d->row_count) {
         const char *why =
             d->sources.len ? "Nothing matches." : "No data sources. + adds one to the settings.";
-        draw_text(r, app->ui_fonts, str_from_cstr(why), list.x + pad,
+        draw_text(r, app->win->ui_fonts, str_from_cstr(why), list.x + pad,
                   list.y + px(app, 4) + m.baseline, g_theme.dim, list.x, list.x + list.w);
         return;
     }
@@ -1109,7 +1107,7 @@ static void activate(App *app, const DbRow *row) {
 
 void database_panel_click(App *app, const Event *ev) {
     Database *d = app->db;
-    app->focus = FOCUS_DATABASE;
+    app->win->focus = FOCUS_DATABASE;
     app->dirty = true;
     if (rect_contains(d->add_button, ev->x, ev->y)) {
         act_database(app, DB_ADD_SOURCE, 0);
@@ -1146,7 +1144,7 @@ void database_panel_scroll(App *app, f64 dy) {
 
 void database_panel_context(App *app, const Event *ev) {
     Database *d = app->db;
-    app->focus = FOCUS_DATABASE;
+    app->win->focus = FOCUS_DATABASE;
     if (rect_contains(d->list, ev->x, ev->y) && d->row_h > 0) {
         panel_rows(app);
         u32 i = (u32)(((f64)(ev->y - d->list.y) + d->scroll) / d->row_h);
@@ -1244,15 +1242,15 @@ void database_output(App *app, const char *fmt, ...) {
     va_end(ap);
     if (!d->output) {
         d->output = app_add_virtual(app, doc_new(1), "Output");
-        Pane *pane = app->active_pane;
-        u32 active = pane->active, dock_active = app->dock->active;
-        bool dock_had_tabs = app->dock->tabs.len > 0;
-        Focus focus = app->focus;
+        Pane *pane = app->win->active_pane;
+        u32 active = pane->active, dock_active = app->win->dock->active;
+        bool dock_had_tabs = app->win->dock->tabs.len > 0;
+        Focus focus = app->win->focus;
         app_dock_tab(app, d->output);
         // A result already in the dock stays in front: the Output tab waits to be chosen.
-        if (dock_had_tabs) app->dock->active = dock_active;
+        if (dock_had_tabs) app->win->dock->active = dock_active;
         app_activate(app, pane, active);
-        app->focus = focus;
+        app->win->focus = focus;
     }
     // The time, then the line.
     char stamp[16];
@@ -1265,8 +1263,8 @@ void database_output(App *app, const char *fmt, ...) {
     Str add = str_fmt(scratch.arena, "%s  %s\n", stamp, line);
     buf_edit(b, buf_len(b), buf_len(b), add);
     // Its views follow the end.
-    for (usize i = 0; i < app->dock->tabs.len; i++) {
-        Tab *t = app->dock->tabs.items[i];
+    for (usize i = 0; i < app->win->dock->tabs.len; i++) {
+        Tab *t = app->win->dock->tabs.items[i];
         if (t->od == d->output) editor_set_cursor(t->ed, buf_len(b));
     }
     scratch_end(scratch);
@@ -1388,9 +1386,10 @@ void act_database(App *app, int what, int b) {
     }
     if (what == DB_OUTPUT) {
         if (!d->output) database_output(app, "Output of the statements run from consoles");
-        for (usize i = 0; i < app->dock->tabs.len; i++)
-            if (app->dock->tabs.items[i]->od == d->output) app_activate(app, app->dock, (u32)i);
-        app->dock_visible = true;
+        for (usize i = 0; i < app->win->dock->tabs.len; i++)
+            if (app->win->dock->tabs.items[i]->od == d->output)
+                app_activate(app, app->win->dock, (u32)i);
+        app->win->dock_visible = true;
         return;
     }
     panel_rows(app);
@@ -1435,7 +1434,7 @@ void act_database(App *app, int what, int b) {
         if (d->filter[0])
             d->filter[0] = 0;
         else
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         break;
     case DB_CONNECT:
         if (!s) break;
@@ -1565,8 +1564,8 @@ Str database_state_text(App *app, Arena *arena) {
         array_append(&out, g.ptr, g.len);
     }
     // The grids in the dock, too: results land there.
-    for (usize i = 0; i < app->dock->tabs.len; i++) {
-        Tab *dt = app->dock->tabs.items[i];
+    for (usize i = 0; i < app->win->dock->tabs.len; i++) {
+        Tab *dt = app->win->dock->tabs.items[i];
         if (dt == t || dt->kind != TAB_GRID) continue;
         Str g = grid_state_text(app, dt, scratch.arena);
         array_append(&out, g.ptr, g.len);

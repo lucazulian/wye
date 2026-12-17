@@ -799,30 +799,28 @@ static void ago(i64 t, char *out, usize cap) {
 }
 
 static void blame_tick(App *app) {
-    static Tab *last;
-    static u32 last_row;
-    static usize last_edits;
-    static u64 since;
     Tab *t = app_text_tab(app);
-    if ((last && last != t) || app->git.blame_anew) since = 0;
+    if ((app->git.blame_tab && app->git.blame_tab != t) || app->git.blame_anew)
+        app->git.blame_since = 0;
     app->git.blame_anew = false;
     if (!t || t->od->multi || !t->od->git || !app->settings.inline_blame) {
         if (t) t->view.note[0] = 0;
-        last = t;
+        app->git.blame_tab = t;
         return;
     }
     GitDoc *d = t->od->git;
     u32 row = rope_offset_to_point(buf_text(t->od->doc->buf), sel_head(editor_primary(t->ed))).row;
     usize edits = buf_text_edit_count(t->od->doc->buf);
-    if (t != last || row != last_row || edits != last_edits || !since) {
-        last_edits = edits;
-        last = t;
-        last_row = row;
-        since = app->now_ns;
+    if (t != app->git.blame_tab || row != app->git.blame_row || edits != app->git.blame_edits ||
+        !app->git.blame_since) {
+        app->git.blame_edits = edits;
+        app->git.blame_tab = t;
+        app->git.blame_row = row;
+        app->git.blame_since = app->now_ns;
         t->view.note[0] = 0;
     }
-    if (app->now_ns - since < BLAME_REST_NS || !d->loaded || !d->in_head || t->view.note[0] ||
-        d->edits != edits)
+    if (app->now_ns - app->git.blame_since < BLAME_REST_NS || !d->loaded || !d->in_head ||
+        t->view.note[0] || d->edits != edits)
         return;
     if (!d->blame_loaded) {
         load_blame(app, t->od);
@@ -910,7 +908,7 @@ static void need_message(App *app) {
     if (g->message) return;
     g->message_buf = buf_new(1, S(""));
     g->message = editor_new(g->message_buf);
-    eview_init(&g->message_view, g->message);
+    eview_init(app, &g->message_view, g->message);
     g->message_view.plain = g->message_view.wrap = true;
 }
 
@@ -1012,8 +1010,7 @@ typedef struct MessageJob {
 } MessageJob;
 
 static void wake(void *user) {
-    App *app = user;
-    window_wake(app->window);
+    platform_wake();
 }
 
 static void message_posted(void *arg) {
@@ -1115,7 +1112,7 @@ static void message_answer(App *app) {
             // Over what was there, as one edit: undo brings it back.
             editor_select_all(g->message);
             editor_insert(g->message, message);
-            if (app_side_shown(app, SIDE_GIT)) app->focus = FOCUS_COMMIT;
+            if (app_side_shown(app, SIDE_GIT)) app->win->focus = FOCUS_COMMIT;
             app_set_status(app, "message written by the model: read it before committing");
         }
         array_free(&out);
@@ -1166,13 +1163,13 @@ bool git_query(App *app, Str name, Str arg, Arena *arena, Str *out) {
 
 void git_panel_draw(App *app, RectF area) {
     Git *g = &app->git;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 pad = px(app, UI_PANEL_PAD), rh = m.line_height + px(app, 4);
     need_message(app);
     if (!g->repo) {
-        draw_text(r, app->ui_fonts, g->checked ? S("not a git repository") : S("..."), area.x + pad,
-                  area.y + m.baseline, g_theme.dim, area.x, area.x + area.w);
+        draw_text(r, app->win->ui_fonts, g->checked ? S("not a git repository") : S("..."),
+                  area.x + pad, area.y + m.baseline, g_theme.dim, area.x, area.x + area.w);
         return;
     }
     // The message and its button at the bottom, the files above.
@@ -1182,7 +1179,7 @@ void git_panel_draw(App *app, RectF area) {
     g->list = (RectF){area.x, area.y, area.w, g->box.y - area.y - px(app, 6)};
     g->row_h = rh;
     f64 max = MAX((f64)g->status.count * rh - g->list.h, 0);
-    if (app->focus == FOCUS_GIT) {
+    if (app->win->focus == FOCUS_GIT) {
         f64 y = (f64)g->selected * rh;
         if (y < g->scroll) g->scroll = y;
         if (y + rh > g->scroll + g->list.h) g->scroll = y + rh - g->list.h;
@@ -1195,7 +1192,7 @@ void git_panel_draw(App *app, RectF area) {
         staged += is_staged(f);
         f32 y = g->list.y + (f32)i * rh - (f32)floor(g->scroll);
         if (y + rh < g->list.y || y > g->list.y + g->list.h) continue;
-        if (i == g->selected && app->focus == FOCUS_GIT)
+        if (i == g->selected && app->win->focus == FOCUS_GIT)
             gfx_rect(r, (RectF){area.x, y, area.w, rh}, g_theme.selection);
         f32 side = px(app, UI_CHECKBOX_SIDE), bx = area.x + pad,
             by = y + roundf((rh - side) * 0.5f);
@@ -1206,46 +1203,48 @@ void git_panel_draw(App *app, RectF area) {
                   : what == 'M' ? g_theme.git_modified
                                 : g_theme.git_added;
         f32 x = bx + side + px(app, 8), base = y + px(app, 2) + m.baseline;
-        draw_text(r, app->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
+        draw_text(r, app->win->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
         // A column as wide as the widest of the letters, whatever the font.
-        x += ceilf(text_width(app->ui_fonts, S("M"))) + px(app, UI_GAP);
+        x += ceilf(text_width(app->win->ui_fonts, S("M"))) + px(app, UI_GAP);
         // The name first: the folders are the less interesting part.
         usize slash = f.path.len;
         while (slash > 0 && f.path.ptr[slash - 1] != '/') slash--;
-        x = draw_text(r, app->ui_fonts, str_sub(f.path, slash, f.path.len), x, base, g_theme.text,
-                      area.x, area.x + area.w - pad);
-        draw_text(r, app->ui_fonts, str_sub(f.path, 0, slash), x + m.space_width, base, g_theme.dim,
-                  area.x, area.x + area.w - pad);
+        x = draw_text(r, app->win->ui_fonts, str_sub(f.path, slash, f.path.len), x, base,
+                      g_theme.text, area.x, area.x + area.w - pad);
+        draw_text(r, app->win->ui_fonts, str_sub(f.path, 0, slash), x + m.space_width, base,
+                  g_theme.dim, area.x, area.x + area.w - pad);
     }
     scrollbar_draw(app, g, g->list, g->scroll, max, 0, 0);
     gfx_clip(r, NULL);
     if (!g->status.count)
-        draw_text(r, app->ui_fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
+        draw_text(r, app->win->ui_fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
                   g_theme.dim, area.x, area.x + area.w);
-    bool typing = app->focus == FOCUS_COMMIT;
+    bool typing = app->win->focus == FOCUS_COMMIT;
     gfx_rect_styled(r, g->box, g_theme.background, px(app, UI_RADIUS), ui_hair(app),
                     typing ? g_theme.cursor : g_theme.panel_border);
     RectF inner = {g->box.x + px(app, 2), g->box.y + px(app, 4), g->box.w - px(app, 4),
                    g->box.h - px(app, 8)};
-    eview_update(&g->message_view, 1, m, inner, app->scale, app->now_ns);
+    eview_update(&g->message_view, 1, m, inner, app->win->scale, app->now_ns);
     g->message_view.focused = typing;
-    eview_draw(&g->message_view, r, app->fonts, app->scale, app->now_ns);
+    eview_draw(&g->message_view, r, app->win->fonts, app->win->scale, app->now_ns);
     bool writing = g->message_asking || g->message_call;
     if (!buf_len(g->message_buf))
-        draw_text(
-            r, app->ui_fonts, writing ? S("Writing the message\xe2\x80\xa6") : S("Commit message"),
-            inner.x + px(app, 10), inner.y + m.baseline, g_theme.dim, inner.x, inner.x + inner.w);
+        draw_text(r, app->win->ui_fonts,
+                  writing ? S("Writing the message\xe2\x80\xa6") : S("Commit message"),
+                  inner.x + px(app, 10), inner.y + m.baseline, g_theme.dim, inner.x,
+                  inner.x + inner.w);
     // In the box's corner, with the setting on: the message asked of the model.
     g->generate = (RectF){0};
     if (app->settings.git.commit_message_ai && !writing) {
         Str ask = S("Write Message");
-        f32 aw = text_width(app->ui_fonts, ask);
+        f32 aw = text_width(app->win->ui_fonts, ask);
         g->generate = (RectF){g->box.x + g->box.w - aw - px(app, 10),
                               g->box.y + g->box.h - m.line_height - px(app, 4), aw + px(app, 6),
                               m.line_height + px(app, 2)};
         gfx_rect(r, g->generate, g_theme.background);
-        draw_text(r, app->ui_fonts, ask, g->generate.x + px(app, 3), g->generate.y + m.baseline,
-                  g_theme.accent, g->generate.x, g->generate.x + g->generate.w);
+        draw_text(r, app->win->ui_fonts, ask, g->generate.x + px(app, 3),
+                  g->generate.y + m.baseline, g_theme.accent, g->generate.x,
+                  g->generate.x + g->generate.w);
     }
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
@@ -1261,12 +1260,12 @@ void git_panel_click(App *app, f32 x, f32 y, u32 clicks) {
     } else if (g->generate.w > 0 && rect_contains(g->generate, x, y)) {
         generate_message(app);
     } else if (rect_contains(g->box, x, y)) {
-        app->focus = FOCUS_COMMIT;
+        app->win->focus = FOCUS_COMMIT;
         eview_mouse_down(&g->message_view, x, y, clicks, false, false);
         eview_mouse_up(&g->message_view);
     } else if (rect_contains(g->list, x, y)) {
         u32 row = (u32)(((f64)(y - g->list.y) + g->scroll) / g->row_h);
-        app->focus = FOCUS_GIT;
+        app->win->focus = FOCUS_GIT;
         if (row >= g->status.count) return;
         g->selected = row;
         if (x < g->list.x + px(app, 28))
@@ -1382,7 +1381,8 @@ static void branch_tab(App *app, u32 tab);
 
 // The picker is still the branch picker, on this tab: a list that comes back late is dropped.
 static bool on_branch_tab(App *app, u32 tab) {
-    return app->picker.open && app->picker.on_tab == branch_tab && app->picker.tab == tab;
+    return app->win->picker.open && app->win->picker.on_tab == branch_tab &&
+           app->win->picker.tab == tab;
 }
 
 // "a • b • c", leaving out the empty parts.
@@ -1399,20 +1399,20 @@ static void join_dots(char *out, usize cap, const Str *parts, u32 n) {
 }
 
 static void list_ready(App *app) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     p->seen_edits = (usize)-1; // filters the new list with what is typed
     app->dirty = true;
 }
 
 static void branches_ready(App *app, GitJob *j) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (!p->open || p->on_tab != branch_tab) {
         picker_open_list(app, "Switch or type to create a branch\xe2\x80\xa6", switch_answer);
         p->two_lines = true;
         p->tab_count = ARRAY_LEN(k_branch_tabs);
         for (u32 i = 0; i < p->tab_count; i++) p->tabs[i] = k_branch_tabs[i];
         p->on_tab = branch_tab;
-        p->anchor = app->title_branch;
+        p->anchor = app->win->title_branch;
     } else if (p->tab != TAB_BRANCHES) {
         return;
     }
@@ -1441,7 +1441,7 @@ static void branches_ready(App *app, GitJob *j) {
 }
 
 static void stashes_ready(App *app, GitJob *j) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     if (!on_branch_tab(app, TAB_STASHES)) return;
     snprintf(p->title, sizeof p->title, "Select a stash\xe2\x80\xa6");
     snprintf(p->header, sizeof p->header, "Stashes");
@@ -1468,7 +1468,7 @@ static void stashes_ready(App *app, GitJob *j) {
 
 // Remote branches or tags, listed as the local branches are.
 static void refs_ready(App *app, GitJob *j) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     bool tags = p->tab == TAB_TAGS;
     if (!on_branch_tab(app, TAB_REMOTE) && !on_branch_tab(app, TAB_TAGS)) return;
     snprintf(p->title, sizeof p->title,
@@ -1505,7 +1505,7 @@ static void load_branches(App *app) {
 
 static void branch_tab(App *app, u32 tab) {
     // What was listed goes at once, so a slow git never shows one tab's rows under another.
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     list_ready(app);
     if (tab == TAB_BRANCHES) {
         load_branches(app);
@@ -1619,8 +1619,8 @@ static void stash_list_ready(App *app, GitJob *j) {
                      : mode == GIT_STASH_APPLY ? "Apply a stash\xe2\x80\xa6"
                                                : "Drop a stash\xe2\x80\xa6",
                      stash_list_answer);
-    array_clear(&app->picker.all); // what an earlier list left
-    Picker *p = &app->picker;
+    array_clear(&app->win->picker.all); // what an earlier list left
+    Picker *p = &app->win->picker;
     p->two_lines = true;
     for (u32 i = 0; i < n; i++) {
         u32 number =
@@ -1868,7 +1868,7 @@ static void log_ready(App *app, GitJob *j) {
     if (!t || t->od != od) app_show_doc(app, od);
     t = app_text_tab(app);
     if (t && t->od == od) editor_set_cursor(t->ed, 0);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     if (g->log_filter[0])
         app_set_status(app, "%u commit%s for \"%s\"; Search Log with nothing shows them all", n,
                        n == 1 ? "" : "s", g->log_filter);
@@ -2002,7 +2002,7 @@ static void onto_answer(App *app, const PickItem *item, Str text) {
 }
 
 static void onto_ready(App *app, GitJob *j) {
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     bool rebase = app->git.onto_rebase;
     char title[120];
     snprintf(title, sizeof title,
@@ -2130,7 +2130,7 @@ static void rebase_show(App *app, u32 cursor_row) {
     if (t && t->od == od)
         editor_set_cursor(t->ed, rope_line_start(buf_text(od->doc->buf),
                                                  MIN(cursor_row, (u32)g->rebase_todo.len)));
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     scratch_end(scratch);
 }
 
@@ -2251,7 +2251,7 @@ static void rebase_from_ready(App *app, GitJob *j) {
     u32 n = git_parse_log(j->result.out, j->arena, &c);
     picker_open_list(app, "Rebase from which commit (it and those after it are listed)",
                      rebase_from_answer);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     array_clear(&p->all);
     // The hashes are kept where the log keeps its own, unless the log's tab has them.
     if (!g->log_doc) {
@@ -2326,7 +2326,7 @@ static void rebase_move_entry(App *app, int by) {
 
 // The list has been handed to git: its tab goes, without a question about its text.
 static void rebase_close(App *app) {
-    Pane *p = app->active_pane;
+    Pane *p = app->win->active_pane;
     if (p->tabs.len && p->tabs.items[p->active]->od == app->git.rebase_doc)
         app_close_tab(app, p, p->active, true);
 }
@@ -2497,7 +2497,7 @@ void act_git(App *app, int what, int b) {
     if (what == GIT_PANEL) {
         need_message(app);
         bool here = app_side_shown(app, SIDE_GIT) &&
-                    (app->focus == FOCUS_GIT || app->focus == FOCUS_COMMIT);
+                    (app->win->focus == FOCUS_GIT || app->win->focus == FOCUS_COMMIT);
         // Again: back to the files when they share the dock, else the dock hides.
         if (!here)
             app_show_side(app, SIDE_GIT);
@@ -2505,7 +2505,7 @@ void act_git(App *app, int what, int b) {
             app_show_side(app, SIDE_FILES);
         else
             app_hide_side(app, SIDE_GIT);
-        app->focus = here ? FOCUS_EDITOR : FOCUS_GIT;
+        app->win->focus = here ? FOCUS_EDITOR : FOCUS_GIT;
         refresh(app);
         return;
     }
@@ -2532,7 +2532,7 @@ void act_git(App *app, int what, int b) {
         if (g->selected < g->status.count) open_diff(app, g->status.files[g->selected].path);
         break;
     case GIT_MESSAGE:
-        app->focus = app->focus == FOCUS_COMMIT ? FOCUS_GIT : FOCUS_COMMIT;
+        app->win->focus = app->win->focus == FOCUS_COMMIT ? FOCUS_GIT : FOCUS_COMMIT;
         break;
     case GIT_STAGE_ALL:
     case GIT_UNSTAGE_ALL:

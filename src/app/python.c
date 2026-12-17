@@ -237,7 +237,8 @@ void python_tick(App *app) {
     if (!p) return;
     // Asked once, when a Python file is in front and the project's environment waits.
     Tab *t = app_text_tab(app);
-    if (!p->trust_asked && p->env.held[0] && !app->picker.open && t && is_python_doc(app, t->od)) {
+    if (!p->trust_asked && p->env.held[0] && !app->win->picker.open && t &&
+        is_python_doc(app, t->od)) {
         p->trust_asked = true;
         python_ask_trust(app);
     }
@@ -331,10 +332,10 @@ static void choose(App *app) {
             listed |= !strcmp(p->options[k].python, found[i].python);
         if (!listed) p->options[p->option_count++] = found[i];
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     PickItem detect = {.label = "Detect automatically",
                        .sub = "the setting, VIRTUAL_ENV, .venv, Poetry, conda, .python-version"};
-    array_push(&app->picker.all, detect);
+    array_push(&app->win->picker.all, detect);
     for (u32 i = 0; i < p->option_count; i++) {
         const PythonEnv *e = &p->options[i];
         PickItem item = {.ref = i + 1};
@@ -342,14 +343,14 @@ static void choose(App *app) {
                  e->version);
         snprintf(item.sub, sizeof item.sub, "%.*s", (int)sizeof item.sub - 1, e->python);
         if (i == 0 && p->env.python[0]) snprintf(item.detail, sizeof item.detail, "in use");
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     scratch_end(scratch);
     picker_open_list(app, "Python interpreter: one of these, or a path", choose_answer);
-    app->picker.two_lines = true;
-    app->picker.free_text = true;
-    app->picker.preselect = p->env.python[0] ? 1 : 0;
-    snprintf(app->picker.create_hint, sizeof app->picker.create_hint, "Use this path");
+    app->win->picker.two_lines = true;
+    app->win->picker.free_text = true;
+    app->win->picker.preselect = p->env.python[0] ? 1 : 0;
+    snprintf(app->win->picker.create_hint, sizeof app->win->picker.create_hint, "Use this path");
 }
 
 // --- environments and packages ------------------------------------------------------------
@@ -571,8 +572,8 @@ static void show_packages(App *app, Grid *g) {
 }
 
 static Grid *packages_grid(App *app) {
-    for (usize i = 0; app->dock && i < app->dock->tabs.len; i++) {
-        Tab *t = app->dock->tabs.items[i];
+    for (usize i = 0; app->win->dock && i < app->win->dock->tabs.len; i++) {
+        Tab *t = app->win->dock->tabs.items[i];
         if (t->kind == TAB_GRID && t->grid && grid_owner(t->grid) == GRID_OWNER_PACKAGES)
             return t->grid;
     }
@@ -680,7 +681,8 @@ static void notice_answer(App *app, const PickItem *item, Str text) {
 static void notice_tick(App *app) {
     struct Python *p = app->python;
     Tab *t = app_text_tab(app);
-    if (p->notice_asked || app->no_project || app->picker.open || !t || !is_python_doc(app, t->od))
+    if (p->notice_asked || app->no_project || app->win->picker.open || !t ||
+        !is_python_doc(app, t->od))
         return;
     const PythonEnv *e = &p->env;
     if (e->source != PYTHON_FROM_PATH || e->held[0] || collab_remote_target(app)) return;
@@ -712,9 +714,9 @@ static void notice_tick(App *app) {
 static Tab *pyconsole_open(App *app) {
     struct Python *p = app->python;
     Tab *t = terminal_labelled(app, CONSOLE_LABEL);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     u32 active = pane ? pane->active : 0;
-    u8 focus = app->focus;
+    u8 focus = app->win->focus;
     if (!t) {
         ArenaMark scratch = scratch_begin(NULL);
         // IPython when the environment has it: its prompt takes a cell as one paste.
@@ -731,13 +733,13 @@ static Tab *pyconsole_open(App *app) {
         p->console_since = app->now_ns;
     }
     // Shown in the dock, without taking the place of the file.
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     for (usize i = 0; i < d->tabs.len; i++)
         if (d->tabs.items[i] == t) d->active = (u32)i;
-    app->dock_visible = true;
+    app->win->dock_visible = true;
     if (pane && pane != d) {
         app_activate(app, pane, active);
-        app->focus = focus;
+        app->win->focus = focus;
     }
     app->dirty = true;
     return t;
@@ -922,11 +924,11 @@ static void restart_console(App *app) {
     struct Python *p = app->python;
     queue_clear(p);
     p->console_enter = 0;
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     Tab *t = terminal_labelled(app, CONSOLE_LABEL);
     for (usize i = 0; t && i < d->tabs.len; i++) {
         if (d->tabs.items[i] != t) continue;
-        Pane *pane = app->active_pane;
+        Pane *pane = app->win->active_pane;
         u32 active = pane ? pane->active : 0;
         app_close_tab(app, d, (u32)i, true);
         if (pane && pane != d) app_activate(app, pane, active);
@@ -991,7 +993,7 @@ void act_python(App *app, int what, int b) {
                         install_answer);
     } else if (what == PYTHON_SHOW_PACKAGES && app->python) {
         Tab *t = grid_data_tab(app, PACKAGES_TITLE, GRID_OWNER_PACKAGES);
-        app->dock_visible = true;
+        app->win->dock_visible = true;
         show_packages(app, t->grid);
         python_packages_reload(app);
     } else if (what == PYTHON_RUN_CELL && app->python) {

@@ -81,7 +81,6 @@ struct Debug {
 };
 
 // The text view asks about every row it draws, and has no App to ask.
-static struct Debug *g_debug;
 
 static Str shown_path(const App *app, const char *path) {
     Str p = str_from_cstr(path), root = str_from_cstr(app->root);
@@ -112,10 +111,10 @@ bool debug_is_console(App *app, const OpenDoc *od) {
 
 static Tab *console_tab(App *app, u32 *index) {
     OpenDoc *od = console_find(app);
-    for (usize i = 0; od && i < app->dock->tabs.len; i++) {
-        if (app->dock->tabs.items[i]->od != od) continue;
+    for (usize i = 0; od && i < app->win->dock->tabs.len; i++) {
+        if (app->win->dock->tabs.items[i]->od != od) continue;
         if (index) *index = (u32)i;
-        return app->dock->tabs.items[i];
+        return app->win->dock->tabs.items[i];
     }
     return NULL;
 }
@@ -127,24 +126,24 @@ static OpenDoc *console_need(App *app, bool focus) {
     Tab *t = console_tab(app, &index);
     if (t && !focus) return t->od;
     if (t) {
-        app->dock_visible = true;
-        app_activate(app, app->dock, index);
-        app->focus = FOCUS_EDITOR;
+        app->win->dock_visible = true;
+        app_activate(app, app->win->dock, index);
+        app->win->focus = FOCUS_EDITOR;
         return t->od;
     }
-    Focus before = app->focus;
-    bool in_dock = app->active_pane == app->dock;
-    u32 active = app->dock->active;
+    Focus before = app->win->focus;
+    bool in_dock = app->win->active_pane == app->win->dock;
+    u32 active = app->win->dock->active;
     OpenDoc *od = app_add_virtual(app, doc_new(1), CONSOLE_TITLE);
     app_dock_tab(app, od);
     app->debug->console_open_line = false;
     if (focus) {
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
     } else if (in_dock) {
-        app_activate(app, app->dock, active); // the terminal in use stays in front
+        app_activate(app, app->win->dock, active); // the terminal in use stays in front
     } else {
         app_leave_dock(app);
-        app->focus = before;
+        app->win->focus = before;
     }
     return od;
 }
@@ -157,7 +156,7 @@ static u32 last_line_start(const Buffer *buf) {
 // Inserts at `at` and takes along the cursors that were at or after it.
 static void console_insert(App *app, OpenDoc *od, u32 at, Str text) {
     Buffer *buf = od->doc->buf;
-    Pane *d = app->dock;
+    Pane *d = app->win->dock;
     u32 heads[16], n = 0;
     for (usize i = 0; i < d->tabs.len && n < ARRAY_LEN(heads); i++)
         if (d->tabs.items[i]->od == od) heads[n++] = sel_head(editor_primary(d->tabs.items[i]->ed));
@@ -287,7 +286,7 @@ static void console_evaluate(App *app) {
 // --- the host of the session -------------------------------------------------------
 
 static void host_wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
 static void host_output(void *user, const char *category, Str text) {
@@ -499,7 +498,7 @@ static void start(App *app, bool again) {
         start_config(app, &d->configs.items[0]);
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     for (int pass = 0; pass < 2; pass++) {
         for (usize i = 0; i < d->configs.len; i++) {
             const DapConfig *c = &d->configs.items[i];
@@ -528,7 +527,7 @@ static void start(App *app, bool again) {
                 item.label[strlen(item.label) - 1] = 0;
             while (*item.detail && !utf8_valid(str_from_cstr(item.detail)))
                 item.detail[strlen(item.detail) - 1] = 0;
-            array_push(&app->picker.all, item);
+            array_push(&app->win->picker.all, item);
         }
     }
     picker_open_list(app, "Debug which configuration", config_answer);
@@ -566,7 +565,7 @@ static void edit_configs(App *app) {
               "    }\n"
               "]\n"));
     app_open_path(app, path);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     scratch_end(scratch);
 }
 
@@ -575,16 +574,17 @@ static void edit_configs(App *app) {
 // Shows a row of a file. With `keep`, whoever had the keyboard keeps it.
 static void go_to(App *app, const char *path, u32 row, bool keep) {
     if (path[0] != '/' || !os_file_info(path).exists || os_file_info(path).is_dir) return;
-    Focus focus = app->focus;
-    bool in_dock = app->active_pane == app->dock;
+    Focus focus = app->win->focus;
+    bool in_dock = app->win->active_pane == app->win->dock;
     Tab *t = app_open_path(app, path);
     if (t && t->kind == TAB_TEXT) {
         const Rope *rope = buf_text(t->od->doc->buf);
         editor_set_cursor(t->ed, rope_line_start(rope, MIN(row, rope_line_count(rope) - 1)));
     }
-    if (keep && in_dock && app->dock_visible) app_activate(app, app->dock, app->dock->active);
-    if (keep && focus != FOCUS_PICKER) app->focus = focus;
-    if (!keep) app->focus = FOCUS_EDITOR;
+    if (keep && in_dock && app->win->dock_visible)
+        app_activate(app, app->win->dock, app->win->dock->active);
+    if (keep && focus != FOCUS_PICKER) app->win->focus = focus;
+    if (!keep) app->win->focus = FOCUS_EDITOR;
     app->dirty = true;
 }
 
@@ -624,8 +624,8 @@ bool debug_gutter_click(App *app, Tab *t, f32 x, f32 y) {
 }
 
 u32 debug_row_marks(const OpenDoc *od, u32 row) {
-    struct Debug *d = g_debug;
-    if (!d || !od || !od->path || od->multi) return 0;
+    struct Debug *d = od && od->app ? od->app->debug : NULL;
+    if (!d || !od->path || od->multi) return 0;
     u32 marks = 0;
     if (dap_break_at(d->dap, od->path, row))
         marks |=
@@ -659,6 +659,12 @@ void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scal
     }
 }
 
+bool debug_running(App *app) {
+    if (!app->debug || !app->debug->dap) return false;
+    DapState state = dap_state(app->debug->dap);
+    return state == DAP_STARTING || state == DAP_RUNNING || state == DAP_STOPPED;
+}
+
 Color debug_icon_color(App *app, Color normal) {
     if (!app->debug) return normal;
     switch (dap_state(app->debug->dap)) {
@@ -676,7 +682,7 @@ Color debug_icon_color(App *app, Color normal) {
 void debug_init(App *app) {
     struct Debug *d = calloc(1, sizeof *d);
     ASSERT(d);
-    app->debug = g_debug = d;
+    app->debug = d;
     d->dap = dap_new((DapHost){
         .user = app, .wake = host_wake, .output = host_output, .run_in_terminal = host_terminal});
     if (!app->no_project) {
@@ -709,7 +715,6 @@ void debug_shutdown(App *app) {
     free(d->stop_path);
     free(d);
     app->debug = NULL;
-    if (g_debug == d) g_debug = NULL;
 }
 
 void debug_configure(App *app, const JsonValue *settings) {
@@ -741,7 +746,7 @@ void debug_tick(App *app) {
                 d->stop_row = f.row;
                 d->stop_top = current == 0;
                 go_to(app, f.path, f.row,
-                      app->focus == FOCUS_DEBUG || app->active_pane == app->dock);
+                      app->win->focus == FOCUS_DEBUG || app->win->active_pane == app->win->dock);
             }
         }
         app->dirty = true;
@@ -800,8 +805,8 @@ static const char *button_label(App *app, int i) {
 void debug_panel_draw(App *app, RectF area) {
     struct Debug *d = app->debug;
     DapSession *s = d->dap;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->fonts);
     f32 pad = px(app, UI_PANEL_PAD), rh = m.line_height + px(app, 4);
     f32 right = area.x + area.w;
 
@@ -818,8 +823,8 @@ void debug_panel_draw(App *app, RectF area) {
     }
     f32 y = d->buttons[BUTTONS - 1].y + bh + px(app, 6);
     DapState state = dap_state(s);
-    draw_text(r, app->ui_fonts, str_from_cstr(dap_status(s)), area.x + pad,
-              ui_text_base(app->ui_fonts, y, m.line_height),
+    draw_text(r, app->win->ui_fonts, str_from_cstr(dap_status(s)), area.x + pad,
+              ui_text_base(app->win->ui_fonts, y, m.line_height),
               state == DAP_STOPPED ? g_theme.warn
               : state == DAP_OFF   ? g_theme.dim
                                    : g_theme.good,
@@ -844,42 +849,42 @@ void debug_panel_draw(App *app, RectF area) {
         f32 ry = d->list.y + (f32)i * rh - (f32)floor(d->scroll);
         if (ry + rh < d->list.y || ry > d->list.y + d->list.h) continue;
         f32 base = ry + px(app, 2) + m.baseline, x = area.x + pad;
-        if (i == d->selected && app->focus == FOCUS_DEBUG && selectable(row))
+        if (i == d->selected && app->win->focus == FOCUS_DEBUG && selectable(row))
             gfx_rect(r, (RectF){area.x, ry, area.w, rh}, g_theme.selection);
         switch (row->kind) {
         case ROW_HEAD:
             gfx_rect(r, (RectF){area.x, ry, area.w, ui_hair(app)}, g_theme.panel_border);
-            x = draw_text(r, app->ui_fonts, str_from_cstr(row->text), x,
-                          ui_text_base(app->ui_fonts, ry, rh), g_theme.inlay, area.x, right);
+            x = draw_text(r, app->win->ui_fonts, str_from_cstr(row->text), x,
+                          ui_text_base(app->win->ui_fonts, ry, rh), g_theme.inlay, area.x, right);
             if (row->index == SECTION_WATCHES)
-                draw_text(r, app->fonts, S("+"), right - pad - m.space_width, base, g_theme.dim,
-                          area.x, right);
+                draw_text(r, app->win->fonts, S("+"), right - pad - m.space_width, base,
+                          g_theme.dim, area.x, right);
             break;
         case ROW_NOTE:
-            draw_text(r, app->ui_fonts, str_from_cstr(row->text), x + m.space_width,
-                      ui_text_base(app->ui_fonts, ry, rh), g_theme.dim, area.x, right - pad);
+            draw_text(r, app->win->ui_fonts, str_from_cstr(row->text), x + m.space_width,
+                      ui_text_base(app->win->ui_fonts, ry, rh), g_theme.dim, area.x, right - pad);
             break;
         case ROW_THREAD: {
             DapThread t = dap_thread(s, row->index);
             bool current = t.id == dap_current_thread(s);
             Str label =
                 str_fmt(scratch.arena, "%s #%lld %s", current ? ">" : " ", (long long)t.id, t.name);
-            draw_text(r, app->fonts, label, x, base, current ? g_theme.text : g_theme.dim, area.x,
-                      right);
+            draw_text(r, app->win->fonts, label, x, base, current ? g_theme.text : g_theme.dim,
+                      area.x, right);
             break;
         }
         case ROW_FRAME: {
             DapFrame f = dap_frame(s, row->index);
             bool current = row->index == dap_current_frame(s), file = f.path[0] != 0;
-            x = draw_text(r, app->fonts, current ? S("> ") : S("  "), x, base, g_theme.warn, area.x,
-                          right);
-            x = draw_text(r, app->fonts, str_from_cstr(f.name[0] ? f.name : "?"), x, base,
+            x = draw_text(r, app->win->fonts, current ? S("> ") : S("  "), x, base, g_theme.warn,
+                          area.x, right);
+            x = draw_text(r, app->win->fonts, str_from_cstr(f.name[0] ? f.name : "?"), x, base,
                           !file     ? g_theme.dim
                           : current ? g_theme.text
                                     : g_theme.syn_function,
                           area.x, right);
             if (file)
-                draw_text(r, app->fonts,
+                draw_text(r, app->win->fonts,
                           str_fmt(scratch.arena, "  %.*s:%u",
                                   STR_ARG(base_name(str_from_cstr(f.path))), f.row + 1),
                           x, base, g_theme.dim, area.x, right);
@@ -888,33 +893,33 @@ void debug_panel_draw(App *app, RectF area) {
         case ROW_VAR: {
             DapVar v = dap_var(s, row->index);
             x += (f32)v.depth * m.space_width * 2;
-            draw_text(r, app->fonts,
+            draw_text(r, app->win->fonts,
                       !v.parent    ? S(" ")
                       : v.expanded ? S("v")
                                    : S(">"),
                       x, base, g_theme.dim, area.x, right);
             x += m.space_width * 2;
-            x = draw_text(r, app->fonts, str_from_cstr(v.name), x, base,
+            x = draw_text(r, app->win->fonts, str_from_cstr(v.name), x, base,
                           v.scope ? g_theme.text : g_theme.syn_property, area.x, right);
             if (!v.scope && v.value[0]) {
-                x = draw_text(r, app->fonts, S(" = "), x, base, g_theme.dim, area.x, right);
+                x = draw_text(r, app->win->fonts, S(" = "), x, base, g_theme.dim, area.x, right);
                 // The first line of a value is what fits in a row.
                 Str value = str_from_cstr(v.value);
                 usize nl = str_find_char(value, '\n');
                 if (nl != STR_NPOS) value.len = nl;
-                draw_text(r, app->fonts, value, x, base, g_theme.text, area.x, right);
+                draw_text(r, app->win->fonts, value, x, base, g_theme.text, area.x, right);
             }
             break;
         }
         case ROW_WATCH: {
             DapWatch w = dap_watch(s, row->index);
-            x = draw_text(r, app->fonts, str_from_cstr(w.expr), x + m.space_width * 2, base,
+            x = draw_text(r, app->win->fonts, str_from_cstr(w.expr), x + m.space_width * 2, base,
                           g_theme.syn_property, area.x, right);
-            x = draw_text(r, app->fonts, S(" = "), x, base, g_theme.dim, area.x, right);
+            x = draw_text(r, app->win->fonts, S(" = "), x, base, g_theme.dim, area.x, right);
             Str value = str_from_cstr(w.value[0] ? w.value : "not available");
             usize nl = str_find_char(value, '\n');
             if (nl != STR_NPOS) value.len = nl;
-            draw_text(r, app->fonts, value, x, base,
+            draw_text(r, app->win->fonts, value, x, base,
                       w.failed     ? g_theme.bad
                       : w.value[0] ? g_theme.text
                                    : g_theme.dim,
@@ -925,13 +930,13 @@ void debug_panel_draw(App *app, RectF area) {
             const char *path = dap_break_file(s, row->index);
             int verified = dap_break_verified(s, path, row->line);
             debug_draw_marks(r, verified == 0 ? DEBUG_MARK_PENDING : DEBUG_MARK_BREAK,
-                             (RectF){x - px(app, 5), ry, area.w, rh}, 0, app->scale);
+                             (RectF){x - px(app, 5), ry, area.w, rh}, 0, app->win->scale);
             Str shown = shown_path(app, path);
-            x = draw_text(r, app->fonts, base_name(shown), x + m.space_width * 2, base,
+            x = draw_text(r, app->win->fonts, base_name(shown), x + m.space_width * 2, base,
                           g_theme.text, area.x, right);
-            x = draw_text(r, app->fonts, str_fmt(scratch.arena, ":%u", row->line + 1), x, base,
+            x = draw_text(r, app->win->fonts, str_fmt(scratch.arena, ":%u", row->line + 1), x, base,
                           g_theme.text, area.x, right);
-            draw_text(r, app->fonts, str_sub(shown, 0, shown.len - base_name(shown).len),
+            draw_text(r, app->win->fonts, str_sub(shown, 0, shown.len - base_name(shown).len),
                       x + m.space_width, base, g_theme.dim, area.x, right - px(app, 4));
             break;
         }
@@ -1019,7 +1024,7 @@ void debug_panel_scroll(App *app, f64 dy) {
 void debug_panel_context(App *app, const Event *ev) {
     struct Debug *d = app->debug;
     i64 row = row_at(app, ev->x, ev->y);
-    app->focus = FOCUS_DEBUG;
+    app->win->focus = FOCUS_DEBUG;
     if (row >= 0 && selectable(&d->rows.items[row])) d->selected = (u32)row;
     RowKind kind = row >= 0 ? d->rows.items[row].kind : ROW_NOTE;
     if (kind == ROW_VAR && !dap_var(d->dap, d->rows.items[row].index).scope) {

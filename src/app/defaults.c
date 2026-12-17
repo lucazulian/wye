@@ -194,14 +194,6 @@ static bool refuse_edit(void *user, u32 start, u32 end, Str text) {
     return false;
 }
 
-static const OpenDoc *g_wanted;
-static Tab *g_found;
-
-static void find_tab(App *app, Tab *t) {
-    UNUSED(app);
-    if (t->od == g_wanted && !g_found) g_found = t;
-}
-
 // which: 0 the settings, 1 the keymap. A tab already open is shown again rather than doubled.
 void act_open_defaults(App *app, int which, int b) {
     UNUSED(b);
@@ -209,12 +201,10 @@ void act_open_defaults(App *app, int which, int b) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (od->path || !od->title || strcmp(od->title, title) != 0 || !od->views) continue;
-        g_wanted = od;
-        g_found = NULL;
-        app_each_tab(app, app->root_pane, find_tab);
-        if (g_found) {
-            app_reveal_tab(app, g_found);
-            app->focus = FOCUS_EDITOR;
+        Tab *shown = app_doc_tab(app, od, false, false);
+        if (shown) {
+            app_reveal_tab(app, shown);
+            app->win->focus = FOCUS_EDITOR;
             return;
         }
     }
@@ -223,6 +213,6 @@ void act_open_defaults(App *app, int which, int b) {
     OpenDoc *od = app_add_revision(app, text, title, which ? "keymap.jsonc" : "settings.jsonc");
     buf_set_edit_filter(od->doc->buf, refuse_edit, app);
     app_show_doc(app, od);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     scratch_end(scratch);
 }

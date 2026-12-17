@@ -56,6 +56,7 @@ typedef struct CPin {
 typedef struct ContainerDetail ContainerDetail;
 
 typedef struct Containers {
+    bool hides_stopped;   // the scene was built without the stopped ones
     DockerEngine *engine; // while the tab is open
     DockerEndpoint endpoint;
     bool endpoint_found;

@@ -5,13 +5,13 @@
 #import <ImageIO/ImageIO.h>
 #import <QuartzCore/CAMetalLayer.h>
 #import <UserNotifications/UserNotifications.h>
+#import <objc/runtime.h>
 
 // Foundation has its own MIN and MAX; Wye's are the same.
 #undef MIN
 #undef MAX
 #include "platform/window_internal.h"
 
-static NSWindow *g_window;
 static MenuEnabled g_enabled;
 static void *g_user;
 
@@ -26,10 +26,10 @@ static SEL edit_selector(NSString *action) {
     return NULL;
 }
 
-// A panel (the open dialog) has the keyboard, not the editor.
+// A panel (the open dialog) has the keyboard, not one of the editor's windows.
 static bool panel_is_key(void) {
     NSWindow *key = [NSApp keyWindow];
-    return key && key != g_window;
+    return key && [key isKindOfClass:[NSPanel class]];
 }
 
 @interface WyeMenuTarget : NSObject <NSMenuItemValidation>
@@ -140,7 +140,7 @@ static SEL native_selector(const char *name) {
 void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabled enabled,
                      void *user) {
     @autoreleasepool {
-        g_window = (__bridge NSWindow *)nswindow;
+        (void)nswindow; // the menu bar is the process's, whichever window asks
         g_enabled = enabled;
         g_user = user;
         if (!g_target) g_target = [WyeMenuTarget new];
@@ -180,6 +180,41 @@ void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabl
         }
         [NSApp setMainMenu:bar];
     }
+}
+
+// The Dock icon's menu: New Window above the list of windows the system adds by itself.
+static NSMenu *dock_menu(id self, SEL cmd, NSApplication *sender) {
+    (void)self, (void)cmd, (void)sender;
+    if (!g_target) g_target = [WyeMenuTarget new];
+    NSMenu *menu = [[NSMenu alloc] initWithTitle:@""];
+    NSMenuItem *item = [[NSMenuItem alloc] initWithTitle:@"New Window"
+                                                  action:@selector(fire:)
+                                           keyEquivalent:@""];
+    item.target = g_target;
+    item.representedObject = @"new-window";
+    [menu addItem:item];
+    return menu;
+}
+
+// A click on the Dock icon while no window is open opens one. With a window minimized the
+// system brings that one back, which is what saying yes asks of it.
+static BOOL dock_reopen(id self, SEL cmd, NSApplication *sender, BOOL visible) {
+    (void)self, (void)cmd;
+    if (visible) return YES;
+    for (NSWindow *w in sender.windows)
+        if (w.isMiniaturized) return YES;
+    window_post_action("new-window");
+    return NO;
+}
+
+void cocoa_install_dock(void) {
+    // SDL owns the application's delegate: the two answers are added to its class. One it
+    // already gives is left alone.
+    Class delegate = [[NSApp delegate] class];
+    if (!delegate) return;
+    class_addMethod(delegate, @selector(applicationDockMenu:), (IMP)dock_menu, "@@:@");
+    class_addMethod(delegate, @selector(applicationShouldHandleReopen:hasVisibleWindows:),
+                    (IMP)dock_reopen, "c@:@c");
 }
 
 int cocoa_menu_click(const char *path) {

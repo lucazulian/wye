@@ -118,7 +118,7 @@ static void merge_posted(void *arg) {
                 mv->side_od[s] = od;
                 mv->side_ed[s] = editor_new(od->doc->buf);
                 editor_set_syntax(mv->side_ed[s], od->syntax);
-                eview_init(&mv->side_view[s], mv->side_ed[s]);
+                eview_init(app, &mv->side_view[s], mv->side_ed[s]);
                 mv->side_view[s].od = od;
                 mv->side_view[s].syntax = od->syntax;
             }
@@ -218,7 +218,7 @@ static u32 top_line(Tab *t) {
 RectF merge_layout(App *app, Tab *t, RectF content) {
     MergeView *mv = t->merge;
     if (!mv) return content;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     mv->shown = content.w >= px(app, MERGE_MIN_PT);
     if (!mv->shown) return content;
     f32 head = m.line_height + px(app, 8), line = ui_hair(app);
@@ -260,8 +260,8 @@ static void draw_marks(MergeView *mv, int s, Renderer *r) {
 void merge_draw(App *app, Tab *t) {
     MergeView *mv = t->merge;
     if (!mv || !mv->shown) return;
-    Renderer *r = app->renderer;
-    FontMetrics um = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics um = fontset_metrics(app->win->ui_fonts);
     map_sides(mv, t);
     u32 top = top_line(t);
     // How far into its first row the file is scrolled: the sides are as far into theirs.
@@ -274,13 +274,14 @@ void merge_draw(App *app, Tab *t) {
         v->focused = false;
         v->scrollbar_alpha = 0;
         v->tab_width = t->view.tab_width;
-        eview_update(v, 0, fontset_metrics(app->fonts), mv->side_area[s], app->scale, app->now_ns);
+        eview_update(v, 0, fontset_metrics(app->win->fonts), mv->side_area[s], app->win->scale,
+                     app->now_ns);
         DisplayMap *dm = editor_display(mv->side_ed[s]);
         u32 line =
             MIN(side_line(&mv->map[s], top), rope_line_count(buf_text(mv->side_od[s]->doc->buf)));
         v->scroll_y = v->target_y = eview_row_y(v, dmap_buffer_row_to_display(dm, line)) + into;
         gfx_clip(r, &mv->side_area[s]);
-        eview_draw(v, r, app->fonts, app->scale, app->now_ns);
+        eview_draw(v, r, app->win->fonts, app->win->scale, app->now_ns);
         draw_marks(mv, s, r);
     }
     gfx_clip(r, NULL);
@@ -306,7 +307,7 @@ void merge_draw(App *app, Tab *t) {
     snprintf(text[2], sizeof text[2], "Theirs \xc2\xb7 %s", mv->label[THEIRS]);
     RectF areas[3] = {mv->side_area[OURS], mv->main_area, mv->side_area[THEIRS]};
     for (int i = 0; i < 3; i++)
-        draw_text(r, app->ui_fonts, str_from_cstr(text[i]), areas[i].x + px(app, 10),
+        draw_text(r, app->win->ui_fonts, str_from_cstr(text[i]), areas[i].x + px(app, 10),
                   mv->head_area.y + px(app, 4) + um.baseline,
                   i == 1 ? (left ? g_theme.bad : g_theme.good) : g_theme.dim, areas[i].x,
                   areas[i].x + areas[i].w - px(app, 6));
@@ -347,7 +348,7 @@ bool merge_mouse_down(App *app, Tab *t, const Event *ev) {
                 hi = mid;
         }
         editor_set_cursor(t->ed, rope_line_start(rope, MIN(lo, lines ? lines - 1 : 0)));
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         app->dirty = true;
         return true;
     }

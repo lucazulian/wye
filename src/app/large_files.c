@@ -16,7 +16,7 @@
 #include <string.h>
 
 static f32 pt(const App *app, f32 points) {
-    return points * app->scale;
+    return points * app->win->scale;
 }
 
 static bool refuse_loading(void *user, u32 start, u32 end, Str text) {
@@ -51,12 +51,11 @@ void large_doc_added(App *app, OpenDoc *od, u64 bytes) {
         buf_set_edit_filter(od->doc->buf, refuse_read_only, app);
 }
 
-static OpenDoc *g_loaded;
 // The cursor of an empty text sits at its end, which is now the end of the file: it goes to
 // the start, or to where it was asked to go while the file loaded.
 static void place_cursor(App *app, Tab *t) {
     UNUSED(app);
-    if (t->od != g_loaded || !t->ed) return;
+    if (t->od != app->loaded_doc || !t->ed) return;
     const Rope *text = buf_text(t->od->doc->buf);
     t->view.scroll_x = t->view.target_x = 0;
     t->view.scroll_y = t->view.target_y = 0;
@@ -79,20 +78,13 @@ static void load_done(App *app, OpenDoc *od) {
     doc_load_free(od->load);
     od->load = NULL;
     if (od->large & LARGE_FILE_READ_ONLY) buf_set_edit_filter(od->doc->buf, refuse_read_only, app);
-    g_loaded = od;
-    app_each_tab(app, app->root_pane, place_cursor);
-    app_each_tab(app, app->dock, place_cursor);
-    g_loaded = NULL;
+    app->loaded_doc = od;
+    app_each_editor_tab(app, place_cursor);
+    app_each_dock_tab(app, place_cursor);
+    app->loaded_doc = NULL;
     // The language server was left out while the text was empty.
     if (!od->light && !od->lsp) assist_attach(app, od);
     app->dirty = true;
-}
-
-static Tab *g_failed_tab;
-static OpenDoc *g_failed;
-static void find_failed(App *app, Tab *t) {
-    UNUSED(app);
-    if (t->od == g_failed && !g_failed_tab) g_failed_tab = t;
 }
 
 // Closes every tab of a document that could not be read. The document has no path any more,
@@ -107,12 +99,8 @@ static void load_failed(App *app, OpenDoc *od) {
     od->path = NULL;
     // The last tab closed frees the document: count them first, and stop there.
     for (u32 views = od->views; views > 0; views--) {
-        g_failed = od;
-        g_failed_tab = NULL;
-        app_each_tab(app, app->root_pane, find_failed);
-        app_each_tab(app, app->dock, find_failed);
-        g_failed = NULL;
-        if (!g_failed_tab || !app_close_view(app, g_failed_tab)) break;
+        Tab *failed = app_doc_tab(app, od, false, true);
+        if (!failed || !app_close_view(app, failed)) break;
     }
     app->dirty = true;
 }
@@ -161,8 +149,8 @@ bool large_draw(App *app, Tab *t, RectF area) {
     DocLoadState state = doc_load_poll(od->load, &done, &total);
     if (!total) total = od->doc->disk_size;
     f64 part = total ? MIN(1.0, (f64)done / (f64)total) : 0;
-    Renderer *r = app->renderer;
-    FontSet *fonts = app->ui_fonts;
+    Renderer *r = app->win->renderer;
+    FontSet *fonts = app->win->ui_fonts;
     FontMetrics m = fontset_metrics(fonts);
     ArenaMark scratch = scratch_begin(NULL);
     gfx_rect(r, area, g_theme.background);
