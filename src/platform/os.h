@@ -10,6 +10,8 @@
 // Monotonic clock.
 u64 os_now_ns(void);
 void os_sleep_ms(u32 ms);
+// Wall clock: milliseconds since 1970, as the system's clock says (it can go back).
+i64 os_wall_ms(void);
 u32 os_cpu_count(void);
 
 typedef struct FileInfo {

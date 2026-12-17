@@ -1,0 +1,26 @@
+# The conversation says when: the day above its first message, the time each message of the
+# person's was sent above its frame, and under each answer when it ended and how long it took.
+# A mark under the pointer says all of the date; a note of the agent's under the pointer says
+# when it began. The times outlive the run.
+project basic
+model
+---
+action agent-panel
+text say hello
+key enter
+expect agent.last Hello, wörld ✓
+expect-match agent.times ^Today \| [0-9]{2}:[0-9]{2} \| [0-9]{2}:[0-9]{2} · [0-9]+\.[0-9] s$
+hover agent time-1
+expect-match agent.times ^[A-Z][a-z]+day [0-9]+ [A-Z][a-z]+ 20[0-9]{2}, [0-9]{2}:[0-9]{2}:[0-9]{2} \|
+hover agent time-2
+expect-match agent.times \| [A-Z][a-z]+day [0-9]+ [A-Z][a-z]+ 20[0-9]{2}, [0-9]{2}:[0-9]{2}:[0-9]{2} \|
+hover agent time-3
+expect-match agent.times \| [A-Z][a-z]+day [0-9]+ [A-Z][a-z]+ 20[0-9]{2}, [0-9:]{8} · [0-9.]+ s$
+# The answer itself, under the pointer: when it began, at the right of its first row.
+hover agent note-2
+expect-match agent.times ^Today \| [0-9]{2}:[0-9]{2} \| [0-9]{2}:[0-9]{2}:[0-9]{2} \| [0-9]{2}:[0-9]{2} · 
+# Kept with the thread: the same marks after a restart.
+restart
+action agent-panel
+expect-match agent.times ^Today \| [0-9]{2}:[0-9]{2} \| [0-9]{2}:[0-9]{2} · [0-9]+\.[0-9] s$
+quit

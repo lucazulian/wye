@@ -270,16 +270,21 @@ static void sparkline(Renderer *r, const UsageMeter *u, const f32 *values, f32 f
 }
 
 f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 top, f32 scale) {
-    if (!u->count) return right;
     FontMetrics fm = fontset_metrics(fonts);
     f32 pad = roundf(6 * scale);
     f32 bar_w = MAX(1, roundf(scale * 0.75f));
     f32 graph_w = bar_w * USAGE_SAMPLES;
-    f32 cpu = usage_at(u, u->cpu, 1, 0), mem = usage_at(u, u->memory, 1, 0);
+    // Before the first sample the box is there already, with its names alone: the bar does
+    // not move when the first reading comes.
+    f32 cpu = u->count ? usage_at(u, u->cpu, 1, 0) : 0;
+    f32 mem = u->count ? usage_at(u, u->memory, 1, 0) : 0;
     char cpu_label[32], mem_label[32];
-    int nc = snprintf(cpu_label, sizeof cpu_label, "CPU %.0f%%", (double)cpu);
-    int nm = mem >= 1024 ? snprintf(mem_label, sizeof mem_label, "RAM %.2f GB", (double)mem / 1024)
-                         : snprintf(mem_label, sizeof mem_label, "RAM %.0f MB", (double)mem);
+    int nc = !u->count ? snprintf(cpu_label, sizeof cpu_label, "CPU")
+                       : snprintf(cpu_label, sizeof cpu_label, "CPU %.0f%%", (double)cpu);
+    int nm = !u->count ? snprintf(mem_label, sizeof mem_label, "RAM")
+             : mem >= 1024
+                 ? snprintf(mem_label, sizeof mem_label, "RAM %.2f GB", (double)mem / 1024)
+                 : snprintf(mem_label, sizeof mem_label, "RAM %.0f MB", (double)mem);
     Str cs = {cpu_label, (usize)nc}, ms = {mem_label, (usize)nm};
     // As wide as the widest values in their usual range, so the box and the items left of it
     // stay still while the numbers change: a proportional font draws "1" narrower than "8".
@@ -291,8 +296,6 @@ f32 usage_draw(const UsageMeter *u, Renderer *r, FontSet *fonts, f32 right, f32 
     f32 w = cw + mw + 2 * graph_w + 6 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, roundf(5 * scale), MAX(1, roundf(scale)),
-                    g_theme.panel_border);
     f32 baseline = y + pad * 0.5f + fm.baseline, base = y + h - pad, gh = h - 2 * pad;
     // CPU on a scale of one core, or of the highest sample when more were busy.
     f32 cpu_full = 100, mem_full = 1;
@@ -327,8 +330,6 @@ f32 meter_draw(const FrameMeter *m, Renderer *r, FontSet *fonts, f32 right, f32 
     f32 w = graph_w + label_w + 3 * pad;
     f32 h = fm.line_height + pad;
     f32 x = right - w, y = top;
-    gfx_rect_styled(r, (RectF){x, y, w, h}, g_theme.panel, roundf(5 * scale), MAX(1, roundf(scale)),
-                    g_theme.panel_border);
     Color label_color = m->shown_work_ms <= budget_ms ? g_theme.good : g_theme.bad;
     draw_text(r, fonts, (Str){label, (usize)n}, x + pad, y + pad * 0.5f + fm.baseline, label_color,
               x, x + w);

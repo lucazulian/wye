@@ -9,6 +9,7 @@
 #include "base/json.h"
 #include "ai/proposal.h"
 #include "ai/agent.h"
+#include "ai/thread_file.h"
 #include "ai/acp.h"
 #include "ai/command_rules.h"
 #include "ai/follow.h"
@@ -4133,6 +4134,55 @@ PROP(ai_transcript_prop_changes_leave_one_mark_or_none, 200) {
     transcript_clear(&t);
 }
 
+// A turn ends when the last of its notes changed, the marks of changed settings aside, as a
+// slow walk over the notes finds; and a thread file gives every note its times back.
+PROP(ai_transcript_prop_turn_ends_at_its_latest_note, 300) {
+    Transcript t = {0};
+    u32 n = 0;
+    while (prop_more(p, &n, 1, 12)) {
+        NoteKind kind = (NoteKind)prop_u32(p, NOTE_INFO);
+        Note *note = transcript_add(&t, kind, S("x"));
+        if (kind == NOTE_INFO && prop_bool(p)) snprintf(note->id, sizeof note->id, "change:mode");
+        note->at = prop_bool(p) ? 0 : (i64)prop_u32(p, 100000);
+        note->until = note->at + (i64)prop_u32(p, 5000);
+        prop_note(p, "%s at %lld until %lld", note_is_change(note) ? "change" : "note",
+                  (long long)note->at, (long long)note->until);
+    }
+    for (usize u = 0; u < t.notes.len; u++) {
+        i64 start = 0, end = 0, want = 0;
+        bool user = t.notes.items[u].kind == NOTE_USER;
+        for (usize i = u + 1; user && i < t.notes.len; i++) {
+            const Note *x = &t.notes.items[i];
+            if (x->kind == NOTE_USER) break;
+            if (!note_is_change(x) && x->until > want) want = x->until;
+            if (!note_is_change(x) && x->at > want) want = x->at;
+        }
+        bool turn = transcript_turn(&t, u, &start, &end);
+        PROP_CHECK_EQ(turn, user && t.notes.items[u].at > 0 && want > 0);
+        if (turn) {
+            PROP_CHECK_EQ(start, t.notes.items[u].at);
+            PROP_CHECK_EQ(end, want);
+        }
+    }
+    ThreadRecord r = {0}, back;
+    snprintf(r.id, sizeof r.id, "t");
+    r.transcript = t;
+    ByteBuf json = {0};
+    thread_encode(&r, &json);
+    Arena *arena = arena_new(0);
+    Str why;
+    PROP_CHECK(thread_decode((Str){(const char *)json.items, json.len}, &back, arena, &why));
+    PROP_CHECK_EQ(back.transcript.notes.len, t.notes.len);
+    for (usize i = 0; i < back.transcript.notes.len && i < t.notes.len; i++) {
+        PROP_CHECK_EQ(back.transcript.notes.items[i].at, t.notes.items[i].at);
+        PROP_CHECK_EQ(back.transcript.notes.items[i].until, t.notes.items[i].until);
+    }
+    thread_record_free(&back);
+    array_free(&json);
+    arena_free(arena);
+    thread_record_free(&r);
+}
+
 // --- rules for agents' commands (ai/command_rules) -----------------------------------------------
 
 // A rule normalized is normalized again unchanged, and the command it stands for, with any
@@ -5407,6 +5457,50 @@ PROP(acp_prop_tool_location_is_the_last_that_names_a_file, 200) {
         PROP_CHECK_STR(path, want_path);
         PROP_CHECK_EQ(line, want_line);
     }
+    scratch_end(scratch);
+}
+
+// The file a tool call changes by its content: the path of the last diff that names one,
+// whatever else the content holds.
+PROP(acp_prop_tool_diff_path_is_the_last_diff_that_names_a_file, 200) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *arena = scratch.arena;
+    ByteBuf json = {0};
+    JsonWriter w = json_writer(&json);
+    json_begin_array(&w);
+    Str want = S("");
+    u32 count = 0;
+    while (prop_more(p, &count, 3, 6)) {
+        // 0 a string, 1 text content with a path, 2 a diff with no path, 3 one with an empty
+        // path, 4 one with a path that is a number, 5 a diff with a path.
+        u32 kind = prop_pick(p, 6);
+        if (kind == 0) {
+            json_write_str(&w, S("not a block"));
+            continue;
+        }
+        Str path = str_fmt(arena, "/p/f%u.c", prop_u32(p, 9));
+        json_begin_object(&w);
+        json_key(&w, "type");
+        json_write_str(&w, kind == 1 ? S("content") : S("diff"));
+        if (kind == 1 || kind >= 3) {
+            json_key(&w, "path");
+            if (kind == 4)
+                json_write_raw(&w, S("7"));
+            else
+                json_write_str(&w, kind == 3 ? S("") : path);
+        }
+        json_end_object(&w);
+        if (kind == 5) want = path;
+    }
+    json_end_array(&w);
+    Str text = str_dup(arena, (Str){(const char *)json.items, json.len});
+    array_free(&json);
+    prop_note(p, "content: %.*s", STR_ARG(text));
+    const JsonValue *v = json_parse(arena, text, NULL);
+    PROP_CHECK(v != NULL);
+    Str path = S("");
+    PROP_CHECK_EQ(acp_tool_diff_path(v, &path), want.len > 0);
+    if (want.len) PROP_CHECK_STR(path, want);
     scratch_end(scratch);
 }
 

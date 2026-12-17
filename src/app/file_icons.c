@@ -87,7 +87,7 @@ static const struct {
     {0x5aa9e6, "tools scripts bin cmake"},
     {0xc792ea, "packaging packages pkg"},
     {0xd8b45a, "third_party vendor external"},
-    {0xe0a458, "config configs .wye .vscode .zed .claude .idea"},
+    {0xe0a458, "config configs .wye .vscode .claude .idea"},
     {0xe6915a, "queries examples extensions"},
 };
 

@@ -32,8 +32,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and
-`markdown-preview.png` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads and of an agent followed again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png` and `markdown-preview.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -134,6 +133,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    `fuzz_uf2`. For the gdb adapter, `src/debug/gdbmi.c` or `svd.c`: `make smoke-gdb`,
    `fuzz_gdbmi` and `fuzz_svd`.
 8. The feature's file in `documentation/` says what the code now does (see Documentation).
+   A change to what the interface looks like also takes the pictures again: `make screenshots`
+   (see Documentation).
 9. Property tests and a mutation run for the code you changed (see "Every feature is covered"
    under Tests): `build/debug/wye_tests _prop_` for its properties, and
    `make mutate SRC=<changed .c> FILTER=<area>` (narrowed with `MUTATE_ARGS="--diff main"`
@@ -529,6 +530,13 @@ the same file if it deserves one, and an entry to `k_bar` or a context menu in
 handled at the top of `app_run_action`. Document the key in the feature's file in
 `documentation/` (and in `documentation/keymap.md` and `commands-and-menus.md`).
 
+**A control.** Buttons, checkboxes, badges, cards and text fields are drawn by
+`src/app/widgets.c` (`ui_button`, `ui_checkbox`, `ui_badge`, `ui_card`) and `field_draw`; lay a
+button out with `ui_button_width`. Spacings and corner radii are the `UI_*` constants of
+`src/app/app.h`, turned into pixels with `px`. Do not draw a button with `gfx_rect_styled` and
+numbers of your own, and do not define another `px`. What the kinds are for is in
+[documentation/interface.md](documentation/interface.md).
+
 **A setting.** Field in `Settings` (`src/workspace/config.h`), default in `settings_default`,
 parsing with clamping in `settings_load` (`config.c`), a test in `tests/test_workspace.c`, an
 entry in [documentation/settings.example.jsonc](documentation/settings.example.jsonc), which
@@ -580,6 +588,14 @@ A language that does not need to be built in is an extension: see
   them in a complete `jsonc` example, each key with its default and its possible values or
   range. The code is the reference: check names, defaults and keys against `k_actions`,
   `k_default_keymap`, `src/app/menus.c` and `settings_load` rather than against another page.
+- **Every change to the interface takes the pictures again, in the same change**: all of
+  `documentation/screenshots/`, which the README and the pages show, with `make screenshots`
+  (macOS, needs a display). Look at each picture afterwards: the README's first of all. A
+  picture that shows the old interface is as wrong as a page that describes it. A change that
+  a picture should show and none does gets a script in `tests/app/screenshots/` or
+  `tests/app/readme/`. The pictures hold the time of day and commit names, so they differ a
+  little at every run: that is not a reason to leave them out. Where there is no display, say
+  that they were not taken.
 - A page says what the feature is, how to use it (keys and menus), its settings, and its
   **Limits**: what is not done. A change in behaviour corrects all of them.
 - State is reported honestly, in the page's Limits and in the README's "State" table: what was

@@ -1,4 +1,4 @@
-// ai/profile: agent profiles, the sets of tools Wye's own agent is offered, as Zed has them:
+// ai/profile: agent profiles, the sets of tools Wye's own agent is offered:
 // "write" (every tool), "ask" (reading and searching only) and "minimal" (no tool), and those
 // the settings add or change. Headless.
 //

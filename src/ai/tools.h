@@ -33,6 +33,14 @@ typedef enum ToolMode {
 const char *tool_mode_name(ToolMode m); // "ask", "auto", "plan"
 bool tool_mode_parse(Str name, ToolMode *out);
 
+// What an agent does at a file it is at (ToolEnv.visit).
+typedef enum ToolVisit {
+    TOOL_VISIT_AT,    // it says it works there
+    TOOL_VISIT_READ,  // it reads it
+    TOOL_VISIT_WRITE, // it is about to change it, or changes it
+    TOOL_VISIT_WROTE, // it has changed it
+} ToolVisit;
+
 typedef struct ToolEnv {
     const char *root; // the project folder, absolute
     ThreadPool *pool;
@@ -50,9 +58,11 @@ typedef struct ToolEnv {
     const char *(*propose_rename)(void *user, const char *from, const char *to);
     // Texts being edited, searched instead of what is on disk. May be NULL.
     u32 (*open_texts)(void *user, Arena *arena, OpenText **out);
-    // The agent is at a file without changing it: it read it, or says it works there. `line`
-    // counts from 1; 0 is no line in particular. For whoever follows the agent; may be NULL.
-    void (*visit)(void *user, const char *abs, u32 line);
+    // The agent is at a file: it reads it, writes it, or says it works there (`how`). `line`
+    // counts from 1, 0 is no line in particular; `lines` is how many it reads from there, 0
+    // to the end or not known. For whoever follows the agent and shows where it is; may be
+    // NULL.
+    void (*visit)(void *user, const char *abs, u32 line, u32 lines, ToolVisit how);
     // Commands. The app sets these, and may change them between calls.
     u8 mode;         // ToolMode
     bool commands;   // the person trusted the folder: run_command exists

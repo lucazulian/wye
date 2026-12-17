@@ -360,7 +360,8 @@ static void read_file(ToolRun *run, const JsonValue *input, const char *abs) {
     i64 first = json_int(json_get(input, "first_line"), 1);
     i64 count = json_int(json_get(input, "line_count"), 0);
     if (run->env->visit)
-        run->env->visit(run->env->user, abs, (u32)CLAMP(first, 1, (i64)UINT32_MAX));
+        run->env->visit(run->env->user, abs, (u32)CLAMP(first, 1, (i64)UINT32_MAX),
+                        (u32)CLAMP(count, 0, (i64)UINT32_MAX), TOOL_VISIT_READ);
     bool ranged = json_get(input, "first_line") || json_get(input, "line_count");
     if (ranged) {
         usize start = 0, lines = 1;

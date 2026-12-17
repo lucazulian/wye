@@ -90,6 +90,10 @@ typedef struct AreaFont {
 
 #define WRAP_GUIDES_MAX 8
 
+// "file_tree": { "diagnostics" }: the files with problems marked in the file tree, and the
+// folders that hold them.
+typedef enum TreeDiagnostics { TREE_DIAG_OFF, TREE_DIAG_ERRORS, TREE_DIAG_ALL } TreeDiagnostics;
+
 // Where a panel goes, from "panel_positions". DOCK_DEFAULT: the side panels
 // go where "sidebar_position" says, the terminal below the editors.
 typedef enum DockSide { DOCK_DEFAULT, DOCK_LEFT, DOCK_RIGHT, DOCK_TOP, DOCK_BOTTOM } DockSide;
@@ -336,6 +340,10 @@ typedef struct Settings {
     bool breadcrumbs;   // the file and the symbols around the cursor, under the tab bar
     bool sticky_scroll; // the headers of the scopes around the top line stay at the top
     bool show_status_bar;
+    bool status_meters;          // CPU, memory and frame times at the right end of the status bar
+    bool tab_nav_buttons;        // back and forward at the left of an editor pane's tab bar
+    bool tab_bar_buttons;        // new file and split at its right
+    u8 tree_diagnostics;         // TreeDiagnostics: which problems the file tree marks
     f32 scrollbar_width;         // points
     bool scroll_invert_vertical; // the wheel and the trackpad move the other way
     bool scroll_invert_horizontal;

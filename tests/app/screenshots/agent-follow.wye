@@ -1,8 +1,9 @@
 # The picture of an agent being followed in the README: `make screenshots`. The agent reads a
 # file and changes three lines of it; the editor went there by itself, the lines it wrote are
-# tinted and marked in the gutter, and Follow is lit under the message box.
+# tinted, marked in the gutter and labelled, and Follow is lit under the message box.
 project code
 model
+git
 tags screenshot
 window 1440 900
 settings {"ai": {"base_url": "@MODEL@"}, "sidebar_width": 440}
@@ -17,5 +18,6 @@ expect agent.following true
 expect tab main.c
 expect agent.mark 5-7
 expect agent.tint 100
+expect agent.label AGENT · writing
 shot build/screenshots/agent-follow.bmp
 quit

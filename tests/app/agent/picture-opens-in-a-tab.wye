@@ -1,0 +1,27 @@
+# A picture of the conversation is drawn small. A click on it opens its file in a tab, where
+# it can be zoomed; so does Open Image, on the last picture when none was pointed at.
+project pictures
+model
+---
+expect-not tab pic.png
+action agent-panel
+action agent-add-file
+text pic.png
+key enter
+text what is this?
+key enter
+expect agent.state idle
+expect agent.images pic.png
+expect-visible agent image-1
+click agent image-1
+expect tab pic.png
+action close-tab
+expect-not tab pic.png
+action agent-open-image
+expect tab pic.png
+# a thread with no picture has nothing to open
+action close-tab
+action agent-new-thread
+action agent-open-image
+expect-not tab pic.png
+quit

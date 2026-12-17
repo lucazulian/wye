@@ -845,13 +845,16 @@ typedef struct World {
     Fake fake;
     // Where the agent said it was, without changing anything: the last places, in order.
     char visited[8][300];
-    u32 visit_lines[8], visits;
+    u32 visit_lines[8], visit_counts[8], visits;
+    ToolVisit visit_how[8];
 } World;
 
-static void world_visit(void *user, const char *abs, u32 line) {
+static void world_visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit how) {
     World *w = user;
     if (w->visits >= ARRAY_LEN(w->visited)) return;
     snprintf(w->visited[w->visits], sizeof w->visited[0], "%s", abs);
+    w->visit_counts[w->visits] = lines;
+    w->visit_how[w->visits] = how;
     w->visit_lines[w->visits++] = line;
 }
 
@@ -2983,6 +2986,120 @@ TEST(ai_transcript_remove_keeps_the_others_in_order) {
     transcript_clear(&t);
 }
 
+// Every note says when it began, and its last change moves when it ends.
+TEST(ai_transcript_notes_say_when) {
+    Transcript t = {0};
+    i64 before = os_wall_ms();
+    Note *n = transcript_add(&t, NOTE_USER, S("go"));
+    i64 after = os_wall_ms();
+    CHECK(n->at >= before && n->at <= after);
+    CHECK_EQ(n->until, n->at);
+    transcript_add(&t, NOTE_ASSISTANT, S("on"));
+    t.notes.items[1].at = t.notes.items[1].until = 1000;
+    transcript_append(&t, NOTE_ASSISTANT, S(" it"));
+    CHECK_EQ(t.notes.items[1].at, 1000);
+    CHECK(t.notes.items[1].until >= before);
+    // A clock that went back leaves a note that ends before it began: not so.
+    Note late = {.at = os_wall_ms() + 3600000};
+    note_touch(&late);
+    CHECK_EQ(late.until, late.at);
+    transcript_clear(&t);
+}
+
+TEST(ai_transcript_turn_from_the_message_to_its_last_note) {
+    Transcript t = {0};
+    transcript_add(&t, NOTE_USER, S("first"));
+    transcript_add(&t, NOTE_TOOL, S("read_file a.c"));
+    transcript_add(&t, NOTE_ASSISTANT, S("done"));
+    transcript_change(&t, "model", S("a"), S("b"), S("Model: b"));
+    transcript_add(&t, NOTE_USER, S("second"));
+    transcript_add(&t, NOTE_ASSISTANT, S("ok"));
+    static const i64 at[] = {1000, 2000, 5000, 90000, 100000, 0};
+    static const i64 until[] = {1000, 9000, 6000, 90000, 100000, 0};
+    for (usize i = 0; i < t.notes.len; i++) {
+        t.notes.items[i].at = at[i];
+        t.notes.items[i].until = until[i];
+    }
+    i64 start = -1, end = -1;
+    // The call ended last; the mark of the change is no part of the turn.
+    CHECK(transcript_turn(&t, 0, &start, &end));
+    CHECK_EQ(start, 1000);
+    CHECK_EQ(end, 9000);
+    // An answer that says nothing of when: no turn to tell of.
+    CHECK(!transcript_turn(&t, 4, &start, &end));
+    CHECK(!transcript_turn(&t, 1, &start, &end)); // not a message of the person's
+    CHECK(!transcript_turn(&t, 9, &start, &end));
+    t.notes.items[0].at = 0;
+    CHECK(!transcript_turn(&t, 0, &start, &end));
+    transcript_clear(&t);
+}
+
+TEST(ai_transcript_told_again_keeps_the_times_kept) {
+    Transcript kept = {0}, told = {0};
+    transcript_add(&kept, NOTE_USER, S("hello"))->at = 1000;
+    transcript_add(&kept, NOTE_ASSISTANT, S("hi"))->at = 2000;
+    kept.notes.items[1].until = 2500;
+    transcript_add(&kept, NOTE_ASSISTANT, S("more"))->at = 3000;
+    transcript_add(&told, NOTE_USER, S("hello"));
+    transcript_add(&told, NOTE_ASSISTANT, S("hi"));
+    transcript_add(&told, NOTE_ASSISTANT, S("other"));
+    transcript_add(&told, NOTE_ASSISTANT, S("past the end"));
+    u64 revision = told.revision;
+    transcript_take_times(&told, &kept);
+    CHECK(told.revision > revision);
+    CHECK_EQ(told.notes.items[0].at, 1000);
+    CHECK_EQ(told.notes.items[1].at, 2000);
+    CHECK_EQ(told.notes.items[1].until, 2500);
+    CHECK_EQ(told.notes.items[2].at, 0);
+    CHECK_EQ(told.notes.items[2].until, 0);
+    CHECK_EQ(told.notes.items[3].at, 0);
+    transcript_clear(&kept);
+    transcript_clear(&told);
+}
+
+static Str ai_day(i32 year, i32 mon, i32 mday, i32 wday, i32 ty, i32 tm_, i32 td) {
+    static char out[64];
+    struct tm day = {.tm_year = year - 1900, .tm_mon = mon - 1, .tm_mday = mday, .tm_wday = wday};
+    struct tm today = {.tm_year = ty - 1900, .tm_mon = tm_ - 1, .tm_mday = td};
+    when_day(&day, &today, out, sizeof out);
+    return str_from_cstr(out);
+}
+
+TEST(ai_when_day_names) {
+    CHECK_STR(ai_day(2026, 12, 16, 3, 2026, 12, 16), S("Today"));
+    CHECK_STR(ai_day(2026, 12, 15, 2, 2026, 12, 16), S("Yesterday"));
+    CHECK_STR(ai_day(2026, 12, 14, 1, 2026, 12, 16), S("Monday 14 December"));
+    // Across the end of a month and of a year.
+    CHECK_STR(ai_day(2026, 2, 28, 6, 2026, 3, 1), S("Yesterday"));
+    CHECK_STR(ai_day(2024, 2, 28, 3, 2024, 3, 1), S("Wednesday 28 February"));
+    CHECK_STR(ai_day(2026, 12, 31, 4, 2027, 1, 1), S("Yesterday"));
+    CHECK_STR(ai_day(2025, 12, 30, 2, 2027, 1, 1), S("Tuesday 30 December 2025"));
+    CHECK_STR(ai_day(2026, 1, 1, 4, 2026, 12, 16), S("Thursday 1 January"));
+    // A day after today, from a clock put back, is named as any other.
+    CHECK_STR(ai_day(2026, 12, 17, 4, 2026, 12, 16), S("Thursday 17 December"));
+}
+
+static Str ai_length(i64 ms) {
+    static char out[32];
+    when_length(ms, out, sizeof out);
+    return str_from_cstr(out);
+}
+
+TEST(ai_when_length_names) {
+    CHECK_STR(ai_length(-5), S("0.0 s"));
+    CHECK_STR(ai_length(420), S("0.4 s"));
+    CHECK_STR(ai_length(9999), S("9.9 s"));
+    CHECK_STR(ai_length(10000), S("10 s"));
+    CHECK_STR(ai_length(59999), S("59 s"));
+    CHECK_STR(ai_length(60000), S("1 min"));
+    CHECK_STR(ai_length(3599999), S("59 min"));
+    CHECK_STR(ai_length(3600000), S("1 h"));
+    CHECK_STR(ai_length(3600000 + 5 * 60000), S("1 h 5 min"));
+    CHECK_STR(ai_length(86399999), S("23 h 59 min"));
+    CHECK_STR(ai_length(86400000), S("1 day"));
+    CHECK_STR(ai_length(3 * 86400000ll + 5), S("3 days"));
+}
+
 static Str ai_written(Arena *a, const AiConfig *c) {
     ByteBuf out = {0};
     JsonWriter w = json_writer(&out);
@@ -3297,7 +3414,8 @@ TEST(ai_external_agent_login_line_refuses_what_is_not_a_plain_command) {
 
 // --- following an agent ----------------------------------------------------------------------
 
-// Reading a file tells whoever follows where the agent is: the file, and the first line asked.
+// Reading a file tells whoever follows where the agent is: the file, the first line asked, and
+// how many lines it reads (0: to the end).
 TEST(ai_tool_read_file_says_where_the_agent_is) {
     World *w = world_new(false);
     bool err;
@@ -3308,9 +3426,12 @@ TEST(ai_tool_read_file_says_where_the_agent_is) {
     CHECK_EQ(w->visits, 3);
     CHECK_STR(world_visited(w, 0), S("a.txt"));
     CHECK_EQ(w->visit_lines[0], 7);
+    CHECK_EQ(w->visit_counts[0], 2);
     CHECK_STR(world_visited(w, 1), S("sub/b.txt"));
     CHECK_EQ(w->visit_lines[1], 1);
+    CHECK_EQ(w->visit_counts[1], 0);
     CHECK_EQ(w->visit_lines[2], 1);
+    for (u32 i = 0; i < 3; i++) CHECK_EQ(w->visit_how[i], TOOL_VISIT_READ);
     // A file that cannot be read is no place to go to, and nothing asks when nobody follows.
     run_tool(w, "read_file", "{\"path\":\"missing.txt\"}", &err);
     CHECK(err);
@@ -3370,6 +3491,45 @@ TEST(acp_tool_location_takes_only_a_line_number_for_a_line) {
     }
 }
 
+TEST(acp_tool_visit_by_kind) {
+    CHECK_EQ(acp_tool_visit(S("read")), TOOL_VISIT_READ);
+    CHECK_EQ(acp_tool_visit(S("edit")), TOOL_VISIT_WRITE);
+    CHECK_EQ(acp_tool_visit(S("delete")), TOOL_VISIT_WRITE);
+    CHECK_EQ(acp_tool_visit(S("move")), TOOL_VISIT_WRITE);
+    static const char *const at[] = {"search", "execute", "think", "fetch", "other", "", "Read"};
+    for (usize i = 0; i < ARRAY_LEN(at); i++)
+        CHECK_EQ(acp_tool_visit(str_from_cstr(at[i])), TOOL_VISIT_AT);
+}
+
+// The path of the last diff of a tool call's content, or "" when it shows none.
+static Str diff_path_of(const char *json, Arena *arena) {
+    const JsonValue *v = json_parse(arena, str_from_cstr(json), NULL);
+    Str p = S("");
+    return acp_tool_diff_path(v, &p) ? p : S("");
+}
+
+TEST(acp_tool_diff_path_is_the_last_diff_with_a_path) {
+    ArenaMark scratch = scratch_begin(NULL);
+    Arena *a = scratch.arena;
+    CHECK_STR(diff_path_of("[{\"type\":\"diff\",\"path\":\"/p/a.c\",\"newText\":\"x\"}]", a),
+              S("/p/a.c"));
+    CHECK_STR(diff_path_of("[{\"type\":\"diff\",\"path\":\"/p/a.c\"},{\"type\":\"content\"},"
+                           "{\"type\":\"diff\",\"path\":\"/p/b.c\"},{\"type\":\"diff\"}]",
+                           a),
+              S("/p/b.c"));
+    static const char *const none[] = {
+        "[]",
+        "null",
+        "{\"type\":\"diff\",\"path\":\"/p/a.c\"}",
+        "[{\"type\":\"content\",\"path\":\"/p/a.c\"}]",
+        "[{\"type\":\"diff\",\"path\":\"\"}]",
+        "[{\"type\":\"diff\",\"path\":7}]",
+        "[{\"path\":\"/p/a.c\"}]",
+    };
+    for (usize i = 0; i < ARRAY_LEN(none); i++) CHECK_STR(diff_path_of(none[i], a), S(""));
+    scratch_end(scratch);
+}
+
 TEST(acp_tool_location_of_what_is_no_list_of_places_is_none) {
     Str path;
     u32 line;
@@ -3393,6 +3553,35 @@ TEST(ai_external_agent_says_where_it_is) {
     CHECK_EQ(w->visits, 1);
     CHECK_STR(world_visited(w, 0), S("sub/b.txt"));
     CHECK_EQ(w->visit_lines[0], 2);
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_READ);
+    acp_stop(a);
+    world_free(w);
+}
+
+// An agent that writes files itself says which: an edit as it starts and once it is done, by
+// its kind, and a call of no kind that shows a diff, at the file of the diff.
+TEST(ai_external_agent_writing_on_disk_says_where_it_writes) {
+    World *w = world_new(false);
+    char *argv[] = {WYE_FAKE_ACP, NULL};
+    AcpAgent *a = acp_start("fake", argv, NULL, &w->env, NULL, NULL, NULL);
+    CHECK(acp_prompt(a, S("edit on disk"), S("")));
+    acp_run(a, ACP_WORKING, false);
+    acp_run(a, ACP_READY, true);
+    CHECK(acp_question(a)->request != 0);
+    CHECK_EQ(w->visits, 1);
+    acp_answer(a, "allow-once");
+    acp_run(a, ACP_READY, false);
+    CHECK_STR(acp_last(a, NOTE_ASSISTANT), S("edited on disk"));
+    CHECK_EQ(w->visits, 3);
+    CHECK_STR(world_visited(w, 0), S("sub/b.txt"));
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_WRITE);
+    CHECK_EQ(w->visit_lines[0], 0);
+    CHECK_STR(world_visited(w, 1), S("sub/b.txt"));
+    CHECK_EQ(w->visit_how[1], TOOL_VISIT_WROTE);
+    CHECK_EQ(w->visit_lines[1], 2);
+    CHECK_STR(world_visited(w, 2), S("a.txt"));
+    CHECK_EQ(w->visit_how[2], TOOL_VISIT_WROTE);
+    CHECK_EQ(w->visit_lines[2], 0);
     acp_stop(a);
     world_free(w);
 }
@@ -3408,6 +3597,7 @@ TEST(ai_external_agent_reading_a_file_says_where_it_is) {
     CHECK(w->visits >= 1);
     CHECK_STR(world_visited(w, 0), S("a.txt"));
     CHECK_EQ(w->visit_lines[0], 1);
+    CHECK_EQ(w->visit_how[0], TOOL_VISIT_READ);
     acp_stop(a);
     world_free(w);
 }

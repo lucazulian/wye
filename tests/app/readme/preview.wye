@@ -1,0 +1,12 @@
+# The picture of a page of the documentation beside its preview in the README:
+# `make screenshots`, on the same copy of Wye's sources as editor.wye.
+project basic
+tags screenshot
+window 1440 900
+open documentation/collaboration.md
+---
+action markdown-preview-to-the-side
+expect panes 2
+advance 4000
+shot build/screenshots/preview.bmp
+quit

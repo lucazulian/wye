@@ -14,10 +14,6 @@
 #define MAX_FILES 2000
 #define TICK_BUDGET_NS 4000000ull // results added per frame, so the window stays smooth
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 // --- tabs of excerpts -----------------------------------------------------------------
 
 Tab *multi_tab_new(App *app, const char *title) {
@@ -107,6 +103,7 @@ u32 multi_fill_places(App *app, Tab **tab, const char *title, MultiPlace *places
         app_keep_dirty(app, t->od);
         multi_clear(t->od->multi);
         multi_drop_sources(app, t->od);
+        dmap_unfold_range(editor_display(t->ed), 0, UINT32_MAX);
         dmap_set_inlays(editor_display(t->ed), NULL, 0);
     }
     u32 files = 0;
@@ -218,6 +215,129 @@ bool multi_undo_tab(App *app, Tab *t, bool redo) {
     return true; // its own undo history means nothing
 }
 
+// --- file headers -----------------------------------------------------------------------
+//
+// Above the first excerpt of each file: an arrow that folds the file's excerpts away, the
+// file's icon and path, and under the pointer a button that opens the file.
+
+// The rows of the tab's text a file takes: its header's, and the last of its excerpts'.
+static bool head_rows(const MultiBuffer *m, u32 offset, u32 *header_row, u32 *last_row) {
+    i32 at = multi_excerpt_at(m, offset);
+    if (at < 0) return false;
+    Excerpt ex = multi_excerpt(m, (u32)at);
+    if (ex.gap != GAP_FILE || offset + 1 != ex.start) return false;
+    u32 last = (u32)at;
+    while (last + 1 < multi_count(m) && multi_excerpt(m, last + 1).gap != GAP_FILE) last++;
+    const Rope *text = buf_text(multi_buffer(m));
+    *header_row = rope_offset_to_point(text, offset).row;
+    u32 end = multi_excerpt(m, last).end;
+    *last_row = rope_offset_to_point(text, end ? end - 1 : 0).row;
+    return *last_row > *header_row;
+}
+
+static bool head_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fonts, u32 offset,
+                         f32 y) {
+    App *app = user;
+    const MultiBuffer *m = view->od ? view->od->multi : NULL;
+    u32 header_row, last_row;
+    if (!m || !head_rows(m, offset, &header_row, &last_row)) return false;
+    Excerpt ex = multi_excerpt(m, (u32)multi_excerpt_at(m, offset));
+    OpenDoc *od = ex.owner;
+    RectF row = {view->area.x, y, view->area.w, view->line_h};
+    bool hover = rect_contains(row, app->assist.mouse_x, app->assist.mouse_y) &&
+                 rect_contains(view->area, app->assist.mouse_x, app->assist.mouse_y);
+    gfx_rect(r, row, hover ? g_theme.line_highlight : g_theme.panel);
+    bool folded = dmap_is_fold_start(editor_display(view->ed), header_row);
+    ui_disclosure(app, row.x + px(app, 12), row.y + row.h * 0.5f, px(app, 4), !folded, g_theme.dim);
+    // Relative to the project when the file is in it; a file elsewhere is named whole.
+    Str path = str_from_cstr(od && od->path ? od->path : ""), root = str_from_cstr(app->root);
+    if (path.len > root.len + 1 && str_starts_with(path, root) && path.ptr[root.len] == '/')
+        path = str_sub(path, root.len + 1, path.len);
+    Str label = S("Open");
+    f32 open_w = ui_button_width(app, label, 0);
+    RectF open = {row.x + row.w - open_w - px(app, 2 * UI_PAD), row.y + px(app, 1), open_w,
+                  row.h - px(app, 2)};
+    f32 x = ui_file_title(app, fonts, path, row.x + px(app, 28), row, g_theme.text,
+                          open.x - px(app, UI_PAD));
+    if (od && doc_is_dirty(od->doc))
+        draw_text(r, fonts, S("  *"), x, y + fontset_metrics(fonts).baseline, g_theme.warn, row.x,
+                  open.x);
+    if (!hover || !od || !od->path) open = (RectF){0};
+    if (open.w > 0) ui_button(app, open, label, UI_BUTTON_FLAT, 0);
+    if (app->multi_head_count < MULTI_HEADS)
+        app->multi_heads[app->multi_head_count++] = (MultiHead){view, row, open, offset};
+    return true;
+}
+
+const ViewHooks *multi_view_hooks(App *app) {
+    // One window, one App.
+    static ViewHooks hooks;
+    hooks = (ViewHooks){.user = app, .gap_row = head_gap_row};
+    return &hooks;
+}
+
+// Folds the excerpts of the file whose header is at offset, or shows them again.
+static void head_toggle(Tab *t, u32 offset) {
+    u32 header_row, last_row;
+    if (!head_rows(t->od->multi, offset, &header_row, &last_row)) return;
+    DisplayMap *dm = editor_display(t->ed);
+    if (dmap_is_fold_start(dm, header_row)) {
+        dmap_unfold(dm, header_row);
+        return;
+    }
+    // The cursor does not stay in what is hidden.
+    u32 head = sel_head(editor_primary(t->ed));
+    u32 row = rope_offset_to_point(buf_text(multi_buffer(t->od->multi)), head).row;
+    if (row > header_row && row <= last_row) editor_set_cursor(t->ed, offset);
+    dmap_fold(dm, header_row, last_row);
+}
+
+bool multi_header_click(App *app, Tab *t, f32 x, f32 y) {
+    if (!t->od->multi || !rect_contains(t->view.area, x, y)) return false;
+    for (u32 i = 0; i < app->multi_head_count; i++) {
+        const MultiHead *h = &app->multi_heads[i];
+        if (h->view != &t->view || !rect_contains(h->row, x, y)) continue;
+        if (rect_contains(h->open, x, y)) {
+            u32 at;
+            OpenDoc *src = multi_source_at(app, t, h->offset + 1, &at);
+            if (src && src->path) {
+                Tab *opened = app_open_path(app, src->path);
+                if (opened) editor_set_cursor(opened->ed, at);
+            }
+        } else {
+            head_toggle(t, h->offset);
+        }
+        app->dirty = true;
+        return true;
+    }
+    return false;
+}
+
+bool multi_header_target(App *app, u32 n, bool open, RectF *out) {
+    Tab *t = app_text_tab(app);
+    u32 seen = 0;
+    for (u32 i = 0; t && i < app->multi_head_count; i++) {
+        const MultiHead *h = &app->multi_heads[i];
+        if (h->view != &t->view || ++seen != n) continue;
+        *out = open ? h->open : h->row;
+        return out->w > 0;
+    }
+    return false;
+}
+
+u32 multi_folded_count(App *app) {
+    Tab *t = app_text_tab(app);
+    if (!t || !t->od->multi) return 0;
+    const MultiBuffer *m = t->od->multi;
+    u32 n = 0, header_row, last_row;
+    for (u32 i = 0; i < multi_count(m); i++) {
+        Excerpt ex = multi_excerpt(m, i);
+        if (ex.gap == GAP_FILE && ex.start && head_rows(m, ex.start - 1, &header_row, &last_row))
+            n += dmap_is_fold_start(editor_display(t->ed), header_row);
+    }
+    return n;
+}
+
 // --- project search ---------------------------------------------------------------------
 
 enum { F_QUERY, F_REPLACE, F_FILES };
@@ -279,6 +399,9 @@ void project_find_open(App *app, Str files, bool replace) {
         t = multi_tab_new(app, "Project Search");
         t->od->search_results = true;
     }
+    // The rows asked for are shown; the others stay as they were.
+    if (replace) f->show[F_REPLACE] = true;
+    if (files.len) f->show[F_FILES] = true;
     f->active = replace && field_text(f, F_QUERY, scratch.arena).len ? F_REPLACE : F_QUERY;
     editor_select_all(f->field[f->active]);
     app->focus = FOCUS_PROJECT_FIND;
@@ -301,6 +424,7 @@ static void run_search(App *app) {
     app_keep_dirty(app, t->od);
     multi_clear(t->od->multi);
     multi_drop_sources(app, t->od);
+    dmap_unfold_range(editor_display(t->ed), 0, UINT32_MAX); // files folded in the old results
     editor_find_set(t->ed, query, f->flags, NULL);
     if (search) {
         OpenText *open = arena_alloc_n(scratch.arena, OpenText, app->docs.len + 1);
@@ -393,9 +517,32 @@ void act_project_find(App *app, int what, int b) {
         return;
     case PFIND_NEXT_FIELD:
         need_fields(f); // the action may run before the panel was ever opened
+        // Tab goes through the three fields, and shows the one it reaches.
         f->active = (f->active + 3 + (b ? -1 : 1)) % 3;
+        f->show[f->active] = true;
         editor_select_all(f->field[f->active]);
         return;
+    case PFIND_SHOW: {
+        // The row of the replacement or of the files, shown or put away.
+        int row = b == F_FILES ? F_FILES : F_REPLACE;
+        need_fields(f);
+        f->show[row] = !f->show[row];
+        if (f->show[row]) {
+            f->active = row;
+            editor_select_all(f->field[row]);
+            app->focus = FOCUS_PROJECT_FIND;
+        } else {
+            if (f->active == row) f->active = F_QUERY;
+            // Files left out of sight would still narrow the search: the row takes them away.
+            if (row == F_FILES && buf_len(f->buf[F_FILES])) {
+                editor_select_all(f->field[F_FILES]);
+                editor_insert(f->field[F_FILES], S(""));
+                run_search(app);
+            }
+        }
+        app->dirty = true;
+        return;
+    }
     case PFIND_TOGGLE:
         f->flags ^= (u32)b;
         run_search(app);
@@ -404,6 +551,15 @@ void act_project_find(App *app, int what, int b) {
         if (!t || !t->od->search_results) return;
         if (f->running) {
             app_set_status(app, "still searching");
+            return;
+        }
+        if (!f->show[F_REPLACE]) {
+            // Never a replacement nobody can see: the row first, then the key again.
+            f->show[F_REPLACE] = true;
+            f->active = F_REPLACE;
+            editor_select_all(f->field[F_REPLACE]);
+            app->focus = FOCUS_PROJECT_FIND;
+            app_set_status(app, "type the replacement, then Cmd+Enter replaces every match");
             return;
         }
         ArenaMark scratch = scratch_begin(NULL);
@@ -419,47 +575,111 @@ void act_project_find(App *app, int what, int b) {
     }
 }
 
-f32 project_find_height(App *app) {
-    return 3 * (fontset_metrics(app->fonts).line_height + px(app, 14)) + px(app, 8);
+static bool row_shown(const ProjectFind *f, int i) {
+    return i == F_QUERY || f->show[i];
 }
+
+f32 project_find_height(App *app) {
+    const ProjectFind *f = &app->pfind;
+    f32 rows = 1 + (f->show[F_REPLACE] ? 1 : 0) + (f->show[F_FILES] ? 1 : 0);
+    f32 h = fontset_metrics(app->ui_fonts).line_height + px(app, 8);
+    return rows * h + (rows - 1) * px(app, UI_GAP) + 2 * px(app, UI_PAD);
+}
+
+static const char *const k_row_toggles[2] = {"Replace", "Filters"};
 
 void project_find_draw(App *app, RectF area) {
     ProjectFind *f = &app->pfind;
     Renderer *r = app->renderer;
     need_fields(f);
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->ui_fonts);
     gfx_rect(r, area, g_theme.panel);
-    gfx_rect(r, (RectF){area.x, area.y + area.h - 1, area.w, MAX(1, px(app, 1))},
-             g_theme.panel_border);
+    gfx_rect(r, (RectF){area.x, area.y + area.h - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     static const char *const hints[] = {"Find in project", "Replace with",
                                         "Files: src, *.c, !tests"};
-    f32 pad = px(app, 8), h = m.line_height + px(app, 8), info_w = roundf(m.space_width * 30);
+    f32 pad = px(app, UI_PAD), gap = px(app, UI_GAP), h = m.line_height + px(app, 8);
+    // At the right of the first row: the buttons of the two other rows, then the count.
+    f32 toggles_w = gap;
+    for (int i = 0; i < 2; i++)
+        toggles_w += ui_button_width(app, str_from_cstr(k_row_toggles[i]), 0) + gap;
+    f32 info_w = toggles_w + px(app, 170);
+    f32 field_w = MAX(area.w - info_w - 3 * pad, px(app, 80));
+    bool typing = app->focus == FOCUS_PROJECT_FIND;
+    f32 y = area.y + pad;
+    f->replace_all = (RectF){0};
     for (int i = 0; i < 3; i++) {
-        f->rect[i] = (RectF){area.x + pad, area.y + pad + (f32)i * (h + px(app, 6)),
-                             MAX(area.w - info_w - 3 * pad, px(app, 80)), h};
-        field_draw(r, app->fonts, f->field[i], f->rect[i],
-                   app->focus == FOCUS_PROJECT_FIND && f->active == i, str_from_cstr(hints[i]),
-                   app->now_ns);
+        if (!row_shown(f, i)) {
+            f->rect[i] = (RectF){0};
+            continue;
+        }
+        f->rect[i] = (RectF){area.x + pad, y, field_w, h};
+        y += h + gap;
+        if (i != F_QUERY) {
+            field_draw(r, app->ui_fonts, f->field[i], f->rect[i], typing && f->active == i,
+                       str_from_cstr(hints[i]), app->scale, app->now_ns);
+            continue;
+        }
+        // The options are inside the field they change the meaning of, at its right end.
+        f32 options_w = ui_find_options_width(app), inset = px(app, UI_INSET);
+        field_draw_inset(r, app->ui_fonts, f->field[i], f->rect[i], options_w + inset,
+                         typing && f->active == i, str_from_cstr(hints[i]), app->scale,
+                         app->now_ns);
+        ui_find_options(app, f->rect[i].x + field_w - options_w - inset, f->rect[i].y + inset,
+                        h - 2 * inset, f->flags, f->option);
     }
-    char lines[3][96];
+    RectF q = f->rect[F_QUERY];
+    f32 x = q.x + q.w + pad;
+    for (int i = 0; i < 2; i++) {
+        Str label = str_from_cstr(k_row_toggles[i]);
+        f->toggle[i] = (RectF){x, q.y, ui_button_width(app, label, 0), h};
+        ui_button(app, f->toggle[i], label, UI_BUTTON_FLAT, f->show[i + 1] ? UI_ON : 0);
+        x += f->toggle[i].w + gap;
+    }
+    char count[96];
     if (f->error)
-        snprintf(lines[0], sizeof lines[0], "%s", f->error);
+        snprintf(count, sizeof count, "%s", f->error);
     else
-        snprintf(lines[0], sizeof lines[0], "%u matches, %u files%s", f->hits, f->files,
+        snprintf(count, sizeof count, "%u matches, %u files%s", f->hits, f->files,
                  f->running     ? "..."
                  : f->truncated ? " (more)"
                                 : "");
-    snprintf(lines[1], sizeof lines[1], "%s %s %s", f->flags & FIND_CASE ? "Aa" : "aa",
-             f->flags & FIND_WORD ? "[w]" : " w ", f->flags & FIND_REGEX ? ".*" : "  ");
-    snprintf(lines[2], sizeof lines[2], "Cmd+Enter: replace all");
-    for (int i = 0; i < 3; i++)
-        draw_text(r, app->fonts, str_from_cstr(lines[i]), f->rect[i].x + f->rect[i].w + pad,
-                  f->rect[i].y + px(app, 4) + m.baseline,
-                  i == 0 && f->error ? g_theme.bad : g_theme.inlay, area.x, area.x + area.w);
+    draw_text(r, app->ui_fonts, str_from_cstr(count), x + gap, ui_text_base(app->ui_fonts, q.y, h),
+              f->error ? g_theme.bad : g_theme.dim, area.x, area.x + area.w);
+    if (f->show[F_REPLACE]) {
+        // Beside the replacement, what puts it in every match.
+        RectF rp = f->rect[F_REPLACE];
+        Str label = S("Replace All");
+        f->replace_all = (RectF){rp.x + rp.w + pad, rp.y, ui_button_width(app, label, 0), h};
+        ui_button(app, f->replace_all, label, UI_BUTTON_OUTLINE,
+                  f->hits && !f->running ? 0 : UI_DISABLED);
+        app_hint(app, f->replace_all, "replace-in-results");
+    }
 }
 
 bool project_find_click(App *app, f32 x, f32 y) {
+    static const char *const k_actions[3] = {"project-find-toggle-case", "project-find-toggle-word",
+                                             "project-find-toggle-regex"};
+    static const char *const k_rows[2] = {"project-find-toggle-replace",
+                                          "project-find-toggle-filters"};
     ProjectFind *f = &app->pfind;
+    for (int i = 0; i < 3; i++) {
+        if (rect_contains(f->option[i], x, y)) {
+            app_run_action(app, k_actions[i]);
+            app->focus = FOCUS_PROJECT_FIND; // a button of the bar leaves the keyboard in it
+            return true;
+        }
+    }
+    for (int i = 0; i < 2; i++) {
+        if (rect_contains(f->toggle[i], x, y)) {
+            app_run_action(app, k_rows[i]);
+            app->focus = FOCUS_PROJECT_FIND;
+            return true;
+        }
+    }
+    if (rect_contains(f->replace_all, x, y)) {
+        app_run_action(app, "replace-in-results");
+        return true;
+    }
     for (int i = 0; i < 3; i++) {
         if (!rect_contains(f->rect[i], x, y)) continue;
         f->active = i;

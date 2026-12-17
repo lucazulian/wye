@@ -141,6 +141,10 @@ void settings_default(Settings *s) {
     s->breadcrumbs = true;
     s->sticky_scroll = true;
     s->show_status_bar = true;
+    s->status_meters = true;
+    s->tab_nav_buttons = true;
+    s->tab_bar_buttons = true;
+    s->tree_diagnostics = TREE_DIAG_ALL;
     s->scrollbar_width = 0;
     copy_str(s->theme, sizeof s->theme, S("wye-dark"));
     copy_str(s->theme_light, sizeof s->theme_light, S("wye-light"));
@@ -418,7 +422,7 @@ static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallba
 }
 
 // "autosave": "off", "on_focus_change", "on_window_change", "after_delay", or
-// { "after_delay": { "milliseconds": 1000 } } as Zed writes it.
+// { "after_delay": { "milliseconds": 1000 } }, the form with the delay inside it.
 static void read_autosave(const JsonValue *v, Settings *s) {
     static const char *const modes[] = {"off", "on_focus_change", "on_window_change",
                                         "after_delay"};
@@ -452,10 +456,15 @@ static void read_areas(const JsonValue *root, Settings *s) {
         static const char *const indicator[] = {"top", "bottom", "none"};
         s->tab_indicator = pick(json_get(tabs, "indicator"), indicator, 3, s->tab_indicator);
     }
-    // "tab_bar": { "show": false }, another form of "show_tab_bar".
+    // "tab_bar": { "show": false }, another form of "show_tab_bar", and its buttons.
     const JsonValue *tab_bar = json_get(root, "tab_bar");
-    if (tab_bar && tab_bar->type == JSON_OBJECT)
+    if (tab_bar && tab_bar->type == JSON_OBJECT) {
         s->show_tab_bar = json_bool(json_get(tab_bar, "show"), s->show_tab_bar);
+        s->tab_nav_buttons =
+            json_bool(json_get(tab_bar, "show_nav_history_buttons"), s->tab_nav_buttons);
+        s->tab_bar_buttons =
+            json_bool(json_get(tab_bar, "show_tab_bar_buttons"), s->tab_bar_buttons);
+    }
     // "gutter": { "line_numbers", "folds", "runnables", "min_line_number_digits" }
     const JsonValue *gutter = json_get(root, "gutter");
     if (gutter && gutter->type == JSON_OBJECT) {
@@ -519,12 +528,15 @@ static void read_areas(const JsonValue *root, Settings *s) {
         s->tree_indent_guides = json_bool(json_get(tree, "indent_guides"), s->tree_indent_guides);
         s->tree_auto_fold = json_bool(json_get(tree, "auto_fold_dirs"), s->tree_auto_fold);
         s->tree_sizes = json_bool(json_get(tree, "sizes"), s->tree_sizes);
+        static const char *const marked[] = {"off", "errors", "all"};
+        s->tree_diagnostics = pick(json_get(tree, "diagnostics"), marked, 3, s->tree_diagnostics);
     }
-    // "status_bar": { "show", "font", "font_size" }
+    // "status_bar": { "show", "meters", "font", "font_size" }
     const JsonValue *status = json_get(root, "status_bar");
     if (status && status->type == JSON_OBJECT) {
         read_area_font(status, &s->status_font, 48);
         s->show_status_bar = json_bool(json_get(status, "show"), s->show_status_bar);
+        s->status_meters = json_bool(json_get(status, "meters"), s->status_meters);
     }
     // "terminal": { "font", "font_size", "line_height" }
     const JsonValue *term = json_get(root, "terminal");
@@ -1048,10 +1060,19 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "indent_guides", s->tree_indent_guides);
     key_bool(w, "auto_fold_dirs", s->tree_auto_fold);
     key_bool(w, "sizes", s->tree_sizes);
+    static const char *const tree_marked[] = {"off", "errors", "all"};
+    key_name(w, "diagnostics", tree_marked, 3, s->tree_diagnostics);
+    json_end_object(w);
+    json_key(w, "tab_bar");
+    json_begin_object(w);
+    key_bool(w, "show", s->show_tab_bar);
+    key_bool(w, "show_nav_history_buttons", s->tab_nav_buttons);
+    key_bool(w, "show_tab_bar_buttons", s->tab_bar_buttons);
     json_end_object(w);
     json_key(w, "status_bar");
     json_begin_object(w);
     key_bool(w, "show", s->show_status_bar);
+    key_bool(w, "meters", s->status_meters);
     key_area_font(w, &s->status_font);
     json_end_object(w);
     json_key(w, "terminal");

@@ -15,10 +15,6 @@
 #define IMAGE_MAX_BYTES MB(256)
 #define UNUSED_NS 60000000000ull // an image nobody draws is dropped after a minute
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static bool has_extension(const char *path, const char *ext) {
     const char *dot = strrchr(path, '.');
     usize n = strlen(ext), k = 0;
@@ -302,7 +298,7 @@ static void draw_image_tab(App *app, Tab *t, RectF area) {
         }
     }
     gfx_image(r, im->texture, box);
-    f32 line = MAX(1, px(app, 1));
+    f32 line = ui_hair(app);
     gfx_rect_styled(r, (RectF){box.x - line, box.y - line, w + 2 * line, h + 2 * line},
                     (Color){0, 0, 0, 0}, 0, line, g_theme.panel_border);
 }

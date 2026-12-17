@@ -1,0 +1,15 @@
+# The picture of the project search in the README, in the light theme: `make screenshots`, on
+# the same copy of Wye's sources as editor.wye.
+project basic
+tags screenshot
+window 1440 900
+settings {"theme": "wye-light"}
+open src/text/buffer.h
+---
+action find-in-project
+text anchor_resolve
+key enter
+expect-match tab ^Project Search$
+advance 4000
+shot build/screenshots/search.bmp
+quit

@@ -4193,6 +4193,8 @@ static const Action k_actions[] = {
     {"project-find-toggle-word", act_project_find, PFIND_TOGGLE, FIND_WORD},
     {"project-find-toggle-regex", act_project_find, PFIND_TOGGLE, FIND_REGEX},
     {"replace-in-results", act_project_find, PFIND_REPLACE, 0},
+    {"project-find-toggle-replace", act_project_find, PFIND_SHOW, 1},
+    {"project-find-toggle-filters", act_project_find, PFIND_SHOW, 2},
     {"open-excerpt", act_multi, MULTI_OPEN, 0},
     {"expand-excerpt", act_multi, MULTI_EXPAND, 0},
     {"go-to-project-symbol", act_lsp, LSP_PROJECT_SYMBOLS, 0},
@@ -4318,6 +4320,7 @@ static const Action k_actions[] = {
     {"agent-copy", act_agent, AGENT_COPY, 0},
     {"agent-copy-message", act_agent, AGENT_COPY_MESSAGE, 0},
     {"agent-copy-code", act_agent, AGENT_COPY_CODE, 0},
+    {"agent-open-image", act_agent, AGENT_OPEN_IMAGE, 0},
     {"agent-copy-thread", act_agent, AGENT_COPY_THREAD, 0},
     {"agent-edit-message", act_agent, AGENT_EDIT_MESSAGE, 0},
     {"agent-edit-cancel", act_agent, AGENT_EDIT_CANCEL, 0},
@@ -4954,25 +4957,38 @@ void app_type_text(App *app, Str s) {
 
 // --- housekeeping ---------------------------------------------------------------
 
+bool app_follow_disk(App *app, OpenDoc *od) {
+    // A file still loading is looked at once it is in: its load saw what was on disk.
+    if (!od->path || app->peer.od == od || od->load) return false;
+    if (doc_disk_state(od->doc) != DISK_MODIFIED) return false;
+    if (doc_is_dirty(od->doc)) {
+        if (!od->conflict) {
+            od->conflict = true;
+            app_set_status(app, "%s changed on disk; saving will ask what to do", od->path);
+        }
+        return false;
+    }
+    // Nothing to lose: follow the file.
+    predict_not_typing(app, od);
+    Rope before = rope_clone(buf_text(od->doc->buf));
+    bool reloaded = doc_reload(od->doc);
+    if (reloaded) {
+        localhist_record(app, od, "Changed on disk");
+        config_changed(app, od->path);
+        agent_disk_changed(app, od, &before);
+        app->dirty = true;
+    }
+    rope_free(&before);
+    return reloaded;
+}
+
 static void check_disk(App *app) {
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
-        // A file still loading is looked at once it is in: its load saw what was on disk.
         if (!od->path || app->peer.od == od || od->load) continue;
         DiskState state = doc_disk_state(od->doc);
         if (state == DISK_MODIFIED) {
-            if (!doc_is_dirty(od->doc)) {
-                // Nothing to lose: follow the file.
-                predict_not_typing(app, od);
-                if (doc_reload(od->doc)) {
-                    localhist_record(app, od, "Changed on disk");
-                    config_changed(app, od->path);
-                    app->dirty = true;
-                }
-            } else if (!od->conflict) {
-                od->conflict = true;
-                app_set_status(app, "%s changed on disk; saving will ask what to do", od->path);
-            }
+            app_follow_disk(app, od);
         } else if (state == DISK_DELETED && !od->missing) {
             od->missing = true;
             app_set_status(app, "%s was deleted on disk", od->path);

@@ -122,10 +122,6 @@ typedef struct Flow {
     Str dir; // folder of the document, for its images
 } Flow;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static Op *add_op(MarkdownView *v, OpKindMd kind, f32 x, f32 y, f32 w, f32 h) {
     Op op = {.kind = kind, .x = x, .y = y, .w = w, .h = h};
     if (kind == O_TEXT) {
@@ -457,7 +453,7 @@ static f32 natural_width(MdSpans s, u8 style) {
 
 static void layout_table(Flow *f, const MdBlock *b) {
     App *app = f->app;
-    f32 pad = px(app, 10), line = MAX(1, px(app, 1));
+    f32 pad = px(app, UI_PANEL_PAD), line = ui_hair(app);
     f32 *widths = arena_alloc_n(f->v->arena, f32, b->columns);
     f32 total = 0, room = f->w - (f32)b->columns * 2 * pad;
     for (u32 c = 0; c < b->columns; c++) {
@@ -592,7 +588,7 @@ static void layout(App *app, Tab *t, f32 width) {
             flow_spans(&f, b->text, font, FONT_BOLD, b->level == 6 ? T_DIM : T_TEXT);
             if (b->level <= 2) {
                 f.y += px(app, 4);
-                add_op(v, O_RECT, f.x, f.y, f.w, MAX(1, px(app, 1)))->tone = T_LINE;
+                add_op(v, O_RECT, f.x, f.y, f.w, ui_hair(app))->tone = T_LINE;
                 f.y += px(app, 1);
             }
         } else if (b->kind == MD_CODE_BLOCK) {
@@ -867,7 +863,7 @@ void markdown_draw(App *app, Tab *t, RectF area) {
     if (!v || !g_fonts[0]) return;
     Renderer *r = app->renderer;
     for (int i = 0; i < F_COUNT; i++) fontset_begin_frame(g_fonts[i]);
-    f32 dy = area.y - (f32)floor(v->scroll), line = MAX(1, px(app, 1));
+    f32 dy = area.y - (f32)floor(v->scroll), line = ui_hair(app);
     Spot sel_from = {0}, sel_to = {0};
     bool selected = selection(v, &sel_from, &sel_to);
     for (usize i = 0; i < v->ops.len; i++) {
@@ -917,13 +913,13 @@ void markdown_draw(App *app, Tab *t, RectF area) {
                 gfx_rect_styled(r, box, fill, radius, MAX(line, roundf(px(app, 1.25f))), edge);
             }
         } else if (op->kind == O_CHECK) {
-            gfx_rect_styled(r, (RectF){x, y, op->w, op->h},
-                            op->checked ? g_theme.accent : g_theme.background, px(app, 3), line,
-                            op->checked ? g_theme.accent : g_theme.inlay);
+            gfx_rect_styled(
+                r, (RectF){x, y, op->w, op->h}, op->checked ? g_theme.accent : g_theme.background,
+                px(app, UI_RADIUS_MARK), line, op->checked ? g_theme.accent : g_theme.inlay);
             if (op->checked) {
                 f32 in = roundf(op->w * 0.3f);
                 gfx_rect_styled(r, (RectF){x + in, y + in, op->w - 2 * in, op->h - 2 * in},
-                                g_theme.background, px(app, 1), 0, g_theme.background);
+                                g_theme.background, px(app, UI_RADIUS_MARK), 0, g_theme.background);
             }
         } else {
             gfx_rect_styled(r, (RectF){x, y, op->w, op->h}, color,

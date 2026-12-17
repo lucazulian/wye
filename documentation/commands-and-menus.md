@@ -613,6 +613,7 @@ is where the action is in the menu bar, when it is there.
 | `agent-next-attention` | `alt-cmd-a` | Agent > Next Thread Needing You | Shows the next agent thread that asks, failed or finished |
 | `agent-next-thread` |  |  | Switches to the next agent thread |
 | `agent-open-attachment` |  |  | Goes to the file the last attachment of the agent's next message is of, its lines selected |
+| `agent-open-image` |  |  | Opens a picture of the agent's conversation in a tab: the one the context menu was opened on, else the last one |
 | `agent-open-worktree` |  | Agent > Open Worktree in New Window | Starts another Wye on the thread's worktree |
 | `agent-options` |  |  | Lists the options of the external agent in use, to change one |
 | `agent-panel` | `cmd-shift-a` | View > Agent Panel | Shows or focuses the Agent panel |
@@ -1033,7 +1034,9 @@ is where the action is in the menu bar, when it is there.
 | `project-find-next-field` | `tab`, `down` |  | Moves to the next field of Find in Project |
 | `project-find-previous-field` | `shift-tab`, `up` |  | Moves to the previous field of Find in Project |
 | `project-find-toggle-case` | `alt-cmd-c` |  | Toggles case-sensitive project search |
+| `project-find-toggle-filters` |  |  | Shows or hides the files row of Find in Project |
 | `project-find-toggle-regex` | `alt-cmd-r` |  | Toggles regular-expression project search |
+| `project-find-toggle-replace` |  |  | Shows or hides the replace row of Find in Project |
 | `project-find-toggle-word` | `alt-cmd-w` |  | Toggles whole-word project search |
 | `project-search` | `enter` |  | Runs the project search |
 | `project-statistics` |  | View > Project Statistics | Opens the Statistics tab on the whole project |

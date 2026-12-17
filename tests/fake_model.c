@@ -716,6 +716,17 @@ static void anthropic(int fd, const JsonValue *req, Str key, Str version) {
                                                        (int)MIN(result.len, 200), result.ptr)));
             message_end(&b, "end_turn");
         }
+    } else if (has(said, "read a line")) {
+        // One line of sub/b.txt, the second.
+        message_start(&b);
+        if (turn == 0) {
+            tool_block(&b, &index, "toolu_read1", "read_file",
+                       "{\"path\": \"sub/b.txt\", \"first_line\": 2, \"line_count\": 1}");
+            message_end(&b, "tool_use");
+        } else {
+            text_block(&b, &index, "read it");
+            message_end(&b, "end_turn");
+        }
     } else if (has(said, "edit three")) {
         message_start(&b);
         if (turn == 0) {

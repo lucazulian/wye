@@ -30,6 +30,7 @@
 //   extensions.c   extensions: languages, themes and commands added at run time
 //   outline.c      the symbols of a file: the Outline panel, breadcrumbs
 //   ui.c           theme, text drawing, frame-time meter
+//   widgets.c      buttons, checkboxes, badges and cards, and the spacings they share
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 //   hints.c        shortcut hints: the key of each button, over it
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
@@ -90,6 +91,7 @@
 #include "workspace/test_results.h"
 #include "workspace/user_snippets.h"
 
+#include <math.h>
 #include <pthread.h>
 #include <stdatomic.h>
 
@@ -204,8 +206,29 @@ typedef struct ViewButton {
     u8 act;
 } ViewButton;
 
+#define TAB_BAR_BUTTONS 4
+
+// Where an agent is or was in a document, as it is drawn (agent_mark_of): lines first to last
+// of the buffer, tinted by `tint` (0 to 1), with a bar in the gutter, and the label that names
+// the agent at the first one when `label` is not empty.
+typedef struct AgentMark {
+    bool shown;
+    bool read; // it read these lines; else it wrote them
+    bool bar;
+    u32 first, last;
+    f32 tint;
+    char label[32];
+} AgentMark;
+
 typedef struct EditorView {
     const ViewHooks *hooks; // NULL for none
+    // Set by the owner before each draw: where an agent is in the text. The view then says
+    // where the first of those lines was drawn, for the label (agent_label_shown): its top
+    // agent_label_y, the end of its text agent_label_x, the right edge of the text area
+    // agent_label_right.
+    AgentMark agent;
+    bool agent_label_shown;
+    f32 agent_label_x, agent_label_y, agent_label_right;
     // The ▶ of the gutter, as of syntax generation run_gen of run_syntax.
     ViewRun *runs;
     u32 run_count;
@@ -299,13 +322,16 @@ void eview_mouse_down(EditorView *view, f32 x, f32 y, u32 clicks, bool extend, b
 void eview_mouse_drag(EditorView *view, f32 x, f32 y);
 void eview_mouse_up(EditorView *view);
 
-// A one-line text field backed by an Editor (find bar, picker). Returns where it drew the
-// cursor and where its text ends, x in pixels.
+// A one-line text field backed by an Editor (find bar, picker), for a window of this scale.
+// Returns where it drew the cursor and where its text ends, x in pixels.
 typedef struct FieldDrawn {
     f32 cursor_x, text_end_x;
 } FieldDrawn;
+// The same with `inset` pixels at the right end left free of text, for buttons drawn there.
+FieldDrawn field_draw_inset(Renderer *r, FontSet *fonts, Editor *ed, RectF box, f32 inset,
+                            bool focused, Str placeholder, f32 scale, u64 now_ns);
 FieldDrawn field_draw(Renderer *r, FontSet *fonts, Editor *ed, RectF box, bool focused,
-                      Str placeholder, u64 now_ns);
+                      Str placeholder, f32 scale, u64 now_ns);
 
 // --- frame-time meter ---------------------------------------------------------
 
@@ -454,10 +480,11 @@ struct OpenDoc {
     struct Review *review; // this is the tab of a review (review.c)
     // This is the tab of a comparison, or its split's left column (compare.c).
     struct Compare *compare;
-    // What an agent last wrote in this text (agent.c): the lines from agent_from to agent_to,
-    // tinted for agent_fade_ns from agent_ns on, and marked in the gutter until the change
-    // is accepted or rejected.
-    bool agent_mark;
+    // Where an agent last was in this text (agent.c): the lines from agent_from to agent_to,
+    // which it read (agent_read) or wrote, tinted for agent_fade_ns from agent_ns on. What it
+    // wrote through Wye is also marked in the gutter (agent_bar) until the change is accepted
+    // or rejected. agent_mark_of says what is drawn.
+    bool agent_mark, agent_read, agent_bar;
     Anchor agent_from, agent_to;
     u64 agent_ns, agent_fade_ns;
     // The symbols of the outline query, for the syntax generation outline_gen (outline.c).
@@ -551,6 +578,9 @@ struct Pane {
     RectF header;         // the fields of a project search
     RectF preview_button; // empty when the active tab has no preview
     RectF new_button;     // the dock's: a new terminal; empty elsewhere
+    // An editor pane's: back and forward at the left of the bar, new file and split at its
+    // right ("tab_bar" in the settings); empty when they are off, and in the dock.
+    RectF bar_button[TAB_BAR_BUTTONS];
     Rects tab_rects;
     // A pane with no tab: the rows that start something, and the actions they run; a row of a
     // recent project holds its folder (an entry of App.recent) and opens it.
@@ -619,6 +649,9 @@ typedef struct FindBar {
     usize seen_query_edits;
     u32 origin; // where the cursor was when the search began
     const char *error;
+    RectF rect;      // the bar as drawn last; empty while it is closed
+    RectF field[2];  // its fields: what to find, what to put there
+    RectF option[3]; // its buttons: case, whole words, regular expression
 } FindBar;
 
 typedef struct ProjectSearch ProjectSearch;
@@ -628,6 +661,10 @@ typedef struct ProjectFind {
     Buffer *buf[3];
     Editor *field[3];
     RectF rect[3];
+    RectF option[3]; // the buttons: case, whole words, regular expression
+    bool show[3];    // the rows in view: the replacement and the files come and go
+    RectF toggle[2]; // the buttons that show them
+    RectF replace_all;
     int active;
     u32 flags;
     const char *error;
@@ -836,6 +873,17 @@ typedef struct Image {
 } Image;
 
 #define STATUS_ITEMS 24
+// The actions of an editor pane's tab bar buttons, in the order of Pane.bar_button.
+extern const char *const k_tab_bar_actions[TAB_BAR_BUTTONS];
+
+// The header of a file in a tab of excerpts (search results, references, problems): the row
+// it was drawn on, its Open button, and where it is in the text of the tab.
+#define MULTI_HEADS 96
+typedef struct MultiHead {
+    const EditorView *view;
+    RectF row, open;
+    u32 offset;
+} MultiHead;
 #define HINT_SPOTS 96
 typedef struct HintSpot {
     RectF rect;
@@ -1116,6 +1164,9 @@ struct App {
     RectF title_branch; // the branch in it, which opens the branch picker; empty when not drawn
     f32 title_inset;    // pixels from its left edge that the buttons take
     StatusItem status_items[STATUS_ITEMS]; // of the last frame
+    // The file headers of the tabs of excerpts drawn in the last frame, for clicks.
+    MultiHead multi_heads[MULTI_HEADS];
+    u32 multi_head_count;
     u32 status_count;
     bool status_hover;
     // A trackpad gesture keeps to the axis it began on: 1 vertical, 2
@@ -1447,6 +1498,68 @@ void ui_icon_draw(App *app, UiIcon icon, RectF box, Color color);
 // The same icon drawn size pixels wide with its top left corner at x, y. Sizes are kept in a
 // few slots each, so that a graph being zoomed does not fill the atlas.
 void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color);
+
+// --- widgets (widgets.c) ------------------------------------------------------
+//
+// The spacings and corner radii of the interface, in points. Every control takes them from
+// here, so that a button is the same in every panel.
+#define UI_RADIUS_MARK 2.0f    // marks smaller than a line: checkboxes, small bars
+#define UI_RADIUS 4.0f         // controls: buttons, fields, rows lit under the pointer
+#define UI_RADIUS_CARD 6.0f    // boxes that hold other things: cards, popups
+#define UI_PAD 8.0f            // between a control's edge and its text
+#define UI_GAP 6.0f            // between two controls of a row
+#define UI_INSET 4.0f          // between a control and the edge of the bar it is in
+#define UI_PANEL_PAD 10.0f     // between a panel's edge and what it holds
+#define UI_CHECKBOX_SIDE 13.0f // the side of a checkbox
+#define UI_CARD_PAD 12.0f      // between the edge of a card, a popup or a menu and what it holds
+
+// Points to framebuffer pixels, whole.
+static inline f32 px(const App *app, f32 points) {
+    return roundf(points * app->scale);
+}
+// The width of a border: a point, and never less than a pixel.
+static inline f32 ui_hair(const App *app) {
+    return MAX(1, px(app, 1));
+}
+// The baseline of a line of text centred in a box of height h at y.
+f32 ui_text_base(FontSet *fonts, f32 y, f32 h);
+// Whether the pointer is over a box.
+bool ui_hot(const App *app, RectF box);
+
+typedef enum UiButtonKind {
+    UI_BUTTON_OUTLINE, // a border: the ordinary button
+    UI_BUTTON_FLAT,    // no border until it is on: tabs of a bar, buttons inside a row
+    UI_BUTTON_PRIMARY, // filled with the accent: the one action that matters
+    UI_BUTTON_DANGER,  // a border in the color of errors
+} UiButtonKind;
+enum {
+    UI_ON = 1,       // the choice in force
+    UI_DISABLED = 2, // dim, and not lit under the pointer
+    UI_DROPDOWN = 4, // ends with a V: it opens a menu
+    UI_HOT = 8,      // lit as under the pointer, for a caller that tracks the pointer itself
+    UI_BOLD = 16,
+};
+// The width a button takes for its label, and the button in a box. The label is in the
+// interface's font, centred.
+f32 ui_button_width(const App *app, Str label, u32 state);
+void ui_button(App *app, RectF box, Str label, UiButtonKind kind, u32 state);
+// A flat button whose text has a color of the caller's.
+void ui_button_ink(App *app, RectF box, Str label, Color ink, u32 state);
+void ui_icon_button(App *app, RectF box, UiIcon icon, UiButtonKind kind, u32 state);
+void ui_checkbox(App *app, RectF box, bool on, bool partly);
+// A word or a number in a pill of its color: a state, a count. Lit, the pill is tinted.
+f32 ui_badge_width(const App *app, Str label);
+void ui_badge(App *app, RectF box, Str label, Color color, bool lit);
+void ui_card(App *app, RectF box, Color fill, Color border);
+// The options of a search as three buttons, lit while on: Aa (case), W (whole words) and .*
+// (regular expression). Fills where each was drawn, in that order.
+f32 ui_find_options_width(const App *app);
+void ui_find_options(App *app, f32 x, f32 y, f32 h, u32 flags, RectF out[3]);
+// A small triangle at x, pointing down when open and right when not.
+// A file named in a header: its icon, the folders of its path dim and its name in `color`,
+// from x and no further than `limit`. Returns where the name ends.
+f32 ui_file_title(App *app, FontSet *fonts, Str path, f32 x, RectF row, Color color, f32 limit);
+void ui_disclosure(App *app, f32 x, f32 cy, f32 size, bool open, Color color);
 
 // The language a document is treated as; NULL for plain text.
 const Language *app_doc_language(const App *app, const OpenDoc *od);
@@ -1994,13 +2107,30 @@ void multi_tick(App *app);
 bool multi_undo_tab(App *app, Tab *t, bool redo);
 enum { MULTI_OPEN, MULTI_EXPAND };
 void act_multi(App *app, int what, int b);
-enum { PFIND_OPEN, PFIND_IN_FOLDER, PFIND_RUN, PFIND_NEXT_FIELD, PFIND_TOGGLE, PFIND_REPLACE };
+enum {
+    PFIND_OPEN,
+    PFIND_IN_FOLDER,
+    PFIND_RUN,
+    PFIND_NEXT_FIELD,
+    PFIND_TOGGLE,
+    PFIND_REPLACE,
+    PFIND_SHOW
+};
 void act_project_find(App *app, int what, int b);
 void project_find_open(App *app, Str files, bool replace);
 void project_find_tick(App *app);
 f32 project_find_height(App *app);
 void project_find_draw(App *app, RectF area);
 bool project_find_click(App *app, f32 x, f32 y);
+// The headers of the files in a tab of excerpts: what draws them, a press on one (its arrow
+// folds the file's excerpts, its button opens the file), and for tests where the nth header
+// of the active tab or its Open button is, and how many files are folded.
+// The rows of the file tree marked with a problem, for tests: "src:error src/a.c:error".
+Str tree_problems_text(App *app, Arena *arena);
+const ViewHooks *multi_view_hooks(App *app);
+bool multi_header_click(App *app, Tab *t, f32 x, f32 y);
+bool multi_header_target(App *app, u32 n, bool open, RectF *out);
+u32 multi_folded_count(App *app);
 void project_find_shutdown(App *app);
 
 // file_icons.c
@@ -2294,6 +2424,9 @@ void localhist_init(App *app);
 void localhist_shutdown(App *app);
 // Records the document's file as it is on disk now, on the thread pool, under a label ("Saved").
 void localhist_record(App *app, OpenDoc *od, const char *label);
+// A document changed on disk is read again when it has no unsaved changes, or marked as in
+// conflict (workspace.c). True when it was read again.
+bool app_follow_disk(App *app, OpenDoc *od);
 // Records a file that is about to go to the Trash, as it is now.
 void localhist_trashing(App *app, const char *abs);
 // Marks this moment of the project: a test run, a change of an agent accepted.
@@ -2614,6 +2747,15 @@ void agent_configure(App *app, const JsonValue *settings);
 // under config_threads_dir). Call once the settings are read.
 void agent_restore_threads(App *app);
 void agent_tick(App *app);
+// What of an agent's place in this document is drawn now (OpenDoc.agent_mark): false when
+// nothing is.
+bool agent_mark_of(App *app, const OpenDoc *od, AgentMark *out);
+// A document was read again from disk while it had no unsaved changes; `before` is its text
+// until then. When an agent at work said it changes that file, what changed is its doing:
+// marked, and gone to when it is followed.
+void agent_disk_changed(App *app, OpenDoc *od, const Rope *before);
+// The label of an agent's place over a view just drawn (EditorView.agent_label_shown).
+void agent_label_draw(App *app, const EditorView *view, RectF clip);
 // About how many bytes the agent's threads hold: their conversations and the rows laid out
 // from them. For the performance panel.
 usize agent_memory(App *app);
@@ -2710,6 +2852,7 @@ enum {
     AGENT_COPY,
     AGENT_COPY_MESSAGE,
     AGENT_COPY_CODE,
+    AGENT_OPEN_IMAGE,
     AGENT_COPY_THREAD,
     AGENT_EDIT_MESSAGE,
     AGENT_EDIT_CANCEL,

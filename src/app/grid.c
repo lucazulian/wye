@@ -98,10 +98,6 @@ struct Grid {
     char edit_error[256];
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 u64 grid_id(const Grid *g) {
     return g->id;
 }
@@ -522,25 +518,18 @@ static void sel_bounds(const Grid *g, u64 *r0, u64 *r1, u32 *c0, u32 *c1) {
 }
 
 static f32 button(App *app, f32 x, RectF bar, const char *label, RectF *out, bool on) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
     Str t = str_from_cstr(label);
-    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 14);
-    *out = (RectF){x, bar.y + px(app, 4), w, bar.h - px(app, 8)};
-    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(app->renderer, *out,
-                    hover ? g_theme.line_highlight : color_alpha(g_theme.panel, 0), px(app, 4),
-                    MAX(1, px(app, 1)), g_theme.panel_border);
-    draw_text(app->renderer, app->ui_fonts, t, x + px(app, 7),
-              out->y + roundf((out->h - m.line_height) * 0.5f) + m.baseline,
-              on ? g_theme.text : g_theme.dim, x, x + w);
-    return x + w + px(app, 6);
+    f32 inset = px(app, UI_INSET);
+    *out = (RectF){x, bar.y + inset, ui_button_width(app, t, 0), bar.h - 2 * inset};
+    ui_button(app, *out, t, UI_BUTTON_OUTLINE, 0);
+    return x + out->w + px(app, UI_GAP);
 }
 
 static void draw_toolbar(App *app, Grid *g, RectF bar) {
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     gfx_rect(r, bar, g_theme.panel);
-    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - 1, bar.w, MAX(1, px(app, 1))}, g_theme.gutter_line);
+    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - 1, bar.w, ui_hair(app)}, g_theme.gutter_line);
     f32 x = bar.x + px(app, 8);
     f32 baseline = bar.y + roundf((bar.h - m.line_height) * 0.5f) + m.baseline;
     char info[200];
@@ -575,7 +564,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
             x += label_w;
             g->field_rect[i] = (RectF){x, bar.y + px(app, 3), fw, bar.h - px(app, 6)};
             bool focused = g->field_focus == i && app->focus == FOCUS_EDITOR;
-            field_draw(r, app->ui_fonts, g->field[i], g->field_rect[i], focused, S(""),
+            field_draw(r, app->ui_fonts, g->field[i], g->field_rect[i], focused, S(""), app->scale,
                        app->now_ns);
             x += fw + px(app, 10);
         }
@@ -711,7 +700,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                     draw_text(r, app->ui_fonts, S("\xe2\x80\xa6"), right - px(app, 9), base,
                               g_theme.dim, sx, sx + w);
             }
-            gfx_rect(r, (RectF){sx + w - 1, y, MAX(1, px(app, 1)), rh}, g_theme.gutter_line);
+            gfx_rect(r, (RectF){sx + w - 1, y, ui_hair(app), rh}, g_theme.gutter_line);
             x += w;
         }
     }
@@ -750,7 +739,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
             draw_text(r, app->ui_fonts, g->sort_desc ? S("v") : S("^"),
                       sx + w - pad - px(app, 8) - (key ? px(app, 20) : 0), base, g_theme.dim, sx,
                       sx + w);
-        gfx_rect(r, (RectF){sx + w - 1, g->header.y, MAX(1, px(app, 1)), rh}, g_theme.panel_border);
+        gfx_rect(r, (RectF){sx + w - 1, g->header.y, ui_hair(app), rh}, g_theme.panel_border);
         if (rect_contains((RectF){sx, g->header.y, w, rh}, app->assist.mouse_x,
                           app->assist.mouse_y)) {
             hover_col = (i32)c;
@@ -759,8 +748,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         x += w;
     }
     gfx_clip(r, NULL);
-    gfx_rect(r, (RectF){area.x, g->header.y + rh - 1, area.w, MAX(1, px(app, 1))},
-             g_theme.panel_border);
+    gfx_rect(r, (RectF){area.x, g->header.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     gfx_rect(r, g->rownums, g_theme.panel);
     gfx_clip(r, &g->rownums);
     for (u64 row = first; row < first + visible && row < g->rows; row++) {
@@ -818,7 +806,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         RectF box = {MIN(hover_x, area.x + area.w - w), g->header.y + rh + px(app, 2), w, rh};
         Color fill = g_theme.popup;
         fill.a = 1;
-        gfx_rect_styled(r, box, fill, px(app, 4), MAX(1, px(app, 1)), g_theme.popup_border);
+        gfx_rect_styled(r, box, fill, px(app, UI_RADIUS), ui_hair(app), g_theme.popup_border);
         draw_text(r, app->ui_fonts, ts, box.x + pad,
                   box.y + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.text, box.x,
                   box.x + w);

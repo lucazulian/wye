@@ -62,10 +62,6 @@ typedef struct PdfJob {
     u32 count;
 } PdfJob;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static void data_release(PdfData *d) {
     if (d && --d->refs == 0) {
         free((void *)d->bytes.ptr);
@@ -352,7 +348,7 @@ void pdf_draw(App *app, Tab *t, RectF area) {
     }
     Renderer *r = app->renderer;
     Layout l = layout(app, t, pdf, area);
-    f32 line = MAX(1, px(app, 1));
+    f32 line = ui_hair(app);
     // Pages this far from the view keep their pictures, so scrolling back finds them.
     f32 keep = area.h * 2;
     u32 first = page_at(&l, pdf, area.y - keep);

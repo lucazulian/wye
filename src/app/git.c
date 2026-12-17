@@ -38,10 +38,6 @@ struct GitDoc {
     bool blame_loading, blame_loaded;
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static void refresh(App *app);
 
 // Path of a document inside the repository; empty when it is not in it.
@@ -1172,7 +1168,7 @@ void git_panel_draw(App *app, RectF area) {
     Git *g = &app->git;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10), rh = m.line_height + px(app, 4);
+    f32 pad = px(app, UI_PANEL_PAD), rh = m.line_height + px(app, 4);
     need_message(app);
     if (!g->repo) {
         draw_text(r, app->ui_fonts, g->checked ? S("not a git repository") : S("..."), area.x + pad,
@@ -1201,14 +1197,9 @@ void git_panel_draw(App *app, RectF area) {
         if (y + rh < g->list.y || y > g->list.y + g->list.h) continue;
         if (i == g->selected && app->focus == FOCUS_GIT)
             gfx_rect(r, (RectF){area.x, y, area.w, rh}, g_theme.selection);
-        f32 side = px(app, 11), bx = area.x + pad, by = y + roundf((rh - side) * 0.5f);
-        bool on = is_staged(f);
-        gfx_rect_styled(r, (RectF){bx, by, side, side},
-                        on && !is_partly(f) ? g_theme.accent : g_theme.background, px(app, 2),
-                        MAX(1, px(app, 1)), on ? g_theme.accent : g_theme.inlay);
-        if (is_partly(f))
-            gfx_rect(r, (RectF){bx + px(app, 3), by + px(app, 5), px(app, 5), px(app, 2)},
-                     g_theme.accent);
+        f32 side = px(app, UI_CHECKBOX_SIDE), bx = area.x + pad,
+            by = y + roundf((rh - side) * 0.5f);
+        ui_checkbox(app, (RectF){bx, by, side, side}, is_staged(f) && !is_partly(f), is_partly(f));
         char what = f.untracked ? '?' : f.conflict ? '!' : f.work != '.' ? f.work : f.index;
         Color c = what == '!'   ? g_theme.bad
                   : what == 'D' ? g_theme.git_deleted
@@ -1216,7 +1207,8 @@ void git_panel_draw(App *app, RectF area) {
                                 : g_theme.git_added;
         f32 x = bx + side + px(app, 8), base = y + px(app, 2) + m.baseline;
         draw_text(r, app->ui_fonts, (Str){&what, 1}, x, base, c, area.x, area.x + area.w);
-        x += m.space_width * 2;
+        // A column as wide as the widest of the letters, whatever the font.
+        x += ceilf(text_width(app->ui_fonts, S("M"))) + px(app, UI_GAP);
         // The name first: the folders are the less interesting part.
         usize slash = f.path.len;
         while (slash > 0 && f.path.ptr[slash - 1] != '/') slash--;
@@ -1231,7 +1223,7 @@ void git_panel_draw(App *app, RectF area) {
         draw_text(r, app->ui_fonts, S("nothing to commit"), area.x + pad, area.y + m.baseline,
                   g_theme.dim, area.x, area.x + area.w);
     bool typing = app->focus == FOCUS_COMMIT;
-    gfx_rect_styled(r, g->box, g_theme.background, px(app, 4), MAX(1, px(app, 1)),
+    gfx_rect_styled(r, g->box, g_theme.background, px(app, UI_RADIUS), ui_hair(app),
                     typing ? g_theme.cursor : g_theme.panel_border);
     RectF inner = {g->box.x + px(app, 2), g->box.y + px(app, 4), g->box.w - px(app, 4),
                    g->box.h - px(app, 8)};
@@ -1258,13 +1250,7 @@ void git_panel_draw(App *app, RectF area) {
     char label[96];
     snprintf(label, sizeof label, "Commit %u file%s to %.*s", staged, staged == 1 ? "" : "s",
              (int)MIN(g->status.branch.len, 40), g->status.branch.ptr);
-    gfx_rect_styled(r, g->button, staged ? g_theme.selection : g_theme.bracket, px(app, 4), 0,
-                    g_theme.bracket);
-    f32 w = text_width(app->ui_fonts, str_from_cstr(label));
-    draw_text(r, app->ui_fonts, str_from_cstr(label),
-              MAX(roundf(g->button.x + (g->button.w - w) * 0.5f), g->button.x),
-              g->button.y + px(app, 5) + m.baseline, staged ? g_theme.text : g_theme.dim,
-              g->button.x, g->button.x + g->button.w);
+    ui_button(app, g->button, str_from_cstr(label), UI_BUTTON_PRIMARY, staged ? 0 : UI_DISABLED);
 }
 
 void git_panel_click(App *app, f32 x, f32 y, u32 clicks) {

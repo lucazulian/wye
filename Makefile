@@ -8,7 +8,8 @@
 #   make mutate     mutation testing: make mutate SRC=src/text/rope.c FILTER=rope_ [MUTATE_ARGS=...]
 #   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
-#   make screenshots  macOS: the pictures of the review, the agent and the Markdown preview in the README, taken again
+#   make screenshots  macOS: every picture of the README taken again: the editor, the search and
+#                   a preview on a copy of Wye's sources, the review, the agent, the Markdown preview
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -124,6 +125,9 @@ app-test: debug
 # GitHub and the scripted model of the tests
 # (tests/app/screenshots/*.wye, each with a hidden window of 1440 by 900 points). macOS: sips
 # turns the BMP files into PNG.
+# The first three pictures of the README are taken on a copy of Wye's own sources, a
+# repository of its own so that the bar says "main" and no change.
+README_SHOTS := build/readme-shots
 screenshots: debug
 	@mkdir -p build/screenshots
 	build/debug/wye_app_test --wye build/debug/wye --tests tests/app --work build/app-test \
@@ -136,6 +140,19 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
 	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png"
+	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
+	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
+	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
+	@git -C $(README_SHOTS)/project init -q -b main && git -C $(README_SHOTS)/project add -A \
+		&& git -C $(README_SHOTS)/project -c user.name=wye -c user.email=wye@example.com \
+			-c commit.gpgsign=false commit -q -m "Sources"
+	@for name in editor search preview; do \
+		rm -rf $(README_SHOTS)/config && mkdir -p $(README_SHOTS)/config; \
+		WYE_CONFIG_DIR=$(CURDIR)/$(README_SHOTS)/config build/debug/wye --test tests/app/readme/$$name.wye \
+			--no-lsp $(README_SHOTS)/project || exit 1; \
+		sips -s format png build/screenshots/$$name.bmp \
+			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
+	done; echo "screenshots: documentation/screenshots/editor.png, search.png, preview.png"
 
 # A throwaway project and configuration folder, so nothing of the user's is touched.
 smoke: debug

@@ -98,6 +98,8 @@ key escape
 action problems
 expect-match text BAD
 expect tab Problems
+# the file tree marks the file that has it
+expect-match tree.problems :(error|warning)$
 key ctrl-tab
 release
 key cmd-up

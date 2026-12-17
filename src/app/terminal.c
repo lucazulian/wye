@@ -69,10 +69,6 @@ struct TermView {
     char said[200]; // what was last said about the port, not to say it twice
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 // --- life -------------------------------------------------------------------------------
 
 static void on_write(void *user, const u8 *data, usize len) {
@@ -814,7 +810,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
             if (len)
                 draw_text_styled(r, app->term_fonts, (Str){text, len}, x, y + m.baseline, fg,
                                  area.x, area.x + area.w, style);
-            f32 run_w = roundf((f32)(n - c) * cw), thin = MAX(1, px(app, 1));
+            f32 run_w = roundf((f32)(n - c) * cw), thin = ui_hair(app);
             if (cell->attrs & TERM_UNDERLINE)
                 gfx_rect(r, (RectF){x, y + m.baseline + px(app, 2), run_w, thin}, fg);
             if (cell->attrs & TERM_STRIKE)
@@ -823,7 +819,7 @@ void terminal_draw(App *app, Tab *t, bool focused) {
         }
         if (here && !block) {
             RectF box = {roundf(left + (f32)ccol * cw), y, roundf(cw), ch};
-            f32 thin = MAX(1, px(app, 1));
+            f32 thin = ui_hair(app);
             if (!focused || hollow)
                 gfx_rect_styled(r, box, (Color){0, 0, 0, 0}, 0, thin, g_theme.cursor);
             else if (shape <= 4)

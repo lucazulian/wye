@@ -17,7 +17,9 @@ make app-test ALL=1 JOBS=4          # slow ones too, four at a time
 make screenshots                    # macOS: the tests tagged screenshot, which take the README's
                                     # pictures of the review (documentation/screenshots/review-*.png)
                                     # of the agent (agent-threads*.png, agent-follow.png) and
-                                    # of the Markdown preview (markdown-preview.png)
+                                    # of the Markdown preview (markdown-preview.png); then
+                                    # tests/app/readme/*.wye on a copy of Wye's sources, for
+                                    # editor.png, search.png and preview.png
 ```
 
 `make app-test` builds the debug build (ASan and UBSan on), then runs `build/debug/wye_app_test`.
@@ -197,6 +199,7 @@ values.
 | `lines` | Number of lines |
 | `cursor` | `row:col` of the primary cursor, from 1:1. The column counts characters |
 | `cursors` | Number of selections |
+| `pointer` | The mouse pointer's shape where it was last moved: `arrow`, `resize-columns` over an edge dragged sideways, `resize-rows` over one dragged up and down |
 | `selection` | Text of the primary selection |
 | `selections` | Every selection as `row:col-row:col`, from where it started to the cursor, comma separated |
 | `completion` | `closed`, or the labels the completion menu shows (the first 20), comma separated, the selected one marked with `*`, a snippet followed by ` (snippet)`: `*fori (snippet),for` |
@@ -246,9 +249,11 @@ values.
 | `agent.branch`, `agent.folder` | The thread's worktree branch (empty without one); the folder it works in |
 | `agent.changes` | The files whose changes the thread proposed, relative to its folder, comma separated |
 | `agent.toggles` | The on/off controls under the message box, in their order: `Fast mode=off:icon,Verbose=off:text,Follow=on:icon`, where `icon` or `text` says how each is shown |
+| `agent.times` | The marks of time on screen in the agent panel, from the top, separated by ` \| `: days, pauses, the times of your messages, the ends of turns, and the time of a note under the pointer; a mark under the pointer as it says it then |
 | `agent.following` | `true` while the editors follow the agent, else `false` |
-| `agent.mark` | The lines an agent last wrote in the file in front, from 1, as `5-7`; empty for none |
-| `agent.tint` | How much of their tint is left, in hundredths: `100` when just written, `0` once it is gone or without a mark |
+| `agent.mark` | The lines where an agent last was in the file in front, read or written, from 1, as `5-7`, while they are marked; empty for none |
+| `agent.tint` | How much of their tint is left, in hundredths: `100` when just read or written, `0` once it is gone or without a mark |
+| `agent.label` | The label drawn at those lines: `AGENT · reading` or `AGENT · writing`; empty when none is |
 
 An `agent.` query is about the thread shown; `agent.last:2` asks the same of the second thread
 (from 1), for every `agent.` query but `agent.threads`, `agent.states`, `agent.attention`,
@@ -270,8 +275,14 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `runnables` | The lines of the active file that have a ▶, from 1, with their names: `5 TestAdd; 11 TestSub` |
 | `tests` | The last test run: `none`, `running`, or `N passed, N failed, N skipped` |
 | `find.options` | The options on: `case`, `word`, `regex`, space separated |
+| `search.options` | The options of the project search that are on: `case`, `word`, `regex`, space separated |
+| `search.rows` | The rows of the project search that are shown: `find`, `find replace`, `find files` or `find replace files` |
+| `search.count` | What the project search found: `3 matches, 1 files` |
+| `excerpts.folded` | How many files of the active tab of excerpts have their excerpts folded away |
+| `status.right` | The actions of the items in the right half of the status bar, from the left, space separated |
 | `find.error` | Why the query cannot be searched (an invalid regular expression), or nothing |
 | `tree.rows` | Visible rows of the file tree |
+| `tree.problems` | The rows of the file tree marked with a problem, as `path:error` or `path:warning`, space separated |
 | `tree.row N` | Path of row `N`, relative to the project; for folders sharing a row, the last |
 | `tree.name N` | What row `N` shows: its name, or `lib / core` for folders sharing it |
 | `tree.selected` | Path of the selected row |
@@ -393,15 +404,19 @@ the last frame drawn, so it follows the layout, the font size and the window siz
 | `sidebar-edge` | The edge of the file tree's dock that drags |
 | `status` | The status bar |
 | `status-item ACTION` | The item of the status bar that runs `ACTION`, such as `status-item containers-show` |
+| `tab-button ACTION` | A button of the active pane's tab bar, by its action: `go-back`, `go-forward`, `new-file` or `split-right` |
+| `search-row NAME` | A button at the right of the project search: `replace` and `filters` show and hide those rows, `replace-all` is the button of the replace row |
+| `excerpt-header N`, `excerpt-open N` | The header of the `N`th file drawn in a tab of excerpts, from 1, and its Open button, which shows while the pointer is on the header |
 | `compare-button NAME` | A button of the active comparison's bar: `unified`, `split`, `whitespace`, `swap`, `previous` or `next` |
 | `statistics-folder N`, `statistics-file N`, `statistics-crumb N`, `statistics-button NAME` | A part of the Statistics tab: the `N`th folder that can be entered and the `N`th longest file, from 1; a part of the path at the top, from 0 for the project; the button `refresh`, `ignored` or `more` (the other languages) |
 | `old-text ROW:COL` | A position in the left column of a split comparison, from 1:1 |
 | `text ROW:COL` | A position in the active view, from 1:1, columns in characters. The click lands on the position, not after it |
 | `gutter N` | The gutter beside line `N` |
 | `review PART` | A part of the review: of its bar `branch`, `base`, `tab-changes`, `tab-commits`, `tab-discussion`, `filter-unreviewed`, `filter-reviewed`, `filter-all`, `unchanged` (Show unchanged lines), `all-changes` (Show all changes, with one commit shown), `guide`, `diff`, `agent`, and of a pull request `checks`, `submit` and `more`; `comment-explain`, `comment-ask` and `comment-review` (the agent's buttons in the comment being written); the columns `older-side` and `newer-side` of the split layout; the `+` of the gutter on display row N: `plus:N`, or `older-plus:N` on the older side of the split layout; the mark and the Revert of the Nth change shown: `hunk:N`, `hunk-revert:N`; in the Commits `commit:N`; in the Discussion `thread:N` and its buttons `thread-reply:N`, `thread-resolve:N`, `thread-copy:N`, the tabs `threads-open` and `threads-resolved`, and `page-checks`, `page-comment` of a pull request; the buttons of the agent's proposal N under its lines: `proposal-accept:N`, `proposal-discuss:N`, `proposal-dismiss:N` |
+| `find-option NAME`, `search-option NAME` | A button of the find bar, or of the project search: `case` (Aa), `word` (W) or `regex` (.*) |
 | `dock-icon NAME` | An icon at the top of the dock that holds the files: `files` or `git` |
 | `minimap N%` | The point of the active editor's minimap `N` percent of the way down its strip; `minimap` alone is its middle |
-| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it) |
+| `agent PART` | A control of the agent's panel: `send` (the round button in the message box while the agent is idle), `code-N` (the `N`-th code block of the conversation on screen), `image-N` (the `N`-th picture of the conversation on screen), `time-N` (the `N`-th mark of time on screen, from the top), `note-N` (the first row of the `N`-th note of the conversation, from 1, when it is on screen), `copy` (the Copy button over the code block under the pointer), `stop` (the same button while it works), `follow` (the sight icon under it) |
 | `conflict BUTTON`, `conflict N:BUTTON` | A button above the first (or `N`-th) merge conflict on screen: `ours`, `theirs`, `both`, `base` or `agent` |
 
 `tab`, `text` and `gutter` take `in pane N` to look in another pane: `click text 2:1 in pane 2`.

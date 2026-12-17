@@ -332,10 +332,16 @@ server have a limit of their own, 400 KB, past which the grammar's colors stay.
         "indent_size": 0,        // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,   // the same as tree_indent_guides, and wins; default: true
         "auto_fold_dirs": true,  // folders holding one folder share a row; default: true
+        "diagnostics": "all",    // a dot on files with problems: "off", "errors" or "all";
+                                 // default: "all"
         "sizes": false,          // each entry with its size on disk; default: false
     },
 }
 ```
+
+A file a language server reports problems in has a dot at the right of its row, red for an
+error and yellow when it has warnings alone, and so has every folder above it, open or closed.
+`"file_tree": { "diagnostics": "errors" }` leaves the warnings out, and `"off"` shows no dot.
 
 A folder whose only entry is another folder shares its row with it: `src / main`,
 down a whole chain. The row opens, closes, is renamed and takes new files as its last folder;
@@ -371,6 +377,8 @@ Environment variables:
 
 ## Limits
 
+- The dots of problems in the file tree show what the running language servers have reported
+  so far: a file no server has read has none, and nothing is counted beside the dot.
 - Sizes in the tree are the lengths of files, as `ls -l` gives them, not the blocks they
   occupy: a sparse, compressed or cloned file takes less on disk than it shows, and `du` may
   say another number. A symbolic link counts as itself and is not followed; a file with

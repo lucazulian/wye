@@ -1,0 +1,17 @@
+# Each file of the results has a header: a click folds its excerpts away and shows them
+# again, and its Open button, under the pointer, opens the file.
+project basic
+open a.txt
+---
+action find-in-project
+text two
+key enter
+expect excerpts.folded 0
+click excerpt-header 1
+expect excerpts.folded 1
+click excerpt-header 1
+expect excerpts.folded 0
+hover excerpt-header 2
+click excerpt-open 2
+expect tab b.txt
+quit

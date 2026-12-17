@@ -27,10 +27,6 @@
 #define MINIMAP_W 180.0f
 #define MINIMAP_H 120.0f
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static bool same_str(Str a, const char *b) {
     return str_eq(a, str_from_cstr(b));
 }
@@ -942,17 +938,10 @@ static void draw_box(App *app, Containers *c, Tab *t, const CBox *b, RectF s) {
 }
 
 static void draw_button(App *app, RectF b, UiIcon icon, const char *label, bool on) {
-    Renderer *r = app->renderer;
-    bool hot = rect_contains(b, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(r, b, hot ? g_theme.line_highlight : g_theme.panel, px(app, 6),
-                    MAX(1, px(app, 1)), on ? g_theme.accent : g_theme.panel_border);
-    Color fg = on ? g_theme.accent : g_theme.text;
-    if (label) {
-        text_centered(app, app->ui_fonts, str_from_cstr(label), b, fg);
-    } else {
-        f32 size = roundf(b.h * 0.6f);
-        ui_icon_draw_px(app, icon, b.x + (b.w - size) * 0.5f, b.y + (b.h - size) * 0.5f, size, fg);
-    }
+    if (label)
+        ui_button(app, b, str_from_cstr(label), UI_BUTTON_OUTLINE, on ? UI_ON : 0);
+    else
+        ui_icon_button(app, b, icon, UI_BUTTON_OUTLINE, on ? UI_ON : 0);
 }
 
 static void draw_controls(App *app, Containers *c) {
@@ -979,7 +968,7 @@ static void draw_legend(App *app, Containers *c) {
                  {DOCKER_KIND_BROKER, UI_BROKER, "Broker"},
                  {DOCKER_KIND_PROXY, UI_PROXY, "Proxy"},
                  {DOCKER_KIND_OTHER, UI_CONTAINER, "Other"}};
-    f32 pad = px(app, 10), gap = px(app, 14), isz = roundf(m.line_height * 0.8f);
+    f32 pad = px(app, UI_PANEL_PAD), gap = px(app, 14), isz = roundf(m.line_height * 0.8f);
     f32 line = px(app, 14);
     Str head = S("Connections");
     f32 w = pad * 2 + ceilf(text_width(fs, head));
@@ -991,7 +980,8 @@ static void draw_legend(App *app, Containers *c) {
                  c->area.y + c->area.h - h - px(app, 12), w, h};
     // Not over the controls or the minimap.
     if (box.x < c->area.x + px(app, 52) || box.x + box.w > c->minimap.x - px(app, 8)) return;
-    gfx_rect_styled(r, box, g_theme.panel, px(app, 8), MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
+                    g_theme.panel_border);
     f32 base = box.y + px(app, 6) + m.baseline, x = box.x + pad;
     x = draw_text(r, fs, head, x, base, g_theme.dim, box.x, box.x + box.w);
     for (usize i = 0; i < ARRAY_LEN(items); i++) {
@@ -1014,8 +1004,8 @@ static void draw_minimap(App *app, Containers *c, Tab *t) {
         c->minimap = (RectF){0};
         return;
     }
-    gfx_rect_styled(r, c->minimap, color_alpha(g_theme.panel, 0.92f), px(app, 8),
-                    MAX(1, px(app, 1)), g_theme.panel_border);
+    gfx_rect_styled(r, c->minimap, color_alpha(g_theme.panel, 0.92f), px(app, UI_RADIUS_CARD),
+                    ui_hair(app), g_theme.panel_border);
     LayoutRect content = c->layout.content;
     if (content.w <= 0 || content.h <= 0) return;
     f32 inner = px(app, 8);
@@ -1040,8 +1030,8 @@ static void draw_minimap(App *app, Containers *c, Tab *t) {
     f32 vw = c->area.w / zoom_px(app, t), vh = c->area.h / zoom_px(app, t);
     RectF frame = {ox + vx * k, oy + vy * k, vw * k, vh * k};
     gfx_clip(r, &c->minimap);
-    gfx_rect_styled(r, frame, color_alpha(g_theme.accent, 0.08f), px(app, 2), MAX(1, px(app, 1)),
-                    g_theme.accent);
+    gfx_rect_styled(r, frame, color_alpha(g_theme.accent, 0.08f), px(app, UI_RADIUS_MARK),
+                    ui_hair(app), g_theme.accent);
     gfx_clip(r, &c->area);
 }
 
@@ -1049,7 +1039,7 @@ static void draw_top(App *app, Containers *c) {
     Renderer *r = app->renderer;
     FontSet *fs = app->ui_fonts;
     FontMetrics m = fontset_metrics(fs);
-    f32 h = m.line_height + px(app, 10), pad = px(app, 10);
+    f32 h = m.line_height + px(app, 10), pad = px(app, UI_PANEL_PAD);
     f32 right = c->area.x + c->area.w - px(app, 12), top = c->area.y + px(app, 12);
     char text[96];
     u32 shown = 0, all = c->topo.project_count;
@@ -1076,7 +1066,7 @@ static void draw_top(App *app, Containers *c) {
         s = str_from_cstr(text);
         f32 tw = ceilf(text_width(fs, s)) + 2 * pad;
         RectF box = {c->projects_button.x - tw - px(app, 8), top, tw, h};
-        gfx_rect_styled(r, box, g_theme.panel, px(app, 6), MAX(1, px(app, 1)),
+        gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
                         g_theme.panel_border);
         text_centered(app, fs, s, box, g_theme.text);
     }
@@ -1085,7 +1075,8 @@ static void draw_top(App *app, Containers *c) {
         s = str_from_cstr(text);
         f32 fw = ceilf(text_width(fs, s)) + 2 * pad;
         RectF box = {c->area.x + px(app, 12), top, fw, h};
-        gfx_rect_styled(r, box, g_theme.panel, px(app, 6), MAX(1, px(app, 1)), g_theme.accent);
+        gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
+                        g_theme.accent);
         text_centered(app, fs, s, box, g_theme.text);
     }
 }

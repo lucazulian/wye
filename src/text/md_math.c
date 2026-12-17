@@ -85,7 +85,12 @@ static void argument(Math *m, ByteBuf *out) {
     usize end = m->at + 1;
     if (m->s.ptr[m->at] == '\\') {
         while (end < m->s.len && is_letter(m->s.ptr[end])) end++;
-        if (end == m->at + 1 && end < m->s.len) end++; // mutate: ignore: str_sub stops at the end
+        // mutate: ignore below: past the end nothing more is taken, and str_sub stops there.
+        if (end == m->at + 1 && end < m->s.len) { // mutate: ignore
+            // A backslash before a sign: the sign whole, as it may be several bytes.
+            end++;
+            while (end < m->s.len && !utf8_is_boundary((u8)m->s.ptr[end])) end++;
+        }
     } else {
         while (end < m->s.len && !utf8_is_boundary((u8)m->s.ptr[end])) end++;
     }

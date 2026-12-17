@@ -27,10 +27,6 @@ typedef struct DbRow {
     u8 depth;
 } DbRow;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static f32 row_height(const App *app) {
     return fontset_metrics(app->ui_fonts).line_height + px(app, g_look.row_padding);
 }
@@ -857,20 +853,6 @@ static const DbRow *selected_row(App *app) {
     return d->selected < d->row_count ? &d->rows[d->selected] : NULL;
 }
 
-// A small triangle, pointing right or down.
-static void chevron(Renderer *r, f32 x, f32 cy, f32 size, bool open, Color c) {
-    i32 n = (i32)MAX(size, 3);
-    for (i32 i = 0; i < n; i++) {
-        f32 len = (f32)(n - i) * (open ? 2 : 1);
-        if (open)
-            gfx_rect(r, (RectF){x + (f32)i, roundf(cy - size * 0.5f) + (f32)i, len - (f32)i, 1}, c);
-        else {
-            f32 h = (f32)(n - i) * 2 - 1;
-            gfx_rect(r, (RectF){x + (f32)i, roundf(cy - h * 0.5f), 1, h}, c);
-        }
-    }
-}
-
 static const char *kind_label(const CatNode *n) {
     switch (n->kind) {
     case CAT_VIEW:
@@ -898,7 +880,7 @@ static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 
     Color stripe = database_source_color(s, &prod);
     if (stripe.a > 0) gfx_rect(r, (RectF){row.x, row.y, MAX(3, px(app, 3)), row.h}, stripe);
     f32 x = row.x + pad;
-    chevron(r, x, row.y + row.h * 0.5f, px(app, 4), s->expanded, g_theme.dim);
+    ui_disclosure(app, x, row.y + row.h * 0.5f, px(app, 4), s->expanded, g_theme.dim);
     x += px(app, 12);
     // A dot: green when connected, amber while connecting, red after a failure.
     f32 dot = px(app, 7);
@@ -908,7 +890,7 @@ static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 
                                               : g_theme.warn;
     if (s->link.state == LINK_IDLE)
         gfx_rect_styled(r, (RectF){x, row.y + (row.h - dot) * 0.5f, dot, dot}, color_alpha(dc, 0),
-                        dot * 0.5f, MAX(1, px(app, 1)), dc);
+                        dot * 0.5f, ui_hair(app), dc);
     else
         gfx_rect_styled(r, (RectF){x, row.y + (row.h - dot) * 0.5f, dot, dot}, dc, dot * 0.5f, 0,
                         dc);
@@ -944,7 +926,8 @@ static void draw_source_row(App *app, DbSource *s, RectF row, f32 baseline, f32 
 static void draw_node_row(App *app, const CatNode *n, RectF row, f32 baseline, f32 x) {
     Renderer *r = app->renderer;
     f32 right = row.x + row.w - px(app, 10);
-    if (expandable(n)) chevron(r, x, row.y + row.h * 0.5f, px(app, 4), n->expanded, g_theme.dim);
+    if (expandable(n))
+        ui_disclosure(app, x, row.y + row.h * 0.5f, px(app, 4), n->expanded, g_theme.dim);
     x += px(app, 12);
     Color name_color = n->kind == CAT_GROUP                     ? g_theme.dim
                        : n->kind == CAT_COLUMN                  ? g_theme.text
@@ -991,7 +974,7 @@ void database_panel_draw(App *app, RectF area) {
     Database *d = app->db;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10), rh = row_height(app);
+    f32 pad = px(app, UI_PANEL_PAD), rh = row_height(app);
     bool focused = app->focus == FOCUS_DATABASE;
     // The filter, and the buttons + and refresh.
     f32 bw = px(app, 26);
@@ -1004,7 +987,7 @@ void database_panel_draw(App *app, RectF area) {
         if (hover)
             gfx_rect_styled(
                 r, (RectF){b.x + px(app, 2), b.y + px(app, 2), b.w - px(app, 4), b.h - px(app, 4)},
-                g_theme.line_highlight, px(app, 4), 0, g_theme.line_highlight);
+                g_theme.line_highlight, px(app, UI_RADIUS), 0, g_theme.line_highlight);
         if (i)
             refresh_icon(app, b, hover ? g_theme.text : g_theme.dim);
         else
@@ -1017,7 +1000,7 @@ void database_panel_draw(App *app, RectF area) {
     else
         draw_text(r, app->ui_fonts, focused ? S("Type to filter") : S("Data sources"), area.x + pad,
                   baseline, g_theme.dim, area.x, d->add_button.x);
-    gfx_rect(r, (RectF){area.x, area.y + rh - 1, area.w, MAX(1, px(app, 1))}, g_theme.panel_border);
+    gfx_rect(r, (RectF){area.x, area.y + rh - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     RectF list = {area.x, area.y + rh, area.w, MAX(area.h - rh, 0)};
     d->list = list;
     d->row_h = rh;

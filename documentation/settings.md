@@ -168,6 +168,8 @@ to files whose extension is that name: `"thrift"` applies to `*.thrift`.
 | `show_whitespace` | `"none"`, `"selection"`, `"boundary"`, `"trailing"`, `"all"`, or `true` / `false` | `"none"` | Which blanks get a mark: a dot for a space, an arrow for a tab, `¬` at the end of a line (that one with `"all"` and `"selection"` only). `"selection"`: inside selections; `"boundary"`: all but single spaces between words; `"trailing"`: after the last character of a line. `true` is `"all"`, `false` is `"none"` |
 | `show_tab_bar` | `true`, `false` | `true` | The row of tabs above each pane |
 | `tab_bar.show` | `true`, `false` | `true` | The same; this one wins when both are present |
+| `tab_bar.show_nav_history_buttons` | `true`, `false` | `true` | Back and Forward before the tabs of a pane of files |
+| `tab_bar.show_tab_bar_buttons` | `true`, `false` | `true` | New File and Split Right after them |
 | `breadcrumbs` | `true`, `false` | `true` | The file and the symbols around the cursor, under the tab bar |
 | `sticky_scroll` | `true`, `false` | `true` | The first lines of the scopes around the top line stay at the top |
 | `show_status_bar` | `true`, `false` | `true` | The bar at the bottom of the window |
@@ -238,10 +240,12 @@ is reported in the status bar. File icons keep the size of the text font.
 | `file_tree.indent_size` | 0 to 40 | 0 | Points each level of folders is indented by; 0 is the width of two digits of the tree's font |
 | `file_tree.indent_guides` | `true`, `false` | `true` | The same as `tree_indent_guides`; this one wins when both are present |
 | `file_tree.auto_fold_dirs` | `true`, `false` | `true` | A folder whose only entry is a folder shares its row with it: `src / main`. The row acts on the last folder |
+| `file_tree.diagnostics` | `"off"`, `"errors"`, `"all"` | `"all"` | A dot on the files a language server reports problems in, and on the folders that hold them: none, errors alone, or errors and warnings |
 | `file_tree.sizes` | `true`, `false` | `false` | Each entry of the tree with its size on disk, and a bar for its part of the folder that holds it. View > File Sizes in the Tree turns it on and off until the settings are read again |
 | `status_bar.show` | `true`, `false` | `true` | The same as `show_status_bar`; this one wins when both are present |
 | `status_bar.font` | A family name or a path | `""` | The font of the status bar, which takes the height of this font |
 | `status_bar.font_size` | 6 to 48, or 0 | 0 | Its size in points; 0 follows `ui_font_size` |
+| `status_bar.meters` | `true`, `false` | `true` | CPU, memory and frame times at the right end of the bar; a click opens the performance panel |
 | `terminal.font` | A family name or a path | `""` | The font of terminals. It should be monospaced: cells are as wide as its space |
 | `terminal.font_size` | 6 to 72, or 0 | 0 | Its size in points; 0 follows `font_size`, and so Cmd+= and Cmd+- |
 | `terminal.line_height` | 1.0 to 3.0, or 0 | 0 | Height of a terminal line as a multiple of the size; 0 follows `line_height` |
@@ -318,6 +322,10 @@ need; you do not have to keep the rest.
     "show_whitespace": "none",
     "show_tab_bar": true,            // default: true
     // "tab_bar": { "show": true },  // another form of show_tab_bar, and wins over it
+    "tab_bar": {
+        "show_nav_history_buttons": true, // Back and Forward before the tabs; default: true
+        "show_tab_bar_buttons": true,     // New File and Split Right after them; default: true
+    },
     "breadcrumbs": true,             // default: true
     "sticky_scroll": true,           // default: true
     "show_status_bar": true,         // default: true
@@ -387,12 +395,14 @@ need; you do not have to keep the rest.
         "indent_size": 0,            // points per level, 0..40, 0 = two digits; default: 0
         "indent_guides": true,       // the same as tree_indent_guides; default: true
         "auto_fold_dirs": true,      // folders holding one folder share a row; default: true
+        "diagnostics": "all",        // "off", "errors" or "all"; default: "all"
         "sizes": false,              // each entry with its size on disk; default: false
     },
     "status_bar": {
         "show": true,                // the same as show_status_bar; default: true
         "font": "",                  // family name or path; default: "" (the interface font)
         "font_size": 0,              // points, 6..48, 0 = ui_font_size; default: 0
+        "meters": true,              // CPU, memory and frame times; default: true
     },
     "terminal": {
         "font": "",                  // family name or path; default: "" (the text font)

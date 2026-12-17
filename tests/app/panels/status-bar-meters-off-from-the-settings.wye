@@ -1,0 +1,11 @@
+# "status_bar": { "meters": false } takes the meters away: the bar ends with the terminal
+# button. The performance panel still opens from its action.
+project basic
+settings { "status_bar": { "meters": false } }
+open a.txt
+---
+expect-match status.right toggle-terminal$
+expect-hidden status-item toggle-performance
+action toggle-performance
+expect performance open
+quit

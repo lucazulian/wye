@@ -1,0 +1,42 @@
+# An external agent that writes files itself, as Claude's adapter does, says only which file
+# it edits. Followed, the editors go to that file, and what changes there on disk while it
+# works is marked as its doing, with the agent's label at the first line. A call that only
+# shows a diff, whatever its kind, is followed the same way.
+project lines
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+open a.txt
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+action agent-follow
+text edit on disk
+key enter
+# It says it is about to edit sub/b.txt, and asks first.
+expect agent.state asking
+expect tab b.txt
+expect agent.mark
+key enter
+expect agent.last edited on disk
+expect agent.following true
+# Then it changed a.txt, shown only by a diff: that one is in front, the cursor where the new
+# text starts.
+expect tab a.txt
+expect text line 01\nline 02\nline 03\nline 04\nline 05, changed on disk\nline 06\nline 07\nline 08\nline 09\nline 10\nline 11\nline 12\nline 13\nline 14\nline 15\nline 16\nline 17\nline 18\nline 19\nline 20\n
+expect agent.mark 5-5
+expect agent.label AGENT · writing
+expect cursor 5:8
+expect focus agent
+# sub/b.txt kept the mark of its own change.
+click tab "b.txt"
+expect agent.following false
+expect text alpha\nbeta, changed on disk\ngamma\n
+expect agent.mark 2-2
+expect agent.tint 100
+# The tint fades, and the agent has finished: nothing stays.
+advance 3000
+expect agent.mark
+expect agent.label
+quit

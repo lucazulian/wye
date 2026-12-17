@@ -9,6 +9,8 @@
 #include "ai/provider.h"
 #include "ai/tools.h"
 
+#include <time.h>
+
 #define AGENT_MAX_STEPS 60 // requests for one message of the person
 
 // What a person reads of a conversation, whoever the agent is.
@@ -29,9 +31,15 @@ typedef struct Note {
     ByteBuf text;
     ByteBuf detail; // Markdown shown under a tool call's line: its output, its diffs
     char id[80];    // of a tool call
+    u8 visit;       // what an external agent's tool call does at its files: a ToolVisit
+    // Milliseconds since 1970: when the note began, and when it last changed (its text grew, a
+    // call ended). 0 when not known, as in a thread kept by a version that did not say.
+    i64 at, until;
 } Note;
 
 void note_free(Note *n);
+// The note changed now: its `until` moves.
+void note_touch(Note *n);
 
 typedef struct Transcript {
     Array(Note) notes;
@@ -57,6 +65,21 @@ void transcript_remove(Transcript *t, usize i);
 void transcript_clear(Transcript *t);
 // About how many bytes the transcript holds: its notes, their text and details.
 usize transcript_memory(const Transcript *t);
+// The turn that the person's message at note `user` began: when it was sent, and when the
+// agent last said or did something before the person's next message. Marks of a changed
+// setting are no part of a turn. False when the note is not a message of the person's, or it
+// or nothing after it has a time.
+bool transcript_turn(const Transcript *t, usize user, i64 *start, i64 *end);
+// An external agent that loads a session tells the conversation again, and the notes it
+// makes then are as old as the telling: each one that matches the note at the same place
+// of `kept` (same kind, same text) takes that one's times, the others have none.
+void transcript_take_times(Transcript *to, const Transcript *kept);
+
+// How the panel says when. A day, both dates local: "Today", "Yesterday", "Monday 14
+// December", with the year when it is not today's.
+void when_day(const struct tm *day, const struct tm *today, char *out, usize cap);
+// A length of time: "0.4 s", "41 s", "3 min", "2 h 5 min", "3 days".
+void when_length(i64 ms, char *out, usize cap);
 
 // A place in a transcript: a note, and a byte offset in its text.
 typedef struct TranscriptPoint {

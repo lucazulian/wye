@@ -82,6 +82,17 @@ The version is the one `CMakeLists.txt` states. On Linux the package points the 
 at nixpkgs' DejaVu fonts, since NixOS has no `/usr/share/fonts`; a font set in the settings is
 still looked for in the usual folders.
 
+`packaging/nix/release.nix` is the same package built from a release tag on GitHub instead of
+the checkout, the form nixpkgs takes. It overrides only the sources and the version of
+`package.nix`, so the two build and install alike:
+
+```sh
+nix-build -E 'with import <nixpkgs> {}; callPackage ./packaging/nix/release.nix {}'
+```
+
+Its `version` and `hash` name the tag `v0.9.3`; a new release changes both (build once with
+`hash = lib.fakeHash` and Nix prints the right one).
+
 The language servers Wye downloads by itself land in its configuration folder as with any
 other build. On NixOS a downloaded program built for other Linux systems may not run; install
 the server with Nix and Wye finds it on the `PATH`.

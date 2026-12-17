@@ -31,11 +31,13 @@ merge what, what its checks say, and its changes, each marked as reviewed on its
 | ![Three agent threads, each in a worktree of its own; one asks before it runs make test](documentation/screenshots/agent-threads.png) | ![The list of threads: state, permission mode, branch, changes and activity of each](documentation/screenshots/agent-threads-overview.png) |
 | [Agent threads](documentation/agent-threads.md), each in a git worktree of its own: one waits for a yes before a command, with the choice to always allow it in this project | Every thread at a glance: what it is doing, what it may run, its branch, what it proposed and when it last did something |
 
-![An agent followed: the editor went to the lines it wrote, tinted and marked in the gutter](documentation/screenshots/agent-follow.png)
+![An agent followed: the editor went to the lines it wrote, tinted, marked in the gutter and labelled AGENT](documentation/screenshots/agent-follow.png)
 
 [Following the agent](documentation/ai-agent.md#following-the-agent): with Follow on, the
-editors go to each file the agent reads or writes, and the lines it last wrote are tinted and
-marked in the gutter until the change is accepted or rejected.
+editors go to each file the agent reads or writes, whichever agent it is, Wye's own or an
+external one such as Claude. The lines it reads or writes are tinted, with an `AGENT` label
+that says which, and what it wrote is marked in the gutter until the change is accepted or
+rejected.
 
 ![A Markdown file and its preview to the side: a footnote, formulas and a flowchart](documentation/screenshots/markdown-preview.png)
 
@@ -44,8 +46,8 @@ follows as you type: footnotes numbered and gathered at the end, formulas in LaT
 with the characters Unicode has for them, and flowcharts written in Mermaid, drawn.
 
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
-threads and of the agent followed of the scripted model (`make screenshots` takes them again
-on macOS).
+threads and of the agent followed of the scripted model; the first three are of a copy of
+Wye's own sources (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
 
@@ -140,7 +142,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
 | Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
-| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model |
+| AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent |
 | Inline assistant | [Inline assistant](documentation/inline-assistant.md) | built; checked with application tests and the agent smoke target against the scripted model, not yet with a real one |
 | EditorConfig | [EditorConfig](documentation/editorconfig.md) | built; checked with unit, property and application tests and a fuzz target |
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
@@ -205,7 +207,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: the pictures of the review, of agent threads, of an agent followed and of the Markdown preview at the top, taken again
+make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review and the agent
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -328,7 +330,10 @@ each take a font and a size of their own (`tabs`, `file_tree`, `status_bar`, `te
 a theme has a color for each part of the window (tab bar, borders, status bar, popups, gutter,
 git, diagnostics, the terminal's ANSI colors) that follows a general color unless it is named.
 The gutter, scrolling, scroll bars, the tabs' cross and the terminal's cursor have settings of
-their own, and `theme` can name a light and a dark theme that follow the system;
+their own. So have the buttons of the tab bar (`tab_bar.show_nav_history_buttons`,
+`tab_bar.show_tab_bar_buttons`), the meters of the status bar (`status_bar.meters`) and the
+marks of problems in the file tree (`file_tree.diagnostics`). `theme` can name a light and a
+dark theme that follow the system;
 see [documentation/settings.md](documentation/settings.md#parts-of-the-window) and
 [documentation/themes.md](documentation/themes.md#derived-colors).
 

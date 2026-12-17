@@ -42,10 +42,6 @@ struct PlanView {
     f32 row_h;
 };
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static void slot_clear(PlanSlot *s) {
     if (s->arena) arena_free(s->arena);
     free(s->sql);
@@ -370,32 +366,11 @@ bool plan_view_enabled(const PlanView *v, const char *action) {
 // --- drawing -----------------------------------------------------------------------------
 
 static f32 button(App *app, f32 x, RectF bar, const char *label, RectF *out, bool on) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
     Str t = str_from_cstr(label);
-    f32 w = ceilf(text_width(app->ui_fonts, t)) + px(app, 14);
-    *out = (RectF){x, bar.y + px(app, 4), w, bar.h - px(app, 8)};
-    bool hover = rect_contains(*out, app->assist.mouse_x, app->assist.mouse_y);
-    gfx_rect_styled(app->renderer, *out,
-                    hover ? g_theme.line_highlight : color_alpha(g_theme.panel, 0), px(app, 4),
-                    MAX(1, px(app, 1)), on ? g_theme.accent : g_theme.panel_border);
-    draw_text(app->renderer, app->ui_fonts, t, x + px(app, 7),
-              out->y + roundf((out->h - m.line_height) * 0.5f) + m.baseline,
-              on ? g_theme.text : g_theme.dim, x, x + w);
-    return x + w + px(app, 6);
-}
-
-// A small triangle, pointing right or down.
-static void chevron(Renderer *r, f32 x, f32 cy, f32 size, bool open, Color c) {
-    i32 n = (i32)MAX(size, 3);
-    for (i32 i = 0; i < n; i++) {
-        if (open) {
-            f32 len = (f32)(n - i) * 2 - (f32)i;
-            gfx_rect(r, (RectF){x + (f32)i, roundf(cy - size * 0.5f) + (f32)i, len, 1}, c);
-        } else {
-            f32 h = (f32)(n - i) * 2 - 1;
-            gfx_rect(r, (RectF){x + (f32)i, roundf(cy - h * 0.5f), 1, h}, c);
-        }
-    }
+    f32 inset = px(app, UI_INSET);
+    *out = (RectF){x, bar.y + inset, ui_button_width(app, t, 0), bar.h - 2 * inset};
+    ui_button(app, *out, t, UI_BUTTON_OUTLINE, on ? UI_ON : 0);
+    return x + out->w + px(app, UI_GAP);
 }
 
 // Text drawn with its right end at `right`.
@@ -464,10 +439,10 @@ static void draw_detail(App *app, PlanView *v, RectF box) {
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
     gfx_rect(r, box, g_theme.panel);
-    gfx_rect(r, (RectF){box.x, box.y, MAX(1, px(app, 1)), box.h}, g_theme.panel_border);
+    gfx_rect(r, (RectF){box.x, box.y, ui_hair(app), box.h}, g_theme.panel_border);
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
-    f32 pad = px(app, 10), line_h = m.line_height + px(app, 3);
+    f32 pad = px(app, UI_PANEL_PAD), line_h = m.line_height + px(app, 3);
     f32 x = box.x + pad, w = box.w - 2 * pad;
     f32 y = box.y + px(app, 8) - (f32)v->detail_scroll;
     gfx_clip(r, &box);
@@ -512,7 +487,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
     RectF bar = {area.x, area.y, area.w, rh + px(app, 4)};
     v->toolbar = bar;
     gfx_rect(r, bar, g_theme.panel);
-    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - 1, bar.w, MAX(1, px(app, 1))}, g_theme.gutter_line);
+    gfx_rect(r, (RectF){bar.x, bar.y + bar.h - 1, bar.w, ui_hair(app)}, g_theme.gutter_line);
     f32 x = bar.x + px(app, 8);
     f32 baseline = bar.y + roundf((bar.h - m.line_height) * 0.5f) + m.baseline;
     f32 bar_right = bar.x + bar.w;
@@ -592,8 +567,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
         cx += w;
     }
     gfx_clip(r, NULL);
-    gfx_rect(r, (RectF){header.x, header.y + rh - 1, header.w, MAX(1, px(app, 1))},
-             g_theme.panel_border);
+    gfx_rect(r, (RectF){header.x, header.y + rh - 1, header.w, ui_hair(app)}, g_theme.panel_border);
 
     u32 rows = shown_count(v);
     v->max = MAX((f64)rows * rh - v->list.h, 0);
@@ -626,7 +600,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
         f32 name_right = v->list.x + name_w - pad;
         f32 nx = v->list.x + pad + px(app, 14) * (f32)MIN(n->depth, 24u);
         if (n->child_count)
-            chevron(r, nx, y + rh * 0.5f, px(app, 5), !v->collapsed[i], g_theme.dim);
+            ui_disclosure(app, nx, y + rh * 0.5f, px(app, 5), !v->collapsed[i], g_theme.dim);
         nx += px(app, 13);
         bool ran = n->executed || !plan->analyzed;
         nx = draw_text(r, app->ui_fonts, plan_node_title(a, n), nx, base,
@@ -694,13 +668,13 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
                 // The node's share of the whole: its own time, or its own cost.
                 RectF track = {cx + pad, y + roundf(rh * 0.5f) - px(app, 3), w - 2 * pad,
                                px(app, 6)};
-                gfx_rect_styled(r, track, color_alpha(g_theme.dim, 0.18f), px(app, 3), 0,
-                                g_theme.dim);
+                gfx_rect_styled(r, track, color_alpha(g_theme.dim, 0.18f), px(app, UI_RADIUS_MARK),
+                                0, g_theme.dim);
                 f32 fill = roundf(track.w * (f32)n->share);
                 if (n->share > 0) fill = MAX(fill, px(app, 2));
                 if (fill > 0)
                     gfx_rect_styled(r, (RectF){track.x, track.y, fill, track.h},
-                                    share_color(n->share), px(app, 3), 0, g_theme.dim);
+                                    share_color(n->share), px(app, UI_RADIUS_MARK), 0, g_theme.dim);
             } else if (w > 0 && cell[c].len) {
                 draw_right(app, cell[c], cx + w - pad, base, color[c], cx);
             }

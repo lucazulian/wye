@@ -1,0 +1,15 @@
+# The project search has the same three buttons as the find bar.
+project basic
+open a.txt
+---
+action find-in-project
+expect focus project-find
+expect search.options 
+click search-option word
+expect search.options word
+click search-option case
+expect search.options case word
+click search-option word
+click search-option case
+expect search.options 
+quit

@@ -233,7 +233,11 @@
         "terminal": "bottom",
     },
     "show_tab_bar": true,               // default: true
-    // "tab_bar": { "show": true },     // another form of show_tab_bar, and wins over it
+    "tab_bar": {
+        "show": true,                   // another form of show_tab_bar, and wins over it
+        "show_nav_history_buttons": true, // back and forward before the tabs; default: true
+        "show_tab_bar_buttons": true,   // new file and split after them; default: true
+    },
     "breadcrumbs": true,                // the file and the symbols around the cursor; default: true
     "sticky_scroll": true,              // headers of the scopes around the top line; default: true
     "show_status_bar": true,            // default: true
@@ -323,9 +327,14 @@
                                         // "src / main"; default: true
         "sizes": false,                 // each entry with its size on disk, and a bar for its
                                         // part of its folder; default: false
+        "diagnostics": "all",           // a dot on files with problems and on their folders:
+                                        // "all" (errors and warnings), "errors" or "off";
+                                        // default: "all"
     },
     "status_bar": {
         "show": true,                   // the same as show_status_bar, and wins; default: true
+        "meters": true,                 // CPU, memory and frame times at its right end;
+                                        // default: true
         "font": "",                     // default: "" (the interface font)
         "font_size": 0,                 // points, 6..48, 0 follows ui_font_size; default: 0
     },
@@ -699,8 +708,9 @@
         // from the start and again with each message sent, until you do something in them
         // (agent-follow turns it on and off at any time); default: false
         "follow": false,
-        // Milliseconds the lines an agent last wrote in a file stay tinted, 0..60000; with 0
-        // only the bar in the gutter marks them; default: 2000
+        // Milliseconds the lines an agent last read or wrote in a file stay tinted, with the
+        // AGENT label at them, 0..60000; with 0 only the bar in the gutter marks what it
+        // wrote, and the label shows only while it works there; default: 2000
         "change_highlight_ms": 2000,
         // What the agents may run, the default of each thread: "ask" (each command after your
         // yes), "auto" (without asking, confined to the thread's folder by the sandbox) or
@@ -883,7 +893,7 @@
         "metrics": false,     // latencies, counts and gauges, in memory; default: false
         "diagnostics": false, // event log, crash and hang reports on disk; default: false
         "hang_ms": 2000,      // busy this long is a hang: 100..600000, 0 for none; default: 2000
-        "status_bar": true,   // the Telemetry button left of the CPU meter; default: true
+        "status_bar": true,   // the Telemetry button at the right of the status bar; default: true
     },
 
     // The Containers tab. See documentation/containers.md. Nothing talks to

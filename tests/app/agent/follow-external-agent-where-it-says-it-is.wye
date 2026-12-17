@@ -16,6 +16,12 @@ expect agent.last located
 expect tabs a.txt,*b.txt
 expect cursor 2:1
 expect agent.following true
-# Nothing was written: there is nothing to mark.
+# It read from line 2 to the end: those lines are marked, and named as the agent's.
+expect agent.mark 2-3
+expect agent.label AGENT · reading
+# The mark fades; once the agent has finished, so does its label.
+advance 3000
+expect agent.tint 0
+expect agent.label
 expect agent.mark
 quit

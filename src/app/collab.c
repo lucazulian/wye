@@ -81,10 +81,6 @@ typedef struct Collab {
 // One window, one App: the hooks that are given only a document find it here.
 static App *g_app;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static bool is_guest(const Collab *c) {
     return c && c->session && !c->host;
 }
@@ -941,13 +937,7 @@ void collab_tick(App *app) {
 // --- the panel ------------------------------------------------------------------------------
 
 static RectF button(App *app, RectF r, const char *label, bool strong) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    gfx_rect_styled(app->renderer, r, strong ? g_theme.selection : g_theme.background, px(app, 4),
-                    MAX(1, px(app, 1)), g_theme.panel_border);
-    f32 w = text_width(app->ui_fonts, str_from_cstr(label));
-    draw_text(app->renderer, app->ui_fonts, str_from_cstr(label),
-              MAX(roundf(r.x + (r.w - w) * 0.5f), r.x), r.y + px(app, 5) + m.baseline, g_theme.text,
-              r.x, r.x + r.w);
+    ui_button(app, r, str_from_cstr(label), strong ? UI_BUTTON_PRIMARY : UI_BUTTON_OUTLINE, 0);
     return r;
 }
 
@@ -955,7 +945,8 @@ void collab_panel_draw(App *app, RectF area) {
     Collab *c = app->collab;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->ui_fonts);
-    f32 pad = px(app, 10), lh = m.line_height, left = area.x + pad, right = area.x + area.w - pad;
+    f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height, left = area.x + pad,
+        right = area.x + area.w - pad;
     f32 y = area.y + px(app, 4), button_h = lh + px(app, 10);
     c->share_button = c->join_button = c->copy_button = c->leave_button = c->list = (RectF){0};
     gfx_clip(r, &area);

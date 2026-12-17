@@ -46,8 +46,8 @@ static Str label_of(Arena *arena, Str raw) {
         out[n++] = raw.ptr[i] == '\n' || raw.ptr[i] == '\t' ? ' ' : raw.ptr[i];
     }
     Str label = {out, n};
-    // The cut may have fallen inside a character.
-    while (label.len && utf8_valid(raw) && !utf8_valid(label)) label.len--;
+    // The cut may have fallen inside a character (the source is valid UTF-8).
+    while (label.len && !utf8_valid(label)) label.len--;
     return label;
 }
 
@@ -72,7 +72,8 @@ static i32 read_node(Reader *r) {
         if (g->node_count >= MERMAID_MAX_NODES) return -1;
         found = (i32)g->node_count++;
         g->nodes[found] = (MermaidNode){.id = str_dup(r->arena, id), .shape = MERMAID_BOX};
-        g->nodes[found].label = g->nodes[found].id;
+        // Without a shape the id is shown, cut as a label is.
+        g->nodes[found].label = label_of(r->arena, id);
     }
     // A shape: the brackets that open it say which, and close it the other way round.
     static const struct {
@@ -179,7 +180,8 @@ static bool first_word_is(Str line, const char *word) {
 
 bool mermaid_parse(Arena *arena, Str source, MermaidGraph *out) {
     *out = (MermaidGraph){0};
-    if (source.len > MERMAID_MAX_SOURCE) return false;
+    // Labels are shown as they are written, so the source must be text.
+    if (source.len > MERMAID_MAX_SOURCE || !utf8_valid(source)) return false;
     out->nodes = arena_alloc_n(arena, MermaidNode, MERMAID_MAX_NODES);
     out->edges = arena_alloc_n(arena, MermaidEdge, MERMAID_MAX_EDGES);
     bool headed = false;

@@ -221,8 +221,8 @@ The "Comments" column is what Toggle Comment and Toggle Block Comment use (see
    of `Dockerfile` or `Makefile`, from the part before the first dot. A name that starts with a
    dot is cut at the second one: `.env.local` and `.env.production` take the language of
    `.env`, `.bashrc.bak` that of `.bashrc`.
-3. **JSON with comments**: a `.json` file inside a `.wye/`, `.vscode/`, `.zed/`,
-   `.config/wye/` or `.config/zed/` folder, or named `tsconfig.*`, is `jsonc`.
+3. **JSON with comments**: a `.json` file inside a `.wye/`, `.vscode/` or
+   `.config/wye/` folder, or named `tsconfig.*`, is `jsonc`.
 4. Otherwise the file is plain text.
 
 There is no detection from the first line of a file (no `#!` shebang lookup).

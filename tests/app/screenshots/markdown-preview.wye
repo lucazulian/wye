@@ -2,6 +2,7 @@
 # its preview to the side: a footnote, formulas written with the characters Unicode has, and a
 # flowchart written in Mermaid.
 project markdown
+git
 tags screenshot
 window 1440 900
 settings {"show_sidebar": false}

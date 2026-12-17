@@ -83,10 +83,6 @@ struct Debug {
 // The text view asks about every row it draws, and has no App to ask.
 static struct Debug *g_debug;
 
-static f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
-}
-
 static Str shown_path(const App *app, const char *path) {
     Str p = str_from_cstr(path), root = str_from_cstr(app->root);
     if (str_starts_with(p, root) && p.len > root.len && p.ptr[root.len] == '/')
@@ -762,7 +758,7 @@ void debug_panel_draw(App *app, RectF area) {
     DapSession *s = d->dap;
     Renderer *r = app->renderer;
     FontMetrics m = fontset_metrics(app->fonts);
-    f32 pad = px(app, 10), rh = m.line_height + px(app, 4);
+    f32 pad = px(app, UI_PANEL_PAD), rh = m.line_height + px(app, 4);
     f32 right = area.x + area.w;
 
     // The controls, in two rows of three, then what the run is doing.
@@ -773,16 +769,13 @@ void debug_panel_draw(App *app, RectF area) {
                    area.y + px(app, 4) + (f32)(i / 3) * (bh + gap), bw, bh};
         d->buttons[i] = b;
         bool on = debug_enabled(app, k_buttons[i].action);
-        gfx_rect_styled(r, b, on ? g_theme.selection : g_theme.bracket, px(app, 4), 0,
-                        g_theme.bracket);
-        Str label = str_from_cstr(button_label(app, i));
-        f32 w = text_width(app->fonts, label);
-        draw_text(r, app->fonts, label, MAX(roundf(b.x + (b.w - w) * 0.5f), b.x + px(app, 2)),
-                  b.y + px(app, 4) + m.baseline, on ? g_theme.text : g_theme.dim, b.x, b.x + b.w);
+        ui_button(app, b, str_from_cstr(button_label(app, i)), UI_BUTTON_OUTLINE,
+                  on ? 0 : UI_DISABLED);
     }
     f32 y = d->buttons[BUTTONS - 1].y + bh + px(app, 6);
     DapState state = dap_state(s);
-    draw_text(r, app->fonts, str_from_cstr(dap_status(s)), area.x + pad, y + m.baseline,
+    draw_text(r, app->ui_fonts, str_from_cstr(dap_status(s)), area.x + pad,
+              ui_text_base(app->ui_fonts, y, m.line_height),
               state == DAP_STOPPED ? g_theme.warn
               : state == DAP_OFF   ? g_theme.dim
                                    : g_theme.good,
@@ -811,16 +804,16 @@ void debug_panel_draw(App *app, RectF area) {
             gfx_rect(r, (RectF){area.x, ry, area.w, rh}, g_theme.selection);
         switch (row->kind) {
         case ROW_HEAD:
-            gfx_rect(r, (RectF){area.x, ry, area.w, MAX(1, px(app, 1))}, g_theme.panel_border);
-            x = draw_text(r, app->fonts, str_from_cstr(row->text), x, base, g_theme.inlay, area.x,
-                          right);
+            gfx_rect(r, (RectF){area.x, ry, area.w, ui_hair(app)}, g_theme.panel_border);
+            x = draw_text(r, app->ui_fonts, str_from_cstr(row->text), x,
+                          ui_text_base(app->ui_fonts, ry, rh), g_theme.inlay, area.x, right);
             if (row->index == SECTION_WATCHES)
                 draw_text(r, app->fonts, S("+"), right - pad - m.space_width, base, g_theme.dim,
                           area.x, right);
             break;
         case ROW_NOTE:
-            draw_text(r, app->fonts, str_from_cstr(row->text), x + m.space_width, base, g_theme.dim,
-                      area.x, right);
+            draw_text(r, app->ui_fonts, str_from_cstr(row->text), x + m.space_width,
+                      ui_text_base(app->ui_fonts, ry, rh), g_theme.dim, area.x, right - pad);
             break;
         case ROW_THREAD: {
             DapThread t = dap_thread(s, row->index);
