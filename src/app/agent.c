@@ -30,6 +30,7 @@
 #include "workspace/worktree.h"
 
 #include <errno.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -172,6 +173,11 @@ typedef struct ThreadMeta {
     char worktree[1024]; // the top of that worktree
     char branch[160];    // that worktree's branch, and what it started from
     char base[160];
+    // Another worktree of the repository where its agent was last at a file: one the agent
+    // made by itself, inside the project's folder. Empty while it is at its own files. And
+    // what is checked out there, read again at each file.
+    char seen[1024];
+    char seen_branch[160];
     char mode[16];        // its permission mode; empty: the settings' default
     char review[256];     // the review it talks about (its base); empty for none
     char proposals[1024]; // what became of the comments it proposed (review_agent.c)
@@ -289,6 +295,9 @@ struct Agent {
     RectF option_buttons[ACP_MAX_OPTIONS]; // the agent's other choices, under the field
     RectF model_button;                    // the model, at the right of them
     RectF mode_button;                     // the thread's permission mode, beside it
+    RectF where_button;                    // where the thread works: its branch
+    char where_label[160];                 // what that button says
+    char tip_shown[1400]; // the small box drawn over a control or under a tab; "" for none
     RectF stop_button, attach_button;
     RectF send_button; // in the message box while the agent is idle, where Stop stands
     // The code blocks on screen in the last frame, and the Copy button of the one under the
@@ -391,9 +400,14 @@ struct Agent {
     char wrote_path[1024];
     bool wrote_follow;
     Ghost ghost;
+    // The git folder every worktree of the project's repository shares, looked up once;
+    // empty when there is none.
+    char common[1024];
+    bool common_read;
 };
 
 static void meta_new(ThreadMeta *m);
+static void where_seen(App *app, const char *id, const char *abs);
 static void save_slot(App *app, u32 k, bool archived);
 
 static void wake(void *user) {
@@ -611,6 +625,7 @@ static void visit(void *user, const char *abs, u32 line, u32 lines, ToolVisit ho
     App *app = ctx->app;
     Agent *a = app->agent;
     bool follow = followed(a, ctx);
+    where_seen(app, ctx->id, abs);
     abs = own_name(app, abs);
     OpenDoc *od = app_find_doc(app, abs);
     if (how == TOOL_VISIT_WRITE || how == TOOL_VISIT_WROTE) {
@@ -657,6 +672,7 @@ static Change *change_open(ThreadCtx *ctx, const char *abs, bool may_create, Ope
     OpenDoc *od = app_find_doc(app, abs);
     bool created = false;
     *why = NULL;
+    where_seen(app, ctx->id, abs);
     if (!od && os_file_info(abs).exists) {
         od = app_load_doc(app, abs);
     } else if (!od && may_create) {
@@ -1362,6 +1378,125 @@ static const char *mode_label(App *app, const ThreadMeta *m) {
     return mode == TOOL_MODE_AUTO ? "Auto commands" : "Ask before commands";
 }
 
+// --- where a thread works ------------------------------------------------------------------
+
+typedef enum WhereKind {
+    WHERE_PROJECT, // the project's folder
+    WHERE_OWN,     // the worktree Wye made for it
+    WHERE_SEEN,    // a worktree its agent made by itself
+} WhereKind;
+
+// Where a thread works, as the person is told: the branch checked out there (empty when the
+// project is not a repository) and the folder.
+static WhereKind thread_where(App *app, const ThreadMeta *m, char *branch, usize cap,
+                              const char **folder) {
+    if (m->seen[0]) {
+        snprintf(branch, cap, "%s", m->seen_branch);
+        *folder = m->seen;
+        return WHERE_SEEN;
+    }
+    if (m->root[0]) {
+        snprintf(branch, cap, "%s", m->branch);
+        *folder = m->worktree[0] ? m->worktree : m->root;
+        return WHERE_OWN;
+    }
+    const GitStatus *g = &app->git.status;
+    if (app->git.repo && g->branch.len)
+        snprintf(branch, cap, "%.*s", (int)MIN(g->branch.len, cap - 1), g->branch.ptr);
+    else
+        branch[0] = 0;
+    *folder = app->root;
+    return WHERE_PROJECT;
+}
+
+// The same in a sentence: "On screen-recording, in a worktree its agent made:
+// .claude/worktrees/screen-recording". A folder inside the project is named from its top.
+static void where_text(App *app, const ThreadMeta *m, char *out, usize cap) {
+    char branch[160];
+    const char *folder;
+    WhereKind kind = thread_where(app, m, branch, sizeof branch, &folder);
+    usize root_len = app->root ? strlen(app->root) : 0;
+    if (root_len && !strncmp(folder, app->root, root_len) && folder[root_len] == '/')
+        folder += root_len + 1;
+    int n = branch[0] ? snprintf(out, cap, "On %s, in ", branch) : snprintf(out, cap, "In ");
+    if (n < 0 || (usize)n >= cap) return;
+    snprintf(out + n, cap - (usize)n, "%s%s",
+             kind == WHERE_SEEN  ? "a worktree its agent made: "
+             : kind == WHERE_OWN ? "its worktree: "
+                                 : "the project's folder",
+             kind == WHERE_PROJECT ? "" : folder);
+}
+
+// The thread whose id this is, wherever it is kept.
+static ThreadMeta *meta_of_id(Agent *a, const char *id) {
+    if (!id[0]) return NULL;
+    if (!strcmp(a->meta.id, id)) return &a->meta;
+    for (u32 k = 0; k < a->slots.len; k++)
+        if (!strcmp(meta_at(a, k)->id, id)) return meta_at(a, k);
+    return NULL;
+}
+
+// The git folder the worktrees of the project's repository share; "" when there is none.
+// Before git has said where the repository's top is (threads are opened again at the start),
+// the project's folder is taken for it, and nothing is kept.
+static const char *repo_common(App *app) {
+    Agent *a = app->agent;
+    if (a->common_read) return a->common;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str common = S("");
+    if (!worktree_common_dir(scratch.arena, app->git.repo ? app->git.top : app->root, &common) ||
+        common.len >= sizeof a->common)
+        common = S("");
+    snprintf(a->common, sizeof a->common, "%.*s", STR_ARG(common));
+    a->common_read = app->git.repo;
+    scratch_end(scratch);
+    return a->common;
+}
+
+// Where the agent of thread `id` is at a file. A file in another worktree of the repository
+// than the thread's own folder (one the agent made by itself, with git) says the thread works
+// there now, on the branch checked out there; a file of its own folder that it is back. A file
+// in neither, outside the repository, changes nothing.
+static void where_seen(App *app, const char *id, const char *abs) {
+    ThreadMeta *m = meta_of_id(app->agent, id);
+    const char *common = repo_common(app);
+    if (!m || !common[0] || !abs) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str top, branch;
+    char own[PATH_MAX];
+    bool has_own = m->worktree[0] && realpath(m->worktree, own);
+    Str repo = str_from_cstr(app->git.top), path = str_from_cstr(abs);
+    bool in_repo = str_starts_with(path, repo) && path.len > repo.len && abs[repo.len] == '/';
+    if (worktree_containing(scratch.arena, abs, common, &top, &branch)) {
+        if (has_own && str_eq(top, str_from_cstr(own))) {
+            m->seen[0] = m->seen_branch[0] = 0;
+        } else if (top.len < sizeof m->seen && branch.len < sizeof m->seen_branch) {
+            snprintf(m->seen, sizeof m->seen, "%.*s", STR_ARG(top));
+            snprintf(m->seen_branch, sizeof m->seen_branch, "%.*s", STR_ARG(branch));
+        }
+    } else if (in_repo && !has_own) {
+        m->seen[0] = m->seen_branch[0] = 0;
+    }
+    scratch_end(scratch);
+    app->dirty = true;
+}
+
+// A thread from an earlier run: the worktree its agent was last seen in, if it is one still,
+// with what is checked out there now. Kept as it was written when the repository cannot be
+// found yet.
+static void seen_again(App *app, ThreadMeta *m) {
+    const char *common = repo_common(app);
+    if (!common[0]) return;
+    ArenaMark scratch = scratch_begin(NULL);
+    Str top, branch;
+    if (m->seen[0] && worktree_containing(scratch.arena, m->seen, common, &top, &branch) &&
+        str_eq(top, str_from_cstr(m->seen)) && branch.len < sizeof m->seen_branch)
+        snprintf(m->seen_branch, sizeof m->seen_branch, "%.*s", STR_ARG(branch));
+    else
+        m->seen[0] = m->seen_branch[0] = 0;
+    scratch_end(scratch);
+}
+
 // What the thread's tools may do, from its mode, the folder's trust and the settings.
 static void env_apply(App *app, ThreadMeta *m) {
     Agent *a = app->agent;
@@ -1430,6 +1565,8 @@ static u64 slot_signature(const Agent *a, u32 k, Arena *arena) {
     h ^= str_hash(slot_draft(a, k, &s, arena));
     h ^= hash_u64(str_hash(str_from_cstr(s.name)) + (u64)(s.chosen + 1) * 31 + s.meta.unseen);
     h ^= hash_u64(str_hash(str_from_cstr(s.meta.mode)) + str_hash(str_from_cstr(s.meta.root)));
+    h ^= hash_u64(str_hash(str_from_cstr(s.meta.seen)) * 5 +
+                  str_hash(str_from_cstr(s.meta.seen_branch)));
     h ^= hash_u64(str_hash(str_from_cstr(s.meta.review)) * 3 +
                   str_hash(str_from_cstr(s.meta.proposals)));
     h ^= str_hash(str_from_cstr(s.config_model));
@@ -1461,6 +1598,8 @@ static void save_slot(App *app, u32 k, bool archived) {
         memcpy(r.worktree, meta->worktree, sizeof r.worktree);
         memcpy(r.branch, meta->branch, sizeof r.branch);
         memcpy(r.base, meta->base, sizeof r.base);
+        memcpy(r.seen, meta->seen, sizeof r.seen);
+        memcpy(r.seen_branch, meta->seen_branch, sizeof r.seen_branch);
         memcpy(r.mode, meta->mode, sizeof r.mode);
         memcpy(r.review, meta->review, sizeof r.review);
         memcpy(r.proposals, meta->proposals, sizeof r.proposals);
@@ -1541,6 +1680,9 @@ static Slot slot_from_record(App *app, ThreadRecord *r) {
     }
     memcpy(m->branch, r->branch, sizeof m->branch);
     memcpy(m->base, r->base, sizeof m->base);
+    memcpy(m->seen, r->seen, sizeof m->seen);
+    memcpy(m->seen_branch, r->seen_branch, sizeof m->seen_branch);
+    seen_again(app, m);
     memcpy(m->mode, r->mode, sizeof m->mode);
     memcpy(m->review, r->review, sizeof m->review);
     memcpy(m->proposals, r->proposals, sizeof m->proposals);
@@ -1664,15 +1806,18 @@ static void thread_overview(App *app, u32 k, char *out, usize cap) {
     u32 changes = 0;
     for (usize i = 0; i < a->changes.len; i++)
         changes += !strcmp(a->changes.items[i].thread, m->id);
-    char when[32], count[40];
+    char when[32], count[40], branch[160];
+    const char *folder;
+    if (thread_where(app, m, branch, sizeof branch, &folder) == WHERE_PROJECT)
+        snprintf(branch, sizeof branch, "project folder");
     ago(m->active, when, sizeof when);
     if (changes)
         snprintf(count, sizeof count, "%u change%s to review", changes, changes == 1 ? "" : "s");
     else
         snprintf(count, sizeof count, "nothing to review");
     snprintf(out, cap, "%s \xc2\xb7 %s \xc2\xb7 %s \xc2\xb7 %s%s%s \xc2\xb7 %s",
-             thread_state_name(slot_state(&s)), mode_label(app, m),
-             m->branch[0] ? m->branch : "project folder", count, when[0] ? ", active " : "", when,
+             thread_state_name(slot_state(&s)), mode_label(app, m), branch, count,
+             when[0] ? ", active " : "", when,
              slot_agent_name(a, &s)[0] ? slot_agent_name(a, &s) : "Wye Agent");
 }
 
@@ -2182,13 +2327,15 @@ static void worktree_cleanup(App *app, const ThreadMeta *m) {
 
 static void open_worktree_window(App *app) {
     Agent *a = app->agent;
-    if (!a->meta.root[0]) {
+    // Its own worktree, or the one its agent made and works in.
+    const char *folder = a->meta.seen[0] ? a->meta.seen : a->meta.root;
+    if (!folder[0]) {
         app_set_status(app, "this thread works in the project's folder, not a worktree");
         return;
     }
     // A window of this process on the worktree: the one it has when it is open already.
-    char root[sizeof a->meta.root];
-    snprintf(root, sizeof root, "%s", a->meta.root);
+    char root[sizeof a->meta.seen];
+    snprintf(root, sizeof root, "%s", folder);
     if (!wye_open_path(app->wye, root, false, 0))
         app_set_status(app, "cannot open %s in a new window", root);
 }
@@ -5323,6 +5470,11 @@ void agent_panel_draw(App *app, RectF area) {
     FontMetrics m = fontset_metrics(app->win->fonts);
     f32 pad = px(app, UI_PANEL_PAD), lh = m.line_height, bh = lh + px(app, 8), gap = px(app, 6);
     bool is_busy = busy(a);
+    // The small box that names what is under the pointer, drawn last, over everything: over a
+    // control under the message box, or under a thread's tab.
+    char tip[1400] = "";
+    RectF tip_at = {0};
+    bool tip_below = false;
 
     // The threads as tabs, as the dock's terminals: the one shown lit, a ring
     // that turns on those at work, a still ? on those waiting for an answer.
@@ -5369,6 +5521,16 @@ void agent_panel_draw(App *app, RectF area) {
         f32 w = tab_width(app, k, fair, tpad, close_w);
         RectF b = {tx, area.y, w, head_h};
         array_push(&a->slot_tabs, b);
+        // Its title in full and where it works, under the pointer.
+        if (ui_hot(app, b)) {
+            char title[96];
+            slot_title(&s, title, sizeof title);
+            int n = snprintf(tip, sizeof tip, "%s \xc2\xb7 ", title);
+            if (n > 0 && (usize)n < sizeof tip)
+                where_text(app, &s.meta, tip + n, sizeof tip - (usize)n);
+            tip_at = b;
+            tip_below = true;
+        }
         bool now = k == a->current;
         if (now) {
             gfx_rect(r, b, g_theme.tab_active);
@@ -5420,11 +5582,11 @@ void agent_panel_draw(App *app, RectF area) {
     option_count = MIN(option_count, ACP_MAX_OPTIONS);
     a->option_shown = 0;
     a->model_button = (RectF){0};
-    char labels[ACP_MAX_OPTIONS + 7][200];
-    f32 widths[ACP_MAX_OPTIONS + 7], xs[ACP_MAX_OPTIONS + 7];
-    u32 rowof[ACP_MAX_OPTIONS + 7];
-    bool right[ACP_MAX_OPTIONS + 7];
-    int icons[ACP_MAX_OPTIONS + 7]; // a UiIcon for an on/off control that has one, else -1
+    char labels[ACP_MAX_OPTIONS + 8][200];
+    f32 widths[ACP_MAX_OPTIONS + 8], xs[ACP_MAX_OPTIONS + 8];
+    u32 rowof[ACP_MAX_OPTIONS + 8];
+    bool right[ACP_MAX_OPTIONS + 8];
+    int icons[ACP_MAX_OPTIONS + 8]; // a UiIcon for an on/off control that has one, else -1
     u32 count = 0;
     for (; count < option_count; count++) {
         const AcpOption *o = &opts[count];
@@ -5448,6 +5610,20 @@ void agent_panel_draw(App *app, RectF area) {
     u32 model_index = count;
     if (model) {
         snprintf(labels[count], sizeof labels[count], "%s", model);
+        right[count++] = true;
+    }
+    // Where the thread works: the branch, lit in a worktree, and the folder in its tip.
+    char where_branch[160];
+    const char *where_folder;
+    WhereKind where = thread_where(app, &a->meta, where_branch, sizeof where_branch, &where_folder);
+    u32 where_index = UINT32_MAX;
+    a->where_button = (RectF){0};
+    a->where_label[0] = 0;
+    if (where_branch[0] || where != WHERE_PROJECT) {
+        where_index = count;
+        snprintf(labels[count], sizeof labels[count], "%s",
+                 where_branch[0] ? where_branch : "worktree");
+        snprintf(a->where_label, sizeof a->where_label, "%s", labels[count]);
         right[count++] = true;
     }
     // Wye's own permission mode for the thread: what its agent may run.
@@ -5488,7 +5664,7 @@ void agent_panel_draw(App *app, RectF area) {
     f32 avail = MAX(area.w - 2 * pad - px(app, 8), px(app, 20)), sep = px(app, 2);
     // The left ones first, then the right ones; each row as full as it can be, and
     // the right ones pushed to the end of their row.
-    u32 order[ACP_MAX_OPTIONS + 7], n = 0, rows = 1;
+    u32 order[ACP_MAX_OPTIONS + 8], n = 0, rows = 1;
     order[n++] = attach_index;
     order[n++] = chooser_index;
     if (review_index != UINT32_MAX) order[n++] = review_index;
@@ -5502,7 +5678,7 @@ void agent_panel_draw(App *app, RectF area) {
     f32 lx = 0;
     for (u32 k = 0; k < count; k++) {
         u32 i = order[k];
-        bool menu = right[i] || i == chooser_index;
+        bool menu = (right[i] && i != where_index) || i == chooser_index;
         bool icon = i < option_count || i == follow_index ? icons[i] >= 0 : false;
         widths[i] = icon ? icon_button_width(app) : MIN(flat_width(app, labels[i], menu), avail);
         if (lx > 0 && lx + widths[i] > avail) {
@@ -5582,13 +5758,19 @@ void agent_panel_draw(App *app, RectF area) {
     gfx_clip(r, NULL);
     f32 bar_y = a->box.y + chips_h + text_h + px(app, 2);
     gfx_clip(r, &a->box);
-    char tip[160] = "";
-    RectF tip_at = {0};
     for (u32 i = 0; i < count; i++) {
         RectF b = {inner_l + xs[i], bar_y + rowof[i] * small_h, widths[i], small_h};
         if (model && i == model_index) {
             a->model_button = b;
             flat_button(app, b, labels[i], g_theme.text, true);
+        } else if (i == where_index) {
+            a->where_button = b;
+            flat_button(app, b, labels[i], where == WHERE_PROJECT ? g_theme.dim : g_theme.accent,
+                        false);
+            if (rect_contains(b, app->assist.mouse_x, app->assist.mouse_y)) {
+                tip_at = b;
+                where_text(app, &a->meta, tip, sizeof tip);
+            }
         } else if (i == mode_index) {
             a->mode_button = b;
             flat_button(app, b, labels[i],
@@ -5625,21 +5807,10 @@ void agent_panel_draw(App *app, RectF area) {
         }
     }
     gfx_clip(r, NULL);
-    // An icon says its name and its state under the pointer, in a small box above it.
-    if (tip[0]) {
-        Str text = str_from_cstr(tip);
-        f32 w = ceilf(text_width(app->win->ui_fonts, text)) + px(app, 12),
-            h = um.line_height + px(app, 6);
-        f32 x = CLAMP(tip_at.x, area.x + px(app, 4), MAX(area.x + area.w - w - px(app, 4), area.x));
-        RectF box = {roundf(x), roundf(tip_at.y - h - px(app, 4)), w, h};
-        gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS), ui_hair(app),
-                        g_theme.panel_border);
-        draw_text(r, app->win->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
-                  g_theme.text, box.x, box.x + box.w);
-    }
     a->option_shown = option_count;
     app_hint(app, a->model_button, "agent-choose-model");
     app_hint(app, a->mode_button, "agent-permission-mode");
+    app_hint(app, a->where_button, "agent-open-worktree");
     app_hint(app, a->attach_button, "agent-add-file");
     app_hint(app, a->follow_button, "agent-follow");
     app_hint(app, a->ask_review, "review-agent-review");
@@ -6149,6 +6320,22 @@ void agent_panel_draw(App *app, RectF area) {
                   roundf(lit.y + lit.h * 0.4f) + um.baseline, g_theme.accent, lit.x,
                   lit.x + lit.w - pad);
     }
+    // An icon says its name and its state, the branch where the thread works and a tab where
+    // its thread works, in a small box above the control or under the tab.
+    snprintf(a->tip_shown, sizeof a->tip_shown, "%s", tip);
+    if (tip[0]) {
+        Str text = str_from_cstr(tip);
+        f32 w = MIN(ceilf(text_width(app->win->ui_fonts, text)) + px(app, 12),
+                    MAX(area.w - px(app, 8), px(app, 20))),
+            h = um.line_height + px(app, 6);
+        f32 x = CLAMP(tip_at.x, area.x + px(app, 4), MAX(area.x + area.w - w - px(app, 4), area.x));
+        f32 top = tip_below ? tip_at.y + tip_at.h + px(app, 4) : tip_at.y - h - px(app, 4);
+        RectF box = {roundf(x), roundf(top), w, h};
+        gfx_rect_styled(r, box, g_theme.panel, px(app, UI_RADIUS), ui_hair(app),
+                        g_theme.panel_border);
+        draw_text(r, app->win->ui_fonts, text, box.x + px(app, 6), box.y + px(app, 3) + um.baseline,
+                  g_theme.text, box.x, box.x + box.w - px(app, 6));
+    }
 }
 
 // Lights the panel up while a file is dragged over it.
@@ -6228,6 +6415,7 @@ bool agent_panel_hover(App *app, f32 x, f32 y) {
               : rect_contains(a->top_button, x, y)    ? 101
               : rect_contains(a->model_button, x, y)  ? 102
               : rect_contains(a->mode_button, x, y)   ? 103
+              : rect_contains(a->where_button, x, y)  ? 109
               : rect_contains(a->edit_button, x, y)   ? 103
               : rect_contains(a->undo_button, x, y)   ? 104
               : rect_contains(a->follow_button, x, y) ? 105
@@ -6298,6 +6486,8 @@ void agent_panel_click(App *app, const Event *ev) {
         choose_what(app, CHOOSE_MODEL);
     } else if (rect_contains(a->mode_button, x, y)) {
         act_agent(app, AGENT_PERMISSION_MODE, 0);
+    } else if (rect_contains(a->where_button, x, y)) {
+        act_agent(app, AGENT_OPEN_WORKTREE, 0);
     } else if (option_at(a, x, y) >= 0) {
         act_agent(app, AGENT_OPTIONS, option_at(a, x, y) + 1);
     } else if (ev->button == 1 && rect_contains(a->edit_button, x, y)) {
@@ -6448,6 +6638,16 @@ bool agent_target(App *app, Str name, RectF *out) {
         *out = n >= 1 && n <= a->stamps_shown ? a->stamps[order[n - 1]] : (RectF){0};
         return out->w > 0;
     }
+    // "thread-N": the tab of the N-th thread, when it is drawn.
+    if (str_starts_with(name, S("thread-"))) {
+        u32 n = 0;
+        for (usize i = 7; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = n > a->first_tab && n - 1 - a->first_tab < a->slot_tabs.len
+                   ? a->slot_tabs.items[n - 1 - a->first_tab]
+                   : (RectF){0};
+        return out->w > 0;
+    }
     // "queued-N": the text of the N-th waiting message, left of its two buttons.
     if (str_starts_with(name, S("queued-"))) {
         u32 n = 0;
@@ -6464,6 +6664,7 @@ bool agent_target(App *app, Str name, RectF *out) {
            : str_eq(name, S("copy"))   ? a->code_copy
            : str_eq(name, S("send"))   ? a->send_button
            : str_eq(name, S("follow")) ? a->follow_button
+           : str_eq(name, S("where"))  ? a->where_button
                                        : (RectF){0};
     return out->w > 0;
 }
@@ -7063,9 +7264,25 @@ bool agent_query(App *app, Str name, Str arg, Arena *arena, Str *out, Str *error
         *out = str_dup(
             arena, str_from_cstr(a->trusted ? (a->sandbox ? "confined" : "not confined") : "none"));
     } else if (IS("agent.branch")) {
-        *out = str_dup(arena, str_from_cstr(s.meta.branch));
+        // Its worktree's branch, or that of the worktree its agent made; "" in the project's.
+        char branch[160];
+        const char *folder;
+        bool project = thread_where(app, &s.meta, branch, sizeof branch, &folder) == WHERE_PROJECT;
+        *out = str_dup(arena, project ? S("") : str_from_cstr(branch));
     } else if (IS("agent.folder")) {
-        *out = str_dup(arena, str_from_cstr(s.meta.root[0] ? s.meta.root : app->root));
+        *out = str_dup(arena, str_from_cstr(s.meta.seen[0]   ? s.meta.seen
+                                            : s.meta.root[0] ? s.meta.root
+                                                             : app->root));
+    } else if (IS("agent.where")) {
+        // What the panel says of where the thread works, under its message box.
+        char text[1400];
+        where_text(app, &s.meta, text, sizeof text);
+        *out = str_dup(arena, str_from_cstr(text));
+    } else if (IS("agent.where-label")) {
+        *out = str_dup(arena, str_from_cstr(a->where_label));
+    } else if (IS("agent.tip")) {
+        // The small box over a control or a tab under the pointer, as of the last frame.
+        *out = str_dup(arena, str_from_cstr(a->tip_shown));
     } else if (IS("agent.changes")) {
         // The files whose changes this thread proposed, relative to its folder, sorted.
         const char *root = s.meta.root[0] ? s.meta.root : app->root;
@@ -7132,10 +7349,16 @@ Str agent_threads_json(App *app, Arena *arena) {
         json_write_str(&w, s.chosen >= 0 ? str_from_cstr(slot_agent_name(a, &s)) : S("Wye Agent"));
         json_key(&w, "mode");
         json_write_str(&w, str_from_cstr(tool_mode_name(thread_mode(app, &s.meta))));
+        // Its worktree's branch and folder, or those of the worktree its agent made.
+        char branch[160];
+        const char *folder;
+        WhereKind where = thread_where(app, &s.meta, branch, sizeof branch, &folder);
         json_key(&w, "branch");
-        json_write_str(&w, s.meta.making ? S("") : str_from_cstr(s.meta.branch));
+        json_write_str(&w, s.meta.making || where == WHERE_PROJECT ? S("") : str_from_cstr(branch));
         json_key(&w, "folder");
-        json_write_str(&w, str_from_cstr(s.meta.root[0] ? s.meta.root : app->root));
+        json_write_str(&w, str_from_cstr(where == WHERE_SEEN ? folder
+                                         : s.meta.root[0]    ? s.meta.root
+                                                             : app->root));
         json_key(&w, "shown");
         json_write_bool(&w, k == a->current);
         json_end_object(&w);

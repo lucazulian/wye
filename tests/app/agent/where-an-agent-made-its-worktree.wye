@@ -1,0 +1,50 @@
+# An agent that makes a worktree of the repository by itself, with git, and works there (as
+# Claude Code does in .claude/worktrees): once it is at a file there, the thread says it works
+# on that worktree's branch, also after a restart, until it is back at the project's own files.
+project lines
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+git
+---
+disk-mkdir .git/worktrees
+disk-mkdir .git/worktrees/rec
+disk-write .git/worktrees/rec/commondir ../..
+disk-write .git/worktrees/rec/HEAD ref: refs/heads/screen-recording\n
+disk-mkdir .claude
+disk-mkdir .claude/worktrees
+disk-mkdir .claude/worktrees/rec
+disk-write .claude/worktrees/rec/.git gitdir: ../../../.git/worktrees/rec\n
+disk-write .claude/worktrees/rec/a.txt recorded\n
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+expect status a new thread with Scripted
+expect agent.where-label main
+text go to worktree
+key enter
+expect agent.last read it
+expect agent.where-label screen-recording
+expect agent.where On screen-recording, in a worktree its agent made: .claude/worktrees/rec
+expect agent.branch screen-recording
+expect-match agent.folder /\.claude/worktrees/rec$
+action agent-threads
+expect-match picker.sub 1 · screen-recording · nothing to review
+key escape
+# What is checked out there is read again; the thread keeps it across a restart.
+disk-write .git/worktrees/rec/HEAD ref: refs/heads/recording-2\n
+restart
+action agent-panel
+expect agent.where-label recording-2
+# Back at the project's files: the project's branch again.
+text come back
+key enter
+expect agent.last read it
+expect agent.where-label main
+expect agent.branch 
+# Back in the worktree, a click on its branch opens it in a window of its own.
+text go to worktree
+key enter
+expect agent.last read it
+click agent where
+expect-match windows ^2\n1: project, [^\n]*\n2\*: rec, 
+quit

@@ -47,6 +47,9 @@ typedef struct ThreadRecord {
     char worktree[1024];  // the top of its worktree; empty when it has none
     char branch[160];     // the branch of its worktree
     char base[160];       // what that branch started from
+    char seen[1024];      // another worktree of the repository its agent was last at, one it
+                          // made by itself; empty while it is at its own files
+    char seen_branch[160]; // what was checked out there
     char mode[16];        // its permission mode (see ai/command.h); empty for the default
     char review[256];     // the review it talks about (its base, as review_base_spec writes
                           // it); empty for a thread about nothing in particular
@@ -93,7 +96,8 @@ bool thread_image_name_valid(Str name);
 
 // What the list of threads shows of one, without keeping the whole of it.
 typedef struct ThreadSummary {
-    char id[40], name[64], agent[64], branch[160];
+    char id[40], name[64], agent[64];
+    char branch[160]; // of its worktree, else of the worktree its agent was last seen in
     char title[96]; // the name, or the start of the first message
     i64 created, updated;
     bool archived, unseen, broken; // broken: the file does not decode

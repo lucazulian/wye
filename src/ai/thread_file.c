@@ -92,6 +92,8 @@ void thread_encode(const ThreadRecord *r, ByteBuf *out) {
     put_field(&w, "worktree", r->worktree);
     put_field(&w, "branch", r->branch);
     put_field(&w, "base", r->base);
+    if (r->seen[0]) put_field(&w, "seen_worktree", r->seen);
+    if (r->seen_branch[0]) put_field(&w, "seen_branch", r->seen_branch);
     put_field(&w, "mode", r->mode);
     if (r->review[0]) put_field(&w, "review", r->review);
     if (r->proposals[0]) put_field(&w, "proposals", r->proposals);
@@ -351,6 +353,8 @@ bool thread_decode(Str json, ThreadRecord *out, Arena *arena, Str *error) {
     field(&rd, root, "worktree", out->worktree, sizeof out->worktree, false);
     field(&rd, root, "branch", out->branch, sizeof out->branch, false);
     field(&rd, root, "base", out->base, sizeof out->base, false);
+    field(&rd, root, "seen_worktree", out->seen, sizeof out->seen, false);
+    field(&rd, root, "seen_branch", out->seen_branch, sizeof out->seen_branch, false);
     field(&rd, root, "mode", out->mode, sizeof out->mode, false);
     field(&rd, root, "review", out->review, sizeof out->review, false);
     field(&rd, root, "proposals", out->proposals, sizeof out->proposals, false);
@@ -559,7 +563,7 @@ u32 thread_list(const char *dir, Arena *arena, ThreadSummary **out) {
         }
         memcpy(s->name, r.name, sizeof s->name);
         memcpy(s->agent, r.agent, sizeof s->agent);
-        memcpy(s->branch, r.branch, sizeof s->branch);
+        memcpy(s->branch, r.branch[0] ? r.branch : r.seen_branch, sizeof s->branch);
         s->created = r.created;
         s->updated = r.updated;
         s->archived = r.archived;

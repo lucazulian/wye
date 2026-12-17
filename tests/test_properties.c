@@ -74,6 +74,7 @@
 #include "workspace/review.h"
 #include "workspace/spell.h"
 #include "workspace/user_snippets.h"
+#include "workspace/worktree.h"
 #include "ext/registry.h"
 #include "workspace/test_results.h"
 
@@ -1139,6 +1140,31 @@ PROP(git_prop_stage_lines_in_two_parts, 300) {
               STR_ARG(text), cut);
     Str half = git_stage_lines(a, index, text, 0, cut);
     PROP_CHECK_STR(git_stage_lines(a, half, text, cut + 1, rows), text);
+}
+
+// What a worktree's HEAD file says is checked out: a branch written after "ref: refs/heads/"
+// is that branch, whatever follows on the next lines; a commit is its first 7 digits; and
+// what is read is always a branch git takes or 7 hex digits.
+PROP(worktree_prop_head_names_its_branch_or_commit, 300) {
+    Arena *a = prop_arena(p);
+    Str name = prop_from(p, S("abz09/-._"), 30);
+    Str rest = prop_ascii(p, 20);
+    Str head = str_fmt(a, "ref: refs/heads/%.*s\n%.*s", STR_ARG(name), STR_ARG(rest));
+    prop_note(p, "HEAD \"%.*s\"", STR_ARG(head));
+    Str got = S("");
+    bool read = worktree_head_branch(head, &got);
+    PROP_CHECK_EQ(read, worktree_branch_valid(name));
+    if (read) PROP_CHECK_STR(got, name);
+    bool sha256 = prop_bool(p);
+    Str commit = prop_from(p, S("0123456789abcdef"), sha256 ? 64 : 40);
+    prop_note(p, "commit \"%.*s\"", STR_ARG(commit));
+    bool whole = commit.len == 40 || commit.len == 64; // SHA-1 or SHA-256 object names
+    got = S("");
+    PROP_CHECK_EQ(worktree_head_branch(str_fmt(a, "%.*s\n", STR_ARG(commit)), &got), whole);
+    if (whole) PROP_CHECK_STR(got, str_sub(commit, 0, 7));
+    Str any = prop_bytes(p, 80);
+    got = S("");
+    if (worktree_head_branch(any, &got)) PROP_CHECK(worktree_branch_valid(got) || got.len == 7);
 }
 
 // --- Merge conflicts ------------------------------------------------------------------------

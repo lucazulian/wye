@@ -196,24 +196,30 @@ static bool git_file_path(Arena *arena, const char *file, Str prefix, const char
     return realpath(joined, out) != NULL;
 }
 
+// A worktree's own git folder, from the .git file at its top, and the folder it shares with
+// the repository, when the first is one name directly under the second's worktrees/.
+static bool linked_git_dirs(Arena *arena, const char *dir, char *gitdir, char *common) {
+    ArenaMark scratch = scratch_begin(arena);
+    bool ok = git_file_path(scratch.arena,
+                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", dir)),
+                            S("gitdir:"), dir, gitdir) &&
+              git_file_path(scratch.arena,
+                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/commondir", gitdir)),
+                            S(""), gitdir, common);
+    if (ok) {
+        Str g = str_from_cstr(gitdir), under = str_fmt(scratch.arena, "%s/worktrees/", common);
+        ok = str_starts_with(g, under) && g.len > under.len &&
+             str_find_char(str_sub(g, under.len, g.len), '/') == STR_NPOS;
+    }
+    scratch_end(scratch);
+    return ok;
+}
+
 bool worktree_git_paths(Arena *arena, const char *path, Str branch, char *open[WORKTREE_GIT_OPEN],
                         char *sealed[WORKTREE_GIT_SEALED]) {
     if (!worktree_branch_valid(branch)) return false;
     char gitdir[PATH_MAX], common[PATH_MAX];
-    ArenaMark scratch = scratch_begin(arena);
-    bool ok = git_file_path(scratch.arena,
-                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", path)),
-                            S("gitdir:"), path, gitdir) &&
-              git_file_path(scratch.arena,
-                            str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/commondir", gitdir)),
-                            S(""), gitdir, common);
-    scratch_end(scratch);
-    if (!ok) return false;
-    // The worktree's folder is one name directly under the repository's worktrees/.
-    Str dir = str_from_cstr(gitdir), under = str_fmt(arena, "%s/worktrees/", common);
-    if (!str_starts_with(dir, under) || dir.len == under.len ||
-        str_find_char(str_sub(dir, under.len, dir.len), '/') != STR_NPOS)
-        return false;
+    if (!linked_git_dirs(arena, path, gitdir, common)) return false;
     open[0] = str_cstr(arena, str_fmt(arena, "%s/objects", common));
     open[1] = str_cstr(arena, str_from_cstr(gitdir));
     open[2] = str_cstr(arena, str_fmt(arena, "%s/refs/heads/%.*s", common, STR_ARG(branch)));
@@ -224,6 +230,79 @@ bool worktree_git_paths(Arena *arena, const char *path, Str branch, char *open[W
     sealed[1] = str_cstr(arena, str_fmt(arena, "%s/gitdir", gitdir));
     sealed[2] = str_cstr(arena, str_fmt(arena, "%s/config.worktree", gitdir));
     return true;
+}
+
+bool worktree_head_branch(Str head, Str *branch) {
+    Str line = first_line(head);
+    if (str_starts_with(line, S("ref:"))) {
+        Str ref = str_trim(str_sub(line, 4, line.len));
+        if (!str_starts_with(ref, S("refs/heads/"))) return false;
+        Str name = str_sub(ref, 11, ref.len);
+        if (!worktree_branch_valid(name)) return false;
+        *branch = name;
+        return true;
+    }
+    if (line.len != 40 && line.len != 64) return false;
+    for (usize i = 0; i < line.len; i++) {
+        char c = line.ptr[i];
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    }
+    *branch = str_sub(line, 0, 7);
+    return true;
+}
+
+bool worktree_common_dir(Arena *arena, const char *top, Str *common) {
+    char gitdir[PATH_MAX], shared[PATH_MAX];
+    char *dot_git = str_cstr(arena, str_fmt(arena, "%s/.git", top));
+    FileInfo info = os_file_info(dot_git);
+    if (info.is_dir) {
+        if (!realpath(dot_git, shared)) return false;
+    } else if (!info.exists || !linked_git_dirs(arena, top, gitdir, shared)) {
+        return false;
+    }
+    *common = str_dup(arena, str_from_cstr(shared));
+    return true;
+}
+
+bool worktree_containing(Arena *arena, const char *path, const char *common, Str *top,
+                         Str *branch) {
+    if (!path || path[0] != '/' || !common || !common[0]) return false;
+    ArenaMark scratch = scratch_begin(arena);
+    Str dir = str_from_cstr(path);
+    while (dir.len > 1 && dir.ptr[dir.len - 1] == '/') dir.len--;
+    bool found = false;
+    // Up from the path itself, to the root: the nearest .git decides.
+    for (u32 depth = 0; depth < 256; depth++) {
+        char *here = str_cstr(scratch.arena, dir);
+        FileInfo info =
+            os_file_info(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", here)));
+        if (info.exists) {
+            char gitdir[PATH_MAX], shared[PATH_MAX], real[PATH_MAX];
+            Str head, name;
+            found = !info.is_dir && linked_git_dirs(scratch.arena, here, gitdir, shared) &&
+                    !strcmp(shared, common) &&
+                    os_read_file(scratch.arena,
+                                 str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/HEAD", gitdir)),
+                                 &head) &&
+                    head.len <= 4096 && worktree_head_branch(head, &name) &&
+                    realpath(here, real) != NULL;
+            if (found) {
+                *top = str_dup(arena, str_from_cstr(real));
+                *branch = str_dup(arena, name);
+            }
+            break;
+        }
+        usize slash = dir.len;
+        while (slash > 0 && dir.ptr[slash - 1] != '/') slash--;
+        if (slash <= 1) {
+            if (dir.len <= 1) break;
+            dir = S("/");
+        } else {
+            dir.len = slash - 1;
+        }
+    }
+    scratch_end(scratch);
+    return found;
 }
 
 // git with its hooks and file system monitor turned off, for what Wye does on a thread's work.

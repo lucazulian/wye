@@ -1,14 +1,15 @@
 // What git and a model say, on arbitrary bytes: the parsers of status, blame, branches,
 // stashes, a log and its graph, name-status, numstat, a stored review, a guide, the conflict
-// markers of a merge and the todo list of a rebase never read past their input, and what they
-// return stays inside it; a store that loads writes out to one that loads again the same, and
-// so does a todo list, whatever is moved in it.
+// markers of a merge, the todo list of a rebase and a worktree's HEAD never read past their
+// input, and what they return stays inside it; a store that loads writes out to one that loads
+// again the same, and so does a todo list, whatever is moved in it.
 #include "base/arena.h"
 #include "base/array.h"
 #include "workspace/conflict.h"
 #include "workspace/git.h"
 #include "workspace/rebase.h"
 #include "workspace/review.h"
+#include "workspace/worktree.h"
 
 #include <string.h>
 
@@ -21,7 +22,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
     if (!size) return 0;
     Arena *a = arena_new(0);
     Str in = {(const char *)data + 1, size - 1};
-    switch (data[0] % 9) {
+    switch (data[0] % 10) {
     case 0: {
         GitStatus s;
         git_parse_status(in, a, &s);
@@ -172,7 +173,7 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
         array_free(&again);
         break;
     }
-    default: {
+    case 8: {
         ReviewBase b;
         if (review_base_parse(in, &b)) {
             char spec[512];
@@ -181,6 +182,17 @@ int LLVMFuzzerTestOneInput(const u8 *data, usize size) {
             ASSERT(review_base_parse(str_from_cstr(spec), &again));
             ASSERT(again.kind == b.kind && !strcmp(again.a, b.a) && !strcmp(again.b, b.b));
             ASSERT(b.a[0] != '-' && (!b.b[0] || b.b[0] != '-'));
+        }
+        break;
+    }
+    default: {
+        // What a HEAD file names is a branch git takes, or the start of a commit.
+        Str branch = S("");
+        if (worktree_head_branch(in, &branch)) {
+            ASSERT(inside(in, branch) && branch.len);
+            ASSERT(worktree_branch_valid(branch) || branch.len == 7);
+        } else {
+            ASSERT(!branch.len);
         }
         break;
     }

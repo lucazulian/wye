@@ -27,6 +27,22 @@ bool worktree_branch_valid(Str name);
 // commit when none is). False when `dir` is not in a git repository.
 bool worktree_repo_of(Arena *arena, const char *dir, Str *top, Str *branch, Str *error);
 
+// What a worktree's HEAD file says is checked out: "ref: refs/heads/NAME" gives NAME, a commit
+// (40 or 64 hex digits) its first 7 digits. False for anything else, *branch left alone.
+bool worktree_head_branch(Str head, Str *branch);
+
+// The git folder every worktree of the repository at `top` shares: its .git folder, or where a
+// worktree's .git file and commondir lead, as realpath gives it. Reads files, runs no git.
+bool worktree_common_dir(Arena *arena, const char *top, Str *common);
+
+// The worktree of the repository whose shared git folder is `common` (worktree_common_dir) that
+// holds `path`, a file or a folder that need not exist: its top folder, as realpath gives it,
+// and what is checked out there (worktree_head_branch). Looks for .git from `path` up, and
+// reads files without running git. False when the nearest .git is a folder (the repository's
+// own top, or another repository) or does not lead to a worktree of this repository (another
+// repository's, a submodule's), and when there is none.
+bool worktree_containing(Arena *arena, const char *path, const char *common, Str *top, Str *branch);
+
 // git worktree add -b BRANCH PATH BASE, in the repository `repo`. The folders above PATH are made.
 bool worktree_add(Arena *arena, const char *repo, const char *path, const char *branch,
                   const char *base, Str *error);
