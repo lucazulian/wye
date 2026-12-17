@@ -406,7 +406,8 @@ static void draw_floating(App *app) {
     f32 text_w = ceilf(text_width(fonts, str_from_cstr(text)));
     f32 mark_w = pad + dot + px(app, 6) + text_w + pad, button = h;
     f32 w = mark_w + 2 * button + px(app, 4);
-    RectF box = {(f32)app->win->fb_w - w - px(app, 12), (f32)app->win->fb_h - h - px(app, 12), w, h};
+    RectF box = {(f32)app->win->fb_w - w - px(app, 12), (f32)app->win->fb_h - h - px(app, 12), w,
+                 h};
     Color fill = g_theme.popup;
     fill.a = 1;
     gfx_rect_styled(app->win->renderer, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app),
@@ -489,7 +490,8 @@ bool record_enabled(App *app, const char *action) {
     if (!r) return false;
     if (!strcmp(action, "record-window")) return r->clock.state == RECORD_IDLE;
     if (!strcmp(action, "record-tab"))
-        return r->clock.state == RECORD_IDLE && app->win->active_pane && app->win->active_pane->tabs.len;
+        return r->clock.state == RECORD_IDLE && app->win->active_pane &&
+               app->win->active_pane->tabs.len;
     if (!strcmp(action, "record-pause") || !strcmp(action, "record-stop")) return active(r);
     if (!strcmp(action, "record-reveal")) return r->last_path[0] && !r->last_error[0];
     return true;

@@ -102,7 +102,8 @@ static f32 record_items(App *app, f32 right, f32 min_x) {
     // A tinted pill, so that it reads as a state and not as one more label.
     gfx_rect_styled(app->win->renderer, (RectF){x, s.y + px(app, 3), w, s.h - px(app, 5)},
                     color_alpha(red, 0.16f), px(app, UI_RADIUS), 0, red);
-    gfx_rect_styled(app->win->renderer, (RectF){x + pad, s.y + (s.h - dot) / 2 + px(app, 1), dot, dot},
+    gfx_rect_styled(app->win->renderer,
+                    (RectF){x + pad, s.y + (s.h - dot) / 2 + px(app, 1), dot, dot},
                     color_alpha(red, lit ? 1.0f : 0.3f), dot / 2, 0, red);
     draw_text(app->win->renderer, app->win->status_fonts, str_from_cstr(text), x + 2 * pad + dot,
               s.y + px(app, 4) + m.baseline, red, x, x + w);

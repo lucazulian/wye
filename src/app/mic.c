@@ -59,8 +59,7 @@ bool mic_open(App *app, u32 user, const char *device, bool *fell_back, char *err
     *fell_back = false;
     if (u->open) return true;
     if (!m->script && !m->device) {
-        if (!window_audio_open(app->win->window, RECORD_AUDIO_RATE, device, fell_back, error,
-                               cap))
+        if (!window_audio_open(app->win->window, RECORD_AUDIO_RATE, device, fell_back, error, cap))
             return false;
         m->device = true;
         m->on = app->win->window;

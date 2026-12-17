@@ -37,6 +37,11 @@ A tab being recorded has a red outline (amber while paused) drawn just outside i
 outline itself is not in the video. If that pane is closed, the recording stops by itself and
 the message says so.
 
+A recording is of the window it was started in. With several windows on the project, every one
+of them shows the controls in its status bar, and Stop Recording stops it from any of them; the
+red outline of a tab and the floating card are drawn in the recorded window only. Closing that
+window stops the recording and writes the file (the message ends with "its window was closed").
+
 When the recording stops, the status bar says "recording: writing the file", then "recording
 saved as NAME", and a question offers to reveal the file in the file manager (Finder on macOS).
 If the encoder failed, the status bar says "recording failed: ..." and why.
@@ -123,7 +128,11 @@ microphone, and the status bar says so.
 - On Linux the video is H.264 only if the installed ffmpeg was built with `libx264`; otherwise
   it is MPEG-4 Part 2, which plays in QuickTime, VLC and browsers' players that read it, but
   is larger.
-- One recording at a time: Record Window and Record Tab are greyed out while one runs.
+- One recording at a time for a project, whatever its number of windows: Record Window and
+  Record Tab are greyed out while one runs. Two projects in two windows can each record.
+- The microphone is opened on the window that first asked for it. Closing that window lets it
+  go: the sound of a recording that goes on in another window ends there, and its picture goes
+  on alone.
 - Tests: the clock, the geometry, the file names, the Matroska stream sent to ffmpeg and the
   writer have example and property tests, and `record.c` and `mkv.c` mutation runs. The
   application tests (`tests/app/record/`) drive the actions, menus, controls and microphone
