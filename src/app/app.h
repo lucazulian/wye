@@ -12,6 +12,9 @@
 //   multi.c        tabs of excerpts: project search, references, problems
 //   terminal.c     terminals in the dock below the editors, tasks
 //   tests.c        what a ▶ in the gutter runs or debugs, and what a test run reports
+//   python.c       the project's Python interpreter: found, shown, chosen, and given to what runs
+//   it notebook.c     Jupyter notebooks as cells; notebook_kernel.c  the kernel that runs them
+//   data_view.c    a DataFrame, an array or a list of a kernel or of the debugger as a table
 //   git.c          change marks, staging, blame, the git panel, stashes, the log and its graph
 //   preview.c      image files; markdown_view.c  Markdown as it reads; pdf_view.c  PDF pages
 //   pcb_view.c     circuit boards drawn from their Gerber, drill and KiCad files
@@ -79,6 +82,7 @@
 #include "text/multibuffer.h"
 #include "ui/layout.h"
 #include "workspace/config.h"
+#include "workspace/python_env.h"
 #include "workspace/conflict.h"
 #include "workspace/disk_usage.h"
 #include "workspace/editorconfig.h"
@@ -304,6 +308,8 @@ typedef struct EditorView {
 void eview_init(EditorView *view, Editor *ed);
 // The runnable row whose ▶ is at x, y in the window, or NULL.
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale);
+// Whether the ▶ of a code cell is at x, y in the window, and the buffer row of its marker.
+bool eview_cell_at(const EditorView *view, f32 x, f32 y, f32 scale, u32 *row);
 // The runnable of a buffer row, or NULL.
 const ViewRun *eview_run_on_row(EditorView *view, u32 row);
 // A runnable of the file at path, its templates filled for that file.
@@ -491,6 +497,10 @@ struct OpenDoc {
     Outline outline;
     Arena *outline_arena;
     u64 outline_gen;
+    // The code cells of the cells query, for the syntax generation cells_gen (outline.c).
+    CodeCells cells;
+    Arena *cells_arena;
+    u64 cells_gen;
     // autosave.c: the text edits seen, and when the file is due to be saved after them.
     usize autosave_edits;
     u64 autosave_due_ns;
@@ -509,6 +519,7 @@ typedef enum TabKind {
     TAB_CONTAINERS, // the containers of the machine as a graph (containers.c), one per window
     TAB_CONTAINER,  // one container's detail, in the dock (container_detail.c)
     TAB_STATS,      // what the files of a folder are made of (stats_view.c), one per window
+    TAB_NOTEBOOK,   // a Jupyter notebook as its cells (notebook.c); TAB_TEXT shows its JSON
 } TabKind;
 
 typedef struct TermView TermView;
@@ -516,6 +527,7 @@ typedef struct TermView TermView;
 typedef struct MarkdownView MarkdownView;
 
 typedef struct Grid Grid;
+typedef struct NotebookView NotebookView;
 
 typedef struct ContainerDetail ContainerDetail;
 
@@ -529,6 +541,7 @@ typedef struct Tab {
     Pcb *pcb; // the circuit board this tab draws (pcb_view.c)
     TermView *term;
     Grid *grid;
+    NotebookView *notebook;
     ContainerDetail *cdetail; // TAB_CONTAINER
     // Images: zoom 0 fits the picture to the pane. TAB_CONTAINERS: the graph's zoom, and where
     // its origin is from the pane's corner, in pixels.
@@ -1117,6 +1130,9 @@ struct App {
     struct Debug *debug;           // debug.c
     struct Device *device;         // device.c
     struct Tests *tests;           // tests.c
+    struct Python *python;         // python.c
+    struct NotebookKernels *kernels; // notebook_kernel.c
+    struct DataViews *data_views;    // data_view.c
     struct LocalHist *lhist;       // local_history.c
     struct Collab *collab;         // collab.c
     struct Agent *agent;           // agent.c
@@ -2003,6 +2019,11 @@ void act_compare(App *app, int what, int b);
 // terminal.c
 // Runs a command line in a terminal named after it.
 Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
+// The tab of the task `label` whose program is still running, or NULL.
+Tab *terminal_labelled(App *app, const char *label);
+// Whether the program of a terminal takes a paste in brackets now, and how many times it
+// has asked for that so far (term_paste_asks).
+bool terminal_bracketed(const Tab *t, u32 *asks);
 // Gives a terminal tab a number (not 0) to ask about it by.
 void terminal_mark(Tab *t, u32 mark);
 // Whether the program of the terminal marked so has ended, with its exit code; a terminal
@@ -2624,6 +2645,182 @@ enum {
 };
 void act_tests(App *app, int what, int b);
 
+// notebook.c: a Jupyter notebook shown as its cells (text/notebook.h reads them).
+bool notebook_is_path(const char *path);
+bool notebook_is(const Tab *t);
+void notebook_tab_free(App *app, Tab *t);
+void notebook_draw(App *app, Tab *t, RectF area, bool focused);
+void notebook_mouse_down(App *app, Tab *t, const Event *ev);
+void notebook_mouse_drag(App *app, Tab *t, f32 x, f32 y);
+void notebook_mouse_up(App *app, Tab *t);
+void notebook_scroll(App *app, Tab *t, const Event *ev);
+// The editor of the cell being typed in. *is_notebook says the active tab is a notebook,
+// whose keys then go to that editor or, with none, to no text at all.
+Editor *notebook_editor(App *app, bool *is_notebook);
+// "notebook" for a notebook tab, "notebook-cell" while a cell is typed in; NULL for others.
+const char *notebook_context(App *app, const Tab *t);
+enum {
+    NOTEBOOK_RUN,
+    NOTEBOOK_RUN_ADVANCE,
+    NOTEBOOK_ADD_ABOVE,
+    NOTEBOOK_ADD_BELOW,
+    NOTEBOOK_DELETE,
+    NOTEBOOK_MOVE_UP,
+    NOTEBOOK_MOVE_DOWN,
+    NOTEBOOK_TO_CODE,
+    NOTEBOOK_TO_MARKDOWN,
+    NOTEBOOK_CLEAR_OUTPUTS,
+    NOTEBOOK_CLEAR_ALL,
+    NOTEBOOK_TOGGLE_RAW,
+    NOTEBOOK_SELECT_PREVIOUS,
+    NOTEBOOK_SELECT_NEXT,
+    NOTEBOOK_EDIT_CELL,
+    NOTEBOOK_LEAVE_CELL,
+};
+void act_notebook(App *app, int what, int b);
+bool notebook_enabled(App *app, const char *action);
+// Shows a notebook's tab as its JSON, or the JSON as the notebook again.
+void notebook_toggle_raw(App *app, Tab *t);
+// Undoes or redoes the last change to the notebook, when no cell is being typed in. False
+// when the active tab is not a notebook, or a cell is.
+bool notebook_undo(App *app, bool redo);
+// For what runs cells (notebook_kernel.c). A code cell's text; false for a cell that is not
+// code or not there.
+bool notebook_cell(App *app, Tab *t, u32 cell, Str *source, Arena *arena);
+typedef enum NotebookChange {
+    NOTEBOOK_CHANGE_CLEAR,  // no outputs, no count
+    NOTEBOOK_CHANGE_COUNT,  // the count becomes `count`
+    NOTEBOOK_CHANGE_OUTPUT, // one more output: `output` is its JSON object
+    NOTEBOOK_CHANGE_STDOUT, // more text printed: `output` is the text
+    NOTEBOOK_CHANGE_STDERR,
+} NotebookChange;
+// Changes a code cell of the file, as an edit of the document. False when nothing changed.
+bool notebook_change(App *app, Tab *t, u32 cell, NotebookChange what, Str output, i64 count);
+u32 notebook_cell_count(App *app, Tab *t);
+// A place inside a cell that stays in it as the file changes, and the cell such a place is
+// in now (UINT32_MAX when there is none).
+bool notebook_cell_anchor(App *app, Tab *t, u32 cell, Anchor *at);
+u32 notebook_cell_of(App *app, Tab *t, Anchor at);
+// The kernel the notebook names (metadata.kernelspec.name), or "".
+Str notebook_kernel_name(App *app, Tab *t, Arena *arena);
+// "mode" (command, edit, error, json, none), "error", "selected" (from 1), "cells", "outputs"
+// and "text" of the selected cell (application tests).
+Str notebook_state(App *app, Str what, Arena *arena);
+// "cell N": the first line of the Nth cell's text; "cell-prompt N": beside it.
+bool notebook_target(App *app, Str what, Str arg, RectF *out);
+
+// notebook_kernel.c: the kernels that run the cells of notebooks.
+// Queues a code cell for the notebook's kernel, which is started when there is none (after
+// the folder is trusted).
+void notebook_run_cell(App *app, Tab *t, u32 cell);
+// What stands for a cell's count while it runs or waits to ("[*]:"), or "".
+Str notebook_cell_state(App *app, Tab *t, u32 cell);
+void notebook_kernel_tick(App *app);
+void notebook_kernel_shutdown(App *app);
+// A tab is closing: the kernel of its notebook ends when no other tab shows it.
+void notebook_kernel_tab_closed(App *app, Tab *t);
+// "not started", "starting", "idle", "busy", "waiting for input", "ended: why".
+Str notebook_kernel_status(App *app, Tab *t, Arena *arena);
+// Whether the running cell's code waits for a line of input: the cell, the question, and the
+// editor the line is typed in.
+bool notebook_kernel_asks(App *app, Tab *t, u32 *cell, Str *prompt, bool *password, Editor **ed);
+enum {
+    NOTEBOOK_KERNEL_RUN_ALL,
+    NOTEBOOK_KERNEL_INTERRUPT,
+    NOTEBOOK_KERNEL_RESTART,
+    NOTEBOOK_KERNEL_RESTART_RUN_ALL,
+    NOTEBOOK_KERNEL_SHUT_DOWN,
+    NOTEBOOK_KERNEL_SUBMIT_INPUT,
+    NOTEBOOK_KERNEL_VIEW_AS_TABLE,
+};
+void act_notebook_kernel(App *app, int what, int b);
+bool notebook_kernel_enabled(App *app, const char *action);
+// Runs code in a notebook's kernel without a trace in the notebook: no count, no output.
+// `fn` is called once with what the code printed, or with why there is nothing (ok false).
+// False, and fn is not called, when the notebook has no kernel that is ready.
+typedef void (*NotebookEvalFn)(App *app, u64 tag, bool ok, Str printed);
+bool notebook_kernel_evaluate(App *app, const OpenDoc *od, Str code, NotebookEvalFn fn, u64 tag);
+// The name at the cursor of the cell being edited, or what is selected in it; "" otherwise.
+Str notebook_name_at_cursor(App *app, Arena *arena);
+
+// data_view.c: a Python value (a DataFrame, an array, a list of records) as a table in the
+// dock, read a page at a time from a notebook's kernel or from the debugger.
+void data_view_open(App *app, bool from_debugger, OpenDoc *od, Str expr);
+void data_view_more(App *app, Grid *g);
+void data_view_reload(App *app, Grid *g);
+void data_view_closed(App *app, Grid *g);
+void data_view_shutdown(App *app);
+// The state of the data tab in front, as grid_state_text gives it; "" when there is none.
+Str data_view_text(App *app, Arena *arena);
+
+// python.c: the project's Python interpreter (workspace/python_env.h).
+void python_init(App *app);
+void python_shutdown(App *app);
+void python_tick(App *app);
+// Detects again: at once from the files, then in the background with what poetry, conda and
+// the interpreter itself say. After the settings, trust or the choice changed.
+void python_refresh(App *app);
+// The same when one of the files that say which Python it is changed on disk.
+void python_disk_changed(App *app);
+// The answer in use; never NULL.
+const PythonEnv *python_env(App *app);
+// The interpreter to run: the answer's, or "python3" when there is none.
+const char *python_path(App *app);
+// Asks whether to trust the folder when its own environment waits for that. False when
+// nothing waits.
+bool python_ask_trust(App *app);
+// For a Python file, what the status bar says: ".venv 3.12.4". False for other files.
+bool python_status_text(App *app, const OpenDoc *od, char *out, usize cap);
+typedef enum PythonFill {
+    PYTHON_FILL_SHELL, // a word for the shell
+    PYTHON_FILL_JSON,  // the inside of a JSON string
+    PYTHON_FILL_LABEL, // "python", for what a person reads
+} PythonFill;
+// Replaces every "{python}" of a runnable's template.
+Str python_fill(App *app, Arena *arena, Str text, PythonFill how);
+// What makes a terminal or a task run in the environment, when the settings ask for it and
+// there is one. For a POSIX shell, `prefix` is text to put before the command; for another,
+// `vars` are "NAME=value" for its environment, ending with NULL. False when there is nothing.
+bool python_activation(App *app, Arena *arena, bool posix, Str *prefix, char *vars[3]);
+enum {
+    PYTHON_CHOOSE,
+    PYTHON_REFRESH,
+    PYTHON_CREATE_ENV,
+    PYTHON_INSTALL_DEPS,
+    PYTHON_INSTALL_PACKAGE,
+    PYTHON_SHOW_PACKAGES,
+    PYTHON_UPGRADE_PACKAGE,
+    PYTHON_UNINSTALL_PACKAGE,
+    PYTHON_RUN_CELL,
+    PYTHON_RUN_CELL_ADVANCE,
+    PYTHON_RUN_ALL_CELLS,
+    PYTHON_RESTART_CONSOLE,
+};
+// Whether a tab shows a Python file that has code cells (`# %%`).
+bool python_has_cells(App *app, const Tab *t);
+// Runs the cell whose marker is on a row of a tab's file, in the console.
+void python_run_cell_at(App *app, Tab *t, u32 row);
+// What the console's terminal holds, "" when there is none (application tests).
+Str python_console_text(App *app, Arena *arena);
+// The cells of the active file: "0; 3 Load; 8 [markdown] Notes", each with the row of its
+// marker from 1 (0 for what is above the first) and its title (application tests).
+Str python_cells_text(App *app, Arena *arena);
+void act_python(App *app, int what, int b);
+bool python_enabled(App *app, const char *action);
+// A task of this file's ended: the environment and the list of packages are read again.
+void python_task_ended(App *app, const char *label, int code);
+// Whether a tab is the list of packages.
+bool python_packages_tab(const Tab *t);
+// Reads the list of packages again, into its tab when it is open.
+void python_packages_reload(App *app);
+// "loading", the error, or "name version[ -> latest]; ..." (application tests).
+Str python_packages_text(App *app, Arena *arena);
+// Offers to install a module the environment lacks (debugpy, ipykernel): a question, then
+// the task. `what_for` ends the question: "to debug".
+void python_offer_install(App *app, const char *module, const char *what_for);
+// The folder was trusted: what waited for that starts.
+void app_trust_changed(App *app);
+
 // debug.c: the debugger.
 void debug_init(App *app);
 void debug_shutdown(App *app);
@@ -2651,6 +2848,7 @@ enum {
     DEBUG_CLEAR_BREAKPOINTS,
     DEBUG_RUN_TO_CURSOR,
     DEBUG_ADD_WATCH,
+    DEBUG_VIEW_AS_TABLE,
     DEBUG_CONSOLE,
     DEBUG_EDIT_CONFIGURATIONS,
     DEBUG_PANEL_UP,
@@ -2681,6 +2879,10 @@ void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scal
 Color debug_icon_color(App *app, Color normal);
 // Everything the debugger shows, as text (scripted tests).
 Str debug_state_text(App *app, Arena *arena);
+// Evaluates an expression in the program being debugged, in the frame that is shown. `fn` is
+// always called, once. For what is not typed by the person: nothing is written in the console.
+typedef void (*DebugEvalFn)(void *user, bool ok, Str result);
+void debug_evaluate(App *app, Str expr, DebugEvalFn fn, void *user);
 
 // collab.c: sharing a project over the network.
 void collab_init(App *app);
@@ -2712,6 +2914,9 @@ void collab_open_remote(App *app, const char *target);
 bool collab_remote_shell(App *app, Arena *arena, Str command, char ***argv);
 // "user@host:/path" while a remote project is open, else NULL.
 const char *collab_remote_label(App *app);
+// The remote project's target while one is open, else NULL.
+struct RemoteTarget;
+const struct RemoteTarget *collab_remote_target(App *app);
 // A guest's documents are the host's files: these are where the rest of the
 // application asks. All are harmless when nothing is shared.
 bool collab_is_guest(const App *app);
@@ -2985,6 +3190,8 @@ void ext_panel_context(App *app, const Event *ev);
 // outline.c: the symbols of a file, the Outline panel and the breadcrumbs.
 // The outline of a document, recomputed when its syntax tree changes; NULL without one.
 const Outline *outline_of(OpenDoc *od);
+// The code cells of a document (language/cells.h), as of its last parse; NULL without syntax.
+const CodeCells *cells_of(OpenDoc *od);
 void outline_doc_free(OpenDoc *od);
 void outline_panel_draw(App *app, RectF area);
 void outline_panel_click(App *app, const Event *ev);

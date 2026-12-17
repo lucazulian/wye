@@ -168,6 +168,35 @@ const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale) {
     return run;
 }
 
+// The cell whose marker is on a buffer row, or NULL.
+static const CodeCell *cell_of_row(const EditorView *view, u32 row) {
+    const CodeCells *cells = view->od && !view->plain ? cells_of(view->od) : NULL;
+    u32 lo = 0, hi = cells ? (u32)cells->len : 0;
+    while (lo < hi) {
+        u32 mid = (lo + hi) / 2;
+        if (cells->items[mid].row < row)
+            lo = mid + 1;
+        else
+            hi = mid;
+    }
+    // What is above the first marker has row 0 and no marker.
+    for (; cells && lo < cells->len && cells->items[lo].row == row; lo++)
+        if (cells->items[lo].marked) return &cells->items[lo];
+    return NULL;
+}
+
+bool eview_cell_at(const EditorView *view, f32 x, f32 y, f32 scale, u32 *row) {
+    if (!g_look.gutter_runnables || !rect_contains(view->area, x, y) ||
+        x > view->area.x + roundf(24 * scale))
+        return false;
+    bool in_gap;
+    u32 drow = eview_row_at(view, (f64)(y - view->area.y) + view->scroll_y, &in_gap);
+    if (in_gap || drow >= dmap_row_count(editor_display(view->ed))) return false;
+    u32 offset = dmap_point_to_offset(editor_display(view->ed), (DisplayPoint){drow, 0});
+    *row = rope_offset_to_point(buf_text(editor_buffer(view->ed)), offset).row;
+    return cell_of_row(view, *row) != NULL;
+}
+
 void eview_init(EditorView *view, Editor *ed) {
     memset(view, 0, sizeof *view);
     view->ed = ed;
@@ -1465,9 +1494,15 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             gfx_rect(r, (RectF){area.x + roundf(4 * scale), y, roundf(2 * scale), m.line_height},
                      g_theme.accent);
         u32 debug_marks = debug_row_marks(od, line);
+        // A code cell starts here: a line across the view, above its marker.
+        bool cell =
+            od == view->od && !row->fold_marker && row->segment == 0 && cell_of_row(view, line);
+        if (cell)
+            gfx_rect(r, (RectF){area.x, y, view->area.w, MAX(roundf(scale), 1)},
+                     g_theme.gutter_line);
         // A target that can be run, unless a breakpoint sits there.
         if (g_look.gutter_runnables && !(debug_marks & (DEBUG_MARK_BREAK | DEBUG_MARK_PENDING)) &&
-            !row->fold_marker && od == view->od && run_of_row(view, line)) {
+            !row->fold_marker && od == view->od && (cell || run_of_row(view, line))) {
             RectF b = run_button((RectF){area.x, y, area.w, m.line_height}, scale);
             // Green or red once the last run said how its tests went.
             TestMark verdict = tests_mark(view->od->path, run_of_row(view, line));

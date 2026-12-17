@@ -1,0 +1,21 @@
+#!/bin/sh
+# Stands for the environment's interpreter in application tests: it says what it was asked,
+# and answers pip's lists with three packages, one of them with a newer version. Asked nothing,
+# it is a console that reads line by line and says what it read.
+case "$*" in
+"")
+    printf '>>> '
+    while IFS= read -r line; do
+        echo "ran: $line"
+        printf '>>> '
+    done
+    ;;
+"-m pip list --format=json"*)
+    echo '[{"name": "requests", "version": "2.31.0"}, {"name": "numpy", "version": "2.1.0"},'
+    echo ' {"name": "sums", "version": "0.1.0", "editable_project_location": "/srv/sums"}]'
+    ;;
+"-m pip list --outdated"*)
+    echo '[{"name": "requests", "version": "2.31.0", "latest_version": "2.32.3"}]'
+    ;;
+*) echo "venv-python $*" ;;
+esac

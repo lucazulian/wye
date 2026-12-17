@@ -1,0 +1,22 @@
+# A project that lists its dependencies and has no environment: making one is offered once,
+# and "Do not ask again" is kept for the project.
+project python-new
+open main.py
+---
+expect picker This project says what it depends on and has no Python environment. Create one?
+expect picker.item 1 Not now
+expect picker.item 2 Create Environment
+expect picker.item 3 Do not ask again for this project
+key enter
+expect picker closed
+key down
+expect picker closed
+restart
+expect picker This project says what it depends on and has no Python environment. Create one?
+key down
+key down
+key enter
+restart
+expect picker closed
+expect python.interpreter python3
+quit

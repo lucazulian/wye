@@ -74,6 +74,9 @@ u32 term_cursor_shape(const Term *t);
 bool term_alt_screen(const Term *t);
 bool term_app_cursor_keys(const Term *t); // DECCKM
 bool term_bracketed_paste(const Term *t); // mode 2004
+// How many times the program asked for bracketed paste. One that reads a line at a time asks
+// at every prompt: a new count says it is reading again. A reset does not take it back.
+u32 term_paste_asks(const Term *t);
 u32 term_mouse_mode(const Term *t);       // 0 none, else 1000/1002/1003
 bool term_mouse_sgr(const Term *t);       // mode 1006
 bool term_focus_events(const Term *t);    // mode 1004

@@ -45,8 +45,15 @@ rejected.
 follows as you type: footnotes numbered and gathered at the end, formulas in LaTeX written
 with the characters Unicode has for them, and flowcharts written in Mermaid, drawn.
 
+![A Jupyter notebook as its cells: Markdown, code with its run counts, printed text, a table and a chart](documentation/screenshots/notebook.png)
+
+[A notebook](documentation/notebooks.md) as its cells, with the outputs kept in the file: what
+was printed, a value and a picture. Cells run in a kernel started with the project's
+interpreter.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
-threads and of the agent followed of the scripted model; the first three are of a copy of
+threads and of the agent followed of the scripted model, that of the notebook of a file whose
+outputs were saved by a real kernel; the first three are of a copy of
 Wye's own sources (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
@@ -103,7 +110,11 @@ containers are built and tested by machine, some not yet with a real counterpart
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
   with its graph, conflicts solved in the file, blame), a review of a change
   against any base with comments, which the agent explains and reviews with you, two arbitrary
-  files compared side by side or in one column, a debugger (Debug Adapter Protocol), boards
+  files compared side by side or in one column, a debugger (Debug Adapter Protocol), Python
+  (the project's interpreter found and used by the language server, tests, debugger and
+  terminals; environments and packages; `# %%` cells run in a console), Jupyter notebooks
+  (shown as cells and run in a Python kernel, with DataFrames, arrays and lists viewed as
+  tables, from a kernel or from the debugger), boards
   and microcontrollers (a serial monitor, UF2 firmware flashed over USB from a task, debugging
   through gdb and a probe with registers and peripherals), PostgreSQL
   data sources (a Database panel, table grids whose cells can be changed and submitted, SQL
@@ -140,6 +151,8 @@ other side of the protocol, so the outcome is the same on every run.
 | Terminal and tasks | [Terminal and tasks](documentation/terminal-and-tasks.md) | done, needs hands-on use |
 | Git | [Git](documentation/git.md) | done; Wye's own commits still to be made with it |
 | Debugger | [Debugger](documentation/debugger.md) | built; checked with a scripted adapter and `lldb-dap`, not yet on a real crash of Wye |
+| Python | [Python](documentation/python.md) | built; checked with a scripted interpreter, and by hand with cells in real Python 3.9, Python 3.15 and IPython consoles. Poetry, conda, pyenv, uv, pyright and debugpy only with scripted stand-ins |
+| Notebooks | [Notebooks](documentation/notebooks.md) | built; checked with a scripted kernel and a scripted debug adapter, and with `make jupyter` against a real ipykernel with NumPy, pandas and polars (not in CI). The debugger's table run once by hand with a real debugpy. Under the OpenGL renderer only its application tests were run, on macOS; Markdown cells are not rendered and HTML outputs are not shown |
 | Boards and microcontrollers | [Boards and microcontrollers](documentation/embedded.md) | built; the serial monitor and the UF2 flash checked with a scripted board, debugging with a scripted gdb and, by hand, with `arm-none-eabi-gdb` against a scripted gdb server; not yet with a real board or probe |
 | Collaboration over the network | [Collaboration](documentation/collaboration.md) | built; checked with five processes on one machine, not yet between two networks. The cryptography is hand-written and not audited |
 | AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent |
@@ -179,8 +192,8 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, local history, terminal and tasks, git, review, pull requests, debugger, boards and
-microcontrollers, data sources, containers, project statistics, telemetry,
+servers, local history, terminal and tasks, git, review, pull requests, debugger, Python,
+boards and microcontrollers, data sources, containers, project statistics, telemetry,
 collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
 predictions, extensions) are listed in
 [documentation/README.md](documentation/README.md).
@@ -207,7 +220,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review and the agent
+make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review, the agent and a notebook
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project
@@ -223,6 +236,7 @@ make smoke-share     # two instances editing one file over a socket
 make smoke-debug     # breakpoints, stepping and variables, with a scripted debug adapter
 make smoke-gdb       # a board debugged through a scripted gdb: flash, registers, peripherals
 make smoke-device    # a scripted board on USB: the serial monitor, a task that flashes it
+make smoke-notebook  # a notebook run in a scripted kernel: outputs, an error, input, an interrupt
 make smoke-collab    # relay, host and guest, with the relay hanging up four times
 make smoke-remote    # a folder opened over a scripted ssh and in a scripted container
 make smoke-agent     # a scripted model proposes a multi-file change, accepted hunk by hunk
@@ -233,6 +247,7 @@ make smoke-ext       # an extension brings a language, a theme and commands
 make smoke-db        # the Database panel, a table, a SQL console and query plans, against a scripted server
 make smoke-containers  # the Containers tab against a scripted Docker: graph, stop, detail, logs
 make collab-soak     # five processes typing at each other (DURATION=seconds)
+make jupyter         # the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv in build/jupyter)
 make pg              # data sources against a real PostgreSQL started for the run (initdb on the PATH)
 make docker          # the Containers tab's engine against the real Docker, on a throwaway project
 make predict         # edit predictions against a real model (downloads 1.5 GB; MODEL=zeta-2.1: 5.1 GB)
@@ -291,6 +306,7 @@ parse is reported in the status bar.
 | `tasks.json`, `debug.json` | Tasks and debug configurations for every project | | [Terminal and tasks](documentation/terminal-and-tasks.md), [Debugger](documentation/debugger.md) |
 | `extensions/` | Installed extensions | | [Extensions](documentation/extensions.md) |
 | `containers/layout.json` | Where you dragged cards of the Containers tab (positions only) | | [Containers](documentation/containers.md) |
+| `python.json` | Per project, the Python interpreter you chose in the list (written by Wye) | Run > Python Interpreter… (`python-choose-interpreter`) | [Python](documentation/python.md) |
 | `rules/NAME.md` | Your rules for agents, for every project; the default ones go with every message to Wye Agent | Agent > Rules Library… (`agent-rules-library`) | [AI agent](documentation/ai-agent.md) |
 
 A project can add its own `.wye/tasks.json`, `.wye/debug.json` and `.wye/data_sources.json`,
@@ -365,23 +381,27 @@ src/platform   headless: clock, files, child processes, pty, sockets, file watch
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
 src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
-               patch, three-way merge, multibuffer, search, Markdown parsing
+               patch, three-way merge, multibuffer, search, Markdown parsing, Jupyter
+               notebooks as JSON text (notebook.c)
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
-               snippets, language server downloads
+               snippets, language server downloads, code cells (`# %%`)
 src/display    display map: folds, inlays, tabs, soft wrap; the arithmetic of indent guides
                and of the minimap
 src/editor     selections, movement, editing commands, find and replace
 src/ui         flexbox-style layout
 src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                project search, tasks, git, interactive rebase lists, review state,
-               what the files of a folder are made of (code_stats.c)
+               what the files of a folder are made of (code_stats.c), which Python a
+               project uses and its packages (python_env.c, python_packages.c), Python
+               values read as tables (python_data.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
                its records (gdbmi.c), chip descriptions (svd.c)
 src/device     boards on USB: UF2 firmware files and bootloader drives, the flash
 src/collab     sharing over a socket, network, encryption, relay, sessions; wye-relay, wye-host
 src/net        HTTP client (plain sockets, Unix sockets, curl for HTTPS), child processes,
-               the hosting service's API (pull requests, threads, checks)
+               the hosting service's API (pull requests, threads, checks), ZMTP and the
+               Jupyter kernel protocol (zmtp.c, jupyter.c)
 src/ai         model providers, tools, MCP, agent loop, ACP, project rules files, following
                an agent through the files (follow.c)
 src/predict    edit predictions: history, prompt, engine, models, llama-server

@@ -93,6 +93,7 @@ struct Grid {
     // Changes to cells, not yet submitted, and the submission on its way.
     DbChangeSet changes;
     u64 edit_request;
+    GridOwner owner;  // whose rows these are, for a grid that is not a database's
     u64 edit_updated; // rows the UPDATEs changed, from their command tags
     u32 edit_missed;  // UPDATEs that found no row
     char edit_error[256];
@@ -170,6 +171,7 @@ static void drop_columns(Grid *g) {
 void grid_free(App *app, Tab *t) {
     Grid *g = t->grid;
     if (!g) return;
+    if (g->owner == GRID_OWNER_DATA) data_view_closed(app, g);
     Database *d = database_of(app);
     // A portal left open for this grid is closed now rather than in a minute.
     if (g->suspended && g->console) console_finish(app, g);
@@ -315,6 +317,10 @@ void grid_reload(App *app, Grid *g) {
 
 static void more(App *app, Grid *g) {
     if (g->loading || g->counting) return;
+    if (g->owner == GRID_OWNER_DATA) {
+        if (g->has_more) data_view_more(app, g);
+        return;
+    }
     if (g->kind == GRID_TABLE && g->has_more && g->bytes < g->max_bytes) request_page(app, g);
     if (g->kind == GRID_RESULT && g->suspended) {
         g->loading = true;
@@ -388,6 +394,139 @@ void grid_rows(App *app, Grid *g, PgPage *page) {
     g->rows += page->rows;
     g->bytes += page->bytes;
     app->dirty = true;
+}
+
+// --- rows that are not a database's ------------------------------------------------------
+
+Tab *grid_data_tab(App *app, const char *title, GridOwner owner) {
+    Pane *dock = app->dock;
+    for (usize i = 0; i < dock->tabs.len; i++) {
+        Tab *t = dock->tabs.items[i];
+        if (t->kind != TAB_GRID || !t->grid || t->grid->owner != owner ||
+            strcmp(t->od->title ? t->od->title : "", title) != 0)
+            continue;
+        dock->active = (u32)i;
+        app->dock_visible = true;
+        return t;
+    }
+    Pane *pane = app->active_pane;
+    u32 active = pane->active;
+    Focus focus = app->focus;
+    OpenDoc *od = app_add_virtual(app, doc_new(1), title);
+    Tab *t = app_dock_tab(app, od);
+    t->kind = TAB_GRID;
+    t->grid = grid_new(app, GRID_RESULT, "");
+    t->grid->owner = owner;
+    if (pane != dock) {
+        app_activate(app, pane, active);
+        app->focus = focus;
+    }
+    return t;
+}
+
+GridOwner grid_owner(const Grid *g) {
+    return g->owner;
+}
+
+void grid_data_begin(Grid *g, const Str *names, const bool *numeric, u32 cols) {
+    f64 x = g->scroll_x, y = g->scroll_y;
+    u64 row = g->cur_row;
+    u32 col = g->cur_col;
+    bool same = g->cols && g->col_count == cols;
+    for (u32 i = 0; same && i < cols; i++) same = str_eq(g->cols[i].name, names[i]);
+    grid_begin(g, 0, 0);
+    PgColumn *columns = calloc(MAX(cols, 1), sizeof *columns);
+    ASSERT(columns);
+    for (u32 i = 0; i < cols; i++) {
+        columns[i].name = names[i];
+        columns[i].type_oid = numeric && numeric[i] ? 701 : 25; // float8, text
+    }
+    grid_columns(g, columns, cols);
+    free(columns);
+    // The same table read again keeps the place the person was at.
+    if (same) {
+        g->scroll_x = g->target_x = x;
+        g->scroll_y = g->target_y = y;
+        g->cur_row = g->anchor_row = row;
+        g->cur_col = g->anchor_col = col;
+    }
+}
+
+void grid_data_rows(App *app, Grid *g, const Str *cells, const bool *nulls, u32 rows) {
+    if (!rows || !g->col_count) return;
+    Arena *arena = arena_new(0);
+    PgPage *page = arena_alloc_n(arena, PgPage, 1);
+    usize n = (usize)rows * g->col_count;
+    *page = (PgPage){.arena = arena, .rows = rows, .cols = g->col_count};
+    page->cells = arena_alloc_n(arena, Str, n);
+    page->nulls = arena_alloc_n(arena, bool, n);
+    for (usize i = 0; i < n; i++) {
+        page->nulls[i] = nulls && nulls[i];
+        page->cells[i] = str_dup(arena, cells[i]);
+        page->bytes += cells[i].len;
+    }
+    grid_rows(app, g, page);
+}
+
+void grid_data_end(Grid *g, const char *tag, bool more) {
+    grid_complete(g, str_from_cstr(tag), g->rows, false, 0);
+    g->has_more = more;
+    g->complete = !more;
+    g->loading = false;
+    if (g->rows) {
+        g->cur_row = MIN(g->cur_row, g->rows - 1);
+        g->anchor_row = MIN(g->anchor_row, g->rows - 1);
+    }
+}
+
+void grid_data_error(Grid *g, const char *message) {
+    grid_error(g, str_from_cstr(message));
+    g->loading = false;
+}
+
+bool grid_cursor_cell(const Grid *g, u32 col, Arena *arena, Str *out) {
+    u32 at;
+    const PgPage *p = g->rows ? page_of_row(g, g->cur_row, &at) : NULL;
+    if (!p || col >= p->cols) return false;
+    *out = str_dup(arena, p->cells[(usize)at * p->cols + col]);
+    return true;
+}
+
+u64 grid_row_count(const Grid *g) {
+    return g->rows;
+}
+
+bool grid_header_target(App *app, Str name, RectF *out) {
+    // The grid in front: the active tab, or the dock's.
+    Tab *t = app_active_tab(app);
+    if (!t || t->kind != TAB_GRID)
+        t = app->dock && app->dock->tabs.len ? app->dock->tabs.items[app->dock->active] : NULL;
+    if (!t || t->kind != TAB_GRID || !t->grid || !t->grid->cols) return false;
+    const Grid *g = t->grid;
+    f64 x = 0;
+    for (u32 c = 0; c < g->col_count; c++) {
+        if (str_eq(g->cols[c].name, name)) {
+            *out = (RectF){g->header.x + (f32)(x - g->scroll_x), g->header.y, px(app, g->width[c]),
+                           g->header.h};
+            return rect_contains(g->header, out->x + out->w * 0.5f, out->y + out->h * 0.5f);
+        }
+        x += px(app, g->width[c]);
+    }
+    return false;
+}
+
+bool grid_wants_all(const Grid *g) {
+    return g->fetch_all;
+}
+
+void grid_set_sort(Grid *g, int column, bool desc) {
+    g->sort_col = column > 0 && (u32)column <= g->col_count ? column : 0;
+    g->sort_desc = desc;
+}
+
+int grid_sort(const Grid *g, bool *desc) {
+    *desc = g->sort_desc;
+    return g->sort_col;
 }
 
 void grid_suspended(Grid *g) {
@@ -879,6 +1018,18 @@ static void apply_filter(App *app, Grid *g) {
 }
 
 static void sort_by(App *app, Grid *g, u32 c) {
+    if (g->owner == GRID_OWNER_DATA) {
+        // The program orders its own table: ascending, descending, then as it was.
+        if (g->sort_col == (int)c + 1 && g->sort_desc)
+            grid_set_sort(g, 0, false);
+        else
+            grid_set_sort(g, (int)c + 1, g->sort_col == (int)c + 1);
+        // Another order is another table: from its top.
+        g->scroll_y = g->target_y = 0;
+        g->cur_row = g->anchor_row = 0;
+        data_view_reload(app, g);
+        return;
+    }
     if (g->kind != GRID_TABLE || changes_wait(app, g)) return;
     if (g->sort_col == (int)c + 1 && !g->sort_desc) {
         g->sort_desc = true;
@@ -953,7 +1104,7 @@ void grid_mouse_down(App *app, Tab *t, const Event *ev) {
         u64 row;
         u32 col;
         hit_cell(app, g, x, g->cells.y, &row, &col);
-        if (g->kind == GRID_TABLE && !extend) {
+        if ((g->kind == GRID_TABLE || g->owner == GRID_OWNER_DATA) && !extend) {
             sort_by(app, g, col);
             return;
         }
@@ -1622,8 +1773,10 @@ bool grid_enabled(App *app, const char *action) {
     if (g->plan) return plan_view_enabled(g->plan, action);
     if (!strncmp(action, "db-plan-", 8)) return false;
     if (!strcmp(action, "grid-count-rows") || !strcmp(action, "grid-filter") ||
-        !strcmp(action, "grid-order-by") || !strcmp(action, "grid-refresh"))
+        !strcmp(action, "grid-order-by"))
         return g->kind == GRID_TABLE;
+    if (!strcmp(action, "grid-refresh"))
+        return g->kind == GRID_TABLE || g->owner != GRID_OWNER_DATABASE;
     if (!strcmp(action, "grid-fetch-all")) return g->has_more || g->suspended;
     if (!strcmp(action, "grid-export")) return g->cols != NULL;
     if (!strcmp(action, "grid-edit-cell") || !strcmp(action, "grid-set-null"))
@@ -1707,6 +1860,8 @@ void act_grid(App *app, int what, int b) {
         break;
     case GRID_REFRESH:
         if (g->kind == GRID_TABLE) grid_reload(app, g);
+        if (g->owner == GRID_OWNER_PACKAGES) python_packages_reload(app);
+        if (g->owner == GRID_OWNER_DATA) data_view_reload(app, g);
         break;
     case GRID_COUNT_ROWS:
         count_rows(app, g);

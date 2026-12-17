@@ -414,9 +414,15 @@ TEST(term_modes) {
     CHECK_EQ(term_mouse_mode(t), 1002);
     feed(t, "\x1b[?1003h");
     CHECK_EQ(term_mouse_mode(t), 1003);
+    CHECK_EQ(term_paste_asks(t), 1);
     feed(t, "\x1b[?1003;1;2004;1006l");
     CHECK(!term_app_cursor_keys(t) && !term_bracketed_paste(t) && !term_mouse_sgr(t));
     CHECK_EQ(term_mouse_mode(t), 0);
+    // Turning it off is not asking, and asking twice counts twice: a prompt each time.
+    CHECK_EQ(term_paste_asks(t), 1);
+    feed(t, "\x1b[?2004h\x1b[?2004h");
+    CHECK_EQ(term_paste_asks(t), 3);
+    feed(t, "\x1b[?2004l");
     feed(t, "\x1b[5 q");
     CHECK_EQ(term_cursor_shape(t), 5);
     // RIS puts everything back.

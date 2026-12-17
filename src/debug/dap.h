@@ -39,6 +39,10 @@ typedef struct DapConfig {
     Array(Str) command; // the adapter's command line when the file gives one
     bool attach;
     bool project; // from the project's file rather than the person's own
+    // debugpy: the interpreter that runs the adapter and the program. From the configuration's
+    // "python" when it is a string; else the caller's to set (the project's interpreter);
+    // empty for python3 from PATH.
+    Str python;
     const JsonValue *raw;
 } DapConfig;
 typedef Array(DapConfig) DapConfigs;
@@ -54,9 +58,12 @@ void dap_configs_free(DapConfigs *configs);
 // the one built in for its adapter. NULL (and *error) when there is none or
 // the program is not installed.
 char **dap_adapter_command(const DapConfig *config, Arena *arena, Str *error);
+// Whether the configuration's adapter is debugpy ("debugpy" or "python").
+bool dap_config_is_python(const DapConfig *config);
 // The arguments of the launch or attach request, as JSON: the configuration
 // without the client's own members, "${workspaceFolder}" replaced by root,
-// and program and cwd made absolute.
+// and program and cwd made absolute. debugpy also gets "python", the interpreter that runs
+// the program, when the configuration does not give its own.
 Str dap_launch_arguments(const DapConfig *config, const char *root, Arena *arena);
 
 // --- the session -----------------------------------------------------------------
@@ -178,6 +185,9 @@ DapWatch dap_watch(const DapSession *s, u32 index);
 // Evaluates what was typed in the console. fn is always called, once: with
 // the answer, or with the reason there is none.
 void dap_evaluate(DapSession *s, Str expr, DapEvalFn fn, void *user);
+// The same for a value the editor reads itself: whole, where the adapter can give it so
+// (the "clipboard" context), rather than shortened for a console.
+void dap_evaluate_whole(DapSession *s, Str expr, DapEvalFn fn, void *user);
 
 // --- breakpoints -----------------------------------------------------------------
 // Per file. While the file is open (dap_breaks_attach) they are Anchors in

@@ -89,6 +89,10 @@ void lsp_set_downloads(LspManager *mgr, const char *data_dir, bool allowed);
 void lsp_set_trusted(LspManager *mgr, bool trusted);
 // The name of a server waiting for that, or NULL.
 const char *lsp_wants_trust(const LspManager *mgr);
+// The project's Python interpreter (NULL or "" for none): what a server gets as
+// "python.pythonPath" when it asks for its configuration and the person's own "settings" do
+// not say. Servers that asked before are told that their configuration changed.
+void lsp_set_python(LspManager *mgr, const char *python);
 // Once per loop. True when something worth a redraw happened.
 bool lsp_poll(LspManager *mgr);
 

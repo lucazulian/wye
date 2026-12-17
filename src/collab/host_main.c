@@ -3,6 +3,7 @@
 //   wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] [--read-only]
 //            [--no-servers] [--invite-file FILE] FOLDER
 //   wye-host --stdio [--no-servers] FOLDER
+//   wye-host --python-env [--trusted] [--interpreter PATH] FOLDER
 //
 // Prints the invitation to give to the guests (or writes it to FILE, readable
 // by this user only), then serves until it is interrupted. Guests open,
@@ -12,10 +13,15 @@
 // With --stdio it is the far side of Open Remote Project (collab/remote.h): ssh or docker exec
 // started it, the first line of stdin is the invitation, and stdin and stdout are then the
 // connection to the editor's own relay. It ends when they close.
+//
+// With --python-env it prints which Python the folder uses, as one line of JSON
+// (workspace/python_env.h), and ends: the editor asks it for a remote project. The folder's own
+// environment is the answer only with --trusted.
 #include "base/secret.h"
 #include "collab/hosting.h"
 #include "collab/remote.h"
 #include "platform/os.h"
+#include "workspace/python_env.h"
 
 #include <fcntl.h>
 #include <signal.h>
@@ -103,10 +109,27 @@ static int serve_stdio(const char *folder, const char *name, bool servers) {
     return code;
 }
 
+static int print_python_env(const char *folder, const char *interpreter, bool trusted) {
+    char root[4096];
+    if (!realpath(folder, root)) {
+        fprintf(stderr, "wye-host: cannot read %s\n", folder);
+        return 1;
+    }
+    PythonEnv env;
+    python_env_detect_here(root, interpreter, trusted, &env);
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    python_env_write(&w, &env);
+    printf("%.*s\n", (int)out.len, (const char *)out.items);
+    array_free(&out);
+    return 0;
+}
+
 int main(int argc, char **argv) {
     const char *relay = NULL, *name = "host", *invite_file = NULL, *folder = NULL;
+    const char *interpreter = NULL;
     long listen_port = 0;
-    bool read_only = false, servers = true, stdio = false;
+    bool read_only = false, servers = true, stdio = false, python_env = false, trusted = false;
     for (int i = 1; i < argc; i++) {
         if (!strcmp(argv[i], "--relay") && i + 1 < argc) {
             relay = argv[++i];
@@ -122,6 +145,12 @@ int main(int argc, char **argv) {
             servers = false;
         } else if (!strcmp(argv[i], "--stdio")) {
             stdio = true;
+        } else if (!strcmp(argv[i], "--python-env")) {
+            python_env = true;
+        } else if (!strcmp(argv[i], "--trusted")) {
+            trusted = true;
+        } else if (!strcmp(argv[i], "--interpreter") && i + 1 < argc) {
+            interpreter = argv[++i];
         } else if (argv[i][0] != '-' && !folder) {
             folder = argv[i];
         } else {
@@ -130,12 +159,16 @@ int main(int argc, char **argv) {
         }
     }
     if (!folder || listen_port < 0 || listen_port > 65535 ||
-        (stdio && (relay || listen_port || invite_file))) {
+        (stdio && (relay || listen_port || invite_file)) ||
+        (python_env && (stdio || relay || listen_port || invite_file)) ||
+        ((trusted || interpreter) && !python_env)) {
         fprintf(stderr, "usage: wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] "
                         "[--read-only] [--no-servers] [--invite-file FILE] FOLDER\n"
-                        "       wye-host --stdio [--no-servers] FOLDER\n");
+                        "       wye-host --stdio [--no-servers] FOLDER\n"
+                        "       wye-host --python-env [--trusted] [--interpreter PATH] FOLDER\n");
         return 2;
     }
+    if (python_env) return print_python_env(folder, interpreter, trusted);
     if (stdio) return serve_stdio(folder, name, servers);
     ProjectHost *project = project_host_new(folder, servers);
     if (!project) {

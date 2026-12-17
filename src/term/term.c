@@ -67,6 +67,7 @@ struct Term {
     u32 top, bot;         // scroll region, rows [top, bot)
     bool origin, autowrap, insert, cursor_visible;
     bool app_cursor, bracketed, mouse_sgr, focus_events;
+    u32 paste_asks; // how many times bracketed paste was asked for
     u32 mouse_mode;
     u32 cursor_shape;
     u8 *tabs; // one flag per column
@@ -742,6 +743,7 @@ static void set_private_mode(Term *t, u32 mode, bool on) {
         break;
     case 2004:
         t->bracketed = on;
+        t->paste_asks += on;
         break;
     default:
         break;
@@ -1499,6 +1501,10 @@ bool term_app_cursor_keys(const Term *t) {
 
 bool term_bracketed_paste(const Term *t) {
     return t->bracketed;
+}
+
+u32 term_paste_asks(const Term *t) {
+    return t->paste_asks;
 }
 
 u32 term_mouse_mode(const Term *t) {

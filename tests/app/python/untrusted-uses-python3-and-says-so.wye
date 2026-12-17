@@ -1,0 +1,17 @@
+# A project with its own environment, not trusted: Python is python3 from PATH, the status bar
+# says what waits, and the question is asked once when a Python file is in front.
+project python
+open test_sums.py
+---
+expect picker This project brings its own Python (.venv). Run it? Do you trust its authors?
+expect picker.item 1 Not now
+expect picker.item 2 Trust this folder
+key enter
+expect picker closed
+expect python.interpreter python3 (.venv not trusted)
+expect python.path /usr/bin/python3
+expect status.python python3 (.venv not trusted)
+# Not asked again by itself.
+key down
+expect picker closed
+quit

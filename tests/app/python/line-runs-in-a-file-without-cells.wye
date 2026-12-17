@@ -1,0 +1,21 @@
+# In a Python file without cells, Run Python Cell from the menu runs the line the cursor is
+# on. The keys of the cells stay the editor's own there: they run nothing.
+project python
+open plain.py
+---
+key down
+key enter
+click text 2:1
+action python-run-cell-and-advance
+wait-python ran: b = 2
+expect-no-match python.console ran: a = 1
+expect cursor 3:1
+click text 1:1
+key cmd-enter
+release
+key shift-enter
+release
+action python-run-cell-and-advance
+expect status Nothing to run here
+expect-no-match python.console ran:(.|\n)*ran:
+quit

@@ -5,6 +5,7 @@
 // vocabulary in documentation/testing.md. app_target turns a name ("tab \"a.txt\"",
 // "text 3:5") into a point of the window, from the geometry of the last frame.
 #include "app/app.h"
+#include "app/database.h"
 
 #include "base/utf8.h"
 #include "platform/os.h"
@@ -275,6 +276,7 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
             [TAB_IMAGE] = "image",         [TAB_TERMINAL] = "terminal",
             [TAB_GRID] = "grid",           [TAB_CONTAINERS] = "containers",
             [TAB_CONTAINER] = "container", [TAB_STATS] = "statistics",
+            [TAB_NOTEBOOK] = "notebook",
         };
         *out = tab ? str_from_cstr(kinds[tab->kind]) : S("");
     } else if (IS("panes")) {
@@ -413,6 +415,27 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = number(arena, app->picker.items.len ? app->picker.selected + 1 : 0);
     } else if (IS("tests")) {
         *out = tests_summary(app, arena);
+    } else if (IS("outline")) {
+        // The symbols of the active file, each after a dot per level it is nested.
+        NEEDS(text_tab, "the active tab holds no text");
+        const Outline *o = outline_of(text_tab->od);
+        Str all = S("");
+        for (usize i = 0; o && i < o->len; i++)
+            all = str_fmt(arena, "%.*s%s%.*s%.*s", STR_ARG(all), all.len ? "; " : "",
+                          (int)MIN(o->items[i].depth, 8u), "........", STR_ARG(o->items[i].name));
+        *out = all;
+    } else if (str_starts_with(query, S("notebook."))) {
+        *out = notebook_state(app, str_sub(query, 9, query.len), arena);
+    } else if (IS("python.cells")) {
+        *out = python_cells_text(app, arena);
+    } else if (IS("debug")) {
+        // The debugger's state, as `wait-debug` reads it: state, frames, variables, watches.
+        *out = debug_state_text(app, arena);
+    } else if (IS("data")) {
+        // The table of a Python value in the dock: its columns, rows and state.
+        *out = data_view_text(app, arena);
+    } else if (IS("python.console")) {
+        *out = python_console_text(app, arena);
     } else if (IS("runnables")) {
         // The rows of the active file that have a ▶, from 1, and what each would run.
         NEEDS(text_tab, "the active tab holds no text");
@@ -464,6 +487,20 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_fmt(arena, "find%s%s", f->show[1] ? " replace" : "", f->show[2] ? " files" : "");
     } else if (IS("find.error")) {
         *out = app->find.error ? str_from_cstr(app->find.error) : S("");
+    } else if (IS("python.interpreter")) {
+        // What the status bar says of the project's Python, whatever file is in front.
+        char label[200];
+        python_env_label(python_env(app), label, sizeof label);
+        *out = str_dup(arena, str_from_cstr(label));
+    } else if (IS("status.python")) {
+        // The status bar's item for the file in front: empty unless it is a Python file.
+        char label[200];
+        python_status_text(app, tab ? tab->od : NULL, label, sizeof label);
+        *out = str_dup(arena, str_from_cstr(label));
+    } else if (IS("python.packages")) {
+        *out = python_packages_text(app, arena);
+    } else if (IS("python.path")) {
+        *out = str_dup(arena, str_from_cstr(python_path(app)));
     } else if (IS("status.right")) {
         // The actions of the items in the right half of the status bar, from the left.
         const StatusItem *sorted[STATUS_ITEMS];
@@ -847,6 +884,12 @@ Str app_query_dump(App *app, Arena *arena) {
         dump_one(app, arena, &out, "compare.changes");
         dump_one(app, arena, &out, "compare.old");
     }
+    if (notebook_is(app_active_tab(app))) {
+        static const char *const k_notebook[] = {"notebook.mode",     "notebook.kernel",
+                                                 "notebook.selected", "notebook.cells",
+                                                 "notebook.outputs",  "notebook.input"};
+        for (usize i = 0; i < ARRAY_LEN(k_notebook); i++) dump_one(app, arena, &out, k_notebook[i]);
+    }
     dump_one(app, arena, &out, "text");
     return out;
 }
@@ -1173,6 +1216,12 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (str_eq(part, S("button"))) part = arg, arg = S("");
         if (!stats_target(app, part, arg, &r))
             return fail(arena, error, spec, "no such part of the Statistics tab on screen");
+    } else if (str_eq(kind, S("cell")) || str_eq(kind, S("cell-prompt"))) {
+        if (!notebook_target(app, kind, arg, &r))
+            return fail(arena, error, spec, "no such cell of a notebook on screen");
+    } else if (str_eq(kind, S("grid-column"))) {
+        if (!grid_header_target(app, arg, &r))
+            return fail(arena, error, spec, "no such column of a grid on screen");
     } else if (str_eq(kind, S("compare-button"))) {
         if (!compare_button(app, arg, &r))
             return fail(arena, error, spec, "no such button of a comparison on screen");
@@ -1183,11 +1232,13 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (sscanf(buf, "%u:%u", &row, &col) != 2 || !compare_left_point(app, row, col, x, y))
             return fail(arena, error, spec, "no such place in the old column on screen");
         centre = false;
-    } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter"))) {
+    } else if (str_eq(kind, S("text")) || str_eq(kind, S("gutter")) || str_eq(kind, S("run"))) {
         Pane *p = pane_no ? panes[pane_no - 1] : app->active_pane;
         Tab *t = p && p->tabs.len ? p->tabs.items[p->active] : NULL;
-        if (!text_point(app, t, arg, str_eq(kind, S("gutter")), x, y, spec, arena, error))
+        if (!text_point(app, t, arg, !str_eq(kind, S("text")), x, y, spec, arena, error))
             return false;
+        // The ▶ is at the left of the gutter, before the line number.
+        if (str_eq(kind, S("run"))) *x = t->view.area.x + roundf(12 * app->scale);
         centre = false;
     } else {
         return fail(arena, error, spec, "unknown target");

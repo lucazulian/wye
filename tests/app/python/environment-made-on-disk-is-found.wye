@@ -1,0 +1,18 @@
+# Detection runs again when the files that say which Python it is change on disk.
+project basic
+---
+expect python.interpreter python3
+disk-mkdir venv
+disk-mkdir venv/bin
+disk-write venv/bin/python #!/bin/sh
+disk-write venv/pyvenv.cfg version = 3.11.9
+expect python.interpreter python3 (venv not trusted)
+action trust-folder
+key down
+key enter
+expect python.interpreter venv 3.11.9
+disk-write venv/pyvenv.cfg version = 3.13.1
+expect python.interpreter venv 3.13.1
+disk-delete venv/pyvenv.cfg
+expect python.interpreter python3
+quit

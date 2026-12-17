@@ -1,0 +1,18 @@
+# Closing the notebook ends its kernel; opened again, it has none until a cell is run.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+key cmd-enter
+wait-notebook kernel: idle
+action save
+action close-tab
+click tree "run.ipynb"
+expect tab run.ipynb
+expect notebook.kernel not started
+expect-match notebook.cells code\[1\]: x = 41
+quit

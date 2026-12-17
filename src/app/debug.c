@@ -229,6 +229,38 @@ static void on_evaluated(void *user, bool ok, Str result) {
     scratch_end(scratch);
 }
 
+void debug_evaluate(App *app, Str expr, DebugEvalFn fn, void *user) {
+    struct Debug *d = app->debug;
+    if (!d || !d->dap) {
+        fn(user, false, S("nothing is being debugged"));
+        return;
+    }
+    dap_evaluate_whole(d->dap, expr, fn, user);
+}
+
+static void rows_build(App *app);
+
+// The selected variable as an expression: its name after those of what it is a member of.
+static Str selected_expression(App *app, Arena *arena) {
+    struct Debug *d = app->debug;
+    rows_build(app);
+    if (!d->dap || d->selected >= d->rows.len || d->rows.items[d->selected].kind != ROW_VAR)
+        return S("");
+    u32 index = d->rows.items[d->selected].index;
+    DapVar var = dap_var(d->dap, index);
+    if (var.scope) return S("");
+    Str path = str_dup(arena, str_from_cstr(var.name));
+    u32 depth = var.depth;
+    for (u32 i = index; i-- > 0 && depth > 0;) {
+        DapVar up = dap_var(d->dap, i);
+        if (up.depth >= depth) continue;
+        depth = up.depth;
+        if (up.scope) break;
+        path = str_fmt(arena, "%s.%.*s", up.name, STR_ARG(path));
+    }
+    return path;
+}
+
 // Enter in the console: the line under the cursor is evaluated. From a line
 // further up it is first copied to the end, so the history reads in order.
 static void console_evaluate(App *app) {
@@ -369,12 +401,24 @@ static void show_panel(App *app) {
     app_show_side(app, SIDE_DEBUG);
 }
 
-static void start_config(App *app, const DapConfig *c) {
+static void start_config(App *app, const DapConfig *given) {
     struct Debug *d = app->debug;
     ArenaMark scratch = scratch_begin(NULL);
     Arena *a = scratch.arena;
     Str error = {0};
+    // debugpy runs in the project's interpreter unless the configuration names its own.
+    DapConfig with_python = *given;
+    const DapConfig *c = &with_python;
+    const PythonEnv *env = python_env(app);
+    bool project_python = dap_config_is_python(c) && !c->python.len && env->python[0];
+    if (project_python) with_python.python = str_from_cstr(env->python);
     char **argv = dap_adapter_command(c, a, &error);
+    if (argv && project_python && python_env_has_module(env, "debugpy") == 0) {
+        // Said, and offered, rather than a run that fails with a traceback.
+        python_offer_install(app, "debugpy", "to debug");
+        scratch_end(scratch);
+        return;
+    }
     snprintf(d->last, sizeof d->last, "%.*s", (int)MIN(c->label.len, sizeof d->last - 1),
              c->label.ptr);
     d->chosen = true;
@@ -978,6 +1022,16 @@ void debug_panel_context(App *app, const Event *ev) {
     app->focus = FOCUS_DEBUG;
     if (row >= 0 && selectable(&d->rows.items[row])) d->selected = (u32)row;
     RowKind kind = row >= 0 ? d->rows.items[row].kind : ROW_NOTE;
+    if (kind == ROW_VAR && !dap_var(d->dap, d->rows.items[row].index).scope) {
+        static const MenuRowDef var_rows[] = {
+            {"View as Table", "debug-view-as-table"},
+            {"-", NULL},
+            {"Add Watch…", "debug-add-watch"},
+            {"Debug Console", "debug-console"},
+        };
+        menus_open_rows(app, ev->x, ev->y, var_rows, ARRAY_LEN(var_rows));
+        return;
+    }
     static const MenuRowDef rows[] = {
         {"Remove", "debug-panel-remove"},
         {"-", NULL},
@@ -1120,6 +1174,16 @@ void act_debug(App *app, int what, int b) {
     case DEBUG_ADD_WATCH:
         picker_open(app, PICK_INPUT, "Watch expression", watch_answer);
         break;
+    case DEBUG_VIEW_AS_TABLE: {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str expr = selected_expression(app, scratch.arena);
+        if (expr.len)
+            data_view_open(app, true, NULL, expr);
+        else
+            app_set_status(app, "Select a variable in the debugger's panel first");
+        scratch_end(scratch);
+        break;
+    }
     case DEBUG_CONSOLE:
         console_need(app, true);
         break;

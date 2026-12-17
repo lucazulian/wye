@@ -18,6 +18,8 @@
 #include "base/json.h"
 #include "language/rpc.h"
 
+#include "fake_table.h"
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <unistd.h>
@@ -174,7 +176,7 @@ static void on_request(const JsonValue *req) {
     if (str_eq(command, S("initialize"))) {
         // The client must say how it counts lines.
         if (!json_bool(json_get(args, "linesStartAt1"), false)) exit(3);
-        reply(req, S("{\"supportsConfigurationDoneRequest\":true,"
+        reply(req, S("{\"supportsConfigurationDoneRequest\":true,\"supportsClipboardContext\":true,"
                      "\"exceptionBreakpointFilters\":["
                      "{\"filter\":\"crash\",\"label\":\"Crashes\",\"default\":true},"
                      "{\"filter\":\"throw\",\"label\":\"Throws\",\"default\":false}]}"));
@@ -271,7 +273,35 @@ static void on_request(const JsonValue *req) {
         reply(req, variables(json_int(json_get(args, "variablesReference"), 0)));
     } else if (str_eq(command, S("evaluate"))) {
         Str expr = json_str(json_get(args, "expression"), S(""));
-        if (str_eq(expr, S("counter")))
+        FakeTableAsk ask;
+        // As adapters do, a long value is whole only for the clipboard.
+        bool whole = str_eq(json_str(json_get(args, "context"), S("")), S("clipboard"));
+        if (str_eq(expr, S("long"))) {
+            char *z = arena_push(g_arena, 100001, 1);
+            memset(z, 'z', 100000);
+            z[100000] = 0;
+            reply(req, str_fmt(g_arena, "{\"result\":\"%.*s%s\",\"variablesReference\":0}",
+                               whole ? 100000 : 100, z, whole ? "" : "..."));
+        } else if (fake_table_ask(expr, &ask)) {
+            // As a debugger shows a string: in single quotes, its backslashes doubled. `big`
+            // is the table; anything else is not one.
+            Str page = str_eq(ask.name, S("big"))
+                           ? fake_table_page(g_arena, &ask, 450)
+                           : fake_table_error(
+                                 g_arena, "TypeError: a value of type int is not a table", S(""));
+            ByteBuf b = {0};
+            JsonWriter w = json_writer(&b);
+            json_begin_object(&w);
+            json_key(&w, "result");
+            Str shown = str_fmt(g_arena, "'%.*s'", STR_ARG(page));
+            if (!whole) shown = str_fmt(g_arena, "%.*s...", (int)MIN(shown.len, 100), shown.ptr);
+            json_write_str(&w, shown);
+            json_key(&w, "variablesReference");
+            json_write_int(&w, 0);
+            json_end_object(&w);
+            reply(req, str_dup(g_arena, (Str){(char *)b.items, b.len}));
+            array_free(&b);
+        } else if (str_eq(expr, S("counter")))
             reply(req, str_fmt(g_arena, "{\"result\":\"%u\",\"variablesReference\":0}", g_line));
         else if (str_eq(expr, S("counter * 2")))
             reply(req,

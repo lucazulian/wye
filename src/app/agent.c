@@ -1875,7 +1875,7 @@ static void trust_answered(App *app, const PickItem *item, Str text) {
     if (item->ref != 1) return;
     config_trust(str_from_cstr(app->root));
     a->trusted = true;
-    if (app->lsp) lsp_set_trusted(app->lsp, true);
+    app_trust_changed(app);
     app_set_status(app, "trusted: agents may run commands here, and the project's language "
                         "servers and setup files are used");
 }

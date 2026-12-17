@@ -1,0 +1,12 @@
+# The interpreter shows in the status bar for Python files, and not for the others.
+project python
+open test_sums.py
+---
+key down
+key enter
+expect status.python .venv 3.12.4
+click tree "README.md"
+expect tab README.md
+expect status.python
+expect python.interpreter .venv 3.12.4
+quit

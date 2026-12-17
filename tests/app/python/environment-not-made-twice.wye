@@ -1,0 +1,13 @@
+# Create Environment leaves a project that has one alone, trusted or not.
+project python
+open test_sums.py
+---
+key enter
+action python-create-environment
+expect status the project has an environment already: .venv
+action trust-folder
+key down
+key enter
+action python-create-environment
+expect status the project has an environment already: .venv
+quit

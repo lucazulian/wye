@@ -1346,6 +1346,44 @@ static int outline_cmp(const void *a, const void *b) {
     return x < y ? -1 : x > y;
 }
 
+void syntax_cells(const Syntax *syn, Arena *arena, CodeCells *out) {
+    if (!syn->lang || !syn->has_tree || !syn->lang->cells.q) return;
+    const Query *query = &syn->lang->cells;
+    const Rope *rope = buf_text(syn->buf);
+    Array(u32) markers = {0};
+    ts_query_cursor_set_byte_range(syn->cursor, 0, UINT32_MAX);
+    ts_query_cursor_exec(syn->cursor, query->q, ts_tree_root_node(syn->cur.root));
+    TSQueryMatch m;
+    while (markers.len < 5000 && ts_query_cursor_next_match(syn->cursor, &m)) {
+        TSNode cell;
+        if (!capture_node(&m, query->cap_cell, &cell) || !match_passes(query, &m, rope, NULL))
+            continue;
+        // The tree may lag behind the text: cells_build looks at the line itself.
+        if (ts_node_start_point(cell).column == 0) array_push(&markers, ts_node_start_byte(cell));
+    }
+    cells_build(rope, markers.items, markers.len, arena, out);
+    array_free(&markers);
+}
+
+// The cells as items of the outline: what is above the first marker is not one.
+static void outline_cells(const Syntax *syn, Arena *arena, Outline *out) {
+    CodeCells cells = {0};
+    syntax_cells(syn, arena, &cells);
+    u32 number = 0;
+    for (usize i = 0; i < cells.len; i++) {
+        const CodeCell *c = &cells.items[i];
+        number++;
+        if (!c->marked) continue;
+        OutlineItem it = {.name = c->title.len ? str_fmt(arena, "%%%% %.*s", STR_ARG(c->title))
+                                               : str_fmt(arena, "%%%% %u", number),
+                          .offset = c->offset,
+                          .end = c->end,
+                          .row = c->row};
+        array_push(out, it);
+    }
+    array_free(&cells);
+}
+
 void syntax_outline(const Syntax *syn, Arena *arena, Outline *out) {
     if (!syn->lang || !syn->has_tree || !syn->lang->outline.q) return;
     const Query *query = &syn->lang->outline;
@@ -1372,6 +1410,7 @@ void syntax_outline(const Syntax *syn, Arena *arena, Outline *out) {
                           .row = ts_node_start_point(item).row};
         array_push(out, it);
     }
+    outline_cells(syn, arena, out);
     usize count = out->len - first;
     if (count) qsort(out->items + first, count, sizeof(OutlineItem), outline_cmp);
     for (usize i = first; i < out->len; i++) {

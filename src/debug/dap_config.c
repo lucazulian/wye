@@ -24,6 +24,9 @@ bool dap_configs_load(DapConfigs *configs, Str json, bool project, Arena *arena,
         if (!is_object(v)) continue;
         DapConfig c = {.raw = v, .project = project};
         c.adapter = json_str(json_get(v, "adapter"), json_str(json_get(v, "type"), S("lldb-dap")));
+        // A NUL would cut the path short where it becomes a C string.
+        Str python = json_str(json_get(v, "python"), S(""));
+        if (str_find_char(python, 0) == STR_NPOS) c.python = python;
         c.attach = str_eq(json_str(json_get(v, "request"), S("launch")), S("attach"));
         c.label = json_str(json_get(v, "label"), json_str(json_get(v, "name"), S("")));
         if (!c.label.len) c.label = json_str(json_get(v, "program"), c.adapter);
@@ -110,7 +113,13 @@ char **dap_adapter_command(const DapConfig *config, Arena *arena, Str *error) {
         *error = S("wye-gdb, the adapter that drives gdb, is not beside the editor");
         return NULL;
     }
-    if (str_eq(adapter, S("debugpy")) || str_eq(adapter, S("python"))) {
+    if (dap_config_is_python(config)) {
+        if (config->python.len) {
+            program = str_cstr(arena, config->python);
+            if (os_file_info(program).exists) return words(arena, program, "-m", "debugpy.adapter");
+            *error = str_fmt(arena, "the Python interpreter %s is not there", program);
+            return NULL;
+        }
         if ((program = process_find(arena, "python3")) != NULL)
             return words(arena, program, "-m", "debugpy.adapter");
         *error = S("python3 is not installed");
@@ -120,6 +129,10 @@ char **dap_adapter_command(const DapConfig *config, Arena *arena, Str *error) {
     *error =
         str_fmt(arena, "unknown debug adapter \"%.*s\": give its \"command\"", STR_ARG(adapter));
     return NULL;
+}
+
+bool dap_config_is_python(const DapConfig *config) {
+    return str_eq(config->adapter, S("debugpy")) || str_eq(config->adapter, S("python"));
 }
 
 static Str substitute(Arena *arena, Str s, Str root) {
@@ -197,6 +210,10 @@ Str dap_launch_arguments(const DapConfig *config, const char *root_path, Arena *
     if (!has_cwd) {
         json_key(&w, "cwd");
         json_write_str(&w, root);
+    }
+    if (dap_config_is_python(config) && config->python.len && !json_get(config->raw, "python")) {
+        json_key(&w, "python");
+        json_write_str(&w, config->python);
     }
     json_end_object(&w);
     Str text = str_dup(arena, (Str){(const char *)out.items, out.len});

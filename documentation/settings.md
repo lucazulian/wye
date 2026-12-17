@@ -42,6 +42,7 @@ What the configuration folder holds:
 | `dictionary.txt` | Your own spelling dictionary, one word a line; see [Spell checking](spell-checking.md) |
 | `grammars/` | Extra tree-sitter grammars, as shared libraries; see [Languages](languages.md) |
 | `trusted.json` | The folders you trusted to run their own programs |
+| `python.json` | Per project, the Python interpreter chosen in the list; see [Python](python.md) (written by Wye) |
 | `recent.json` | The recent folders of File > Open Recent |
 | `sessions/` | One file per project: open tabs, splits, panels (written by Wye) |
 | `logs/` | One log per language server, and `remote.log` for remote projects (written by Wye) |
@@ -467,6 +468,7 @@ need; you do not have to keep the rest.
 | `containers` | [Containers](containers.md) |
 | `http_client` | [HTTP client](http-client.md) |
 | `remote` | [Remote development](remote-development.md) |
+| `python` | [Python](python.md#settings) |
 | `keystrokes` | [Keystrokes overlay](keystrokes.md) |
 | `zen_mode` | [Zen mode](zen-mode.md) |
 

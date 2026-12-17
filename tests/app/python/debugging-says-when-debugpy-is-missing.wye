@@ -1,0 +1,17 @@
+# Debugging a test starts debugpy from the project's interpreter; when the environment does
+# not have debugpy, that is said and installing it is offered, instead of a run that fails.
+project python
+open test_sums.py
+---
+key down
+key enter
+click text 5:1
+action debug-at-cursor
+expect picker debugpy is not installed in .venv. Install it to debug?
+expect picker.item 1 Not now
+expect picker.item 2 Install debugpy
+key down
+key enter
+expect tab.kind terminal
+wait-for venv-python -m pip install debugpy
+quit

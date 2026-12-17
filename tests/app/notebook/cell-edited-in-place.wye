@@ -1,0 +1,31 @@
+# Enter types in the selected cell, Escape leaves it. What is typed changes only that line of
+# the file: everything else in it, known to Wye or not, is as it was.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+key down
+key enter
+expect notebook.mode edit
+key cmd-down
+text \nx = 3
+expect notebook.text print("hello")\n1 + 2\nx = 3
+key escape
+expect notebook.mode command
+expect dirty true
+# Keys are commands again, and type nothing.
+key j
+key k
+expect notebook.text print("hello")\n1 + 2\nx = 3
+action notebook-toggle-raw
+expect tab.kind text
+expect notebook.mode json
+expect-match text "print\(\\\\"hello\\\\"\)\\\\n",\n    "1 \+ 2\\\\n",\n    "x = 3"\n   \]
+expect-match text "metadata": \{"tags": \["keep"\], "custom": \{"n": 1\}\}
+expect-match text "future_key": \[1, 2, \{"a": null\}\]
+expect-match text "custom_top": true
+expect-match text "source": "1 / 0"
+action notebook-toggle-raw
+expect tab.kind notebook
+expect notebook.selected 2
+quit

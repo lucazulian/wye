@@ -148,6 +148,10 @@ A context says where a binding applies. Wye works out the context from what has 
 | `database` | The Database panel |
 | `console` | A SQL file or query console |
 | `http` | A request file (`.http`, `.rest`) |
+| `python-cells` | A Python file that has code cells (`# %%`) |
+| `notebook` | A notebook shown as its cells, with a cell selected (command mode) |
+| `notebook-cell` | The text of a notebook's cell (edit mode) |
+| `notebook-input` | A notebook whose running cell asks for a line |
 | `git-log` | The Git Log tab |
 | `git-rebase` | The list of an interactive rebase |
 | `hosting-log` | The log of a check of a pull request |
@@ -179,8 +183,9 @@ Wye tries these steps in order and stops at the first that handles the key:
    modifiers.
 7. Some contexts first try their own bindings and then fall back to another context:
    `review` and `compare` fall back to `excerpts`, `compare-old` to `compare`, `excerpts` to
-   `editor`, and `debug-console`, `console`, `http`, `git-log`, `git-rebase` and `hosting-log`
-   to `editor`.
+   `editor`, and `debug-console`, `console`, `http`, `python-cells`, `notebook-cell`,
+   `notebook-input`, `git-log`, `git-rebase` and `hosting-log` to `editor`. The `notebook`
+   context does not fall back: with a cell selected, a letter is a command.
 8. Otherwise: the bindings of the current context and the bindings without a context, in the
    order of the table, your `keymap.json` first. The first match wins.
 
@@ -686,6 +691,58 @@ See [HTTP client](http-client.md).
 | `cmd-enter` | `http-send-request` |  |
 | `ctrl-enter` | `http-send-request` |  |
 | `cmd-.` | `http-cancel-request` |  |
+
+### python-cells
+
+See [Python](python.md#code-cells).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `cmd-enter` | `python-run-cell` |  |
+| `ctrl-enter` | `python-run-cell` |  |
+| `shift-enter` | `python-run-cell-and-advance` |  |
+
+### notebook
+
+A cell is selected and the keys are commands. See [Notebooks](notebooks.md).
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `up` | `notebook-select-previous-cell` |  |
+| `k` | `notebook-select-previous-cell` |  |
+| `down` | `notebook-select-next-cell` |  |
+| `j` | `notebook-select-next-cell` |  |
+| `enter` | `notebook-edit-cell` |  |
+| `a` | `notebook-add-cell-above` |  |
+| `b` | `notebook-add-cell-below` |  |
+| `delete` | `notebook-delete-cell` |  |
+| `alt-up` | `notebook-move-cell-up` |  |
+| `alt-down` | `notebook-move-cell-down` |  |
+| `m` | `notebook-cell-to-markdown` |  |
+| `y` | `notebook-cell-to-code` |  |
+| `cmd-enter` | `notebook-run-cell` |  |
+| `ctrl-enter` | `notebook-run-cell` |  |
+| `shift-enter` | `notebook-run-cell-and-advance` |  |
+
+### notebook-cell
+
+The cursor is in a cell's text. Every other key is the editor's.
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `escape` | `notebook-leave-cell` |  |
+| `cmd-enter` | `notebook-run-cell` |  |
+| `ctrl-enter` | `notebook-run-cell` |  |
+| `shift-enter` | `notebook-run-cell-and-advance` |  |
+
+### notebook-input
+
+A running cell asks for a line, as Python's `input()` does. Every other key edits the line.
+
+| Key | Action | Note |
+| --- | --- | --- |
+| `enter` | `notebook-submit-input` |  |
+| `escape` | `notebook-interrupt-kernel` |  |
 
 ### git-log
 

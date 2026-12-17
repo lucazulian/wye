@@ -1,0 +1,22 @@
+# A .ipynb file opens as its cells: prose, code with its count, and under each code cell what
+# it printed, its value, its error. Colors of a terminal are colors, not escape sequences.
+project notebook
+open sums.ipynb
+window 1100 800
+---
+expect tab.kind notebook
+expect notebook.mode command
+expect notebook.selected 1
+expect notebook.cells markdown: # Sums||A notebook for the tests.; code[1]: print("hello")|1 + 2; code[2]: 1 / 0; raw: ; code[ ]: s = "tè 😀 \\\\ \"q\""|
+expect notebook.outputs 
+key down
+expect notebook.selected 2
+expect notebook.outputs stream: hello|red plain|; result: 3
+key j
+expect notebook.outputs error: ZeroDivisionError: division by zero; result: picture 1x1; result: picture 16x16
+key k
+key up
+key up
+expect notebook.selected 1
+expect dirty false
+quit

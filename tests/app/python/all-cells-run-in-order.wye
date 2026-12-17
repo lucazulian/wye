@@ -1,0 +1,13 @@
+# Run All Python Cells types every cell into the console, from the top, and leaves the
+# prose out. A block is followed by the empty line that ends it for an interpreter that
+# reads line by line.
+project python
+open cells.py
+---
+key down
+key enter
+menu Run > Run All Python Cells
+wait-python ran: print(area(x))
+expect-match python.console ran: import math\n(>>> )?ran: x = 1\n(>>> )?ran: y = 2\n(>>> )?ran: def area\(r\):\n(>>> )?ran:     return math\.pi \* r \* r\n(>>> )?ran:\n(>>> )?ran: print
+expect-no-match python.console Some words
+quit

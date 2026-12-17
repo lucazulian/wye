@@ -45,6 +45,7 @@ Connection refused` or `wye-host: command not found`.
 | Language servers: hover, completion, definition, diagnostics | The far side, when `servers` is on and the server is in its `PATH` |
 | Terminals (Run > New Terminal) | The far side: `ssh -t host 'cd FOLDER && exec "${SHELL:-sh}" -l'`, or `docker exec -it CONTAINER sh -c ...` |
 | Tasks run from the window | The far side, the same way, with `-lc COMMAND` |
+| The project's Python interpreter | The far side: `wye-host --python-env FOLDER` answers which it is; tasks then run in its environment. See [Python](python.md#remote-projects) |
 | Drawing, the keymap, settings, themes | This window |
 
 ## Setting up the far side

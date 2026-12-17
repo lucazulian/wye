@@ -53,6 +53,8 @@ static void tab_label(App *app, const Tab *t, PickItem *item) {
     case TAB_STATS:
         name = S("Statistics");
         break;
+    case TAB_NOTEBOOK:
+        break; // named by its file
     case TAB_TERMINAL:
         name = S("Terminal");
         break;

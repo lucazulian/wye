@@ -1,0 +1,15 @@
+# A test's ▶ runs pytest with the project's interpreter, not with python3; the tab is named
+# as a person reads the command.
+project python
+open test_sums.py
+---
+key down
+key enter
+click text 5:1
+action run-at-cursor
+expect-match status ^running tests: python -m pytest test_sums\.py::test_add
+action toggle-terminal
+expect tab.kind terminal
+expect-match text ^\$ '.*/project/\.venv/bin/python' -m pytest test_sums\.py::test_add --junitxml='
+wait-for venv-python -m pytest test_sums.py::test_add
+quit

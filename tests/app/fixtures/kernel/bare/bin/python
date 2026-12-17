@@ -1,0 +1,6 @@
+#!/bin/sh
+# An environment without ipykernel: asked to be a kernel, it says what Python says and leaves.
+case "$*" in
+"-m ipykernel_launcher"*) exec "$WYE_TEST_BIN/fake_kernel" --no-module ;;
+*) echo "bare-python $*" ;;
+esac

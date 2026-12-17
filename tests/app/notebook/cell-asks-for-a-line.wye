@@ -1,0 +1,35 @@
+# Code that calls input() asks in the cell: what is typed goes to the kernel at Enter, and
+# the question and its answer stay among the outputs.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+click cell-prompt 6
+key cmd-enter
+wait-notebook input: Who? |
+expect notebook.mode input
+expect notebook.kernel waiting for input
+text Ada
+expect notebook.input Who? |Ada
+key backspace
+text a
+expect notebook.input Who? |Ada
+# Nothing of it went into the cell.
+expect notebook.text name = input("Who? ")\nprint(name)
+key enter
+wait-notebook outputs: stream: Who? Ada|Ada|
+wait-notebook kernel: idle
+expect notebook.mode command
+expect notebook.input 
+# Escape while it asks interrupts the cell.
+key cmd-enter
+wait-notebook input: Who? |
+key escape
+wait-notebook outputs: error: KeyboardInterrupt
+wait-notebook kernel: idle
+expect notebook.mode command
+quit

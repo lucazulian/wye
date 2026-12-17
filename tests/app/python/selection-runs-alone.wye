@@ -1,0 +1,12 @@
+# With a selection, only what is selected is run.
+project python
+open cells.py
+---
+key down
+key enter
+click text 6:1
+key shift-end
+key cmd-enter
+wait-python ran: y = 2
+expect-no-match python.console ran: x = 1
+quit

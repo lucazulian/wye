@@ -9,7 +9,8 @@
 #   make app-test   the application tests of tests/app/<area>/*.wye under ASan/UBSan (needs a
 #                   display): TESTS=filter words, TAGS=tag, JOBS=n, ALL=1 for slow ones too
 #   make screenshots  macOS: every picture of the README taken again: the editor, the search and
-#                   a preview on a copy of Wye's sources, the review, the agent, the Markdown preview
+#                   a preview on a copy of Wye's sources, the review, the agent, the Markdown preview,
+#                   a notebook
 #   make smoke      drive the application with scripted input under ASan/UBSan (needs a display)
 #   make smoke-lsp  the same for language server features, with a scripted server
 #   make smoke-menus  the menu bar, context menus, file commands, switching project
@@ -35,10 +36,12 @@
 #   make smoke-ext  an extension brings a language and a command
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
+#   make smoke-notebook  a notebook run in a scripted kernel: cells, input, interrupt, restart, the file saved
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make pg         check data sources against a real PostgreSQL started for the run
 #   make docker     check the Containers tab's engine against the real Docker, on a throwaway project
+#   make jupyter    check the notebook's kernel client against a real ipykernel (JUPYTER_PYTHON, or a venv made in build/jupyter)
 #   make servers    download every language server Wye knows and try it
 #   make run        build the optimised editor and open FILE
 #   make app        macOS: build/Wye.app with its icon, for the Dock or /Applications
@@ -62,7 +65,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers pg docker lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-notebook pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -89,7 +92,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -136,10 +139,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-follow markdown-preview; do \
+	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -774,6 +777,41 @@ pg: debug
 	@mkdir -p build/pg
 	build/debug/pg_check $(CURDIR)/build/pg/cluster
 
+# A notebook run in a kernel, against tests/fake_kernel.c: the project's own interpreter (a
+# script in its .venv) starts it, as an environment with ipykernel would. The outputs are then
+# looked for in the file the editor saved, and nothing may have been said on stderr.
+smoke-notebook: debug
+	$(eval NOTEBOOK_RUN := $(CURDIR)/build/smoke-notebook/$(shell date +%s))
+	@mkdir -p $(NOTEBOOK_RUN)/config
+	@cp -R tests/app/fixtures/kernel $(NOTEBOOK_RUN)/project
+	@sed "s|@DIR@|$(NOTEBOOK_RUN)|" tests/app/notebook.script > $(NOTEBOOK_RUN)/script
+	WYE_CONFIG_DIR=$(NOTEBOOK_RUN)/config WYE_TEST_BIN=$(CURDIR)/build/debug \
+		build/debug/wye --hidden --no-lsp --no-session \
+		--script $(NOTEBOOK_RUN)/script $(NOTEBOOK_RUN)/project 2> $(NOTEBOOK_RUN)/errors.txt; \
+		status=$$?; cat $(NOTEBOOK_RUN)/errors.txt; test $$status -eq 0 || exit 1
+	@test ! -s $(NOTEBOOK_RUN)/errors.txt
+	@test -s $(NOTEBOOK_RUN)/notebook.bmp
+	@grep -q '^notebook.kernel  idle$$' $(NOTEBOOK_RUN)/state.txt
+	@grep -q '"data":{"text/plain":"42"},"execution_count":2,' $(NOTEBOOK_RUN)/project/run.ipynb
+	@grep -q '"ename":"ValueError","evalue":"bad","output_type":"error"' $(NOTEBOOK_RUN)/project/run.ipynb
+	@grep -q '"text":\["Who? Ada\\n","Ada\\n"\]' $(NOTEBOOK_RUN)/project/run.ipynb
+	@grep -q '"ename":"KeyboardInterrupt"' $(NOTEBOOK_RUN)/project/run.ipynb
+	@grep -q '"image/png":"iVBOR' $(NOTEBOOK_RUN)/project/run.ipynb
+	@grep -q "name 'x' is not defined" $(NOTEBOOK_RUN)/project/run.ipynb
+	@python3 -c "import json,sys; json.load(open(sys.argv[1]))" $(NOTEBOOK_RUN)/project/run.ipynb
+	@! pgrep -f "fake_kernel.*$(NOTEBOOK_RUN)" > /dev/null
+	@echo "smoke-notebook: ok"
+
+# The notebook's kernel client against a real ipykernel: the hand-written ZMTP and Jupyter
+# messages talking to libzmq and IPython. JUPYTER_PYTHON names an interpreter that has
+# ipykernel; without it a virtual environment is made in build/jupyter (needs the network).
+JUPYTER_PYTHON ?= $(CURDIR)/build/jupyter/venv/bin/python
+jupyter: debug
+	@if [ ! -x "$(JUPYTER_PYTHON)" ]; then \
+		python3 -m venv build/jupyter/venv && build/jupyter/venv/bin/python -m pip install -q ipykernel; \
+	fi
+	build/debug/jupyter_check $(JUPYTER_PYTHON)
+
 # The language server client on Wye's own sources. Needs clangd; writes nothing but clangd's
 # index in .cache.
 lsp: debug
@@ -842,7 +880,7 @@ werror:
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
 	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
-	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote
+	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
 # first failure. The long runs (fuzz, converge, properties, mutate) and the checks against

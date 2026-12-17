@@ -1613,18 +1613,24 @@ static bool parent_is_safe(Str parent) {
            parent.ptr[h.len] == '/';
 }
 
+void app_trust_changed(App *app) {
+    if (app->lsp) lsp_set_trusted(app->lsp, config_is_trusted(str_from_cstr(app->root)));
+    python_refresh(app);
+}
+
 static void trust_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (item->ref == 0 || !app->lsp) return;
+    if (item->ref == 0) return;
     Str root = str_from_cstr(app->root);
     config_trust(item->ref == 2 ? parent_folder(root) : root);
-    lsp_set_trusted(app->lsp, true);
+    app_trust_changed(app);
 }
 
 static void ask_trust(App *app) {
-    const char *server = lsp_wants_trust(app->lsp);
+    const char *server = app->lsp ? lsp_wants_trust(app->lsp) : NULL;
     if (!server) {
-        app_set_status(app, "nothing here needs it");
+        // No server waits: the project's own Python may.
+        if (!python_ask_trust(app)) app_set_status(app, "nothing here needs it");
         return;
     }
     Str root = str_from_cstr(app->root), parent = parent_folder(root);
@@ -1844,6 +1850,10 @@ void act_lsp(App *app, int what, int b) {
         }
         return;
     }
+    if (what == LSP_TRUST) {
+        ask_trust(app);
+        return;
+    }
     if (!app->lsp) {
         app_set_status(app, "language servers are off");
         return;
@@ -1851,10 +1861,6 @@ void act_lsp(App *app, int what, int b) {
     if (what == LSP_RESTART) {
         lsp_restart(app->lsp);
         app_set_status(app, "restarting language servers");
-        return;
-    }
-    if (what == LSP_TRUST) {
-        ask_trust(app);
         return;
     }
     if (what == LSP_PROBLEMS) {

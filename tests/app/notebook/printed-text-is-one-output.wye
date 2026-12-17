@@ -1,0 +1,21 @@
+# What a cell prints in several steps is one output; clearing the output from the code
+# removes what was printed before it.
+project kernel
+open run.ipynb
+window 1100 800
+---
+key down
+key cmd-enter
+key down
+key enter
+click cell 3
+key cmd-enter
+wait-notebook outputs: stream: a|b|; stderr: warn|
+click cell 10
+expect notebook.selected 10
+key cmd-enter
+wait-notebook outputs: stream: kept|
+wait-notebook kernel: idle
+expect notebook.outputs stream: kept|
+expect-match notebook.cells code\[2\]: print\("gone"\)
+quit

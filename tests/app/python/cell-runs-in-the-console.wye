@@ -1,0 +1,21 @@
+# Cmd+Enter types the cell the cursor is in into a console that runs the project's
+# interpreter in the dock, without its marker and its blank lines. The file keeps the keyboard.
+project python
+open cells.py
+---
+key down
+key enter
+click text 6:1
+key cmd-enter
+wait-python ran: x = 1
+wait-python ran: y = 2
+expect-match python.console ^\$ '.*/project/\.venv/bin/python'
+expect-no-match python.console ran: # %% Load
+expect-no-match python.console ran: import math
+expect tab cells.py
+expect focus editor
+expect cursor 6:1
+# Typing goes to the file, not to the console.
+text z
+expect cursor 6:2
+quit

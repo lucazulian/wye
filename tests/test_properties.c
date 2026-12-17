@@ -19,6 +19,7 @@
 #include "display/minimap.h"
 #include "text/md_math.h"
 #include "text/mermaid.h"
+#include "text/notebook.h"
 #include "ai/provider.h"
 #include "ai/rules.h"
 #include "ai/checkpoint.h"
@@ -27,6 +28,7 @@
 #include "ai/rule_library.h"
 #include "ai/tools.h"
 #include "collab/remote.h"
+#include "workspace/python_env.h"
 #include "base/xml.h"
 #include "debug/gdbmi.h"
 #include "debug/svd.h"
@@ -41,6 +43,9 @@
 #include "language/snippet.h"
 #include "net/hosting.h"
 #include "net/http_file.h"
+#include "net/jupyter.h"
+#include "net/zmtp.h"
+#include "workspace/python_data.h"
 #include "pcb/pcb.h"
 #include "platform/os.h"
 #include "platform/process.h"
@@ -6207,4 +6212,651 @@ PROP(html_text_prop_plain_text_keeps_its_words, 500) {
     PROP_CHECK_STR(html_to_text(a, text, NULL),
                    str_dup(a, (Str){(const char *)want.items, want.len}));
     array_free(&want);
+}
+
+// --- python_env ---------------------------------------------------------------------------
+
+// A version cleaned is clean: cleaning it again changes nothing, and it is made of at most
+// three numbers with dots between them.
+PROP(python_prop_version_clean_is_idempotent, 500) {
+    Str text = prop_chance(p, 50) ? prop_from(p, S("0123456789. abPy+-"), 24) : prop_ascii(p, 24);
+    prop_note(p, "text \"%.*s\"", STR_ARG(text));
+    char v[24], again[24];
+    if (!python_version_clean(text, v, sizeof v)) {
+        PROP_CHECK_EQ(v[0], 0);
+        return;
+    }
+    PROP_CHECK(python_version_clean(str_from_cstr(v), again, sizeof again));
+    PROP_CHECK_STR(str_from_cstr(again), str_from_cstr(v));
+    u32 dots = 0;
+    usize n = strlen(v);
+    PROP_CHECK(n > 0 && v[0] != '.' && v[n - 1] != '.');
+    for (usize i = 0; i < n; i++) {
+        PROP_CHECK((v[i] >= '0' && v[i] <= '9') || v[i] == '.');
+        if (v[i] == '.') {
+            dots++;
+            PROP_CHECK(i + 1 < n && v[i + 1] != '.');
+        }
+    }
+    PROP_CHECK(dots <= 2);
+}
+
+// A pyvenv.cfg written from its parts reads back as them, whatever else is in the file and
+// however the lines are spaced.
+PROP(python_prop_pyvenv_cfg_reads_what_was_written, 400) {
+    Arena *a = prop_arena(p);
+    char version[24];
+    snprintf(version, sizeof version, "%u.%u.%u", prop_u32(p, 4), prop_u32(p, 30), prop_u32(p, 99));
+    Str home = str_fmt(a, "/%.*s", STR_ARG(prop_from(p, S("abc/_-."), 20)));
+    Str prompt = prop_from(p, S("abcXYZ-_"), 10);
+    static const char *const k_noise[] = {"include-system-site-packages = false\n",
+                                          "# a comment\n",
+                                          "\n",
+                                          "implementation = CPython\n",
+                                          "uv = 0.4.1\n",
+                                          "words without a sign\n"};
+    Str lines[3] = {str_fmt(a, "%s%s=%s%s", prop_bool(p) ? "version" : "version_info",
+                            prop_bool(p) ? " " : "", prop_bool(p) ? " " : "", version),
+                    str_fmt(a, "home%s=%s%.*s", prop_bool(p) ? " " : "", prop_bool(p) ? "  " : "",
+                            STR_ARG(home)),
+                    str_fmt(a, "prompt = %.*s", STR_ARG(prompt))};
+    Str text = S("");
+    u32 order = prop_u32(p, 5);
+    static const u8 k_orders[6][3] = {{0, 1, 2}, {0, 2, 1}, {1, 0, 2},
+                                      {1, 2, 0}, {2, 0, 1}, {2, 1, 0}};
+    for (u32 i = 0; i < 3; i++) {
+        u32 n = 0;
+        while (prop_more(p, &n, 1, 3))
+            text = str_concat(a, text, prop_one_of(p, k_noise, ARRAY_LEN(k_noise)));
+        text = str_fmt(a, "%.*s%.*s%s", STR_ARG(text), STR_ARG(lines[k_orders[order][i]]),
+                       prop_bool(p) ? "\r\n" : "\n");
+    }
+    prop_note(p, "file:\n%.*s", STR_ARG(text));
+    PyvenvCfg c;
+    PROP_CHECK(pyvenv_cfg_parse(text, &c));
+    PROP_CHECK_STR(str_from_cstr(c.version), str_from_cstr(version));
+    PROP_CHECK_STR(str_from_cstr(c.home), str_trim(home));
+    PROP_CHECK_STR(str_from_cstr(c.prompt), prompt);
+}
+
+// What the parsers of the project's files accept is a plain name, bounded and terminated,
+// on any bytes.
+PROP(python_prop_names_from_files_are_plain, 500) {
+    Str text = prop_chance(p, 60)
+                   ? str_concat(prop_arena(p), prop_chance(p, 50) ? S("name: ") : S(""),
+                                prop_from(p, S("abc3.12-_+/ '\"#\n"), 30))
+                   : prop_bytes(p, 40);
+    char name[16];
+    bool (*const parsers[2])(Str, char *, usize) = {python_version_file_parse,
+                                                    python_conda_name_parse};
+    for (int i = 0; i < 2; i++) {
+        memset(name, 'x', sizeof name);
+        if (!parsers[i](text, name, sizeof name)) {
+            PROP_CHECK_EQ(name[0], 0);
+            continue;
+        }
+        usize n = strnlen(name, sizeof name);
+        PROP_CHECK(n > 0 && n < sizeof name);
+        PROP_CHECK(name[0] != '-' && name[0] != '.');
+        for (usize k = 0; k < n; k++)
+            PROP_CHECK(name[k] != '/' && name[k] != ' ' && name[k] != '\n' && name[k] != 0);
+    }
+}
+
+// An answer written as JSON is read back the same, and what is read is always absolute.
+PROP(python_prop_env_json_round_trip, 400) {
+    Arena *a = prop_arena(p);
+    PythonEnv e = {.source = (PythonSource)prop_u32(p, PYTHON_SOURCE_COUNT - 1),
+                   .flavor = (PythonFlavor)prop_u32(p, PYTHON_CONDA),
+                   .bad_setting = prop_bool(p)};
+    Str alphabet = S("abc/ .-_\"\\'");
+    if (prop_bool(p))
+        snprintf(e.python, sizeof e.python, "/%.*s", STR_ARG(prop_from(p, alphabet, 40)));
+    if (prop_bool(p)) snprintf(e.env, sizeof e.env, "/%.*s", STR_ARG(prop_from(p, alphabet, 40)));
+    if (prop_bool(p))
+        snprintf(e.version, sizeof e.version, "%u.%u", prop_u32(p, 9), prop_u32(p, 40));
+    snprintf(e.name, sizeof e.name, "%.*s", STR_ARG(prop_from(p, alphabet, 30)));
+    snprintf(e.held, sizeof e.held, "%.*s", STR_ARG(prop_from(p, alphabet, 30)));
+    ByteBuf out = {0};
+    JsonWriter w = json_writer(&out);
+    python_env_write(&w, &e);
+    Str json = str_dup(a, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    prop_note(p, "json %.*s", STR_ARG(json));
+    PythonEnv back;
+    PROP_CHECK(python_env_read(json, &back));
+    PROP_CHECK(python_env_same(&e, &back));
+    char label[256];
+    python_env_label(&back, label, sizeof label);
+    PROP_CHECK(strlen(label) < sizeof label);
+    // Any other text is read or refused, and what is read holds no relative path.
+    Str other = prop_chance(p, 50)
+                    ? prop_ascii(p, 60)
+                    : str_fmt(a, "{\"source\":%u,\"flavor\":%u,\"python\":\"%.*s\"}",
+                              prop_u32(p, 9), prop_u32(p, 4), STR_ARG(prop_from(p, S("/ab."), 8)));
+    if (python_env_read(other, &back)) {
+        PROP_CHECK(!back.python[0] || back.python[0] == '/');
+        PROP_CHECK(!back.env[0] || back.env[0] == '/');
+        PROP_CHECK(back.source < PYTHON_SOURCE_COUNT);
+    }
+}
+
+// The shell prefix of an environment, given to a real shell, sets exactly the folder that
+// was asked for and puts its bin first in PATH: no character of a path ends the quoting.
+PROP(python_prop_shell_prefix_quotes_any_path, 40) {
+    Arena *a = prop_arena(p);
+    PythonEnv e = {.flavor = prop_bool(p) ? PYTHON_VENV : PYTHON_CONDA};
+    Str path = prop_from(p, S("ab c'\"$`\\;&|*(é\n"), 24);
+    snprintf(e.env, sizeof e.env, "/%.*s", STR_ARG(path));
+    Str prefix = python_env_shell_prefix(&e, a);
+    prop_note(p, "prefix %.*s", STR_ARG(prefix));
+    char *script = str_cstr(
+        a, str_fmt(a, "PATH=/usr/bin:/bin; %.*sprintf '%%s|%%s' \"$%s\" \"$PATH\"", STR_ARG(prefix),
+                   e.flavor == PYTHON_CONDA ? "CONDA_PREFIX" : "VIRTUAL_ENV"));
+    char *argv[] = {"/bin/sh", "-c", script, NULL};
+    char out[512], err[128];
+    usize len = 0;
+    PROP_CHECK_EQ(process_capture(argv, out, sizeof out, &len, err, sizeof err, 10000), 0);
+    PROP_CHECK_STR(((Str){out, len}), str_fmt(a, "%s|%s/bin:/usr/bin:/bin", e.env, e.env));
+}
+
+// Code cells cover a text that has markers: one starts where the other ends, each marker
+// line starts one, every offset is in exactly the cell that holds it, and nothing of the text
+// is in two cells or (but for blank lines above the first) in none.
+PROP(cells_prop_cover_the_text, 300) {
+    Arena *a = prop_arena(p);
+    Str text = prop_from(p, S("# %x\n \n\n#%%"), 60);
+    prop_note(p, "text %.*s", STR_ARG(text));
+    Rope rope = rope_from_str(text);
+    Array(u32) markers = {0};
+    u32 count = 0;
+    for (u32 at = 0; at < text.len;) {
+        usize nl = str_find_char(str_sub(text, at, text.len), '\n');
+        Str line = str_sub(text, at, nl == STR_NPOS ? text.len : at + nl);
+        Str title;
+        bool md;
+        if (cell_marker_parse(line, &title, &md)) {
+            array_push(&markers, at);
+            count++;
+        }
+        // Offsets that are not markers do not make cells.
+        if (prop_bool(p)) array_push(&markers, at + prop_u32(p, 3));
+        if (nl == STR_NPOS) break;
+        at += (u32)nl + 1;
+    }
+    CodeCells cells = {0};
+    cells_build(&rope, markers.items, markers.len, a, &cells);
+    u32 marked = 0;
+    for (usize i = 0; i < cells.len; i++) {
+        const CodeCell *c = &cells.items[i];
+        marked += c->marked;
+        PROP_CHECK(c->offset <= c->body && c->body <= c->end && c->end <= text.len);
+        PROP_CHECK_EQ(c->end, i + 1 < cells.len ? cells.items[i + 1].offset : text.len);
+        PROP_CHECK(c->marked || i == 0);
+        if (c->marked) PROP_CHECK_EQ(rope_line_start(&rope, c->row), c->offset);
+        for (u32 at = c->offset; at < c->end; at++)
+            PROP_CHECK_EQ(cells_find(cells.items, cells.len, at), i);
+        // What a cell runs is made of its own lines, and never of a marker.
+        Str code = cell_code(&rope, c, a);
+        PROP_CHECK(code.len <= c->end - c->body);
+        PROP_CHECK(!code.len || !c->markdown);
+    }
+    PROP_CHECK_EQ(marked, count);
+    if (cells.len) {
+        Str above = str_sub(text, 0, cells.items[0].offset);
+        PROP_CHECK(str_trim(above).len == 0);
+        PROP_CHECK_EQ(cells_find(cells.items, cells.len, (u32)text.len), cells.len - 1);
+    } else {
+        PROP_CHECK_EQ(count, 0);
+    }
+    array_free(&cells);
+    array_free(&markers);
+    rope_free(&rope);
+}
+
+// Typing a cell into an interpreter sends every visible character of it, in order, and
+// nothing that a terminal takes as a command: no control character but Enter and the tab of
+// an indentation, and an escape only in the two brackets of a paste.
+PROP(cells_prop_paste_sends_the_code_and_no_controls, 300) {
+    Arena *a = prop_arena(p);
+    Str code = prop_from(p, S("ab:= \t\n\n\x1b\x03\x7f[2~if else"), 60);
+    bool bracketed = prop_bool(p);
+    prop_note(p, "bracketed %d", bracketed);
+    Str sent = cell_paste(a, code, bracketed);
+    Str body = sent;
+    if (bracketed) {
+        PROP_CHECK(str_starts_with(sent, S("\x1b[200~")) && str_ends_with(sent, S("\x1b[201~")));
+        if (sent.len >= 12) body = str_sub(sent, 6, sent.len - 6);
+    }
+    char *want = arena_push(a, code.len + 1, 1), *got = arena_push(a, body.len + 1, 1);
+    usize nw = 0, ng = 0;
+    for (usize i = 0; i < code.len; i++)
+        if ((u8)code.ptr[i] > 0x20 && code.ptr[i] != 0x7f) want[nw++] = code.ptr[i];
+    for (usize i = 0; i < body.len; i++) {
+        u8 c = (u8)body.ptr[i];
+        PROP_CHECK(c >= 0x20 ? c != 0x7f : c == '\r' || c == '\t');
+        if (c > 0x20) got[ng++] = (char)c;
+    }
+    PROP_CHECK_STR(((Str){got, ng}), ((Str){want, nw}));
+    // Line by line, no empty line is sent before the first, nor two in a row.
+    if (!bracketed) {
+        PROP_CHECK(!body.len || body.ptr[0] != '\r');
+        PROP_CHECK(str_find(body, S("\r\r\r")) == STR_NPOS);
+        PROP_CHECK(!body.len || body.ptr[body.len - 1] == '\r');
+    }
+}
+
+// A notebook as a simple model has it: its cells, each with a kind, a text and a number the
+// reader knows nothing about, which must stay with its cell through every change.
+typedef struct NbModelCell {
+    NbCellKind kind;
+    Str source;
+    i64 keep; // -1 for a cell the notebook made itself
+} NbModelCell;
+
+static Str nb_model_text(Prop *p, Arena *a, const NbModelCell *cells, u32 count, bool pretty) {
+    ByteBuf b = {0};
+    JsonWriter w = pretty ? json_writer_pretty(&b, 1) : json_writer(&b);
+    json_begin_object(&w);
+    json_key(&w, "later");
+    json_write_str(&w, S("kept"));
+    json_key(&w, "cells");
+    json_begin_array(&w);
+    for (u32 i = 0; i < count; i++) {
+        json_begin_object(&w);
+        json_key(&w, "cell_type");
+        json_write_str(&w, cells[i].kind == NB_CODE       ? S("code")
+                           : cells[i].kind == NB_MARKDOWN ? S("markdown")
+                                                          : S("raw"));
+        json_key(&w, "keep");
+        json_write_int(&w, cells[i].keep);
+        if (cells[i].kind == NB_CODE) {
+            json_key(&w, "outputs");
+            json_begin_array(&w);
+            json_end_array(&w);
+            json_key(&w, "execution_count");
+            json_write_null(&w);
+        }
+        json_key(&w, "source");
+        if (prop_bool(p)) {
+            json_write_str(&w, cells[i].source);
+        } else {
+            json_begin_array(&w);
+            for (usize k = 0; k < cells[i].source.len;) {
+                usize nl = str_find_char(str_sub(cells[i].source, k, cells[i].source.len), '\n');
+                usize end = nl == STR_NPOS ? cells[i].source.len : k + nl + 1;
+                json_write_str(&w, str_sub(cells[i].source, k, end));
+                k = end;
+            }
+            json_end_array(&w);
+        }
+        json_end_object(&w);
+    }
+    json_end_array(&w);
+    json_key(&w, "nbformat");
+    json_write_int(&w, 4);
+    json_key(&w, "nbformat_minor");
+    json_write_int(&w, 5);
+    json_end_object(&w);
+    Str out = str_dup(a, (Str){(char *)b.items, b.len});
+    array_free(&b);
+    return out;
+}
+
+// Any run of changes to a notebook leaves the file a notebook whose cells are those of a
+// plain list changed the same way, and whatever the reader does not know (a key of each
+// cell, a key of the file) is where it was: with its cell, wherever the cell went.
+PROP(notebook_prop_edits_agree_with_a_list_of_cells, 150) {
+    Arena *a = prop_arena(p);
+    NbModelCell model[24];
+    u32 count = 0, more = 0;
+    while (count < 6 && prop_more(p, &more, 3, 6)) {
+        model[count] = (NbModelCell){(NbCellKind)prop_u32(p, 2), prop_utf8(p, 24), count};
+        count++;
+    }
+    bool pretty = prop_bool(p);
+    Str text = nb_model_text(p, a, model, count, pretty);
+    u32 steps = 0;
+    for (;;) {
+        Notebook nb;
+        Str error;
+        bool ok = notebook_parse(a, text, &nb, &error);
+        prop_note(p, "text %.*s", STR_ARG(text));
+        PROP_CHECK(ok);
+        if (!ok) return;
+        PROP_CHECK_EQ(nb.count, count);
+        JsonValue *root = json_parse(a, text, NULL);
+        PROP_CHECK_STR(json_str(json_get(root, "later"), S("")), S("kept"));
+        for (u32 i = 0; i < count && i < nb.count; i++) {
+            PROP_CHECK_EQ(nb.cells[i].kind, model[i].kind);
+            PROP_CHECK_STR(nb.cells[i].source, model[i].source);
+            JsonValue *cell = json_at(json_get(root, "cells"), i);
+            PROP_CHECK_EQ(json_int(json_get(cell, "keep"), -1), model[i].keep);
+            // A code cell has its outputs and its count, another has neither.
+            PROP_CHECK_EQ(json_get(cell, "outputs") != NULL, model[i].kind == NB_CODE);
+            PROP_CHECK_EQ(json_get(cell, "execution_count") != NULL, model[i].kind == NB_CODE);
+        }
+        if (!prop_more(p, &steps, 5, 10)) break;
+        u32 op = prop_u32(p, 4), cell = prop_u32(p, count);
+        NbEdits edits = {0};
+        bool made = false;
+        if (op == 0) {
+            Str source = prop_utf8(p, 24);
+            made = notebook_set_source(a, text, &nb, cell, source, &edits);
+            PROP_CHECK_EQ(made, cell < count && !str_eq(source, model[cell].source));
+            if (made) model[cell].source = source;
+        } else if (op == 1) {
+            NbCellKind kind = (NbCellKind)prop_u32(p, 2);
+            made = notebook_insert_cell(a, text, &nb, cell, kind, prop_u32(p, 1000), &edits);
+            PROP_CHECK(made);
+            memmove(model + cell + 1, model + cell, (count - cell) * sizeof *model);
+            model[cell] = (NbModelCell){kind, S(""), -1};
+            count++;
+        } else if (op == 2) {
+            made = notebook_delete_cell(a, text, &nb, cell, &edits);
+            PROP_CHECK_EQ(made, cell < count);
+            if (made) {
+                memmove(model + cell, model + cell + 1, (count - cell - 1) * sizeof *model);
+                count--;
+            }
+        } else if (op == 3) {
+            made = notebook_swap_cells(a, text, &nb, cell, &edits);
+            PROP_CHECK_EQ(made, cell + 1 < count);
+            if (made) {
+                NbModelCell t = model[cell];
+                model[cell] = model[cell + 1];
+                model[cell + 1] = t;
+            }
+        } else {
+            NbCellKind kind = (NbCellKind)prop_u32(p, 2);
+            made = notebook_set_kind(a, text, &nb, cell, kind, &edits);
+            PROP_CHECK_EQ(made, cell < count && model[cell].kind != kind);
+            if (made) model[cell].kind = kind;
+        }
+        prop_note(p, "op %u on cell %u", op, cell);
+        PROP_CHECK_EQ(made, edits.len > 0);
+        // A file without line breaks gains none, whatever is done to it.
+        text = notebook_apply(a, text, edits.items, edits.len);
+        if (!pretty) {
+            // Line breaks of the sources are escaped, so none is in the file.
+            PROP_CHECK(str_find_char(text, '\n') == STR_NPOS);
+        }
+        array_free(&edits);
+        if (count >= ARRAY_LEN(model) - 1) break;
+    }
+}
+
+// Setting a cell's text changes the file only where the text changed: what is replaced and
+// what replaces it share no first and no last byte, and nothing outside the source moves.
+PROP(notebook_prop_source_edit_is_minimal, 200) {
+    Arena *a = prop_arena(p);
+    NbModelCell model[2] = {{NB_CODE, prop_utf8(p, 40), 1}, {NB_MARKDOWN, prop_utf8(p, 10), 2}};
+    Str text = nb_model_text(p, a, model, 2, prop_bool(p));
+    Notebook nb;
+    PROP_CHECK(notebook_parse(a, text, &nb, NULL));
+    if (nb.count != 2) return;
+    // The new text is the old one with a piece of it replaced.
+    Str old = model[0].source;
+    u32 from = prop_u32(p, (u32)old.len), to = prop_range_u32(p, from, (u32)old.len);
+    while (from > 0 && !utf8_is_boundary((u8)old.ptr[from])) from--;
+    while (to < old.len && !utf8_is_boundary((u8)old.ptr[to])) to++;
+    Str typed = prop_utf8(p, 6);
+    Str source = str_fmt(a, "%.*s%.*s%.*s", STR_ARG(str_sub(old, 0, from)), STR_ARG(typed),
+                         STR_ARG(str_sub(old, to, old.len)));
+    prop_note(p, "text %.*s\nsource %.*s", STR_ARG(text), STR_ARG(source));
+    NbEdits edits = {0};
+    bool made = notebook_set_source(a, text, &nb, 0, source, &edits);
+    PROP_CHECK_EQ(made, !str_eq(source, old));
+    PROP_CHECK_EQ(edits.len, made ? 1 : 0);
+    if (edits.len == 1) {
+        NbEdit e = edits.items[0];
+        Str gone = str_sub(text, e.start, e.end);
+        PROP_CHECK(e.start >= nb.cells[0].source_start && e.end <= nb.cells[0].source_end);
+        PROP_CHECK(utf8_valid(gone) && utf8_valid(e.text));
+        // It is as small as bytes allow, give or take the inside of one character.
+        if (gone.len && e.text.len) {
+            PROP_CHECK(gone.ptr[0] != e.text.ptr[0] || (u8)gone.ptr[0] >= 0x80);
+            PROP_CHECK(gone.ptr[gone.len - 1] != e.text.ptr[e.text.len - 1] ||
+                       (u8)gone.ptr[gone.len - 1] >= 0x80);
+        }
+        Str next = notebook_apply(a, text, &e, 1);
+        Notebook after;
+        PROP_CHECK(notebook_parse(a, next, &after, NULL));
+        if (after.count == 2) {
+            PROP_CHECK_STR(after.cells[0].source, source);
+            PROP_CHECK_STR(str_sub(next, after.cells[0].end, next.len),
+                           str_sub(text, nb.cells[0].end, text.len));
+        }
+    }
+    array_free(&edits);
+}
+
+// Every place of a cell's text is a place of the file, and that place is the same place of
+// the text: escapes, characters of several bytes and the strings of the lines are all
+// counted as the reader of the file counts them.
+PROP(notebook_prop_source_places_round_trip, 200) {
+    Arena *a = prop_arena(p);
+    NbModelCell model[1] = {{NB_CODE, prop_utf8(p, 40), 1}};
+    Str text = nb_model_text(p, a, model, 1, prop_bool(p));
+    // Some characters as escapes, which the writer above never makes.
+    if (prop_bool(p)) {
+        Notebook first;
+        PROP_CHECK(notebook_parse(a, text, &first, NULL));
+        u32 at = 0;
+        if (first.count && model[0].source.len &&
+            notebook_source_to_text(text, &first.cells[0], 0, &at) && text.ptr[at] != '\\' &&
+            (u8)text.ptr[at] < 0x80)
+            text = str_fmt(a, "%.*s\\u%04x%.*s", STR_ARG(str_sub(text, 0, at)), (u8)text.ptr[at],
+                           STR_ARG(str_sub(text, at + 1, text.len)));
+    }
+    prop_note(p, "text %.*s", STR_ARG(text));
+    Notebook nb;
+    PROP_CHECK(notebook_parse(a, text, &nb, NULL));
+    if (nb.count != 1) return;
+    const NbCell *c = &nb.cells[0];
+    PROP_CHECK_STR(c->source, model[0].source);
+    u32 last = 0;
+    for (u32 o = 0; o <= c->source.len; o++) {
+        u32 at = 0, back = 0;
+        bool boundary = o == c->source.len || utf8_is_boundary((u8)c->source.ptr[o]);
+        bool found = notebook_source_to_text(text, c, o, &at);
+        // An empty list of lines has no string to be in; an empty string has one place.
+        PROP_CHECK_EQ(found, boundary && (c->source.len > 0 || text.ptr[c->source_start] == '"'));
+        if (!found) continue;
+        PROP_CHECK(at > last && at < c->source_end);
+        last = at;
+        PROP_CHECK(notebook_text_to_source(text, c, at, &back));
+        PROP_CHECK_EQ(back, o);
+    }
+}
+
+// The runs of an output's text are the text without what a terminal would not show.
+PROP(notebook_prop_ansi_runs_are_the_text, 200) {
+    Arena *a = prop_arena(p);
+    Str text = prop_from(p, S("ab \n\x1b[[0138;5mK"), 40);
+    usize at = 0;
+    NbAnsi state = {0};
+    Str run, all = S("");
+    int color;
+    bool bold;
+    while (nb_ansi_next(text, &at, &state, &run, &color, &bold)) {
+        PROP_CHECK(run.len > 0 && color >= -1 && color < 16);
+        PROP_CHECK(str_find_char(run, 0x1b) == STR_NPOS);
+        all = str_concat(a, all, run);
+    }
+    PROP_CHECK_EQ(at, text.len);
+    // Nothing is invented, and a text without escapes is one run, itself.
+    usize k = 0;
+    for (usize i = 0; i < all.len; i++) {
+        while (k < text.len && text.ptr[k] != all.ptr[i]) k++;
+        PROP_CHECK(k < text.len);
+        k++;
+    }
+    if (str_find_char(text, 0x1b) == STR_NPOS) PROP_CHECK_STR(all, text);
+}
+
+// --- kernels: ZMTP, Jupyter messages, tables ------------------------------------------------
+
+// Messages written and read back are the same, however the bytes are cut on their way.
+PROP(zmtp_prop_messages_survive_any_cut, 200) {
+    Arena *a = prop_arena(p);
+    ByteBuf wire = {0};
+    zmtp_greeting(&wire);
+    zmtp_ready(&wire, prop_bool(p) ? "ROUTER" : "PUB", prop_bool(p) ? S("id") : S(""));
+    Str sent[6][5];
+    u32 counts[6], messages = 0, n = 0;
+    while (messages < 6 && prop_more(p, &n, 3, 6)) {
+        counts[messages] = prop_range_u32(p, 1, 5);
+        for (u32 i = 0; i < counts[messages]; i++) {
+            // Short frames and, now and then, one past 255 bytes.
+            Str part = prop_bytes(p, 12);
+            if (prop_chance(p, 15)) {
+                char *big = arena_push(a, 300, 1);
+                memset(big, 'a' + (int)(i % 26), 300);
+                part = (Str){big, 256 + prop_u32(p, 44)};
+            }
+            sent[messages][i] = part;
+        }
+        zmtp_message(&wire, sent[messages], counts[messages]);
+        messages++;
+    }
+    ZmtpReader r = {0};
+    u32 got = 0, peers = 0, readies = 0;
+    for (usize at = 0; at < wire.len;) {
+        // Drawn once: MIN would evaluate the draw twice.
+        usize want = 1 + prop_u32(p, 40);
+        usize piece = MIN(want, wire.len - at);
+        zmtp_feed(&r, wire.items + at, piece);
+        at += piece;
+        for (;;) {
+            Str *parts;
+            u32 count;
+            ZmtpEvent ev = zmtp_next(&r, a, &parts, &count);
+            if (ev == ZMTP_WAIT) break;
+            PROP_CHECK(ev != ZMTP_FAILED && ev != ZMTP_COMMAND);
+            if (ev == ZMTP_FAILED) break;
+            peers += ev == ZMTP_PEER;
+            readies += ev == ZMTP_READY;
+            if (ev != ZMTP_MESSAGE) continue;
+            PROP_CHECK(got < messages);
+            if (got >= messages) break;
+            PROP_CHECK_EQ(count, counts[got]);
+            for (u32 i = 0; i < count && i < counts[got]; i++)
+                PROP_CHECK_STR(parts[i], sent[got][i]);
+            got++;
+        }
+    }
+    PROP_CHECK_EQ(got, messages);
+    PROP_CHECK_EQ(peers, 1);
+    PROP_CHECK_EQ(readies, 1);
+    zmtp_reader_free(&r);
+    array_free(&wire);
+}
+
+// A message is read under the key it was signed with; one changed byte of what is signed, or
+// of the signature, and it is not.
+PROP(jupyter_prop_only_untouched_messages_are_read, 200) {
+    Arena *a = prop_arena(p);
+    Str key = prop_from(p, S("0123456789abcdef-"), 40);
+    Str code = prop_utf8(p, 40);
+    Str parts[6];
+    char id[JUPYTER_ID_LEN + 1];
+    jupyter_message(a, key, S("session"), "execute_request",
+                    jupyter_execute_content(a, code, false), id, parts);
+    JupyterMsg m;
+    PROP_CHECK(jupyter_parse(a, parts, 6, key, &m));
+    PROP_CHECK_STR(m.type, S("execute_request"));
+    PROP_CHECK_STR(m.id, str_from_cstr(id));
+    PROP_CHECK_STR(json_str(json_get(m.content, "code"), S("?")), code);
+    // Identities before the delimiter do not matter.
+    Str routed[8] = {S("peer"), prop_bytes(p, 6)};
+    memcpy(routed + 2, parts, sizeof parts);
+    if (!str_eq(routed[1], S("<IDS|MSG>"))) PROP_CHECK(jupyter_parse(a, routed, 8, key, &m));
+    if (!key.len) return;
+    u32 which = prop_range_u32(p, 1, 5);
+    if (!parts[which].len) return;
+    u32 at = prop_u32(p, (u32)parts[which].len - 1);
+    char *changed = str_cstr(a, parts[which]);
+    changed[at] = (char)(changed[at] ^ (1 << prop_u32(p, 6)));
+    prop_note(p, "part %u, byte %u", which, at);
+    parts[which] = (Str){changed, parts[which].len};
+    PROP_CHECK(!jupyter_parse(a, parts, 6, key, &m));
+}
+
+// What Python shows for a string in quotes is undone: the string is back.
+PROP(python_data_prop_unquote_undoes_how_python_shows_a_string, 300) {
+    Arena *a = prop_arena(p);
+    Str text = prop_from(p, S("ab \"'\\{}[]:,0n\n\t"), 40);
+    // As repr() writes it: single quotes unless the string holds one and no double quote.
+    bool has_single = str_find_char(text, '\'') != STR_NPOS;
+    bool has_double = str_find_char(text, '"') != STR_NPOS;
+    char q = has_single && !has_double ? '"' : '\'';
+    ByteBuf b = {0};
+    array_push(&b, (u8)q);
+    for (usize i = 0; i < text.len; i++) {
+        char c = text.ptr[i];
+        if (c == '\n' || c == '\t') {
+            array_push(&b, '\\');
+            array_push(&b, c == '\n' ? 'n' : 't');
+            continue;
+        }
+        if (c == '\\' || c == q) array_push(&b, '\\');
+        array_push(&b, (u8)c);
+    }
+    array_push(&b, (u8)q);
+    Str shown = str_dup(a, (Str){(char *)b.items, b.len});
+    array_free(&b);
+    PROP_CHECK_STR(python_data_unquote(a, shown), text);
+}
+
+// Only dotted names become code, and the code names nothing else of what was asked.
+PROP(python_data_prop_only_names_reach_the_code, 300) {
+    Arena *a = prop_arena(p);
+    Str expr = prop_from(p, S("ab_.1 ()'\"\n;"), 12);
+    bool name = python_data_is_name(expr);
+    bool plain = expr.len > 0;
+    for (usize i = 0; i < expr.len; i++) {
+        char c = expr.ptr[i];
+        plain &= c == 'a' || c == 'b' || c == '_' || c == '.' || c == '1';
+    }
+    if (name) PROP_CHECK(plain);
+    Str code = python_data_code(a, expr, prop_u32(p, 5000), (int)prop_u32(p, 5) - 1, prop_bool(p));
+    PROP_CHECK_EQ(code.len > 0, name);
+    if (name) PROP_CHECK(str_find(code, str_fmt(a, "\"v\": (%.*s), ", STR_ARG(expr))) != STR_NPOS);
+}
+
+// What a cell prints, piece by piece, is in the file as Jupyter would have it: one output for
+// each run of the same stream, holding the pieces joined.
+PROP(notebook_prop_printed_pieces_join_by_stream, 150) {
+    Arena *a = prop_arena(p);
+    Str text = S("{\"cells\":[{\"cell_type\":\"code\",\"execution_count\":null,\"outputs\":[],"
+                 "\"source\":\"\"}],\"nbformat\":4,\"nbformat_minor\":4}");
+    Notebook nb;
+    Str error;
+    PROP_CHECK(notebook_parse(a, text, &nb, &error));
+    Str model[24];
+    bool model_err[24];
+    u32 outputs = 0, n = 0;
+    while (outputs < 24 && prop_more(p, &n, 6, 30)) {
+        bool is_stderr = prop_chance(p, 30);
+        Str more = prop_utf8(p, 10);
+        NbEdits edits = {0};
+        bool made = notebook_append_stream(a, text, &nb, 0, is_stderr, more, &edits);
+        PROP_CHECK_EQ(made, more.len > 0);
+        text = notebook_apply(a, text, edits.items, edits.len);
+        array_free(&edits);
+        PROP_CHECK(notebook_parse(a, text, &nb, &error));
+        if (!more.len) continue;
+        if (outputs && model_err[outputs - 1] == is_stderr) {
+            model[outputs - 1] = str_concat(a, model[outputs - 1], more);
+        } else {
+            model[outputs] = more;
+            model_err[outputs++] = is_stderr;
+        }
+    }
+    PROP_CHECK_EQ(nb.cells[0].output_count, outputs);
+    for (u32 i = 0; i < outputs && i < nb.cells[0].output_count; i++) {
+        PROP_CHECK_STR(nb.cells[0].outputs[i].text, model[i]);
+        PROP_CHECK_EQ(nb.cells[0].outputs[i].is_stderr, model_err[i]);
+    }
 }

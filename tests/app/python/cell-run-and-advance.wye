@@ -1,0 +1,21 @@
+# Shift+Enter runs the cell and puts the cursor in the next one, so that pressing it again
+# and again walks through the file. A Markdown cell is walked through and not run.
+project python
+open cells.py
+---
+key down
+key enter
+click text 1:1
+key shift-enter
+wait-python ran: import math
+expect cursor 4:1
+key shift-enter
+wait-python ran: y = 2
+expect cursor 8:1
+key shift-enter
+expect status A Markdown cell is not run
+expect cursor 10:1
+key shift-enter
+wait-python ran: print(area(x))
+expect-no-match python.console Some words
+quit

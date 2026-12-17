@@ -110,6 +110,7 @@ test what happens when a connection is lost.
 wye-host [--relay HOST:PORT | --listen PORT] [--name NAME] [--read-only] [--no-servers]
          [--invite-file FILE] FOLDER
 wye-host --stdio [--name NAME] [--no-servers] FOLDER
+wye-host --python-env [--trusted] [--interpreter PATH] FOLDER
 ```
 
 Shares `FOLDER` without a window, for remote development: guests open, edit and save its
@@ -125,6 +126,9 @@ invitation to give to the guests, then serves until it is stopped.
 | `--no-servers` | Start no language servers |
 | `--invite-file FILE` | Write the invitation to `FILE` (readable by you only) instead of printing it |
 | `--stdio` | The far side of Open Remote Project: read the invitation from the first line of stdin, then talk to the editor's relay over stdin and stdout, and end when they close. Not with `--relay`, `--listen` or `--invite-file`. See [Remote development](remote-development.md) |
+| `--python-env` | Share nothing: print which Python `FOLDER` uses as one line of JSON, and end. The editor asks this for a remote project. Not with the flags above. See [Python](python.md#remote-projects) |
+| `--trusted` | With `--python-env`: the folder is trusted, so an environment of its own may be the answer |
+| `--interpreter PATH` | With `--python-env`: the interpreter to use instead of detecting, as the `python.interpreter` setting |
 
 Whoever has the invitation can join. A relay's password comes from `WYE_RELAY_PASSWORD`, as
 for `wye-relay`.
@@ -194,7 +198,8 @@ A script is a text file with one command per line. Leading spaces are ignored; e
 lines starting with `#` are comments. A line is at most 1023 characters long. The script runs
 one command per frame, and the editor keeps running when the script ends; finish with `quit`.
 Scripts also take the checks, mouse targets and `disk-` commands of
-[application tests](testing.md#commands): `expect`, `expect-not`, `expect-match`, `dump`,
+[application tests](testing.md#commands): `expect`, `expect-not`, `expect-match`,
+`expect-no-match`, `dump`,
 `click tab "a.txt"`, `drag text 1:1 to text 2:4` and the others. `advance` and the settling
 after each command are a test's only.
 
@@ -222,6 +227,9 @@ after each command are a test's only.
 | `voice-audio PATH` | A WAV file (8- or 16-bit PCM, 8 to 48 kHz) that voice input hears instead of the microphone, from the next recording on |
 | `wait-voice TEXT` | The same as `wait-for`, on voice input's state as text (`state`, `setup`, `heard`, `text`, `result` lines) |
 | `wait-tests TEXT` | The same, on the last test run's summary (the query `tests`) |
+| `wait-python TEXT` | The same, on what the Python Console's terminal holds (the query `python.console`) |
+| `wait-notebook TEXT` | The same, on the state of the notebook in front: four lines, `kernel:`, `cells:`, `outputs:` and `input:`, each with the value of its `notebook.` query (see [Testing](testing.md)) |
+| `wait-data TEXT` | The same, on the table of a Python value in the dock (the query `data`) |
 | `voice-state PATH` | Writes voice input's state as text to a file |
 | `keycast-state PATH` | Writes the keystrokes overlay's state to a file: on or off, each bubble with its text and opacity, and the font in use (see [Keystrokes overlay](keystrokes.md)) |
 | `dump-syntax PATH` | Writes the active file's language, how many colored spans it has, and the theme's background color |
