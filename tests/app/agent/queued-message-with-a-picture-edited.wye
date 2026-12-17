@@ -1,0 +1,41 @@
+# A queued message with a pasted picture goes back into the field on a click: its text, and the
+# picture as an attachment under its name. Sent again, it is drawn under the message.
+project pictures
+model
+---
+action agent-panel
+text hang
+nosettle
+key enter
+nosettle
+advance 100
+nosettle
+expect agent.state working
+nosettle
+clipboard-image pic.png
+nosettle
+key cmd-v
+nosettle
+text what is this?
+nosettle
+key enter
+nosettle
+expect agent.queued 1
+nosettle
+expect agent.attached
+nosettle
+click agent queued-1
+nosettle
+expect agent.queued 0
+nosettle
+expect agent.draft what is this?
+nosettle
+expect agent.attached pasted-685c795c46cc421d.png
+nosettle
+click agent stop
+expect agent.state idle
+key enter
+expect agent.state idle
+expect-match agent.transcript what is this\?\n\[pasted-685c795c46cc421d\.png\]
+expect-match agent.images pasted-685c795c46cc421d\.png$
+quit

@@ -1,0 +1,32 @@
+# A message written while the agent works waits in the queue. A click on its row puts it back
+# in the field to be changed, and takes it out of the queue.
+project lines
+model
+open a.txt
+---
+action agent-panel
+text hang
+nosettle
+key enter
+nosettle
+advance 100
+nosettle
+expect agent.state working
+nosettle
+text later please
+nosettle
+key enter
+nosettle
+expect agent.queued 1
+nosettle
+expect agent.draft
+nosettle
+click agent queued-1
+nosettle
+expect agent.queued 0
+nosettle
+expect agent.draft later please
+nosettle
+click agent stop
+expect agent.state idle
+quit

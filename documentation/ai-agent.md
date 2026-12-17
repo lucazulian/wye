@@ -127,7 +127,7 @@ can also be queued while the agent is still starting.
 | --- | --- |
 | Queue a message | Send it (Enter) while the agent works |
 | Send a queued message now | Click its arrow, or Cmd+Enter for the first one. The turn under way is stopped, the message is sent, and the others keep their order behind it |
-| Change a queued message | Click it: it goes back into the field. The field must be empty. The context menu's Edit Last Queued Message takes the last one |
+| Change a queued message | Click it: it goes back into the field, its pictures as attachments under their names. The field must be empty. The context menu's Edit Last Queued Message takes the last one |
 | Take one out | Click its cross, or Remove Last Queued Message in the context menu |
 | Throw them all away | Clear Queue in the context menu |
 
@@ -139,8 +139,8 @@ next queued message, or write a new message: it goes behind the queued ones, and
 them is sent. From then on the queue goes on as before.
 
 A queued message that carried a file or a selection has them as text when it is edited: the
-field then shows all of what was to be sent. A queued message with images cannot be edited; take
-it out and write it again.
+field then shows all of what was to be sent. Its images go back as attachments, under the names
+they were sent with (`picture 1`, `picture 2`... when the names cannot be found).
 
 The limits: 32 messages can wait in one thread, the panel lists the first 4 and counts the
 rest, and the queue is kept for the run only, like the conversation.

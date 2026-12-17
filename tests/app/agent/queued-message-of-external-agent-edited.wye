@@ -1,0 +1,30 @@
+# The same for an external agent: its queued message goes back into the field on a click.
+project basic
+settings {"agents": {"Scripted": {"command": ["@BIN@/fake_acp"]}}}
+---
+action agent-panel
+action agent-choose-model
+text Scripted
+key enter
+text wait for me
+nosettle
+key enter
+nosettle
+advance 300
+nosettle
+expect agent.state working
+nosettle
+text later please
+nosettle
+key enter
+nosettle
+expect agent.queued 1
+nosettle
+click agent queued-1
+nosettle
+expect agent.queued 0
+nosettle
+expect agent.draft later please
+nosettle
+click agent stop
+quit

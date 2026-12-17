@@ -3043,8 +3043,32 @@ static void queue_take_out(App *app, int which) {
     app_set_status(app, "taken out of the queue; %u left", waiting_count(a));
 }
 
+static const char *image_path(App *app, Arena *arena, Str src);
+
+// The kinds of picture a message takes: an attachment's mime is one of these, never freed.
+static const char *const k_image_mimes[] = {"image/png", "image/jpeg", "image/gif", "image/webp"};
+
+// The names of a queued message's pictures, from the "[a, b]" line its shown text ends
+// with: those of the names that are pictures, in order. Fewer than `count` when not found.
+static u32 queued_image_names(App *app, Str shown, Arena *arena, Str *names, u32 count) {
+    usize nl = shown.len;
+    while (nl > 0 && shown.ptr[nl - 1] != '\n') nl--;
+    Str last = str_sub(shown, nl, shown.len);
+    if (last.len < 2 || last.ptr[0] != '[' || last.ptr[last.len - 1] != ']') return 0;
+    Str rest = str_sub(last, 1, last.len - 1);
+    u32 n = 0;
+    while (rest.len && n < count) {
+        usize comma = str_find(rest, S(", "));
+        Str name = comma == STR_NPOS ? rest : str_sub(rest, 0, comma);
+        rest = comma == STR_NPOS ? S("") : str_sub(rest, comma + 2, rest.len);
+        if (image_path(app, arena, name)) names[n++] = name;
+    }
+    return n;
+}
+
 // A waiting message goes back into the field, to be changed and sent again.
 // Its text is all of what was to be sent: an attached file is by now part of it.
+// Its pictures become attachments again, under the names they were sent with.
 static void queue_edit(App *app, int which) {
     Agent *a = app->agent;
     u32 index;
@@ -3052,10 +3076,24 @@ static void queue_edit(App *app, int which) {
     const Queued *m = &waiting(a)->items.items[index];
     if (buf_len(a->input_buf) || a->attached.len) {
         app_set_status(app, "send or clear what is in the field first");
-    } else if (m->image_count) {
-        app_set_status(app,
-                       "a message with images cannot be edited: take it out and write it again");
     } else {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str names[MAX_IMAGES];
+        u32 count = MIN(m->image_count, MAX_IMAGES);
+        u32 named = queued_image_names(app, m->shown, scratch.arena, names, count);
+        for (u32 i = 0; i < count; i++) {
+            const char *mime = k_image_mimes[0];
+            for (usize k = 0; k < ARRAY_LEN(k_image_mimes); k++)
+                if (m->images[i].mime && !strcmp(m->images[i].mime, k_image_mimes[k]))
+                    mime = k_image_mimes[k];
+            attached_add(a, named == count ? names[i] : str_fmt(scratch.arena, "picture %u", i + 1),
+                         S(""));
+            Attachment *at = &a->attached.items[a->attached.len - 1];
+            at->image = strndup(m->images[i].data.ptr, m->images[i].data.len);
+            ASSERT(at->image);
+            at->mime = mime;
+        }
+        scratch_end(scratch);
         editor_insert(a->input, m->text);
         queue_remove(waiting(a), index);
         app_show_side(app, SIDE_AGENT);
@@ -6419,6 +6457,18 @@ bool agent_target(App *app, Str name, RectF *out) {
             n = n * 10 + (u32)(name.ptr[i] - '0');
         stamps_in_order(a, order);
         *out = n >= 1 && n <= a->stamps_shown ? a->stamps[order[n - 1]] : (RectF){0};
+        return out->w > 0;
+    }
+    // "queued-N": the text of the N-th waiting message, left of its two buttons.
+    if (str_starts_with(name, S("queued-"))) {
+        u32 n = 0;
+        for (usize i = 7; i < name.len && name.ptr[i] >= '0' && name.ptr[i] <= '9'; i++)
+            n = n * 10 + (u32)(name.ptr[i] - '0');
+        *out = (RectF){0};
+        if (n >= 1 && n <= a->queue_shown) {
+            *out = a->queue_rows[n - 1];
+            out->w = a->queue_now[n - 1].x - out->x;
+        }
         return out->w > 0;
     }
     *out = str_eq(name, S("stop"))     ? a->stop_button
