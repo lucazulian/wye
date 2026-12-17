@@ -18,7 +18,8 @@ make screenshots                    # macOS: the tests tagged screenshot, which 
                                     # pictures of the review (documentation/screenshots/review-*.png)
                                     # of the agent (agent-threads*.png, agent-follow.png) and
                                     # of the Markdown preview (markdown-preview.png) and
-                                    # of a notebook (notebook.png); then
+                                    # of a notebook (notebook.png), of Python (python.png)
+                                    # and of a value as a table (data-table.png); then
                                     # tests/app/readme/*.wye on a copy of Wye's sources, for
                                     # editor.png, search.png and preview.png
 ```

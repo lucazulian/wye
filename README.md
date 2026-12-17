@@ -51,9 +51,16 @@ with the characters Unicode has for them, and flowcharts written in Mermaid, dra
 was printed, a value and a picture. Cells run in a kernel started with the project's
 interpreter.
 
+![A Python file cut into cells, the packages of the project's environment in the dock and the interpreter in the status bar](documentation/screenshots/python.png)
+
+[Python](documentation/python.md) with the project's own interpreter, named in the status
+bar: a file cut into cells by `# %%` lines, each with a ▶ that runs it in a console, and the
+packages of the environment with the versions that can be upgraded.
+
 The pictures of the review are of the stand-in for GitHub that the tests use, those of the
 threads and of the agent followed of the scripted model, that of the notebook of a file whose
-outputs were saved by a real kernel; the first three are of a copy of
+outputs were saved by a real kernel, that of Python of a scripted interpreter; the first three
+are of a copy of
 Wye's own sources (`make screenshots` takes them all again on macOS).
 
 ### Agents in worktrees, under control
@@ -220,7 +227,7 @@ make release         # optimised build without sanitizers -> build/release
 make run FILE=path   # optimised build, open a file or folder -> build/release/wye
 make app             # macOS: build/Wye.app, with its icon, for the Dock or /Applications
 make app-test        # the application tests, tests/app/<area>/*.wye, in parallel (needs a display)
-make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review, the agent and a notebook
+make screenshots     # macOS: every picture at the top taken again: the editor, the search, the previews, the review, the agent, a notebook and Python
 make smoke           # drive the app with scripted input under ASan + UBSan (needs a display)
 make smoke-lsp       # the same for language server features, with a scripted server
 make smoke-menus     # menu bar, context menus, file commands, switching project

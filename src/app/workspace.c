@@ -5489,7 +5489,7 @@ void app_shutdown_workspace(App *app) {
     pane_free(app, app->dock);
     app->dock = NULL;
     pane_free(app, app->root_pane);
-    tests_shutdown(app);      // after the terminals, which may be waited for
+    tests_shutdown(app); // after the terminals, which may be waited for
     python_shutdown(app);
     database_shutdown(app);   // after the grids, which give their portals back
     containers_shutdown(app); // after its tabs, which stopped its engine

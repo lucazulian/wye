@@ -1127,21 +1127,21 @@ struct App {
     Share *share;     // a buffer shared with another Wye on this machine
     OpenDoc *share_od;
     ShareState share_state;
-    struct Debug *debug;           // debug.c
-    struct Device *device;         // device.c
-    struct Tests *tests;           // tests.c
-    struct Python *python;         // python.c
+    struct Debug *debug;             // debug.c
+    struct Device *device;           // device.c
+    struct Tests *tests;             // tests.c
+    struct Python *python;           // python.c
     struct NotebookKernels *kernels; // notebook_kernel.c
     struct DataViews *data_views;    // data_view.c
-    struct LocalHist *lhist;       // local_history.c
-    struct Collab *collab;         // collab.c
-    struct Agent *agent;           // agent.c
-    struct Extensions *ext;        // extensions.c
-    struct Predict *predict;       // predict.c
-    struct Voice *voice;           // voice.c
-    struct Database *db;           // database.c, grid.c, console.c
-    struct Containers *containers; // containers.c, container_detail.c
-    struct Stats *stats;           // stats_view.c
+    struct LocalHist *lhist;         // local_history.c
+    struct Collab *collab;           // collab.c
+    struct Agent *agent;             // agent.c
+    struct Extensions *ext;          // extensions.c
+    struct Predict *predict;         // predict.c
+    struct Voice *voice;             // voice.c
+    struct Database *db;             // database.c, grid.c, console.c
+    struct Containers *containers;   // containers.c, container_detail.c
+    struct Stats *stats;             // stats_view.c
     struct {
         bool on;
         bool reveal;            // the hidden status bar is shown under the pointer

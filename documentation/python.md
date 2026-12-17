@@ -9,6 +9,10 @@ Jupyter notebooks (`.ipynb`), the kernel that runs them and **View as Table**, w
 DataFrame, an array or a list of a kernel or of a program stopped in the debugger, are in
 [Notebooks](notebooks.md). They use the interpreter this page is about.
 
+![A Python file cut into cells, the packages of the environment in the dock and the interpreter in the status bar](screenshots/python.png)
+
+The picture is of the scripted interpreter of the tests.
+
 ## The project's interpreter
 
 The interpreter is looked for in this order. The first place that has one is the answer.

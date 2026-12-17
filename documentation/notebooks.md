@@ -140,6 +140,10 @@ message larger than 128 MB ends the connection.
 A DataFrame, an array or a list opens as a table in the dock, in a tab named `Data: NAME`. It
 is the grid of [data sources](data-sources.md), read-only.
 
+![A DataFrame of a notebook's kernel as a table in the dock, under the notebook](screenshots/data-table.png)
+
+The picture is of the scripted kernel of the tests.
+
 | From | How |
 | --- | --- |
 | A notebook | Run > Notebook > View as Table… (`notebook-view-as-table`), also in a cell's context menu. In edit mode it takes the name at the cursor; otherwise it asks for one. The kernel must be running: run a cell first |
@@ -180,6 +184,7 @@ the trust of the folder; see [Python](python.md#settings).
 | What | With |
 | --- | --- |
 | The notebook's text read and edited | `tests/test_notebook.c`, properties `notebook_prop_*`, `fuzz_notebook` |
+| Two people editing one notebook at once | `notebook_two_peers_*` in `tests/test_notebook.c`: two buffers that exchange their operations |
 | ZMTP framing and the handshake | `tests/test_jupyter.c`, `zmtp_prop_*`, `fuzz_zmtp` |
 | Jupyter messages and their signatures | `tests/test_jupyter.c`, `jupyter_prop_*`, `fuzz_jupyter_msg` |
 | The code that reads a table, and its answer | `tests/test_python_data.c`, `python_data_prop_*`, `fuzz_python_data` |
@@ -194,6 +199,12 @@ Wye asks with `clipboard` when the adapter offers it.
 ## Limits
 
 - Markdown cells and Markdown outputs are shown as colored source, not rendered.
+- A traceback is text: the files and lines its frames name cannot be clicked.
+- Two people can edit one notebook at once as they can any shared file. Changes to different
+  cells, or to different lines of one, are both kept, and so are two cells added at one
+  place; that is checked with two buffers in unit tests, not with two windows. An output
+  written by each at the same moment to a cell that had none leaves text that is not JSON:
+  the tab then says so, and Show Notebook as JSON shows the text to mend.
 - JPEG and SVG pictures are shown only where the platform decodes them (macOS).
 - Output lines are not wrapped. A text output shows its first 200 lines and then how many more
   there are; the file holds all of them.

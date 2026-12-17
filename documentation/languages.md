@@ -87,7 +87,7 @@ status bar shows. "Indent" is the language's own convention; where it is empty, 
 | `stl` | `stl` | | | none |
 | `swift` | `swift` | | 4 spaces | `//`, `/* */` |
 | `terraform` | `tf tfvars` | | 2 spaces | `#`, `/* */` |
-| `toml` | `toml` | `Cargo.lock` | | `#` |
+| `toml` | `toml` | `Cargo.lock uv.lock poetry.lock pdm.lock` | | `#` |
 | `tsv` | `tsv` | | | none |
 | `tsx` | `tsx` | | 2 spaces | `//`, `/* */` |
 | `typescript` | `ts mts cts` | | 2 spaces | `//`, `/* */` |

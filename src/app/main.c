@@ -257,7 +257,7 @@ static bool update_views(App *app, Pane *p, f64 dt, FontMetrics m) {
     if (p->tabs.items[p->active]->kind == TAB_CONTAINERS ||
         p->tabs.items[p->active]->kind == TAB_CONTAINER)
         return containers_update(app, p->tabs.items[p->active]);
-    if (p->tabs.items[p->active]->kind == TAB_STATS) return false; // laid out as it is drawn
+    if (p->tabs.items[p->active]->kind == TAB_STATS) return false;    // laid out as it is drawn
     if (p->tabs.items[p->active]->kind == TAB_NOTEBOOK) return false; // the same
     if (p->tabs.items[p->active]->kind != TAB_TEXT)
         return preview_update(app, p->tabs.items[p->active], dt, p->content);
@@ -827,18 +827,18 @@ typedef struct Script {
     u32 line;  // of the command being run
     bool test; // --test: controlled clock, settles after each command
     u64 wait_until_ns;
-    u64 expect_until_ns; // real time, for wait-for
-    char expect[128];    // text waited for, until expect_until_ns
-    char wait_file[512]; // a file waited for, until expect_until_ns
-    bool expect_debug;   // in the debugger's state rather than in the active file
-    bool expect_db;      // in the data sources' state
-    bool expect_docker;  // in the Containers tab's state
-    bool expect_voice;   // in voice input's state
-    bool expect_tests;   // in the summary of the last test run
-    bool expect_python;  // in the Python console
+    u64 expect_until_ns;  // real time, for wait-for
+    char expect[128];     // text waited for, until expect_until_ns
+    char wait_file[512];  // a file waited for, until expect_until_ns
+    bool expect_debug;    // in the debugger's state rather than in the active file
+    bool expect_db;       // in the data sources' state
+    bool expect_docker;   // in the Containers tab's state
+    bool expect_voice;    // in voice input's state
+    bool expect_tests;    // in the summary of the last test run
+    bool expect_python;   // in the Python console
     bool expect_notebook; // in the notebook's state: kernel, cells, outputs, input
     bool expect_data;     // in the table of a Python value, in the dock
-    char shot[512];      // screenshot to take after the next frame
+    char shot[512];       // screenshot to take after the next frame
     bool active;
     bool settling, no_settle;
     u32 settle_frames;

@@ -1,0 +1,18 @@
+# The picture of Python in the README and in documentation/python.md: `make screenshots`. A
+# file cut into cells, each marker with its line and its ▶, the packages of the project's
+# environment in the dock and the interpreter in the status bar. The interpreter is the
+# fixture's scripted one.
+project python
+git
+tags screenshot
+window 1440 900
+open cells.py
+---
+key down
+key enter
+expect python.interpreter .venv 3.12.4
+action python-show-packages
+expect python.packages numpy 2.1.0; requests 2.31.0 -> 2.32.3; sums 0.1.0
+click text 6:1
+shot build/screenshots/python.bmp
+quit

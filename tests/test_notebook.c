@@ -3,6 +3,7 @@
 
 #include "base/json.h"
 #include "platform/os.h"
+#include "text/buffer.h"
 #include "text/notebook.h"
 
 #include <string.h>
@@ -2078,5 +2079,111 @@ TEST(notebook_terminal_colors_at_their_edges) {
     CHECK(!nb_ansi_next(text, &at, &state, &run, &color, &bold));
     CHECK_EQ(at, text.len);
     exact_free();
+    arena_free(a);
+}
+
+// One peer's change to a notebook, made as the edits of its own buffer.
+static void peer_edits(Buffer *buf, const NbEdits *edits) {
+    for (usize i = 0; i < edits->len; i++)
+        buf_edit(buf, edits->items[i].start, edits->items[i].end, edits->items[i].text);
+}
+
+static void peer_receives(Buffer *to, const Buffer *from, usize first, usize end) {
+    for (usize i = first; i < end; i++) CHECK_EQ(buf_apply(to, buf_op(from, i)), APPLY_OK);
+}
+
+// Two people change a notebook at the same moment, each in a buffer of their own: one types
+// in a cell while the other types in another, adds an output and a cell. Both end with the
+// same file, it is still a notebook, and nobody's change is lost.
+TEST(notebook_two_peers_edit_at_once) {
+    Arena *a = arena_new(0);
+    Str text = sample(a);
+    Notebook nb = parsed(a, text);
+    Buffer *one = buf_new(1, text);
+    Buffer *two = buf_new(2, text);
+
+    NbEdits first = {0}, second = {0};
+    CHECK(notebook_set_source(a, text, &nb, 1, S("print(\"hello, peer\")\n1 + 2"), &first));
+    peer_edits(one, &first);
+
+    // The edits of one change go from the end of the text backwards, and so do these three
+    // changes: the place of one is not moved by the one made before it.
+    CHECK(notebook_insert_cell(a, text, &nb, nb.count, NB_MARKDOWN, 7, &second));
+    CHECK(notebook_append_stream(a, text, &nb, 4, false, S("from two\n"), &second));
+    CHECK(notebook_set_source(a, text, &nb, 2, S("1 / 1"), &second));
+    peer_edits(two, &second);
+
+    usize ones = buf_op_count(one), twos = buf_op_count(two);
+    peer_receives(two, one, 0, ones);
+    peer_receives(one, two, 0, twos);
+    buf_check(one);
+    buf_check(two);
+
+    Str got = rope_to_str(buf_text(one), a);
+    CHECK_STR(got, rope_to_str(buf_text(two), a));
+    Notebook both;
+    Str error = S("");
+    CHECK(notebook_parse(a, got, &both, &error));
+    CHECK_EQ(both.count, nb.count + 1);
+    if (both.count == nb.count + 1) {
+        CHECK_STR(both.cells[1].source, S("print(\"hello, peer\")\n1 + 2"));
+        CHECK_STR(both.cells[2].source, S("1 / 1"));
+        CHECK_EQ(both.cells[4].output_count, nb.cells[4].output_count + 1);
+        CHECK_EQ(both.cells[5].kind, NB_MARKDOWN);
+        // What neither touched is as it was.
+        CHECK_STR(both.cells[0].source, nb.cells[0].source);
+        CHECK_EQ(both.cells[1].output_count, nb.cells[1].output_count);
+    }
+
+    // Two lines of one cell, one each.
+    Str base = got;
+    Notebook nb2 = parsed(a, base);
+    NbEdits top = {0}, bottom = {0};
+    CHECK(notebook_set_source(a, base, &nb2, 1, S("print(\"hello, you\")\n1 + 2"), &top));
+    CHECK(notebook_set_source(a, base, &nb2, 1, S("print(\"hello, peer\")\n1 + 3"), &bottom));
+    peer_edits(one, &top);
+    peer_edits(two, &bottom);
+    usize ones2 = buf_op_count(one), twos2 = buf_op_count(two);
+    peer_receives(two, one, ones + twos, ones2);
+    peer_receives(one, two, ones + twos, twos2);
+    got = rope_to_str(buf_text(one), a);
+    CHECK_STR(got, rope_to_str(buf_text(two), a));
+    CHECK(notebook_parse(a, got, &both, &error));
+    if (both.count > 1) CHECK_STR(both.cells[1].source, S("print(\"hello, you\")\n1 + 3"));
+
+    array_free(&first);
+    array_free(&second);
+    array_free(&top);
+    array_free(&bottom);
+    buf_free(one);
+    buf_free(two);
+    arena_free(a);
+}
+
+// Each adds a cell at the end at the same moment: both cells are there afterwards.
+TEST(notebook_two_peers_add_a_cell_at_one_place) {
+    Arena *a = arena_new(0);
+    Str text = sample(a);
+    Notebook nb = parsed(a, text);
+    Buffer *one = buf_new(1, text);
+    Buffer *two = buf_new(2, text);
+    NbEdits x = {0}, y = {0};
+    CHECK(notebook_insert_cell(a, text, &nb, nb.count, NB_CODE, 1, &x));
+    CHECK(notebook_insert_cell(a, text, &nb, nb.count, NB_MARKDOWN, 2, &y));
+    peer_edits(one, &x);
+    peer_edits(two, &y);
+    usize ones = buf_op_count(one), twos = buf_op_count(two);
+    peer_receives(two, one, 0, ones);
+    peer_receives(one, two, 0, twos);
+    Str got = rope_to_str(buf_text(one), a);
+    CHECK_STR(got, rope_to_str(buf_text(two), a));
+    Notebook both;
+    Str error = S("");
+    CHECK(notebook_parse(a, got, &both, &error));
+    CHECK_EQ(both.count, nb.count + 2);
+    array_free(&x);
+    array_free(&y);
+    buf_free(one);
+    buf_free(two);
     arena_free(a);
 }
