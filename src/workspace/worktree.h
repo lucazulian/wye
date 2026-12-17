@@ -27,6 +27,8 @@ bool worktree_branch_valid(Str name);
 // commit when none is). False when `dir` is not in a git repository.
 bool worktree_repo_of(Arena *arena, const char *dir, Str *top, Str *branch, Str *error);
 
+#define WORKTREE_HEAD_MAX 4096 // bytes of a HEAD file that is read
+
 // What a worktree's HEAD file says is checked out: "ref: refs/heads/NAME" gives NAME, a commit
 // (40 or 64 hex digits) its first 7 digits. False for anything else, *branch left alone.
 bool worktree_head_branch(Str head, Str *branch);

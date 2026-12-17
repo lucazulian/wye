@@ -208,7 +208,8 @@ static bool linked_git_dirs(Arena *arena, const char *dir, char *gitdir, char *c
                             S(""), gitdir, common);
     if (ok) {
         Str g = str_from_cstr(gitdir), under = str_fmt(scratch.arena, "%s/worktrees/", common);
-        ok = str_starts_with(g, under) && g.len > under.len &&
+        // realpath never ends a folder with "/", so g is never `under` itself.
+        ok = str_starts_with(g, under) && g.len > under.len && // mutate: ignore
              str_find_char(str_sub(g, under.len, g.len), '/') == STR_NPOS;
     }
     scratch_end(scratch);
@@ -254,10 +255,10 @@ bool worktree_head_branch(Str head, Str *branch) {
 bool worktree_common_dir(Arena *arena, const char *top, Str *common) {
     char gitdir[PATH_MAX], shared[PATH_MAX];
     char *dot_git = str_cstr(arena, str_fmt(arena, "%s/.git", top));
-    FileInfo info = os_file_info(dot_git);
-    if (info.is_dir) {
-        if (!realpath(dot_git, shared)) return false;
-    } else if (!info.exists || !linked_git_dirs(arena, top, gitdir, shared)) {
+    if (os_file_info(dot_git).is_dir) {
+        // A folder that is there and that realpath cannot resolve is a race with its removal.
+        if (!realpath(dot_git, shared)) return false; // mutate: ignore
+    } else if (!linked_git_dirs(arena, top, gitdir, shared)) {
         return false;
     }
     *common = str_dup(arena, str_from_cstr(shared));
@@ -266,42 +267,43 @@ bool worktree_common_dir(Arena *arena, const char *top, Str *common) {
 
 bool worktree_containing(Arena *arena, const char *path, const char *common, Str *top,
                          Str *branch) {
-    if (!path || path[0] != '/' || !common || !common[0]) return false;
+    usize len = strlen(path);
+    if (path[0] != '/' || len >= PATH_MAX) return false;
+    if (!common[0]) return false; // mutate: ignore: no worktree's common folder is "" anyway
+    char dir[PATH_MAX];
+    memcpy(dir, path, len + 1);
     ArenaMark scratch = scratch_begin(arena);
-    Str dir = str_from_cstr(path);
-    while (dir.len > 1 && dir.ptr[dir.len - 1] == '/') dir.len--;
     bool found = false;
-    // Up from the path itself, to the root: the nearest .git decides.
-    for (u32 depth = 0; depth < 256; depth++) {
-        char *here = str_cstr(scratch.arena, dir);
+    // Up from the path itself to the root, a folder at a time: the nearest .git decides.
+    for (;;) {
         FileInfo info =
-            os_file_info(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", here)));
+            os_file_info(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/.git", dir)));
         if (info.exists) {
             char gitdir[PATH_MAX], shared[PATH_MAX], real[PATH_MAX];
             Str head, name;
-            found = !info.is_dir && linked_git_dirs(scratch.arena, here, gitdir, shared) &&
+            found = !info.is_dir && linked_git_dirs(scratch.arena, dir, gitdir, shared) &&
                     !strcmp(shared, common) &&
                     os_read_file(scratch.arena,
                                  str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/HEAD", gitdir)),
                                  &head) &&
-                    head.len <= 4096 && worktree_head_branch(head, &name) &&
-                    realpath(here, real) != NULL;
+                    head.len <= WORKTREE_HEAD_MAX && worktree_head_branch(head, &name) &&
+                    realpath(dir, real) != NULL;
             if (found) {
                 *top = str_dup(arena, str_from_cstr(real));
                 *branch = str_dup(arena, name);
             }
             break;
         }
-        usize slash = dir.len;
-        while (slash > 0 && dir.ptr[slash - 1] != '/') slash--;
-        if (slash <= 1) {
-            if (dir.len <= 1) break;
-            dir = S("/");
+        char *slash = strrchr(dir, '/');
+        if (slash != dir) {
+            *slash = 0;
+        } else if (dir[1]) {
+            dir[1] = 0; // the root, last
         } else {
-            dir.len = slash - 1;
+            break;
         }
     }
-    scratch_end(scratch);
+    scratch_end(scratch); // mutate: ignore: only the scratch arena would grow
     return found;
 }
 
