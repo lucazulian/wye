@@ -146,6 +146,10 @@ struct Renderer {
     id<MTLCommandBuffer> last; // the latest submitted
     Color clear;
     Color shown_background; // the layer's background color, set from the clear color
+    // Screen recording's capture: a buffer both sides share, and the copy into it.
+    id<MTLBuffer> capture;
+    id<MTLCommandBuffer> capture_commands;
+    int capture_w, capture_h;
 };
 
 static id<MTLRenderPipelineState> pipeline_new(Renderer *r, id<MTLLibrary> library, NSString *vs,
@@ -575,6 +579,52 @@ void gfx_atlas_forget(const u8 *rgba) {
             g_shared.atlas_pixels[i] = NULL;
             g_shared.atlas[i] = nil;
         }
+}
+
+void gfx_capture(Renderer *r, int x, int y, int w, int h) {
+    r->capture_commands = nil;
+    if (!r->target || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > (int)r->target.width ||
+        y + h > (int)r->target.height)
+        return;
+    @autoreleasepool {
+        NSUInteger row = (NSUInteger)w * 4, size = row * (NSUInteger)h;
+        if (!r->capture || r->capture.length < size) {
+            r->capture = [r->device newBufferWithLength:size options:MTLResourceStorageModeShared];
+            if (!r->capture) return;
+        }
+        // After the frame's own commands, which run first: no wait here.
+        id<MTLCommandBuffer> commands = [r->queue commandBuffer];
+        id<MTLBlitCommandEncoder> blit = [commands blitCommandEncoder];
+        [blit copyFromTexture:r->target
+                         sourceSlice:0
+                         sourceLevel:0
+                        sourceOrigin:MTLOriginMake((NSUInteger)x, (NSUInteger)y, 0)
+                          sourceSize:MTLSizeMake((NSUInteger)w, (NSUInteger)h, 1)
+                            toBuffer:r->capture
+                   destinationOffset:0
+              destinationBytesPerRow:row
+            destinationBytesPerImage:size];
+        [blit endEncoding];
+        [commands commit];
+        r->capture_commands = commands;
+        r->capture_w = w;
+        r->capture_h = h;
+    }
+}
+
+bool gfx_capture_read(Renderer *r, u8 *out, usize cap, int *w, int *h) {
+    if (!r->capture_commands) return false;
+    usize size = (usize)r->capture_w * (usize)r->capture_h * 4;
+    bool ok = size <= cap;
+    if (ok) {
+        [r->capture_commands waitUntilCompleted]; // done long ago, one frame later
+        ok = r->capture_commands.status == MTLCommandBufferStatusCompleted;
+        if (ok) memcpy(out, r->capture.contents, size); // the frame is BGRA already
+        *w = r->capture_w;
+        *h = r->capture_h;
+    }
+    r->capture_commands = nil;
+    return ok;
 }
 
 void gfx_read_pixels(Renderer *r, u8 *out) {

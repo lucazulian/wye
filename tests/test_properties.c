@@ -2,6 +2,8 @@
 // with its area, so `wye_tests rope_` runs the rope's examples and properties together, and
 // `wye_tests _prop_` runs every property.
 #include "prop.h"
+#include "record/mkv.h"
+#include "record/record.h"
 
 #include "base/array.h"
 #include "base/base64.h"
@@ -7107,4 +7109,182 @@ PROP(windows_prop_path_goes_to_one_project, 300) {
     PROP_CHECK_EQ(same.window, r.window);
     PROP_CHECK_STR(same.root, r.root);
     winset_free(ws);
+}
+
+// --- screen recording (record/record.h, record/mkv.h) ----------------------------------------
+
+// Frames: times only grow, one a slot except the first after a pause, none while paused, and the
+// media time is the wall time without the pauses (a model that adds them up itself).
+PROP(record_prop_clock_frames_and_pauses, 300) {
+    RecordClock c;
+    u32 fps = prop_range_u32(p, 1, 80);
+    u64 now = prop_u64(p, 1000000000ull);
+    record_clock_start(&c, now, fps);
+    u64 start = now, paused_total = 0, pause_from = 0, last_pts = 0, written = 0;
+    bool paused = false, after_resume = false;
+    u32 steps = 0;
+    while (prop_more(p, &steps, 30, 200)) {
+        now += prop_u64(p, 80000000ull); // up to 80 ms later
+        if (prop_chance(p, 10)) {
+            RecordState st = record_clock_pause(&c, now);
+            if (paused)
+                paused_total += now - pause_from, after_resume = true;
+            else
+                pause_from = now;
+            paused = !paused;
+            PROP_CHECK_EQ(st, paused ? RECORD_PAUSED : RECORD_RECORDING);
+            continue;
+        }
+        u64 model = (paused ? pause_from : now) - start - paused_total;
+        PROP_CHECK_EQ(record_clock_media_ns(&c, now), model);
+        u64 pts;
+        bool took = record_clock_frame(&c, now, &pts);
+        if (paused) {
+            PROP_CHECK(!took);
+            continue;
+        }
+        if (!took) {
+            PROP_CHECK(written > 0 && !after_resume);
+            PROP_CHECK(c.owed);
+            continue;
+        }
+        if (written) {
+            PROP_CHECK(pts > last_pts);
+            if (!after_resume)
+                PROP_CHECK(pts / record_clock_period_ns(&c) >
+                           last_pts / record_clock_period_ns(&c));
+        } else {
+            PROP_CHECK_EQ(pts, 0);
+        }
+        after_resume = false;
+        last_pts = pts;
+        written++;
+    }
+    PROP_CHECK_EQ(c.frames, written);
+    u64 end = record_clock_stop(&c, now + 5);
+    PROP_CHECK(end >= last_pts);
+    PROP_CHECK_EQ(c.state, RECORD_FINISHING);
+}
+
+// Audio: the runs follow each other without overlap, and after each the samples are never more
+// than the slack behind the media time.
+PROP(record_prop_clock_audio_in_step, 300) {
+    RecordClock c;
+    record_clock_start(&c, 0, 30);
+    u64 now = 0, expect_at = 0;
+    u32 steps = 0;
+    u64 slack = (u64)RECORD_AUDIO_SLACK_MS * RECORD_AUDIO_RATE / 1000;
+    while (prop_more(p, &steps, 20, 100)) {
+        now += prop_u64(p, 2000000000ull); // up to 2 s later
+        usize n = prop_u32(p, 40000);
+        u64 silence;
+        u64 at = record_clock_audio(&c, now, n, &silence);
+        PROP_CHECK_EQ(at, expect_at + silence);
+        expect_at = at + n;
+        PROP_CHECK_EQ(c.samples, expect_at);
+        u64 due = record_clock_media_ns(&c, now) * RECORD_AUDIO_RATE / 1000000000ull;
+        PROP_CHECK(c.samples + slack >= due);
+    }
+}
+
+PROP(record_prop_crop_inside_and_even, 500) {
+    RecordRect want = {(i32)prop_i64(p, -300, 3000), (i32)prop_i64(p, -300, 3000),
+                       (i32)prop_i64(p, -10, 4000), (i32)prop_i64(p, -10, 4000)};
+    i32 fw = (i32)prop_u32(p, 4000), fh = (i32)prop_u32(p, 4000);
+    RecordRect r = record_crop(want, fw, fh);
+    if (r.w == 0 || r.h == 0) {
+        PROP_CHECK(r.w == 0 && r.h == 0);
+        return;
+    }
+    PROP_CHECK(r.w >= 2 && r.h >= 2 && r.w % 2 == 0 && r.h % 2 == 0);
+    PROP_CHECK(r.x >= 0 && r.y >= 0 && r.x + r.w <= fw && r.y + r.h <= fh);
+    PROP_CHECK(r.x >= want.x && r.y >= want.y);
+    PROP_CHECK(r.x + r.w <= want.x + want.w && r.y + r.h <= want.y + want.h);
+}
+
+PROP(record_prop_video_size_fits, 500) {
+    i32 w = (i32)prop_u32(p, 9000), h = (i32)prop_u32(p, 9000), vw, vh;
+    record_video_size(w, h, &vw, &vh);
+    PROP_CHECK(vw >= 2 && vh >= 2 && vw % 2 == 0 && vh % 2 == 0);
+    PROP_CHECK(vw <= RECORD_MAX_W && vh <= RECORD_MAX_H);
+    PROP_CHECK(vw <= MAX(w, 2) && vh <= MAX(h, 2));
+    if (w <= RECORD_MAX_W && h <= RECORD_MAX_H && w >= 2 && h >= 2) {
+        PROP_CHECK_EQ(vw, w & ~1);
+        PROP_CHECK_EQ(vh, h & ~1);
+    }
+}
+
+PROP(record_prop_fit_inside_and_keeps_shape, 500) {
+    i32 sw = (i32)prop_range_u32(p, 1, 5000), sh = (i32)prop_range_u32(p, 1, 5000);
+    i32 dw = (i32)prop_range_u32(p, 1, 5000), dh = (i32)prop_range_u32(p, 1, 5000);
+    RecordRect r = record_fit(sw, sh, dw, dh);
+    PROP_CHECK(r.w >= 1 && r.h >= 1 && r.x >= 0 && r.y >= 0);
+    PROP_CHECK(r.x + r.w <= dw && r.y + r.h <= dh);
+    PROP_CHECK(r.w == dw || r.h == dh); // as large as fits
+    // Centred, to a pixel.
+    PROP_CHECK(dw - r.w - 2 * r.x <= 1 && dh - r.h - 2 * r.y <= 1);
+    // The shape kept, within the rounding of a side.
+    f64 err = fabs((f64)r.w * sh - (f64)r.h * sw);
+    PROP_CHECK(err <= (f64)MAX(sw, sh));
+}
+
+// A picture blitted into another: the same pixels when the sizes are the same, and only the
+// fill outside the place record_fit gives it.
+PROP(record_prop_blit_bars_are_fill, 200) {
+    i32 sw = (i32)prop_range_u32(p, 1, 24), sh = (i32)prop_range_u32(p, 1, 24);
+    bool same = prop_chance(p, 30);
+    i32 dw = same ? sw : (i32)prop_range_u32(p, 1, 24);
+    i32 dh = same ? sh : (i32)prop_range_u32(p, 1, 24);
+    usize stride = (usize)sw * 4 + prop_u32(p, 3) * 4;
+    u8 *src = malloc(stride * (usize)sh), *dst = malloc((usize)dw * (usize)dh * 4);
+    for (usize i = 0; i < stride * (usize)sh; i++) src[i] = (u8)prop_u32(p, 255);
+    const u8 fill[4] = {7, 8, 9, 255};
+    record_blit(src, sw, sh, stride, dst, dw, dh, fill);
+    RecordRect r = record_fit(sw, sh, dw, dh);
+    for (i32 y = 0; y < dh; y++) {
+        for (i32 x = 0; x < dw; x++) {
+            const u8 *px = dst + ((usize)y * (usize)dw + (usize)x) * 4;
+            bool inside = x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h;
+            if (same)
+                PROP_CHECK(!memcmp(px, src + (usize)y * stride + (usize)x * 4, 4));
+            else if (!inside)
+                PROP_CHECK(!memcmp(px, fill, 4));
+        }
+    }
+    free(src);
+    free(dst);
+}
+
+PROP(record_prop_elapsed_text_reads_back, 300) {
+    u64 ns = prop_u64(p, 400000ull * 1000000000ull);
+    char t[32];
+    record_elapsed_text(ns, t, sizeof t);
+    u64 parts[3] = {0}, n = 0, v = 0;
+    for (const char *c = t;; c++) {
+        if (*c >= '0' && *c <= '9') {
+            v = v * 10 + (u64)(*c - '0');
+            continue;
+        }
+        PROP_CHECK(n < 3);
+        if (n < 3) parts[n++] = v;
+        v = 0;
+        if (!*c) break;
+        PROP_CHECK(*c == ':');
+    }
+    u64 secs = n == 3 ? parts[0] * 3600 + parts[1] * 60 + parts[2] : parts[0] * 60 + parts[1];
+    PROP_CHECK_EQ(secs, ns / 1000000000ull);
+    PROP_CHECK(n == 3 ? parts[1] < 60 && parts[2] < 60 : parts[1] < 60 && parts[0] < 60);
+}
+
+PROP(mkv_prop_sizes_round_trip, 500) {
+    u64 v = prop_chance(p, 50) ? prop_u64(p, 1000) : prop_u64(p, ((u64)1 << 56) - 2);
+    u8 b[8];
+    usize n = mkv_write_size(b, v), len;
+    u64 back;
+    PROP_CHECK(n >= 1 && n <= 8);
+    PROP_CHECK(mkv_read_size(b, n, &back, &len));
+    PROP_CHECK_EQ(back, v);
+    PROP_CHECK_EQ(len, n);
+    // The shortest that holds it: one byte less would not.
+    if (n > 1) PROP_CHECK(v >= ((u64)1 << (7 * (n - 1))) - 1);
 }

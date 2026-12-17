@@ -278,6 +278,10 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Change Language… | `choose-language` |  |
 | Zen Mode | `toggle-zen-mode` | `ctrl-cmd-z` |
 | Enter Full Screen | (system) | `ctrl-cmd-f` |
+| Record Window | `record-window` |  |
+| Record Tab | `record-tab` |  |
+| Pause Recording | `record-pause` |  |
+| Stop Recording | `record-stop` |  |
 
 ### Go
 
@@ -609,7 +613,7 @@ commands are about what was clicked.
 | An SVG picture | Edit SVG; Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
 | A circuit board | Edit Text; Zoom In, Zoom Out, Actual Size, Fit to View; Other Side, Whole Board; Copper, Inner Layers, Solder Mask, Silkscreen, Paste, Outline, Holes, Drawings; Copy Path, Reveal in Finder, Reveal in File Tree |
 | An image | Zoom In, Zoom Out, Actual Size, Fit to View; Copy Path, Reveal in Finder, Open in Terminal, Reveal in File Tree |
-| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down |
+| A tab | Close, Close Others, Close to the Right, Close All; Copy Path, Copy Relative Path; Reveal in Finder, Open in Terminal, Reveal in File Tree, Show Local History…; Compare with Saved, Compare with Clipboard, Compare with…, Select for Compare, Compare with Selected; Pin or Unpin Tab, Move Tab Left, Move Tab Right, Move Tab to Next Pane, Move Tab to New Window; Split Right, Split Down; Record Tab |
 | The file tree | New File…, New Folder…; Find in Folder…, Folder Statistics, Reveal in Finder, Open in Terminal, Add to Agent Thread; Copy Path, Copy Relative Path; Restore File, Add to .gitignore, View History, Show Local History…, Restore Deleted File…; Select for Compare, Compare with Selected, Compare Selected Files; Add Folder to Project…, Remove Folder from Project; Cut, Copy, Paste, Duplicate; Rename…, Move to Trash |
 | The Debugger, Collab, Agent, Database or Extensions panel | A menu of that panel; see [Debugger](debugger.md), [Collaboration](collaboration.md), [AI agent](ai-agent.md), [Data sources](data-sources.md), [Extensions](extensions.md) |
 | The Outline panel | No menu |
@@ -1139,6 +1143,12 @@ is where the action is in the menu bar, when it is there.
 | `rebase-reword` | `r` (in the rebase list) |  | Keeps the commit and asks for a new message |
 | `rebase-squash` | `s` (in the rebase list) |  | Melds the commit into the one above, with both messages |
 | `rebase-start` | `cmd-enter` (in the rebase list) | Git > Start Rebase | Rebases as the list says |
+| `record-menu` |  | Status bar record button | The menu of the record button: Record Window, Record Tab, Reveal Last Recording |
+| `record-pause` |  | View > Pause Recording; the status bar's pause button | Pauses the screen recording, or goes on with it. See [Screen recording](recording.md) |
+| `record-reveal` |  | Status bar record button > Reveal Last Recording | Shows the last video written in the file manager |
+| `record-stop` |  | View > Stop Recording; the status bar's stop button or red mark | Stops the screen recording and writes the file |
+| `record-tab` |  | View > Record Tab; a tab's context menu | Starts recording the pane of the active tab |
+| `record-window` |  | View > Record Window | Starts recording the whole window |
 | `redo` | `cmd-shift-z` | Edit > Redo | Redoes |
 | `reload-extensions` |  | Wye > Extensions > Reload Extensions | Reloads the installed extensions |
 | `remove-extension` | `cmd-backspace` |  | Removes the selected extension |

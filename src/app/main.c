@@ -15,6 +15,7 @@
 //     --bench-type       with --bench: type in the middle of the file instead of scrolling
 //     --bench-lsp        with --bench: keep language servers running
 //     --bench-windows N  with --bench: open N more windows first, print what each cost
+//     --bench-record     with --bench: record the window while it runs (record.* settings)
 //     --bench-containers with --bench: the Containers tab on a generated scene of 200
 //                        containers, between the overview and zoom 1
 //     --screenshot PATH  draw a frame, save it as a BMP, exit
@@ -915,13 +916,16 @@ static void handle_event(App *app, const Event *ev) {
 //   keycast-state PATH     write the keystrokes overlay's bubbles and font to a file
 //   wait-docker TEXT       wait until the Containers tab's state, as text, contains TEXT
 //   docker-state PATH      write that text to a file
-//   voice-audio PATH       a WAV file that voice input hears instead of the microphone
+//   voice-audio PATH       a WAV file that stands for the microphone (voice input, recordings);
+//                          a relative path is in the project
 //   clipboard-image PATH   the bytes of a picture of the project put on the (private)
 //                          clipboard, as if it had been copied
 //   wait-voice TEXT        wait until voice input's state, as text, contains TEXT
 //   wait-tests TEXT        wait until the last test run's summary (the query "tests")
 //                          contains TEXT
 //   voice-state PATH       write that text to a file
+//   wait-record TEXT       wait until screen recording's state, as text, contains TEXT
+//   record-state PATH      write that text to a file: its state, and the last file written
 //   shot PATH              save a screenshot (BMP) of the next frame
 //   dump-syntax PATH       write the active file's language, how many colored
 //                          spans its text has, and the theme's background
@@ -952,6 +956,7 @@ typedef struct Script {
     bool expect_db;       // in the data sources' state
     bool expect_docker;   // in the Containers tab's state
     bool expect_voice;    // in voice input's state
+    bool expect_record;   // in the state of screen recording
     bool expect_tests;    // in the summary of the last test run
     bool expect_python;   // in the Python console
     bool expect_notebook; // in the notebook's state: kernel, cells, outputs, input
@@ -1071,6 +1076,7 @@ static const char *app_pending(App *app, bool animating) {
     if (agent_context_busy(app)) return "a page being fetched for the agent";
     if (git_writing_message(app)) return "a commit message being written";
     if (hosting_busy(app)) return "the hosting service being asked";
+    if (record_finishing(app)) return "a recording being written";
     return NULL;
 }
 
@@ -1119,6 +1125,7 @@ static bool script_waits(App *app, Script *s, bool animating) {
         if (s->expect_db) text = database_state_text(app, scratch.arena);
         if (s->expect_docker) text = containers_state_text(app, scratch.arena);
         if (s->expect_voice) text = voice_state_text(app, scratch.arena);
+        if (s->expect_record) text = record_script_text(app, scratch.arena);
         if (s->expect_tests) text = tests_summary(app, scratch.arena);
         if (s->expect_python) text = python_console_text(app, scratch.arena);
         if (s->expect_notebook) text = notebook_state(app, S("all"), scratch.arena);
@@ -1728,12 +1735,13 @@ static bool script_step(App *app, Script *s) {
                    !strcmp(cmd, "wait-db") || !strcmp(cmd, "wait-docker") ||
                    !strcmp(cmd, "wait-voice") || !strcmp(cmd, "wait-tests") ||
                    !strcmp(cmd, "wait-python") || !strcmp(cmd, "wait-notebook") ||
-                   !strcmp(cmd, "wait-data")) {
+                   !strcmp(cmd, "wait-data") || !strcmp(cmd, "wait-record")) {
             snprintf(s->expect, sizeof s->expect, "%s", arg);
             s->expect_debug = !strcmp(cmd, "wait-debug");
             s->expect_db = !strcmp(cmd, "wait-db");
             s->expect_docker = !strcmp(cmd, "wait-docker");
             s->expect_voice = !strcmp(cmd, "wait-voice");
+            s->expect_record = !strcmp(cmd, "wait-record");
             s->expect_tests = !strcmp(cmd, "wait-tests");
             s->expect_python = !strcmp(cmd, "wait-python");
             s->expect_notebook = !strcmp(cmd, "wait-notebook");
@@ -1761,7 +1769,17 @@ static bool script_step(App *app, Script *s) {
             os_write_file(arg, keycast_state_text(app, scratch.arena));
             scratch_end(scratch);
         } else if (!strcmp(cmd, "voice-audio")) {
-            voice_set_script_audio(app, arg);
+            // The microphone's, for voice input and recordings; a relative path is the project's.
+            ArenaMark scratch = scratch_begin(NULL);
+            voice_set_script_audio(
+                app, arg[0] == '/' ? arg
+                                   : str_cstr(scratch.arena,
+                                              str_fmt(scratch.arena, "%s/%s", app->root, arg)));
+            scratch_end(scratch);
+        } else if (!strcmp(cmd, "record-state")) {
+            ArenaMark scratch = scratch_begin(NULL);
+            os_write_file(arg, record_script_text(app, scratch.arena));
+            scratch_end(scratch);
         } else if (!strcmp(cmd, "voice-state")) {
             ArenaMark scratch = scratch_begin(NULL);
             os_write_file(arg, voice_state_text(app, scratch.arena));
@@ -2007,6 +2025,8 @@ static bool parse_args(int argc, char **argv, Options *opt) {
             opt->bench_type = true;
         else if (!strcmp(a, "--bench-containers"))
             opt->bench_containers = true;
+        else if (!strcmp(a, "--bench-record"))
+            opt->bench_record = true;
         else if (!strcmp(a, "--bench-windows") && has_value) {
             int count = atoi(argv[++i]);
             opt->bench_windows = (u32)CLAMP(count, 0, 32);
@@ -2061,6 +2081,7 @@ static bool layout_and_draw(App *app, f64 dt) {
     animating |= tree_update(app, dt);
     u64 draw_from = os_thread_cpu_ns();
     draw_frame(app);
+    record_frame(app); // a recording of this window takes the frame before it is shown
     app->usage.draw_cpu_ns += os_thread_cpu_ns() - draw_from;
     app->laid_out = w;
     return animating;
@@ -2172,6 +2193,8 @@ void app_close_window(App *app, AppWindow *w) {
     ASSERT(app->windows.len > 1);
     AppWindow *was = app->win;
     app->win = w;
+    record_window_closing(app, w); // a recording of it stops, and is written
+    mic_window_closing(app, w->window);
     zen_leave(app);
     menus_close(app);
     assist_close(app);
@@ -2239,6 +2262,7 @@ App *wye_open_app(Wye *wye, const char *path, bool empty, int width, int height)
         o->bench_seconds = 0;
         o->start_line = 0;
         o->demo_peer = o->continuous = o->bench_type = o->bench_lsp = o->bench_containers = false;
+        o->bench_record = false;
     }
     app->pool = wye->pool;
     app->now_ns = wye->front ? wye->front->now_ns : os_now_ns();
@@ -2556,6 +2580,7 @@ static int idle_wait_ms(Wye *wye) {
         u32 idle_ms = app_scrollbar_wait_ms(app, app->peer.buf ? 100 : 265);
         idle_ms = autosave_wait_ms(app, idle_ms);
         idle_ms = predict_wait_ms(app, idle_ms);
+        idle_ms = record_wait_ms(app, idle_ms);
         idle_ms = voice_wait_ms(app, idle_ms);
         idle_ms = agent_wait_ms(app, idle_ms);
         idle_ms = control_wait_ms(app, idle_ms);
@@ -2867,6 +2892,7 @@ int main(int argc, char **argv) {
             } else if (benched && tab && opt->bench_type) {
                 if (bench_start == 0) {
                     bench_start = frame_start;
+                    if (opt->bench_record) act_record(app, RECORD_WINDOW, 0);
                     const Rope *rope = buf_text(tab->od->doc->buf);
                     editor_set_cursor(tab->ed, rope_line_start(rope, rope_line_count(rope) / 2));
                 }
@@ -2886,7 +2912,10 @@ int main(int argc, char **argv) {
                 containers_bench_step(app, frames);
             } else if (benched && tab) {
                 // Sweep through the file at a constant, fast pace, bouncing at the ends.
-                if (bench_start == 0) bench_start = frame_start;
+                if (bench_start == 0) {
+                    bench_start = frame_start;
+                    if (opt->bench_record) act_record(app, RECORD_WINDOW, 0);
+                }
                 panels_layout(app);
                 f64 max_scroll = eview_max_scroll(&tab->view);
                 f64 y = tab->view.scroll_y + bench_dir * dt * 4000.0 * app->win->scale;
@@ -2958,6 +2987,12 @@ int main(int argc, char **argv) {
     if (bench)
         report_bench(opt, bench_fonts, bench_gfx, bench_fb_w, bench_fb_h, &bench_work,
                      &bench_interval, refresh_hz);
+    if (bench && opt->bench_record && first) {
+        ArenaMark scratch = scratch_begin(NULL);
+        Str state = record_state_text(first, scratch.arena);
+        printf("  while %.*s\n", STR_ARG(state));
+        scratch_end(scratch);
+    }
     if (bench && opt->bench_type)
         printf("  typed %u characters; frames drawn with highlighting one keystroke behind: %u, "
                "longest run %u\n",

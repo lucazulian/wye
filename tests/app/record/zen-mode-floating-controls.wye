@@ -1,0 +1,21 @@
+# With no status bar (zen mode), the mark, the time and the buttons float at the window's
+# corner, and work as in the status bar.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action toggle-zen-mode
+expect-hidden status
+action record-window
+expect-visible record-control mark
+expect-visible record-control pause
+click record-control pause
+expect-match record ^paused
+click record-control pause
+expect-match record ^recording
+click record-control stop
+expect-match status ^recording saved as
+key escape
+expect-hidden record-control mark
+quit

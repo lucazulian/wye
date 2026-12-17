@@ -1,0 +1,22 @@
+# Record Tab, from the tab's context menu, records the pane of that tab only: the video has the
+# pane's size, not the window's. Closing the pane ends the recording and writes the file.
+project recording
+open a.txt
+window 1200 900
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action split-right
+expect panes 2
+rclick tab "a.txt" in pane 2
+expect-match menu ^Close, .*, Split Right, Split Down, -, Record Tab$
+click menu-item "Record Tab"
+expect-match record ^recording tab [0-9]+x[0-9]+ frames 1$
+expect-no-match record 1600x
+action record-window
+expect-match status one is running already
+action close-tab
+expect panes 1
+expect-match status ^recording saved as .*\.mp4 \(the tab's pane was closed\)$
+expect record idle
+expect-match record.file ^Wye Recording .*\.mp4 frames 1$
+quit

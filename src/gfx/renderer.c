@@ -19,6 +19,11 @@ struct Renderer {
     Pipeline pipes[BATCH_KINDS];
     GLuint atlas_tex;
     int atlas_w, atlas_h;
+    // Screen recording's capture: a pixel buffer the frame is copied into without waiting.
+    GLuint capture;
+    usize capture_size;
+    int capture_w, capture_h;
+    bool capture_pending;
 };
 
 static const char *k_vertex_common =
@@ -179,6 +184,7 @@ void gfx_free(Renderer *r) {
         glDeleteBuffers(1, &r->pipes[i].vbo);
         glDeleteVertexArrays(1, &r->pipes[i].vao);
     }
+    if (r->capture) glDeleteBuffers(1, &r->capture);
     draw_list_free(&r->list);
     free(r);
 }
@@ -323,6 +329,46 @@ void gfx_present(Renderer *r) {
 
 void gfx_present_resizing(Renderer *r) {
     gfx_present(r);
+}
+
+void gfx_capture(Renderer *r, int x, int y, int w, int h) {
+    r->capture_pending = false;
+    int width = r->list.width, height = r->list.height;
+    if (w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > width || y + h > height) return;
+    usize size = (usize)w * (usize)h * 4;
+    if (!r->capture) glGenBuffers(1, &r->capture);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, r->capture);
+    if (r->capture_size < size) {
+        glBufferData(GL_PIXEL_PACK_BUFFER, (GLsizeiptr)size, NULL, GL_STREAM_READ);
+        r->capture_size = size;
+    }
+    glPixelStorei(GL_PACK_ALIGNMENT, 1);
+    glReadBuffer(GL_BACK);
+    // Into the bound buffer: the call returns before the copy is done. OpenGL counts rows from
+    // the bottom.
+    glReadPixels(x, height - y - h, w, h, GL_BGRA, GL_UNSIGNED_BYTE, NULL);
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    r->capture_w = w;
+    r->capture_h = h;
+    r->capture_pending = true;
+}
+
+bool gfx_capture_read(Renderer *r, u8 *out, usize cap, int *w, int *h) {
+    if (!r->capture_pending) return false;
+    r->capture_pending = false;
+    usize row = (usize)r->capture_w * 4, size = row * (usize)r->capture_h;
+    if (size > cap) return false;
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, r->capture);
+    const u8 *pixels = glMapBufferRange(GL_PIXEL_PACK_BUFFER, 0, (GLsizeiptr)size, GL_MAP_READ_BIT);
+    if (pixels) {
+        for (int y = 0; y < r->capture_h; y++)
+            memcpy(out + (usize)y * row, pixels + (usize)(r->capture_h - 1 - y) * row, row);
+        glUnmapBuffer(GL_PIXEL_PACK_BUFFER);
+    }
+    glBindBuffer(GL_PIXEL_PACK_BUFFER, 0);
+    *w = r->capture_w;
+    *h = r->capture_h;
+    return pixels != NULL;
 }
 
 void gfx_read_pixels(Renderer *r, u8 *out) {

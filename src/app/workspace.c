@@ -4794,6 +4794,13 @@ static const Action k_actions[] = {
     {"voice-restart", act_voice, VOICE_RESTART, 0},
     {"voice-delete-models", act_voice, VOICE_DELETE_MODELS, 0},
     {"voice-menu", act_voice, VOICE_MENU, 0},
+    // Screen recording.
+    {"record-window", act_record, RECORD_WINDOW, 0},
+    {"record-tab", act_record, RECORD_TAB, 0},
+    {"record-pause", act_record, RECORD_PAUSE, 0},
+    {"record-stop", act_record, RECORD_STOP, 0},
+    {"record-menu", act_record, RECORD_MENU, 0},
+    {"record-reveal", act_record, RECORD_REVEAL, 0},
     {"voice-choose-microphone", act_voice, VOICE_MICROPHONE, 0},
     {"voice-choose-language", act_voice, VOICE_LANGUAGE, 0},
     // Extensions.
@@ -5692,6 +5699,7 @@ void app_tick(App *app) {
     control_tick(app);
     predict_tick(app);
     voice_tick(app);
+    record_tick(app);
     python_tick(app);
     notebook_kernel_tick(app);
     autosave_tick(app);
@@ -5776,7 +5784,9 @@ void app_init_workspace(App *app, const char *path) {
     collab_init(app);
     agent_init(app);
     predict_init(app);
+    mic_init(app);
     voice_init(app);
+    record_init(app);
     database_init(app);
     containers_init(app);
     load_settings(app);
@@ -5911,6 +5921,8 @@ void app_shutdown_workspace(App *app) {
     predict_shutdown(app);
     spell_shutdown(app);
     voice_shutdown(app);
+    record_shutdown(app); // the file of a recording that runs is written
+    mic_shutdown(app);
     control_shutdown(app); // its waits name threads
     agent_shutdown(app);
     agent_context_shutdown(app);

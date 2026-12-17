@@ -33,6 +33,7 @@
 #   make smoke-control  a shell script drives a running Wye with `wye ctl`: a thread in a worktree
 #   make smoke-predict  edit predictions from a scripted local model: ghost text, a box, Tab and undo
 #   make smoke-voice    voice input from a scripted whisper-server: dictation and spoken commands
+#   make smoke-record   screen recording: the window with sound, a pause, a tab; the videos checked
 #   make smoke-ext  an extension brings a language and a command
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
@@ -66,7 +67,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -640,6 +641,35 @@ smoke-voice: debug
 	@grep -q '^setup ready$$' $(VOICE_RUN)/state.txt
 	@! pgrep -f "$(VOICE_RUN)/model.txt" > /dev/null && echo "smoke-voice: ok"
 
+# Screen recording with the system's encoder: the window, with the script's WAV file as its
+# sound and a pause, then a tab. record_check reads the videos: each has a picture and a sound
+# track. Then a 10-minute
+# session with a pause is encoded without the editor, with the system's encoder and, where it is
+# installed, with ffmpeg, and its picture and sound must end within 100 ms of each other.
+smoke-record: debug
+	$(eval RECORD_RUN := $(CURDIR)/build/smoke-record/$(shell date +%s))
+	@mkdir -p $(RECORD_RUN)/project $(RECORD_RUN)/config $(RECORD_RUN)/videos
+	@printf 'one\ntwo\nthree\n' > $(RECORD_RUN)/project/notes.txt
+	@cp tests/data/voice/speech.wav $(RECORD_RUN)/speech.wav
+	@printf '{ "inline_blame": false, "record": { "folder": "%s", "fps": 30 } }\n' \
+		"$(RECORD_RUN)/videos" > $(RECORD_RUN)/config/settings.json
+	@sed "s|@DIR@|$(RECORD_RUN)|" tests/app/record.script > $(RECORD_RUN)/script
+	WYE_CONFIG_DIR=$(RECORD_RUN)/config build/debug/wye --hidden --no-lsp --no-session \
+		--script $(RECORD_RUN)/script $(RECORD_RUN)/project/notes.txt \
+		2> $(RECORD_RUN)/errors.txt; cat $(RECORD_RUN)/errors.txt; test ! -s $(RECORD_RUN)/errors.txt
+	@grep -q '^error $$' $(RECORD_RUN)/window.txt && grep -q '^error $$' $(RECORD_RUN)/tab.txt
+	@test "$$(ls $(RECORD_RUN)/videos | grep -c '^Wye Recording .*\.mp4$$')" = 2
+	@build/debug/record_check "$$(sed -n 's/^file //p' $(RECORD_RUN)/window.txt)" \
+		> $(RECORD_RUN)/window-tracks.txt && cat $(RECORD_RUN)/window-tracks.txt
+	@grep -q '^video ' $(RECORD_RUN)/window-tracks.txt && grep -q '^audio 16000 Hz' $(RECORD_RUN)/window-tracks.txt
+	@build/debug/record_check "$$(sed -n 's/^file //p' $(RECORD_RUN)/tab.txt)" \
+		> $(RECORD_RUN)/tab-tracks.txt && cat $(RECORD_RUN)/tab-tracks.txt
+	@grep -q '^video ' $(RECORD_RUN)/tab-tracks.txt && grep -q '^audio 16000 Hz' $(RECORD_RUN)/tab-tracks.txt
+	build/debug/record_check --synthetic 600 $(RECORD_RUN)/synthetic.mp4 auto
+	@if command -v ffmpeg > /dev/null; then \
+		build/debug/record_check --synthetic 600 $(RECORD_RUN)/synthetic-ffmpeg.mp4 ffmpeg; fi
+	@echo "smoke-record: ok"
+
 # Edit predictions against a real model: downloads llama-server and the model into
 # PREDICT_DATA when they are not there (1.5 GB for sweep-1.5b, 5.1 GB for zeta-2.1), then
 # runs the cases of tests/data/predict/cases. LLAMA_SERVER names a server that is already
@@ -890,7 +920,7 @@ werror:
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
 	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
-	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook \
+	smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook \
 	smoke-windows
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the

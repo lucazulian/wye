@@ -1,0 +1,25 @@
+# Record Window records everything Wye draws. While it runs the status bar shows the red mark
+# with the elapsed time and buttons to pause and stop; a frame is written only when something
+# was drawn. Stopping writes the file, says so, and offers to reveal it.
+project basic
+open a.txt
+window 800 500
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+expect record idle
+expect-visible status
+menu View > Record Window
+expect-match record ^recording window 1600x1000 frames 1$
+expect-match status ^recording the window to Wye Recording .*\.mp4
+advance 1000
+expect-match record frames 2$
+text hello
+advance 100
+expect-match record frames [3-9]$
+action record-stop
+expect-match status ^recording saved as Wye Recording .*\.mp4$
+expect-match picker ^Recording saved as Wye Recording
+key escape
+expect record idle
+expect-match record.file ^Wye Recording .*\.mp4 frames [3-9]$
+quit

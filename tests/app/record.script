@@ -1,0 +1,30 @@
+# Screen recording with the encoder of the system (AVFoundation on macOS, ffmpeg elsewhere):
+# the window with the script's WAV file as its sound, paused once, then one tab. The Makefile
+# checks the two videos left behind with record_check.
+wait 500
+voice-audio @DIR@/speech.wav
+action record-window
+wait-record state recording window
+text Recorded while typing.\n
+wait 1000
+action record-pause
+wait-record state paused
+wait 500
+action record-pause
+wait-record state recording
+action move-document-start
+text Second line.\n
+wait 1000
+action record-stop
+wait-record finished 1
+record-state @DIR@/window.txt
+key escape
+action record-tab
+wait-record state recording tab
+text In the tab.\n
+wait 1500
+action record-stop
+wait-record finished 2
+record-state @DIR@/tab.txt
+key escape
+quit

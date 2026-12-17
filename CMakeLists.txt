@@ -71,12 +71,17 @@ target_link_libraries(wye_base PUBLIC Threads::Threads m)
 
 add_library(wye_os STATIC src/platform/os.c src/platform/watch.c src/platform/channel.c
   src/platform/process.c src/platform/pty.c src/platform/socket.c src/platform/tls.c
-  src/platform/crash.c src/platform/command.c src/platform/serial.c)
+  src/platform/crash.c src/platform/command.c src/platform/serial.c src/platform/record.c)
 target_link_libraries(wye_os PUBLIC wye_base)
 # Private: OpenSSL's headers are for tls.c alone; what links wye_os still gets the libraries.
 target_link_libraries(wye_os PRIVATE OpenSSL::SSL OpenSSL::Crypto)
 if(APPLE)
   target_link_libraries(wye_os PUBLIC "-framework CoreServices")
+  # The system's video encoder for screen recording (platform/record.h): AVFoundation.
+  target_sources(wye_os PRIVATE src/platform/record_avf.m)
+  set_source_files_properties(src/platform/record_avf.m PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+  target_link_libraries(wye_os PUBLIC "-framework AVFoundation" "-framework CoreMedia"
+                        "-framework CoreVideo" "-framework Foundation")
 endif()
 
 # What the editor measures about itself, and its crash and hang reports: every module
@@ -665,10 +670,17 @@ add_library(wye_pcb STATIC
   src/pcb/pcb.c src/pcb/gerber.c src/pcb/excellon.c src/pcb/kicad.c src/pcb/render.c)
 target_link_libraries(wye_pcb PUBLIC wye_base)
 
+# Screen recording without the screen: its clock, the part of the frame it takes, the file's
+# name, and the thread that hands frames to the encoder (the system's, or ffmpeg's through a
+# Matroska stream). Over base and platform only.
+add_library(wye_record STATIC
+  src/record/record.c src/record/mkv.c src/record/ffmpeg.c src/record/writer.c)
+target_link_libraries(wye_record PUBLIC wye_os)
+
 # The debugger, collaboration, the agent and the later features, without a window.
 add_library(wye_later INTERFACE)
 target_link_libraries(wye_later INTERFACE wye_collab wye_debug wye_ai wye_ext wye_predict wye_db
-  wye_docker wye_voice wye_pcb wye_device)
+  wye_docker wye_voice wye_pcb wye_device wye_record)
 
 add_library(wye_term STATIC src/term/term.c src/term/keys.c)
 target_link_libraries(wye_term PUBLIC wye_base)
@@ -704,6 +716,16 @@ add_executable(fake_mcp tests/fake_mcp.c)
 target_link_libraries(fake_mcp PRIVATE wye_base)
 add_executable(fake_acp tests/fake_acp.c)
 target_link_libraries(fake_acp PRIVATE wye_base)
+
+# A stand-in for ffmpeg: keeps the Matroska stream a recording sends it, for the tests and
+# make smoke-record on a machine without ffmpeg.
+add_executable(fake_ffmpeg tests/fake_ffmpeg.c)
+target_link_libraries(fake_ffmpeg PRIVATE wye_base)
+
+# What make smoke-record checks in the .mp4 files a recording leaves, and a long recording made
+# up from a clock of its own, to see the sound and the picture end together.
+add_executable(record_check tests/record_check.c)
+target_link_libraries(record_check PRIVATE wye_record)
 
 # A scripted whisper-server for voice input, started by Wye as the real one is.
 add_executable(fake_whisper tests/fake_whisper.c)
@@ -774,6 +796,7 @@ add_executable(wye_tests
   tests/test_docker.c
   tests/test_pcb.c
   tests/test_voice.c
+  tests/test_record.c
   tests/test_icons.c
   tests/test_http_file.c tests/test_remote.c tests/test_hosting.c
   tests/prop.c tests/test_prop.c tests/test_properties.c
@@ -795,6 +818,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_FAKE_PG="$<TARGET_FILE:fake_pg>"
   WYE_FAKE_DOCKER="$<TARGET_FILE:fake_docker>"
   WYE_FAKE_WHISPER="$<TARGET_FILE:fake_whisper>"
+  WYE_FAKE_FFMPEG="$<TARGET_FILE:fake_ffmpeg>"
   WYE_FAKE_REMOTE="$<TARGET_FILE:fake_remote>"
   WYE_FAKE_GITHUB="$<TARGET_FILE:fake_github>"
   WYE_HOST_BIN="$<TARGET_FILE:wye-host>"
@@ -802,7 +826,7 @@ target_compile_definitions(wye_tests PRIVATE
   WYE_SOURCE_DIR="${CMAKE_SOURCE_DIR}")
 add_dependencies(wye_tests test_grammar_json test_grammar_quill fake_lsp)
 add_dependencies(wye_tests fake_dap fake_kernel fake_board fake_gdb wye-gdb)
-add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper)
+add_dependencies(wye_tests fake_model fake_mcp fake_acp fake_pg fake_docker fake_whisper fake_ffmpeg)
 add_dependencies(wye_tests fake_remote fake_github wye-host)
 # wye_workspace comes through wye_later (collab, ai and ext link it). Listing it here too would
 # put it twice on the link line, which Apple's linker warns about.
@@ -948,7 +972,7 @@ if(WYE_BUILD_APP)
                  src/app/agent.c
                  src/app/control.c ${CMAKE_BINARY_DIR}/embedded_skill.c
                  src/app/predict.c
-                 src/app/voice.c
+                 src/app/voice.c src/app/mic.c src/app/record.c
                  src/app/query.c
                  src/app/extensions.c
                  src/app/outline.c

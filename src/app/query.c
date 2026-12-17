@@ -798,6 +798,17 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = str_dup(arena, str_from_cstr(voice_model(app)));
     } else if (IS("voice.language")) {
         *out = str_dup(arena, str_from_cstr(voice_language(app)));
+    } else if (IS("menu")) {
+        // The open context menu: its rows, comma separated ("-" a separator, " (off)" after a
+        // row that cannot be chosen), or "closed".
+        *out = menus_context_text(app, arena);
+    } else if (IS("record")) {
+        // "idle", or "recording window 1280x800 frames 12 audio": state, what, the video's
+        // size in pixels, frames written so far, and whether the microphone is recorded.
+        *out = record_state_text(app, arena);
+    } else if (IS("record.file")) {
+        // The last recording's file name and its frames, or "failed: why"; empty before one.
+        *out = record_last_file(app, arena);
     } else if (IS("http")) {
         *out = http_client_state(app, arena);
     } else if (IS("http.response")) {
@@ -1181,6 +1192,15 @@ bool app_target(App *app, Str spec, f32 *x, f32 *y, Arena *arena, Str *error) {
         if (i == app->win->status_count)
             return fail(arena, error, spec, "no item of the status bar runs that action");
         r = app->win->status_items[i].rect;
+    } else if (str_eq(kind, S("menu-item"))) {
+        // A row of the open context menu, by its label: menu-item "Record Tab".
+        r = menus_context_row(app, arg);
+        if (r.w <= 0) return fail(arena, error, spec, "the open menu has no such row");
+    } else if (str_eq(kind, S("record-control"))) {
+        // A control of a recording floating at the corner, when there is no status bar:
+        // "record-control mark", "pause" or "stop".
+        r = record_control_rect(app, arg);
+        if (r.w <= 0) return fail(arena, error, spec, "no such control of a recording is shown");
     } else if (str_eq(kind, S("tab-button"))) {
         // A button of the active pane's tab bar, by its action: "tab-button go-back".
         r = (RectF){0};

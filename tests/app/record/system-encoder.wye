@@ -1,0 +1,20 @@
+# On macOS a recording is encoded by the system (AVFoundation), with the microphone's sound.
+project recording
+open a.txt
+window 640 400
+tags macos
+settings {"record": {"folder": "videos"}}
+---
+voice-audio speech.wav
+action record-window
+expect-match record ^recording window 1280x800 frames 1 audio$
+text hello
+advance 500
+action record-tab
+expect-match status one is running already
+advance 1000
+action record-stop
+expect-match status ^recording saved as Wye Recording .*\.mp4$
+key escape
+expect-match record.file ^Wye Recording .*\.mp4 frames [2-9]$
+quit

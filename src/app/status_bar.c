@@ -70,6 +70,45 @@ static f32 voice_item(App *app, f32 right, f32 min_x) {
     return colored_item(app, right, min_x, text, color, "voice-menu", "Voice Input");
 }
 
+// Screen recording. Idle: a record button, whose menu starts one (unless the settings hide
+// it). Recording: from the right, Stop, Pause, and the red mark with the elapsed time, which
+// blinks once a second and stops the recording when clicked. Paused: Resume instead of Pause,
+// and the mark in amber. While one runs they are at the bar's right end, before anything else.
+static f32 record_items(App *app, f32 right, f32 min_x) {
+    bool paused, lit;
+    char elapsed[32];
+    Color plain = g_theme.status_bar_text;
+    if (!record_status(app, &paused, elapsed, sizeof elapsed, &lit)) {
+        if (!app->settings.record.button || right - px(app, 28) <= min_x) return right;
+        right -= px(app, 28);
+        // Red, as a record button is everywhere.
+        icon_item(app, right, UI_RECORD, g_theme.bad, "record-menu", "Record Screen");
+        return right;
+    }
+    Color red = paused ? g_theme.warn : g_theme.bad;
+    right -= px(app, 28);
+    icon_item(app, right, UI_STOP, g_theme.bad, "record-stop", "Stop Recording");
+    right -= px(app, 28);
+    icon_item(app, right, paused ? UI_PLAY : UI_PAUSE, plain, "record-pause",
+              paused ? "Resume Recording" : "Pause Recording");
+    char text[48];
+    snprintf(text, sizeof text, "%s %s", paused ? "Paused" : "REC", elapsed);
+    FontMetrics m = fontset_metrics(app->win->status_fonts);
+    f32 pad = px(app, 6), dot = px(app, 8);
+    f32 w = ceilf(text_width(app->win->status_fonts, str_from_cstr(text))) + dot + 3 * pad;
+    f32 x = right - w - px(app, 2);
+    RectF s = app->win->status_rect;
+    add_item(app, x, w, "record-stop", paused ? "Paused: Stop Recording" : "Stop Recording");
+    // A tinted pill, so that it reads as a state and not as one more label.
+    gfx_rect_styled(app->win->renderer, (RectF){x, s.y + px(app, 3), w, s.h - px(app, 5)},
+                    color_alpha(red, 0.16f), px(app, UI_RADIUS), 0, red);
+    gfx_rect_styled(app->win->renderer, (RectF){x + pad, s.y + (s.h - dot) / 2 + px(app, 1), dot, dot},
+                    color_alpha(red, lit ? 1.0f : 0.3f), dot / 2, 0, red);
+    draw_text(app->win->renderer, app->win->status_fonts, str_from_cstr(text), x + 2 * pad + dot,
+              s.y + px(app, 4) + m.baseline, red, x, x + w);
+    return x - px(app, 2);
+}
+
 // How many problems of a kind, after its icon.
 static f32 count_item(App *app, f32 x, UiIcon icon, Color color, u32 count) {
     FontMetrics m = fontset_metrics(app->win->status_fonts);
@@ -199,11 +238,13 @@ void status_bar_draw(App *app) {
         x += px(app, 4);
     }
 
-    // Right, from the edge inwards: the meters when the settings ask for them.
+    // Right, from the edge inwards: a recording's controls, always there while one runs; then
+    // the meters when the settings ask for them.
     f32 right = edge, top = s.y + px(app, 2);
+    if (record_active(app)) right = record_items(app, right, s.x) - px(app, 4);
     f32 pill_h = fontset_metrics(app->win->status_fonts).line_height + px(app, 6);
     if (app->settings.status_meters) {
-        f32 meter_right = edge - px(app, 2);
+        f32 meter_right = right - px(app, 2);
         f32 meter_left = meter_draw(&app->meter, r, app->win->status_fonts, meter_right, top,
                                     app->win->scale, FRAME_BUDGET_MS);
         f32 usage_right = meter_left - px(app, 6);
@@ -236,6 +277,7 @@ void status_bar_draw(App *app) {
         right -= px(app, 28);
         icon_item(app, right, UI_ZEN, app->win->zen.on ? on : plain, "toggle-zen-mode", "Zen Mode");
     }
+    if (!record_active(app)) right = record_items(app, right, min_x); // the button that starts one
     right = predict_item(app, right, min_x + px(app, 120));
     right = voice_item(app, right, min_x + px(app, 120));
     char text[160];

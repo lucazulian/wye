@@ -1,0 +1,23 @@
+# The status bar has a record button while nothing is recorded: its menu starts a recording of
+# the window or of the tab. The red mark, with the time, stops it when clicked.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+expect-match status.right record-menu
+click status-item record-menu
+expect menu Record Window, Record Tab, -, Reveal Last Recording (off)
+click menu-item "Record Tab"
+expect-match record ^recording tab
+expect-no-match status.right record-menu
+advance 1500
+expect-match status.right record-stop record-pause record-stop$
+click status-item record-stop
+expect-match status ^recording saved as
+key escape
+expect-match status.right record-menu
+click status-item record-menu
+expect menu Record Window, Record Tab, -, Reveal Last Recording
+key escape
+quit

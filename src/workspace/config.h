@@ -229,6 +229,22 @@ typedef struct SpellSettings {
     u32 dictionary_count;
 } SpellSettings;
 
+// "record": screen recording (record-window, record-tab). The frame rate is a ceiling: a frame
+// is written only when the window draws one.
+#define RECORD_SETTING_FPS_MIN 10
+#define RECORD_SETTING_FPS_MAX 60
+typedef enum RecordEncoder { RECORD_ENCODER_AUTO, RECORD_ENCODER_FFMPEG } RecordEncoder;
+typedef struct RecordSettings {
+    u32 fps;           // RECORD_SETTING_FPS_MIN to RECORD_SETTING_FPS_MAX
+    bool audio;        // the microphone as the video's sound
+    bool cursor;       // the mouse pointer drawn into the video
+    bool button;       // the record button in the status bar while nothing is recorded
+    u8 encoder;        // RecordEncoder: the system's encoder where there is one, or ffmpeg
+    char device[128];  // a recording device by name; "" for the system's default
+    char folder[1024]; // where files go; "" for the system's Movies folder
+    char ffmpeg[1024]; // the ffmpeg program; "" for "ffmpeg" on the search path
+} RecordSettings;
+
 // "zen_mode": what zen mode (toggle-zen-mode) takes away from the window while it is on. The
 // docks and the terminal are always hidden, and come back as they were when it ends.
 #define ZEN_MAX_WIDTH_MIN 40
@@ -424,6 +440,7 @@ typedef struct Settings {
     bool tree_sizes;            // each entry of the file tree with its size on disk
     KeycastSettings keystrokes; // the keys pressed, shown on screen ("keystrokes")
     ZenSettings zen;            // what zen mode takes away ("zen_mode")
+    RecordSettings record;      // screen recording ("record")
     ReviewSettings review;
     GitSettings git;
     CompareSettings compare;

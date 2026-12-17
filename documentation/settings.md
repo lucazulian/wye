@@ -481,6 +481,7 @@ need; you do not have to keep the rest.
 | `python` | [Python](python.md#settings) |
 | `keystrokes` | [Keystrokes overlay](keystrokes.md) |
 | `zen_mode` | [Zen mode](zen-mode.md) |
+| `record` | [Screen recording](recording.md#settings) |
 
 The debugger, tasks and extensions have no keys in `settings.json`; their configuration is in
 files of their own (see the table of the configuration folder above).

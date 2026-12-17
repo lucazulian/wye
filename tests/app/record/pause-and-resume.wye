@@ -1,0 +1,25 @@
+# Pause stops the clock: nothing drawn while paused goes into the video, and the time shown
+# stands still. The status bar's Pause button becomes Resume, and the mark turns amber.
+project recording
+open a.txt
+window 1200 600
+settings {"record": {"folder": "videos", "encoder": "ffmpeg", "ffmpeg": "@BIN@/fake_ffmpeg"}}
+---
+action record-window
+expect-match status.right record-stop record-pause record-stop$
+advance 2000
+expect-match record ^recording window .* frames 2$
+click status-item record-pause
+expect-match record ^paused window .* frames 2$
+expect status recording paused
+text typed while paused
+advance 5000
+expect-match record ^paused window .* frames 2$
+action record-pause
+expect status recording again
+expect-match record ^recording window .* frames 3$
+advance 1000
+action record-stop
+key escape
+expect-match record.file frames [4-9]$
+quit

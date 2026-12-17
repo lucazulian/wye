@@ -92,5 +92,13 @@ GfxStats gfx_stats(const Renderer *r);
 // Reads back the frame gfx_end submitted as RGBA, top row first. out holds
 // width*height*4 bytes.
 void gfx_read_pixels(Renderer *r, u8 *out);
+// Screen recording: copies the rectangle (x, y, w, h) of the frame gfx_end submitted into a
+// buffer the renderer keeps, without waiting for the GPU to draw it; the buffer is reused from
+// one capture to the next. One capture is pending at a time: a new one replaces the last.
+void gfx_capture(Renderer *r, int x, int y, int w, int h);
+// The pixels of the pending capture, in BGRA, top row first: (*w) * (*h) * 4 bytes into out,
+// which holds cap. Waits for the GPU only if it has not drawn that frame yet, which, read
+// one frame later, it has. False when there is none, or it does not fit.
+bool gfx_capture_read(Renderer *r, u8 *out, usize cap, int *w, int *h);
 
 #endif

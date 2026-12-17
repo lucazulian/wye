@@ -399,6 +399,39 @@ TEST(config_zen_mode_settings) {
     arena_free(a);
 }
 
+TEST(config_record_settings) {
+    Arena *a = arena_new(0);
+    Settings s;
+    settings_default(&s);
+    Str err = {0};
+    CHECK_EQ(s.record.fps, 30);
+    CHECK(s.record.audio && s.record.cursor && s.record.button);
+    CHECK_EQ(s.record.encoder, RECORD_ENCODER_AUTO);
+    CHECK(!s.record.device[0] && !s.record.folder[0] && !s.record.ffmpeg[0]);
+    CHECK(settings_load(&s,
+                        S("{\"record\": {\"fps\": 24, \"audio\": false, \"cursor\": false, "
+                          "\"button\": false, \"encoder\": \"ffmpeg\", \"device\": \"USB Mic\", "
+                          "\"folder\": \"/tmp/videos\", \"ffmpeg\": \"/opt/ffmpeg\"}}"),
+                        a, &err));
+    CHECK_EQ(s.record.fps, 24);
+    CHECK(!s.record.audio && !s.record.cursor && !s.record.button);
+    CHECK_EQ(s.record.encoder, RECORD_ENCODER_FFMPEG);
+    CHECK_STR(str_from_cstr(s.record.device), S("USB Mic"));
+    CHECK_STR(str_from_cstr(s.record.folder), S("/tmp/videos"));
+    CHECK_STR(str_from_cstr(s.record.ffmpeg), S("/opt/ffmpeg"));
+    CHECK(settings_load(&s, S("{\"record\": {\"fps\": 1}}"), a, &err));
+    CHECK_EQ(s.record.fps, RECORD_SETTING_FPS_MIN); // clamped
+    CHECK(settings_load(&s, S("{\"record\": {\"fps\": 1000, \"encoder\": \"gpu\"}}"), a, &err));
+    CHECK_EQ(s.record.fps, RECORD_SETTING_FPS_MAX);
+    CHECK_EQ(s.record.encoder, RECORD_ENCODER_FFMPEG); // an unknown name is ignored
+    CHECK(settings_load(&s, S("{\"record\": {\"encoder\": \"auto\", \"device\": 3}}"), a, &err));
+    CHECK_EQ(s.record.encoder, RECORD_ENCODER_AUTO);
+    CHECK_STR(str_from_cstr(s.record.device), S("USB Mic"));    // the wrong type: kept
+    CHECK(settings_load(&s, S("{\"record\": true}"), a, &err)); // not an object: ignored
+    CHECK_EQ(s.record.fps, RECORD_SETTING_FPS_MAX);
+    arena_free(a);
+}
+
 TEST(config_local_history_settings) {
     Arena *a = arena_new(0);
     Settings s;
