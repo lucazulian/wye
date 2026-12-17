@@ -1,0 +1,35 @@
+# Two windows on one project show the same document: what is typed in one is in the other at
+# once, undo in either undoes the last edit once, and saving clears the dirty mark in both.
+project basic
+open a.txt
+---
+action new-window-on-project
+expect-match windows ^2\n1: project, a.txt\n2\*: project, no tab
+click tree "a.txt"
+expect-match windows 2\*: project, a.txt
+key cmd-down
+text X
+expect dirty true
+expect window 1 dirty true
+expect-match window 1 text X$
+window 1
+expect-match windows 1\*: project, a.txt
+text Y
+expect-match window 2 text ^Yline one
+expect-match window 2 text X$
+# Undo is the document's: the last edit goes, whichever window asks, and once.
+window 2
+action undo
+expect-no-match text ^Y
+expect-match text X$
+expect-no-match window 1 text ^Y
+window 1
+action undo
+expect-no-match text X$
+expect-no-match window 2 text X$
+text Z
+action save
+expect dirty false
+expect window 2 dirty false
+expect-match file a.txt ^Zline one
+quit

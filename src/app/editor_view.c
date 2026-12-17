@@ -197,8 +197,9 @@ bool eview_cell_at(const EditorView *view, f32 x, f32 y, f32 scale, u32 *row) {
     return cell_of_row(view, *row) != NULL;
 }
 
-void eview_init(EditorView *view, Editor *ed) {
+void eview_init(App *app, EditorView *view, Editor *ed) {
     memset(view, 0, sizeof *view);
+    view->app = app;
     view->ed = ed;
     view->focused = true;
     view->scrollbar_alpha = 1;
@@ -1505,7 +1506,7 @@ void eview_draw(EditorView *view, Renderer *r, FontSet *fonts, f32 scale, u64 no
             !row->fold_marker && od == view->od && (cell || run_of_row(view, line))) {
             RectF b = run_button((RectF){area.x, y, area.w, m.line_height}, scale);
             // Green or red once the last run said how its tests went.
-            TestMark verdict = tests_mark(view->od->path, run_of_row(view, line));
+            TestMark verdict = tests_mark(view->od, run_of_row(view, line));
             Color c = verdict == TEST_MARK_FAILED   ? g_theme.bad
                       : verdict == TEST_MARK_PASSED ? g_theme.good
                                                     : g_theme.dim;

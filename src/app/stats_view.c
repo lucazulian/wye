@@ -80,38 +80,38 @@ bool stats_is(const Tab *t) {
 
 // The big numbers and the title, sharing the atlas of the text's set.
 enum { FONT_NUMBER, FONT_TITLE, STATS_FONTS };
-static FontSet *g_fonts[STATS_FONTS];
-static f32 g_font_px[STATS_FONTS];
-static FontSet *g_fonts_parent;
+typedef struct BigFonts {
+    FontSet *fonts[STATS_FONTS];
+    f32 px[STATS_FONTS];
+} BigFonts;
 static const f32 k_font_pt[STATS_FONTS] = {24, 18};
 
-void stats_fonts_shutdown(void) {
-    for (u32 i = 0; i < STATS_FONTS; i++) {
-        fontset_free(g_fonts[i]);
-        g_fonts[i] = NULL;
-        g_font_px[i] = 0;
-    }
-    g_fonts_parent = NULL;
+static void big_fonts_free(void *block) {
+    BigFonts *b = block;
+    for (u32 i = 0; i < STATS_FONTS; i++) fontset_free(b->fonts[i]);
+}
+
+static BigFonts *big_fonts(App *app) {
+    return app_font_part(app, FONT_PART_STATS, sizeof(BigFonts), big_fonts_free);
 }
 
 static FontSet *big_font(App *app, u32 which) {
-    if (g_fonts_parent != app->fonts) stats_fonts_shutdown();
+    BigFonts *b = big_fonts(app);
     f32 size = px(app, k_font_pt[which]);
-    if (!g_fonts[which]) {
+    if (!b->fonts[which]) {
         char own[1024];
         const char *paths[40];
         u32 n = 0;
         if (app_ui_font_path(app, own, sizeof own)) paths[n++] = own;
         n += app_font_paths(app, paths + n, (u32)(ARRAY_LEN(paths) - n));
-        g_fonts[which] = fontset_new_shared(app->fonts, paths, n, size);
-        g_font_px[which] = size;
-        g_fonts_parent = app->fonts;
-        if (!g_fonts[which]) return app->ui_fonts;
-    } else if (g_font_px[which] != size) {
-        fontset_set_size(g_fonts[which], size);
-        g_font_px[which] = size;
+        b->fonts[which] = fontset_new_shared(app->win->fonts, paths, n, size);
+        b->px[which] = size;
+        if (!b->fonts[which]) return app->win->ui_fonts;
+    } else if (b->px[which] != size) {
+        fontset_set_size(b->fonts[which], size);
+        b->px[which] = size;
     }
-    return g_fonts[which];
+    return b->fonts[which];
 }
 
 // --- counting ------------------------------------------------------------------------------------
@@ -222,7 +222,7 @@ static void show_tab(App *app, Str scope) {
         u32 index = 0;
         Pane *stack[64];
         u32 top = 0;
-        stack[top++] = app->root_pane;
+        stack[top++] = app->win->root_pane;
         while (top && !found) {
             Pane *p = stack[--top];
             if (p->split) {
@@ -247,7 +247,7 @@ static void show_tab(App *app, Str scope) {
         free(st->scope);
         st->scope = own(S(""));
     }
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     set_scope(app, scope);
 }
 
@@ -818,15 +818,15 @@ static void draw_result(Draw *d) {
 void stats_draw(App *app, Tab *t, RectF area) {
     UNUSED(t);
     Stats *st = stats_of(app);
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     for (u32 i = 0; i < STATS_FONTS; i++)
-        if (g_fonts[i] && g_fonts_parent == app->fonts) fontset_begin_frame(g_fonts[i]);
+        if (big_fonts(app)->fonts[i]) fontset_begin_frame(big_fonts(app)->fonts[i]);
     st->area = area;
     st->targets.len = 0;
     gfx_rect(r, area, g_theme.background);
     gfx_clip(r, &area);
     ArenaMark scratch = scratch_begin(NULL);
-    Draw d = {.app = app, .st = st, .r = r, .ui = app->ui_fonts, .arena = scratch.arena};
+    Draw d = {.app = app, .st = st, .r = r, .ui = app->win->ui_fonts, .arena = scratch.arena};
     d.m = fontset_metrics(d.ui);
     f32 pad = px(app, 32);
     d.w = MIN(area.w - 2 * pad, px(app, 980));
@@ -862,7 +862,7 @@ static i32 target_at(Stats *st, f32 x, f32 y) {
 void stats_mouse_down(App *app, Tab *t, const Event *ev) {
     UNUSED(t);
     Stats *st = stats_of(app);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     st->pressed = ev->button == 1 ? target_at(st, ev->x, ev->y) : -1;
 }
 

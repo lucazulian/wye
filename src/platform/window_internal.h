@@ -13,6 +13,9 @@ void cocoa_set_menus(void *nswindow, const MenuItem *items, u32 count, MenuEnabl
                      void *user);
 // 0: no such item, 1: chosen, 2: it is disabled.
 int cocoa_menu_click(const char *path);
+// The Dock icon: its menu has New Window, and a click on it with no window open opens one.
+// Once, after the application object exists.
+void cocoa_install_dock(void);
 bool cocoa_trash(const char *path);
 u8 *cocoa_decode_image(const void *data, usize len, int *width, int *height);
 // PDF documents through Core Graphics, as platform_pdf_pages and platform_pdf_render say.

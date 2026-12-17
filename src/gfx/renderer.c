@@ -150,6 +150,16 @@ static bool pipeline_init(Pipeline *p, const char *vs_body, const char *fs) {
     return true;
 }
 
+// The glyph atlases, which the contexts of every window share (window_open asks for that):
+// one is uploaded once and drawn in any window. They are told apart by where their pixels
+// are, which stays the same for as long as the font sets that fill one live.
+enum { MAX_ATLASES = 16 };
+static struct {
+    const u8 *pixels;
+    GLuint tex;
+    int w, h;
+} g_atlases[MAX_ATLASES];
+
 Renderer *gfx_new(void *surface) {
     UNUSED(surface);
     Renderer *r = calloc(1, sizeof *r);
@@ -159,12 +169,6 @@ Renderer *gfx_new(void *surface) {
         free(r);
         return NULL;
     }
-    glGenTextures(1, &r->atlas_tex);
-    glBindTexture(GL_TEXTURE_2D, r->atlas_tex);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
-    glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
     return r;
 }
 
@@ -175,7 +179,6 @@ void gfx_free(Renderer *r) {
         glDeleteBuffers(1, &r->pipes[i].vbo);
         glDeleteVertexArrays(1, &r->pipes[i].vao);
     }
-    glDeleteTextures(1, &r->atlas_tex);
     draw_list_free(&r->list);
     free(r);
 }
@@ -217,17 +220,47 @@ void gfx_texture_free(Renderer *r, u32 texture) {
 }
 
 void gfx_atlas_update(Renderer *r, const u8 *rgba, int width, int height, int y0, int y1) {
+    int slot = -1;
+    for (int i = 0; i < MAX_ATLASES && slot < 0; i++)
+        if (g_atlases[i].pixels == rgba) slot = i;
+    for (int i = 0; i < MAX_ATLASES && slot < 0; i++)
+        if (!g_atlases[i].pixels) slot = i;
+    if (slot < 0) return; // more atlases than there are sizes of text on screens
+    bool made = !g_atlases[slot].pixels;
+    if (made) {
+        g_atlases[slot].pixels = rgba;
+        g_atlases[slot].w = g_atlases[slot].h = 0;
+        glGenTextures(1, &g_atlases[slot].tex);
+    }
+    r->atlas_tex = g_atlases[slot].tex;
+    r->atlas_w = width;
+    r->atlas_h = height;
     glBindTexture(GL_TEXTURE_2D, r->atlas_tex);
+    if (made) {
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+        glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+    }
     glPixelStorei(GL_UNPACK_ALIGNMENT, 1);
-    if (width != r->atlas_w || height != r->atlas_h) {
+    if (width != g_atlases[slot].w || height != g_atlases[slot].h) {
         glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA8, width, height, 0, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
-        r->atlas_w = width;
-        r->atlas_h = height;
+        g_atlases[slot].w = width;
+        g_atlases[slot].h = height;
         return;
     }
     if (y1 <= y0) return;
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, y0, width, y1 - y0, GL_RGBA, GL_UNSIGNED_BYTE,
                     rgba + (usize)y0 * (usize)width * 4);
+}
+
+void gfx_atlas_forget(const u8 *rgba) {
+    for (int i = 0; i < MAX_ATLASES; i++)
+        if (g_atlases[i].pixels == rgba) {
+            glDeleteTextures(1, &g_atlases[i].tex);
+            g_atlases[i].pixels = NULL;
+            g_atlases[i].tex = 0;
+        }
 }
 
 void gfx_end(Renderer *r) {

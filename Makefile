@@ -37,6 +37,7 @@
 #   make smoke-db   the Database panel, a table, a SQL console and query plans against a scripted server
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make smoke-notebook  a notebook run in a scripted kernel: cells, input, interrupt, restart, the file saved
+#   make smoke-windows  several windows in one process: a shared edit, a tab moved, `wye PATH` handed over
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make pg         check data sources against a real PostgreSQL started for the run
@@ -65,7 +66,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-notebook pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -92,7 +93,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -169,7 +170,8 @@ smoke: debug
 	@test -f build/smoke/project/gamma.txt && grep -q LINE build/smoke/project/alpha.txt \
 		&& grep -q '^    // return 7;' build/smoke/project/code.c \
 		&& test -f 'build/smoke/project/code copy.c' && test -f 'build/smoke/project/code copy 2.c' \
-		&& test -f build/smoke/config/sessions/*.json && echo "smoke: ok"
+		&& test -f build/smoke/config/sessions/windows.json \
+		&& ls build/smoke/config/sessions/*.json | grep -qv '/windows\.json$$' && echo "smoke: ok"
 
 # A scripted language server, so the outcome is always the same.
 SMOKE_LSP := build/smoke-lsp
@@ -802,6 +804,14 @@ smoke-notebook: debug
 	@! pgrep -f "fake_kernel.*$(NOTEBOOK_RUN)" > /dev/null
 	@echo "smoke-notebook: ok"
 
+# Several windows in one process, with the scripted language server: two windows on one
+# project that share a document, its problems and one server; a tab moved to a window of its
+# own; a second and a third `wye` command that hand a folder and a file to the first and
+# leave; and every window brought back after a restart. tests/app/windows.sh starts them.
+smoke-windows: debug
+	@tests/app/windows.sh $(CURDIR)/build/debug/wye $(CURDIR)/build/debug/fake_lsp \
+		$(CURDIR)/build/smoke-windows/$(shell date +%s) tests/app/windows.script
+
 # The notebook's kernel client against a real ipykernel: the hand-written ZMTP and Jupyter
 # messages talking to libzmq and IPython. JUPYTER_PYTHON names an interpreter that has
 # ipykernel; without it a virtual environment is made in build/jupyter (needs the network).
@@ -880,7 +890,8 @@ werror:
 
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
 	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
-	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook
+	smoke-predict smoke-voice smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook \
+	smoke-windows
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
 # first failure. The long runs (fuzz, converge, properties, mutate) and the checks against

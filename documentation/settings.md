@@ -214,6 +214,10 @@ the editors.
 | `tab_icons` | `true`, `false` | `true` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
 | `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels, and the agent threads that were open. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+| `windows.open_in` | `"existing"`, `"new"` | `"existing"` | Whether Open Folder and Open Recent replace the project of the window (`"existing"`) or open the folder in a new window, the project staying where it is (`"new"`); see [Projects and files](projects-and-files.md#windows-and-processes) |
+| `windows.restore` | `"all"`, `"last"`, `"none"` | `"all"` | What comes back when Wye starts with no path: every window that was open, the one that was in front, or one empty window. Read from the configuration folder's settings only |
+| `windows.quit_when_last_window_closes` | `"auto"`, `true`, `false` | `"auto"` | Whether Wye ends with its last window. `"auto"` stays in the Dock on macOS and ends elsewhere |
+| `windows.single_instance` | `true`, `false` | `true` | A second `wye` hands its path to the one that runs. `false` makes every `wye` a process of its own. Read from the configuration folder's settings only |
 | `large_files.background_kb` | 1 to 4194304 | `2048` | A file of at least this many KB is read in the background: its tab opens at once and shows how far it got, read-only until the text is in; see [Projects and files](projects-and-files.md#large-files) |
 | `large_files.plain_kb` | 1 to 4194304 | `16384` | A file of at least this many KB has no syntax colors, folds, outline or language server |
 | `large_files.read_only_kb` | 1 to 4194304 | `1048576` | A file of at least this many KB opens read-only |
@@ -373,6 +377,12 @@ need; you do not have to keep the rest.
     "tab_icons": true,               // default: true
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
+    "windows": {
+        "open_in": "existing",       // "existing" or "new"; default: "existing"
+        "restore": "all",            // "all", "last" or "none"; default: "all"
+        "quit_when_last_window_closes": "auto", // "auto", true or false; default: "auto"
+        "single_instance": true,     // default: true
+    },
     "large_files": {
         "background_kb": 2048,       // KB, 1..4194304; default: 2048
         "plain_kb": 16384,           // KB, 1..4194304; default: 16384

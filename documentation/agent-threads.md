@@ -104,8 +104,9 @@ works in a git worktree of its own:
   per line, relative to the repository's top, `#` for comments) are linked into the worktree,
   for example `.env`, and when the worktree has an executable `.agents/prepare` it is run in a
   terminal in the worktree.
-- Open Worktree in New Window (`agent-open-worktree`) starts another Wye on the worktree, where
-  its git panel, review and terminals are the worktree's.
+- Open Worktree in New Window (`agent-open-worktree`) opens a window of this Wye on the
+  worktree, where its git panel, review and terminals are the worktree's. A worktree that
+  already has a window gets it brought to the front.
 - **Its commands can commit** on its branch, also confined by the sandbox (see
   [Commands](#commands-permission-modes-and-plan-mode)).
 - Review Thread's Branch (`agent-review-worktree`) opens the review of its branch since the
@@ -202,10 +203,12 @@ new plan replaces.
 
 ## Driving Wye from scripts: `wye ctl`
 
-Each project window listens on a socket that only you can use (mode 0600, in
-`$XDG_RUNTIME_DIR`, else `$TMPDIR`, under `wye-<uid>/`). `wye ctl` talks to the window of the
-project that holds the current folder, or the one named with `--project DIR`, `--socket PATH`
-or `$WYE_SOCKET`. Every request is what you could do at the keyboard.
+Each open project listens on a socket that only you can use (mode 0600, in
+`$XDG_RUNTIME_DIR`, else `$TMPDIR`, under `wye-<uid>/`). `wye ctl` talks to the project
+that holds the current folder, or the one named with `--project DIR`, `--socket PATH`
+or `$WYE_SOCKET`. Every request is what you could do at the keyboard. A project with several
+windows has one socket: its threads are the same in all of them, and a request that acts in
+a window (an action, a file opened) acts in the one used last.
 
 | Command | What it does |
 | --- | --- |
@@ -253,7 +256,7 @@ sandbox keeps them off local sockets on macOS.
 | `agent-next-attention` | Alt+Cmd+A | Agent > Next Thread Needing You | Show the next thread that asks, failed or finished |
 | `agent-delete-thread` | | Agent > Delete Thread… | Delete the thread shown, after asking |
 | `agent-new-worktree-thread` | | Agent > New Thread in Worktree… | A thread in a git worktree of its own |
-| `agent-open-worktree` | | Agent > Open Worktree in New Window | Another Wye on the thread's worktree |
+| `agent-open-worktree` | | Agent > Open Worktree in New Window | A window on the thread's worktree |
 | `agent-review-worktree` | | Agent > Review Thread's Branch | Commit what the thread left, review its branch here |
 | `agent-take-work` | | Agent > Take Thread's Work… | Commit what it left, then merge, squash, or push and open a pull request |
 | `agent-permission-mode` | | Agent > Permission Mode… | Ask, Auto or Plan for the thread shown |
@@ -331,8 +334,8 @@ Branch, Take Thread's Work…, Permission Mode… and Plan Mode On/Off.
 - Allow and deny rules read the command's words, not what the shell will do: see Rules for
   commands. A project's allow rules can be removed only by editing `command_rules.json`.
 - In ask mode an external agent's command may be asked twice: by the agent, then by Wye.
-- `wye ctl` waits for one window: two windows on one project share a socket path, and the second
-  has no socket. The socket is not given to terminals as `WYE_SOCKET`.
+- `wye ctl` cannot name one window among several on a project: a request that acts in a
+  window acts in the one used last. The socket is not given to terminals as `WYE_SOCKET`.
 - The control socket was checked on macOS only. The sandbox was checked on macOS and, by the unit
   tests (writing, committing in a worktree, the network), on Linux 7.0 in the container of
   `make ci-linux`, where Landlock has ABI 4 or later; not on a Linux desktop.

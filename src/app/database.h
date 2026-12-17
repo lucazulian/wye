@@ -78,6 +78,7 @@ typedef struct DbSource {
 typedef struct Console Console;
 
 typedef struct Database {
+    u64 file_checked_ns; // when the project's file was last looked at
     Array(DbSource *) sources;
     Array(Console *) consoles;
     Array(Grid *) grids;

@@ -17,7 +17,7 @@ typedef struct BlockId {
     u32 note, number;
 } BlockId;
 
-static struct {
+struct ReviewAgent {
     Arena *arena;
     char thread[64];
     u64 revision; // of the transcript read
@@ -26,43 +26,53 @@ static struct {
     ProposalList list;
     Array(BlockId) blocks; // every block, in order, and the proposal it is
     u64 marks;             // moves with every Accept, Dismiss...: the cards change
-} g_ra;
+};
 
-static void forget(void) {
-    if (g_ra.arena) arena_clear(g_ra.arena);
-    g_ra.read = false;
-    g_ra.list.count = 0;
-    array_clear(&g_ra.blocks);
+static struct ReviewAgent *review_agent_of(App *app) {
+    if (!app->review_agent) {
+        app->review_agent = calloc(1, sizeof *app->review_agent);
+        ASSERT(app->review_agent);
+    }
+    return app->review_agent;
+}
+
+static void forget(App *app) {
+    struct ReviewAgent *ra = review_agent_of(app);
+    if (ra->arena) arena_clear(ra->arena);
+    ra->read = false;
+    ra->list.count = 0;
+    array_clear(&ra->blocks);
 }
 
 // The proposals of a thread, read again when its transcript moved. NULL for no such thread.
 static ProposalList *proposals_of(App *app, const char *thread) {
+    struct ReviewAgent *ra = review_agent_of(app);
     bool working = false;
     const Transcript *t = agent_thread_transcript(app, str_from_cstr(thread), &working);
     if (!t) return NULL;
-    if (g_ra.read && !strcmp(g_ra.thread, thread) && g_ra.revision == t->revision &&
-        g_ra.notes == t->notes.len)
-        return &g_ra.list;
-    if (!g_ra.arena) g_ra.arena = arena_new(KB(64));
-    forget();
-    snprintf(g_ra.thread, sizeof g_ra.thread, "%s", thread);
-    g_ra.revision = t->revision;
-    g_ra.notes = (u32)t->notes.len;
-    g_ra.read = true;
+    if (ra->read && !strcmp(ra->thread, thread) && ra->revision == t->revision &&
+        ra->notes == t->notes.len)
+        return &ra->list;
+    if (!ra->arena) ra->arena = arena_new(KB(64));
+    forget(app);
+    snprintf(ra->thread, sizeof ra->thread, "%s", thread);
+    ra->revision = t->revision;
+    ra->notes = (u32)t->notes.len;
+    ra->read = true;
     for (usize i = 0; i < t->notes.len; i++) {
         const Note *n = &t->notes.items[i];
         if (n->kind != NOTE_ASSISTANT || !n->text.len) continue;
         // A copy: the note's buffer moves while an answer streams.
-        Str said = str_dup(g_ra.arena, (Str){(const char *)n->text.items, n->text.len});
+        Str said = str_dup(ra->arena, (Str){(const char *)n->text.items, n->text.len});
         ProposalPart *parts;
-        u32 count = proposal_split(g_ra.arena, said, &parts);
+        u32 count = proposal_split(ra->arena, said, &parts);
         u32 blocks = 0;
         for (u32 k = 0; k < count; k++) blocks += parts[k].kind == PROPOSAL_BLOCK;
-        u32 *ids = arena_alloc_n(g_ra.arena, u32, blocks + 1);
-        proposal_collect(&g_ra.list, parts, count, (u32)i, ids);
-        for (u32 k = 0; k < blocks; k++) array_push(&g_ra.blocks, ((BlockId){(u32)i, ids[k]}));
+        u32 *ids = arena_alloc_n(ra->arena, u32, blocks + 1);
+        proposal_collect(&ra->list, parts, count, (u32)i, ids);
+        for (u32 k = 0; k < blocks; k++) array_push(&ra->blocks, ((BlockId){(u32)i, ids[k]}));
     }
-    return &g_ra.list;
+    return &ra->list;
 }
 
 static ProposalItem *item_of(ProposalList *list, u32 number) {
@@ -121,10 +131,11 @@ static State item_state(App *app, const char *thread, const ProposalItem *it) {
 }
 
 static bool mark(App *app, const char *thread, const ProposalItem *it, State state) {
+    struct ReviewAgent *ra = review_agent_of(app);
     usize cap = 0;
     char *marks = agent_thread_proposals(app, str_from_cstr(thread), &cap);
     if (!marks || !set_state(marks, cap, it->number, state, it->note)) return false;
-    g_ra.marks++;
+    ra->marks++;
     app->dirty = true;
     return true;
 }
@@ -160,8 +171,9 @@ Str review_agent_wrap(App *app, const char *spec, const Transcript *t, Str text,
 }
 
 u64 review_agent_revision(App *app) {
+    struct ReviewAgent *ra = review_agent_of(app);
     UNUSED(app);
-    return g_ra.marks;
+    return ra->marks;
 }
 
 // Text as the lines of a quote.
@@ -205,13 +217,14 @@ static Str card(App *app, const char *thread, const ProposalItem *it, const Prop
 
 Str review_agent_markdown(App *app, const char *thread, u32 note, Str text, bool streaming,
                           Arena *arena) {
+    struct ReviewAgent *ra = review_agent_of(app);
     if (str_find(text, S("<wye-")) == STR_NPOS) return text;
     ProposalList *list = proposals_of(app, thread);
     ProposalPart *parts;
     u32 count = proposal_split(arena, text, &parts);
     // The blocks of this note, in order, and which of all blocks the first of them is.
     u32 first = 0;
-    while (first < g_ra.blocks.len && g_ra.blocks.items[first].note < note) first++;
+    while (first < ra->blocks.len && ra->blocks.items[first].note < note) first++;
     Str out = S("");
     u32 block = first;
     for (u32 k = 0; k < count; k++) {
@@ -228,10 +241,10 @@ Str review_agent_markdown(App *app, const char *thread, u32 note, Str text, bool
         }
         u32 number = 0;
         bool latest = true;
-        if (block < g_ra.blocks.len && g_ra.blocks.items[block].note == note) {
-            number = g_ra.blocks.items[block].number;
-            for (usize b = block + 1; number && b < g_ra.blocks.len; b++)
-                if (g_ra.blocks.items[b].number == number) latest = false;
+        if (block < ra->blocks.len && ra->blocks.items[block].note == note) {
+            number = ra->blocks.items[block].number;
+            for (usize b = block + 1; number && b < ra->blocks.len; b++)
+                if (ra->blocks.items[b].number == number) latest = false;
         }
         block++;
         const ProposalItem *it = item_of(list, number);
@@ -478,8 +491,9 @@ void act_review_agent(App *app, int what, int b) {
     scratch_end(scratch);
 }
 
-void review_agent_shutdown(void) {
-    if (g_ra.arena) arena_free(g_ra.arena);
-    array_free(&g_ra.blocks);
-    memset(&g_ra, 0, sizeof g_ra);
+void review_agent_shutdown(App *app) {
+    struct ReviewAgent *ra = review_agent_of(app);
+    if (ra->arena) arena_free(ra->arena);
+    array_free(&ra->blocks);
+    memset(ra, 0, sizeof *ra);
 }

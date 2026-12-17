@@ -1882,6 +1882,68 @@ TEST(settings_of_guides_brackets_minimap_and_previews_are_read) {
 
 // --- autosave, EditorConfig, tags, Emmet and the Problems view ---------------------------------
 
+TEST(settings_of_windows_have_their_defaults) {
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.windows.open_in, WINDOWS_OPEN_EXISTING);
+    CHECK_EQ(s.windows.restore, WINDOWS_RESTORE_ALL);
+    CHECK_EQ(s.windows.quit_when_last_window_closes, WINDOWS_QUIT_AUTO);
+    CHECK(s.windows.single_instance);
+}
+
+TEST(settings_of_windows_are_read_and_written_back) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    static const struct {
+        const char *json;
+        u8 open_in, restore, quit;
+        bool single;
+    } cases[] = {
+        {"{\"windows\": {\"open_in\": \"new\", \"restore\": \"last\","
+         " \"quit_when_last_window_closes\": true, \"single_instance\": false}}",
+         WINDOWS_OPEN_NEW, WINDOWS_RESTORE_LAST, WINDOWS_QUIT_YES, false},
+        {"{\"windows\": {\"open_in\": \"existing\", \"restore\": \"none\","
+         " \"quit_when_last_window_closes\": false}}",
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_NONE, WINDOWS_QUIT_NO, true},
+        {"{\"windows\": {\"restore\": \"all\", \"quit_when_last_window_closes\": \"auto\"}}",
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true},
+        // What is not one of the values leaves the default.
+        {"{\"windows\": {\"open_in\": \"tab\", \"restore\": 3,"
+         " \"quit_when_last_window_closes\": \"never\", \"single_instance\": \"no\"}}",
+         WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO, true},
+        {"{\"windows\": \"new\"}", WINDOWS_OPEN_EXISTING, WINDOWS_RESTORE_ALL, WINDOWS_QUIT_AUTO,
+         true},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        Settings s, back;
+        settings_default(&s);
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.windows.open_in, cases[i].open_in);
+        CHECK_EQ(s.windows.restore, cases[i].restore);
+        CHECK_EQ(s.windows.quit_when_last_window_closes, cases[i].quit);
+        CHECK_EQ(s.windows.single_instance, cases[i].single);
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        // Read over the opposite of each, so that the writer is seen to say every key.
+        back.windows.open_in = !s.windows.open_in;
+        back.windows.restore = WINDOWS_RESTORE_ALL + (s.windows.restore == WINDOWS_RESTORE_ALL);
+        back.windows.quit_when_last_window_closes =
+            WINDOWS_QUIT_AUTO + (s.windows.quit_when_last_window_closes == WINDOWS_QUIT_AUTO);
+        back.windows.single_instance = !s.windows.single_instance;
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.windows.open_in, s.windows.open_in);
+        CHECK_EQ(back.windows.restore, s.windows.restore);
+        CHECK_EQ(back.windows.quit_when_last_window_closes, s.windows.quit_when_last_window_closes);
+        CHECK_EQ(back.windows.single_instance, s.windows.single_instance);
+        array_free(&out);
+    }
+    arena_free(a);
+}
+
 TEST(settings_of_autosave_and_tags_have_their_defaults) {
     Settings s;
     settings_default(&s);

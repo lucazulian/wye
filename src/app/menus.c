@@ -54,13 +54,16 @@ static const MenuDef k_bar[] = {
     {0, "File", NULL},
     {1, "New File", "new-file"},
     {1, "New Window", "new-window"},
+    {1, "New Window on This Project", "new-window-on-project"},
     {1, "-", NULL},
     {1, "Open File…", "open-file"},
     {1, "Open Folder…", "open-folder"},
+    {1, "Open Folder in New Window…", "open-folder-in-new-window"},
     {1, "Open Remote Project…", "open-remote-project"},
     {1, "Add Folder to Project…", "add-folder-to-project"},
     {1, "Open Recent", NULL},
     {2, "@recent", NULL},
+    {1, "Open Recent in New Window…", "open-recent-in-new-window"},
     {1, "-", NULL},
     {1, "Save", "save"},
     {1, "Save As…", "save-as"},
@@ -204,6 +207,7 @@ static const MenuDef k_bar[] = {
     {2, "Move Tab Left", "move-tab-left"},
     {2, "Move Tab Right", "move-tab-right"},
     {2, "Move Tab to Next Pane", "move-tab-to-next-pane"},
+    {2, "Move Tab to New Window", "move-tab-to-new-window"},
     {1, "-", NULL},
     {1, "Preview", "markdown-preview"},
     {1, "Preview to the Side", "markdown-preview-to-the-side"},
@@ -535,10 +539,16 @@ static const MenuDef k_bar[] = {
     {1, "Compose Down…", "compose-down"},
 
     {0, "Window", NULL},
-    {1, "Minimize", "native:minimize"},
+    {1, "Minimize", "minimize-window"},
     {1, "Zoom", "native:zoom"},
     {1, "-", NULL},
-    {1, "Bring All to Front", "native:front"},
+    {1, "Cycle Windows", "cycle-windows"},
+    {1, "Move Tab to New Window", "move-tab-to-new-window"},
+    {1, "Close Window", "close-window"},
+    {1, "-", NULL},
+    {1, "Bring All to Front", "bring-all-to-front"},
+    {1, "-", NULL},
+    {1, "@windows", NULL},
 
     {0, "Help", NULL},
     {1, "Show All Commands…", "command-palette"},
@@ -891,6 +901,7 @@ static const RowDef k_tab_menu[] = {
     {"Move Tab Left", "move-tab-left"},
     {"Move Tab Right", "move-tab-right"},
     {"Move Tab to Next Pane", "move-tab-to-next-pane"},
+    {"Move Tab to New Window", "move-tab-to-new-window"},
     {"-", NULL},
     {"Split Right", "split-right"},
     {"Split Down", "split-down"},
@@ -1046,17 +1057,27 @@ bool menus_enabled(App *app, const char *action) {
                                             "pin-tab",
                                             "move-tab-left",
                                             "move-tab-right",
-                                            "move-tab-to-next-pane"};
-    static const char *const any_tab[] = {
-        "save",       "save-as", "close-tab",     "close-all-tabs", "split-right",
-        "split-down", "pin-tab", "move-tab-left", "move-tab-right", "move-tab-to-next-pane"};
+                                            "move-tab-to-next-pane",
+                                            "move-tab-to-new-window"};
+    static const char *const any_tab[] = {"save",
+                                          "save-as",
+                                          "close-tab",
+                                          "close-all-tabs",
+                                          "split-right",
+                                          "split-down",
+                                          "pin-tab",
+                                          "move-tab-left",
+                                          "move-tab-right",
+                                          "move-tab-to-next-pane",
+                                          "move-tab-to-new-window"};
     static const char *const needs_editor[] = {"cut", "copy", "paste", "select-all"};
     static const char *const needs_file[] = {"copy-path", "copy-relative-path",
                                              "reveal-in-file-manager"};
     Tab *tab = app_active_tab(app);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     Editor *ed = app_focused_editor(app);
-    if (app->picker.open) ed = app->picker.query; // menus are not reachable below a question
+    if (app->win->picker.open)
+        ed = app->win->picker.query; // menus are not reachable below a question
     // The later phases answer for their own actions.
     static const char *const console_actions[] = {
         "db-run",           "db-stop",          "db-history",        "db-explain",
@@ -1101,7 +1122,8 @@ bool menus_enabled(App *app, const char *action) {
     if (one_of(action, needs_tab, ARRAY_LEN(needs_tab)))
         return tab && (tab->kind == TAB_TEXT || one_of(action, any_tab, ARRAY_LEN(any_tab)));
     // A Markdown preview has text to select and copy, and nothing to edit.
-    if (tab && tab->kind == TAB_MARKDOWN && app->focus == FOCUS_EDITOR && !app->picker.open) {
+    if (tab && tab->kind == TAB_MARKDOWN && app->win->focus == FOCUS_EDITOR &&
+        !app->win->picker.open) {
         if (!strcmp(action, "copy")) return markdown_has_selection(tab);
         if (!strcmp(action, "select-all")) return true;
     }
@@ -1113,7 +1135,8 @@ bool menus_enabled(App *app, const char *action) {
         return pane && pane->tabs.len > 1;
     if (!strcmp(action, "close-tabs-to-the-right"))
         return pane && pane->active + 1 < pane->tabs.len;
-    if (!strcmp(action, "focus-next-pane")) return app->root_pane && app->root_pane->split;
+    if (!strcmp(action, "focus-next-pane"))
+        return app->win->root_pane && app->win->root_pane->split;
     if (!strcmp(action, "go-back")) return app->assist.back.len > 0;
     if (!strcmp(action, "go-forward")) return app->assist.forward.len > 0;
     if (!strcmp(action, "problems") || !strcmp(action, "restart-language-servers"))
@@ -1151,7 +1174,7 @@ bool menus_enabled(App *app, const char *action) {
     if (!strcmp(action, "remove-folder-from-project")) return app_folder_selected(app);
     bool file = one_of(action, needs_file, ARRAY_LEN(needs_file));
     // Renaming is of one entry at a time.
-    if (!strcmp(action, "tree-rename") && app->focus == FOCUS_TREE && tree_marked_count(app))
+    if (!strcmp(action, "tree-rename") && app->win->focus == FOCUS_TREE && tree_marked_count(app))
         return false;
     if (file || !strcmp(action, "tree-rename") || !strcmp(action, "tree-trash")) {
         ArenaMark scratch = scratch_begin(NULL);
@@ -1159,15 +1182,22 @@ bool menus_enabled(App *app, const char *action) {
         bool is_dir, is_root;
         bool ok = files_target(app, scratch.arena, &abs, &is_dir, &is_root);
         scratch_end(scratch);
-        return ok && (file || (app->focus == FOCUS_TREE && !is_root));
+        return ok && (file || (app->win->focus == FOCUS_TREE && !is_root));
     }
     return true;
 }
 
 // --- the menu bar ---------------------------------------------------------------
 
+// The menu bar is the process's: its items are those of the window in front.
 static bool enabled_cb(void *user, const char *action) {
-    return menus_enabled(user, action);
+    Wye *wye = user;
+    // With no window open (macOS keeps Wye running) what opens one can still be chosen.
+    if (!wye->front)
+        return !strcmp(action, "new-window") || !strcmp(action, "open-folder") ||
+               !strcmp(action, "open-file") || !strcmp(action, "open-recent") ||
+               !strcmp(action, "quit") || !strncmp(action, "open-project:", 13);
+    return menus_enabled(wye->front, action);
 }
 
 static Str home_relative(Arena *arena, const char *path) {
@@ -1276,6 +1306,21 @@ void menus_build(App *app) {
             }
             continue;
         }
+        // Every window of the process, by its title, the one in front marked.
+        if (!strcmp(d->title, "@windows")) {
+            App *other;
+            AppWindow *w;
+            for (u32 n = 1; (w = wye_window_at(app->wye, n, &other)) != NULL; n++) {
+                Str name = app_window_name(other, w, arena);
+                bool front = other == app && w == app->win;
+                MenuItem it = {.level = d->level,
+                               .title = str_cstr(arena, str_fmt(arena, "%s%.*s", front ? "✓ " : "",
+                                                                STR_ARG(name))),
+                               .action = str_cstr(arena, str_fmt(arena, "focus-window:%u", n))};
+                array_push(&items, it);
+            }
+            continue;
+        }
         // The commands extensions place in the menu: extensions.c lists them.
         if (!strcmp(d->title, "@extensions")) {
             ext_menu_items(app, arena, "Extensions", d->level, true, &items);
@@ -1297,7 +1342,9 @@ void menus_build(App *app) {
         array_push(&items, it);
     }
     if (filling) ext_menu_items(app, arena, filling, 1, true, &items);
-    window_set_menus(app->window, items.items, (u32)items.len, enabled_cb, app);
+    window_set_menus(app->win->window, items.items, (u32)items.len, enabled_cb, app->wye);
+    app->wye->menus_for = app;
+    app->wye->menus_stale = false;
     array_free(&items);
     arena_free(arena);
 }
@@ -1328,7 +1375,7 @@ void menus_click(App *app, const char *path) {
         fprintf(stderr, "script: no menu item \"%s\"\n", path);
         return;
     }
-    int result = window_menu_click(app->window, path);
+    int result = window_menu_click(app->win->window, path);
     if (result == 2 || (result == 0 && !menus_enabled(app, action)))
         fprintf(stderr, "script: menu item \"%s\" is disabled\n", path);
     else if (result == 0)
@@ -1396,22 +1443,22 @@ static void keys_label(const char *keys, char *out, usize cap) {
 }
 
 void menus_close(App *app) {
-    if (app->ctx.open) app->dirty = true;
-    app->ctx.open = false;
+    if (app->win->ctx.open) app->dirty = true;
+    app->win->ctx.open = false;
 }
 
 void menus_shutdown(App *app) {
-    array_free(&app->ctx.rows);
-    app->ctx.open = false;
+    array_free(&app->win->ctx.rows);
+    app->win->ctx.open = false;
 }
 
 static f32 row_height(const App *app, const MenuRow *row) {
-    return row->separator ? px(app, 9) : app->ctx.row_h;
+    return row->separator ? px(app, 9) : app->win->ctx.row_h;
 }
 
 static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
-    ContextMenu *m = &app->ctx;
-    FontMetrics fm = fontset_metrics(app->ui_fonts);
+    ContextMenu *m = &app->win->ctx;
+    FontMetrics fm = fontset_metrics(app->win->ui_fonts);
     array_clear(&m->rows);
     m->row_h = fm.line_height + px(app, 6);
     m->keys_w = 0;
@@ -1424,16 +1471,16 @@ static void ctx_open(App *app, f32 x, f32 y, const RowDef *defs, usize count) {
             row.enabled = menus_enabled(app, row.action);
             const char *keys = app_binding_for(app, row.action);
             if (keys) keys_label(keys, row.keys, sizeof row.keys);
-            label_w = MAX(label_w, text_width(app->ui_fonts, str_from_cstr(row.label)));
-            m->keys_w = MAX(m->keys_w, text_width(app->ui_fonts, str_from_cstr(row.keys)));
+            label_w = MAX(label_w, text_width(app->win->ui_fonts, str_from_cstr(row.label)));
+            m->keys_w = MAX(m->keys_w, text_width(app->win->ui_fonts, str_from_cstr(row.keys)));
         }
         h += row_height(app, &row);
         array_push(&m->rows, row);
     }
     f32 w = ceilf(label_w + m->keys_w) + px(app, m->keys_w > 0 ? 56 : 28);
     // Kept inside the window, opening upwards near the bottom edge.
-    x = MAX(MIN(x, (f32)app->fb_w - w - px(app, 4)), 0);
-    if (y + h > (f32)app->fb_h - px(app, 4)) y = MAX(y - h, 0);
+    x = MAX(MIN(x, (f32)app->win->fb_w - w - px(app, 4)), 0);
+    if (y + h > (f32)app->win->fb_h - px(app, 4)) y = MAX(y - h, 0);
     m->rect = (RectF){roundf(x), roundf(y), w, h};
     m->selected = -1;
     m->open = true;
@@ -1514,7 +1561,7 @@ void menus_open_predict(App *app, f32 x, f32 y, bool on) {
 }
 
 static i32 row_at(const App *app, f32 x, f32 y) {
-    const ContextMenu *m = &app->ctx;
+    const ContextMenu *m = &app->win->ctx;
     if (!rect_contains(m->rect, x, y)) return -1;
     f32 top = m->rect.y + px(app, 4);
     for (usize i = 0; i < m->rows.len; i++) {
@@ -1527,7 +1574,7 @@ static i32 row_at(const App *app, f32 x, f32 y) {
 }
 
 static void ctx_run(App *app, i32 index) {
-    ContextMenu *m = &app->ctx;
+    ContextMenu *m = &app->win->ctx;
     if (index < 0 || (usize)index >= m->rows.len) return;
     char action[sizeof m->rows.items[0].action];
     memcpy(action, m->rows.items[index].action, sizeof action);
@@ -1537,7 +1584,7 @@ static void ctx_run(App *app, i32 index) {
 
 void act_menu(App *app, int what, int b) {
     UNUSED(b);
-    ContextMenu *m = &app->ctx;
+    ContextMenu *m = &app->win->ctx;
     if (!m->open) return;
     if (what == 0) {
         ctx_run(app, m->selected);
@@ -1554,7 +1601,7 @@ void act_menu(App *app, int what, int b) {
 }
 
 void menus_mouse_move(App *app, f32 x, f32 y) {
-    ContextMenu *m = &app->ctx;
+    ContextMenu *m = &app->win->ctx;
     if (!m->open) return;
     i32 row = row_at(app, x, y);
     if (row != m->selected && (row >= 0 || rect_contains(m->rect, x, y))) {
@@ -1564,7 +1611,7 @@ void menus_mouse_move(App *app, f32 x, f32 y) {
 }
 
 bool menus_mouse_down(App *app, const Event *ev) {
-    ContextMenu *m = &app->ctx;
+    ContextMenu *m = &app->win->ctx;
     if (!m->open) return false;
     if (rect_contains(m->rect, ev->x, ev->y)) {
         if (ev->button == 1) ctx_run(app, row_at(app, ev->x, ev->y));
@@ -1577,7 +1624,7 @@ bool menus_mouse_down(App *app, const Event *ev) {
 
 void menus_context(App *app, const Event *ev) {
     f32 x = ev->x, y = ev->y;
-    if (app->picker.open) return;
+    if (app->win->picker.open) return;
     assist_close(app);
     SideDock *dock = app_dock_at(app, x, y);
     if (dock && dock->side > SIDE_GIT) {
@@ -1602,7 +1649,7 @@ void menus_context(App *app, const Event *ev) {
         return;
     }
     if (dock) {
-        FileTree *t = &app->tree;
+        FileTree *t = &app->win->tree;
         if (app->no_project) return;
         tree_rows(app);
         u32 row = rect_contains(t->rect, x, y) && t->row_h > 0
@@ -1613,7 +1660,7 @@ void menus_context(App *app, const Event *ev) {
         // On a row of a selection of several, the menu is about all of them.
         if (t->at_root || !tree_row_marked(app, row)) tree_unmark(app);
         if (!t->at_root) t->selected = row;
-        app->focus = FOCUS_TREE;
+        app->win->focus = FOCUS_TREE;
         ctx_open(app, x, y, k_tree_menu, ARRAY_LEN(k_tree_menu));
         return;
     }
@@ -1623,8 +1670,8 @@ void menus_context(App *app, const Event *ev) {
         for (usize i = 0; i < pane->tab_rects.len; i++) {
             if (!rect_contains(pane->tab_rects.items[i], x, y)) continue;
             app_activate(app, pane, (u32)i);
-            app->focus = FOCUS_EDITOR;
-            if (pane == app->dock && pane->tabs.items[i]->kind == TAB_TERMINAL)
+            app->win->focus = FOCUS_EDITOR;
+            if (pane == app->win->dock && pane->tabs.items[i]->kind == TAB_TERMINAL)
                 ctx_open(app, x, y, k_terminal_menu, ARRAY_LEN(k_terminal_menu));
             else
                 ctx_open(app, x, y, k_tab_menu, ARRAY_LEN(k_tab_menu));
@@ -1634,7 +1681,7 @@ void menus_context(App *app, const Event *ev) {
     }
     if (!rect_contains(pane->content, x, y)) return;
     app_activate(app, pane, pane->active);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     Tab *t = pane->tabs.items[pane->active];
     if (t->kind == TAB_TERMINAL) {
         ctx_open(app, x, y, k_terminal_menu, ARRAY_LEN(k_terminal_menu));
@@ -1692,9 +1739,9 @@ void menus_context(App *app, const Event *ev) {
             SelRange sel = editor_primary(t->ed);
             if (!(sel.end > sel.start && at >= sel.start && at <= sel.end))
                 editor_set_cursor(t->ed, at);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         } else if (compare_editor(app)) {
-            app->focus = FOCUS_COMPARE; // Copy takes the old column's selection
+            app->win->focus = FOCUS_COMPARE; // Copy takes the old column's selection
         }
         ctx_open(app, x, y, k_compare_menu, ARRAY_LEN(k_compare_menu));
         return;
@@ -1777,10 +1824,10 @@ void menus_context(App *app, const Event *ev) {
 }
 
 void menus_draw(App *app) {
-    ContextMenu *m = &app->ctx;
+    ContextMenu *m = &app->win->ctx;
     if (!m->open) return;
-    Renderer *r = app->renderer;
-    FontMetrics fm = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics fm = fontset_metrics(app->win->ui_fonts);
     Color fill = g_theme.popup;
     fill.a = 1;
     gfx_rect_styled(r, m->rect, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.popup_border);
@@ -1799,11 +1846,12 @@ void menus_draw(App *app) {
                 gfx_rect_styled(r, (RectF){left + px(app, 4), y, m->rect.w - px(app, 8), h},
                                 g_theme.selection, px(app, UI_RADIUS), 0, g_theme.selection);
             f32 baseline = y + roundf((h - fm.line_height) * 0.5f) + fm.baseline;
-            draw_text(r, app->ui_fonts, str_from_cstr(row->label), left + pad, baseline,
+            draw_text(r, app->win->ui_fonts, str_from_cstr(row->label), left + pad, baseline,
                       row->enabled ? g_theme.text : g_theme.dim, left, right - pad);
             Str keys = str_from_cstr(row->keys);
-            draw_text(r, app->ui_fonts, keys, right - pad - ceilf(text_width(app->ui_fonts, keys)),
-                      baseline, row->enabled ? g_theme.inlay : g_theme.dim, left, right);
+            draw_text(r, app->win->ui_fonts, keys,
+                      right - pad - ceilf(text_width(app->win->ui_fonts, keys)), baseline,
+                      row->enabled ? g_theme.inlay : g_theme.dim, left, right);
         }
         y += h;
     }

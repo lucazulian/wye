@@ -212,8 +212,8 @@ static const ViewButton *button_at(Tab *t, f32 x, f32 y) {
 bool conflict_hover(App *app, f32 x, f32 y) {
     const ViewButton *b = button_at(tab_under(app, x, y), x, y);
     RectF hot = b ? b->rect : (RectF){0};
-    if (!memcmp(&hot, &app->conflict_hot, sizeof hot)) return false;
-    app->conflict_hot = hot;
+    if (!memcmp(&hot, &app->win->conflict_hot, sizeof hot)) return false;
+    app->win->conflict_hot = hot;
     return true;
 }
 

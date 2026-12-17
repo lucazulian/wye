@@ -86,13 +86,13 @@ static void image_done(void *arg) {
     Image *im = find_image(job->app, job->path, job->from_text);
     if (im) {
         u32 tex =
-            job->pixels ? gfx_texture_new(job->app->renderer, job->pixels, job->w, job->h) : 0;
+            job->pixels ? gfx_texture_new(job->app->win->renderer, job->pixels, job->w, job->h) : 0;
         im->busy = false;
         if (!tex && im->from_text && im->state == IMAGE_READY) {
             // Text being typed is often not an SVG for a moment: keep what it last drew.
             im->stale = true;
         } else {
-            gfx_texture_free(job->app->renderer, im->texture);
+            gfx_texture_free(job->app->win->renderer, im->texture);
             im->texture = tex;
             im->w = tex ? job->w : 0;
             im->h = tex ? job->h : 0;
@@ -184,15 +184,14 @@ const Image *image_get_text(App *app, const char *path, const Rope *text, u64 ve
 }
 
 static void image_free(App *app, Image *im) {
-    gfx_texture_free(app->renderer, im->texture);
+    gfx_texture_free(app->win->renderer, im->texture);
     free(im->path);
     free(im);
 }
 
 void images_tick(App *app) {
-    static u64 last;
-    if (app->now_ns - last < 1000000000ull) return;
-    last = app->now_ns;
+    if (app->now_ns - app->images_checked_ns < 1000000000ull) return;
+    app->images_checked_ns = app->now_ns;
     pdfs_tick(app);
     for (usize i = app->images.len; i-- > 0;) {
         Image *im = app->images.items[i];
@@ -225,8 +224,8 @@ static f32 points_h(const Image *im) {
 
 static f32 fit_zoom(const App *app, const Image *im, RectF area) {
     f32 room = px(app, 32);
-    f32 x = (area.w - room) / (points_w(im) * app->scale);
-    f32 y = (area.h - room) / (points_h(im) * app->scale);
+    f32 x = (area.w - room) / (points_w(im) * app->win->scale);
+    f32 y = (area.h - room) / (points_h(im) * app->win->scale);
     return CLAMP(MIN(x, y), 0.01f, 1.0f);
 }
 
@@ -257,9 +256,9 @@ static void zoom_at(App *app, Tab *t, f32 factor, f32 x, f32 y) {
 }
 
 void preview_draw_message(App *app, RectF area, Str text) {
-    FontMetrics m = fontset_metrics(app->fonts);
-    f32 w = text_width(app->fonts, text);
-    draw_text(app->renderer, app->fonts, text, roundf(area.x + (area.w - w) * 0.5f),
+    FontMetrics m = fontset_metrics(app->win->fonts);
+    f32 w = text_width(app->win->fonts, text);
+    draw_text(app->win->renderer, app->win->fonts, text, roundf(area.x + (area.w - w) * 0.5f),
               roundf(area.y + area.h * 0.5f) + m.baseline, g_theme.dim, area.x, area.x + area.w);
 }
 
@@ -272,10 +271,10 @@ static void draw_image_tab(App *app, Tab *t, RectF area) {
                                                         : S("this image cannot be shown"));
         return;
     }
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 zoom = zoom_of(app, t, im, area);
-    f32 w = MAX(roundf(points_w(im) * zoom * app->scale), 1);
-    f32 h = MAX(roundf(points_h(im) * zoom * app->scale), 1);
+    f32 w = MAX(roundf(points_w(im) * zoom * app->win->scale), 1);
+    f32 h = MAX(roundf(points_h(im) * zoom * app->win->scale), 1);
     // Never so far that the picture is lost.
     f32 mx = MAX((w + area.w) * 0.5f - px(app, 40), 0),
         my = MAX((h + area.h) * 0.5f - px(app, 40), 0);
@@ -329,7 +328,7 @@ bool preview_update(App *app, Tab *t, f64 dt, RectF area) {
 }
 
 void preview_draw(App *app, Tab *t, RectF area) {
-    gfx_clip(app->renderer, &area);
+    gfx_clip(app->win->renderer, &area);
     if (is_pdf_tab(t))
         pdf_draw(app, t, area);
     else if (is_pcb_tab(t))
@@ -338,14 +337,14 @@ void preview_draw(App *app, Tab *t, RectF area) {
         draw_image_tab(app, t, area);
     else
         markdown_draw(app, t, area);
-    gfx_clip(app->renderer, NULL);
+    gfx_clip(app->win->renderer, NULL);
 }
 
 void preview_scroll(App *app, Tab *t, const Event *ev) {
     if (t->kind == TAB_MARKDOWN) {
         markdown_scroll(t, ev->scroll_y, !ev->scroll_precise);
     } else if (ev->mods & (MOD_SUPER | MOD_CTRL)) {
-        f32 factor = powf(1.01f, -ev->scroll_y / app->scale);
+        f32 factor = powf(1.01f, -ev->scroll_y / app->win->scale);
         if (is_pdf_tab(t))
             pdf_zoom_at(app, t, factor, ev->x, ev->y);
         else if (is_pcb_tab(t))

@@ -28,6 +28,7 @@
 #include "ai/rule_library.h"
 #include "ai/tools.h"
 #include "collab/remote.h"
+#include "workspace/windows.h"
 #include "workspace/python_env.h"
 #include "base/xml.h"
 #include "debug/gdbmi.h"
@@ -6859,4 +6860,225 @@ PROP(notebook_prop_printed_pieces_join_by_stream, 150) {
         PROP_CHECK_STR(nb.cells[0].outputs[i].text, model[i]);
         PROP_CHECK_EQ(nb.cells[0].outputs[i].is_stderr, model_err[i]);
     }
+}
+
+// --- the windows of a process (workspace/windows) -------------------------------------------
+
+// A folder out of a few, so that windows meet on one: absolute, sometimes one inside another,
+// sometimes written with parts that name nothing.
+static Str windows_prop_folder(Prop *p) {
+    static const char *const k_folders[] = {"/w/app",     "/w/lib", "/w/app/vendor",
+                                            "/w/app/src", "/w",     "/w/application"};
+    Str base = str_from_cstr(k_folders[prop_pick(p, ARRAY_LEN(k_folders))]);
+    static const char *const k_tails[] = {"", "/", "/.", "//"};
+    return str_fmt(prop_arena(p), "%.*s%s", STR_ARG(base),
+                   k_tails[prop_pick(p, ARRAY_LEN(k_tails))]);
+}
+
+PROP(windows_prop_session_round_trip, 200) {
+    SessionWindow in[WINDOWS_SESSION_MAX];
+    u32 n = 0, count = 0;
+    bool front = false;
+    while (count < WINDOWS_SESSION_MAX && prop_more(p, &n, 5, WINDOWS_SESSION_MAX)) {
+        SessionWindow *s = &in[count++];
+        *s = (SessionWindow){0};
+        // A folder with any text in its name, cleaned as the set keeps it. The text is UTF-8:
+        // the file is JSON, which holds nothing else.
+        if (prop_chance(p, 80)) {
+            Str name = prop_chance(p, 50) ? prop_from(p, S("ab/. \"\\\n"), 12) : prop_utf8(p, 12);
+            s->root =
+                windows_clean_path(prop_arena(p), str_fmt(prop_arena(p), "/%.*s", STR_ARG(name)));
+        }
+        s->has_place = prop_bool(p);
+        if (s->has_place) {
+            s->x = (i32)prop_i64(p, -1000000, 1000000);
+            s->y = (i32)prop_i64(p, -1000000, 1000000);
+        }
+        if (prop_chance(p, 85)) {
+            s->w = (i32)prop_range_u32(p, 1, 100000);
+            s->h = (i32)prop_range_u32(p, 1, 100000);
+        }
+        s->display = prop_u32(p, 255);
+        s->front = !front && prop_chance(p, 20);
+        front = front || s->front;
+    }
+    Str text = windows_session_encode(prop_arena(p), in, count);
+    SessionWindow *out;
+    u32 got;
+    PROP_CHECK(windows_session_decode(prop_arena(p), text, &out, &got));
+    PROP_CHECK_EQ(got, count);
+    for (u32 i = 0; i < count && i < got; i++) {
+        PROP_CHECK_STR(out[i].root, in[i].root);
+        PROP_CHECK_EQ(out[i].has_place, in[i].has_place);
+        PROP_CHECK_EQ(out[i].x, in[i].x);
+        PROP_CHECK_EQ(out[i].y, in[i].y);
+        PROP_CHECK_EQ(out[i].w, in[i].w);
+        PROP_CHECK_EQ(out[i].h, in[i].h);
+        PROP_CHECK_EQ(out[i].display, in[i].display);
+        PROP_CHECK_EQ(out[i].front, in[i].front);
+    }
+    // What a start brings back is part of the list, in its order.
+    u32 all = windows_session_restore(out, got, WINDOWS_RESTORE_ALL);
+    PROP_CHECK_EQ(all, got);
+    u32 last = windows_session_restore(out, got, WINDOWS_RESTORE_LAST);
+    PROP_CHECK_EQ(last, got ? 1 : 0);
+    PROP_CHECK_EQ(windows_session_restore(out, got, WINDOWS_RESTORE_NONE), 0);
+}
+
+// Against a model that is a plain list of (window, folder): a project is there exactly while a
+// window shows its folder, with as many windows as the list has, and keeps what was hung on it.
+PROP(windows_prop_projects_live_while_referenced, 300) {
+    enum { CAP = 24 };
+    WindowSet *ws = winset_new();
+    u32 ids[CAP];
+    Str roots[CAP];
+    // The model's projects: windows without a folder are together only when one was opened
+    // beside the other or joined it, which this number says.
+    u32 group[CAP];
+    u32 live = 0, steps = 0, groups = 0;
+    static int k_marks[64];
+    while (prop_more(p, &steps, 20, 60)) {
+        u32 what = prop_pick(p, 6);
+        if (what == 0 && live < CAP) {
+            Str root = prop_chance(p, 15) ? S("") : windows_prop_folder(p);
+            prop_note(p, "open %.*s", STR_ARG(root));
+            ids[live] = winset_open(ws, root);
+            group[live] = ++groups;
+            roots[live++] = windows_clean_path(prop_arena(p), root);
+        } else if (what == 1 && live) {
+            u32 at = prop_u32(p, live - 1);
+            prop_note(p, "close #%u", at);
+            winset_close(ws, ids[at]);
+            ids[at] = ids[live - 1];
+            roots[at] = roots[live - 1];
+            group[at] = group[live - 1];
+            live--;
+        } else if (what == 2 && live) {
+            u32 at = prop_u32(p, live - 1);
+            Str root = prop_chance(p, 15) ? S("") : windows_prop_folder(p);
+            prop_note(p, "move #%u to %.*s", at, STR_ARG(root));
+            winset_move(ws, ids[at], root);
+            group[at] = ++groups;
+            roots[at] = windows_clean_path(prop_arena(p), root);
+        } else if (what == 4 && live && live < CAP) {
+            u32 at = prop_u32(p, live - 1);
+            prop_note(p, "open beside #%u", at);
+            ids[live] = winset_open_beside(ws, ids[at]);
+            group[live] = group[at];
+            roots[live++] = roots[at];
+        } else if (what == 5 && live) {
+            u32 at = prop_u32(p, live - 1), other = prop_u32(p, live - 1);
+            prop_note(p, "#%u joins #%u", at, other);
+            winset_join(ws, ids[at], ids[other]);
+            group[at] = group[other];
+            roots[at] = roots[other];
+        } else if (live) {
+            // Something of the application's hung on a window's project.
+            u32 at = prop_u32(p, live - 1);
+            u32 project = winset_project(ws, ids[at]);
+            if (!winset_project_user(ws, project))
+                winset_set_project_user(ws, project, &k_marks[project % 64]);
+        }
+        PROP_CHECK_EQ(winset_count(ws), live);
+        u32 distinct = 0;
+        for (u32 i = 0; i < live; i++) {
+            u32 project = winset_project(ws, ids[i]);
+            PROP_CHECK(project != 0);
+            PROP_CHECK_STR(winset_root(ws, ids[i]), roots[i]);
+            u32 same = 0;
+            bool first = true;
+            for (u32 j = 0; j < live; j++) {
+                bool shared = roots[i].len ? str_eq(roots[i], roots[j]) : group[i] == group[j];
+                PROP_CHECK_EQ(winset_project(ws, ids[j]) == project, shared);
+                if (!shared) continue;
+                same++;
+                if (j < i) first = false;
+            }
+            distinct += first;
+            PROP_CHECK_EQ(winset_project_windows(ws, project), same);
+            if (roots[i].len) PROP_CHECK_EQ(winset_find_project(ws, roots[i]), project);
+            void *user = winset_project_user(ws, project);
+            PROP_CHECK(!user || user == &k_marks[project % 64]);
+        }
+        PROP_CHECK_EQ(winset_project_count(ws), distinct);
+        PROP_CHECK_EQ(winset_front(ws) != 0, live != 0);
+    }
+    for (u32 i = 0; i < live; i++) winset_close(ws, ids[i]);
+    PROP_CHECK_EQ(winset_project_count(ws), 0);
+    winset_free(ws);
+}
+
+// Any path goes to one place, whatever the windows are: to a window that is there, of the
+// project with the longest folder that holds the file, or to a new window; the same answer
+// however the path is written.
+PROP(windows_prop_path_goes_to_one_project, 300) {
+    enum { CAP = 12 };
+    WindowSet *ws = winset_new();
+    u32 ids[CAP];
+    u32 live = 0, n = 0;
+    while (live < CAP && prop_more(p, &n, 5, CAP))
+        ids[live++] = winset_open(ws, prop_chance(p, 20) ? S("") : windows_prop_folder(p));
+    u32 uses = 0;
+    while (live && prop_more(p, &uses, 3, 8)) winset_use(ws, ids[prop_u32(p, live - 1)]);
+
+    bool is_dir = prop_bool(p), new_window = prop_chance(p, 25);
+    Str folder = windows_prop_folder(p);
+    static const char *const k_files[] = {"/a.c", "/src/a.c", "/vendor/x/y.c", "/../z.c"};
+    Str path = is_dir ? folder
+                      : str_fmt(prop_arena(p), "%.*s%s", STR_ARG(folder),
+                                k_files[prop_pick(p, ARRAY_LEN(k_files))]);
+    prop_note(p, "%s %.*s%s", is_dir ? "folder" : "file", STR_ARG(path),
+              new_window ? " in a new window" : "");
+    Route r = winset_route(ws, prop_arena(p), path, is_dir, new_window);
+    Str clean = windows_clean_path(prop_arena(p), path);
+
+    // The longest folder of the windows that holds the path, by a plain walk.
+    Str holder = S("");
+    for (u32 i = 0; i < live; i++) {
+        Str root = winset_root(ws, ids[i]);
+        bool holds = is_dir ? str_eq(root, clean) : windows_path_inside(root, clean);
+        if (holds && root.len > holder.len) holder = root;
+    }
+    if (r.kind == ROUTE_NEW_WINDOW) {
+        PROP_CHECK_EQ(r.window, 0);
+        if (is_dir)
+            PROP_CHECK_STR(r.root, clean);
+        else
+            PROP_CHECK_STR(r.root, holder);
+        // Only when asked for, or when no window could take it.
+        if (!new_window) {
+            PROP_CHECK(!holder.len);
+            if (!is_dir)
+                PROP_CHECK_EQ(live, 0);
+            else if (live)
+                PROP_CHECK(winset_root(ws, winset_front(ws)).len > 0);
+        }
+    } else {
+        PROP_CHECK(!new_window);
+        bool there = false;
+        for (u32 i = 0; i < live; i++) there = there || ids[i] == r.window;
+        PROP_CHECK(there);
+        if (r.kind == ROUTE_FOLDER) {
+            PROP_CHECK(is_dir && !holder.len);
+            PROP_CHECK_EQ(r.window, winset_front(ws));
+            PROP_CHECK_STR(winset_root(ws, r.window), S(""));
+            PROP_CHECK_STR(r.root, clean);
+        } else if (holder.len) {
+            // One project: the holder's, and of its windows the one used last.
+            PROP_CHECK_EQ(r.kind, is_dir ? ROUTE_RAISE : ROUTE_FILE);
+            PROP_CHECK_STR(winset_root(ws, r.window), holder);
+            PROP_CHECK_EQ(r.window, winset_project_window(ws, winset_project(ws, r.window)));
+        } else {
+            PROP_CHECK_EQ(r.kind, ROUTE_FILE);
+            PROP_CHECK_EQ(r.window, winset_front(ws));
+        }
+        if (r.kind == ROUTE_FILE) PROP_CHECK_STR(r.file, clean);
+    }
+    // Written another way, it goes to the same place.
+    Str other = str_fmt(prop_arena(p), "%.*s/.", STR_ARG(path));
+    Route same = winset_route(ws, prop_arena(p), other, is_dir, new_window);
+    PROP_CHECK_EQ(same.kind, r.kind);
+    PROP_CHECK_EQ(same.window, r.window);
+    PROP_CHECK_STR(same.root, r.root);
+    winset_free(ws);
 }

@@ -16,7 +16,7 @@
 #define RESPONSE_TITLE "Response"
 
 // One request at a time: sending another stops the one on its way.
-static struct {
+struct HttpClient {
     HttpCall *call;
     char method[16];
     char *url;
@@ -27,7 +27,15 @@ static struct {
     OpenDoc *response; // the answer's document, while a tab of the dock shows it
     char env[64];      // the environment chosen for this session; "" for the setting's
     bool env_chosen;
-} g_http;
+};
+
+static struct HttpClient *http_client_of(App *app) {
+    if (!app->http_client) {
+        app->http_client = calloc(1, sizeof *app->http_client);
+        ASSERT(app->http_client);
+    }
+    return app->http_client;
+}
 
 bool http_client_is_request_file(const OpenDoc *od) {
     if (!od || !od->path || od->multi) return false;
@@ -36,30 +44,32 @@ bool http_client_is_request_file(const OpenDoc *od) {
 }
 
 bool http_client_busy(App *app) {
-    UNUSED(app);
-    return g_http.call != NULL;
+    struct HttpClient *hc = http_client_of(app);
+    return hc->call != NULL;
 }
 
 static void wake(void *user) {
-    window_wake(((App *)user)->window);
+    platform_wake();
 }
 
-static void end_call(void) {
-    http_free(g_http.call);
-    g_http.call = NULL;
-    array_free(&g_http.body);
-    free(g_http.url);
-    g_http.url = NULL;
+static void end_call(App *app) {
+    struct HttpClient *hc = http_client_of(app);
+    http_free(hc->call);
+    hc->call = NULL;
+    array_free(&hc->body);
+    free(hc->url);
+    hc->url = NULL;
 }
 
 void http_client_shutdown(App *app) {
-    UNUSED(app);
-    end_call();
-    g_http.response = NULL;
+    struct HttpClient *hc = http_client_of(app);
+    end_call(app);
+    hc->response = NULL;
 }
 
 static const char *environment(const App *app) {
-    return g_http.env_chosen ? g_http.env : app->settings.http_client.environment;
+    const struct HttpClient *hc = app->http_client;
+    return hc && hc->env_chosen ? hc->env : app->settings.http_client.environment;
 }
 
 // The folder of the request file, where its environment files and bodies are looked for.
@@ -105,74 +115,77 @@ static bool read_env(App *app, Arena *arena, const char *dir, HttpFileVar *vars,
 static OpenDoc *response_doc(App *app);
 
 static void show_response(App *app, Str text) {
+    struct HttpClient *hc = http_client_of(app);
     OpenDoc *od = response_doc(app);
     u32 at = 0;
-    for (usize i = 0; od && i < app->dock->tabs.len; i++)
-        if (app->dock->tabs.items[i]->od == od) at = (u32)i;
-    Pane *pane = app->active_pane;
+    for (usize i = 0; od && i < app->win->dock->tabs.len; i++)
+        if (app->win->dock->tabs.items[i]->od == od) at = (u32)i;
+    Pane *pane = app->win->active_pane;
     u32 active = pane->active;
-    Focus focus = app->focus;
-    bool in_dock = pane == app->dock;
+    Focus focus = app->win->focus;
+    bool in_dock = pane == app->win->dock;
     if (!od) {
         od = app_add_virtual(app, doc_new(1), RESPONSE_TITLE);
-        g_http.response = od;
+        hc->response = od;
         app_dock_tab(app, od);
     } else {
-        app->dock_visible = true;
-        app->dock->active = at;
+        app->win->dock_visible = true;
+        app->win->dock->active = at;
     }
     Buffer *b = od->doc->buf;
     buf_edit(b, 0, buf_len(b), text);
-    for (usize i = 0; i < app->dock->tabs.len; i++) {
-        Tab *t = app->dock->tabs.items[i];
+    for (usize i = 0; i < app->win->dock->tabs.len; i++) {
+        Tab *t = app->win->dock->tabs.items[i];
         if (t->od == od && t->ed) editor_set_cursor(t->ed, 0);
     }
     // The keyboard stays in the request file.
     if (!in_dock) {
         app_activate(app, pane, active);
-        app->focus = focus;
+        app->win->focus = focus;
     }
     app->dirty = true;
 }
 
 static void on_body(void *user, Str bytes) {
-    UNUSED(user);
-    u64 room = g_http.limit > g_http.body.len ? g_http.limit - g_http.body.len : 0;
-    if (bytes.len > room) g_http.truncated = true;
-    array_append(&g_http.body, (const u8 *)bytes.ptr, MIN(bytes.len, room));
+    struct HttpClient *hc = user;
+    u64 room = hc->limit > hc->body.len ? hc->limit - hc->body.len : 0;
+    if (bytes.len > room) hc->truncated = true;
+    array_append(&hc->body, (const u8 *)bytes.ptr, MIN(bytes.len, room));
 }
 
 static void finish(App *app) {
+    struct HttpClient *hc = http_client_of(app);
     ArenaMark scratch = scratch_begin(NULL);
-    const char *error = http_error(g_http.call);
-    int status = http_status(g_http.call);
-    u64 elapsed = os_now_ns() - g_http.start_ns;
+    const char *error = http_error(hc->call);
+    int status = http_status(hc->call);
+    u64 elapsed = os_now_ns() - hc->start_ns;
     if (error && !status) {
-        Str text =
-            str_fmt(scratch.arena, "%s %s\n\nNo answer: %s\n", g_http.method, g_http.url, error);
+        Str text = str_fmt(scratch.arena, "%s %s\n\nNo answer: %s\n", hc->method, hc->url, error);
         show_response(app, text);
-        app_set_status(app, "%s: %s", g_http.label, error);
+        app_set_status(app, "%s: %s", hc->label, error);
     } else {
-        Str body = {(const char *)g_http.body.items, g_http.body.len};
-        Str text = http_file_format_response(
-            scratch.arena, str_from_cstr(g_http.method), str_from_cstr(g_http.url), status,
-            http_head(g_http.call), body, elapsed, g_http.truncated || error != NULL);
+        Str body = {(const char *)hc->body.items, hc->body.len};
+        Str text = http_file_format_response(scratch.arena, str_from_cstr(hc->method),
+                                             str_from_cstr(hc->url), status, http_head(hc->call),
+                                             body, elapsed, hc->truncated || error != NULL);
         show_response(app, text);
-        app_set_status(app, "%d from %s in %llu ms%s", status, g_http.label,
+        app_set_status(app, "%d from %s in %llu ms%s", status, hc->label,
                        (unsigned long long)(elapsed / 1000000), error ? " (cut short)" : "");
     }
     scratch_end(scratch);
-    end_call();
+    end_call(app);
 }
 
 void http_client_tick(App *app) {
-    if (!g_http.call) return;
-    if (http_poll(g_http.call, on_body, NULL)) return;
+    struct HttpClient *hc = http_client_of(app);
+    if (!hc->call) return;
+    if (http_poll(hc->call, on_body, hc)) return;
     finish(app);
     app->dirty = true;
 }
 
 static void send_at_cursor(App *app) {
+    struct HttpClient *hc = http_client_of(app);
     Tab *t = app_text_tab(app);
     if (!t || !http_client_is_request_file(t->od)) {
         app_set_status(app, "not a request file: .http or .rest");
@@ -236,46 +249,48 @@ static void send_at_cursor(App *app) {
         app_set_status(app, "not a URL: %.*s (http:// or https://)", STR_ARG(url));
         goto done;
     }
-    end_call();
+    end_call(app);
     const HttpClientSettings *hs = &app->settings.http_client;
-    snprintf(g_http.method, sizeof g_http.method, "%.*s", STR_ARG(r->method));
-    g_http.url = strndup(url.ptr, url.len);
+    snprintf(hc->method, sizeof hc->method, "%.*s", STR_ARG(r->method));
+    hc->url = strndup(url.ptr, url.len);
     if (r->name.len)
-        snprintf(g_http.label, sizeof g_http.label, "%.*s", STR_ARG(r->name));
+        snprintf(hc->label, sizeof hc->label, "%.*s", STR_ARG(r->name));
     else
-        snprintf(g_http.label, sizeof g_http.label, "%s %.*s", g_http.method, STR_ARG(url));
-    g_http.limit = (u64)hs->max_response_mb * MB(1);
-    g_http.truncated = false;
-    g_http.start_ns = os_now_ns();
-    HttpRequest req = {.method = g_http.method,
+        snprintf(hc->label, sizeof hc->label, "%s %.*s", hc->method, STR_ARG(url));
+    hc->limit = (u64)hs->max_response_mb * MB(1);
+    hc->truncated = false;
+    hc->start_ns = os_now_ns();
+    HttpRequest req = {.method = hc->method,
                        .url = url,
                        .headers = headers,
                        .header_count = r->header_count,
                        .body = body,
-                       .body_limit = g_http.limit + MB(1),
+                       .body_limit = hc->limit + MB(1),
                        .idle_timeout_ms = hs->timeout_ms};
-    g_http.call = http_start(&req, wake, app);
-    app_set_status(app, "sending %s", g_http.label);
+    hc->call = http_start(&req, wake, app);
+    app_set_status(app, "sending %s", hc->label);
 done:
     scratch_end(scratch);
 }
 
 static void cancel(App *app) {
-    if (!g_http.call) {
+    struct HttpClient *hc = http_client_of(app);
+    if (!hc->call) {
         app_set_status(app, "no request on its way");
         return;
     }
-    app_set_status(app, "stopped %s", g_http.label);
-    end_call();
+    app_set_status(app, "stopped %s", hc->label);
+    end_call(app);
 }
 
 static void env_answer(App *app, const PickItem *item, Str text) {
+    struct HttpClient *hc = http_client_of(app);
     UNUSED(text);
-    snprintf(g_http.env, sizeof g_http.env, "%s", item->ref ? item->label : "");
-    g_http.env_chosen = true;
-    app_set_status(
-        app, g_http.env[0] ? "requests use the environment %s" : "requests use no environment%s",
-        g_http.env);
+    snprintf(hc->env, sizeof hc->env, "%s", item->ref ? item->label : "");
+    hc->env_chosen = true;
+    app_set_status(app,
+                   hc->env[0] ? "requests use the environment %s" : "requests use no environment%s",
+                   hc->env);
 }
 
 static void choose_env(App *app) {
@@ -298,7 +313,7 @@ static void choose_env(App *app) {
         scratch_end(scratch);
         return;
     }
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Environment of HTTP requests", env_answer);
     array_clear(&p->all);
     PickItem none = {.ref = 0};
@@ -316,17 +331,18 @@ static void choose_env(App *app) {
 
 // The document is ours only while a tab of the dock shows it under our title.
 static OpenDoc *response_doc(App *app) {
-    for (usize i = 0; g_http.response && i < app->dock->tabs.len; i++)
-        if (app->dock->tabs.items[i]->od == g_http.response &&
-            app->dock->tabs.items[i]->kind == TAB_TEXT && g_http.response->title &&
-            !strcmp(g_http.response->title, RESPONSE_TITLE))
-            return g_http.response;
+    struct HttpClient *hc = http_client_of(app);
+    for (usize i = 0; hc->response && i < app->win->dock->tabs.len; i++)
+        if (app->win->dock->tabs.items[i]->od == hc->response &&
+            app->win->dock->tabs.items[i]->kind == TAB_TEXT && hc->response->title &&
+            !strcmp(hc->response->title, RESPONSE_TITLE))
+            return hc->response;
     return NULL;
 }
 
 Str http_client_state(App *app, Arena *arena) {
-    UNUSED(app);
-    return g_http.call ? str_fmt(arena, "sending %s", g_http.label) : S("idle");
+    struct HttpClient *hc = http_client_of(app);
+    return hc->call ? str_fmt(arena, "sending %s", hc->label) : S("idle");
 }
 
 Str http_client_response(App *app, Arena *arena) {
@@ -335,7 +351,8 @@ Str http_client_response(App *app, Arena *arena) {
 }
 
 bool http_client_enabled(App *app, const char *action) {
-    if (!strcmp(action, "http-cancel-request")) return g_http.call != NULL;
+    struct HttpClient *hc = http_client_of(app);
+    if (!strcmp(action, "http-cancel-request")) return hc->call != NULL;
     if (!strcmp(action, "http-send-request")) {
         Tab *t = app_text_tab(app);
         return t && http_client_is_request_file(t->od);

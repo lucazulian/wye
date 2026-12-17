@@ -18,9 +18,7 @@ struct Window {
 #else
     SDL_GLContext gl;
 #endif
-    u32 wake_event;
-    u32 timer_event;
-    u32 action_event, open_event; // data1: a string to free
+    u32 id; // SDL's, which its events name
     f32 scale;
     SDL_Cursor *cursors[MOUSE_CURSOR_COUNT]; // made when first asked for
     MouseCursor cursor;
@@ -31,7 +29,22 @@ struct Window {
     bool in_live_redraw;
 };
 
-static u32 g_action_event;
+// What the process has once, whatever the number of windows: SDL itself, the events Wye adds
+// to its queue, and the windows that are open, which an event's window id is looked up in.
+static struct {
+    bool started;
+    u32 wake_event;
+    u32 timer_event;              // windowID: the window the timer is of
+    u32 action_event, open_event; // data1: a string to free; open_event has a windowID
+    Window **windows;
+    u32 count, cap;
+} g_sdl;
+
+static Window *window_by_id(u32 id) {
+    for (u32 i = 0; i < g_sdl.count; i++)
+        if (g_sdl.windows[i]->id == id) return g_sdl.windows[i];
+    return NULL;
+}
 
 #ifdef __APPLE__
 // SDL does not say which device a wheel event came from, and the distance
@@ -101,10 +114,25 @@ Window *window_open(WindowOptions opt) {
     // The glide after the fingers leave a trackpad is the system's, and comes
     // as more wheel events. SDL asks macOS not to send it unless told otherwise,
     // and reads this only while it starts.
-    SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
-    if (!SDL_Init(SDL_INIT_VIDEO)) {
-        fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
-        return NULL;
+    if (!g_sdl.started) {
+        SDL_SetHint(SDL_HINT_MAC_SCROLL_MOMENTUM, "1");
+        // Closing the last window does not end the process by itself: the application decides
+        // ("windows.quit_when_last_window_closes").
+        SDL_SetHint(SDL_HINT_QUIT_ON_LAST_WINDOW_CLOSE, "0");
+        if (!SDL_Init(SDL_INIT_VIDEO)) {
+            fprintf(stderr, "wye: SDL_Init failed: %s\n", SDL_GetError());
+            return NULL;
+        }
+        u32 base = SDL_RegisterEvents(4);
+        g_sdl.wake_event = base;
+        g_sdl.timer_event = base + 1;
+        g_sdl.action_event = base + 2;
+        g_sdl.open_event = base + 3;
+#ifdef __APPLE__
+        SDL_AddEventWatch(wheel_watch, NULL);
+        cocoa_install_dock();
+#endif
+        g_sdl.started = true;
     }
 #ifdef WYE_METAL
     SDL_WindowFlags flags = SDL_WINDOW_METAL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -115,6 +143,10 @@ Window *window_open(WindowOptions opt) {
     SDL_GL_SetAttribute(SDL_GL_CONTEXT_FLAGS, SDL_GL_CONTEXT_FORWARD_COMPATIBLE_FLAG);
     SDL_GL_SetAttribute(SDL_GL_DOUBLEBUFFER, 1);
     SDL_GL_SetAttribute(SDL_GL_DEPTH_SIZE, 0);
+    // Every window's context shares its textures with the first, which is current while a
+    // later one is made: a picture or the glyph atlas uploaded once is drawn in any of them.
+    SDL_GL_SetAttribute(SDL_GL_SHARE_WITH_CURRENT_CONTEXT, g_sdl.count ? 1 : 0);
+    if (g_sdl.count) SDL_GL_MakeCurrent(g_sdl.windows[0]->sdl, g_sdl.windows[0]->gl);
 
     SDL_WindowFlags flags =
         SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE | SDL_WINDOW_HIGH_PIXEL_DENSITY;
@@ -123,12 +155,11 @@ Window *window_open(WindowOptions opt) {
     Window *w = calloc(1, sizeof *w);
     ASSERT(w);
     w->hidden = opt.hidden;
-    g_private_clipboard = opt.hidden;
+    if (opt.hidden) g_private_clipboard = true;
     w->sdl = SDL_CreateWindow(opt.title ? opt.title : "Wye", opt.width, opt.height, flags);
     if (!w->sdl) {
         fprintf(stderr, "wye: cannot create a window: %s\n", SDL_GetError());
         free(w);
-        SDL_Quit();
         return NULL;
     }
 #ifdef WYE_METAL
@@ -141,7 +172,6 @@ Window *window_open(WindowOptions opt) {
         if (w->metal) SDL_Metal_DestroyView(w->metal);
         SDL_DestroyWindow(w->sdl);
         free(w);
-        SDL_Quit();
         return NULL;
     }
     cocoa_layer_set_vsync(layer, opt.vsync);
@@ -151,20 +181,21 @@ Window *window_open(WindowOptions opt) {
         fprintf(stderr, "wye: cannot create an OpenGL 3.3 context: %s\n", SDL_GetError());
         SDL_DestroyWindow(w->sdl);
         free(w);
-        SDL_Quit();
         return NULL;
     }
     SDL_GL_MakeCurrent(w->sdl, w->gl);
     SDL_GL_SetSwapInterval(opt.vsync ? 1 : 0);
 #endif
-    u32 base = SDL_RegisterEvents(4);
-    w->wake_event = base;
-    w->timer_event = base + 1;
-    w->action_event = g_action_event = base + 2;
-    w->open_event = base + 3;
+    w->id = SDL_GetWindowID(w->sdl);
+    if (g_sdl.count == g_sdl.cap) {
+        g_sdl.cap = g_sdl.cap ? g_sdl.cap * 2 : 4;
+        g_sdl.windows = realloc(g_sdl.windows, g_sdl.cap * sizeof *g_sdl.windows);
+        ASSERT(g_sdl.windows);
+    }
+    g_sdl.windows[g_sdl.count++] = w;
+    if (opt.x || opt.y) SDL_SetWindowPosition(w->sdl, opt.x, opt.y);
     SDL_StartTextInput(w->sdl);
 #ifdef __APPLE__
-    SDL_AddEventWatch(wheel_watch, NULL);
     if (!opt.hidden) {
         void *ns = SDL_GetPointerProperty(SDL_GetWindowProperties(w->sdl),
                                           SDL_PROP_WINDOW_COCOA_WINDOW_POINTER, NULL);
@@ -187,6 +218,7 @@ Window *window_open(WindowOptions opt) {
 static bool SDLCALL live_resize_watch(void *userdata, SDL_Event *e) {
     Window *w = userdata;
     if (e->type != SDL_EVENT_WINDOW_EXPOSED || e->window.data1 != 1) return true;
+    if (e->window.windowID != w->id) return true; // another window's
     if (!w->live_redraw || w->in_live_redraw) return true;
     w->in_live_redraw = true;
     w->live_redraw(w->live_redraw_user);
@@ -203,13 +235,11 @@ void window_set_live_redraw(Window *w, WindowRedraw redraw, void *user) {
 
 void window_close(Window *w) {
     if (!w) return;
-    free(g_clipboard);
-    g_clipboard = NULL;
-    free((char *)g_clipboard_image.ptr);
-    g_clipboard_image = (Str){0};
-#ifdef __APPLE__
-    SDL_RemoveEventWatch(wheel_watch, NULL);
-#endif
+    for (u32 i = 0; i < g_sdl.count; i++)
+        if (g_sdl.windows[i] == w) {
+            g_sdl.windows[i] = g_sdl.windows[--g_sdl.count];
+            break;
+        }
     if (w->live_redraw) SDL_RemoveEventWatch(live_resize_watch, w);
     window_audio_close(w);
     for (u32 i = 0; i < MOUSE_CURSOR_COUNT; i++)
@@ -221,6 +251,20 @@ void window_close(Window *w) {
 #endif
     SDL_DestroyWindow(w->sdl);
     free(w);
+}
+
+void platform_shutdown(void) {
+    free(g_clipboard);
+    g_clipboard = NULL;
+    free((char *)g_clipboard_image.ptr);
+    g_clipboard_image = (Str){0};
+    g_private_clipboard = false;
+    if (!g_sdl.started) return;
+#ifdef __APPLE__
+    SDL_RemoveEventWatch(wheel_watch, NULL);
+#endif
+    free(g_sdl.windows);
+    memset(&g_sdl, 0, sizeof g_sdl);
     SDL_Quit();
 }
 
@@ -232,8 +276,41 @@ static void copy_text(Event *ev, const char *text) {
     ev->text[n] = 0;
 }
 
+// The window an SDL event is for; NULL for one that is for none, or for a window that is gone.
+static Window *event_window(const SDL_Event *e) {
+    switch (e->type) {
+    case SDL_EVENT_KEY_DOWN:
+    case SDL_EVENT_KEY_UP:
+        return window_by_id(e->key.windowID);
+    case SDL_EVENT_TEXT_INPUT:
+        return window_by_id(e->text.windowID);
+    case SDL_EVENT_TEXT_EDITING:
+        return window_by_id(e->edit.windowID);
+    case SDL_EVENT_MOUSE_MOTION:
+        return window_by_id(e->motion.windowID);
+    case SDL_EVENT_MOUSE_BUTTON_DOWN:
+    case SDL_EVENT_MOUSE_BUTTON_UP:
+        return window_by_id(e->button.windowID);
+    case SDL_EVENT_MOUSE_WHEEL:
+        return window_by_id(e->wheel.windowID);
+    case SDL_EVENT_DROP_FILE:
+    case SDL_EVENT_DROP_POSITION:
+    case SDL_EVENT_DROP_COMPLETE:
+        return window_by_id(e->drop.windowID);
+    default:
+        break;
+    }
+    if (e->type >= SDL_EVENT_WINDOW_FIRST && e->type <= SDL_EVENT_WINDOW_LAST)
+        return window_by_id(e->window.windowID);
+    if (e->type == g_sdl.timer_event || e->type == g_sdl.open_event)
+        return window_by_id(e->user.windowID);
+    return NULL;
+}
+
 // Fills *ev from an SDL event; false for events Wye does not care about.
-static bool translate(Window *w, const SDL_Event *e, Event *ev) {
+static bool translate(const SDL_Event *e, Event *ev) {
+    Window *w = event_window(e);
+    ev->window = w;
     // Clear everything but the (large) text buffer, which only needs a terminator.
     ev->kind = EV_NONE;
     ev->key = ev->key_char = 0;
@@ -242,26 +319,56 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     ev->x = ev->y = ev->scroll_x = ev->scroll_y = 0;
     ev->button = ev->clicks = ev->timer_id = 0;
     ev->scroll_precise = false;
-    f32 scale = SDL_GetWindowPixelDensity(w->sdl);
+    f32 scale = w ? SDL_GetWindowPixelDensity(w->sdl) : 1;
     if (scale <= 0) scale = 1;
     ev->mods = translate_mods(SDL_GetModState());
-    switch (e->type) {
-    case SDL_EVENT_QUIT:
-    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+    if (e->type == SDL_EVENT_QUIT) {
         ev->kind = EV_QUIT;
+        return true;
+    }
+    if (e->type == SDL_EVENT_SYSTEM_THEME_CHANGED) {
+        ev->kind = EV_APPEARANCE;
+        return true;
+    }
+    if (e->type == g_sdl.wake_event) {
+        ev->kind = EV_WAKE;
+        return true;
+    }
+    if (e->type == g_sdl.action_event || e->type == g_sdl.open_event) {
+        ev->kind = e->type == g_sdl.action_event ? EV_ACTION : EV_FILE_DROP;
+        ev->x = ev->y = -1;
+        copy_text(ev, e->user.data1);
+        SDL_free(e->user.data1);
+        // The answer of a dialog whose window was closed meanwhile is for no one.
+        return e->type == g_sdl.action_event || w;
+    }
+    // A file the system asks to open (the Finder, `open -a Wye`) while no window has the
+    // keyboard is for the process: the application finds it a window.
+    if (e->type == SDL_EVENT_DROP_FILE && !e->drop.windowID) {
+        ev->kind = EV_FILE_DROP;
+        ev->x = ev->y = -1;
+        copy_text(ev, e->drop.data);
+        return true;
+    }
+    // Everything below is for a window: one that was closed since gets nothing.
+    if (!w) return false;
+    switch (e->type) {
+    case SDL_EVENT_WINDOW_CLOSE_REQUESTED:
+        ev->kind = EV_CLOSE;
         return true;
     case SDL_EVENT_WINDOW_PIXEL_SIZE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_SCALE_CHANGED:
     case SDL_EVENT_WINDOW_DISPLAY_CHANGED:
         ev->kind = EV_RESIZE;
         return true;
-    case SDL_EVENT_WINDOW_EXPOSED:
-    case SDL_EVENT_WINDOW_FOCUS_GAINED: // what shows only in a focused window, scroll bars
-    case SDL_EVENT_WINDOW_FOCUS_LOST:
-        ev->kind = EV_REDRAW;
+    case SDL_EVENT_WINDOW_FOCUS_GAINED:
+        ev->kind = EV_FOCUS;
         return true;
-    case SDL_EVENT_SYSTEM_THEME_CHANGED:
-        ev->kind = EV_APPEARANCE;
+    case SDL_EVENT_WINDOW_EXPOSED:
+    case SDL_EVENT_WINDOW_FOCUS_LOST: // what shows only in a focused window, scroll bars
+    case SDL_EVENT_WINDOW_RESTORED:
+    case SDL_EVENT_WINDOW_SHOWN:
+        ev->kind = EV_REDRAW;
         return true;
     case SDL_EVENT_KEY_DOWN:
     case SDL_EVENT_KEY_UP:
@@ -335,18 +442,7 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     default:
         break;
     }
-    if (e->type == w->wake_event) {
-        ev->kind = EV_WAKE;
-        return true;
-    }
-    if (e->type == w->action_event || e->type == w->open_event) {
-        ev->kind = e->type == w->action_event ? EV_ACTION : EV_FILE_DROP;
-        ev->x = ev->y = -1;
-        copy_text(ev, e->user.data1);
-        SDL_free(e->user.data1);
-        return true;
-    }
-    if (e->type == w->timer_event) {
+    if (e->type == g_sdl.timer_event) {
         ev->kind = EV_TIMER;
         ev->timer_id = (u32)e->user.code;
         return true;
@@ -354,26 +450,95 @@ static bool translate(Window *w, const SDL_Event *e, Event *ev) {
     return false;
 }
 
-bool window_poll(Window *w, Event *ev) {
+bool platform_poll(Event *ev) {
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
-        if (translate(w, &e, ev)) return true;
+        if (translate(&e, ev)) return true;
     }
     return false;
 }
 
-bool window_wait(Window *w, Event *ev, int timeout_ms) {
+bool platform_wait(Event *ev, int timeout_ms) {
     SDL_Event e;
     if (!SDL_WaitEventTimeout(&e, timeout_ms)) return false;
-    if (translate(w, &e, ev)) return true;
-    return window_poll(w, ev);
+    if (translate(&e, ev)) return true;
+    return platform_poll(ev);
 }
 
-void window_wake(Window *w) {
+void platform_wake(void) {
+    if (!g_sdl.started) return;
     SDL_Event e;
     SDL_zero(e);
-    e.type = w->wake_event;
+    e.type = g_sdl.wake_event;
     SDL_PushEvent(&e);
+}
+
+bool platform_stays_without_windows(void) {
+#ifdef __APPLE__
+    return true;
+#else
+    return false;
+#endif
+}
+
+void window_make_current(Window *w) {
+#ifdef WYE_METAL
+    UNUSED(w);
+#else
+    SDL_GL_MakeCurrent(w->sdl, w->gl);
+#endif
+}
+
+void window_raise(Window *w) {
+    if (w->hidden) return;
+    if (SDL_GetWindowFlags(w->sdl) & SDL_WINDOW_MINIMIZED) SDL_RestoreWindow(w->sdl);
+    SDL_RaiseWindow(w->sdl);
+}
+
+void window_minimize(Window *w) {
+    if (!w->hidden) SDL_MinimizeWindow(w->sdl);
+}
+
+bool window_is_drawn(Window *w) {
+    // A hidden window is a scripted one, which reads back what it draws.
+    if (w->hidden) return true;
+    return !(SDL_GetWindowFlags(w->sdl) &
+             (SDL_WINDOW_MINIMIZED | SDL_WINDOW_OCCLUDED | SDL_WINDOW_HIDDEN));
+}
+
+void window_frame(Window *w, int *x, int *y, int *width, int *height, u32 *display) {
+    SDL_GetWindowPosition(w->sdl, x, y);
+    SDL_GetWindowSize(w->sdl, width, height);
+    if (display) {
+        // The place of the display among those connected, which is what stays the same from one
+        // run to the next; SDL's own ids do not.
+        SDL_DisplayID id = SDL_GetDisplayForWindow(w->sdl);
+        int n = 0;
+        SDL_DisplayID *all = SDL_GetDisplays(&n);
+        *display = 0;
+        for (int i = 0; all && i < n; i++)
+            if (all[i] == id) *display = (u32)i;
+        SDL_free(all);
+    }
+}
+
+void window_place(Window *w, int x, int y, int width, int height) {
+    SDL_SetWindowSize(w->sdl, width, height);
+    SDL_SetWindowPosition(w->sdl, x, y);
+}
+
+bool window_frame_on_screen(int x, int y, int width, int height) {
+    int n = 0;
+    SDL_DisplayID *all = SDL_GetDisplays(&n);
+    bool on = false;
+    for (int i = 0; all && i < n && !on; i++) {
+        SDL_Rect b;
+        if (!SDL_GetDisplayBounds(all[i], &b)) continue;
+        // Enough of the title bar to drag the window by.
+        on = x + width > b.x + 40 && x < b.x + b.w - 40 && y >= b.y - 4 && y < b.y + b.h - 40;
+    }
+    SDL_free(all);
+    return on && width >= 200 && height >= 150;
 }
 
 void window_size(Window *w, int *width_px, int *height_px, f32 *scale) {
@@ -449,7 +614,8 @@ void window_set_fullscreen(Window *w, bool on) {
 static Uint32 SDLCALL timer_callback(void *userdata, SDL_TimerID id, Uint32 interval) {
     SDL_Event e;
     SDL_zero(e);
-    e.type = (Uint32)(uintptr_t)userdata;
+    e.type = g_sdl.timer_event;
+    e.user.windowID = (Uint32)(uintptr_t)userdata;
     e.user.code = (Sint32)id;
     SDL_PushEvent(&e);
     return interval;
@@ -488,7 +654,7 @@ void window_set_ime_rect(Window *w, f32 x, f32 y, f32 width, f32 height) {
 }
 
 u32 window_timer_add(Window *w, u32 interval_ms) {
-    return (u32)SDL_AddTimer(interval_ms, timer_callback, (void *)(uintptr_t)w->timer_event);
+    return (u32)SDL_AddTimer(interval_ms, timer_callback, (void *)(uintptr_t)w->id);
 }
 
 void window_timer_remove(Window *w, u32 timer_id) {
@@ -496,16 +662,17 @@ void window_timer_remove(Window *w, u32 timer_id) {
     SDL_RemoveTimer((SDL_TimerID)timer_id);
 }
 
-static void post_string(u32 type, const char *text) {
+static void post_string(u32 type, u32 window_id, const char *text) {
     SDL_Event e;
     SDL_zero(e);
     e.type = type;
+    e.user.windowID = window_id;
     e.user.data1 = SDL_strdup(text);
     SDL_PushEvent(&e);
 }
 
 void window_post_action(const char *action) {
-    if (g_action_event) post_string(g_action_event, action);
+    if (g_sdl.started) post_string(g_sdl.action_event, 0, action);
 }
 
 void window_set_menus(Window *w, const MenuItem *items, u32 count, MenuEnabled enabled,
@@ -532,8 +699,8 @@ int window_menu_click(Window *w, const char *path) {
 // May run on another thread: hand the paths to the event queue.
 static void SDLCALL dialog_done(void *userdata, const char *const *files, int filter) {
     UNUSED(filter);
-    Window *w = userdata;
-    for (; files && *files; files++) post_string(w->open_event, *files);
+    for (; files && *files; files++)
+        post_string(g_sdl.open_event, (u32)(uintptr_t)userdata, *files);
 }
 
 static bool is_hidden(Window *w) {
@@ -580,9 +747,10 @@ void window_set_badge(Window *w, u32 count) {
 void window_open_dialog(Window *w, bool folder, const char *start_dir) {
     if (is_hidden(w)) return;
     if (folder)
-        SDL_ShowOpenFolderDialog(dialog_done, w, w->sdl, start_dir, false);
+        SDL_ShowOpenFolderDialog(dialog_done, (void *)(uintptr_t)w->id, w->sdl, start_dir, false);
     else
-        SDL_ShowOpenFileDialog(dialog_done, w, w->sdl, NULL, 0, start_dir, true);
+        SDL_ShowOpenFileDialog(dialog_done, (void *)(uintptr_t)w->id, w->sdl, NULL, 0, start_dir,
+                               true);
 }
 
 static const char *base_name(const char *path) {

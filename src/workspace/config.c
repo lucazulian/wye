@@ -50,6 +50,10 @@ void settings_default(Settings *s) {
     s->show_sidebar = true;
     s->sidebar_width = 240;
     s->restore_session = true;
+    s->windows = (WindowsSettings){.open_in = WINDOWS_OPEN_EXISTING,
+                                   .restore = WINDOWS_RESTORE_ALL,
+                                   .quit_when_last_window_closes = WINDOWS_QUIT_AUTO,
+                                   .single_instance = true};
     s->local_history.enabled = true;
     s->local_history.max_age_days = 30;
     s->local_history.max_size_mb = 512;
@@ -455,6 +459,22 @@ static void read_autosave(const JsonValue *v, Settings *s) {
                                           AUTOSAVE_DELAY_MAX_MS);
 }
 
+// "windows": { "open_in", "restore", "quit_when_last_window_closes", "single_instance" }
+static void read_windows(const JsonValue *v, WindowsSettings *out) {
+    if (!v || v->type != JSON_OBJECT) return;
+    static const char *const open_in[] = {"existing", "new"};
+    out->open_in = pick(json_get(v, "open_in"), open_in, 2, out->open_in);
+    static const char *const restore[] = {"all", "last", "none"};
+    out->restore = pick(json_get(v, "restore"), restore, 3, out->restore);
+    // "auto", or true or false.
+    const JsonValue *quit = json_get(v, "quit_when_last_window_closes");
+    if (quit && quit->type == JSON_BOOL)
+        out->quit_when_last_window_closes = quit->boolean ? WINDOWS_QUIT_YES : WINDOWS_QUIT_NO;
+    else if (quit && quit->type == JSON_STRING && str_eq(quit->string, S("auto")))
+        out->quit_when_last_window_closes = WINDOWS_QUIT_AUTO;
+    out->single_instance = json_bool(json_get(v, "single_instance"), out->single_instance);
+}
+
 // The parts of the window that have settings of their own.
 static void read_areas(const JsonValue *root, Settings *s) {
     // "tabs": { "font", "font_size", "file_icons", "git_status", "close_button", "indicator" }
@@ -646,6 +666,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->sidebar_width =
         (f32)CLAMP(json_num(json_get(root, "sidebar_width"), s->sidebar_width), 120, 800);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
+    read_windows(json_get(root, "windows"), &s->windows);
     read_local_history(json_get(root, "local_history"), &s->local_history);
     read_large_files(json_get(root, "large_files"), &s->large_files);
     s->control_socket = json_bool(json_get(root, "control_socket"), s->control_socket);
@@ -1038,6 +1059,19 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "tab_icons", s->tab_icons);
     key_bool(w, "tree_indent_guides", s->tree_indent_guides);
     key_bool(w, "restore_session", s->restore_session);
+    json_key(w, "windows");
+    json_begin_object(w);
+    static const char *const windows_open_in[] = {"existing", "new"};
+    key_name(w, "open_in", windows_open_in, 2, s->windows.open_in);
+    static const char *const windows_restore[] = {"all", "last", "none"};
+    key_name(w, "restore", windows_restore, 3, s->windows.restore);
+    if (s->windows.quit_when_last_window_closes == WINDOWS_QUIT_AUTO)
+        key_str(w, "quit_when_last_window_closes", "auto");
+    else
+        key_bool(w, "quit_when_last_window_closes",
+                 s->windows.quit_when_last_window_closes == WINDOWS_QUIT_YES);
+    key_bool(w, "single_instance", s->windows.single_instance);
+    json_end_object(w);
     json_key(w, "local_history");
     json_begin_object(w);
     key_bool(w, "enabled", s->local_history.enabled);

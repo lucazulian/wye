@@ -63,13 +63,21 @@ struct Console {
 };
 
 // What a confirmed run carries while the question is open.
-static struct {
+struct ConsoleConfirm {
     u64 console;
     char *sql;
     Anchor at;
     bool multi;
     u8 plan;
-} g_confirm;
+};
+
+static struct ConsoleConfirm *console_confirm_of(App *app) {
+    if (!app->console_confirm) {
+        app->console_confirm = calloc(1, sizeof *app->console_confirm);
+        ASSERT(app->console_confirm);
+    }
+    return app->console_confirm;
+}
 
 u64 console_id(const Console *c) {
     return c->id;
@@ -156,7 +164,7 @@ Tab *console_open(App *app, DbSource *s, const char *schema) {
         snprintf(c->schema, sizeof c->schema, "%s", schema);
         c->schema_sent = false;
     }
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     return t;
 }
 
@@ -182,12 +190,13 @@ void console_free(App *app, Console *c) {
 }
 
 void console_shutdown(App *app) {
+    struct ConsoleConfirm *cf = console_confirm_of(app);
     Database *d = database_of(app);
     if (!d) return;
     while (d->consoles.len) console_free(app, d->consoles.items[0]);
     array_free(&d->consoles);
-    free(g_confirm.sql);
-    g_confirm.sql = NULL;
+    free(cf->sql);
+    cf->sql = NULL;
 }
 
 bool console_is_sql(App *app, const OpenDoc *od) {
@@ -240,7 +249,7 @@ static void first_line(const char *sql, char *out, usize cap) {
 // A grid in the dock for a result: the last one of this console that is not pinned, or a new
 // one. The keyboard stays in the console.
 static Grid *result_grid(App *app, Console *c, ConsoleRun *run) {
-    Pane *dock = app->dock;
+    Pane *dock = app->win->dock;
     Tab *reuse = NULL;
     u32 seen = 0;
     for (usize i = 0; i < dock->tabs.len; i++) {
@@ -258,7 +267,7 @@ static Grid *result_grid(App *app, Console *c, ConsoleRun *run) {
         // Shown in the dock, without taking the keyboard from the console.
         for (usize i = 0; i < dock->tabs.len; i++)
             if (dock->tabs.items[i] == reuse) dock->active = (u32)i;
-        app->dock_visible = true;
+        app->win->dock_visible = true;
         return reuse->grid;
     }
     char title[160];
@@ -266,14 +275,14 @@ static Grid *result_grid(App *app, Console *c, ConsoleRun *run) {
         snprintf(title, sizeof title, "Result %u · %s", run->results, c->source);
     else
         snprintf(title, sizeof title, "Result · %s", c->source);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     u32 active = pane->active;
     OpenDoc *od = app_add_virtual(app, doc_new(1), title);
     Tab *t = app_dock_tab(app, od);
     t->kind = TAB_GRID;
     t->grid = grid_new(app, GRID_RESULT, c->source);
     if (pane != dock) app_activate(app, pane, active);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     return t->grid;
 }
 
@@ -294,7 +303,7 @@ static void mark_error(App *app, Console *c, ConsoleRun *run, u32 position) {
 // The tab of the dock that shows this console's plans: the one it has, unless pinned, or a new
 // one. The keyboard stays in the console.
 static Grid *plan_grid(App *app, Console *c) {
-    Pane *dock = app->dock;
+    Pane *dock = app->win->dock;
     for (usize i = 0; i < dock->tabs.len; i++) {
         Tab *t = dock->tabs.items[i];
         // Of this console while it is bound to this source: a plan is compared with the
@@ -303,19 +312,19 @@ static Grid *plan_grid(App *app, Console *c) {
             !grid_plan(t->grid) || strcmp(grid_source(t->grid), c->source))
             continue;
         dock->active = (u32)i;
-        app->dock_visible = true;
+        app->win->dock_visible = true;
         return t->grid;
     }
     char title[160];
     snprintf(title, sizeof title, "Plan · %s", c->source);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     u32 active = pane->active;
     OpenDoc *od = app_add_virtual(app, doc_new(1), title);
     Tab *t = app_dock_tab(app, od);
     t->kind = TAB_GRID;
     t->grid = grid_new(app, GRID_PLAN, c->source);
     if (pane != dock) app_activate(app, pane, active);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
     return t->grid;
 }
 
@@ -590,23 +599,25 @@ static void run_or_queue(App *app, Console *c, const char *sql, Anchor at, bool 
 }
 
 static void confirm_answer(App *app, const PickItem *item, Str text) {
+    struct ConsoleConfirm *cf = console_confirm_of(app);
     UNUSED(text);
-    Console *c = console_find(app, g_confirm.console);
-    if (item->ref == 0 && c && g_confirm.sql) {
-        run_or_queue(app, c, g_confirm.sql, g_confirm.at, g_confirm.multi, g_confirm.plan);
+    Console *c = console_find(app, cf->console);
+    if (item->ref == 0 && c && cf->sql) {
+        run_or_queue(app, c, cf->sql, cf->at, cf->multi, cf->plan);
     } else if (c) {
         char line[120];
-        first_line(g_confirm.sql ? g_confirm.sql : "", line, sizeof line);
+        first_line(cf->sql ? cf->sql : "", line, sizeof line);
         database_output(app, "%s> %s  —  not run", c->source, line);
     }
-    free(g_confirm.sql);
-    g_confirm.sql = NULL;
+    free(cf->sql);
+    cf->sql = NULL;
 }
 
 // The safety rules: on a read-only source a statement that writes is refused; on a writable
 // one DROP, TRUNCATE, ALTER and UPDATE or DELETE without WHERE ask first, and on a production
 // source every write does.
 static void run_text(App *app, Console *c, Str text, u32 start) {
+    struct ConsoleConfirm *cf = console_confirm_of(app);
     DbSource *s = console_source(app, c);
     if (!s) return;
     SqlRange ranges[CONSOLE_MAX_STATEMENTS];
@@ -654,12 +665,12 @@ static void run_text(App *app, Console *c, Str text, u32 start) {
     ArenaMark scratch = scratch_begin(NULL);
     char *csql = str_cstr(scratch.arena, sql);
     if (question[0]) {
-        free(g_confirm.sql);
-        g_confirm.console = c->id;
-        g_confirm.sql = strdup(csql);
-        g_confirm.at = at;
-        g_confirm.multi = n > 1;
-        g_confirm.plan = 0;
+        free(cf->sql);
+        cf->console = c->id;
+        cf->sql = strdup(csql);
+        cf->at = at;
+        cf->multi = n > 1;
+        cf->plan = 0;
         static const char *const choices[] = {"Run", "Cancel"};
         app_ask(app, question, choices, 2, confirm_answer);
     } else {
@@ -672,6 +683,7 @@ static void run_text(App *app, Console *c, Str text, u32 start) {
 // one that writes is refused on a read-only source, and elsewhere asks first and is rolled
 // back.
 static void explain_text(App *app, Console *c, Str text, u32 start, bool analyze) {
+    struct ConsoleConfirm *cf = console_confirm_of(app);
     DbSource *s = console_source(app, c);
     if (!s) return;
     ArenaMark scratch = scratch_begin(NULL);
@@ -711,12 +723,12 @@ static void explain_text(App *app, Console *c, Str text, u32 start, bool analyze
                  "it?",
                  info.verb[0] ? info.verb : "statement", c->source,
                  s->cfg.production ? " (production)" : "");
-        free(g_confirm.sql);
-        g_confirm.console = c->id;
-        g_confirm.sql = strdup(csql);
-        g_confirm.at = at;
-        g_confirm.multi = false;
-        g_confirm.plan = plan | PLAN_ROLLBACK;
+        free(cf->sql);
+        cf->console = c->id;
+        cf->sql = strdup(csql);
+        cf->at = at;
+        cf->multi = false;
+        cf->plan = plan | PLAN_ROLLBACK;
         static const char *const choices[] = {"Run", "Cancel"};
         app_ask(app, question, choices, 2, confirm_answer);
     } else {
@@ -746,9 +758,6 @@ static void run_in(App *app, Tab *t, Console *c, int explain) {
     scratch_end(scratch);
 }
 
-static u64 g_choose_for; // the console a source is chosen for... or 0: the active tab
-static bool g_run_after;
-static int g_explain_after; // what runs once the source is chosen: as run_in's `explain`
 
 static void source_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
@@ -756,8 +765,8 @@ static void source_answer(App *app, const PickItem *item, Str text) {
     Tab *t = app_text_tab(app);
     if (!t || item->ref >= d->sources.len) return;
     Console *c = bind(app, t->od, d->sources.items[item->ref]->cfg.name);
-    if (g_run_after) run_in(app, t, c, g_explain_after);
-    g_run_after = false;
+    if (app->win->asked.console_run) run_in(app, t, c, app->win->asked.console_explain);
+    app->win->asked.console_run = false;
 }
 
 static void choose_source(App *app, bool run_after, int explain) {
@@ -766,7 +775,7 @@ static void choose_source(App *app, bool run_after, int explain) {
         app_set_status(app, "no data sources: add one to \"data_sources\" in the settings");
         return;
     }
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Data source for this SQL", source_answer);
     array_clear(&p->all);
     for (usize i = 0; i < d->sources.len; i++) {
@@ -778,9 +787,9 @@ static void choose_source(App *app, bool run_after, int explain) {
         array_push(&p->all, it);
     }
     p->seen_edits = (usize)-1;
-    g_run_after = run_after;
-    g_explain_after = explain;
-    g_choose_for = 0;
+    app->win->asked.console_run = run_after;
+    app->win->asked.console_explain = explain;
+    app->win->asked.console = 0;
 }
 
 static void schema_answer(App *app, const PickItem *item, Str text) {
@@ -798,7 +807,7 @@ static void schema_answer(App *app, const PickItem *item, Str text) {
 
 static void choose_schema(App *app, Console *c) {
     DbSource *s = console_source(app, c);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Schema (search_path) of this console", schema_answer);
     p->free_text = true;
     array_clear(&p->all);
@@ -838,7 +847,7 @@ static void history_answer(App *app, const PickItem *item, Str text) {
 
 static void history_pick(App *app, Console *c) {
     Database *d = database_of(app);
-    Picker *p = &app->picker;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Statements run on this data source", history_answer);
     array_clear(&p->all);
     for (u32 i = d->history_len; i-- > 0;) {

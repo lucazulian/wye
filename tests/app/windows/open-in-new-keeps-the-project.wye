@@ -1,0 +1,15 @@
+# With "windows.open_in" set to "new", opening a folder from a window that has a project
+# leaves the project where it is and gives the folder a window of its own.
+settings { "windows": { "open_in": "new" } }
+project basic
+open a.txt
+---
+expect-match windows ^1\n1\*: project, a.txt
+action open-project:@PROJECT@/sub
+expect-match windows ^2\n1: project, a.txt\n2\*: sub, 
+# A window with no folder is filled, as always.
+action new-window
+expect-match windows ^3\n
+action open-project:@PROJECT@/sub
+expect-match windows ^3\n1: project, a.txt\n2\*: sub, [^\n]*\n3: no folder
+quit

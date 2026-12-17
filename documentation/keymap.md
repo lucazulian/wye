@@ -308,6 +308,8 @@ context, an earlier row wins over a later one with the same key.
 | `alt-cmd-s` | `save-all` |  |
 | `cmd-n` | `new-file` |  |
 | `cmd-shift-n` | `new-window` |  |
+| `` cmd-` `` | `cycle-windows` |  |
+| `cmd-shift-w` | `close-window` |  |
 | `ctrl-alt-cmd-k` | `toggle-keystrokes` |  |
 | `ctrl-cmd-/` | `toggle-shortcut-hints` | macOS only; elsewhere `alt-shift-cmd-/` (Ctrl+Alt+Shift+/) |
 | `ctrl-cmd-z` | `toggle-zen-mode` | macOS only |

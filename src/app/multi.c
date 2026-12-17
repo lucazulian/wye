@@ -264,16 +264,14 @@ static bool head_gap_row(void *user, EditorView *view, Renderer *r, FontSet *fon
                   open.x);
     if (!hover || !od || !od->path) open = (RectF){0};
     if (open.w > 0) ui_button(app, open, label, UI_BUTTON_FLAT, 0);
-    if (app->multi_head_count < MULTI_HEADS)
-        app->multi_heads[app->multi_head_count++] = (MultiHead){view, row, open, offset};
+    if (app->win->multi_head_count < MULTI_HEADS)
+        app->win->multi_heads[app->win->multi_head_count++] = (MultiHead){view, row, open, offset};
     return true;
 }
 
 const ViewHooks *multi_view_hooks(App *app) {
-    // One window, one App.
-    static ViewHooks hooks;
-    hooks = (ViewHooks){.user = app, .gap_row = head_gap_row};
-    return &hooks;
+    app->multi_hooks = (ViewHooks){.user = app, .gap_row = head_gap_row};
+    return &app->multi_hooks;
 }
 
 // Folds the excerpts of the file whose header is at offset, or shows them again.
@@ -294,8 +292,8 @@ static void head_toggle(Tab *t, u32 offset) {
 
 bool multi_header_click(App *app, Tab *t, f32 x, f32 y) {
     if (!t->od->multi || !rect_contains(t->view.area, x, y)) return false;
-    for (u32 i = 0; i < app->multi_head_count; i++) {
-        const MultiHead *h = &app->multi_heads[i];
+    for (u32 i = 0; i < app->win->multi_head_count; i++) {
+        const MultiHead *h = &app->win->multi_heads[i];
         if (h->view != &t->view || !rect_contains(h->row, x, y)) continue;
         if (rect_contains(h->open, x, y)) {
             u32 at;
@@ -316,8 +314,8 @@ bool multi_header_click(App *app, Tab *t, f32 x, f32 y) {
 bool multi_header_target(App *app, u32 n, bool open, RectF *out) {
     Tab *t = app_text_tab(app);
     u32 seen = 0;
-    for (u32 i = 0; t && i < app->multi_head_count; i++) {
-        const MultiHead *h = &app->multi_heads[i];
+    for (u32 i = 0; t && i < app->win->multi_head_count; i++) {
+        const MultiHead *h = &app->win->multi_heads[i];
         if (h->view != &t->view || ++seen != n) continue;
         *out = open ? h->open : h->row;
         return out->w > 0;
@@ -353,14 +351,18 @@ static Str field_text(const ProjectFind *f, int i, Arena *arena) {
     return rope_to_str(buf_text(f->buf[i]), arena);
 }
 
-static Tab *g_search_tab;
-static void match_search(App *app, Tab *t) {
-    if (t->od->search_results && (!g_search_tab || t == app_active_tab(app))) g_search_tab = t;
+// The tab of search results: the active one when several are open.
+static bool match_active_search(App *app, Tab *t, void *user) {
+    UNUSED(user);
+    return t->od->search_results && t == app_active_tab(app);
+}
+static bool match_search(App *app, Tab *t, void *user) {
+    UNUSED(app), UNUSED(user);
+    return t->od->search_results;
 }
 static Tab *search_tab(App *app) {
-    g_search_tab = NULL;
-    app_each_tab(app, app->root_pane, match_search);
-    return g_search_tab;
+    Tab *t = app_find_tab(app, false, match_active_search, NULL);
+    return t ? t : app_find_tab(app, false, match_search, NULL);
 }
 
 static void stop_search(App *app) {
@@ -404,7 +406,7 @@ void project_find_open(App *app, Str files, bool replace) {
     if (files.len) f->show[F_FILES] = true;
     f->active = replace && field_text(f, F_QUERY, scratch.arena).len ? F_REPLACE : F_QUERY;
     editor_select_all(f->field[f->active]);
-    app->focus = FOCUS_PROJECT_FIND;
+    app->win->focus = FOCUS_PROJECT_FIND;
     scratch_end(scratch);
 }
 
@@ -530,7 +532,7 @@ void act_project_find(App *app, int what, int b) {
         if (f->show[row]) {
             f->active = row;
             editor_select_all(f->field[row]);
-            app->focus = FOCUS_PROJECT_FIND;
+            app->win->focus = FOCUS_PROJECT_FIND;
         } else {
             if (f->active == row) f->active = F_QUERY;
             // Files left out of sight would still narrow the search: the row takes them away.
@@ -558,7 +560,7 @@ void act_project_find(App *app, int what, int b) {
             f->show[F_REPLACE] = true;
             f->active = F_REPLACE;
             editor_select_all(f->field[F_REPLACE]);
-            app->focus = FOCUS_PROJECT_FIND;
+            app->win->focus = FOCUS_PROJECT_FIND;
             app_set_status(app, "type the replacement, then Cmd+Enter replaces every match");
             return;
         }
@@ -567,7 +569,7 @@ void act_project_find(App *app, int what, int b) {
         scratch_end(scratch);
         app_set_status(app, "replaced %u matches in %u files; Cmd+Z undoes it, Cmd+S saves it", n,
                        f->files);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
         return;
     }
     default:
@@ -582,7 +584,7 @@ static bool row_shown(const ProjectFind *f, int i) {
 f32 project_find_height(App *app) {
     const ProjectFind *f = &app->pfind;
     f32 rows = 1 + (f->show[F_REPLACE] ? 1 : 0) + (f->show[F_FILES] ? 1 : 0);
-    f32 h = fontset_metrics(app->ui_fonts).line_height + px(app, 8);
+    f32 h = fontset_metrics(app->win->ui_fonts).line_height + px(app, 8);
     return rows * h + (rows - 1) * px(app, UI_GAP) + 2 * px(app, UI_PAD);
 }
 
@@ -590,9 +592,9 @@ static const char *const k_row_toggles[2] = {"Replace", "Filters"};
 
 void project_find_draw(App *app, RectF area) {
     ProjectFind *f = &app->pfind;
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     need_fields(f);
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     gfx_rect(r, area, g_theme.panel);
     gfx_rect(r, (RectF){area.x, area.y + area.h - 1, area.w, ui_hair(app)}, g_theme.panel_border);
     static const char *const hints[] = {"Find in project", "Replace with",
@@ -604,7 +606,7 @@ void project_find_draw(App *app, RectF area) {
         toggles_w += ui_button_width(app, str_from_cstr(k_row_toggles[i]), 0) + gap;
     f32 info_w = toggles_w + px(app, 170);
     f32 field_w = MAX(area.w - info_w - 3 * pad, px(app, 80));
-    bool typing = app->focus == FOCUS_PROJECT_FIND;
+    bool typing = app->win->focus == FOCUS_PROJECT_FIND;
     f32 y = area.y + pad;
     f->replace_all = (RectF){0};
     for (int i = 0; i < 3; i++) {
@@ -615,14 +617,14 @@ void project_find_draw(App *app, RectF area) {
         f->rect[i] = (RectF){area.x + pad, y, field_w, h};
         y += h + gap;
         if (i != F_QUERY) {
-            field_draw(r, app->ui_fonts, f->field[i], f->rect[i], typing && f->active == i,
-                       str_from_cstr(hints[i]), app->scale, app->now_ns);
+            field_draw(r, app->win->ui_fonts, f->field[i], f->rect[i], typing && f->active == i,
+                       str_from_cstr(hints[i]), app->win->scale, app->now_ns);
             continue;
         }
         // The options are inside the field they change the meaning of, at its right end.
         f32 options_w = ui_find_options_width(app), inset = px(app, UI_INSET);
-        field_draw_inset(r, app->ui_fonts, f->field[i], f->rect[i], options_w + inset,
-                         typing && f->active == i, str_from_cstr(hints[i]), app->scale,
+        field_draw_inset(r, app->win->ui_fonts, f->field[i], f->rect[i], options_w + inset,
+                         typing && f->active == i, str_from_cstr(hints[i]), app->win->scale,
                          app->now_ns);
         ui_find_options(app, f->rect[i].x + field_w - options_w - inset, f->rect[i].y + inset,
                         h - 2 * inset, f->flags, f->option);
@@ -643,8 +645,9 @@ void project_find_draw(App *app, RectF area) {
                  f->running     ? "..."
                  : f->truncated ? " (more)"
                                 : "");
-    draw_text(r, app->ui_fonts, str_from_cstr(count), x + gap, ui_text_base(app->ui_fonts, q.y, h),
-              f->error ? g_theme.bad : g_theme.dim, area.x, area.x + area.w);
+    draw_text(r, app->win->ui_fonts, str_from_cstr(count), x + gap,
+              ui_text_base(app->win->ui_fonts, q.y, h), f->error ? g_theme.bad : g_theme.dim,
+              area.x, area.x + area.w);
     if (f->show[F_REPLACE]) {
         // Beside the replacement, what puts it in every match.
         RectF rp = f->rect[F_REPLACE];
@@ -665,14 +668,14 @@ bool project_find_click(App *app, f32 x, f32 y) {
     for (int i = 0; i < 3; i++) {
         if (rect_contains(f->option[i], x, y)) {
             app_run_action(app, k_actions[i]);
-            app->focus = FOCUS_PROJECT_FIND; // a button of the bar leaves the keyboard in it
+            app->win->focus = FOCUS_PROJECT_FIND; // a button of the bar leaves the keyboard in it
             return true;
         }
     }
     for (int i = 0; i < 2; i++) {
         if (rect_contains(f->toggle[i], x, y)) {
             app_run_action(app, k_rows[i]);
-            app->focus = FOCUS_PROJECT_FIND;
+            app->win->focus = FOCUS_PROJECT_FIND;
             return true;
         }
     }
@@ -684,7 +687,7 @@ bool project_find_click(App *app, f32 x, f32 y) {
         if (!rect_contains(f->rect[i], x, y)) continue;
         f->active = i;
         editor_select_all(f->field[i]);
-        app->focus = FOCUS_PROJECT_FIND;
+        app->win->focus = FOCUS_PROJECT_FIND;
         return true;
     }
     return false;

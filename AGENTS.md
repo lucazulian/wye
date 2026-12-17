@@ -54,6 +54,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-lsp` | Language server features, against `tests/fake_lsp.c` |
 | `make smoke-menus` | Menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | Image viewer and Markdown preview |
+| `make smoke-windows` | Two windows on one project: a shared edit and one language server, a tab moved, `wye PATH` from a second command reaching the running process, a restart (`tests/app/windows.sh`) |
 | `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
 | `make smoke-search` | Replace across 20 files in one multibuffer |
 | `make smoke-terminal` | A shell, vi, find in the output and a task |
@@ -182,7 +183,9 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
                made of: languages, lines of code, comments (code_stats.c), which Python a
                project uses (python_env.c), the packages of its environment and the
                commands that change it (python_packages.c), the code that reads a Python
-               value as a table and its answer (python_data.c)
+               value as a table and its answer (python_data.c), the windows of the process
+               and the projects they are on, where a path opens, the session's list of
+               windows (windows.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)
@@ -195,7 +198,8 @@ src/net        HTTP client (http.c), child processes with pipes (spawn.c),
                the control socket's protocol and client (control.c),
                request files .http/.rest (http_file.c),
                the hosting service's API: pull requests, threads, checks (hosting_github.c),
-               ZMTP 3.0 framing (zmtp.c) and the Jupyter kernel protocol (jupyter.c)
+               ZMTP 3.0 framing (zmtp.c) and the Jupyter kernel protocol (jupyter.c),
+               what a second `wye` hands to the one that runs (instance.c)
 src/ai         model providers, tools, MCP, agent loop, ACP,
                threads kept on disk (thread_file.c), what following an agent through the
                files needs (follow.c)
@@ -220,7 +224,8 @@ fuzz           one file per fuzz target, fuzz_main.c is the bundled driver
 queries        Wye's own tree-sitter queries, one folder per language
 extensions     wye.h (the extension API for C compiled to WASM) and an example
 icons          Wye's own SVG icons, embedded at build time
-tools          fetch_grammars.py, gen_unicode.py (generators)
+tools          fetch_grammars.py, gen_unicode.py (generators), mutate.py (mutation testing),
+               check_app_globals.py (no state of src/app outside App, AppWindow and Wye)
 third_party    vendored tree-sitter and grammars, at pinned commits
 cmake          embed.cmake (files into C arrays), version.cmake
 packaging      macOS Info.plist, the Nix package, the image of `make ci-linux` (ci/Dockerfile)
@@ -281,6 +286,12 @@ Breaking one of these is a design error, not a style issue.
   fuzz target.
 - **Nothing in a project runs before the person has trusted the folder** (`config_is_trusted`):
   project-defined servers, downloaded programs, extensions with native code.
+- **One process holds every window, so `src/app` keeps no state in globals.** What outlives a
+  call belongs to the project (`App`, one per open folder, shared by its windows), to a
+  window (`AppWindow`, reached as `app->win`) or to the process (`Wye`): see the top of
+  `src/app/app.h`. A `static` that can change, at file level or inside a function, fails the
+  test `app_globals` (`tools/check_app_globals.py`), whose allow-list names the few that are
+  one per process on purpose, each with its reason.
 
 ## C conventions
 
@@ -445,6 +456,8 @@ too, plus those of the previous section):
 | `release` | Every modifier key let go (a `key` press leaves them held until this) |
 | `window-focus on`, `window-focus off` | The window gains or loses the keyboard, as switching to another program does |
 | `restart` | Shut the workspace down and start it again |
+| `window N [COMMAND]` | Window N comes to the front and takes the commands that follow; with a command, only runs it there. `expect window N QUERY VALUE` asks window N |
+| `restart-all` | Every project shut down and the set of windows restored from the session, as after quitting |
 | `advance MS`, `settle`, `nosettle` | The test's clock and settling (`advance` only with `--test`) |
 | `quit` | Ends the run |
 
@@ -460,9 +473,14 @@ Rules for running the application from an agent:
   person's settings, sessions and Trash are never touched. Usually also `--no-session`, and
   `--no-lsp` unless servers are the point.
 - Never point a run at `~/.config/wye` or at this repository as a project to be modified.
+- A `wye PATH` hands its path to the Wye that runs with the same configuration folder and
+  ends. With a throwaway `WYE_CONFIG_DIR` that is never the person's Wye; a run with
+  `--script`, `--test`, `--screenshot` or `--bench` hands nothing over, and `--new-process`
+  says so for any other.
 
 Useful flags: `--script`, `--test`, `--hidden`, `--no-session`, `--no-lsp`, `--screenshot`, `--size`,
 `--line`, `--wrap`, `--bench N`, `--bench-type`, `--bench-lsp`, `--bench-containers`,
+`--bench-windows N`, `--new-window`, `--new-process`,
 `--host SOCK`, `--join SOCK`, `--demo-peer`, `--version`. `wye ctl ...` is a client of a running
 window's control socket (`documentation/agent-threads.md`); a run of your own should not leave a
 window on a project you then drive, other than a throwaway one.

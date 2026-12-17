@@ -1,0 +1,25 @@
+# Quit with unsaved files in two windows of two projects asks once, naming them together;
+# Cancel leaves every window as it was.
+project basic
+open a.txt
+---
+text A
+action open-project-in-new-window:@PROJECT@/sub
+click tree "c.txt"
+text C
+expect-match windows ^2\n1: project, a.txt\n2\*: sub, c.txt\n$
+action quit
+expect picker 2 files have unsaved changes: a.txt, c.txt
+expect picker.items 3
+expect picker.item 1 Save all and quit
+expect window 1 picker closed
+key down
+key down
+key enter
+expect picker closed
+expect-match windows ^2\n
+expect dirty true
+expect window 1 dirty true
+# Saving all saves in every window, and then Wye quits.
+action quit
+key enter

@@ -98,7 +98,7 @@ void notebook_tab_free(App *app, Tab *t) {
     array_free(&v->cells);
     for (usize i = 0; i < v->pictures.len; i++)
         if (v->pictures.items[i].texture)
-            gfx_texture_free(app->renderer, v->pictures.items[i].texture);
+            gfx_texture_free(app->win->renderer, v->pictures.items[i].texture);
     array_free(&v->pictures);
     if (v->arena) arena_free(v->arena);
     free(v);
@@ -180,7 +180,7 @@ static CellView *cell_view(App *app, Tab *t, u32 cell) {
     c->kind = nc->kind;
     c->buf = buf_new(1, nc->source);
     c->ed = editor_new(c->buf);
-    eview_init(&c->view, c->ed);
+    eview_init(app, &c->view, c->ed);
     c->view.plain = c->view.wrap = true;
     c->written = buf_text_edit_count(c->buf);
     Str language = nc->kind == NB_MARKDOWN ? S("markdown")
@@ -271,7 +271,7 @@ static const Picture *picture(App *app, NotebookView *v, Str data, bool base64) 
     if (data.len <= PICTURE_MAX && (!base64 || base64_decode(scratch.arena, data, &bytes))) {
         u8 *pixels = platform_decode_image(bytes, &p.w, &p.h);
         if (pixels && p.w > 0 && p.h > 0)
-            p.texture = gfx_texture_new(app->renderer, pixels, p.w, p.h);
+            p.texture = gfx_texture_new(app->win->renderer, pixels, p.w, p.h);
         free(pixels);
     }
     scratch_end(scratch);
@@ -319,7 +319,7 @@ static Shown shown_of(App *app, NotebookView *v, const NbOutput *o, Arena *arena
 
 static f32 picture_height(const App *app, const Picture *p, f32 room, f32 *w) {
     // A picture is as many points as it has pixels, and never wider than the cell.
-    f32 pw = (f32)p->w * app->scale, ph = (f32)p->h * app->scale;
+    f32 pw = (f32)p->w * app->win->scale, ph = (f32)p->h * app->win->scale;
     f32 k = pw > room ? room / pw : 1;
     *w = roundf(pw * k);
     return roundf(ph * k);
@@ -339,7 +339,7 @@ static f32 output_height(App *app, NotebookView *v, const NbOutput *o, f32 room,
 
 static void draw_output(App *app, NotebookView *v, const NbOutput *o, RectF box, f32 line_h,
                         f32 ascent) {
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     ArenaMark scratch = scratch_begin(NULL);
     Shown s = shown_of(app, v, o, scratch.arena);
     f32 y = box.y;
@@ -349,7 +349,7 @@ static void draw_output(App *app, NotebookView *v, const NbOutput *o, RectF box,
         y += h + px(app, 4);
     }
     if (s.note.len) {
-        draw_text_styled(r, app->fonts, s.note, box.x, y + ascent, g_theme.dim, box.x,
+        draw_text_styled(r, app->win->fonts, s.note, box.x, y + ascent, g_theme.dim, box.x,
                          box.x + box.w, FONT_ITALIC);
         y += line_h;
     }
@@ -362,7 +362,8 @@ static void draw_output(App *app, NotebookView *v, const NbOutput *o, RectF box,
         at = nl == STR_NPOS ? s.text.len : at + nl + 1;
         if (row == OUTPUT_ROWS_MAX) {
             line = str_fmt(scratch.arena, "… %u more lines", count_lines(s.text) - row);
-            draw_text(r, app->fonts, line, box.x, y + ascent, g_theme.dim, box.x, box.x + box.w);
+            draw_text(r, app->win->fonts, line, box.x, y + ascent, g_theme.dim, box.x,
+                      box.x + box.w);
             break;
         }
         // Lines out of sight still carry their colors on.
@@ -376,7 +377,7 @@ static void draw_output(App *app, NotebookView *v, const NbOutput *o, RectF box,
             if (!visible) continue;
             // A carriage return has no place in a line that is drawn once.
             while (run.len && run.ptr[run.len - 1] == '\r') run.len--;
-            x = draw_text_styled(r, app->fonts, run, x, y + ascent, ansi_color(color, normal),
+            x = draw_text_styled(r, app->win->fonts, run, x, y + ascent, ansi_color(color, normal),
                                  box.x, box.x + box.w, bold ? FONT_BOLD : 0);
         }
         y += line_h;
@@ -389,10 +390,10 @@ typedef struct Sizes {
 } Sizes;
 
 static Sizes sizes_of(App *app, RectF area) {
-    FontMetrics m = fontset_metrics(app->fonts);
+    FontMetrics m = fontset_metrics(app->win->fonts);
     Sizes z = {
         .pad = px(app, 8), .gap = px(app, 10), .line_h = m.line_height, .ascent = m.baseline};
-    z.prompt_w = roundf(digit_width(app->fonts) * 7);
+    z.prompt_w = roundf(digit_width(app->win->fonts) * 7);
     z.left = area.x + px(app, 10) + z.prompt_w;
     z.width = MAX(area.w - z.prompt_w - px(app, 34), px(app, 80));
     return z;
@@ -432,7 +433,7 @@ static f64 max_scroll(const NotebookView *v) {
 
 void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
     NotebookView *v = view_of(t);
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     write_back(app, t);
     sync(app, t);
     gfx_clip(r, &area);
@@ -440,14 +441,14 @@ void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
     // Above the cells: the kernel and what it is doing.
     if (v->ok) {
         ArenaMark scratch = scratch_begin(NULL);
-        FontMetrics um = fontset_metrics(app->ui_fonts);
+        FontMetrics um = fontset_metrics(app->win->ui_fonts);
         f32 h = roundf(um.line_height + px(app, 8));
         Str name = v->nb.kernel_title.len ? v->nb.kernel_title : S("Python");
         Str status = notebook_kernel_status(app, t, scratch.arena);
         bool ended = str_starts_with(status, S("ended"));
         f32 ty = area.y + px(app, 4) + um.baseline;
-        f32 x = draw_text(r, app->ui_fonts, name, area.x + px(app, 12), ty, g_theme.dim, area.x,
-                          area.x + area.w);
+        f32 x = draw_text(r, app->win->ui_fonts, name, area.x + px(app, 12), ty, g_theme.dim,
+                          area.x, area.x + area.w);
         Color color = ended ? g_theme.warn : str_eq(status, S("idle")) ? g_theme.good : g_theme.dim;
         f32 bh = roundf(um.line_height + px(app, 2));
         RectF badge = {roundf(x + px(app, 8)), roundf(area.y + (h - bh) * 0.5f),
@@ -467,11 +468,12 @@ void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
         ArenaMark scratch = scratch_begin(NULL);
         Str why = str_fmt(scratch.arena, "This file cannot be shown as a notebook: %s.", v->error);
         f32 y = area.y + px(app, 24) + z.ascent;
-        draw_text(r, app->ui_fonts, why, area.x + px(app, 24), y, g_theme.text, area.x,
+        draw_text(r, app->win->ui_fonts, why, area.x + px(app, 24), y, g_theme.text, area.x,
                   area.x + area.w);
-        draw_text(r, app->ui_fonts, S("Run > Notebook > Show Notebook as JSON shows its text."),
-                  area.x + px(app, 24), y + fontset_metrics(app->ui_fonts).line_height * 1.5f,
-                  g_theme.dim, area.x, area.x + area.w);
+        draw_text(r, app->win->ui_fonts,
+                  S("Run > Notebook > Show Notebook as JSON shows its text."), area.x + px(app, 24),
+                  y + fontset_metrics(app->win->ui_fonts).line_height * 1.5f, g_theme.dim, area.x,
+                  area.x + area.w);
         scratch_end(scratch);
         gfx_clip(r, NULL);
         return;
@@ -523,8 +525,8 @@ void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
                              : S("[ ]:");
             Str state = notebook_cell_state(app, t, i);
             if (state.len) prompt = state;
-            f32 w = text_width(app->fonts, prompt);
-            draw_text(r, app->fonts, prompt, z.left - w - px(app, 6), box.y + z.pad + z.ascent,
+            f32 w = text_width(app->win->fonts, prompt);
+            draw_text(r, app->win->fonts, prompt, z.left - w - px(app, 6), box.y + z.pad + z.ascent,
                       g_theme.dim, area.x, z.left);
         }
         // Its text, in an editor view that shows only the part of it that is on screen.
@@ -536,9 +538,10 @@ void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
             RectF part = {text.x, top, text.w, bottom - top};
             if (c->syn) syntax_update(c->syn);
             c->view.focused = selected && v->editing && focused;
-            eview_update(&c->view, 1, fontset_metrics(app->fonts), part, app->scale, app->now_ns);
+            eview_update(&c->view, 1, fontset_metrics(app->win->fonts), part, app->win->scale,
+                         app->now_ns);
             c->view.scroll_y = c->view.target_y = (f64)(top - text.y);
-            eview_draw(&c->view, r, app->fonts, app->scale, app->now_ns);
+            eview_draw(&c->view, r, app->win->fonts, app->win->scale, app->now_ns);
             gfx_clip(r, &area);
             if (source_height(v, i, z.line_h) != rows_h) resized = true;
         }
@@ -570,18 +573,18 @@ void notebook_draw(App *app, Tab *t, RectF area, bool focused) {
                 head = before * 2;
             }
             f32 base = y + z.ascent;
-            f32 tx = draw_text(r, app->fonts, question, out_x, base, g_theme.accent, area.x,
+            f32 tx = draw_text(r, app->win->fonts, question, out_x, base, g_theme.accent, area.x,
                                area.x + area.w);
-            f32 cx = draw_text(r, app->fonts, str_sub(typed, 0, head), tx, base, g_theme.text,
+            f32 cx = draw_text(r, app->win->fonts, str_sub(typed, 0, head), tx, base, g_theme.text,
                                area.x, area.x + area.w);
-            draw_text(r, app->fonts, str_sub(typed, head, typed.len), cx, base, g_theme.text,
+            draw_text(r, app->win->fonts, str_sub(typed, head, typed.len), cx, base, g_theme.text,
                       area.x, area.x + area.w);
             if (focused) gfx_rect(r, (RectF){cx, y, MAX(px(app, 2), 1), z.line_h}, g_theme.cursor);
         }
     }
     scratch_end(scratch);
     if (!v->nb.count)
-        draw_text(r, app->ui_fonts,
+        draw_text(r, app->win->ui_fonts,
                   S("This notebook has no cells. Notebook > Add Cell Below adds one."),
                   area.x + px(app, 24), area.y + px(app, 24) + z.ascent, g_theme.dim, area.x,
                   area.x + area.w);
@@ -994,6 +997,6 @@ bool notebook_target(App *app, Str what, Str arg, RectF *out) {
     if (str_eq(what, S("cell-prompt")))
         *out = (RectF){c->box.x - px(app, 30), c->box.y, px(app, 20), MIN(c->box.h, px(app, 24))};
     else
-        out->h = MIN(out->h, fontset_metrics(app->fonts).line_height);
+        out->h = MIN(out->h, fontset_metrics(app->win->fonts).line_height);
     return true;
 }

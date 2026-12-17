@@ -35,10 +35,16 @@ static const char *const k_fonts[] = {
 #endif
 };
 
-static AtlasGlyph g_images[IMG_COUNT];
-static u32 g_generation; // of the atlas the images are in
-static f32 g_scale;
-static RectF g_buttons[2];
+// The pictures of the panel, in the atlas of the window's fonts.
+typedef struct AboutImages {
+    AtlasGlyph images[IMG_COUNT];
+    u32 generation; // of the atlas the images are in
+    f32 scale;
+} AboutImages;
+
+static AboutImages *about_images(App *app) {
+    return app_font_part(app, FONT_PART_ABOUT, sizeof(AboutImages), NULL);
+}
 
 void about_version(char *out, usize cap) {
     snprintf(out, cap, "%s+%s.%s.%.12s%s", WYE_VERSION, WYE_CHANNEL, WYE_COMMIT_NUMBER, WYE_COMMIT,
@@ -71,13 +77,14 @@ static AtlasGlyph text_image(App *app, const char *text, f32 size) {
             }
         }
     }
-    AtlasGlyph image = fontset_add_image(app->fonts, rgba, w, h);
+    AtlasGlyph image = fontset_add_image(app->win->fonts, rgba, w, h);
     free(rgba);
     fontset_free(fs);
     return image;
 }
 
 static void build_images(App *app) {
+    AboutImages *ai = about_images(app);
     char title[64], version[160];
     snprintf(title, sizeof title, "Wye %s", WYE_VERSION);
     about_version(version, sizeof version);
@@ -87,38 +94,40 @@ static void build_images(App *app) {
     icon_render(icon, size);
     for (int i = 0; i < size * size; i++) // the atlas is premultiplied
         for (int c = 0; c < 3; c++) icon[i * 4 + c] = (u8)(icon[i * 4 + c] * icon[i * 4 + 3] / 255);
-    g_images[IMG_ICON] = fontset_add_image(app->fonts, icon, size, size);
+    ai->images[IMG_ICON] = fontset_add_image(app->win->fonts, icon, size, size);
     free(icon);
-    g_images[IMG_TITLE] = text_image(app, title, 20);
-    g_images[IMG_COMMIT_LABEL] = text_image(app, "Commit", 11);
-    g_images[IMG_COMMIT] = text_image(app, WYE_COMMIT, 12);
-    g_images[IMG_VERSION_LABEL] = text_image(app, "Version", 11);
-    g_images[IMG_VERSION] = text_image(app, version, 12);
-    g_images[IMG_OK] = text_image(app, "OK", 13);
-    g_images[IMG_COPY] = text_image(app, "Copy", 13);
-    g_generation = fontset_atlas_generation(app->fonts);
-    g_scale = app->scale;
+    ai->images[IMG_TITLE] = text_image(app, title, 20);
+    ai->images[IMG_COMMIT_LABEL] = text_image(app, "Commit", 11);
+    ai->images[IMG_COMMIT] = text_image(app, WYE_COMMIT, 12);
+    ai->images[IMG_VERSION_LABEL] = text_image(app, "Version", 11);
+    ai->images[IMG_VERSION] = text_image(app, version, 12);
+    ai->images[IMG_OK] = text_image(app, "OK", 13);
+    ai->images[IMG_COPY] = text_image(app, "Copy", 13);
+    ai->generation = fontset_atlas_generation(app->win->fonts);
+    ai->scale = app->win->scale;
 }
 
 static void draw_image(App *app, int image, f32 center, f32 y, Color tint) {
-    AtlasGlyph g = g_images[image];
+    AboutImages *ai = about_images(app);
+    AtlasGlyph g = ai->images[image];
     if (g.w)
-        gfx_glyph(app->renderer, roundf(center - g.w * 0.5f), roundf(y), g.w, g.h, g.x, g.y, tint,
-                  image == IMG_ICON);
+        gfx_glyph(app->win->renderer, roundf(center - g.w * 0.5f), roundf(y), g.w, g.h, g.x, g.y,
+                  tint, image == IMG_ICON);
 }
 
 void about_draw(App *app) {
-    if (!app->about_open) return;
-    if (g_scale != app->scale || g_generation != fontset_atlas_generation(app->fonts) ||
-        !g_images[IMG_ICON].w)
+    AboutImages *ai = about_images(app);
+    if (!app->win->about_open) return;
+    if (ai->scale != app->win->scale ||
+        ai->generation != fontset_atlas_generation(app->win->fonts) || !ai->images[IMG_ICON].w)
         build_images(app);
-    Renderer *r = app->renderer;
+    Renderer *r = app->win->renderer;
     f32 pad = px(app, 16);
-    f32 w = MAX(px(app, 440), g_images[IMG_COMMIT].w + 3 * pad), h = px(app, 300);
-    w = MIN(w, (f32)app->fb_w - pad);
-    RectF box = {roundf(((f32)app->fb_w - w) * 0.5f), roundf(MAX((f32)app->fb_h - h, 0) * 0.4f), w,
-                 h};
-    gfx_rect(r, (RectF){0, 0, (f32)app->fb_w, (f32)app->fb_h}, (Color){0, 0, 0, 0.35f});
+    f32 w = MAX(px(app, 440), ai->images[IMG_COMMIT].w + 3 * pad), h = px(app, 300);
+    w = MIN(w, (f32)app->win->fb_w - pad);
+    RectF box = {roundf(((f32)app->win->fb_w - w) * 0.5f),
+                 roundf(MAX((f32)app->win->fb_h - h, 0) * 0.4f), w, h};
+    gfx_rect(r, (RectF){0, 0, (f32)app->win->fb_w, (f32)app->win->fb_h}, (Color){0, 0, 0, 0.35f});
     Color fill = g_theme.panel;
     fill.a = 1;
     gfx_rect_styled(r, box, fill, px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.panel_border);
@@ -138,16 +147,16 @@ void about_draw(App *app) {
     f32 gap = px(app, 8), bw = (w - 2 * pad - gap) * 0.5f, bh = px(app, 30);
     for (int i = 0; i < 2; i++) {
         RectF b = {box.x + pad + (f32)i * (bw + gap), box.y + h - pad - bh, bw, bh};
-        bool focused = app->about_button == i;
-        g_buttons[i] = b;
+        bool focused = app->win->about_button == i;
+        app->win->about_buttons[i] = b;
         gfx_rect_styled(r, b, g_theme.bracket, px(app, UI_RADIUS), ui_hair(app),
                         focused ? g_theme.accent : g_theme.panel_border);
         int image = i ? IMG_COPY : IMG_OK;
-        draw_image(app, image, b.x + bw * 0.5f, b.y + (bh - g_images[image].h) * 0.5f,
+        draw_image(app, image, b.x + bw * 0.5f, b.y + (bh - ai->images[image].h) * 0.5f,
                    focused ? g_theme.accent : g_theme.text);
     }
     // Adding the images may have reset a full atlas: draw everything again.
-    if (g_generation != fontset_atlas_generation(app->fonts)) app->dirty = true;
+    if (ai->generation != fontset_atlas_generation(app->win->fonts)) app->dirty = true;
 }
 
 static void press(App *app, int button) {
@@ -159,7 +168,7 @@ static void press(App *app, int button) {
         clipboard_set(str_from_cstr(text));
         app_set_status(app, "version copied");
     }
-    app->about_open = false;
+    app->win->about_open = false;
     app->dirty = true;
 }
 
@@ -167,29 +176,29 @@ void act_about(App *app, int a, int b) {
     UNUSED(a), UNUSED(b);
     picker_close(app);
     assist_close(app);
-    app->about_open = true;
-    app->about_button = 0;
+    app->win->about_open = true;
+    app->win->about_button = 0;
 }
 
 bool about_event(App *app, const Event *ev) {
-    if (!app->about_open) return false;
+    if (!app->win->about_open) return false;
     switch (ev->kind) {
     case EV_KEY_DOWN:
         if (ev->key == KEY_ESCAPE)
             press(app, 0);
         else if (ev->key == KEY_ENTER || ev->key == ' ')
-            press(app, app->about_button);
+            press(app, app->win->about_button);
         else if (ev->key == 'c' && (ev->mods & (MOD_SUPER | MOD_CTRL)))
             press(app, 1);
         else if (ev->key == KEY_TAB || ev->key == KEY_LEFT || ev->key == KEY_RIGHT)
-            app->about_button = !app->about_button;
+            app->win->about_button = !app->win->about_button;
         else if (ev->mods & (MOD_SUPER | MOD_CTRL))
             return false; // Cmd+Q still quits
         app->dirty = true;
         return true;
     case EV_MOUSE_DOWN:
         for (int i = 0; i < 2; i++)
-            if (rect_contains(g_buttons[i], ev->x, ev->y)) press(app, i);
+            if (rect_contains(app->win->about_buttons[i], ev->x, ev->y)) press(app, i);
         return true;
     case EV_TEXT:
     case EV_TEXT_EDITING:

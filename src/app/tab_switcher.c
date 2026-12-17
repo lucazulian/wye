@@ -10,7 +10,8 @@
 static void switcher_answer(App *app, const PickItem *item, Str text);
 
 static bool showing(const App *app) {
-    return app->switcher.open && app->picker.open && app->picker.accept == switcher_answer;
+    return app->win->switcher.open && app->win->picker.open &&
+           app->win->picker.accept == switcher_answer;
 }
 
 static void collect(App *app, Pane *p) {
@@ -20,7 +21,7 @@ static void collect(App *app, Pane *p) {
         collect(app, p->b);
         return;
     }
-    for (usize i = 0; i < p->tabs.len; i++) array_push(&app->switcher.tabs, p->tabs.items[i]);
+    for (usize i = 0; i < p->tabs.len; i++) array_push(&app->win->switcher.tabs, p->tabs.items[i]);
 }
 
 static Pane *pane_of(Pane *p, const Tab *t, u32 *index) {
@@ -71,55 +72,56 @@ static void tab_label(App *app, const Tab *t, PickItem *item) {
 
 static void switcher_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    app->switcher.open = app->switcher.held = false;
-    if (item->ref >= app->switcher.tabs.len) return;
-    Tab *t = app->switcher.tabs.items[item->ref];
+    app->win->switcher.open = app->win->switcher.held = false;
+    if (item->ref >= app->win->switcher.tabs.len) return;
+    Tab *t = app->win->switcher.tabs.items[item->ref];
     u32 index;
-    Pane *p = pane_of(app->root_pane, t, &index);
+    Pane *p = pane_of(app->win->root_pane, t, &index);
     if (!p) return; // closed meanwhile
-    app->active_pane = p;
+    app->win->active_pane = p;
     app_activate(app, p, index);
-    app->focus = FOCUS_EDITOR;
+    app->win->focus = FOCUS_EDITOR;
 }
 
 void act_tab_switcher(App *app, int backward, int b) {
     UNUSED(b);
-    Picker *pk = &app->picker;
+    Picker *pk = &app->win->picker;
     if (showing(app)) {
         picker_move(app, backward ? -1 : 1);
         return;
     }
-    array_clear(&app->switcher.tabs);
-    collect(app, app->root_pane);
-    u32 n = (u32)app->switcher.tabs.len;
+    array_clear(&app->win->switcher.tabs);
+    collect(app, app->win->root_pane);
+    u32 n = (u32)app->win->switcher.tabs.len;
     if (!n) return;
-    qsort(app->switcher.tabs.items, n, sizeof(Tab *), by_use);
+    qsort(app->win->switcher.tabs.items, n, sizeof(Tab *), by_use);
     array_clear(&pk->all);
     for (u32 i = 0; i < n; i++) {
         PickItem item = {.ref = i};
-        tab_label(app, app->switcher.tabs.items[i], &item);
+        tab_label(app, app->win->switcher.tabs.items[i], &item);
         array_push(&pk->all, item);
     }
     picker_open_list(app, "Tabs", switcher_answer);
     // The tab used before this one; backwards, the one used longest ago.
     pk->preselect = n < 2 ? 0 : backward ? n - 1 : 1;
-    app->switcher.open = true;
-    app->switcher.held = (app->key_down_mods & MOD_CTRL) != 0;
+    app->win->switcher.open = true;
+    app->win->switcher.held = (app->win->key_down_mods & MOD_CTRL) != 0;
 }
 
 void tab_switcher_mods(App *app, u32 mods) {
-    if (!app->switcher.held) return;
+    if (!app->win->switcher.held) return;
     if (!showing(app)) {
-        app->switcher.held = app->switcher.open = false;
+        app->win->switcher.held = app->win->switcher.open = false;
         return;
     }
     if (!(mods & MOD_CTRL)) picker_accept(app);
 }
 
 void tab_switcher_note_active(App *app) {
-    if (app->switcher.open && !showing(app)) app->switcher.open = app->switcher.held = false;
+    if (app->win->switcher.open && !showing(app))
+        app->win->switcher.open = app->win->switcher.held = false;
     Tab *t = app_active_tab(app);
-    if (!t || t == app->tab_use_last) return;
-    app->tab_use_last = t;
+    if (!t || t == app->win->tab_use_last) return;
+    app->win->tab_use_last = t;
     t->used = ++app->tab_use_count;
 }

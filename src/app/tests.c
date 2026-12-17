@@ -31,7 +31,6 @@ struct Tests {
     u32 passed, failed, skipped;
 };
 
-static struct Tests *g_tests;
 
 static void strings_clear(CStrings *s) {
     for (usize i = 0; i < s->len; i++) free(s->items[i]);
@@ -63,7 +62,7 @@ void tests_init(App *app) {
     struct Tests *t = calloc(1, sizeof *t);
     ASSERT(t);
     t->arena = arena_new(0);
-    app->tests = g_tests = t;
+    app->tests = t;
 }
 
 void tests_shutdown(App *app) {
@@ -78,7 +77,7 @@ void tests_shutdown(App *app) {
     array_free(&t->results);
     arena_free(t->arena);
     free(t);
-    app->tests = g_tests = NULL;
+    app->tests = NULL;
 }
 
 // --- marks --------------------------------------------------------------------------------
@@ -89,8 +88,9 @@ static bool in_run(const struct Tests *t, const char *path) {
     return false;
 }
 
-TestMark tests_mark(const char *path, const ViewRun *run) {
-    struct Tests *t = g_tests;
+TestMark tests_mark(const OpenDoc *od, const ViewRun *run) {
+    struct Tests *t = od->app ? od->app->tests : NULL;
+    const char *path = od->path;
     if (!t || !run || !path || t->running || run->results != t->format || !in_run(t, path))
         return TEST_MARK_NONE;
     bool any = false, passed = false;
@@ -144,13 +144,13 @@ static void start(App *app) {
     t->serial++;
     t->running = true;
     // The run shows in the dock, but the keyboard stays where the test was chosen.
-    Pane *was = app->active_pane;
+    Pane *was = app->win->active_pane;
     u32 shown = was ? was->active : 0;
     Tab *tab = terminal_run(app, t->label, all, t->cwd, NULL);
     terminal_watch(tab, t->serial);
-    if (was && was != app->dock) {
+    if (was && was != app->win->dock) {
         app_activate(app, was, shown);
-        app->focus = FOCUS_EDITOR;
+        app->win->focus = FOCUS_EDITOR;
     }
     app_set_status(app, "running tests: %s", t->label);
     scratch_end(scratch);
@@ -300,11 +300,11 @@ static u32 show_failures(App *app) {
     return files;
 }
 
-void tests_finished(App *app, u32 serial, int code, Str output) {
-    struct Tests *t = g_tests;
+void tests_finished(App *app, bool closed, u32 serial, int code, Str output) {
+    struct Tests *t = app->tests;
     if (!t || serial != t->serial || !t->running) return;
     t->running = false;
-    if (!app) { // the tab was closed before the run ended
+    if (closed) { // the tab was closed before the run ended
         drop_reports(t);
         return;
     }
@@ -395,7 +395,7 @@ static void result_chosen(App *app, const PickItem *item, Str text) {
         if (tab) {
             assist_push_place(app);
             editor_set_cursor(tab->ed, rope_line_start(buf_text(tab->od->doc->buf), row));
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         }
     } else {
         app_set_status(app, "where %.*s is was not said",
@@ -411,7 +411,7 @@ static void show_results(App *app) {
         app_set_status(app, t->running ? "the tests are still running" : "no test results");
         return;
     }
-    array_clear(&app->picker.all);
+    array_clear(&app->win->picker.all);
     static const TestStatus order[3] = {TEST_FAILED, TEST_PASSED, TEST_SKIPPED};
     static const char *const marks[3] = {"\xe2\x9c\x97", "\xe2\x9c\x93", "-"}; // ✗ ✓
     for (int pass = 0; pass < 3; pass++) {
@@ -434,7 +434,7 @@ static void show_results(App *app) {
                 item.detail[strlen(item.detail) - 1] = 0;
             while (*item.label && !utf8_valid(str_from_cstr(item.label)))
                 item.label[strlen(item.label) - 1] = 0;
-            array_push(&app->picker.all, item);
+            array_push(&app->win->picker.all, item);
         }
     }
     picker_open_list(app, "Test results", result_chosen);

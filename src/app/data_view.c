@@ -182,10 +182,10 @@ Str data_view_text(App *app, Arena *arena) {
     Tab *t = app_active_tab(app);
     if (!t || t->kind != TAB_GRID || !t->grid || grid_owner(t->grid) != GRID_OWNER_DATA) t = NULL;
     // The dock's, when the keyboard is elsewhere.
-    for (usize i = 0; !t && app->dock && i < app->dock->tabs.len; i++) {
-        Tab *d = app->dock->tabs.items[i];
+    for (usize i = 0; !t && app->win->dock && i < app->win->dock->tabs.len; i++) {
+        Tab *d = app->win->dock->tabs.items[i];
         if (d->kind == TAB_GRID && d->grid && grid_owner(d->grid) == GRID_OWNER_DATA &&
-            i == app->dock->active)
+            i == app->win->dock->active)
             t = d;
     }
     if (!t) return S("");

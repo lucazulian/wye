@@ -37,14 +37,14 @@ static Str shown(const App *app, Arena *arena, Str abs) {
 
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root) {
     *is_dir = *is_root = false;
-    if (app->focus != FOCUS_TREE) {
+    if (app->win->focus != FOCUS_TREE) {
         Tab *t = app_active_tab(app);
         if (!t || !t->od->path) return false;
         *abs = str_dup(arena, str_from_cstr(t->od->path));
         return true;
     }
     if (app->no_project) return false;
-    FileTree *t = &app->tree;
+    FileTree *t = &app->win->tree;
     tree_rows(app);
     if (t->at_root || !app->project || t->selected >= t->rows.len) {
         *abs = str_dup(arena, str_from_cstr(app->root));
@@ -62,24 +62,22 @@ bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root)
 // Opens every folder above a path of the project in the file tree.
 static void expand_to(App *app, Str rel) {
     // The top-level folder it is in: the project's own (an empty path) or an added one.
-    map_remove(&app->tree.expanded, str_hash(S("")) ^ TREE_CLOSED);
+    map_remove(&app->win->tree.expanded, str_hash(S("")) ^ TREE_CLOSED);
     bool top = true;
     for (usize i = 0; i < rel.len; i++) {
         if (rel.ptr[i] != '/') continue;
         Str above = str_sub(rel, 0, i);
-        if (top) map_remove(&app->tree.expanded, str_hash(above) ^ TREE_CLOSED);
+        if (top) map_remove(&app->win->tree.expanded, str_hash(above) ^ TREE_CLOSED);
         top = false;
-        map_put(&app->tree.expanded, str_hash(above), 1);
+        map_put(&app->win->tree.expanded, str_hash(above), 1);
     }
-    app->tree.revision++;
+    app->win->tree.revision++;
     app->dirty = true;
 }
 
 // --- new file, new folder -------------------------------------------------------
 
 // What the question being asked is about. One question at a time.
-static char g_path[PATH_MAX];
-static bool g_folder;
 
 static bool make_folders(char *path) {
     for (char *p = path + 1; *p; p++) {
@@ -104,7 +102,8 @@ static void new_answer(App *app, const PickItem *item, Str text) {
         if (text.ptr[i] == '.' && text.ptr[i + 1] == '.' && (i == 0 || text.ptr[i - 1] == '/') &&
             (i + 2 == text.len || text.ptr[i + 2] == '/'))
             inside = false;
-    char *full = str_cstr(scratch.arena, str_fmt(scratch.arena, "%s/%.*s", g_path, STR_ARG(text)));
+    char *full = str_cstr(scratch.arena,
+                          str_fmt(scratch.arena, "%s/%.*s", app->win->asked.path, STR_ARG(text)));
     Str label = shown(app, scratch.arena, str_from_cstr(full));
     if (!inside) {
         app_set_status(app, "give a name, or a path below the folder");
@@ -113,14 +112,16 @@ static void new_answer(App *app, const PickItem *item, Str text) {
     } else if (!make_folders(full)) {
         app_set_status(app, "cannot create %.*s: %s", STR_ARG(label), strerror(errno));
     } else {
-        int fd = g_folder ? mkdir(full, 0755) : open(full, O_WRONLY | O_CREAT | O_EXCL, 0644);
+        int fd = app->win->asked.folder ? mkdir(full, 0755)
+                                        : open(full, O_WRONLY | O_CREAT | O_EXCL, 0644);
         if (fd < 0) {
             app_set_status(app, "cannot create %.*s: %s", STR_ARG(label), strerror(errno));
         } else {
-            if (!g_folder) close(fd);
-            expand_to(app, str_concat(scratch.arena, label, g_folder ? S("/") : S("")));
+            if (!app->win->asked.folder) close(fd);
+            expand_to(app,
+                      str_concat(scratch.arena, label, app->win->asked.folder ? S("/") : S("")));
             app_rescan(app);
-            if (!g_folder && app_open_path(app, full)) app->focus = FOCUS_EDITOR;
+            if (!app->win->asked.folder && app_open_path(app, full)) app->win->focus = FOCUS_EDITOR;
             app_set_status(app, "created %.*s", STR_ARG(label));
         }
     }
@@ -139,8 +140,8 @@ static void ask_new(App *app, bool folder) {
     if (files_target(app, scratch.arena, &abs, &is_dir, &is_root) && !is_dir) abs = dir_name(abs);
     if (str_eq(project_rel_path(app->project, app->root, scratch.arena, abs), abs))
         abs = str_from_cstr(app->root); // outside every folder of the project
-    snprintf(g_path, sizeof g_path, "%.*s", STR_ARG(abs));
-    g_folder = folder;
+    snprintf(app->win->asked.path, sizeof app->win->asked.path, "%.*s", STR_ARG(abs));
+    app->win->asked.folder = folder;
     char title[200];
     snprintf(title, sizeof title, "New %s in %.*s/", folder ? "folder" : "file",
              (int)MIN(shown(app, scratch.arena, abs).len, 150), shown(app, scratch.arena, abs).ptr);
@@ -154,7 +155,7 @@ static void rename_answer(App *app, const PickItem *item, Str text) {
     UNUSED(item);
     text = str_trim(text);
     ArenaMark scratch = scratch_begin(NULL);
-    Str from = str_from_cstr(g_path);
+    Str from = str_from_cstr(app->win->asked.path);
     char *to = str_cstr(
         scratch.arena, str_fmt(scratch.arena, "%.*s/%.*s", STR_ARG(dir_name(from)), STR_ARG(text)));
     if (!text.len || str_eq(text, base_name(from))) {
@@ -166,13 +167,13 @@ static void rename_answer(App *app, const PickItem *item, Str text) {
         app_set_status(app, "%.*s already exists", STR_ARG(text));
     } else {
         // Language servers that update imports see the old names first.
-        bool folder = os_file_info(g_path).is_dir;
-        lspx_will_rename(app, g_path, to, folder);
-        if (rename(g_path, to) != 0) {
+        bool folder = os_file_info(app->win->asked.path).is_dir;
+        lspx_will_rename(app, app->win->asked.path, to, folder);
+        if (rename(app->win->asked.path, to) != 0) {
             app_set_status(app, "cannot rename: %s", strerror(errno));
         } else {
-            lspx_did_rename(app, g_path, to, folder);
-            app_path_renamed(app, g_path, to);
+            lspx_did_rename(app, app->win->asked.path, to, folder);
+            app_path_renamed(app, app->win->asked.path, to);
             app_rescan(app);
             app_set_status(app, "renamed to %.*s", STR_ARG(text));
         }
@@ -184,9 +185,10 @@ static void trash_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) return;
     ArenaMark scratch = scratch_begin(NULL);
-    Str label = shown(app, scratch.arena, str_from_cstr(g_path));
-    localhist_trashing(app, g_path); // it can be brought back from the local history too
-    if (platform_trash(g_path)) {
+    Str label = shown(app, scratch.arena, str_from_cstr(app->win->asked.path));
+    localhist_trashing(app,
+                       app->win->asked.path); // it can be brought back from the local history too
+    if (platform_trash(app->win->asked.path)) {
         app_set_status(app, "moved %.*s to the Trash", STR_ARG(label));
         app_rescan(app);
     } else {
@@ -195,39 +197,38 @@ static void trash_answer(App *app, const PickItem *item, Str text) {
     scratch_end(scratch);
 }
 
-// The entries a question about several is about, as absolute paths (malloc'd).
-static Array(char *) g_many;
-
-static void many_clear(void) {
-    for (usize i = 0; i < g_many.len; i++) free(g_many.items[i]);
-    array_free(&g_many);
+// The entries a question about several is about, as absolute paths (malloc'd), are
+// app->many_paths.
+static void many_clear(App *app) {
+    for (usize i = 0; i < app->many_paths.len; i++) free(app->many_paths.items[i]);
+    array_free(&app->many_paths);
 }
 
 static void trash_many_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
     if (item->ref != 0) {
-        many_clear();
+        many_clear(app);
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
     u32 moved = 0;
     Str failed = {0};
-    for (usize i = 0; i < g_many.len; i++) {
-        if (platform_trash(g_many.items[i]))
+    for (usize i = 0; i < app->many_paths.len; i++) {
+        if (platform_trash(app->many_paths.items[i]))
             moved++;
         else if (!failed.len)
-            failed = shown(app, scratch.arena, str_from_cstr(g_many.items[i]));
+            failed = shown(app, scratch.arena, str_from_cstr(app->many_paths.items[i]));
     }
     if (failed.len)
         app_set_status(app, "moved %u of %zu items to the Trash; cannot move %.*s", moved,
-                       g_many.len, STR_ARG(failed));
+                       app->many_paths.len, STR_ARG(failed));
     else
         app_set_status(app, "moved %u items to the Trash", moved);
     if (moved) {
         tree_unmark(app);
         app_rescan(app);
     }
-    many_clear();
+    many_clear(app);
     scratch_end(scratch);
 }
 
@@ -235,10 +236,11 @@ static void trash_many_answer(App *app, const PickItem *item, Str text) {
 static bool ask_trash_many(App *app) {
     ArenaMark scratch = scratch_begin(NULL);
     Str *paths;
-    u32 n = app->focus == FOCUS_TREE ? tree_targets(app, scratch.arena, &paths) : 0;
+    u32 n = app->win->focus == FOCUS_TREE ? tree_targets(app, scratch.arena, &paths) : 0;
     if (n) {
-        many_clear();
-        for (u32 i = 0; i < n; i++) array_push(&g_many, strndup(paths[i].ptr, paths[i].len));
+        many_clear(app);
+        for (u32 i = 0; i < n; i++)
+            array_push(&app->many_paths, strndup(paths[i].ptr, paths[i].len));
         static const char *const choices[] = {"Move to Trash", "Cancel"};
         char title[200];
         if (n == 1)
@@ -255,20 +257,20 @@ static bool ask_trash_many(App *app) {
 // Rename and trash act on the file tree's selection only.
 static void ask_entry(App *app, bool trash) {
     if (trash && ask_trash_many(app)) return;
-    if (!trash && app->focus == FOCUS_TREE && tree_marked_count(app)) {
+    if (!trash && app->win->focus == FOCUS_TREE && tree_marked_count(app)) {
         app_set_status(app, "rename one file or folder at a time");
         return;
     }
     ArenaMark scratch = scratch_begin(NULL);
     Str abs;
     bool is_dir, is_root;
-    if (app->focus != FOCUS_TREE || !files_target(app, scratch.arena, &abs, &is_dir, &is_root) ||
-        is_root) {
+    if (app->win->focus != FOCUS_TREE ||
+        !files_target(app, scratch.arena, &abs, &is_dir, &is_root) || is_root) {
         app_set_status(app, "select a file or folder in the file tree first");
         scratch_end(scratch);
         return;
     }
-    snprintf(g_path, sizeof g_path, "%.*s", STR_ARG(abs));
+    snprintf(app->win->asked.path, sizeof app->win->asked.path, "%.*s", STR_ARG(abs));
     Str name = base_name(abs);
     char title[200];
     if (trash) {
@@ -279,8 +281,8 @@ static void ask_entry(App *app, bool trash) {
     } else {
         snprintf(title, sizeof title, "Rename %.*s to", (int)MIN(name.len, 150), name.ptr);
         picker_open(app, PICK_INPUT, title, rename_answer);
-        editor_insert(app->picker.query, name);
-        editor_select_all(app->picker.query);
+        editor_insert(app->win->picker.query, name);
+        editor_select_all(app->win->picker.query);
     }
     scratch_end(scratch);
 }
@@ -351,7 +353,7 @@ static void tree_clip(App *app, int what) {
     Str abs;
     bool is_dir, is_root;
     Str *several;
-    u32 count = app->focus == FOCUS_TREE && what != FILE_PASTE
+    u32 count = app->win->focus == FOCUS_TREE && what != FILE_PASTE
                     ? tree_targets(app, scratch.arena, &several)
                     : 0;
     if (count) {
@@ -375,7 +377,7 @@ static void tree_clip(App *app, int what) {
             app_set_status(app, "%s %u items: paste them into a folder",
                            what == FILE_CUT ? "cut" : "copied", count);
         }
-    } else if (app->focus != FOCUS_TREE ||
+    } else if (app->win->focus != FOCUS_TREE ||
                !files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
         app_set_status(app, "select a file or folder in the file tree first");
     } else if (what == FILE_PASTE) {
@@ -430,10 +432,14 @@ static void recent_load(App *app) {
     scratch_end(scratch);
 }
 
+void files_recent_reload(App *app) {
+    for (usize i = 0; i < app->recent.len; i++) free(app->recent.items[i]);
+    array_clear(&app->recent);
+    recent_load(app);
+}
+
 void files_recent_add(App *app) {
-    static bool loaded;
-    if (!loaded) recent_load(app);
-    loaded = true;
+    files_recent_reload(app);
     // Sessions that leave no trace (screenshots, benchmarks) leave none here.
     if (!app->no_project && !app->opt.no_session) {
         for (usize i = 0; i < app->recent.len; i++) {
@@ -467,23 +473,37 @@ void files_shutdown(App *app) {
     array_free(&app->recent);
     free(app->pending_project);
     app->pending_project = NULL;
-    many_clear();
+    many_clear(app);
 }
 
 static void recent_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    if (item->ref < app->recent.len) app_request_project(app, app->recent.items[item->ref]);
+    if (item->ref >= app->recent.len) return;
+    // With Cmd held (Cmd+Enter, Cmd+click) the folder takes a window of its own.
+    bool new_window = app->win->asked.recent_in_new_window || (app->win->key_down_mods & MOD_SUPER);
+    app->win->asked.recent_in_new_window = false;
+    if (new_window) {
+        char *path = strdup(app->recent.items[item->ref]);
+        if (!wye_open_path(app->wye, path, true, 0))
+            app_set_status(app, "cannot open %s in a new window", path);
+        free(path);
+        return;
+    }
+    app_request_project(app, app->recent.items[item->ref]);
 }
 
-static void pick_recent(App *app) {
-    array_clear(&app->picker.all);
+static void pick_recent(App *app, bool new_window) {
+    app->win->asked.recent_in_new_window = new_window;
+    array_clear(&app->win->picker.all);
     for (usize i = 0; i < app->recent.len; i++) {
         PickItem item = {.ref = (u32)i};
         snprintf(item.label, sizeof item.label, "%s", app->recent.items[i]);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
     if (app->recent.len)
-        picker_open_list(app, "Open a recent folder", recent_answer);
+        picker_open_list(
+            app, new_window ? "Open a recent folder in a new window" : "Open a recent folder",
+            recent_answer);
     else
         app_set_status(app, "no recent folders");
 }
@@ -517,8 +537,7 @@ static void close_tabs(App *app, Pane *pane, usize from, usize to, const Tab *ke
 // --- the actions ------------------------------------------------------------------
 
 void act_file(App *app, int what, int b) {
-    UNUSED(b);
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     Tab *tab = app_active_tab(app);
     if (what <= FILE_TRASH && collab_is_guest(app)) {
         // The tree shows the host's files; the folder on this disk is another.
@@ -544,10 +563,11 @@ void act_file(App *app, int what, int b) {
     case FILE_OPEN_DIALOG:
     case FILE_OPEN_FOLDER_DIALOG:
         app->adding_folder = false; // the answer opens, not adds
-        window_open_dialog(app->window, what == FILE_OPEN_FOLDER_DIALOG, app->root);
+        app->folder_in_new_window = b != 0;
+        window_open_dialog(app->win->window, what == FILE_OPEN_FOLDER_DIALOG, app->root);
         return;
     case FILE_OPEN_RECENT:
-        pick_recent(app);
+        pick_recent(app, b != 0);
         return;
     case FILE_CLOSE_OTHERS:
         if (tab) close_tabs(app, pane, 0, pane->tabs.len, tab);
@@ -572,23 +592,23 @@ void act_file(App *app, int what, int b) {
         if (rel.len && app->project) {
             expand_to(app, rel);
             tree_rows(app);
-            for (u32 i = 0; i < app->tree.rows.len && row == UINT32_MAX; i++)
-                if (str_eq(app->project->entries[app->tree.rows.items[i]].path, rel)) row = i;
+            for (u32 i = 0; i < app->win->tree.rows.len && row == UINT32_MAX; i++)
+                if (str_eq(app->project->entries[app->win->tree.rows.items[i]].path, rel)) row = i;
         }
         if (row == UINT32_MAX) {
             app_set_status(app, "this file is not in the file tree");
         } else {
             tree_unmark(app);
-            app->tree.selected = row;
-            app->tree.at_root = false;
+            app->win->tree.selected = row;
+            app->win->tree.at_root = false;
             app_show_side(app, SIDE_FILES);
-            app->focus = FOCUS_TREE;
+            app->win->focus = FOCUS_TREE;
         }
     } else if (!files_target(app, scratch.arena, &abs, &is_dir, &is_root)) {
         app_set_status(app, "this file has not been saved yet");
     } else if (what == FILE_REVEAL) {
-        window_reveal(app->window, str_cstr(scratch.arena, abs));
-    } else if (app->focus == FOCUS_TREE && tree_marked_count(app)) {
+        window_reveal(app->win->window, str_cstr(scratch.arena, abs));
+    } else if (app->win->focus == FOCUS_TREE && tree_marked_count(app)) {
         // The paths of a selection of several, one per line.
         Str *several;
         u32 count = tree_targets(app, scratch.arena, &several);

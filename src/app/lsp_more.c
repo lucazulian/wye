@@ -379,11 +379,9 @@ static bool run_lens(App *app, OpenDoc *od, const LspLens *l) {
     return sent;
 }
 
-static OpenDoc *g_lens_od;
-
 static void lens_answer(App *app, const PickItem *item, Str text) {
     UNUSED(text);
-    OpenDoc *od = g_lens_od;
+    OpenDoc *od = app->win->asked.lens_od;
     bool open = false;
     for (usize i = 0; i < app->docs.len; i++) open |= app->docs.items[i] == od;
     if (!open || !od->more || item->ref >= od->more->lens_raw_count) return;
@@ -396,21 +394,21 @@ static void pick_lens(App *app, Tab *t) {
     u32 row = rope_offset_to_point(buf_text(od->doc->buf), head_of(t)).row;
     if (m) lens_rows(od);
     picker_open_list(app, "Code lens", lens_answer);
-    array_clear(&app->picker.all); // what an earlier list left
+    array_clear(&app->win->picker.all); // what an earlier list left
     for (usize i = 0; m && i < m->lenses.len; i++) {
         const Lens *l = &m->lenses.items[i];
         if (l->row != row || !l->title[0] || l->title[0] == ' ') continue;
         PickItem item = {.ref = l->index};
         snprintf(item.label, sizeof item.label, "%s", l->title);
-        array_push(&app->picker.all, item);
+        array_push(&app->win->picker.all, item);
     }
-    if (!app->picker.all.len) {
+    if (!app->win->picker.all.len) {
         picker_close(app);
         app_set_status(app, "no code lens on this line");
         return;
     }
-    g_lens_od = od;
-    app->picker.seen_edits = (usize)-1;
+    app->win->asked.lens_od = od;
+    app->win->picker.seen_edits = (usize)-1;
 }
 
 // --- links ---------------------------------------------------------------------------------
@@ -458,9 +456,9 @@ static void open_target(App *app, Str target) {
         Tab *t = app_open_path(app, str_cstr(scratch.arena, path));
         if (t && line)
             editor_set_cursor(t->ed, rope_line_start(buf_text(t->od->doc->buf), line - 1));
-        if (t) app->focus = FOCUS_EDITOR;
+        if (t) app->win->focus = FOCUS_EDITOR;
     } else if (str_starts_with(target, S("http://")) || str_starts_with(target, S("https://"))) {
-        window_open_url(app->window, str_cstr(scratch.arena, target));
+        window_open_url(app->win->window, str_cstr(scratch.arena, target));
         app_set_status(app, "opened %.*s", (int)MIN(target.len, 200), target.ptr);
     } else {
         app_set_status(app, "cannot open %.*s", (int)MIN(target.len, 200), target.ptr);
@@ -560,10 +558,9 @@ bool lspx_toggle_fold(App *app, Tab *t) {
     return true;
 }
 
-static Tab *g_select_tab;
-static void find_select_tab(App *app, Tab *t) {
-    UNUSED(app);
-    if (t->od->more && t->od->more->select_request && !g_select_tab) g_select_tab = t;
+static bool is_select_tab(App *app, Tab *t, void *user) {
+    UNUSED(app), UNUSED(user);
+    return t->od->more && t->od->more->select_request;
 }
 
 static void on_selection_ranges(void *user, u64 tag, LspReply *reply) {
@@ -572,9 +569,7 @@ static void on_selection_ranges(void *user, u64 tag, LspReply *reply) {
     OpenDoc *od = doc_of_reply(app, reply);
     if (!od || !od->more) return;
     LspMore *m = od->more;
-    g_select_tab = NULL;
-    app_each_tab(app, app->root_pane, find_select_tab);
-    Tab *t = g_select_tab;
+    Tab *t = app_find_tab(app, false, is_select_tab, NULL);
     m->select_request = 0;
     if (!t || reply->error.len || !reply->doc_unchanged) return;
     SelRange now = editor_primary(t->ed);
@@ -740,22 +735,22 @@ static void on_range_format(void *user, u64 tag, LspReply *reply) {
 // The rename picker opens at once with the word at the cursor, so nothing typed is lost while
 // the server thinks; its answer then closes it (nothing to rename there) or puts in the name
 // it prepared, if the person has not started typing.
-static char g_rename_word[256];
 static u64 g_rename_serial;
 
 static bool rename_picker_open(App *app) {
-    return app->picker.open && app->picker.kind == PICK_INPUT &&
-           !strcmp(app->picker.title, "Rename to");
+    return app->win->picker.open && app->win->picker.kind == PICK_INPUT &&
+           !strcmp(app->win->picker.title, "Rename to");
 }
 
 static void on_prepared(void *user, u64 serial, LspReply *reply) {
     App *app = user;
     if (serial != g_rename_serial) return;
     ArenaMark scratch = scratch_begin(NULL);
-    Str query = app->picker.query
-                    ? rope_to_str(buf_text(editor_buffer(app->picker.query)), scratch.arena)
+    Str query = app->win->picker.query
+                    ? rope_to_str(buf_text(editor_buffer(app->win->picker.query)), scratch.arena)
                     : S("");
-    bool untouched = rename_picker_open(app) && str_eq(query, str_from_cstr(g_rename_word));
+    bool untouched =
+        rename_picker_open(app) && str_eq(query, str_from_cstr(app->win->asked.rename_word));
     LspPrepared p;
     if (reply->error.len || !lsp_parse_prepare_rename(reply, scratch.arena, &p)) {
         if (untouched) picker_close(app);
@@ -767,10 +762,10 @@ static void on_prepared(void *user, u64 serial, LspReply *reply) {
         if (!name.len && !p.default_behavior)
             name = text_of(&reply->at.text, p.start, p.end, scratch.arena);
         if (name.len && untouched && !str_eq(name, query)) {
-            editor_select_all(app->picker.query);
-            editor_insert(app->picker.query, name);
-            editor_select_all(app->picker.query);
-        } else if (name.len && !app->picker.open && !g_rename_word[0]) {
+            editor_select_all(app->win->picker.query);
+            editor_insert(app->win->picker.query, name);
+            editor_select_all(app->win->picker.query);
+        } else if (name.len && !app->win->picker.open && !app->win->asked.rename_word[0]) {
             assist_ask_rename(app, name);
         }
     }
@@ -781,7 +776,8 @@ static void on_prepared(void *user, u64 serial, LspReply *reply) {
 bool lspx_prepare_rename(App *app, Tab *t, OpenDoc *od, u32 offset, Str word) {
     UNUSED(t);
     if (!lsp_doc_can(od->lsp, "renameProvider.prepareProvider")) return false;
-    snprintf(g_rename_word, sizeof g_rename_word, "%.*s", (int)MIN(word.len, 255), word.ptr);
+    snprintf(app->win->asked.rename_word, sizeof app->win->asked.rename_word, "%.*s",
+             (int)MIN(word.len, 255), word.ptr);
     return lsp_request_at(od->lsp, "textDocument/prepareRename", offset, NO_EXTRA, on_prepared, app,
                           ++g_rename_serial) != 0;
 }
@@ -801,7 +797,6 @@ static const struct {
                        "typeHierarchy/subtypes", NULL, "Subtypes of"},
 };
 
-static char g_hierarchy_name[160];
 
 static void on_hierarchy(void *user, u64 what, LspReply *reply) {
     App *app = user;
@@ -815,7 +810,7 @@ static void on_hierarchy(void *user, u64 what, LspReply *reply) {
     u32 n = lsp_parse_hierarchy(reply->doc, reply->result, k_hierarchy[what].key, scratch.arena,
                                 &items);
     if (!n) {
-        app_set_status(app, "%s %s: none", k_hierarchy[what].title, g_hierarchy_name);
+        app_set_status(app, "%s %s: none", k_hierarchy[what].title, app->win->asked.hierarchy_name);
         scratch_end(scratch);
         return;
     }
@@ -827,7 +822,7 @@ static void on_hierarchy(void *user, u64 what, LspReply *reply) {
                                                STR_ARG(items[i].detail))
                                      : items[i].name};
     char title[200];
-    snprintf(title, sizeof title, "%s %s", k_hierarchy[what].title, g_hierarchy_name);
+    snprintf(title, sizeof title, "%s %s", k_hierarchy[what].title, app->win->asked.hierarchy_name);
     assist_push_place(app);
     u32 files = multi_show_places(app, title, places, n);
     app_set_status(app, "%s: %u in %u file%s", title, n, files, files == 1 ? "" : "s");
@@ -846,8 +841,8 @@ static void on_prepared_hierarchy(void *user, u64 what, LspReply *reply) {
         scratch_end(scratch);
         return;
     }
-    snprintf(g_hierarchy_name, sizeof g_hierarchy_name, "%.*s", (int)MIN(items[0].name.len, 150),
-             items[0].name.ptr);
+    snprintf(app->win->asked.hierarchy_name, sizeof app->win->asked.hierarchy_name, "%.*s",
+             (int)MIN(items[0].name.len, 150), items[0].name.ptr);
     // The item goes back as it came.
     ByteBuf b = {0};
     JsonWriter w = json_writer(&b);

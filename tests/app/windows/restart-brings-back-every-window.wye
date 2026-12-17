@@ -1,0 +1,18 @@
+# Leaving Wye and starting it again brings back every window: two on one project, each with
+# its own tabs, and one on another folder; the one that had the keys has them again.
+project basic
+open a.txt
+---
+action new-window-on-project
+click tree "b.txt"
+action open-project-in-new-window:@PROJECT@/sub
+click tree "c.txt"
+window 2
+expect-match windows ^3\n1: project, a.txt\n2\*: project, b.txt\n3: sub, c.txt\n$
+restart-all
+expect-match windows ^3\n
+expect-match windows \*: project, b.txt\n
+expect-match windows : project, a.txt\n
+expect-match windows : sub, c.txt\n
+expect tab b.txt
+quit

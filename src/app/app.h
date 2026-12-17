@@ -60,6 +60,13 @@
 //   stats_view.c   statistics of the project or a folder: languages, lines, folders, files
 //   voice.c        voice input: dictation and spoken commands through a Whisper server
 //   query.c        what the application holds and where its parts are, for application tests
+//
+// One process holds every window, so nothing here lives in a global. State belongs to one
+// of three things: Wye, the process (its windows and projects, the thread pool, the fonts,
+// the menu bar, the socket other `wye` commands reach it through); App, a project open in
+// it (documents, language servers, git, agents: once, whatever the number of its windows);
+// AppWindow, a window on a project (panes, tabs, docks, focus). App.win is the window being
+// handled. Which windows there are and where a path opens is workspace/windows.h's to say.
 #ifndef WYE_APP_H
 #define WYE_APP_H
 
@@ -94,6 +101,7 @@
 #include "workspace/project.h"
 #include "workspace/test_results.h"
 #include "workspace/user_snippets.h"
+#include "workspace/windows.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -225,6 +233,7 @@ typedef struct AgentMark {
 } AgentMark;
 
 typedef struct EditorView {
+    struct App *app;        // the project it shows a text of
     const ViewHooks *hooks; // NULL for none
     // Set by the owner before each draw: where an agent is in the text. The view then says
     // where the first of those lines was drawn, for the label (agent_label_shown): its top
@@ -305,7 +314,8 @@ typedef struct EditorView {
     f32 cursor_x, cursor_y;
 } EditorView;
 
-void eview_init(EditorView *view, Editor *ed);
+// `app`: the project the view is of.
+void eview_init(struct App *app, EditorView *view, Editor *ed);
 // The runnable row whose ▶ is at x, y in the window, or NULL.
 const ViewRun *eview_run_at(const EditorView *view, f32 x, f32 y, f32 scale);
 // Whether the ▶ of a code cell is at x, y in the window, and the buffer row of its marker.
@@ -442,6 +452,7 @@ typedef struct MarkRange {
 } MarkRange;
 
 struct OpenDoc {
+    struct App *app; // the project it is open in
     Document *doc;
     Syntax *syntax;  // the document's syntax tree, shared by its views
     u64 syntax_seen; // generation of the tree last drawn
@@ -641,7 +652,7 @@ typedef enum SidePanel {
 
 // A side of the window that holds side panels ("panel_positions" in the
 // settings): it shows one of them at a time, with tabs for the others.
-// app->docks is indexed by DockSide - 1.
+// app->win->docks is indexed by DockSide - 1.
 #define SIDE_DOCKS 4
 typedef struct SideDock {
     bool visible;
@@ -718,6 +729,11 @@ typedef struct Git {
     char git_dir[4096]; // HEAD and index are in it
     i64 stamp;          // of those two files
     bool blame_anew;
+    // The line the inline blame last rested on, and since when (blame_tick).
+    struct Tab *blame_tab;
+    u32 blame_row;
+    usize blame_edits;
+    u64 blame_since;
     u64 next_stamp_ns;
     u64 refresh_due_ns, generation;
     char top[4096]; // the repository's folder
@@ -775,6 +791,9 @@ typedef struct PickItem {
 } PickItem;
 
 typedef struct App App;
+typedef struct AppWindow AppWindow;
+typedef struct Wye Wye;
+typedef struct FontGroup FontGroup; // main.c: font sets shared by windows of one density
 typedef void (*PickAccept)(App *app, const PickItem *item, Str text);
 
 typedef struct Picker {
@@ -992,6 +1011,10 @@ typedef struct Assist {
     Completion menu;
     Popup hover, signature;
     f32 mouse_x, mouse_y;
+    u64 symbols_request;            // the last workspace/symbol request, cancelled by the next
+    LspDoc *symbols_doc;            // and the document it was asked through
+    const LspManager *folders_told; // the servers that know the project's folders,
+    u64 folders_hash;               // and which folders those were
     u64 mouse_ns;        // when the pointer last moved; 0 once it has been dealt with
     Array(Place) places; // behind the open list
     Array(Place) back, forward;
@@ -1017,25 +1040,30 @@ typedef struct Options {
     u32 start_line;
     bool continuous, no_vsync, wrap, demo_peer, no_session, hidden, bench_type, bench_lsp, no_lsp;
     bool bench_containers; // --bench draws the container graph of a generated scene
+    u32 bench_windows;     // --bench-windows N: what N more windows on the project cost
+    bool new_window;       // --new-window: the path opens in a window of its own
+    bool new_process;      // --new-process: never hand the path to a Wye that is running
     const char *test;      // --test FILE: an application test, with a controlled clock
     bool watch;            // with --test: the real file watchers run (its header says "watcher")
 } Options;
 
-struct App {
-    Options opt;
+// What belongs to one window: what draws it, its panes, tabs and docks, what has the
+// keyboard, its pickers, bars and popups, and where its parts were drawn last. A project
+// (App) is shown by one window or more; App.win is the one being handled or drawn.
+struct AppWindow {
+    App *app;     // the project it shows
+    u32 id;       // in Wye.set, which knows the windows in the order they were opened
+    bool closing; // to be closed at the end of this turn of the loop (close-window)
     Window *window;
     Renderer *renderer;
+    // The sets below are those of this group, which other windows may draw with too.
+    FontGroup *font_group;
     FontSet *fonts;    // the text's
     FontSet *ui_fonts; // lists, tabs, bars and menus; the same set unless the settings differ
     // Parts of the window with a font of their own in the settings; otherwise the same set
     // as ui_fonts (term_fonts: as fonts).
     FontSet *tab_fonts, *tree_fonts, *status_fonts, *term_fonts;
-    ThreadPool *pool;
     UiLayout layout;
-
-    Settings settings;
-    LanguageRegistry *languages;
-    Array(Binding) keymap;
     // The first press of a sequence of keys, waiting for the second (key 0 when none). The text
     // of a key the sequence took is not typed: eat_text drops the text event that follows it.
     struct {
@@ -1043,65 +1071,24 @@ struct App {
         char keys[40];
         bool eat_text;
     } chord;
-    i64 settings_mtime, keymap_mtime, theme_mtime;
     u32 key_down_mods; // the modifiers of the key press being dispatched, 0 outside one
-    // autosave.c: the document of the tab that was active, and whether the window had the
-    // focus, at the last look; a test or a script sets the window's focus (1: has it, 2: lost
-    // it, 0: as the window says).
-    struct {
-        OpenDoc *last;
-        bool had_focus, looked;
-    } autosave;
     u8 test_window_focus;
-    u32 ec_generation; // goes up when a .editorconfig file may have changed
     // tab_switcher.c: the tabs listed, in the order last used; `held` while it was opened with
     // Ctrl down and Ctrl was not let go yet.
     struct {
         bool open, held;
         Array(Tab *) tabs;
     } switcher;
-    u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
     Tab *tab_use_last;
-    // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
-    // extension's or there is none. The generation changes with every load, for the drawings
-    // kept in the atlas.
-    IconTheme *icon_theme;
-    i64 icon_theme_mtime;
-    u32 icon_theme_generation;
-
-    char *root;      // project folder, absolute
-    bool no_project; // started without a folder (from the Dock): nothing to scan
-    ProjectSnapshot *project;
-    Watcher *watcher;
-    char **folders; // added to the project ("Add Folder to Project"), absolute
-    Watcher **folder_watchers;
-    u32 folder_count;
-    bool adding_folder;      // the folder dialog is open for that
-    atomic_bool fs_changed;  // something the scan shows may have changed: scan again
-    atomic_bool git_changed; // only excluded paths changed (.git among them): ask git again
-    // The exclusions, for the watchers' threads to tell changes the scan would not see.
-    IgnoreSet *watch_exclude;
-    pthread_mutex_t watch_lock;
-    // Paths that changed below the project's folder, for the language servers; under watch_lock.
-    Array(char *) changed_paths;
-    bool scanning, rescan_wanted;
-
-    Array(OpenDoc *) docs;
     Pane *root_pane, *active_pane;
     Pane *last_pane; // the editor pane used last, while the dock has the focus
     Pane *dock;      // terminals; outside the tree of panes
     bool dock_visible;
     f32 dock_h; // pixels: its height below or above the editors, its width beside them
-    char last_task[256];
-    bool last_task_typed; // a command typed in the list, not one of its tasks
     Focus focus;
     FindBar find;
-    ProjectFind pfind;
-    Git git;
-    struct Hosting *hosting; // hosting.c; NULL until the service is first asked
     Picker picker;
     FileTree tree;
-    TreeSizes tree_sizes;
     struct {
         const void *what; // the Tab, or panel, whose scroll bars show (app_scrollbar_alpha)
         u64 at_ns;        // when it last scrolled, or the pointer left its scroll bar
@@ -1111,37 +1098,12 @@ struct App {
         ScrollArea seen[16], last[16];
         u32 seen_count, last_count;
     } bars;
-    DemoPeer peer;
-    LspManager *lsp;
-    Assist assist;
     // The button of a conflict's band under the pointer, as last seen; empty for none.
     RectF conflict_hot;
     ContextMenu ctx;
-    Array(Image *) images;
-    u32 image_revision;       // changes when an image has been loaded
-    Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
-    Array(Pcb *) pcbs;        // circuit boards being shown (pcb_view.c)
-    u64 pcb_serial;
     bool about_open;
     int about_button; // 0 OK, 1 Copy
-    Share *share;     // a buffer shared with another Wye on this machine
-    OpenDoc *share_od;
-    ShareState share_state;
-    struct Debug *debug;             // debug.c
-    struct Device *device;           // device.c
-    struct Tests *tests;             // tests.c
-    struct Python *python;           // python.c
-    struct NotebookKernels *kernels; // notebook_kernel.c
-    struct DataViews *data_views;    // data_view.c
-    struct LocalHist *lhist;         // local_history.c
-    struct Collab *collab;           // collab.c
-    struct Agent *agent;             // agent.c
-    struct Extensions *ext;          // extensions.c
-    struct Predict *predict;         // predict.c
-    struct Voice *voice;             // voice.c
-    struct Database *db;             // database.c, grid.c, console.c
-    struct Containers *containers;   // containers.c, container_detail.c
-    struct Stats *stats;             // stats_view.c
+    RectF about_buttons[2]; // where they were drawn
     struct {
         bool on;
         bool reveal;            // the hidden status bar is shown under the pointer
@@ -1149,12 +1111,40 @@ struct App {
         bool terminal;          // and whether the terminals were
         bool made_full_screen;  // it made the window full screen, and undoes that
     } zen;                      // zen.c
-    FrameMeter meter;           // everything from `settings` to here belongs to the open project
+    // What a question this window asks is about, kept until it is answered: its list of
+    // choices only says which was taken.
     struct {
-        Keycast state;
-        bool on;
-        u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
-    } keycast;
+        char thread[40];          // agent.c: the thread "Delete" was asked about
+        char compare_first[4096]; // compare.c: the old side, while the new one is asked for
+        // console.c: the console a source is chosen for (0: the active tab), and what runs
+        // once it is: as run_in's `explain`.
+        u64 console;
+        bool console_run;
+        int console_explain;
+        struct {
+            char project[128];
+            char verb[96];
+            char service[128];
+            char dir[1024];
+        } compose;          // containers.c: the Compose command waiting for the folder's trust
+        char container[80]; // containers.c: the container "Remove" was asked about
+        char source[64];    // database.c: the data source whose password is asked for
+        char path[4096];    // files.c: the folder a new entry goes in, or what is renamed
+        bool folder;
+        OpenDoc *lens_od; // lsp_more.c: the document whose code lenses are listed
+        char rename_word[256];
+        char hierarchy_name[160];
+        struct {
+            OpenDoc *od;
+            u32 start, end;
+            usize edits; // of the text the word was found in
+            char word[128];
+        } spell;              // spell.c: the misspelled word the suggestions are for
+        Tab *close_tab;       // workspace.c: the tab with unsaved changes being closed
+        char switch_to[4096]; // workspace.c: the folder to open once the unsaved files are dealt
+                              // with
+        bool recent_in_new_window; // files.c: the list of recent folders opens in a new window
+    } asked;
     struct {
         bool on;
         // The buttons that have an action, as drawn this frame; their keys are shown over them.
@@ -1162,17 +1152,7 @@ struct App {
         u32 count;
         char shown[1024]; // "action keys" of each badge drawn last frame, for the tests
     } hints;              // hints.c
-    UsageMeter usage;
-    bool perf_open;    // the performance panel above the status bar
     RectF perf_rect;   // of the last frame
-    TelemetryView tel; // telemetry.c
-
-    // A test's "hold-loads": files to read on the pool wait until released. Kept across a
-    // restart, which a test uses to see a session restored.
-    bool loads_held;
-    Array(char *) recent;  // project folders, the latest first
-    char *pending_project; // a folder to switch to at the next tick
-    bool switch_confirmed; // unsaved changes were already asked about
 
     SideDock docks[SIDE_DOCKS];
     RectF panes_rect, status_rect;
@@ -1205,9 +1185,6 @@ struct App {
         bool moving; // the pointer has gone far enough to be a drag
         f32 x, y;    // where it is now
     } tab_drag;
-    // Files cut or copied in the file tree, to be pasted into a folder.
-    Array(char *) file_clip;
-    bool file_clip_cut;
     struct OutlinePanel {
         char filter[64];
         u32 selected; // index into rows
@@ -1223,20 +1200,251 @@ struct App {
     u64 status_until_ns;
     f32 scale;
     int fb_w, fb_h;
+};
+
+struct App {
+    // The window being handled or drawn: the one an event is for, the one a frame is
+    // made for, and otherwise the one of this project the person used last. Never NULL
+    // while the project is open.
+    AppWindow *win;
+    Array(AppWindow *) windows;
+    // The window the parts of the project that are drawn (its panels, its popups) were laid
+    // out for last: they keep one geometry, which is this window's. An event for another
+    // window lays that one out first (app_set_window).
+    AppWindow *laid_out;
+    Wye *wye;
+    bool start_empty;            // opened with no folder (New Window): nothing to scan
+    char compare_selected[4096]; // compare.c: the file "Select for Compare" chose
+    char default_branch[200];    // review.c: the repository's, once git has said
+    Str user_sources_text;       // database.c: "data_sources" of the settings, as JSON; malloc'd
+    // large_files.c: the document whose text has just come in, while its tabs are told.
+    OpenDoc *loaded_doc;
+    bool closing;       // the project is to be closed, at the end of this turn of the loop
+    bool animating;     // something of the last frame was still moving
+    u64 frame_clock_ns; // a test's controlled clock at the last frame
+    Options opt;
+    ThreadPool *pool;
+
+    Settings settings;
+    LanguageRegistry *languages;
+    Array(Binding) keymap;
+    i64 settings_mtime, keymap_mtime, theme_mtime;
+    // autosave.c: the document of the tab that was active, and whether the window had the
+    // focus, at the last look; a test or a script sets the window's focus (1: has it, 2: lost
+    // it, 0: as the window says).
+    struct {
+        OpenDoc *last;
+        bool had_focus, looked;
+    } autosave;
+    u32 ec_generation; // goes up when a .editorconfig file may have changed
+    u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
+    // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
+    // extension's or there is none. The generation changes with every load, for the drawings
+    // kept in the atlas.
+    IconTheme *icon_theme;
+    i64 icon_theme_mtime;
+    u32 icon_theme_generation;
+
+    char *root;      // project folder, absolute
+    bool no_project; // started without a folder (from the Dock): nothing to scan
+    ProjectSnapshot *project;
+    Watcher *watcher;
+    char **folders; // added to the project ("Add Folder to Project"), absolute
+    Watcher **folder_watchers;
+    u32 folder_count;
+    bool adding_folder;        // the folder dialog is open for that
+    bool folder_in_new_window; // the folder dialog is open for Open Folder in New Window
+    atomic_bool fs_changed;    // something the scan shows may have changed: scan again
+    atomic_bool git_changed;   // only excluded paths changed (.git among them): ask git again
+    // The exclusions, for the watchers' threads to tell changes the scan would not see.
+    IgnoreSet *watch_exclude;
+    pthread_mutex_t watch_lock;
+    // Paths that changed below the project's folder, for the language servers; under watch_lock.
+    Array(char *) changed_paths;
+    bool scanning, rescan_wanted;
+
+    Array(OpenDoc *) docs;
+    char last_task[256];
+    bool last_task_typed; // a command typed in the list, not one of its tasks
+    ProjectFind pfind;
+    Git git;
+    struct Hosting *hosting; // hosting.c; NULL until the service is first asked
+    TreeSizes tree_sizes;
+    DemoPeer peer;
+    LspManager *lsp;
+    Assist assist;
+    Array(Image *) images;
+    u32 image_revision;       // changes when an image has been loaded
+    Array(struct Pdf *) pdfs; // PDF files being shown (pdf_view.c)
+    Array(Pcb *) pcbs;        // circuit boards being shown (pcb_view.c)
+    u64 pcb_serial;
+    Share *share; // a buffer shared with another Wye on this machine
+    OpenDoc *share_od;
+    ShareState share_state;
+    struct Spell *spell;     // spell.c: the dictionary its views are checked against
+    struct InlineAssist *ia; // assistant.c: the one rewrite under way
+    // What one file keeps for the project, made when first asked for and freed with it.
+    struct AgentContext *agent_context;     // agent_context.c
+    struct ControlState *control;           // control.c
+    struct ConsoleConfirm *console_confirm; // console.c
+    struct HttpClient *http_client;         // http_client.c
+    struct GridExport *grid_export;         // grid.c
+    struct GridEdit *grid_edit;             // grid.c
+    struct ReviewAgent *review_agent;       // review_agent.c
+    struct TagLink *tag_link;               // tags.c
+    Array(char *) many_paths;               // files.c: the files a question about several is on
+    struct Debug *debug;                    // debug.c
+    struct Device *device;                  // device.c
+    struct Tests *tests;                    // tests.c
+    struct Python *python;                  // python.c
+    struct NotebookKernels *kernels;        // notebook_kernel.c
+    struct DataViews *data_views;           // data_view.c
+    struct LocalHist *lhist;                // local_history.c
+    struct Collab *collab;                  // collab.c
+    struct Agent *agent;                    // agent.c
+    struct Extensions *ext;                 // extensions.c
+    struct Predict *predict;                // predict.c
+    struct Voice *voice;                    // voice.c
+    struct Database *db;                    // database.c, grid.c, console.c
+    struct Containers *containers;          // containers.c, container_detail.c
+    struct Stats *stats;                    // stats_view.c
+    FrameMeter meter; // everything from `settings` to here belongs to the open project
+    struct {
+        Keycast state;
+        bool on;
+        u8 seen; // the setting last seen: 0 none yet, 1 off, 2 on
+    } keycast;
+    UsageMeter usage;
+    bool perf_open;    // the performance panel above the status bar
+    TelemetryView tel; // telemetry.c
+
+    // A test's "hold-loads": files to read on the pool wait until released. Kept across a
+    // restart, which a test uses to see a session restored.
+    bool loads_held;
+    Array(char *) recent;   // project folders, the latest first
+    u64 disk_checked_ns;    // app_tick: when the disk was last looked at,
+    u64 session_saved_ns;   // when the session was last written,
+    u64 images_checked_ns;  // and when unused pictures were last let go
+    u64 hosting_generation; // hosting.c: moves when its state is dropped; older jobs are void
+    ViewHooks multi_hooks;  // multi.c: what a multibuffer's view asks of it
+    char *pending_project;  // a folder to switch to at the next tick
+    bool switch_confirmed;  // unsaved changes were already asked about
+    // Files cut or copied in the file tree, to be pasted into a folder.
+    Array(char *) file_clip;
+    bool file_clip_cut;
     u64 now_ns;
     u32 untitled_count;
     bool dirty; // a redraw is needed
     bool quit, quit_confirmed;
 };
 
+// The process: the projects that are open, each in one window or more, and what they share.
+// main.c holds the only one.
+struct Wye {
+    Options opt; // the command line
+    ThreadPool *pool;
+    Array(App *) apps; // in the order they were opened
+    // The windows and the folders they show, as workspace/windows.h keeps them: which window a
+    // path opens in, which was used last. A project's user there is its App.
+    WindowSet *set;
+    // The project of the window that had the keys last: what the menu bar, a script and
+    // a file opened from outside act on. NULL when no window is open.
+    App *front;
+    Array(FontGroup *) font_groups;
+    bool quit;
+    // The menu bar is the process's: it is made again for the window in front when that
+    // changes, and when the list of windows does.
+    App *menus_for;
+    bool menus_stale;
+    bool closing_all; // the windows are being closed to quit or restart: their list is kept
+    // The instance socket: where a second `wye PATH` says what to open (net/instance.h).
+    // NULL when "windows.single_instance" is off or the socket could not be made.
+    struct ControlServer *instance;
+    bool single_instance; // this run listens there
+};
+
+// main.c: windows and projects of the process.
+// Makes `w`, a window of `app`, the one `app` handles: App.win. The geometry the project's
+// panels keep is made that window's, which draws it once more when it was another's.
+void app_set_window(App *app, AppWindow *w);
+// What the Window menu calls a window: its project's folder, or "No Folder".
+Str app_window_name(App *app, AppWindow *w, Arena *arena);
+// Another window on the project, with nothing open in it; it becomes App.win. `width` and
+// `height` in points; x, y 0 for where the system puts it. NULL when the system refuses.
+AppWindow *app_open_window(App *app, int width, int height, int x, int y);
+// Closes a window of a project that has others. The last one goes with the project
+// (wye_close_app).
+void app_close_window(App *app, AppWindow *w);
+// A project in a window of its own: `path` is a folder or a file, NULL for no folder.
+// NULL when no window can be made.
+// `empty`: with no folder even when the working folder is one (New Window).
+App *wye_open_app(Wye *wye, const char *path, bool empty, int width, int height);
+// Window `n` of the process, from 1, in the order they were opened. NULL past the last.
+AppWindow *wye_window_at(Wye *wye, u32 n, App **app);
+// The window after `w` in that order, around the end.
+AppWindow *wye_window_after(Wye *wye, AppWindow *w, App **app);
+// The windows of `app` show its folder from now on: after it was opened, or switched to
+// another (workspace.c).
+void wye_app_rooted(App *app);
+// Writes the list of the process's windows, sessions/windows.json: their folders, where they
+// are, which had the keys. Nothing in a run that keeps no session, and nothing while the
+// process is closing its windows to quit, which would leave the list empty.
+void wye_save_windows(Wye *wye);
+// Opens the windows that list names, as "windows.restore" says: every one, the one that had
+// the keys, or none. False when it brought back no window.
+bool wye_restore_windows(Wye *wye);
+// Ends every project and brings the windows back from their sessions, as leaving Wye and
+// starting it again would (a script's "restart").
+void wye_restart(Wye *wye);
+// The windows of `app` other than the one in use are let go, their tabs already freed
+// (app_shutdown_workspace): the project is about to be made again.
+void app_drop_other_windows(App *app);
+// Another window on the project of `app`, the size of the one it has; it is brought to the
+// front. NULL when the system refuses.
+AppWindow *wye_open_beside(App *app);
+// Opens a folder or a file where the windows that are open say (winset_route): a folder that a
+// window shows comes to the front, a file goes to the window of its project, the rest to the
+// front window or to a new one. `new_window`: never in a window that is open. `line`: where a
+// file opens, 0 for its start. NULL when nothing could be opened.
+App *wye_open_path(Wye *wye, const char *path, bool new_window, u32 line);
+// Brings a window in front of the others, with the keys.
+void wye_focus_window(Wye *wye, App *app, AppWindow *w);
+// Ends a project: its windows, its documents, its servers. Nothing is asked.
+void wye_close_app(Wye *wye, App *app);
+// What a part of the application makes from the font sets a window draws with and keeps
+// beside them: font sets of other sizes in the same atlas, pictures put in that atlas. A
+// block of `size` zeroed bytes the first time it is asked for, the same one after, for every
+// window that draws with the same sets; `free_part` is called with it when those sets go.
+typedef enum FontPart {
+    FONT_PART_MARKDOWN,
+    FONT_PART_CONTAINERS,
+    FONT_PART_STATS,
+    FONT_PART_KEYCAST,
+    FONT_PART_ABOUT,
+    FONT_PART_ICONS,
+    FONT_PART_LOGO,
+    FONT_PART_COUNT
+} FontPart;
+void *app_font_part(App *app, FontPart part, usize size, void (*free_part)(void *block));
+// Gives the window its fonts back to the process (main.c), when it closes.
+void app_release_fonts(App *app);
+
 // workspace.c
+// What a window of the project starts with: its docks and an empty pane (App.win's).
+void app_window_init(App *app);
+// Frees what App.win holds: its tabs first (app_window_free_tabs), the rest once the
+// parts of the project that tabs point into are gone too.
+void app_window_free_tabs(App *app);
+void app_window_free(App *app);
+// The window's title, from the project's folder.
+void app_window_title(App *app);
 void app_init_workspace(App *app, const char *path);
 void app_shutdown_workspace(App *app);
 void app_set_status(App *app, const char *fmt, ...) WYE_PRINTF(2, 3);
 Tab *app_active_tab(App *app);
 // The active tab when it holds text to edit, not a preview; NULL otherwise.
 Tab *app_text_tab(App *app);
-// How much the scroll bars of `what` (a Tab, or &app->tree) show, from 0 to 1
+// How much the scroll bars of `what` (a Tab, or &app->win->tree) show, from 0 to 1
 // ("scrollbar.show"). With "auto", as macOS does: only in what was last scrolled or has the
 // pointer over its scroll bar's edge, in a focused window, fading a moment after.
 f32 app_scrollbar_alpha(App *app, const void *what);
@@ -1389,6 +1597,24 @@ void app_undo_doc(App *app, OpenDoc *od, bool redo);
 // A view of the document, opened in the background when there is none.
 Tab *app_view_of(App *app, OpenDoc *od);
 void app_each_tab(App *app, Pane *pane, void (*fn)(App *, Tab *));
+// The same for the tabs of the editor panes of every window of the project, and for those of
+// their docks. While `fn` runs, App.win is the window of the tab it is given.
+void app_each_editor_tab(App *app, void (*fn)(App *, Tab *));
+void app_each_dock_tab(App *app, void (*fn)(App *, Tab *));
+// The first tab `wanted` says yes to, among those of every window of the project: of their
+// editor panes, then (with `docks`) of their docks. NULL when none does. App.win is the
+// tab's window while `wanted` runs, and is left as it was.
+typedef bool (*TabWanted)(App *app, Tab *t, void *user);
+Tab *app_find_tab(App *app, bool docks, TabWanted wanted, void *user);
+// A tab of the project that shows a document: the active tab of the window in use when it
+// does, else the first found. `text_only` leaves out the tabs that show it as something else
+// (a preview). NULL when no tab shows it.
+Tab *app_doc_tab(App *app, const OpenDoc *od, bool text_only, bool docks);
+// Whether a tab is still open, in a window of the project: what was kept of one, a pointer,
+// is checked with this before it is used.
+bool app_tab_open(App *app, const Tab *t, bool docks);
+// The window of the project that holds a tab, NULL when it is no longer open.
+AppWindow *app_tab_window(App *app, const Tab *t);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
@@ -1531,7 +1757,7 @@ void ui_icon_draw_px(App *app, UiIcon icon, f32 x, f32 y, f32 size, Color color)
 
 // Points to framebuffer pixels, whole.
 static inline f32 px(const App *app, f32 points) {
-    return roundf(points * app->scale);
+    return roundf(points * app->win->scale);
 }
 // The width of a border: a point, and never less than a pixel.
 static inline f32 ui_hair(const App *app) {
@@ -1842,7 +2068,7 @@ Str review_agent_markdown(App *app, const char *thread, u32 note, Str text, bool
 u64 review_agent_revision(App *app);
 // A card's button was pressed.
 void review_agent_link(App *app, const char *spec, const char *thread, Str href);
-void review_agent_shutdown(void);
+void review_agent_shutdown(App *app);
 // Every frame: the review open gets the proposals waiting of its thread.
 void review_agent_tick(App *app);
 // "review-proposal-VERB:N" (accept, discuss, dismiss, restore, copy, summary).
@@ -2021,6 +2247,8 @@ void act_compare(App *app, int what, int b);
 Tab *terminal_run(App *app, const char *label, Str command, const char *cwd, char *const env[]);
 // The tab of the task `label` whose program is still running, or NULL.
 Tab *terminal_labelled(App *app, const char *label);
+// Whether a task's program still runs in a terminal of App.win.
+bool terminal_task_running(App *app);
 // Whether the program of a terminal takes a paste in brackets now, and how many times it
 // has asked for that so far (term_paste_asks).
 bool terminal_bracketed(const Tab *t, u32 *asks);
@@ -2261,7 +2489,6 @@ bool markdown_copy(Tab *t);
 void markdown_view_free(Tab *t);
 // Switches a tab between the text and how it reads, staying at the same place.
 void markdown_toggle(App *app, Tab *t);
-void markdown_shutdown(void);
 // Colors the code of a block in the language its fence names: a SyntaxStyle
 // for each byte of `code`, left as it is when the language is not known.
 void markdown_code_styles(App *app, Str language, Str code, u8 *styles);
@@ -2283,7 +2510,6 @@ void keycast_toggle(App *app);
 // Whether keys are shown, each bubble with its opacity, and the font: its size and the
 // file found for the setting, or "system". One per line, for the scripts' keycast-state.
 Str keycast_state_text(App *app, Arena *arena);
-void keycast_shutdown(void); // frees its font, before the fonts it shares an atlas with
 
 // autosave.c: "autosave" and the rules of .editorconfig files.
 void autosave_tick(App *app);
@@ -2307,7 +2533,7 @@ void act_inline_assist(App *app, int a, int b);
 void act_inline_assist_cancel(App *app, int a, int b);
 void inline_assist_tick(App *app);
 bool inline_assist_busy(App *app);
-void inline_assist_shutdown(void);
+void inline_assist_shutdown(App *app);
 // agent.c: new text for a file, proposed as the agent's own changes are (Agent Changes, the
 // lines tinted); NULL, or why it cannot be.
 const char *agent_propose_file(App *app, const char *abs, Str text);
@@ -2433,6 +2659,9 @@ enum {
 // status bar.
 bool files_transfer(App *app, const char *from, const char *dir, bool copy);
 void act_file(App *app, int what, int b);
+// The list of recent folders read again from the configuration folder, where every project of
+// the process and every other Wye writes it.
+void files_recent_reload(App *app);
 // The file a command is about: the file tree's selection while the tree has
 // the focus, the active tab's file otherwise. False when there is none.
 bool files_target(App *app, Arena *arena, Str *abs, bool *is_dir, bool *is_root);
@@ -2625,13 +2854,13 @@ typedef enum TestMark {
 void tests_init(App *app);
 void tests_shutdown(App *app);
 // How the tests a ▶ stands for went in the last run; NONE when it said nothing about them.
-TestMark tests_mark(const char *path, const ViewRun *run);
+TestMark tests_mark(const OpenDoc *od, const ViewRun *run);
 // Runs a runnable of the file at path in the dock, keeping what it reports.
 void tests_run(App *app, const char *path, const ViewRun *run);
 // Debugs it with its debug configuration, when it has one.
 void tests_debug(App *app, const char *path, const ViewRun *run);
 // The end of a run watched with terminal_watch: its exit code and everything it printed.
-void tests_finished(App *app, u32 serial, int code, Str output);
+void tests_finished(App *app, bool closed, u32 serial, int code, Str output);
 // "running", "none", or "N passed, N failed, N skipped" for the last run (application tests).
 Str tests_summary(App *app, Arena *arena);
 bool tests_enabled(App *app, const char *action);
@@ -2877,6 +3106,8 @@ u32 debug_row_marks(const OpenDoc *od, u32 row);
 void debug_draw_marks(Renderer *r, u32 marks, RectF line, f32 gutter_w, f32 scale);
 // The bug in the status bar says whether a program is running or stopped.
 Color debug_icon_color(App *app, Color normal);
+// Whether a program is being debugged.
+bool debug_running(App *app);
 // Everything the debugger shows, as text (scripted tests).
 Str debug_state_text(App *app, Arena *arena);
 // Evaluates an expression in the program being debugged, in the frame that is shown. `fn` is
@@ -3375,8 +3606,7 @@ void containers_shutdown(App *app);
 void containers_tick(App *app);
 // `ms`, or less when the engine has something due sooner, or a card is flashing.
 u32 containers_wait_ms(App *app, u32 ms);
-// Its font sets share the atlas of app->fonts: freed before those.
-void containers_fonts_shutdown(void);
+// Its font sets share the atlas of app->win->fonts: freed before those.
 // A tab of either kind is going away.
 void containers_tab_free(App *app, Tab *t);
 // TAB_CONTAINERS and TAB_CONTAINER alike.
@@ -3457,7 +3687,6 @@ void stats_mouse_move(App *app, f32 x, f32 y);
 void stats_scroll(App *app, Tab *t, const Event *ev);
 void stats_tab_free(App *app, Tab *t);
 void stats_shutdown(App *app);
-void stats_fonts_shutdown(void);
 // For tests: what the tab shows, as text, and where a part of it is ("folder 1", "file 2",
 // "crumb 0", "refresh", "ignored", "more").
 Str stats_state(App *app, Arena *arena);
@@ -3479,6 +3708,11 @@ Pane *app_pane_at(App *app, f32 x, f32 y);
 // Moves a tab to a place in a pane (the same or another), on its side of the pinned ones.
 // A pane left empty goes away. Tabs do not move between the dock and the editors.
 bool app_move_tab(App *app, Pane *from, u32 index, Pane *to, u32 at);
+// Moves a tab of this window's editor panes to another window of the project: into `pane` of
+// it at `at`, or its active pane when `pane` is NULL; `to` NULL makes a new window for it. The
+// window it went to is brought to the front. False, with the reason in the status bar, when
+// the tab stays: a tab of the dock, or the only tab of a window asked to make another.
+bool app_move_tab_to_window(App *app, Pane *from, u32 index, AppWindow *to, Pane *pane, u32 at);
 // Splits target at an edge (DOCK_LEFT...) and moves the tab into the new half.
 bool app_split_with_tab(App *app, Pane *from, u32 index, Pane *target, DockSide edge);
 // Dragging tabs by their titles (panels.c): the drop and what is drawn meanwhile.

@@ -10,8 +10,8 @@
 #include <string.h>
 
 bool app_window_focused(App *app) {
-    if (app->test_window_focus) return app->test_window_focus == 1;
-    return app->opt.hidden || window_has_focus(app->window);
+    if (app->win->test_window_focus) return app->win->test_window_focus == 1;
+    return app->opt.hidden || window_has_focus(app->win->window);
 }
 
 static bool doc_alive(const App *app, const OpenDoc *od) {
@@ -31,19 +31,19 @@ static bool can_autosave(const OpenDoc *od) {
 // Saves without the status line saying so: the person did not ask.
 static bool autosave_doc(App *app, OpenDoc *od) {
     if (!can_autosave(od) || preview_is_image(od->path)) return false;
-    char status[sizeof app->status];
-    memcpy(status, app->status, sizeof status);
-    u64 until = app->status_until_ns;
+    char status[sizeof app->win->status];
+    memcpy(status, app->win->status, sizeof status);
+    u64 until = app->win->status_until_ns;
     if (!app_save_now(app, od)) return false;
-    memcpy(app->status, status, sizeof status);
-    app->status_until_ns = until;
+    memcpy(app->win->status, status, sizeof status);
+    app->win->status_until_ns = until;
     od->autosave_due_ns = 0;
     return true;
 }
 
 static OpenDoc *focused_doc(App *app) {
     Tab *t = app_active_tab(app);
-    if (!t || t->kind != TAB_TEXT || app->focus != FOCUS_EDITOR) return NULL;
+    if (!t || t->kind != TAB_TEXT || app->win->focus != FOCUS_EDITOR) return NULL;
     return t->od;
 }
 

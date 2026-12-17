@@ -399,19 +399,19 @@ void grid_rows(App *app, Grid *g, PgPage *page) {
 // --- rows that are not a database's ------------------------------------------------------
 
 Tab *grid_data_tab(App *app, const char *title, GridOwner owner) {
-    Pane *dock = app->dock;
+    Pane *dock = app->win->dock;
     for (usize i = 0; i < dock->tabs.len; i++) {
         Tab *t = dock->tabs.items[i];
         if (t->kind != TAB_GRID || !t->grid || t->grid->owner != owner ||
             strcmp(t->od->title ? t->od->title : "", title) != 0)
             continue;
         dock->active = (u32)i;
-        app->dock_visible = true;
+        app->win->dock_visible = true;
         return t;
     }
-    Pane *pane = app->active_pane;
+    Pane *pane = app->win->active_pane;
     u32 active = pane->active;
-    Focus focus = app->focus;
+    Focus focus = app->win->focus;
     OpenDoc *od = app_add_virtual(app, doc_new(1), title);
     Tab *t = app_dock_tab(app, od);
     t->kind = TAB_GRID;
@@ -419,7 +419,7 @@ Tab *grid_data_tab(App *app, const char *title, GridOwner owner) {
     t->grid->owner = owner;
     if (pane != dock) {
         app_activate(app, pane, active);
-        app->focus = focus;
+        app->win->focus = focus;
     }
     return t;
 }
@@ -500,7 +500,9 @@ bool grid_header_target(App *app, Str name, RectF *out) {
     // The grid in front: the active tab, or the dock's.
     Tab *t = app_active_tab(app);
     if (!t || t->kind != TAB_GRID)
-        t = app->dock && app->dock->tabs.len ? app->dock->tabs.items[app->dock->active] : NULL;
+        t = app->win->dock && app->win->dock->tabs.len
+                ? app->win->dock->tabs.items[app->win->dock->active]
+                : NULL;
     if (!t || t->kind != TAB_GRID || !t->grid || !t->grid->cols) return false;
     const Grid *g = t->grid;
     f64 x = 0;
@@ -665,8 +667,8 @@ static f32 button(App *app, f32 x, RectF bar, const char *label, RectF *out, boo
 }
 
 static void draw_toolbar(App *app, Grid *g, RectF bar) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     gfx_rect(r, bar, g_theme.panel);
     gfx_rect(r, (RectF){bar.x, bar.y + bar.h - 1, bar.w, ui_hair(app)}, g_theme.gutter_line);
     f32 x = bar.x + px(app, 8);
@@ -685,7 +687,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
             snprintf(total, sizeof total, "?");
         snprintf(info, sizeof info, "%s%llu of %s%s", g->rows ? "1–" : "",
                  (unsigned long long)g->rows, total, g->loading ? " …" : "");
-        x = draw_text(r, app->ui_fonts, str_from_cstr(info), x, baseline, g_theme.text, bar.x,
+        x = draw_text(r, app->win->ui_fonts, str_from_cstr(info), x, baseline, g_theme.text, bar.x,
                       bar.x + bar.w) +
             px(app, 6);
         if (!g->counted)
@@ -694,17 +696,17 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
         x = button(app, x, bar, g->export_path ? "Exporting…" : "Export…", &g->export_button, true);
         // The two fields share the rest.
         f32 rest = bar.x + bar.w - x - px(app, 8);
-        f32 label_w = ceilf(text_width(app->ui_fonts, S("ORDER BY"))) + px(app, 6);
+        f32 label_w = ceilf(text_width(app->win->ui_fonts, S("ORDER BY"))) + px(app, 6);
         f32 fw = MAX((rest - 2 * label_w - px(app, 10)) * 0.5f, px(app, 60));
         static const char *const labels[] = {"WHERE", "ORDER BY"};
         for (int i = 0; i < 2; i++) {
-            draw_text(r, app->ui_fonts, str_from_cstr(labels[i]), x, baseline, g_theme.dim, bar.x,
-                      bar.x + bar.w);
+            draw_text(r, app->win->ui_fonts, str_from_cstr(labels[i]), x, baseline, g_theme.dim,
+                      bar.x, bar.x + bar.w);
             x += label_w;
             g->field_rect[i] = (RectF){x, bar.y + px(app, 3), fw, bar.h - px(app, 6)};
-            bool focused = g->field_focus == i && app->focus == FOCUS_EDITOR;
-            field_draw(r, app->ui_fonts, g->field[i], g->field_rect[i], focused, S(""), app->scale,
-                       app->now_ns);
+            bool focused = g->field_focus == i && app->win->focus == FOCUS_EDITOR;
+            field_draw(r, app->win->ui_fonts, g->field[i], g->field_rect[i], focused, S(""),
+                       app->win->scale, app->now_ns);
             x += fw + px(app, 10);
         }
         return;
@@ -720,7 +722,7 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
                                 : "",
                  (f64)g->elapsed_ns / 1e6);
     if (g->loading && !g->rows && !g->error[0]) snprintf(info, sizeof info, "running…");
-    x = draw_text(r, app->ui_fonts, str_from_cstr(info), x, baseline,
+    x = draw_text(r, app->win->ui_fonts, str_from_cstr(info), x, baseline,
                   g->error[0] ? g_theme.bad : g_theme.text, bar.x, bar.x + bar.w) +
         px(app, 8);
     if (g->suspended) x = button(app, x, bar, "Fetch all", &g->fetch_button, true);
@@ -731,8 +733,8 @@ static void draw_toolbar(App *app, Grid *g, RectF bar) {
 void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     Grid *g = t->grid;
     if (!g) return;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 rh = m.line_height + px(app, 6);
     g->row_h = rh;
     gfx_rect(r, area, g_theme.background);
@@ -754,16 +756,17 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
     if (g->kind == GRID_TABLE && (g->error[0] || g->field_error[0])) {
         RectF line = {area.x, bar.y + bar.h, area.w, rh};
         gfx_rect(r, line, color_alpha(g_theme.bad, 0.15f));
-        draw_text(r, app->ui_fonts, str_from_cstr(g->field_error[0] ? g->field_error : g->error),
-                  area.x + px(app, 8), line.y + roundf((rh - m.line_height) * 0.5f) + m.baseline,
-                  g_theme.bad, area.x, area.x + area.w);
+        draw_text(r, app->win->ui_fonts,
+                  str_from_cstr(g->field_error[0] ? g->field_error : g->error), area.x + px(app, 8),
+                  line.y + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.bad, area.x,
+                  area.x + area.w);
         bar.h += rh;
     }
     f32 top = bar.y + bar.h;
     // The row numbers are as wide as the largest one.
     char last[24];
     int digits = snprintf(last, sizeof last, "%llu", (unsigned long long)MAX(g->rows, 1));
-    g->rownum_w = (f32)digits * digit_width(app->ui_fonts) * 1.2f + px(app, 14);
+    g->rownum_w = (f32)digits * digit_width(app->win->ui_fonts) * 1.2f + px(app, 14);
     g->header = (RectF){area.x + g->rownum_w, top, area.w - g->rownum_w, rh};
     g->rownums = (RectF){area.x, top + rh, g->rownum_w, MAX(area.y + area.h - top - rh, 0)};
     g->cells = (RectF){area.x + g->rownum_w, top + rh, area.w - g->rownum_w, g->rownums.h};
@@ -773,7 +776,7 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                            : g->tag[0]                  ? g->tag
                                                         : "No rows.";
         if (what)
-            draw_text(r, app->ui_fonts, str_from_cstr(what), area.x + px(app, 12),
+            draw_text(r, app->win->ui_fonts, str_from_cstr(what), area.x + px(app, 12),
                       top + px(app, 8) + m.baseline, g_theme.dim, area.x, area.x + area.w);
         return;
     }
@@ -824,19 +827,19 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
             f32 base = y + roundf((rh - m.line_height) * 0.5f) + m.baseline;
             f32 right = sx + w - pad;
             if (null) {
-                draw_text(r, app->ui_fonts, S("NULL"), sx + pad, base, g_theme.dim, sx, right);
+                draw_text(r, app->win->ui_fonts, S("NULL"), sx + pad, base, g_theme.dim, sx, right);
             } else {
                 bool cut;
                 Str s = shown(v, &cut);
-                f32 tw = text_width(app->ui_fonts, s);
+                f32 tw = text_width(app->win->ui_fonts, s);
                 bool fits = !cut && tw <= w - 2 * pad;
                 f32 tx = db_type_number(g->cols[c].type_oid) && fits ? right - tw : sx + pad;
                 Color color =
                     db_type_number(g->cols[c].type_oid) ? g_theme.syn_number : g_theme.text;
-                draw_text(r, app->ui_fonts, s, tx, base, color, sx,
+                draw_text(r, app->win->ui_fonts, s, tx, base, color, sx,
                           fits ? right + pad : right - px(app, 10));
                 if (!fits)
-                    draw_text(r, app->ui_fonts, S("\xe2\x80\xa6"), right - px(app, 9), base,
+                    draw_text(r, app->win->ui_fonts, S("\xe2\x80\xa6"), right - px(app, 9), base,
                               g_theme.dim, sx, sx + w);
             }
             gfx_rect(r, (RectF){sx + w - 1, y, ui_hair(app), rh}, g_theme.gutter_line);
@@ -869,13 +872,13 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         for (u32 k = 0; k < g->key_count; k++) key |= g->key_col[k] == (i32)c;
         f32 right =
             sx + w - pad - (key ? px(app, 20) : 0) - (g->sort_col == (int)c + 1 ? px(app, 12) : 0);
-        draw_text_styled(r, app->ui_fonts, g->cols[c].name, sx + pad, base, g_theme.text, sx, right,
-                         FONT_BOLD);
+        draw_text_styled(r, app->win->ui_fonts, g->cols[c].name, sx + pad, base, g_theme.text, sx,
+                         right, FONT_BOLD);
         if (key)
-            draw_text(r, app->ui_fonts, S("PK"), sx + w - pad - px(app, 18), base, g_theme.warn, sx,
-                      sx + w);
+            draw_text(r, app->win->ui_fonts, S("PK"), sx + w - pad - px(app, 18), base,
+                      g_theme.warn, sx, sx + w);
         if (g->sort_col == (int)c + 1)
-            draw_text(r, app->ui_fonts, g->sort_desc ? S("v") : S("^"),
+            draw_text(r, app->win->ui_fonts, g->sort_desc ? S("v") : S("^"),
                       sx + w - pad - px(app, 8) - (key ? px(app, 20) : 0), base, g_theme.dim, sx,
                       sx + w);
         gfx_rect(r, (RectF){sx + w - 1, g->header.y, ui_hair(app), rh}, g_theme.panel_border);
@@ -894,9 +897,9 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
         f32 y = g->cells.y + (f32)((f64)row * rh - g->scroll_y);
         char num[24];
         int n = snprintf(num, sizeof num, "%llu", (unsigned long long)row + 1);
-        f32 w = text_width(app->ui_fonts, (Str){num, (usize)n});
+        f32 w = text_width(app->win->ui_fonts, (Str){num, (usize)n});
         bool on = row >= r0 && row <= r1;
-        draw_text(r, app->ui_fonts, (Str){num, (usize)n}, area.x + g->rownum_w - pad - w,
+        draw_text(r, app->win->ui_fonts, (Str){num, (usize)n}, area.x + g->rownum_w - pad - w,
                   y + roundf((rh - m.line_height) * 0.5f) + m.baseline,
                   on ? g_theme.text : g_theme.dim, area.x, area.x + g->rownum_w);
     }
@@ -927,12 +930,12 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                 ? "The rest was left out: the result reached the memory limit (max_result_mb)."
                 : NULL;
         if (note)
-            draw_text(r, app->ui_fonts, str_from_cstr(note), g->cells.x + pad,
+            draw_text(r, app->win->ui_fonts, str_from_cstr(note), g->cells.x + pad,
                       end_y + roundf((rh - m.line_height) * 0.5f) + m.baseline,
                       g->error[0] ? g_theme.bad : g_theme.dim, g->cells.x, g->cells.x + g->cells.w);
     }
     // The type of the column under the pointer.
-    if (hover_col >= 0 && !app->picker.open && !app->ctx.open) {
+    if (hover_col >= 0 && !app->win->picker.open && !app->win->ctx.open) {
         char tip[96];
         snprintf(tip, sizeof tip, "%.*s · type %u%s", STR_ARG(g->cols[hover_col].name),
                  g->cols[hover_col].type_oid,
@@ -941,12 +944,12 @@ void grid_draw(App *app, Tab *t, RectF area, bool focused) {
                  : db_type_bool(g->cols[hover_col].type_oid) ? " (boolean)"
                                                              : "");
         Str ts = str_from_cstr(tip);
-        f32 w = ceilf(text_width(app->ui_fonts, ts)) + 2 * pad;
+        f32 w = ceilf(text_width(app->win->ui_fonts, ts)) + 2 * pad;
         RectF box = {MIN(hover_x, area.x + area.w - w), g->header.y + rh + px(app, 2), w, rh};
         Color fill = g_theme.popup;
         fill.a = 1;
         gfx_rect_styled(r, box, fill, px(app, UI_RADIUS), ui_hair(app), g_theme.popup_border);
-        draw_text(r, app->ui_fonts, ts, box.x + pad,
+        draw_text(r, app->win->ui_fonts, ts, box.x + pad,
                   box.y + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.text, box.x,
                   box.x + w);
     }
@@ -1138,7 +1141,7 @@ void grid_mouse_drag(App *app, Tab *t, f32 x, f32 y) {
     Grid *g = t->grid;
     if (!g) return;
     if (g->resizing) {
-        f32 w = g->resize_w0 + (x - g->resize_x0) / MAX(app->scale, 1);
+        f32 w = g->resize_w0 + (x - g->resize_x0) / MAX(app->win->scale, 1);
         g->width[g->resizing - 1] = CLAMP(w, 24, 1200);
         app->dirty = true;
         return;
@@ -1363,61 +1366,74 @@ static void export_start(App *app, Grid *g, DbExportFormat format, const char *p
     export_tick(app, g);
 }
 
-static struct {
+struct GridExport {
     u64 grid;
     DbExportFormat format;
     char *path;
-} g_export;
+};
+
+static struct GridExport *grid_export_of(App *app) {
+    if (!app->grid_export) {
+        app->grid_export = calloc(1, sizeof *app->grid_export);
+        ASSERT(app->grid_export);
+    }
+    return app->grid_export;
+}
 
 static Grid *export_grid(App *app) {
-    Grid *g = g_export.grid ? grid_find(app, g_export.grid) : NULL;
+    struct GridExport *ex = grid_export_of(app);
+    Grid *g = ex->grid ? grid_find(app, ex->grid) : NULL;
     if (!g) app_set_status(app, "the grid was closed");
     return g;
 }
 
 static void replace_answer(App *app, const PickItem *item, Str text) {
+    struct GridExport *ex = grid_export_of(app);
     UNUSED(text);
     Grid *g = item->ref == 0 ? export_grid(app) : NULL;
-    if (g) export_start(app, g, g_export.format, g_export.path);
-    free(g_export.path);
-    g_export.path = NULL;
+    if (g) export_start(app, g, ex->format, ex->path);
+    free(ex->path);
+    ex->path = NULL;
 }
 
 static void path_answer(App *app, const PickItem *item, Str text) {
+    struct GridExport *ex = grid_export_of(app);
     UNUSED(item);
     text = str_trim(text);
     Grid *g = text.len ? export_grid(app) : NULL;
     if (!g) return;
     ArenaMark scratch = scratch_begin(NULL);
-    free(g_export.path);
-    g_export.path = app_absolute_path(app, str_cstr(scratch.arena, text));
+    free(ex->path);
+    ex->path = app_absolute_path(app, str_cstr(scratch.arena, text));
     scratch_end(scratch);
-    if (os_file_info(g_export.path).exists) {
+    if (os_file_info(ex->path).exists) {
         char question[600];
-        snprintf(question, sizeof question, "%s exists. Replace it?", g_export.path);
+        snprintf(question, sizeof question, "%s exists. Replace it?", ex->path);
         static const char *const choices[] = {"Replace", "Cancel"};
         app_ask(app, question, choices, 2, replace_answer);
         return;
     }
-    export_start(app, g, g_export.format, g_export.path);
-    free(g_export.path);
-    g_export.path = NULL;
+    export_start(app, g, ex->format, ex->path);
+    free(ex->path);
+    ex->path = NULL;
 }
 
 static void format_answer(App *app, const PickItem *item, Str text) {
+    struct GridExport *ex = grid_export_of(app);
     UNUSED(text);
     Grid *g = export_grid(app);
     if (!g || item->ref >= DB_EXPORT_COUNT) return;
-    g_export.format = (DbExportFormat)item->ref;
+    ex->format = (DbExportFormat)item->ref;
     picker_open(app, PICK_INPUT, "Export to (a path, relative to the project)", path_answer);
     ArenaMark scratch = scratch_begin(NULL);
     Str name = g->kind == GRID_TABLE ? str_from_cstr(g->table) : S("result");
-    editor_insert(app->picker.query, str_fmt(scratch.arena, "%.*s.%s", STR_ARG(name),
-                                             db_export_extension(g_export.format)));
+    editor_insert(app->win->picker.query, str_fmt(scratch.arena, "%.*s.%s", STR_ARG(name),
+                                                  db_export_extension(ex->format)));
     scratch_end(scratch);
 }
 
 static void export_ask(App *app, Grid *g) {
+    struct GridExport *ex = grid_export_of(app);
     if (!g->cols) {
         app_set_status(app, "nothing to export: the statement returned no rows");
         return;
@@ -1430,8 +1446,8 @@ static void export_ask(App *app, Grid *g) {
         [DB_EXPORT_MARKDOWN] = ".md, a table",
         [DB_EXPORT_HTML] = ".html, a page with a table",
     };
-    g_export.grid = g->id;
-    Picker *p = &app->picker;
+    ex->grid = g->id;
+    Picker *p = &app->win->picker;
     picker_open_list(app, "Export the rows as", format_answer);
     array_clear(&p->all);
     for (u32 i = 0; i < DB_EXPORT_COUNT; i++) {
@@ -1535,12 +1551,20 @@ static void view_value(App *app, Grid *g) {
 // --- changing cells ------------------------------------------------------------------------
 
 // What a question about a grid's cells is about while it is open.
-static struct {
+struct GridEdit {
     u64 grid;
     u64 row;
     u32 col;
     char *sql; // the statements waiting for "Submit"
-} g_edit;
+};
+
+static struct GridEdit *grid_edit_of(App *app) {
+    if (!app->grid_edit) {
+        app->grid_edit = calloc(1, sizeof *app->grid_edit);
+        ASSERT(app->grid_edit);
+    }
+    return app->grid_edit;
+}
 
 static Grid *active_grid(App *app) {
     Tab *t = app_active_tab(app);
@@ -1577,17 +1601,18 @@ static void set_cell(Grid *g, u64 row, u32 col, Str value, bool null) {
 }
 
 static void edit_answer(App *app, const PickItem *item, Str text) {
+    struct GridEdit *ed = grid_edit_of(app);
     UNUSED(item);
-    Grid *g = grid_find(app, g_edit.grid);
-    if (!g || g_edit.row >= g->rows || g_edit.col >= g->col_count || not_editable(app, g, NULL))
-        return;
-    set_cell(g, g_edit.row, g_edit.col, text, false);
+    Grid *g = grid_find(app, ed->grid);
+    if (!g || ed->row >= g->rows || ed->col >= g->col_count || not_editable(app, g, NULL)) return;
+    set_cell(g, ed->row, ed->col, text, false);
     app_set_status(app, "%u changed row%s: Cmd+Enter submits them", db_changes_rows(&g->changes),
                    db_changes_rows(&g->changes) == 1 ? "" : "s");
     app->dirty = true;
 }
 
 static void edit_cell(App *app, Grid *g) {
+    struct GridEdit *ed = grid_edit_of(app);
     const char *why = not_editable(app, g, NULL);
     if (why || !g->rows || g->cur_col >= g->col_count) {
         app_set_status(app, "%s", why ? why : "no cell to change");
@@ -1599,15 +1624,15 @@ static void edit_cell(App *app, Grid *g) {
         app_set_status(app, "a value of several lines: change it with UPDATE in a console");
         return;
     }
-    g_edit.grid = g->id;
-    g_edit.row = g->cur_row;
-    g_edit.col = g->cur_col;
+    ed->grid = g->id;
+    ed->row = g->cur_row;
+    ed->col = g->cur_col;
     char title[160];
     snprintf(title, sizeof title, "%.*s, row %llu (Enter sets it; Set NULL for NULL)",
              (int)MIN(g->cols[g->cur_col].name.len, 60), g->cols[g->cur_col].name.ptr,
              (unsigned long long)g->cur_row + 1);
     picker_open(app, PICK_INPUT, title, edit_answer);
-    if (present) editor_insert(app->picker.query, v);
+    if (present) editor_insert(app->win->picker.query, v);
 }
 
 static void set_null(App *app, Grid *g) {
@@ -1657,10 +1682,11 @@ static bool original_of(void *user, u64 row, u32 col, Str *value) {
 }
 
 static void submit_answer(App *app, const PickItem *item, Str text) {
+    struct GridEdit *ed = grid_edit_of(app);
     UNUSED(text);
-    Grid *g = grid_find(app, g_edit.grid);
-    char *sql = g_edit.sql;
-    g_edit.sql = NULL;
+    Grid *g = grid_find(app, ed->grid);
+    char *sql = ed->sql;
+    ed->sql = NULL;
     DbSource *s = NULL;
     if (item->ref != 0 || !g || !sql || not_editable(app, g, &s)) {
         if (item->ref != 0) app_set_status(app, "not submitted: the changes are kept");
@@ -1691,6 +1717,7 @@ static void submit_answer(App *app, const PickItem *item, Str text) {
 }
 
 static void submit(App *app, Grid *g) {
+    struct GridEdit *ed = grid_edit_of(app);
     DbSource *s = NULL;
     const char *why = not_editable(app, g, &s);
     if (why || !g->changes.items.len) {
@@ -1715,9 +1742,9 @@ static void submit(App *app, Grid *g) {
     char title[300];
     snprintf(title, sizeof title, "Changes to %s.%s", g->schema, g->table);
     database_show_text(app, title, sql, true);
-    free(g_edit.sql);
-    g_edit.sql = strndup(sql.ptr, sql.len);
-    g_edit.grid = g->id;
+    free(ed->sql);
+    ed->sql = strndup(sql.ptr, sql.len);
+    ed->grid = g->id;
     char question[160];
     snprintf(question, sizeof question, "Submit %u changed row%s of %s to %s%s?", rows,
              rows == 1 ? "" : "s", g->table, s->cfg.name, s->cfg.production ? " (PRODUCTION)" : "");
@@ -1876,7 +1903,7 @@ void act_grid(App *app, int what, int b) {
         if (g->kind == GRID_TABLE) {
             g->field_focus = b ? 1 : 0;
             editor_select_all(g->field[g->field_focus]);
-            app->focus = FOCUS_EDITOR;
+            app->win->focus = FOCUS_EDITOR;
         }
         break;
     case GRID_APPLY:

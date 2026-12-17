@@ -375,8 +375,9 @@ static f32 button(App *app, f32 x, RectF bar, const char *label, RectF *out, boo
 
 // Text drawn with its right end at `right`.
 static void draw_right(App *app, Str s, f32 right, f32 baseline, Color color, f32 left) {
-    f32 w = text_width(app->ui_fonts, s);
-    draw_text(app->renderer, app->ui_fonts, s, MAX(right - w, left), baseline, color, left, right);
+    f32 w = text_width(app->win->ui_fonts, s);
+    draw_text(app->win->renderer, app->win->ui_fonts, s, MAX(right - w, left), baseline, color,
+              left, right);
 }
 
 // Words of `s` on as many lines as `w` asks for; returns the y after the last.
@@ -389,11 +390,11 @@ static f32 draw_wrapped(App *app, Str s, f32 x, f32 y, f32 w, f32 line_h, f32 as
             usize word = end;
             while (word < s.len && s.ptr[word] == ' ') word++;
             while (word < s.len && s.ptr[word] != ' ') word++;
-            if (fit > at && text_width(app->ui_fonts, str_sub(s, at, word)) > w) break;
+            if (fit > at && text_width(app->win->ui_fonts, str_sub(s, at, word)) > w) break;
             fit = end = word;
         }
-        draw_text(app->renderer, app->ui_fonts, str_sub(s, at, fit), x, y + ascent, color, x,
-                  x + w);
+        draw_text(app->win->renderer, app->win->ui_fonts, str_sub(s, at, fit), x, y + ascent, color,
+                  x, x + w);
         y += line_h;
         at = fit;
         while (at < s.len && s.ptr[at] == ' ') at++;
@@ -436,8 +437,8 @@ static Color share_color(f64 share) {
 }
 
 static void draw_detail(App *app, PlanView *v, RectF box) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     gfx_rect(r, box, g_theme.panel);
     gfx_rect(r, (RectF){box.x, box.y, ui_hair(app), box.h}, g_theme.panel_border);
     ArenaMark scratch = scratch_begin(NULL);
@@ -447,8 +448,8 @@ static void draw_detail(App *app, PlanView *v, RectF box) {
     f32 y = box.y + px(app, 8) - (f32)v->detail_scroll;
     gfx_clip(r, &box);
     const PlanNode *n = &v->now.plan.nodes[v->selected];
-    draw_text_styled(r, app->ui_fonts, plan_node_title(a, n), x, y + m.baseline, g_theme.text, x,
-                     x + w, FONT_BOLD);
+    draw_text_styled(r, app->win->ui_fonts, plan_node_title(a, n), x, y + m.baseline, g_theme.text,
+                     x, x + w, FONT_BOLD);
     y += line_h + px(app, 4);
     PlanDetail *d;
     u32 count = plan_node_details(a, &v->now.plan, v->selected, &d);
@@ -459,15 +460,16 @@ static void draw_detail(App *app, PlanView *v, RectF box) {
                              g_theme.warn);
             continue;
         }
-        draw_text(r, app->ui_fonts, d[i].label, x, y + m.baseline, g_theme.dim, x, x + label_w);
+        draw_text(r, app->win->ui_fonts, d[i].label, x, y + m.baseline, g_theme.dim, x,
+                  x + label_w);
         y = draw_wrapped(app, d[i].value, x + label_w, y, w - label_w, line_h, m.baseline,
                          g_theme.text);
     }
     Str was = before_line(v, a, v->selected);
     if (was.len) {
         y += px(app, 4);
-        draw_text(r, app->ui_fonts, v->base_kept ? S("Baseline") : S("Before"), x, y + m.baseline,
-                  g_theme.dim, x, x + label_w);
+        draw_text(r, app->win->ui_fonts, v->base_kept ? S("Baseline") : S("Before"), x,
+                  y + m.baseline, g_theme.dim, x, x + label_w);
         y = draw_wrapped(app, was, x + label_w, y, w - label_w, line_h, m.baseline, g_theme.text);
     }
     gfx_clip(r, NULL);
@@ -477,8 +479,8 @@ static void draw_detail(App *app, PlanView *v, RectF box) {
 }
 
 void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     f32 rh = m.line_height + px(app, 6);
     v->row_h = rh;
     ArenaMark scratch = scratch_begin(NULL);
@@ -493,24 +495,25 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
     f32 bar_right = bar.x + bar.w;
     v->compare_button = v->keep_button = (RectF){0};
     if (v->error[0]) {
-        x = draw_text(r, app->ui_fonts, str_from_cstr(v->error), x, baseline, g_theme.bad, bar.x,
-                      bar_right) +
+        x = draw_text(r, app->win->ui_fonts, str_from_cstr(v->error), x, baseline, g_theme.bad,
+                      bar.x, bar_right) +
             px(app, 10);
     } else if (v->running) {
-        x = draw_text(r, app->ui_fonts, S("Running EXPLAIN…"), x, baseline, g_theme.dim, bar.x,
+        x = draw_text(r, app->win->ui_fonts, S("Running EXPLAIN…"), x, baseline, g_theme.dim, bar.x,
                       bar_right) +
             px(app, 10);
     }
     if (v->now.has) {
         Str versus;
         Str head = summary(v, a, &versus);
-        x = draw_text(r, app->ui_fonts, head, x, baseline, g_theme.text, bar.x, bar_right);
+        x = draw_text(r, app->win->ui_fonts, head, x, baseline, g_theme.text, bar.x, bar_right);
         if (versus.len) {
             // Faster or cheaper than the baseline is good news.
             bool better = str_find(versus, S("(-")) != STR_NPOS;
             bool worse = str_find(versus, S("(+")) != STR_NPOS;
-            x = draw_text(r, app->ui_fonts, S(" · "), x, baseline, g_theme.dim, bar.x, bar_right);
-            x = draw_text(r, app->ui_fonts, versus, x, baseline,
+            x = draw_text(r, app->win->ui_fonts, S(" · "), x, baseline, g_theme.dim, bar.x,
+                          bar_right);
+            x = draw_text(r, app->win->ui_fonts, versus, x, baseline,
                           better  ? g_theme.good
                           : worse ? g_theme.bad
                                   : g_theme.dim,
@@ -518,7 +521,8 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
             if (v->diff.removed) {
                 Str gone = str_fmt(a, " · %u node%s gone", v->diff.removed,
                                    v->diff.removed == 1 ? "" : "s");
-                x = draw_text(r, app->ui_fonts, gone, x, baseline, g_theme.dim, bar.x, bar_right);
+                x = draw_text(r, app->win->ui_fonts, gone, x, baseline, g_theme.dim, bar.x,
+                              bar_right);
             }
         }
         x += px(app, 10);
@@ -531,7 +535,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
     if (!v->now.has) {
         v->list = v->detail = (RectF){0};
         if (!v->error[0] && !v->running)
-            draw_text(r, app->ui_fonts, S("No plan."), area.x + px(app, 12),
+            draw_text(r, app->win->ui_fonts, S("No plan."), area.x + px(app, 12),
                       top + px(app, 8) + m.baseline, g_theme.dim, area.x, area.x + area.w);
         scratch_end(scratch);
         return;
@@ -546,7 +550,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
 
     PlanColumn cols[COL_COUNT];
     columns(v, cols);
-    fit_columns(cols, v->list.w / MAX(app->scale, 0.1f));
+    fit_columns(cols, v->list.w / MAX(app->win->scale, 0.1f));
     f32 right_w = 0;
     for (u32 c = 0; c < COL_COUNT; c++) right_w += px(app, cols[c].w);
     f32 name_w = MAX(v->list.w - right_w, px(app, 160));
@@ -554,7 +558,7 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
 
     gfx_rect(r, header, g_theme.panel);
     gfx_clip(r, &header);
-    draw_text(r, app->ui_fonts, S("Node"), header.x + pad,
+    draw_text(r, app->win->ui_fonts, S("Node"), header.x + pad,
               header.y + roundf((rh - m.line_height) * 0.5f) + m.baseline, g_theme.dim, header.x,
               header.x + name_w);
     f32 cx = header.x + name_w;
@@ -603,19 +607,20 @@ void plan_view_draw(App *app, Tab *t, PlanView *v, RectF area, bool focused) {
             ui_disclosure(app, nx, y + rh * 0.5f, px(app, 5), !v->collapsed[i], g_theme.dim);
         nx += px(app, 13);
         bool ran = n->executed || !plan->analyzed;
-        nx = draw_text(r, app->ui_fonts, plan_node_title(a, n), nx, base,
+        nx = draw_text(r, app->win->ui_fonts, plan_node_title(a, n), nx, base,
                        ran ? g_theme.text : g_theme.dim, v->list.x, name_right);
         if (n->flags & PLAN_SLOW)
-            nx = draw_text(r, app->ui_fonts, S("  slow"), nx, base, g_theme.bad, v->list.x,
+            nx = draw_text(r, app->win->ui_fonts, S("  slow"), nx, base, g_theme.bad, v->list.x,
                            name_right);
         if (n->flags & PLAN_MISESTIMATE)
-            nx = draw_text(r, app->ui_fonts, S("  estimate"), nx, base, g_theme.warn, v->list.x,
-                           name_right);
+            nx = draw_text(r, app->win->ui_fonts, S("  estimate"), nx, base, g_theme.warn,
+                           v->list.x, name_right);
         if (n->flags & PLAN_FILTER)
-            nx = draw_text(r, app->ui_fonts, S("  filter"), nx, base, g_theme.warn, v->list.x,
+            nx = draw_text(r, app->win->ui_fonts, S("  filter"), nx, base, g_theme.warn, v->list.x,
                            name_right);
         if (n->flags & PLAN_DISK)
-            draw_text(r, app->ui_fonts, S("  disk"), nx, base, g_theme.warn, v->list.x, name_right);
+            draw_text(r, app->win->ui_fonts, S("  disk"), nx, base, g_theme.warn, v->list.x,
+                      name_right);
 
         Str cell[COL_COUNT];
         Color color[COL_COUNT];

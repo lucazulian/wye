@@ -274,6 +274,29 @@ typedef enum ScrollbarDiagnostics {
 // "minimap": { "show" }
 typedef enum MinimapShow { MINIMAP_NEVER, MINIMAP_ALWAYS } MinimapShow;
 
+// "windows": how the windows of the process behave.
+typedef enum WindowsOpenIn {
+    WINDOWS_OPEN_EXISTING, // a path goes to the window that holds its project, else a new one
+    WINDOWS_OPEN_NEW,      // always a new window
+} WindowsOpenIn;
+typedef enum WindowsRestore {
+    WINDOWS_RESTORE_ALL,  // every window that was open
+    WINDOWS_RESTORE_LAST, // the one that had the keys
+    WINDOWS_RESTORE_NONE,
+} WindowsRestore;
+typedef enum WindowsQuit {
+    WINDOWS_QUIT_AUTO, // as the system's applications do: stays on macOS, quits elsewhere
+    WINDOWS_QUIT_YES,
+    WINDOWS_QUIT_NO,
+} WindowsQuit;
+typedef struct WindowsSettings {
+    u8 open_in;                      // WindowsOpenIn
+    u8 restore;                      // WindowsRestore
+    u8 quit_when_last_window_closes; // WindowsQuit
+    // `wye PATH` hands the path to the Wye that is running; false starts a process each time.
+    bool single_instance;
+} WindowsSettings;
+
 // "autosave": "off", "on_focus_change", "on_window_change" or
 // { "after_delay": { "milliseconds": 1000 } }.
 typedef enum AutosaveMode {
@@ -362,6 +385,7 @@ typedef struct Settings {
     bool show_sidebar;
     f32 sidebar_width; // points
     bool restore_session;
+    WindowsSettings windows; // "windows"
     LocalHistorySettings local_history;
     LargeFileSettings large_files; // "large_files"
     // A control socket that scripts and agents drive the window through (`wye ctl`).

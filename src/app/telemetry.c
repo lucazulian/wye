@@ -185,7 +185,7 @@ f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h) {
     if (!app->settings.telemetry.status_bar || (!tel_metrics_on() && !tel_diagnostics_on()))
         return right;
     TelemetryView *t = &app->tel;
-    FontSet *fonts = app->status_fonts;
+    FontSet *fonts = app->win->status_fonts;
     FontMetrics m = fontset_metrics(fonts);
     char label[48];
     Color color = g_theme.text;
@@ -215,23 +215,23 @@ f32 telemetry_status_item(App *app, f32 right, f32 top, f32 h) {
         w += icon + pad / 2 +
              ceilf(MAX(text_width(fonts, str_from_cstr(count)), text_width(fonts, S("888"))));
     RectF box = {right - w, top, w, h};
-    gfx_rect_styled(app->renderer, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
+    gfx_rect_styled(app->win->renderer, box, g_theme.panel, px(app, UI_RADIUS_CARD), ui_hair(app),
                     g_theme.panel_border);
-    bool hot = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y) && !app->picker.open &&
-               !app->ctx.open;
+    bool hot = rect_contains(box, app->assist.mouse_x, app->assist.mouse_y) &&
+               !app->win->picker.open && !app->win->ctx.open;
     if (hot || t->open)
-        gfx_rect_styled(app->renderer, box, color_alpha(g_theme.panel, 0), px(app, UI_RADIUS_CARD),
-                        ui_hair(app), g_theme.accent);
+        gfx_rect_styled(app->win->renderer, box, color_alpha(g_theme.panel, 0),
+                        px(app, UI_RADIUS_CARD), ui_hair(app), g_theme.accent);
     f32 baseline = top + (h - m.line_height) / 2 + m.baseline;
-    f32 x = draw_text(app->renderer, fonts, str_from_cstr(label), box.x + pad, baseline, color,
+    f32 x = draw_text(app->win->renderer, fonts, str_from_cstr(label), box.x + pad, baseline, color,
                       box.x, box.x + w);
     if (t->unseen) {
         ui_icon_draw(app, UI_WARNING, (RectF){x + pad / 2, top, icon, h}, g_theme.warn);
-        draw_text(app->renderer, fonts, str_from_cstr(count), x + pad / 2 + icon, baseline,
+        draw_text(app->win->renderer, fonts, str_from_cstr(count), x + pad / 2 + icon, baseline,
                   g_theme.warn, box.x, box.x + w);
     }
-    if (app->status_count < STATUS_ITEMS)
-        app->status_items[app->status_count++] = (StatusItem){
+    if (app->win->status_count < STATUS_ITEMS)
+        app->win->status_items[app->win->status_count++] = (StatusItem){
             box, "toggle-telemetry",
             tel_metrics_on() ? "Telemetry: input to frame, 95th percentile" : "Telemetry"};
     return box.x;
@@ -253,20 +253,20 @@ static void add_hit(TelemetryView *t, RectF rect, TelHit kind, u32 index, const 
 }
 
 static void text_at(App *app, Str s, f32 x, f32 y, Color c, f32 clip_r) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
-    draw_text(app->renderer, app->ui_fonts, s, x, y + m.baseline, c, x, clip_r);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
+    draw_text(app->win->renderer, app->win->ui_fonts, s, x, y + m.baseline, c, x, clip_r);
 }
 
 // Right-aligned at `right`.
 static void text_right(App *app, const char *s, f32 right, f32 y, Color c) {
     Str str = str_from_cstr(s);
-    text_at(app, str, right - ceilf(text_width(app->ui_fonts, str)), y, c, right + 1);
+    text_at(app, str, right - ceilf(text_width(app->win->ui_fonts, str)), y, c, right + 1);
 }
 
 // A small button in the header; returns its left edge.
 static f32 header_button(App *app, const char *label, f32 right, f32 y, TelHit kind) {
     TelemetryView *t = &app->tel;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     Str s = str_from_cstr(label);
     f32 w = ui_button_width(app, s, 0);
     RectF box = {right - w, y - px(app, 3), w, m.line_height + px(app, 6)};
@@ -296,8 +296,8 @@ static const TelSeries *chosen_series(App *app, const TelSnapshot *snap) {
 }
 
 static void draw_chart(App *app, const TelSeries *s, RectF box) {
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     char title[160], stats[200], a[24], b[24], c[24], d[24];
     snprintf(title, sizeof title, "%s · %s", tel_group_name((TelGroup)s->group), s->name);
     if (s->kind == TEL_LATENCY) {
@@ -384,7 +384,7 @@ static u32 list_first(TelemetryView *t, u32 rows, u32 visible) {
 }
 
 static void draw_off(App *app, RectF body, const char *what, const char *key) {
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     char line[200];
     snprintf(line, sizeof line, "%s are off.", what);
     text_at(app, str_from_cstr(line), body.x, body.y, g_theme.text, body.x + body.w);
@@ -398,8 +398,8 @@ static void draw_off(App *app, RectF body, const char *what, const char *key) {
 
 static void draw_metrics(App *app, const TelSnapshot *snap, RectF body) {
     TelemetryView *t = &app->tel;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     if (!snap->metrics) {
         draw_off(app, body, "Metrics", "metrics");
         return;
@@ -491,8 +491,8 @@ static void draw_metrics(App *app, const TelSnapshot *snap, RectF body) {
 
 static void draw_events(App *app, const TelSnapshot *snap, RectF body) {
     TelemetryView *t = &app->tel;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     if (!snap->diagnostics && !snap->event_count) {
         draw_off(app, body, "Diagnostics", "diagnostics");
         return;
@@ -515,9 +515,9 @@ static void draw_events(App *app, const TelSnapshot *snap, RectF body) {
     t->row_h = row_h;
     u32 visible = (u32)MAX(1, floorf(list.h / row_h));
     u32 first = list_first(t, snap->event_count, visible);
-    f32 time_w = ceilf(text_width(app->ui_fonts, S("00:00:00"))) + px(app, 12);
-    f32 level_w = ceilf(text_width(app->ui_fonts, S("error"))) + px(app, 12);
-    f32 group_w = ceilf(text_width(app->ui_fonts, S("project"))) + px(app, 12);
+    f32 time_w = ceilf(text_width(app->win->ui_fonts, S("00:00:00"))) + px(app, 12);
+    f32 level_w = ceilf(text_width(app->win->ui_fonts, S("error"))) + px(app, 12);
+    f32 group_w = ceilf(text_width(app->win->ui_fonts, S("project"))) + px(app, 12);
     gfx_clip(r, &list);
     // Newest first.
     for (u32 k = first; k < snap->event_count && k < first + visible + 1; k++) {
@@ -541,8 +541,8 @@ static void draw_events(App *app, const TelSnapshot *snap, RectF body) {
 
 static void draw_reports(App *app, const TelSnapshot *snap, RectF body) {
     TelemetryView *t = &app->tel;
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     if (!snap->diagnostics) {
         draw_off(app, body, "Diagnostics", "diagnostics");
         return;
@@ -607,15 +607,15 @@ void telemetry_draw(App *app) {
         t->rect = (RectF){0};
         return;
     }
-    Renderer *r = app->renderer;
-    FontMetrics m = fontset_metrics(app->ui_fonts);
+    Renderer *r = app->win->renderer;
+    FontMetrics m = fontset_metrics(app->win->ui_fonts);
     ArenaMark scratch = scratch_begin(NULL);
     TelSnapshot *snap = tel_snapshot(scratch.arena);
     f32 pad = px(app, UI_CARD_PAD);
-    f32 w = MIN(px(app, 820), (f32)app->fb_w - px(app, 16));
-    f32 h = MIN(px(app, 600), app->status_rect.y - px(app, 16));
-    f32 x = app->status_rect.x + app->status_rect.w - px(app, 8) - w;
-    f32 y = app->status_rect.y - px(app, 6) - h;
+    f32 w = MIN(px(app, 820), (f32)app->win->fb_w - px(app, 16));
+    f32 h = MIN(px(app, 600), app->win->status_rect.y - px(app, 16));
+    f32 x = app->win->status_rect.x + app->win->status_rect.w - px(app, 8) - w;
+    f32 y = app->win->status_rect.y - px(app, 6) - h;
     t->rect = (RectF){x, y, w, h};
     Color fill = g_theme.panel;
     fill.a = 1;
@@ -649,7 +649,7 @@ void telemetry_draw(App *app) {
         char label[48];
         snprintf(label, sizeof label, "%s %u", names[i], counts[i]);
         Str s = str_from_cstr(label);
-        f32 tw = ceilf(text_width(app->ui_fonts, s)) + px(app, 16);
+        f32 tw = ceilf(text_width(app->win->ui_fonts, s)) + px(app, 16);
         RectF tab = {tx, cy - px(app, 4), tw, m.line_height + px(app, 10)};
         bool on = t->page == i;
         text_at(app, s, tx + px(app, 8), cy, on ? g_theme.text : g_theme.dim, tx + tw);
@@ -705,9 +705,9 @@ bool telemetry_mouse_down(App *app, f32 x, f32 y) {
     if (!t->open) return false;
     if (!rect_contains(t->rect, x, y)) {
         // A click on its button toggles it; anywhere else closes the panel and goes on.
-        for (u32 i = 0; i < app->status_count; i++)
-            if (rect_contains(app->status_items[i].rect, x, y) &&
-                !strcmp(app->status_items[i].action, "toggle-telemetry"))
+        for (u32 i = 0; i < app->win->status_count; i++)
+            if (rect_contains(app->win->status_items[i].rect, x, y) &&
+                !strcmp(app->win->status_items[i].action, "toggle-telemetry"))
                 return false;
         set_open(app, false);
         return false;

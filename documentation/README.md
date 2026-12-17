@@ -28,10 +28,10 @@ each key with its default and the values it takes. All the keys together are als
 | Page | What it covers |
 | --- | --- |
 | [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving, autosave |
-| [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), docks, the status bar |
+| [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), windows and what they share, docks, the status bar |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |
 | [Keystrokes overlay](keystrokes.md) | The keys you press shown in bubbles over the window, for screencasts: modes, grouping, settings |
-| [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, sessions, trusting a folder |
+| [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, opening in a new window, the one Wye a second `wye` reaches, sessions, trusting a folder |
 | [Local history](local-history.md) | Revisions of every file apart from git, labels, deleted files brought back, undo kept across restarts |
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
