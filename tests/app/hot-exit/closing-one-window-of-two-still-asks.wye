@@ -1,0 +1,12 @@
+# A window closed beside another of its project is gone for good: what only it shows is asked
+# about, as without hot exit.
+project basic
+open a.txt
+---
+action new-window-on-project
+click tree "b.txt"
+text B
+action close-window
+expect picker 1 file has unsaved changes
+key escape
+quit

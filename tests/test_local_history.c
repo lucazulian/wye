@@ -311,7 +311,7 @@ TEST(document_set_text_is_one_undo_step) {
     CHECK_STR(text_of(a, doc->buf), S("a\nB\nc\nd\n"));
     CHECK(buf_undo(doc->buf));
     CHECK_STR(text_of(a, doc->buf), S("a\nb\nc\n"));
-    CHECK_STR(doc_decode(a, S("\xEF\xBB\xBFx\r\ny")), S("x\ny"));
+    CHECK_STR(doc_decode(a, S("\xEF\xBB\xBFx\r\ny"), ENCODING_FALLBACK_DEFAULT), S("x\ny"));
     doc_free(doc);
     arena_free(a);
 }

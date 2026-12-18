@@ -1,0 +1,9 @@
+# Quit with unsaved changes in a file and in an untitled tab asks nothing: Wye ends at once.
+# (A question would leave the test without its end.)
+project basic
+open a.txt
+---
+text abc
+key cmd-n
+text loose
+action quit

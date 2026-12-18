@@ -1,0 +1,27 @@
+# What follows typing between two keys also follows it between two steps of a macro: a tag
+# renamed by the macro has its closing tag renamed with it.
+project basic
+---
+disk-write page.html <<
+<div><p>a</p></div>
+<div><p>b</p></div>
+>>
+key cmd-p
+text page.html
+key enter
+click text 1:5
+action macro-toggle-recording
+key backspace
+key backspace
+key backspace
+text ul
+key down
+key right
+action macro-toggle-recording
+expect line 1 <ul><p>a</p></ul>
+expect cursor 2:5
+action macro-play
+expect line 2 <ul><p>b</p></ul>
+key cmd-z
+expect line 2 <div><p>b</p></div>
+quit

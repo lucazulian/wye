@@ -95,7 +95,13 @@ containers are built and tested by machine, some not yet with a real counterpart
   of color beside the colors of a stylesheet, a minimap (`minimap.show`), and the matches of
   find and the diagnostics marked on the scroll bar. Autosave (`autosave`), the tabs by when
   they were last used (Ctrl+Tab), the rules of `.editorconfig` files, HTML, XML and JSX tags
-  closed and renamed in pairs as they are typed, and Emmet abbreviations.
+  closed and renamed in pairs as they are typed, and Emmet abbreviations. Files that are not
+  UTF-8 (Latin-1, Windows 1252, UTF-16 and others) are read and written as they are, with
+  Reopen with Encoding and Save with Encoding (see [Encodings](documentation/encodings.md)).
+  Quitting asks nothing: unsaved changes and untitled tabs are kept and come back at the next
+  start, also after a crash ([Hot exit](documentation/hot-exit.md), `hot_exit`). Macros: what
+  is done at the keyboard recorded, played back, saved by name and bound to a key
+  ([Macros](documentation/macros.md)).
 - **Languages**: syntax highlighting, folding, outline (panel, breadcrumbs, sticky lines) and
   indentation from tree-sitter for C, C++, Arduino sketches, Objective-C, Rust, Java, Kotlin, Scala,
   C#, F# (and its signature files), Swift, JavaScript, TypeScript, TSX, Python, PHP, Elixir, Erlang,
@@ -163,6 +169,7 @@ other side of the protocol, so the outcome is the same on every run.
 | Text buffer (CRDT), rendering | | done |
 | Editing, panes, tabs, the workspace | [Editing](documentation/editing.md), [Display](documentation/display.md), [Projects and files](documentation/projects-and-files.md) | done, needs more everyday use |
 | Several windows in one process | [Display](documentation/display.md#windows), [Projects and files](documentation/projects-and-files.md#windows-and-processes) | built; windows on one project, tabs moved between them, the session's set of windows and `wye PATH` reaching the running process checked with unit, property and application tests, a fuzz target and `make smoke-windows`, all on hidden windows. The Dock menu, opening from the Finder, where windows come back on screen and several displays have no test and were not yet tried by a person; nothing run on Linux beyond the headless tests |
+| Hot exit | [Hot exit](documentation/hot-exit.md) | built; kept texts checked with unit and property tests, a fuzz target and a mutation run, what comes back with application tests, and a Wye killed and started again with `make smoke-hot-exit`, all on hidden windows. Not yet used day to day; a full disk and a machine losing power were not tried |
 | Syntax | [Languages](documentation/languages.md) | done |
 | Language servers | [Language servers](documentation/language-servers.md) | done |
 | Project search and multibuffer | [Search](documentation/search.md) | done |
@@ -176,6 +183,8 @@ other side of the protocol, so the outcome is the same on every run.
 | AI agent | [AI agent](documentation/ai-agent.md) | built and tested with a scripted model; not yet run with a real one. @-mentions, slash commands, the rules library, profiles and checkpoints: built, checked with application tests against the scripted model. Following the agent, with the marks and the `AGENT` label of what it reads and writes: built, checked with application tests against the scripted model and a scripted external agent that writes files on disk itself as Claude's adapter does; not yet with a real agent. PDF and other files sent as themselves: built, checked against the scripted model and a scripted external agent; not yet with a real model |
 | Inline assistant | [Inline assistant](documentation/inline-assistant.md) | built; checked with application tests and the agent smoke target against the scripted model, not yet with a real one |
 | EditorConfig | [EditorConfig](documentation/editorconfig.md) | built; checked with unit, property and application tests and a fuzz target |
+| Encodings | [Encodings](documentation/encodings.md) | built: UTF-8, UTF-16 and seven single-byte encodings read and written without loss, Reopen with Encoding, Save with Encoding; checked with unit, property and application tests, a fuzz target and a mutation run, the tables against Python's codecs. Not yet tried by a person on files from other systems |
+| Macros | [Macros](documentation/macros.md) | built; checked with unit, property and application tests, a fuzz target and a mutation run, on macOS; not yet in daily use |
 | HTML tags and Emmet | [HTML tags and Emmet](documentation/html-tags-and-emmet.md) | built; checked with unit, property and application tests and fuzz targets, not yet in daily use |
 | Agent threads | [Agent threads](documentation/agent-threads.md) | built: threads kept and listed with their state, mode, branch and changes, the branch each works on under its message box and on its tab (also a worktree its agent made with git), a worktree per thread whose commands can commit and whose branch is reviewed, merged or sent as a pull request here, commands with permission modes, rules and a sandbox, `wye ctl`; tested with scripted agents on macOS, the Linux sandbox by unit tests in a container, not on a Linux desktop, and not yet with a real agent |
 | Edit predictions | [Edit predictions](documentation/edit-predictions.md) | built and tested with a scripted model; not yet run with a real one |
@@ -214,7 +223,7 @@ each with its keys, menus and settings. Start from:
 | [Commands and menus](documentation/commands-and-menus.md) | The command palette, the menus, every action |
 
 The other pages (editing, display, projects and files, search, previews, languages, language
-servers, local history, terminal and tasks, git, review, pull requests, debugger, Python,
+servers, hot exit, local history, terminal and tasks, git, review, pull requests, debugger, Python,
 boards and microcontrollers, data sources, containers, project statistics, telemetry,
 updates, collaboration, AI agent, inline assistant, EditorConfig, HTML tags and Emmet, edit
 predictions, extensions) are listed in
@@ -248,6 +257,7 @@ make smoke-lsp       # the same for language server features, with a scripted se
 make smoke-menus     # menu bar, context menus, file commands, switching project
 make smoke-preview   # the image viewer, the Markdown preview and the SVG preview
 make smoke-windows   # two windows on one project, a tab moved, `wye PATH` handed to the running Wye
+make smoke-hot-exit  # unsaved changes and an untitled tab back after Wye is killed, and after a quit
 make smoke-keycast   # the keystrokes overlay: keys shown, toggled, faded, its settings
 make smoke-search    # a replacement across 20 files, reviewed in one tab
 make smoke-terminal  # a shell, vi, find in the output and a task
@@ -385,6 +395,12 @@ dark theme that follow the system;
 see [documentation/settings.md](documentation/settings.md#parts-of-the-window) and
 [documentation/themes.md](documentation/themes.md#derived-colors).
 
+![The list of themes open over a C file: each theme with where it comes from and whether it is dark or light, the window drawn in the one selected](documentation/screenshots/theme-picker.png)
+
+View > Theme… lists every theme and draws the window in the one selected as the selection
+moves; Enter writes it to `settings.json`, Escape goes back
+(see [documentation/themes.md](documentation/themes.md#choosing-a-theme)).
+
 [documentation/settings.example.jsonc](documentation/settings.example.jsonc) lists every key with its default and
 its range. Settings of one feature are on its page: language servers (`lsp`,
 `document_highlights`, `code_lens`, `format_on_type`), spell checking (`spell_check`), extensions (`extension_registry`), git
@@ -413,7 +429,8 @@ src/platform   headless: clock, files, child processes, pty, sockets, file watch
                window_sdl.c: window, events, timers, clipboard, dialogs
                cocoa.m: the macOS menu bar and Trash (Objective-C)
                record.c, record_avf.m: the system's video encoder (AVFoundation on macOS)
-src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk, line diff,
+src/text       metric tree, rope, CRDT buffer, operation codec, documents on disk and the
+               encodings they are read and written in, line diff,
                patch, three-way merge, multibuffer, search, Markdown parsing, Jupyter
                notebooks as JSON text (notebook.c)
 src/language   tree-sitter (registry, syntax trees, highlighting, outline), JSON-RPC, LSP client,
@@ -427,7 +444,8 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes,
                what the files of a folder are made of (code_stats.c), which Python a
                project uses and its packages (python_env.c, python_packages.c), Python
                values read as tables (python_data.c), the windows of the process, where a
-               path opens and the session's list of windows (windows.c)
+               path opens and the session's list of windows (windows.c), unsaved texts
+               kept for the next start (hot_exit.c), a macro's steps and its file (macro.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; the adapter that drives gdb (wye-gdb),
                its records (gdbmi.c), chip descriptions (svd.c)

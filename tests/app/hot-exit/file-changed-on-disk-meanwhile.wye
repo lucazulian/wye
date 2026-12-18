@@ -1,0 +1,21 @@
+# A file that changed on disk under its unsaved changes comes back with those changes and
+# marked as changed on disk: saving asks what to do.
+project basic
+open a.txt
+---
+text mine 
+disk-write a.txt changed outside\n
+expect tab.disk changed
+restart
+expect tabs *a.txt
+expect line 1 mine line one
+expect dirty true
+# The disk is looked at within a second of the start.
+advance 1100
+expect tab.disk changed
+expect-match status a\.txt changed on disk; saving will ask what to do$
+expect file a.txt changed outside\n
+key cmd-s
+expect picker The file changed on disk since it was opened
+key escape
+quit

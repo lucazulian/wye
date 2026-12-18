@@ -1,0 +1,15 @@
+# A new file has no bytes yet: Save with Encoding chooses what it is written in, then asks
+# for its name as Save does. There is nothing to reopen.
+project encodings
+---
+key cmd-n
+text né
+action reopen-with-encoding:iso-8859-1
+expect-match status not on disk yet
+action save-with-encoding:iso-8859-1
+text new.txt
+key enter
+expect tab new.txt
+expect encoding iso-8859-1
+expect file.hex new.txt 6e e9
+quit

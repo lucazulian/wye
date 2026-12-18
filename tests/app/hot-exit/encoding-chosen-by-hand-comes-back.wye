@@ -1,0 +1,16 @@
+# A file reopened with an encoding its bytes do not tell, then edited: after a restart the
+# unsaved text is back and is still written in that encoding.
+project encodings
+open cp1251.txt
+---
+action reopen-with-encoding:windows-1251
+expect encoding windows-1251
+text mine:
+restart
+expect dirty true
+expect line 1 mine:Привет
+expect encoding windows-1251
+key cmd-s
+expect dirty false
+expect file.hex cp1251.txt 6d 69 6e 65 3a cf f0 e8 e2 e5 f2 0a
+quit

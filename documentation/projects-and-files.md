@@ -34,7 +34,8 @@ these:
 
 - A folder dropped on the window becomes the project. A file dropped on the editors opens.
 - **Opening a folder replaces the project in the same window.** The old project's session is
-  saved and the new one's restored. If files have unsaved changes, Wye first asks: save all and
+  saved and the new one's restored. Unsaved changes are kept with it (see
+  [Hot exit](hot-exit.md)); with `"hot_exit": false` Wye first asks: save all and
   open the folder, open it without saving, or cancel. Two cases differ: a folder that
   another window already has open is not opened twice, its window comes to the front; and a
   window that shares its project with another window keeps it, and the folder opens in a new
@@ -295,12 +296,16 @@ What is restored when the folder is opened again:
 - which docks were visible and their sizes;
 - the expanded folders of the file tree, and the folders added to the project.
 
-Not restored: untitled tabs, tabs of search results and other excerpts, terminals, folds, undo
-history, a language chosen by hand. Files that no longer exist are skipped.
+Unsaved changes and untitled tabs that hold text come back too: see [Hot exit](hot-exit.md).
+
+Not restored: empty untitled tabs, tabs of search results and other excerpts, terminals,
+folds, the language chosen by hand for a file. Files that no longer exist are skipped, unless
+they had unsaved changes.
 
 A session is restored only when a folder is opened and `restore_session` is on. With
 `--no-session` on the command line, Wye neither restores nor saves the session. With
-`restore_session` off, it still saves it.
+`restore_session` off, it still saves it. In both cases nothing unsaved is kept for the next
+start, and leaving asks about unsaved changes.
 
 ### Folder trust
 
@@ -371,6 +376,8 @@ server have a limit of their own, 400 KB, past which the grammar's colors stay.
 ```jsonc
 {
     "restore_session": true,     // reopen the project's tabs; default: true
+    "hot_exit": true,            // quit without asking and bring unsaved changes back (see
+                                 // Hot exit); default: true
     "windows": {
         "open_in": "existing",   // "existing": Open Folder replaces the window's project;
                                  // "new": it opens a new window and the project stays;

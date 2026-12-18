@@ -40,6 +40,8 @@ from `keymap.json`, from a script, or by their menu item.
 | Action | What it does |
 | --- | --- |
 | `open-project:PATH` | Opens the folder `PATH` as the project. The items of File > Open Recent are these |
+| `reopen-with-encoding:NAME` | Reads the active file again as the encoding `NAME` (`windows-1251`, `utf-16le`...; see [Encodings](encodings.md)) |
+| `save-with-encoding:NAME` | Saves the active file in the encoding `NAME`; `-bom` after a Unicode encoding's name writes a byte order mark (`utf-8-bom`) |
 | `open-project-in-new-window:PATH` | Opens the folder `PATH` in a window of its own |
 | `focus-window:N` | Brings window `N` to the front, counted from 1. The windows listed in the Window menu are these |
 | `add-folder-to-project:PATH` | Adds the folder `PATH` to the project |
@@ -52,6 +54,7 @@ from `keymap.json`, from a script, or by their menu item.
 | `install-extension:PATH` | Installs the extension in the folder `PATH`. See [Extensions](extensions.md) |
 | `choose-theme:NAME` | Writes the theme `NAME` to `settings.json`, when there is a theme of that name (see [Themes](themes.md#choosing-a-theme)) |
 | `choose-icon-theme:NAME` | The same for an icon theme (see [Icon themes](icon-themes.md)) |
+| `macro-run:NAME` | Runs the saved macro `NAME`, the file `macros/NAME.json` of the configuration folder. See [Macros](macros.md) |
 | `server-log:NAME` | Opens the log of the language server `NAME`, from `logs/NAME.log` in the configuration folder. The Language Servers menu of the status bar uses it |
 | `ext:EXTENSION.COMMAND` | Runs a command of an extension; this is how extension commands are named in menus and keymaps |
 
@@ -128,6 +131,8 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Save | `save` | `cmd-s` |
 | Save As… | `save-as` | `cmd-shift-s` |
 | Save All | `save-all` | `alt-cmd-s` |
+| Reopen with Encoding… | `reopen-with-encoding` |  |
+| Save with Encoding… | `save-with-encoding` |  |
 | Local History > Show Local History… | `local-history` |  |
 | Local History > Restore Deleted File… | `local-history-restore-deleted` |  |
 | Local History > Put Label… | `local-history-put-label` |  |
@@ -202,6 +207,10 @@ are handled by macOS; their keys are shown only when the keymap does not use the
 | Spelling > Next Misspelling | `spell-next` | `cmd-;` |
 | Spelling > Previous Misspelling | `spell-previous` |  |
 | Spelling > Check Spelling | `toggle-spell-check` |  |
+| Macros > Start or Stop Recording | `macro-toggle-recording` | `ctrl-q` |
+| Macros > Play Back | `macro-play` | `ctrl-shift-q` |
+| Macros > Save… | `macro-save` |  |
+| Macros > Run… | `macro-run` |  |
 | Edit Predictions > Accept | `prediction-accept` | `tab` |
 | Edit Predictions > Accept Word | `prediction-accept-word` | `ctrl-cmd-right` |
 | Edit Predictions > Accept Line | `prediction-accept-line` | `ctrl-cmd-down` |
@@ -1026,6 +1035,10 @@ is where the action is in the menu bar, when it is there.
 | `local-history` |  | File > Local History > Show Local History… | Lists the file's revisions in the local history, to compare or restore one |
 | `local-history-put-label` |  | File > Local History > Put Label… | Marks this moment of the project in the local history with a label |
 | `local-history-restore-deleted` |  | File > Local History > Restore Deleted File… | Lists the files of the local history that are no longer in the project, to bring one back |
+| `macro-play` | `ctrl-shift-q` (`alt-shift-cmd-q` outside macOS) | Edit > Macros > Play Back | Plays back the macro last recorded, as one undo step |
+| `macro-run` |  | Edit > Macros > Run… | Lists the saved macros, to run one |
+| `macro-save` |  | Edit > Macros > Save… | Asks a name and saves the macro last recorded as `macros/NAME.json` in the configuration folder |
+| `macro-toggle-recording` | `ctrl-q` (`alt-cmd-q` outside macOS) | Edit > Macros > Start or Stop Recording, status bar while recording | Starts recording what keys and menus run and what is typed as a macro, or stops |
 | `markdown-preview` | `cmd-shift-v` | View > Preview | Switches between a Markdown, SVG or circuit board file and its preview |
 | `markdown-preview-to-the-side` | `alt-cmd-v` | View > Preview to the Side | Opens the preview in a split beside the file |
 | `menu-confirm` | `enter` |  | Chooses the selected item of the context menu |
@@ -1252,10 +1265,12 @@ is where the action is in the menu bar, when it is there.
 | `review-toggle-step-reviewed` |  |  | Marks the step of the guide the cursor is in reviewed, or not |
 | `review-toggle-unchanged` |  | Git > Review: Show Unchanged Lines | Shows every unchanged line of the files, or only those around the changes |
 | `run-at-cursor` | `ctrl-shift-r` | Run > Run at Cursor | Runs what the ▶ of the cursor's line stands for: a test, a program, a target |
+| `reopen-with-encoding` |  | File > Reopen with Encoding… | Lists the encodings and reads the file's bytes again as the one chosen |
 | `run-last-task` | `alt-cmd-r` | Run > Run Last Task Again | Runs the last task again |
 | `save` | `cmd-s` | File > Save | Saves the file |
 | `save-all` | `alt-cmd-s` | File > Save All | Saves every changed file |
 | `save-as` | `cmd-shift-s` | File > Save As… | Saves the file under another name |
+| `save-with-encoding` |  | File > Save with Encoding… | Lists the encodings and saves the file in the one chosen |
 | `scroll-down` | `ctrl-down` (macOS) |  | Scrolls down three lines without moving the cursor |
 | `scroll-up` | `ctrl-up` (macOS) |  | Scrolls up three lines without moving the cursor |
 | `select-all` | `cmd-a` | Selection > Select All | Selects everything |

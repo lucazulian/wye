@@ -1,0 +1,13 @@
+# With "restore_session" off no start would bring a kept text back: nothing is kept, and
+# Quit asks.
+project basic
+open a.txt
+settings { "restore_session": false }
+---
+text abc
+advance 2100
+expect hot-exit
+action quit
+expect picker 1 file has unsaved changes: a.txt
+key escape
+quit

@@ -13,6 +13,7 @@
 #include "base/base.h"
 #include "base/json.h"
 #include "base/str.h"
+#include "text/encoding.h"
 #include "workspace/keycast.h"
 
 typedef enum CursorShape { CURSOR_BAR, CURSOR_BLOCK, CURSOR_UNDERLINE, CURSOR_HOLLOW } CursorShape;
@@ -414,6 +415,8 @@ typedef struct Settings {
     bool show_sidebar;
     f32 sidebar_width; // points
     bool restore_session;
+    // Quitting asks nothing: unsaved changes and untitled tabs are kept with the session.
+    bool hot_exit;
     WindowsSettings windows; // "windows"
     LocalHistorySettings local_history;
     LargeFileSettings large_files; // "large_files"
@@ -426,6 +429,10 @@ typedef struct Settings {
     bool ensure_final_newline_on_save;
     u8 autosave;           // AutosaveMode
     u32 autosave_delay_ms; // AUTOSAVE_AFTER_DELAY: AUTOSAVE_DELAY_MIN_MS..AUTOSAVE_DELAY_MAX_MS
+    // Encoding (text/encoding.h): what reads a file whose bytes carry no byte order mark and
+    // are not UTF-8. A single-byte encoding, or ENCODING_UTF8, which replaces what is not
+    // UTF-8 with U+FFFD.
+    u8 fallback_encoding;
     // The rules of the .editorconfig files above a file (indentation, whitespace on save,
     // the wrap guide) win over these settings for that file.
     bool editorconfig;

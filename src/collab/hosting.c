@@ -155,6 +155,11 @@ static bool ops_save(void *user, Str path, Buffer *buf, char *error, usize cap) 
         snprintf(error, cap, "the file is not open");
         return false;
     }
+    if (doc_unencodable(d->doc, NULL)) {
+        snprintf(error, cap, "the file is %s, which cannot write a character of the text",
+                 encoding_name(d->doc->encoding));
+        return false;
+    }
     if (!doc_save(d->doc, NULL)) {
         snprintf(error, cap, "%s", strerror(errno));
         return false;
@@ -201,7 +206,11 @@ u32 project_host_save_all(ProjectHost *p) {
     for (usize i = 0; i < p->docs.len; i++) {
         if (!doc_is_dirty(p->docs.items[i].doc)) continue;
         n++;
-        if (!doc_save(p->docs.items[i].doc, NULL))
+        Document *doc = p->docs.items[i].doc;
+        if (doc_unencodable(doc, NULL))
+            fprintf(stderr, "cannot save %s: it is %s, which cannot write a character of it\n",
+                    p->docs.items[i].path, encoding_name(doc->encoding));
+        else if (!doc_save(doc, NULL))
             fprintf(stderr, "cannot save %s: %s\n", p->docs.items[i].path, strerror(errno));
     }
     return n;

@@ -1,0 +1,15 @@
+# When the texts cannot be written beside the session, the status bar says so and Quit asks
+# about the unsaved changes, as without hot exit.
+project basic
+open a.txt
+---
+restart
+disk-write @UNSAVED@ a file where the folder should be
+text abc
+advance 2100
+expect-match status ^unsaved changes cannot be kept for the next start
+expect hot-exit
+action quit
+expect picker 1 file has unsaved changes: a.txt
+key escape
+quit

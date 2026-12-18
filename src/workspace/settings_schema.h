@@ -110,6 +110,7 @@ typedef struct SettingRow {
     X(ensure_final_newline, "ensure_final_newline_on_save", BOOL, 0, "Editing", 0, 0, NULL, "End the file with a line break when saving") \
     X(autosave_delay, "autosave.after_delay.milliseconds", NUMBER, SETTING_INTEGER, "Editing", AUTOSAVE_DELAY_MIN_MS, AUTOSAVE_DELAY_MAX_MS, NULL, "Milliseconds without typing before a file is saved") \
     X(autosave, "autosave", ENUM, 0, "Editing", 0, 0, "off|on_focus_change|on_window_change|after_delay", "When files are saved by themselves") \
+    X(fallback_encoding, "fallback_encoding", ENUM, 0, "Editing", 0, 0, "windows-1252|iso-8859-1|iso-8859-15|iso-8859-2|windows-1250|windows-1251|mac-roman|utf-8", "What reads a file that has no byte order mark and is not UTF-8") \
     X(editorconfig, "editorconfig", BOOL, 0, "Editing", 0, 0, NULL, "The .editorconfig files above a file win over these settings") \
     X(auto_close_tags, "auto_close_tags", BOOL, 0, "Editing", 0, 0, NULL, "Typing the > of an HTML, XML or JSX tag writes its closing tag") \
     X(linked_edits, "linked_edits", BOOL, 0, "Editing", 0, 0, NULL, "Renaming a tag renames the tag it pairs with") \
@@ -155,6 +156,7 @@ typedef struct SettingRow {
     X(tab_icons, "tab_icons", BOOL, SETTING_ALIAS, "Files and the session", 0, 0, NULL, "Icons in the tabs as well") \
     X(tree_indent_guides, "tree_indent_guides", BOOL, SETTING_ALIAS, "Files and the session", 0, 0, NULL, "A vertical line under each open folder of the file tree") \
     X(restore_session, "restore_session", BOOL, 0, "Files and the session", 0, 0, NULL, "Reopen the project's tabs, splits and panels") \
+    X(hot_exit, "hot_exit", BOOL, 0, "Files and the session", 0, 0, NULL, "Quit without asking: unsaved changes and untitled tabs come back at the next start") \
     X(windows_open_in, "windows.open_in", ENUM, 0, "Files and the session", 0, 0, "existing|new", "Whether Open Folder replaces the window's project or opens a window") \
     X(windows_restore, "windows.restore", ENUM, 0, "Files and the session", 0, 0, "all|last|none", "Which windows come back when Wye starts with no path") \
     X(windows_quit, "windows.quit_when_last_window_closes", ENUM, 0, "Files and the session", 0, 0, "auto|true|false", "Whether Wye ends with its last window") \

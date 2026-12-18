@@ -1,0 +1,17 @@
+# The undo of a file's unsaved changes comes back with them, step by step.
+project basic
+open a.txt
+---
+text abc
+advance 2000
+text def
+restart
+expect line 1 abcdefline one
+expect dirty true
+key cmd-z
+expect line 1 abcline one
+key cmd-z
+expect line 1 line one
+key cmd-shift-z
+expect line 1 abcline one
+quit

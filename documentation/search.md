@@ -65,8 +65,9 @@ A pattern matches a file when it names the file or any folder above it.
 
 What is searched: the files of the project, including folders added to it, without the files
 `.gitignore` hides (see [Projects and files](projects-and-files.md)). A file that is open is
-searched as it is in the editor, unsaved changes included. Files over 8 MB, binary files (a zero
-byte near the start) and files that are not valid UTF-8 are skipped.
+searched as it is in the editor, unsaved changes included. Files that are not UTF-8 are read
+as a tab reads them (see [Encodings](encodings.md)). Files over 8 MB and binary files (a zero
+byte near the start of a file that is not UTF-16) are skipped.
 
 ### Results as excerpts
 
@@ -145,7 +146,8 @@ warnings, and the problem at the cursor; a click on it goes to the next one.
 ## Limits
 
 - Project search stops at 10,000 matches or 2,000 files and says `(more)`.
-- Only valid UTF-8 files up to 8 MB are searched.
+- Only files up to 8 MB are searched. With `"fallback_encoding": "utf-8"`, files that are not
+  valid UTF-8 are skipped.
 - The search runs when you press Enter or change an option, not while you type.
 - Excerpts are not restored with the session.
 - A file's excerpts are folded with the mouse only, and a new search shows them all again.

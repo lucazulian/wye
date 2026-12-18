@@ -1,0 +1,19 @@
+# A file deleted on disk under its unsaved changes comes back as a tab on its path, with the
+# changes; saving it writes the file again.
+project basic
+open a.txt
+---
+text mine 
+disk-delete a.txt
+restart
+expect tabs *a.txt
+expect line 1 mine line one
+expect dirty true
+advance 1100
+expect tab.disk deleted
+expect-match status a\.txt was deleted on disk$
+expect file a.txt (missing)
+key cmd-s
+expect file a.txt mine line one\nline two\nline three\n
+expect hot-exit
+quit

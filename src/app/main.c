@@ -622,6 +622,7 @@ static void dispatch_event(App *app, const Event *ev) {
             break;
         }
         if (tab) tab->view.composing[0] = 0;
+        macro_note_text(app, str_from_cstr(ev->text));
         app_type_text(app, str_from_cstr(ev->text));
         break;
     case EV_TEXT_EDITING:
@@ -874,6 +875,7 @@ static void dispatch_event(App *app, const Event *ev) {
         break;
     case EV_ACTION:
         menus_close(app);
+        macro_note_action(app, ev->text);
         app_run_action(app, ev->text);
         break;
     case EV_TIMER:
@@ -1269,10 +1271,10 @@ static Str first_word(Str *s) {
 // Queries that take one word after their name.
 static bool query_takes_arg(Str name) {
     static const char *const k_with_arg[] = {
-        "line",          "colors",     "picker.item", "picker.sub",   "picker.detail",
-        "tree.row",      "tree.size",  "tree.name",   "folded",       "file",
-        "exists",        "setting",    "binding",     "theme.color",  "lens",
-        "conflict.note", "review.row", "git.blame",   "review.thread"};
+        "line",          "colors",     "picker.item", "picker.sub",    "picker.detail",
+        "tree.row",      "tree.size",  "tree.name",   "folded",        "file",
+        "exists",        "setting",    "binding",     "theme.color",   "lens",
+        "conflict.note", "review.row", "git.blame",   "review.thread", "file.hex"};
     for (usize i = 0; i < ARRAY_LEN(k_with_arg); i++)
         if (str_eq(name, str_from_cstr(k_with_arg[i]))) return true;
     return false;
@@ -1496,6 +1498,17 @@ static void script_disk(App *app, Script *s, const char *cmd, Str rest) {
     scratch_end(scratch);
 }
 
+// The absolute path `to` as a path from the folder `from`: up to what the two share, then down.
+static Str path_from(Arena *arena, Str from, Str to) {
+    usize shared = 0;
+    for (usize i = 0; i < from.len && i < to.len && from.ptr[i] == to.ptr[i]; i++)
+        if (from.ptr[i] == '/') shared = i + 1;
+    Str out = S("");
+    for (usize i = shared; i <= from.len; i++)
+        if (i == from.len || from.ptr[i] == '/') out = str_concat(arena, out, S("../"));
+    return str_concat(arena, out, str_sub(to, shared, to.len));
+}
+
 // Runs the next command. Returns false when the script is finished.
 static bool script_step(App *app, Script *s) {
     for (;;) {
@@ -1516,6 +1529,18 @@ static bool script_step(App *app, Script *s) {
             char rest[sizeof buf];
             snprintf(rest, sizeof rest, "%s", at + 9);
             snprintf(at, sizeof buf - (usize)(at - buf), "%s%s", app->wye->opt.path, rest);
+        }
+        // The folder of the project's unsaved texts (hot exit), as a path from the project,
+        // which is what the disk-* commands take.
+        for (char *at; s->test && (at = strstr(buf, "@UNSAVED@")) != NULL;) {
+            ArenaMark scratch = scratch_begin(NULL);
+            char rest[sizeof buf];
+            snprintf(rest, sizeof rest, "%s", at + 9);
+            snprintf(at, sizeof buf - (usize)(at - buf), "%.*s%s",
+                     STR_ARG(path_from(scratch.arena, str_from_cstr(app->root),
+                                       hot_exit_folder(app, scratch.arena))),
+                     rest);
+            scratch_end(scratch);
         }
         char *cmd = buf;
         while (*cmd == ' ') cmd++;
@@ -3020,12 +3045,23 @@ int main(int argc, char **argv) {
                bench_typed, stale_frames, stale_longest);
     array_free(&bench_work);
     array_free(&bench_interval);
+    // A test that Wye left before its last command checked less than it says: the commands
+    // after the one that quit never ran.
+    Str left;
+    while (script.test && script.active && script_line(&script, &left)) {
+        left = str_trim(left);
+        if (!left.len || left.ptr[0] == '#') continue;
+        fprintf(stderr, "%s:%u: Wye quit before this command\n", script.file, script.line);
+        if (!g_exit_status) g_exit_status = 1;
+        break;
+    }
     free(script.text);
     // The list of windows is kept as it was before they are closed one by one.
     wye_save_windows(wye);
     wye->closing_all = true;
     while (wye->apps.len) wye_close_app(wye, array_last(&wye->apps));
     array_free(&wye->apps);
+    macro_clear(&wye->macro.recorded);
     pool_free(wye->pool);
     array_free(&wye->font_groups);
     if (wye->instance) control_close(wye->instance);

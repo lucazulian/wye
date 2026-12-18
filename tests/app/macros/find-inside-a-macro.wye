@@ -1,0 +1,28 @@
+# The find bar's keys are actions and what is typed in it is text, so a search is part of a
+# macro: here the next "line" is found and written over, each time the macro is played.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+key cmd-f
+text line
+key escape
+text row
+action macro-toggle-recording
+expect macro.steps 4
+expect focus editor
+expect text <<
+row one
+line two
+line three
+>>
+action macro-play
+expect focus editor
+expect text <<
+row one
+row two
+line three
+>>
+action macro-play
+expect line 3 row three
+quit

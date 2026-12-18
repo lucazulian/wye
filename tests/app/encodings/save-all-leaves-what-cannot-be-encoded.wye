@@ -1,0 +1,19 @@
+# Save All saves what it can: a file its encoding cannot write stays unsaved.
+project encodings
+open utf8.txt
+open latin1.txt
+---
+text Ω
+key cmd-p
+text utf8.txt
+key enter
+text x
+key alt-cmd-s
+expect file.hex latin1.txt 63 61 66 e9 0a 6e 61 ef 76 65 0a
+expect-match file utf8.txt ^xplain
+expect dirty false
+key cmd-p
+text latin1.txt
+key enter
+expect dirty true
+quit

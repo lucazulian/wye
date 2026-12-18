@@ -37,7 +37,10 @@
 //   keycast.c      the keys being pressed, shown on screen as KeyCastr does
 //   hints.c        shortcut hints: the key of each button, over it
 //   zen.c          zen mode: the text alone, in a column in the middle of the window
+//   macros.c       macros: keys, menus and typed text recorded, played back, saved by name
 //   autosave.c     saving files by themselves ("autosave"), and the rules of .editorconfig files
+//   encoding.c     a file's encoding: in the status bar, Reopen and Save with Encoding
+//   hot_exit.c     unsaved changes and untitled tabs kept on disk, so that quitting asks nothing
 //   tab_switcher.c Ctrl+Tab: the tabs in the order they were last used
 //   assistant.c    the inline assistant: a selection rewritten, a terminal command written
 //   tags.c         HTML, XML and JSX tags closed and renamed in pairs as they are typed; Emmet
@@ -106,6 +109,7 @@
 #include "workspace/test_results.h"
 #include "workspace/user_snippets.h"
 #include "workspace/windows.h"
+#include "workspace/macro.h"
 
 #include <math.h>
 #include <pthread.h>
@@ -526,6 +530,18 @@ struct OpenDoc {
     // autosave.c: the text edits seen, and when the file is due to be saved after them.
     usize autosave_edits;
     u64 autosave_due_ns;
+    // hot_exit.c: the text kept on disk while this has unsaved changes. hot_exit_id numbers
+    // an untitled tab's (0: none yet). hot_exit_kept: the file is there, with the text of
+    // hot_exit_edits edits, the language hot_exit_language and the encoding
+    // hot_exit_encoding, with a byte order mark or not. hot_exit_due_ns: when it is
+    // written again; hot_exit_job: the write under way on the thread pool (0: none).
+    u32 hot_exit_id;
+    bool hot_exit_kept, hot_exit_failed; // failed: it could not be written, and is not counted
+    usize hot_exit_edits;
+    const Language *hot_exit_language;
+    Encoding hot_exit_encoding;
+    bool hot_exit_bom;
+    u64 hot_exit_due_ns, hot_exit_job;
     // The rules of the .editorconfig files above the file (editorconfig_rules), and what they
     // were read for: 0 when not yet.
     EditorConfig ec;
@@ -1258,6 +1274,13 @@ struct App {
         OpenDoc *last;
         bool had_focus, looked;
     } autosave;
+    // hot_exit.c: the workspace is shutting down, so the texts kept stay for the next start;
+    // the writes started so far; what could not be brought back, to say at the next tick.
+    struct {
+        bool closing;
+        u64 jobs;
+        char note[256];
+    } hot_exit;
     u32 ec_generation; // goes up when a .editorconfig file may have changed
     u64 tab_use_count; // tabs made active so far; Tab.used is this count at its last time
     // The icon theme "icon_theme" names, NULL for Wye's own; its file's time, 0 when it is an
@@ -1389,6 +1412,13 @@ struct Wye {
     bool single_instance; // this run listens there
     // update.c: the check for a newer Wye and what it found. NULL until it is first needed.
     struct UpdateCheck *update;
+    // macros.c: the macro last recorded, played back in whichever window asks.
+    struct {
+        Macro recorded;
+        bool recording;                 // keys, menus and typed text are being added to it
+        u32 depth;                      // macros being played, one running another
+        char asked[MACRO_MAX_NAME + 1]; // the name a macro is saved under, while Replace is asked
+    } macro;
 };
 
 // main.c: windows and projects of the process.
@@ -1630,6 +1660,10 @@ void app_reveal_tab(App *app, Tab *t);
 void app_keep_dirty(App *app, OpenDoc *od);
 void app_indent_like(App *app, Tab *t, OpenDoc *od);
 bool app_is_dirty(const OpenDoc *od);
+// Whether the document is a file, or an untitled tab, of this Wye with changes not saved.
+bool app_needs_saving(const OpenDoc *od);
+// A new untitled document that holds `text`, with a tab in the active pane.
+Tab *app_new_untitled(App *app, Str text);
 // A new tab in the dock, which is shown and gets the focus.
 Tab *app_dock_tab(App *app, OpenDoc *od);
 // Gives the focus back to the editors. Files never open in the dock.
@@ -1660,6 +1694,9 @@ bool app_tab_open(App *app, const Tab *t, bool docks);
 AppWindow *app_tab_window(App *app, const Tab *t);
 // Writes the file, without formatting it first.
 bool app_save_now(App *app, OpenDoc *od);
+// Typing in a field updates what it drives: the matches of the find bar, the list of a
+// picker. Once a frame, and after each step of a macro, whose steps have no frame between them.
+void app_refresh_fields(App *app);
 void picker_open(App *app, PickerKind kind, const char *title, PickAccept accept);
 // Opens a list made of picker.all, which the caller has filled.
 void picker_open_list(App *app, const char *title, PickAccept accept);
@@ -2581,6 +2618,44 @@ void keycast_toggle(App *app);
 // file found for the setting, or "system". One per line, for the scripts' keycast-state.
 Str keycast_state_text(App *app, Arena *arena);
 
+// hot_exit.c: with "hot_exit", the text of every file with unsaved changes and of every
+// untitled tab is kept in a folder beside the session (workspace/hot_exit.h), written a moment
+// after an edit and again when the workspace shuts down, and brought back at the next start.
+// Whether a start brings kept texts back: it has a session to restore.
+bool hot_exit_restores(const App *app);
+// Whether leaving the project loses nothing of this document: it has unsaved changes, and
+// they are kept. Such a document is not asked about. Ask after hot_exit_flush.
+bool hot_exit_keeps(const App *app, const OpenDoc *od);
+// Writes the texts that are due, and removes those of documents that no longer need one.
+void hot_exit_tick(App *app);
+// Before leaving is decided: every text that can be kept is on disk when this returns, and
+// one that could not be written no longer counts as kept.
+void hot_exit_flush(App *app);
+// The workspace shuts down: the same, and from now on documents let go keep their texts.
+void hot_exit_closing(App *app);
+// Whether a text is kept for the file at this absolute path.
+bool hot_exit_has(const App *app, const char *abs);
+// A document just read from `abs`, which nothing holds yet, takes the text kept for it. True
+// when it did: hot_exit_adopted then says so of the OpenDoc made for it.
+bool hot_exit_doc_opened(App *app, Document *doc, const char *abs);
+void hot_exit_adopted(OpenDoc *od);
+// The same for a file read on the thread pool, once its text is in.
+void hot_exit_doc_loaded(App *app, OpenDoc *od);
+// The untitled tab kept under this number, in the active pane: a tab on its document when
+// it is open already. NULL, with a note for the status bar, when its text is not there.
+Tab *hot_exit_open_untitled(App *app, u32 id);
+// After the session's tabs: every text still kept gets a tab.
+void hot_exit_restore(App *app);
+// The document was saved, or takes another path: its kept text goes.
+void hot_exit_forget(App *app, OpenDoc *od);
+// The document is let go: its kept text goes with it, unless the workspace is shutting down.
+void hot_exit_doc_dropped(App *app, OpenDoc *od);
+// Whether the document goes at shutdown with its text kept: its undo is then kept too.
+bool hot_exit_kept_at_exit(const App *app, const OpenDoc *od);
+// For application tests: the folder of the kept texts, and their names in order, ", " between.
+Str hot_exit_folder(const App *app, Arena *arena);
+Str hot_exit_state_text(App *app, Arena *arena);
+
 // autosave.c: "autosave" and the rules of .editorconfig files.
 void autosave_tick(App *app);
 u32 autosave_wait_ms(App *app, u32 ms);
@@ -2595,6 +2670,27 @@ const EditorConfig *editorconfig_rules(App *app, OpenDoc *od);
 // and what saving does to whitespace.
 void editorconfig_indent(App *app, OpenDoc *od, u32 *indent, u32 *tab, bool *use_tabs);
 void editorconfig_on_save(App *app, OpenDoc *od, bool *trim, bool *newline);
+// The encoding and byte order mark the file's "charset" rule makes of the document as it is.
+// False when no rule names one.
+bool editorconfig_charset(App *app, OpenDoc *od, Encoding *encoding, bool *bom);
+
+// encoding.c: the encoding of a file. app_choose_encoding lists the encodings, to read the
+// active file again as one (Reopen with Encoding) or, with `save`, to write it in one (Save
+// with Encoding); app_encoding_action runs "reopen-with-encoding:NAME" and
+// "save-with-encoding:NAME", where NAME is an encoding's name, with "-bom" after it for a
+// byte order mark, and returns false for any other action.
+void app_choose_encoding(App *app, bool save);
+bool app_encoding_action(App *app, const char *name);
+// The name of a document's encoding, as those actions take it ("utf-8", "utf-16le-bom").
+void app_encoding_name(const OpenDoc *od, char *out, usize cap);
+// What the status bar says of it; false for UTF-8 without a mark, which is said by nothing.
+bool app_encoding_status(const OpenDoc *od, char *out, usize cap);
+// True, with the reason in the status bar, when the document's encoding cannot write its
+// text: the save that asked must not happen.
+bool app_refuse_unencodable(App *app, OpenDoc *od);
+// Bytes of a file (from disk, from git, from the local history) as text: read as `od` reads
+// its file when that was chosen, else as the settings say. `od` may be NULL.
+Str app_decode_like(App *app, Arena *arena, Str raw, const OpenDoc *od);
 // A .editorconfig file may have changed: every document reads its rules again when next asked.
 void editorconfig_forget(App *app);
 
@@ -2659,6 +2755,25 @@ void act_tab_switcher(App *app, int backward, int b);
 void tab_switcher_mods(App *app, u32 mods);
 // Notes which tab is active now, for the order of the switcher (each frame).
 void tab_switcher_note_active(App *app);
+
+// macros.c
+bool macro_recording(const App *app);
+// The steps of the macro last recorded, or of the one being recorded.
+u32 macro_step_count(const App *app);
+// What a key or a menu is about to run, and what was typed: steps of the macro being
+// recorded. Nothing while none is, and nothing of what a macro being played does.
+void macro_note_action(App *app, const char *action);
+void macro_note_text(App *app, Str text);
+// Starts or stops recording; plays the macro last recorded; asks a name and writes it as
+// macros/NAME.json; lists the saved macros to run one.
+enum { MACRO_TOGGLE_RECORDING, MACRO_PLAY, MACRO_SAVE, MACRO_RUN };
+void act_macro(App *app, int what, int b);
+// Runs the saved macro of that name. False when there is none, when its file is not a
+// macro, and when one of its steps could not run.
+bool macro_run_named(App *app, const char *name);
+bool macro_enabled(App *app, const char *action);
+// The names of the saved macros, separated by blanks.
+Str macro_saved_text(Arena *arena);
 
 // zen.c
 void act_zen(App *app, int a, int b);
@@ -2757,7 +2872,13 @@ void localhist_label(App *app, const char *label);
 // A document just read from disk gets back the undo kept when it was last let go, when its
 // text is still the one that was kept; a kept undo for another text is removed.
 void localhist_restore_undo(App *app, Document *doc);
-// Keeps the undo of a document that is let go, when what it holds is what is on disk.
+// A document just read from disk whose kept text `text` is about to come back (hot exit)
+// takes the buffer the kept undo rebuilds, when that undo is the one of this text: the
+// document then holds `text`, with unsaved changes, and its undo. False, and nothing done,
+// when there is no such undo.
+bool localhist_restore_unsaved(App *app, Document *doc, Str text);
+// Keeps the undo of a document that is let go, when what it holds is what is on disk, or is
+// kept for the next start (hot exit).
 void localhist_doc_dropped(App *app, OpenDoc *od);
 bool localhist_enabled(App *app, const char *action);
 void act_local_history(App *app, int what, int b);

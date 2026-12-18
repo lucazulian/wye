@@ -1,0 +1,53 @@
+# What is done on one line while a macro is recorded (a movement, typing, an editing command)
+# is done again on the next lines when the macro is played back.
+project basic
+open a.txt
+---
+expect macro.recording false
+expect macro.steps 0
+action macro-toggle-recording
+expect macro.recording true
+expect status Recording a macro
+key cmd-right
+text ;
+key cmd-shift-enter
+text // (
+key down
+key cmd-left
+action macro-toggle-recording
+expect macro.recording false
+expect status Macro recorded: 6 steps
+expect macro.steps 6
+expect file a.txt <<
+line one
+line two
+line three
+>>
+expect text <<
+// ()
+line one;
+line two
+line three
+>>
+expect cursor 2:1
+key down
+action macro-play
+expect text <<
+// ()
+line one;
+// ()
+line two;
+line three
+>>
+expect cursor 4:1
+key down
+action macro-play
+expect text <<
+// ()
+line one;
+// ()
+line two;
+// ()
+line three;
+>>
+quit

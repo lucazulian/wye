@@ -129,6 +129,7 @@ reproducible without either: the default seed comes from the property's name.
 | Strings | `str_find` agrees with a naive search |
 | JSON | written values parse back to the same values and reach a fixed point when written again; damaged text parses or fails with a message |
 | Rope | any edit sequence matches a byte array; split and join restore the text; points and offsets agree, in bytes and in UTF-16 |
+| Encodings | any bytes read in a single-byte encoding are written back as they were; text comes back from UTF-8 and UTF-16; any bytes decode to valid UTF-8 in every encoding, and what was read whole is written back byte for byte; the first character an encoding cannot write is where encoding stops; detection names an encoding the bytes can be read in; a document saved in any encoding, with or without a mark and with either line ending, reads back the same |
 | Buffer | every operation survives the wire format; undo all gives the base text and redo all the final one; three replicas converge when operations arrive late, out of order and twice |
 | Diff | the hunks rebuild the new text and are the shortest script; changed words are ordered ranges inside the lines |
 

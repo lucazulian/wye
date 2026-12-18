@@ -1,0 +1,33 @@
+# Saving under the name of a saved macro asks before replacing it, and a name that cannot be
+# a file's is refused.
+project basic
+open a.txt
+---
+disk-mkdir ../config/macros
+disk-write ../config/macros/old.json [{"text": "old"}]
+action macro-toggle-recording
+text new
+action macro-toggle-recording
+action macro-save
+text ../old
+key enter
+expect status A macro's name is 1 to 37 letters, digits, "-", "_" or "."
+expect macro.saved old
+action macro-save
+text old
+key enter
+expect picker Replace the macro "old"?
+expect picker.item 1 Replace
+expect picker.item 2 Cancel
+key down
+key enter
+expect picker closed
+expect file ../config/macros/old.json [{"text": "old"}]
+action macro-save
+text old
+key enter
+key enter
+expect-match status ^Macro saved as .*/config/macros/old\.json$
+expect-match file ../config/macros/old.json "text": "new"
+expect macro.saved old
+quit

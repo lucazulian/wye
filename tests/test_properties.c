@@ -33,6 +33,8 @@
 #include "ai/tools.h"
 #include "collab/remote.h"
 #include "workspace/windows.h"
+#include "workspace/hot_exit.h"
+#include "workspace/macro.h"
 #include "workspace/python_env.h"
 #include "base/xml.h"
 #include "debug/gdbmi.h"
@@ -877,7 +879,7 @@ PROP(document_prop_background_load_matches_open, 150) {
     FileInfo info = os_file_info(path);
     Document *got = doc_new_loading(1, path, info.size, info.mtime_ns);
     ThreadPool *pool = pool_new(1);
-    DocLoad *load = doc_load_new(path, chunk);
+    DocLoad *load = doc_load_new(path, chunk, ENCODING_FALLBACK_DEFAULT);
     doc_load_start(load, pool);
     pool_wait_idle(pool);
     u64 done, total;
@@ -7667,6 +7669,73 @@ PROP(mkv_prop_sizes_round_trip, 500) {
     if (n > 1) PROP_CHECK(v >= ((u64)1 << (7 * (n - 1))) - 1);
 }
 
+// A text kept for hot exit comes back as it was written, whatever the text and the path.
+PROP(hot_exit_prop_a_kept_text_is_read_back_the_same, 300) {
+    Arena *arena = prop_arena(p);
+    HotExitBackup b = {.text = prop_utf8(p, 200), .language = prop_from(p, S("abc+#_"), 8)};
+    if (prop_bool(p)) {
+        b.path = str_concat(arena, S("/"), prop_utf8(p, 40));
+        if (!prop_assume(p, !memchr(b.path.ptr, 0, b.path.len))) return;
+    }
+    b.encoding = (Encoding)prop_u32(p, ENCODING_COUNT - 1);
+    b.bom = encoding_bom(b.encoding).len && prop_bool(p);
+    b.on_disk = prop_bool(p);
+    b.disk_size = prop_u64(p, UINT64_MAX);
+    b.disk_mtime_ns = prop_i64(p, -INT64_MAX, INT64_MAX);
+    ByteBuf out = {0};
+    hot_exit_encode(&b, &out);
+    Str data = str_dup(arena, (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    HotExitBackup got = {0};
+    PROP_CHECK(hot_exit_decode(arena, data, &got));
+    PROP_CHECK_STR(got.path, b.path);
+    PROP_CHECK_STR(got.text, b.text);
+    PROP_CHECK_STR(got.language, b.language);
+    PROP_CHECK(got.encoding == b.encoding && got.bom == b.bom);
+    PROP_CHECK(got.on_disk == b.on_disk);
+    PROP_CHECK(got.disk_size == b.disk_size);
+    PROP_CHECK(got.disk_mtime_ns == b.disk_mtime_ns);
+    PROP_CHECK(hot_exit_can_keep(b.path, b.text.len));
+    // Cut anywhere before its end, it is refused: the header says how long the text is.
+    u32 cut = prop_u32(p, (u32)data.len - 1);
+    prop_note(p, "cut at %u of %u", cut, (u32)data.len);
+    PROP_CHECK(!hot_exit_decode(arena, str_sub(data, 0, cut), &got));
+}
+
+// Bytes that are not a kept text are refused or understood, never a crash; what is understood
+// is understood the same once written again.
+PROP(hot_exit_prop_decode_takes_any_bytes, 400) {
+    Arena *arena = prop_arena(p);
+    Str header = prop_bool(p)
+                     ? S("{\"wye_unsaved\":1,\"path\":\"/a\",\"on_disk\":false,\"disk_size\":\"1\","
+                         "\"disk_mtime_ns\":\"2\",\"language\":\"\",\"bytes\":3}\n")
+                     : prop_bytes(p, 60);
+    Str data = str_concat(arena, header, prop_bytes(p, 6));
+    HotExitBackup got;
+    if (!hot_exit_decode(arena, data, &got)) return;
+    PROP_CHECK(utf8_valid(got.text));
+    ByteBuf out = {0};
+    hot_exit_encode(&got, &out);
+    HotExitBackup again = {0};
+    PROP_CHECK(hot_exit_decode(arena, (Str){(const char *)out.items, out.len}, &again));
+    PROP_CHECK_STR(again.text, got.text);
+    PROP_CHECK_STR(again.path, got.path);
+    array_free(&out);
+}
+
+// Every number has one name, which names that number and nothing else.
+PROP(hot_exit_prop_untitled_names_and_numbers_agree, 200) {
+    Arena *arena = prop_arena(p);
+    u32 id = prop_range_u32(p, 1, HOT_EXIT_MAX_UNTITLED);
+    Str name = hot_exit_untitled_name(arena, id);
+    PROP_CHECK_EQ(hot_exit_untitled_id(name), id);
+    PROP_CHECK(hot_exit_name_ok(name));
+    Str any = prop_from(p, S("u-f0123456789a/."), 8);
+    u32 read = hot_exit_untitled_id(any);
+    if (read) PROP_CHECK_STR(hot_exit_untitled_name(arena, read), any);
+    PROP_CHECK(read <= HOT_EXIT_MAX_UNTITLED);
+}
+
 // A file's type is always a string of the table, read back as the same string; the first bytes
 // of a PDF win over any name, and a known extension decides for bytes that say nothing.
 PROP(ai_prop_file_type_is_from_the_table, 300) {
@@ -7766,4 +7835,302 @@ PROP(update_prop_commits_are_counted_and_listed_newest_first, 300) {
     for (u32 i = 0; i < u.line_count; i++)
         PROP_CHECK_STR(str_from_cstr(u.lines[i].text),
                        str_fmt(prop_arena(p), "commit %u", listed - i));
+}
+
+// --- Encodings ------------------------------------------------------------------------------
+
+static Str encoding_prop_encoded(Prop *p, Encoding e, Str text, bool *ok) {
+    ByteBuf out = {0};
+    *ok = encoding_encode(&out, e, text);
+    Str bytes = str_dup(prop_arena(p), (Str){(const char *)out.items, out.len});
+    array_free(&out);
+    return bytes;
+}
+
+PROP(encoding_prop_single_byte_bytes_come_back, 300) {
+    Encoding e = (Encoding)prop_range_u32(p, ENCODING_ISO_8859_1, ENCODING_COUNT - 1);
+    Str bytes = prop_bytes(p, 80);
+    prop_note(p, "%s, %zu bytes", encoding_name(e), bytes.len);
+    bool lossy = true;
+    Str text = encoding_decode(prop_arena(p), e, bytes, &lossy);
+    PROP_CHECK(!lossy);
+    PROP_CHECK(utf8_valid(text));
+    PROP_CHECK_EQ(utf8_count(text), bytes.len); // a character for every byte
+    PROP_CHECK_EQ(encoding_unencodable(e, text), STR_NPOS);
+    bool ok;
+    PROP_CHECK_STR(encoding_prop_encoded(p, e, text, &ok), bytes);
+    PROP_CHECK(ok);
+}
+
+PROP(encoding_prop_text_comes_back_from_unicode_encodings, 300) {
+    Encoding e = (Encoding)prop_pick(p, 3); // UTF-8 and the two UTF-16
+    Str text = prop_utf8(p, 80);
+    prop_note(p, "%s, %zu bytes", encoding_name(e), text.len);
+    PROP_CHECK_EQ(encoding_unencodable(e, text), STR_NPOS);
+    bool ok, lossy = true;
+    Str bytes = encoding_prop_encoded(p, e, text, &ok);
+    PROP_CHECK(ok);
+    if (e != ENCODING_UTF8) PROP_CHECK_EQ(bytes.len, utf8_utf16_len(text) * 2);
+    PROP_CHECK_STR(encoding_decode(prop_arena(p), e, bytes, &lossy), text);
+    PROP_CHECK(!lossy);
+}
+
+PROP(encoding_prop_any_bytes_decode_to_valid_text, 400) {
+    Encoding e = (Encoding)prop_pick(p, ENCODING_COUNT);
+    Str bytes = prop_chance(p, 30) ? prop_utf8(p, 80) : prop_bytes(p, 80);
+    prop_note(p, "%s, %zu bytes", encoding_name(e), bytes.len);
+    bool lossy;
+    Str text = encoding_decode(prop_arena(p), e, bytes, &lossy);
+    PROP_CHECK(utf8_valid(text));
+    prop_label(p, lossy ? "damaged" : "read whole");
+    if (encoding_is_single_byte(e)) PROP_CHECK(!lossy);
+    if (e == ENCODING_UTF8) PROP_CHECK_EQ(lossy, !utf8_valid(bytes));
+    if (lossy) {
+        PROP_CHECK(str_find(text, S("\xEF\xBF\xBD")) != STR_NPOS);
+    } else {
+        // What was read whole is written back byte for byte.
+        bool ok;
+        PROP_CHECK_STR(encoding_prop_encoded(p, e, text, &ok), bytes);
+        PROP_CHECK(ok);
+    }
+}
+
+PROP(encoding_prop_unencodable_is_the_first_character_that_is, 400) {
+    Encoding e = (Encoding)prop_pick(p, ENCODING_COUNT);
+    Str text = prop_chance(p, 85) ? prop_utf8(p, 60) : prop_bytes(p, 60);
+    prop_note(p, "%s, %zu bytes", encoding_name(e), text.len);
+    usize at = encoding_unencodable(e, text);
+    bool ok;
+    Str bytes = encoding_prop_encoded(p, e, text, &ok);
+    PROP_CHECK_EQ(ok, at == STR_NPOS);
+    if (ok) {
+        prop_label(p, "written");
+        PROP_CHECK(utf8_valid(text));
+        bool lossy;
+        PROP_CHECK_STR(encoding_decode(prop_arena(p), e, bytes, &lossy), text);
+        PROP_CHECK(!lossy);
+        return;
+    }
+    prop_label(p, "refused");
+    PROP_CHECK_EQ(bytes.len, 0);
+    PROP_CHECK(at < text.len);
+    PROP_CHECK(utf8_is_boundary((u8)text.ptr[at]) || !utf8_valid(text));
+    // Everything before it can be written, and nothing from it on.
+    PROP_CHECK_EQ(encoding_unencodable(e, str_sub(text, 0, at)), STR_NPOS);
+    PROP_CHECK_EQ(encoding_unencodable(e, str_sub(text, at, text.len)), 0);
+    if (!encoding_is_single_byte(e)) PROP_CHECK(!utf8_valid(text));
+}
+
+PROP(encoding_prop_detect_is_consistent, 400) {
+    Encoding fallback = (Encoding)prop_pick(p, ENCODING_COUNT);
+    Str raw = prop_chance(p, 40) ? prop_utf8(p, 60) : prop_bytes(p, 60);
+    if (prop_chance(p, 30)) {
+        Encoding marked = (Encoding)prop_pick(p, 3);
+        raw = str_concat(prop_arena(p), encoding_bom(marked), raw);
+    }
+    prop_note(p, "fallback %s, %zu bytes", encoding_name(fallback), raw.len);
+    bool bom;
+    Encoding e = encoding_detect(raw, fallback, &bom);
+    PROP_CHECK(e < ENCODING_COUNT);
+    PROP_CHECK_EQ(e, encoding_detect(raw, fallback, NULL));
+    if (bom) {
+        PROP_CHECK(encoding_bom(e).len > 0);
+        PROP_CHECK(str_starts_with(raw, encoding_bom(e)));
+    }
+    if (encoding_is_single_byte(e)) {
+        prop_label(p, "fallback");
+        PROP_CHECK_EQ(e, fallback);
+        PROP_CHECK(!bom && !utf8_valid(raw));
+    } else if (e == ENCODING_UTF8) {
+        prop_label(p, "UTF-8");
+        // Bytes that are not UTF-8 are only called so with a mark, or with no table to read
+        // them.
+        if (!bom && encoding_is_single_byte(fallback)) PROP_CHECK(utf8_valid(raw));
+    } else {
+        prop_label(p, "UTF-16");
+        PROP_CHECK(bom || raw.len % 2 == 0);
+    }
+    // Detection then decoding never fails, whatever the bytes.
+    Str rest = bom ? str_sub(raw, encoding_bom(e).len, raw.len) : raw;
+    PROP_CHECK(utf8_valid(encoding_decode(prop_arena(p), e, rest, NULL)));
+}
+
+PROP(encoding_prop_document_saved_in_any_encoding_reads_back, 150) {
+    Encoding e = (Encoding)prop_pick(p, ENCODING_COUNT);
+    bool bom = prop_bool(p), crlf = prop_bool(p);
+    // Text the encoding can write: for a single-byte one, what it reads from any bytes.
+    Str text = encoding_is_single_byte(e)
+                   ? encoding_decode(prop_arena(p), e, prop_bytes(p, 120), NULL)
+                   : prop_utf8(p, 120);
+    text = text_normalize_newlines(prop_arena(p), text);
+    prop_note(p, "%s%s%s, %zu bytes", encoding_name(e), bom ? " with a mark" : "",
+              crlf ? ", CRLF" : "", text.len);
+    char path[128];
+    snprintf(path, sizeof path, "/tmp/wye-prop-encoding-%d.txt", (int)getpid());
+    Document *doc = doc_new(1);
+    buf_edit(doc->buf, 0, 0, text);
+    doc_set_encoding(doc, e, bom);
+    doc->line_ending = crlf ? LINE_ENDING_CRLF : LINE_ENDING_LF;
+    PROP_CHECK(!doc_unencodable(doc, NULL));
+    bool saved = doc_save(doc, path);
+    PROP_CHECK(saved);
+    doc_free(doc);
+    if (!saved) return;
+    Str raw;
+    PROP_CHECK(os_read_file(prop_arena(p), path, &raw));
+    // Read again as that encoding, the text is the same; and with a mark, nobody has to say
+    // which encoding it is.
+    Document *again = doc_open(1, path);
+    PROP_CHECK(again != NULL);
+    if (again) {
+        bool marked = bom && encoding_bom(e).len > 0;
+        if (marked) PROP_CHECK_EQ(again->encoding, e);
+        bool reread = doc_reload_as(again, e);
+        PROP_CHECK(reread);
+        // A text that itself starts with the encoding's mark, saved without one, reads back
+        // without it: the one case a file cannot tell apart.
+        Str first = encoding_bom(e);
+        bool ambiguous = !marked && first.len && text.len && str_starts_with(raw, first);
+        if (!ambiguous) {
+            PROP_CHECK_STR(rope_to_str(buf_text(again->buf), prop_arena(p)), text);
+            PROP_CHECK_EQ(again->has_bom, marked);
+            PROP_CHECK(!again->lossy);
+            if (str_find_char(text, '\n') != STR_NPOS)
+                PROP_CHECK_EQ(again->line_ending, crlf ? LINE_ENDING_CRLF : LINE_ENDING_LF);
+        }
+        doc_free(again);
+    }
+    os_remove_file(path);
+}
+
+// A macro of any steps is read back from its file as it was: the same steps in the same
+// order, texts in a row as one, and the bytes counted.
+PROP(macro_prop_written_and_read_back_is_the_same, 300) {
+    Arena *arena = prop_arena(p);
+    static const char *const actions[] = {"move-line-end", "newline", "macro-run:a.b",
+                                          "open-project:/tmp/a \"b\" \\c", "é"};
+    Macro m = {0}, back = {0};
+    ByteBuf expect = {0}; // the steps as "A" or "T", then the text, then a NUL
+    bool last_text = false;
+    u32 count = 0;
+    while (prop_more(p, &count, 6, 40)) {
+        bool text = prop_bool(p);
+        Str s = text ? prop_utf8(p, 12) : prop_one_of(p, actions, ARRAY_LEN(actions));
+        bool valid = s.len > 0 && memchr(s.ptr, 0, s.len) == NULL;
+        PROP_CHECK(valid == (text ? macro_add_text(&m, s) : macro_add_action(&m, s)));
+        if (!valid) continue;
+        if (text && last_text)
+            expect.len--; // joins: over the NUL
+        else
+            array_push(&expect, text ? 'T' : 'A');
+        array_append(&expect, (const u8 *)s.ptr, s.len);
+        array_push(&expect, 0);
+        last_text = text;
+    }
+    ByteBuf out = {0}, got = {0};
+    macro_write(&m, &out);
+    Str error = {0};
+    PROP_CHECK(macro_parse(&back, (Str){(const char *)out.items, out.len}, arena, &error));
+    PROP_CHECK_EQ(error.len, 0);
+    PROP_CHECK_EQ(back.bytes, m.bytes);
+    for (usize i = 0; i < back.steps.len; i++) {
+        const MacroStep *step = &back.steps.items[i];
+        array_push(&got, step->kind == MACRO_TEXT ? 'T' : 'A');
+        array_append(&got, (const u8 *)step->text, step->len + 1);
+    }
+    PROP_CHECK_STR(((Str){(const char *)got.items, got.len}),
+                   ((Str){(const char *)expect.items, expect.len}));
+    array_free(&out);
+    array_free(&got);
+    array_free(&expect);
+    macro_clear(&m);
+    macro_clear(&back);
+}
+
+// Any bytes as a macro file: read or refused, never a crash; a refusal says why and leaves
+// nothing, and what is read stays within a macro's limits.
+PROP(macro_prop_any_file_is_read_or_refused, 400) {
+    Arena *arena = prop_arena(p);
+    static const char *const pieces[] = {"[",       "]",          "{",        "}",     ",",
+                                         ":",       "\"action\"", "\"text\"", "\"a\"", "\"\"",
+                                         "\"\\n\"", "1",          "null",     " ",     "//x\n"};
+    Str text = S("");
+    if (prop_chance(p, 30)) {
+        text = prop_bytes(p, 60);
+    } else {
+        u32 count = 0;
+        while (prop_more(p, &count, 12, 60))
+            text = str_concat(arena, text, prop_one_of(p, pieces, ARRAY_LEN(pieces)));
+    }
+    Macro m = {0};
+    macro_add_text(&m, S("before"));
+    Str error = {0};
+    if (macro_parse(&m, text, arena, &error)) {
+        PROP_CHECK_EQ(error.len, 0);
+        u32 bytes = 0;
+        for (usize i = 0; i < m.steps.len; i++) {
+            PROP_CHECK(m.steps.items[i].len > 0);
+            bytes += m.steps.items[i].len;
+        }
+        PROP_CHECK_EQ(bytes, m.bytes);
+    } else {
+        PROP_CHECK(error.len > 0);
+        PROP_CHECK_EQ(m.steps.len, 0);
+        PROP_CHECK_EQ(m.bytes, 0);
+    }
+    macro_clear(&m);
+}
+
+// A name that is valid is one a file can have in the macros folder, whatever the bytes.
+PROP(macro_prop_valid_names_are_file_names, 300) {
+    Str name = prop_chance(p, 50) ? prop_bytes(p, 45) : prop_from(p, S("abzAZ09-_./ :"), 45);
+    bool plain = name.len >= 1 && name.len <= MACRO_MAX_NAME && name.ptr[0] != '.';
+    for (usize i = 0; i < name.len; i++) {
+        u8 c = (u8)name.ptr[i];
+        plain = plain && ((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
+                          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.');
+    }
+    PROP_CHECK(macro_name_valid(name) == plain);
+}
+
+// The edits of a group are one undo step, whatever they are: one undo gives the text back.
+PROP(editor_prop_group_undoes_in_one_step, 200) {
+    Arena *arena = prop_arena(p);
+    Str start = prop_lines(p, 6, 12);
+    Buffer *b = buf_new(1, start);
+    Editor *ed = editor_new(b);
+    editor_set_time(ed, 1000);
+    editor_set_cursor(ed, prop_u32(p, (u32)start.len));
+    editor_group_begin(ed);
+    u32 count = 0, edits = 0;
+    while (prop_more(p, &count, 6, 30)) {
+        usize before = buf_op_count(b);
+        switch (prop_pick(p, 6)) {
+        case 0:
+            editor_type(ed, prop_one_of(p, (const char *const[]){"a", "(", "\"", "é"}, 4));
+            break;
+        case 1:
+            editor_insert(ed, prop_ascii(p, 5));
+            break;
+        case 2:
+            editor_delete(ed, prop_bool(p) ? MOVE_LEFT : MOVE_RIGHT);
+            break;
+        case 3:
+            editor_move(ed, prop_bool(p) ? MOVE_DOWN : MOVE_LINE_END, prop_bool(p));
+            break;
+        case 4:
+            editor_newline(ed);
+            break;
+        default:
+            editor_move_lines(ed, prop_bool(p));
+            break;
+        }
+        edits += buf_op_count(b) > before;
+    }
+    editor_group_end(ed);
+    if (edits) editor_undo(ed);
+    PROP_CHECK_STR(rope_to_str(buf_text(b), arena), start);
+    PROP_CHECK(!buf_can_undo(b));
+    editor_free(ed);
+    buf_free(b);
 }

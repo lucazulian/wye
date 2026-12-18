@@ -49,9 +49,11 @@ void settings_default(Settings *s) {
     s->font_size = 13;
     s->tab_width = 4;
     s->indent_width = 4;
+    s->fallback_encoding = ENCODING_FALLBACK_DEFAULT;
     s->show_sidebar = true;
     s->sidebar_width = 240;
     s->restore_session = true;
+    s->hot_exit = true;
     s->windows = (WindowsSettings){.open_in = WINDOWS_OPEN_EXISTING,
                                    .restore = WINDOWS_RESTORE_ALL,
                                    .quit_when_last_window_closes = WINDOWS_QUIT_AUTO,
@@ -480,6 +482,14 @@ static u8 pick(const JsonValue *v, const char *const *names, u8 count, u8 fallba
     return fallback;
 }
 
+// "fallback_encoding": the name of a single-byte encoding, or "utf-8". UTF-16 cannot be one:
+// bytes that are UTF-16 are told by their mark or their zeros, not assumed.
+static void read_fallback_encoding(const JsonValue *v, Settings *s) {
+    Encoding e;
+    if (!v || v->type != JSON_STRING || !encoding_from_name(v->string, &e)) return;
+    if (encoding_is_single_byte(e) || e == ENCODING_UTF8) s->fallback_encoding = (u8)e;
+}
+
 // "autosave": "off", "on_focus_change", "on_window_change", "after_delay", or
 // { "after_delay": { "milliseconds": 1000 } }, the form with the delay inside it.
 static void read_autosave(const JsonValue *v, Settings *s) {
@@ -714,6 +724,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->sidebar_width =
         (f32)setting_read(SETTING_sidebar_width, json_get(root, "sidebar_width"), s->sidebar_width);
     s->restore_session = json_bool(json_get(root, "restore_session"), s->restore_session);
+    s->hot_exit = json_bool(json_get(root, "hot_exit"), s->hot_exit);
     read_windows(json_get(root, "windows"), &s->windows);
     read_local_history(json_get(root, "local_history"), &s->local_history);
     read_large_files(json_get(root, "large_files"), &s->large_files);
@@ -725,6 +736,7 @@ bool settings_load(Settings *s, Str json, Arena *arena, Str *error) {
     s->ensure_final_newline_on_save =
         json_bool(json_get(root, "ensure_final_newline_on_save"), s->ensure_final_newline_on_save);
     read_autosave(json_get(root, "autosave"), s);
+    read_fallback_encoding(json_get(root, "fallback_encoding"), s);
     s->editorconfig = json_bool(json_get(root, "editorconfig"), s->editorconfig);
     s->auto_close_tags = json_bool(json_get(root, "auto_close_tags"), s->auto_close_tags);
     s->linked_edits = json_bool(json_get(root, "linked_edits"), s->linked_edits);
@@ -1045,6 +1057,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
         static const char *const autosave[] = {"off", "on_focus_change", "on_window_change"};
         key_name(w, "autosave", autosave, 3, s->autosave);
     }
+    key_str(w, "fallback_encoding", encoding_name((Encoding)s->fallback_encoding));
     key_bool(w, "editorconfig", s->editorconfig);
     key_bool(w, "auto_close_tags", s->auto_close_tags);
     key_bool(w, "linked_edits", s->linked_edits);
@@ -1110,6 +1123,7 @@ void settings_write(JsonWriter *w, const Settings *s) {
     key_bool(w, "tab_icons", s->tab_icons);
     key_bool(w, "tree_indent_guides", s->tree_indent_guides);
     key_bool(w, "restore_session", s->restore_session);
+    key_bool(w, "hot_exit", s->hot_exit);
     json_key(w, "windows");
     json_begin_object(w);
     static const char *const windows_open_in[] = {"existing", "new"};

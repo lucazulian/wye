@@ -40,7 +40,7 @@ Document *large_doc_new(App *app, const char *abs, FileInfo info, DocLoad **load
     if (!large_file_background(&app->settings.large_files, info.size)) return NULL;
     Document *doc = doc_new_loading(1, abs, info.size, info.mtime_ns);
     buf_set_edit_filter(doc->buf, refuse_loading, app);
-    *load = doc_load_new(abs, 0);
+    *load = doc_load_new(abs, 0, (Encoding)app->settings.fallback_encoding);
     return doc;
 }
 
@@ -78,6 +78,8 @@ static void load_done(App *app, OpenDoc *od) {
     doc_load_free(od->load);
     od->load = NULL;
     if (od->large & LARGE_FILE_READ_ONLY) buf_set_edit_filter(od->doc->buf, refuse_read_only, app);
+    else
+        hot_exit_doc_loaded(app, od); // its unsaved text, kept while Wye was closed
     app->loaded_doc = od;
     app_each_editor_tab(app, place_cursor);
     app_each_dock_tab(app, place_cursor);

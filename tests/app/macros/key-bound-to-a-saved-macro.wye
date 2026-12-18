@@ -1,0 +1,19 @@
+# A saved macro is bound to a key in keymap.json as macro-run:NAME. A macro file written by
+# hand works like a recorded one.
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"f6": "macro-run:mark", "f7": "macro-run:none"}}]
+---
+disk-mkdir ../config/macros
+disk-write ../config/macros/mark.json [{"action": "move-line-start"}, {"text": "> "}, {"action": "move-down"}]
+expect macro.saved mark
+key f6
+key f6
+expect text <<
+> line one
+> line two
+line three
+>>
+key f7
+expect-match status ^There is no macro "none" in .*/config/macros$
+quit

@@ -132,12 +132,6 @@ static bool looks_binary(Str s) {
     return s.len && memchr(s.ptr, 0, MIN(s.len, (usize)8000)) != NULL; // no text: no pointer
 }
 
-static Str readable(Arena *arena, Str s) {
-    if (str_starts_with(s, S("\xEF\xBB\xBF"))) s = str_sub(s, 3, s.len);
-    if (!utf8_valid(s)) s = utf8_sanitize(arena, s);
-    return text_normalize_newlines(arena, s);
-}
-
 // What a side is called: its path in the project, or the title of a text.
 static Str label_of(Compare *c, const OpenDoc *od, Arena *arena) {
     return app_display_path(c->app, od, arena);
@@ -905,7 +899,8 @@ static Compare *open_docs(App *app, OpenDoc *old_doc, bool old_fixed, OpenDoc *n
 // A text taken once, shown as the file at like_path would be.
 static OpenDoc *fixed_doc(App *app, Str text, const char *title, const char *like_path) {
     ArenaMark scratch = scratch_begin(NULL);
-    OpenDoc *od = app_add_revision(app, readable(scratch.arena, text), title, like_path);
+    OpenDoc *od =
+        app_add_revision(app, app_decode_like(app, scratch.arena, text, NULL), title, like_path);
     scratch_end(scratch);
     return od;
 }
@@ -1199,7 +1194,7 @@ void act_compare(App *app, int what, int b) {
         } else {
             Str name = base_name(str_from_cstr(od->path));
             char *title = str_cstr(a, str_fmt(a, "%.*s (saved)", STR_ARG(name)));
-            compare_with_text(app, doc_decode(a, raw), title, od);
+            compare_with_text(app, app_decode_like(app, a, raw, od), title, od);
         }
         break;
     }

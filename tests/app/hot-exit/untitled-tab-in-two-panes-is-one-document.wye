@@ -1,0 +1,18 @@
+# An untitled tab shown in two panes comes back in both, as one document.
+project basic
+---
+text shared
+key cmd-\
+expect layout row(tabs:1, tabs:1)
+restart
+expect layout row(tabs:1, tabs:1)
+expect tabs *untitled
+expect text shared
+click pane 1
+expect tabs *untitled
+key cmd-down
+text  text
+click pane 2
+expect text shared text
+expect hot-exit untitled 1
+quit

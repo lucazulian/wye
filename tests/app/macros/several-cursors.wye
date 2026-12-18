@@ -1,0 +1,25 @@
+# A macro recorded with one cursor is played back at every cursor, as typing is.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+key cmd-right
+text [
+key cmd-left
+text -
+action macro-toggle-recording
+expect line 1 -line one[]
+key cmd-z
+key cmd-z
+expect line 1 line one
+action add-cursor-below
+action add-cursor-below
+expect cursors 3
+action macro-play
+expect text <<
+-line one[]
+-line two[]
+-line three[]
+>>
+expect cursors 3
+quit

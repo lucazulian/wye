@@ -4,6 +4,7 @@
 #include "ui/layout.h"
 #include "workspace/config.h"
 #include "workspace/project.h"
+#include "workspace/settings_schema.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2038,6 +2039,39 @@ TEST(settings_of_windows_are_read_and_written_back) {
     arena_free(a);
 }
 
+TEST(settings_hot_exit_is_on_by_default_and_read_and_written_back) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.hot_exit);
+    CHECK(settings_load(&s, S("{\"hot_exit\": false}"), a, &err));
+    CHECK(!s.hot_exit);
+    // What is not a boolean, and a file that does not say, leave the value.
+    CHECK(settings_load(&s, S("{\"hot_exit\": \"yes\"}"), a, &err));
+    CHECK(!s.hot_exit);
+    CHECK(settings_load(&s, S("{}"), a, &err));
+    CHECK(!s.hot_exit);
+    CHECK(settings_load(&s, S("{\"hot_exit\": true}"), a, &err));
+    CHECK(s.hot_exit);
+    for (int on = 0; on < 2; on++) {
+        Settings back;
+        settings_default(&s);
+        s.hot_exit = on;
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        back.hot_exit = !on;
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.hot_exit, s.hot_exit);
+        array_free(&out);
+    }
+    arena_free(a);
+}
+
 TEST(settings_of_autosave_and_tags_have_their_defaults) {
     Settings s;
     settings_default(&s);
@@ -2264,4 +2298,84 @@ TEST(config_theme_choices_builtin_then_files_by_name) {
         CHECK(os_remove_file(path));
     }
     CHECK(rmdir(dir) == 0);
+}
+
+// --- fallback_encoding ---------------------------------------------------------------------
+
+TEST(settings_fallback_encoding_is_a_single_byte_encoding_or_utf8) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.fallback_encoding, ENCODING_WINDOWS_1252);
+    static const struct {
+        const char *json;
+        Encoding want;
+    } cases[] = {
+        {"{\"fallback_encoding\": \"iso-8859-1\"}", ENCODING_ISO_8859_1},
+        {"{\"fallback_encoding\": \"iso-8859-2\"}", ENCODING_ISO_8859_2},
+        {"{\"fallback_encoding\": \"iso-8859-15\"}", ENCODING_ISO_8859_15},
+        {"{\"fallback_encoding\": \"windows-1250\"}", ENCODING_WINDOWS_1250},
+        {"{\"fallback_encoding\": \"windows-1251\"}", ENCODING_WINDOWS_1251},
+        {"{\"fallback_encoding\": \"windows-1252\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"mac-roman\"}", ENCODING_MAC_ROMAN},
+        {"{\"fallback_encoding\": \"utf-8\"}", ENCODING_UTF8},
+        {"{\"fallback_encoding\": \"Latin1\"}", ENCODING_ISO_8859_1},
+        // What cannot be one leaves the default.
+        {"{\"fallback_encoding\": \"utf-16le\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"utf-16be\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"klingon\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": 3}", ENCODING_WINDOWS_1252},
+        {"{}", ENCODING_WINDOWS_1252},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        settings_default(&s);
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.fallback_encoding, cases[i].want);
+    }
+    // A value that cannot be one keeps the one before it, not the default.
+    settings_default(&s);
+    s.fallback_encoding = ENCODING_MAC_ROMAN;
+    CHECK(settings_load(&s, S("{\"fallback_encoding\": \"utf-16le\"}"), a, &err));
+    CHECK_EQ(s.fallback_encoding, ENCODING_MAC_ROMAN);
+    CHECK(settings_load(&s, S("{\"fallback_encoding\": \"nothing\"}"), a, &err));
+    CHECK_EQ(s.fallback_encoding, ENCODING_MAC_ROMAN);
+    // Written back as it is read.
+    for (u32 e = 0; e < ENCODING_COUNT; e++) {
+        if (!encoding_is_single_byte((Encoding)e) && e != ENCODING_UTF8) continue;
+        Settings back;
+        settings_default(&s);
+        s.fallback_encoding = (u8)e;
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.fallback_encoding, e);
+        array_free(&out);
+    }
+    arena_free(a);
+}
+
+// Every value the Settings tab offers for the key is one the file accepts.
+TEST(settings_fallback_encoding_values_of_the_schema_are_read) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    const SettingRow *row = setting_row(SETTING_fallback_encoding);
+    u32 count = 0;
+    Str name;
+    while (setting_value_at(row, count, &name)) {
+        Settings s;
+        settings_default(&s);
+        s.fallback_encoding = ENCODING_COUNT;
+        Str json = str_fmt(a, "{\"fallback_encoding\": \"%.*s\"}", STR_ARG(name));
+        CHECK(settings_load(&s, json, a, &err));
+        CHECK(s.fallback_encoding != ENCODING_COUNT);
+        CHECK_STR(str_from_cstr(encoding_name((Encoding)s.fallback_encoding)), name);
+        count++;
+    }
+    CHECK_EQ(count, 8); // the seven single-byte encodings and UTF-8
+    arena_free(a);
 }

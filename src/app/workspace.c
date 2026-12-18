@@ -579,6 +579,14 @@ static const DefaultBinding k_default_keymap[] = {
     // Here ctrl-cmd-z would be Ctrl+Z, and alt-cmd-z reverts a change.
     {"alt-shift-cmd-z", NULL, "toggle-zen-mode"},
 #endif
+#ifdef __APPLE__
+    {"ctrl-q", NULL, "macro-toggle-recording"},
+    {"ctrl-shift-q", NULL, "macro-play"},
+#else
+    // Here ctrl-q is Ctrl+Q, which quits.
+    {"alt-cmd-q", NULL, "macro-toggle-recording"},
+    {"alt-shift-cmd-q", NULL, "macro-play"},
+#endif
     {"cmd-o", NULL, "open-file"},
     {"alt-cmd-o", NULL, "open-folder"},
     {"ctrl-r", NULL, "open-recent"},
@@ -1550,6 +1558,16 @@ static bool needs_saving(const OpenDoc *od) {
     return !od->title && doc_is_dirty(od->doc) && !(od->shared_name && !od->path);
 }
 
+bool app_needs_saving(const OpenDoc *od) {
+    return needs_saving(od);
+}
+
+// Whether leaving the project would lose the document's changes: with hot exit they are kept
+// for the next start, and nothing is asked about them.
+static bool lost_on_exit(const App *app, const OpenDoc *od) {
+    return needs_saving(od) && !hot_exit_keeps(app, od);
+}
+
 // For the mark on a tab: excerpts are unsaved when one of their files is.
 bool app_is_dirty(const OpenDoc *od) {
     bool on_host;
@@ -1561,6 +1579,7 @@ bool app_is_dirty(const OpenDoc *od) {
 
 void app_drop_doc(App *app, OpenDoc *od) {
     localhist_doc_dropped(app, od); // while the buffer and its history are there
+    hot_exit_doc_dropped(app, od);
     collab_doc_dropped(app, od);
     database_doc_dropped(app, od);
     if (app->peer.od == od) peer_stop(app);
@@ -1754,10 +1773,15 @@ OpenDoc *app_adopt_doc(App *app, Document *doc) {
     return od;
 }
 
+// A file read as the settings say bytes of no known encoding are.
+static Document *app_doc_open(App *app, const char *abs) {
+    return doc_open_as(1, abs, (Encoding)app->settings.fallback_encoding);
+}
+
 OpenDoc *app_load_light(App *app, const char *path) {
     char *abs = absolute_path(app, path);
     OpenDoc *od = app_find_doc(app, abs);
-    Document *doc = od || preview_is_image(abs) ? NULL : doc_open(1, abs);
+    Document *doc = od || preview_is_image(abs) ? NULL : app_doc_open(app, abs);
     free(abs);
     return doc ? app_adopt_doc(app, doc) : od;
 }
@@ -1782,7 +1806,7 @@ Tab *app_show_doc(App *app, OpenDoc *od) {
 OpenDoc *app_load_doc(App *app, const char *path) {
     char *abs = absolute_path(app, path);
     OpenDoc *od = app_find_doc(app, abs);
-    Document *doc = od || preview_is_image(abs) ? NULL : doc_open(1, abs);
+    Document *doc = od || preview_is_image(abs) ? NULL : app_doc_open(app, abs);
     localhist_restore_undo(app, doc);
     if (doc) return doc_add(app, doc, abs);
     free(abs);
@@ -1926,7 +1950,7 @@ Tab *app_open_path(App *app, const char *path) {
         if (info.exists && preview_is_image(abs))
             doc = doc_new(1);
         else if (!info.exists || !(doc = large_doc_new(app, abs, info, &load)))
-            doc = doc_open(1, abs);
+            doc = app_doc_open(app, abs);
         if (!doc && errno == ENOENT) {
             // A new file: start empty and create it on the first save.
             doc = doc_new(1);
@@ -1938,9 +1962,12 @@ Tab *app_open_path(App *app, const char *path) {
             free(abs);
             return NULL;
         }
-        // A file still being read has no text yet: its kept undo would not match it.
-        if (!load) localhist_restore_undo(app, doc); // before anything holds the buffer
+        // A file still being read has no text yet: neither the unsaved text kept for it (hot
+        // exit) nor its kept undo would match it. Before anything holds the buffer.
+        bool unsaved = !load && hot_exit_doc_opened(app, doc, abs);
+        if (!load && !unsaved) localhist_restore_undo(app, doc);
         od = doc_add_file(app, doc, abs, load ? info.size : buf_len(doc->buf), load);
+        if (unsaved) hot_exit_adopted(od);
         localhist_record(app, od, "Opened");
     } else {
         free(abs);
@@ -1960,14 +1987,23 @@ Tab *app_open_path(App *app, const char *path) {
     return t;
 }
 
-static Tab *new_untitled(App *app) {
+Tab *app_new_untitled(App *app, Str text) {
     app_leave_dock(app);
-    OpenDoc *od = doc_add(app, doc_new(1), NULL);
+    Document *doc = doc_new(1);
+    if (text.len) {
+        buf_free(doc->buf);
+        doc->buf = buf_new(1, text);
+    }
+    OpenDoc *od = doc_add(app, doc, NULL);
     app->untitled_count++;
     Tab *t = tab_new(app, od);
     array_push(&app->win->active_pane->tabs, t);
     app_activate(app, app->win->active_pane, (u32)app->win->active_pane->tabs.len - 1);
     return t;
+}
+
+static Tab *new_untitled(App *app) {
+    return app_new_untitled(app, S(""));
 }
 
 // Removes an empty pane from the tree: its sibling takes the parent's place.
@@ -2702,14 +2738,21 @@ static void session_write_pane(App *app, JsonWriter *w, Pane *p) {
         json_begin_array(w);
         for (usize i = 0; i < p->tabs.len; i++) {
             Tab *t = p->tabs.items[i];
-            if (!t->od->path || t->od->title) continue; // unsaved scratch files are not restored
+            // An untitled tab comes back when its text is kept (hot exit), under its number.
+            bool untitled = !t->od->path && !t->od->title && t->od->hot_exit_kept;
+            if (!untitled && (!t->od->path || t->od->title)) continue;
             json_begin_object(w);
             if (t->kind == TAB_MARKDOWN || (t->kind == TAB_IMAGE && preview_is_drawn(t->od))) {
                 json_key(w, "preview");
                 json_write_bool(w, true);
             }
-            json_key(w, "path");
-            json_write_str(w, str_from_cstr(t->od->path));
+            if (untitled) {
+                json_key(w, "untitled");
+                json_write_int(w, t->od->hot_exit_id);
+            } else {
+                json_key(w, "path");
+                json_write_str(w, str_from_cstr(t->od->path));
+            }
             json_key(w, "cursor");
             json_write_int(w, sel_head(editor_primary(t->ed)));
             json_key(w, "scroll");
@@ -2836,10 +2879,13 @@ static void session_read_pane(App *app, Pane *p, const JsonValue *v, int depth, 
         const JsonValue *tv = tabs->items[i];
         ArenaMark scratch = scratch_begin(NULL);
         char *path = str_cstr(scratch.arena, json_str(json_get(tv, "path"), S("")));
-        if (*path && os_file_info(path).exists) {
+        i64 untitled = json_int(json_get(tv, "untitled"), 0);
+        // A file that is gone still comes back when its unsaved text was kept (hot exit).
+        bool file = *path && (os_file_info(path).exists || hot_exit_has(app, path));
+        if (file || (untitled > 0 && untitled <= UINT32_MAX)) {
             app->win->active_pane = p;
             usize tabs_before = p->tabs.len;
-            Tab *t = app_open_path(app, path);
+            Tab *t = file ? app_open_path(app, path) : hot_exit_open_untitled(app, (u32)untitled);
             if (t) {
                 if (json_bool(json_get(tv, "preview"), false) && p->tabs.len > tabs_before)
                     t->kind = preview_kind(t->od);
@@ -3466,6 +3512,7 @@ bool app_save_now(App *app, OpenDoc *od) {
     od->format_request = od->format_deadline_ns = 0;
     bool trim = false, newline = false; // done by whitespace_on_save; here the line endings
     editorconfig_on_save(app, od, &trim, &newline);
+    if (app_refuse_unencodable(app, od)) return false;
     if (!doc_save(od->doc, NULL)) {
         app_set_status(app, "cannot save: %s", strerror(errno));
         return false;
@@ -3521,11 +3568,16 @@ static void save_as_answer(App *app, const PickItem *item, Str text) {
         free(abs);
         return;
     }
+    if (app_refuse_unencodable(app, tab->od)) {
+        free(abs);
+        return;
+    }
     if (!doc_save(tab->od->doc, abs)) {
         app_set_status(app, "cannot save %s: %s", abs, strerror(errno));
         free(abs);
         return;
     }
+    hot_exit_forget(app, tab->od); // while it has the name its text was kept under
     free(tab->od->path);
     tab->od->path = abs;
     tab->od->conflict = tab->od->missing = false;
@@ -3653,11 +3705,17 @@ static bool goes_with_window(App *app, const OpenDoc *od) {
 // program being debugged and an agent at work.
 static u32 window_unsaved(App *app) {
     u32 unsaved = 0;
+    // The last window closes its project, whose unsaved texts hot exit keeps for the next
+    // time the folder is opened. A window closed beside others is gone for good: what only
+    // it shows is asked about.
+    bool last = app->windows.len == 1;
+    for (usize i = 0; i < app->docs.len; i++)
+        if (app->docs.items[i]->format_deadline_ns) app_save_now(app, app->docs.items[i]);
+    if (last) hot_exit_flush(app);
     for (usize i = 0; i < app->docs.len; i++) {
         OpenDoc *od = app->docs.items[i];
         if (!goes_with_window(app, od)) continue;
-        if (od->format_deadline_ns) app_save_now(app, od);
-        unsaved += needs_saving(od);
+        unsaved += last ? lost_on_exit(app, od) : needs_saving(od);
     }
     return unsaved;
 }
@@ -3676,9 +3734,11 @@ static void close_window_answer(App *app, const PickItem *item, Str text) {
     bool saving = app->win->picker.items.len == 3;
     if (item->ref + 1 >= app->win->picker.items.len) return;
     if (saving && item->ref == 0) {
+        bool last = app->windows.len == 1;
         for (usize i = 0; i < app->docs.len; i++) {
             OpenDoc *od = app->docs.items[i];
-            if (!goes_with_window(app, od) || !needs_saving(od)) continue;
+            if (!goes_with_window(app, od)) continue;
+            if (last ? !lost_on_exit(app, od) : !needs_saving(od)) continue;
             if (!od->path || !app_save_now(app, od)) {
                 app_set_status(app, "not saved: use Save As first");
                 return;
@@ -4099,6 +4159,10 @@ void app_set_language(App *app, OpenDoc *od, const char *name) {
     app_each_editor_tab(app, tab_apply_settings);
 }
 
+static void act_choose_encoding(App *app, int save, int b) {
+    app_choose_encoding(app, save != 0);
+}
+
 static void act_choose_language(App *app, int a, int b) {
     NEED_TAB();
     if (tab->od->multi) return;
@@ -4305,7 +4369,8 @@ static void quit_answer(App *app, const PickItem *item, Str text) {
         for (usize k = 0; k < wye->apps.len; k++) {
             App *each = wye->apps.items[k];
             act_save_all(each, 1, 0);
-            for (usize i = 0; i < each->docs.len; i++) clean &= !needs_saving(each->docs.items[i]);
+            for (usize i = 0; i < each->docs.len; i++)
+                clean &= !lost_on_exit(each, each->docs.items[i]);
         }
         if (clean) wye->quit = true;
     } else if (item->ref == 1) {
@@ -4321,10 +4386,14 @@ static void act_quit(App *app, int a, int b) {
     for (usize k = 0; k < wye->apps.len; k++) {
         App *each = wye->apps.items[k];
         if (each->peer.buf) continue;
+        for (usize i = 0; i < each->docs.len; i++)
+            if (each->docs.items[i]->format_deadline_ns) app_save_now(each, each->docs.items[i]);
+        // With hot exit what is unsaved is written down now, and only what could not be is
+        // asked about.
+        hot_exit_flush(each);
         for (usize i = 0; i < each->docs.len; i++) {
             OpenDoc *od = each->docs.items[i];
-            if (od->format_deadline_ns) app_save_now(each, od);
-            if (!needs_saving(od)) continue;
+            if (!lost_on_exit(each, od)) continue;
             // The first few by name, which is what tells the windows apart.
             Str name = base_name(app_display_path(each, od, scratch.arena));
             usize have = strlen(names);
@@ -4442,6 +4511,8 @@ static const Action k_actions[] = {
     {"save", act_save, 0, 0},
     {"save-as", act_save_as, 0, 0},
     {"save-all", act_save_all, 0, 0},
+    {"reopen-with-encoding", act_choose_encoding, 0, 0},
+    {"save-with-encoding", act_choose_encoding, 1, 0},
     {"local-history", act_local_history, LOCALHIST_SHOW, 0},
     {"local-history-restore-deleted", act_local_history, LOCALHIST_DELETED, 0},
     {"local-history-put-label", act_local_history, LOCALHIST_LABEL, 0},
@@ -4458,6 +4529,10 @@ static const Action k_actions[] = {
     {"toggle-keystrokes", act_toggle_keystrokes, 0, 0},
     {"toggle-shortcut-hints", act_toggle_shortcut_hints, 0, 0},
     {"toggle-zen-mode", act_zen, 0, 0},
+    {"macro-toggle-recording", act_macro, MACRO_TOGGLE_RECORDING, 0},
+    {"macro-play", act_macro, MACRO_PLAY, 0},
+    {"macro-save", act_macro, MACRO_SAVE, 0},
+    {"macro-run", act_macro, MACRO_RUN, 0},
     {"toggle-performance", act_toggle_performance, 0, 0},
     {"toggle-telemetry", act_telemetry, TELEMETRY_TOGGLE, 0},
     {"telemetry-reports", act_telemetry, TELEMETRY_REPORTS, 0},
@@ -5098,7 +5173,7 @@ bool app_action_exists(const char *name) {
            !strncmp(name, "ext:", 4) || !strncmp(name, "install-extension:", 18) ||
            !strncmp(name, "grid-export:", 12) || !strncmp(name, "review-open:", 12) ||
            !strncmp(name, "container-select:", 17) || !strncmp(name, "open-remote-project:", 20) ||
-           !strncmp(name, "compare-files:", 14);
+           !strncmp(name, "compare-files:", 14) || !strncmp(name, "macro-run:", 10);
 }
 
 u32 app_action_count(void) {
@@ -5138,6 +5213,7 @@ bool app_run_action(App *app, const char *name) {
         scratch_end(scratch);
         return true;
     }
+    if (app_encoding_action(app, name)) return true;
     if (!strncmp(name, "open-project:", 13)) {
         app_request_project(app, name + 13);
         return true;
@@ -5192,6 +5268,10 @@ bool app_run_action(App *app, const char *name) {
         compare_files(app, old_path, bar + 1);
         scratch_end(scratch);
         return true;
+    }
+    if (!strncmp(name, "macro-run:", 10)) {
+        app->dirty = true;
+        return macro_run_named(app, name + 10);
     }
     if (!strncmp(name, "review-open:", 12)) {
         app->dirty = true;
@@ -5312,6 +5392,8 @@ static bool binding_run(App *app, const Binding *b) {
         app_set_status(app, "%s ...", app->win->chord.keys);
         return true;
     }
+    // A key of an open menu moves in it; what is chosen there is noted when it runs.
+    if (!app->win->ctx.open) macro_note_action(app, b->action);
     return app_run_action(app, b->action);
 }
 
@@ -5653,7 +5735,7 @@ static void switch_answer(App *app, const PickItem *item, Str text) {
     if (item->ref == 0) {
         act_save_all(app, 1, 0);
         for (usize i = 0; i < app->docs.len; i++)
-            if (needs_saving(app->docs.items[i])) return; // save-all said what is in the way
+            if (lost_on_exit(app, app->docs.items[i])) return; // save-all said what is in the way
     }
     app_request_project(app, app->win->asked.switch_to);
     app->switch_confirmed = true;
@@ -5687,11 +5769,10 @@ static void project_tick(App *app) {
         return;
     }
     u32 unsaved = 0;
-    for (usize i = 0; i < app->docs.len; i++) {
-        OpenDoc *od = app->docs.items[i];
-        if (od->format_deadline_ns) app_save_now(app, od);
-        unsaved += needs_saving(od);
-    }
+    for (usize i = 0; i < app->docs.len; i++)
+        if (app->docs.items[i]->format_deadline_ns) app_save_now(app, app->docs.items[i]);
+    hot_exit_flush(app);
+    for (usize i = 0; i < app->docs.len; i++) unsaved += lost_on_exit(app, app->docs.items[i]);
     if (unsaved && !confirmed) {
         static const char *const choices[] = {"Save all and open the folder",
                                               "Open the folder without saving", "Cancel"};
@@ -5715,6 +5796,7 @@ void app_path_renamed(App *app, const char *from, const char *to) {
         char *moved =
             dup_cstr(str_cstr(scratch.arena, str_fmt(scratch.arena, "%s%s", to, od->path + n)));
         scratch_end(scratch);
+        hot_exit_forget(app, od); // kept again under the new path, at the next tick
         free(od->path);
         od->path = moved;
         if (od->doc->path) { // an image's document has none
@@ -5725,6 +5807,15 @@ void app_path_renamed(App *app, const char *from, const char *to) {
     }
     app_each_editor_tab(app, tab_apply_settings);
     app->dirty = true;
+}
+
+void app_refresh_fields(App *app) {
+    if (app->win->find.open &&
+        buf_text_edit_count(app->win->find.query_buf) != app->win->find.seen_query_edits)
+        find_refresh(app, true);
+    if (app->win->picker.open &&
+        buf_text_edit_count(app->win->picker.buf) != app->win->picker.seen_edits)
+        picker_refresh(app);
 }
 
 void app_tick(App *app) {
@@ -5792,6 +5883,7 @@ void app_tick(App *app) {
     python_tick(app);
     notebook_kernel_tick(app);
     autosave_tick(app);
+    hot_exit_tick(app);
     inline_assist_tick(app);
     agent_context_tick(app);
     tags_tick(app);
@@ -5801,13 +5893,7 @@ void app_tick(App *app) {
     containers_tick(app);
     http_client_tick(app);
     images_tick(app);
-    // Typing in a field updates what it drives.
-    if (app->win->find.open &&
-        buf_text_edit_count(app->win->find.query_buf) != app->win->find.seen_query_edits)
-        find_refresh(app, true);
-    if (app->win->picker.open &&
-        buf_text_edit_count(app->win->picker.buf) != app->win->picker.seen_edits)
-        picker_refresh(app);
+    app_refresh_fields(app);
     settings_view_tick(app); // after the list: the theme it has selected is the one drawn
     if (app->win->status[0] && app->now_ns > app->win->status_until_ns) {
         app->win->status[0] = 0;
@@ -5892,6 +5978,9 @@ void app_init_workspace(App *app, const char *path) {
     bool restored = false;
     if (!is_file && !comparing && app->settings.restore_session && !app->opt.no_session)
         restored = restore_session(app);
+    // Unsaved texts the session's tabs did not bring back: after a crash, or of files that
+    // had no tab of their own.
+    hot_exit_restore(app);
     // The agent's threads come back with the session, and are listed either way.
     if (app->settings.restore_session && !app->opt.no_session) agent_restore_threads(app);
     control_init(app);
@@ -5990,6 +6079,7 @@ void app_window_free(App *app) {
 }
 
 void app_shutdown_workspace(App *app) {
+    hot_exit_closing(app); // before the session, which lists the untitled tabs it kept
     app_save_session(app);
     watch_stop(app->watcher);
     folders_free(app);

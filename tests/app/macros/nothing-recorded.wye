@@ -1,0 +1,21 @@
+# With no macro recorded there is nothing to play back or to save, and with none saved
+# nothing to run: each says so and changes nothing.
+project basic
+open a.txt
+---
+action macro-play
+expect status No macro has been recorded
+action macro-save
+expect status No macro has been recorded
+expect picker closed
+action macro-run
+expect-match status ^No macro is saved in .*/config/macros$
+expect picker closed
+# A recording with nothing done in it is no macro either.
+action macro-toggle-recording
+action macro-toggle-recording
+expect status Macro recorded: 0 steps
+action macro-play
+expect status No macro has been recorded
+expect dirty false
+quit

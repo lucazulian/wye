@@ -1,0 +1,47 @@
+# Everything a macro changes when it is played back is taken back by one undo, with the
+# cursor where it was, and redone by one redo.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+text x
+key cmd-right
+text y
+key ctrl-j
+key cmd-left
+action macro-toggle-recording
+expect macro.steps 5
+expect cursor 1:1
+expect line 1 xline oney line two
+key cmd-z
+key cmd-z
+key cmd-z
+expect text <<
+line one
+line two
+line three
+>>
+key down
+key right
+expect cursor 2:2
+action macro-play
+expect text <<
+line one
+lxine twoy line three
+>>
+expect cursor 2:1
+text z
+key cmd-z
+expect line 2 lxine twoy line three
+key cmd-z
+expect text <<
+line one
+line two
+line three
+>>
+expect cursor 2:2
+# Redo leaves the cursor where the macro's last change did, as after any step.
+key cmd-shift-z
+expect line 2 lxine twoy line three
+expect cursor 2:11
+quit

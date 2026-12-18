@@ -1,0 +1,16 @@
+# A kept text that cannot be read does not come back, and the status bar says where it was
+# put; the other tabs come back.
+project basic
+open a.txt
+---
+key cmd-n
+text loose text
+restart
+expect tabs a.txt,*untitled
+disk-write @UNSAVED@/u-1 not a kept text
+restart
+expect tabs *a.txt
+expect-match status ^the unsaved text of an untitled tab could not be read: it is kept as .*/u-1\.damaged$
+expect file @UNSAVED@/u-1.damaged not a kept text
+expect hot-exit
+quit

@@ -122,6 +122,7 @@ place.
 | `code` | `main.c`: nested blocks for folds, brackets and indentation |
 | `pdf` | `guide.pdf` (three pages: Letter, Letter turned by `/Rotate 90`, A4), `square.pdf` (one page of 400 x 400 points), `broken.pdf` (not a PDF) |
 | `attachments` | `guide.pdf` (the `pdf` fixture's) and `archive.zip` (binary bytes that start as a ZIP archive): files that go to the agent as themselves |
+| `encodings` | Files that are not plain UTF-8: `latin1.txt` (`café`, `naïve`), `long-latin1.txt` (forty lines `élément NN`), `cp1251.txt` (`Привет` in Windows 1251), `euro15.txt` (`10 €` in ISO 8859-15), `utf16le.txt` (`hé €`, with a byte order mark), `utf16be-no-mark.txt` (`hi`), `bom.txt` (UTF-8 with a mark), and `utf8.txt` (`plain café`) |
 | `lines` | `a.txt` (twenty lines `line 01`...), `sub/b.txt`, an ignored `.env`, and `.agents/linked` naming it: what the scripted model's "edit three" changes |
 
 `basic/ignored.txt` is ignored by the fixture's own `.gitignore`, and so by Git too: add it with
@@ -148,7 +149,13 @@ The first command runs once the project has been scanned and the first frame dra
 ### Commands
 
 In a test's commands, `@PROJECT@` stands for the folder of the test's own copy of its fixture,
-for the commands that take a path (`action open-project:@PROJECT@/sub`).
+for the commands that take a path (`action open-project:@PROJECT@/sub`). `@UNSAVED@` stands for
+the folder that keeps the project's unsaved texts ([Hot exit](hot-exit.md)), as a path from the
+project, which is what the `disk-` commands and the `file` query take
+(`disk-write @UNSAVED@/u-1 garbage`).
+
+A test ends at its `quit`, or with the command that makes Wye quit (`action quit` answered, the
+last window closed). When Wye quits and commands are left, the test fails: they never ran.
 
 A test has every command of a [script](command-line.md#scripts---script), and these:
 
@@ -227,6 +234,9 @@ values.
 | `scrollbars` | For each pane, in the order of `pane N`, whether its tab shows its scroll bars now (`scrollbar.show`; with `"auto"` they fade 1.3 s after the last scroll): `shown`, `hidden` or `empty`, comma separated: `hidden, shown` |
 | `scrollbars.side` | The scroll bars the side panel's list shows now: `down`, `sideways`, `down, sideways`, or `hidden` |
 | `dirty` | `true` or `false` for the active tab's document |
+| `encoding` | The encoding of the active tab's file, as `save-with-encoding:NAME` takes it: `utf-8`, `windows-1252`, `utf-16le-bom` (with a byte order mark); ` damaged` after it when bytes the encoding cannot read were replaced |
+| `tab.disk` | What the active tab's file became on disk under its unsaved changes: `unchanged`, `changed` (the yellow tab that asks at the next save) or `deleted` |
+| `hot-exit` | The texts kept on disk for the project ([Hot exit](hot-exit.md)), sorted, `, ` between: a file by its path as its tab shows it, an untitled tab as `untitled N`; empty when nothing is kept |
 | `indent` | How the active tab indents: `spaces N` or `tabs N` (N: the width of a tab), from the settings, the language and `.editorconfig` |
 | `wrap-guide` | The column of the wrap guide an `.editorconfig`'s `max_line_length` adds to the active tab, or `none` |
 | `loading` | `true` while the active tab's file is still being read in the background, else `false` |
@@ -341,9 +351,10 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `scrollbar.git` | The changes marked on the active editor's scroll bar, each as its kind (`added`, `changed`, `removed`), `staged` if it is, and where it starts on the track in percent: `changed 0%, added 55%`; empty when there are none or `scrollbar.git_diff` is off |
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
+| `file.hex PATH` | The bytes of a file of the project, in hexadecimal with a blank between them (`63 61 66 e9 0a`), for files that are not UTF-8; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
 | `git ARGS` | What git prints, trimmed, run in the repository git looks at (the project's, or that of a folder added to it) with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
-| `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
+| `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `hot_exit`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
 | `hints` | `on` while the shortcut hints are shown, else `off` |
 | `hints.shown` | The badges drawn in the last frame, one per line: the action, then its keys |
 | `theme` | Name of the theme in use: the one drawn, which while a list of themes is open is the one selected in it |
@@ -361,6 +372,9 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `lens N` | What the code lenses of line `N` say, `1 reference \| Run`; empty for none |
 | `about` | `open` or `closed`: the About panel |
 | `performance` | `open` or `closed`: the performance panel |
+| `macro.recording` | `true` or `false`: whether a macro is being recorded |
+| `macro.steps` | Number of steps of the macro last recorded, or of the one being recorded |
+| `macro.saved` | The names of the macros saved in the configuration folder, sorted, space separated |
 | `zen` | `on` or `off`: zen mode |
 | `zen.margin` | Points between the active pane's left edge and its text: 0 unless zen mode centres the text |
 | `line-numbers` | `true` or `false`: whether the gutter shows line numbers, zen mode included |
@@ -479,7 +493,7 @@ coordinates (`click X Y`) remain for tests about geometry.
 | Status | When |
 | --- | --- |
 | 0 | The test reached `quit` and every expectation held |
-| 1 | An expectation failed, a target was not there, a `disk-` command failed, or the editor never became idle. The message names the file and line, the expected and the actual value, and the state |
+| 1 | An expectation failed, a target was not there, a `disk-` command failed, Wye quit with commands left, or the editor never became idle. The message names the file and line, the expected and the actual value, and the state |
 | 2 | The test is malformed: an unknown command, query or key, a block with no `>>`, a header that does not end with `---`, `wait` in a test, no `quit`, or no `WYE_CONFIG_DIR` |
 
 A sanitizer report keeps its own status.

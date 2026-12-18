@@ -19,7 +19,7 @@ earlier one in the same file. A `.editorconfig` saved in Wye, or changed by anot
 | `indent_size` | Columns of one level of indentation; `tab` takes `tab_width` |
 | `tab_width` | Columns of a tab character; defaults to `indent_size` |
 | `end_of_line` | `lf` or `crlf`: the file is written with these line endings (`cr` is not written) |
-| `charset` | `utf-8` writes no byte order mark, `utf-8-bom` writes one; other charsets are not written (the file stays as it was read) |
+| `charset` | The encoding the file is saved in: `utf-8` (no byte order mark), `utf-8-bom`, `latin1` (ISO 8859-1), `utf-16be`, `utf-16le`. A file written as UTF-16 for the first time gets a byte order mark; one that is UTF-16 already keeps what it has. See [Encodings](encodings.md) |
 | `trim_trailing_whitespace` | `true` or `false`: the white space at the end of lines is taken away on save, or kept, whatever `remove_trailing_whitespace_on_save` says |
 | `insert_final_newline` | `true` or `false`: a line break is added at the end on save, or not, whatever `ensure_final_newline_on_save` says |
 | `max_line_length` | A wrap guide at that column, as `wrap_guides` draws them (not when `show_wrap_guides` is false); `off` for none |
@@ -32,8 +32,8 @@ Section names are globs, as the specification has them: `*` (no `/`), `**`, `?`,
 sensitive; unknown keys are passed over.
 
 The indentation shows with the `indent` query of the application tests and in what Tab does;
-the line endings, the byte order mark and the white space on save are applied by Cmd+S and by
-autosave (autosave leaves the white space alone, see [Editing](editing.md)).
+the line endings, the encoding, the byte order mark and the white space on save are applied by
+Cmd+S and by autosave (autosave leaves the white space alone, see [Editing](editing.md)).
 
 ## Settings
 
@@ -46,8 +46,11 @@ autosave (autosave leaves the white space alone, see [Editing](editing.md)).
 
 ## Limits
 
-- Only the keys above are applied. A charset other than UTF-8 is not read or written: Wye reads
-  every file as UTF-8. `end_of_line = cr` is not written.
+- Only the keys above are applied. `end_of_line = cr` is not written.
+- `charset` decides how a file is saved, not how it is read: the encoding of a file is found
+  from its bytes (see [Encodings](encodings.md)). A file saved under a `charset` that has no
+  byte for one of its characters (`latin1` and a euro sign) is not saved, and the status bar
+  says which character. Save with Encoding does not go against a `charset` rule.
 - A remote project's files and files of another Wye (collaboration) have no EditorConfig rules:
   only local files do.
 - The files are read when a file is opened, named or renamed, when one is saved in Wye and when

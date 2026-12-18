@@ -14,6 +14,8 @@ is where it comes from (`built-in`, `file`, `extension`) and whether it is a `da
 `light` one, which Wye tells from its background. The theme in use is marked `current`, and
 is the one selected when the list opens.
 
+![The list of themes over a C file, drawn in the theme selected in the list](screenshots/theme-picker.png)
+
 | Key or mouse | What it does |
 | --- | --- |
 | Up, Down (Ctrl+P, Ctrl+N), the wheel | Select another theme: the whole window, and every other window of Wye, is drawn with it at once |

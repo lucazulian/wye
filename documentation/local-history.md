@@ -61,7 +61,9 @@ writes that revision to its place, makes the folders above it if they are gone, 
 switched, Wye quit) and what it holds is what is on disk, its undo and redo are kept. When it
 is opened again and the file still has that text, undo and redo work as before. When the file
 changed on disk in the meantime, the kept undo is dropped. A file closed with its changes
-discarded keeps the undo of its last save, which still matches the disk.
+discarded keeps the undo of its last save, which still matches the disk. A file that Wye
+leaves with unsaved changes kept for the next start (see [Hot exit](hot-exit.md)) keeps the
+undo of those changes instead, and gets it back with them.
 
 ## Where it is kept
 

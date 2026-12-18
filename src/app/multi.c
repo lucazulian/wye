@@ -439,8 +439,9 @@ static void run_search(App *app) {
                 continue;
             open[n++] = (OpenText){str_from_cstr(od->path + root.len + 1), *buf_text(od->doc->buf)};
         }
-        f->running = psearch_start(app->pool, app->project, search,
-                                   field_text(f, F_FILES, scratch.arena), open, n);
+        f->running =
+            psearch_start(app->pool, app->project, search, field_text(f, F_FILES, scratch.arena),
+                          open, n, (Encoding)app->settings.fallback_encoding);
         f->started_ns = app->now_ns;
     }
     scratch_end(scratch);

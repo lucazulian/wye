@@ -1,0 +1,15 @@
+# "charset = utf-16le" in an .editorconfig writes the file as UTF-16, with the byte order
+# mark that tells readers so.
+project encodings
+open utf8.txt
+---
+disk-write .editorconfig <<
+[*.txt]
+charset = utf-16le
+>>
+key cmd-a
+text é
+key cmd-s
+expect encoding utf-16le-bom
+expect file.hex utf8.txt ff fe e9 00
+quit

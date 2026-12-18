@@ -401,7 +401,7 @@ static Document *load_in_background(ThreadPool *pool, const char *path, usize ch
                                     DocLoadState *state) {
     FileInfo info = os_file_info(path);
     Document *doc = doc_new_loading(1, path, info.size, info.mtime_ns);
-    DocLoad *load = doc_load_new(path, chunk);
+    DocLoad *load = doc_load_new(path, chunk, ENCODING_FALLBACK_DEFAULT);
     doc_load_start(load, pool);
     pool_wait_idle(pool);
     pool_run_main(pool);
@@ -456,7 +456,7 @@ TEST(document_load_background_progress_and_failure) {
     ThreadPool *pool = pool_new(1);
     char *path = temp_path(a, "bg-missing.txt");
     os_remove_file(path);
-    DocLoad *load = doc_load_new(path, 0);
+    DocLoad *load = doc_load_new(path, 0, ENCODING_FALLBACK_DEFAULT);
     u64 done = 1, total = 1;
     CHECK_EQ(doc_load_poll(load, &done, &total), DOC_LOAD_WAITING);
     CHECK_EQ(doc_load_error(load), 0);
@@ -477,7 +477,7 @@ TEST(document_load_background_progress_and_failure) {
     char *text = malloc(100000);
     for (u32 i = 0; i < 100000; i++) text[i] = i % 50 == 49 ? '\n' : (char)('a' + i % 26);
     CHECK(os_write_file(big, (Str){text, 100000}));
-    load = doc_load_new(big, 4096);
+    load = doc_load_new(big, 4096, ENCODING_FALLBACK_DEFAULT);
     doc_load_start(load, pool);
     CHECK(doc_load_poll(load, NULL, NULL) != DOC_LOAD_WAITING);
     doc_load_start(load, pool); // started once only
@@ -513,7 +513,7 @@ TEST(document_load_background_cancelled) {
     CHECK(os_write_file(path, (Str){text, len}));
     free(text);
     for (u32 i = 0; i < 20; i++) {
-        DocLoad *load = doc_load_new(path, 1024 * (i + 1));
+        DocLoad *load = doc_load_new(path, 1024 * (i + 1), ENCODING_FALLBACK_DEFAULT);
         if (i % 4 != 3) doc_load_start(load, pool);
         if (i % 2) os_sleep_ms(1);
         doc_load_free(load);
@@ -522,7 +522,7 @@ TEST(document_load_background_cancelled) {
     pool_run_main(pool);
     // A document made for the load and dropped before it ends is no different.
     Document *doc = doc_new_loading(1, path, len, 0);
-    DocLoad *load = doc_load_new(path, 0);
+    DocLoad *load = doc_load_new(path, 0, ENCODING_FALLBACK_DEFAULT);
     doc_load_start(load, pool);
     doc_free(doc);
     doc_load_free(load);
@@ -542,7 +542,7 @@ TEST(document_load_background_after_edit) {
     doc->on_disk = false; // nothing known of the disk: all of it comes from the load
     doc->disk_size = 0;
     buf_edit(doc->buf, 0, 0, S("typed"));
-    DocLoad *load = doc_load_new(path, 0);
+    DocLoad *load = doc_load_new(path, 0, ENCODING_FALLBACK_DEFAULT);
     doc_load_start(load, pool);
     pool_wait_idle(pool);
     CHECK(doc_load_finish(load, doc));

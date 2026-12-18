@@ -1,0 +1,11 @@
+# A UTF-16 file with a byte order mark opens as text and is written back as UTF-16, mark
+# included.
+project encodings
+open utf16le.txt
+---
+expect line 1 hé €
+expect encoding utf-16le-bom
+text a
+key cmd-s
+expect file.hex utf16le.txt ff fe 61 00 68 00 e9 00 20 00 ac 20 0a 00
+quit

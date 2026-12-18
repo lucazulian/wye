@@ -1,0 +1,20 @@
+# A UTF-8 file that starts with a byte order mark keeps it, and the status bar says so; a
+# plain UTF-8 file says nothing.
+project encodings
+open utf8.txt
+open bom.txt
+---
+expect tab bom.txt
+expect encoding utf-8-bom
+expect line 1 marked
+expect-visible status-item reopen-with-encoding
+text x
+key cmd-s
+expect file.hex bom.txt ef bb bf 78 6d 61 72 6b 65 64 0a
+key cmd-p
+text utf8.txt
+key enter
+expect tab utf8.txt
+expect encoding utf-8
+expect-hidden status-item reopen-with-encoding
+quit

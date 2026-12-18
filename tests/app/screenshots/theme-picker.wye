@@ -1,0 +1,30 @@
+# The picture of the list of themes in the README and in documentation/themes.md:
+# `make screenshots`. The list is open on a theme other than the one of the settings, which
+# the window is drawn in while it is selected.
+project code
+open main.c
+tags screenshot
+window 1440 900
+---
+action choose-theme
+expect picker Theme
+expect picker.selected 1
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+key down
+expect picker.selected 14
+expect theme catppuccin-mocha
+shot build/screenshots/theme-picker.bmp
+key escape
+expect theme wye-dark
+quit

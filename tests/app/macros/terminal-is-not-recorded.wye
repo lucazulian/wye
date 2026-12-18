@@ -1,0 +1,13 @@
+# What is typed into a terminal goes to its program and is not a step of the macro.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+text a
+action new-terminal
+expect tab.kind terminal
+text echo
+expect macro.steps 1
+action macro-toggle-recording
+expect status Macro recorded: 1 step
+quit

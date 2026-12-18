@@ -1,0 +1,11 @@
+# "fallback_encoding" names what reads a file that is not UTF-8 and has no mark.
+project encodings
+settings {"fallback_encoding": "iso-8859-15"}
+open euro15.txt
+---
+expect line 1 10 €
+expect encoding iso-8859-15
+text 2
+key cmd-s
+expect file.hex euro15.txt 32 31 30 20 a4 0a
+quit

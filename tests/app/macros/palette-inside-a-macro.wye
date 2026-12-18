@@ -1,0 +1,25 @@
+# A command run from the palette is part of a macro: the palette's key, the name typed in it
+# and Enter are its steps, and playing them back runs the command again.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+key cmd-shift-p
+expect picker Run a command
+text delete line
+expect picker.item 1 Delete line
+key enter
+action macro-toggle-recording
+expect macro.steps 3
+expect picker closed
+expect text <<
+line two
+line three
+>>
+action macro-play
+expect picker closed
+expect focus editor
+expect text <<
+line three
+>>
+quit

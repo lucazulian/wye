@@ -1,0 +1,10 @@
+# With "fallback_encoding": "utf-8", bytes that are not UTF-8 are replaced, and the file is
+# said to be damaged.
+project encodings
+settings {"fallback_encoding": "utf-8"}
+open euro15.txt
+---
+expect line 1 10 �
+expect encoding utf-8 damaged
+expect-visible status-item reopen-with-encoding
+quit

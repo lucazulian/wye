@@ -1,0 +1,12 @@
+# Reopening a file with unsaved changes would lose them: it is refused, and the text stays.
+project encodings
+open cp1251.txt
+---
+text mine:
+expect dirty true
+action reopen-with-encoding:windows-1251
+expect-match status ^save or undo your changes before reopening with another encoding$
+expect encoding windows-1252
+expect line 1 mine:Ïðèâåò
+expect dirty true
+quit

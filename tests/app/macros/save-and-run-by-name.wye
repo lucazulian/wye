@@ -1,0 +1,50 @@
+# The macro last recorded is saved under a name as a file of the configuration folder, and
+# run again by that name: from the list of saved macros and as the action macro-run:NAME,
+# also after another macro was recorded.
+project basic
+open a.txt
+---
+expect macro.saved
+action macro-toggle-recording
+key cmd-right
+text !
+key down
+action macro-toggle-recording
+action macro-save
+expect picker Save the macro as (a name)
+text shout
+key enter
+expect picker closed
+expect-match status ^Macro saved as .*/config/macros/shout\.json$
+expect macro.saved shout
+expect file ../config/macros/shout.json <<
+[
+  {
+    "action": "move-line-end"
+  },
+  {
+    "text": "!"
+  },
+  {
+    "action": "move-down"
+  }
+]
+>>
+# Another recording takes the place of the last one, not of the saved one.
+action macro-toggle-recording
+text ?
+action macro-toggle-recording
+key backspace
+expect line 1 line one!
+action macro-run:shout
+expect line 2 line two!
+action macro-run
+expect picker Run a macro
+expect picker.items 1
+expect picker.item 1 shout
+key enter
+expect picker closed
+expect line 3 line three!
+action macro-play
+expect line 4 ?
+quit

@@ -1,0 +1,26 @@
+# An untitled tab with text comes back after a restart, still untitled, with its text, its
+# mark and its cursor, where it was among the tabs.
+project basic
+open a.txt
+---
+key cmd-n
+text scratch notes\nsecond line
+key left
+key cmd-p
+text b.txt
+key enter
+expect tabs a.txt,untitled,*b.txt
+restart
+expect tabs a.txt,untitled,*b.txt
+expect hot-exit untitled 1
+click tab "untitled"
+expect text scratch notes\nsecond line
+expect dirty true
+expect cursor 2:11
+# And once more: the text kept is the one that came back.
+text !
+restart
+click tab "untitled"
+expect text scratch notes\nsecond lin!e
+expect hot-exit untitled 1
+quit
