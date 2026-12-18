@@ -78,21 +78,27 @@ TEST(settings_schema_has_a_row_for_every_key_settings_write_writes) {
 
 TEST(settings_schema_of_the_modules_above_has_a_row_for_every_key) {
     Arena *a = arena_new(0);
+    // The table is asked for before the call: the order arguments are worked out in is not
+    // fixed, and gcc reads `count` first.
+    const SettingRow *rows;
     u32 count;
     PredictSettings predict;
     predict_settings_parse(NULL, &predict);
     JsonValue *p[] = {written(a, "edit_predictions", write_predict, &predict)};
-    check_table(a, predict_settings_schema(&count), count, p, 1);
+    rows = predict_settings_schema(&count);
+    check_table(a, rows, count, p, 1);
     predict_settings_free(&predict);
     VoiceSettings voice;
     voice_settings_parse(NULL, &voice);
     JsonValue *v[] = {written(a, "voice", write_voice, &voice)};
-    check_table(a, voice_settings_schema(&count), count, v, 1);
+    rows = voice_settings_schema(&count);
+    check_table(a, rows, count, v, 1);
     voice_settings_free(&voice);
     AiConfig ai = {0};
     ai_config_load(&ai, NULL);
     JsonValue *c[] = {written(a, "ai", write_ai, &ai)};
-    check_table(a, ai_settings_schema(&count), count, c, 1);
+    rows = ai_settings_schema(&count);
+    check_table(a, rows, count, c, 1);
     ai_config_free(&ai);
     arena_free(a);
 }
