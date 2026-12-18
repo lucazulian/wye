@@ -1,0 +1,21 @@
+# "reopen-with-encoding:NAME" reads the file as that encoding without the list. Bytes the
+# encoding cannot read show as replaced, and the status bar says the file is damaged.
+project encodings
+open latin1.txt
+---
+action reopen-with-encoding:iso-8859-15
+expect encoding iso-8859-15
+expect line 1 café
+action reopen-with-encoding:utf-8
+expect encoding utf-8 damaged
+expect line 1 caf�
+expect-match status bytes it cannot read were replaced
+action reopen-with-encoding:latin1
+expect encoding iso-8859-1
+expect line 1 café
+action reopen-with-encoding:klingon
+expect-match status ^klingon is not an encoding to reopen with$
+action reopen-with-encoding:utf-8-bom
+expect-match status ^utf-8-bom is not an encoding to reopen with$
+expect encoding iso-8859-1
+quit

@@ -1,0 +1,19 @@
+# choose-theme:NAME writes that theme to settings.json without the list, so that a key can
+# switch themes; a name that is no theme is said and nothing is written.
+settings { "theme": "wye-dark" }
+keymap [{"bindings": {"f6": "choose-theme:wye-light"}}]
+project basic
+open a.txt
+---
+action choose-theme:gruvbox-light
+expect theme gruvbox-light
+expect picker closed
+expect file ../config/settings.json { "theme": "gruvbox-light" }
+key f6
+expect theme wye-light
+expect file ../config/settings.json { "theme": "wye-light" }
+action choose-theme:no-such-theme
+expect status there is no theme "no-such-theme"
+expect theme wye-light
+expect file ../config/settings.json { "theme": "wye-light" }
+quit

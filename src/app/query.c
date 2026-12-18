@@ -53,6 +53,7 @@ static const struct {
     {"show_sidebar", SET_BOOL, offsetof(Settings, show_sidebar)},
     {"sidebar_width", SET_F32, offsetof(Settings, sidebar_width)},
     {"restore_session", SET_BOOL, offsetof(Settings, restore_session)},
+    {"hot_exit", SET_BOOL, offsetof(Settings, hot_exit)},
     {"format_on_save", SET_BOOL, offsetof(Settings, format_on_save)},
     {"zen_mode.center_layout", SET_BOOL, offsetof(Settings, zen.center_layout)},
     {"zen_mode.max_width", SET_U32, offsetof(Settings, zen.max_width)},
@@ -377,6 +378,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
     } else if (IS("dirty")) {
         NEEDS(tab, "no tab is open");
         *out = boolean(app_is_dirty(tab->od));
+    } else if (IS("tab.disk")) {
+        // What the active tab's file became on disk under its unsaved changes.
+        NEEDS(tab, "no tab is open");
+        *out = tab->od->missing ? S("deleted") : tab->od->conflict ? S("changed") : S("unchanged");
+    } else if (IS("hot-exit")) {
+        // The texts kept on disk for the project: files by their path, untitled tabs by number.
+        *out = hot_exit_state_text(app, arena);
     } else if (IS("wrap-guide")) {
         NEEDS(tab, "no tab is open");
         *out = tab->view.ec_guide ? number(arena, tab->view.ec_guide) : S("none");
@@ -385,6 +393,13 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         u32 width = editor_indent_width(tab->ed);
         *out = editor_indent_tabs(tab->ed) ? str_fmt(arena, "tabs %u", tab->view.tab_width)
                                            : str_fmt(arena, "spaces %u", width);
+    } else if (IS("encoding")) {
+        // The encoding of the active file as the actions name it, "-bom" with a byte order
+        // mark, and "damaged" after it when bytes it cannot read were replaced.
+        NEEDS(text_tab, "the active tab holds no text");
+        char encoding[40];
+        app_encoding_name(text_tab->od, encoding, sizeof encoding);
+        *out = str_fmt(arena, "%s%s", encoding, text_tab->od->doc->lossy ? " damaged" : "");
     } else if (IS("loading")) {
         NEEDS(tab, "no tab is open");
         *out = large_query(tab->od, true, arena);
@@ -704,6 +719,17 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         NEEDS(arg.len, "give a path in the project");
         if (!os_read_file(arena, str_cstr(arena, project_path(app, arg, arena)), out))
             *out = S("(missing)");
+    } else if (IS("file.hex")) {
+        // The bytes of a file, for what is not UTF-8: "63 61 66 e9 0a".
+        NEEDS(arg.len, "give a path in the project");
+        Str raw;
+        if (!os_read_file(arena, str_cstr(arena, project_path(app, arg, arena)), &raw)) {
+            *out = S("(missing)");
+        } else {
+            *out = S("");
+            for (usize i = 0; i < raw.len; i++)
+                *out = str_fmt(arena, "%.*s%s%02x", STR_ARG(*out), i ? " " : "", (u8)raw.ptr[i]);
+        }
     } else if (IS("git")) {
         // What git says in the project's repository: "git log -1 --format=%s", "git show :a.txt".
         NEEDS(arg.len, "give git's arguments");
@@ -772,6 +798,8 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = number(arena, (u32)(window_opacity(app->win->window) * 100 + 0.5f));
     } else if (IS("theme")) {
         *out = str_dup(arena, str_from_cstr(g_theme_spec.name));
+    } else if (IS("icon-theme")) {
+        *out = str_from_cstr(app->icon_theme ? app_icon_theme_in_use(app) : ICON_THEME_BUILTIN);
     } else if (IS("theme.color")) {
         NEEDS(arg.len, "give a color name, such as background");
         u32 i = 0;
@@ -815,6 +843,12 @@ bool app_query(App *app, Str query, Arena *arena, Str *out, Str *error) {
         *out = http_client_response(app, arena);
     } else if (IS("about")) {
         *out = app->win->about_open ? S("open") : S("closed");
+    } else if (IS("macro.recording")) {
+        *out = macro_recording(app) ? S("true") : S("false");
+    } else if (IS("macro.steps")) {
+        *out = number(arena, macro_step_count(app));
+    } else if (IS("macro.saved")) {
+        *out = macro_saved_text(arena);
     } else if (IS("zen")) {
         *out = app->win->zen.on ? S("on") : S("off");
     } else if (IS("zen.margin")) {
@@ -939,9 +973,10 @@ Str app_query_dump(App *app, Arena *arena) {
         "picker",          "picker.items", "find",           "find.count",   "find.current",
         "find.error",      "find.options", "search.options", "search.rows",  "search.count",
         "excerpts.folded", "tree.rows",    "tree.problems",  "status.right", "tree.selected",
-        "tree.marked",     "tree.sizes",   "theme",          "clipboard",    "remote.cursors",
-        "conflicts",       "about",        "performance",    "telemetry",    "device",
-        "statistics",      "update",       "update.card"};
+        "tree.marked",     "tree.sizes",   "theme",          "icon-theme",   "clipboard",
+        "remote.cursors",  "conflicts",    "about",          "performance",  "telemetry",
+        "device",          "statistics",   "update",         "update.card",  "encoding",
+        "hot-exit"};
     Str out = S("");
     for (usize i = 0; i < ARRAY_LEN(k_plain); i++) dump_one(app, arena, &out, k_plain[i]);
     for (usize i = 0; app->win->picker.open && i < MIN(app->win->picker.items.len, 20); i++) {

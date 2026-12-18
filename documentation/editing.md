@@ -3,7 +3,8 @@
 Everything you do to text in Wye: cursors and selections, moving around, line commands, case
 changes, undo, the clipboard, find and replace in a file, and saving. Every command here is a
 named action, so it can be run from the command palette (Cmd+Shift+P), bound to other keys in
-`keymap.json` (see [Keymap](keymap.md)), or chosen from a menu.
+`keymap.json` (see [Keymap](keymap.md)), or chosen from a menu. What you do with them can be
+recorded and done again: see [Macros](macros.md).
 
 In the tables, "Cmd" is Command on macOS and Control on Linux. "Alt" is the Option key on a Mac.
 "Ctrl" is always Control.
@@ -140,7 +141,8 @@ Notes on the line commands:
   [Collaboration](collaboration.md)), their edits stay. As a guest with read-only access, undo is
   refused.
 - In a tab of excerpts, undo takes back the last change there in every file it touched.
-- The undo history is not kept when the file is closed or Wye quits.
+- The undo history of a file in the project is kept when it is closed or Wye quits (see
+  [Local history](local-history.md)); that of an untitled tab is not.
 
 ### Clipboard
 
@@ -208,16 +210,24 @@ To search every file of the project, see [Search](search.md).
 | `save` | Cmd+S | File > Save | Save the file. An untitled file asks for a name |
 | `save-as` | Cmd+Shift+S | File > Save As… | Save under another path, relative to the project or absolute |
 | `save-all` | Alt+Cmd+S | File > Save All | Save every changed file |
+| `reopen-with-encoding` | | File > Reopen with Encoding…; the encoding in the status bar | Read the file's bytes again as another encoding (see [Encodings](encodings.md)) |
+| `save-with-encoding` | | File > Save with Encoding… | Save the file in another encoding, which it keeps |
 | `new-file` | Cmd+N | File > New File | A new untitled tab |
 
 - A dot on a tab marks unsaved changes; with `"autosave"` files are also saved by themselves
   (see below).
 - Saving writes a temporary file next to the original and renames it over, keeping the file's
-  permissions, line endings (LF or CRLF) and byte order mark.
+  permissions, line endings (LF or CRLF), encoding and byte order mark.
+- A file that is not UTF-8 is written in the encoding it was read in. When that encoding has
+  no byte for a character of the text, the save is refused and the status bar says which
+  character and where; see [Encodings](encodings.md).
 - A file that does not exist opens empty and is created by the first save.
 - Saving `settings.json`, `keymap.json` or a theme in the configuration folder applies it at once.
-- Closing the last tab of a file with unsaved changes asks: save, discard, or cancel. Quitting
-  and switching project ask the same about all files.
+- Closing the last tab of a file with unsaved changes asks: save, discard, or cancel.
+- Quitting and opening another folder ask nothing: the unsaved changes, and the untitled
+  tabs, are kept and come back at the next start (see [Hot exit](hot-exit.md)). With
+  `"hot_exit": false`, or where no session is restored, they ask about all files instead:
+  save all, leave without saving, or cancel.
 
 **On save**, in this order:
 
@@ -228,7 +238,7 @@ To search every file of the project, see [Search](search.md).
    [Language servers](language-servers.md)).
 
 These changes are edits like any other, so undo takes them back. The `.editorconfig` files
-above a file can turn the first two on or off for it, and set its line endings (see
+above a file can turn the first two on or off for it, and set its line endings and encoding (see
 [EditorConfig](editorconfig.md)).
 
 **Autosave.** `"autosave"` saves files without being asked:
@@ -298,7 +308,6 @@ Closing and renaming HTML tags and Emmet are in [HTML tags and Emmet](html-tags-
 - Bracket pairing knows only `()`, `[]`, `{}` and `"`. Single quotes and backticks are not paired.
 - Folds are not part of undo: undoing a line move restores the text, and a fold it carried opens.
 - Case mapping is one character to one character: no "ß" to "SS", no Turkish dotted i.
-- There are no macros.
 - Autosave is checked by application tests with the test's clock (after a delay, on another tab
   chosen, on the window losing the keyboard as a test says it does); the window really losing
   the focus to another program was tried by hand only.

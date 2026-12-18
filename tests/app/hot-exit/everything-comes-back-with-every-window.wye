@@ -1,0 +1,21 @@
+# Leaving Wye with an edited file in one pane and an untitled tab in another brings both back
+# in their panes, as they were.
+project basic
+open a.txt
+---
+text edited 
+key cmd-\
+key cmd-n
+text loose text
+expect layout row(tabs:1, tabs:2)
+restart-all
+expect layout row(tabs:1, tabs:2)
+expect tabs a.txt,*untitled
+expect text loose text
+expect dirty true
+click pane 1
+expect tabs *a.txt
+expect line 1 edited line one
+expect dirty true
+expect hot-exit a.txt, untitled 1
+quit

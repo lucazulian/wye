@@ -1,0 +1,22 @@
+# While a macro is recorded the status bar says so; a click on it stops the recording. A
+# click is not a step of the macro.
+project basic
+open a.txt
+window 1400 700
+---
+expect-no-match status.right macro-toggle-recording
+action macro-toggle-recording
+expect-match status.right macro-toggle-recording
+text a
+click text 2:3
+text b
+click status-item macro-toggle-recording
+expect macro.recording false
+expect-no-match status.right macro-toggle-recording
+expect macro.steps 1
+expect text <<
+aline one
+libne two
+line three
+>>
+quit

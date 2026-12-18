@@ -129,6 +129,7 @@ see `tabs`, `file_tree`, `status_bar` and `terminal` under
 | `remove_trailing_whitespace_on_save` | `true`, `false` | `false` | Remove blanks at the end of lines when saving. In Markdown, two spaces at the end of a line stay (they are a line break) |
 | `ensure_final_newline_on_save` | `true`, `false` | `false` | End the file with a line break when saving |
 | `format_on_save` | `true`, `false` | `false` | Ask the language server to format the file when saving; see [Language servers](language-servers.md) |
+| `fallback_encoding` | `"windows-1252"`, `"iso-8859-1"`, `"iso-8859-15"`, `"iso-8859-2"`, `"windows-1250"`, `"windows-1251"`, `"mac-roman"`, `"utf-8"` | `"windows-1252"` | What reads a file that has no byte order mark and is not valid UTF-8; `"utf-8"` replaces what is not UTF-8. See [Encodings](encodings.md) |
 | `languages` | An object, see below | none | Settings for one language, which win over the general ones |
 
 A built-in language may have conventions of its own, which come before the general values:
@@ -219,6 +220,7 @@ the editors.
 | `tab_icons` | `true`, `false` | `true` | Icons in the tabs as well |
 | `tree_indent_guides` | `true`, `false` | `true` | A vertical line under each open folder of the file tree |
 | `restore_session` | `true`, `false` | `true` | Reopen the project's tabs, splits and panels, and the agent threads that were open. The session is still saved when this is `false`; `--no-session` neither restores nor saves it |
+| `hot_exit` | `true`, `false` | `true` | Quit without asking about unsaved changes: their text, and that of untitled tabs, is kept beside the session and comes back at the next start. Nothing is kept where no session is restored (`restore_session` off, `--no-session`); see [Hot exit](hot-exit.md) |
 | `windows.open_in` | `"existing"`, `"new"` | `"existing"` | Whether Open Folder and Open Recent replace the project of the window (`"existing"`) or open the folder in a new window, the project staying where it is (`"new"`); see [Projects and files](projects-and-files.md#windows-and-processes) |
 | `windows.restore` | `"all"`, `"last"`, `"none"` | `"all"` | What comes back when Wye starts with no path: every window that was open, the one that was in front, or one empty window. Read from the configuration folder's settings only |
 | `windows.quit_when_last_window_closes` | `"auto"`, `true`, `false` | `"auto"` | Whether Wye ends with its last window. `"auto"` stays in the Dock on macOS and ends elsewhere |
@@ -307,6 +309,7 @@ need; you do not have to keep the rest.
     "remove_trailing_whitespace_on_save": false, // default: false
     "ensure_final_newline_on_save": false,       // default: false
     "format_on_save": false,         // through the language server; default: false
+    "fallback_encoding": "windows-1252", // reads files that are not UTF-8; default: "windows-1252"
     "languages": {                   // per language; default: none (example values below)
         "c": { "tab_width": 8, "indent_width": 4, "use_tabs": false },
         "go": { "use_tabs": true, "format_on_save": true },
@@ -382,6 +385,7 @@ need; you do not have to keep the rest.
     "tab_icons": true,               // default: true
     "tree_indent_guides": true,      // default: true
     "restore_session": true,         // default: true
+    "hot_exit": true,                // quit without asking, unsaved changes kept; default: true
     "windows": {
         "open_in": "existing",       // "existing" or "new"; default: "existing"
         "restore": "all",            // "all", "last" or "none"; default: "all"

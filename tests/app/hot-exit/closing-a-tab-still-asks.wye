@@ -1,0 +1,18 @@
+# Closing a tab with unsaved changes asks, as it always did; discarding them removes the text
+# that was kept, and nothing comes back.
+project basic
+open a.txt
+---
+text abc
+advance 2100
+expect hot-exit a.txt
+key cmd-w
+expect picker a.txt has unsaved changes
+key down
+key enter
+expect picker closed
+expect hot-exit
+restart
+expect dirty false
+expect-no-match text abc
+quit

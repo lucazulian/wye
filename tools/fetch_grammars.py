@@ -284,6 +284,15 @@ GRAMMARS = {
         "Rukiza/tree-sitter-prolog", "c246cf2bf36590a3cb4de380205376d3c46208e8",
         ["LICENSE.md", "src/parser.c"] + HEADERS[:1],
     ),
+    # v2.1.4, at the commit of the release branch made from it: the master branch does not
+    # hold the generated parser. The scanner includes its tables as headers. Wye's queries are
+    # its own, in queries/perl/: upstream's highlights are written for Neovim's captures.
+    "tree-sitter-perl": (
+        "tree-sitter-perl/tree-sitter-perl", "4324d1a3cd07a9e234484a26bdf977061830b62c",
+        ["LICENSE", "src/parser.c", "src/scanner.c", "src/bsearch.h"]
+        + [f"src/tsp_{h}.h" for h in ("intuit_keywords", "intuit_more", "intuit_readline",
+                                      "keywords", "quote_closer", "unicode")] + HEADERS,
+    ),
     # After v0.26.15.
     "tree-sitter-scala": (
         "tree-sitter/tree-sitter-scala", "f1a92e8da826ef8125bc20bd89cecd284d467195",

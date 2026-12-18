@@ -1,0 +1,13 @@
+# An untitled tab whose kept text is gone does not come back, and the status bar says so.
+project basic
+open a.txt
+---
+key cmd-n
+text loose text
+restart
+expect tabs a.txt,*untitled
+disk-delete @UNSAVED@/u-1
+restart
+expect tabs *a.txt
+expect status the text of an untitled tab was not found: it does not come back
+quit

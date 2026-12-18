@@ -1,0 +1,6 @@
+# Closing the last window of a project with unsaved changes asks nothing.
+project basic
+open a.txt
+---
+text abc
+action close-window

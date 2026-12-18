@@ -19,7 +19,7 @@ each key with its default and the values it takes. All the keys together are als
 | [Settings](settings.md) | Where the files are, how they are read, the general settings |
 | [Settings editor](settings-editor.md) | The Settings tab: every setting with a control, search, `@modified`, reset, a language's own values |
 | [Keymap](keymap.md) | `keymap.json`, key syntax, contexts, every default key |
-| [Themes](themes.md) | Built-in themes, theme files, overrides, every color name |
+| [Themes](themes.md) | Choosing a theme from the list with a preview, built-in themes, theme files, overrides, every color name |
 | [Interface controls](interface.md) | Buttons, checkboxes, fields, badges and cards: one look and one set of spacings in every panel |
 | [Icon themes](icon-themes.md) | File icons, icon theme files, the rules and the SVG they accept |
 | [Commands and menus](commands-and-menus.md) | The command palette, the menu bar, context menus, every action |
@@ -29,15 +29,18 @@ each key with its default and the values it takes. All the keys together are als
 | Page | What it covers |
 | --- | --- |
 | [Editing](editing.md) | Cursors and selections, editing commands, undo, find and replace in a file, saving, autosave |
+| [Macros](macros.md) | Keys, menus and typed text recorded and played back, macros saved by name, run from a list or a key, the file they are kept in |
 | [Display](display.md) | Soft wrap, folds, inlay hints, panes and tabs, recent tabs (Ctrl+Tab), windows and what they share, docks, the status bar |
 | [Zen mode](zen-mode.md) | The text alone, in a column in the middle: what it hides, the status bar button, settings |
 | [Screen recording](recording.md) | The window or a tab recorded as a video with the microphone: status bar controls, pauses, encoders, settings |
 | [Keystrokes overlay](keystrokes.md) | The keys you press shown in bubbles over the window, for screencasts: modes, grouping, settings |
 | [Projects and files](projects-and-files.md) | Folders, the file tree, finding files, opening in a new window, the one Wye a second `wye` reaches, sessions, trusting a folder |
+| [Hot exit](hot-exit.md) | Quitting without a question: unsaved changes and untitled tabs kept on disk and back at the next start, also after a crash |
 | [Local history](local-history.md) | Revisions of every file apart from git, labels, deleted files brought back, undo kept across restarts |
 | [Search](search.md) | Search and replace across the project, excerpts, symbols, the outline |
 | [Previews](previews.md) | Markdown preview, images, SVG and PDF |
 | [Circuit boards](circuit-boards.md) | Gerber, drill and KiCad files drawn as the board: one layer or the whole board, both sides |
+| [Encodings](encodings.md) | Files that are not UTF-8 (Latin-1, Windows 1252, UTF-16 and others) read and written as they are; Reopen with Encoding, Save with Encoding, the fallback |
 | [EditorConfig](editorconfig.md) | The `.editorconfig` files of a project: indentation, line endings, white space on save, a wrap guide |
 | [HTML tags and Emmet](html-tags-and-emmet.md) | Closing tags as they are typed, renaming both tags of an element, Emmet abbreviations |
 | [Languages](languages.md) | Built-in languages, per-language settings, grammars of your own |

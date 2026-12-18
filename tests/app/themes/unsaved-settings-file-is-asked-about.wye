@@ -1,0 +1,29 @@
+# A theme chosen while settings.json is open with unsaved changes is asked about first, the
+# theme of the settings drawn meanwhile; Cancel writes nothing, the other answer saves the file
+# with the change.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action open-settings
+key cmd-down
+text // mine
+expect dirty true
+action choose-theme
+text gruvbox-light
+key enter
+expect picker settings.json has unsaved changes
+expect theme nord-dark
+key down
+key enter
+expect theme nord-dark
+expect file ../config/settings.json { "theme": "nord-dark" }
+action choose-theme
+text gruvbox-light
+key enter
+key enter
+expect theme gruvbox-light
+expect dirty false
+expect-match file ../config/settings.json "theme": "gruvbox-light"
+expect-match file ../config/settings.json // mine
+quit

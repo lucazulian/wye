@@ -141,7 +141,7 @@ where something changed.
 The fuzz targets are `utf8`, `rope`, `ops`, `converge`, `editor`, `regex`, `json`, `diff`, `term`,
 `syntax`, `lsp`, `snippets`, `preview`, `multi`, `dap`, `net`, `http`, `wasm`, `pg`, `sql`, `git`,
 `telemetry`, `docker`, `voice`, `icons`, `thread`, `history`, `control`, `http_file`, `testresults`,
-`spell` and `instance`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
+`spell`, `instance` and `encoding`. Each is a program `build/sanopt/fuzz_NAME`. Run one with
 `build/sanopt/fuzz_json --seconds 60`; a failure prints the line that reproduces it
 (`--seed N --iters 1`).
 
@@ -159,6 +159,7 @@ machine. Each prints `NAME: ok` at the end when it passes.
 | `make smoke-lsp` | Language server features, against a scripted server |
 | `make smoke-menus` | The menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | The image viewer, the Markdown preview and the SVG preview |
+| `make smoke-hot-exit` | Wye killed with unsaved changes in a file and in an untitled tab: both back at the next start, again after a quit that asks nothing, and gone once the file is saved and the tab closed |
 | `make smoke-windows` | Two windows on one project: a shared edit and one language server for both, a tab moved to a window of its own, `wye PATH` from a second command opening in the running Wye, every window back after a restart |
 | `make smoke-keycast` | The keystrokes overlay: keys shown, toggled, faded, and its settings |
 | `make smoke-tests` | Go tests run from the gutter's ▶: a failure and its excerpt, the failures run again, the results list. Needs `go`; without it, it says so and passes |

@@ -1,0 +1,14 @@
+# The status bar names an encoding that is not plain UTF-8; a click on it lists the
+# encodings to reopen the file with.
+project encodings
+open latin1.txt
+---
+expect-visible status-item reopen-with-encoding
+click status-item reopen-with-encoding
+expect picker Reopen with encoding
+expect picker.items 10
+key escape
+action save-with-encoding
+expect picker Save with encoding
+expect picker.items 13
+quit

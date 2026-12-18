@@ -246,6 +246,9 @@ typedef struct BaseJob {
     GitJob *j;
     Str head, index;
     bool in_head, crlf, bom, odd;
+    // How the document reads its file, so that what git has is read the same way.
+    Encoding encoding, fallback;
+    bool encoding_chosen;
 } BaseJob;
 
 static void base_done(App *app, BaseJob *b) {
@@ -294,6 +297,11 @@ static Str readable(Arena *arena, Str s) {
     return text_normalize_newlines(arena, s);
 }
 
+static Str base_text(const BaseJob *b, Str raw) {
+    if (b->encoding_chosen) return doc_decode_as(b->j->arena, raw, b->encoding);
+    return doc_decode(b->j->arena, raw, b->fallback);
+}
+
 static void base_work(void *arg) {
     BaseJob *b = arg;
     Arena *a = b->j->arena;
@@ -305,8 +313,8 @@ static void base_work(void *arg) {
     b->bom = str_starts_with(i.out, S("\xEF\xBB\xBF"));
     b->crlf = text_detect_line_ending(i.out) == LINE_ENDING_CRLF;
     b->odd = !utf8_valid(i.out);
-    b->head = h.code == 0 ? readable(a, h.out) : S("");
-    b->index = i.code == 0 ? readable(a, i.out) : S("");
+    b->head = h.code == 0 ? base_text(b, h.out) : S("");
+    b->index = i.code == 0 ? base_text(b, i.out) : S("");
     pool_post_main(b->j->app->pool, base_posted, b);
 }
 
@@ -329,6 +337,9 @@ static void load_base(App *app, OpenDoc *od) {
     b->j = job_new(app);
     b->j->path = strdup(od->path);
     b->j->rel = str_dup(b->j->arena, rel);
+    b->encoding = od->doc->encoding;
+    b->encoding_chosen = od->doc->encoding_chosen;
+    b->fallback = od->doc->fallback;
     pool_submit_named(app->pool, "Git", base_work, b);
 }
 
@@ -583,7 +594,7 @@ static void stage_hunk(App *app, bool stage) {
         app_set_status(app, "no change here");
         return;
     }
-    if (od->doc->lossy || od->git->index_odd) {
+    if (od->doc->lossy || od->doc->encoding != ENCODING_UTF8 || od->git->index_odd) {
         app_set_status(app, "this file is not UTF-8: stage it whole, from the panel");
         return;
     }
@@ -608,7 +619,7 @@ static void stage_lines(App *app) {
         app_set_status(app, "no change here");
         return;
     }
-    if (od->doc->lossy || od->git->index_odd) {
+    if (od->doc->lossy || od->doc->encoding != ENCODING_UTF8 || od->git->index_odd) {
         app_set_status(app, "this file is not UTF-8: stage it whole, from the panel");
         return;
     }

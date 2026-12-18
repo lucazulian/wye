@@ -1,0 +1,32 @@
+# Icon Theme… lists Wye's own icons and the icon themes of the configuration folder; the one
+# selected is used at once, Escape goes back, Enter writes it to settings.json.
+project basic
+open a.txt
+---
+disk-mkdir ../config/icon_themes
+disk-write ../config/icon_themes/mine.json { "file_stems": { "Procfile": "process" } }
+menu View > Icon Theme…
+expect picker Icon theme
+expect picker.items 2
+expect picker.item 1 wye
+expect picker.detail 1 built-in, current
+expect picker.item 2 mine
+expect picker.detail 2 file
+expect picker.selected 1
+expect icon-theme wye
+key down
+expect icon-theme mine
+key escape
+expect icon-theme wye
+expect file ../config/settings.json (missing)
+action choose-icon-theme
+key down
+key enter
+expect icon-theme mine
+expect-match file ../config/settings.json "icon_theme": "mine"
+action choose-icon-theme:wye
+expect icon-theme wye
+expect-match file ../config/settings.json "icon_theme": "wye"
+action choose-icon-theme:nothing
+expect status there is no icon theme "nothing"
+quit

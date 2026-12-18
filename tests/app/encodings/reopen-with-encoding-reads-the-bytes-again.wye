@@ -1,0 +1,23 @@
+# Reopen with Encoding reads the file's bytes as the encoding chosen from the list: Cyrillic
+# text that Windows 1252 shows as accented letters becomes readable, and is saved as it came.
+project encodings
+open cp1251.txt
+---
+expect line 1 Ïðèâåò
+expect encoding windows-1252
+menu File > Reopen with Encoding…
+expect picker Reopen with encoding
+expect picker.selected 9
+expect picker.item 9 Western (Windows 1252)
+text cyrillic
+expect picker.item 1 Cyrillic (Windows 1251)
+key enter
+expect line 1 Привет
+expect encoding windows-1251
+expect dirty false
+expect-match status ^reopened as Cyrillic \(Windows 1251\)$
+key cmd-right
+text !
+key cmd-s
+expect file.hex cp1251.txt cf f0 e8 e2 e5 f2 21 0a
+quit

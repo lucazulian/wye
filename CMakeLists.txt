@@ -92,7 +92,7 @@ target_link_libraries(wye_telemetry PUBLIC wye_os)
 
 add_library(wye_text STATIC
   src/text/tree.c src/text/rope.c src/text/buffer.c src/text/op_codec.c
-  src/text/document.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
+  src/text/document.c src/text/encoding.c src/text/undo_file.c src/text/diff.c src/text/merge3.c src/text/patch.c src/text/markdown.c
   src/text/markdown_cells.c src/text/md_math.c src/text/mermaid.c
   src/text/search.c src/text/multibuffer.c src/text/notebook.c)
 target_link_libraries(wye_text PUBLIC wye_telemetry)
@@ -177,6 +177,7 @@ add_library(wye_grammars STATIC
   third_party/tree-sitter-c-sharp/src/parser.c third_party/tree-sitter-c-sharp/src/scanner.c
   third_party/tree-sitter-swift/src/parser.c third_party/tree-sitter-swift/src/scanner.c
   third_party/tree-sitter-prolog/src/parser.c
+  third_party/tree-sitter-perl/src/parser.c third_party/tree-sitter-perl/src/scanner.c
   third_party/tree-sitter-scala/src/parser.c third_party/tree-sitter-scala/src/scanner.c
   third_party/tree-sitter-graphql/src/parser.c
   third_party/tree-sitter-openscad/src/parser.c
@@ -188,7 +189,8 @@ add_library(wye_grammars STATIC
 target_compile_options(wye_grammars PRIVATE -w)
 # Scanners that expect their own headers on the path: TypeScript's two, Gleam's, HTML's,
 # OCaml's two, Racket's, Nix's, XML's, DTD's, PHP's and F#'s two (the last four through a shared
-# common/scanner.h, which looks for them too), and Git commit messages'.
+# common/scanner.h, which looks for them too), Git commit messages' and Perl's, whose tables are
+# headers.
 foreach(part typescript tsx)
   set_source_files_properties(third_party/tree-sitter-typescript/${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES
@@ -200,7 +202,8 @@ set_source_files_properties(third_party/tree-sitter-gleam/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-gleam/src)
 set_source_files_properties(third_party/tree-sitter-latex/src/scanner.c
   PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-latex/src)
-foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp fsharp/fsharp_signature gitcommit)
+foreach(part racket nix xml/xml xml/dtd php/php fsharp/fsharp fsharp/fsharp_signature gitcommit
+    perl)
   set_source_files_properties(third_party/tree-sitter-${part}/src/scanner.c
     PROPERTIES INCLUDE_DIRECTORIES ${CMAKE_SOURCE_DIR}/third_party/tree-sitter-${part}/src)
 endforeach()
@@ -473,6 +476,10 @@ embed_text(${CMAKE_BINARY_DIR}/embedded_queries.c
   k_query_prolog_folds ${Q}/prolog/folds.scm
   k_query_prolog_indents ${Q}/prolog/indents.scm
   k_query_prolog_outline ${Q}/prolog/outline.scm
+  k_query_perl_highlights ${Q}/perl/highlights.scm
+  k_query_perl_folds ${Q}/perl/folds.scm
+  k_query_perl_indents ${Q}/perl/indents.scm
+  k_query_perl_outline ${Q}/perl/outline.scm
   k_query_scala_highlights ${TP}/tree-sitter-scala/queries/highlights.scm
   k_query_scala_folds ${Q}/scala/folds.scm
   k_query_scala_indents ${Q}/scala/indents.scm
@@ -584,8 +591,10 @@ add_library(wye_workspace STATIC src/workspace/ignore.c src/workspace/project.c
   src/workspace/test_results.c
   src/workspace/worktree.c
   src/workspace/windows.c
+  src/workspace/hot_exit.c
   src/workspace/local_history.c
   src/workspace/editorconfig.c
+  src/workspace/macro.c
   src/workspace/python_env.c src/workspace/python_packages.c src/workspace/python_data.c
   src/ui/layout.c)
 target_link_libraries(wye_workspace PUBLIC wye_text)
@@ -775,11 +784,13 @@ add_executable(wye_tests
   tests/test_main.c tests/test_base.c tests/test_utf8.c tests/test_pool.c
   tests/test_tree.c tests/test_rope.c tests/test_buffer.c tests/test_document.c
   tests/test_local_history.c
+  tests/test_hot_exit.c
   tests/test_display.c tests/test_editor.c tests/test_emmet.c tests/test_html_tags.c
   tests/test_regex.c tests/test_fuzzy.c tests/test_json.c tests/test_jsonc_edit.c tests/test_settings_schema.c tests/test_diff.c
   tests/test_ignore.c tests/test_term.c tests/test_workspace.c tests/test_windows.c tests/test_language.c tests/test_cells.c tests/test_notebook.c tests/test_jupyter.c
   tests/test_test_results.c
-  tests/test_editorconfig.c tests/test_inline_assist.c
+  tests/test_editorconfig.c tests/test_encoding.c tests/test_inline_assist.c
+  tests/test_macro.c
   tests/test_lsp.c tests/test_collab.c tests/test_preview.c tests/test_multi.c tests/test_terminal.c tests/test_git.c tests/test_conflict.c tests/test_merge3.c tests/test_rebase.c tests/test_spell.c tests/test_snippets.c
   tests/test_review.c
   tests/test_dap.c
@@ -846,7 +857,7 @@ endif()
 
 foreach(target utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi
         dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats
-        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update)
+        editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro)
   add_executable(fuzz_${target} fuzz/fuzz_${target}.c)
   target_include_directories(fuzz_${target} PRIVATE fuzz)
   target_link_libraries(fuzz_${target} PRIVATE wye_editor wye_term wye_later)
@@ -965,7 +976,7 @@ if(WYE_BUILD_APP)
   add_executable(wye src/app/main.c src/app/ui.c src/app/widgets.c src/app/editor_view.c src/app/workspace.c
                  src/app/panels.c src/app/assist.c src/app/lsp_more.c src/app/spell.c src/app/menus.c src/app/files.c src/app/large_files.c
                  src/app/local_history.c
-                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/multi.c
+                 src/app/about.c src/app/defaults.c src/app/preview.c src/app/markdown_view.c src/app/pdf_view.c src/app/pcb_view.c src/app/keycast.c src/app/zen.c src/app/autosave.c src/app/encoding.c src/app/hot_exit.c src/app/macros.c src/app/tab_switcher.c src/app/assistant.c src/app/agent_context.c src/app/tags.c src/app/multi.c
                  src/app/terminal.c src/app/tests.c src/app/python.c src/app/notebook.c src/app/notebook_kernel.c src/app/data_view.c src/app/git.c src/app/conflicts.c src/app/merge.c src/app/hosting.c src/app/review.c src/app/review_agent.c src/app/compare.c src/app/hints.c src/app/status_bar.c src/app/telemetry.c
                  src/app/debug.c src/app/device.c
                  src/app/collab.c

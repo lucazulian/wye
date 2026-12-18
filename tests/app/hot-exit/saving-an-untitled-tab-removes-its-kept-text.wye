@@ -1,0 +1,16 @@
+# An untitled tab saved under a name is a file like any other: its kept text goes.
+project basic
+---
+key cmd-n
+text fresh text
+advance 2100
+expect hot-exit untitled 1
+key cmd-s
+text made.txt
+key enter
+expect file made.txt fresh text
+expect hot-exit
+restart
+expect tabs *made.txt
+expect dirty false
+quit

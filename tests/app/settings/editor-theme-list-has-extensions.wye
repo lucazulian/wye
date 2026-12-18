@@ -1,0 +1,17 @@
+# The Settings tab's list of themes is the one of Theme…: it has the themes of extensions too,
+# with where each comes from, and shows the one selected.
+project registry
+---
+action install-extension:old/example
+action open-settings-editor
+text theme
+click setting theme
+expect picker theme
+expect picker.items 27
+expect picker.item 27 example-dusk
+expect-match picker.detail 27 ^extension, (dark|light)$
+text example-dusk
+expect-not theme wye-dark
+key enter
+expect-match settings-editor theme = example-dusk \(modified\)
+quit

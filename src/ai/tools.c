@@ -505,8 +505,10 @@ static void start_search(ToolRun *run, const JsonValue *input) {
     ArenaMark scratch = scratch_begin(NULL);
     OpenText *open = NULL;
     u32 n = env->open_texts ? env->open_texts(env->user, scratch.arena, &open) : 0;
+    // Files on disk that are not UTF-8 are left out, as read_file refuses them: the model
+    // only sees such a file through a tab, where it is text already.
     run->search = psearch_start(env->pool, env->project, search,
-                                json_str(json_get(input, "files"), S("")), open, n);
+                                json_str(json_get(input, "files"), S("")), open, n, ENCODING_UTF8);
     scratch_end(scratch);
 }
 

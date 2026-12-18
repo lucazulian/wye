@@ -96,8 +96,8 @@ TEST(project_search_finds_in_order) {
     ThreadPool *pool = pool_new(4);
     ProjectSnapshot *snap = project_scan(root);
     OpenText open = {S("sub/f01.txt"), rope_from_str(S("unsaved needle"))};
-    ProjectSearch *ps =
-        psearch_start(pool, snap, search_new(S("needle"), 0, NULL), S("*.txt !f03.txt"), &open, 1);
+    ProjectSearch *ps = psearch_start(pool, snap, search_new(S("needle"), 0, NULL),
+                                      S("*.txt !f03.txt"), &open, 1, ENCODING_FALLBACK_DEFAULT);
     u32 files = 0, hits = 0;
     Str last = S("");
     while (!psearch_done(ps)) {
@@ -121,7 +121,8 @@ TEST(project_search_finds_in_order) {
     CHECK_EQ(hits, 58 * 2 + 1);
     psearch_free(ps);
     // Given up right away.
-    psearch_free(psearch_start(pool, snap, search_new(S("line"), 0, NULL), S(""), NULL, 0));
+    psearch_free(psearch_start(pool, snap, search_new(S("line"), 0, NULL), S(""), NULL, 0,
+                               ENCODING_FALLBACK_DEFAULT));
     pool_free(pool);
     rope_free(&open.text);
     project_snapshot_free(snap);

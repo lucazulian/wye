@@ -1,0 +1,11 @@
+# UTF-16 without a byte order mark is recognised, and saved again without one.
+project encodings
+open utf16be-no-mark.txt
+---
+expect line 1 hi
+expect encoding utf-16be
+key cmd-right
+text !
+key cmd-s
+expect file.hex utf16be-no-mark.txt 00 68 00 69 00 21 00 0a
+quit

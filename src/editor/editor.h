@@ -159,6 +159,10 @@ void editor_toggle_block_comment(Editor *ed, Str open, Str close);
 void editor_delete(Editor *ed, Motion motion);
 void editor_undo(Editor *ed);
 void editor_redo(Editor *ed);
+// The edits made from begin to end are one undo step, as a macro played back is. An undo
+// or a redo in between closes the step so far, and the edits after it make another.
+void editor_group_begin(Editor *ed);
+void editor_group_end(Editor *ed);
 
 // Applies replacements prepared elsewhere (sorted, not overlapping) as one
 // undo step. Selections stay on the text they were on.

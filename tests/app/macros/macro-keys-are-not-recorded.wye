@@ -1,0 +1,21 @@
+# Ctrl+Q starts and stops a recording and Ctrl+Shift+Q plays the macro back (the default keys
+# on macOS). They are not steps of the macro, and playing back is refused while recording.
+project basic
+open a.txt
+---
+key ctrl-q
+expect macro.recording true
+text a
+key ctrl-shift-q
+expect status Stop recording before playing the macro back
+action macro-save
+expect status Stop recording before saving the macro
+expect picker closed
+text b
+key ctrl-q
+expect macro.recording false
+expect macro.steps 1
+expect line 1 abline one
+key ctrl-shift-q
+expect line 1 ababline one
+quit

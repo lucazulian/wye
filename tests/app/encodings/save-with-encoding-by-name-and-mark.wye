@@ -1,0 +1,26 @@
+# "save-with-encoding:NAME" writes the file in that encoding; "-bom" after the name adds
+# the byte order mark, for the encodings that have one.
+project encodings
+open utf8.txt
+---
+key cmd-a
+text é
+action save-with-encoding:utf-16be-bom
+expect encoding utf-16be-bom
+expect file.hex utf8.txt fe ff 00 e9
+action save-with-encoding:utf-16le
+expect encoding utf-16le
+expect file.hex utf8.txt e9 00
+action save-with-encoding:utf-8-bom
+expect encoding utf-8-bom
+expect file.hex utf8.txt ef bb bf c3 a9
+action save-with-encoding:mac-roman
+expect encoding mac-roman
+expect file.hex utf8.txt 8e
+action save-with-encoding:utf-8
+expect encoding utf-8
+expect file.hex utf8.txt c3 a9
+action save-with-encoding:windows-1252-bom
+expect-match status ^windows-1252-bom is not an encoding to save with$
+expect encoding utf-8
+quit

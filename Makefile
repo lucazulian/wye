@@ -39,6 +39,7 @@
 #   make smoke-containers  the Containers tab against a scripted Docker: graph, stop, logs, remove
 #   make smoke-notebook  a notebook run in a scripted kernel: cells, input, interrupt, restart, the file saved
 #   make smoke-windows  several windows in one process: a shared edit, a tab moved, `wye PATH` handed over
+#   make smoke-hot-exit  unsaved changes and an untitled tab back after Wye is killed, and after a quit
 #   make lsp        check the language server client against a real clangd, on Wye's sources
 #   make dap        check the debugger against a real lldb-dap, on a crash and on Wye's tests
 #   make pg         check data sources against a real PostgreSQL started for the run
@@ -67,7 +68,7 @@ BASE ?= main
 WERROR ?= OFF
 CMAKE_FLAGS := -DWYE_WERROR=$(WERROR)
 
-.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
+.PHONY: all debug tsan sanopt release test fuzz converge properties mutate app-test screenshots smoke smoke-lsp smoke-share smoke-menus smoke-preview smoke-keycast smoke-search smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-debug smoke-gdb smoke-device smoke-collab smoke-remote collab-soak smoke-agent smoke-control smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-notebook smoke-windows smoke-hot-exit pg docker jupyter lsp dap predict servers app run format format-check werror check ci-linux ci-linux-image ci-linux-shell coverage clean
 
 all: debug
 
@@ -96,7 +97,7 @@ test: debug tsan
 
 fuzz: sanopt
 	@for t in utf8 rope ops converge editor regex json diff term syntax lsp snippets preview multi \
-			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update; do \
+			dap net http wasm pg sql git telemetry docker voice icons thread history control http_file testresults spell merge3 hosting proposal plan pcb uf2 gdbmi svd code_stats editorconfig emmet html_tags inline_assist html_text rule python_env pip_list notebook zmtp jupyter_msg python_data instance jsonc_edit update encoding hot_exit macro; do \
 		echo "== fuzz_$$t ($(FUZZ_SECONDS)s)"; \
 		build/sanopt/fuzz_$$t --seconds $(FUZZ_SECONDS) || exit 1; \
 	done
@@ -143,10 +144,10 @@ screenshots: debug
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/review-$$name.png > /dev/null || exit 1; \
 	done
-	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook python data-table settings-editor update; do \
+	@for name in agent-threads agent-threads-overview agent-follow markdown-preview notebook python data-table settings-editor update theme-picker; do \
 		sips -s format png build/screenshots/$$name.bmp \
 			--out documentation/screenshots/$$name.png > /dev/null || exit 1; \
-	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png, python.png, data-table.png, settings-editor.png, update.png"
+	done; echo "screenshots: documentation/screenshots/review-*.png, agent-threads*.png, agent-follow.png, markdown-preview.png, notebook.png, python.png, data-table.png, settings-editor.png, update.png, theme-picker.png"
 	@rm -rf $(README_SHOTS) && mkdir -p $(README_SHOTS)/project/queries $(README_SHOTS)/project/tests
 	@cp -R documentation extensions icons src AGENTS.md CMakeLists.txt Makefile README.md $(README_SHOTS)/project/
 	@cp -R queries/c $(README_SHOTS)/project/queries/ && cp tests/*.c tests/*.h $(README_SHOTS)/project/tests/
@@ -845,6 +846,12 @@ smoke-windows: debug
 	@tests/app/windows.sh $(CURDIR)/build/debug/wye $(CURDIR)/build/debug/fake_lsp \
 		$(CURDIR)/build/smoke-windows/$(shell date +%s) tests/app/windows.script
 
+# Hot exit with real processes: Wye killed with unsaved changes in a file and in an untitled
+# tab, started again with both, left with Quit and started again, then with the file saved and
+# the tab closed. tests/app/hot_exit.sh starts them.
+smoke-hot-exit: debug
+	@tests/app/hot_exit.sh $(CURDIR)/build/debug/wye $(CURDIR)/build/smoke-hot-exit/$(shell date +%s)
+
 # The notebook's kernel client against a real ipykernel: the hand-written ZMTP and Jupyter
 # messages talking to libzmq and IPython. JUPYTER_PYTHON names an interpreter that has
 # ipykernel; without it a virtual environment is made in build/jupyter (needs the network).
@@ -924,7 +931,7 @@ werror:
 SMOKE_TARGETS := smoke smoke-lsp smoke-menus smoke-preview smoke-keycast smoke-search \
 	smoke-terminal smoke-tests smoke-git smoke-review smoke-compare smoke-share smoke-debug smoke-gdb smoke-device smoke-collab smoke-agent smoke-control \
 	smoke-predict smoke-voice smoke-record smoke-ext smoke-db smoke-containers smoke-remote smoke-notebook \
-	smoke-windows
+	smoke-windows smoke-hot-exit
 
 # What a change must pass before it is done (AGENTS.md), one after the other, stopping at the
 # first failure. The long runs (fuzz, converge, properties, mutate) and the checks against

@@ -1,0 +1,16 @@
+# A file that is saved has nothing kept any more, and comes back as it is on disk.
+project basic
+open a.txt
+---
+text abc
+advance 2100
+expect hot-exit a.txt
+key cmd-s
+expect dirty false
+expect hot-exit
+restart
+expect tabs *a.txt
+expect dirty false
+expect line 1 abcline one
+expect hot-exit
+quit

@@ -27,9 +27,10 @@ typedef struct FileHits {
 
 // `files` limits the search: globs separated by commas or spaces, as in
 // .gitignore; with a ! in front, files to leave out. Takes over `search`.
-// Binary files, files that are not UTF-8 and very large ones are skipped.
+// Files are read as documents are, with `fallback` for bytes of no known encoding (see
+// doc_open_as). Binary files and very large ones are skipped.
 ProjectSearch *psearch_start(ThreadPool *pool, const ProjectSnapshot *project, Search *search,
-                             Str files, const OpenText *open, u32 open_count);
+                             Str files, const OpenText *open, u32 open_count, Encoding fallback);
 // The next file with matches. False when there is none yet, or no more.
 bool psearch_next(ProjectSearch *ps, FileHits *out);
 bool psearch_done(const ProjectSearch *ps);

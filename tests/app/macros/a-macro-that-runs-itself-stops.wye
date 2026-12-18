@@ -1,0 +1,23 @@
+# A saved macro may run another one. One that runs itself is stopped eight macros deep, with
+# what it did until then done.
+project basic
+open a.txt
+---
+disk-mkdir ../config/macros
+disk-write ../config/macros/outer.json [{"text": "("}, {"action": "macro-run:inner"}, {"text": "]"}]
+disk-write ../config/macros/inner.json [{"text": "-"}]
+disk-write ../config/macros/loop.json [{"text": "+"}, {"action": "macro-run:loop"}, {"text": "never"}]
+action macro-run:outer
+expect line 1 (-]line one
+key cmd-z
+expect line 1 line one
+action macro-run:loop
+expect status Macros run one another more than 8 deep: stopped
+expect line 1 ++++++++line one
+# A macro that is played cannot start a recording, which would take its own place.
+disk-write ../config/macros/rec.json [{"action": "macro-toggle-recording"}, {"text": "r"}]
+action macro-run:rec
+expect macro.recording false
+expect status A macro cannot record while one plays
+expect line 1 ++++++++rline one
+quit

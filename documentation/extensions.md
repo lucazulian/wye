@@ -134,8 +134,9 @@ registry has a newer one.
   `"languages": { "quill": { "tab_width": 2 } }`, and its server with
   `"lsp": { "quill": { ... } }` (see [languages.md](languages.md) and
   [language-servers.md](language-servers.md)).
-- **Themes**: choose one by name, `"theme": "example-dusk"` in `settings.json` (see
-  [themes.md](themes.md)).
+- **Themes**: they are in the list of View > Theme…, marked `extension`, and an icon theme in
+  that of View > Icon Theme…; or choose one by name, `"theme": "example-dusk"` in
+  `settings.json` (see [themes.md](themes.md)).
 - **Commands**: in the command palette as "Extension name: Title", in the menu the extension
   asked for, and on its key if it set one. Each command is the action
   `ext:<extension id>.<command id>`, so it can be bound in `keymap.json`:

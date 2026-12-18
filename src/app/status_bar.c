@@ -281,6 +281,10 @@ void status_bar_draw(App *app) {
     if (!record_active(app)) right = record_items(app, right, min_x); // the button that starts one
     right = predict_item(app, right, min_x + px(app, 120));
     right = voice_item(app, right, min_x + px(app, 120));
+    // A macro being recorded, in red as a recording is; a click stops it.
+    if (macro_recording(app))
+        right = colored_item(app, right, min_x, S("Recording macro"), g_theme.bad,
+                             "macro-toggle-recording", "Stop Recording the Macro");
     char text[160];
     // Once the Containers tab has been opened: running over all, and a way back to it.
     if (containers_status_text(app, text, sizeof text))
@@ -297,6 +301,9 @@ void status_bar_draw(App *app) {
         if (!tab->od->multi)
             right = text_item(app, right, min_x, lang ? language_name(lang) : S("plain text"),
                               "choose-language", "Change Language");
+        if (!tab->od->multi && app_encoding_status(tab->od, text, sizeof text))
+            right = text_item(app, right, min_x, str_from_cstr(text), "reopen-with-encoding",
+                              "Reopen with Encoding");
         if (!tab->od->multi && python_status_text(app, tab->od, text, sizeof text))
             right = text_item(app, right, min_x, str_from_cstr(text), "python-choose-interpreter",
                               "Python Interpreter");

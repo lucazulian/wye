@@ -72,7 +72,8 @@ Staging a change works on the text as it is in the editor, even unsaved. Wye kee
 endings, the byte order mark and the file mode the index has. It refuses when:
 
 - the index changed meanwhile (try again);
-- the file is not UTF-8;
+- the file is not UTF-8 (its change marks are right, see [Encodings](encodings.md), but it is
+  staged whole);
 - the file has a git filter, such as Git LFS or git-crypt. Stage such a file whole, from the
   panel.
 

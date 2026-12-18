@@ -117,7 +117,7 @@ static const Builtin k_suffixes[] = {
     {"elm", "elm"},
     {"r", "r rmd"},
     {"julia", "jl"},
-    {"perl", "pl pm"},
+    {"perl", "pl pm t pod psgi"},
     {"nixos", "nix"},
     {"terraform", "tf tfvars hcl nomad"},
     {"graphql", "graphql graphqls gql"},

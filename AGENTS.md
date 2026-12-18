@@ -112,7 +112,7 @@ Everything goes through the Makefile, a thin wrapper around CMake presets.
 | `make check` | `format-check`, `werror`, `test`, `app-test` and every `smoke-*`, in turn, stopping at the first failure. Needs a display |
 | `build/debug/wye_tests [filter]` | Only the tests whose name contains `filter` (fastest loop) |
 | `make app-test` | The application tests `tests/app/<area>/*.wye`, in parallel, under ASan/UBSan; `TESTS="undo find"` filters, `TAGS=slow`, `JOBS=n`, `ALL=1`. Needs a display |
-| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python, of a value viewed as a table, of the Settings tab and of an update's card again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png` and `update.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
+| `make screenshots` | macOS: the README's pictures of the review, of agent threads, of an agent followed, of a notebook, of Python, of a value viewed as a table, of the Settings tab, of an update's card and of the list of themes again, from `tests/app/screenshots/*.wye` (tagged `screenshot`, so `make app-test` skips them) into `documentation/screenshots/review-*.png`, `agent-threads*.png`, `agent-follow.png`, `markdown-preview.png`, `notebook.png`, `python.png`, `data-table.png`, `settings-editor.png`, `update.png` and `theme-picker.png`; then `editor.png`, `search.png` and `preview.png` from `tests/app/readme/*.wye`, on a copy of Wye's sources in `build/readme-shots` |
 | `cmake --build build/debug --target wye_tests` | Build one target |
 | `make fuzz` | Every fuzz target for `FUZZ_SECONDS` (default 30) on `build/sanopt` |
 | `make converge DURATION=3600` | The long CRDT convergence run, 5 replicas |
@@ -135,6 +135,7 @@ Smoke checks, each driving the real editor hidden, with a scripted input file fr
 | `make smoke-menus` | Menu bar, context menus, file commands, switching project |
 | `make smoke-preview` | Image viewer and Markdown preview |
 | `make smoke-windows` | Two windows on one project: a shared edit and one language server, a tab moved, `wye PATH` from a second command reaching the running process, a restart (`tests/app/windows.sh`) |
+| `make smoke-hot-exit` | Hot exit with real processes: Wye killed with unsaved changes in a file and an untitled tab, both back at the next start, again after a quit that asks nothing, gone once saved and closed (`tests/app/hot_exit.sh`) |
 | `make smoke-keycast` | Keystrokes overlay: keys shown, toggled from action, key and menu, faded, its settings |
 | `make smoke-search` | Replace across 20 files in one multibuffer |
 | `make smoke-terminal` | A shell, vi, find in the output and a task |
@@ -214,6 +215,8 @@ formatted with it (`brew install clang-format`; `clang-format` on Debian and Ubu
    For `src/record`, `src/platform/record*`, `src/app/record.c` or `src/app/mic.c`:
    `make smoke-record`, `make app-test TESTS=record/`, and `make smoke-voice` (the microphone
    is shared).
+   For `src/text/encoding.c`, `document.c` or `src/app/encoding.c`:
+   `build/sanopt/fuzz_encoding --seconds 60` and `make app-test TESTS=encodings/`.
    For `src/pcb` or `src/app/pcb_view.c`: `build/sanopt/fuzz_pcb --seconds 60` and
    `make app-test TESTS=pcb/`.
    For `src/device`, `src/platform/serial.c` or `src/app/device.c`: `make smoke-device` and
@@ -254,7 +257,8 @@ src/platform   os.c files/clock, process.c, pty.c, socket.c, watch.c, channel.c,
                cocoa.m: Objective-C (macOS menu bar, Trash)
                record_avf.m: Objective-C, the system's video encoder (AVFoundation); record.c
                is the same interface where there is none
-src/text       metric tree, rope, CRDT buffer, operation codec, documents, diff, patch,
+src/text       metric tree, rope, CRDT buffer, operation codec, documents, the encodings
+               files are read and written in (encoding.c), diff, patch,
                three-way merge (merge3.c), multibuffer, search, Markdown parsing, formulas as
                text (md_math.c), Mermaid flowcharts read and laid out (mermaid.c), Jupyter
                notebooks read and edited as JSON text (notebook.c)
@@ -273,7 +277,8 @@ src/workspace  project scan, .gitignore rules, settings, keymap, themes, project
                commands that change it (python_packages.c), the code that reads a Python
                value as a table and its answer (python_data.c), the windows of the process
                and the projects they are on, where a path opens, the session's list of
-               windows (windows.c)
+               windows (windows.c), the texts of unsaved files kept for the next start
+               (hot_exit.c), a macro's steps and its file (macro.c)
 src/term       terminal core: escape sequences, cell grid, scrollback, keys
 src/debug      DAP client and launch configurations; for boards behind a probe, the adapter
                that drives gdb (gdb_adapter.c; gdb_main.c -> wye-gdb), gdb's records (gdbmi.c)

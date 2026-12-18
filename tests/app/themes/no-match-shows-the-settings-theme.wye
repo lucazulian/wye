@@ -1,0 +1,17 @@
+# When no theme matches what is typed in the list, the theme of the settings is drawn again,
+# and Enter chooses nothing: what is typed is not taken for a name.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+text zzzz
+expect picker.items 0
+expect theme nord-dark
+key enter
+expect picker closed
+expect theme nord-dark
+expect file ../config/settings.json { "theme": "nord-dark" }
+quit

@@ -1,0 +1,14 @@
+# The language chosen for an untitled tab comes back with it.
+project basic
+---
+key cmd-n
+text def f(): pass
+action choose-language
+text python
+key enter
+expect syntax python
+restart
+expect tabs *untitled
+expect text def f(): pass
+expect syntax python
+quit

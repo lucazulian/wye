@@ -1,0 +1,11 @@
+# Compare with Saved reads the saved bytes in the file's encoding: an unchanged line with an
+# accent is not a change.
+project encodings
+open cp1251.txt
+---
+action reopen-with-encoding:windows-1251
+key cmd-right
+text !
+action compare-with-saved
+expect compare.changes 1
+quit

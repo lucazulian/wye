@@ -13,6 +13,7 @@
 #include "base/base.h"
 #include "base/json.h"
 #include "base/str.h"
+#include "text/encoding.h"
 #include "workspace/keycast.h"
 
 typedef enum CursorShape { CURSOR_BAR, CURSOR_BLOCK, CURSOR_UNDERLINE, CURSOR_HOLLOW } CursorShape;
@@ -414,6 +415,8 @@ typedef struct Settings {
     bool show_sidebar;
     f32 sidebar_width; // points
     bool restore_session;
+    // Quitting asks nothing: unsaved changes and untitled tabs are kept with the session.
+    bool hot_exit;
     WindowsSettings windows; // "windows"
     LocalHistorySettings local_history;
     LargeFileSettings large_files; // "large_files"
@@ -426,6 +429,10 @@ typedef struct Settings {
     bool ensure_final_newline_on_save;
     u8 autosave;           // AutosaveMode
     u32 autosave_delay_ms; // AUTOSAVE_AFTER_DELAY: AUTOSAVE_DELAY_MIN_MS..AUTOSAVE_DELAY_MAX_MS
+    // Encoding (text/encoding.h): what reads a file whose bytes carry no byte order mark and
+    // are not UTF-8. A single-byte encoding, or ENCODING_UTF8, which replaces what is not
+    // UTF-8 with U+FFFD.
+    u8 fallback_encoding;
     // The rules of the .editorconfig files above a file (indentation, whitespace on save,
     // the wrap guide) win over these settings for that file.
     bool editorconfig;
@@ -682,6 +689,38 @@ const char *theme_color_name(u32 index);
 void theme_resolve(ThemeSpec *t);
 // The color a derived color follows, or THEME_COLOR_COUNT for one every theme gives.
 u32 theme_color_parent(u32 index);
+// Whether a theme's background is a dark one: what a list of themes says beside each name.
+bool theme_is_dark(const ThemeSpec *t);
+
+// Where a theme a person can choose comes from. The order is also who wins a name, as "theme"
+// and "icon_theme" look for it: Wye's own, then a file of the configuration folder, then an
+// extension's.
+typedef enum ThemeOrigin {
+    THEME_ORIGIN_BUILTIN,
+    THEME_ORIGIN_FILE,
+    THEME_ORIGIN_EXTENSION,
+} ThemeOrigin;
+
+typedef struct ThemeChoice {
+    char name[64]; // as "theme" holds it
+    u8 origin;     // ThemeOrigin
+} ThemeChoice;
+
+// The themes, or the icon themes, a person can choose from: each name once. Free it with
+// array_free.
+typedef Array(ThemeChoice) ThemeChoices;
+
+// Adds a theme to the list. False, with nothing added, for a name the settings cannot hold
+// (empty, or 64 bytes or more) and for one the list has: the first to come is the one that
+// name loads, so add them in the order of ThemeOrigin.
+bool theme_choices_add(ThemeChoices *list, Str name, ThemeOrigin origin);
+// Adds the built-in themes, wye-dark first.
+void theme_choices_add_builtin(ThemeChoices *list);
+// Adds the theme files of a folder (themes/ or icon_themes/ of the configuration folder):
+// NAME for each NAME.json, by name. A folder that is not there adds nothing.
+void theme_choices_add_files(ThemeChoices *list, const char *dir);
+// The place of a name in the list, or list->len when it is not there.
+u32 theme_choices_find(const ThemeChoices *list, Str name);
 
 // $WYE_CONFIG_DIR, else $XDG_CONFIG_HOME/wye, else ~/.config/wye.
 Str config_dir(Arena *arena);

@@ -1,0 +1,18 @@
+# With "hot_exit" off nothing is kept, Quit asks about unsaved changes, and a restart loses
+# them.
+project basic
+open a.txt
+settings { "hot_exit": false }
+---
+text abc
+advance 2100
+expect hot-exit
+action quit
+expect picker 1 file has unsaved changes: a.txt
+key escape
+restart
+expect tabs *a.txt
+expect dirty false
+expect line 1 line one
+expect hot-exit
+quit

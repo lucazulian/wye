@@ -1,0 +1,58 @@
+# Theme… lists every theme with where it comes from, the one in use selected. The theme selected
+# in the list is drawn at once, without settings.json being written; Enter writes it there,
+# and the other keys and the comments of the file stay.
+settings <<
+{
+    // my settings
+    "tab_width": 3, // narrow
+    "theme": "gruvbox-dark"
+}
+>>
+project basic
+open a.txt
+---
+menu View > Theme…
+expect picker Theme
+expect focus picker
+expect picker.item 1 wye-dark
+expect picker.detail 1 built-in, dark
+expect picker.item 2 wye-light
+expect picker.detail 2 built-in, light
+expect picker.item 15 gruvbox-dark
+expect picker.detail 15 built-in, dark, current
+expect picker.selected 15
+expect theme gruvbox-dark
+key down
+expect picker.selected 16
+expect theme gruvbox-light
+expect theme.color background #f9f5d7ff
+expect-match file ../config/settings.json "theme": "gruvbox-dark"
+key up
+key up
+expect theme catppuccin-mocha
+expect-match file ../config/settings.json "theme": "gruvbox-dark"
+key enter
+expect picker closed
+expect focus editor
+expect theme catppuccin-mocha
+expect file ../config/settings.json <<
+{
+    // my settings
+    "tab_width": 3, // narrow
+    "theme": "catppuccin-mocha"
+}
+>>
+# The list opens on the new one. The pointer over a row selects nothing; a click chooses it.
+action choose-theme
+expect picker.selected 14
+hover picker 13
+expect picker.selected 14
+expect theme catppuccin-mocha
+click picker 13
+expect picker closed
+expect theme catppuccin-macchiato
+expect-match file ../config/settings.json "theme": "catppuccin-macchiato"
+# The theme is kept by a restart.
+restart
+expect theme catppuccin-macchiato
+quit

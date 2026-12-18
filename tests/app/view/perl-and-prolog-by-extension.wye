@@ -1,0 +1,20 @@
+# A `.pl` file, a module and a test open as Perl; Prolog's files are `.pro` and `.prolog`.
+project basic
+open a.txt
+---
+disk-write count.pl use strict;\nmy $n = 1;\n
+disk-write Counter.pm package Counter;\n1;\n
+disk-write basic.t use Test::More;\n
+disk-write family.pro parent(tom, bob).\n
+disk-write rules.prolog parent(tom, bob).\n
+click tree "count.pl"
+expect syntax perl
+click tree "Counter.pm"
+expect syntax perl
+click tree "basic.t"
+expect syntax perl
+click tree "family.pro"
+expect syntax prolog
+click tree "rules.prolog"
+expect syntax prolog
+quit

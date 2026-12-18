@@ -33,7 +33,7 @@ the path. `wye` with no path, from a folder, hands over that folder.
 | `--size PT` | Font size in points, 6 to 72. Wins over `font_size` in the settings |
 | `--wrap` | Soft wrap on, whatever the settings say |
 | `--line N` | With a file: put the cursor on line `N` |
-| `--no-session` | Neither restore nor save the session of the project |
+| `--no-session` | Neither restore nor save the session of the project. Nothing unsaved is kept for the next start either, so quitting asks about unsaved changes (see [Hot exit](hot-exit.md)) |
 | `--no-lsp` | Start no language servers |
 | `--new-window` | Open the path in a window of its own, also when its folder is open already (a second window on that project) |
 | `--new-process` | Start a Wye of its own: the path is not handed to the one that runs, and this one takes no paths from later commands |

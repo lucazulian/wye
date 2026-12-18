@@ -1,0 +1,33 @@
+# A saved macro run from its key while another is recorded is one step of the recording, not
+# the steps it ran: played back, it runs the saved macro as it is then.
+project basic
+open a.txt
+keymap [{"context": "editor", "bindings": {"f6": "macro-run:star"}}]
+---
+disk-mkdir ../config/macros
+disk-write ../config/macros/star.json [{"text": "*"}]
+action macro-toggle-recording
+key f6
+key cmd-right
+action macro-toggle-recording
+expect macro.steps 2
+expect line 1 *line one
+disk-write ../config/macros/star.json [{"text": "#"}]
+key down
+key cmd-left
+action macro-play
+expect line 2 #line two
+action macro-save
+text twice
+key enter
+expect file ../config/macros/twice.json <<
+[
+  {
+    "action": "macro-run:star"
+  },
+  {
+    "action": "move-line-end"
+  }
+]
+>>
+quit

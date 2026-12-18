@@ -37,6 +37,9 @@ static const MenuDef k_bar[] = {
     {2, "Open Keymap", "open-keymap"},
     {2, "Open Default Keymap", "open-default-keymap"},
     {2, "Configure Snippets", "configure-snippets"},
+    {2, "-", NULL},
+    {2, "Theme…", "choose-theme"},
+    {2, "Icon Theme…", "choose-icon-theme"},
     {1, "Extensions", NULL},
     {2, "Show Extensions", "extensions"},
     {2, "Install Extension from Folder…", "install-extension"},
@@ -70,6 +73,8 @@ static const MenuDef k_bar[] = {
     {1, "Save", "save"},
     {1, "Save As…", "save-as"},
     {1, "Save All", "save-all"},
+    {1, "Reopen with Encoding…", "reopen-with-encoding"},
+    {1, "Save with Encoding…", "save-with-encoding"},
     {1, "Local History", NULL},
     {2, "Show Local History…", "local-history"},
     {2, "Restore Deleted File…", "local-history-restore-deleted"},
@@ -155,6 +160,11 @@ static const MenuDef k_bar[] = {
     {2, "Next Misspelling", "spell-next"},
     {2, "Previous Misspelling", "spell-previous"},
     {2, "Check Spelling", "toggle-spell-check"},
+    {1, "Macros", NULL},
+    {2, "Start or Stop Recording", "macro-toggle-recording"},
+    {2, "Play Back", "macro-play"},
+    {2, "Save…", "macro-save"},
+    {2, "Run…", "macro-run"},
     {1, "-", NULL},
     {1, "Edit Predictions", NULL},
     {2, "Accept", "prediction-accept"},
@@ -247,6 +257,8 @@ static const MenuDef k_bar[] = {
     {1, "Problems", "problems"},
     {1, "Language Servers", "language-servers"},
     {1, "Change Language…", "choose-language"},
+    {1, "Theme…", "choose-theme"},
+    {1, "Icon Theme…", "choose-icon-theme"},
     {1, "-", NULL},
     {1, "Zen Mode", "toggle-zen-mode"},
     {1, "Enter Full Screen", "native:fullscreen"},
@@ -1124,6 +1136,7 @@ bool menus_enabled(App *app, const char *action) {
         return predict_visible(app);
     if (!strncmp(action, "voice-", 6)) return voice_action_enabled(app, action);
     if (!strncmp(action, "record-", 7)) return record_enabled(app, action);
+    if (!strncmp(action, "macro-", 6)) return macro_enabled(app, action);
     if (!strncmp(action, "agent-", 6) || strstr(action, "inline-completion"))
         return agent_enabled(app, action);
     if (!strncmp(action, "ext:", 4) || strstr(action, "extension")) return ext_enabled(app, action);
@@ -1397,8 +1410,11 @@ void menus_click(App *app, const char *path) {
     int result = window_menu_click(app->win->window, path);
     if (result == 2 || (result == 0 && !menus_enabled(app, action)))
         fprintf(stderr, "script: menu item \"%s\" is disabled\n", path);
-    else if (result == 0)
-        app_run_action(app, action); // no menu bar on this platform
+    else if (result == 0) {
+        // No menu bar on this platform: the item is run as choosing it would.
+        macro_note_action(app, action);
+        app_run_action(app, action);
+    }
 }
 
 // --- context menus --------------------------------------------------------------
@@ -1627,6 +1643,7 @@ static void ctx_run(App *app, i32 index) {
     char action[sizeof m->rows.items[0].action];
     memcpy(action, m->rows.items[index].action, sizeof action);
     menus_close(app);
+    macro_note_action(app, action);
     app_run_action(app, action);
 }
 

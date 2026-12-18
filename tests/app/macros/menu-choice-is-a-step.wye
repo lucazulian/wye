@@ -1,0 +1,30 @@
+# What is chosen from a menu while recording is a step of the macro, from the menu bar as
+# from a context menu; the keys that move in a context menu are not.
+project basic
+open a.txt
+---
+action macro-toggle-recording
+key shift-cmd-right
+menu Edit > Transform > UPPERCASE
+key down
+key cmd-left
+action macro-toggle-recording
+expect macro.steps 4
+expect line 1 LINE ONE
+action macro-play
+expect line 2 LINE TWO
+# The editor's context menu: the word under the cursor.
+action macro-toggle-recording
+rclick text 1:2
+expect-match menu lowercase
+key down
+key up
+click menu-item "lowercase"
+action macro-toggle-recording
+expect menu closed
+expect macro.steps 1
+expect line 1 line ONE
+click text 2:2
+action macro-play
+expect line 2 line TWO
+quit

@@ -381,12 +381,6 @@ static Str lines_of(Str text, u32 start, u32 count) {
     return str_sub(text, from, to);
 }
 
-static Str readable(Arena *arena, Str s) {
-    if (str_starts_with(s, S("\xEF\xBB\xBF"))) s = str_sub(s, 3, s.len);
-    if (!utf8_valid(s)) s = utf8_sanitize(arena, s);
-    return text_normalize_newlines(arena, s);
-}
-
 static bool looks_binary(Str s) {
     return s.len && memchr(s.ptr, 0, MIN(s.len, (usize)8000)) != NULL; // no text: no pointer
 }
@@ -851,7 +845,8 @@ static OpenDoc *revision_doc(Review *rv, Str path, Str text, const char *side) {
     ArenaMark scratch = scratch_begin(NULL);
     char *title = str_cstr(scratch.arena, str_fmt(scratch.arena, "%.*s (%s)", STR_ARG(path), side));
     char *like = str_cstr(scratch.arena, path);
-    OpenDoc *od = app_add_revision(rv->app, readable(scratch.arena, text), title, like);
+    OpenDoc *od =
+        app_add_revision(rv->app, app_decode_like(rv->app, scratch.arena, text, NULL), title, like);
     scratch_end(scratch);
     multi_hold(rv->od, od);
     RvDoc d = {.od = od};
@@ -932,7 +927,8 @@ static void list_apply(Review *rv, ListJob *j) {
         f.too_big = !f.binary && ((src.status != 'A' && !t->old_ok) ||
                                   (rv->sides.new_rev[0] && src.status != 'D' && !t->new_ok));
         if (t->old_ok && !f.binary) {
-            f.old_text = str_dup(rv->list_arena, readable(rv->list_arena, t->old_text));
+            f.old_text = str_dup(rv->list_arena,
+                                 app_decode_like(rv->app, rv->list_arena, t->old_text, NULL));
             f.before = revision_doc(rv, f.f.from.len ? f.f.from : f.f.path, t->old_text, "before");
         }
         if (rv->sides.new_rev[0]) {

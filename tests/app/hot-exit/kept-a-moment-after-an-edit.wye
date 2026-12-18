@@ -1,0 +1,17 @@
+# The text is written down two seconds after an edit, not only when Wye is left: a crash loses
+# little. Nothing is kept of a file without changes.
+project basic
+open a.txt
+---
+expect hot-exit
+text abc
+expect hot-exit
+advance 1500
+expect hot-exit
+advance 600
+expect hot-exit a.txt
+key cmd-n
+text loose
+advance 2100
+expect hot-exit a.txt, untitled 1
+quit

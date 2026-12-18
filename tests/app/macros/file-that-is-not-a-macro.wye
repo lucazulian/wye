@@ -1,0 +1,20 @@
+# A file of the macros folder that is not a list of steps is not run, and the status bar says
+# why. One with an action that does not exist runs up to it and stops there.
+project basic
+open a.txt
+---
+disk-mkdir ../config/macros
+disk-write ../config/macros/broken.json {"action": "delete-line"}
+disk-write ../config/macros/half.json [{"action": "delete-line"}, {"text": 3}]
+disk-write ../config/macros/unknown.json [{"text": "A"}, {"action": "no-such-action"}, {"text": "B"}]
+action macro-run:broken
+expect status The macro "broken" cannot be read: a macro is a list of steps
+action macro-run:half
+expect status The macro "half" cannot be read: step 2: expected {"action": "..."} or {"text": "..."}
+expect dirty false
+action macro-run:../keymap
+expect status "../keymap" is not the name of a macro
+action macro-run:unknown
+expect status The macro "unknown" stopped at step 2: unknown action "no-such-action"
+expect line 1 Aline one
+quit

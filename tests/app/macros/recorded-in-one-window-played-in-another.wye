@@ -1,0 +1,21 @@
+# The macro last recorded is the process's, not a window's: every window's status bar says
+# that one is being recorded, and a macro recorded in one window plays in another.
+project basic
+open a.txt
+window 1400 700
+---
+action new-window-on-project
+click tree "b.txt"
+action macro-toggle-recording
+expect-match status.right macro-toggle-recording
+expect-match window 1 status.right macro-toggle-recording
+key cmd-right
+text .
+action macro-toggle-recording
+expect-no-match window 1 status.right macro-toggle-recording
+expect line 1 beta file.
+window 1
+expect macro.steps 2
+action macro-play
+expect line 1 line one.
+quit

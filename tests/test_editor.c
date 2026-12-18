@@ -827,3 +827,102 @@ TEST(editor_brackets_ignore_strings_with_syntax) {
     buf_free(b);
     registry_free(reg);
 }
+
+TEST(editor_typing_a_second_later_is_a_new_undo_step) {
+    Buffer *b;
+    Editor *ed = make("", &b);
+    editor_set_time(ed, 1000);
+    type(ed, "a");
+    editor_set_time(ed, 1999);
+    type(ed, "b");
+    editor_set_time(ed, 2999);
+    type(ed, "c");
+    editor_undo(ed);
+    CHECK(text_is(ed, "ab"));
+    editor_undo(ed);
+    CHECK(text_is(ed, ""));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_group_is_one_undo_step) {
+    Buffer *b;
+    Editor *ed = make("one\ntwo\n", &b);
+    // A step from before the group stays its own.
+    editor_set_time(ed, 1000);
+    type(ed, "x");
+    editor_set_time(ed, 1100);
+    editor_group_begin(ed);
+    type(ed, "y");
+    editor_move(ed, MOVE_LINE_END, false);
+    editor_insert(ed, S(";"));
+    editor_move(ed, MOVE_DOWN, false);
+    editor_delete(ed, MOVE_LEFT);
+    editor_group_end(ed);
+    CHECK(text_is(ed, "xyone;\ntw\n") && CURSOR_AT(ed, 9));
+    // What is typed right after the group is not part of it.
+    editor_set_time(ed, 1200);
+    type(ed, "z");
+    editor_undo(ed);
+    CHECK(text_is(ed, "xyone;\ntw\n") && CURSOR_AT(ed, 9));
+    editor_undo(ed);
+    CHECK(text_is(ed, "xone\ntwo\n") && CURSOR_AT(ed, 1));
+    editor_redo(ed);
+    CHECK(text_is(ed, "xyone;\ntw\n") && CURSOR_AT(ed, 9));
+    editor_undo(ed);
+    editor_undo(ed);
+    CHECK(text_is(ed, "one\ntwo\n") && CURSOR_AT(ed, 0));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_group_with_an_undo_inside) {
+    Buffer *b;
+    Editor *ed = make("", &b);
+    editor_set_time(ed, 1000);
+    editor_group_begin(ed);
+    editor_insert(ed, S("a"));
+    editor_insert(ed, S("b"));
+    // The undo takes back the group so far; what follows is a step of the group again.
+    editor_undo(ed);
+    CHECK(text_is(ed, ""));
+    editor_insert(ed, S("c"));
+    editor_insert(ed, S("d"));
+    editor_group_end(ed);
+    CHECK(text_is(ed, "cd"));
+    editor_undo(ed);
+    CHECK(text_is(ed, ""));
+    editor_free(ed);
+    buf_free(b);
+}
+
+TEST(editor_group_ends_where_it_ends) {
+    Buffer *b;
+    Editor *ed = make("", &b);
+    editor_set_time(ed, 1000);
+    editor_group_begin(ed);
+    editor_insert(ed, S("a"));
+    editor_group_end(ed);
+    editor_insert(ed, S("b"));
+    editor_insert(ed, S("c"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "ab"));
+    editor_undo(ed);
+    CHECK(text_is(ed, "a"));
+    // A group that begins after an edit does not take that edit in.
+    editor_group_begin(ed);
+    editor_insert(ed, S("d"));
+    editor_insert(ed, S("e"));
+    editor_group_end(ed);
+    editor_undo(ed);
+    CHECK(text_is(ed, "a"));
+    // Typing right after a group that ended with typing starts a step.
+    editor_group_begin(ed);
+    type(ed, "f");
+    editor_group_end(ed);
+    type(ed, "g");
+    editor_undo(ed);
+    CHECK(text_is(ed, "af"));
+    editor_free(ed);
+    buf_free(b);
+}

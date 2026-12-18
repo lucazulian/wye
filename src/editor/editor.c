@@ -48,6 +48,7 @@ struct Editor {
     Map states; // first edit of a transaction -> index into state_list
     Array(SelState) state_list;
     i64 open_state; // state of the transaction being typed into, or -1
+    bool group;     // between editor_group_begin and editor_group_end: edits join the open step
     EditKind last_kind;
     u64 last_time, last_rev;
     usize ops_before;
@@ -555,8 +556,11 @@ static void sels_copy(Sels *dst, const Sels *src) {
 static void begin_edit(Editor *ed, EditKind kind) {
     normalize(ed);
     dmap_sync(ed->dm);
-    bool merge = kind != EDIT_OTHER && kind == ed->last_kind && ed->open_state > 0 &&
-                 ed->now_ms - ed->last_time < UNDO_GROUP_MS && ed->revision == ed->last_rev;
+    bool typing = kind != EDIT_OTHER && kind == ed->last_kind &&
+                  ed->now_ms - ed->last_time < UNDO_GROUP_MS && ed->revision == ed->last_rev;
+    // Index 0 is "no state", so open_state is never 0 and `>= 0` would say the same.
+    bool open = ed->open_state > 0; // mutate: ignore
+    bool merge = open && (typing || ed->group);
     if (!merge) ed->open_state = -1;
     buf_merge_next_transaction(ed->buf, merge);
     sels_copy(&ed->saved, &ed->sels);
@@ -609,6 +613,21 @@ static void restore(Editor *ed, const Operation *op, bool redo) {
         }
     }
     touched(ed);
+}
+
+// The undo step being typed into is closed: the next edit starts one.
+static void close_step(Editor *ed) {
+    ed->open_state = -1; // mutate: ignore (0 is "no state" too)
+}
+
+void editor_group_begin(Editor *ed) {
+    ed->group = true;
+    close_step(ed);
+}
+
+void editor_group_end(Editor *ed) {
+    ed->group = false;
+    close_step(ed);
 }
 
 void editor_undo(Editor *ed) {

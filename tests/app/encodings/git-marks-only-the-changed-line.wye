@@ -1,0 +1,17 @@
+# What git has of a file that is not UTF-8 is read as the file is: only the line that was
+# edited is marked as changed, not every line with an accent. Its changes are staged whole.
+project encodings
+git
+open long-latin1.txt
+window 800 300
+---
+expect line 1 élément 01
+expect scrollbar.git 
+key ctrl-g
+text 20\n
+text X
+advance 1000
+expect-match scrollbar.git ^changed [1-9][0-9]%$
+action git-stage-hunk
+expect-match status ^this file is not UTF-8: stage it whole, from the panel$
+quit

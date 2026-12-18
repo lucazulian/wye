@@ -1,0 +1,24 @@
+# Leaving the list of themes without choosing puts the theme of the settings back: with Escape,
+# and with a click outside the list. Nothing is written.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+key escape
+expect picker closed
+expect theme nord-dark
+action choose-theme
+key down
+expect-not theme nord-dark
+click text 1:1
+expect picker closed
+expect theme nord-dark
+expect file ../config/settings.json { "theme": "nord-dark" }
+# Nothing of the list is left: the settings read again show their own theme.
+disk-write ../config/settings.json { "theme": "nord-light" }
+advance 1500
+expect theme nord-light
+quit

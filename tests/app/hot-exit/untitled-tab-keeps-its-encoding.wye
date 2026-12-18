@@ -1,0 +1,17 @@
+# The encoding chosen for an untitled tab comes back with it: saving it after a restart
+# writes that encoding.
+project encodings
+---
+key cmd-n
+text né
+action save-with-encoding:iso-8859-1
+key escape
+expect encoding iso-8859-1
+restart
+expect tabs *untitled
+expect encoding iso-8859-1
+key cmd-s
+text new.txt
+key enter
+expect file.hex new.txt 6e e9
+quit

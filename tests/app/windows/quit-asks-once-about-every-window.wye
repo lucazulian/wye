@@ -1,7 +1,8 @@
-# Quit with unsaved files in two windows of two projects asks once, naming them together;
-# Cancel leaves every window as it was.
+# Without hot exit, Quit with unsaved files in two windows of two projects asks once, naming
+# them together; Cancel leaves every window as it was.
 project basic
 open a.txt
+settings { "hot_exit": false }
 ---
 text A
 action open-project-in-new-window:@PROJECT@/sub

@@ -4,6 +4,7 @@
 #include "ui/layout.h"
 #include "workspace/config.h"
 #include "workspace/project.h"
+#include "workspace/settings_schema.h"
 
 #include <stdio.h>
 #include <stdlib.h>
@@ -2038,6 +2039,39 @@ TEST(settings_of_windows_are_read_and_written_back) {
     arena_free(a);
 }
 
+TEST(settings_hot_exit_is_on_by_default_and_read_and_written_back) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK(s.hot_exit);
+    CHECK(settings_load(&s, S("{\"hot_exit\": false}"), a, &err));
+    CHECK(!s.hot_exit);
+    // What is not a boolean, and a file that does not say, leave the value.
+    CHECK(settings_load(&s, S("{\"hot_exit\": \"yes\"}"), a, &err));
+    CHECK(!s.hot_exit);
+    CHECK(settings_load(&s, S("{}"), a, &err));
+    CHECK(!s.hot_exit);
+    CHECK(settings_load(&s, S("{\"hot_exit\": true}"), a, &err));
+    CHECK(s.hot_exit);
+    for (int on = 0; on < 2; on++) {
+        Settings back;
+        settings_default(&s);
+        s.hot_exit = on;
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        back.hot_exit = !on;
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.hot_exit, s.hot_exit);
+        array_free(&out);
+    }
+    arena_free(a);
+}
+
 TEST(settings_of_autosave_and_tags_have_their_defaults) {
     Settings s;
     settings_default(&s);
@@ -2138,5 +2172,210 @@ TEST(config_status_meters_tab_buttons_and_tree_diagnostics) {
                           " \"status_bar\": {\"font_size\": 12}}"),
                         a, &err));
     CHECK(!s.status_meters && !s.tab_nav_buttons && !s.tab_bar_buttons);
+    arena_free(a);
+}
+
+TEST(config_theme_is_dark_by_its_background) {
+    ThemeSpec t;
+    CHECK(theme_builtin(&t, S("wye-dark")));
+    CHECK(theme_is_dark(&t));
+    CHECK(theme_builtin(&t, S("wye-light")));
+    CHECK(!theme_is_dark(&t));
+    // Half way is light; just under it is dark. The alpha says nothing.
+    t.colors[THEME_background] = 0x80808000;
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x7f7f7fff;
+    CHECK(theme_is_dark(&t));
+    // Green counts for most of what the eye sees as light, blue for the least.
+    t.colors[THEME_background] = 0x00ff00ff;
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0xff0000ff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0x0000ffff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0xff00ffff;
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0xffb300ff; // red and green: 54 + 128
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x00b3ffff; // green and blue: 128 + 18
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x0096ffff; // green and blue: 107 + 18
+    CHECK(theme_is_dark(&t));
+    // At the edge every part of the sum counts: a hair under half way is dark, and the last
+    // bit of a channel can be what makes a background light.
+    t.colors[THEME_background] = 0x06a85bff; // 0.2126 * 6 + 0.7152 * 168 + 0.0722 * 91 = 127.9994
+    CHECK(theme_is_dark(&t));
+    t.colors[THEME_background] = 0x009beeff; // 128.04; with 154 of green, 127.32
+    CHECK(!theme_is_dark(&t));
+    t.colors[THEME_background] = 0x00a2a9ff; // 128.06; with 168 of blue, 127.99
+    CHECK(!theme_is_dark(&t));
+    // Only the background is looked at.
+    t.colors[THEME_background] = 0x000000ff;
+    t.colors[THEME_text] = 0xffffffff;
+    t.colors[THEME_panel] = 0xffffffff;
+    CHECK(theme_is_dark(&t));
+}
+
+TEST(config_theme_choices_hold_each_name_once) {
+    ThemeChoices list = {0};
+    CHECK_EQ(theme_choices_find(&list, S("mine")), 0);
+    CHECK(theme_choices_add(&list, S("mine"), THEME_ORIGIN_FILE));
+    CHECK(theme_choices_add(&list, S("other"), THEME_ORIGIN_EXTENSION));
+    // The first to come keeps the name: it is the one "theme" loads.
+    CHECK(!theme_choices_add(&list, S("mine"), THEME_ORIGIN_EXTENSION));
+    CHECK_EQ(list.len, 2);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("mine"));
+    CHECK_EQ(list.items[0].origin, THEME_ORIGIN_FILE);
+    CHECK_STR(str_from_cstr(list.items[1].name), S("other"));
+    CHECK_EQ(list.items[1].origin, THEME_ORIGIN_EXTENSION);
+    CHECK_EQ(theme_choices_find(&list, S("mine")), 0);
+    CHECK_EQ(theme_choices_find(&list, S("other")), 1);
+    CHECK_EQ(theme_choices_find(&list, S("min")), 2);
+    CHECK_EQ(theme_choices_find(&list, S("mine2")), 2);
+    // A name the settings cannot hold is left out: empty, 64 bytes or more, or with a NUL.
+    CHECK(!theme_choices_add(&list, S(""), THEME_ORIGIN_FILE));
+    char name[80];
+    memset(name, 'a', sizeof name);
+    CHECK(!theme_choices_add(&list, (Str){name, 64}, THEME_ORIGIN_FILE));
+    CHECK(!theme_choices_add(&list, (Str){"a\0b", 3}, THEME_ORIGIN_FILE));
+    CHECK_EQ(list.len, 2);
+    CHECK(theme_choices_add(&list, (Str){name, 63}, THEME_ORIGIN_FILE));
+    CHECK_EQ(list.len, 3);
+    CHECK_EQ(strlen(list.items[2].name), 63);
+    CHECK_EQ(theme_choices_find(&list, (Str){name, 63}), 2);
+    array_free(&list);
+}
+
+TEST(config_theme_choices_builtin_then_files_by_name) {
+    char dir[] = "/tmp/wye-themes-XXXXXX";
+    CHECK(mkdtemp(dir) != NULL);
+    // Theme files, one named as a built-in theme, and what is not a theme file.
+    static const char *const k_files[] = {"zeta.json",    "alpha.json", "wye-light.json",
+                                          ".hidden.json", "notes.txt",  "json",
+                                          "Beta.json",    ".json"};
+    char path[600];
+    for (usize i = 0; i < ARRAY_LEN(k_files); i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, k_files[i]);
+        CHECK(os_write_file(path, S("{}")));
+    }
+    ThemeChoices list = {0};
+    // A file found before the built-in themes are added stays where it is.
+    CHECK(theme_choices_add(&list, S("mine"), THEME_ORIGIN_EXTENSION));
+    theme_choices_add_builtin(&list);
+    u32 builtin = 0;
+    while (theme_builtin_name(builtin)) builtin++;
+    CHECK_EQ(list.len, builtin + 1);
+    CHECK_STR(str_from_cstr(list.items[1].name), S("wye-dark"));
+    CHECK_STR(str_from_cstr(list.items[2].name), S("wye-light"));
+    for (u32 i = 0; i < builtin; i++) {
+        CHECK_STR(str_from_cstr(list.items[i + 1].name), str_from_cstr(theme_builtin_name(i)));
+        CHECK_EQ(list.items[i + 1].origin, THEME_ORIGIN_BUILTIN);
+    }
+    theme_choices_add_files(&list, dir);
+    // By name, as strcmp orders them; the built-in one of the same name is the one kept.
+    CHECK_EQ(list.len, builtin + 4);
+    CHECK_STR(str_from_cstr(list.items[builtin + 1].name), S("Beta"));
+    CHECK_STR(str_from_cstr(list.items[builtin + 2].name), S("alpha"));
+    CHECK_STR(str_from_cstr(list.items[builtin + 3].name), S("zeta"));
+    for (u32 i = builtin + 1; i < list.len; i++) CHECK_EQ(list.items[i].origin, THEME_ORIGIN_FILE);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("mine"));
+    CHECK_STR(str_from_cstr(list.items[1].name), S("wye-dark"));
+    CHECK_EQ(list.items[theme_choices_find(&list, S("wye-light"))].origin, THEME_ORIGIN_BUILTIN);
+    // The same folder again, and one that is not there, add nothing.
+    theme_choices_add_files(&list, dir);
+    snprintf(path, sizeof path, "%s/none", dir);
+    theme_choices_add_files(&list, path);
+    CHECK_EQ(list.len, builtin + 4);
+    array_free(&list);
+    // A folder alone gives its files, by name, to an empty list.
+    theme_choices_add_files(&list, dir);
+    CHECK_EQ(list.len, 4);
+    CHECK_STR(str_from_cstr(list.items[0].name), S("Beta"));
+    CHECK_STR(str_from_cstr(list.items[3].name), S("zeta"));
+    array_free(&list);
+    for (usize i = 0; i < ARRAY_LEN(k_files); i++) {
+        snprintf(path, sizeof path, "%s/%s", dir, k_files[i]);
+        CHECK(os_remove_file(path));
+    }
+    CHECK(rmdir(dir) == 0);
+}
+
+// --- fallback_encoding ---------------------------------------------------------------------
+
+TEST(settings_fallback_encoding_is_a_single_byte_encoding_or_utf8) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    Settings s;
+    settings_default(&s);
+    CHECK_EQ(s.fallback_encoding, ENCODING_WINDOWS_1252);
+    static const struct {
+        const char *json;
+        Encoding want;
+    } cases[] = {
+        {"{\"fallback_encoding\": \"iso-8859-1\"}", ENCODING_ISO_8859_1},
+        {"{\"fallback_encoding\": \"iso-8859-2\"}", ENCODING_ISO_8859_2},
+        {"{\"fallback_encoding\": \"iso-8859-15\"}", ENCODING_ISO_8859_15},
+        {"{\"fallback_encoding\": \"windows-1250\"}", ENCODING_WINDOWS_1250},
+        {"{\"fallback_encoding\": \"windows-1251\"}", ENCODING_WINDOWS_1251},
+        {"{\"fallback_encoding\": \"windows-1252\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"mac-roman\"}", ENCODING_MAC_ROMAN},
+        {"{\"fallback_encoding\": \"utf-8\"}", ENCODING_UTF8},
+        {"{\"fallback_encoding\": \"Latin1\"}", ENCODING_ISO_8859_1},
+        // What cannot be one leaves the default.
+        {"{\"fallback_encoding\": \"utf-16le\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"utf-16be\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": \"klingon\"}", ENCODING_WINDOWS_1252},
+        {"{\"fallback_encoding\": 3}", ENCODING_WINDOWS_1252},
+        {"{}", ENCODING_WINDOWS_1252},
+    };
+    for (u32 i = 0; i < ARRAY_LEN(cases); i++) {
+        settings_default(&s);
+        CHECK(settings_load(&s, str_from_cstr(cases[i].json), a, &err));
+        CHECK_EQ(s.fallback_encoding, cases[i].want);
+    }
+    // A value that cannot be one keeps the one before it, not the default.
+    settings_default(&s);
+    s.fallback_encoding = ENCODING_MAC_ROMAN;
+    CHECK(settings_load(&s, S("{\"fallback_encoding\": \"utf-16le\"}"), a, &err));
+    CHECK_EQ(s.fallback_encoding, ENCODING_MAC_ROMAN);
+    CHECK(settings_load(&s, S("{\"fallback_encoding\": \"nothing\"}"), a, &err));
+    CHECK_EQ(s.fallback_encoding, ENCODING_MAC_ROMAN);
+    // Written back as it is read.
+    for (u32 e = 0; e < ENCODING_COUNT; e++) {
+        if (!encoding_is_single_byte((Encoding)e) && e != ENCODING_UTF8) continue;
+        Settings back;
+        settings_default(&s);
+        s.fallback_encoding = (u8)e;
+        ByteBuf out = {0};
+        JsonWriter w = json_writer(&out);
+        json_begin_object(&w);
+        settings_write(&w, &s);
+        json_end_object(&w);
+        settings_default(&back);
+        CHECK(settings_load(&back, (Str){(const char *)out.items, out.len}, a, &err));
+        CHECK_EQ(back.fallback_encoding, e);
+        array_free(&out);
+    }
+    arena_free(a);
+}
+
+// Every value the Settings tab offers for the key is one the file accepts.
+TEST(settings_fallback_encoding_values_of_the_schema_are_read) {
+    Arena *a = arena_new(0);
+    Str err = {0};
+    const SettingRow *row = setting_row(SETTING_fallback_encoding);
+    u32 count = 0;
+    Str name;
+    while (setting_value_at(row, count, &name)) {
+        Settings s;
+        settings_default(&s);
+        s.fallback_encoding = ENCODING_COUNT;
+        Str json = str_fmt(a, "{\"fallback_encoding\": \"%.*s\"}", STR_ARG(name));
+        CHECK(settings_load(&s, json, a, &err));
+        CHECK(s.fallback_encoding != ENCODING_COUNT);
+        CHECK_STR(str_from_cstr(encoding_name((Encoding)s.fallback_encoding)), name);
+        count++;
+    }
+    CHECK_EQ(count, 8); // the seven single-byte encodings and UTF-8
     arena_free(a);
 }

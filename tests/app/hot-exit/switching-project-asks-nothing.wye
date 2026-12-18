@@ -1,0 +1,14 @@
+# Opening another folder in the window with unsaved changes asks nothing; they are there
+# when the first folder is opened again.
+project basic
+open a.txt
+---
+text abc
+action open-project:@PROJECT@/sub
+expect picker closed
+expect-match windows ^1\n1\*: sub
+action open-project:@PROJECT@
+expect tabs *a.txt
+expect line 1 abcline one
+expect dirty true
+quit

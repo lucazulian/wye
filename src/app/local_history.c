@@ -222,6 +222,27 @@ void localhist_restore_undo(App *app, Document *doc) {
     scratch_end(scratch);
 }
 
+bool localhist_restore_unsaved(App *app, Document *doc, Str text) {
+    if (!limits(app)->keep_undo || !doc->path) return false;
+    ArenaMark scratch = scratch_begin(NULL);
+    char *path = undo_file(app, scratch.arena, doc->path);
+    Str data;
+    Buffer *buf = NULL;
+    if (path && os_read_file(scratch.arena, path, &data))
+        buf = undo_file_decode(buf_replica(doc->buf), (const u8 *)data.ptr, data.len, text);
+    scratch_end(scratch);
+    // The document keeps the version it was read at, which is what says it has changes: a
+    // history with no edit in it would leave it looking saved.
+    if (buf && version_eq(&doc->saved_version, buf_edit_version(buf))) {
+        buf_free(buf);
+        buf = NULL;
+    }
+    if (!buf) return false;
+    buf_free(doc->buf);
+    doc->buf = buf;
+    return true;
+}
+
 void localhist_doc_dropped(App *app, OpenDoc *od) {
     Document *doc = od->doc;
     if (!limits(app)->keep_undo || !doc || !od->path || od->title || od->shared_name ||
@@ -230,7 +251,10 @@ void localhist_doc_dropped(App *app, OpenDoc *od) {
     Buffer *b = doc->buf;
     if (!buf_can_undo(b) && !buf_can_redo(b)) return;
     // Unsaved changes were thrown away: whatever was kept before still matches the disk.
-    if (doc_is_dirty(doc) || doc_disk_state(doc) != DISK_UNCHANGED) return;
+    // Unless the workspace shuts down with their text kept (hot exit): then its undo is
+    // kept beside it, for the text as it is.
+    bool unsaved = doc_is_dirty(doc) || doc_disk_state(doc) != DISK_UNCHANGED;
+    if (unsaved && !hot_exit_kept_at_exit(app, od)) return;
     ArenaMark scratch = scratch_begin(NULL);
     char *path = undo_file(app, scratch.arena, od->path);
     if (path) {
@@ -276,7 +300,7 @@ static bool revision_text(App *app, Arena *arena, const char *sha, Str *out) {
         app_set_status(app, "local history: that revision is missing or damaged");
         return false;
     }
-    *out = doc_decode(arena, raw);
+    *out = app_decode_like(app, arena, raw, NULL);
     return true;
 }
 
@@ -285,7 +309,7 @@ static Str current_text(App *app, Arena *arena, const char *abs) {
     OpenDoc *od = app_find_doc(app, abs);
     if (od) return rope_to_str(buf_text(od->doc->buf), arena);
     Str raw;
-    return os_read_file(arena, abs, &raw) ? doc_decode(arena, raw) : S("");
+    return os_read_file(arena, abs, &raw) ? app_decode_like(app, arena, raw, NULL) : S("");
 }
 
 // The revision at the left, the file as it is now (its unsaved changes included) at the right.

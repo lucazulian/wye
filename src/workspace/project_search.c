@@ -25,6 +25,7 @@ struct ProjectSearch {
     atomic_uint users; // the owner and the jobs
     Array(Rope) ropes;
     ThreadPool *pool;
+    Encoding fallback;
 };
 
 typedef struct Globs {
@@ -71,6 +72,15 @@ bool psearch_wants(Str files, Str path) {
     return want;
 }
 
+// Text, as far as its bytes tell: UTF-16, whose zeros are letters, or bytes with no zero
+// among the first ones that are UTF-8 or that the fallback encoding reads.
+static bool is_text(Str raw, Encoding fallback) {
+    Encoding encoding = encoding_detect(raw, fallback, NULL);
+    if (encoding == ENCODING_UTF16LE || encoding == ENCODING_UTF16BE) return true;
+    if (memchr(raw.ptr, 0, MIN(raw.len, 8000))) return false;
+    return encoding != ENCODING_UTF8 || utf8_valid(raw);
+}
+
 static void look(ProjectSearch *ps, Slot *s) {
     Arena *arena = arena_new(0);
     int state = 1;
@@ -81,12 +91,14 @@ static void look(ProjectSearch *ps, Slot *s) {
         const char *path = s->path.ptr;
         Str raw;
         if (os_file_info(path).size <= PSEARCH_MAX_FILE && os_read_file(arena, path, &raw) &&
-            raw.len && !memchr(raw.ptr, 0, MIN(raw.len, 8000))) {
-            // A first look at the bytes; the matches that count are those in the document.
-            search_all(ps->search, raw, 1, &s->hits);
-            if ((s->hits.len || str_find_char(raw, '\r') != STR_NPOS) && utf8_valid(raw)) {
+            raw.len && is_text(raw, ps->fallback)) {
+            // A first look at the bytes, when they are UTF-8 as the pattern is; the matches
+            // that count are those in the document.
+            bool utf8 = encoding_detect(raw, ps->fallback, NULL) == ENCODING_UTF8;
+            if (utf8) search_all(ps->search, raw, 1, &s->hits);
+            if (!utf8 || s->hits.len || str_find_char(raw, '\r') != STR_NPOS) {
                 array_clear(&s->hits);
-                s->doc = doc_open(1, path);
+                s->doc = doc_open_as(1, path, ps->fallback);
                 if (s->doc)
                     search_all(ps->search, rope_to_str(buf_text(s->doc->buf), arena),
                                PSEARCH_MAX_HITS, &s->hits);
@@ -132,9 +144,10 @@ static void work(void *arg) {
 }
 
 ProjectSearch *psearch_start(ThreadPool *pool, const ProjectSnapshot *project, Search *search,
-                             Str files, const OpenText *open, u32 open_count) {
+                             Str files, const OpenText *open, u32 open_count, Encoding fallback) {
     ProjectSearch *ps = calloc(1, sizeof *ps);
     ASSERT(ps);
+    ps->fallback = fallback;
     ps->arena = arena_new(0);
     ps->search = search;
     ps->pool = pool;

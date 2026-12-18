@@ -1,0 +1,25 @@
+# "charset = utf-8-bom" adds the byte order mark of UTF-8 on save and "utf-8" removes it.
+project encodings
+open utf8.txt
+open bom.txt
+---
+disk-write .editorconfig <<
+[utf8.txt]
+charset = utf-8-bom
+
+[bom.txt]
+charset = utf-8
+>>
+expect tab bom.txt
+key cmd-s
+expect encoding utf-8
+expect file.hex bom.txt 6d 61 72 6b 65 64 0a
+key cmd-p
+text utf8.txt
+key enter
+key cmd-a
+text é
+key cmd-s
+expect encoding utf-8-bom
+expect file.hex utf8.txt ef bb bf c3 a9
+quit

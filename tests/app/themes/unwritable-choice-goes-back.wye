@@ -1,0 +1,15 @@
+# A theme chosen while settings.json does not parse cannot be written: it is said, and the theme
+# drawn is the one in force again, not the one of the list.
+settings { "theme": "nord-dark",, }
+project basic
+open a.txt
+---
+expect theme wye-dark
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+key enter
+expect status settings.json does not parse: fix it first
+expect theme wye-dark
+expect file ../config/settings.json { "theme": "nord-dark",, }
+quit

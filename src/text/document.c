@@ -1,7 +1,6 @@
 #include "text/document.h"
 
 #include "base/pool.h"
-#include "base/utf8.h"
 #include "platform/os.h"
 #include "text/diff.h"
 
@@ -42,12 +41,15 @@ static char *dup_cstr(const char *s) {
 
 // Decodes file bytes into buffer text, recording what was learned on the way.
 static Str decode_file(Arena *arena, Str raw, Document *doc) {
-    doc->has_bom = str_starts_with(raw, S("\xEF\xBB\xBF"));
-    if (doc->has_bom) raw = str_sub(raw, 3, raw.len);
-    doc->lossy = !utf8_valid(raw);
-    if (doc->lossy) raw = utf8_sanitize(arena, raw);
-    doc->line_ending = text_detect_line_ending(raw);
-    return text_normalize_newlines(arena, raw);
+    Str bom = encoding_bom(doc->encoding);
+    if (doc->encoding_chosen)
+        doc->has_bom = bom.len && str_starts_with(raw, bom);
+    else
+        doc->encoding = encoding_detect(raw, doc->fallback, &doc->has_bom);
+    if (doc->has_bom) raw = str_sub(raw, encoding_bom(doc->encoding).len, raw.len);
+    Str text = encoding_decode(arena, doc->encoding, raw, &doc->lossy);
+    doc->line_ending = text_detect_line_ending(text);
+    return text_normalize_newlines(arena, text);
 }
 
 static void remember_disk(Document *doc) {
@@ -63,10 +65,15 @@ Document *doc_new(u32 replica) {
     Document *doc = calloc(1, sizeof *doc);
     ASSERT(doc);
     doc->buf = buf_new(replica, S(""));
+    doc->fallback = ENCODING_FALLBACK_DEFAULT;
     return doc;
 }
 
 Document *doc_open(u32 replica, const char *path) {
+    return doc_open_as(replica, path, ENCODING_FALLBACK_DEFAULT);
+}
+
+Document *doc_open_as(u32 replica, const char *path, Encoding fallback) {
     ArenaMark scratch = scratch_begin(NULL);
     Str raw;
     if (!os_read_file(scratch.arena, path, &raw)) {
@@ -81,6 +88,7 @@ Document *doc_open(u32 replica, const char *path) {
     }
     Document *doc = calloc(1, sizeof *doc);
     ASSERT(doc);
+    doc->fallback = fallback;
     Str text = decode_file(scratch.arena, raw, doc);
     doc->buf = buf_new(replica, text);
     doc->path = dup_cstr(path);
@@ -97,6 +105,38 @@ void doc_free(Document *doc) {
     free(doc);
 }
 
+// The text as the file holds it but for its encoding: UTF-8, with the document's line endings.
+static Str text_with_line_endings(Arena *arena, const Document *doc) {
+    Str text = rope_to_str(buf_text(doc->buf), arena);
+    if (doc->line_ending == LINE_ENDING_LF) return text;
+    usize breaks = 0;
+    for (usize i = 0; i < text.len; i++) breaks += text.ptr[i] == '\n';
+    char *out = arena_push(arena, text.len + breaks + 1, 1);
+    usize o = 0;
+    for (usize i = 0; i < text.len; i++) {
+        if (text.ptr[i] == '\n') out[o++] = '\r';
+        out[o++] = text.ptr[i];
+    }
+    return (Str){out, o};
+}
+
+bool doc_unencodable(const Document *doc, u32 *at) {
+    // A buffer holds valid UTF-8, which the Unicode encodings write whole: the usual case,
+    // answered without a copy of the text.
+    if (!encoding_is_single_byte(doc->encoding)) return false; // mutate: ignore (the same answer)
+    ArenaMark scratch = scratch_begin(NULL);
+    usize bad = encoding_unencodable(doc->encoding, rope_to_str(buf_text(doc->buf), scratch.arena));
+    scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
+    if (bad != STR_NPOS && at) *at = (u32)bad;
+    return bad != STR_NPOS;
+}
+
+void doc_set_encoding(Document *doc, Encoding encoding, bool bom) {
+    doc->encoding = encoding;
+    doc->has_bom = bom && encoding_bom(encoding).len > 0;
+    doc->encoding_chosen = true;
+}
+
 bool doc_save(Document *doc, const char *path) {
     if (path && (!doc->path || strcmp(path, doc->path) != 0)) {
         free(doc->path);
@@ -104,24 +144,16 @@ bool doc_save(Document *doc, const char *path) {
     }
     if (!doc->path) return false;
 
-    const Rope *rope = buf_text(doc->buf);
+    ArenaMark scratch = scratch_begin(NULL);
     ByteBuf out = {0};
-    if (doc->has_bom) array_append(&out, (const u8 *)"\xEF\xBB\xBF", 3);
-    RopeIter it;
-    rope_iter_init(&it, rope, 0, rope_len(rope));
-    Str chunk;
-    while (rope_iter_next(&it, &chunk)) {
-        if (doc->line_ending == LINE_ENDING_LF) {
-            array_append(&out, (const u8 *)chunk.ptr, chunk.len);
-            continue;
-        }
-        for (usize i = 0; i < chunk.len; i++) {
-            if (chunk.ptr[i] == '\n') array_push(&out, (u8)'\r');
-            array_push(&out, (u8)chunk.ptr[i]);
-        }
+    if (doc->has_bom) {
+        Str bom = encoding_bom(doc->encoding);
+        array_append(&out, (const u8 *)bom.ptr, bom.len);
     }
-    bool ok = os_write_file(doc->path, (Str){(const char *)out.items, out.len});
+    bool ok = encoding_encode(&out, doc->encoding, text_with_line_endings(scratch.arena, doc)) &&
+              os_write_file(doc->path, (Str){(const char *)out.items, out.len});
     array_free(&out);
+    scratch_end(scratch); // mutate: ignore (the scratch arena is reused, not leaked)
     if (ok) remember_disk(doc);
     return ok;
 }
@@ -181,8 +213,24 @@ bool doc_reload(Document *doc) {
     return true;
 }
 
-Str doc_decode(Arena *arena, Str raw) {
-    Document scratch_doc = {0};
+bool doc_reload_as(Document *doc, Encoding encoding) {
+    Encoding was = doc->encoding;
+    bool was_chosen = doc->encoding_chosen;
+    doc->encoding = encoding;
+    doc->encoding_chosen = true;
+    if (doc_reload(doc)) return true;
+    doc->encoding = was;
+    doc->encoding_chosen = was_chosen;
+    return false;
+}
+
+Str doc_decode(Arena *arena, Str raw, Encoding fallback) {
+    Document scratch_doc = {.fallback = fallback};
+    return decode_file(arena, raw, &scratch_doc);
+}
+
+Str doc_decode_as(Arena *arena, Str raw, Encoding encoding) {
+    Document scratch_doc = {.encoding = encoding, .encoding_chosen = true};
     return decode_file(arena, raw, &scratch_doc);
 }
 
@@ -191,6 +239,7 @@ Str doc_decode(Arena *arena, Str raw) {
 struct DocLoad {
     char *path;
     usize chunk;
+    Encoding fallback;
     ThreadPool *pool;
     atomic_int refs; // the main thread's and, once started, the job's
     atomic_bool cancelled;
@@ -245,6 +294,7 @@ static void load_job(void *arg) {
     } else {
         Document *doc = calloc(1, sizeof *doc);
         ASSERT(doc);
+        doc->fallback = l->fallback;
         Str text = decode_file(arena, raw, doc);
         // Nobody looks at a cancelled load.
         if (atomic_load(&l->cancelled)) {
@@ -265,10 +315,11 @@ static void load_job(void *arg) {
     load_release(l); // mutate: ignore (a leak)
 }
 
-DocLoad *doc_load_new(const char *path, usize chunk) {
+DocLoad *doc_load_new(const char *path, usize chunk, Encoding fallback) {
     DocLoad *l = calloc(1, sizeof *l);
     ASSERT(l);
     l->path = dup_cstr(path);
+    l->fallback = fallback;
     l->chunk = chunk ? chunk : DOC_LOAD_CHUNK; // mutate: ignore (only the size of a read)
     atomic_init(&l->refs, 1);
     // Zero, as calloc left them: the stores are for the atomics' sake.
@@ -309,6 +360,8 @@ bool doc_load_finish(DocLoad *l, Document *doc) {
         scratch_end(scratch); // mutate: ignore (scratch memory kept)
     }
     doc->line_ending = got->line_ending;
+    doc->encoding = got->encoding;
+    doc->fallback = got->fallback;
     doc->has_bom = got->has_bom;
     doc->lossy = got->lossy;
     doc->on_disk = got->on_disk;

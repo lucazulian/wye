@@ -1,0 +1,18 @@
+# settings.json changed by another program while the list of themes is open is read as always:
+# the list goes on showing the theme selected in it, and leaving it goes back to the theme the
+# file names now, not to the one it named when the list opened.
+settings { "theme": "nord-dark" }
+project basic
+open a.txt
+---
+action choose-theme
+text gruvbox-light
+expect theme gruvbox-light
+disk-write ../config/settings.json { "theme": "nord-light", "tab_width": 3 }
+advance 1500
+expect theme gruvbox-light
+expect picker Theme
+key escape
+expect theme nord-light
+expect file ../config/settings.json { "theme": "nord-light", "tab_width": 3 }
+quit
