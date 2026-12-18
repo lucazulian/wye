@@ -786,6 +786,13 @@ with a placeholder. Do not make a request to a real model service from a test.
 - Never commit `build/`, `compile_commands.json`, `.cache/`, `fuzz/corpus/`, `crash-*`.
 - Push with the upstream named as the local branch (`git push -u origin <branch>`); no force
   push without being asked.
+- When a feature is finished, leave as little on disk as possible. Each build folder takes
+  1 to 6 GB, and each worktree has its own. Remove the worktrees the work no longer needs
+  (`git worktree remove`, then `git worktree prune`), the `build/` folders of worktrees that
+  stay, and build folders, logs and pictures left in `build/` as scratch space. Never remove a
+  worktree that holds uncommitted changes or commits that are neither merged nor pushed, and
+  never touch one in use: locked (`git worktree list`), or with a process running in it
+  (`lsof +D PATH`). Kill test helpers left running (a `fake_*` from a run that ended).
 - CI (`.github/workflows/ci.yml`): Linux clang (`-Werror`) and gcc run `make test` on the
   headless modules; macOS builds everything with `-Werror`, runs `make test`, the smoke targets
   (allowed to fail: they need a window server) and a release build; a format job runs
