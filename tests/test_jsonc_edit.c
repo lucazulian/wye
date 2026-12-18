@@ -3,6 +3,7 @@
 #include "base/json.h"
 #include "base/jsonc_edit.h"
 
+#include <stdlib.h>
 #include <string.h>
 
 // jsonc_set on a dotted path ("cursor.width"), into `out`; false when it refuses.
@@ -240,4 +241,63 @@ TEST(jsonc_find_names_where_a_key_is) {
     // A byte order mark and blanks before the object.
     CHECK(!jsonc_find(S("\xEF\xBB\xBF  {}"), a, 1, &at, &depth));
     CHECK_EQ(at, 5);
+}
+
+// The same edits on a copy of each text in a buffer of its exact size, with no terminator
+// after it: a byte read past the end is an error under AddressSanitizer, and the results agree
+// with those on the literal.
+TEST(jsonc_reads_nothing_past_the_end_of_the_text) {
+    Arena *a = arena_new(0);
+    const char *texts[] = {
+        "{}",
+        "{} ",
+        "{}//c",
+        "{}/*c*/",
+        "{}/*c",
+        "// only",
+        "/* only */",
+        "/* open",
+        " \n",
+        "/",
+        "{\"a\":1}",
+        "{\"a\": \"x\\\"}\"}",
+        "{\"a\": [1, {\"b\": 2}] }",
+        "{\n    \"a\": 1 // c\n}",
+        "{\n    \"a\": 1, /* c */\n    \"b\": true\n}",
+        "{\r\n    \"a\": 1\r\n}",
+    };
+    const char *paths[] = {"a", "a.b", "c"};
+    const char *values[] = {"", "2"};
+    for (usize t = 0; t < ARRAY_LEN(texts); t++) {
+        usize len = strlen(texts[t]);
+        char *exact = malloc(len ? len : 1);
+        memcpy(exact, texts[t], len);
+        Str text = {exact, len};
+        for (usize p = 0; p < ARRAY_LEN(paths); p++) {
+            Str parts[2];
+            u32 n = 0;
+            Str rest = str_from_cstr(paths[p]);
+            for (usize dot; (dot = str_find_char(rest, '.')) != STR_NPOS;) {
+                parts[n++] = str_sub(rest, 0, dot);
+                rest = str_sub(rest, dot + 1, rest.len);
+            }
+            parts[n++] = rest;
+            for (usize v = 0; v < ARRAY_LEN(values); v++) {
+                Str out = S("<refused>"), error = {0};
+                bool ok = jsonc_set(text, parts, n, str_from_cstr(values[v]), a, &out, &error);
+                Str want = S("<refused>");
+                bool want_ok = set(a, texts[t], paths[p], values[v], &want);
+                CHECK_EQ(ok, want_ok);
+                CHECK_STR(out, want);
+            }
+            u32 at = 7, depth = 7, want_at = 7, want_depth = 7;
+            bool found = jsonc_find(text, parts, n, &at, &depth);
+            bool want_found = jsonc_find(str_from_cstr(texts[t]), parts, n, &want_at, &want_depth);
+            CHECK_EQ(found, want_found);
+            CHECK_EQ(at, want_at);
+            CHECK_EQ(depth, want_depth);
+        }
+        free(exact);
+    }
+    arena_free(a);
 }
