@@ -318,6 +318,13 @@ applies a change within a second, without a restart. A missing key keeps its def
 unknown key is ignored, a number out of range is brought into range, and a file that does not
 parse is reported in the status bar.
 
+![The Settings tab on its Editing group: the groups on the left, each setting with its key, a description, its control and a modified mark](documentation/screenshots/settings-editor.png)
+
+[The Settings tab](documentation/settings-editor.md) (Wye > Settings > Settings Editor…) shows
+every setting with a control, a one-line description and a search; `@modified` lists what your
+file sets. A change is written into `settings.json` with your comments and layout kept, and
+applies at once.
+
 | File | What it holds | Opened by | Documented in |
 | --- | --- | --- | --- |
 | `settings.json` | Every setting; write only what you change | Cmd+, (`open-settings`), or the Settings tab (`open-settings-editor`) | [Settings](documentation/settings.md), [Settings editor](documentation/settings-editor.md) |
