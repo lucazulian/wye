@@ -449,7 +449,7 @@ static HostJob *job_new(App *app, JobKind kind) {
     j->arena = arena_new(0);
     j->kind = kind;
     j->generation = app->hosting_generation;
-    j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : app->root));
+    j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : git_folder(app)));
     j->api = str_dup(j->arena, str_from_cstr(app->settings.git.hosting_api));
     // The tests have a token in the environment and no program to ask.
     j->cli = getenv("WYE_TEST_GITHUB") == NULL;
@@ -580,6 +580,9 @@ static void take_details(App *app, HostJob *j);
 static void find_pull(App *app) {
     const char *spec = review_spec(app);
     if (!spec || !configured(app) || !app->git.repo) return;
+    // The branch below is that of the repository git looks at, which must be the review's.
+    const char *top = review_top(app);
+    if (!top || strcmp(top, app->git.top)) return;
     struct Hosting *h = state(app);
     if (h->number && !strcmp(spec, h->spec)) return;
     ReviewBase base;
@@ -899,7 +902,7 @@ static bool project_file(App *app, Str path, Arena *arena, Str *out) {
         if (str_eq(str_sub(path, i, end), S(".."))) return false;
         i = end + 1;
     }
-    const char *roots[] = {app->git.repo ? app->git.top : NULL, app->root};
+    const char *roots[] = {app->git.repo ? app->git.top : NULL, git_folder(app)};
     while (path.len) {
         while (path.len && path.ptr[0] == '/') path = str_sub(path, 1, path.len);
         if (!path.len) break;

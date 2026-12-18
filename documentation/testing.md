@@ -103,6 +103,7 @@ ends without it is malformed, so a truncated file cannot pass.
 | `github` | As `git`, and a scripted hosting service (`tests/fake_github.c`) of the test's own, whose address replaces `@GITHUB@` in `settings` (`{"git": {"hosting_api": "@GITHUB@"}}`). The remote `origin` is `https://github.com/acme/widgets.git`, the repository the stand-in serves, and git fetches that address from the project itself. Each folder `tests/app/fixtures/NAME.pulls/N` is the project as pull request `N` has it, committed as `refs/pull/N/head`. `GH_TOKEN` is a placeholder. The requests the service got are in `.git/fake-github.log`, one a line, without the token |
 | `signed-out` | As `git`, with the remote `origin` set to `https://github.com/acme/widgets.git` and nothing to answer for it: the repository of someone who never signed in. A test's window looks for no token and asks no service that is not on this machine |
 | `stash FILE` | As `git`, then the line `stashed` added to `FILE` and stashed with the message `kept for later` |
+| `repo FOLDER NAME BRANCH` | A second repository beside the project: a copy of `tests/app/fixtures/NAME` in `@PROJECT@/../FOLDER`, everything committed, then the branch `BRANCH` checked out. Add it with `action add-folder-to-project:@PROJECT@/../FOLDER`. `FOLDER` cannot be `project`, `config`, `trash`, `data` or `devices` |
 | `# ...` | A comment |
 
 Tags: `slow` tests run only when asked; `macos` ones only on macOS; `needs-emoji-font` ones only
@@ -236,7 +237,7 @@ values.
 | `statistics` | The Statistics tab, one line each: `scope:` the folder (`/` for the project), `state:` `counting`, `done` or `none`, `ignored:` `included` or `left out`; once counted `files: N, N binary, N unread, N folders`, `lines: N code, N comment, N blank`, `languages:` name and lines of code of each, `folders:` path (`.` for the files directly in it) and lines, `longest:` path and lines. `closed` with no tab |
 | `compare.changes` | Number of changes of the active comparison |
 | `compare.old` | Text of the left column of the active comparison when split (blank rows included), else empty |
-| `title` | What the title bar says: the project's folder, then the branch when there is a repository (`project main`) |
+| `title` | What the title bar says: the folder git looks at (the project's, or one added to it), then the branch when there is a repository (`project main`) |
 | `agent.images` | The pictures drawn in the agent panel's conversation, as paths from the project, comma separated |
 | `agent.threads` | Number of open agent threads |
 | `agent.thread` | Title of the thread shown |
@@ -337,7 +338,7 @@ An `agent.` query is about the thread shown; `agent.last:2` asks the same of the
 | `folded N` | `true` when line `N` starts a fold |
 | `file PATH` | Contents of a file of the project on disk; `(missing)` when there is none |
 | `exists PATH` | `true` or `false` |
-| `git ARGS` | What git prints, trimmed, run in the project's repository with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
+| `git ARGS` | What git prints, trimmed, run in the repository git looks at (the project's, or that of a folder added to it) with `ARGS` split at spaces: `git log -1 --format=%s`, `git show :a.txt`, `git stash list`. Its error when it fails |
 | `setting NAME` | Current value of a setting: `font_size`, `font`, `line_height`, `cursor_blink`, `line_numbers`, `relative_line_numbers`, `show_tab_bar`, `show_status_bar`, `breadcrumbs`, `sticky_scroll`, `tab_width`, `indent_width`, `use_tabs`, `soft_wrap`, `show_sidebar`, `sidebar_width`, `restore_session`, `format_on_save`, `zen_mode.center_layout`, `zen_mode.max_width` |
 | `hints` | `on` while the shortcut hints are shown, else `off` |
 | `hints.shown` | The badges drawn in the last frame, one per line: the action, then its keys |

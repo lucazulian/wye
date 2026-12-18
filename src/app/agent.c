@@ -1400,8 +1400,9 @@ static WhereKind thread_where(App *app, const ThreadMeta *m, char *branch, usize
         *folder = m->worktree[0] ? m->worktree : m->root;
         return WHERE_OWN;
     }
+    // The project's folder: its branch only when git is looking at that folder.
     const GitStatus *g = &app->git.status;
-    if (app->git.repo && g->branch.len)
+    if (app->git.repo && git_on_project(app) && g->branch.len)
         snprintf(branch, cap, "%.*s", (int)MIN(g->branch.len, cap - 1), g->branch.ptr);
     else
         branch[0] = 0;
@@ -1444,11 +1445,12 @@ static const char *repo_common(App *app) {
     if (a->common_read) return a->common;
     ArenaMark scratch = scratch_begin(NULL);
     Str common = S("");
-    if (!worktree_common_dir(scratch.arena, app->git.repo ? app->git.top : app->root, &common) ||
+    bool known = app->git.repo && git_on_project(app);
+    if (!worktree_common_dir(scratch.arena, known ? app->git.top : app->root, &common) ||
         common.len >= sizeof a->common)
         common = S("");
     snprintf(a->common, sizeof a->common, "%.*s", STR_ARG(common));
-    a->common_read = app->git.repo;
+    a->common_read = known;
     scratch_end(scratch);
     return a->common;
 }
@@ -1465,7 +1467,9 @@ static void where_seen(App *app, const char *id, const char *abs) {
     Str top, branch;
     char own[PATH_MAX];
     bool has_own = m->worktree[0] && realpath(m->worktree, own);
-    Str repo = str_from_cstr(app->git.top), path = str_from_cstr(abs);
+    // Git may be looking at a folder added to the project; the agent works in the project's.
+    Str repo = str_from_cstr(git_on_project(app) ? app->git.top : app->root);
+    Str path = str_from_cstr(abs);
     bool in_repo = str_starts_with(path, repo) && path.len > repo.len && abs[repo.len] == '/';
     if (worktree_containing(scratch.arena, abs, common, &top, &branch)) {
         if (has_own && str_eq(top, str_from_cstr(own))) {

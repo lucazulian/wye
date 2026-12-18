@@ -119,7 +119,8 @@ containers are built and tested by machine, some not yet with a real counterpart
   circuit boards drawn from their Gerber, drill and KiCad files.
 - **Tools**: a terminal (search in the output, lines laid out again on resize), tasks, tests
   run from the gutter (Python, Rust, Go) with their results, git (staging by change or line, commits and amend, branches, stashes, the log
-  with its graph, conflicts solved in the file, blame), a review of a change
+  with its graph, conflicts solved in the file, blame; with folders added to the project, the
+  repository of the folder selected or in front), a review of a change
   against any base with comments, which the agent explains and reviews with you, two arbitrary
   files compared side by side or in one column, a debugger (Debug Adapter Protocol), Python
   (the project's interpreter found and used by the language server, tests, debugger and

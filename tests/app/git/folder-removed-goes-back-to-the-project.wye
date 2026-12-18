@@ -1,0 +1,11 @@
+# Taking out the folder git looks at puts git back on the project's own folder.
+project basic
+git
+repo other lines feature
+---
+action add-folder-to-project:@PROJECT@/../other
+click tree "other"
+expect title other feature
+action remove-folder-from-project
+expect title project main
+quit

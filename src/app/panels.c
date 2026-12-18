@@ -308,14 +308,6 @@ static Pane *divider_at(const App *app, Pane *p, f32 x, f32 y) {
 
 // --- tab bar ------------------------------------------------------------------
 
-// The path of a document from the project's folder, as git_tree_color takes it.
-static Str project_relative(const App *app, const OpenDoc *od) {
-    Str path = str_from_cstr(od->path ? od->path : ""), root = str_from_cstr(app->root);
-    if (path.len > root.len + 1 && str_starts_with(path, root) && path.ptr[root.len] == '/')
-        return str_sub(path, root.len + 1, path.len);
-    return S("");
-}
-
 const char *const k_tab_bar_actions[TAB_BAR_BUTTONS] = {"go-back", "go-forward", "new-file",
                                                         "split-right"};
 
@@ -451,9 +443,8 @@ static void draw_tabbar(App *app, Pane *p) {
                       : active                          ? g_theme.tab_active_text
                                                         : g_theme.tab_inactive_text;
         Color name_color = color;
-        Str relative = project_relative(app, t->od);
-        if (set->tab_git_status && relative.len && !t->od->conflict && !t->od->missing)
-            name_color = git_tree_color(app, relative, false, color);
+        if (set->tab_git_status && t->od->path && !t->od->conflict && !t->od->missing)
+            name_color = git_tree_color(app, str_from_cstr(t->od->path), false, color);
         // "close_position": "left" puts the cross, the dot and the pin before the name.
         bool close_left = set->tab_close_position == TAB_CLOSE_LEFT;
         f32 lead = close_left ? close_w : 0;
@@ -1014,8 +1005,9 @@ static void draw_side_dock(App *app, SideDock *d) {
         }
         Color plain = e->is_dir || open_file ? g_theme.text : g_theme.dim;
         u32 worst = problem_count ? tree_problem(app, e, problems, problem_count) : 0;
+        Str abs = project_abs_path(app->project, app->root, scratch.arena, e->path);
         draw_text(r, fonts, tree_row_name(app, row, scratch.arena), x + icon, baseline,
-                  e->mount ? plain : git_tree_color(app, e->path, e->is_dir, plain), rect.x,
+                  git_tree_color(app, abs, e->is_dir, plain), rect.x,
                   names_end - (worst ? dot_room : 0));
         if (worst) {
             Color c = worst == LSP_ERROR ? g_theme.diagnostic_error : g_theme.diagnostic_warning;
@@ -1382,8 +1374,9 @@ static void draw_find_bar(App *app) {
 
 // --- title bar ----------------------------------------------------------------
 
+// The folder git looks at, which is the project's own unless another was added to it.
 void app_title(App *app, Str *project, Str *branch) {
-    *project = app->no_project ? S("") : base_name(str_from_cstr(app->root));
+    *project = app->no_project ? S("") : base_name(str_from_cstr(git_folder(app)));
     *branch = !app->no_project && app->git.repo ? app->git.status.branch : S("");
 }
 

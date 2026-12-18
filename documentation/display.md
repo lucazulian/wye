@@ -336,7 +336,9 @@ text. Escape also returns to the text.
 
 On macOS the window's title bar is drawn by Wye: after the window's three buttons
 it shows the project's folder and, when the folder is in a git repository, the branch checked
-out, with a branch icon, in the interface font (`ui_font`). Its colors are the status bar's
+out, with a branch icon, in the interface font (`ui_font`). With folders added to the project
+it shows the one git looks at, and its branch (see
+[git.md](git.md#several-folders-in-one-project)). Its colors are the status bar's
 (`status_bar` and `status_bar_border`). The window can still be dragged there, and a double
 click does what System Settings > Desktop & Dock > "Double-click a window's title bar to" says:
 zoom (the default), minimize, or nothing. A click on the branch opens the branch picker under

@@ -40,6 +40,14 @@ struct GitDoc {
 
 static void refresh(App *app);
 
+const char *git_folder(const App *app) {
+    return app->git.root[0] ? app->git.root : app->root;
+}
+
+bool git_on_project(const App *app) {
+    return !app->git.root[0] || !strcmp(app->git.root, app->root);
+}
+
 // Path of a document inside the repository; empty when it is not in it.
 static Str repo_path(const App *app, const OpenDoc *od) {
     Str top = str_from_cstr(app->git.top), path = str_from_cstr(od->path ? od->path : "");
@@ -76,7 +84,7 @@ static GitJob *job_new(App *app) {
     ASSERT(j);
     j->app = app;
     j->arena = arena_new(0);
-    j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : app->root));
+    j->dir = str_cstr(j->arena, str_from_cstr(app->git.repo ? app->git.top : git_folder(app)));
     return j;
 }
 
@@ -163,6 +171,13 @@ static void status_done(void *arg) {
     App *app = j->app;
     Git *g = &app->git;
     g->refreshing = false;
+    if (strcmp(j->root, git_folder(app))) {
+        // Asked about a folder git no longer follows.
+        arena_free(j->arena);
+        free(j);
+        refresh(app);
+        return;
+    }
     g->checked = true;
     g->repo = j->repo;
     snprintf(g->top, sizeof g->top, "%s", j->top);
@@ -217,7 +232,7 @@ static void refresh(App *app) {
     StatusJob *j = calloc(1, sizeof *j);
     ASSERT(j);
     j->app = app;
-    snprintf(j->root, sizeof j->root, "%s", app->root);
+    snprintf(j->root, sizeof j->root, "%s", git_folder(app));
     pool_submit_named(app->pool, "Git", status_work, j);
 }
 
@@ -1275,21 +1290,22 @@ void git_panel_click(App *app, f32 x, f32 y, u32 clicks) {
     }
 }
 
-Color git_tree_color(App *app, Str path, bool is_dir, Color normal) {
+Color git_tree_color(App *app, Str abs, bool is_dir, Color normal) {
     const Git *g = &app->git;
-    Str top = str_from_cstr(g->top), root = str_from_cstr(app->root);
-    if (!g->repo || !str_starts_with(root, top)) return normal;
-    Str prefix = root.len > top.len ? str_sub(root, top.len + 1, root.len) : S("");
+    Str top = str_from_cstr(g->top);
+    if (!g->repo || !str_starts_with(abs, top)) return normal;
+    // The repository's own folder holds every change; anything else is inside it.
+    bool whole = abs.len == top.len;
+    if (!whole && abs.ptr[top.len] != '/') return normal;
+    if (whole && !is_dir) return normal;
+    Str path = whole ? S("") : str_sub(abs, top.len + 1, abs.len);
     for (u32 i = 0; i < g->status.count; i++) {
         GitFile f = g->status.files[i];
         Str rel = f.path;
-        if (prefix.len) {
-            if (!str_starts_with(rel, prefix) || rel.len <= prefix.len) continue;
-            rel = str_sub(rel, prefix.len + 1, rel.len);
-        }
         bool hit =
-            is_dir ? str_starts_with(rel, path) && rel.len > path.len && rel.ptr[path.len] == '/'
-                   : str_eq(rel, path);
+            whole    ? true
+            : is_dir ? str_starts_with(rel, path) && rel.len > path.len && rel.ptr[path.len] == '/'
+                     : str_eq(rel, path);
         if (hit)
             return f.conflict                      ? g_theme.bad
                    : f.untracked || f.index == 'A' ? g_theme.git_added
@@ -2701,8 +2717,70 @@ void act_git(App *app, int what, int b) {
     scratch_end(scratch);
 }
 
+// Git looks at another folder of the project: what it knew is of the one before.
+static void follow_folder(App *app, const char *folder) {
+    Git *g = &app->git;
+    if (!strcmp(folder, git_folder(app))) return;
+    snprintf(g->root, sizeof g->root, "%s", strcmp(folder, app->root) ? folder : "");
+    g->checked = g->repo = false;
+    g->top[0] = g->git_dir[0] = 0;
+    g->stamp = 0;
+    g->bases_stale = true;
+    if (g->arena) arena_free(g->arena);
+    g->arena = NULL;
+    memset(&g->status, 0, sizeof g->status);
+    g->selected = 0;
+    g->scroll = 0;
+    g->generation++;
+    // The log's lines are commits of the other repository: they no longer name any.
+    g->log_count = 0;
+    if (g->log_doc) {
+        OpenDoc *od = g->log_doc;
+        Replacement rep = {0, buf_len(od->doc->buf),
+                           S("this log was of another folder: open the log again\n")};
+        buf_set_edit_filter(od->doc->buf, NULL, NULL);
+        app_edit_doc(app, od, &rep, 1);
+        buf_set_edit_filter(od->doc->buf, refuse_log_edit, app);
+        od->token_count = 0;
+    }
+    // Marks of the other repository go at once; those of this one come with its status.
+    for (usize i = 0; i < app->docs.len; i++)
+        if (app->docs.items[i]->git) load_base(app, app->docs.items[i]);
+    refresh(app);
+    app->dirty = true;
+}
+
+// The folder of the tree's selection when it moved last, else that of the file in front. Not
+// while an interactive rebase is prepared or a message is written: those are of the
+// repository they started in.
+static void follow(App *app) {
+    Git *g = &app->git;
+    if (app->no_project || g->closing) return;
+    if (!app_folder_of(app, git_folder(app))) {
+        follow_folder(app, app->root); // taken out of the project
+        return;
+    }
+    if (!app->folder_count && !g->root[0]) return;
+    const char *tree = app_tree_folder(app);
+    Tab *t = app_active_tab(app);
+    const char *doc = t && t->od && t->od->path ? t->od->path : NULL;
+    u64 tree_hash = tree ? str_hash(str_from_cstr(tree)) : 0;
+    u64 doc_hash = doc ? str_hash(str_from_cstr(doc)) : 0;
+    const char *want = NULL;
+    if (tree_hash != g->seen_tree) {
+        g->seen_tree = tree_hash;
+        want = tree;
+    }
+    if (doc_hash != g->seen_doc) {
+        g->seen_doc = doc_hash;
+        if (app_folder_of(app, doc)) want = app_folder_of(app, doc);
+    }
+    if (want && !g->rebase_doc && !g->message_asking && !g->message_call) follow_folder(app, want);
+}
+
 void git_tick(App *app) {
     Git *g = &app->git;
+    follow(app);
     if (!g->checked && !g->refreshing) refresh(app);
     if (g->refresh_due_ns && app->now_ns > g->refresh_due_ns) {
         g->refresh_due_ns = 0;

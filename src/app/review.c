@@ -310,6 +310,18 @@ static Review *active_review(App *app) {
     return rv_of(app_active_tab(app));
 }
 
+// The branch checked out in the review's repository, as git last said; empty while git looks
+// at another folder of the project.
+static Str review_branch(const Review *rv) {
+    const App *app = rv->app;
+    return app->git.repo && !strcmp(rv->top, app->git.top) ? app->git.status.branch : S("");
+}
+
+const char *review_top(App *app) {
+    Review *rv = rv_of(review_tab(app));
+    return rv && rv->top[0] ? rv->top : NULL;
+}
+
 static const ReviewSettings *settings(const App *app) {
     return &app->settings.review;
 }
@@ -2552,9 +2564,9 @@ static void side_names(const Review *rv, Arena *arena, Str *newer, Str *older, S
     review_base_sides(&rv->base, n, sizeof n, o, sizeof o);
     Str label = str_from_cstr(rv->sides.label);
     *detail = S("");
-    *newer = n[0]                         ? str_dup(arena, str_from_cstr(n))
-             : app->git.status.branch.len ? app->git.status.branch
-                                          : S("HEAD");
+    *newer = n[0]                    ? str_dup(arena, str_from_cstr(n))
+             : review_branch(rv).len ? review_branch(rv)
+                                     : S("HEAD");
     char pull_branch[200];
     if (hosting_review_branch((App *)app, rv->spec, pull_branch, sizeof pull_branch))
         *newer = str_dup(arena, str_from_cstr(pull_branch));
@@ -4688,14 +4700,16 @@ static Review *review_new(App *app, Tab *t) {
     return rv;
 }
 
-static void set_base(Review *rv, const ReviewBase *base) {
+// top: the repository's folder. It is the one git looks at when the review is opened, and
+// stays the review's own when git follows another folder of the project.
+static void set_base(Review *rv, const ReviewBase *base, const char *top) {
     App *app = rv->app;
     char spec[256];
     review_base_spec(base, spec, sizeof spec);
-    bool same = rv->listed && !strcmp(spec, rv->spec);
+    bool same = rv->listed && !strcmp(spec, rv->spec) && !strcmp(top, rv->top);
     rv->base = *base;
     snprintf(rv->spec, sizeof rv->spec, "%s", spec);
-    snprintf(rv->top, sizeof rv->top, "%s", app->git.top);
+    snprintf(rv->top, sizeof rv->top, "%s", top);
     if (!same) {
         store_save(rv);
         review_store_free(&rv->store);
@@ -4734,8 +4748,8 @@ static void set_base(Review *rv, const ReviewBase *base) {
     rv->build_due = true;
 }
 
-static void open_spec(App *app, Str spec, Str jump) {
-    if (!app->git.repo) {
+static void open_spec_in(App *app, Str spec, Str jump, const char *top) {
+    if (!top[0]) {
         app_set_status(app, "this folder is not in a git repository");
         return;
     }
@@ -4755,13 +4769,17 @@ static void open_spec(App *app, Str spec, Str jump) {
     Review *rv = t->od->review;
     snprintf(rv->jump, sizeof rv->jump, "%.*s", (int)MIN(jump.len, sizeof rv->jump - 1),
              jump.ptr ? jump.ptr : "");
-    set_base(rv, &base);
+    set_base(rv, &base, top);
     if (!rv->listing && rv->jump[0]) {
         u32 fi = file_index(rv, str_from_cstr(rv->jump));
         if (fi != UINT32_MAX) go_to_file(rv, fi);
         rv->jump[0] = 0;
     }
     app->win->focus = FOCUS_EDITOR;
+}
+
+static void open_spec(App *app, Str spec, Str jump) {
+    open_spec_in(app, spec, jump, app->git.repo ? app->git.top : "");
 }
 
 // "merge-base" in the settings is the branch the review is made against.
@@ -4859,7 +4877,7 @@ static void side_change(App *app, bool newer_side, const char *chosen) {
     }
     char spec[420];
     review_base_spec(&base, spec, sizeof spec);
-    open_spec(app, str_from_cstr(spec), S(""));
+    open_spec_in(app, str_from_cstr(spec), S(""), rv->top);
 }
 
 static void newer_answer(App *app, const PickItem *item, Str text) {
@@ -4883,7 +4901,7 @@ static void side_posted(AskJob *j) {
     char newer[200], older[200];
     review_base_sides(&rv->base, newer, sizeof newer, older, sizeof older);
     ArenaMark scratch = scratch_begin(NULL);
-    const char *current = str_cstr(scratch.arena, app->git.status.branch);
+    const char *current = str_cstr(scratch.arena, review_branch(rv));
     bool is_newer = j->what == ASK_NEWER;
     picker_open_list(app,
                      is_newer ? "Review which branch (the newer side)"
@@ -5002,7 +5020,9 @@ static void ask_start(App *app, u8 what) {
     j->app = app;
     j->arena = arena_new(0);
     j->what = what;
-    snprintf(j->top, sizeof j->top, "%s", app->git.top);
+    // One side of the open review: from its own repository.
+    Review *rv = what == ASK_BASE ? NULL : rv_of(review_tab(app));
+    snprintf(j->top, sizeof j->top, "%s", rv ? rv->top : app->git.top);
     pool_submit_named(app->pool, "Review", ask_work, j);
 }
 
@@ -5695,7 +5715,7 @@ static void comments_text(Review *rv, bool unresolved, ByteBuf *out) {
     char title[300];
     snprintf(title, sizeof title, "%s against %s",
              rv->sides.new_rev[0] ? rv->spec
-                                  : (rv->app->git.status.branch.len ? "the working tree" : "HEAD"),
+                                  : (review_branch(rv).len ? "the working tree" : "HEAD"),
              rv->sides.label);
     review_comments_markdown(&rv->store, str_from_cstr(title), unresolved, out);
 }

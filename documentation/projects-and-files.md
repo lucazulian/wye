@@ -207,8 +207,11 @@ project's own first, and file finding and project search cover them too. Their o
 - A folder that is already in the project, or that holds it, is refused. At most 64 folders.
 - When a name is already taken at the top level, the next one is shown as "lib 2", "lib 3".
 - Added folders are saved with the session.
-- Only the project folder itself is seen by git, the terminal's tasks, language servers, the
-  agent's tools and collaboration guests.
+- Git looks at the folder of the tree's selection or of the file in front, whichever changed
+  last, and the title bar shows that folder's name and branch (see
+  [git.md](git.md#several-folders-in-one-project)).
+- Only the project folder itself is seen by the terminal's tasks, language servers, the agent's
+  tools and collaboration guests.
 
 ### Switching projects
 

@@ -55,6 +55,8 @@ typedef struct AppTest {
     bool signed_out;   // "origin" names a repository of the service, which nothing answers for
     pid_t github_pid;
     char stash[256]; // a file of it changed and stashed, after the commit; empty for none
+    // "repo FOLDER FIXTURE BRANCH": a second repository beside the project; empty for none.
+    char repo[3][128];
     char work[1024]; // its folder under --work
     pid_t pid;
     u64 started_ns;
@@ -88,6 +90,9 @@ static void read_header(AppTest *t) {
         if (!strcmp(line, "git")) t->git = true;
         if (!strcmp(line, "github")) t->git = t->github = true;
         if (!strcmp(line, "signed-out")) t->git = t->signed_out = true;
+        if (!strncmp(line, "repo ", 5) &&
+            sscanf(line + 5, "%127s %127s %127s", t->repo[0], t->repo[1], t->repo[2]) != 3)
+            t->repo[0][0] = 0;
         if (!strncmp(line, "stash ", 6)) {
             snprintf(t->stash, sizeof t->stash, "%s", line + 6);
             t->git = true;
@@ -314,6 +319,22 @@ static bool start(AppTest *t) {
         fprintf(stderr, "%s: cannot make %s a git repository\n", t->name, project);
         return false;
     }
+    if (t->repo[0][0]) {
+        // Beside the project, as a folder added to it would be: "@PROJECT@/../FOLDER".
+        char fixture[1200], beside[1200];
+        snprintf(fixture, sizeof fixture, "%s/fixtures/%s", g_tests_dir, t->repo[1]);
+        snprintf(beside, sizeof beside, "%s/%s", t->work, t->repo[0]);
+        bool taken = false; // the runner's own folders
+        for (const char *const *n =
+                 (const char *const[]){"project", "config", "trash", "data", "devices", NULL};
+             *n; n++)
+            taken = taken || !strcmp(t->repo[0], *n);
+        if (taken || !os_copy_path(fixture, beside) || !make_repository(beside) ||
+            !git_in(beside, (const char *const[]){"checkout", "--quiet", "-b", t->repo[2], NULL})) {
+            fprintf(stderr, "%s: cannot make the repository %s\n", t->name, beside);
+            return false;
+        }
+    }
     if (t->stash[0] && !make_stash(project, t->stash)) {
         fprintf(stderr, "%s: cannot stash a change to %s\n", t->name, t->stash);
         return false;
@@ -475,9 +496,10 @@ int main(int argc, char **argv) {
             g_tests_dir = argv[++i];
         else if (!strcmp(argv[i], "--work") && v)
             g_work_dir = argv[++i];
-        else if (!strcmp(argv[i], "--jobs") && v)
-            jobs = (u32)MAX(atoi(argv[++i]), 1);
-        else if (!strcmp(argv[i], "--timeout") && v)
+        else if (!strcmp(argv[i], "--jobs") && v) {
+            int n = atoi(argv[++i]); // not inside MAX, which would read the next argument too
+            jobs = (u32)MAX(n, 1);
+        } else if (!strcmp(argv[i], "--timeout") && v)
             timeout = atof(argv[++i]);
         else if (!strcmp(argv[i], "--tag") && v && ntags < 16)
             tags[ntags++] = argv[++i];

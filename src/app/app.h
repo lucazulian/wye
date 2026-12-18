@@ -739,6 +739,11 @@ typedef struct Git {
     u64 next_stamp_ns;
     u64 refresh_due_ns, generation;
     char top[4096]; // the repository's folder
+    // The folder of the project git is asked about: the project's own, or one added to it,
+    // that of the file tree's selection or of the file in front, whichever moved last. Empty
+    // for the project's own.
+    char root[4096];
+    u64 seen_tree, seen_doc; // hashes of what was followed last: a change is followed once
     Arena *arena;
     GitStatus status;
     char restore[4096]; // file being asked about
@@ -1566,6 +1571,10 @@ bool app_action_exists(const char *name);
 void app_rescan(App *app);
 void app_add_folder(App *app, const char *path);
 bool app_folder_selected(App *app); // a folder added to the project to act on
+// The folder of the project, its own or one added to it, that holds `abs`; NULL for none.
+const char *app_folder_of(const App *app, const char *abs);
+// The folder of the project the file tree's selection is in; NULL before there is a tree.
+const char *app_tree_folder(App *app);
 // A file or folder was renamed on disk: open documents follow it.
 void app_path_renamed(App *app, const char *from, const char *to);
 // A question with fixed answers; accept gets the answer's index in item->ref.
@@ -1828,6 +1837,9 @@ void menus_open_voice(App *app, f32 x, f32 y, bool listening, const char *microp
 void git_tick(App *app);
 // Something may have changed: look again shortly.
 void git_refresh(App *app);
+// The folder git looks at: the project's own, or one added to it (see Git.root).
+const char *git_folder(const App *app);
+bool git_on_project(const App *app); // that folder is the project's own
 void git_doc_free(OpenDoc *od);
 GitMark git_mark_at(const OpenDoc *od, u32 row);
 // The blame column. Whether a document has one to show (its file is committed and who wrote
@@ -1860,7 +1872,8 @@ bool git_peek(const OpenDoc *od, u32 row, GitPeek *out);
 bool git_peek_click(App *app, Tab *t, f32 x, f32 y);
 void git_panel_draw(App *app, RectF area);
 void git_panel_click(App *app, f32 x, f32 y, u32 clicks);
-Color git_tree_color(App *app, Str path, bool is_dir, Color normal);
+// The color of a file's or a folder's name, from its absolute path: changed, added, in conflict.
+Color git_tree_color(App *app, Str abs, bool is_dir, Color normal);
 // Adds what changed in a document to a tab of excerpts: around each hunk a few
 // lines as they are, the lines of `old` it replaces, and the new ones. `rows`
 // is where the lines of the document end. Returns the number of hunks. The
@@ -2022,6 +2035,7 @@ bool review_target(App *app, Str name, RectF *out);
 // a number that moves whenever a change is marked as read or not; the files and whether each
 // is wholly read; a file marked from outside.
 const char *review_spec(App *app);
+const char *review_top(App *app); // the open review's repository; NULL without a review
 u64 review_marks_serial(App *app);
 u32 review_file_count(App *app);
 Str review_file_state(App *app, u32 index, bool *reviewed);

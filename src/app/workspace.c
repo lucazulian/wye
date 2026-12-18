@@ -1431,6 +1431,25 @@ bool app_folder_selected(App *app) {
     return folder_selected(app) >= 0;
 }
 
+const char *app_folder_of(const App *app, const char *abs) {
+    if (!abs || app->no_project || !app->root) return NULL;
+    for (u32 i = 0; i < app->folder_count; i++)
+        if (!strcmp(abs, app->folders[i]) || inside(abs, app->folders[i])) return app->folders[i];
+    return !strcmp(abs, app->root) || inside(abs, app->root) ? app->root : NULL;
+}
+
+const char *app_tree_folder(App *app) {
+    if (!app->win || !app->project || app->no_project) return NULL;
+    FileTree *t = &app->win->tree;
+    if (t->at_root) return app->root;
+    tree_rows(app);
+    if (t->selected >= t->rows.len) return NULL;
+    u16 m = app->project->entries[t->rows.items[t->selected]].mount;
+    if (!m || m > app->project->mount_count) return app->root;
+    // A folder taken out of the project is still in the snapshot until the scan ends.
+    return app_folder_of(app, app->project->mounts[m - 1].path);
+}
+
 static void remove_folder(App *app, u32 i) {
     char *path = app->folders[i];
     watch_stop(app->folder_watchers[i]);

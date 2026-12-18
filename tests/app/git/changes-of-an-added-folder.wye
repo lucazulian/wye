@@ -1,0 +1,21 @@
+# A file of a folder added to the project, opened and changed, is counted by the Git panel of
+# that folder's repository; the file in front of another folder takes git back there.
+project basic
+git
+repo other folders feature
+open a.txt
+---
+action add-folder-to-project:@PROJECT@/../other
+click tree "other"
+key right
+click tree "other/top.txt"
+expect title other feature
+text changed 
+action save
+advance 1000
+expect dock.header *project, git 1
+expect git "status --short" M top.txt
+click tab "a.txt"
+expect title project main
+expect dock.header *project, git
+quit

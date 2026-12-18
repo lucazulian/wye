@@ -1,0 +1,15 @@
+# With a second folder in the project, git looks at the folder of the tree's selection: the
+# title bar and the status bar show that repository's branch, and back again.
+project basic
+git
+repo other lines feature
+---
+expect title project main
+action add-folder-to-project:@PROJECT@/../other
+click tree "other"
+expect title other feature
+expect git "rev-parse --abbrev-ref HEAD" feature
+click tree "a.txt"
+expect title project main
+expect git "rev-parse --abbrev-ref HEAD" main
+quit

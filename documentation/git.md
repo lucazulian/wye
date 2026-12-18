@@ -12,6 +12,22 @@ any other, since git itself reads them.
 In this document "Cmd" means Command on macOS and Control on Linux. A few keys are different on
 Linux; they are marked.
 
+## Several folders in one project
+
+When folders were added to the project (File > Add Folder to Project…, see
+[projects-and-files.md](projects-and-files.md#several-folders-in-one-project)), git looks at one
+of them at a time: the folder of the file tree's selection, or the folder of the file in front,
+whichever changed last. Selecting a row of another folder in the tree, or bringing a file of
+another folder to the front, moves git there. The title bar then shows that folder's name and
+its branch, and the status bar, the Git panel, the branch picker, the log, the change marks
+beside the line numbers and the colors of the tree and of the tabs are all of its repository.
+A folder that is not in a repository shows no branch and an empty panel.
+
+Git stays where it is while an interactive rebase is being prepared or a model writes the
+commit message. When the folder git looks at is taken out of the project, git goes back to the
+project's own folder. A review keeps the repository it was opened in; the agent works in the
+project's own folder, whatever folder git looks at.
+
 ## Changes in the editor
 
 A bar beside the line numbers marks what differs from the last commit:
@@ -639,5 +655,11 @@ sends the review back. See [hosting.md](hosting.md).
   it is not a review.
 - Fetch, pull and push run in a terminal, and are not checked by the application tests, which
   have no remote; the tests check which command each would run.
+- With several folders in the project, git looks at one repository at a time: files of the
+  other folders have no change marks and their names no colors until git moves to them, and two
+  panes side by side with files of two repositories mark only one. A log tab opened before git
+  moved says it is of another folder; open the log again. Pull requests are those of the
+  repository git looks at. The colors of the tree and of the tabs are drawn, not queried: the
+  tests check the branch, the title and the Git panel's count.
 - Git runs the filters that the repository's own `.git/config` defines when it reads the status.
   A cloned repository has none; a `.git` folder copied from somebody else might.
